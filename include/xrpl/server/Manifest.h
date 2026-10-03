@@ -28,8 +28,6 @@
 
 namespace xrpl {
 
-class STObject;
-
 /*
     Validator key manifests
     -----------------------
