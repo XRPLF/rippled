@@ -1030,7 +1030,7 @@ struct TransactionProposalReservedTicket_test : public beast::unit_test::Suite
         }
     }
 
-    // The signature-presence checks that TapProposal skips at creation time
+    // The signature-presence checks that ApplyFlags::Proposal skips at creation time
     // are not skipped at submission (On-Chain Cosigner spec §5.3.1.2). Each is
     // a tem, so the submission claims no fee: the ticket keeps its
     // reservation and the proposal stays put.
@@ -1044,7 +1044,7 @@ struct TransactionProposalReservedTicket_test : public beast::unit_test::Suite
 
         // LoanSet's CounterpartySignature. testCounterpartySignatureMatches
         // covers the completed submission; this covers its absence, which is
-        // what LoanSet::preflight stops checking under TapProposal.
+        // what LoanSet::preflight stops checking under ApplyFlags::Proposal.
         {
             Env env{*this, features};
 
@@ -1603,7 +1603,7 @@ struct TransactionProposalReservedTicket_test : public beast::unit_test::Suite
             auto const stx = rebuilt(mutated);
 
             env.app().getOpenLedger().modify([&](OpenView& view, beast::Journal j) {
-                auto const result = xrpl::apply(env.app(), view, *stx, TapNone, j);
+                auto const result = xrpl::apply(env.app(), view, *stx, ApplyFlags::None, j);
                 BEAST_EXPECT(result.ter == temBAD_SIGNATURE);
                 BEAST_EXPECT(!result.applied);
                 return result.applied;
@@ -1639,7 +1639,7 @@ struct TransactionProposalReservedTicket_test : public beast::unit_test::Suite
             auto const stx = rebuilt(mutated);
 
             env.app().getOpenLedger().modify([&](OpenView& view, beast::Journal j) {
-                auto const result = xrpl::apply(env.app(), view, *stx, TapNone, j);
+                auto const result = xrpl::apply(env.app(), view, *stx, ApplyFlags::None, j);
                 BEAST_EXPECT(result.ter == temINVALID);
                 BEAST_EXPECT(!result.applied);
                 return result.applied;

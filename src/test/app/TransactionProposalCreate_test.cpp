@@ -1692,10 +1692,10 @@ struct TransactionProposalCreate_test : public beast::unit_test::Suite
         BEAST_EXPECT(ownerCount(env, target) == 1 + proposal::kBatchProposalOwnerCount);
     }
 
-    // A proposed Batch's inner preflight must receive TapProposal, or an
+    // A proposed Batch's inner preflight must receive ApplyFlags::Proposal, or an
     // unsigned account-reserve SponsorshipTransfer is rejected at Create
     // (On-Chain Cosigner spec §6.1.1: an inner Sponsor is a collectable
-    // signature slot). Other inner types that do not key on TapProposal keep
+    // signature slot). Other inner types that do not key on ApplyFlags::Proposal keep
     // their existing preflight result.
     void
     testProposedBatchInnerSponsorship(FeatureBitset features)
@@ -1719,9 +1719,9 @@ struct TransactionProposalCreate_test : public beast::unit_test::Suite
             return tx;
         };
 
-        // Payment (unaffected by TapProposal) plus an unsigned inner
+        // Payment (unaffected by ApplyFlags::Proposal) plus an unsigned inner
         // account-reserve SponsorshipTransfer. Create succeeds only if
-        // TapProposal reaches the inner.
+        // ApplyFlags::Proposal reaches the inner.
         {
             std::uint32_t const ticketSeq = proposal::createTicket(env, target);
             auto const seq = env.seq(target);
@@ -1743,7 +1743,7 @@ struct TransactionProposalCreate_test : public beast::unit_test::Suite
 
         // Structural inner failures are unchanged: missing sfSponsor is still
         // temMALFORMED in SponsorshipTransfer::preflight, collapsed by Batch
-        // to temINVALID_INNER_BATCH. TapProposal does not skip that.
+        // to temINVALID_INNER_BATCH. ApplyFlags::Proposal does not skip that.
         {
             std::uint32_t const ticketSeq = proposal::createTicket(env, target);
             auto const seq = env.seq(target);

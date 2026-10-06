@@ -5255,11 +5255,11 @@ public:
 
         // A tecKILLED result is applied on the retry pass, so the final pass fails and the
         // effects happen once.
-        auto const retry = xrpl::apply(env.app(), view, *jt.stx, TapRetry, env.journal);
+        auto const retry = xrpl::apply(env.app(), view, *jt.stx, ApplyFlags::Retry, env.journal);
         BEAST_EXPECT(retry.ter == tecKILLED);
         BEAST_EXPECT(retry.applied);
         BEAST_EXPECT(!view.exists(bobOffer));
-        auto const last = xrpl::apply(env.app(), view, *jt.stx, TapNone, env.journal);
+        auto const last = xrpl::apply(env.app(), view, *jt.stx, ApplyFlags::None, env.journal);
         BEAST_EXPECT(!last.applied);
         BEAST_EXPECT(isTefFailure(last.ter));
         BEAST_EXPECT((*view.read(acctKey))[sfSequence] == (*before)[sfSequence] + 1);
