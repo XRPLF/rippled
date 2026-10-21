@@ -170,22 +170,29 @@ Message::setHeader(
     Algorithm compression,
     std::uint32_t uncompressedBytes)
 {
+    XRPL_ASSERT(
+        payloadBytes <= xrpl::compression::kMaxPayloadBytes,
+        "xrpl::Message::setHeader : payload fits the header's size field");
+
     auto h = in;
 
-    auto const pack = [](std::uint8_t*& in, std::uint32_t size) {
-        *in++ = static_cast<std::uint8_t>((size >> 24) & 0x0F);  // leftmost 4 are compression bits
-        *in++ = static_cast<std::uint8_t>((size >> 16) & 0xFF);
-        *in++ = static_cast<std::uint8_t>((size >> 8) & 0xFF);
-        *in++ = static_cast<std::uint8_t>(size & 0xFF);
+    auto const pack = [](std::uint8_t*& in, std::uint32_t value) {
+        *in++ = static_cast<std::uint8_t>((value >> 24) & 0xFF);
+        *in++ = static_cast<std::uint8_t>((value >> 16) & 0xFF);
+        *in++ = static_cast<std::uint8_t>((value >> 8) & 0xFF);
+        *in++ = static_cast<std::uint8_t>(value & 0xFF);
     };
 
-    pack(in, payloadBytes);
+    // The compression and reserved bits share this field's first byte, so the size is held to the
+    // width parseMessageHeader reads back out of it.
+    pack(in, payloadBytes & xrpl::compression::kMaxPayloadBytes);
 
     *in++ = static_cast<std::uint8_t>((type >> 8) & 0xFF);
     *in++ = static_cast<std::uint8_t>(type & 0xFF);
 
     if (compression != Algorithm::None)
     {
+        // A field of its own, so all 32 bits are the size.
         pack(in, uncompressedBytes);
         *h |= static_cast<std::uint8_t>(compression);
     }

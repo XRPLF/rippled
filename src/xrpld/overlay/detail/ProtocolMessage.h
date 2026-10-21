@@ -4,6 +4,7 @@
 #include <xrpld/overlay/Message.h>
 #include <xrpld/overlay/detail/ZeroCopyStream.h>
 
+#include <xrpl/basics/safe_cast.h>
 #include <xrpl/beast/utility/instrumentation.h>
 
 #include <boost/asio/buffer.hpp>
@@ -20,7 +21,6 @@
 #include <string>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 namespace xrpl {
 
@@ -203,8 +203,8 @@ parseMessageHeader(boost::system::error_code& ec, BufferSequence const& bufs, st
         for (int i = 0; i != 4; ++i)
             hdr.payloadWireSize = (hdr.payloadWireSize << 8) + *iter++;
 
-        // clear the top four bits (the compression bits).
-        hdr.payloadWireSize &= 0x0FFFFFFF;
+        // Keep only the 26-bit size field.
+        hdr.payloadWireSize &= compression::kMaxPayloadBytes;
 
         hdr.totalWireSize = hdr.headerSize + hdr.payloadWireSize;
 
@@ -248,6 +248,17 @@ parseMessageHeader(boost::system::error_code& ec, BufferSequence const& bufs, st
     return std::nullopt;
 }
 
+/**
+ * Parses the payload of one message out of @p buffers.
+ *
+ * @tparam T The protobuf message type the payload is expected to hold.
+ * @tparam Buffers A type meeting the requirements of ConstBufferSequence.
+ * @param header The header already parsed from the front of @p buffers.
+ * @param buffers Sequence positioned at the header; may hold more than this one frame. The caller
+ *                must have checked that it holds @p header's whole frame, and must have gated both
+ *                declared sizes against kMaximumMessageSize.
+ * @return The parsed message, or an empty pointer if the payload did not decode.
+ */
 template <class T, class Buffers>
 std::shared_ptr<T>
 parseMessageContent(MessageHeader const& header, Buffers const& buffers)
@@ -256,24 +267,37 @@ parseMessageContent(MessageHeader const& header, Buffers const& buffers)
     auto m = std::make_shared<T>();
 
     ZeroCopyInputStream<Buffers> stream(buffers);
-    stream.Skip(header.headerSize);
+
+    // The caller has checked the whole frame is present, so the header is always skippable. That
+    // relies on Skip reporting success when the count lands exactly on the end of the sequence,
+    // which is a property of the stream rather than of this call.
+    if (!stream.Skip(unsafeCast<int>(header.headerSize)))
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::detail::parseMessageContent : frame shorter than the caller checked");
+        return {};
+        // LCOV_EXCL_STOP
+    }
 
     if (header.algorithm != compression::Algorithm::None)
     {
-        std::vector<std::uint8_t> payload;
-        payload.resize(header.uncompressedSize);
+        // make_unique_for_overwrite skips zero-filling this buffer.
+        auto const payload =
+            std::make_unique_for_overwrite<std::uint8_t[]>(header.uncompressedSize);
 
+        // decompress() either writes every byte of the buffer above, or reports zero, in which
+        // case it's never read.
         auto const payloadSize = xrpl::compression::decompress(
             stream,
             header.payloadWireSize,
-            payload.data(),
+            payload.get(),
             header.uncompressedSize,
             header.algorithm);
 
-        if (payloadSize == 0 || !m->ParseFromArray(payload.data(), payloadSize))
+        if (payloadSize == 0 || !m->ParseFromArray(payload.get(), unsafeCast<int>(payloadSize)))
             return {};
     }
-    else if (!m->ParseFromZeroCopyStream(&stream))
+    else if (!m->ParseFromBoundedZeroCopyStream(&stream, unsafeCast<int>(header.payloadWireSize)))
     {
         return {};
     }
@@ -345,6 +369,10 @@ invokeProtocolMessage(Buffers const& buffers, Handler& handler, std::size_t& hin
     // whose size exceeds this may result in the connection being dropped. A
     // larger message size may be supported in the future or negotiated as
     // part of a protocol upgrade.
+    static_assert(
+        kMaximumMessageSize == std::size_t{compression::kMaxPayloadBytes} + 1,
+        "the message limit must be the smallest size the header's size field cannot express");
+
     if (header->payloadWireSize > kMaximumMessageSize ||
         header->uncompressedSize > kMaximumMessageSize)
     {
@@ -356,6 +384,15 @@ invokeProtocolMessage(Buffers const& buffers, Handler& handler, std::size_t& hin
     if (!handler.compressionEnabled() && header->algorithm != compression::Algorithm::None)
     {
         result.second = make_error_code(boost::system::errc::protocol_error);
+        return result;
+    }
+
+    // A compressed frame's inflated size is allocated before its payload is read, so it must be one
+    // the format can produce. The factor is 64-bit so the product cannot wrap.
+    if (header->algorithm != compression::Algorithm::None &&
+        header->uncompressedSize > header->payloadWireSize * compression::kMaxLZ4Expansion)
+    {
+        result.second = make_error_code(boost::system::errc::message_size);
         return result;
     }
 
