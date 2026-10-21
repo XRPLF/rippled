@@ -749,13 +749,13 @@ OverlayImpl::onManifests(
 }
 
 void
-OverlayImpl::reportInboundTraffic(TrafficCount::Category cat, int size)
+OverlayImpl::reportInboundTraffic(TrafficCount::Category cat, std::size_t size)
 {
     traffic_.addCount(cat, true, size);
 }
 
 void
-OverlayImpl::reportOutboundTraffic(TrafficCount::Category cat, int size)
+OverlayImpl::reportOutboundTraffic(TrafficCount::Category cat, std::size_t size)
 {
     traffic_.addCount(cat, false, size);
 }

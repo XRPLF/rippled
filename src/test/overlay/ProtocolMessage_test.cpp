@@ -39,7 +39,7 @@ class ProtocolMessage_test : public beast::unit_test::Suite
         }
 
         void
-        onMessageUnknown(std::uint16_t type)
+        onMessageUnknown(std::uint16_t type, std::size_t)
         {
             ++unknownCount;
             lastType = type;

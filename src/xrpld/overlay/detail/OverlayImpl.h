@@ -347,11 +347,21 @@ public:
     static std::string
     makePrefix(std::uint32_t id);
 
+    /**
+     * Account for bytes received from a peer under the given category.
+     * @param cat The category to account the traffic under.
+     * @param bytes The number of bytes received.
+     */
     void
-    reportInboundTraffic(TrafficCount::Category cat, int bytes);
+    reportInboundTraffic(TrafficCount::Category cat, std::size_t bytes);
 
+    /**
+     * Account for bytes sent to a peer under the given category.
+     * @param cat The category to account the traffic under.
+     * @param bytes The number of bytes sent.
+     */
     void
-    reportOutboundTraffic(TrafficCount::Category cat, int bytes);
+    reportOutboundTraffic(TrafficCount::Category cat, std::size_t bytes);
 
     void
     incJqTransOverflow() override

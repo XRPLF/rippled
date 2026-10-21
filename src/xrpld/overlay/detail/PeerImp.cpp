@@ -290,19 +290,18 @@ PeerImp::send(std::shared_ptr<Message> const& m)
         {
             self->overlay_.reportOutboundTraffic(
                 TrafficCount::Category::SquelchSuppressed,
-                static_cast<int>(m->getBuffer(self->compressionEnabled_).size()));
+                m->getBuffer(self->compressionEnabled_).size());
             return;
         }
 
         // report categorized outgoing traffic
         self->overlay_.reportOutboundTraffic(
             safeCast<TrafficCount::Category>(m->getCategory()),
-            static_cast<int>(m->getBuffer(self->compressionEnabled_).size()));
+            m->getBuffer(self->compressionEnabled_).size());
 
         // report total outgoing traffic
         self->overlay_.reportOutboundTraffic(
-            TrafficCount::Category::Total,
-            static_cast<int>(m->getBuffer(self->compressionEnabled_).size()));
+            TrafficCount::Category::Total, m->getBuffer(self->compressionEnabled_).size());
 
         auto const sendqSize = self->sendQueue_.size();
 
@@ -1139,9 +1138,14 @@ PeerImp::onWriteMessage(ErrorCode ec, std::size_t bytesTransferred)
 //------------------------------------------------------------------------------
 
 void
-PeerImp::onMessageUnknown(std::uint16_t type)
+PeerImp::onMessageUnknown(std::uint16_t type, std::size_t size)
 {
-    // TODO
+    JLOG(journal_.trace()) << "onMessageUnknown: type " << type;
+
+    overlay_.reportInboundTraffic(TrafficCount::Category::Total, size);
+    overlay_.reportInboundTraffic(TrafficCount::Category::Unknown, size);
+
+    charge(resource::kFeeUselessData, "unknown type");
 }
 
 void
@@ -1161,10 +1165,10 @@ PeerImp::onMessageBegin(
         cluster() ? TrafficCount::IsFromCluster::Yes : TrafficCount::IsFromCluster::No);
 
     // report total incoming traffic
-    overlay_.reportInboundTraffic(TrafficCount::Category::Total, static_cast<int>(size));
+    overlay_.reportInboundTraffic(TrafficCount::Category::Total, size);
 
     // increase the traffic received for a specific category
-    overlay_.reportInboundTraffic(category, static_cast<int>(size));
+    overlay_.reportInboundTraffic(category, size);
 
     using namespace protocol;
     if ((type == MessageType::mtTRANSACTION || type == MessageType::mtHAVE_TRANSACTIONS ||

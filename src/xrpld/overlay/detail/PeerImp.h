@@ -599,8 +599,14 @@ public:
     //
     //--------------------------------------------------------------------------
 
+    /**
+     * Accounts for a frame whose type the dispatch switch does not handle.
+     *
+     * @param type The message type read from the header.
+     * @param size The payload size on the wire, excluding the header.
+     */
     void
-    onMessageUnknown(std::uint16_t type);
+    onMessageUnknown(std::uint16_t type, std::size_t size);
 
     void
     onMessageBegin(

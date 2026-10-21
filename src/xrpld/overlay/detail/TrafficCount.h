@@ -27,8 +27,9 @@ namespace xrpl {
  * There are two special categories:
  *     1. category::total - this category is used to report the total traffic
  * amount. It should be incremented once just after receiving a new message, and
- * once just before sending a message to a peer. Messages whose category is not
- * in TrafficCount::categorize are not included in the total.
+ * once just before sending a message to a peer. Every message that reaches a
+ * handler is counted in the total, including messages whose type has no
+ * handler; a frame refused or dropped before dispatch is not.
  *     2. category::unknown - this category is used to report traffic for
  * messages of unknown type.
  */
@@ -219,9 +220,13 @@ public:
 
     /**
      * Account for traffic associated with the given category
+     *
+     * @param cat The category to account the traffic under.
+     * @param inbound Whether the traffic was received rather than sent.
+     * @param bytes The number of bytes to add to the category.
      */
     void
-    addCount(Category cat, bool inbound, int bytes)
+    addCount(Category cat, bool inbound, std::size_t bytes)
     {
         XRPL_ASSERT(
             cat <= Category::Unknown, "xrpl::TrafficCount::addCount : valid category input");

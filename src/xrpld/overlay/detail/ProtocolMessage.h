@@ -486,7 +486,9 @@ invokeProtocolMessage(Buffers const& buffers, Handler& handler)
             success = detail::invoke<protocol::TMReplayDeltaResponse>(*header, buffers, handler);
             break;
         default:
-            handler.onMessageUnknown(header->messageType);
+            // This arm charges the sender, so a new message type must be gated behind a capability
+            // check at every site that sends it, and sent only to peers that announced it.
+            handler.onMessageUnknown(header->messageType, header->payloadWireSize);
             success = true;
             break;
     }
