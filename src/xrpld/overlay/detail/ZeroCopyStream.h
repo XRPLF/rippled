@@ -62,6 +62,22 @@ public:
     explicit ZeroCopyInputStream(Buffers const& buffers);
 
     /**
+     * Deleted so the requirement above is enforced rather than documented: the stream keeps
+     * iterators into the sequence, and a temporary is destroyed at the end of the declaration that
+     * constructs the stream, leaving every later call reading a dead object.
+     *
+     * A sequence reached through a reference parameter is an lvalue and still selects the
+     * constructor above, so a caller that materializes the sequence in its own full expression is
+     * unaffected.
+     *
+     * The parameter is `const` so that both a const and a non-const temporary select this overload:
+     * for an rvalue argument a `Buffers const&&` parameter outranks the `Buffers const&` above,
+     * whereas a `Buffers&&` parameter cannot bind a const temporary at all and would let one fall
+     * through to the constructor.
+     */
+    ZeroCopyInputStream(Buffers const&&) = delete;
+
+    /**
      * Hands out the next block of the sequence without copying it.
      *
      * @param data Set to the start of the block.

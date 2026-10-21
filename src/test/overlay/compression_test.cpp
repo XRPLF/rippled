@@ -116,7 +116,10 @@ public:
 
         BEAST_EXPECT(header->payloadWireSize == buffer.size() - header->headerSize);
 
-        ZeroCopyInputStream stream(buffers.data());
+        // The sequence is named rather than a temporary: multi_buffer's view holds the
+        // iterators the stream keeps, so it has to live as long as the reads below.
+        auto const readable = buffers.data();
+        ZeroCopyInputStream stream(readable);
         stream.Skip(header->headerSize);
 
         auto const decompressedSize = xrpl::compression::decompress(
