@@ -155,8 +155,7 @@ class ProtocolMessage_test : public beast::unit_test::Suite
     invoke(std::vector<std::uint8_t> const& buffer, TestHandler& handler)
     {
         auto const seq = std::array<boost::asio::const_buffer, 1>{boost::asio::buffer(buffer)};
-        auto hint = 0uz;
-        return invokeProtocolMessage(seq, handler, hint);
+        return invokeProtocolMessage(seq, handler);
     }
 
     void

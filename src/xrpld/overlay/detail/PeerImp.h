@@ -9,6 +9,7 @@
 #include <xrpld/overlay/Squelch.h>
 #include <xrpld/overlay/detail/OverlayImpl.h>
 #include <xrpld/overlay/detail/ProtocolVersion.h>
+#include <xrpld/overlay/detail/Tuning.h>
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Number.h>
@@ -192,7 +193,7 @@ private:
     std::shared_ptr<peer_finder::Slot> const slot_;
 
 protected:
-    boost::beast::multi_buffer readBuffer_;
+    boost::beast::multi_buffer readBuffer_{tuning::kMaxReadBufferBytes};
 
 private:
     HttpRequestType request_;
@@ -782,22 +783,31 @@ protected:
     /**
      * Consumes every whole frame at the front of the read buffer.
      *
-     * @param hint Set to how much of an incomplete frame is still to come.
-     * @return `false` once the connection is closing, so the caller stops touching it.
+     * @return The size of the largest frame consumed, 0 if none was, or `std::nullopt` once the
+     *         connection is closing, so the caller stops touching it.
      */
-    bool
-    consumeFrames(std::size_t& hint);
+    std::optional<std::size_t>
+    consumeFrames();
 
     /**
      * Parses the frame at the front of the read buffer.
      *
      * Overridable so a test subclass can drive the read loop without a connected socket.
      *
-     * @param hint Set to how much of an incomplete frame is still to come.
      * @return How many bytes of the buffer the frame occupied, and why it was refused.
      */
     virtual std::pair<std::size_t, ErrorCode>
-    parseFrame(std::size_t& hint);
+    parseFrame();
+
+    /**
+     * Starts the next read into @p buffers.
+     *
+     * Overridable for the same reason as `parseFrame`.
+     *
+     * @param buffers Where the bytes the read delivers land.
+     */
+    virtual void
+    readInto(boost::beast::multi_buffer::mutable_buffers_type const& buffers);
 };
 
 //------------------------------------------------------------------------------

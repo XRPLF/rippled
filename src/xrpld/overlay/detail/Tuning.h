@@ -1,5 +1,9 @@
 #pragma once
 
+#include <xrpld/overlay/Compression.h>
+#include <xrpld/overlay/Message.h>
+
+#include <xrpl/basics/ByteUtilities.h>
 #include <xrpl/shamap/SHAMapInnerNode.h>
 
 #include <cstddef>
@@ -60,9 +64,51 @@ static constexpr auto kCheckIdlePeers = 4;
 static constexpr auto kMaxQueryDepth = 3;
 
 /**
- * Size of buffer used to read from the socket.
+ * Bytes reserved for each read from the socket.
  */
-constexpr std::size_t kReadBufferBytes = 16384;
+constexpr std::size_t kReadBufferBytes = kilobytes(16);
+
+/**
+ * The largest frame the protocol admits: the maximum declared payload plus the longer header.
+ */
+constexpr std::size_t kMaxFrameBytes = kMaximumMessageSize + compression::kHeaderBytesCompressed;
+
+/**
+ * Ceiling on the read buffer, which holds an incomplete frame until the rest arrives.
+ *
+ * @note This bounds the buffer's readable size, not its heap. beast does not count a front block's
+ *       consumed prefix against its own limit, so the peak allocation exceeds this. The read loop
+ *       releases the blocks once it consumes a frame above kReadBufferHighWater or the capacity
+ *       exceeds that mark, so the excess does not outlive the frame.
+ */
+constexpr std::size_t kMaxReadBufferBytes = kMaxFrameBytes + kReadBufferBytes;
+
+/**
+ * Floor on the capacity above which the read loop releases the buffer.
+ *
+ * The release fires when the capacity is above both this and a multiple of what is still readable,
+ * or when the read loop has just consumed a frame larger than this, so this is the bound that
+ * governs a buffer holding little or nothing. A read's worth on its own would free the one block
+ * ordinary traffic reuses, so this leaves room for the blocks beast adds while a frame spans
+ * several reads.
+ */
+constexpr std::size_t kReadBufferHighWater = 4 * kReadBufferBytes;
+
+/**
+ * Multiple of the readable size above which the read loop treats the capacity as excess.
+ *
+ * beast grows the buffer by a factor of two, whose worst case leaves the capacity at about three
+ * times the readable size, so a frame spanning many reads is never released mid-delivery.
+ */
+constexpr std::size_t kReadBufferSlackFactor = 4;
+
+// The most the read loop can hold over is one byte short of the largest frame a header can declare,
+// since a frame that long would be complete and consumed.
+static_assert(
+    kMaxReadBufferBytes >=
+        (compression::kMaxPayloadBytes + compression::kHeaderBytesCompressed - 1) +
+            kReadBufferBytes,
+    "the read buffer ceiling must admit a whole read above the largest incomplete frame");
 
 /**
  * TMGetObjectByHash differential pricing.

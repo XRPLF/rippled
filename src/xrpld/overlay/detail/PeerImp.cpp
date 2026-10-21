@@ -978,19 +978,45 @@ PeerImp::onReadMessage(ErrorCode ec, std::size_t bytesTransferred)
 
         readBuffer_.commit(bytesTransferred);
 
-        auto hint = tuning::kReadBufferBytes;
-
-        if (!consumeFrames(hint))
+        auto const largestConsumed = consumeFrames();
+        if (!largestConsumed)
             return;
 
-        // Timeout on writes only
-        stream_.async_read_some(
-            readBuffer_.prepare(std::max(tuning::kReadBufferBytes, hint)),
-            bind_executor(
-                strand_,
-                [self = shared_from_this()](ErrorCode const& ec, std::size_t bytesTransferred) {
-                    self->onReadMessage(ec, bytesTransferred);
-                }));
+        // Every complete frame is consumed, so what is left is one incomplete frame and the
+        // reservation below fits under the ceiling.
+        if (readBuffer_.size() > tuning::kMaxFrameBytes)
+        {
+            // LCOV_EXCL_START
+            UNREACHABLE("xrpl::PeerImp::onReadMessage : read buffer past the frame limit");
+            fail("onReadMessage: read buffer past the frame limit");
+            return;
+            // LCOV_EXCL_STOP
+        }
+
+        // Release the blocks a large frame grew, so their capacity does not outlive it. Two tests
+        // decide this, because capacity() does not count the consumed prefix of the block the last
+        // consume() left the front at: a frame ending near the end of its block leaves that block
+        // allocated while the capacity reads as small.
+        //
+        // The capacity test covers a frame that is still arriving; the slack factor keeps a frame
+        // spanning many reads from being released mid-delivery. The consumed-frame test covers a
+        // drained frame whose blocks the capacity does not show. The high-water mark keeps ordinary
+        // traffic, which reuses one block, from freeing and reallocating it on every read.
+        // shrink_to_fit reclaims the consumed prefix either way, and the copy it costs is bounded
+        // by what is still readable.
+        //
+        // Nothing may hold a buffer sequence into readBuffer_ across this call: the parse above has
+        // finished with it, and the read below takes its buffers afterwards.
+        bool const excessCapacity = readBuffer_.capacity() >
+            std::max(tuning::kReadBufferHighWater,
+                     tuning::kReadBufferSlackFactor * readBuffer_.size());
+        bool const drainedLargeFrame = *largestConsumed > tuning::kReadBufferHighWater;
+        if (excessCapacity || drainedLargeFrame)
+        {
+            readBuffer_.shrink_to_fit();
+        }
+
+        readInto(readBuffer_.prepare(tuning::kReadBufferBytes));
     }
     // Reporting allocates, so it goes through failNoThrow.
     catch (std::exception const& e)
@@ -1007,42 +1033,57 @@ PeerImp::onReadMessage(ErrorCode ec, std::size_t bytesTransferred)
     }
 }
 
-bool
-PeerImp::consumeFrames(std::size_t& hint)
+std::optional<std::size_t>
+PeerImp::consumeFrames()
 {
+    std::size_t largestConsumed = 0;
     while (readBuffer_.size() > 0)
     {
-        auto const [bytesConsumed, ec] = parseFrame(hint);
+        auto const [bytesConsumed, ec] = parseFrame();
 
         if (ec)
         {
             fail("onReadMessage", ec);
-            return false;
+            return std::nullopt;
         }
 
         if (!socket_.is_open())
-            return false;
+            return std::nullopt;
 
         if (gracefulClose_)
-            return false;
+            return std::nullopt;
 
         if (bytesConsumed == 0)
             break;
         readBuffer_.consume(bytesConsumed);
+        largestConsumed = std::max(largestConsumed, bytesConsumed);
     }
 
-    return true;
+    return largestConsumed;
 }
 
 std::pair<std::size_t, PeerImp::ErrorCode>
-PeerImp::parseFrame(std::size_t& hint)
+PeerImp::parseFrame()
 {
     using namespace std::chrono_literals;
     return perf::measureDurationAndLog(
-        [&] { return invokeProtocolMessage(readBuffer_.data(), *this, hint); },
+        [this] { return invokeProtocolMessage(readBuffer_.data(), *this); },
         "invokeProtocolMessage",
         350ms,
         journal_);
+}
+
+void
+PeerImp::readInto(boost::beast::multi_buffer::mutable_buffers_type const& buffers)
+{
+    // Timeout on writes only
+    stream_.async_read_some(
+        buffers,
+        bind_executor(
+            strand_,
+            [self = shared_from_this()](ErrorCode const& ec, std::size_t bytesTransferred) {
+                self->onReadMessage(ec, bytesTransferred);
+            }));
 }
 
 void

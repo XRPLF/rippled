@@ -334,19 +334,18 @@ invoke(MessageHeader const& header, Buffers const& buffers, Handler& handler)
 /**
  * Calls the handler for up to one protocol message in the passed buffers.
  *
- * If there is insufficient data to produce a complete protocol
- * message, zero is returned for the number of bytes consumed.
+ * If there is insufficient data to produce a complete protocol message, zero is returned for the
+ * number of bytes consumed.
  *
- * @param buffers The buffer that contains the data we've received
- * @param handler The handler that will be used to process the message
- * @param hint If possible, a hint as to the amount of data to read next. The
- *             returned value MAY be zero, which means "no hint"
- *
+ * @tparam Buffers A type meeting the requirements of ConstBufferSequence.
+ * @tparam Handler A type providing the onMessage* handlers the dispatch below calls.
+ * @param buffers The buffers that contain the data received.
+ * @param handler The handler that will be used to process the message.
  * @return The number of bytes consumed, or the error code if any.
  */
 template <class Buffers, class Handler>
 std::pair<std::size_t, boost::system::error_code>
-invokeProtocolMessage(Buffers const& buffers, Handler& handler, std::size_t& hint)
+invokeProtocolMessage(Buffers const& buffers, Handler& handler)
 {
     std::pair<std::size_t, boost::system::error_code> result = {0, {}};
 
@@ -406,10 +405,7 @@ invokeProtocolMessage(Buffers const& buffers, Handler& handler, std::size_t& hin
     // We don't have the whole message yet. This isn't an error but we have
     // nothing to do.
     if (header->totalWireSize > size)
-    {
-        hint = header->totalWireSize - size;
         return result;
-    }
 
     // Drop an oversized TMManifests without penalty: consume the bytes and
     // return no error, so the connection is preserved. The limit follows this
