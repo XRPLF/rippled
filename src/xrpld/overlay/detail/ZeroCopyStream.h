@@ -11,7 +11,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
-#include <optional>
 
 namespace xrpl {
 
@@ -38,30 +37,12 @@ private:
     iterator first_;  // Where pos_ comes from
     iterator end_;
     ConstBuffer pos_;  // What Next() will return: the unread tail of *first_
-    iterator begin_;   // Read only by BackUp, so declared behind the hot members
+    iterator begin_;   // Where the sequence starts; only BackUp reads it
 
     /**
-     * Converts a count from the stream interface, which measures in int, to the unsigned type
-     * buffer sizes use. An unseated result marks a negative count, which a bare cast would turn
-     * into a huge size, and keeps it distinct from a valid zero. Each caller asserts the result
-     * itself, as the assertion message has to be a literal where it is reported.
-     *
-     * @param count The count to convert.
-     * @return The count as an unsigned value, or an unseated optional if it was negative.
-     */
-    [[nodiscard]] static std::optional<std::size_t>
-    toSize(int count)
-    {
-        if (count < 0)
-            return std::nullopt;  // LCOV_EXCL_LINE
-
-        return static_cast<std::size_t>(count);
-    }
-
-    /**
-     * Reads the block the stream is positioned on, so that the end of the sequence needs no special
-     * case at the call sites. Only first_ and end_ are read, which precede pos_ in the member
-     * order, so the constructor can use this in its initializer list.
+     * Reads the block the stream is positioned on, so the end of the sequence needs no special case
+     * at the call sites. Only first_ and end_ are read, so the constructor can call this in its
+     * initializer list.
      *
      * @return The block at the current position, or a null zero-length buffer at the end of the
      *         sequence.
@@ -93,8 +74,9 @@ public:
     /**
      * Returns the last @p rewind bytes handed out, so they are read again.
      *
-     * The rewind may span more blocks than the one Next produced last, and may end partway into a
-     * block that Skip advanced into.
+     * The rewind may span more blocks than the one Next produced last, because protobuf prefetches
+     * a block and gives that back along with what it did not read of the current one. It may also
+     * end partway into a block that Skip advanced into.
      *
      * @param rewind How many bytes to return; zero returns nothing, and the rewind must not exceed
      *               the bytes read so far.
@@ -161,19 +143,19 @@ template <class Buffers>
 void
 ZeroCopyInputStream<Buffers>::BackUp(int rewind)
 {
-    auto const requested = toSize(rewind);
-
-    XRPL_ASSERT(requested.has_value(), "xrpl::ZeroCopyInputStream::BackUp : non-negative count");
+    XRPL_ASSERT(rewind >= 0, "xrpl::ZeroCopyInputStream::BackUp : non-negative rewind");
 
     // Nothing to give back, so leave the position alone.
-    if (!requested || *requested == 0)
+    if (rewind <= 0)
         return;
 
+    auto const requested = static_cast<std::size_t>(rewind);
+
     XRPL_ASSERT(
-        *requested <= count_, "xrpl::ZeroCopyInputStream::BackUp : count within the bytes read");
+        requested <= count_, "xrpl::ZeroCopyInputStream::BackUp : rewind within the bytes read");
 
     // A rewind past the start is clamped, so the walk below stops at begin_.
-    auto remaining = std::min(*requested, count_);
+    auto remaining = std::min(requested, count_);
 
     count_ -= remaining;
 
@@ -206,24 +188,24 @@ ZeroCopyInputStream<Buffers>::BackUp(int rewind)
         remaining -= size;
     }
 
-    // Not reached, as the clamped rewind lands in one of the blocks walked over. The walk leaves
-    // first_ at begin_, so this restarts the stream from its first block.
-    pos_ = currentBlock();  // LCOV_EXCL_LINE
+    // The clamped rewind lands in one of the blocks walked over, so the walk always returns.
+    // LCOV_EXCL_START
+    UNREACHABLE("xrpl::ZeroCopyInputStream::BackUp : rewind past the start of the sequence");
+    pos_ = currentBlock();
+    // LCOV_EXCL_STOP
 }
 
 template <class Buffers>
 bool
 ZeroCopyInputStream<Buffers>::Skip(int advance)
 {
-    auto const requested = toSize(advance);
+    XRPL_ASSERT(advance >= 0, "xrpl::ZeroCopyInputStream::Skip : non-negative advance");
 
-    XRPL_ASSERT(requested.has_value(), "xrpl::ZeroCopyInputStream::Skip : non-negative count");
-
-    // A negative advance skips nothing, so the caller must not treat those bytes as consumed.
-    if (!requested)
+    // A negative advance skips nothing.
+    if (advance < 0)
         return false;  // LCOV_EXCL_LINE
 
-    auto remaining = *requested;
+    auto remaining = static_cast<std::size_t>(advance);
 
     while (remaining > 0)
     {
