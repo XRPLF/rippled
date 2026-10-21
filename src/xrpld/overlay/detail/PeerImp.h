@@ -505,6 +505,9 @@ private:
     /**
      * Reports a failure and closes the connection from a context that must not throw.
      *
+     * Logging, closing, and the instrumentation hit all run inside a catch-all, so an allocation
+     * failure while reporting degrades to a bare socket close instead of escaping the caller.
+     *
      * @param name Name of the operation that failed.
      * @param what Description of the failure.
      */

@@ -649,6 +649,10 @@ PeerImp::failNoThrow(std::string_view name, std::string_view what) noexcept
     try
     {
         fail(std::format("{}: {}", name, what));
+
+        // The first hit of an instrumentation site allocates in an Antithesis build, so it stays
+        // inside the guard and runs after the connection is closed.
+        SOMETIMES(true, "xrpl::PeerImp::failNoThrow : a peer handler threw");
     }
     // LCOV_EXCL_START
     catch (...)
@@ -1017,17 +1021,13 @@ PeerImp::onReadMessage(ErrorCode ec, std::size_t bytesTransferred)
 
         readInto(readBuffer_.prepare(tuning::kReadBufferBytes));
     }
-    // Reporting allocates, so it goes through failNoThrow.
+    // Reporting and instrumentation allocate, so both go through failNoThrow.
     catch (std::exception const& e)
     {
-        SOMETIMES(true, "xrpl::PeerImp::onReadMessage : parsing a peer frame threw");
         failNoThrow("onReadMessage", e.what());
     }
     catch (...)
     {
-        SOMETIMES(
-            true,
-            "xrpl::PeerImp::onReadMessage : parsing a peer frame threw an unrecognized exception");
         failNoThrow("onReadMessage", "unknown exception");
     }
 }
