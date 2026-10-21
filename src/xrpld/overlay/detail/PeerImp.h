@@ -54,6 +54,7 @@
 #include <queue>
 #include <shared_mutex>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -189,7 +190,11 @@ private:
     // kDropThreshold before the first fail() lands on the strand.
     std::atomic<bool> chargeDisconnectFired_{false};
     std::shared_ptr<peer_finder::Slot> const slot_;
+
+protected:
     boost::beast::multi_buffer readBuffer_;
+
+private:
     HttpRequestType request_;
     HttpResponseType response_;
     boost::beast::http::fields const& headers_;
@@ -496,6 +501,15 @@ private:
     void
     fail(std::string const& name, ErrorCode ec);
 
+    /**
+     * Reports a failure and closes the connection from a context that must not throw.
+     *
+     * @param name Name of the operation that failed.
+     * @param what Description of the failure.
+     */
+    void
+    failNoThrow(std::string_view name, std::string_view what) noexcept;
+
     void
     gracefulClose();
 
@@ -532,10 +546,6 @@ private:
     // Starts the protocol message loop
     void
     doProtocolStart();
-
-    // Called when protocol message bytes are received
-    void
-    onReadMessage(ErrorCode ec, std::size_t bytesTransferred);
 
     // Called when protocol messages bytes are sent
     void
@@ -757,6 +767,37 @@ protected:
     {
         return fee_.fee;
     }
+
+    /**
+     * Consumes whole protocol frames from the read buffer and starts the next read.
+     *
+     * Runs on an io_context thread, so nothing escapes it.
+     *
+     * @param ec Result of the read that delivered @p bytesTransferred.
+     * @param bytesTransferred How many bytes arrived into the buffer's output area.
+     */
+    void
+    onReadMessage(ErrorCode ec, std::size_t bytesTransferred);
+
+    /**
+     * Consumes every whole frame at the front of the read buffer.
+     *
+     * @param hint Set to how much of an incomplete frame is still to come.
+     * @return `false` once the connection is closing, so the caller stops touching it.
+     */
+    bool
+    consumeFrames(std::size_t& hint);
+
+    /**
+     * Parses the frame at the front of the read buffer.
+     *
+     * Overridable so a test subclass can drive the read loop without a connected socket.
+     *
+     * @param hint Set to how much of an incomplete frame is still to come.
+     * @return How many bytes of the buffer the frame occupied, and why it was refused.
+     */
+    virtual std::pair<std::size_t, ErrorCode>
+    parseFrame(std::size_t& hint);
 };
 
 //------------------------------------------------------------------------------

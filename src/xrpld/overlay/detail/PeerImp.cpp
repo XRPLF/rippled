@@ -90,6 +90,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <format>
 #include <functional>
 #include <map>
 #include <memory>
@@ -644,6 +645,27 @@ PeerImp::fail(std::string const& name, ErrorCode ec)
 }
 
 void
+PeerImp::failNoThrow(std::string_view name, std::string_view what) noexcept
+{
+    try
+    {
+        fail(std::format("{}: {}", name, what));
+    }
+    // LCOV_EXCL_START
+    catch (...)
+    {
+        // Closing is the only part that has to happen, and this overload needs no memory. Cancel
+        // the timer first, as close() does: its pending wait holds a reference and would keep this
+        // peer alive until the wait expires.
+        cancelTimer();
+
+        ErrorCode ec;
+        socket_.close(ec);  // NOLINT(bugprone-unused-return-value)
+    }
+    // LCOV_EXCL_STOP
+}
+
+void
 PeerImp::gracefulClose()
 {
     XRPL_ASSERT(
@@ -880,6 +902,15 @@ PeerImp::doProtocolStart()
 {
     onReadMessage(ErrorCode(), 0);
 
+    // That call is synchronous and can close this peer: on an outbound
+    // connection the constructor seeds the read buffer with whatever the
+    // handshake left, so the first parse happens here rather than from a socket
+    // read. Nothing below may run on a closed peer, and in particular nothing
+    // may re-arm the timer, which failNoThrow cancelled so that a pending wait
+    // would stop holding this peer alive.
+    if (!socket_.is_open())
+        return;
+
     // Send all the validator lists that have been loaded
     if (inbound_)
     {
@@ -912,77 +943,106 @@ PeerImp::doProtocolStart()
     setTimer();
 }
 
-// Called repeatedly with protocol message data
 void
 PeerImp::onReadMessage(ErrorCode ec, std::size_t bytesTransferred)
 {
-    if (!socket_.is_open())
-        return;
-
-    if (ec)
+    // This runs on an io_context thread, so nothing may escape the handler.
+    try
     {
-        if (ec == boost::asio::error::operation_aborted)
+        if (!socket_.is_open())
             return;
-
-        if (ec == boost::asio::error::eof)
-        {
-            JLOG(journal_.info()) << "EOF";
-            gracefulClose();
-            return;
-        }
-
-        fail("onReadMessage", ec);
-        return;
-    }
-
-    if (auto const stream = journal_.trace())
-    {
-        stream << "onReadMessage: "
-               << (bytesTransferred > 0 ? to_string(bytesTransferred) + " bytes" : "");
-    }
-
-    metrics_.recv.addMessage(bytesTransferred);
-
-    readBuffer_.commit(bytesTransferred);
-
-    auto hint = tuning::kReadBufferBytes;
-
-    while (readBuffer_.size() > 0)
-    {
-        std::size_t bytesConsumed = 0;
-
-        using namespace std::chrono_literals;
-        std::tie(bytesConsumed, ec) = perf::measureDurationAndLog(
-            [&] { return invokeProtocolMessage(readBuffer_.data(), *this, hint); },
-            "invokeProtocolMessage",
-            350ms,
-            journal_);
 
         if (ec)
         {
+            if (ec == boost::asio::error::operation_aborted)
+                return;
+
+            if (ec == boost::asio::error::eof)
+            {
+                JLOG(journal_.info()) << "EOF";
+                gracefulClose();
+                return;
+            }
+
             fail("onReadMessage", ec);
             return;
         }
 
-        if (!socket_.is_open())
+        if (auto const stream = journal_.trace())
+        {
+            stream << "onReadMessage: "
+                   << (bytesTransferred > 0 ? to_string(bytesTransferred) + " bytes" : "");
+        }
+
+        metrics_.recv.addMessage(bytesTransferred);
+
+        readBuffer_.commit(bytesTransferred);
+
+        auto hint = tuning::kReadBufferBytes;
+
+        if (!consumeFrames(hint))
             return;
 
+        // Timeout on writes only
+        stream_.async_read_some(
+            readBuffer_.prepare(std::max(tuning::kReadBufferBytes, hint)),
+            bind_executor(
+                strand_,
+                [self = shared_from_this()](ErrorCode const& ec, std::size_t bytesTransferred) {
+                    self->onReadMessage(ec, bytesTransferred);
+                }));
+    }
+    // Reporting allocates, so it goes through failNoThrow.
+    catch (std::exception const& e)
+    {
+        SOMETIMES(true, "xrpl::PeerImp::onReadMessage : parsing a peer frame threw");
+        failNoThrow("onReadMessage", e.what());
+    }
+    catch (...)
+    {
+        SOMETIMES(
+            true,
+            "xrpl::PeerImp::onReadMessage : parsing a peer frame threw an unrecognized exception");
+        failNoThrow("onReadMessage", "unknown exception");
+    }
+}
+
+bool
+PeerImp::consumeFrames(std::size_t& hint)
+{
+    while (readBuffer_.size() > 0)
+    {
+        auto const [bytesConsumed, ec] = parseFrame(hint);
+
+        if (ec)
+        {
+            fail("onReadMessage", ec);
+            return false;
+        }
+
+        if (!socket_.is_open())
+            return false;
+
         if (gracefulClose_)
-            return;
+            return false;
 
         if (bytesConsumed == 0)
             break;
         readBuffer_.consume(bytesConsumed);
     }
 
-    // Timeout on writes only
-    stream_.async_read_some(
-        readBuffer_.prepare(std::max(tuning::kReadBufferBytes, hint)),
-        bind_executor(
-            strand_,
-            [self = shared_from_this()](ErrorCode const& ec, std::size_t bytesTransferred) {
-                self->onReadMessage(ec, bytesTransferred);
-            }));
+    return true;
+}
+
+std::pair<std::size_t, PeerImp::ErrorCode>
+PeerImp::parseFrame(std::size_t& hint)
+{
+    using namespace std::chrono_literals;
+    return perf::measureDurationAndLog(
+        [&] { return invokeProtocolMessage(readBuffer_.data(), *this, hint); },
+        "invokeProtocolMessage",
+        350ms,
+        journal_);
 }
 
 void
