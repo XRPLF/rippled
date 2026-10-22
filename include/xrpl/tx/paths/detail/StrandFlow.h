@@ -647,14 +647,15 @@ flow(
 
     // Returns std::nullopt if the aggregate overflows; callers treat that as a
     // dry path.
-    auto const sum = [](auto const& col) -> std::optional<std::decay_t<decltype(*col.begin())>> {
+    bool const checkIOU = sb.rules().enabled(fixCleanup3_5_0);
+    auto sum = [checkIOU](auto const& col) -> std::optional<std::decay_t<decltype(*col.begin())>> {
         using TResult = std::decay_t<decltype(*col.begin())>;
         if (col.empty())
             return TResult{beast::kZero};
         TResult total = *col.begin();
         for (auto it = col.begin() + 1; it != col.end(); ++it)
         {
-            auto const next = checkedStepAddOpt(total, *it);
+            auto const next = checkedStepAddOpt(total, *it, checkIOU);
             if (!next)
                 return std::nullopt;
             total = *next;

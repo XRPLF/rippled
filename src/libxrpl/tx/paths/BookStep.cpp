@@ -1171,14 +1171,14 @@ BookStep<TIn, TOut, TDerived>::tipOfferQualityF(ReadView const& view) const
 
 template <class TCollection>
 static auto
-sum(TCollection const& col)
+sum(TCollection const& col, bool checkIOU)
 {
     using TResult = std::decay_t<decltype(*col.begin())>;
     if (col.empty())
         return TResult{beast::kZero};
     return std::accumulate(
-        col.begin() + 1, col.end(), *col.begin(), [](TResult const& a, TResult const& b) {
-            return checkedStepAdd(a, b);
+        col.begin() + 1, col.end(), *col.begin(), [checkIOU](TResult const& a, TResult const& b) {
+            return checkedStepAdd(a, b, checkIOU);
         });
 };
 
@@ -1201,6 +1201,8 @@ BookStep<TIn, TOut, TDerived>::revImp(
     boost::container::flat_multiset<TOut> savedOuts;
     savedOuts.reserve(64);
 
+    bool const checkIOU = sb.rules().enabled(fixCleanup3_5_0);
+
     /* amt fed will be adjusted by owner funds (and may differ from the offer's
       amounts - tho always <=)
       Return true to continue to receive offers, false to stop receiving offers.
@@ -1219,7 +1221,7 @@ BookStep<TIn, TOut, TDerived>::revImp(
         {
             savedIns.insert(stpAmt.in);
             savedOuts.insert(stpAmt.out);
-            result = TAmounts<TIn, TOut>(sum(savedIns), sum(savedOuts));
+            result = TAmounts<TIn, TOut>(sum(savedIns, checkIOU), sum(savedOuts, checkIOU));
             remainingOut = out - result.out;
             this->tryConsumeOffer(sb, offer, ofrAmt, stpAmt, ownerGives);
             // return true b/c even if the payment is satisfied,
@@ -1251,7 +1253,7 @@ BookStep<TIn, TOut, TDerived>::revImp(
         remainingOut = beast::kZero;
         savedIns.insert(stpAdjAmt.in);
         savedOuts.insert(remainingOut);
-        result.in = sum(savedIns);
+        result.in = sum(savedIns, checkIOU);
         result.out = out;
         this->tryConsumeOffer(sb, offer, ofrAdjAmt, stpAdjAmt, ownerGivesAdj);
 
@@ -1323,6 +1325,8 @@ BookStep<TIn, TOut, TDerived>::fwdImp(
     boost::container::flat_multiset<TOut> savedOuts;
     savedOuts.reserve(64);
 
+    bool const checkIOU = sb.rules().enabled(fixCleanup3_5_0);
+
     // amt fed will be adjusted by owner funds (and may differ from the offer's
     // amounts - tho always <=)
     auto eachOffer = [&](auto& offer,
@@ -1360,7 +1364,8 @@ BookStep<TIn, TOut, TDerived>::fwdImp(
         {
             savedInsAdj.insert(stpAmt.in);
             lastOut = savedOutsAdj.insert(stpAmt.out);
-            resultAdj = TAmounts<TIn, TOut>(sum(savedInsAdj), sum(savedOutsAdj));
+            resultAdj =
+                TAmounts<TIn, TOut>(sum(savedInsAdj, checkIOU), sum(savedOutsAdj, checkIOU));
             // consume the offer even if stepAmt.in == remainingIn, unless it
             // was limited by what the issuer can issue: its remainder is
             // still funded and must stay on the book.
@@ -1378,7 +1383,7 @@ BookStep<TIn, TOut, TDerived>::fwdImp(
                 remainingIn);
             savedInsAdj.insert(remainingIn);
             lastOut = savedOutsAdj.insert(stpAdjAmt.out);
-            resultAdj.out = sum(savedOutsAdj);
+            resultAdj.out = sum(savedOutsAdj, checkIOU);
             resultAdj.in = in;
 
             processMore = false;
@@ -1395,7 +1400,7 @@ BookStep<TIn, TOut, TDerived>::fwdImp(
             // requested from the reverse step.
             auto const lastOutAmt = *lastOut;
             savedOutsAdj.erase(lastOut);
-            auto const remainingOut = cache_->out - sum(savedOutsAdj);
+            auto const remainingOut = cache_->out - sum(savedOutsAdj, checkIOU);
             auto ofrAdjAmtRev = ofrAmt;
             auto stpAdjAmtRev = stpAmt;
             auto ownerGivesAdjRev = ownerGives;
