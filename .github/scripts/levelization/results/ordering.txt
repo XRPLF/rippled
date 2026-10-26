@@ -65,6 +65,7 @@ test.app > test.jtx
 test.app > tests.libxrpl
 test.app > test.unit_test
 test.app > xrpl.basics
+test.app > xrpl.conditions
 test.app > xrpl.config
 test.app > xrpl.consensus
 test.app > xrpl.core
