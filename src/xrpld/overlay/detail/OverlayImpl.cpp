@@ -1576,13 +1576,11 @@ OverlayImpl::updateSlotAndSquelch(
 void
 OverlayImpl::deletePeer(Peer::ID id)
 {
-    if (!strand_.running_in_this_thread())
-    {
-        post(strand_, [this, id] { deletePeer(id); });
-        return;
-    }
-
-    slots_.deletePeer(id, true);
+    // Always a posted task, even when already on the strand: the caller is the
+    // peer's destructor, which can run inside a slot handler on this strand,
+    // and the slots must not change while they are being iterated. Peer ids are
+    // never reused, so the entry is harmless until the task runs.
+    post(strand_, [this, id] { slots_.deletePeer(id, true); });
 }
 
 void

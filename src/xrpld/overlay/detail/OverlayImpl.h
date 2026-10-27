@@ -435,7 +435,8 @@ public:
     /**
      * Called when the peer is deleted. If the peer was selected to be the
      * source of messages from the validator then squelched peers have to be
-     * unsquelched.
+     * unsquelched. The removal runs as a task posted to the strand, never
+     * inline, so it cannot run inside a slot handler.
      * @param id Peer's id
      */
     void

@@ -31,6 +31,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace xrpl::reduce_relay {
@@ -136,7 +137,11 @@ private:
      * considered peers, and call squelch handler for each peer, which is not
      * selected and not already in Squelched state. Set the state for those
      * peers to Squelched and reset the count of all peers. Set slot's state to
-     * Selected. Message count is not updated when the slot is in Selected
+     * Selected. The squelch handler is called after the slot reached the
+     * Selected state and the iteration over the peers is done, so a handler
+     * that removes peers from the slot runs against a settled map. A peer is
+     * notified only while the slot is still Selected and the peer is still
+     * Squelched. Message count is not updated when the slot is in Selected
      * state.
      * @param validator Public key of the source validator
      * @param id Peer id which received the message
@@ -212,7 +217,9 @@ private:
      * Check if peers stopped relaying messages. If a peer is
      * selected peer then call unsquelch handler for all
      * currently squelched peers and switch the slot to
-     * Counting state.
+     * Counting state. The idle peers are collected first and
+     * handled after the iteration over the peers, so a handler
+     * that removes peers from the slot runs against a settled map.
      * @param validator Public key of the source validator
      */
     void
@@ -278,20 +285,22 @@ Slot<ClockType>::deleteIdlePeer(PublicKey const& validator)
 {
     using namespace std::chrono;
     auto const now = ClockType::now();
-    for (auto it = peers_.begin(); it != peers_.end();)
+    // Collected first: deletePeer() may call the unsquelch handler, which may
+    // remove peers from peers_. That must not happen during the iteration.
+    std::vector<ID> idle;
+    for (auto const& [id, peer] : peers_)
     {
-        auto const& peer = it->second;
-        auto const id = it->first;
-        ++it;
         if (now - peer.lastMessage > kIdled)
         {
             JLOG(journal_.trace())
                 << "deleteIdlePeer: " << Slice(validator) << " " << id << " idled "
                 << duration_cast<seconds>(now - peer.lastMessage).count() << " selected "
                 << (peer.state == PeerState::Selected);
-            deletePeer(validator, id, false);
+            idle.push_back(id);
         }
     }
+    for (auto const id : idle)
+        deletePeer(validator, id, false);
 }
 
 template <typename ClockType>
@@ -401,6 +410,9 @@ Slot<ClockType>::update(
         // squelch peers which are not selected and
         // not already squelched
         std::stringstream str;
+        // Squelched after the loop: the handler may remove peers from peers_.
+        // That must not happen during the iteration.
+        std::vector<std::pair<ID, std::uint32_t>> toSquelch;
         for (auto& [k, v] : peers_)
         {
             v.count = 0;
@@ -417,7 +429,7 @@ Slot<ClockType>::update(
                 std::chrono::seconds const duration =
                     getSquelchDuration(peers_.size() - maxSelectedPeers_);
                 v.expire = now + duration;
-                handler_.squelch(validator, k, duration.count());
+                toSquelch.emplace_back(k, duration.count());
             }
         }
         JLOG(journal_.trace()) << "update: squelching " << Slice(validator) << " " << id << " "
@@ -425,6 +437,16 @@ Slot<ClockType>::update(
         considered_.clear();
         reachedThreshold_ = 0;
         state_ = SlotState::Selected;
+        for (auto const& [k, duration] : toSquelch)
+        {
+            // A handler may have reset the slot or removed the peer.
+            if (state_ != SlotState::Selected)
+                break;
+            if (auto const it = peers_.find(k);
+                it == peers_.end() || it->second.state != PeerState::Squelched)
+                continue;
+            handler_.squelch(validator, k, duration);
+        }
     }
 }
 
