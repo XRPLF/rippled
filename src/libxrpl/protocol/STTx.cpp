@@ -78,6 +78,12 @@ STTx::STTx(SerialIter& sit) : STObject(sfTransaction)
 {
     int const length = sit.getBytesLeft();
 
+    // A transaction the parser admits must be one Ledger::rawTxInsert can
+    // VL-encode.
+    static_assert(
+        kTxMaxSizeBytes <= Serializer::kMaxValueOfLengthFor3ByteHeader,
+        "kTxMaxSizeBytes exceeds the ledger VL encoder limit");
+
     if ((length < kTxMinSizeBytes) || (length > kTxMaxSizeBytes))
         Throw<std::runtime_error>("Transaction length invalid");
 
