@@ -4,6 +4,7 @@
 #include <xrpld/app/main/Application.h>
 
 #include <xrpl/basics/Log.h>
+#include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/basics/mulDiv.h>
@@ -28,6 +29,7 @@
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TER.h>
+#include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/Units.h>
 #include <xrpl/protocol/XRPAmount.h>
@@ -826,11 +828,26 @@ TxQ::FeeMetrics::update(
     auto const txEnd = view.txs.end();
     auto const size = std::distance(txBegin, txEnd);
     feeLevels.reserve(size);
+
+    // Each applied inner transaction is sampled at its parent Batch's fee
+    // level. Ledger order is by ID, so inners are resolved after the loop.
+    HashMap<uint256, FeeLevel64> batchFeeLevels;
+    HashMap<uint256, std::size_t> parentBatches;
+
     std::for_each(txBegin, txEnd, [&](auto const& tx) {
+        if (tx.first->isFlag(tfInnerBatchTxn))
+        {
+            if (tx.second && tx.second->isFieldPresent(sfParentBatchID))
+                ++parentBatches[tx.second->getFieldH256(sfParentBatchID)];
+            return;
+        }
+
         auto const maybeFeeLevel = getFeeLevelPaid(view, *tx.first);
         if (maybeFeeLevel.has_value())
         {
             feeLevels.push_back(*maybeFeeLevel);
+            if (tx.first->getTxnType() == ttBATCH)
+                batchFeeLevels.emplace(tx.first->getTransactionID(), *maybeFeeLevel);
         }
         else
         {
@@ -840,6 +857,19 @@ TxQ::FeeMetrics::update(
                             << ": " << transToken(maybeFeeLevel.error());
         }
     });
+
+    std::ranges::for_each(parentBatches, [&](auto const& pair) {
+        if (auto const it = batchFeeLevels.find(pair.first); it != batchFeeLevels.end())
+        {
+            for (std::size_t i = 0; i < pair.second; ++i)
+                feeLevels.push_back(it->second);
+        }
+        else
+        {
+            UNREACHABLE("xrpl::TxQ::FeeMetrics::update : outer batch not found");  // LCOV_EXCL_LINE
+        }
+    });
+
     std::ranges::sort(feeLevels);
 
     JLOG((timeLeap ? j_.warn() : j_.debug()))

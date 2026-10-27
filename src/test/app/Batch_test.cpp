@@ -72,6 +72,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -4933,10 +4934,112 @@ class Batch_test : public beast::unit_test::Suite
                     Ter(tesSUCCESS));
             }
 
-            checkMetrics(*this, env, 0, std::nullopt, 3, 2);
+            checkMetrics(*this, env, 0, std::nullopt, 5, 2);
 
             env(noop(carol), Ter(terQUEUED));
-            checkMetrics(*this, env, 1, std::nullopt, 3, 2);
+            checkMetrics(*this, env, 1, std::nullopt, 5, 2);
+        }
+
+        // a tfOnlyOne batch still count declared number of inner txs (the open ledger can't know
+        // which ones will run) and preceding tec failures are also committed
+        {
+            Env env{
+                *this,
+                makeSmallQueueConfig({{Keys::kMinimumTxnInLedgerStandalone, "2"}}),
+                features,
+                nullptr,
+                beast::Severity::Error};
+
+            auto const alice = Account("alice");
+            auto const bob = Account("bob");
+            auto const carol = Account("carol");
+
+            // Fund across several ledgers so the TxQ metrics stay restricted.
+            env.fund(XRP(10000), noripple(alice, bob));
+            env.close(env.now() + 5s, 10000ms);
+            env.fund(XRP(10000), noripple(carol));
+            env.close(env.now() + 5s, 10000ms);
+
+            // Fill the ledger leaving room for 1 queued transaction
+            env(noop(alice));
+            env(noop(alice));
+            checkMetrics(*this, env, 0, std::nullopt, 2, 2);
+
+            auto const aliceSeq = env.seq(alice);
+            auto const bobSeq = env.seq(bob);
+            auto const batchFee = batch::calcBatchFee(env, 1, 2);
+
+            // Batch Successful
+            {
+                env(batch::outer(alice, aliceSeq, batchFee, tfOnlyOne),
+                    batch::Inner(pay(alice, bob, XRP(10)), aliceSeq + 1),
+                    batch::Inner(pay(bob, alice, XRP(5)), bobSeq),
+                    batch::Sig(bob),
+                    Ter(tesSUCCESS));
+            }
+
+            checkMetrics(*this, env, 0, std::nullopt, 5, 2);
+
+            env(noop(carol), Ter(terQUEUED));
+            checkMetrics(*this, env, 1, std::nullopt, 5, 2);
+        }
+
+        // applied inner batch transactions are sampled at the outer batch's
+        // fee level when computing the median fee level
+        {
+            Env env{*this, makeSmallQueueConfig(), features, nullptr, beast::Severity::Error};
+
+            auto const alice = Account("alice");
+            auto const bob = Account("bob");
+            env.fund(XRP(10000), noripple(alice, bob));
+            env.close();
+
+            env(noop(bob));
+            env(noop(bob));
+
+            // Pay 1000x the base fee: fee level 256 * 1000 = 256000.
+            auto const aliceSeq = env.seq(alice);
+            auto const batchFee = batch::calcBatchFee(env, 0, 4);
+            env(batch::outer(alice, aliceSeq, batchFee * 1000, tfAllOrNothing),
+                batch::Inner(pay(alice, bob, XRP(1)), aliceSeq + 1),
+                batch::Inner(pay(alice, bob, XRP(1)), aliceSeq + 2),
+                batch::Inner(pay(alice, bob, XRP(1)), aliceSeq + 3),
+                batch::Inner(pay(alice, bob, XRP(1)), aliceSeq + 4),
+                Ter(tesSUCCESS));
+            env.close();
+
+            // Samples: 256, 256 and 5 x 256000, so the median is 256000.
+            // If the inner transactions were sampled at their own fee level
+            // of 0, the median would fall to the 128000 minimum.
+            auto const metrics = env.app().getTxQ().getMetrics(*env.current());
+            BEAST_EXPECT(metrics.medFeeLevel == FeeLevel64{256000});
+        }
+
+        // inner batch transactions are counted in the open ledger even if
+        // they are not applied when the ledger closes
+        {
+            Env env{*this, makeSmallQueueConfig(), features, nullptr, beast::Severity::Error};
+
+            auto const alice = Account("alice");
+            auto const bob = Account("bob");
+            env.fund(XRP(10000), noripple(alice, bob));
+            env.close();
+
+            // The second inner payment is unfunded, so with tfAllOrNothing
+            // no inner transaction is applied when the ledger closes.
+            auto const aliceSeq = env.seq(alice);
+            auto const batchFee = batch::calcBatchFee(env, 0, 2);
+            env(batch::outer(alice, aliceSeq, batchFee, tfAllOrNothing),
+                batch::Inner(pay(alice, bob, XRP(1)), aliceSeq + 1),
+                batch::Inner(pay(alice, bob, XRP(100000)), aliceSeq + 2),
+                Ter(tesSUCCESS));
+
+            BEAST_EXPECT(env.app().getTxQ().getMetrics(*env.current()).txInLedger == 3);
+
+            env.close();
+
+            auto const closed = env.closed();
+            BEAST_EXPECT(std::distance(closed->txs.begin(), closed->txs.end()) == 1);
         }
 
         // A Batch is never queued, so it also cannot sit behind the account's
