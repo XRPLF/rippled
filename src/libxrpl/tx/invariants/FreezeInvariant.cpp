@@ -11,6 +11,7 @@
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STTx.h>
@@ -42,13 +43,13 @@ TransfersNotFrozen::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRe
         return;
     }
 
-    auto const balanceChange = calculateBalanceChange(before, after, isDelete);
-    if (balanceChange.signum() == 0)
+    auto const balances = calculateEffectiveBalances(before, after, isDelete);
+    if ((balances.after - balances.before).signum() == 0)
     {
         return;
     }
 
-    recordBalanceChanges(after, balanceChange);
+    recordBalanceChanges(after, balances);
 }
 
 bool
@@ -77,6 +78,7 @@ TransfersNotFrozen::finalize(
      */
     [[maybe_unused]] bool const enforce = view.rules().enabled(featureDeepFreeze);
     bool const fixOverrideFreeze = view.rules().enabled(fixCleanup3_4_0);
+    bool const fixIssuerGrouping = view.rules().enabled(fixCleanup3_5_0);
 
     /*
      * XLS-0066: a broker must be able to default an already-late loan
@@ -109,7 +111,14 @@ TransfersNotFrozen::finalize(
         }
 
         return validateIssuerChanges(
-            issuerSle, changes, tx, j, enforce, fixOverrideFreeze, loanDefaultAccounts);
+            issuerSle,
+            changes,
+            tx,
+            j,
+            enforce,
+            fixOverrideFreeze,
+            fixIssuerGrouping,
+            loanDefaultAccounts);
     });
 }
 
@@ -138,8 +147,11 @@ TransfersNotFrozen::isValidEntry(SLE::ConstRef before, SLE::ConstRef after)
     return after->getType() == ltRIPPLE_STATE && (!before || before->getType() == ltRIPPLE_STATE);
 }
 
-STAmount
-TransfersNotFrozen::calculateBalanceChange(SLE::ConstRef before, SLE::ConstRef after, bool isDelete)
+TransfersNotFrozen::EffectiveBalances
+TransfersNotFrozen::calculateEffectiveBalances(
+    SLE::ConstRef before,
+    SLE::ConstRef after,
+    bool isDelete)
 {
     auto const getBalance = [](auto const& line, auto const& other, bool zero) {
         STAmount const amt = line ? line->at(sfBalance) : other->at(sfBalance).zeroed();
@@ -160,17 +172,18 @@ TransfersNotFrozen::calculateBalanceChange(SLE::ConstRef before, SLE::ConstRef a
      */
     auto const balanceAfter = getBalance(after, before, isDelete);
 
-    return balanceAfter - balanceBefore;
+    return {.before = balanceBefore, .after = balanceAfter};
 }
 
 void
-TransfersNotFrozen::recordBalance(Issue const& issue, BalanceChange change)
+TransfersNotFrozen::recordBalance(Issue const& issue, BalanceChange change, bool isIssuerLeg)
 {
     XRPL_ASSERT(
         change.balanceChangeSign,
         "xrpl::TransfersNotFrozen::recordBalance : valid trustline "
         "balance sign.");
     auto& changes = balanceChanges_[issue];
+    changes.hasIssuerLeg = changes.hasIssuerLeg || isIssuerLeg;
     if (change.balanceChangeSign < 0)
     {
         changes.senders.emplace_back(std::move(change));
@@ -182,20 +195,46 @@ TransfersNotFrozen::recordBalance(Issue const& issue, BalanceChange change)
 }
 
 void
-TransfersNotFrozen::recordBalanceChanges(SLE::ConstRef after, STAmount const& balanceChange)
+TransfersNotFrozen::recordBalanceChanges(SLE::ConstRef after, EffectiveBalances const& balances)
 {
-    auto const balanceChangeSign = balanceChange.signum();
+    auto const balanceChangeSign = (balances.after - balances.before).signum();
     auto const currency = after->at(sfBalance).get<Issue>().currency;
+
+    /* Every modified trust line is recorded under both endpoints. Each record
+     * is tagged with whether that endpoint acts as an issuer on the line,
+     * i.e. its own balance was strictly negative (owing tokens to the
+     * counterparty) before or after the change. validateIssuerChanges skips
+     * a group with no issuer leg, since the freeze flags of an account that
+     * only holds tokens don't restrict moving them. A group with at least
+     * one issuer leg keeps all of its lines, including those where the
+     * account is only a holder, so a transfer rippling through an issuer
+     * (e.g. A redeems to G while G pays B out of its holding with B) is still
+     * seen as two-sided under G.
+     *
+     * Trust-line balance is stored from the Low account's perspective:
+     *   balance > 0  <=>  High owes Low  (Low is holder, High is issuer)
+     *   balance < 0  <=>  Low owes High  (Low is issuer, High is holder)
+     *   balance == 0 <=>  neither endpoint is currently an issuer
+     * The High account's perspective balance is the negation, so:
+     *   Low  ever an issuer  iff  min(before, after) <  0  (from Low)
+     *   High ever an issuer  iff  max(before, after) >  0  (from Low)
+     */
+    int const beforeSign = balances.before.signum();
+    int const afterSign = balances.after.signum();
+    bool const lowIsIssuer = beforeSign < 0 || afterSign < 0;
+    bool const highIsIssuer = beforeSign > 0 || afterSign > 0;
 
     // Change from low account's perspective, which is trust line default
     recordBalance(
         {currency, after->at(sfHighLimit).getIssuer()},
-        {.line = after, .balanceChangeSign = balanceChangeSign});
+        {.line = after, .balanceChangeSign = balanceChangeSign},
+        highIsIssuer);
 
     // Change from high account's perspective, which reverses the sign.
     recordBalance(
         {currency, after->at(sfLowLimit).getIssuer()},
-        {.line = after, .balanceChangeSign = -balanceChangeSign});
+        {.line = after, .balanceChangeSign = -balanceChangeSign},
+        lowIsIssuer);
 }
 
 SLE::const_pointer
@@ -217,11 +256,20 @@ TransfersNotFrozen::validateIssuerChanges(
     beast::Journal const& j,
     bool enforce,
     bool fixOverrideFreeze,
+    bool fixIssuerGrouping,
     std::optional<LoanDefaultFreezeExemptAccounts> const& loanDefaultAccounts)
 {
     if (!issuer)
     {
         return false;
+    }
+
+    // An account that is only a holder on every line in its group issues
+    // nothing here, so its own freeze flags don't restrict these movements
+    // (see recordBalanceChanges).
+    if (fixIssuerGrouping && !changes.hasIssuerLeg)
+    {
+        return true;
     }
 
     bool const globalFreeze = issuer->isFlag(lsfGlobalFreeze);
@@ -251,6 +299,7 @@ TransfersNotFrozen::validateIssuerChanges(
                     enforce,
                     globalFreeze,
                     fixOverrideFreeze,
+                    fixIssuerGrouping,
                     loanDefaultAccounts))
             {
                 return false;
@@ -269,11 +318,21 @@ TransfersNotFrozen::validateFrozenState(
     bool enforce,
     bool globalFreeze,
     bool fixOverrideFreeze,
+    bool fixIssuerGrouping,
     std::optional<LoanDefaultFreezeExemptAccounts> const& loanDefaultAccounts)
 {
     bool const freeze =
         change.balanceChangeSign < 0 && change.line->isFlag(high ? lsfLowFreeze : lsfHighFreeze);
-    bool const deepFreeze = change.line->isFlag(high ? lsfLowDeepFreeze : lsfHighDeepFreeze);
+    /* Deep freeze is bilateral in the engine: `isDeepFrozen` (and the
+     * `getLineIfUsable` gate driving `accountHolds`/`accountFunds`) treats a
+     * line as deep-frozen when EITHER `lsfLowDeepFreeze` or `lsfHighDeepFreeze`
+     * is set, and `OfferStream`'s deep-freeze filter mirrors that. Groups
+     * with no issuer leg are skipped, so both bits are checked here to cover
+     * a movement on a line its holder has deep frozen.
+     */
+    bool const deepFreeze = fixIssuerGrouping
+        ? (change.line->isFlag(lsfLowDeepFreeze) || change.line->isFlag(lsfHighDeepFreeze))
+        : change.line->isFlag(high ? lsfLowDeepFreeze : lsfHighDeepFreeze);
     bool const frozen = globalFreeze || deepFreeze || freeze;
 
     if (!frozen)
