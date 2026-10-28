@@ -42,6 +42,16 @@ private:
     ItemsT items_;
     XRPAmount dropsDestroyed_{0};
 
+    // Memo of contiguous runs of erased base keys, so succ() stays linear
+    // instead of quadratic when a single transaction walks a directory it is
+    // deleting from (e.g. a payment consuming a deep order book).
+    // erasedRuns_[a] = b means every key of `base` in (a, b] is erased in
+    // items_. Facts depend only on the immutable base and on erasures, so they
+    // stay valid until an erased key is re-inserted (insert() clears the memo).
+    // Like items_, it is touched only by the single thread applying the
+    // transaction that owns this table, so it needs no synchronization.
+    mutable std::map<key_type, key_type> erasedRuns_;
+
 public:
     ApplyStateTable() = default;
     ApplyStateTable(ApplyStateTable&&) = default;
