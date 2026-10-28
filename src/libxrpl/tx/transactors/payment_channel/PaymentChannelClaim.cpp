@@ -61,6 +61,10 @@ PaymentChannelClaim::preflight(PreflightContext const& ctx)
             return temMALFORMED;
     }
 
+    if (ctx.rules.enabled(fixCleanup3_5_0) && ctx.tx.isFieldPresent(sfPublicKey) &&
+        !ctx.tx.isFieldPresent(sfSignature))
+        return temMALFORMED;
+
     if (auto const sig = ctx.tx[~sfSignature])
     {
         if (!(ctx.tx[~sfPublicKey] && bal))
