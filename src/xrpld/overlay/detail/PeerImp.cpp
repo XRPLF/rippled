@@ -17,6 +17,7 @@
 #include <xrpld/overlay/detail/OverlayImpl.h>
 #include <xrpld/overlay/detail/ProtocolMessage.h>
 #include <xrpld/overlay/detail/ProtocolVersion.h>
+#include <xrpld/overlay/detail/SignerNodeID.h>
 #include <xrpld/overlay/detail/TrafficCount.h>
 #include <xrpld/overlay/detail/Tuning.h>
 
@@ -2028,7 +2029,9 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
     // suppression for 30 seconds to avoid doing a relatively expensive lookup
     // every time a spam packet is received
     PublicKey const publicKey{makeSlice(set.nodepubkey())};
-    auto const isTrusted = app_.getValidators().trusted(publicKey);
+    // The signer's master key if the signer is trusted, unset otherwise.
+    auto const trustedMaster = app_.getValidators().getTrustedKey(publicKey);
+    bool const isTrusted = trustedMaster.has_value();
 
     // If the operator has specified that untrusted proposals be dropped then
     // this happens here I.e. before further wasting CPU verifying the signature
@@ -2095,7 +2098,9 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
             proposeHash,
             closeTime,
             app_.getTimeKeeper().closeTime(),
-            calcNodeID(app_.getValidatorManifests().getMasterKey(publicKey))});
+            signerNodeID(publicKey, trustedMaster, [this](PublicKey const& pk) {
+                return app_.getValidatorManifests().getMasterKey(pk);
+            })});
 
     std::weak_ptr<PeerImp> const weak = shared_from_this();
     app_.getJobQueue().addJob(
@@ -2579,14 +2584,20 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
         auto const closeTime = app_.getTimeKeeper().closeTime();
 
         std::shared_ptr<STValidation> val;
+        // Set by the node id lookup: the signer's master key if the signer is
+        // trusted, unset otherwise.
+        std::optional<PublicKey> trustedMaster;
         {
             SerialIter sit(makeSlice(m->validation()));
             try
             {
                 val = std::make_shared<STValidation>(
                     std::ref(sit),
-                    [this](PublicKey const& pk) {
-                        return calcNodeID(app_.getValidatorManifests().getMasterKey(pk));
+                    [this, &trustedMaster](PublicKey const& pk) {
+                        trustedMaster = app_.getValidators().getTrustedKey(pk);
+                        return signerNodeID(pk, trustedMaster, [this](PublicKey const& key) {
+                            return app_.getValidatorManifests().getMasterKey(key);
+                        });
                     },
                     STValidation::DeserializeOptions{
                         .checkSignature = false,
@@ -2616,7 +2627,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
         // RH TODO: when isTrusted = false we should probably also cache a key
         // suppression for 30 seconds to avoid doing a relatively expensive
         // lookup every time a spam packet is received
-        auto const isTrusted = app_.getValidators().trusted(val->getSignerPublic());
+        bool const isTrusted = trustedMaster.has_value();
 
         // If the operator has specified that untrusted validations be
         // dropped then this happens here I.e. before further wasting CPU

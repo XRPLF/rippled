@@ -636,6 +636,10 @@ public:
     onMessage(std::shared_ptr<protocol::TMGetLedger> const& m);
     void
     onMessage(std::shared_ptr<protocol::TMLedgerData> const& m);
+    /**
+     * Handle a consensus proposal.
+     * @param m protocol message with the proposal
+     */
     void
     onMessage(std::shared_ptr<protocol::TMProposeSet> const& m);
     void
@@ -644,6 +648,10 @@ public:
     onMessage(std::shared_ptr<protocol::TMHaveTransactionSet> const& m);
     void
     onMessage(std::shared_ptr<protocol::TMValidatorListCollection> const& m);
+    /**
+     * Handle a validation.
+     * @param m protocol message with the serialized validation
+     */
     void
     onMessage(std::shared_ptr<protocol::TMValidation> const& m);
     void
