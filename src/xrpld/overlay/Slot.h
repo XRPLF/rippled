@@ -774,7 +774,40 @@ private:
     bool
     addPeerMessage(UInt256 const& key, ID id);
 
+    /**
+     * Fails an assertion if a Slots entry point is entered while another one
+     * is still running. Slots is not re-entrant: the squelch handler is called
+     * from inside loops over slots_ and over a Slot's peers_, so a handler
+     * that calls back into Slots would modify a container while it is being
+     * iterated. The guard turns that into an assertion rather than undefined
+     * behaviour. Slots runs on one strand, so a plain bool is enough.
+     */
+    class ReentrancyGuard final
+    {
+    public:
+        explicit ReentrancyGuard(bool& active) : active_(active)
+        {
+            XRPL_ASSERT(
+                !active_.get(),
+                "xrpl::reduce_relay::Slots::ReentrancyGuard : Slots is not re-entered");
+            active_.get() = true;
+        }
+
+        ~ReentrancyGuard()
+        {
+            active_.get() = false;
+        }
+
+        ReentrancyGuard(ReentrancyGuard const&) = delete;
+        ReentrancyGuard&
+        operator=(ReentrancyGuard const&) = delete;
+
+    private:
+        std::reference_wrapper<bool> active_;
+    };
+
     std::atomic_bool reduceRelayReady_{false};
+    bool active_{false};
 
     HashMap<PublicKey, Slot<ClockType>> slots_;
     SquelchHandler const& handler_;  // squelch/unsquelch handler
@@ -831,6 +864,8 @@ Slots<ClockType>::updateSlotAndSquelch(
     protocol::MessageType type,
     Slot<ClockType>::IgnoredSquelchCallback callback)
 {
+    ReentrancyGuard const guard{active_};
+
     if (!addPeerMessage(key, id))
         return;
 
@@ -857,6 +892,8 @@ template <typename ClockType>
 void
 Slots<ClockType>::deletePeer(ID id, bool erase)
 {
+    ReentrancyGuard const guard{active_};
+
     for (auto& [validator, slot] : slots_)
         slot.deletePeer(validator, id, erase);
 }
@@ -865,6 +902,8 @@ template <typename ClockType>
 void
 Slots<ClockType>::deleteIdlePeers()
 {
+    ReentrancyGuard const guard{active_};
+
     auto const now = ClockType::now();
 
     for (auto it = slots_.begin(); it != slots_.end();)

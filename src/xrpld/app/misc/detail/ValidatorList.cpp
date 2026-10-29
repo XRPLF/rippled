@@ -1812,171 +1812,200 @@ ValidatorList::updateTrusted(
     if (timeKeeper_.now() > closeTime + 30s)
         closeTime = timeKeeper_.now();
 
-    std::scoped_lock const lock{mutex_};
-
-    // Rotate pending and remove expired published lists
-    bool good = true;
-    // localPublisherList is not processed here. This is because the
-    // Validators specified in the local config file do not expire nor do
-    // they have a "remaining" section of PublisherList.
-    for (auto& [pubKey, collection] : publisherLists_)
+    // Rotated lists are broadcast after mutex_ is released, because
+    // broadcastBlobs locks the overlay to enumerate peers, and no other
+    // subsystem's lock may be acquired while mutex_ is held.
+    struct DeferredBroadcast
     {
-        {
-            auto& remaining = collection.remaining;
-            auto const firstIter = remaining.begin();
-            auto iter = firstIter;
-            if (iter != remaining.end() && iter->second.validFrom <= closeTime)
-            {
-                // Find the LAST candidate that is ready to go live.
-                for (auto next = std::next(iter);
-                     next != remaining.end() && next->second.validFrom <= closeTime;
-                     ++iter, ++next)
-                {
-                    XRPL_ASSERT(
-                        std::next(iter) == next,
-                        "xrpl::ValidatorList::updateTrusted : sequential "
-                        "remaining");
-                }
-                XRPL_ASSERT(
-                    iter != remaining.end(),
-                    "xrpl::ValidatorList::updateTrusted : non-end of "
-                    "remaining");
-
-                // Rotate the pending list in to current
-                auto const sequence = iter->first;
-                auto& candidate = iter->second;
-                auto& current = collection.current;
-                XRPL_ASSERT(
-                    candidate.validFrom <= closeTime,
-                    "xrpl::ValidatorList::updateTrusted : maximum time");
-
-                auto const oldList = current.list;
-                current = std::move(candidate);
-                if (collection.status != PublisherStatus::Available)
-                    collection.status = PublisherStatus::Available;
-                XRPL_ASSERT(
-                    current.sequence == sequence,
-                    "xrpl::ValidatorList::updateTrusted : sequence match");
-                // If the list is expired, remove the validators so they don't
-                // get processed in. The expiration check below will do the rest
-                // of the work
-                if (current.validUntil <= closeTime)
-                    current.list.clear();
-
-                updatePublisherList(pubKey, current, oldList, lock);
-
-                // Only broadcast the current, which will consequently only
-                // send to peers that don't understand v2, or which are
-                // unknown (unlikely). Those that do understand v2 should
-                // already have this list and are in the process of
-                // switching themselves.
-                broadcastBlobs(pubKey, collection, sequence, current.hash, overlay, hashRouter, j_);
-
-                // Erase any candidates that we skipped over, plus this one
-                remaining.erase(firstIter, std::next(iter));
-            }
-        }
-        // Remove if expired
-        // ValidatorLists specified in the local config file never expire.
-        // Hence, the below steps are not relevant for localPublisherList
-        if (collection.status == PublisherStatus::Available &&
-            collection.current.validUntil <= closeTime)
-        {
-            removePublisherList(lock, pubKey, PublisherStatus::Expired);
-            ops.setUNLBlocked();
-        }
-        if (collection.status != PublisherStatus::Available)
-            good = false;
-    }
-    if (good)
-        ops.clearUNLBlocked();
+        PublicKey publisherKey;
+        PublisherListCollection lists;
+        std::size_t maxSequence;
+        UInt256 hash;
+    };
+    std::vector<DeferredBroadcast> broadcasts;
 
     TrustChanges trustChanges;
 
-    auto it = trustedMasterKeys_.cbegin();
-    while (it != trustedMasterKeys_.cend())
     {
-        auto const kit = keyListings_.find(*it);
-        if (kit == keyListings_.end() ||     //
-            kit->second < listThreshold_ ||  //
-            validatorManifests_.revoked(*it))
+        std::scoped_lock const lock{mutex_};
+
+        // Rotate pending and remove expired published lists
+        bool good = true;
+        // localPublisherList is not processed here. This is because the
+        // Validators specified in the local config file do not expire nor do
+        // they have a "remaining" section of PublisherList.
+        for (auto& [pubKey, collection] : publisherLists_)
         {
-            trustChanges.removed.insert(calcNodeID(*it));
-            it = trustedMasterKeys_.erase(it);
+            {
+                auto& remaining = collection.remaining;
+                auto const firstIter = remaining.begin();
+                auto iter = firstIter;
+                if (iter != remaining.end() && iter->second.validFrom <= closeTime)
+                {
+                    // Find the LAST candidate that is ready to go live.
+                    for (auto next = std::next(iter);
+                         next != remaining.end() && next->second.validFrom <= closeTime;
+                         ++iter, ++next)
+                    {
+                        XRPL_ASSERT(
+                            std::next(iter) == next,
+                            "xrpl::ValidatorList::updateTrusted : sequential "
+                            "remaining");
+                    }
+                    XRPL_ASSERT(
+                        iter != remaining.end(),
+                        "xrpl::ValidatorList::updateTrusted : non-end of "
+                        "remaining");
+
+                    // Rotate the pending list in to current
+                    auto const sequence = iter->first;
+                    auto& candidate = iter->second;
+                    auto& current = collection.current;
+                    XRPL_ASSERT(
+                        candidate.validFrom <= closeTime,
+                        "xrpl::ValidatorList::updateTrusted : maximum time");
+
+                    auto const oldList = current.list;
+                    current = std::move(candidate);
+                    if (collection.status != PublisherStatus::Available)
+                        collection.status = PublisherStatus::Available;
+                    XRPL_ASSERT(
+                        current.sequence == sequence,
+                        "xrpl::ValidatorList::updateTrusted : sequence match");
+                    // If the list is expired, remove the validators so they
+                    // don't get processed in. The expiration check below will
+                    // do the rest of the work
+                    if (current.validUntil <= closeTime)
+                        current.list.clear();
+
+                    updatePublisherList(pubKey, current, oldList, lock);
+
+                    // Erase any candidates that we skipped over, plus this one
+                    remaining.erase(firstIter, std::next(iter));
+
+                    // Only broadcast the current, which will consequently only
+                    // send to peers that don't understand v2, or which are
+                    // unknown (unlikely). Those that do understand v2 should
+                    // already have this list and are in the process of
+                    // switching themselves. Snapshot what the broadcast needs,
+                    // since it happens after mutex_ is released.
+                    broadcasts.push_back({
+                        .publisherKey = pubKey,
+                        .lists = collection,
+                        .maxSequence = sequence,
+                        .hash = current.hash,
+                    });
+                }
+            }
+            // Remove if expired
+            // ValidatorLists specified in the local config file never expire.
+            // Hence, the below steps are not relevant for localPublisherList
+            if (collection.status == PublisherStatus::Available &&
+                collection.current.validUntil <= closeTime)
+            {
+                removePublisherList(lock, pubKey, PublisherStatus::Expired);
+                ops.setUNLBlocked();
+            }
+            if (collection.status != PublisherStatus::Available)
+                good = false;
         }
-        else
+        if (good)
+            ops.clearUNLBlocked();
+
+        auto it = trustedMasterKeys_.cbegin();
+        while (it != trustedMasterKeys_.cend())
         {
-            XRPL_ASSERT(
-                kit->second >= listThreshold_,
-                "xrpl::ValidatorList::updateTrusted : count meets threshold");
-            ++it;
+            auto const kit = keyListings_.find(*it);
+            if (kit == keyListings_.end() ||     //
+                kit->second < listThreshold_ ||  //
+                validatorManifests_.revoked(*it))
+            {
+                trustChanges.removed.insert(calcNodeID(*it));
+                it = trustedMasterKeys_.erase(it);
+            }
+            else
+            {
+                XRPL_ASSERT(
+                    kit->second >= listThreshold_,
+                    "xrpl::ValidatorList::updateTrusted : count meets threshold");
+                ++it;
+            }
+        }
+
+        for (auto const& val : keyListings_)
+        {
+            if (val.second >= listThreshold_ && !validatorManifests_.revoked(val.first) &&
+                trustedMasterKeys_.emplace(val.first).second)
+                trustChanges.added.insert(calcNodeID(val.first));
+        }
+
+        // If there were any changes, we need to update the ephemeral signing
+        // keys:
+        if (!trustChanges.added.empty() || !trustChanges.removed.empty())
+        {
+            trustedSigningKeys_.clear();
+
+            // trustedMasterKeys_ contain non-revoked manifests only. Hence the
+            // manifests must contain a valid signingKey
+            for (auto const& masterKey : trustedMasterKeys_)
+            {
+                std::optional<PublicKey> const signingKey =
+                    validatorManifests_.getSigningKey(masterKey);
+                XRPL_ASSERT(signingKey, "xrpl::ValidatorList::updateTrusted : found signing key");
+                trustedSigningKeys_.insert(
+                    *signingKey);  // NOLINT(bugprone-unchecked-optional-access) assert above
+            }
+        }
+
+        JLOG(j_.debug()) << trustedMasterKeys_.size() << " of " << keyListings_.size()
+                         << " listed validators eligible for inclusion in the trusted set";
+
+        auto const unlSize = trustedMasterKeys_.size();
+        auto effectiveUnlSize = unlSize;
+        auto seenSize = seenValidators.size();
+        if (!negativeUNL_.empty())
+        {
+            effectiveUnlSize -= std::ranges::count_if(
+                trustedMasterKeys_,
+                [this](PublicKey const& masterKey) { return negativeUNL_.contains(masterKey); });
+            HashSet<NodeID> negUnlNodeIDs;
+            for (auto const& masterKey : negativeUNL_)
+            {
+                negUnlNodeIDs.emplace(calcNodeID(masterKey));
+            }
+            seenSize -= std::ranges::count_if(seenValidators, [&negUnlNodeIDs](NodeID const& nid) {
+                return negUnlNodeIDs.contains(nid);
+            });
+        }
+        quorum_ = calculateQuorum(unlSize, effectiveUnlSize, seenSize);
+
+        JLOG(j_.debug()) << "Using quorum of " << quorum_ << " for new set of " << unlSize
+                         << " trusted validators (" << trustChanges.added.size() << " added, "
+                         << trustChanges.removed.size() << " removed)";
+
+        if (unlSize < quorum_)
+        {
+            JLOG(j_.warn()) << "New quorum of " << quorum_
+                            << " exceeds the number of trusted validators (" << unlSize << ")";
+        }
+
+        if ((!publisherLists_.empty() || !localPublisherList_.list.empty()) && unlSize == 0)
+        {
+            // No validators. Lock down.
+            ops.setUNLBlocked();
         }
     }
 
-    for (auto const& val : keyListings_)
+    for (auto const& broadcast : broadcasts)
     {
-        if (val.second >= listThreshold_ && !validatorManifests_.revoked(val.first) &&
-            trustedMasterKeys_.emplace(val.first).second)
-            trustChanges.added.insert(calcNodeID(val.first));
-    }
-
-    // If there were any changes, we need to update the ephemeral signing
-    // keys:
-    if (!trustChanges.added.empty() || !trustChanges.removed.empty())
-    {
-        trustedSigningKeys_.clear();
-
-        // trustedMasterKeys_ contain non-revoked manifests only. Hence the
-        // manifests must contain a valid signingKey
-        for (auto const& k : trustedMasterKeys_)
-        {
-            std::optional<PublicKey> const signingKey = validatorManifests_.getSigningKey(k);
-            XRPL_ASSERT(signingKey, "xrpl::ValidatorList::updateTrusted : found signing key");
-            trustedSigningKeys_.insert(
-                *signingKey);  // NOLINT(bugprone-unchecked-optional-access) assert above
-        }
-    }
-
-    JLOG(j_.debug()) << trustedMasterKeys_.size() << "  of " << keyListings_.size()
-                     << " listed validators eligible for inclusion in the trusted set";
-
-    auto const unlSize = trustedMasterKeys_.size();
-    auto effectiveUnlSize = unlSize;
-    auto seenSize = seenValidators.size();
-    if (!negativeUNL_.empty())
-    {
-        for (auto const& k : trustedMasterKeys_)
-        {
-            if (negativeUNL_.contains(k))
-                --effectiveUnlSize;
-        }
-        HashSet<NodeID> negUnlNodeIDs;
-        for (auto const& k : negativeUNL_)
-        {
-            negUnlNodeIDs.emplace(calcNodeID(k));
-        }
-        for (auto const& nid : seenValidators)
-        {
-            if (negUnlNodeIDs.contains(nid))
-                --seenSize;
-        }
-    }
-    quorum_ = calculateQuorum(unlSize, effectiveUnlSize, seenSize);
-
-    JLOG(j_.debug()) << "Using quorum of " << quorum_ << " for new set of " << unlSize
-                     << " trusted validators (" << trustChanges.added.size() << " added, "
-                     << trustChanges.removed.size() << " removed)";
-
-    if (unlSize < quorum_)
-    {
-        JLOG(j_.warn()) << "New quorum of " << quorum_
-                        << " exceeds the number of trusted validators (" << unlSize << ")";
-    }
-
-    if ((!publisherLists_.empty() || !localPublisherList_.list.empty()) && unlSize == 0)
-    {
-        // No validators. Lock down.
-        ops.setUNLBlocked();
+        broadcastBlobs(
+            broadcast.publisherKey,
+            broadcast.lists,
+            broadcast.maxSequence,
+            broadcast.hash,
+            overlay,
+            hashRouter,
+            j_);
     }
 
     return trustChanges;

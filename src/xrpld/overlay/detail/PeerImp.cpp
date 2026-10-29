@@ -75,6 +75,7 @@
 #include <boost/asio/completion_condition.hpp>
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/error.hpp>
+#include <boost/asio/post.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/asio/write.hpp>
 #include <boost/beast/core/multi_buffer.hpp>
@@ -207,7 +208,13 @@ stringIsUInt256Sized(std::string const& pBuffStr)
 void
 PeerImp::run()
 {
-    dispatch(strand_, [self = shared_from_this()] {
+    // Unlike other functions in this file, we must use `post` instead of `dispatch` here. Every
+    // caller of run() holds OverlayImpl::mutex_, and `dispatch` may execute the handler inline on
+    // the calling thread while that mutex is still held. If the handler then calls a function that
+    // acquires another lock A, while a different thread holds A and waits for OverlayImpl::mutex_,
+    // we deadlock. `post` prevents execution inline on the caller's lock-holding stack; another
+    // worker may still start the handler before the caller releases the mutex.
+    post(strand_, [self = shared_from_this()] {
         auto const parseLedgerHash = [](std::string_view value) -> std::optional<UInt256> {
             if (UInt256 ret; ret.parseHex(value))
                 return ret;
