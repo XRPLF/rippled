@@ -614,6 +614,13 @@ Config::loadFromString(std::string const& fileContents)
     if (getSingleSection(secConfig, Sections::kElbSupport, strTemp, j_))
         elbSupport = beast::lexicalCastThrow<bool>(strTemp);
 
+    if (getSingleSection(secConfig, Sections::kLocalLoadFeeUpdates, strTemp, j_) &&
+        !beast::lexicalCastChecked(localLoadFeeUpdatesEnabled, strTemp))
+    {
+        Throw<std::runtime_error>(std::format(
+            "Invalid value in [{}]: must be 0, 1, true or false.", Sections::kLocalLoadFeeUpdates));
+    }
+
     getSingleSection(secConfig, Sections::kSslVerifyFile, sslVerifyFile, j_);
     getSingleSection(secConfig, Sections::kSslVerifyDir, sslVerifyDir, j_);
 

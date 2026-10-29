@@ -3484,8 +3484,16 @@ NetworkOPsImp::reportFeeChange()
         registry_.get().getTxQ().getMetrics(*registry_.get().getOpenLedger().current()),
         registry_.get().getFeeTrack()};
 
+    // pubServer() writes lastFeeSummary_ under streamLock_. Read it under the
+    // same lock. f is built first. So this never holds streamLock_ while it
+    // takes the TxQ lock.
+    bool const changed = [&] {
+        std::scoped_lock const sl(streamLock_);
+        return f != lastFeeSummary_;
+    }();
+
     // only schedule the job if something has changed
-    if (f != lastFeeSummary_)
+    if (changed)
     {
         jobQueue_.addJob(JtClientFeeChange, "PubFee", [this] { pubServer(); });
     }

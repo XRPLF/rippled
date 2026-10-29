@@ -161,6 +161,15 @@ public:
     bool doImport = false;
     bool elbSupport = false;
 
+    /**
+     * Whether the LoadManager raises and lowers the local load fee once a
+     * second. Set by the [local_load_fee_updates] stanza, which takes 0, 1,
+     * true or false in any letter case. True when the stanza is absent. When
+     * false, the local fee stays normal. Then LoadFeeTrack::isLoadedLocal()
+     * stays false too.
+     */
+    bool localLoadFeeUpdatesEnabled = true;
+
     // Entries from [ips] config stanza
     std::vector<std::string> ips;
 
