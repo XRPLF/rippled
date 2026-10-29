@@ -285,6 +285,23 @@ private:
         testcase("Invalid LoanPay");
         using namespace jtx;
         using namespace loan;
+
+        // preflight: temINVALID, LoanID == zero. The simulate RPC estimates
+        // the fee before preflight runs, so calculateBaseFee must tolerate a
+        // zero LoanID instead of reading a zero key from the ledger.
+        {
+            Account const alice{"alice"};
+            Env env(*this);
+            env.fund(XRP(1'000), alice);
+            env.close();
+            json::Value params;
+            params[jss::tx_json] = pay(alice, beast::kZero, XRP(100).value());
+
+            auto const result = env.rpc("json", "simulate", to_string(params))[jss::result];
+
+            BEAST_EXPECT(result[jss::engine_result] == "temINVALID");
+        }
+
         Account const lender{"lender"};
         Account const issuer{"issuer"};
         Account const borrower{"borrower"};

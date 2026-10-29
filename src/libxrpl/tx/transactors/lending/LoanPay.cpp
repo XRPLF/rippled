@@ -154,6 +154,13 @@ LoanPay::calculateBaseFee(ReadView const& view, STTx const& tx)
     // being fully paid off.
     auto const amount = tx[sfAmount];
     auto const loanID = tx[sfLoanID];
+    if (loanID == beast::kZero)
+    {
+        // The fee can be estimated over RPC before preflight has run, and
+        // reading a zero key from the ledger is not allowed. Let preflight
+        // worry about the error for this.
+        return normalCost;
+    }
 
     auto const loanSle = view.read(keylet::loan(loanID));
     if (!loanSle)
