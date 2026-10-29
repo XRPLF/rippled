@@ -1558,6 +1558,10 @@ LedgerMaster::isNewPathRequest()
 bool
 LedgerMaster::newOrderBookDB()
 {
+    // The books were rebuilt, so requests already serviced at the current
+    // ledger must be recomputed.
+    app_.getPathRequestManager().forceUpdateAll();
+
     std::unique_lock ml(mutex_);
     pathLedger_.reset();
 
