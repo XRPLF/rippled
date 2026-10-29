@@ -25,6 +25,7 @@
 #include <xrpl/json/json_writer.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ApiVersion.h>
+#include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
@@ -274,11 +275,15 @@ checkPayment(
 
     if (!txJson.isMember(jss::Paths) && params.isMember(jss::build_path))
     {
+        if (!validAsset(amount.asset()))
+            return rpc::invalidFieldError("tx_json.Amount");
+
         STAmount sendMax;
 
         if (txJson.isMember(jss::SendMax))
         {
-            if (!amountFromJsonNoThrow(sendMax, txJson[jss::SendMax]))
+            if (!amountFromJsonNoThrow(sendMax, txJson[jss::SendMax]) ||
+                !validAsset(sendMax.asset()))
                 return rpc::invalidFieldError("tx_json.SendMax");
         }
         else
