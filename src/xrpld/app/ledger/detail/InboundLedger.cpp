@@ -111,9 +111,6 @@ InboundLedger::init(ScopedLockType& collectionLock)
 
     JLOG(journal_.debug()) << "Acquiring ledger we already have in "
                            << " local store. " << hash_;
-    XRPL_ASSERT(
-        ledger_->header().seq < kXrpLedgerEarliestFees || FeeSettingsEntryR(*ledger_),
-        "xrpl::InboundLedger::init : valid ledger fees");
     // tryDB() verified both maps before setting complete_ and mtx_ has been held since, so
     // nothing can have invalidated them.
     if (!ledger_->setImmutable())
@@ -129,6 +126,10 @@ InboundLedger::init(ScopedLockType& collectionLock)
         return;
         // LCOV_EXCL_STOP
     }
+
+    XRPL_ASSERT(
+        ledger_->header().seq < kXrpLedgerEarliestFees || FeeSettingsEntryR(*ledger_),
+        "xrpl::InboundLedger::init : valid ledger fees");
 
     if (reason_ == Reason::HISTORY)
         return;
@@ -344,9 +345,6 @@ InboundLedger::tryDB(node_store::Database& srcDB)
 
     if (haveTransactions_ && haveState_)
     {
-        XRPL_ASSERT(
-            ledger_->header().seq < kXrpLedgerEarliestFees || FeeSettingsEntryR(*ledger_),
-            "xrpl::InboundLedger::tryDB : valid ledger fees");
         // Settled before complete_ is published, so a caller that reads the flag never sees a
         // ledger this function has not finished with.
         if (!ledger_->setImmutable())
@@ -355,6 +353,10 @@ InboundLedger::tryDB(node_store::Database& srcDB)
             failed_ = true;
             return;
         }
+
+        XRPL_ASSERT(
+            ledger_->header().seq < kXrpLedgerEarliestFees || FeeSettingsEntryR(*ledger_),
+            "xrpl::InboundLedger::tryDB : valid ledger fees");
 
         JLOG(journal_.debug()) << "Had everything locally";
         complete_ = true;
@@ -447,9 +449,6 @@ InboundLedger::done()
     // function has since refused.
     if (complete_ && !failed_ && ledger_)
     {
-        XRPL_ASSERT(
-            ledger_->header().seq < kXrpLedgerEarliestFees || FeeSettingsEntryR(*ledger_),
-            "xrpl::InboundLedger::done : valid ledger fees");
         // Recovers rather than asserting: peer data produces this verdict, so a caller cannot know
         // its map is still sound. Recovering rather than asserting is therefore the contract.
         // Best-effort even so: setInvalid() outranks Immutable, so a walk that reaches the verdict
@@ -465,6 +464,9 @@ InboundLedger::done()
         }
         else
         {
+            XRPL_ASSERT(
+                ledger_->header().seq < kXrpLedgerEarliestFees || FeeSettingsEntryR(*ledger_),
+                "xrpl::InboundLedger::done : valid ledger fees");
             switch (reason_)
             {
                 case Reason::HISTORY:
