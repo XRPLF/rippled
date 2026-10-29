@@ -1867,7 +1867,7 @@ NetworkOPsImp::apply(std::unique_lock<std::mutex>& batchLock)
 
             auto const enforceFailHard = e.failType == FailHard::Yes && !isTesSuccess(e.result);
 
-            if (addLocal && !enforceFailHard)
+            if (addLocal && !enforceFailHard && !isTemMalformed(e.result))
             {
                 localTX_->pushBack(
                     ledgerMaster_.getCurrentLedgerIndex(), e.transaction->getSTransaction());
