@@ -70,6 +70,7 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/ledger/AmendmentTable.h>
 #include <xrpl/ledger/Ledger.h>
+#include <xrpl/ledger/LedgerTiming.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/ledger/PendingSaves.h>
 #include <xrpl/ledger/entries/FeeSettingsEntry.h>
@@ -1827,10 +1828,17 @@ ApplicationImp::loadLedgerFromFile(std::string const& name)
                 using D = Tp::duration;
                 closeTime = Tp{D{ledger.get()["close_time"].asUInt()}};
             }
-            if (ledger.get().isMember("close_time_resolution"))
+            if (ledger.get().isMember(jss::close_time_resolution))
             {
                 using namespace std::chrono;
-                closeTimeResolution = seconds{ledger.get()["close_time_resolution"].asUInt()};
+                auto const res = seconds{ledger.get()[jss::close_time_resolution].asUInt()};
+                if (!isValidTimeResolution(res))
+                {
+                    JLOG(journal_.fatal())
+                        << "Ledger file has an invalid close_time_resolution: " << res.count();
+                    return nullptr;
+                }
+                closeTimeResolution = res;
             }
             if (ledger.get().isMember("close_time_estimated"))
             {

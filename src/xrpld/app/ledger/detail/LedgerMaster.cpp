@@ -37,6 +37,7 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/ledger/AmendmentTable.h>
 #include <xrpl/ledger/Ledger.h>
+#include <xrpl/ledger/LedgerTiming.h>
 #include <xrpl/ledger/OrderBookDB.h>
 #include <xrpl/ledger/PendingSaves.h>
 #include <xrpl/ledger/View.h>
@@ -379,6 +380,13 @@ bool
 LedgerMaster::canBeCurrent(std::shared_ptr<Ledger const> const& ledger)
 {
     XRPL_ASSERT(ledger, "xrpl::LedgerMaster::canBeCurrent : non-null input");
+
+    if (auto const& header = ledger->header(); !isValidTimeResolution(header.closeTimeResolution))
+    {
+        JLOG(journal_.warn()) << "Candidate for current ledger has invalid close time resolution: "
+                              << header.closeTimeResolution.count() << ", seq: " << header.seq;
+        return false;
+    }
 
     // Never jump to a candidate ledger that precedes our
     // last validated ledger

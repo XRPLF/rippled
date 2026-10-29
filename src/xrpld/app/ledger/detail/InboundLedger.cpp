@@ -19,6 +19,7 @@
 #include <xrpl/core/Job.h>
 #include <xrpl/core/JobQueue.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/ledger/LedgerTiming.h>
 #include <xrpl/ledger/entries/FeeSettingsEntry.h>
 #include <xrpl/nodestore/Database.h>
 #include <xrpl/nodestore/NodeObject.h>
@@ -259,9 +260,10 @@ InboundLedger::tryDB(node_store::Database& srcDB)
                 return;
             }
 
-            // A zero account hash cannot be a ledger either. The helper sets failed_ and drops the
-            // ledger, so the callers below store and publish nothing for such a header.
-            failOnZeroAccountHash();
+            // Nor can a zero account hash or an invalid close time resolution. The helper sets
+            // failed_ and drops the ledger, so the callers below store and publish nothing for such
+            // a header.
+            failOnUnusableHeader();
         };
 
         // Try to fetch the ledger header from the DB
@@ -816,14 +818,26 @@ InboundLedger::filterNodes(
 }
 
 bool
-InboundLedger::failOnZeroAccountHash()
+InboundLedger::failOnUnusableHeader()
 {
-    bool const zero = ledger_->header().accountHash.isZero();
-    SOMETIMES(zero, "xrpl::InboundLedger::failOnZeroAccountHash : zero account hash");
-    if (!zero)
-        return false;
+    auto const& header = ledger_->header();
 
-    JLOG(journal_.warn()) << "We are acquiring a ledger with a zero account hash: " << hash_;
+    bool const zero = header.accountHash.isZero();
+    SOMETIMES(zero, "xrpl::InboundLedger::failOnUnusableHeader : zero account hash");
+    if (zero)
+    {
+        JLOG(journal_.warn()) << "We are acquiring a ledger with a zero account hash: " << hash_;
+    }
+    else if (!isValidTimeResolution(header.closeTimeResolution))
+    {
+        JLOG(journal_.warn()) << "We are acquiring a ledger with an invalid close time resolution: "
+                              << header.closeTimeResolution.count() << ", hash: " << hash_;
+    }
+    else
+    {
+        return false;
+    }
+
     failed_ = true;
     ledger_.reset();
     return true;
@@ -858,7 +872,7 @@ InboundLedger::takeHeader(std::string_view data)
 
     // The header is the one asked for, so the peer is not charged and the caller reads failed_.
     // The helper drops the ledger, and haveHeader_ stays false, as tryDB() leaves them.
-    if (failOnZeroAccountHash())
+    if (failOnUnusableHeader())
         return true;
 
     if (seq_ == 0)

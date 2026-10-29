@@ -196,15 +196,16 @@ private:
     takeHeader(std::string_view data);
 
     /**
-     * Fail the acquisition when the header's account hash is zero. No ledger
-     * has an empty state map, so such a header cannot name a ledger. Both
-     * tryDB() and takeHeader() judge the header here.
+     * Fail the acquisition when the header cannot name a ledger: its account
+     * hash is zero, as no ledger has an empty state map, or its close time
+     * resolution is not one of kLedgerPossibleTimeResolutions. Both tryDB()
+     * and takeHeader() judge the header here.
      *
      * @return Whether the acquisition was failed. Then failed_ is set and
      *         ledger_ is null.
      */
     bool
-    failOnZeroAccountHash();
+    failOnUnusableHeader();
 
     void
     receiveNode(
