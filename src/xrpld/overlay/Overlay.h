@@ -19,7 +19,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -177,14 +176,17 @@ public:
      * Relay a transaction. If the tx reduce-relay feature is enabled then
      * randomly select peers to relay to and queue transaction's hash
      * for the rest of the peers.
+     *
+     * Nothing is sent, and no hash is queued, if the transaction is a
+     * pseudo-transaction.
      * @param hash transaction's hash
-     * @param m transaction's protocol message to relay
+     * @param tx transaction's protocol message to relay
      * @param toSkip peers which have already seen this transaction
      */
     virtual void
     relay(
         UInt256 const& hash,
-        std::optional<std::reference_wrapper<protocol::TMTransaction>> m,
+        protocol::TMTransaction const& tx,
         std::set<Peer::ID> const& toSkip) = 0;
 
     /**

@@ -44,7 +44,6 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -243,10 +242,8 @@ public:
     relay(protocol::TMValidation const& m, UInt256 const& uid, PublicKey const& validator) override;
 
     void
-    relay(
-        UInt256 const&,
-        std::optional<std::reference_wrapper<protocol::TMTransaction>> m,
-        std::set<Peer::ID> const& skip) override;
+    relay(UInt256 const&, protocol::TMTransaction const& tx, std::set<Peer::ID> const& skip)
+        override;
 
     std::shared_ptr<Message>
     getManifestsMessage();

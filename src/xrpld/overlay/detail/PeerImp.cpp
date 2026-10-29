@@ -3213,15 +3213,8 @@ PeerImp::checkTransaction(
                 JLOG(pJournal_.debug()) << "Processing " << (batch ? "batch" : "unsolicited")
                                         << " pseudo-transaction tx " << tx->getID();
 
+                // Cache only: it is neither relayed nor announced to peers.
                 app_.getMasterTransaction().canonicalize(&tx);
-                // Tell the overlay about it, but don't relay it.
-                auto const toSkip = app_.getHashRouter().shouldRelay(tx->getID());
-                if (toSkip)
-                {
-                    JLOG(pJournal_.debug())
-                        << "Passing skipped pseudo pseudo-transaction tx " << tx->getID();
-                    app_.getOverlay().relay(tx->getID(), {}, *toSkip);
-                }
                 if (!batch)
                 {
                     JLOG(pJournal_.debug()) << "Charging for pseudo-transaction tx " << tx->getID();

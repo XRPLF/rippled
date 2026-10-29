@@ -79,7 +79,6 @@
 #include <cstdint>
 #include <exception>
 #include <format>
-#include <functional>
 #include <iomanip>
 #include <memory>
 #include <mutex>
@@ -1316,24 +1315,25 @@ OverlayImpl::getManifestsMessage()
 void
 OverlayImpl::relay(
     UInt256 const& hash,
-    std::optional<std::reference_wrapper<protocol::TMTransaction>> tx,
+    protocol::TMTransaction const& tx,
     std::set<Peer::ID> const& toSkip)
 {
-    bool relay = tx.has_value();
-    if (relay)
+    try
     {
-        auto const& txn = tx->get();
-        SerialIter sit(makeSlice(txn.rawtransaction()));
-        try
+        SerialIter sit(makeSlice(tx.rawtransaction()));
+
+        // Pseudo-transactions are neither relayed nor queued for reduce-relay.
+        if (isPseudoTx(STTx{sit}))
         {
-            relay = !isPseudoTx(STTx{sit});
-        }
-        catch (std::exception const&)
-        {
-            // Could not construct STTx, not relaying
-            JLOG(journal_.debug()) << "Could not construct STTx: " << hash;
+            JLOG(journal_.debug()) << "Pseudo-transactions must not be relayed: " << hash;
             return;
         }
+    }
+    catch (std::exception const&)
+    {
+        // Could not construct STTx, not relaying
+        JLOG(journal_.debug()) << "Could not construct STTx: " << hash;
+        return;
     }
 
     Overlay::PeerSequence peers = {};
@@ -1341,23 +1341,7 @@ OverlayImpl::relay(
     std::size_t disabled = 0;
     std::size_t enabledInSkip = 0;
 
-    if (!relay)
-    {
-        if (!app_.config().txReduceRelayEnable)
-            return;
-
-        peers = getActivePeers(toSkip, total, disabled, enabledInSkip);
-        JLOG(journal_.trace()) << "not relaying tx, total peers " << peers.size();
-        for (auto const& p : peers)
-        {
-            if (p->txReduceRelayEnabled())
-                p->addTxQueue(hash);
-        }
-        return;
-    }
-
-    auto const& txn = tx->get();
-    auto const sm = std::make_shared<Message>(txn, protocol::mtTRANSACTION);
+    auto const sm = std::make_shared<Message>(tx, protocol::mtTRANSACTION);
     peers = getActivePeers(toSkip, total, disabled, enabledInSkip);
     auto const minRelay = app_.config().txReduceRelayMinPeers + disabled;
 
