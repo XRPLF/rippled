@@ -247,6 +247,9 @@ class ValidatorList
     std::atomic<std::size_t> quorum_;
     std::optional<std::size_t> minimumQuorum_;
 
+    // Revocations accepted by verify() during the current applyLists() call
+    std::vector<std::string> acceptedRevocations_;
+
     // Published lists stored by publisher master public key
     HashMap<PublicKey, PublisherListCollection> publisherLists_;
 
@@ -322,6 +325,9 @@ public:
         std::optional<PublicKey> publisherKey;
         PublisherStatus status = PublisherStatus::Unavailable;
         std::size_t sequence = 0;
+        // Serialized revocation manifests accepted while processing. The
+        // caller saves them to the wallet DB.
+        std::vector<std::string> revocations;
     };
 
     struct MessageWithHash
@@ -585,6 +591,19 @@ public:
      */
     bool
     trustedPublisher(PublicKey const& identity) const;
+
+    /**
+     * Returns `true` if public key is a configured publisher, whatever its
+     * status.
+     *
+     * @param identity Publisher public key
+     *
+     * @par Thread Safety
+     *
+     * May be called concurrently
+     */
+    bool
+    isConfiguredPublisher(PublicKey const& identity) const;
 
     /**
      * This function returns the local validator public key

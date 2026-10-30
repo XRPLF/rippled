@@ -1607,7 +1607,7 @@ ApplicationImp::run()
     });
 
     publisherManifests_->save(getWalletDB(), "PublisherManifests", [this](PublicKey const& pubKey) {
-        return getValidators().trustedPublisher(pubKey);
+        return getValidators().isConfiguredPublisher(pubKey);
     });
 
     // The order of these stop calls is delicate.

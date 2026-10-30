@@ -674,11 +674,11 @@ void
 ManifestCache::save(
     DatabaseCon& dbCon,
     std::string const& dbTable,
-    std::function<bool(PublicKey const&)> const& isTrusted)
+    std::function<bool(PublicKey const&)> const& shouldSave)
 {
     std::shared_lock const lock{mutex_};
     auto db = dbCon.checkoutDb();
 
-    saveManifests(*db, dbTable, isTrusted, map_, j_);
+    saveManifests(*db, dbTable, shouldSave, map_, j_);
 }
 }  // namespace xrpl

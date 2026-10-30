@@ -597,7 +597,8 @@ public:
      *
      * @param dbCon Database connection with `ValidatorManifests` table
      *
-     * @param isTrusted Function that returns true if manifest is trusted
+     * @param shouldSave Function that returns true if the manifest for this
+     *        master key should be saved
      *
      * @par Thread Safety
      *
@@ -607,7 +608,7 @@ public:
     save(
         DatabaseCon& dbCon,
         std::string const& dbTable,
-        std::function<bool(PublicKey const&)> const& isTrusted);
+        std::function<bool(PublicKey const&)> const& shouldSave);
 
     /**
      * Invokes the callback once for every populated manifest.

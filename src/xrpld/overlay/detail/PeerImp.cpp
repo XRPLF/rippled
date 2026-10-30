@@ -65,6 +65,7 @@
 #include <xrpl/server/LoadFeeTrack.h>
 #include <xrpl/server/Manifest.h>
 #include <xrpl/server/NetworkOPs.h>
+#include <xrpl/server/Wallet.h>
 #include <xrpl/shamap/SHAMap.h>
 #include <xrpl/shamap/SHAMapNodeID.h>
 #include <xrpl/tx/apply.h>
@@ -2395,6 +2396,21 @@ PeerImp::onValidatorListMessage(
         app_.getOverlay(),
         app_.getHashRouter(),
         app_.getOPs());
+
+    // Save new revocations to the wallet DB
+    if (!applyResult.revocations.empty())
+    {
+        try
+        {
+            auto db = app_.getWalletDB().checkoutDb();
+            for (auto const& revocation : applyResult.revocations)
+                addPublisherManifest(*db, revocation);
+        }
+        catch (std::exception const& e)
+        {
+            JLOG(pJournal_.error()) << "Failed to save publisher revocation: " << e.what();
+        }
+    }
 
     JLOG(pJournal_.debug()) << "Processed " << messageType << " version " << version << " from "
                             << (applyResult.publisherKey ? strHex(*applyResult.publisherKey)

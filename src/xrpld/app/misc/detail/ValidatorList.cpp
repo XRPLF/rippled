@@ -941,6 +941,8 @@ ValidatorList::applyLists(
         // NOLINTEND(bugprone-unchecked-optional-access)
     }
 
+    result.revocations.swap(acceptedRevocations_);
+
     return result;
 }
 
@@ -1255,6 +1257,8 @@ ValidatorList::verify(
 
     PublicKey masterPubKey = manifest.masterKey;
     auto const revoked = manifest.revoked();
+    // Copied before applyManifest() takes the manifest, to return it if accepted
+    std::string revocation = revoked ? manifest.serialized : std::string{};
 
     // Publisher keys are configured/trusted (checked above), so bypass the
     // untrusted cap.
@@ -1266,7 +1270,11 @@ ValidatorList::verify(
         removePublisherList(lock, masterPubKey, PublisherStatus::Revoked);
         // If the manifest is revoked, no future list is valid either
         publisherLists_[masterPubKey].remaining.clear();
+        acceptedRevocations_.push_back(std::move(revocation));
     }
+
+    if (publisherManifests_.revoked(masterPubKey))
+        return {ListDisposition::Untrusted, masterPubKey};
 
     auto const signingKey = publisherManifests_.getSigningKey(masterPubKey);
 
@@ -1392,8 +1400,15 @@ bool
 ValidatorList::trustedPublisher(PublicKey const& identity) const
 {
     std::shared_lock const readLock{mutex_};
-    return (identity.size() != 0u) && publisherLists_.contains(identity) &&
+    return publisherLists_.contains(identity) &&
         publisherLists_.at(identity).status < PublisherStatus::Revoked;
+}
+
+bool
+ValidatorList::isConfiguredPublisher(PublicKey const& identity) const
+{
+    std::shared_lock const readLock{mutex_};
+    return publisherLists_.contains(identity);
 }
 
 std::optional<PublicKey>
