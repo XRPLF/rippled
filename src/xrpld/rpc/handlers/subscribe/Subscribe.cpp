@@ -20,11 +20,16 @@
 #include <xrpl/server/InfoSub.h>
 #include <xrpl/server/NetworkOPs.h>
 
+#include <algorithm>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace xrpl {
 
@@ -42,6 +47,34 @@ namespace {
 wouldExceedSubscriptionCap(InfoSub::Ref ispSub, std::size_t additional, std::size_t cap)
 {
     return exceedsSubscriptionCap(ispSub->totalSubscriptionCount(), additional, cap);
+}
+
+/**
+ * One entry of a subscribe request's `books` array, after validation.
+ *
+ * Carried from the parse phase to the snapshot render phase, so each entry
+ * renders exactly as it was specified: with its own taker and its own sides.
+ */
+struct BookRequest
+{
+    Book book;
+    std::optional<AccountID> taker;
+    bool both = false;
+    bool snapshot = false;
+};
+
+/**
+ * Count the order book snapshots a request entry renders.
+ *
+ * @return 0 without `snapshot`, 1 for one side, 2 when `both` sides are
+ *         requested.
+ */
+[[nodiscard]] std::size_t
+countSnapshots(BookRequest const& request)
+{
+    if (!request.snapshot)
+        return 0;
+    return request.both ? 2 : 1;
 }
 
 }  // namespace
@@ -283,10 +316,18 @@ doSubscribe(rpc::JsonContext& context)
         if (!context.params[jss::books].isArray())
             return rpcError(RpcInvalidParams);
 
-        // Book subscriptions are tracked separately (OrderBookDB) and are not
-        // part of totalSubscriptionCount(), so they are not gated by the
-        // per-connection account cap. Each book entry is validated and
-        // subscribed below.
+        // Reject an oversized array before buffering any entries. A request never needs more
+        // entries than the books one connection may hold plus the snapshots one request may render:
+        // every entry past that is a duplicate subscribing nothing new, or a
+        // snapshot the budget check below rejects anyway.
+        if (context.params[jss::books].size() > subscriptionCap &&
+            context.params[jss::books].size() - subscriptionCap >
+                rpc::tuning::kMaxSubscribeBookSnapshots)
+            return rpc::makeParamError("Too many book entries in one request.");
+
+        // Parse and validate every entry before subscribing to any, so a
+        // malformed entry rejects the whole request and records nothing.
+        std::vector<BookRequest> requests;
         for (auto& j : context.params[jss::books])
         {
             if (!j.isObject() || !j.isMember(jss::taker_pays) || !j.isMember(jss::taker_gets) ||
@@ -337,57 +378,100 @@ doSubscribe(rpc::JsonContext& context)
                 return rpcError(RpcBadMarket);
             }
 
-            context.netOps.subBook(ispSub, book);
-
             // both_sides is deprecated.
             bool const both = (j.isMember(jss::both) && j[jss::both].asBool()) ||
                 (j.isMember(jss::both_sides) && j[jss::both_sides].asBool());
 
-            if (both)
-                context.netOps.subBook(ispSub, reversed(book));
-
             // state_now is deprecated.
-            if ((j.isMember(jss::snapshot) && j[jss::snapshot].asBool()) ||
-                (j.isMember(jss::state_now) && j[jss::state_now].asBool()))
+            bool const snapshot = (j.isMember(jss::snapshot) && j[jss::snapshot].asBool()) ||
+                (j.isMember(jss::state_now) && j[jss::state_now].asBool());
+
+            requests.emplace_back(std::move(book), takerID, both, snapshot);
+        }
+
+        // Bound the snapshot work before rendering any of it. Each page reads
+        // up to kBookOffers.rDefault offers from the ledger and adds them to
+        // the response, so the page count, not the entry count, is what
+        // limits the cost of one request. Entries repeating a book render
+        // their own snapshots, so each one counts the pages it will render.
+        std::size_t const snapshotCount = std::ranges::fold_left(
+            requests | std::views::transform(countSnapshots), std::size_t{0}, std::plus{});
+
+        if (snapshotCount > rpc::tuning::kMaxSubscribeBookSnapshots)
+            return rpc::makeParamError("Too many book snapshots in one request.");
+
+        // The set deduplicates entries naming the same book, so a repeated
+        // book is subscribed, and charged against the connection cap, once.
+        HashSet<Book> books;
+        for (auto const& request : requests)
+        {
+            books.insert(request.book);
+            if (request.both)
+                books.insert(reversed(request.book));
+        }
+
+        // Books share the per-connection cap with the account and MPT
+        // branches. Atomic check-and-reserve, so two concurrent requests
+        // sharing this InfoSub (admin subscribe-by-url) cannot both pass.
+        // An admin sending two concurrent requests through subscribe-by-url
+        // can still end up above the limit. That is acceptable: a normal user
+        // cannot do it, and an admin exceeding their own limit causes no
+        // harm. See tryReserveAccountSubscriptions in InfoSub.h.
+        if (!ispSub->tryReserveBookSubscriptions(books, subscriptionCap))
+            return rpc::makeParamError("Too many subscriptions for this connection.");
+
+        for (auto const& book : books)
+            context.netOps.subBook(ispSub, book);
+
+        if (snapshotCount > 0)
+        {
+            std::shared_ptr<ReadView const> lpLedger =
+                context.app.getLedgerMaster().getPublishedLedger();
+            if (lpLedger)
             {
-                context.loadType = resource::kFeeMediumBurdenRpc;
-                std::shared_ptr<ReadView const> lpLedger =
-                    context.app.getLedgerMaster().getPublishedLedger();
-                if (lpLedger)
-                {
-                    json::Value const jvMarker = json::Value(json::ValueType::Null);
-                    json::Value jvOffers(json::ValueType::Object);
+                json::Value const jvMarker = json::Value(json::ValueType::Null);
+                json::Value jvOffers(json::ValueType::Object);
 
-                    auto const add = [&](json::StaticString field) {
-                        context.netOps.getBookPage(
-                            lpLedger,
-                            field == jss::asks ? reversed(book) : book,
-                            takerID ? *takerID : noAccount(),
-                            false,
-                            rpc::tuning::kBookOffers.rDefault,
-                            jvMarker,
-                            jvOffers);
+                // Each page costs what one book_offers call costs. Charging
+                // per page, rather than once per request, makes a request
+                // that renders many pages drain the client's resource balance
+                // in proportion to the work it caused.
+                auto const renderPage = [&](BookRequest const& request, json::StaticString field) {
+                    context.consumer.charge(resource::kFeeMediumBurdenRpc);
+                    context.netOps.getBookPage(
+                        lpLedger,
+                        field == jss::asks ? reversed(request.book) : request.book,
+                        request.taker ? *request.taker : noAccount(),
+                        false,
+                        rpc::tuning::kBookOffers.rDefault,
+                        jvMarker,
+                        jvOffers);
 
-                        if (jvResult.isMember(field))
-                        {
-                            json::Value& results(jvResult[field]);
-                            for (auto const& e : jvOffers[jss::offers])
-                                results.append(e);
-                        }
-                        else
-                        {
-                            jvResult[field] = jvOffers[jss::offers];
-                        }
-                    };
-
-                    if (both)
+                    if (jvResult.isMember(field))
                     {
-                        add(jss::bids);
-                        add(jss::asks);
+                        json::Value& results(jvResult[field]);
+                        for (auto const& e : jvOffers[jss::offers])
+                            results.append(e);
                     }
                     else
                     {
-                        add(jss::offers);
+                        jvResult[field] = jvOffers[jss::offers];
+                    }
+                };
+
+                for (auto const& request : requests)
+                {
+                    if (!request.snapshot)
+                        continue;
+
+                    if (request.both)
+                    {
+                        renderPage(request, jss::bids);
+                        renderPage(request, jss::asks);
+                    }
+                    else
+                    {
+                        renderPage(request, jss::offers);
                     }
                 }
             }

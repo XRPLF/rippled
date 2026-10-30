@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <cstddef>
 
 /**
  * Tuned constants.
@@ -45,6 +46,16 @@ static constexpr LimitRange kAccountTx = {.rmin = 10, .rDefault = 200, .rmax = 4
  * Limits for the book_offers command.
  */
 static constexpr LimitRange kBookOffers = {.rmin = 1, .rDefault = 60, .rmax = 100};
+
+/**
+ * Maximum number of order book snapshots one subscribe request may render.
+ *
+ * Each `books` entry with `snapshot` renders one page of up to
+ * kBookOffers.rDefault offers, or two pages with `both`. Bounding the page
+ * count bounds the ledger reads and the response size one request can cause,
+ * independently of how many entries fit in the request.
+ */
+static constexpr std::size_t kMaxSubscribeBookSnapshots = 100;
 
 /**
  * Limits for the no_ripple_check command.
