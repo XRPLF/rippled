@@ -28,6 +28,7 @@
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/SeqProxy.h>
+#include <xrpl/protocol/SystemParameters.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/TxFormats.h>
@@ -568,7 +569,8 @@ TxQApplyImpl::calcSpendAndFee() const
         if (seq != txSeq_)
         {
             totalFee += tx.consequences().fee();
-            potentialSpend += tx.consequences().potentialSpend();
+            potentialSpend =
+                std::min(potentialSpend + tx.consequences().potentialSpend(), kInitialXrp);
         }
         else if (std::next(iter) != end)
         {
@@ -576,7 +578,8 @@ TxQApplyImpl::calcSpendAndFee() const
             // counted if it's replacing a transaction in the middle
             // of the queue.
             totalFee += preflightRes_.consequences.fee();
-            potentialSpend += preflightRes_.consequences.potentialSpend();
+            potentialSpend =
+                std::min(potentialSpend + preflightRes_.consequences.potentialSpend(), kInitialXrp);
         }
     }
 
