@@ -7,6 +7,7 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/protocol/Book.h>
 #include <xrpl/protocol/Concepts.h>
+#include <xrpl/protocol/Quality.h>
 #include <xrpl/tx/paths/BookTip.h>
 #include <xrpl/tx/paths/Offer.h>
 
@@ -62,6 +63,10 @@ protected:
     TOffer<TIn, TOut> offer_;
     std::optional<TOut> ownerFunds_;
     StepCounter& counter_;
+    // Quality of the first directory entry stepped over, whether or not that
+    // entry was a usable offer. It is the raw book tip, which is also what
+    // strand ranking reads.
+    std::optional<Quality> rawTipQuality_;
 
     void
     erase(ApplyView& view);
@@ -113,6 +118,16 @@ public:
     {
         return *ownerFunds_;  // NOLINT(bugprone-unchecked-optional-access) always set after step()
                               // is called
+    }
+
+    /**
+     * Quality of the first directory entry stepped over, usable offer or
+     * not. Unset until step() is called or if the book is empty.
+     */
+    [[nodiscard]] std::optional<Quality> const&
+    rawTipQuality() const
+    {
+        return rawTipQuality_;
     }
 };
 

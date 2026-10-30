@@ -76,6 +76,10 @@ protected:
      * be partially consumed multiple times during a payment.
      */
     std::uint32_t offersUsed_ = 0;
+    // Per-pass state shared by the whole flow. Its multiPath() flag says
+    // whether more than one strand is active in the current pass, i.e. the
+    // strands were ranked by qualityUpperBound().
+    AMMContext& ammContext_;
     // If set, AMM liquidity might be available
     // if AMM offer quality is better than CLOB offer
     // quality or there is no CLOB offer.
@@ -107,6 +111,7 @@ private:
         , strandDst_(ctx.strandDst)
         , prevStep_(ctx.prevStep)
         , ownerPaysTransferFee_(ctx.ownerPaysTransferFee)
+        , ammContext_(ctx.ammContext)
         , j_(ctx.j)
         , strandDeliver_(ctx.strandDeliver)
     {
@@ -787,14 +792,31 @@ BookStep<TIn, TOut, TDerived>::forEachOffer(
 
     FlowOfferStream<TIn, TOut> offers(sb, afView, book_, sb.parentCloseTime(), counter, j_);
 
+    // With more than one strand active, the strands were ranked by the raw
+    // book tip, and the step only consumes offers in that quality directory.
+    // The stream reads the same raw tip. If the first usable offer is in a
+    // worse directory (the tip offers were unfunded, expired, or otherwise
+    // unusable), the step consumes nothing; flow() removes those offers and
+    // ranks the strands again, so the pass is filled at the quality the
+    // ranking saw. Offers the step itself removes (see removeOffer below)
+    // are all removed in this pass, whatever their directory, so the next
+    // pass does not start on another unusable tip. A single strand is not
+    // ranked and runs as before.
+    bool const strandsRanked = ammContext_.multiPath() && sb.rules().enabled(fixCleanup3_5_0);
+
     bool offerAttempted = false;
     std::optional<Quality> ofrQ;
+    // The quality of the first offer seen, which is the quality the strand
+    // was ranked by. ofrQ moves past it only after a removal.
+    std::optional<Quality> rankedQ;
     auto execOffer = [&](auto& offer) {
         // Note that offer.quality() returns a (non-optional) Quality.  So
         // ofrQ is always safe to use below this point in the lambda.
         if (!ofrQ)
         {
             ofrQ = offer.quality();
+            if (!rankedQ)
+                rankedQ = ofrQ;
         }
         else if (*ofrQ != offer.quality())
         {
@@ -819,7 +841,9 @@ BookStep<TIn, TOut, TDerived>::forEachOffer(
                 offers.permRmOffer(*key);
             if (!offerAttempted)
             {
-                // Change quality only if no previous offers were tried.
+                // Change quality only if no previous offers were tried. The
+                // walk goes on removing unusable offers in worse directories,
+                // but a ranked strand does not fill there (see rankedQ).
                 ofrQ = std::nullopt;
             }
         };
@@ -986,6 +1010,15 @@ BookStep<TIn, TOut, TDerived>::forEachOffer(
                 !capInMPT || ofrAmt.in <= *maxIn_,
                 "xrpl::BookStep::forEachOffer : capped offer input is limited");
 
+            // A ranked strand fills only at the quality it was ranked by.
+            // This offer is usable but in a worse directory than the offers
+            // removed ahead of it, so it waits for the next pass, when those
+            // removals are applied and the strands are ranked again. The
+            // removals are what make flow() retry the pass; with none, a
+            // retry would change nothing, so the fill goes ahead.
+            if (strandsRanked && *ofrQ != *rankedQ && !offers.permToRemove().empty())
+                return false;
+
             offerAttempted = true;
             callbackEntered = true;
             return callback(offer, ofrAmt, stpAmt, ownerGives, ofrInRate, ofrOutRate, inLimited);
@@ -1027,7 +1060,21 @@ BookStep<TIn, TOut, TDerived>::forEachOffer(
 
     if (offers.step())
     {
-        if (tryAMM(offers.tip().quality()))
+        // The stream removed the tip offers it stepped over, and the first
+        // usable offer is in a worse quality directory than the raw tip the
+        // strand was ranked by. (An entry skipped without removal would be at
+        // the tip again next pass, so that case fills as before.)
+        auto const rawTipQuality = offers.rawTipQuality();
+        bool const staleTip = strandsRanked && !offers.permToRemove().empty() &&
+            rawTipQuality.has_value() && *rawTipQuality != offers.tip().quality();
+        if (staleTip)
+        {
+            // AMM only, at the ranked quality. The order book offers wait for
+            // the next pass, once the removed offers are gone and the strands
+            // are ranked again.
+            tryAMM(rawTipQuality);
+        }
+        else if (tryAMM(offers.tip().quality()))
         {
             do
             {
@@ -1038,8 +1085,12 @@ BookStep<TIn, TOut, TDerived>::forEachOffer(
     }
     else
     {
-        // Might have AMM offer if there are no LOB offers.
-        tryAMM(std::nullopt);
+        // Might have AMM offer if there are no LOB offers. If the stream
+        // removed every offer it stepped over, the strand was ranked by the
+        // raw tip, and the AMM fills at that quality or waits for the next
+        // pass, as above.
+        bool const rankedTipRemoved = strandsRanked && !offers.permToRemove().empty();
+        tryAMM(rankedTipRemoved ? offers.rawTipQuality() : std::nullopt);
     }
 
     return {offers.permToRemove(), counter.count()};

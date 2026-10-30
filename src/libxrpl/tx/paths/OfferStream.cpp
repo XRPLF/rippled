@@ -217,6 +217,9 @@ TOfferStreamBase<TIn, TOut>::step()
         if (!tip_.step(j_))
             return false;
 
+        if (!rawTipQuality_)
+            rawTipQuality_ = tip_.quality();
+
         SLE::pointer const entry = tip_.entry();
 
         // If we exceed the maximum number of allowed steps, we're done.

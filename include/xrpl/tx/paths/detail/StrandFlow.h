@@ -80,8 +80,14 @@ struct StrandResult
     {
     }
 
+    // A failed strand still reports inactive steps, so that a strand which
+    // hit a step's offer limit without filling is not run again.
     StrandResult(Strand const& strand, boost::container::flat_set<UInt256> ofrsToRemoveMember)
-        : ofrsToRm(std::move(ofrsToRemoveMember)), ofrsUsed(offersUsed(strand))
+        : ofrsToRm(std::move(ofrsToRemoveMember))
+        , ofrsUsed(offersUsed(strand))
+        , inactive(std::any_of(strand.begin(), strand.end(), [](std::unique_ptr<Step> const& step) {
+            return step->inactive();
+        }))
     {
     }
 };
@@ -693,6 +699,13 @@ flow(
 
         boost::container::flat_set<UInt256> ofrsToRm;
         std::optional<BestStrand> best;
+        // A strand ranked by unusable offers at a book tip consumes nothing
+        // (see BookStep::forEachOffer). The pass ends without a fill, those
+        // offers are removed, and the next pass ranks the strands again. A
+        // pass that starts over the offer budget may still fill, but it does
+        // not rank the strands again, so at most one pass runs over budget.
+        bool const budgetLeft = offersConsidered < maxOffersToConsider;
+        bool retried = false;
         if (flowDebugInfo)
             flowDebugInfo->newLiquidityPass();
         for (size_t strandIndex = 0, sie = activeStrands.size(); strandIndex != sie; ++strandIndex)
@@ -721,7 +734,21 @@ flow(
             offersConsidered += f.ofrsUsed;
 
             if (!f.success || f.out == beast::kZero)
+            {
+                // With more than one strand, a strand that removed offers
+                // but filled nothing may have been ranked by a tip it could
+                // not fill. Rank again before treating it as dry. Every such
+                // pass removes an offer, so this terminates.
+                if (ammContext.multiPath() && budgetLeft && !f.inactive && !f.ofrsToRm.empty() &&
+                    baseView.rules().enabled(fixCleanup3_5_0))
+                {
+                    JLOG(j.trace()) << "Unusable tip, strands ranked again next pass";
+                    activeStrands.pushRemainingCurToNext(strandIndex);
+                    retried = true;
+                    break;
+                }
                 continue;
+            }
 
             if (flowDebugInfo)
                 flowDebugInfo->pushLiquiditySrc(EitherAmount(f.in), EitherAmount(f.out));
@@ -754,7 +781,10 @@ flow(
             break;
         }
 
-        bool const shouldBreak = !best || offersConsidered >= maxOffersToConsider;
+        // A retried pass fills nothing, so neither the dry check nor the offer
+        // cap ends the payment on it. The next pass cannot retry once the
+        // budget is spent (see budgetLeft), so the cap ends the payment there.
+        bool const shouldBreak = !retried && (!best || offersConsidered >= maxOffersToConsider);
 
         if (best)
         {
@@ -785,7 +815,7 @@ flow(
             best->sb.apply(sb);
             ammContext.update();
         }
-        else
+        else if (!retried)
         {
             JLOG(j.trace()) << "All strands dry.";
         }
