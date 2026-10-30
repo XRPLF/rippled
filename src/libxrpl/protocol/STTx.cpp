@@ -24,6 +24,7 @@
 #include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STBase.h>
 #include <xrpl/protocol/STObject.h>
+#include <xrpl/protocol/STPathSet.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/Serializer.h>
@@ -852,6 +853,18 @@ isBatchRawTransactionOkay(STTx const& tx, std::string& reason)
     return true;
 }
 
+static bool
+isPathSetOkay(STTx const& tx, std::string& reason)
+{
+    if (tx.isFieldPresent(sfPaths) && !isCanonical(tx.getFieldPathSet(sfPaths)))
+    {
+        reason = "A path element is not canonical.";
+        return false;
+    }
+
+    return true;
+}
+
 bool
 passesLocalChecks(STTx const& tx, std::string& reason)
 {
@@ -877,6 +890,9 @@ passesLocalChecks(STTx const& tx, std::string& reason)
     }
 
     if (!isBatchRawTransactionOkay(tx, reason))
+        return false;
+
+    if (!isPathSetOkay(tx, reason))
         return false;
 
     return true;
