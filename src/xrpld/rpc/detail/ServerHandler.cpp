@@ -641,6 +641,11 @@ ServerHandler::processRequest(
 
     json::Value reply(batch ? json::ValueType::Array : json::ValueType::Object);
     auto const start(std::chrono::high_resolution_clock::now());
+
+    // Resource consumers that an earlier element of this request found over the drop
+    // threshold. Their later elements are rejected without calling disconnect() again.
+    std::vector<resource::Consumer> droppedConsumers;
+
     for (unsigned i = 0; i < size; ++i)
     {
         json::Value const& jsonRPC = batch ? jsonOrig[jss::params][i] : jsonOrig;
@@ -711,12 +716,17 @@ ServerHandler::processRequest(
         {
             usage = resourceManager_.newInboundEndpoint(
                 remoteIPAddress, role == Role::PROXY, forwardedFor);
-            if (usage.disconnect(journal_))
+            bool const alreadyDropped = std::ranges::contains(droppedConsumers, usage);
+            if (alreadyDropped || usage.disconnect(journal_))
             {
                 if (!batch)
                 {
                     httpReply(503, "Server is overloaded", output, rpcJ);
                     return;
+                }
+                if (!alreadyDropped)
+                {
+                    droppedConsumers.push_back(usage);
                 }
                 json::Value r = jsonRPC;
                 r[jss::error] = makeJsonError(kServerOverloaded, "Server is overloaded");

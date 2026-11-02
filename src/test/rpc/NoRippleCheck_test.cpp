@@ -313,7 +313,7 @@ class NoRippleCheckLimits_test : public beast::unit_test::Suite
             if (c.balance() > kWarningThreshold)
             {
                 using Ct = beast::AbstractClock<steady_clock>;
-                c.entry().localBalance =
+                c.entry().localSample =
                     DecayingSample<kDecayWindowSeconds, Ct>{steady_clock::now()};
             }
         };

@@ -95,6 +95,7 @@
 #include <exception>
 #include <format>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -1311,7 +1312,8 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMCluster> const& m)
             protocol::TMLoadSource const& node = m->loadsources(i);
             resource::Gossip::Item item;
             item.address = beast::ip::Endpoint::fromString(node.name());
-            item.balance = node.cost();
+            item.balance = static_cast<int>(
+                std::min<std::uint32_t>(node.cost(), std::numeric_limits<int>::max()));
             if (item.address != beast::ip::Endpoint())
                 gossip.items.push_back(item);
         }
