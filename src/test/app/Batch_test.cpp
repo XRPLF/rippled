@@ -1038,6 +1038,12 @@ class Batch_test : public beast::unit_test::Suite
         env(noop(bob), Ter(tesSUCCESS));
         env.close();
 
+        // With fixCleanup3_5_0, preclaim rejects a past inner Sequence, so the
+        // batch does not go into the ledger and Alice pays no fee.
+        bool const rejectPastSeq = features[fixCleanup3_5_0];
+        TER const pastSeqResult = rejectPastSeq ? TER{tefPAST_SEQ} : TER{tesSUCCESS};
+        XRPAmount const pastSeqFee = rejectPastSeq ? XRPAmount{0} : batch::calcBatchFee(env, 1, 2);
+
         // Invalid: Alice Sequence is a past sequence
         {
             auto const preAliceSeq = env.seq(alice);
@@ -1050,23 +1056,25 @@ class Batch_test : public beast::unit_test::Suite
             auto const batchFee = batch::calcBatchFee(env, 1, 2);
             auto const [txIDs, batchID] = submitBatch(
                 env,
-                tesSUCCESS,
+                pastSeqResult,
                 batch::outer(alice, preAliceSeq, batchFee, tfAllOrNothing),
-                batch::Inner(pay(alice, bob, XRP(10)), preAliceSeq - 10),
+                batch::Inner(pay(alice, bob, XRP(10)), preAliceSeq - 1),
                 batch::Inner(pay(bob, alice, XRP(5)), preBobSeq),
                 batch::Sig(bob));
 
             env.close();
             {
-                std::vector<TestLedgerData> const testCases = {
-                    {
+                std::vector<TestLedgerData> testCases;
+                if (!rejectPastSeq)
+                {
+                    testCases.push_back({
                         .index = 0,
                         .txType = "Batch",
                         .result = "tesSUCCESS",
                         .txHash = batchID,
                         .batchID = std::nullopt,
-                    },
-                };
+                    });
+                }
                 validateClosedLedger(env, testCases);
             }
 
@@ -1077,9 +1085,9 @@ class Batch_test : public beast::unit_test::Suite
                 validateClosedLedger(env, testCases);
             }
 
-            // Alice pays fee & Bob should not be affected.
-            BEAST_EXPECT(env.seq(alice) == preAliceSeq + 1);
-            BEAST_EXPECT(env.balance(alice) == preAlice - batchFee);
+            // Bob should not be affected.
+            BEAST_EXPECT(env.seq(alice) == preAliceSeq + (rejectPastSeq ? 0 : 1));
+            BEAST_EXPECT(env.balance(alice) == preAlice - pastSeqFee);
             BEAST_EXPECT(env.balance(alice, usd.issue()) == preAliceUSD);
             BEAST_EXPECT(env.seq(bob) == preBobSeq);
             BEAST_EXPECT(env.balance(bob) == preBob);
@@ -1146,23 +1154,25 @@ class Batch_test : public beast::unit_test::Suite
             auto const batchFee = batch::calcBatchFee(env, 1, 2);
             auto const [txIDs, batchID] = submitBatch(
                 env,
-                tesSUCCESS,
+                pastSeqResult,
                 batch::outer(alice, preAliceSeq, batchFee, tfAllOrNothing),
                 batch::Inner(pay(alice, bob, XRP(10)), preAliceSeq + 1),
-                batch::Inner(pay(bob, alice, XRP(5)), preBobSeq - 10),
+                batch::Inner(pay(bob, alice, XRP(5)), preBobSeq - 1),
                 batch::Sig(bob));
 
             env.close();
             {
-                std::vector<TestLedgerData> const testCases = {
-                    {
+                std::vector<TestLedgerData> testCases;
+                if (!rejectPastSeq)
+                {
+                    testCases.push_back({
                         .index = 0,
                         .txType = "Batch",
                         .result = "tesSUCCESS",
                         .txHash = batchID,
                         .batchID = std::nullopt,
-                    },
-                };
+                    });
+                }
                 validateClosedLedger(env, testCases);
             }
 
@@ -1173,9 +1183,9 @@ class Batch_test : public beast::unit_test::Suite
                 validateClosedLedger(env, testCases);
             }
 
-            // Alice pays fee & Bob should not be affected.
-            BEAST_EXPECT(env.seq(alice) == preAliceSeq + 1);
-            BEAST_EXPECT(env.balance(alice) == preAlice - batchFee);
+            // Bob should not be affected.
+            BEAST_EXPECT(env.seq(alice) == preAliceSeq + (rejectPastSeq ? 0 : 1));
+            BEAST_EXPECT(env.balance(alice) == preAlice - pastSeqFee);
             BEAST_EXPECT(env.balance(alice, usd.issue()) == preAliceUSD);
             BEAST_EXPECT(env.seq(bob) == preBobSeq);
             BEAST_EXPECT(env.balance(bob) == preBob);
@@ -1242,7 +1252,7 @@ class Batch_test : public beast::unit_test::Suite
             auto const batchFee = batch::calcBatchFee(env, 1, 2);
             auto const [txIDs, batchID] = submitBatch(
                 env,
-                tesSUCCESS,
+                pastSeqResult,
                 batch::outer(alice, preAliceSeq, batchFee, tfAllOrNothing),
                 batch::Inner(pay(alice, bob, XRP(10)), preAliceSeq),
                 batch::Inner(pay(bob, alice, XRP(5)), preBobSeq),
@@ -1250,15 +1260,17 @@ class Batch_test : public beast::unit_test::Suite
 
             env.close();
             {
-                std::vector<TestLedgerData> const testCases = {
-                    {
+                std::vector<TestLedgerData> testCases;
+                if (!rejectPastSeq)
+                {
+                    testCases.push_back({
                         .index = 0,
                         .txType = "Batch",
                         .result = "tesSUCCESS",
                         .txHash = batchID,
                         .batchID = std::nullopt,
-                    },
-                };
+                    });
+                }
                 validateClosedLedger(env, testCases);
             }
 
@@ -1269,13 +1281,117 @@ class Batch_test : public beast::unit_test::Suite
                 validateClosedLedger(env, testCases);
             }
 
-            // Alice pays fee & Bob should not be affected.
-            BEAST_EXPECT(env.seq(alice) == preAliceSeq + 1);
-            BEAST_EXPECT(env.balance(alice) == preAlice - batchFee);
+            // Bob should not be affected.
+            BEAST_EXPECT(env.seq(alice) == preAliceSeq + (rejectPastSeq ? 0 : 1));
+            BEAST_EXPECT(env.balance(alice) == preAlice - pastSeqFee);
             BEAST_EXPECT(env.balance(alice, usd.issue()) == preAliceUSD);
             BEAST_EXPECT(env.seq(bob) == preBobSeq);
             BEAST_EXPECT(env.balance(bob) == preBob);
             BEAST_EXPECT(env.balance(bob, usd.issue()) == preBobUSD);
+        }
+
+        // With fixCleanup3_5_0, preclaim also rejects an inner Ticket that is
+        // already used or was never created.
+        TER const usedTicketResult = rejectPastSeq ? TER{tefNO_TICKET} : TER{tesSUCCESS};
+        auto const ticketBatchFee = batch::calcBatchFee(env, 1, 2);
+        std::uint32_t const aliceTicketSeq{env.seq(alice) + 1};
+        env(ticket::create(alice, 2));
+        env.close();
+
+        // Invalid: Alice Ticket was never created
+        {
+            auto const preAliceSeq = env.seq(alice);
+            auto const preAlice = env.balance(alice);
+            auto const preBobSeq = env.seq(bob);
+            auto const preBob = env.balance(bob);
+
+            submitBatch(
+                env,
+                usedTicketResult,
+                batch::outer(alice, preAliceSeq, ticketBatchFee, tfAllOrNothing),
+                batch::Inner(pay(alice, bob, XRP(10)), 0, aliceTicketSeq - 1),
+                batch::Inner(pay(bob, alice, XRP(5)), preBobSeq),
+                batch::Sig(bob));
+            env.close();
+
+            BEAST_EXPECT(env.seq(alice) == preAliceSeq + (rejectPastSeq ? 0 : 1));
+            BEAST_EXPECT(env.balance(alice) == preAlice - pastSeqFee);
+            BEAST_EXPECT(env.seq(bob) == preBobSeq);
+            BEAST_EXPECT(env.balance(bob) == preBob);
+        }
+
+        // Invalid: Outer and Inner Ticket are the same
+        {
+            auto const preAliceSeq = env.seq(alice);
+            auto const preAlice = env.balance(alice);
+            auto const preBobSeq = env.seq(bob);
+            auto const preBob = env.balance(bob);
+
+            submitBatch(
+                env,
+                usedTicketResult,
+                batch::outer(alice, 0, ticketBatchFee, tfAllOrNothing),
+                batch::Inner(pay(alice, bob, XRP(10)), 0, aliceTicketSeq),
+                batch::Inner(pay(bob, alice, XRP(5)), preBobSeq),
+                ticket::Use(aliceTicketSeq),
+                batch::Sig(bob));
+            env.close();
+
+            BEAST_EXPECT(env.seq(alice) == preAliceSeq);
+            BEAST_EXPECT(env.balance(alice) == preAlice - pastSeqFee);
+            // The ticket is still there only if the batch was rejected.
+            BEAST_EXPECT(
+                (env.le(keylet::ticket(alice, SeqProxy::rawTicket(aliceTicketSeq))) != nullptr) ==
+                rejectPastSeq);
+            BEAST_EXPECT(env.seq(bob) == preBobSeq);
+            BEAST_EXPECT(env.balance(bob) == preBob);
+        }
+
+        // Invalid: Outer Sequence and Inner Ticket have the same value
+        {
+            auto const preAliceSeq = env.seq(alice);
+            auto const preAlice = env.balance(alice);
+            auto const preBobSeq = env.seq(bob);
+            auto const preBob = env.balance(bob);
+
+            submitBatch(
+                env,
+                usedTicketResult,
+                batch::outer(alice, preAliceSeq, ticketBatchFee, tfAllOrNothing),
+                batch::Inner(pay(alice, bob, XRP(10)), 0, preAliceSeq),
+                batch::Inner(pay(bob, alice, XRP(5)), preBobSeq),
+                batch::Sig(bob));
+            env.close();
+
+            BEAST_EXPECT(env.seq(alice) == preAliceSeq + (rejectPastSeq ? 0 : 1));
+            BEAST_EXPECT(env.balance(alice) == preAlice - pastSeqFee);
+            BEAST_EXPECT(env.seq(bob) == preBobSeq);
+            BEAST_EXPECT(env.balance(bob) == preBob);
+        }
+
+        // Valid: a past inner Sequence does not reject a batch that is not
+        // all-or-nothing, because the other inner transactions still apply.
+        {
+            auto const preAliceSeq = env.seq(alice);
+            auto const preAlice = env.balance(alice);
+            auto const preBobSeq = env.seq(bob);
+            auto const preBob = env.balance(bob);
+
+            auto const batchFee = batch::calcBatchFee(env, 1, 2);
+            submitBatch(
+                env,
+                tesSUCCESS,
+                batch::outer(alice, preAliceSeq, batchFee, tfIndependent),
+                batch::Inner(pay(alice, bob, XRP(10)), preAliceSeq - 1),
+                batch::Inner(pay(bob, alice, XRP(5)), preBobSeq),
+                batch::Sig(bob));
+            env.close();
+
+            // Alice pays the fee and only Bob's payment applies.
+            BEAST_EXPECT(env.seq(alice) == preAliceSeq + 1);
+            BEAST_EXPECT(env.balance(alice) == preAlice - batchFee + XRP(5));
+            BEAST_EXPECT(env.seq(bob) == preBobSeq + 1);
+            BEAST_EXPECT(env.balance(bob) == preBob - XRP(5));
         }
     }
 
@@ -4343,6 +4459,10 @@ class Batch_test : public beast::unit_test::Suite
             // IMPORTANT: The batch txn is applied first, then the noop txn.
             // Because of this ordering, the noop txn is not applied and is
             // overwritten by the payment in the batch transaction.
+            // With fixCleanup3_5_0, the open ledger rejects the batch because
+            // the noop txn already used the ticket, so only the noop txn
+            // goes into the ledger.
+            bool const rejectUsedTicket = features[fixCleanup3_5_0];
             Env env{*this, features};
             env.fund(XRP(10000), alice, bob);
             env.close();
@@ -4361,7 +4481,7 @@ class Batch_test : public beast::unit_test::Suite
             auto const batchFee = batch::calcBatchFee(env, 0, 2);
             auto const [txIDs, batchID] = submitBatch(
                 env,
-                tesSUCCESS,
+                rejectUsedTicket ? TER{tefNO_TICKET} : TER{tesSUCCESS},
                 batch::outer(alice, 0, batchFee, tfAllOrNothing),
                 batch::Inner(pay(alice, bob, XRP(1)), 0, aliceTicketSeq + 1),
                 batch::Inner(pay(alice, bob, XRP(2)), aliceSeq),
@@ -4369,7 +4489,7 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             {
-                std::vector<TestLedgerData> const testCases = {
+                std::vector<TestLedgerData> testCases = {
                     {
                         .index = 0,
                         .txType = "Batch",
@@ -4392,6 +4512,18 @@ class Batch_test : public beast::unit_test::Suite
                         .batchID = batchID,
                     },
                 };
+                if (rejectUsedTicket)
+                {
+                    testCases = {
+                        {
+                            .index = 0,
+                            .txType = "AccountSet",
+                            .result = "tesSUCCESS",
+                            .txHash = to_string(noopTxn.stx->getTransactionID()),
+                            .batchID = std::nullopt,
+                        },
+                    };
+                }
                 validateClosedLedger(env, testCases);
             }
 
@@ -4466,6 +4598,59 @@ class Batch_test : public beast::unit_test::Suite
                 std::vector<TestLedgerData> const testCases = {};
                 validateClosedLedger(env, testCases);
             }
+        }
+
+        // Two Batch Txns in the same open ledger w/ same inner ticket
+        {
+            // Inner txns do not run in the open ledger, so both batches go
+            // into it. When the ledger is built, only the first batch's inner
+            // txns apply. The other batch must still go into the ledger and
+            // pay its fee.
+            Env env{*this, features};
+            auto const carol = Account("carol");
+            env.fund(XRP(10000), alice, bob, carol);
+            env.close();
+
+            std::uint32_t const aliceTicketSeq{env.seq(alice) + 1};
+            env(ticket::create(alice, 10));
+            env.close();
+
+            auto const aliceSeq = env.seq(alice);
+            auto const carolSeq = env.seq(carol);
+            auto const batchFee = batch::calcBatchFee(env, 1, 2);
+            auto const [aliceTxIDs, aliceBatchID] = submitBatch(
+                env,
+                tesSUCCESS,
+                batch::outer(alice, aliceSeq, batchFee, tfAllOrNothing),
+                batch::Inner(pay(alice, bob, XRP(1)), 0, aliceTicketSeq),
+                batch::Inner(pay(bob, alice, XRP(2)), env.seq(bob)),
+                batch::Sig(bob));
+            auto const [carolTxIDs, carolBatchID] = submitBatch(
+                env,
+                tesSUCCESS,
+                batch::outer(carol, carolSeq, batchFee, tfAllOrNothing),
+                batch::Inner(pay(alice, carol, XRP(3)), 0, aliceTicketSeq),
+                batch::Inner(pay(carol, alice, XRP(4)), carolSeq + 1),
+                batch::Sig(alice));
+            env.close();
+
+            // Both batches and the two inner txns of one batch.
+            auto const jrr = getLastLedger(env);
+            auto const& txns = jrr[jss::result][jss::ledger][jss::transactions];
+            BEAST_EXPECT(txns.size() == 4);
+            int batches = 0;
+            for (auto const& txn : txns)
+            {
+                if (txn[sfTransactionType.jsonName] != "Batch")
+                    continue;
+                ++batches;
+                BEAST_EXPECT(txn[jss::metaData][sfTransactionResult.jsonName] == "tesSUCCESS");
+            }
+            BEAST_EXPECT(batches == 2);
+
+            // Both outer txns consumed their Sequence.
+            BEAST_EXPECT(env.seq(alice) == aliceSeq + 1);
+            BEAST_EXPECT(env.seq(carol) >= carolSeq + 1);
         }
     }
 
@@ -6513,6 +6698,14 @@ public:
 
         auto const sa = testableAmendments();
         testWithFeats(sa);
+
+        // Sequence and Ticket checks without fixCleanup3_5_0.
+        auto const noFix = sa - fixCleanup3_5_0;
+        testBadSequence(noFix);
+        testAccountActivation(noFix);
+        testTickets(noFix);
+        testSequenceOpenLedger(noFix);
+        testTicketsOpenLedger(noFix);
     }
 };
 
