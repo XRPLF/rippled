@@ -79,6 +79,7 @@
 #include <cstdint>
 #include <exception>
 #include <format>
+#include <functional>
 #include <iomanip>
 #include <memory>
 #include <mutex>
@@ -1221,18 +1222,57 @@ OverlayImpl::broadcast(protocol::TMValidation const& m)
     forEach([sm](std::shared_ptr<PeerImp> const& p) { p->send(sm); });
 }
 
-std::set<Peer::ID>
-OverlayImpl::relay(protocol::TMValidation const& m, UInt256 const& uid, PublicKey const& validator)
+template <class Work>
+void
+OverlayImpl::runOnSlotsStrand(Work&& work)
 {
+    if (!slots_.baseSquelchReady())
+        return;
+
+    if (!strand_.running_in_this_thread())
+    {
+        post(strand_, std::forward<Work>(work));
+        return;
+    }
+
+    std::forward<Work>(work)();
+}
+
+std::function<void()>
+OverlayImpl::ignoredSquelchCallback()
+{
+    return [this] { reportInboundTraffic(TrafficCount::Category::SquelchIgnored, 0); };
+}
+
+std::set<Peer::ID>
+OverlayImpl::relay(
+    protocol::TMValidation const& message,
+    UInt256 const& uid,
+    PublicKey const& validator,
+    bool isTrusted)
+{
+    // A copy that arrives after the relay reaches the squelch slots by uid
+    // alone. So the signer is recorded first. shouldRelay is the only place
+    // the relay time is set. The record is made, or posted to the strand,
+    // before shouldRelay runs. The strand runs posts in order. So a copy that
+    // sees the relay time finds the record in the slots. The exceptions are a
+    // record that has aged out and base squelching that became ready after
+    // the relay.
+    runOnSlotsStrand([this, uid, validator] { slots_.recordSigner(uid, validator); });
+
     if (auto const toSkip = app_.getHashRouter().shouldRelay(uid))
     {
-        auto const sm = std::make_shared<Message>(m, protocol::mtVALIDATION, validator);
-        forEach([&](std::shared_ptr<PeerImp> const& p) {
-            if (!toSkip->contains(p->id()))
-                p->send(sm);
+        auto const category = isTrusted ? TrafficCount::Category::Validation
+                                        : TrafficCount::Category::ValidationUntrusted;
+        auto const sm =
+            std::make_shared<Message>(message, protocol::mtVALIDATION, validator, category);
+        forEach([&](std::shared_ptr<PeerImp> const& peer) {
+            if (!toSkip->contains(peer->id()))
+                peer->send(sm);
         });
         return *toSkip;
     }
+
     return {};
 }
 
@@ -1506,27 +1546,10 @@ OverlayImpl::updateSlotAndSquelch(
     std::set<Peer::ID>&& peers,
     protocol::MessageType type)
 {
-    if (!slots_.baseSquelchReady())
-        return;
-
-    if (!strand_.running_in_this_thread())
-    {
-        post(
-            strand_,
-            // Must capture copies of reference parameters (i.e. key, validator)
-            [this, key = key, validator = validator, peers = std::move(peers), type] mutable {
-                updateSlotAndSquelch(key, validator, std::move(peers), type);
-            });
-
-        return;
-    }
-
-    for (auto const id : peers)
-    {
-        slots_.updateSlotAndSquelch(key, validator, id, type, [&] {
-            reportInboundTraffic(TrafficCount::Category::SquelchIgnored, 0);
-        });
-    }
+    runOnSlotsStrand([this, key, validator, peers = std::move(peers), type] {
+        for (auto const id : peers)
+            slots_.updateSlotAndSquelch(key, validator, id, type, ignoredSquelchCallback());
+    });
 }
 
 void
@@ -1536,24 +1559,16 @@ OverlayImpl::updateSlotAndSquelch(
     Peer::ID peer,
     protocol::MessageType type)
 {
-    if (!slots_.baseSquelchReady())
-        return;
+    runOnSlotsStrand([this, key, validator, peer, type] {
+        slots_.updateSlotAndSquelch(key, validator, peer, type, ignoredSquelchCallback());
+    });
+}
 
-    if (!strand_.running_in_this_thread())
-    {
-        {
-            post(
-                strand_,
-                // Must capture copies of reference parameters (i.e. key, validator)
-                [this, key = key, validator = validator, peer, type] {
-                    updateSlotAndSquelch(key, validator, peer, type);
-                });
-        }
-        return;
-    }
-
-    slots_.updateSlotAndSquelch(key, validator, peer, type, [&] {
-        reportInboundTraffic(TrafficCount::Category::SquelchIgnored, 0);
+void
+OverlayImpl::updateSlotAndSquelch(UInt256 const& key, Peer::ID peer, protocol::MessageType type)
+{
+    runOnSlotsStrand([this, key, peer, type] {
+        slots_.updateSlotAndSquelch(key, peer, type, ignoredSquelchCallback());
     });
 }
 

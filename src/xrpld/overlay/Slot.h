@@ -595,11 +595,36 @@ class Slots final
 {
     using time_point = ClockType::time_point;
     using ID = Peer::ID;
-    using Messages = beast::AgedUnorderedMap<
-        UInt256,
-        std::unordered_set<Peer::ID>,
-        ClockType,
-        HardenedHash<StrongHash>>;
+
+    /**
+     * A recently received message. Every lookup first erases the records that
+     * are kIdled old or older.
+     *
+     * @code
+     *   peersWithMessage: message hash ──> MessageRecord
+     *                                        ├── validator (signed it)
+     *                                        └── peers     (sent it to us)
+     * @endcode
+     *
+     * @code
+     * // The relay records the signer before any copy can reach the slots.
+     * slots.recordSigner(key, validator);                     // {validator, {}}
+     * slots.updateSlotAndSquelch(key, peer, type, callback);  // {validator, {peer}}
+     * // The same copy from the same peer again is not counted.
+     * slots.updateSlotAndSquelch(key, peer, type, callback);
+     * @endcode
+     *
+     * @note Not thread-safe, like the rest of Slots. OverlayImpl reaches the
+     *     records only from its strand.
+     */
+    struct MessageRecord
+    {
+        PublicKey validator;           ///< Public key of the validator that signed the message
+        std::unordered_set<ID> peers;  ///< Peers the message was received from
+    };
+
+    using Messages =
+        beast::AgedUnorderedMap<UInt256, MessageRecord, ClockType, HardenedHash<StrongHash>>;
 
 public:
     /**
@@ -671,6 +696,42 @@ public:
     updateSlotAndSquelch(
         UInt256 const& key,
         PublicKey const& validator,
+        ID id,
+        protocol::MessageType type,
+        Slot<ClockType>::IgnoredSquelchCallback callback);
+
+    /**
+     * Records the validator that signed a message.
+     *
+     * A later copy of the message can then update the validator's slot by the
+     * message's hash alone. A message that already has a record keeps it. A
+     * record ages out kIdled after it is made. A zero hash is not recorded,
+     * like in addPeerMessage.
+     *
+     * @param key Message's hash
+     * @param validator Public key of the validator that signed the message
+     */
+    void
+    recordSigner(UInt256 const& key, PublicKey const& validator);
+
+    /**
+     * Calls Slot::update of the Slot of the validator recorded as the
+     * message's signer.
+     *
+     * Does nothing when the message has no record. That is the case once its
+     * record ages out. Records age on ClockType, which for UptimeClock ticks
+     * in whole seconds. So a record can age out up to a second before
+     * PeerImp's kIdled window closes, and a copy in that last second is not
+     * counted.
+     *
+     * @param key Message's hash
+     * @param id Id of the peer the message came from
+     * @param type Received protocol message type
+     * @param callback Called when the message came from a squelched peer
+     */
+    void
+    updateSlotAndSquelch(
+        UInt256 const& key,
         ID id,
         protocol::MessageType type,
         Slot<ClockType>::IgnoredSquelchCallback callback);
@@ -767,12 +828,18 @@ public:
 
 private:
     /**
-     * Add message/peer if have not seen this message
-     * from the peer. A message is aged after IDLED seconds.
-     * Return true if added
+     * Adds the peer to the message's record, unless the message already came
+     * from that peer. A new record names the validator as the signer. It
+     * records nothing for a zero key.
+     *
+     * @param key Message's hash
+     * @param validator Public key of the validator that signed the message
+     * @param id Id of the peer the message came from
+     * @return false if the peer is already in the message's record. True
+     *     otherwise. A zero key always gets true.
      */
     bool
-    addPeerMessage(UInt256 const& key, ID id);
+    addPeerMessage(UInt256 const& key, PublicKey const& validator, ID id);
 
     /**
      * Fails an assertion if a Slots entry point is entered while another one
@@ -817,30 +884,37 @@ private:
     bool const baseSquelchEnabled_;
     uint16_t const maxSelectedPeers_;
 
-    // Maintain aged container of message/peers. This is required
-    // to discard duplicate message from the same peer. A message
-    // is aged after IDLED seconds. A message received IDLED seconds
-    // after it was relayed is ignored by PeerImp.
+    /**
+     * Records of recently received messages, keyed by hash. Every lookup first
+     * erases the records that are kIdled old or older. The records count each
+     * message once per peer. They also give the signer of a copy known only by
+     * its hash. PeerImp passes on no copy that arrives kIdled or more after the
+     * message was relayed. PeerImp times that window with its stopwatch, but
+     * the records age on ClockType. With UptimeClock, which ticks in whole
+     * seconds, a record can be erased up to a second early. Shared by every
+     * Slots with the same clock type.
+     */
     inline static Messages peersWithMessage{beast::getAbstractClock<ClockType>()};
 };
 
 template <typename ClockType>
 bool
-Slots<ClockType>::addPeerMessage(UInt256 const& key, ID id)
+Slots<ClockType>::addPeerMessage(UInt256 const& key, PublicKey const& validator, ID id)
 {
     beast::expire(peersWithMessage, reduce_relay::kIdled);
 
     if (key.isNonZero())
     {
         auto const it = peersWithMessage.find(key);
+
         if (it == peersWithMessage.end())
         {
             JLOG(journal_.trace()) << "addPeerMessage: new " << to_string(key) << " " << id;
-            peersWithMessage.emplace(key, std::unordered_set<ID>{id});
+            peersWithMessage.emplace(key, MessageRecord{.validator = validator, .peers = {id}});
             return true;
         }
 
-        if (it->second.find(id) != it->second.end())
+        if (it->second.peers.contains(id))
         {
             JLOG(journal_.trace())
                 << "addPeerMessage: duplicate message " << to_string(key) << " " << id;
@@ -849,10 +923,43 @@ Slots<ClockType>::addPeerMessage(UInt256 const& key, ID id)
 
         JLOG(journal_.trace()) << "addPeerMessage: added " << to_string(key) << " " << id;
 
-        it->second.insert(id);
+        it->second.peers.insert(id);
     }
 
     return true;
+}
+
+template <typename ClockType>
+void
+Slots<ClockType>::recordSigner(UInt256 const& key, PublicKey const& validator)
+{
+    ReentrancyGuard const guard{active_};
+
+    beast::expire(peersWithMessage, reduce_relay::kIdled);
+
+    if (key.isNonZero())
+        peersWithMessage.emplace(key, MessageRecord{.validator = validator, .peers = {}});
+}
+
+template <typename ClockType>
+void
+Slots<ClockType>::updateSlotAndSquelch(
+    UInt256 const& key,
+    ID id,
+    protocol::MessageType type,
+    Slot<ClockType>::IgnoredSquelchCallback callback)
+{
+    beast::expire(peersWithMessage, reduce_relay::kIdled);
+
+    auto const record = peersWithMessage.find(key);
+
+    if (record == peersWithMessage.end())
+        return;
+
+    // Copied, because the update below expires records. That can erase this
+    // one.
+    auto const validator = record->second.validator;
+    updateSlotAndSquelch(key, validator, id, type, std::move(callback));
 }
 
 template <typename ClockType>
@@ -866,7 +973,7 @@ Slots<ClockType>::updateSlotAndSquelch(
 {
     ReentrancyGuard const guard{active_};
 
-    if (!addPeerMessage(key, id))
+    if (!addPeerMessage(key, validator, id))
         return;
 
     auto const it = slots_.find(validator);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/beast/utility/Journal.h>
@@ -283,5 +284,21 @@ handleNewValidation(
     std::string const& source,
     BypassAccept const bypassAccept = BypassAccept::No,
     std::optional<beast::Journal> j = std::nullopt);
+
+/**
+ * Calculate the key that identifies a serialized validation, such as in the
+ * HashRouter.
+ *
+ * The bytes are hashed after HashPrefix::Validation. A peer chooses the bytes
+ * it sends, but not the prefix. So it cannot make the key of a validation
+ * equal a transaction ID, which is hashed after its own prefix. An unprefixed
+ * key, such as a proposal's, can be matched only when the data it hashes
+ * starts with this prefix.
+ *
+ * @param serialized The validation's bytes, as sent between peers
+ * @return The validation's key
+ */
+UInt256
+validationUniqueId(Slice const& serialized);
 
 }  // namespace xrpl

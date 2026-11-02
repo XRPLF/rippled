@@ -16,6 +16,7 @@
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/UptimeClock.h>
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/basics/chrono.h>
 #include <xrpl/beast/net/IPEndpoint.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/WrappedSink.h>
@@ -648,12 +649,19 @@ public:
     onMessage(std::shared_ptr<protocol::TMHaveTransactionSet> const& m);
     void
     onMessage(std::shared_ptr<protocol::TMValidatorListCollection> const& m);
+
     /**
-     * Handle a validation.
-     * @param m protocol message with the serialized validation
+     * Handles a validation from this peer.
+     *
+     * A copy of bytes already received is handled without a parse. A new
+     * validation is parsed. Then it is checked for being current. Then
+     * queueValidation queues it or drops it.
+     *
+     * @param packet The validation received
      */
     void
-    onMessage(std::shared_ptr<protocol::TMValidation> const& m);
+    onMessage(std::shared_ptr<protocol::TMValidation> const& packet);
+
     void
     onMessage(std::shared_ptr<protocol::TMGetObjectByHash> const& m);
     void
@@ -709,9 +717,90 @@ private:
         std::shared_ptr<protocol::TMProposeSet> const& packet,
         RCLCxPeerPos peerPos);
 
+    /**
+     * Checks a validation's signature, then hands it to NetworkOPs.
+     *
+     * On a bad signature, flags the key as bad and charges this peer. Copies
+     * found later are then charged without a second check. Otherwise, relays
+     * the message when NetworkOPs accepts the validation or this peer is in
+     * the cluster, and updates the squelch slots with the peers that already
+     * sent it.
+     *
+     * @param val The validation, already found current
+     * @param key Key of the message's bytes, from validationUniqueId
+     * @param packet The message, relayed as received
+     */
     void
     checkValidation(
         std::shared_ptr<STValidation> const& val,
+        UInt256 const& key,
+        std::shared_ptr<protocol::TMValidation> const& packet);
+
+    /**
+     * Handles a validation whose bytes this node has already received.
+     *
+     * A copy of bytes already found not to parse, or to have a bad signature,
+     * is charged as invalid data. Any other copy is counted as a duplicate. It
+     * also goes to the squelch slots when it arrives less than
+     * reduce_relay::kIdled after this node relayed the validation.
+     *
+     * @param packet The copy received
+     * @param key Key of the copy's bytes, from validationUniqueId
+     * @param relayed When this node relayed the validation, if it has
+     */
+    void
+    onDuplicateValidation(
+        protocol::TMValidation const& packet,
+        UInt256 const& key,
+        std::optional<Stopwatch::time_point> const& relayed);
+
+    /**
+     * A validation deserialized from a peer, with its signer's trust status.
+     */
+    struct ParsedValidation
+    {
+        std::shared_ptr<STValidation> validation;
+
+        /**
+         * The signer's master key if the signer is trusted, unset otherwise.
+         */
+        std::optional<PublicKey> trustedMaster;
+    };
+
+    /**
+     * Deserializes a validation without checking its signature.
+     *
+     * Each call first logs one line at trace. So a test can count the parses.
+     * When the bytes do not parse, it flags their key as bad. It also charges
+     * this peer. Copies found later are then charged without a second parse.
+     *
+     * The signer's trust status and node id come from the same trusted key
+     * lookup, so they always agree.
+     *
+     * @param packet The message received
+     * @param key Key of the message's bytes, from validationUniqueId
+     * @return The validation and its signer's trust status, or nothing if the
+     *         bytes do not parse.
+     */
+    std::optional<ParsedValidation>
+    deserializeValidation(protocol::TMValidation const& packet, UInt256 const& key);
+
+    /**
+     * Queues the signature check of a new, current validation.
+     *
+     * An untrusted validation is counted first. It is then dropped if the
+     * operator drops untrusted validations, if this peer has diverged, or
+     * under local load.
+     *
+     * @param val The validation
+     * @param isTrusted Whether the validation's signer is trusted
+     * @param key Key of the message's bytes, from validationUniqueId
+     * @param packet The message. The signature check may relay it.
+     */
+    void
+    queueValidation(
+        std::shared_ptr<STValidation> const& val,
+        bool isTrusted,
         UInt256 const& key,
         std::shared_ptr<protocol::TMValidation> const& packet);
 

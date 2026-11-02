@@ -2593,9 +2593,9 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidatorListCollection> const& m
 }
 
 void
-PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
+PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& packet)
 {
-    if (m->validation().size() < 50)
+    if (packet->validation().size() < tuning::kMinValidationBytes)
     {
         JLOG(pJournal_.warn()) << "Validation: Too small";
         fee_.update(resource::kFeeMalformedRequest, "too small");
@@ -2604,115 +2604,137 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
 
     try
     {
-        auto const closeTime = app_.getTimeKeeper().closeTime();
+        // The key hashes the raw bytes. So duplicates are checked before any
+        // parse.
+        auto const key = validationUniqueId(makeSlice(packet->validation()));
+        auto const [added, relayed] = app_.getHashRouter().addSuppressionPeerWithStatus(key, id_);
 
-        std::shared_ptr<STValidation> val;
-        // Set by the node id lookup: the signer's master key if the signer is
-        // trusted, unset otherwise.
-        std::optional<PublicKey> trustedMaster;
+        if (!added)
         {
-            SerialIter sit(makeSlice(m->validation()));
-            try
-            {
-                val = std::make_shared<STValidation>(
-                    std::ref(sit),
-                    [this, &trustedMaster](PublicKey const& pk) {
-                        trustedMaster = app_.getValidators().getTrustedKey(pk);
-                        return signerNodeID(pk, trustedMaster, [this](PublicKey const& key) {
-                            return app_.getValidatorManifests().getMasterKey(key);
-                        });
-                    },
-                    STValidation::DeserializeOptions{
-                        .checkSignature = false,
-                        .requireCanonicalOrder = true,
-                    });
-            }
-            catch (std::exception const& e)
-            {
-                JLOG(pJournal_.warn()) << "Validation: Exception, " << e.what();
-                fee_.update(resource::kFeeInvalidData, e.what());
-                return;
-            }
-            val->setSeen(closeTime);
+            onDuplicateValidation(*packet, key, relayed);
+            return;
         }
 
+        auto const closeTime = app_.getTimeKeeper().closeTime();
+        auto const parsed = deserializeValidation(*packet, key);
+
+        // deserializeValidation already flagged the key and charged this peer.
+        if (!parsed)
+            return;
+
+        auto const& val = parsed->validation;
+        val->setSeen(closeTime);
+
+        // Not flagged bad: whether a validation is current depends on the
+        // time, not on its bytes.
         if (!isCurrent(
-                app_.getValidations().parms(),
-                app_.getTimeKeeper().closeTime(),
-                val->getSignTime(),
-                val->getSeenTime()))
+                app_.getValidations().parms(), closeTime, val->getSignTime(), val->getSeenTime()))
         {
             JLOG(pJournal_.trace()) << "Validation: Not current";
             fee_.update(resource::kFeeUselessData, "not current");
             return;
         }
 
-        // RH TODO: when isTrusted = false we should probably also cache a key
-        // suppression for 30 seconds to avoid doing a relatively expensive
-        // lookup every time a spam packet is received
-        bool const isTrusted = trustedMaster.has_value();
-
-        // If the operator has specified that untrusted validations be
-        // dropped then this happens here I.e. before further wasting CPU
-        // verifying the signature of an untrusted key
-        if (!isTrusted)
-        {
-            // increase untrusted validations received
-            overlay_.reportInboundTraffic(
-                TrafficCount::Category::ValidationUntrusted, Message::messageSize(*m));
-
-            if (app_.config().relayUntrustedValidations == -1)
-                return;
-        }
-
-        auto const key = sha512Half(makeSlice(m->validation()));
-
-        auto [added, relayed] = app_.getHashRouter().addSuppressionPeerWithStatus(key, id_);
-
-        if (!added)
-        {
-            // Count unique messages (Slots has it's own 'HashRouter'), which a
-            // peer receives within IDLED seconds since the message has been
-            // relayed.
-            if (relayed && (stopwatch().now() - *relayed) < reduce_relay::kIdled)
-            {
-                overlay_.updateSlotAndSquelch(
-                    key, val->getSignerPublic(), id_, protocol::mtVALIDATION);
-            }
-
-            // increase duplicate validations received
-            overlay_.reportInboundTraffic(
-                TrafficCount::Category::ValidationDuplicate, Message::messageSize(*m));
-
-            JLOG(pJournal_.trace()) << "Validation: duplicate";
-            return;
-        }
-
-        if (!isTrusted && (tracking_.load() == Tracking::Diverged))
-        {
-            JLOG(pJournal_.debug()) << "Dropping untrusted validation from diverged peer";
-        }
-        else if (isTrusted || !app_.getFeeTrack().isLoadedLocal())
-        {
-            std::string const name = isTrusted ? "ChkTrust" : "ChkUntrust";
-
-            std::weak_ptr<PeerImp> const weak = shared_from_this();
-            app_.getJobQueue().addJob(
-                isTrusted ? JtValidationT : JtValidationUt, name, [weak, val, m, key] {
-                    if (auto const peer = weak.lock())
-                        peer->checkValidation(val, key, m);
-                });
-        }
-        else
-        {
-            JLOG(pJournal_.debug()) << "Dropping untrusted validation for load";
-        }
+        queueValidation(val, parsed->trustedMaster.has_value(), key, packet);
     }
-    catch (std::exception const& e)
+    catch (std::exception const& ex)
     {
-        JLOG(pJournal_.warn()) << "Exception processing validation: " << e.what();
-        using namespace std::string_literals;
-        fee_.update(resource::kFeeMalformedRequest, e.what());
+        JLOG(pJournal_.warn()) << "Exception processing validation: " << ex.what();
+        fee_.update(resource::kFeeMalformedRequest, ex.what());
+    }
+}
+
+void
+PeerImp::onDuplicateValidation(
+    protocol::TMValidation const& packet,
+    UInt256 const& key,
+    std::optional<Stopwatch::time_point> const& relayed)
+{
+    if (any(app_.getHashRouter().getFlags(key) & HashRouterFlags::BAD))
+    {
+        JLOG(pJournal_.debug()) << "Validation: copy of an invalid validation";
+        fee_.update(resource::kFeeInvalidData, "copy of an invalid validation");
+        return;
+    }
+
+    // A copy that arrives less than kIdled after the relay goes to the
+    // squelch slots. They look up the signer by the key.
+    if (relayed && (stopwatch().now() - *relayed) < reduce_relay::kIdled)
+        overlay_.updateSlotAndSquelch(key, id_, protocol::mtVALIDATION);
+
+    overlay_.reportInboundTraffic(
+        TrafficCount::Category::ValidationDuplicate, Message::messageSize(packet));
+
+    JLOG(pJournal_.trace()) << "Validation: duplicate";
+}
+
+std::optional<PeerImp::ParsedValidation>
+PeerImp::deserializeValidation(protocol::TMValidation const& packet, UInt256 const& key)
+{
+    JLOG(pJournal_.trace()) << "Validation: parsing";
+
+    try
+    {
+        ParsedValidation parsed;
+        SerialIter sit(makeSlice(packet.validation()));
+        parsed.validation = std::make_shared<STValidation>(
+            std::ref(sit),
+            [this, &parsed](PublicKey const& pk) {
+                parsed.trustedMaster = app_.getValidators().getTrustedKey(pk);
+                return signerNodeID(pk, parsed.trustedMaster, [this](PublicKey const& signer) {
+                    return app_.getValidatorManifests().getMasterKey(signer);
+                });
+            },
+            STValidation::DeserializeOptions{.checkSignature = false});
+        return parsed;
+    }
+    catch (std::exception const& ex)
+    {
+        // The flag lets copies found later be charged without a second
+        // parse.
+        app_.getHashRouter().setFlags(key, HashRouterFlags::BAD);
+        JLOG(pJournal_.warn()) << "Validation: Exception, " << ex.what();
+        fee_.update(resource::kFeeInvalidData, ex.what());
+        return std::nullopt;
+    }
+}
+
+void
+PeerImp::queueValidation(
+    std::shared_ptr<STValidation> const& val,
+    bool isTrusted,
+    UInt256 const& key,
+    std::shared_ptr<protocol::TMValidation> const& packet)
+{
+    // An untrusted validation is counted here. When the operator drops
+    // untrusted validations, it stops here, before its signature is checked.
+    if (!isTrusted)
+    {
+        overlay_.reportInboundTraffic(
+            TrafficCount::Category::ValidationUntrusted, Message::messageSize(*packet));
+
+        if (app_.config().relayUntrustedValidations == -1)
+            return;
+    }
+
+    if (!isTrusted && (tracking_.load() == Tracking::Diverged))
+    {
+        JLOG(pJournal_.debug()) << "Dropping untrusted validation from diverged peer";
+    }
+    else if (isTrusted || !app_.getFeeTrack().isLoadedLocal())
+    {
+        std::string const name = isTrusted ? "ChkTrust" : "ChkUntrust";
+
+        std::weak_ptr<PeerImp> const weak = shared_from_this();
+        app_.getJobQueue().addJob(
+            isTrusted ? JtValidationT : JtValidationUt, name, [weak, val, packet, key] {
+                if (auto const peer = weak.lock())
+                    peer->checkValidation(val, key, packet);
+            });
+    }
+    else
+    {
+        JLOG(pJournal_.debug()) << "Dropping untrusted validation for load";
     }
 }
 
@@ -3362,6 +3384,12 @@ PeerImp::checkValidation(
     {
         std::string const desc{"Validation forwarded by peer is invalid"};
         JLOG(pJournal_.debug()) << desc;
+
+        // The signature depends only on the bytes. So copies are charged as
+        // invalid, like copies of bytes that do not parse. isValid() also
+        // returns false when the check itself throws (e.g. bad_alloc). Such
+        // bytes are flagged too: that needs the node to be failing anyway.
+        app_.getHashRouter().setFlags(key, HashRouterFlags::BAD);
         charge(resource::kFeeInvalidSignature, desc);
         return;
     }
@@ -3375,7 +3403,8 @@ PeerImp::checkValidation(
             // are the source of the message, consequently the message should
             // not be relayed to these peers. But the message must be counted
             // as part of the squelch logic.
-            auto haveMessage = overlay_.relay(*packet, key, val->getSignerPublic());
+            auto haveMessage =
+                overlay_.relay(*packet, key, val->getSignerPublic(), val->isTrusted());
             if (!haveMessage.empty())
             {
                 overlay_.updateSlotAndSquelch(

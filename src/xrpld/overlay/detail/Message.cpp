@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <mutex>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace xrpl {
@@ -22,8 +23,16 @@ Message::Message(
     ::google::protobuf::Message const& message,
     protocol::MessageType type,
     std::optional<PublicKey> const& validator)
-    : category_(static_cast<std::size_t>(TrafficCount::categorize(message, type, false)))
-    , validatorKey_(validator)
+    : Message(message, type, validator, TrafficCount::categorize(message, type, false))
+{
+}
+
+Message::Message(
+    ::google::protobuf::Message const& message,
+    protocol::MessageType type,
+    std::optional<PublicKey> const& validator,
+    TrafficCount::Category category)
+    : category_(std::to_underlying(category)), validatorKey_(validator)
 {
     using namespace xrpl::compression;
 

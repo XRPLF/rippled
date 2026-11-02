@@ -111,6 +111,13 @@ static_assert(
     "the read buffer ceiling must admit a whole read above the largest incomplete frame");
 
 /**
+ * Validation messages shorter than this many bytes are charged as malformed
+ * without being parsed. A validation's required fields alone take more bytes.
+ * So no valid validation is this short.
+ */
+constexpr std::size_t kMinValidationBytes = 50;
+
+/**
  * TMGetObjectByHash differential pricing.
  *
  * Honest peers ask for at most 8 hashes per call (the header, or up to

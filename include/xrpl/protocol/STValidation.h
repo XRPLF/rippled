@@ -60,14 +60,10 @@ public:
 
      * @var DeserializeOptions::checkSignature
      * Whether to verify the data was signed properly
-     *
-     * @var DeserializeOptions::requireCanonicalOrder
-     * Whether to require the fields to be in canonical order
      */
     struct DeserializeOptions
     {
         bool checkSignature;
-        bool requireCanonicalOrder;
     };
 
     /**
@@ -82,7 +78,11 @@ public:
      *                     public key.
      * @param options Options controlling deserialization
      *
-     * @note Throws if the object is not valid
+     * @note Throws if the object is not valid. This includes fields that are
+     *       not in canonical order: xrpld always serializes validations in
+     *       canonical order, so other orders come only from a faulty or
+     *       malicious peer. Rejecting them also keeps a validation's raw bytes,
+     *       and so its suppression key, unique.
      */
     template <class LookupNodeID>
     STValidation(SerialIter& sit, LookupNodeID&& lookupNodeID, DeserializeOptions options);
@@ -177,6 +177,18 @@ private:
     static SOTemplate const&
     validationFormat();
 
+    /**
+     * Deserializes a validation and applies the validation format to it.
+     *
+     * @param sit The serialized validation
+     * @return The deserialized object
+     *
+     * @note Throws if the object is not valid, including if its fields are not
+     *       in canonical order
+     */
+    static STObject
+    deserializeInCanonicalOrder(SerialIter& sit);
+
     STBase*
     copy(std::size_t n, void* buf) const override;
     STBase*
@@ -187,7 +199,7 @@ private:
 
 template <class LookupNodeID>
 STValidation::STValidation(SerialIter& sit, LookupNodeID&& lookupNodeID, DeserializeOptions options)
-    : STObject(validationFormat(), sit, sfValidation, options.requireCanonicalOrder)
+    : STObject(deserializeInCanonicalOrder(sit))
     , signingPubKey_([this] {
         auto const spk = getFieldVL(sfSigningPubKey);
 

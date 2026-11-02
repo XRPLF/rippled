@@ -8,6 +8,8 @@
 #include <xrpld/core/TimeKeeper.h>
 
 #include <xrpl/basics/Log.h>
+#include <xrpl/basics/Slice.h>
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/consensus/Validations.h>
@@ -15,9 +17,11 @@
 #include <xrpl/core/JobQueue.h>
 #include <xrpl/core/PerfLog.h>
 #include <xrpl/ledger/entries/LedgerHashesEntry.h>
+#include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/RippleLedgerHash.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
 
 #include <algorithm>
@@ -228,6 +232,12 @@ handleNewValidation(
                << val->getSerializer().slice() << "]";
         }
     }
+}
+
+UInt256
+validationUniqueId(Slice const& serialized)
+{
+    return sha512Half(HashPrefix::Validation, serialized);
 }
 
 }  // namespace xrpl

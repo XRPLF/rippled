@@ -56,15 +56,10 @@ STObject::STObject(SOTemplate const& type, SField const& name) : STBase(name)
     set(type);
 }
 
-STObject::STObject(
-    SOTemplate const& type,
-    SerialIter& sit,
-    SField const& name,
-    bool requireCanonicalOrder)
-    : STBase(name)
+STObject::STObject(SOTemplate const& type, SerialIter& sit, SField const& name) : STBase(name)
 {
     v_.reserve(type.size());
-    set(sit, 0, requireCanonicalOrder);
+    set(sit);
     applyTemplate(type);  // May throw
 }
 

@@ -44,6 +44,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -239,7 +240,11 @@ public:
     relay(protocol::TMProposeSet const& m, UInt256 const& uid, PublicKey const& validator) override;
 
     std::set<Peer::ID>
-    relay(protocol::TMValidation const& m, UInt256 const& uid, PublicKey const& validator) override;
+    relay(
+        protocol::TMValidation const& message,
+        UInt256 const& uid,
+        PublicKey const& validator,
+        bool isTrusted) override;
 
     void
     relay(UInt256 const&, protocol::TMTransaction const& tx, std::set<Peer::ID> const& skip)
@@ -430,6 +435,18 @@ public:
         protocol::MessageType type);
 
     /**
+     * Updates the squelch slot for a copy of a relayed message known only by
+     * its key. The slots look up the validator recorded when the message was
+     * relayed. They count nothing when there is no record.
+     *
+     * @param key Unique message's key
+     * @param peer Id of the peer the copy came from
+     * @param type Received protocol message type
+     */
+    void
+    updateSlotAndSquelch(UInt256 const& key, Peer::ID peer, protocol::MessageType type);
+
+    /**
      * Called when the peer is deleted. If the peer was selected to be the
      * source of messages from the validator then squelched peers have to be
      * unsquelched. The removal runs as a task posted to the strand, never
@@ -465,6 +482,33 @@ private:
 
     void
     unsquelch(PublicKey const& validator, Peer::ID id) const override;
+
+    /**
+     * Runs work on the slots from the overlay strand. The strand serializes
+     * this overlay's updates of its slots and their message records. Only the
+     * readiness check runs off the strand.
+     *
+     * Does nothing until base squelching is ready. The work runs inline when
+     * called on the strand. From anywhere else it is posted, never run inline,
+     * so a peer's message handler does not run slot updates or the squelches
+     * they send. So the work must own copies of its inputs. Posts run in the
+     * order they were made.
+     *
+     * @param work Invocable with no arguments
+     */
+    template <class Work>
+    void
+    runOnSlotsStrand(Work&& work);
+
+    /**
+     * Builds the callback the slots run when a message comes from a peer that
+     * this node squelched.
+     *
+     * @return A callback that counts one such message as squelch-ignored
+     *     traffic.
+     */
+    std::function<void()>
+    ignoredSquelchCallback();
 
     std::shared_ptr<Writer>
     makeRedirectResponse(

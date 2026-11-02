@@ -1,6 +1,7 @@
 #pragma once
 
 #include <xrpld/overlay/Compression.h>
+#include <xrpld/overlay/detail/TrafficCount.h>
 
 #include <xrpl/basics/ByteUtilities.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -76,16 +77,37 @@ class Message : public std::enable_shared_from_this<Message>
 
 public:
     /**
-     * Constructor
+     * Builds a message that is counted under the traffic category of its type
+     * each time it is sent.
+     *
      * @param message Protocol message to serialize
      * @param type Protocol message type
-     * @param validator Public Key of the source validator for Validation or
-     * Proposal message. Used to check if the message should be squelched.
+     * @param validator Public key of the source validator for a validation or
+     *     proposal. It is used to check whether the message should be
+     *     squelched.
      */
     Message(
         ::google::protobuf::Message const& message,
         protocol::MessageType type,
         std::optional<PublicKey> const& validator = {});
+
+    /**
+     * Builds a message that is counted under the given traffic category each
+     * time it is sent, rather than under the category of its type.
+     *
+     * @param message Protocol message to serialize
+     * @param type Protocol message type
+     * @param validator Public key of the source validator for a validation or
+     *     proposal. It is used to check whether the message should be
+     *     squelched.
+     * @param category Traffic category the message counts under each time it
+     *     is sent
+     */
+    Message(
+        ::google::protobuf::Message const& message,
+        protocol::MessageType type,
+        std::optional<PublicKey> const& validator,
+        TrafficCount::Category category);
 
     /**
      * Retrieve the size of the packed but uncompressed message data.
