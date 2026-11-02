@@ -3557,7 +3557,29 @@ NetworkOPsImp::transJson(
     if (meta)
     {
         jvObj[jss::meta] = meta->get().getJson(JsonOptions::Values::None);
-        rpc::insertAllSyntheticInJson(jvObj[jss::meta], *ledger, transaction, meta->get());
+        try
+        {
+            json::Value syntheticMeta = jvObj[jss::meta];
+            rpc::insertAllSyntheticInJson(syntheticMeta, *ledger, transaction, meta->get());
+            jvObj[jss::meta] = std::move(syntheticMeta);
+        }
+        // LCOV_EXCL_START
+        catch (std::exception const& e)
+        {
+            UNREACHABLE("xrpl::NetworkOPsImp::transJson : synthetic fields threw");
+            JLOG(journal_.error())
+                << "transJson: synthetic fields for " << to_string(transaction->getTransactionID())
+                << ": " << e.what();
+        }
+        catch (...)
+        {
+            UNREACHABLE(
+                "xrpl::NetworkOPsImp::transJson : synthetic fields threw unknown exception");
+            JLOG(journal_.error())
+                << "transJson: synthetic fields for " << to_string(transaction->getTransactionID())
+                << ": unknown exception";
+        }
+        // LCOV_EXCL_STOP
     }
 
     // add CTID where the needed data for it exists
@@ -4338,7 +4360,7 @@ NetworkOPsImp::unsubMPTInternal(std::uint64_t uSeq, MPTID const& mptID)
 void
 NetworkOPsImp::addAccountHistoryJob(SubAccountHistoryInfoWeak subInfo)
 {
-    registry_.get().getJobQueue().addJob(JtClientAcctHist, "HistTxStream", [this, subInfo] {
+    auto histTxStream = [this, subInfo] {
         auto const& accountId = subInfo.index->accountId;
         auto& lastLedgerSeq = subInfo.index->historyLastLedgerSeq;
         auto& txHistoryIndex = subInfo.index->historyTxIndex;
@@ -4560,7 +4582,46 @@ NetworkOPsImp::addAccountHistoryJob(SubAccountHistoryInfoWeak subInfo)
                 }
             }
         }
-    });
+    };
+
+    // If the job throws, unsubscribe and report the failure.
+    jobQueue_.addJob(
+        JtClientAcctHist,
+        "HistTxStream",
+        [this, subInfo, histTxStream = std::move(histTxStream)] noexcept {
+            auto const reportFailure = [this, &subInfo](char const* what) {
+                JLOG(journal_.error()) << "AccountHistory job for account "
+                                       << toBase58(subInfo.index->accountId) << " failed: " << what;
+                try
+                {
+                    if (auto const sptr = subInfo.sinkWptr.lock())
+                    {
+                        // Unsubscribe before send(), which may throw.
+                        unsubAccountHistory(sptr, subInfo.index->accountId, false);
+                        sptr->send(rpcError(RpcInternal), true);
+                    }
+                }
+                catch (...)
+                {
+                    JLOG(journal_.error())
+                        << "AccountHistory job for account " << toBase58(subInfo.index->accountId)
+                        << " failed to report the error to the subscriber";
+                }
+            };
+
+            try
+            {
+                histTxStream();
+            }
+            catch (std::exception const& e)
+            {
+                reportFailure(e.what());
+            }
+            catch (...)
+            {
+                reportFailure("unknown exception");
+            }
+        });
 }
 
 void
