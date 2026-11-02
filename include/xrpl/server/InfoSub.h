@@ -113,18 +113,24 @@ public:
         // you get transactions as they occur or once their
         // results are confirmed
         virtual void
-        subAccount(Ref ispListener, HashSet<AccountID> const& vnaAccountIDs, bool realTime) = 0;
+        subAccount(
+            Ref ispListener,
+            HardenedHashSet<AccountID> const& vnaAccountIDs,
+            bool realTime) = 0;
 
         // for normal use, removes from InfoSub and server
         virtual void
-        unsubAccount(Ref isplistener, HashSet<AccountID> const& vnaAccountIDs, bool realTime) = 0;
+        unsubAccount(
+            Ref isplistener,
+            HardenedHashSet<AccountID> const& vnaAccountIDs,
+            bool realTime) = 0;
 
         // for use during InfoSub destruction
         // Removes only from the server
         virtual void
         unsubAccountInternal(
             std::uint64_t uListener,
-            HashSet<AccountID> const& vnaAccountIDs,
+            HardenedHashSet<AccountID> const& vnaAccountIDs,
             bool realTime) = 0;
 
         /**
@@ -191,9 +197,9 @@ public:
         virtual void
         scheduleAccountCleanup(
             std::uint64_t seq,
-            HashSet<AccountID> rtAccounts,
-            HashSet<AccountID> normalAccounts,
-            HashSet<AccountID> historyAccounts) = 0;
+            HardenedHashSet<AccountID> rtAccounts,
+            HardenedHashSet<AccountID> normalAccounts,
+            HardenedHashSet<AccountID> historyAccounts) = 0;
 
         // VFALCO TODO Document the bool return value
         virtual bool
@@ -287,9 +293,9 @@ public:
         unsubConsensus(std::uint64_t uListener) = 0;
 
         virtual void
-        subMPT(InfoSub::Ref ispListener, HashSet<MPTID> const& mptIDs) = 0;
+        subMPT(InfoSub::Ref ispListener, HardenedHashSet<MPTID> const& mptIDs) = 0;
         virtual void
-        unsubMPT(InfoSub::Ref ispListener, HashSet<MPTID> const& mptIDs) = 0;
+        unsubMPT(InfoSub::Ref ispListener, HardenedHashSet<MPTID> const& mptIDs) = 0;
 
         // VFALCO TODO Remove
         //             This was added for one particular partner, it
@@ -363,8 +369,8 @@ public:
      */
     [[nodiscard]] bool
     tryReserveAccountSubscriptions(
-        HashSet<AccountID> const& proposedAccounts,
-        HashSet<AccountID> const& normalAccounts,
+        HardenedHashSet<AccountID> const& proposedAccounts,
+        HardenedHashSet<AccountID> const& normalAccounts,
         std::size_t cap);
 
     /**
@@ -385,7 +391,7 @@ public:
      * @note Thread-safe: takes `lock_`.
      */
     [[nodiscard]] bool
-    tryReserveMPTSubscriptions(HashSet<MPTID> const& mptIDs, std::size_t cap);
+    tryReserveMPTSubscriptions(HardenedHashSet<MPTID> const& mptIDs, std::size_t cap);
 
     /**
      * Enforce the cap and reserve a request's net-new order books, atomically.
@@ -404,7 +410,7 @@ public:
      * @note Thread-safe: takes `lock_`.
      */
     [[nodiscard]] bool
-    tryReserveBookSubscriptions(HashSet<Book> const& books, std::size_t cap);
+    tryReserveBookSubscriptions(HardenedHashSet<Book> const& books, std::size_t cap);
 
     /**
      * Whether this connection already tracks an account-history for @p account.
@@ -505,13 +511,13 @@ private:
 
     Consumer consumer_;
     Source& source_;
-    HashSet<AccountID> realTimeSubscriptions_;
-    HashSet<AccountID> normalSubscriptions_;
+    HardenedHashSet<AccountID> realTimeSubscriptions_;
+    HardenedHashSet<AccountID> normalSubscriptions_;
     std::shared_ptr<InfoSubRequest> request_;
     std::uint64_t seq_;
-    HashSet<AccountID> accountHistorySubscriptions_;
-    HashSet<Book> bookSubscriptions_;
-    HashSet<MPTID> mptSubscriptions_;
+    HardenedHashSet<AccountID> accountHistorySubscriptions_;
+    HardenedHashSet<Book> bookSubscriptions_;
+    HardenedHashSet<MPTID> mptSubscriptions_;
     unsigned int apiVersion_ = 0;
 
     static int

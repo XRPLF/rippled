@@ -563,21 +563,24 @@ public:
     // InfoSub::Source.
     //
     void
-    subAccount(InfoSub::Ref ispListener, HashSet<AccountID> const& vnaAccountIDs, bool rt) override;
+    subAccount(InfoSub::Ref ispListener, HardenedHashSet<AccountID> const& vnaAccountIDs, bool rt)
+        override;
     void
-    unsubAccount(InfoSub::Ref ispListener, HashSet<AccountID> const& vnaAccountIDs, bool rt)
+    unsubAccount(InfoSub::Ref ispListener, HardenedHashSet<AccountID> const& vnaAccountIDs, bool rt)
         override;
 
     // Just remove the subscription from the tracking
     // not from the InfoSub. Needed for InfoSub destruction
     void
-    unsubAccountInternal(std::uint64_t seq, HashSet<AccountID> const& vnaAccountIDs, bool rt)
-        override;
+    unsubAccountInternal(
+        std::uint64_t seq,
+        HardenedHashSet<AccountID> const& vnaAccountIDs,
+        bool rt) override;
 
     void
-    subMPT(InfoSub::Ref ispListener, HashSet<MPTID> const& mptIDs) override;
+    subMPT(InfoSub::Ref ispListener, HardenedHashSet<MPTID> const& mptIDs) override;
     void
-    unsubMPT(InfoSub::Ref ispListener, HashSet<MPTID> const& mptIDs) override;
+    unsubMPT(InfoSub::Ref ispListener, HardenedHashSet<MPTID> const& mptIDs) override;
     void
     unsubMPTInternal(std::uint64_t seq, MPTID const& mptID) override;
 
@@ -594,9 +597,9 @@ public:
     void
     scheduleAccountCleanup(
         std::uint64_t seq,
-        HashSet<AccountID> rtAccounts,
-        HashSet<AccountID> normalAccounts,
-        HashSet<AccountID> historyAccounts) override;
+        HardenedHashSet<AccountID> rtAccounts,
+        HardenedHashSet<AccountID> normalAccounts,
+        HardenedHashSet<AccountID> historyAccounts) override;
 
     bool
     subLedger(InfoSub::Ref ispListener, json::Value& jvResult) override;
@@ -818,9 +821,9 @@ private:
 
 private:
     using SubMapType = HashMap<std::uint64_t, InfoSub::Wptr>;
-    using SubInfoMapType = HashMap<AccountID, SubMapType>;
+    using SubInfoMapType = HardenedHashMap<AccountID, SubMapType>;
     using SubRpcMapType = HashMap<std::string, InfoSub::pointer>;
-    using SubMPTInfoMapType = HashMap<MPTID, SubMapType>;
+    using SubMPTInfoMapType = HardenedHashMap<MPTID, SubMapType>;
 
     /*
      * With a validated ledger to separate history and future, the node
@@ -858,7 +861,7 @@ private:
         std::shared_ptr<SubAccountHistoryIndex> index;
     };
     using SubAccountHistoryMapType =
-        HashMap<AccountID, HashMap<std::uint64_t, SubAccountHistoryInfoWeak>>;
+        HardenedHashMap<AccountID, HashMap<std::uint64_t, SubAccountHistoryInfoWeak>>;
 
     /**
      * @note called while holding accountLock_ (it only touches
@@ -875,16 +878,17 @@ private:
     setAccountHistoryJobTimer(SubAccountHistoryInfoWeak subInfo);
 
     /**
-     * Maximum number of account entries erased per accountLock_ acquisition
-     * during disconnect-time cleanup.
+     * Maximum number of account entries processed per accountLock_
+     * acquisition by subscribe, unsubscribe and disconnect-time cleanup.
      *
-     * The cleanup erase loops drop and reacquire accountLock_ after every
-     * chunk of this many accounts, bounding how long a large teardown holds
-     * the lock. A concurrent publish may interleave between chunks; that is
-     * safe because publishing tolerates a partially-cleaned map (a dead
-     * subscriber is simply not notified).
+     * These loops drop and reacquire accountLock_ after every chunk of this
+     * many accounts, bounding how long one request or teardown holds the
+     * lock. A concurrent publish may interleave between chunks; that is safe
+     * because publishing tolerates a partially-updated map (a subscriber is
+     * notified only for the accounts already added, and a dead subscriber is
+     * simply not notified).
      */
-    static constexpr std::size_t kAccountCleanupChunk = 4096;
+    static constexpr std::size_t kAccountLockChunk = 4096;
 
     /**
      * Erase one connection's entries from a subscription map in
@@ -897,7 +901,7 @@ private:
      * between chunks so a competing publish can interleave; no iterator is held
      * across the unlock, so a concurrent mutation cannot dangle.
      *
-     * @tparam OuterMap    HashMap<AccountID, HashMap<seq, value>>.
+     * @tparam OuterMap    HardenedHashMap<AccountID, HashMap<seq, value>>.
      * @tparam BeforeErase Invoked with the inner value about to be erased, for
      * per-entry teardown the plain account maps do not need
      * (the history map uses it to stop its paging job).
@@ -905,13 +909,13 @@ private:
      * @param accounts     The accounts this connection was subscribed to.
      * @param outerMap     The subscription map to erase from.
      * @param beforeErase  Called on each inner value just before it is erased.
-     * See kAccountCleanupChunk.
+     * See kAccountLockChunk.
      */
     template <typename OuterMap, typename BeforeErase>
     void
     cleanupSubscriptionMap(
         std::uint64_t seq,
-        HashSet<AccountID> const& accounts,
+        HardenedHashSet<AccountID> const& accounts,
         OuterMap& outerMap,
         BeforeErase&& beforeErase);
 
@@ -920,20 +924,22 @@ private:
      * or subRTAccount_) in accountLock_-bounded chunks. The caller selects the
      * map, so this need not know about the real-time/normal distinction. Keyed
      * on seq, so it only removes the disconnecting connection's entries.
-     * See kAccountCleanupChunk.
+     * See kAccountLockChunk.
      */
     void
     cleanupAccountSubscriptions(
         std::uint64_t seq,
-        HashSet<AccountID> const& accounts,
+        HardenedHashSet<AccountID> const& accounts,
         SubInfoMapType& subMap);
 
     /**
      * Erase one connection's entries from subAccountHistory_ in
-     * accountLock_-bounded chunks. Keyed on seq. See kAccountCleanupChunk.
+     * accountLock_-bounded chunks. Keyed on seq. See kAccountLockChunk.
      */
     void
-    cleanupAccountHistorySubscriptions(std::uint64_t seq, HashSet<AccountID> const& accounts);
+    cleanupAccountHistorySubscriptions(
+        std::uint64_t seq,
+        HardenedHashSet<AccountID> const& accounts);
 
     std::reference_wrapper<ServiceRegistry> registry_;
     beast::Journal journal_;
@@ -986,7 +992,7 @@ private:
      * by pubBookTransaction and eagerly by unsubBookInternal (~InfoSub path).
      * Guarded by bookLock_.
      */
-    using SubBookMapType = HashMap<Book, SubMapType>;
+    using SubBookMapType = HardenedHashMap<Book, SubMapType>;
 
     SubInfoMapType subAccount_;
     SubInfoMapType subRTAccount_;
@@ -3996,7 +4002,7 @@ NetworkOPsImp::pubProposedAccountTransaction(
 void
 NetworkOPsImp::subAccount(
     InfoSub::Ref isrListener,
-    HashSet<AccountID> const& vnaAccountIDs,
+    HardenedHashSet<AccountID> const& vnaAccountIDs,
     bool rt)
 {
     SubInfoMapType& subMap = rt ? subRTAccount_ : subAccount_;
@@ -4008,23 +4014,32 @@ NetworkOPsImp::subAccount(
         isrListener->insertSubAccountInfo(naAccountID, rt);
     }
 
-    std::scoped_lock const sl(accountLock_);
-
-    for (auto const& naAccountID : vnaAccountIDs)
+    // Insert in chunks, releasing accountLock_ between them so a publish can
+    // run. The loop walks the caller's set, not subMap, so nothing dangles
+    // across the unlock. See kAccountLockChunk.
+    auto it = vnaAccountIDs.begin();
+    auto const end = vnaAccountIDs.end();
+    while (it != end)
     {
-        auto const simIterator = subMap.find(naAccountID);
-        if (simIterator == subMap.end())
+        std::scoped_lock const sl{accountLock_};
+
+        for (std::size_t n = 0; n < kAccountLockChunk && it != end; ++n, ++it)
         {
-            // Not found, note that account has a new single listener.
-            SubMapType usisElement;
-            usisElement[isrListener->getSeq()] = isrListener;
-            // VFALCO NOTE This is making a needless copy of naAccountID
-            subMap.insert(simIterator, make_pair(naAccountID, usisElement));
-        }
-        else
-        {
-            // Found, note that the account has another listener.
-            simIterator->second[isrListener->getSeq()] = isrListener;
+            auto const& naAccountID = *it;
+            auto const simIterator = subMap.find(naAccountID);
+            if (simIterator == subMap.end())
+            {
+                // Not found, note that account has a new single listener.
+                SubMapType usisElement;
+                usisElement[isrListener->getSeq()] = isrListener;
+                // VFALCO NOTE This is making a needless copy of naAccountID
+                subMap.insert(simIterator, make_pair(naAccountID, usisElement));
+            }
+            else
+            {
+                // Found, note that the account has another listener.
+                simIterator->second[isrListener->getSeq()] = isrListener;
+            }
         }
     }
 }
@@ -4032,7 +4047,7 @@ NetworkOPsImp::subAccount(
 void
 NetworkOPsImp::unsubAccount(
     InfoSub::Ref isrListener,
-    HashSet<AccountID> const& vnaAccountIDs,
+    HardenedHashSet<AccountID> const& vnaAccountIDs,
     bool rt)
 {
     for (auto const& naAccountID : vnaAccountIDs)
@@ -4048,26 +4063,35 @@ NetworkOPsImp::unsubAccount(
 void
 NetworkOPsImp::unsubAccountInternal(
     std::uint64_t uSeq,
-    HashSet<AccountID> const& vnaAccountIDs,
+    HardenedHashSet<AccountID> const& vnaAccountIDs,
     bool rt)
 {
-    std::scoped_lock const sl(accountLock_);
-
     SubInfoMapType& subMap = rt ? subRTAccount_ : subAccount_;
 
-    for (auto const& naAccountID : vnaAccountIDs)
+    // Erase in chunks, releasing accountLock_ between them so a publish can
+    // run. The loop walks the caller's set, not subMap, so nothing dangles
+    // across the unlock. See kAccountLockChunk.
+    auto it = vnaAccountIDs.begin();
+    auto const end = vnaAccountIDs.end();
+    while (it != end)
     {
-        auto const simIterator = subMap.find(naAccountID);
+        std::scoped_lock const sl{accountLock_};
 
-        if (simIterator != subMap.end())
+        for (std::size_t n = 0; n < kAccountLockChunk && it != end; ++n, ++it)
         {
-            // Found
-            simIterator->second.erase(uSeq);
+            auto const& naAccountID = *it;
+            auto const simIterator = subMap.find(naAccountID);
 
-            if (simIterator->second.empty())
+            if (simIterator != subMap.end())
             {
-                // Don't need hash entry.
-                subMap.erase(simIterator);
+                // Found
+                simIterator->second.erase(uSeq);
+
+                if (simIterator->second.empty())
+                {
+                    // Don't need hash entry.
+                    subMap.erase(simIterator);
+                }
             }
         }
     }
@@ -4077,12 +4101,12 @@ template <typename OuterMap, typename BeforeErase>
 void
 NetworkOPsImp::cleanupSubscriptionMap(
     std::uint64_t seq,
-    HashSet<AccountID> const& accounts,
+    HardenedHashSet<AccountID> const& accounts,
     OuterMap& outerMap,
     BeforeErase&& beforeErase)
 {
     // Walk the disconnecting connection's accounts in chunks. Each chunk takes
-    // accountLock_, erases up to kAccountCleanupChunk entries, then releases
+    // accountLock_, erases up to kAccountLockChunk entries, then releases
     // the lock so a competing account-publish can run before the next chunk.
     // No iterator into outerMap is held across the unlock: every chunk re-finds
     // each account, so a concurrent mutation between chunks cannot dangle.
@@ -4092,7 +4116,7 @@ NetworkOPsImp::cleanupSubscriptionMap(
     {
         std::scoped_lock const sl(accountLock_);
 
-        for (std::size_t n = 0; n < kAccountCleanupChunk && it != end; ++n, ++it)
+        for (std::size_t n = 0; n < kAccountLockChunk && it != end; ++n, ++it)
         {
             auto const outerIter = outerMap.find(*it);
             if (outerIter != outerMap.end())
@@ -4117,7 +4141,7 @@ NetworkOPsImp::cleanupSubscriptionMap(
 void
 NetworkOPsImp::cleanupAccountSubscriptions(
     std::uint64_t seq,
-    HashSet<AccountID> const& accounts,
+    HardenedHashSet<AccountID> const& accounts,
     SubInfoMapType& subMap)
 {
     // Plain account maps need no per-entry teardown before erase.
@@ -4127,7 +4151,7 @@ NetworkOPsImp::cleanupAccountSubscriptions(
 void
 NetworkOPsImp::cleanupAccountHistorySubscriptions(
     std::uint64_t seq,
-    HashSet<AccountID> const& accounts)
+    HardenedHashSet<AccountID> const& accounts)
 {
     // Cancel any in-flight historical paging job for this connection before
     // dropping its record. The job holds its own shared_ptr to the index, so
@@ -4142,9 +4166,9 @@ NetworkOPsImp::cleanupAccountHistorySubscriptions(
 void
 NetworkOPsImp::scheduleAccountCleanup(
     std::uint64_t seq,
-    HashSet<AccountID> rtAccounts,
-    HashSet<AccountID> normalAccounts,
-    HashSet<AccountID> historyAccounts)
+    HardenedHashSet<AccountID> rtAccounts,
+    HardenedHashSet<AccountID> normalAccounts,
+    HardenedHashSet<AccountID> historyAccounts)
 {
     // Nothing to do for a connection that never subscribed to any account.
     if (rtAccounts.empty() && normalAccounts.empty() && historyAccounts.empty())
@@ -4248,7 +4272,7 @@ NetworkOPsImp::pubMPTTransaction(AcceptedLedgerTx const& alTx, MultiApiJson cons
 }
 
 void
-NetworkOPsImp::subMPT(InfoSub::Ref isrListener, HashSet<MPTID> const& mptIDs)
+NetworkOPsImp::subMPT(InfoSub::Ref isrListener, HardenedHashSet<MPTID> const& mptIDs)
 {
     // Insert into subMPT_ before the InfoSub (unsubMPT removes in reverse), as
     // subBook does, so a racing unsubMPT cannot leave a subMPT_ entry that the
@@ -4281,7 +4305,7 @@ NetworkOPsImp::subMPT(InfoSub::Ref isrListener, HashSet<MPTID> const& mptIDs)
 }
 
 void
-NetworkOPsImp::unsubMPT(InfoSub::Ref isrListener, HashSet<MPTID> const& mptIDs)
+NetworkOPsImp::unsubMPT(InfoSub::Ref isrListener, HardenedHashSet<MPTID> const& mptIDs)
 {
     for (auto const& mptID : mptIDs)
     {

@@ -28,6 +28,8 @@
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/tokens.h>
+#include <xrpl/resource/Charge.h>
+#include <xrpl/resource/Fees.h>
 
 #include <boost/algorithm/string/predicate.hpp>
 
@@ -36,6 +38,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <format>
@@ -136,35 +139,42 @@ isRelatedToAccount(ReadView const& ledger, SLE::ConstRef sle, AccountID const& a
     });
 }
 
-HashSet<AccountID>
+HardenedHashSet<AccountID>
 parseAccountIds(json::Value const& jvArray)
 {
-    HashSet<AccountID> result;
+    HardenedHashSet<AccountID> result;
     for (auto const& jv : jvArray)
     {
         if (!jv.isString())
-            return HashSet<AccountID>();
+            return HardenedHashSet<AccountID>();
         auto const id = parseBase58<AccountID>(jv.asString());
         if (!id)
-            return HashSet<AccountID>();
+            return HardenedHashSet<AccountID>();
         result.insert(*id);
     }
     return result;
 }
 
-HashSet<MPTID>
+resource::Charge
+accountListCharge(std::size_t accountCount)
+{
+    auto const units = 1 + (accountCount / tuning::kAccountsPerReferenceFee);
+    return resource::kFeeReferenceRpc * static_cast<resource::Charge::value_type>(units);
+}
+
+HardenedHashSet<MPTID>
 parseMPTIssuanceIDs(json::Value const& jvArray)
 {
-    HashSet<MPTID> result;
+    HardenedHashSet<MPTID> result;
     for (auto const& jv : jvArray)
     {
         if (!jv.isString())
-            return HashSet<MPTID>();
+            return HardenedHashSet<MPTID>();
 
         auto const mptIssuanceIdStr = jv.asString();
         MPTID mptIssuanceID;
         if (!mptIssuanceID.parseHex(mptIssuanceIdStr))
-            return HashSet<MPTID>();
+            return HardenedHashSet<MPTID>();
 
         result.insert(mptIssuanceID);
     }

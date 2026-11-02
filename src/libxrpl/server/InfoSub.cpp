@@ -49,7 +49,7 @@ safeUnsub(std::uint64_t seq, F&& f, beast::Journal j) noexcept
 // is free.
 template <typename T>
 [[nodiscard]] std::size_t
-countNew(HashSet<T> const& requested, HashSet<T> const& existing)
+countNew(HardenedHashSet<T> const& requested, HardenedHashSet<T> const& existing)
 {
     std::size_t fresh = 0;
     for (auto const& entry : requested)
@@ -191,8 +191,8 @@ InfoSub::totalSubscriptionCount() const
 
 bool
 InfoSub::tryReserveAccountSubscriptions(
-    HashSet<AccountID> const& proposedAccounts,
-    HashSet<AccountID> const& normalAccounts,
+    HardenedHashSet<AccountID> const& proposedAccounts,
+    HardenedHashSet<AccountID> const& normalAccounts,
     std::size_t cap)
 {
     // One lock hold covers the count, the check and the insert.
@@ -210,7 +210,7 @@ InfoSub::tryReserveAccountSubscriptions(
 }
 
 bool
-InfoSub::tryReserveMPTSubscriptions(HashSet<MPTID> const& mptIDs, std::size_t cap)
+InfoSub::tryReserveMPTSubscriptions(HardenedHashSet<MPTID> const& mptIDs, std::size_t cap)
 {
     // One lock hold covers the count, the check and the insert.
     std::scoped_lock const sl(lock_);
@@ -223,7 +223,7 @@ InfoSub::tryReserveMPTSubscriptions(HashSet<MPTID> const& mptIDs, std::size_t ca
 }
 
 bool
-InfoSub::tryReserveBookSubscriptions(HashSet<Book> const& books, std::size_t cap)
+InfoSub::tryReserveBookSubscriptions(HardenedHashSet<Book> const& books, std::size_t cap)
 {
     // One lock hold covers the count, the check and the insert.
     std::scoped_lock const sl(lock_);

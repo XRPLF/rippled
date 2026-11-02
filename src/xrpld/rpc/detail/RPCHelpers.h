@@ -20,10 +20,12 @@
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/UintTypes.h>
+#include <xrpl/resource/Charge.h>
 #include <xrpl/server/NetworkOPs.h>
 
 #include <rpcspec/Errors.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string_view>
@@ -97,8 +99,20 @@ isOwnerDirNodeField(SField const& field);
  * @param jvArray The JSON value containing an array of account IDs.
  * @return A HashSet containing the parsed AccountID objects.
  */
-HashSet<AccountID>
+HardenedHashSet<AccountID>
 parseAccountIds(json::Value const& jvArray);
+
+/**
+ * @brief Resource charge for an (un)subscribe request naming accounts.
+ *
+ * One reference RPC fee per tuning::kAccountsPerReferenceFee accounts, so the
+ * charge grows with the subscription-map work the request causes.
+ *
+ * @param accountCount The number of accounts named by the request.
+ * @return The charge for the request.
+ */
+[[nodiscard]] resource::Charge
+accountListCharge(std::size_t accountCount);
 
 /**
  * @brief Parses an array of MPT issuance IDs from a JSON value.
@@ -108,7 +122,7 @@ parseAccountIds(json::Value const& jvArray);
  * @param jvArray The JSON value containing an array of MPT issuance IDs.
  * @return A HashSet containing the parsed MPTID objects.
  */
-HashSet<MPTID>
+HardenedHashSet<MPTID>
 parseMPTIssuanceIDs(json::Value const& jvArray);
 
 /**

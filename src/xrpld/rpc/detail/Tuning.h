@@ -81,6 +81,41 @@ constexpr auto kMaxValidatedLedgerAge = std::chrono::minutes{2};
 static constexpr int kMaxRequestSize = 1000000;
 
 /**
+ * Accounts covered by one reference RPC fee in subscribe and unsubscribe.
+ *
+ * Charge: a request naming n accounts is charged kFeeReferenceRpc (20) *
+ * (1 + n / kAccountsPerReferenceFee (20)), about 1 per account. For example,
+ * 25'000 accounts cost kFeeReferenceRpc * (1 + 25'000 /
+ * kAccountsPerReferenceFee) = 25'020.
+ *
+ * Filling the default per-connection cap of 100'000 accounts, say in four
+ * requests of 25'000, costs 4 * 25'020 = 100'080 in total. That stays under
+ * the warning threshold (5'000) because the value checked against the
+ * thresholds is the balance divided by 32, the decay window in seconds:
+ * 100'080 / 32 = 3'127.
+ *
+ * Smallest allowed value: a client filling the cap should not get a load
+ * warning. The warning comes at a checked value of 5'000, which is a charge
+ * total of 5'000 * 32 = 160'000. Over 100'000 accounts that allows at most
+ * 1.6 per account, so kAccountsPerReferenceFee must be at least
+ * kFeeReferenceRpc / 1.6 = 12.5, that is 13.
+ *
+ * Checking both sides of 12.5 with the real formula, for the same four
+ * requests of 25'000 (n / kAccountsPerReferenceFee rounds down):
+ * - At 12: each request costs kFeeReferenceRpc * (1 + 25'000 / 12)
+ *   = 20 * (1 + 2'083) = 41'680. Four cost 166'720, above 160'000, and read
+ *   166'720 / 32 = 5'210, so filling the cap triggers the warning.
+ * - At 13: each request costs kFeeReferenceRpc * (1 + 25'000 / 13)
+ *   = 20 * (1 + 1'923) = 38'480. Four cost 153'920, under 160'000, and read
+ *   153'920 / 32 = 4'810, just under the warning.
+ *
+ * Why 20 and not 13: at 13, filling the cap reads 4'810, so almost any
+ * other request from that client would trigger the warning. At 20 it reads
+ * 3'127, and the charge is exactly 1 per account.
+ */
+static constexpr std::size_t kAccountsPerReferenceFee = 20;
+
+/**
  * Maximum number of pages in one response from a binary LedgerData request.
  */
 static constexpr int kBinaryPageLength = 2048;

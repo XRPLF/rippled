@@ -13,6 +13,8 @@
 #include <xrpl/server/InfoSub.h>
 #include <xrpl/server/NetworkOPs.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <string>
 
 namespace xrpl {
@@ -98,6 +100,9 @@ doUnsubscribe(rpc::JsonContext& context)
         }
     }
 
+    // Accounts named so far, for charging by list size.
+    std::size_t accountCount{};
+
     auto const accountsProposed = context.params.isMember(jss::accounts_proposed)
         ? jss::accounts_proposed
         : jss::rt_accounts;  // DEPRECATED
@@ -109,6 +114,8 @@ doUnsubscribe(rpc::JsonContext& context)
         auto const ids = rpc::parseAccountIds(context.params[accountsProposed]);
         if (ids.empty())
             return rpcError(RpcActMalformed);
+        accountCount += ids.size();
+        context.loadType = std::max(context.loadType, rpc::accountListCharge(accountCount));
         context.netOps.unsubAccount(ispSub, ids, true);
     }
 
@@ -120,6 +127,8 @@ doUnsubscribe(rpc::JsonContext& context)
         auto const ids = rpc::parseAccountIds(context.params[jss::accounts]);
         if (ids.empty())
             return rpcError(RpcActMalformed);
+        accountCount += ids.size();
+        context.loadType = std::max(context.loadType, rpc::accountListCharge(accountCount));
         context.netOps.unsubAccount(ispSub, ids, false);
     }
 

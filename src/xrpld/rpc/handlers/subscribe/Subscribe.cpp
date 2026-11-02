@@ -239,8 +239,8 @@ doSubscribe(rpc::JsonContext& context)
     bool const hasProposed = context.params.isMember(accountsProposed);
     bool const hasAccounts = context.params.isMember(jss::accounts);
 
-    HashSet<AccountID> proposedIds;
-    HashSet<AccountID> accountIds;
+    HardenedHashSet<AccountID> proposedIds;
+    HardenedHashSet<AccountID> accountIds;
 
     if (hasProposed)
     {
@@ -261,6 +261,10 @@ doSubscribe(rpc::JsonContext& context)
         if (accountIds.empty())
             return rpcError(RpcActMalformed);
     }
+
+    // Charge by list size: the subscription-map work grows with it.
+    context.loadType =
+        std::max(context.loadType, rpc::accountListCharge(proposedIds.size() + accountIds.size()));
 
     if (hasProposed || hasAccounts)
     {
@@ -284,7 +288,7 @@ doSubscribe(rpc::JsonContext& context)
         if (!context.app.config().useTxTables())
             return rpcError(RpcNotEnabled);
 
-        context.loadType = resource::kFeeMediumBurdenRpc;
+        context.loadType = std::max(context.loadType, resource::kFeeMediumBurdenRpc);
         auto const& req = context.params[jss::account_history_tx_stream];
         if (!req.isMember(jss::account) || !req[jss::account].isString())
             return rpcError(RpcInvalidParams);
@@ -402,7 +406,7 @@ doSubscribe(rpc::JsonContext& context)
 
         // The set deduplicates entries naming the same book, so a repeated
         // book is subscribed, and charged against the connection cap, once.
-        HashSet<Book> books;
+        HardenedHashSet<Book> books;
         for (auto const& request : requests)
         {
             books.insert(request.book);
