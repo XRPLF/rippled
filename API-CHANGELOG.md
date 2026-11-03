@@ -28,6 +28,7 @@ Version 3.5.0 is not yet released.
 
 ### Additions in 3.5.0
 
+- `simulate`: Added the `[simulate_support]` config option. If it is `false`, non-admin `simulate` requests return a `notSupported` error. The default is `true`.
 - `subscribe`, `unsubscribe`: Added an optional `mpt_issuances` request field, an array of MPT issuance IDs (hex strings). Subscribers receive the same `transaction` message as the `transactions` stream for each validated transaction whose metadata affects a subscribed issuance. MPT issuance subscriptions count toward the per-connection subscription limit. An empty array, a non-array value, or an invalid ID returns `invalidParams`. ([#5671](https://github.com/XRPLF/rippled/pull/5671))
 - `ledger_entry`: Add full support for checks, NFT offers, payment channels, and signer lists. ([#6319](https://github.com/XRPLF/rippled/pull/6319))
 - `subscribe`: Requests are now bounded per connection. A connection can hold at most `max_subscriptions_per_connection` (default 100,000, configurable) subscriptions across `accounts`, `accounts_proposed`, `account_history_tx_stream`, `books` and `mpt_issuances`; one request can render at most 100 order book snapshots; and a `books` array with more entries than those two limits could use is rejected. Exceeding any of these returns `invalidParams`.

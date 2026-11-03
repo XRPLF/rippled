@@ -610,6 +610,34 @@ port_wss_admin
     }
 
     void
+    testSimulateSupport()
+    {
+        testcase("simulate_support");
+
+        auto const load = [](std::string const& toLoad) -> std::optional<bool> {
+            Config c;
+            try
+            {
+                c.loadFromString(toLoad);
+            }
+            catch (std::runtime_error const&)
+            {
+                return std::nullopt;
+            }
+            return c.canSimulate();
+        };
+
+        BEAST_EXPECT(load("") == true);
+        BEAST_EXPECT(load("[simulate_support]\ntrue\n") == true);
+        BEAST_EXPECT(load("[simulate_support]\nfalse\n") == false);
+
+        // An empty or repeated section fails instead of keeping the default.
+        BEAST_EXPECT(load("[simulate_support]\n") == std::nullopt);
+        BEAST_EXPECT(
+            load("[simulate_support]\nfalse\n[simulate_support]\nfalse\n") == std::nullopt);
+    }
+
+    void
     testNetworkID()
     {
         testcase("network id");
@@ -1797,6 +1825,7 @@ r.ripple.com:51235
         testAmendment();
         testOverlay();
         testNetworkID();
+        testSimulateSupport();
         testToFees();
     }
 };

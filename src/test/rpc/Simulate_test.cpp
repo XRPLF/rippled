@@ -40,6 +40,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace xrpl::test {
@@ -600,6 +601,58 @@ class Simulate_test : public beast::unit_test::Suite
             {
                 BEAST_EXPECT(!simulate(env, tx).isMember(jss::error));
             }
+        }
+    }
+
+    void
+    testSimulateSupport()
+    {
+        testcase("simulate_support config");
+
+        using namespace jtx;
+
+        Account const alice{"alice"};
+
+        auto const simulate = [&alice](Env& env) {
+            json::Value params;
+            params[jss::tx_json][jss::TransactionType] = jss::AccountSet;
+            params[jss::tx_json][jss::Account] = alice.human();
+            return env.rpc("json", "simulate", to_string(params))[jss::result];
+        };
+
+        auto const disableSimulate = [](std::unique_ptr<Config> cfg) {
+            cfg->loadFromString(std::string("[") + Sections::kSimulateSupport + "]\nfalse");
+            return cfg;
+        };
+
+        {
+            // Disabled, non-admin: rejected.
+            Env env(*this, envconfig([&](std::unique_ptr<Config> cfg) {
+                return noAdmin(disableSimulate(std::move(cfg)));
+            }));
+            env.fund(XRP(10000), alice);
+
+            auto const resp = simulate(env);
+            BEAST_EXPECT(resp[jss::error] == "notSupported");
+            BEAST_EXPECT(resp[jss::error_code] == RpcNotSupported);
+            BEAST_EXPECT(resp[jss::error_message] == "Simulation is not supported by this server.");
+        }
+
+        {
+            // Disabled, admin: allowed.
+            Env env(*this, envconfig(disableSimulate));
+            env.fund(XRP(10000), alice);
+            env.close();
+
+            BEAST_EXPECT(simulate(env)[jss::engine_result] == "tesSUCCESS");
+        }
+
+        {
+            // Default, non-admin: allowed.
+            Env env(*this, envconfig(noAdmin));
+            env.fund(XRP(10000), alice);
+
+            BEAST_EXPECT(simulate(env)[jss::engine_result] == "tesSUCCESS");
         }
     }
 
@@ -1481,6 +1534,7 @@ public:
     {
         testParamErrors();
         testFeeError();
+        testSimulateSupport();
         testWasmAdminOnly();
         testInvalidTransactionType();
         testSuccessfulTransaction();

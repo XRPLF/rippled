@@ -154,6 +154,11 @@ private:
      */
     bool signingEnabled_ = false;
 
+    /**
+     * Determines if the server will run the `simulate` RPC for non-admin users.
+     */
+    bool simulateEnabled_ = true;
+
     // The amount of RAM, in bytes, that we detected on this system.
     std::uint64_t const ramSize_;
 
@@ -397,6 +402,12 @@ public:
     canSign() const
     {
         return signingEnabled_;
+    }
+
+    [[nodiscard]] bool
+    canSimulate() const
+    {
+        return simulateEnabled_;
     }
 
     /**

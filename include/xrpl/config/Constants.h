@@ -57,6 +57,7 @@ struct Sections
     static constexpr auto kServer = "server";
     static constexpr auto kServerDomain = "server_domain";
     static constexpr auto kSigningSupport = "signing_support";
+    static constexpr auto kSimulateSupport = "simulate_support";
     static constexpr auto kSntp = "sntp_servers";
     static constexpr auto kSqdb = "sqdb";
     static constexpr auto kSqlite = "sqlite";
