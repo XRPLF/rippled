@@ -397,9 +397,10 @@ class RCLConsensus
          * @param roundTime Duration of this consensus round
          * @param failedTxs Populate with transactions that we could not
          *                  successfully apply.
-         * @return The newly built ledger
+         * @return The newly built ledger, or no value if the build threw.
+         *         The failure is logged. The ledger is not stored.
          */
-        RCLCxLedger
+        std::optional<RCLCxLedger>
         buildLCL(
             RCLCxLedger const& previousLedger,
             CanonicalTXSet& retriableTxs,

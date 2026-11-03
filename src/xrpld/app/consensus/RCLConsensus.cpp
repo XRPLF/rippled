@@ -516,7 +516,7 @@ RCLConsensus::Adaptor::doAccept(
         }
     }
 
-    auto const built = buildLCL(
+    auto const builtLedger = buildLCL(
         prevLedger,
         retriableTxs,
         consensusCloseTime,
@@ -524,6 +524,16 @@ RCLConsensus::Adaptor::doAccept(
         closeResolution,
         result.roundTime.read(),
         failed);
+
+    // buildLCL logged why the build failed. Clear the building marker here,
+    // as consensusBuilt would have. LedgerMaster::checkAccept reads it.
+    if (!builtLedger)
+    {
+        ledgerMaster_.setBuildingLedger(0);
+        return;
+    }
+
+    auto const& built = *builtLedger;
 
     auto const newLCLHash = built.id();
     JLOG(j_.debug()) << "Built ledger #" << built.seq() << ": " << newLCLHash;
@@ -743,7 +753,7 @@ RCLConsensus::Adaptor::notify(
     JLOG(j_.trace()) << "send status change to peer";
 }
 
-RCLCxLedger
+std::optional<RCLCxLedger>
 RCLConsensus::Adaptor::buildLCL(
     RCLCxLedger const& previousLedger,
     CanonicalTXSet& retriableTxs,
@@ -753,24 +763,39 @@ RCLConsensus::Adaptor::buildLCL(
     std::chrono::milliseconds roundTime,
     std::set<TxID>& failedTxs)
 {
-    std::shared_ptr<Ledger> built = [&] {
-        if (auto const replayData = ledgerMaster_.releaseReplay())
-        {
-            XRPL_ASSERT(
-                replayData->parent()->header().hash == previousLedger.id(),
-                "xrpl::RCLConsensus::Adaptor::buildLCL : parent hash match");
-            return buildLedger(*replayData, TapNone, app_, j_);
-        }
-        return buildLedger(
-            previousLedger.ledger,
-            closeTime,
-            closeTimeCorrect,
-            closeResolution,
-            app_,
-            retriableTxs,
-            failedTxs,
-            j_);
-    }();
+    std::shared_ptr<Ledger> built;
+    auto replayData = ledgerMaster_.releaseReplay();
+    try
+    {
+        built = [&] {
+            if (replayData)
+            {
+                XRPL_ASSERT(
+                    replayData->parent()->header().hash == previousLedger.id(),
+                    "xrpl::RCLConsensus::Adaptor::buildLCL : parent hash match");
+                return buildLedger(*replayData, TapNone, app_, j_);
+            }
+            return buildLedger(
+                previousLedger.ledger,
+                closeTime,
+                closeTimeCorrect,
+                closeResolution,
+                app_,
+                retriableTxs,
+                failedTxs,
+                j_);
+        }();
+    }
+    catch (std::exception const& ex)
+    {
+        // The ledger has not been stored, validated or switched to yet. Log the
+        // failure and return no ledger. Put the replay data back so the next
+        // attempt replays instead of silently building a normal ledger.
+        if (replayData)
+            ledgerMaster_.takeReplay(std::move(replayData));
+        JLOG(j_.fatal()) << "Could not build the consensus ledger: " << ex.what();
+        return std::nullopt;
+    }
 
     // Update fee computations based on accepted txs
     using namespace std::chrono_literals;
