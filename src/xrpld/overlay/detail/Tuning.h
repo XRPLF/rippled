@@ -6,6 +6,7 @@
 #include <xrpl/basics/ByteUtilities.h>
 #include <xrpl/shamap/SHAMapInnerNode.h>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 
@@ -47,6 +48,13 @@ static constexpr auto kDropSendQueue = 192;
  * How many messages we consider reasonable sustained on a send queue
  */
 static constexpr auto kTargetSendQueue = 128;
+
+/**
+ * How long a fetch pack request sent to a peer is awaited. A full pack is far
+ * larger than any other reply, so it is given longer to arrive over a slow link
+ * than PeerRequests::kTimeout.
+ */
+static constexpr std::chrono::seconds kFetchPackRequestTimeout{60};
 
 /**
  * How often to log send queue size
@@ -144,10 +152,11 @@ constexpr std::size_t kMinValidationBytes = 50;
 
 /**
  * How many objects a request can ask for before per-lookup billing
- * begins?
- * Twice the honest peak (8) so a peer that occasionally retries a hash
- * never trips pricing. Same value as `SHAMapInnerNode::kBranchFactor`;
- * that's a coincidence, not a requirement.
+ * begins, and the most objects a reply to this node's by-hash query may hold.
+ * Four times the honest peak, since a by-hash query asks for at most 4 hashes
+ * of one type, so a peer that occasionally retries a hash never trips pricing.
+ * Same value as `SHAMapInnerNode::kBranchFactor`; that's a coincidence, not a
+ * requirement.
  */
 static constexpr auto kFreeObjectsPerRequest = 16;
 

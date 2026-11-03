@@ -121,7 +121,7 @@ public:
     bool
     gotData(std::weak_ptr<Peer>, std::shared_ptr<protocol::TMLedgerData> const&);
 
-    using NeededHashT = std::pair<protocol::TMGetObjectByHash::ObjectType, UInt256>;
+    using NeededHashT = Peer::ObjectRequest;
 
     /**
      * Return a json::ValueType::Object.

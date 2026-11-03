@@ -6,6 +6,7 @@
 #include <xrpld/overlay/Compression.h>
 #include <xrpld/overlay/Message.h>
 #include <xrpld/overlay/Peer.h>
+#include <xrpld/overlay/PeerRequests.h>
 #include <xrpld/overlay/Squelch.h>
 #include <xrpld/overlay/detail/OverlayImpl.h>
 #include <xrpld/overlay/detail/ProtocolVersion.h>
@@ -55,6 +56,7 @@
 #include <optional>
 #include <queue>
 #include <shared_mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -168,6 +170,19 @@ private:
         resource::Charge fee = resource::kFeeTrivialPeer;
         std::string context{};  // NOLINT(readability-redundant-member-init)
 
+        /**
+         * Raises the charge to `f` if that is higher than the charge so far.
+         *
+         * @param f The charge.
+         * @param add Why it was made.
+         */
+        void
+        raiseTo(resource::Charge f, std::string const& add)
+        {
+            if (f > fee)
+                update(f, add);
+        }
+
         void
         update(resource::Charge f, std::string const& add)
         {
@@ -214,6 +229,10 @@ private:
     // relayed. The hashes are sent once a second to a peer
     // and the peer requests missing transactions from the node.
     HashSet<UInt256> txQueue_;
+
+    // The objects and fetch packs this peer was asked for, so its reply holding them is accepted.
+    PeerRequests<ObjectRequest> objectRequests_{stopwatch()};
+
     // true if tx reduce-relay feature is enabled on the peer.
     bool txReduceRelayEnabled_ = false;
 
@@ -459,6 +478,9 @@ public:
     bool
     hasRange(std::uint32_t uMin, std::uint32_t uMax) override;
 
+    void
+    addObjectRequests(std::span<ObjectRequest const> requests) override;
+
     // Called to determine our priority for querying
     int
     getScore(bool haveItem) const override;
@@ -662,8 +684,21 @@ public:
     void
     onMessage(std::shared_ptr<protocol::TMValidation> const& packet);
 
+    /**
+     * Handles a TMGetObjectByHash. A query is served from a job. A reply is
+     * accepted only for what was asked of this peer: a fetch pack for the
+     * ledger its request named, awaited for tuning::kFetchPackRequestTimeout;
+     * any other reply for each object asked for, once, awaited for
+     * PeerRequests::kTimeout. A reply up to one more timeout late is dropped
+     * and charged as useless data; any other reply not asked for is dropped and
+     * charged by its size. A message holding more objects than it may is
+     * rejected and charged more than one at the limit.
+     *
+     * @param m The message.
+     */
     void
     onMessage(std::shared_ptr<protocol::TMGetObjectByHash> const& m);
+
     void
     onMessage(std::shared_ptr<protocol::TMHaveTransactions> const& m);
     void
@@ -688,6 +723,46 @@ private:
 
     void
     doFetchPack(std::shared_ptr<protocol::TMGetObjectByHash> const& packet);
+
+    /**
+     * Rejects, and charges for, a TMGetObjectByHash holding more than `limit`
+     * objects.
+     *
+     * @param message The message.
+     * @param limit The most objects it may hold.
+     * @return Whether it was rejected.
+     */
+    bool
+    rejectOversized(protocol::TMGetObjectByHash const& message, std::size_t limit);
+
+    /**
+     * Handles a fetch pack. It is accepted only if this peer was asked for the
+     * ledger it names; its part for a ledger this node already has is dropped.
+     *
+     * @param pack The fetch pack.
+     */
+    void
+    onFetchPackReply(protocol::TMGetObjectByHash const& pack);
+
+    /**
+     * Handles a reply to a by-hash query. Only objects this peer was asked for
+     * are kept, each once.
+     *
+     * @param reply The reply.
+     */
+    void
+    onObjectReply(protocol::TMGetObjectByHash const& reply);
+
+    /**
+     * Charges for a reply that answers no awaited request, which is dropped: a
+     * late one as useless data, and any other as unrequested data.
+     *
+     * @param late Whether it answers a request whose timeout ran out.
+     * @param entries How many entries it holds.
+     * @param what What the reply is, for the charge's reason.
+     */
+    void
+    chargeUnawaited(bool late, std::int32_t entries, std::string const& what);
 
     void
     onValidatorListMessage(
@@ -858,6 +933,50 @@ protected:
      */
     static resource::Charge
     computeGetObjectByHashFee(int const requested, int const found);
+
+    /**
+     * The charge for a TMGetObjectByHash holding more objects than it may: the
+     * per-object charge for a message of `limit` objects, plus invalid data.
+     * So holding more objects never costs less than holding `limit`.
+     *
+     * @param query Whether the message is a request. A request is priced as if
+     *              none of its objects were found, the most it can cost.
+     * @param limit The most objects the message may hold.
+     * @return The charge.
+     */
+    static resource::Charge
+    computeOversizedGetObjectByHashFee(bool query, std::size_t limit);
+
+    /**
+     * How long a reply to a request of the given type is awaited: a fetch
+     * pack for tuning::kFetchPackRequestTimeout, anything else for
+     * PeerRequests::kTimeout.
+     *
+     * @param type What the request asks for.
+     * @return The timeout.
+     */
+    static std::chrono::seconds
+    objectRequestTimeout(protocol::TMGetObjectByHash::ObjectType type);
+
+    /**
+     * The charge for data this node did not ask for: priced like a request for
+     * as many entries served from cache, and at least as useless data.
+     *
+     * @param entries How many entries the data holds.
+     * @return The charge.
+     */
+    static resource::Charge
+    computeUnrequestedFee(std::int32_t entries);
+
+    /**
+     * Charges for data this node did not ask for, which is dropped. Call on the
+     * strand, while the message is being handled.
+     *
+     * @param entries How many entries the data holds.
+     * @param reason Why the charge was made.
+     */
+    void
+    chargeUnrequested(std::int32_t entries, std::string const& reason);
 
     /**
      * Read-only accessor for the accumulated peer-message charge.

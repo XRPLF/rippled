@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 
 namespace xrpl::test {
@@ -162,6 +163,11 @@ public:
     hasRange(std::uint32_t, std::uint32_t) override
     {
         return false;
+    }
+
+    void
+    addObjectRequests(std::span<ObjectRequest const>) override
+    {
     }
 
     [[nodiscard]] bool

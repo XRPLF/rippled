@@ -12,6 +12,7 @@
 #include <xrpld/overlay/Cluster.h>
 #include <xrpld/overlay/ClusterNode.h>
 #include <xrpld/overlay/Peer.h>
+#include <xrpld/overlay/PeerRequests.h>
 #include <xrpld/overlay/ReduceRelayCommon.h>
 #include <xrpld/overlay/detail/Handshake.h>
 #include <xrpld/overlay/detail/OverlayImpl.h>
@@ -101,7 +102,9 @@
 #include <mutex>
 #include <numeric>
 #include <optional>
+#include <ranges>
 #include <shared_mutex>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -607,6 +610,13 @@ PeerImp::hasRange(std::uint32_t uMin, std::uint32_t uMax)
 {
     std::scoped_lock const sl(recentLock_);
     return (tracking_ != Tracking::Diverged) && (uMin >= minLedger_) && (uMax <= maxLedger_);
+}
+
+void
+PeerImp::addObjectRequests(std::span<ObjectRequest const> requests)
+{
+    objectRequests_.add(
+        requests, [](ObjectRequest const& request) { return objectRequestTimeout(request.first); });
 }
 
 //------------------------------------------------------------------------------
@@ -2750,7 +2760,10 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetObjectByHash> const& m)
 
     if (packet.query())
     {
-        // this is a query
+        // this is a query. One asking for too many objects is charged whatever its type.
+        if (rejectOversized(packet, tuning::kHardMaxReplyNodes))
+            return;
+
         if (sendQueue_.size() >= tuning::kDropSendQueue)
         {
             JLOG(pJournal_.debug()) << "GetObject: Large send queue";
@@ -2789,18 +2802,6 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetObjectByHash> const& m)
                 return;
             }
         }
-        // Reject oversized requests before touching the NodeStore.
-        // The legitimate upper bound (InboundLedger::getNeededHashes())
-        // is 8 hashes; anything beyond kHardMaxReplyNodes is non-conforming.
-        if (packet.objects_size() > tuning::kHardMaxReplyNodes)
-        {
-            JLOG(pJournal_.warn())
-                << "GetObj: oversized request from peer " << id_ << " (" << packet.objects_size()
-                << " > " << tuning::kHardMaxReplyNodes << ")";
-            fee_.update(resource::kFeeInvalidData, "oversized get object request");
-            return;
-        }
-
         // Dispatch heavy synchronous NodeStore lookups off the peer's
         // I/O strand and onto the bounded job queue, mirroring the pattern
         // used by processLedgerRequest.
@@ -2838,58 +2839,174 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetObjectByHash> const& m)
         // in the worker.
         fee_.update(resource::kFeeModerateBurdenPeer, "received a get object by hash request");
     }
+    else if (packet.type() == protocol::TMGetObjectByHash::otFETCH_PACK)
+    {
+        onFetchPackReply(packet);
+    }
     else
     {
-        // this is a reply
-        std::uint32_t pLSeq = 0;
-        bool pLDo = true;
-        bool progress = false;
+        onObjectReply(packet);
+    }
+}
 
-        for (int i = 0; i < packet.objects_size(); ++i)
+bool
+PeerImp::rejectOversized(protocol::TMGetObjectByHash const& message, std::size_t const limit)
+{
+    auto const objects{static_cast<std::size_t>(message.objects_size())};
+    if (objects <= limit)
+        return false;
+
+    JLOG(pJournal_.debug()) << "GetObj: oversized " << (message.query() ? "request" : "reply")
+                            << " from peer " << id_ << " (" << objects << " > " << limit << ")";
+    fee_.raiseTo(
+        computeOversizedGetObjectByHashFee(message.query(), limit),
+        message.query() ? "oversized get object request" : "oversized get object reply");
+    return true;
+}
+
+void
+PeerImp::onFetchPackReply(protocol::TMGetObjectByHash const& pack)
+{
+    if (rejectOversized(pack, LedgerMaster::kFetchPackMaxObjects))
+        return;
+
+    using Answer = PeerRequests<ObjectRequest>::Answer;
+    auto answer{Answer::Unrequested};
+    if (stringIsUInt256Sized(pack.ledgerhash()))
+    {
+        answer = objectRequests_.take(
+            ObjectRequest{
+                protocol::TMGetObjectByHash::otFETCH_PACK,
+                UInt256::fromRaw(pack.ledgerhash()),
+            });
+    }
+    if (answer != Answer::Awaited)
+    {
+        chargeUnawaited(answer == Answer::Late, pack.objects_size(), "fetch pack");
+        return;
+    }
+
+    // Nothing is stored until an object names a ledger this node lacks.
+    std::uint32_t pLSeq = 0;
+    bool pLDo = false;
+    bool progress = false;
+
+    for (auto const& obj : pack.objects())
+    {
+        if (!obj.has_hash() || !stringIsUInt256Sized(obj.hash()))
+            continue;
+
+        // The part of a pack for a ledger this node already has is not stored.
+        if (obj.has_ledgerseq() && obj.ledgerseq() != pLSeq)
         {
-            protocol::TMIndexedObject const& obj = packet.objects(i);
-
-            if (obj.has_hash() && stringIsUInt256Sized(obj.hash()))
+            if (pLDo && (pLSeq != 0))
             {
-                if (obj.has_ledgerseq())
-                {
-                    if (obj.ledgerseq() != pLSeq)
-                    {
-                        if (pLDo && (pLSeq != 0))
-                        {
-                            JLOG(pJournal_.debug()) << "GetObj: Full fetch pack for " << pLSeq;
-                        }
-                        pLSeq = obj.ledgerseq();
-                        pLDo = !app_.getLedgerMaster().haveLedger(pLSeq);
+                JLOG(pJournal_.debug()) << "GetObj: Full fetch pack for " << pLSeq;
+            }
+            pLSeq = obj.ledgerseq();
+            pLDo = !app_.getLedgerMaster().haveLedger(pLSeq);
 
-                        if (!pLDo)
-                        {
-                            JLOG(pJournal_.debug()) << "GetObj: Late fetch pack for " << pLSeq;
-                        }
-                        else
-                        {
-                            progress = true;
-                        }
-                    }
-                }
-
-                if (pLDo)
-                {
-                    UInt256 const hash = UInt256::fromRaw(obj.hash());
-
-                    app_.getLedgerMaster().addFetchPack(
-                        hash, std::make_shared<Blob>(obj.data().begin(), obj.data().end()));
-                }
+            if (!pLDo)
+            {
+                JLOG(pJournal_.debug()) << "GetObj: fetch pack for held ledger " << pLSeq;
+            }
+            else
+            {
+                progress = true;
             }
         }
 
-        if (pLDo && (pLSeq != 0))
+        if (pLDo)
         {
-            JLOG(pJournal_.debug()) << "GetObj: Partial fetch pack for " << pLSeq;
+            app_.getLedgerMaster().addFetchPack(
+                UInt256::fromRaw(obj.hash()), makeSlice(obj.data()));
         }
-        if (packet.type() == protocol::TMGetObjectByHash::otFETCH_PACK)
-            app_.getLedgerMaster().gotFetchPack(progress, pLSeq);
     }
+
+    if (pLDo && (pLSeq != 0))
+    {
+        JLOG(pJournal_.debug()) << "GetObj: Partial fetch pack for " << pLSeq;
+    }
+
+    // makeFetchPack names a ledger on every object, so a pack naming none is useless. One whose
+    // ledgers this node got meanwhile is not charged.
+    if (pLSeq == 0)
+        fee_.raiseTo(resource::kFeeUselessData, "get object fetch pack without ledger");
+    app_.getLedgerMaster().gotFetchPack(progress, pLSeq);
+}
+
+void
+PeerImp::onObjectReply(protocol::TMGetObjectByHash const& reply)
+{
+    // A reply holds at most the few objects this node's query asked for.
+    if (rejectOversized(reply, tuning::kFreeObjectsPerRequest))
+        return;
+
+    // A peer that has none of the objects asked of it replies with none. The requests stay
+    // awaited, so a later reply may still hold the objects.
+    auto const objects{reply.objects_size()};
+    if (objects == 0)
+        return;
+
+    // The objects with a usable hash, each with its data. An object without one is dropped.
+    auto received = std::vector<std::pair<ObjectRequest, Slice>>{};
+    received.reserve(objects);
+    bool dropped = false;
+    for (auto const& obj : reply.objects())
+    {
+        if (obj.has_hash() && stringIsUInt256Sized(obj.hash()))
+        {
+            received.emplace_back(
+                ObjectRequest{
+                    reply.type(),
+                    UInt256::fromRaw(obj.hash()),
+                },
+                makeSlice(obj.data()));
+        }
+        else
+        {
+            dropped = true;
+        }
+    }
+
+    using Answer = PeerRequests<ObjectRequest>::Answer;
+    auto const answers{objectRequests_.takeEach(received | std::views::keys)};
+    bool const late{std::ranges::contains(answers, Answer::Late)};
+    if (!std::ranges::contains(answers, Answer::Awaited))
+    {
+        chargeUnawaited(late, objects, "get object reply");
+        return;
+    }
+
+    // Store each object whose request was awaited. Drop the rest, which includes a later copy of
+    // an object already stored.
+    for (std::size_t i{}; i < received.size(); ++i)
+    {
+        if (answers[i] == Answer::Awaited)
+        {
+            app_.getLedgerMaster().addFetchPack(received[i].first.second, received[i].second);
+        }
+        else
+        {
+            dropped = true;
+        }
+    }
+
+    // Charged as late if any object answered a request that had expired.
+    if (dropped)
+        chargeUnawaited(late, objects, "get object reply");
+}
+
+void
+PeerImp::chargeUnawaited(bool const late, std::int32_t const entries, std::string const& what)
+{
+    if (late)
+    {
+        JLOG(pJournal_.debug()) << "Late " << what << " from peer " << id_;
+        fee_.raiseTo(resource::kFeeUselessData, "late " + what);
+        return;
+    }
+    chargeUnrequested(entries, "unrequested " + what);
 }
 
 void
@@ -3858,6 +3975,37 @@ PeerImp::computeGetObjectByHashFee(int const requested, int const found)
         (billableMisses * tuning::kCostPerLookupMiss) + sizeBand;
 
     return resource::Charge(dynamic, "GetObject differential");
+}
+
+std::chrono::seconds
+PeerImp::objectRequestTimeout(protocol::TMGetObjectByHash::ObjectType const type)
+{
+    return type == protocol::TMGetObjectByHash::otFETCH_PACK
+        ? tuning::kFetchPackRequestTimeout
+        : PeerRequests<ObjectRequest>::kTimeout;
+}
+
+resource::Charge
+PeerImp::computeOversizedGetObjectByHashFee(bool const query, std::size_t const limit)
+{
+    auto const objects{static_cast<std::int32_t>(limit)};
+    auto const limitFee{computeGetObjectByHashFee(objects, query ? 0 : objects)};
+    return resource::Charge{
+        limitFee.cost() + resource::kFeeInvalidData.cost(), "oversized get object"};
+}
+
+resource::Charge
+PeerImp::computeUnrequestedFee(std::int32_t const entries)
+{
+    auto const sizeFee{computeGetObjectByHashFee(entries, entries)};
+    return sizeFee > resource::kFeeUselessData ? sizeFee : resource::kFeeUselessData;
+}
+
+void
+PeerImp::chargeUnrequested(std::int32_t const entries, std::string const& reason)
+{
+    JLOG(pJournal_.debug()) << reason << " from peer " << id_;
+    fee_.raiseTo(computeUnrequestedFee(entries), reason);
 }
 
 int

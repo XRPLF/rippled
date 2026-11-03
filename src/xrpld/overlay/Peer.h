@@ -7,11 +7,15 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/PublicKey.h>
 
+#include <xrpl.pb.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
+#include <utility>
 
 namespace xrpl {
 
@@ -39,6 +43,13 @@ public:
      * adjustments as needed.
      */
     using ID = std::uint32_t;
+
+    /**
+     * What a TMGetObjectByHash request asks a peer for: the type and hash of an
+     * object, or, for a fetch pack, otFETCH_PACK and the hash of the ledger the
+     * request named.
+     */
+    using ObjectRequest = std::pair<protocol::TMGetObjectByHash::ObjectType, UInt256>;
 
     virtual ~Peer() = default;
 
@@ -128,6 +139,27 @@ public:
     cycleStatus() = 0;
     virtual bool
     hasRange(std::uint32_t uMin, std::uint32_t uMax) = 0;
+
+    /**
+     * Records that this peer was asked for each of `requests`, so its reply
+     * holding them is accepted. Asking again for something still kept allows
+     * one more reply to hold it.
+     *
+     * @param requests What was asked for.
+     */
+    virtual void
+    addObjectRequests(std::span<ObjectRequest const> requests) = 0;
+
+    /**
+     * Records that this peer was asked for `request`.
+     *
+     * @param request What was asked for.
+     */
+    void
+    addObjectRequest(ObjectRequest const& request)
+    {
+        addObjectRequests(std::span{&request, 1});
+    }
 
     [[nodiscard]] virtual bool
     compressionEnabled() const = 0;

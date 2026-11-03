@@ -6,7 +6,6 @@
 #include <xrpld/app/main/Application.h>
 #include <xrpld/overlay/PeerSet.h>
 
-#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/DecayingSample.h>
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/UnorderedContainers.h>
@@ -261,8 +260,7 @@ public:
                 s.erase();
                 treeNode->serializeWithPrefix(s);
 
-                app_.getLedgerMaster().addFetchPack(
-                    treeNode->getHash().asUInt256(), std::make_shared<Blob>(s.begin(), s.end()));
+                app_.getLedgerMaster().addFetchPack(treeNode->getHash().asUInt256(), s.slice());
             }
         }
         catch (std::exception const&)  // NOLINT(bugprone-empty-catch)

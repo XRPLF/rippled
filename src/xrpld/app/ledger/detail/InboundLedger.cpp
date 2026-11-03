@@ -20,7 +20,7 @@
 #include <xrpl/core/JobQueue.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/ledger/LedgerTiming.h>
-#include <xrpl/ledger/entries/FeeSettingsEntry.h>
+#include <xrpl/ledger/entries/FeeSettingsEntry.h>  // IWYU pragma: keep
 #include <xrpl/nodestore/Database.h>
 #include <xrpl/nodestore/NodeObject.h>
 #include <xrpl/protocol/HashPrefix.h>
@@ -563,6 +563,7 @@ InboundLedger::trigger(std::shared_ptr<Peer> const& peer, TriggerReason reason)
                 bool typeSet = false;
                 tmBH.set_query(true);
                 tmBH.set_ledgerhash(hash_.begin(), hash_.size());
+                auto requested = std::vector<Peer::ObjectRequest>{};
                 for (auto const& p : need)
                 {
                     JLOG(journal_.debug()) << "Want: " << p.second;
@@ -579,15 +580,18 @@ InboundLedger::trigger(std::shared_ptr<Peer> const& peer, TriggerReason reason)
                         io->set_hash(p.second.begin(), p.second.size());
                         if (seq_ != 0)
                             io->set_ledgerseq(seq_);
+                        requested.push_back(p);
                     }
                 }
 
                 auto packet = std::make_shared<Message>(tmBH, protocol::mtGET_OBJECTS);
                 auto const& peerIds = peerSet_->getPeerIds();
-                std::ranges::for_each(peerIds, [this, &packet](auto id) {
+                std::ranges::for_each(peerIds, [this, &packet, &requested](auto id) {
                     if (auto const p = app_.getOverlay().findPeerByShortID(id))
                     {
                         byHash_ = false;
+                        // Recorded so the peer's reply is accepted.
+                        p->addObjectRequests(requested);
                         p->send(packet);
                     }
                 });
