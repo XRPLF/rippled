@@ -116,19 +116,47 @@ preflight0(PreflightContext const& ctx, std::uint32_t flagMask)
 namespace detail {
 
 /**
- * Checks the validity of the transactor signing key.
+ * Checks the validity of the transactor signing keys.
  *
  * Normally called from preflight1.
  */
 NotTEC
-preflightCheckSigningKey(STObject const& sigObject, beast::Journal j)
+preflightCheckSigningKeys(STObject const& sigObject, Rules const& rules, beast::Journal j)
 {
-    if (auto const spk = sigObject.getFieldVL(sfSigningPubKey);
-        !spk.empty() && !publicKeyType(makeSlice(spk)))
+    if (auto const spk = sigObject.getFieldVL(sfSigningPubKey); !spk.empty())
     {
-        JLOG(j.debug()) << "preflightCheckSigningKey: invalid signing key";
-        return temBAD_SIGNATURE;
+        if (!publicKeyType(makeSlice(spk)))
+        {
+            JLOG(j.debug()) << "preflightCheckSigningKeys: invalid signing key";
+            return temBAD_SIGNATURE;
+        }
+        if (rules.enabled(fixCleanup3_5_0) && isWeakEd25519Key(makeSlice(spk)))
+        {
+            JLOG(j.debug()) << "preflightCheckSigningKeys: weak Ed25519 signing key";
+            return temBAD_SIGNATURE;
+        }
     }
+
+    if (sigObject.isFieldPresent(sfSigners))
+    {
+        for (auto const& signer : sigObject.getFieldArray(sfSigners))
+        {
+            auto const spk = signer.getFieldVL(sfSigningPubKey);
+            if (spk.empty())
+                continue;
+            if (!publicKeyType(makeSlice(spk)))
+            {
+                JLOG(j.debug()) << "preflightCheckSigningKeys: invalid multi-sig signing key";
+                return temBAD_SIGNATURE;
+            }
+            if (rules.enabled(fixCleanup3_5_0) && isWeakEd25519Key(makeSlice(spk)))
+            {
+                JLOG(j.debug()) << "preflightCheckSigningKeys: weak Ed25519 multi-sig signing key";
+                return temBAD_SIGNATURE;
+            }
+        }
+    }
+
     return tesSUCCESS;
 }
 
@@ -223,6 +251,13 @@ preflight1Sponsor(PreflightContext const& ctx)
         return temMALFORMED;
     }
 
+    if (hasSponsorSig)
+    {
+        auto const sponsorSig = ctx.tx.getFieldObject(sfSponsorSignature);
+        if (auto const ret = detail::preflightCheckSigningKeys(sponsorSig, ctx.rules, ctx.j))
+            return ret;
+    }
+
     return tesSUCCESS;
 }
 
@@ -269,7 +304,7 @@ Transactor::preflight1(PreflightContext const& ctx, std::uint32_t flagMask)
         return temBAD_FEE;
     }
 
-    if (auto const ret = detail::preflightCheckSigningKey(ctx.tx, ctx.j))
+    if (auto const ret = detail::preflightCheckSigningKeys(ctx.tx, ctx.rules, ctx.j))
         return ret;
 
     // An AccountTxnID field constrains transaction ordering more than the

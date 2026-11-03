@@ -638,12 +638,12 @@ preflight0(PreflightContext const& ctx, std::uint32_t flagMask);
 namespace detail {
 
 /**
- * Checks the validity of the transactor signing key.
+ * Checks the validity of the transactor signing keys.
  *
  * Normally called from preflight1 with ctx.tx.
  */
 NotTEC
-preflightCheckSigningKey(STObject const& sigObject, beast::Journal j);
+preflightCheckSigningKeys(STObject const& sigObject, Rules const& rules, beast::Journal j);
 
 /**
  * Checks the special signing key state needed for simulation
