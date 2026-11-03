@@ -29,6 +29,7 @@
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/SystemParameters.h>  // IWYU pragma: keep
+#include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/resource/Fees.h>
 #include <xrpl/shamap/SHAMapNodeID.h>
@@ -246,11 +247,31 @@ InboundLedger::tryDB(node_store::Database& srcDB)
 {
     if (!haveHeader_)
     {
+        auto const reject = [&](std::string_view why = {}) {
+            JLOG(journal_.warn()) << "hash " << hash_ << " has a malformed ledger header: " << why;
+            ledger_.reset();
+            failed_ = true;
+        };
+
         auto const makeLedger = [&, this](Blob const& data) {
-            JLOG(journal_.trace()) << "Ledger header found in fetch pack";
             Rules const rules{app_.config().features};
-            ledger_ = std::make_shared<Ledger>(
-                deserializePrefixedHeader(makeSlice(data)), rules, app_.getNodeFamily());
+
+            try
+            {
+                ledger_ = std::make_shared<Ledger>(
+                    deserializePrefixedHeader(makeSlice(data)), rules, app_.getNodeFamily());
+            }
+            catch (std::exception const& e)
+            {
+                reject(e.what());
+                return;
+            }
+            catch (...)
+            {
+                reject();  // LCOV_EXCL_LINE
+                return;    // LCOV_EXCL_LINE
+            }
+
             if (ledger_->header().hash != hash_ || (seq_ != 0 && seq_ != ledger_->header().seq))
             {
                 // We know for a fact the ledger can never be acquired
@@ -268,11 +289,32 @@ InboundLedger::tryDB(node_store::Database& srcDB)
         };
 
         // Try to fetch the ledger header from the DB
-        if (auto const nodeObject = srcDB.fetchNodeObject(hash_, seq_))
+        auto stored = srcDB.fetchNodeObject(hash_, seq_);
+        if (stored)
+        {
+            // The store does not verify what it returns. A record that is not the preimage of hash_
+            // is local damage and says nothing about hash_, so it is a miss: the header is sought
+            // in a fetch pack, then from peers.
+            if (sha512Half(makeSlice(stored->getData())) != hash_)
+            {
+                JLOG(journal_.error()) << "Local record for ledger " << hash_ << " is corrupted";
+                stored.reset();
+            }
+            // The preimage of hash_, but not a ledger header: hash_ names no ledger.
+            else if (stored->getType() != NodeObjectType::Ledger)
+            {
+                JLOG(journal_.warn()) << "Object under hash " << hash_ << " is not a ledger header";
+                failed_ = true;
+                return;
+            }
+        }
+
+        // Checked again: a corrupted record was reset above, so it falls through to the fetch pack.
+        if (stored)
         {
             JLOG(journal_.trace()) << "Ledger header found in local store";
 
-            makeLedger(nodeObject->getData());
+            makeLedger(stored->getData());
             if (failed_)
                 return;
 
@@ -280,7 +322,7 @@ InboundLedger::tryDB(node_store::Database& srcDB)
             auto& dstDB{ledger_->stateMap().family().db()};
             if (std::addressof(dstDB) != std::addressof(srcDB))
             {
-                Blob blob{nodeObject->getData()};
+                Blob blob{stored->getData()};
                 dstDB.store(NodeObjectType::Ledger, std::move(blob), hash_, ledger_->header().seq);
             }
         }
