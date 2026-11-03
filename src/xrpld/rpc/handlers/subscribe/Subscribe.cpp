@@ -242,11 +242,16 @@ doSubscribe(rpc::JsonContext& context)
     HardenedHashSet<AccountID> proposedIds;
     HardenedHashSet<AccountID> accountIds;
 
+    // Accounts and MPT issuances named so far, charged before each list is parsed.
+    std::size_t entryCount{};
+
     if (hasProposed)
     {
         if (!context.params[accountsProposed].isArray())
             return rpcError(RpcInvalidParams);
 
+        entryCount += context.params[accountsProposed].size();
+        context.loadType = std::max(context.loadType, rpc::subscriptionListCharge(entryCount));
         proposedIds = rpc::parseAccountIds(context.params[accountsProposed]);
         if (proposedIds.empty())
             return rpcError(RpcActMalformed);
@@ -257,14 +262,12 @@ doSubscribe(rpc::JsonContext& context)
         if (!context.params[jss::accounts].isArray())
             return rpcError(RpcInvalidParams);
 
+        entryCount += context.params[jss::accounts].size();
+        context.loadType = std::max(context.loadType, rpc::subscriptionListCharge(entryCount));
         accountIds = rpc::parseAccountIds(context.params[jss::accounts]);
         if (accountIds.empty())
             return rpcError(RpcActMalformed);
     }
-
-    // Charge by list size: the subscription-map work grows with it.
-    context.loadType =
-        std::max(context.loadType, rpc::accountListCharge(proposedIds.size() + accountIds.size()));
 
     if (hasProposed || hasAccounts)
     {
@@ -487,6 +490,8 @@ doSubscribe(rpc::JsonContext& context)
         if (!context.params[jss::mpt_issuances].isArray())
             return rpcError(RpcInvalidParams);
 
+        entryCount += context.params[jss::mpt_issuances].size();
+        context.loadType = std::max(context.loadType, rpc::subscriptionListCharge(entryCount));
         auto const ids = rpc::parseMPTIssuanceIDs(context.params[jss::mpt_issuances]);
         if (ids.empty())
             return rpcError(RpcInvalidParams);

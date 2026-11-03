@@ -103,16 +103,18 @@ HardenedHashSet<AccountID>
 parseAccountIds(json::Value const& jvArray);
 
 /**
- * @brief Resource charge for an (un)subscribe request naming accounts.
+ * @brief Resource charge for an (un)subscribe request naming accounts and MPT
+ * issuances.
  *
- * One reference RPC fee per tuning::kAccountsPerReferenceFee accounts, so the
- * charge grows with the subscription-map work the request causes.
+ * One reference RPC fee per tuning::kSubscriptionsPerReferenceFee entries, so
+ * the charge grows with the subscription-map work the request causes.
  *
- * @param accountCount The number of accounts named by the request.
+ * @param entryCount The number of accounts and MPT issuances named by the
+ * request.
  * @return The charge for the request.
  */
 [[nodiscard]] resource::Charge
-accountListCharge(std::size_t accountCount);
+subscriptionListCharge(std::size_t entryCount);
 
 /**
  * @brief Parses an array of MPT issuance IDs from a JSON value.

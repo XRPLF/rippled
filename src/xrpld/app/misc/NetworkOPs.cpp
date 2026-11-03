@@ -151,6 +151,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -878,17 +879,18 @@ private:
     setAccountHistoryJobTimer(SubAccountHistoryInfoWeak subInfo);
 
     /**
-     * Maximum number of account entries processed per accountLock_
-     * acquisition by subscribe, unsubscribe and disconnect-time cleanup.
+     * Maximum number of subscription entries processed per lock acquisition:
+     * per accountLock_ acquisition by account subscribe, unsubscribe and
+     * disconnect-time cleanup, and per mptLock_ acquisition by MPT subscribe.
      *
-     * These loops drop and reacquire accountLock_ after every chunk of this
-     * many accounts, bounding how long one request or teardown holds the
-     * lock. A concurrent publish may interleave between chunks; that is safe
-     * because publishing tolerates a partially-updated map (a subscriber is
-     * notified only for the accounts already added, and a dead subscriber is
-     * simply not notified).
+     * These loops use forEachChunkLocked, which drops and reacquires the lock
+     * after every chunk of this many entries, bounding how long one request or
+     * teardown holds it. A concurrent publish may interleave between chunks;
+     * that is safe because publishing tolerates a partially-updated map (a
+     * subscriber is notified only for the entries already added, and a dead
+     * subscriber is simply not notified).
      */
-    static constexpr std::size_t kAccountLockChunk = 4096;
+    static constexpr std::size_t kSubscriptionLockChunk = 4096;
 
     /**
      * Erase one connection's entries from a subscription map in
@@ -909,7 +911,7 @@ private:
      * @param accounts     The accounts this connection was subscribed to.
      * @param outerMap     The subscription map to erase from.
      * @param beforeErase  Called on each inner value just before it is erased.
-     * See kAccountLockChunk.
+     * See kSubscriptionLockChunk.
      */
     template <typename OuterMap, typename BeforeErase>
     void
@@ -924,7 +926,7 @@ private:
      * or subRTAccount_) in accountLock_-bounded chunks. The caller selects the
      * map, so this need not know about the real-time/normal distinction. Keyed
      * on seq, so it only removes the disconnecting connection's entries.
-     * See kAccountLockChunk.
+     * See kSubscriptionLockChunk.
      */
     void
     cleanupAccountSubscriptions(
@@ -934,7 +936,7 @@ private:
 
     /**
      * Erase one connection's entries from subAccountHistory_ in
-     * accountLock_-bounded chunks. Keyed on seq. See kAccountLockChunk.
+     * accountLock_-bounded chunks. Keyed on seq. See kSubscriptionLockChunk.
      */
     void
     cleanupAccountHistorySubscriptions(
@@ -4021,6 +4023,49 @@ NetworkOPsImp::pubProposedAccountTransaction(
 // Monitoring
 //
 
+namespace {
+
+/**
+ * Calls fn on each element of items, holding mutex for at most ChunkSize
+ * calls at a time.
+ *
+ * mutex is released after every ChunkSize elements and taken again for the
+ * next chunk, and the thread yields in between, so a thread waiting for mutex
+ * has a chance to take it first. This bounds how long a long list holds the
+ * lock.
+ *
+ * items is read with mutex released, so it must not be guarded by mutex. fn
+ * runs with mutex held, but must not keep iterators or references into the
+ * data mutex guards past the end of a call: another thread may change that
+ * data while mutex is released between chunks.
+ *
+ * @tparam ChunkSize The most calls to fn per hold of mutex. Must be positive.
+ * @param mutex The mutex to hold while calling fn.
+ * @param items The elements to visit, in iteration order.
+ * @param fn Called once with each element.
+ */
+template <std::size_t ChunkSize, class Mutex, class Range, class Fn>
+void
+forEachChunkLocked(Mutex& mutex, Range const& items, Fn&& fn)
+{
+    static_assert(ChunkSize > 0, "ChunkSize must be positive");
+
+    auto it = std::begin(items);
+    auto const end = std::end(items);
+    while (it != end)
+    {
+        {
+            std::scoped_lock const lock{mutex};
+            for (std::size_t n = 0; n < ChunkSize && it != end; ++n, ++it)
+                fn(*it);
+        }
+        if (it != end)
+            std::this_thread::yield();
+    }
+}
+
+}  // namespace
+
 void
 NetworkOPsImp::subAccount(
     InfoSub::Ref isrListener,
@@ -4037,17 +4082,9 @@ NetworkOPsImp::subAccount(
     }
 
     // Insert in chunks, releasing accountLock_ between them so a publish can
-    // run. The loop walks the caller's set, not subMap, so nothing dangles
-    // across the unlock. See kAccountLockChunk.
-    auto it = vnaAccountIDs.begin();
-    auto const end = vnaAccountIDs.end();
-    while (it != end)
-    {
-        std::scoped_lock const sl{accountLock_};
-
-        for (std::size_t n = 0; n < kAccountLockChunk && it != end; ++n, ++it)
-        {
-            auto const& naAccountID = *it;
+    // run. See kSubscriptionLockChunk.
+    forEachChunkLocked<kSubscriptionLockChunk>(
+        accountLock_, vnaAccountIDs, [&](AccountID const& naAccountID) {
             auto const simIterator = subMap.find(naAccountID);
             if (simIterator == subMap.end())
             {
@@ -4062,8 +4099,7 @@ NetworkOPsImp::subAccount(
                 // Found, note that the account has another listener.
                 simIterator->second[isrListener->getSeq()] = isrListener;
             }
-        }
-    }
+        });
 }
 
 void
@@ -4091,17 +4127,9 @@ NetworkOPsImp::unsubAccountInternal(
     SubInfoMapType& subMap = rt ? subRTAccount_ : subAccount_;
 
     // Erase in chunks, releasing accountLock_ between them so a publish can
-    // run. The loop walks the caller's set, not subMap, so nothing dangles
-    // across the unlock. See kAccountLockChunk.
-    auto it = vnaAccountIDs.begin();
-    auto const end = vnaAccountIDs.end();
-    while (it != end)
-    {
-        std::scoped_lock const sl{accountLock_};
-
-        for (std::size_t n = 0; n < kAccountLockChunk && it != end; ++n, ++it)
-        {
-            auto const& naAccountID = *it;
+    // run. See kSubscriptionLockChunk.
+    forEachChunkLocked<kSubscriptionLockChunk>(
+        accountLock_, vnaAccountIDs, [&](AccountID const& naAccountID) {
             auto const simIterator = subMap.find(naAccountID);
 
             if (simIterator != subMap.end())
@@ -4115,8 +4143,7 @@ NetworkOPsImp::unsubAccountInternal(
                     subMap.erase(simIterator);
                 }
             }
-        }
-    }
+        });
 }
 
 template <typename OuterMap, typename BeforeErase>
@@ -4127,20 +4154,13 @@ NetworkOPsImp::cleanupSubscriptionMap(
     OuterMap& outerMap,
     BeforeErase&& beforeErase)
 {
-    // Walk the disconnecting connection's accounts in chunks. Each chunk takes
-    // accountLock_, erases up to kAccountLockChunk entries, then releases
-    // the lock so a competing account-publish can run before the next chunk.
-    // No iterator into outerMap is held across the unlock: every chunk re-finds
-    // each account, so a concurrent mutation between chunks cannot dangle.
-    auto it = accounts.begin();
-    auto const end = accounts.end();
-    while (it != end)
-    {
-        std::scoped_lock const sl(accountLock_);
-
-        for (std::size_t n = 0; n < kAccountLockChunk && it != end; ++n, ++it)
-        {
-            auto const outerIter = outerMap.find(*it);
+    // Walk the disconnecting connection's accounts in chunks, releasing
+    // accountLock_ between them so a competing account-publish can run. Every
+    // call re-finds its account, so a concurrent mutation between chunks
+    // cannot dangle. See kSubscriptionLockChunk.
+    forEachChunkLocked<kSubscriptionLockChunk>(
+        accountLock_, accounts, [&](AccountID const& account) {
+            auto const outerIter = outerMap.find(account);
             if (outerIter != outerMap.end())
             {
                 // Give the caller a chance to tear down this connection's inner
@@ -4156,8 +4176,7 @@ NetworkOPsImp::cleanupSubscriptionMap(
                 if (outerIter->second.empty())
                     outerMap.erase(outerIter);
             }
-        }
-    }
+        });
 }
 
 void
@@ -4299,28 +4318,26 @@ NetworkOPsImp::subMPT(InfoSub::Ref isrListener, HardenedHashSet<MPTID> const& mp
     // Insert into subMPT_ before the InfoSub (unsubMPT removes in reverse), as
     // subBook does, so a racing unsubMPT cannot leave a subMPT_ entry that the
     // InfoSub doesn't know about.
-    {
-        std::scoped_lock const sl(mptLock_);
+    //
+    // Insert in chunks, releasing mptLock_ between them so a publish can run.
+    // See kSubscriptionLockChunk.
+    forEachChunkLocked<kSubscriptionLockChunk>(mptLock_, mptIDs, [&](MPTID const& mptID) {
+        JLOG(journal_.trace()) << "subMPT: MPT: " << to_string(mptID);
 
-        for (auto const& mptID : mptIDs)
+        auto const simIterator = subMPT_.find(mptID);
+        if (simIterator == subMPT_.end())
         {
-            JLOG(journal_.trace()) << "subMPT: MPT: " << to_string(mptID);
-
-            auto const simIterator = subMPT_.find(mptID);
-            if (simIterator == subMPT_.end())
-            {
-                // Not found, note that the MPT issuance has a new single listener.
-                SubMapType usisElement;
-                usisElement[isrListener->getSeq()] = isrListener;
-                subMPT_.insert(simIterator, make_pair(mptID, usisElement));
-            }
-            else
-            {
-                // Found, note that the MPT issuance has another listener.
-                simIterator->second[isrListener->getSeq()] = isrListener;
-            }
+            // Not found, note that the MPT issuance has a new single listener.
+            SubMapType usisElement;
+            usisElement[isrListener->getSeq()] = isrListener;
+            subMPT_.insert(simIterator, make_pair(mptID, usisElement));
         }
-    }
+        else
+        {
+            // Found, note that the MPT issuance has another listener.
+            simIterator->second[isrListener->getSeq()] = isrListener;
+        }
+    });
 
     for (auto const& mptID : mptIDs)
         isrListener->insertSubMPTInfo(mptID);

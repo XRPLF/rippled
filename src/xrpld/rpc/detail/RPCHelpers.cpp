@@ -156,9 +156,9 @@ parseAccountIds(json::Value const& jvArray)
 }
 
 resource::Charge
-accountListCharge(std::size_t accountCount)
+subscriptionListCharge(std::size_t entryCount)
 {
-    auto const units = 1 + (accountCount / tuning::kAccountsPerReferenceFee);
+    auto const units = 1 + (entryCount / tuning::kSubscriptionsPerReferenceFee);
     return resource::kFeeReferenceRpc * static_cast<resource::Charge::value_type>(units);
 }
 
