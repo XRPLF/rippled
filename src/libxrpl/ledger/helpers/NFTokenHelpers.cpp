@@ -680,10 +680,15 @@ repairNFTokenDirectoryLinks(ApplyView& view, AccountID const& owner)
         view.update(page);
     }
 
+    bool const fixCleanup = view.rules().enabled(fixCleanup3_5_0);
+    auto const succFrom = [fixCleanup](uint256 const& key) {
+        return fixCleanup ? key : key.next();
+    };
+
     SLE::pointer nextPage;
-    while (
-        (nextPage = view.peek(Keylet(
-             ltNFTOKEN_PAGE, view.succ(page->key().next(), last.key.next()).value_or(last.key)))))
+    while ((
+        nextPage = view.peek(Keylet(
+            ltNFTOKEN_PAGE, view.succ(succFrom(page->key()), last.key.next()).value_or(last.key)))))
     {
         if (!page->isFieldPresent(sfNextPageMin) ||
             page->getFieldH256(sfNextPageMin) != nextPage->key())
