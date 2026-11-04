@@ -4253,6 +4253,78 @@ private:
             Number{9'999'999'999'999'999, -10}, Number{9'999'999'999'999'999, -10});
     }
 
+    // Defaults a 100 %-interest Loan of twelve 30-day payments on 556.1234567890123 USD, short of
+    // its settlement and of its Vault claim, which counts the interest, on a Legacy Vault whose
+    // 10^-9 scale is coarser than the collateral's last digit, with the broker on terms. The
+    // Vault takes the collateral down to its scale, and the 1.23 × 10^-11 USD below it goes to
+    // the cover when toCover and otherwise to the Borrower; LoanDelete then succeeds.
+    void
+    setOffSubGridRemainder(CollateralTerms terms, bool toCover)
+    {
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        terms.ltvInitial = 90'000;
+        terms.ltvMaintenance = 95'000;
+        terms.ltvLiquidation = 99'000;
+        LoanTerms const loanTerms{
+            .paymentInterval = 30 * 86'400,
+            .interestRate = TenthBips32{100'000},
+            .latePaymentFee = Number{100}};
+        STAmount const collateral{usd.raw(), Number{5'561'234'567'890'123, -13}};
+        auto const sl = createSecuredLoan(env, fx, collateral, 20, terms, loanTerms);
+        closePastGrace(env, sl.loan);
+        auto const borrowerUsd = env.balance(fx.borrower, usd).value();
+        auto const before = recoveryState(env, fx, sl);
+
+        submitDefault(env, fx, sl.loan);
+
+        auto const after = recoveryState(env, fx, sl);
+        auto const vault = env.le(vaultOf(env, sl.broker));
+        auto const loan = env.le(sl.loan);
+        if (!BEAST_EXPECT(vault && loan))
+            return;
+        BEAST_EXPECT(loan->isFlag(lsfLoanDefault));
+        BEAST_EXPECT(getVaultScale(vault) == -9);
+        STAmount const toVault{usd.raw(), Number{556'123'456'789, -9}};
+        STAmount const remainder{usd.raw(), Number{123, -13}};
+        BEAST_EXPECT(
+            after.assetsAvailable == before.assetsAvailable + after.recoveryCover + toVault);
+        BEAST_EXPECT(after.recoveryVault > beast::kZero);
+        BEAST_EXPECT(after.collateral == usd(0).value());
+        if (toCover)
+        {
+            BEAST_EXPECT(after.recoveryCover > beast::kZero);
+            BEAST_EXPECT(
+                after.coverAvailable == before.coverAvailable - after.recoveryCover + remainder);
+            BEAST_EXPECT(env.balance(fx.borrower, usd).value() == borrowerUsd);
+        }
+        else
+        {
+            BEAST_EXPECT(after.recoveryCover == beast::kZero);
+            BEAST_EXPECT(after.coverAvailable == before.coverAvailable);
+            BEAST_EXPECT(env.balance(fx.borrower, usd).value() == borrowerUsd + remainder);
+        }
+        BEAST_EXPECT(
+            env.balance(sl.pseudo, usd).value() == STAmount(usd.raw(), after.coverAvailable));
+
+        env(loan::del(fx.borrower, sl.loan.key));
+        env.close();
+        BEAST_EXPECT(!env.le(sl.loan));
+    }
+
+    void
+    testSetOffSubGridRemainder()
+    {
+        testcase("LoanManage default set-off: remainder below the Vault scale to the cover");
+        setOffSubGridRemainder(coveredTerms(), true);
+
+        testcase("LoanManage default set-off: remainder below the Vault scale to the Borrower");
+        setOffSubGridRemainder({}, false);
+    }
+
 public:
     void
     run() override
@@ -4357,6 +4429,7 @@ public:
         testLoanDeleteForgivesDebtDust();
         testDefaultVaultTotalDust();
         testLiquidateRoundedBalances();
+        testSetOffSubGridRemainder();
     }
 };
 

@@ -1072,8 +1072,10 @@ loanReturnCollateral(ApplyView& view, SLE::Ref loan, SLE::ConstRef broker, beast
  * sfRecoveryVault, into its available assets, then the cover's, up to
  * sfRecoveryCover, into the LoanBroker's sfCoverAvailable; each claim falls by
  * what it receives. A payer that is the LoanBroker pseudo-account pays from the
- * Loan's collateral. Once both claims are 0 the remaining collateral goes to
- * the Borrower through loanReturnCollateral.
+ * Loan's collateral, and what of it the Vault cannot take goes to
+ * sfCoverAvailable while sfRecoveryCover is positive. Once both claims are 0,
+ * or when that payer leaves collateral, the remaining collateral goes to the
+ * Borrower through loanReturnCollateral.
  *
  * @param view Ledger to apply to.
  * @param loan The defaulted Loan; updated.

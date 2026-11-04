@@ -3039,7 +3039,9 @@ loanReturnCollateral(ApplyView& view, SLE::Ref loan, SLE::ConstRef broker, beast
  * it, forgiving what the rounding drops, and only then does the rest, up to
  * sfRecoveryCover, go to sfCoverAvailable, rounded down at the posterior cover
  * grid on a FixedPrecision Vault. A pseudo-account payer sends its cover share
- * to itself, so that share only moves from the collateral to the cover.
+ * to itself, so that share only moves from the collateral to the cover, and
+ * the collateral the rounding leaves moves on to the cover, without lowering
+ * sfRecoveryCover, while that claim is positive, and otherwise to the Borrower.
  */
 TER
 loanMakeRecoveryPayment(
@@ -3101,11 +3103,19 @@ loanMakeRecoveryPayment(
     // LCOV_EXCL_STOP
     if (payer == brokerPseudo)
     {
-        STAmount const held = loan->at(sfCollateralAmount);
-        loan->at(sfCollateralAmount) = held - STAmount{asset, Number{toVault} + toCover};
+        STAmount held = loan->at(sfCollateralAmount) - STAmount{asset, Number{toVault} + toCover};
+        // Short of both claims the set-off pays all the collateral; what the Vault's scale leaves
+        // goes to the cover while it has a claim. Only a Legacy Vault's claims, which count future
+        // interest, exceed the collateral, and its cover has no grid.
+        if (!coverRepaid && Number{loan->at(sfRecoveryCover)} > beast::kZero)
+        {
+            broker->at(sfCoverAvailable) += held;
+            held = STAmount{asset};
+        }
+        loan->at(sfCollateralAmount) = held;
     }
 
-    if (vaultRepaid && coverRepaid)
+    if (coverRepaid || payer == brokerPseudo)
     {
         // loanReturnCollateral sends only after canReturnCollateral has passed.
         // LCOV_EXCL_START
