@@ -3896,6 +3896,91 @@ private:
     }
 
     void
+    testCollateralDustDriftAttack()
+    {
+        using namespace jtx;
+
+        // A victim's 90,000 USD and an attacker's 1,100 USD of collateral share the
+        // pseudo-account's USD line with 1,000 USD of cover, so the line's last digit is 10^-11
+        // USD. The attacker cycles deposits and withdrawals finer than that digit, each of which
+        // the line rounds.
+        auto const run = [this](bool repay) {
+            Env env(*this, all_);
+            CollateralFixture const fx;
+            auto const usd = fx.usd();
+            auto const sl = createSecuredLoan(
+                env, fx, usd(90'000).value(), 20, {.coverDeposit = Number{1'000}});
+            auto const attacker =
+                submitCollateralLoan(env, fx, sl.broker, usd(500).value(), usd(1'100).value());
+            auto const line = [&] { return env.balance(sl.pseudo, usd).value(); };
+            BEAST_EXPECT(line().exponent() == -11);
+
+            auto const move = [&](std::int64_t mantissa, std::uint32_t flag) {
+                env(loan::pay(
+                        fx.borrower,
+                        attacker.key,
+                        STAmount{usd.raw(), Number{mantissa, -12}},
+                        flag),
+                    Ter(std::ignore));
+            };
+            for (int cycle = 0; cycle < 202; ++cycle)
+            {
+                move(4, tfLoanCollateralDeposit);
+                move(6, tfLoanCollateralWithdraw);
+                move(2, tfLoanCollateralDeposit);
+                if (cycle % 40 == 39)
+                    env.close();
+            }
+            env.close();
+
+            // The line holds at least the cover and both Loans' collateral.
+            auto const brokerSle = env.le(sl.broker);
+            auto const victimCollateral = collateralOf(env, sl.loan);
+            auto const attackerCollateral = collateralOf(env, attacker);
+            if (!BEAST_EXPECT(brokerSle && victimCollateral && attackerCollateral))
+                return;
+            BEAST_EXPECT(
+                Number{line()} >= Number{brokerSle->at(sfCoverAvailable)} +
+                    Number{*victimCollateral} + Number{*attackerCollateral});
+
+            repaySecuredLoan(env, fx, attacker);
+            if (repay)
+            {
+                env(loan::pay(fx.borrower, sl.loan.key, usd(1'000).value(), tfLoanFullPayment));
+                env.close();
+            }
+            else
+            {
+                closeAt(env, parentCloseTime(env) + 1'000'000);
+                submitDefault(env, fx, sl.loan);
+            }
+            if (auto const loan = env.le(sl.loan); BEAST_EXPECT(loan))
+            {
+                BEAST_EXPECT(loan->at(sfPaymentRemaining) == 0);
+                BEAST_EXPECT(*collateralOf(env, sl.loan) == usd(0).value());
+            }
+
+            for (auto const& loan : {attacker, sl.loan})
+            {
+                env(loan::del(fx.borrower, loan.key));
+                env.close();
+                BEAST_EXPECT(!env.le(loan));
+            }
+            auto const lineKeylet = keylet::trustLine(sl.pseudo.id(), usd.raw().get<Issue>());
+            env(loan_broker::del(fx.lender, sl.broker.key));
+            env.close();
+            BEAST_EXPECT(!env.le(sl.broker));
+            BEAST_EXPECT(!env.le(keylet::account(sl.pseudo.id())));
+            BEAST_EXPECT(!env.le(lineKeylet));
+        };
+
+        testcase("Collateral dust drift: the victim repays after the attack");
+        run(true);
+        testcase("Collateral dust drift: the owner defaults the victim after the attack");
+        run(false);
+    }
+
+    void
     testLoanSetCollateralWithoutLine()
     {
         testcase("LoanSet: borrower without a collateral line");
@@ -5191,6 +5276,7 @@ public:
         testLoanBrokerDeleteCrossAssetCollateral();
         testLoanBrokerDeleteCollateralDust();
         testSameAssetIouCollateralDust();
+        testCollateralDustDriftAttack();
         testMarginCallCollateralUsedUp();
         testDefaultClosesMarginCall();
         testDefaultSetOffFrozen();
