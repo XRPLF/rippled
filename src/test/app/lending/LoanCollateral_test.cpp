@@ -15,6 +15,7 @@
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/StringUtilities.h>
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/json/json_value.h>
@@ -26,6 +27,7 @@
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/Keylet.h>
+#include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STArray.h>
@@ -40,6 +42,7 @@
 #include <xrpl/protocol/Units.h>
 #include <xrpl/protocol/jss.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -59,33 +62,35 @@ private:
         jtx::Account lender{"lender"};
         jtx::Account borrower{"borrower"};
         jtx::PrettyAsset asset{xrpIssue(), 1'000'000};
-        std::optional<BrokerInfo> broker;
-        std::optional<Keylet> loanKeylet;
+    };
+
+    // The broker created for a LoanFixture and the keylet of its loan.
+    struct LoanSetup
+    {
+        BrokerInfo broker;
+        Keylet loanKeylet;
     };
 
     // Creates the vault, the broker and a 1,000 XRP loan of LoanFixture in env.
-    bool
-    createFixture(jtx::Env& env, LoanFixture& fx)
+    LoanSetup
+    createFixture(jtx::Env& env, LoanFixture const& fx)
     {
         using namespace jtx;
 
         env.fund(XRP(10'000'000), fx.issuer, fx.lender, fx.borrower);
         env.close();
 
-        fx.broker.emplace(createVaultAndBroker(env, fx.asset, fx.lender));
-        auto const brokerSle = env.le(fx.broker->brokerKeylet());
-        if (!BEAST_EXPECT(brokerSle))
-            return false;
-        fx.loanKeylet =
-            keylet::loan(fx.broker->brokerID, SeqProxy::rawSequence(brokerSle->at(sfLoanSequence)));
+        auto broker = createVaultAndBroker(env, fx.asset, fx.lender);
+        auto const loanKeylet = nextLoanKeylet(env, broker);
 
-        env(loan::set(fx.borrower, fx.broker->brokerID, fx.asset(1'000).value()),
+        env(loan::set(fx.borrower, broker.brokerID, fx.asset(1'000).value()),
             Sig(sfCounterpartySignature, fx.lender),
             loan::kPaymentTotal(12),
             loan::kPaymentInterval(600),
             Fee(env.current()->fees().base * 2));
         env.close();
-        return BEAST_EXPECT(env.le(*fx.loanKeylet));
+        BEAST_EXPECT(env.le(loanKeylet));
+        return {.broker = std::move(broker), .loanKeylet = loanKeylet};
     }
 
     // Returns the ledger_entry RPC result for key in the open ledger.
@@ -107,8 +112,11 @@ private:
         if (!BEAST_EXPECT(result.isMember(jss::node_binary)))
             return nullptr;
         auto const blob = strUnHex(result[jss::node_binary].asString());
-        if (!BEAST_EXPECT(blob))
+        if (!blob)
+        {
+            fail("ledger_entry node_binary is not hex");
             return nullptr;
+        }
         SerialIter sit{makeSlice(*blob)};
         return std::make_shared<SLE const>(sit, key);
     }
@@ -120,7 +128,6 @@ private:
         jtx::Account lender{"lender"};
         jtx::Account borrower{"borrower"};
         jtx::Account oracleOwner{"oracleOwner"};
-        std::optional<BrokerInfo> vault;
 
         [[nodiscard]] jtx::PrettyAsset
         usd() const
@@ -161,12 +168,12 @@ private:
         env.close();
     }
 
-    // Funds the accounts of fx and creates its vault in asset with an unsecured broker.
-    void
-    createCollateralVault(jtx::Env& env, CollateralFixture& fx, jtx::PrettyAsset const& asset)
+    // Funds the accounts of fx and returns its new vault in asset with an unsecured broker.
+    BrokerInfo
+    createCollateralVault(jtx::Env& env, CollateralFixture const& fx, jtx::PrettyAsset const& asset)
     {
         fundAccounts(env, fx);
-        fx.vault.emplace(createVaultAndBroker(env, asset, fx.lender));
+        return createVaultAndBroker(env, asset, fx.lender);
     }
 
     // Creates one Oracle of owner per price, documents firstDocumentID onwards, each quoting
@@ -255,6 +262,49 @@ private:
         return keylet;
     }
 
+    // Submits a 12-payment LoanSet of principal from the borrower on the broker at brokerKeylet,
+    // posting collateral when given, and returns the keylet of the Loan it creates.
+    Keylet
+    submitCollateralLoan(
+        jtx::Env& env,
+        CollateralFixture const& fx,
+        Keylet const& brokerKeylet,
+        Number const& principal,
+        std::optional<STAmount> const& collateral,
+        TER expected = tesSUCCESS)
+    {
+        using namespace jtx;
+
+        auto const brokerSle = env.le(brokerKeylet);
+        if (!BEAST_EXPECT(brokerSle))
+            return keylet::loan(brokerKeylet.key, SeqProxy::rawSequence(0));
+        auto const loanKeylet =
+            keylet::loan(brokerKeylet.key, SeqProxy::rawSequence(brokerSle->at(sfLoanSequence)));
+        auto jv = loan::set(fx.borrower, brokerKeylet.key, principal);
+        if (collateral)
+            jv[sfCollateralAmount.jsonName] = collateral->getJson(JsonOptions::Values::None);
+        env(jv,
+            Sig(sfCounterpartySignature, fx.lender),
+            loan::kPaymentTotal(12),
+            loan::kPaymentInterval(600),
+            Fee(env.current()->fees().base * 2),
+            Ter(expected));
+        env.close();
+        return loanKeylet;
+    }
+
+    // Returns the pseudo-account of the broker at brokerKeylet.
+    jtx::Account
+    brokerPseudo(jtx::Env& env, Keylet const& brokerKeylet)
+    {
+        auto const brokerSle = env.le(brokerKeylet);
+        if (!BEAST_EXPECT(brokerSle))
+            return jtx::Account{"missing broker"};
+        jtx::Account const pseudo{"broker pseudo-account", brokerSle->at(sfAccount)};
+        env.memoize(pseudo);
+        return pseudo;
+    }
+
     void
     testAmendmentGate()
     {
@@ -265,18 +315,16 @@ private:
         Env env(*this, all_ - featureLoanCollateral);
         BEAST_EXPECT(!env.enabled(featureLoanCollateral));
 
-        LoanFixture fx;
-        if (!createFixture(env, fx))
-            return;
-        auto const& broker = *fx.broker;
-        auto const loanID = fx.loanKeylet->key;
-        auto const EUR = fx.issuer["EUR"];
+        LoanFixture const fx;
+        auto const [broker, loanKeylet] = createFixture(env, fx);
+        auto const loanID = loanKeylet.key;
+        auto const eur = fx.issuer["EUR"];
 
         auto const brokerSetDisabled = [&](std::string const& name, auto const& field) {
             testcase("amendment gate: LoanBrokerSet " + name);
             env(loan_broker::set(fx.lender, broker.vaultID), field, Ter(temDISABLED));
         };
-        brokerSetDisabled("CollateralAsset", loan_broker::kCollateralAsset(Asset{EUR.issue()}));
+        brokerSetDisabled("CollateralAsset", loan_broker::kCollateralAsset(Asset{eur.issue()}));
         brokerSetDisabled("PriceOracles", loan_broker::kPriceOracles({{fx.issuer.id(), 1}}));
         brokerSetDisabled("PriceMaxAge", loan_broker::kPriceMaxAge(300));
         brokerSetDisabled("LTVInitial", loan_broker::kLtvInitial(TenthBips32{60'000}));
@@ -288,7 +336,7 @@ private:
         testcase("amendment gate: LoanSet CollateralAmount");
         env(loan::set(fx.borrower, broker.brokerID, fx.asset(100).value()),
             Sig(sfCounterpartySignature, fx.lender),
-            loan::kCollateralAmount(EUR(1'500).value()),
+            loan::kCollateralAmount(eur(1'500).value()),
             Fee(env.current()->fees().base * 2),
             Ter(temDISABLED));
 
@@ -307,7 +355,7 @@ private:
         env(loan::manage(fx.lender, loanID, tfLoanMarginCall), Ter(temINVALID_FLAG));
 
         env.close();
-        auto const loanSle = env.le(*fx.loanKeylet);
+        auto const loanSle = env.le(loanKeylet);
         if (BEAST_EXPECT(loanSle))
         {
             BEAST_EXPECT(!loanSle->isFieldPresent(sfCollateralAmount));
@@ -325,14 +373,12 @@ private:
         Env env(*this, all_);
         BEAST_EXPECT(env.enabled(featureLoanCollateral));
 
-        LoanFixture fx;
-        if (!createFixture(env, fx))
-            return;
-        auto const brokerKeylet = fx.broker->brokerKeylet();
-        auto const loanKeylet = *fx.loanKeylet;
-        auto const EUR = fx.issuer["EUR"];
-        Asset const collateralAsset{EUR.issue()};
-        STAmount const collateralAmount = EUR(1'500).value();
+        LoanFixture const fx;
+        auto const [broker, loanKeylet] = createFixture(env, fx);
+        auto const brokerKeylet = broker.brokerKeylet();
+        auto const eur = fx.issuer["EUR"];
+        Asset const collateralAsset{eur.issue()};
+        STAmount const collateralAmount = eur(1'500).value();
         std::uint32_t const marginCallTime =
             env.current()->parentCloseTime().time_since_epoch().count();
 
@@ -443,9 +489,8 @@ private:
         using namespace jtx;
 
         Env env(*this, all_);
-        CollateralFixture fx;
-        createCollateralVault(env, fx, fx.usd());
-        auto const vaultID = fx.vault->vaultID;
+        CollateralFixture const fx;
+        auto const vaultID = createCollateralVault(env, fx, fx.usd()).vaultID;
         auto const oracles = createOracles(env, fx.oracleOwner, "XRP", "USD", {20, 22, 25});
 
         auto const terms = [&](std::uint32_t initial,
@@ -519,9 +564,8 @@ private:
         using namespace jtx;
 
         Env env(*this, all_);
-        CollateralFixture fx;
-        createCollateralVault(env, fx, fx.usd());
-        auto const vaultID = fx.vault->vaultID;
+        CollateralFixture const fx;
+        auto const vaultID = createCollateralVault(env, fx, fx.usd()).vaultID;
         auto const oracles = createOracles(env, fx.oracleOwner, "XRP", "USD", {20, 22, 25});
         auto const eurOracle = createOracles(env, fx.oracleOwner, "XRP", "EUR", {30}, 4);
 
@@ -597,8 +641,8 @@ private:
         using namespace jtx;
 
         Env env(*this, all_);
-        CollateralFixture fx;
-        createCollateralVault(env, fx, fx.usd());
+        CollateralFixture const fx;
+        auto const vaultID = createCollateralVault(env, fx, fx.usd()).vaultID;
         auto const oracles = createOracles(env, fx.oracleOwner, "XRP", "USD", {20, 22, 25});
         auto const expect = [&](std::string const& name,
                                 uint256 const& vaultID,
@@ -624,7 +668,7 @@ private:
 
         expect(
             "MPT collateral with oracles",
-            fx.vault->vaultID,
+            vaultID,
             {.collateralAsset = Asset{plainMpt.issuanceID()},
              .oracles = oracles,
              .priceMaxAge = 300},
@@ -644,7 +688,7 @@ private:
 
         expect(
             "same-asset with LiquidationBonus",
-            fx.vault->vaultID,
+            vaultID,
             {.collateralAsset = Asset{fx.usd().raw()}, .liquidationBonus = 1},
             temMALFORMED);
 
@@ -663,7 +707,7 @@ private:
         auto const gbp = createOracles(env, fx.oracleOwner, "GBP", "USD", {15, 16, 17}, 20);
         expect(
             "IOU issuer with lsfAllowTrustLineClawback",
-            fx.vault->vaultID,
+            vaultID,
             {.collateralAsset = Asset{clawbackIssuer["GBP"].issue()},
              .oracles = gbp,
              .priceMaxAge = 300},
@@ -678,9 +722,8 @@ private:
         using namespace jtx;
 
         Env env(*this, all_);
-        CollateralFixture fx;
-        createCollateralVault(env, fx, fx.usd());
-        auto const& broker = *fx.vault;
+        CollateralFixture const fx;
+        auto const broker = createCollateralVault(env, fx, fx.usd());
         auto const update = [&](std::string const& name, auto const& field) {
             testcase("LoanBrokerSet immutable: " + name);
             auto jv = loan_broker::set(fx.lender, broker.vaultID);
@@ -709,9 +752,8 @@ private:
         using namespace jtx;
 
         Env env(*this, all_);
-        CollateralFixture fx;
-        createCollateralVault(env, fx, CollateralFixture::xrp());
-        auto const vaultID = fx.vault->vaultID;
+        CollateralFixture const fx;
+        auto const vaultID = createCollateralVault(env, fx, CollateralFixture::xrp()).vaultID;
         auto const oracles = createOracles(env, fx.oracleOwner, "EUR", "XRP", {20, 22, 25});
         Asset const eur{fx.eur().raw()};
 
@@ -785,6 +827,205 @@ private:
             terNO_RIPPLE);
     }
 
+    void
+    testLoanSetCollateral()
+    {
+        testcase("LoanSet: collateral moves to the broker pseudo-account");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const vaultID = createCollateralVault(env, fx, fx.usd()).vaultID;
+        auto const usd = fx.usd();
+        auto const oracles = createOracles(env, fx.oracleOwner, "XRP", "USD", {20, 20, 20});
+        STAmount const fee{env.current()->fees().base * 2};
+
+        testcase("LoanSet collateral: XRP collateral on a USD vault");
+        auto const xrpBroker = submitCollateralBroker(
+            env,
+            fx.lender,
+            vaultID,
+            {.collateralAsset = Asset{xrpIssue()}, .oracles = oracles, .priceMaxAge = 300});
+        auto const xrpPseudo = brokerPseudo(env, xrpBroker);
+        auto const borrowerXrp = env.balance(fx.borrower).value();
+        auto const borrowerUsd = env.balance(fx.borrower, usd).value();
+        auto const pseudoXrp = env.balance(xrpPseudo).value();
+
+        // 500 USD against 1,000 XRP at 2.0 USD per XRP is a loan-to-value of 25 %.
+        auto const xrpLoan =
+            submitCollateralLoan(env, fx, xrpBroker, usd(500).value(), XRP(1'000).value());
+        if (auto const loan = env.le(xrpLoan); BEAST_EXPECT(loan))
+            BEAST_EXPECT(loan->at(~sfCollateralAmount) == XRP(1'000).value());
+        BEAST_EXPECT(env.balance(fx.borrower).value() == borrowerXrp - XRP(1'000).value() - fee);
+        BEAST_EXPECT(env.balance(fx.borrower, usd).value() == borrowerUsd + usd(500).value());
+        BEAST_EXPECT(env.balance(xrpPseudo).value() == pseudoXrp + XRP(1'000).value());
+
+        testcase("LoanSet collateral: more than the borrower holds");
+        submitCollateralLoan(
+            env, fx, xrpBroker, usd(500).value(), XRP(20'000'000).value(), tecINSUFFICIENT_FUNDS);
+
+        testcase("LoanSet collateral: same-asset collateral");
+        auto const sameBroker = submitCollateralBroker(
+            env, fx.lender, vaultID, {.collateralAsset = Asset{usd.raw()}, .liquidationBonus = 0});
+        auto const samePseudo = brokerPseudo(env, sameBroker);
+        auto const usdBefore = env.balance(fx.borrower, usd).value();
+        auto const pseudoUsd = env.balance(samePseudo, usd).value();
+        auto const sameLoan =
+            submitCollateralLoan(env, fx, sameBroker, usd(1'000).value(), usd(3'000).value());
+        if (auto const loan = env.le(sameLoan); BEAST_EXPECT(loan))
+            BEAST_EXPECT(loan->at(~sfCollateralAmount) == usd(3'000).value());
+        BEAST_EXPECT(
+            env.balance(fx.borrower, usd).value() ==
+            usdBefore + usd(1'000).value() - usd(3'000).value());
+        BEAST_EXPECT(env.balance(samePseudo, usd).value() == pseudoUsd + usd(3'000).value());
+
+        testcase("LoanSet collateral: frozen collateral line");
+        auto const eurOracles = createOracles(env, fx.oracleOwner, "EUR", "USD", {10, 10, 10}, 10);
+        auto const eurBroker = submitCollateralBroker(
+            env,
+            fx.lender,
+            vaultID,
+            {.collateralAsset = Asset{fx.eur().raw()}, .oracles = eurOracles, .priceMaxAge = 300});
+        env(trust(fx.gw, fx.eur()(0), fx.borrower, tfSetFreeze));
+        env.close();
+        submitCollateralLoan(
+            env, fx, eurBroker, usd(100).value(), fx.eur()(1'000).value(), tecFROZEN);
+    }
+
+    void
+    testLoanSetInitialBoundary()
+    {
+        testcase("LoanSet: loan-to-value at LTVInitial");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const vaultID = createCollateralVault(env, fx, CollateralFixture::xrp()).vaultID;
+        // EUR/XRP at 2.0, 2.0, 2.5 and 2.5: priceLow 2.0, priceHigh 2.5.
+        auto const oracles = createOracles(env, fx.oracleOwner, "EUR", "XRP", {20, 20, 25, 25});
+        auto const broker = submitCollateralBroker(
+            env,
+            fx.lender,
+            vaultID,
+            {.collateralAsset = Asset{fx.eur().raw()}, .oracles = oracles, .priceMaxAge = 300});
+        auto const collateral = fx.eur()(1'000).value();
+
+        // 1,000 EUR at 2,000,000 drops is 2,000,000,000 drops; 50 % of it is 1,000,000,000.
+        testcase("LoanSet boundary: one drop above LTVInitial");
+        auto const above = submitCollateralLoan(
+            env, fx, broker, Number{1'000'000'001}, collateral, tecINSUFFICIENT_COLLATERAL);
+        BEAST_EXPECT(!env.le(above));
+
+        testcase("LoanSet boundary: at LTVInitial");
+        auto const at = submitCollateralLoan(env, fx, broker, Number{1'000'000'000}, collateral);
+        if (auto const loan = env.le(at); BEAST_EXPECT(loan))
+        {
+            BEAST_EXPECT(loan->at(~sfCollateralAmount) == collateral);
+            BEAST_EXPECT(loan->at(sfPrincipalOutstanding) == Number{1'000'000'000});
+        }
+    }
+
+    void
+    testLoanSetStale()
+    {
+        testcase("LoanSet: stale price");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const vaultID = createCollateralVault(env, fx, fx.usd()).vaultID;
+        auto const oracles = createOracles(env, fx.oracleOwner, "XRP", "USD", {20, 20, 20});
+        auto const broker = submitCollateralBroker(
+            env,
+            fx.lender,
+            vaultID,
+            {.collateralAsset = Asset{xrpIssue()}, .oracles = oracles, .priceMaxAge = 300});
+        env.close(std::chrono::seconds{400});
+
+        auto const borrowerXrp = env.balance(fx.borrower).value();
+        auto const loan = submitCollateralLoan(
+            env, fx, broker, fx.usd()(500).value(), XRP(1'000).value(), tecSTALE_PRICE);
+        BEAST_EXPECT(!env.le(loan));
+        BEAST_EXPECT(
+            env.balance(fx.borrower).value() ==
+            borrowerXrp - STAmount{env.current()->fees().base * 2});
+    }
+
+    void
+    testLoanSetUnsecuredBroker()
+    {
+        testcase("LoanSet: unsecured broker");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const brokerKeylet = createCollateralVault(env, fx, fx.usd()).brokerKeylet();
+
+        testcase("LoanSet unsecured: CollateralAmount");
+        submitCollateralLoan(
+            env, fx, brokerKeylet, fx.usd()(500).value(), XRP(1'000).value(), temMALFORMED);
+
+        testcase("LoanSet unsecured: no CollateralAmount");
+        auto const loan =
+            submitCollateralLoan(env, fx, brokerKeylet, fx.usd()(500).value(), std::nullopt);
+        if (auto const sle = env.le(loan); BEAST_EXPECT(sle))
+            BEAST_EXPECT(!sle->isFieldPresent(sfCollateralAmount));
+    }
+
+    void
+    testLoanSetMissingCollateral()
+    {
+        testcase("LoanSet: secured broker without collateral");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const vaultID = createCollateralVault(env, fx, fx.usd()).vaultID;
+        auto const oracles = createOracles(env, fx.oracleOwner, "XRP", "USD", {20, 20, 20});
+        auto const broker = submitCollateralBroker(
+            env,
+            fx.lender,
+            vaultID,
+            {.collateralAsset = Asset{xrpIssue()}, .oracles = oracles, .priceMaxAge = 300});
+
+        testcase("LoanSet missing collateral: no CollateralAmount");
+        submitCollateralLoan(env, fx, broker, fx.usd()(500).value(), std::nullopt, temMALFORMED);
+
+        testcase("LoanSet missing collateral: CollateralAmount 0");
+        submitCollateralLoan(env, fx, broker, fx.usd()(500).value(), XRP(0).value(), temBAD_AMOUNT);
+
+        testcase("LoanSet missing collateral: negative CollateralAmount");
+        submitCollateralLoan(
+            env, fx, broker, fx.usd()(500).value(), XRP(-1).value(), temBAD_AMOUNT);
+    }
+
+    void
+    testLoanSetWrongCollateralAsset()
+    {
+        testcase("LoanSet: collateral in another asset");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const vaultID = createCollateralVault(env, fx, fx.usd()).vaultID;
+        auto const oracles = createOracles(env, fx.oracleOwner, "XRP", "USD", {20, 20, 20});
+        auto const broker = submitCollateralBroker(
+            env,
+            fx.lender,
+            vaultID,
+            {.collateralAsset = Asset{xrpIssue()}, .oracles = oracles, .priceMaxAge = 300});
+
+        auto const loan = submitCollateralLoan(
+            env, fx, broker, fx.usd()(500).value(), fx.usd()(1'000).value(), tecWRONG_ASSET);
+        BEAST_EXPECT(!env.le(loan));
+    }
+
 public:
     void
     run() override
@@ -796,6 +1037,12 @@ public:
         testBrokerAssetRestrictions();
         testBrokerImmutable();
         testBrokerCollateralLine();
+        testLoanSetCollateral();
+        testLoanSetInitialBoundary();
+        testLoanSetStale();
+        testLoanSetUnsecuredBroker();
+        testLoanSetMissingCollateral();
+        testLoanSetWrongCollateralAsset();
     }
 };
 

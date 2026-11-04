@@ -12,8 +12,12 @@
 
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/chrono.h>
+#include <xrpl/ledger/ApplyView.h>
+#include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/Sandbox.h>
 #include <xrpl/ledger/helpers/LendingHelpers.h>
+#include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
@@ -2103,7 +2107,7 @@ public:
         env.close(std::chrono::seconds{10'000});
         auto const baseFee = static_cast<int>(env.current()->fees().base.drops());
 
-        // XRP/USD at 2.5, 2.0, 2.4 and 2.2, listed out of order.
+        // XRP/USD at 2.5, 2.0, 2.4 and 2.2, listed out of order; one drop is worth 10^-6 of each.
         std::vector<std::pair<std::uint32_t, std::uint32_t>> const quotes{
             {1, 25}, {2, 20}, {3, 24}, {4, 22}};
         for (auto const& [documentID, price] : quotes)
@@ -2121,8 +2125,8 @@ public:
         auto const priceThree = collateralPrice(*env.current(), three, usd);
         if (BEAST_EXPECT(priceThree.has_value()))
         {
-            BEAST_EXPECT(priceThree->low == Number(22, -1));
-            BEAST_EXPECT(priceThree->high == Number(22, -1));
+            BEAST_EXPECT(priceThree->low == Number(22, -7));
+            BEAST_EXPECT(priceThree->high == Number(22, -7));
         }
 
         auto const four =
@@ -2130,8 +2134,24 @@ public:
         auto const priceFour = collateralPrice(*env.current(), four, usd);
         if (BEAST_EXPECT(priceFour.has_value()))
         {
-            BEAST_EXPECT(priceFour->low == Number(22, -1));
-            BEAST_EXPECT(priceFour->high == Number(24, -1));
+            BEAST_EXPECT(priceFour->low == Number(22, -7));
+            BEAST_EXPECT(priceFour->high == Number(24, -7));
+        }
+
+        // EUR/XRP at 3.0 prices one EUR at 3,000,000 drops of an XRP vault.
+        Oracle const eurOracle(
+            env,
+            {.owner = owner.id(),
+             .documentID = 5,
+             .series = {{"EUR", "XRP", 30, 1}},
+             .fee = baseFee});
+        env.close();
+        auto const eurBroker = makeCollateralBrokerSle(Asset{gw["EUR"].issue()}, {{owner, 5}}, 300);
+        auto const priceEur = collateralPrice(*env.current(), eurBroker, xrp);
+        if (BEAST_EXPECT(priceEur.has_value()))
+        {
+            BEAST_EXPECT(priceEur->low == Number(3'000'000));
+            BEAST_EXPECT(priceEur->high == Number(3'000'000));
         }
     }
 
@@ -2201,8 +2221,8 @@ public:
             auto const price = collateralPrice(*env.current(), broker, usd);
             if (BEAST_EXPECT(price.has_value()))
             {
-                BEAST_EXPECT(price->low == Number(22, -1));
-                BEAST_EXPECT(price->high == Number(22, -1));
+                BEAST_EXPECT(price->low == Number(22, -7));
+                BEAST_EXPECT(price->high == Number(22, -7));
             }
         }
 
@@ -2230,8 +2250,8 @@ public:
             auto const price = collateralPrice(*env.current(), broker, usd);
             if (BEAST_EXPECT(price.has_value()))
             {
-                BEAST_EXPECT(price->low == Number(20, -1));
-                BEAST_EXPECT(price->high == Number(22, -1));
+                BEAST_EXPECT(price->low == Number(20, -7));
+                BEAST_EXPECT(price->high == Number(22, -7));
             }
         }
     }
@@ -2298,8 +2318,8 @@ public:
         auto const price = collateralPrice(*env.current(), broker, usd);
         if (BEAST_EXPECT(price.has_value()))
         {
-            BEAST_EXPECT(price->low == Number(20, -1));
-            BEAST_EXPECT(price->high == Number(22, -1));
+            BEAST_EXPECT(price->low == Number(20, -7));
+            BEAST_EXPECT(price->high == Number(22, -7));
         }
     }
 
@@ -2334,13 +2354,13 @@ public:
     // Loan terms for a bare ltLOAN SLE built by makeDebtLoanSle.
     struct DebtLoanTerms
     {
-        std::uint32_t paymentRemaining;
+        std::uint32_t paymentRemaining{};
         Number periodicPayment;
         Number principalOutstanding;
         Number totalValueOutstanding;
-        std::uint32_t interestRate;
-        std::uint32_t paymentInterval;
-        std::uint32_t startDate;
+        std::uint32_t interestRate{};
+        std::uint32_t paymentInterval{};
+        std::uint32_t startDate{};
         std::uint32_t closeInterestRate = 0;
         Number closePaymentFee = kNumZero;
     };
