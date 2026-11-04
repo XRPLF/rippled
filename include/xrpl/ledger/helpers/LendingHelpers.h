@@ -831,4 +831,81 @@ repayToHealth(
     TenthBips32 target,
     TenthBips32 bonus);
 
+/**
+ * Whether loan-to-value at price is above level.
+ *
+ * @param debt The Loan's debt.
+ * @param collateral The collateral held for the Loan.
+ * @param price Price of one unit of collateral in the Vault's asset.
+ * @param level Loan-to-value level, in 1/10 bps.
+ */
+[[nodiscard]] bool
+loanLTVAbove(
+    Number const& debt,
+    STAmount const& collateral,
+    Number const& price,
+    TenthBips32 level);
+
+/**
+ * Check that the Borrower can post amount of collateral to a LoanBroker's
+ * pseudo-account: transferable, unfrozen, authorized, and held.
+ *
+ * @param view Ledger to check.
+ * @param borrower Account posting the collateral.
+ * @param brokerPseudo The LoanBroker's pseudo-account.
+ * @param amount Collateral to post, in the LoanBroker's sfCollateralAsset.
+ * @param j Journal.
+ * @return tesSUCCESS, or the code of the first check that fails
+ *     (tecINSUFFICIENT_FUNDS when the Borrower holds less than amount).
+ */
+[[nodiscard]] TER
+canPostCollateral(
+    ReadView const& view,
+    AccountID const& borrower,
+    AccountID const& brokerPseudo,
+    STAmount const& amount,
+    beast::Journal j);
+
+/**
+ * Check that a LoanBroker's pseudo-account can return collateral to the
+ * Borrower: transferable, not frozen for the withdrawal, and the Borrower
+ * holds an authorized trust line or MPToken for it.
+ *
+ * @param view Ledger to check.
+ * @param brokerPseudo The LoanBroker's pseudo-account.
+ * @param borrower Account receiving the collateral.
+ * @param collateralAsset The LoanBroker's sfCollateralAsset.
+ */
+[[nodiscard]] TER
+canReturnCollateral(
+    ReadView const& view,
+    AccountID const& brokerPseudo,
+    AccountID const& borrower,
+    Asset const& collateralAsset);
+
+/**
+ * Move collateral between the Borrower and a LoanBroker's pseudo-account and
+ * adjust the Loan's sfCollateralAmount by the same amount, waiving any
+ * transfer fee.
+ *
+ * @param view Ledger to apply to.
+ * @param loan The Loan; the caller updates or inserts it.
+ * @param broker The Loan's LoanBroker.
+ * @param counterparty The account the collateral comes from or goes to.
+ * @param amount Collateral to move, in the LoanBroker's sfCollateralAsset.
+ * @param toLoan True to post the collateral, false to return it.
+ * @param j Journal.
+ * @return The accountSend result; tecINTERNAL when returning more than the
+ *     Loan holds.
+ */
+[[nodiscard]] TER
+loanCollateralTransfer(
+    ApplyView& view,
+    SLE::Ref loan,
+    SLE::ConstRef broker,
+    AccountID const& counterparty,
+    STAmount const& amount,
+    bool toLoan,
+    beast::Journal j);
+
 }  // namespace xrpl

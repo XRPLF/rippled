@@ -88,6 +88,80 @@ conservationBalance(ReadView const& view, AccountID const& id, Asset const& asse
         j,
         SpendableHandling::FullBalance);
 }
+
+/* Preclaim of tfLoanCollateralDeposit and tfLoanCollateralWithdraw by the
+ * Borrower. Both need a LoanBroker with sfCollateralAsset, an amount in that
+ * asset and a Loan that is not defaulted. A deposit needs a Loan still being
+ * repaid and the Borrower's ability to post the amount. A withdrawal needs at
+ * most sfCollateralAmount and the pseudo-account's ability to return it; on a
+ * Loan still being repaid it also needs a fresh price, and LTV(priceLow) after
+ * the withdrawal must not exceed sfLTVInitial.
+ */
+TER
+preclaimCollateral(PreclaimContext const& ctx, SLE::ConstRef loan)
+{
+    auto const& tx = ctx.tx;
+    auto const borrower = tx[sfAccount];
+    auto const amount = tx[sfAmount];
+
+    auto const broker = ctx.view.read(keylet::loanBroker(loan->at(sfLoanBrokerID)));
+    if (!broker)
+        return tefBAD_LEDGER;  // LCOV_EXCL_LINE
+    auto const collateralAsset = broker->at(~sfCollateralAsset);
+    if (!collateralAsset)
+    {
+        JLOG(ctx.j.warn()) << "LoanBroker takes no collateral.";
+        return tecNO_PERMISSION;
+    }
+    if (amount.asset() != *collateralAsset)
+    {
+        JLOG(ctx.j.warn()) << "Amount is not in the LoanBroker's CollateralAsset.";
+        return tecWRONG_ASSET;
+    }
+    if (loan->isFlag(lsfLoanDefault))
+    {
+        JLOG(ctx.j.warn()) << "Loan is in default.";
+        return tecNO_PERMISSION;
+    }
+
+    bool const repaid = loan->at(sfPaymentRemaining) == 0 || loan->at(sfPrincipalOutstanding) == 0;
+    auto const brokerPseudo = broker->at(sfAccount);
+    if (tx.isFlag(tfLoanCollateralDeposit))
+    {
+        if (repaid)
+        {
+            JLOG(ctx.j.warn()) << "Loan is already paid off.";
+            return tecNO_PERMISSION;
+        }
+        return canPostCollateral(ctx.view, borrower, brokerPseudo, amount, ctx.j);
+    }
+
+    STAmount const held = loan->at(~sfCollateralAmount).value_or(STAmount{*collateralAsset});
+    if (amount > held)
+    {
+        JLOG(ctx.j.warn()) << "Loan holds less collateral than the withdrawal.";
+        return tecINSUFFICIENT_FUNDS;
+    }
+    if (auto const ter = canReturnCollateral(ctx.view, brokerPseudo, borrower, *collateralAsset))
+        return ter;
+    if (repaid)
+        return tesSUCCESS;
+
+    auto const vault = ctx.view.read(keylet::vault(broker->at(sfVaultID)));
+    if (!vault)
+        return tefBAD_LEDGER;  // LCOV_EXCL_LINE
+    Asset const vaultAsset = vault->at(sfAsset);
+    auto const price = collateralPrice(ctx.view, broker, vaultAsset);
+    if (!price)
+        return price.error();
+    Number const debt = loanCollateralDebt(ctx.view, loan, broker, vaultAsset);
+    if (loanLTVAbove(debt, held - amount, price->low, TenthBips32{broker->at(sfLTVInitial)}))
+    {
+        JLOG(ctx.j.warn()) << "Withdrawal leaves the loan above its initial loan-to-value.";
+        return tecINSUFFICIENT_COLLATERAL;
+    }
+    return tesSUCCESS;
+}
 }  // namespace
 
 bool
@@ -129,6 +203,12 @@ LoanPay::preflight(PreflightContext const& ctx)
         return temINVALID_FLAG;
     }
 
+    if (ctx.tx.isFieldPresent(sfDeliverMin) && !ctx.tx.isFlag(tfLoanLiquidate))
+    {
+        JLOG(ctx.j.warn()) << "DeliverMin is only allowed with tfLoanLiquidate.";
+        return temMALFORMED;
+    }
+
     return tesSUCCESS;
 }
 
@@ -148,10 +228,10 @@ LoanPay::calculateBaseFee(ReadView const& view, STTx const& tx)
         return normalCost;
     }
 
-    if (tx.isFlag(tfLoanFullPayment) || tx.isFlag(tfLoanLatePayment))
+    if (tx.isFlag(tfLoanFullPayment) || tx.isFlag(tfLoanLatePayment) ||
+        tx.isFlag(tfLoanCollateralDeposit) || tx.isFlag(tfLoanCollateralWithdraw))
     {
-        // The loan will be making one set of calculations for one full or late
-        // payment
+        // One full or late payment, or one collateral move, is one set of calculations.
         return normalCost;
     }
 
@@ -270,6 +350,9 @@ LoanPay::preclaim(PreclaimContext const& ctx)
         return tecNO_PERMISSION;
     }
 
+    if (tx.isFlag(tfLoanCollateralDeposit) || tx.isFlag(tfLoanCollateralWithdraw))
+        return preclaimCollateral(ctx, loanSle);
+
     if (tx.isFlag(tfLoanOverpayment) && !loanSle->isFlag(lsfLoanOverpayment))
     {
         JLOG(ctx.j.warn()) << "Requested overpayment on a loan that doesn't allow it";
@@ -369,6 +452,23 @@ LoanPay::doApply()
     auto const brokerSle = view.peek(keylet::loanBroker(brokerID));
     if (!brokerSle)
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
+
+    // A collateral move changes only the Loan and the two balances.
+    if (tx.isFlag(tfLoanCollateralDeposit) || tx.isFlag(tfLoanCollateralWithdraw))
+    {
+        if (auto const ter = loanCollateralTransfer(
+                view,
+                loanSle,
+                brokerSle,
+                accountID_,
+                amount,
+                tx.isFlag(tfLoanCollateralDeposit),
+                j_))
+            return ter;
+        view.update(loanSle);
+        return tesSUCCESS;
+    }
+
     auto const brokerOwner = brokerSle->at(sfOwner);
     auto const brokerPseudoAccount = brokerSle->at(sfAccount);
     auto const vaultID = brokerSle->at(sfVaultID);

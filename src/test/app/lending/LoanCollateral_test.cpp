@@ -1508,13 +1508,14 @@ private:
         Env env(*this, all_);
         CollateralFixture const fx;
         auto const eur = fx.eur();
-        auto const sl = createSecuredLoan(env, fx, eur(1'000).value(), 10);
+        auto const sl = createSecuredLoan(env, fx, eur(2'000).value(), 10);
 
         testcase("LoanPay withdraw frozen: broker pseudo-account line");
         env(trust(fx.gw, eur(0), sl.pseudo, tfSetFreeze));
         env.close();
         env(loan::pay(fx.borrower, sl.loan.key, eur(10).value(), tfLoanCollateralWithdraw),
             Ter(tecFROZEN));
+        env.close();
         env(trust(fx.gw, eur(0), sl.pseudo, tfClearFreeze));
         env.close();
 
@@ -1523,6 +1524,7 @@ private:
         env.close();
         env(loan::pay(fx.borrower, sl.loan.key, eur(10).value(), tfLoanCollateralWithdraw),
             Ter(tecFROZEN));
+        env.close();
         env(trust(fx.gw, eur(0), fx.borrower, tfClearFreeze | tfClearDeepFreeze));
         env.close();
 
@@ -1531,14 +1533,15 @@ private:
         env.close();
         env(loan::pay(fx.borrower, sl.loan.key, eur(10).value(), tfLoanCollateralWithdraw),
             Ter(tecFROZEN));
+        env.close();
         env(fclear(fx.gw, asfGlobalFreeze));
         env.close();
-        BEAST_EXPECT(collateralOf(env, sl.loan) == eur(1'000).value());
+        BEAST_EXPECT(collateralOf(env, sl.loan) == eur(2'000).value());
 
         testcase("LoanPay withdraw frozen: every freeze cleared");
         env(loan::pay(fx.borrower, sl.loan.key, eur(10).value(), tfLoanCollateralWithdraw));
         env.close();
-        BEAST_EXPECT(collateralOf(env, sl.loan) == eur(990).value());
+        BEAST_EXPECT(collateralOf(env, sl.loan) == eur(1'990).value());
 
         testcase("LoanPay withdraw frozen: borrower without a line");
         env(pay(fx.borrower, fx.gw, env.balance(fx.borrower, eur)));
@@ -1548,7 +1551,7 @@ private:
         env(loan::pay(fx.borrower, sl.loan.key, eur(10).value(), tfLoanCollateralWithdraw),
             Ter(tecNO_LINE));
         env.close();
-        BEAST_EXPECT(collateralOf(env, sl.loan) == eur(990).value());
+        BEAST_EXPECT(collateralOf(env, sl.loan) == eur(1'990).value());
     }
 
 public:

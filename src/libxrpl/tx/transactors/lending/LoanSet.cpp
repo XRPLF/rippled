@@ -83,26 +83,7 @@ checkCollateral(
         return tecWRONG_ASSET;
     }
 
-    auto const brokerPseudo = broker->at(sfAccount);
-    if (auto const ter = canTransfer(view, *collateralAsset, borrower, brokerPseudo))
-        return ter;
-    if (auto const ter = checkDepositFreeze(view, borrower, brokerPseudo, *collateralAsset))
-        return ter;
-    if (auto const ter = requireAuth(view, *collateralAsset, borrower, AuthType::StrongAuth))
-        return ter;
-    if (accountHolds(
-            view,
-            borrower,
-            *collateralAsset,
-            FreezeHandling::ZeroIfFrozen,
-            AuthHandling::ZeroIfUnauthorized,
-            j,
-            SpendableHandling::FullBalance) < *collateral)
-    {
-        JLOG(j.warn()) << "Borrower does not hold the CollateralAmount.";
-        return tecINSUFFICIENT_FUNDS;
-    }
-    return tesSUCCESS;
+    return canPostCollateral(view, borrower, broker->at(sfAccount), *collateral, j);
 }
 
 }  // namespace
@@ -825,16 +806,14 @@ LoanSet::doApply()
         if (!price)
             return price.error();
         Number const debt = loanCollateralDebt(view, loan, brokerSle, vaultAsset);
-        TenthBips32 const ltvInitial{brokerSle->at(sfLTVInitial)};
-        if (loanLTV(debt, *collateral, price->low) > tenthBipsOfValue(Number{1}, ltvInitial))
+        if (loanLTVAbove(debt, *collateral, price->low, TenthBips32{brokerSle->at(sfLTVInitial)}))
         {
             JLOG(j_.warn()) << "Collateral leaves the loan above its initial loan-to-value.";
             return tecINSUFFICIENT_COLLATERAL;
         }
-        if (auto const ter = accountSend(
-                view, borrower, brokerPseudo, *collateral, j_, {}, WaiveTransferFee::Yes))
+        if (auto const ter =
+                loanCollateralTransfer(view, loan, brokerSle, borrower, *collateral, true, j_))
             return ter;
-        loan->at(sfCollateralAmount) = *collateral;
     }
 
     view.insert(loan);

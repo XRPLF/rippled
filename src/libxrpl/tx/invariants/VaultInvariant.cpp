@@ -21,6 +21,7 @@
 #include <xrpl/protocol/STNumber.h>  // IWYU pragma: keep
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
+#include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
@@ -494,7 +495,10 @@ ValidVault::finalize(
 
     if (afterVault_.empty() && beforeVault_.empty())
     {
-        if (hasPrivilege(tx, Privilege::MustModifyVault))
+        // A LoanPay collateral deposit or withdrawal moves collateral only and modifies no Vault.
+        bool const collateralMove = tx.getTxnType() == ttLOAN_PAY &&
+            (tx.isFlag(tfLoanCollateralDeposit) || tx.isFlag(tfLoanCollateralWithdraw));
+        if (hasPrivilege(tx, Privilege::MustModifyVault) && !collateralMove)
         {
             JLOG(j.fatal()) <<  //
                 "Invariant failed: vault operation succeeded without modifying "

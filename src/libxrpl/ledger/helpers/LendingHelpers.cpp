@@ -9,6 +9,7 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/View.h>
+#include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
@@ -2623,6 +2624,85 @@ repayToHealth(
     XRPL_ASSERT(denominator > 0, "xrpl::repayToHealth : target times bonus below unity");
     return (debt - tenthBipsOfValue(collateralValue, target)) * Number{unity * unity} /
         Number{denominator};
+}
+
+bool
+loanLTVAbove(Number const& debt, STAmount const& collateral, Number const& price, TenthBips32 level)
+{
+    return loanLTV(debt, collateral, price) > tenthBipsOfValue(Number{1}, level);
+}
+
+TER
+canPostCollateral(
+    ReadView const& view,
+    AccountID const& borrower,
+    AccountID const& brokerPseudo,
+    STAmount const& amount,
+    beast::Journal j)
+{
+    Asset const& asset = amount.asset();
+    if (auto const ter = canTransfer(view, asset, borrower, brokerPseudo))
+        return ter;
+    if (auto const ter = checkDepositFreeze(view, borrower, brokerPseudo, asset))
+        return ter;
+    if (auto const ter = requireAuth(view, asset, borrower, AuthType::StrongAuth))
+        return ter;
+    if (accountHolds(
+            view,
+            borrower,
+            asset,
+            FreezeHandling::ZeroIfFrozen,
+            AuthHandling::ZeroIfUnauthorized,
+            j,
+            SpendableHandling::FullBalance) < amount)
+    {
+        JLOG(j.warn()) << "Borrower does not hold the collateral.";
+        return tecINSUFFICIENT_FUNDS;
+    }
+    return tesSUCCESS;
+}
+
+TER
+canReturnCollateral(
+    ReadView const& view,
+    AccountID const& brokerPseudo,
+    AccountID const& borrower,
+    Asset const& collateralAsset)
+{
+    if (auto const ter = canTransfer(view, collateralAsset, brokerPseudo, borrower))
+        return ter;
+    if (auto const ter =
+            checkWithdrawFreeze(view, brokerPseudo, borrower, borrower, collateralAsset))
+        return ter;
+    return requireAuth(view, collateralAsset, borrower, AuthType::StrongAuth);
+}
+
+/* Sends amount from counterparty to the LoanBroker's pseudo-account when
+ * posting and back when returning, then moves sfCollateralAmount by the same
+ * amount; a Loan without the field starts from zero of the amount's asset.
+ */
+TER
+loanCollateralTransfer(
+    ApplyView& view,
+    SLE::Ref loan,
+    SLE::ConstRef broker,
+    AccountID const& counterparty,
+    STAmount const& amount,
+    bool toLoan,
+    beast::Journal j)
+{
+    AccountID const brokerPseudo = broker->at(sfAccount);
+    std::optional<STAmount> const current = loan->at(~sfCollateralAmount);
+    STAmount const held = current.value_or(STAmount{amount.asset()});
+    if (!toLoan && amount > held)
+        return tecINTERNAL;  // LCOV_EXCL_LINE
+
+    AccountID const& from = toLoan ? counterparty : brokerPseudo;
+    AccountID const& to = toLoan ? brokerPseudo : counterparty;
+    if (auto const ter = accountSend(view, from, to, amount, j, {}, WaiveTransferFee::Yes))
+        return ter;
+    loan->at(sfCollateralAmount) = toLoan ? held + amount : held - amount;
+    return tesSUCCESS;
 }
 
 }  // namespace xrpl
