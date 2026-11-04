@@ -856,7 +856,7 @@ LoanPay::settlePayment(
         return std::unexpected(tecINTERNAL);
         // LCOV_EXCL_STOP
     }
-    if (assetsAvailableAfter > assetsTotalAfter)  // LCOV_EXCL_LINE
+    if (assetsAvailableAfter > assetsTotalAfter)
     {
         // Assets available are not allowed to be larger than assets total.
         // LCOV_EXCL_START

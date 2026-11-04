@@ -542,7 +542,7 @@ LoanManage::defaultLoan(
                 vaultTotalProxy = vaultAvailableProxy;
             }
         }
-        if (*vaultAvailableProxy > *vaultTotalProxy)  // LCOV_EXCL_LINE
+        if (*vaultAvailableProxy > *vaultTotalProxy)
         {
             // LCOV_EXCL_START
             JLOG(j.fatal()) << "Vault assets available must not be greater "
