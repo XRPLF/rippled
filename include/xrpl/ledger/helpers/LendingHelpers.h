@@ -925,4 +925,70 @@ loanCollateralTransfer(
     bool toLoan,
     beast::Journal j);
 
+/**
+ * What a tfLoanLiquidate LoanPay repays and seizes.
+ */
+struct LoanLiquidation
+{
+    // Vault asset the liquidator pays, on the loan scale.
+    Number repay;
+
+    // Collateral the liquidator receives from the LoanBroker's pseudo-account.
+    STAmount seized;
+
+    // A payment is past due, so the repayment makes the late payment first.
+    bool pastDue = false;
+};
+
+/**
+ * The repayment and seizure of a liquidation offering amount, when the Loan
+ * may be liquidated: its LoanBroker prices collateral by Oracle, the price is
+ * fresh, the Loan holds collateral, and LTV(priceHigh) is above
+ * sfLTVLiquidation, its margin call has expired, or a payment is past due and
+ * its grace period.
+ *
+ * @param view Ledger to read.
+ * @param loan The Loan, not repaid.
+ * @param broker The Loan's LoanBroker.
+ * @param vaultAsset Asset of the LoanBroker's Vault.
+ * @param amount The liquidator's sfAmount, in vaultAsset.
+ * @param j Journal.
+ * @return The terms; tecNO_PERMISSION when the Loan may not be liquidated,
+ *     tecSTALE_PRICE when the price is stale, tecINSUFFICIENT_PAYMENT when the
+ *     repayment is zero or below a past-due late payment.
+ */
+[[nodiscard]] std::expected<LoanLiquidation, TER>
+loanLiquidationTerms(
+    ReadView const& view,
+    SLE::ConstRef loan,
+    SLE::ConstRef broker,
+    Asset const& vaultAsset,
+    STAmount const& amount,
+    beast::Journal j);
+
+/**
+ * Apply a liquidation's repayment to a Loan: the late payment first when
+ * pastDue, then the rest of the debt at close terms 0 when repay covers it,
+ * otherwise a reduction of principal.
+ *
+ * @param view Ledger to apply to.
+ * @param loan The Loan; updated.
+ * @param broker The Loan's LoanBroker.
+ * @param vaultAsset Asset of the LoanBroker's Vault.
+ * @param repay The repayment of loanLiquidationTerms.
+ * @param pastDue Whether a payment is past due.
+ * @param j Journal.
+ * @return The parts paid; tecINSUFFICIENT_PAYMENT when repay is below the late
+ *     payment, tecKILLED when the Loan refuses the principal reduction.
+ */
+[[nodiscard]] std::expected<LoanPaymentParts, TER>
+loanMakeLiquidationPayment(
+    ApplyView& view,
+    SLE::Ref loan,
+    SLE::ConstRef broker,
+    Asset const& vaultAsset,
+    Number const& repay,
+    bool pastDue,
+    beast::Journal j);
+
 }  // namespace xrpl

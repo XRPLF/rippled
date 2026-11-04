@@ -32,6 +32,7 @@
 #include <bit>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <vector>
 
 namespace xrpl {
@@ -168,6 +169,39 @@ preclaimCollateral(PreclaimContext const& ctx, SLE::ConstRef loan)
         return tecINSUFFICIENT_COLLATERAL;
     }
     return tesSUCCESS;
+}
+
+/* Preclaim of tfLoanLiquidate, after the payer checks of a payment: the
+ * liquidation terms (eligibility, a fresh price and a repayment), sfDeliverMin
+ * in the collateral asset and at most the collateral seized, and the LoanBroker
+ * pseudo-account's ability to send the collateral to the liquidator.
+ */
+TER
+preclaimLiquidation(
+    PreclaimContext const& ctx,
+    SLE::ConstRef loan,
+    SLE::ConstRef broker,
+    Asset const& vaultAsset)
+{
+    auto const terms =
+        loanLiquidationTerms(ctx.view, loan, broker, vaultAsset, ctx.tx[sfAmount], ctx.j);
+    if (!terms)
+        return terms.error();
+    Asset const& collateralAsset = terms->seized.asset();
+    if (auto const deliverMin = ctx.tx[~sfDeliverMin])
+    {
+        if (deliverMin->asset() != collateralAsset)
+        {
+            JLOG(ctx.j.warn()) << "DeliverMin is not in the LoanBroker's CollateralAsset.";
+            return tecWRONG_ASSET;
+        }
+        if (terms->seized < *deliverMin)
+        {
+            JLOG(ctx.j.warn()) << "Liquidation seizes less collateral than DeliverMin.";
+            return tecPATH_PARTIAL;
+        }
+    }
+    return canReturnCollateral(ctx.view, broker->at(sfAccount), ctx.tx[sfAccount], collateralAsset);
 }
 }  // namespace
 
@@ -351,7 +385,7 @@ LoanPay::preclaim(PreclaimContext const& ctx)
         return tecNO_ENTRY;
     }
 
-    if (loanSle->at(sfBorrower) != account)
+    if (loanSle->at(sfBorrower) != account && !tx.isFlag(tfLoanLiquidate))
     {
         JLOG(ctx.j.warn()) << "Loan does not belong to the account.";
         return tecNO_PERMISSION;
@@ -437,6 +471,9 @@ LoanPay::preclaim(PreclaimContext const& ctx)
                            << ". Balance: " << to_string(balance.getJson());
         return tecINSUFFICIENT_FUNDS;
     }
+
+    if (tx.isFlag(tfLoanLiquidate))
+        return preclaimLiquidation(ctx, loanSle, loanBrokerSle, asset);
 
     return tesSUCCESS;
 }
@@ -571,13 +608,47 @@ LoanPay::doApply()
         return LoanPaymentType::Regular;
     }();
 
-    std::expected<LoanPaymentParts, TER> const paymentParts =
-        loanMakePayment(asset, view, loanSle, brokerSle, amount, paymentType, j_);
+    std::optional<LoanLiquidation> liquidation;
+    if (tx.isFlag(tfLoanLiquidate))
+    {
+        auto const terms = loanLiquidationTerms(view, loanSle, brokerSle, asset, amount, j_);
+        if (!terms)
+            return terms.error();  // LCOV_EXCL_LINE
+        liquidation = *terms;
+    }
+
+    std::expected<LoanPaymentParts, TER> const paymentParts = liquidation
+        ? loanMakeLiquidationPayment(
+              view, loanSle, brokerSle, asset, liquidation->repay, liquidation->pastDue, j_)
+        : loanMakePayment(asset, view, loanSle, brokerSle, amount, paymentType, j_);
     if (!paymentParts)
     {
         XRPL_ASSERT_PARTS(
             paymentParts.error(), "xrpl::LoanPay::doApply", "payment error is an error");
         return paymentParts.error();
+    }
+
+    // The liquidator receives the seized collateral; a Loan the liquidation repaid returns the
+    // rest to the Borrower when the Borrower can receive it.
+    if (liquidation)
+    {
+        if (liquidation->seized > beast::kZero)
+        {
+            if (auto const ter = loanCollateralTransfer(
+                    view, loanSle, brokerSle, accountID_, liquidation->seized, false, j_))
+                return ter;
+        }
+        AccountID const borrower = loanSle->at(sfBorrower);
+        std::optional<STAmount> const held = loanSle->at(~sfCollateralAmount);
+        STAmount const remaining = held.value_or(STAmount{liquidation->seized.asset()});
+        if (loanSle->at(sfPaymentRemaining) == 0 && remaining > beast::kZero &&
+            isTesSuccess(
+                canReturnCollateral(view, brokerPseudoAccount, borrower, remaining.asset())))
+        {
+            if (auto const ter = loanCollateralTransfer(
+                    view, loanSle, brokerSle, borrower, remaining, false, j_))
+                return ter;  // LCOV_EXCL_LINE
+        }
     }
 
     // If the payment computation completed without error, the loanSle object has been modified.
