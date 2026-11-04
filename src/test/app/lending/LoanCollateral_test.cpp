@@ -66,18 +66,18 @@ namespace {
 // Collateral terms of a LoanBrokerSet; an absent member leaves its field out.
 struct CollateralTerms
 {
-    std::optional<Asset> collateralAsset;
-    std::vector<std::pair<AccountID, std::uint32_t>> oracles;
-    std::optional<std::uint32_t> priceMaxAge;
+    std::optional<Asset> collateralAsset = std::nullopt;
+    std::optional<std::vector<std::pair<AccountID, std::uint32_t>>> oracles = std::nullopt;
+    std::optional<std::uint32_t> priceMaxAge = std::nullopt;
     std::optional<std::uint32_t> ltvInitial = 50'000;
     std::optional<std::uint32_t> ltvMaintenance = 70'000;
     std::optional<std::uint32_t> ltvLiquidation = 80'000;
     std::optional<std::uint32_t> marginCallPeriod = 86'400;
     std::optional<std::uint32_t> liquidationBonus = 5'000;
-    std::optional<std::uint16_t> managementFeeRate;
-    std::optional<std::uint32_t> coverRateMinimum;
-    std::optional<std::uint32_t> coverRateLiquidation;
-    std::optional<Number> coverDeposit;
+    std::optional<std::uint16_t> managementFeeRate = std::nullopt;
+    std::optional<std::uint32_t> coverRateMinimum = std::nullopt;
+    std::optional<std::uint32_t> coverRateLiquidation = std::nullopt;
+    std::optional<Number> coverDeposit = std::nullopt;
 };
 
 // Terms of a LoanSet beyond its principal; an absent member leaves its field out.
@@ -85,12 +85,12 @@ struct LoanTerms
 {
     std::uint32_t paymentTotal = 12;
     std::uint32_t paymentInterval = 600;
-    std::optional<TenthBips32> interestRate;
-    std::optional<TenthBips32> lateInterestRate;
-    std::optional<TenthBips32> closeInterestRate;
-    std::optional<Number> latePaymentFee;
-    std::optional<Number> closePaymentFee;
-    std::optional<std::uint32_t> gracePeriod;
+    std::optional<TenthBips32> interestRate = std::nullopt;
+    std::optional<TenthBips32> lateInterestRate = std::nullopt;
+    std::optional<TenthBips32> closeInterestRate = std::nullopt;
+    std::optional<Number> latePaymentFee = std::nullopt;
+    std::optional<Number> closePaymentFee = std::nullopt;
+    std::optional<std::uint32_t> gracePeriod = std::nullopt;
 };
 
 }  // namespace
@@ -266,8 +266,8 @@ private:
         auto jv = loan_broker::set(lender, vaultID);
         if (terms.collateralAsset)
             jv[sfCollateralAsset.jsonName] = toJson(*terms.collateralAsset);
-        if (!terms.oracles.empty())
-            jv[sfPriceOracles.jsonName] = PriceOraclesField(sfPriceOracles, terms.oracles).value();
+        if (terms.oracles && !terms.oracles->empty())
+            jv[sfPriceOracles.jsonName] = PriceOraclesField(sfPriceOracles, *terms.oracles).value();
         auto const setUInt = [&jv](SField const& field, std::optional<std::uint32_t> value) {
             if (value)
                 jv[field.jsonName] = *value;
@@ -944,7 +944,7 @@ private:
 
         CollateralTerms withoutAsset = terms(50'000, 70'000, 80'000, 5'000);
         withoutAsset.collateralAsset.reset();
-        withoutAsset.oracles.clear();
+        withoutAsset.oracles = std::nullopt;
         withoutAsset.priceMaxAge.reset();
         expect("terms without CollateralAsset", withoutAsset, temMALFORMED);
 
@@ -1008,11 +1008,11 @@ private:
         };
 
         CollateralTerms missing = valid;
-        missing.oracles.emplace_back(fx.oracleOwner.id(), 9);
+        missing.oracles->emplace_back(fx.oracleOwner.id(), 9);
         expect("Oracle does not exist", missing, tecNO_ENTRY);
 
         CollateralTerms withoutPair = valid;
-        withoutPair.oracles.push_back(eurOracle.front());
+        withoutPair.oracles->push_back(eurOracle.front());
         expect("Oracle without the pair", withoutPair, tecNO_ENTRY);
 
         CollateralTerms sameAsset = valid;
@@ -1021,17 +1021,17 @@ private:
         expect("same-asset collateral with oracles", sameAsset, temMALFORMED);
 
         CollateralTerms noOracles = valid;
-        noOracles.oracles.clear();
+        noOracles.oracles->clear();
         noOracles.priceMaxAge.reset();
         expect("different asset without oracles", noOracles, temMALFORMED);
 
         CollateralTerms six = valid;
         for (std::uint32_t documentID = 10; documentID < 13; ++documentID)
-            six.oracles.emplace_back(fx.oracleOwner.id(), documentID);
+            six.oracles->emplace_back(fx.oracleOwner.id(), documentID);
         expect("six oracles", six, temMALFORMED);
 
         CollateralTerms duplicate = valid;
-        duplicate.oracles.push_back(oracles.front());
+        duplicate.oracles->push_back(oracles.front());
         expect("Oracle listed twice", duplicate, temMALFORMED);
 
         CollateralTerms noMaxAge = valid;
