@@ -209,7 +209,9 @@ ValidLoanBroker::holdingDelta(AccountID const& account, Asset const& asset) cons
 /* The liquidator's collateral and vault-asset changes, with an XRP fee it paid added back, are
  * what it received and paid. A Borrower liquidating its own Loan also receives the surplus once
  * the Loan is settled, so a settled Loan left without collateral is not checked for one. The
- * bound is rounded up to the collateral's precision, as the seizure is rounded down.
+ * bound is rounded up to the collateral's precision, as the seizure is rounded down. Each trust
+ * line rounds its own change to 16 digits, so what was received may read up to one unit of its
+ * balance more, and what was paid one unit less, than was sent.
  */
 bool
 ValidLoanBroker::finalizeLiquidation(
@@ -236,9 +238,12 @@ ValidLoanBroker::finalizeLiquidation(
     auto const feeIn = [&](Asset const& asset) {
         return asset.native() && feePayer.id == liquidator ? Number{fee.drops()} : Number{};
     };
-    Number const received =
-        holdingDelta(liquidator, *collateralAsset).value_or(BalanceDelta{}).delta +
-        feeIn(*collateralAsset);
+    // One unit at the exponent of a non-integral asset's balance; 0 for an integral asset.
+    auto const roundingUnit = [](Asset const& asset, std::optional<BalanceDelta> const& held) {
+        return held && !asset.integral() ? Number{1, held->exponent} : Number{};
+    };
+    auto const collateralHeld = holdingDelta(liquidator, *collateralAsset);
+    Number const received = collateralHeld.value_or(BalanceDelta{}).delta + feeIn(*collateralAsset);
     if (received <= beast::kZero)
         return true;
     if (liquidator == loan->at(sfBorrower) && loanCollateral(*loan) == beast::kZero &&
@@ -252,8 +257,9 @@ ValidLoanBroker::finalizeLiquidation(
         JLOG(j.fatal()) << "Invariant failed: liquidation seized collateral without a price";
         return false;
     }
-    Number const paid =
-        -holdingDelta(liquidator, vaultAsset).value_or(BalanceDelta{}).delta - feeIn(vaultAsset);
+    auto const vaultHeld = holdingDelta(liquidator, vaultAsset);
+    Number const paid = -vaultHeld.value_or(BalanceDelta{}).delta - feeIn(vaultAsset) +
+        roundingUnit(vaultAsset, vaultHeld);
     Number const unity{kTenthBipsPerUnity.value()};
     Number const bound =
         paid * (unity + broker->at(~sfLiquidationBonus).value_or(0)) / unity / price->high;
@@ -262,7 +268,8 @@ ValidLoanBroker::finalizeLiquidation(
     if (isRepresentable(*collateralAsset, bound))
     {
         NumberRoundModeGuard const mg(Number::RoundingMode::Upward);
-        withinBound = received <= Number{STAmount{*collateralAsset, bound}};
+        withinBound = received - roundingUnit(*collateralAsset, collateralHeld) <=
+            Number{STAmount{*collateralAsset, bound}};
     }
     if (!withinBound)
     {

@@ -4208,6 +4208,51 @@ private:
             Number{vaultAfter->at(sfAssetsAvailable)} > vaultBefore->at(sfAssetsAvailable));
     }
 
+    // Liquidates a 500 USD Loan on 1,000 EUR at 0.57 USD per EUR, where (1 + bonus) / price does
+    // not terminate, by a liquidator holding eurHeld EUR and usdHeld USD, so that both of its
+    // trust lines round the change.
+    void
+    liquidateRoundedBalances(Number const& eurHeld, Number const& usdHeld)
+    {
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const brokerKeylet = createEurBroker(env, fx);
+        auto const loanKeylet = submitCollateralLoan(
+            env, fx, brokerKeylet, fx.usd()(500).value(), fx.eur()(1'000).value());
+        for (auto const& [asset, held] : {std::pair{fx.eur(), eurHeld}, {fx.usd(), usdHeld}})
+        {
+            env(
+                pay(fx.gw,
+                    fx.liquidator,
+                    STAmount{asset.raw(), held} - env.balance(fx.liquidator, asset).value()));
+        }
+        env.close();
+        BEAST_EXPECT(
+            env.balance(fx.liquidator, fx.eur()).value() == STAmount(fx.eur().raw(), eurHeld));
+        BEAST_EXPECT(
+            env.balance(fx.liquidator, fx.usd()).value() == STAmount(fx.usd().raw(), usdHeld));
+        setOraclePrice(env, fx, "EUR", 57, 2);
+
+        liquidate(env, fx.liquidator, loanKeylet, fx.usd()(1'000).value());
+
+        BEAST_EXPECT(collateralOf(env, loanKeylet) < fx.eur()(1'000).value());
+        BEAST_EXPECT(
+            env.balance(fx.liquidator, fx.usd()).value() < STAmount(fx.usd().raw(), usdHeld));
+    }
+
+    void
+    testLiquidateRoundedBalances()
+    {
+        testcase("LoanPay liquidate rounded balances: 1,000,000 EUR and USD");
+        liquidateRoundedBalances(Number{1'000'000}, Number{1'000'000});
+
+        testcase("LoanPay liquidate rounded balances: 999,999.9999999999 EUR and USD");
+        liquidateRoundedBalances(
+            Number{9'999'999'999'999'999, -10}, Number{9'999'999'999'999'999, -10});
+    }
+
 public:
     void
     run() override
@@ -4311,6 +4356,7 @@ public:
         testLoanPayCreditBelowVaultScale();
         testLoanDeleteForgivesDebtDust();
         testDefaultVaultTotalDust();
+        testLiquidateRoundedBalances();
     }
 };
 
