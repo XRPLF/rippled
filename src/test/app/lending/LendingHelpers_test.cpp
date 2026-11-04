@@ -2325,6 +2325,72 @@ public:
     }
 
     void
+    testCollateralPriceZeroQuote()
+    {
+        using namespace jtx;
+        using namespace jtx::oracle;
+
+        testcase("collateralPrice: a quote of 0 dropped");
+
+        Account const gw{"gateway"};
+        Account const owner{"owner"};
+        Asset const usd{gw["USD"].issue()};
+        Asset const xrp{xrpIssue()};
+
+        Env env{*this};
+        env.fund(XRP(100'000), gw, owner);
+        env.close(std::chrono::seconds{10'000});
+        auto const baseFee = static_cast<int>(env.current()->fees().base.drops());
+
+        Oracle const oracle1(
+            env,
+            {.owner = owner.id(),
+             .documentID = 1,
+             .series = {{"XRP", "USD", 20, 1}},
+             .fee = baseFee});
+        Oracle oracle2(
+            env,
+            {.owner = owner.id(),
+             .documentID = 2,
+             .series = {{"XRP", "USD", 22, 1}},
+             .fee = baseFee});
+        Oracle const oracle3(
+            env,
+            {.owner = owner.id(),
+             .documentID = 3,
+             .series = {{"XRP", "USD", 0, 1}},
+             .fee = baseFee});
+        env.close();
+
+        auto const broker = makeCollateralBrokerSle(xrp, {{owner, 1}, {owner, 2}, {owner, 3}}, 300);
+
+        // 2 fresh nonzero quotes of 3: Q = {2.0, 2.2}.
+        {
+            auto const price = collateralPrice(*env.current(), broker, usd);
+            if (BEAST_EXPECT(price.has_value()))
+            {
+                BEAST_EXPECT(price->low == Number(20, -7));
+                BEAST_EXPECT(price->high == Number(22, -7));
+            }
+        }
+
+        oracle2.set(
+            UpdateArg{
+                .owner = owner.id(),
+                .documentID = 2,
+                .series = {{"XRP", "USD", 0, 1}},
+                .fee = baseFee});
+        env.close();
+
+        // 1 nonzero quote of 3 is no majority.
+        {
+            auto const price = collateralPrice(*env.current(), broker, usd);
+            if (BEAST_EXPECT(!price.has_value()))
+                BEAST_EXPECT(price.error() == tecSTALE_PRICE);
+        }
+    }
+
+    void
     testCollateralPriceSameAsset()
     {
         using namespace jtx;
@@ -2694,6 +2760,7 @@ public:
         testCollateralPriceMedian();
         testCollateralPriceStale();
         testCollateralPriceMissingPair();
+        testCollateralPriceZeroQuote();
         testCollateralPriceSameAsset();
         testCollateralPriceNoOraclePair();
         testCollateralPriceSeveralPairs();

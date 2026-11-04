@@ -3589,9 +3589,9 @@ private:
         auto const sl = createSecuredLoan(env, fx);
         auto const loanBefore = serializedEntry(env, sl.loan);
 
-        // Collateral worth nothing seizes all of it for a repayment of 0, which is refused.
+        // A quote of 0 is no quote, so no Oracle prices the collateral.
         setOraclePrice(env, fx, "XRP", 0);
-        liquidate(env, fx.liquidator, sl.loan, fx.usd()(1'000).value(), tecINSUFFICIENT_PAYMENT);
+        liquidate(env, fx.liquidator, sl.loan, fx.usd()(1'000).value(), tecSTALE_PRICE);
         BEAST_EXPECT(serializedEntry(env, sl.loan) == loanBefore);
         BEAST_EXPECT(env.balance(fx.liquidator, fx.usd()) == fx.usd()(1'000));
     }
