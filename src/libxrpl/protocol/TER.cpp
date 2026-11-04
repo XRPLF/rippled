@@ -234,7 +234,8 @@ transResults()
         MAKE_ERROR(terTICKET_RESERVED,        "Ticket is reserved."),
 
         MAKE_ERROR(tesSUCCESS,                "The transaction was applied. Only final in a validated ledger."),
-    };
+    // The static's thread-safe initialization guard: no source condition.
+    };  // LCOV_EXCL_LINE
     // clang-format on
 
 #undef MAKE_ERROR
