@@ -4072,6 +4072,46 @@ private:
     }
 
     void
+    testRecoveryDeliverMinAfterRounding()
+    {
+        testcase("LoanPay recovery: DeliverMin above the seizure of the rounded credit");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(env, fx, XRP(1'000).value(), 20, coveredTerms());
+        defaultSecuredLoan(env, fx, sl.loan);
+        depositTrillion(env, fx, sl.broker);
+        setOraclePrice(env, fx, "XRP", 20);
+        auto const before = recoveryState(env, fx, sl);
+
+        // Preclaim prices DeliverMin against the seizure of the repayment; doApply refuses it
+        // against the seizure of the Vault credit, rounded down at the Vault's scale of -3.
+        Number const repay{3'000'001'234, -7};
+        BEAST_EXPECT(repay < before.recoveryVault);
+        liquidate(
+            env,
+            fx.liquidator,
+            sl.loan,
+            STAmount{usd.raw(), repay},
+            tecPATH_PARTIAL,
+            seizedXrp(repay, Number{2}, 5'000));
+        BEAST_EXPECT(collateralOf(env, sl.loan) == XRP(1'000).value());
+        liquidate(
+            env,
+            fx.liquidator,
+            sl.loan,
+            STAmount{usd.raw(), repay},
+            tesSUCCESS,
+            seizedXrp(Number{300}, Number{2}, 5'000));
+        BEAST_EXPECT(
+            collateralOf(env, sl.loan) ==
+            XRP(1'000).value() - seizedXrp(Number{300}, Number{2}, 5'000));
+    }
+
+    void
     testRecoveryCrossesBothClaimsFixedPrecision()
     {
         testcase("LoanPay recovery: both claims on a FixedPrecision vault at its open limit");
@@ -5069,6 +5109,7 @@ public:
         testLiquidateCoarseVaultScale();
         testRecoveryCrossesBothClaimsCoarseScale();
         testRecoveryCrossesBothClaimsFixedPrecision();
+        testRecoveryDeliverMinAfterRounding();
         testRecoveryCoarseCoverGrid();
         testPayNoPrincipalWithPaymentsRemaining();
         testLoanBrokerDeleteCrossAssetCollateral();
