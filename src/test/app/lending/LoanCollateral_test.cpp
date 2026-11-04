@@ -3781,6 +3781,84 @@ private:
     }
 
     void
+    testPayNoPrincipalWithPaymentsRemaining()
+    {
+        testcase("LoanPay: no principal left with payments remaining");
+
+        using namespace jtx;
+
+        // Before fixCleanup3_2_0 a payment rounds the principal target to nearest, so an
+        // integer-scale Loan can be left with no principal and payments remaining. A Debug build
+        // asserts in doPayment on that payment, so the Loan is written directly.
+        Env env(*this, all_ - fixCleanup3_2_0);
+        LoanFixture const fx;
+        auto const [broker, loanKeylet] = createFixture(env, fx);
+        bool const ok = env.app().getOpenLedger().modify([&](OpenView& view, beast::Journal) {
+            auto const loanSle = view.read(loanKeylet);
+            if (!loanSle)
+                return false;
+            auto const loan = std::make_shared<SLE>(*loanSle);
+            loan->at(sfPrincipalOutstanding) = Number{};
+            view.rawReplace(loan);
+            return true;
+        });
+        if (!BEAST_EXPECT(ok))
+            return;
+        auto const loanBefore = env.le(loanKeylet);
+        if (!BEAST_EXPECT(loanBefore))
+            return;
+        BEAST_EXPECT(loanBefore->at(sfPrincipalOutstanding) == beast::kZero);
+        BEAST_EXPECT(loanBefore->at(sfPaymentRemaining) == 12);
+
+        env(loan::pay(fx.borrower, loanKeylet.key, fx.asset(100).value()), Ter(tecKILLED));
+        BEAST_EXPECT(serializedEntry(env, loanKeylet) == loanBefore->getSerializer().peekData());
+    }
+
+    void
+    testRecoveryCrossesBothClaimsCoarseScale()
+    {
+        testcase("LoanPay recovery: both claims at a coarse vault scale");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        LoanTerms const loanTerms{.interestRate = TenthBips32{12'345}};
+        auto const sl =
+            createSecuredLoan(env, fx, XRP(1'000).value(), 20, coveredTerms(), loanTerms);
+        defaultSecuredLoan(env, fx, sl.loan);
+        depositTrillion(env, fx, sl.broker);
+        setOraclePrice(env, fx, "XRP", 20);
+        auto const before = recoveryState(env, fx, sl);
+        BEAST_EXPECT(before.recoveryVault > beast::kZero && before.recoveryCover > beast::kZero);
+        auto const liquidatorUsd = env.balance(fx.liquidator, usd).value();
+
+        // The repayment covers the vault's claim and half the cover's; the vault is credited its
+        // claim rounded down at the vault's scale of -3, the cover the rest.
+        Number const repay = roundToAsset(
+            usd.raw(),
+            before.recoveryVault + before.recoveryCover / 2,
+            loanScaleOf(env, sl.loan),
+            Number::RoundingMode::TowardsZero);
+        Number const vaultCredit =
+            roundToAsset(usd.raw(), before.recoveryVault, -3, Number::RoundingMode::Downward);
+        Number const coverCredit = repay - before.recoveryVault;
+        BEAST_EXPECT(vaultCredit < before.recoveryVault);
+        liquidate(env, fx.liquidator, sl.loan, STAmount{usd.raw(), repay});
+
+        auto const after = recoveryState(env, fx, sl);
+        BEAST_EXPECT(after.assetsAvailable == before.assetsAvailable + vaultCredit);
+        BEAST_EXPECT(after.coverAvailable == before.coverAvailable + coverCredit);
+        BEAST_EXPECT(after.recoveryVault == beast::kZero);
+        BEAST_EXPECT(after.recoveryCover == before.recoveryCover - coverCredit);
+        BEAST_EXPECT(after.collateral == XRP(1'000).value() - seizedXrp(repay, Number{2}, 5'000));
+        BEAST_EXPECT(
+            env.balance(fx.liquidator, usd).value() ==
+            liquidatorUsd - STAmount(usd.raw(), vaultCredit + coverCredit));
+    }
+
+    void
     testLiquidateCoarseVaultScale()
     {
         testcase("LoanPay liquidate: vault scale coarser than the loan scale");
@@ -4614,6 +4692,8 @@ public:
         testLiquidateSeizesNothing();
         testLiquidateRecoveredLoan();
         testLiquidateCoarseVaultScale();
+        testRecoveryCrossesBothClaimsCoarseScale();
+        testPayNoPrincipalWithPaymentsRemaining();
         testLoanBrokerDeleteCrossAssetCollateral();
         testMarginCallCollateralUsedUp();
         testDefaultClosesMarginCall();
