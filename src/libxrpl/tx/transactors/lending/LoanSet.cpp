@@ -52,6 +52,8 @@ static_assert(kMinInvestmentPeriod >= LoanSet::kMinPaymentInterval + kLoanRedemp
 bool
 LoanSet::checkExtraFeatures(PreflightContext const& ctx)
 {
+    if (!ctx.rules.enabled(featureLoanCollateral) && ctx.tx.isFieldPresent(sfCollateralAmount))
+        return false;
     return checkLendingProtocolDependencies(ctx.rules, ctx.tx);
 }
 

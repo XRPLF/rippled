@@ -239,6 +239,213 @@ public:
     {
         return this->tx_->isFieldPresent(sfDomainID);
     }
+
+    /**
+     * @brief Get sfCollateralAsset (SoeOptional)
+     * @note This field supports MPT (Multi-Purpose Token) amounts.
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_ISSUE::type::value_type>
+    getCollateralAsset() const
+    {
+        if (hasCollateralAsset())
+        {
+            return this->tx_->at(sfCollateralAsset);
+        }
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfCollateralAsset is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasCollateralAsset() const
+    {
+        return this->tx_->isFieldPresent(sfCollateralAsset);
+    }
+    /**
+     * @brief Get sfPriceOracles (SoeOptional)
+     * @note This is an untyped field.
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    std::optional<std::reference_wrapper<STArray const>>
+    getPriceOracles() const
+    {
+        if (this->tx_->isFieldPresent(sfPriceOracles))
+            return this->tx_->getFieldArray(sfPriceOracles);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfPriceOracles is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasPriceOracles() const
+    {
+        return this->tx_->isFieldPresent(sfPriceOracles);
+    }
+
+    /**
+     * @brief Get sfPriceMaxAge (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT32::type::value_type>
+    getPriceMaxAge() const
+    {
+        if (hasPriceMaxAge())
+        {
+            return this->tx_->at(sfPriceMaxAge);
+        }
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfPriceMaxAge is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasPriceMaxAge() const
+    {
+        return this->tx_->isFieldPresent(sfPriceMaxAge);
+    }
+
+    /**
+     * @brief Get sfLTVInitial (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT32::type::value_type>
+    getLTVInitial() const
+    {
+        if (hasLTVInitial())
+        {
+            return this->tx_->at(sfLTVInitial);
+        }
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfLTVInitial is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasLTVInitial() const
+    {
+        return this->tx_->isFieldPresent(sfLTVInitial);
+    }
+
+    /**
+     * @brief Get sfLTVMaintenance (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT32::type::value_type>
+    getLTVMaintenance() const
+    {
+        if (hasLTVMaintenance())
+        {
+            return this->tx_->at(sfLTVMaintenance);
+        }
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfLTVMaintenance is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasLTVMaintenance() const
+    {
+        return this->tx_->isFieldPresent(sfLTVMaintenance);
+    }
+
+    /**
+     * @brief Get sfLTVLiquidation (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT32::type::value_type>
+    getLTVLiquidation() const
+    {
+        if (hasLTVLiquidation())
+        {
+            return this->tx_->at(sfLTVLiquidation);
+        }
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfLTVLiquidation is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasLTVLiquidation() const
+    {
+        return this->tx_->isFieldPresent(sfLTVLiquidation);
+    }
+
+    /**
+     * @brief Get sfMarginCallPeriod (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT32::type::value_type>
+    getMarginCallPeriod() const
+    {
+        if (hasMarginCallPeriod())
+        {
+            return this->tx_->at(sfMarginCallPeriod);
+        }
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfMarginCallPeriod is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasMarginCallPeriod() const
+    {
+        return this->tx_->isFieldPresent(sfMarginCallPeriod);
+    }
+
+    /**
+     * @brief Get sfLiquidationBonus (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT32::type::value_type>
+    getLiquidationBonus() const
+    {
+        if (hasLiquidationBonus())
+        {
+            return this->tx_->at(sfLiquidationBonus);
+        }
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfLiquidationBonus is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasLiquidationBonus() const
+    {
+        return this->tx_->isFieldPresent(sfLiquidationBonus);
+    }
 };
 
 /**
@@ -370,6 +577,95 @@ public:
     setDomainID(std::decay_t<typename SF_UINT256::type::value_type> const& value)
     {
         object_[sfDomainID] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfCollateralAsset (SoeOptional)
+     * @note This field supports MPT (Multi-Purpose Token) amounts.
+     * @return Reference to this builder for method chaining.
+     */
+    LoanBrokerSetBuilder&
+    setCollateralAsset(std::decay_t<typename SF_ISSUE::type::value_type> const& value)
+    {
+        object_[sfCollateralAsset] = STIssue(sfCollateralAsset, value);
+        return *this;
+    }
+
+    /**
+     * @brief Set sfPriceOracles (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    LoanBrokerSetBuilder&
+    setPriceOracles(STArray const& value)
+    {
+        object_.setFieldArray(sfPriceOracles, value);
+        return *this;
+    }
+
+    /**
+     * @brief Set sfPriceMaxAge (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    LoanBrokerSetBuilder&
+    setPriceMaxAge(std::decay_t<typename SF_UINT32::type::value_type> const& value)
+    {
+        object_[sfPriceMaxAge] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfLTVInitial (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    LoanBrokerSetBuilder&
+    setLTVInitial(std::decay_t<typename SF_UINT32::type::value_type> const& value)
+    {
+        object_[sfLTVInitial] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfLTVMaintenance (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    LoanBrokerSetBuilder&
+    setLTVMaintenance(std::decay_t<typename SF_UINT32::type::value_type> const& value)
+    {
+        object_[sfLTVMaintenance] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfLTVLiquidation (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    LoanBrokerSetBuilder&
+    setLTVLiquidation(std::decay_t<typename SF_UINT32::type::value_type> const& value)
+    {
+        object_[sfLTVLiquidation] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfMarginCallPeriod (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    LoanBrokerSetBuilder&
+    setMarginCallPeriod(std::decay_t<typename SF_UINT32::type::value_type> const& value)
+    {
+        object_[sfMarginCallPeriod] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfLiquidationBonus (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    LoanBrokerSetBuilder&
+    setLiquidationBonus(std::decay_t<typename SF_UINT32::type::value_type> const& value)
+    {
+        object_[sfLiquidationBonus] = value;
         return *this;
     }
 

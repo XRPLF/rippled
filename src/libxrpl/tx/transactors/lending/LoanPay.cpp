@@ -93,13 +93,18 @@ conservationBalance(ReadView const& view, AccountID const& id, Asset const& asse
 bool
 LoanPay::checkExtraFeatures(PreflightContext const& ctx)
 {
+    if (!ctx.rules.enabled(featureLoanCollateral) && ctx.tx.isFieldPresent(sfDeliverMin))
+        return false;
     return checkLendingProtocolDependencies(ctx.rules, ctx.tx);
 }
 
 std::uint32_t
 LoanPay::getFlagsMask(PreflightContext const& ctx)
 {
-    return tfLoanPayMask;
+    if (ctx.rules.enabled(featureLoanCollateral))
+        return tfLoanPayMask;
+    // Without LoanCollateral the collateral flags are invalid.
+    return tfLoanPayMask | tfLoanCollateralDeposit | tfLoanCollateralWithdraw | tfLoanLiquidate;
 }
 
 NotTEC
@@ -114,8 +119,8 @@ LoanPay::preflight(PreflightContext const& ctx)
     // The loan payment flags are all mutually exclusive. If more than one is
     // set, the tx is malformed.
     static_assert(
-        (tfLoanLatePayment | tfLoanFullPayment | tfLoanOverpayment) ==
-        ~(tfLoanPayMask | tfUniversal));
+        (tfLoanLatePayment | tfLoanFullPayment | tfLoanOverpayment | tfLoanCollateralDeposit |
+         tfLoanCollateralWithdraw | tfLoanLiquidate) == ~(tfLoanPayMask | tfUniversal));
     auto const flagsSet = ctx.tx.getFlags() & ~(tfLoanPayMask | tfUniversal);
     if (std::popcount(flagsSet) > 1)
     {

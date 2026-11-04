@@ -26,16 +26,42 @@
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <vector>
 
 namespace xrpl {
 
+namespace {
+
+// True when the transaction carries any of the broker's collateral terms.
+bool
+hasCollateralTerms(STTx const& tx)
+{
+    static std::array<SField const*, 8> const kCollateralTermFields{
+        &sfCollateralAsset,
+        &sfPriceOracles,
+        &sfPriceMaxAge,
+        &sfLTVInitial,
+        &sfLTVMaintenance,
+        &sfLTVLiquidation,
+        &sfMarginCallPeriod,
+        &sfLiquidationBonus,
+    };
+    return std::ranges::any_of(
+        kCollateralTermFields, [&tx](SField const* field) { return tx.isFieldPresent(*field); });
+}
+
+}  // namespace
+
 bool
 LoanBrokerSet::checkExtraFeatures(PreflightContext const& ctx)
 {
     if (!ctx.rules.enabled(featureLendingProtocolV1_2) && ctx.tx.isFieldPresent(sfDomainID))
+        return false;
+    if (!ctx.rules.enabled(featureLoanCollateral) && hasCollateralTerms(ctx.tx))
         return false;
     return checkLendingProtocolDependencies(ctx.rules, ctx.tx);
 }

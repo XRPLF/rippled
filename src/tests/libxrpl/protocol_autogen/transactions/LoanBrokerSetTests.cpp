@@ -37,6 +37,14 @@ TEST(TransactionsLoanBrokerSetTests, BuilderSettersRoundTrip)
     auto const coverRateMinimumValue = canonical_UINT32();
     auto const coverRateLiquidationValue = canonical_UINT32();
     auto const domainIDValue = canonical_UINT256();
+    auto const collateralAssetValue = canonical_ISSUE();
+    auto const priceOraclesValue = canonical_ARRAY();
+    auto const priceMaxAgeValue = canonical_UINT32();
+    auto const lTVInitialValue = canonical_UINT32();
+    auto const lTVMaintenanceValue = canonical_UINT32();
+    auto const lTVLiquidationValue = canonical_UINT32();
+    auto const marginCallPeriodValue = canonical_UINT32();
+    auto const liquidationBonusValue = canonical_UINT32();
 
     LoanBrokerSetBuilder builder{
         accountValue,
@@ -53,6 +61,14 @@ TEST(TransactionsLoanBrokerSetTests, BuilderSettersRoundTrip)
     builder.setCoverRateMinimum(coverRateMinimumValue);
     builder.setCoverRateLiquidation(coverRateLiquidationValue);
     builder.setDomainID(domainIDValue);
+    builder.setCollateralAsset(collateralAssetValue);
+    builder.setPriceOracles(priceOraclesValue);
+    builder.setPriceMaxAge(priceMaxAgeValue);
+    builder.setLTVInitial(lTVInitialValue);
+    builder.setLTVMaintenance(lTVMaintenanceValue);
+    builder.setLTVLiquidation(lTVLiquidationValue);
+    builder.setMarginCallPeriod(marginCallPeriodValue);
+    builder.setLiquidationBonus(liquidationBonusValue);
 
     auto tx = builder.build(publicKey, secretKey);
 
@@ -132,6 +148,70 @@ TEST(TransactionsLoanBrokerSetTests, BuilderSettersRoundTrip)
         EXPECT_TRUE(tx.hasDomainID());
     }
 
+    {
+        auto const& expected = collateralAssetValue;
+        auto const actualOpt = tx.getCollateralAsset();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfCollateralAsset should be present";
+        expectEqualField(expected, *actualOpt, "sfCollateralAsset");
+        EXPECT_TRUE(tx.hasCollateralAsset());
+    }
+
+    {
+        auto const& expected = priceOraclesValue;
+        auto const actualOpt = tx.getPriceOracles();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfPriceOracles should be present";
+        expectEqualField(expected, *actualOpt, "sfPriceOracles");
+        EXPECT_TRUE(tx.hasPriceOracles());
+    }
+
+    {
+        auto const& expected = priceMaxAgeValue;
+        auto const actualOpt = tx.getPriceMaxAge();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfPriceMaxAge should be present";
+        expectEqualField(expected, *actualOpt, "sfPriceMaxAge");
+        EXPECT_TRUE(tx.hasPriceMaxAge());
+    }
+
+    {
+        auto const& expected = lTVInitialValue;
+        auto const actualOpt = tx.getLTVInitial();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfLTVInitial should be present";
+        expectEqualField(expected, *actualOpt, "sfLTVInitial");
+        EXPECT_TRUE(tx.hasLTVInitial());
+    }
+
+    {
+        auto const& expected = lTVMaintenanceValue;
+        auto const actualOpt = tx.getLTVMaintenance();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfLTVMaintenance should be present";
+        expectEqualField(expected, *actualOpt, "sfLTVMaintenance");
+        EXPECT_TRUE(tx.hasLTVMaintenance());
+    }
+
+    {
+        auto const& expected = lTVLiquidationValue;
+        auto const actualOpt = tx.getLTVLiquidation();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfLTVLiquidation should be present";
+        expectEqualField(expected, *actualOpt, "sfLTVLiquidation");
+        EXPECT_TRUE(tx.hasLTVLiquidation());
+    }
+
+    {
+        auto const& expected = marginCallPeriodValue;
+        auto const actualOpt = tx.getMarginCallPeriod();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfMarginCallPeriod should be present";
+        expectEqualField(expected, *actualOpt, "sfMarginCallPeriod");
+        EXPECT_TRUE(tx.hasMarginCallPeriod());
+    }
+
+    {
+        auto const& expected = liquidationBonusValue;
+        auto const actualOpt = tx.getLiquidationBonus();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfLiquidationBonus should be present";
+        expectEqualField(expected, *actualOpt, "sfLiquidationBonus");
+        EXPECT_TRUE(tx.hasLiquidationBonus());
+    }
+
 }
 
 // 2 & 4) Start from an STTx, construct a builder from it, build a new wrapper,
@@ -156,6 +236,14 @@ TEST(TransactionsLoanBrokerSetTests, BuilderFromStTxRoundTrip)
     auto const coverRateMinimumValue = canonical_UINT32();
     auto const coverRateLiquidationValue = canonical_UINT32();
     auto const domainIDValue = canonical_UINT256();
+    auto const collateralAssetValue = canonical_ISSUE();
+    auto const priceOraclesValue = canonical_ARRAY();
+    auto const priceMaxAgeValue = canonical_UINT32();
+    auto const lTVInitialValue = canonical_UINT32();
+    auto const lTVMaintenanceValue = canonical_UINT32();
+    auto const lTVLiquidationValue = canonical_UINT32();
+    auto const marginCallPeriodValue = canonical_UINT32();
+    auto const liquidationBonusValue = canonical_UINT32();
 
     // Build an initial transaction
     LoanBrokerSetBuilder initialBuilder{
@@ -172,6 +260,14 @@ TEST(TransactionsLoanBrokerSetTests, BuilderFromStTxRoundTrip)
     initialBuilder.setCoverRateMinimum(coverRateMinimumValue);
     initialBuilder.setCoverRateLiquidation(coverRateLiquidationValue);
     initialBuilder.setDomainID(domainIDValue);
+    initialBuilder.setCollateralAsset(collateralAssetValue);
+    initialBuilder.setPriceOracles(priceOraclesValue);
+    initialBuilder.setPriceMaxAge(priceMaxAgeValue);
+    initialBuilder.setLTVInitial(lTVInitialValue);
+    initialBuilder.setLTVMaintenance(lTVMaintenanceValue);
+    initialBuilder.setLTVLiquidation(lTVLiquidationValue);
+    initialBuilder.setMarginCallPeriod(marginCallPeriodValue);
+    initialBuilder.setLiquidationBonus(liquidationBonusValue);
 
     auto initialTx = initialBuilder.build(publicKey, secretKey);
 
@@ -245,6 +341,62 @@ TEST(TransactionsLoanBrokerSetTests, BuilderFromStTxRoundTrip)
         expectEqualField(expected, *actualOpt, "sfDomainID");
     }
 
+    {
+        auto const& expected = collateralAssetValue;
+        auto const actualOpt = rebuiltTx.getCollateralAsset();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfCollateralAsset should be present";
+        expectEqualField(expected, *actualOpt, "sfCollateralAsset");
+    }
+
+    {
+        auto const& expected = priceOraclesValue;
+        auto const actualOpt = rebuiltTx.getPriceOracles();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfPriceOracles should be present";
+        expectEqualField(expected, *actualOpt, "sfPriceOracles");
+    }
+
+    {
+        auto const& expected = priceMaxAgeValue;
+        auto const actualOpt = rebuiltTx.getPriceMaxAge();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfPriceMaxAge should be present";
+        expectEqualField(expected, *actualOpt, "sfPriceMaxAge");
+    }
+
+    {
+        auto const& expected = lTVInitialValue;
+        auto const actualOpt = rebuiltTx.getLTVInitial();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfLTVInitial should be present";
+        expectEqualField(expected, *actualOpt, "sfLTVInitial");
+    }
+
+    {
+        auto const& expected = lTVMaintenanceValue;
+        auto const actualOpt = rebuiltTx.getLTVMaintenance();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfLTVMaintenance should be present";
+        expectEqualField(expected, *actualOpt, "sfLTVMaintenance");
+    }
+
+    {
+        auto const& expected = lTVLiquidationValue;
+        auto const actualOpt = rebuiltTx.getLTVLiquidation();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfLTVLiquidation should be present";
+        expectEqualField(expected, *actualOpt, "sfLTVLiquidation");
+    }
+
+    {
+        auto const& expected = marginCallPeriodValue;
+        auto const actualOpt = rebuiltTx.getMarginCallPeriod();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfMarginCallPeriod should be present";
+        expectEqualField(expected, *actualOpt, "sfMarginCallPeriod");
+    }
+
+    {
+        auto const& expected = liquidationBonusValue;
+        auto const actualOpt = rebuiltTx.getLiquidationBonus();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfLiquidationBonus should be present";
+        expectEqualField(expected, *actualOpt, "sfLiquidationBonus");
+    }
+
 }
 
 // 3) Verify wrapper throws when constructed from wrong transaction type.
@@ -316,6 +468,22 @@ TEST(TransactionsLoanBrokerSetTests, OptionalFieldsReturnNullopt)
     EXPECT_FALSE(tx.getCoverRateLiquidation().has_value());
     EXPECT_FALSE(tx.hasDomainID());
     EXPECT_FALSE(tx.getDomainID().has_value());
+    EXPECT_FALSE(tx.hasCollateralAsset());
+    EXPECT_FALSE(tx.getCollateralAsset().has_value());
+    EXPECT_FALSE(tx.hasPriceOracles());
+    EXPECT_FALSE(tx.getPriceOracles().has_value());
+    EXPECT_FALSE(tx.hasPriceMaxAge());
+    EXPECT_FALSE(tx.getPriceMaxAge().has_value());
+    EXPECT_FALSE(tx.hasLTVInitial());
+    EXPECT_FALSE(tx.getLTVInitial().has_value());
+    EXPECT_FALSE(tx.hasLTVMaintenance());
+    EXPECT_FALSE(tx.getLTVMaintenance().has_value());
+    EXPECT_FALSE(tx.hasLTVLiquidation());
+    EXPECT_FALSE(tx.getLTVLiquidation().has_value());
+    EXPECT_FALSE(tx.hasMarginCallPeriod());
+    EXPECT_FALSE(tx.getMarginCallPeriod().has_value());
+    EXPECT_FALSE(tx.hasLiquidationBonus());
+    EXPECT_FALSE(tx.getLiquidationBonus().has_value());
 }
 
 }

@@ -39,7 +39,10 @@ LoanManage::checkExtraFeatures(PreflightContext const& ctx)
 std::uint32_t
 LoanManage::getFlagsMask(PreflightContext const& ctx)
 {
-    return tfLoanManageMask;
+    if (ctx.rules.enabled(featureLoanCollateral))
+        return tfLoanManageMask;
+    // Without LoanCollateral tfLoanMarginCall is invalid.
+    return tfLoanManageMask | tfLoanMarginCall;
 }
 
 NotTEC
@@ -54,8 +57,8 @@ LoanManage::preflight(PreflightContext const& ctx)
         auto const flags = *flagField & tfUniversalMask;
         if ((flags & (flags - 1)) != 0)
         {
-            JLOG(ctx.j.warn()) << "LoanManage: Only one of tfLoanDefault, tfLoanImpair, or "
-                                  "tfLoanUnimpair can be set.";
+            JLOG(ctx.j.warn()) << "LoanManage: Only one of tfLoanDefault, tfLoanImpair, "
+                                  "tfLoanUnimpair, or tfLoanMarginCall can be set.";
             return temINVALID_FLAG;
         }
     }

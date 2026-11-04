@@ -37,12 +37,10 @@
 #include <xrpl/protocol/jss.h>
 
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <utility>
-#include <vector>
 
 namespace xrpl::test {
 
@@ -127,22 +125,18 @@ private:
         auto const loanID = fx.loanKeylet->key;
         auto const EUR = fx.issuer["EUR"];
 
-        using Funclet = std::function<void(Env&, JTx&)>;
-        std::vector<std::pair<std::string, Funclet>> const brokerFields{
-            {"CollateralAsset", loan_broker::kCollateralAsset(Asset{EUR.issue()})},
-            {"PriceOracles", loan_broker::kPriceOracles({{fx.issuer.id(), 1}})},
-            {"PriceMaxAge", loan_broker::kPriceMaxAge(300)},
-            {"LTVInitial", loan_broker::kLtvInitial(TenthBips32{60'000})},
-            {"LTVMaintenance", loan_broker::kLtvMaintenance(TenthBips32{75'000})},
-            {"LTVLiquidation", loan_broker::kLtvLiquidation(TenthBips32{85'000})},
-            {"MarginCallPeriod", loan_broker::kMarginCallPeriod(86'400)},
-            {"LiquidationBonus", loan_broker::kLiquidationBonus(TenthBips32{5'000})},
-        };
-        for (auto const& [name, field] : brokerFields)
-        {
+        auto const brokerSetDisabled = [&](std::string const& name, auto const& field) {
             testcase("amendment gate: LoanBrokerSet " + name);
             env(loan_broker::set(fx.lender, broker.vaultID), field, Ter(temDISABLED));
-        }
+        };
+        brokerSetDisabled("CollateralAsset", loan_broker::kCollateralAsset(Asset{EUR.issue()}));
+        brokerSetDisabled("PriceOracles", loan_broker::kPriceOracles({{fx.issuer.id(), 1}}));
+        brokerSetDisabled("PriceMaxAge", loan_broker::kPriceMaxAge(300));
+        brokerSetDisabled("LTVInitial", loan_broker::kLtvInitial(TenthBips32{60'000}));
+        brokerSetDisabled("LTVMaintenance", loan_broker::kLtvMaintenance(TenthBips32{75'000}));
+        brokerSetDisabled("LTVLiquidation", loan_broker::kLtvLiquidation(TenthBips32{85'000}));
+        brokerSetDisabled("MarginCallPeriod", loan_broker::kMarginCallPeriod(86'400));
+        brokerSetDisabled("LiquidationBonus", loan_broker::kLiquidationBonus(TenthBips32{5'000}));
 
         testcase("amendment gate: LoanSet CollateralAmount");
         env(loan::set(fx.borrower, broker.brokerID, fx.asset(100).value()),
