@@ -109,14 +109,19 @@ LoanSet::preflight(PreflightContext const& ctx)
 
     auto const& tx = ctx.tx;
 
+    // preflight1 refuses spfSponsorReserve on every transaction type outside
+    // isReserveSponsorAllowed, which does not list LoanSet.
+    // LCOV_EXCL_START
     if (tx.isFieldPresent(sfSponsorFlags) && isReserveSponsored(tx))
     {
         JLOG(ctx.j.debug()) << "LoanSet: reserve sponsorship is not allowed.";
         return temINVALID_FLAG;
     }
+    // LCOV_EXCL_STOP
 
-    // Special case for Batch inner transactions
-    if (tx.isFlag(tfInnerBatchTxn) && ctx.rules.enabled(featureBatchV1_1) &&
+    // Special case for Batch inner transactions. preflight1 refuses tfInnerBatchTxn while
+    // featureBatchV1_1 is disabled.
+    if (tx.isFlag(tfInnerBatchTxn) && ctx.rules.enabled(featureBatchV1_1) &&  // LCOV_EXCL_LINE
         !tx.isFieldPresent(sfCounterparty))
     {
         auto const parentBatchId = ctx.parentBatchId.value_or(UInt256{0});
