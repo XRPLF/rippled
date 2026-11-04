@@ -1496,6 +1496,45 @@ private:
     }
 
     void
+    testCollateralCoverDustAllowance()
+    {
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralLoan(env, true);
+        auto const usd = cl.usd();
+        auto const vault = env.le(cl.vault);
+        auto const line = env.le(keylet::trustLine(cl.pseudo, usd.raw().get<Issue>()));
+        if (!BEAST_EXPECT(vault && line))
+            return;
+        int const lineExponent = line->getFieldAmount(sfBalance).exponent();
+        BEAST_EXPECT(getVaultScale(vault) > lineExponent);
+        Number const unit{1, std::max(lineExponent, getVaultScale(vault))};
+
+        // Moving 1,000 USD of collateral and excess more into cover keeps the deltas equal and
+        // puts the cover excess above the pseudo-account's USD.
+        auto const coverAbove = [&cl, &usd](Number const& excess) {
+            return [&cl, &usd, excess](ApplyView& view) {
+                setCollateral(view, cl, STAmount{usd.raw(), -excess});
+                auto const broker = view.peek(cl.broker);
+                broker->at(sfCoverAvailable) += Number{1'000} + excess;
+                view.update(broker);
+            };
+        };
+        auto const manage = loanTx(ttLOAN_MANAGE, cl.lender.id(), cl, 0);
+
+        testcase("Loan collateral: cover one unit of the vault scale above the balance");
+        checkMutation(env, manage, coverAbove(unit), {tesSUCCESS, tesSUCCESS}, std::nullopt);
+
+        testcase("Loan collateral: cover two units of the vault scale above the balance");
+        expectInvariantFailure(
+            env,
+            manage,
+            coverAbove(unit * 2),
+            "Loan Broker cover available is greater than pseudo-account asset balance");
+    }
+
+    void
     testCollateralDefaultClaimsInvariant()
     {
         testcase("Loan collateral invariant 2: default with collateral sets claims");
@@ -2465,6 +2504,7 @@ public:
         testCollateralBalanceInvariant();
         testCollateralBalanceInvariantVaultAsset();
         testCollateralCoverAboveBalanceInvariant();
+        testCollateralCoverDustAllowance();
         testCollateralDefaultClaimsInvariant();
         testCollateralClaimIncreaseInvariant();
         testCollateralCoverClaimOrderInvariant();

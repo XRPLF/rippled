@@ -34,7 +34,9 @@ namespace xrpl {
  *    the change in its pseudo-account's balance of that asset equals the
  *    change in `sfCollateralAmount` of its Loans, plus the change in
  *    `sfCoverAvailable` when the collateral is the vault asset; and for
- *    collateral in the vault asset, `sfCoverAvailable` is at most that balance.
+ *    collateral in the vault asset, `sfCoverAvailable` is at most that balance,
+ *    plus for an IOU one unit at the coarser of the vault scale and the
+ *    balance's exponent, the rounding dust `ttLOAN_BROKER_DELETE` settles.
  * 5. A `ttLOAN_PAY` with `tfLoanLiquidate` gives the liquidator at most
  *    `repay × (1 + sfLiquidationBonus) / priceHigh` of collateral, `repay`
  *    being what the liquidator paid in the vault asset.
