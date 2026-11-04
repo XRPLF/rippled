@@ -1237,12 +1237,14 @@ LoanPay::doApply()
         return paymentParts.error();
     }
 
-    // The liquidator receives collateral for the credits it pays.
+    // The liquidator receives collateral for the credits it pays; a fee paid to itself is not one.
     auto const credits = paymentCredits(*setup, vaultSle, brokerSle, *paymentParts);
     if (liquidation)
     {
-        STAmount const seized = loanLiquidationSeizure(
-            loanSle, brokerSle, liquidation->priceHigh, Number{credits.toVault} + credits.toBroker);
+        Number const paid = Number{credits.toVault} +
+            (setup->brokerPayee == accountID_ ? kNumZero : credits.toBroker);
+        STAmount const seized =
+            loanLiquidationSeizure(loanSle, brokerSle, liquidation->priceHigh, paid);
         if (!seizesDeliverMin(tx, seized, j_))
             return tecPATH_PARTIAL;
         if (auto const ter = seizeCollateral(view, loanSle, brokerSle, accountID_, seized, j_))
