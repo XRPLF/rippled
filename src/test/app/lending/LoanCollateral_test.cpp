@@ -10,6 +10,7 @@
 #include <test/jtx/mpt.h>
 #include <test/jtx/pay.h>
 #include <test/jtx/sig.h>
+#include <test/jtx/sponsor.h>
 #include <test/jtx/ter.h>
 #include <test/jtx/trust.h>
 
@@ -24,6 +25,7 @@
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
+#include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/ledger/helpers/LendingHelpers.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
@@ -50,6 +52,7 @@
 #include <xrpl/protocol/Units.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/jss.h>
+#include <xrpl/tx/applySteps.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -409,6 +412,31 @@ private:
         return {.broker = broker, .loan = loan, .pseudo = brokerPseudo(env, broker)};
     }
 
+    // Creates a USD vault and a broker taking EUR priced at 1 USD by Oracles 1 to 3 of the oracle
+    // owner, and returns the broker's keylet.
+    Keylet
+    createEurBroker(jtx::Env& env, CollateralFixture const& fx)
+    {
+        auto const vaultID = createCollateralVault(env, fx, fx.usd()).vaultID;
+        CollateralTerms terms;
+        terms.collateralAsset = fx.eur().raw();
+        terms.oracles = createOracles(env, fx.oracleOwner, "EUR", "USD", {10, 10, 10});
+        terms.priceMaxAge = 300;
+        return submitCollateralBroker(env, fx.lender, vaultID, terms);
+    }
+
+    // Returns the Vault pseudo-account of the broker at brokerKeylet.
+    jtx::Account
+    vaultPseudo(jtx::Env& env, Keylet const& brokerKeylet)
+    {
+        auto const vault = env.le(vaultOf(env, brokerKeylet));
+        if (!BEAST_EXPECT(vault))
+            return jtx::Account{"missing vault"};
+        jtx::Account const pseudo{"vault pseudo-account", vault->at(sfAccount)};
+        env.memoize(pseudo);
+        return pseudo;
+    }
+
     // Returns the serialized ledger entry at keylet, empty when it does not exist.
     static Blob
     serializedEntry(jtx::Env& env, Keylet const& keylet)
@@ -450,13 +478,14 @@ private:
         BEAST_EXPECT(loan && loan->isFlag(lsfLoanDefault));
     }
 
-    // Moves Oracles 1 to 3 of the oracle owner to quote base/USD at price × 10^-1.
+    // Moves Oracles 1 to 3 of the oracle owner to quote base/USD at price × 10^-scale.
     static void
     setOraclePrice(
         jtx::Env& env,
         CollateralFixture const& fx,
         std::string const& base,
-        std::uint32_t price)
+        std::uint32_t price,
+        std::uint8_t scale = 1)
     {
         using namespace jtx::oracle;
 
@@ -466,7 +495,7 @@ private:
         for (std::uint32_t documentID = 1; documentID <= 3; ++documentID)
         {
             Oracle oracle(env, {.owner = fx.oracleOwner.id(), .documentID = documentID}, false);
-            oracle.set(UpdateArg{.series = {{base, "USD", price, 1}}, .fee = baseFee});
+            oracle.set(UpdateArg{.series = {{base, "USD", price, scale}}, .fee = baseFee});
         }
         env.close();
     }
@@ -3442,6 +3471,532 @@ private:
         BEAST_EXPECT(env.balance(sl.pseudo, eur).value() == eur(1'000).value());
     }
 
+    void
+    testLatePaymentBelowLateDue()
+    {
+        testcase("LoanPay: late payment below the late payment due");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl =
+            createSecuredLoan(env, fx, XRP(1'000).value(), 20, {}, {.latePaymentFee = Number{10}});
+        auto const loan = env.le(sl.loan);
+        if (!BEAST_EXPECT(loan))
+            return;
+        closeAt(env, loan->at(sfNextPaymentDueDate) + 100);
+        auto const loanBefore = serializedEntry(env, sl.loan);
+
+        // The late payment of the interest-free 500 USD loan over 12 payments is 41.67 USD plus
+        // the 10 USD late fee.
+        env(loan::pay(fx.borrower, sl.loan.key, usd(45).value(), tfLoanLatePayment),
+            Ter(tecINSUFFICIENT_PAYMENT));
+        env.close();
+        BEAST_EXPECT(serializedEntry(env, sl.loan) == loanBefore);
+    }
+
+    void
+    testLoanSetCollateralNoRipple()
+    {
+        testcase("LoanSet: collateral line rippling disabled on both sides");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const eur = fx.eur();
+        auto const broker = createEurBroker(env, fx);
+        auto const pseudo = brokerPseudo(env, broker);
+
+        // The issuer can disable rippling on its side of a line only while the line holds nothing.
+        env(pay(fx.borrower, fx.gw, eur(100'000)));
+        env(trust(fx.gw, eur(0), pseudo, tfSetNoRipple));
+        env(trust(fx.gw, eur(0), fx.borrower, tfSetNoRipple));
+        env.close();
+        env(pay(fx.gw, fx.borrower, eur(1'000)));
+        env.close();
+
+        auto const loanKeylet = submitCollateralLoan(
+            env, fx, broker, fx.usd()(500).value(), eur(1'000).value(), terNO_RIPPLE);
+        BEAST_EXPECT(!env.le(loanKeylet));
+        BEAST_EXPECT(env.balance(fx.borrower, eur) == eur(1'000));
+        BEAST_EXPECT(env.balance(pseudo, eur) == eur(0));
+    }
+
+    void
+    testLoanSetCollateralWithoutLine()
+    {
+        testcase("LoanSet: borrower without a collateral line");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const eur = fx.eur();
+        auto const broker = createEurBroker(env, fx);
+        env(pay(fx.borrower, fx.gw, env.balance(fx.borrower, eur)));
+        env(trust(fx.borrower, eur(0)));
+        env.close();
+        BEAST_EXPECT(!env.le(keylet::trustLine(fx.borrower.id(), eur.raw().get<Issue>())));
+
+        auto const loanKeylet = submitCollateralLoan(
+            env, fx, broker, fx.usd()(500).value(), eur(1'000).value(), tecNO_LINE);
+        BEAST_EXPECT(!env.le(loanKeylet));
+    }
+
+    void
+    testLiquidateCollateralNoRipple()
+    {
+        testcase("LoanPay liquidate: collateral line rippling disabled on both sides");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const eur = fx.eur();
+        auto const broker = createEurBroker(env, fx);
+        auto const pseudo = brokerPseudo(env, broker);
+
+        // Rippling stays enabled on the issuer's side of the borrower's line, so the collateral
+        // posts; the liquidator's line then holds nothing when its side is disabled.
+        env(trust(fx.gw, eur(0), pseudo, tfSetNoRipple));
+        env.close();
+        auto const loanKeylet =
+            submitCollateralLoan(env, fx, broker, fx.usd()(500).value(), eur(1'000).value());
+        BEAST_EXPECT(collateralOf(env, loanKeylet) == eur(1'000).value());
+        env(pay(fx.liquidator, fx.gw, eur(1'000)));
+        env(trust(fx.gw, eur(0), fx.liquidator, tfSetNoRipple));
+        env.close();
+
+        // 500 USD against 1,000 EUR at 0.6 USD per EUR is a loan-to-value of 83.3 %.
+        setOraclePrice(env, fx, "EUR", 6);
+        liquidate(env, fx.liquidator, loanKeylet, fx.usd()(1'000).value(), terNO_RIPPLE);
+        BEAST_EXPECT(collateralOf(env, loanKeylet) == eur(1'000).value());
+        BEAST_EXPECT(env.balance(fx.liquidator, fx.usd()) == fx.usd()(1'000));
+    }
+
+    void
+    testLiquidateUnrepresentableSeizure()
+    {
+        testcase("LoanPay liquidate: a seizure no XRP amount can hold");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(env, fx);
+        std::int32_t const loanScale = loanScaleOf(env, sl.loan);
+        auto const liquidatorXrp = env.balance(fx.liquidator).value();
+
+        // At 10^-20 USD per XRP, 500 USD seizes more drops than XRP holds, so all 1,000 XRP are
+        // seized and the repayment is their 10^-17 USD / 1.05 rounded up to the loan scale: one
+        // unit of it.
+        BEAST_EXPECT(loanScale > -17);
+        Number const repay{1, loanScale};
+        setOraclePrice(env, fx, "XRP", 1, 20);
+        auto const fee = liquidate(env, fx.liquidator, sl.loan, usd(1'000).value());
+
+        if (auto const loan = env.le(sl.loan); BEAST_EXPECT(loan))
+            BEAST_EXPECT(loan->at(sfPrincipalOutstanding) == Number{500} - repay);
+        BEAST_EXPECT(collateralOf(env, sl.loan) == XRP(0).value());
+        BEAST_EXPECT(
+            env.balance(fx.liquidator, usd).value() ==
+            usd(1'000).value() - STAmount(usd.raw(), repay));
+        BEAST_EXPECT(
+            env.balance(fx.liquidator).value() == liquidatorXrp - fee + XRP(1'000).value());
+    }
+
+    void
+    testLiquidateSeizesNothing()
+    {
+        testcase("LoanPay liquidate: a repayment worth less than one drop");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(env, fx);
+        setOraclePrice(env, fx, "XRP", 6);
+        auto const liquidatorXrp = env.balance(fx.liquidator).value();
+
+        // 5 × 10^-7 USD with the 5 % bonus is 0.875 drops at 0.6 USD per XRP, rounded down to 0.
+        Number const repay{5, -7};
+        auto const fee = liquidate(env, fx.liquidator, sl.loan, STAmount{usd.raw(), repay});
+
+        if (auto const loan = env.le(sl.loan); BEAST_EXPECT(loan))
+            BEAST_EXPECT(loan->at(sfPrincipalOutstanding) == Number{500} - repay);
+        BEAST_EXPECT(collateralOf(env, sl.loan) == XRP(1'000).value());
+        BEAST_EXPECT(
+            env.balance(fx.liquidator, usd).value() ==
+            usd(1'000).value() - STAmount(usd.raw(), repay));
+        BEAST_EXPECT(env.balance(fx.liquidator).value() == liquidatorXrp - fee);
+    }
+
+    void
+    testLiquidateRecoveredLoan()
+    {
+        testcase("LoanPay liquidate: defaulted loan whose claims are repaid");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(env, fx, XRP(1'000).value(), 20, coveredTerms());
+        defaultSecuredLoan(env, fx, sl.loan);
+        setOraclePrice(env, fx, "XRP", 20);
+        liquidate(env, fx.liquidator, sl.loan, usd(1'000).value());
+        auto const recovered = recoveryState(env, fx, sl);
+        BEAST_EXPECT(recovered.recoveryVault == beast::kZero);
+        BEAST_EXPECT(recovered.recoveryCover == beast::kZero);
+
+        liquidate(env, fx.liquidator, sl.loan, usd(100).value(), tecKILLED);
+        BEAST_EXPECT(env.balance(fx.liquidator, usd) == usd(500));
+    }
+
+    void
+    testMarginCallCollateralUsedUp()
+    {
+        testcase("LoanManage margin call: collateral used up by a liquidation");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx);
+        setOraclePrice(env, fx, "XRP", 6);
+        openMarginCall(env, fx, sl.loan);
+        BEAST_EXPECT(marginCallOf(env, sl.loan));
+
+        // 1,000 XRP at 0.4 USD per XRP is worth less than the 500 USD debt; all of it is seized,
+        // which closes the call.
+        setOraclePrice(env, fx, "XRP", 4);
+        liquidate(env, fx.liquidator, sl.loan, fx.usd()(1'000).value());
+        BEAST_EXPECT(collateralOf(env, sl.loan) == XRP(0).value());
+        BEAST_EXPECT(!marginCallOf(env, sl.loan));
+
+        setOraclePrice(env, fx, "XRP", 4);
+        openMarginCall(env, fx, sl.loan, tecNO_PERMISSION);
+        BEAST_EXPECT(!marginCallOf(env, sl.loan));
+    }
+
+    void
+    testDefaultClosesMarginCall()
+    {
+        testcase("LoanManage default: an open margin call");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx);
+        setOraclePrice(env, fx, "XRP", 6);
+        openMarginCall(env, fx, sl.loan);
+        BEAST_EXPECT(marginCallOf(env, sl.loan));
+
+        // Past the grace period every Oracle quote is older than PriceMaxAge.
+        defaultSecuredLoan(env, fx, sl.loan);
+
+        BEAST_EXPECT(!marginCallOf(env, sl.loan));
+        BEAST_EXPECT(hasRecoveryClaims(env, sl.loan));
+        BEAST_EXPECT(collateralOf(env, sl.loan) == XRP(1'000).value());
+    }
+
+    void
+    testDefaultSetOffFrozen()
+    {
+        testcase("LoanManage default: same-asset set-off from a deep-frozen pseudo-account");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(env, fx, usd(1'000).value());
+
+        // With the broker owner deep frozen the payment's fee goes to the pseudo-account, which
+        // cannot receive it either.
+        env(trust(fx.gw, usd(0), fx.lender, tfSetFreeze | tfSetDeepFreeze));
+        env(trust(fx.gw, usd(0), sl.pseudo, tfSetFreeze | tfSetDeepFreeze));
+        env.close();
+        closePastGrace(env, sl.loan);
+        auto const loanBefore = serializedEntry(env, sl.loan);
+
+        submitDefault(env, fx, sl.loan, tecFROZEN);
+        BEAST_EXPECT(serializedEntry(env, sl.loan) == loanBefore);
+        BEAST_EXPECT(collateralOf(env, sl.loan) == usd(1'000).value());
+    }
+
+    void
+    testLiquidateFinalLatePayment()
+    {
+        testcase("LoanPay liquidate: the late payment is the final payment");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        LoanTerms const loanTerms{.paymentTotal = 1, .latePaymentFee = Number{10}};
+        auto const sl = createSecuredLoan(env, fx, XRP(1'000).value(), 20, {}, loanTerms);
+        closePastGrace(env, sl.loan);
+        setOraclePrice(env, fx, "XRP", 20);
+        auto const borrowerXrp = env.balance(fx.borrower).value();
+        auto const liquidatorXrp = env.balance(fx.liquidator).value();
+
+        // The settlement is the late payment of the 500 USD principal and its 10 USD fee, with
+        // no debt after it; 510 USD with the 5 % bonus at 2 USD per XRP seizes 267.75 XRP.
+        STAmount const seized = seizedXrp(Number{510}, Number{2}, 5'000);
+        auto const fee = liquidate(env, fx.liquidator, sl.loan, usd(1'000).value());
+
+        if (auto const loan = env.le(sl.loan); BEAST_EXPECT(loan))
+            BEAST_EXPECT(loan->at(sfPaymentRemaining) == 0);
+        BEAST_EXPECT(seized == XRP(267.75).value());
+        BEAST_EXPECT(env.balance(fx.liquidator, usd) == usd(490));
+        BEAST_EXPECT(env.balance(fx.liquidator).value() == liquidatorXrp - fee + seized);
+        BEAST_EXPECT(collateralOf(env, sl.loan) == XRP(0).value());
+        BEAST_EXPECT(env.balance(fx.borrower).value() == borrowerXrp + XRP(1'000).value() - seized);
+    }
+
+    void
+    testLoanDeleteOneOfTwo()
+    {
+        testcase("LoanDelete: a broker's other loan remains");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const brokerKeylet = createCollateralVault(env, fx, usd).brokerKeylet();
+        auto const first =
+            submitCollateralLoan(env, fx, brokerKeylet, usd(500).value(), std::nullopt);
+        auto const second =
+            submitCollateralLoan(env, fx, brokerKeylet, usd(500).value(), std::nullopt);
+        repaySecuredLoan(env, fx, first);
+        repaySecuredLoan(env, fx, second);
+
+        env(loan::del(fx.borrower, first.key));
+        env.close();
+
+        BEAST_EXPECT(!env.le(first));
+        BEAST_EXPECT(env.le(second));
+        if (auto const broker = env.le(brokerKeylet); BEAST_EXPECT(broker))
+            BEAST_EXPECT(broker->at(sfOwnerCount) == 1);
+    }
+
+    void
+    testBrokerSetAnotherVault()
+    {
+        testcase("LoanBrokerSet: modifying a broker with another vault's VaultID");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const brokerA = createCollateralVault(env, fx, fx.usd());
+        auto const brokerB =
+            createVaultAndBroker(env, fx.usd(), fx.lender, {.vaultDeposit = 10'000});
+        BEAST_EXPECT(brokerA.vaultID != brokerB.vaultID);
+
+        auto jv = loan_broker::set(fx.lender, brokerB.vaultID);
+        jv[sfLoanBrokerID.jsonName] = to_string(brokerA.brokerID);
+        env(jv, Ter(tecNO_PERMISSION));
+        env.close();
+        if (auto const broker = env.le(brokerA.brokerKeylet()); BEAST_EXPECT(broker))
+            BEAST_EXPECT(broker->at(sfVaultID) == brokerA.vaultID);
+    }
+
+    void
+    testBrokerSetZeroDomainWithoutDomain()
+    {
+        testcase("LoanBrokerSet: DomainID 0 on a private broker without one");
+
+        using namespace jtx;
+
+        Env env(*this, all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_2);
+        CollateralFixture const fx;
+        fundAccounts(env, fx);
+        auto const broker =
+            createVaultAndBroker(env, fx.usd(), fx.lender, {.flags = tfLoanBrokerPrivate});
+        if (auto const sle = env.le(broker.brokerKeylet()); BEAST_EXPECT(sle))
+            BEAST_EXPECT(sle->isFlag(lsfLoanBrokerPrivate) && !sle->isFieldPresent(sfDomainID));
+
+        auto jv = loan_broker::set(fx.lender, broker.vaultID);
+        jv[sfLoanBrokerID.jsonName] = to_string(broker.brokerID);
+        jv[sfDomainID.jsonName] = to_string(uint256{});
+        env(jv);
+        env.close();
+        if (auto const sle = env.le(broker.brokerKeylet()); BEAST_EXPECT(sle))
+            BEAST_EXPECT(!sle->isFieldPresent(sfDomainID));
+    }
+
+    void
+    testBrokerSetFrozenCollateral()
+    {
+        testcase("LoanBrokerSet: collateral whose issuer is globally frozen");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        Account const frozenIssuer{"frozenIssuer"};
+        auto const vaultID = createCollateralVault(env, fx, fx.usd()).vaultID;
+        env.fund(XRP(100'000), frozenIssuer);
+        env(fset(frozenIssuer, asfGlobalFreeze));
+        env.close();
+        auto const oracles = createOracles(env, fx.oracleOwner, "EUR", "USD", {10, 10, 10});
+
+        // The pseudo-account cannot open a line to a globally frozen issuer.
+        auto const brokerKeylet = submitCollateralBroker(
+            env,
+            fx.lender,
+            vaultID,
+            {.collateralAsset = Asset{frozenIssuer["EUR"].issue()},
+             .oracles = oracles,
+             .priceMaxAge = 300},
+            tecFROZEN);
+        BEAST_EXPECT(!env.le(brokerKeylet));
+    }
+
+    void
+    testBrokerOracleSeveralPairs()
+    {
+        testcase("LoanBrokerSet: an Oracle quoting other pairs before the collateral's");
+
+        using namespace jtx;
+        using namespace jtx::oracle;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const vaultID = createCollateralVault(env, fx, fx.usd()).vaultID;
+
+        // The series is kept in pair order, so XRP/USD precedes EUR/USD.
+        Oracle const oracle(
+            env,
+            {.owner = fx.oracleOwner.id(),
+             .documentID = 1,
+             .series = {{"XRP", "USD", 20, 1}, {"EUR", "USD", 10, 1}},
+             .fee = static_cast<int>(env.current()->fees().base.drops())});
+        env.close();
+
+        auto const brokerKeylet = submitCollateralBroker(
+            env,
+            fx.lender,
+            vaultID,
+            {.collateralAsset = fx.eur().raw(),
+             .oracles = {{{fx.oracleOwner.id(), 1}}},
+             .priceMaxAge = 300});
+        if (auto const broker = env.le(brokerKeylet); BEAST_EXPECT(broker))
+            BEAST_EXPECT(broker->at(~sfCollateralAsset) == fx.eur().raw());
+    }
+
+    void
+    testLoanSetBrokerPseudoDeepFrozen()
+    {
+        testcase("LoanSet: deep-frozen broker pseudo-account");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const brokerKeylet = createCollateralVault(env, fx, usd).brokerKeylet();
+        env(trust(fx.gw, usd(0), brokerPseudo(env, brokerKeylet), tfSetFreeze | tfSetDeepFreeze));
+        env.close();
+
+        auto const loanKeylet =
+            submitCollateralLoan(env, fx, brokerKeylet, usd(500).value(), std::nullopt, tecFROZEN);
+        BEAST_EXPECT(!env.le(loanKeylet));
+    }
+
+    void
+    testLoanPayVaultPseudoDeepFrozen()
+    {
+        testcase("LoanPay: deep-frozen vault pseudo-account");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(env, fx);
+        env(trust(fx.gw, usd(0), vaultPseudo(env, sl.broker), tfSetFreeze | tfSetDeepFreeze));
+        env.close();
+        auto const loanBefore = serializedEntry(env, sl.loan);
+
+        env(loan::pay(fx.borrower, sl.loan.key, usd(100).value()), Ter(tecFROZEN));
+        env.close();
+        BEAST_EXPECT(serializedEntry(env, sl.loan) == loanBefore);
+    }
+
+    void
+    testLoanSetMalformed()
+    {
+        testcase("LoanSet: malformed transactions");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const brokerKeylet = createCollateralVault(env, fx, usd).brokerKeylet();
+        auto const fee = Fee(env.current()->fees().base * 2);
+        auto const loanSet = [&](Number const& principal) {
+            return loan::set(fx.borrower, brokerKeylet.key, principal);
+        };
+
+        testcase("LoanSet malformed: reserve sponsorship");
+        env(loanSet(Number{500}),
+            Sig(sfCounterpartySignature, fx.lender),
+            sponsor::As(fx.liquidator, spfSponsorReserve),
+            Sig(sfSponsorSignature, fx.liquidator),
+            fee,
+            Ter(temINVALID_FLAG));
+
+        testcase("LoanSet malformed: counterparty signing key");
+        {
+            // Submission refuses the bad signature locally, so preflight is called directly.
+            auto jv = loanSet(Number{500});
+            jv[sfCounterpartySignature.jsonName][sfSigningPubKey.jsonName] = "0102";
+            jv[sfCounterpartySignature.jsonName][sfTxnSignature.jsonName] = "00";
+            auto const jt = env.jt(jv, fee);
+            if (BEAST_EXPECT(jt.stx))
+            {
+                auto const pf =
+                    preflight(env.app(), env.current()->rules(), *jt.stx, TapNone, env.journal);
+                BEAST_EXPECT(pf.ter == temBAD_SIGNATURE);
+            }
+        }
+
+        testcase("LoanSet malformed: negative LoanServiceFee");
+        env(loanSet(Number{500}),
+            Sig(sfCounterpartySignature, fx.lender),
+            loan::kLoanServiceFee(Number{-1}),
+            fee,
+            Ter(temINVALID));
+
+        testcase("LoanSet malformed: PrincipalRequested 0");
+        env(loanSet(Number{0}), Sig(sfCounterpartySignature, fx.lender), fee, Ter(temINVALID));
+        env.close();
+
+        testcase("LoanSet malformed: empty Data is no Data");
+        auto const brokerSle = env.le(brokerKeylet);
+        if (!BEAST_EXPECT(brokerSle))
+            return;
+        auto const loanKeylet =
+            keylet::loan(brokerKeylet.key, SeqProxy::rawSequence(brokerSle->at(sfLoanSequence)));
+        auto jv = loanSet(Number{500});
+        jv[sfData.jsonName] = "";
+        env(jv, Sig(sfCounterpartySignature, fx.lender), fee);
+        env.close();
+        BEAST_EXPECT(env.le(loanKeylet));
+    }
+
 public:
     void
     run() override
@@ -3521,6 +4076,25 @@ public:
         testFinalPaymentFrozenCollateral();
         testLoanDeleteReturnsCollateral();
         testLoanDeleteFrozenCollateral();
+        testLatePaymentBelowLateDue();
+        testLoanSetCollateralNoRipple();
+        testLoanSetCollateralWithoutLine();
+        testLiquidateCollateralNoRipple();
+        testLiquidateUnrepresentableSeizure();
+        testLiquidateSeizesNothing();
+        testLiquidateRecoveredLoan();
+        testMarginCallCollateralUsedUp();
+        testDefaultClosesMarginCall();
+        testDefaultSetOffFrozen();
+        testLiquidateFinalLatePayment();
+        testLoanDeleteOneOfTwo();
+        testBrokerSetAnotherVault();
+        testBrokerSetZeroDomainWithoutDomain();
+        testBrokerSetFrozenCollateral();
+        testBrokerOracleSeveralPairs();
+        testLoanSetBrokerPseudoDeepFrozen();
+        testLoanPayVaultPseudoDeepFrozen();
+        testLoanSetMalformed();
     }
 };
 
