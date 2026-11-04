@@ -211,7 +211,9 @@ ValidLoanBroker::holdingDelta(AccountID const& account, Asset const& asset) cons
  * the Loan is settled, so a settled Loan left without collateral is not checked for one. The
  * bound is rounded up to the collateral's precision, as the seizure is rounded down. Each trust
  * line rounds its own change to 16 digits, so what was received may read up to one unit of its
- * balance more, and what was paid one unit less, than was sent.
+ * balance more, and what was paid one unit less, than was sent. The seizure is priced from the
+ * repayment at the Loan's scale while the Vault is credited it rounded down at the Vault's live
+ * scale, so what was paid may also be one unit of that scale less for a non-integral asset.
  */
 bool
 ValidLoanBroker::finalizeLiquidation(
@@ -258,8 +260,9 @@ ValidLoanBroker::finalizeLiquidation(
         return false;
     }
     auto const vaultHeld = holdingDelta(liquidator, vaultAsset);
+    Number const vaultUnit = vaultAsset.integral() ? Number{} : Number{1, getVaultScale(vault)};
     Number const paid = -vaultHeld.value_or(BalanceDelta{}).delta - feeIn(vaultAsset) +
-        roundingUnit(vaultAsset, vaultHeld);
+        roundingUnit(vaultAsset, vaultHeld) + vaultUnit;
     Number const unity{kTenthBipsPerUnity.value()};
     Number const bound =
         paid * (unity + broker->at(~sfLiquidationBonus).value_or(0)) / unity / price->high;

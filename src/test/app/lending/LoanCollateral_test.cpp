@@ -3678,6 +3678,67 @@ private:
         BEAST_EXPECT(env.balance(fx.liquidator, usd) == usd(500));
     }
 
+    // Deposits 10^12 USD of the lender into the Vault of the broker at brokerKeylet, which
+    // coarsens the Vault's live scale to -3.
+    void
+    depositTrillion(jtx::Env& env, CollateralFixture const& fx, Keylet const& brokerKeylet)
+    {
+        using namespace jtx;
+
+        auto const usd = fx.usd();
+        env(trust(fx.lender, usd(10'000'000'000'000)));
+        env(pay(fx.gw, fx.lender, usd(1'000'000'000'000)));
+        env.close();
+        Vault const vault{env};
+        auto const vaultKeylet = vaultOf(env, brokerKeylet);
+        env(vault.deposit(
+            {.depositor = fx.lender, .id = vaultKeylet.key, .amount = usd(1'000'000'000'000)}));
+        env.close();
+        if (auto const vaultSle = env.le(vaultKeylet); BEAST_EXPECT(vaultSle))
+            BEAST_EXPECT(getVaultScale(vaultSle) == -3);
+    }
+
+    void
+    testLiquidateCoarseVaultScale()
+    {
+        testcase("LoanPay liquidate: vault scale coarser than the loan scale");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(env, fx);
+        BEAST_EXPECT(loanScaleOf(env, sl.loan) == -9);
+        depositTrillion(env, fx, sl.broker);
+
+        // The repayment at the loan scale reaches the Vault rounded down to its scale of -3.
+        setOraclePrice(env, fx, "XRP", 6);
+        Number const price{6, -1};
+        Number const repay = repayToInitial(usd.raw(), price, -9);
+        STAmount const seized = seizedXrp(repay, price, 5'000);
+        liquidate(env, fx.liquidator, sl.loan, usd(1'000).value());
+
+        if (auto const loan = env.le(sl.loan); BEAST_EXPECT(loan))
+            BEAST_EXPECT(loan->at(sfPrincipalOutstanding) == Number{500} - repay);
+        BEAST_EXPECT(collateralOf(env, sl.loan) == XRP(1'000).value() - seized);
+
+        testcase("LoanPay recovery: vault scale coarser than the loan scale");
+
+        Env recoveryEnv(*this, all_);
+        auto const defaulted =
+            createSecuredLoan(recoveryEnv, fx, XRP(1'000).value(), 20, coveredTerms());
+        defaultSecuredLoan(recoveryEnv, fx, defaulted.loan);
+        depositTrillion(recoveryEnv, fx, defaulted.broker);
+        setOraclePrice(recoveryEnv, fx, "XRP", 20);
+        Number const recoveryRepay{3'000'001'234, -7};
+        STAmount const recoverySeized = seizedXrp(recoveryRepay, Number{2}, 5'000);
+        liquidate(recoveryEnv, fx.liquidator, defaulted.loan, STAmount{usd.raw(), recoveryRepay});
+
+        BEAST_EXPECT(
+            collateralOf(recoveryEnv, defaulted.loan) == XRP(1'000).value() - recoverySeized);
+    }
+
     void
     testMarginCallCollateralUsedUp()
     {
@@ -4470,6 +4531,7 @@ public:
         testLiquidateUnrepresentableSeizure();
         testLiquidateSeizesNothing();
         testLiquidateRecoveredLoan();
+        testLiquidateCoarseVaultScale();
         testMarginCallCollateralUsedUp();
         testDefaultClosesMarginCall();
         testDefaultSetOffFrozen();
