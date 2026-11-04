@@ -4073,6 +4073,34 @@ private:
     }
 
     void
+    testLoanPayCreditBelowVaultScale()
+    {
+        testcase("LoanPay: a Legacy Vault credit that rounds to zero");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const broker = createSmallUsdVault(env, fx);
+        auto const loanKeylet =
+            submitCollateralLoan(env, fx, broker.brokerKeylet(), Number{1, -6}, std::nullopt);
+        auto const loan = env.le(loanKeylet);
+        if (!BEAST_EXPECT(loan))
+            return;
+        STAmount const periodic{usd.raw(), Number{loan->at(sfPeriodicPayment)}};
+
+        // A period's payment of a 10^-6 USD loan is below the 10^-6 Vault scale.
+        moveBillion(env, fx, broker, true);
+        auto const loanBefore = serializedEntry(env, loanKeylet);
+        auto const vaultBefore = serializedEntry(env, broker.vaultKeylet());
+        env(loan::pay(fx.borrower, loanKeylet.key, periodic), Ter(tecPRECISION_LOSS));
+        env.close();
+        BEAST_EXPECT(serializedEntry(env, loanKeylet) == loanBefore);
+        BEAST_EXPECT(serializedEntry(env, broker.vaultKeylet()) == vaultBefore);
+    }
+
+    void
     testLoanDeleteForgivesDebtDust()
     {
         testcase("LoanDelete: the last Loan leaves DebtTotal below the Vault scale");
@@ -4232,6 +4260,7 @@ public:
         testLoanPayVaultPseudoDeepFrozen();
         testLoanSetMalformed();
         testLiquidateBelowLoanScale();
+        testLoanPayCreditBelowVaultScale();
         testLoanDeleteForgivesDebtDust();
     }
 };

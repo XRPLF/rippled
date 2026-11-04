@@ -871,7 +871,8 @@ LoanPay::settlePayment(
     // gate.
     bool const skipPayeeAuth = view.rules().enabled(fixCleanup3_4_0);
 
-    if (!skipPayeeAuth && totalPaidToVaultRounded != beast::kZero)
+    // A zero credit reaches here only on a FixedPrecision Vault, which needs fixCleanup3_4_0.
+    if (!skipPayeeAuth && totalPaidToVaultRounded != beast::kZero)  // LCOV_EXCL_LINE
     {
         if (auto const ter = requireAuth(view, asset, vaultPseudoAccount, AuthType::StrongAuth))
             return std::unexpected(ter);
@@ -1026,9 +1027,13 @@ LoanPay::settlePayment(
     Number const vaultUnit = roundingUnit(vaultBalanceBefore, vaultBalanceAfter);
     Number const brokerUnit = roundingUnit(brokerBalanceBefore, brokerBalanceAfter);
 
+    // The sends conserve the three balances to within one unit of each, so the last test always
+    // holds.
+    // LCOV_EXCL_START
     bool const goodRounding = totalBalanceBeforeRounded == totalBalanceAfterRounded ||
         totalBalanceChangeRounded == beast::kZero ||
         abs(Number(totalBalanceChange)) <= accountUnit + vaultUnit + brokerUnit;
+    // LCOV_EXCL_STOP
     if (totalBalanceBeforeRounded != totalBalanceAfterRounded)
     {
         JLOG((goodRounding ? j.debug() : j.warn()))
