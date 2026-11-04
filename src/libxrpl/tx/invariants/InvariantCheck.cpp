@@ -1075,8 +1075,7 @@ isOwnedByPseudoAccount(ReadView const& view, SLE const& pseudo, SLE const& entry
             isHolding(entry, (*vault)[sfAsset], pseudoAcctID);
     }
 
-    // isPseudoAccount admits only sfAMMID, sfVaultID and sfLoanBrokerID, so this holds.
-    if (pseudo.isFieldPresent(sfLoanBrokerID))  // LCOV_EXCL_LINE
+    if (pseudo.isFieldPresent(sfLoanBrokerID))
     {
         if (entry.getType() == ltLOAN)
             return entry[sfLoanBrokerID] == pseudo[sfLoanBrokerID];

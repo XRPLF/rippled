@@ -4345,6 +4345,44 @@ private:
         BEAST_EXPECT(serializedEntry(env, sl.loan) == loanBefore);
     }
 
+    void
+    testLoanPayInvalidAmountFee()
+    {
+        testcase("LoanPay fee: Amount of 0 or below");
+
+        using namespace jtx;
+
+        for (auto const& features : {all_, all_ - fixCleanup3_4_0})
+        {
+            Env env(*this, features);
+            CollateralFixture const fx;
+            auto const sl = createSecuredLoan(env, fx);
+            for (auto const& amount : {fx.usd()(0).value(), -fx.usd()(1).value()})
+            {
+                auto const jt = env.jt(loan::pay(fx.borrower, sl.loan.key, amount));
+                auto const fee = calculateBaseFee(*env.current(), *jt.stx);
+                BEAST_EXPECT(fee && *fee == env.current()->fees().base);
+            }
+        }
+    }
+
+    void
+    testLiquidateRepaidLoan()
+    {
+        testcase("LoanPay liquidate: repaid loan");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx);
+        repaySecuredLoan(env, fx, sl.loan);
+        setOraclePrice(env, fx, "XRP", 4);
+
+        liquidate(env, fx.liquidator, sl.loan, fx.usd()(100).value(), tecKILLED);
+        BEAST_EXPECT(env.balance(fx.liquidator, fx.usd()) == fx.usd()(1'000));
+    }
+
 public:
     void
     run() override
@@ -4451,6 +4489,8 @@ public:
         testLiquidateRoundedBalances();
         testSetOffSubGridRemainder();
         testDeliverMinInvalid();
+        testLoanPayInvalidAmountFee();
+        testLiquidateRepaidLoan();
     }
 };
 

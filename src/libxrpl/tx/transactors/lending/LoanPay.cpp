@@ -282,7 +282,7 @@ LoanPay::calculateBaseFee(ReadView const& view, STTx const& tx)
 
     auto const normalCost = Transactor::calculateBaseFee(view, tx);
 
-    if (fixEnabled340 && isPaymentAmountInvalid(tx[sfAmount]))  // LCOV_EXCL_LINE
+    if (fixEnabled340 && isPaymentAmountInvalid(tx[sfAmount]))
     {
         // Let preflight worry about the error for this
         return normalCost;
@@ -424,13 +424,16 @@ LoanPay::preclaim(PreclaimContext const& ctx)
     auto const principalOutstanding = loanSle->at(sfPrincipalOutstanding);
     auto const paymentRemaining = loanSle->at(sfPaymentRemaining);
 
-    // A recovery of a defaulted Loan's claims pays a Loan with nothing outstanding.
-    bool const recovery = tx.isFlag(tfLoanLiquidate) && loanSle->isFlag(lsfLoanDefault) &&
-        loanRecoveryClaims(loanSle) > beast::kZero;
-    if ((paymentRemaining == 0 || principalOutstanding == 0) && !recovery)  // LCOV_EXCL_LINE
+    if (paymentRemaining == 0 || principalOutstanding == 0)
     {
-        JLOG(ctx.j.warn()) << "Loan is already paid off.";
-        return tecKILLED;
+        // A recovery of a defaulted Loan's claims pays a Loan with nothing outstanding.
+        bool const recovery = tx.isFlag(tfLoanLiquidate) && loanSle->isFlag(lsfLoanDefault) &&
+            loanRecoveryClaims(loanSle) > beast::kZero;
+        if (!recovery)
+        {
+            JLOG(ctx.j.warn()) << "Loan is already paid off.";
+            return tecKILLED;
+        }
     }
 
     auto const loanBrokerID = loanSle->at(sfLoanBrokerID);
