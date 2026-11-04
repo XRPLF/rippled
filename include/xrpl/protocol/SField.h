@@ -288,6 +288,11 @@ public:
     static int
     compare(SField const& f1, SField const& f2);
 
+    // For an array field declared with ARRAY_SFIELD, the object field every
+    // element must carry; nullptr for an array declared with UNTYPED_SFIELD.
+    [[nodiscard]] SField const*
+    getElementField() const;
+
     static std::unordered_map<int, SField const*> const&
     getKnownCodeToField()
     {
@@ -298,6 +303,7 @@ private:
     static int num;
     static std::unordered_map<int, SField const*> knownCodeToField;
     static std::unordered_map<std::string, SField const*> knownNameToField;
+    static std::unordered_map<int, SField const*> const kArrayElementField;
 };
 
 /**
@@ -371,15 +377,20 @@ using SF_XCHAIN_BRIDGE = TypedField<STXChainBridge>;
 #undef UNTYPED_SFIELD
 #pragma push_macro("TYPED_SFIELD")
 #undef TYPED_SFIELD
+#pragma push_macro("ARRAY_SFIELD")
+#undef ARRAY_SFIELD
 
 #define UNTYPED_SFIELD(sfName, stiSuffix, fieldValue, ...) extern SField const sfName;
 #define TYPED_SFIELD(sfName, stiSuffix, fieldValue, ...) extern SF_##stiSuffix const sfName;
+#define ARRAY_SFIELD(sfName, fieldValue, sfElement, ...) extern SField const sfName;
 
 extern SField const sfInvalid;  // NOLINT(readability-identifier-naming)
 extern SField const sfGeneric;  // NOLINT(readability-identifier-naming)
 
 #include <xrpl/protocol/detail/sfields.macro>
 
+#undef ARRAY_SFIELD
+#pragma pop_macro("ARRAY_SFIELD")
 #undef TYPED_SFIELD
 #pragma pop_macro("TYPED_SFIELD")
 #undef UNTYPED_SFIELD

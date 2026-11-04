@@ -29,6 +29,7 @@
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/Serializer.h>  // IWYU pragma: keep
@@ -51,6 +52,7 @@
 #include <map>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <unordered_set>
 #include <utility>
@@ -328,6 +330,15 @@ Transactor::preflight1(PreflightContext const& ctx, std::uint32_t flagMask)
 
     if (auto const ter = preflight1Sponsor(ctx); !isTesSuccess(ter))
         return ter;
+
+    if (ctx.rules.enabled(fixCleanup3_5_0))
+    {
+        if (std::string reason; !isArrayElementOkay(ctx.tx, reason))
+        {
+            JLOG(ctx.j.debug()) << "preflight1: " << reason;
+            return temMALFORMED;
+        }
+    }
 
     return tesSUCCESS;
 }

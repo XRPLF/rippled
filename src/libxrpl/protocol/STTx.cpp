@@ -866,9 +866,43 @@ isPathSetOkay(STTx const& tx, std::string& reason)
 }
 
 bool
+isArrayElementOkay(STObject const& st, std::string& reason)
+{
+    for (auto const& field : st)
+    {
+        if (field.getSType() == STI_OBJECT)
+        {
+            if (!isArrayElementOkay(field.downcast<STObject>(), reason))
+                return false;
+            continue;
+        }
+        if (field.getSType() != STI_ARRAY)
+            continue;
+
+        auto const& array = field.downcast<STArray>();
+        auto const* element = array.getFName().getElementField();
+        for (auto const& entry : array)
+        {
+            if (element != nullptr && entry.getFName() != *element)
+            {
+                reason =
+                    array.getFName().getName() + " element is " + entry.getFName().getName() + ".";
+                return false;
+            }
+            if (!isArrayElementOkay(entry, reason))
+                return false;
+        }
+    }
+    return true;
+}
+
+bool
 passesLocalChecks(STTx const& tx, std::string& reason)
 {
     if (!isMemoOkay(tx, reason))
+        return false;
+
+    if (!isArrayElementOkay(tx, reason))
         return false;
 
     if (!isAccountFieldOkay(tx))
