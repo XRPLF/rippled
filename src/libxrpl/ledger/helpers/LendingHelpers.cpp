@@ -2680,9 +2680,9 @@ canReturnCollateral(
     return requireAuth(view, collateralAsset, borrower, AuthType::StrongAuth);
 }
 
-/* A repaid Loan has no debt, so its call clears without a price; otherwise the
- * call clears only when a fresh price puts LTV(priceHigh) at or below
- * sfLTVMaintenance.
+/* A repaid Loan has no debt and a Loan without collateral has nothing to cure,
+ * so either call clears without a price; otherwise the call clears only when a
+ * fresh price puts LTV(priceHigh) at or below sfLTVMaintenance.
  */
 void
 clearMarginCallIfCured(
@@ -2693,7 +2693,9 @@ clearMarginCallIfCured(
 {
     if (!loan->isFieldPresent(sfMarginCallTime))
         return;
-    if (loan->at(sfPaymentRemaining) == 0 || loan->at(sfPrincipalOutstanding) == 0)
+    std::optional<STAmount> const collateral = loan->at(~sfCollateralAmount);
+    if (loan->at(sfPaymentRemaining) == 0 || loan->at(sfPrincipalOutstanding) == 0 || !collateral ||
+        *collateral <= beast::kZero)
     {
         loan->makeFieldAbsent(sfMarginCallTime);
         return;
@@ -2701,9 +2703,6 @@ clearMarginCallIfCured(
     auto const price = collateralPrice(view, broker, vaultAsset);
     if (!price)
         return;
-    std::optional<STAmount> const collateral = loan->at(~sfCollateralAmount);
-    if (!collateral)
-        return;  // LCOV_EXCL_LINE
     if (!loanLTVAbove(
             loanCollateralDebt(view, loan, broker, vaultAsset),
             *collateral,

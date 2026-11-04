@@ -884,9 +884,9 @@ canReturnCollateral(
     Asset const& collateralAsset);
 
 /**
- * Clear a Loan's open margin call once the Loan is cured: repaid, or
- * LTV(priceHigh) at most sfLTVMaintenance with a fresh price. A stale price
- * leaves the call open.
+ * Clear a Loan's open margin call once the Loan is cured: repaid, holding no
+ * collateral, or LTV(priceHigh) at most sfLTVMaintenance with a fresh price. A
+ * stale price leaves the call open.
  *
  * @param view Ledger the Oracles are read from.
  * @param loan The Loan; the caller updates it.

@@ -6,29 +6,103 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/helpers/LendingHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
+#include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/MPTIssue.h>
+#include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STNumber.h>  // IWYU pragma: keep
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
+#include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/XRPAmount.h>
+#include <xrpl/tx/Transactor.h>
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 
 namespace xrpl {
+
+namespace {
+
+// A balance and its trust-line exponent.
+struct EntryBalance
+{
+    Number value;
+    int exponent = 0;
+};
+
+// The drops of an AccountRoot, the low account's balance of a RippleState, or the amount of an
+// MPToken; std::nullopt for any other entry.
+std::optional<EntryBalance>
+entryBalance(SLE const& sle)
+{
+    switch (sle.getType())
+    {
+        case ltACCOUNT_ROOT:
+            return EntryBalance{.value = Number{sle.getFieldAmount(sfBalance)}};
+        case ltRIPPLE_STATE: {
+            STAmount const balance = sle.getFieldAmount(sfBalance);
+            return EntryBalance{.value = Number{balance}, .exponent = balance.exponent()};
+        }
+        case ltMPTOKEN:
+            return EntryBalance{
+                .value = Number{static_cast<std::int64_t>(sle.getFieldU64(sfMPTAmount))}};
+        default:
+            return std::nullopt;
+    }
+}
+
+// The sfCollateralAmount of a Loan; 0 when it has none.
+Number
+loanCollateral(SLE const& loan)
+{
+    std::optional<STAmount> const collateral = loan[~sfCollateralAmount];
+    return collateral ? Number{*collateral} : Number{};
+}
+
+}  // namespace
 
 void
 ValidLoanBroker::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
 {
+    // Balance changes, and the collateral changes of each broker's secured Loans, for the
+    // collateral checks of finalize. An erased entry holds nothing after.
+    if (SLE::const_pointer const entry = before ? before : after)
+    {
+        auto const was = before ? entryBalance(*before) : std::nullopt;
+        auto const is = after && !isDelete ? entryBalance(*after) : std::nullopt;
+        if (was || is)
+        {
+            auto& balance = balanceDeltas_[entry->key()];
+            balance.delta = (is ? is->value : Number{}) - (was ? was->value : Number{});
+            balance.exponent =
+                std::max(was ? was->exponent : is->exponent, is ? is->exponent : was->exponent);
+        }
+        if (entry->getType() == ltLOAN &&
+            ((before && before->isFieldPresent(sfCollateralAmount)) ||
+             (after && after->isFieldPresent(sfCollateralAmount))))
+        {
+            uint256 const brokerID = entry->at(sfLoanBrokerID);
+            collateralDeltas_[brokerID] +=
+                (after && !isDelete ? loanCollateral(*after) : Number{}) -
+                (before ? loanCollateral(*before) : Number{});
+            brokers_.emplace(brokerID, BrokerInfo{});
+        }
+    }
+
     // Track LoanBroker deletions so finalize() can enforce:
     //   (a) only ttLOAN_BROKER_DELETE removes a broker
     //   (b) at most one broker is removed per transaction
@@ -111,11 +185,103 @@ ValidLoanBroker::goodZeroDirectory(
     });
 }
 
+std::optional<ValidLoanBroker::BalanceDelta>
+ValidLoanBroker::holdingDelta(AccountID const& account, Asset const& asset) const
+{
+    auto const lookup = [&](uint256 const& key) -> std::optional<BalanceDelta> {
+        auto const it = balanceDeltas_.find(key);
+        if (it == balanceDeltas_.end())
+            return std::nullopt;
+        return it->second;
+    };
+    return asset.visit(
+        [&](Issue const& issue) -> std::optional<BalanceDelta> {
+            if (isXRP(issue))
+                return lookup(keylet::account(account).key);
+            auto delta = lookup(keylet::trustLine(account, issue).key);
+            // A RippleState balance is the low account's; the high account holds its negation.
+            if (delta && account > issue.getIssuer())
+                delta->delta = -delta->delta;
+            return delta;
+        },
+        [&](MPTIssue const& issue) -> std::optional<BalanceDelta> {
+            return lookup(keylet::mptoken(issue.getMptID(), account).key);
+        });
+}
+
+/* The liquidator's collateral and vault-asset changes, with an XRP fee it paid added back, are
+ * what it received and paid. A Borrower liquidating its own Loan also receives the surplus once
+ * the Loan is settled, so a settled Loan left without collateral is not checked for one. The
+ * bound is rounded up to the collateral's precision, as the seizure is rounded down.
+ */
+bool
+ValidLoanBroker::finalizeLiquidation(
+    STTx const& tx,
+    XRPAmount fee,
+    ReadView const& view,
+    beast::Journal const& j) const
+{
+    if (tx.getTxnType() != ttLOAN_PAY || !tx.isFlag(tfLoanLiquidate))
+        return true;
+    auto const loan = view.read(keylet::loan(tx[sfLoanID]));
+    auto const broker = loan ? view.read(keylet::loanBroker(loan->at(sfLoanBrokerID))) : nullptr;
+    auto const vault = broker ? view.read(keylet::vault(broker->at(sfVaultID))) : nullptr;
+    if (!vault)
+        return true;
+    auto const collateralAsset = broker->at(~sfCollateralAsset);
+    Asset const vaultAsset = vault->at(sfAsset);
+    if (!collateralAsset || *collateralAsset == vaultAsset)
+        return true;
+
+    AccountID const liquidator = tx[sfAccount];
+    FeePayer const feePayer = Transactor::getFeePayer(view, tx);
+    auto const feeIn = [&](Asset const& asset) {
+        return asset.native() && feePayer.type != FeePayerType::SponsorPreFunded &&
+                feePayer.id == liquidator
+            ? Number{fee.drops()}
+            : Number{};
+    };
+    Number const received =
+        holdingDelta(liquidator, *collateralAsset).value_or(BalanceDelta{}).delta +
+        feeIn(*collateralAsset);
+    if (received <= beast::kZero)
+        return true;
+    if (liquidator == loan->at(sfBorrower) && loanCollateral(*loan) == beast::kZero &&
+        (loan->isFlag(lsfLoanDefault) ? loanRecoveryClaims(loan) == beast::kZero
+                                      : loan->at(sfPaymentRemaining) == 0))
+        return true;
+
+    auto const price = collateralPrice(view, broker, vaultAsset);
+    if (!price)
+    {
+        JLOG(j.fatal()) << "Invariant failed: liquidation seized collateral without a price";
+        return false;
+    }
+    Number const paid =
+        -holdingDelta(liquidator, vaultAsset).value_or(BalanceDelta{}).delta - feeIn(vaultAsset);
+    Number const unity{kTenthBipsPerUnity.value()};
+    Number const bound =
+        paid * (unity + broker->at(~sfLiquidationBonus).value_or(0)) / unity / price->high;
+    bool const withinBound = [&] {
+        if (!isRepresentable(*collateralAsset, bound))
+            return bound > beast::kZero;
+        NumberRoundModeGuard const mg(Number::RoundingMode::Upward);
+        return received <= Number{STAmount{*collateralAsset, bound}};
+    }();
+    if (!withinBound)
+    {
+        JLOG(j.fatal()) << "Invariant failed: liquidation seized more collateral than its "
+                           "repayment and bonus";
+        return false;
+    }
+    return true;
+}
+
 bool
 ValidLoanBroker::finalize(
     STTx const& tx,
     TER const,
-    XRPAmount const,
+    XRPAmount const fee,
     ReadView const& view,
     beast::Journal const& j)
 {
@@ -210,7 +376,7 @@ ValidLoanBroker::finalize(
         }
     }
 
-    return std::ranges::all_of(brokers_, [&](auto const& entry) {
+    bool const brokersValid = std::ranges::all_of(brokers_, [&](auto const& entry) {
         auto const& [brokerID, broker] = entry;
         auto const& after =
             broker.brokerAfter ? broker.brokerAfter : view.read(keylet::loanBroker(brokerID));
@@ -298,8 +464,32 @@ ValidLoanBroker::finalize(
             FreezeHandling::IgnoreFreeze,
             AuthHandling::IgnoreAuth,
             j);
-        // Collateral in the vault asset adds to the pseudo-account balance beyond the cover.
-        bool const holdsVaultAssetCollateral = after->at(~sfCollateralAsset) == Asset{vaultAsset};
+        // The pseudo-account's collateral balance moves with its Loans' collateral and, for
+        // collateral in the vault asset, the cover. A deleted broker's cover is not zeroed.
+        auto const collateralAsset = after->at(~sfCollateralAsset);
+        if (collateralAsset && tx.getTxnType() != ttLOAN_BROKER_DELETE)
+        {
+            auto const held = holdingDelta(after->at(sfAccount), *collateralAsset);
+            auto const loans = collateralDeltas_.find(brokerID);
+            Number expected = loans == collateralDeltas_.end() ? Number{} : loans->second;
+            if (*collateralAsset == Asset{vaultAsset} && broker.brokerAfter)
+            {
+                expected += after->at(sfCoverAvailable) -
+                    (before ? Number{before->at(sfCoverAvailable)} : Number{});
+            }
+            Number const tolerance =
+                held && !collateralAsset->integral() ? Number{1, held->exponent} : Number{};
+            if (abs(held.value_or(BalanceDelta{}).delta - expected) > tolerance)
+            {
+                JLOG(j.fatal()) << "Invariant failed: Loan Broker collateral balance change "
+                                   "differs from its Loans and cover";
+                return false;
+            }
+        }
+
+        // Collateral in the vault asset adds to the pseudo-account balance beyond the cover, so
+        // only the cover's upper bound holds, whatever the rules.
+        bool const holdsVaultAssetCollateral = collateralAsset == Asset{vaultAsset};
         if (after->at(sfCoverAvailable) < pseudoBalance && !holdsVaultAssetCollateral)
         {
             JLOG(j.fatal()) << "Invariant failed: Loan Broker cover available "
@@ -307,7 +497,7 @@ ValidLoanBroker::finalize(
             return false;
         }
 
-        if (view.rules().enabled(fixCleanup3_1_3))
+        if (view.rules().enabled(fixCleanup3_1_3) || holdsVaultAssetCollateral)
         {
             // Don't check the balance when LoanBroker is deleted,
             // sfCoverAvailable is not zeroed
@@ -321,6 +511,7 @@ ValidLoanBroker::finalize(
         }
         return true;
     });
+    return brokersValid && finalizeLiquidation(tx, fee, view, j);
 }
 
 }  // namespace xrpl

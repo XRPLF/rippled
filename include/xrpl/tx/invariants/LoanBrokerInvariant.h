@@ -1,8 +1,11 @@
 #pragma once
 
+#include <xrpl/basics/Number.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
@@ -10,6 +13,7 @@
 
 #include <cstddef>
 #include <map>
+#include <optional>
 #include <vector>
 
 namespace xrpl {
@@ -26,6 +30,14 @@ namespace xrpl {
  *    `OwnerCount` is zero and its pre-state `DebtTotal` rounds to zero at the
  *    vault's `AssetsTotal` scale, as `LoanBrokerDelete::preclaim` requires.
  * 3. At most one `ltLOAN_BROKER` may be deleted in a single transaction.
+ * 4. For a LoanBroker with `sfCollateralAsset`, outside `ttLOAN_BROKER_DELETE`:
+ *    the change in its pseudo-account's balance of that asset equals the
+ *    change in `sfCollateralAmount` of its Loans, plus the change in
+ *    `sfCoverAvailable` when the collateral is the vault asset; and for
+ *    collateral in the vault asset, `sfCoverAvailable` is at most that balance.
+ * 5. A `ttLOAN_PAY` with `tfLoanLiquidate` gives the liquidator at most
+ *    `repay × (1 + sfLiquidationBonus) / priceHigh` of collateral, `repay`
+ *    being what the liquidator paid in the vault asset.
  *
  */
 class ValidLoanBroker
@@ -58,6 +70,41 @@ class ValidLoanBroker
     // Collect all the modified MPTokens. Their accounts will be loaded to look
     // for LoanBroker pseudo-accounts.
     std::vector<SLE::const_pointer> mpts_;
+
+    // The change in a balance, with the largest exponent of the trust line
+    // balances it was computed from.
+    struct BalanceDelta
+    {
+        Number delta = Number{};
+        int exponent = 0;
+    };
+    // The change in the balance of every modified AccountRoot, RippleState and
+    // MPToken, keyed by ledger entry.
+    std::map<uint256, BalanceDelta> balanceDeltas_;
+    // The change in sfCollateralAmount of the modified Loans of each LoanBroker,
+    // keyed by LoanBroker.
+    std::map<uint256, Number> collateralDeltas_;
+
+    /**
+     * The change in what account holds of asset, from the entries this
+     * transaction modified.
+     *
+     * @return The change, in the account's terms; std::nullopt when the entry
+     *     holding it was not modified.
+     */
+    [[nodiscard]] std::optional<BalanceDelta>
+    holdingDelta(AccountID const& account, Asset const& asset) const;
+
+    /**
+     * Check invariant 5 for a `ttLOAN_PAY` with `tfLoanLiquidate`; any other
+     * transaction passes.
+     */
+    [[nodiscard]] bool
+    finalizeLiquidation(
+        STTx const& tx,
+        XRPAmount fee,
+        ReadView const& view,
+        beast::Journal const& j) const;
 
     static bool
     goodZeroDirectory(
