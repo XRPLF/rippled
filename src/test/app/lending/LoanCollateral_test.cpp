@@ -55,6 +55,7 @@
 #include <xrpl/protocol/jss.h>
 #include <xrpl/tx/applySteps.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -3827,6 +3828,68 @@ private:
     }
 
     void
+    testSameAssetIouCollateralDust()
+    {
+        using namespace jtx;
+
+        // USD collateral shares the pseudo-account's line with 1,000 USD of cover. Posted before
+        // 90,000 USD, 1,000.000000000006 USD loses its last digit there, so returning both leaves
+        // the line 4 × 10^-12 USD above the cover; 1,000.000000000004 USD rounds the other way and
+        // leaves it 4 × 10^-12 USD below.
+        auto const run = [this](std::int64_t smallMantissa, int residueSign) {
+            Env env(*this, all_);
+            CollateralFixture const fx;
+            auto const usd = fx.usd();
+            auto const sl = createSecuredLoan(
+                env,
+                fx,
+                STAmount{usd.raw(), Number{smallMantissa, -12}},
+                20,
+                {.coverDeposit = Number{1'000}});
+            auto const large =
+                submitCollateralLoan(env, fx, sl.broker, usd(500).value(), usd(90'000).value());
+            repaySecuredLoan(env, fx, large);
+            repaySecuredLoan(env, fx, sl.loan);
+            for (auto const& loan : {large, sl.loan})
+            {
+                env(loan::del(fx.borrower, loan.key));
+                env.close();
+                BEAST_EXPECT(!env.le(loan));
+            }
+
+            auto const brokerSle = env.le(sl.broker);
+            if (!BEAST_EXPECT(brokerSle))
+                return;
+            STAmount const cover{usd.raw(), brokerSle->at(sfCoverAvailable)};
+            BEAST_EXPECT(cover == usd(1'000).value());
+            STAmount const held = env.balance(sl.pseudo, usd).value();
+            BEAST_EXPECT((held - cover).signum() == residueSign);
+
+            // The owner withdraws all the cover the line holds.
+            env(loan_broker::coverWithdraw(fx.lender, sl.broker.key, std::min(cover, held)));
+            env.close();
+            if (auto const after = env.le(sl.broker); BEAST_EXPECT(after))
+            {
+                BEAST_EXPECT(
+                    Number{after->at(sfCoverAvailable)} ==
+                    (residueSign < 0 ? Number{cover - held} : Number{}));
+            }
+
+            auto const lineKeylet = keylet::trustLine(sl.pseudo.id(), usd.raw().get<Issue>());
+            env(loan_broker::del(fx.lender, sl.broker.key));
+            env.close();
+            BEAST_EXPECT(!env.le(sl.broker));
+            BEAST_EXPECT(!env.le(keylet::account(sl.pseudo.id())));
+            BEAST_EXPECT(!env.le(lineKeylet));
+        };
+
+        testcase("Same-asset IOU collateral: line rounding leaves dust above the cover");
+        run(1'000'000'000'000'006, 1);
+        testcase("Same-asset IOU collateral: line rounding leaves dust below the cover");
+        run(1'000'000'000'000'004, -1);
+    }
+
+    void
     testLoanSetCollateralWithoutLine()
     {
         testcase("LoanSet: borrower without a collateral line");
@@ -5121,6 +5184,7 @@ public:
         testPayNoPrincipalWithPaymentsRemaining();
         testLoanBrokerDeleteCrossAssetCollateral();
         testLoanBrokerDeleteCollateralDust();
+        testSameAssetIouCollateralDust();
         testMarginCallCollateralUsedUp();
         testDefaultClosesMarginCall();
         testDefaultSetOffFrozen();
