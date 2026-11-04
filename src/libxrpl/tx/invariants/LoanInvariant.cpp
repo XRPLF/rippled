@@ -33,18 +33,19 @@ ValidLoan::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
 {
     // Classify here, but leave the decision about which checks apply to
     // finalize(), which is the only place that can see the Rules.
-    if (isDelete)
+    if (after->getType() == ltLOAN)
     {
-        if (before && before->getType() == ltLOAN)
+        if (isDelete)
+        {
             deletedLoans_.emplace_back(before, after);
-    }
-    else if (after && after->getType() == ltLOAN)
-    {
-        loans_.emplace_back(before, after);
+        }
+        else
+        {
+            loans_.emplace_back(before, after);
+        }
     }
 
-    if (SLE::const_pointer const entry = before ? before : after;
-        entry && (entry->getType() == ltVAULT || entry->getType() == ltLOAN_BROKER))
+    if (after->getType() == ltVAULT || after->getType() == ltLOAN_BROKER)
         vaultsAndBrokers_.emplace_back(before, isDelete ? nullptr : after);
 }
 
@@ -130,8 +131,8 @@ ValidLoan::finalizeCollateral(
     auto const change = [&](SLE const& entry, SF_NUMBER const& field) {
         for (auto const& [was, is] : vaultsAndBrokers_)
         {
-            if (was && is && was->key() == entry.key())
-                return Number{is->at(field)} - Number{was->at(field)};
+            if (was && was->key() == entry.key())
+                return Number{entry.at(field)} - Number{was->at(field)};
         }
         return Number{};
     };
@@ -368,7 +369,7 @@ ValidLoan::finalize(
             if (isTesSuccess(result) && txType == ttLOAN_PAY && !collateralMove)
             {
                 bool const liquidation = tx.isFlag(tfLoanLiquidate);
-                if (before && after->at(sfPaymentRemaining) != 0)
+                if (after->at(sfPaymentRemaining) != 0)
                 {
                     if (after->at(sfPrincipalOutstanding) > before->at(sfPrincipalOutstanding))
                     {
