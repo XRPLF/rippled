@@ -477,7 +477,7 @@ public:
 
 private:
     void
-    squelch(PublicKey const& validator, Peer::ID const id, std::uint32_t squelchDuration)
+    squelch(PublicKey const& validator, Peer::ID const id, std::chrono::seconds squelchDuration)
         const override;
 
     void

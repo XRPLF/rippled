@@ -1509,13 +1509,13 @@ OverlayImpl::sendTxQueue() const
 }
 
 std::shared_ptr<Message>
-makeSquelchMessage(PublicKey const& validator, bool squelch, uint32_t squelchDuration)
+makeSquelchMessage(PublicKey const& validator, bool squelch, std::chrono::seconds squelchDuration)
 {
     protocol::TMSquelch m;
     m.set_squelch(squelch);
     m.set_validatorpubkey(validator.data(), validator.size());
     if (squelch)
-        m.set_squelchduration(squelchDuration);
+        m.set_squelchduration(squelchDuration.count());
     return std::make_shared<Message>(m, protocol::mtSQUELCH);
 }
 
@@ -1526,12 +1526,13 @@ OverlayImpl::unsquelch(PublicKey const& validator, Peer::ID id) const
     {
         // optimize - multiple message with different
         // validator might be sent to the same peer
-        peer->send(makeSquelchMessage(validator, false, 0));
+        peer->send(makeSquelchMessage(validator, false, std::chrono::seconds{0}));
     }
 }
 
 void
-OverlayImpl::squelch(PublicKey const& validator, Peer::ID id, uint32_t squelchDuration) const
+OverlayImpl::squelch(PublicKey const& validator, Peer::ID id, std::chrono::seconds squelchDuration)
+    const
 {
     if (auto const peer = findPeerByShortID(id); peer)
     {

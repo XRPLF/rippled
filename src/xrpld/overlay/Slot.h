@@ -76,10 +76,10 @@ public:
      * Squelch handler
      * @param validator Public key of the source validator
      * @param id Peer's id to squelch
-     * @param duration Squelch duration in seconds
+     * @param duration Squelch duration
      */
     virtual void
-    squelch(PublicKey const& validator, Peer::ID id, std::uint32_t duration) const = 0;
+    squelch(PublicKey const& validator, Peer::ID id, std::chrono::seconds duration) const = 0;
     /**
      * Unsquelch handler
      * @param validator Public key of the source validator
@@ -412,7 +412,7 @@ Slot<ClockType>::update(
         std::stringstream str;
         // Squelched after the loop: the handler may remove peers from peers_.
         // That must not happen during the iteration.
-        std::vector<std::pair<ID, std::uint32_t>> toSquelch;
+        std::vector<std::pair<ID, std::chrono::seconds>> toSquelch;
         for (auto& [k, v] : peers_)
         {
             v.count = 0;
@@ -429,7 +429,7 @@ Slot<ClockType>::update(
                 std::chrono::seconds const duration =
                     getSquelchDuration(peers_.size() - maxSelectedPeers_);
                 v.expire = now + duration;
-                toSquelch.emplace_back(k, duration.count());
+                toSquelch.emplace_back(k, duration);
             }
         }
         JLOG(journal_.trace()) << "update: squelching " << Slice(validator) << " " << id << " "

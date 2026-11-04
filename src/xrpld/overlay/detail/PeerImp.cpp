@@ -15,6 +15,7 @@
 #include <xrpld/overlay/Peer.h>
 #include <xrpld/overlay/PeerRequests.h>
 #include <xrpld/overlay/ReduceRelayCommon.h>
+#include <xrpld/overlay/Squelch.h>
 #include <xrpld/overlay/detail/Budget.h>
 #include <xrpld/overlay/detail/Handshake.h>
 #include <xrpld/overlay/detail/OverlayImpl.h>
@@ -3219,18 +3220,20 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMSquelch> const& m)
             return;
         }
 
-        std::uint32_t const duration = m->has_squelchduration() ? m->squelchduration() : 0;
+        std::chrono::seconds const duration{m->has_squelchduration() ? m->squelchduration() : 0};
         if (!m->squelch())
         {
             self->squelch_.removeSquelch(key);
         }
-        else if (!self->squelch_.addSquelch(key, std::chrono::seconds{duration}))
+        else if (
+            self->squelch_.addSquelch(key, duration) ==
+            reduce_relay::AddSquelchResult::InvalidDuration)
         {
             self->fee_.update(resource::kFeeInvalidData, "squelch duration");
         }
 
         JLOG(self->pJournal_.debug())
-            << "onMessage: TMSquelch " << slice << " " << self->id() << " " << duration;
+            << "onMessage: TMSquelch " << slice << " " << self->id() << " " << duration.count();
     });
 }
 
