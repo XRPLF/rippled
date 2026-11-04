@@ -3781,42 +3781,49 @@ private:
     void
     testLoanBrokerDeleteCollateralDust()
     {
-        testcase("LoanBrokerDelete: collateral line rounding leaves dust");
-
         using namespace jtx;
 
-        Env env(*this, all_);
-        CollateralFixture const fx;
-        auto const eur = fx.eur();
-        auto const usd = fx.usd();
-        auto const broker = createEurBroker(env, fx);
-        auto const pseudo = brokerPseudo(env, broker);
         // 1,000.000000000006 EUR posted before 90,000 EUR loses its last digit on the
-        // pseudo-account's line, so returning both leaves 4 × 10^-12 EUR there.
-        auto const small = submitCollateralLoan(
-            env,
-            fx,
-            broker,
-            usd(500).value(),
-            STAmount{eur.raw(), Number{1'000'000'000'000'006, -12}});
-        auto const large =
-            submitCollateralLoan(env, fx, broker, usd(500).value(), eur(90'000).value());
-        repaySecuredLoan(env, fx, large);
-        repaySecuredLoan(env, fx, small);
-        for (auto const& loan : {large, small})
-        {
-            env(loan::del(fx.borrower, loan.key));
-            env.close();
-        }
-        auto const lineKeylet = keylet::trustLine(pseudo.id(), eur.raw().get<Issue>());
-        if (auto const line = env.le(lineKeylet); BEAST_EXPECT(line))
-            BEAST_EXPECT(line->getFieldAmount(sfBalance) != beast::kZero);
+        // pseudo-account's line, so returning both leaves 4 × 10^-12 EUR there; 1,000.000000000004
+        // EUR rounds the other way and leaves the pseudo-account owing 4 × 10^-12 EUR.
+        auto const run = [this](std::int64_t smallMantissa, int residueSign) {
+            Env env(*this, all_);
+            CollateralFixture const fx;
+            auto const eur = fx.eur();
+            auto const usd = fx.usd();
+            auto const broker = createEurBroker(env, fx);
+            auto const pseudo = brokerPseudo(env, broker);
+            auto const small = submitCollateralLoan(
+                env, fx, broker, usd(500).value(), STAmount{eur.raw(), Number{smallMantissa, -12}});
+            auto const large =
+                submitCollateralLoan(env, fx, broker, usd(500).value(), eur(90'000).value());
+            repaySecuredLoan(env, fx, large);
+            repaySecuredLoan(env, fx, small);
+            for (auto const& loan : {large, small})
+            {
+                env(loan::del(fx.borrower, loan.key));
+                env.close();
+            }
+            auto const lineKeylet = keylet::trustLine(pseudo.id(), eur.raw().get<Issue>());
+            if (auto const line = env.le(lineKeylet); BEAST_EXPECT(line))
+            {
+                STAmount balance = line->getFieldAmount(sfBalance);
+                if (pseudo.id() > fx.gw.id())
+                    balance.negate();
+                BEAST_EXPECT(balance.signum() == residueSign);
+            }
 
-        env(loan_broker::del(fx.lender, broker.key));
-        env.close();
-        BEAST_EXPECT(!env.le(broker));
-        BEAST_EXPECT(!env.le(keylet::account(pseudo.id())));
-        BEAST_EXPECT(!env.le(lineKeylet));
+            env(loan_broker::del(fx.lender, broker.key));
+            env.close();
+            BEAST_EXPECT(!env.le(broker));
+            BEAST_EXPECT(!env.le(keylet::account(pseudo.id())));
+            BEAST_EXPECT(!env.le(lineKeylet));
+        };
+
+        testcase("LoanBrokerDelete: collateral line rounding leaves dust held");
+        run(1'000'000'000'000'006, 1);
+        testcase("LoanBrokerDelete: collateral line rounding leaves dust owed");
+        run(1'000'000'000'000'004, -1);
     }
 
     void
