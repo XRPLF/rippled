@@ -37,6 +37,8 @@
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STArray.h>
+#include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/SeqProxy.h>
@@ -52,6 +54,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <source_location>
 #include <string>
@@ -1170,10 +1173,10 @@ private:
         env.close();
     }
 
-    // Creates a USD vault, a broker with 100 USD of cover taking 1,000 USD of collateral, or
-    // 1,000 XRP priced at 2 USD by three Oracles, and a 500 USD loan to the borrower posting it.
+    // Creates a USD vault and a broker with 100 USD of cover taking USD collateral, or XRP priced
+    // at 2 USD by three Oracles.
     CollateralLoan
-    createCollateralLoan(jtx::Env& env, bool vaultAssetCollateral)
+    createCollateralBroker(jtx::Env& env, bool vaultAssetCollateral)
     {
         using namespace jtx;
 
@@ -1193,9 +1196,9 @@ private:
 
         auto const vaultID = createVaultAndBroker(env, usd, cl.lender).vaultID;
         cl.vault = keylet::vault(vaultID);
-        STAmount const collateral = vaultAssetCollateral ? usd(1'000).value() : XRP(1'000).value();
         auto jv = loan_broker::set(cl.lender, vaultID);
-        jv[sfCollateralAsset.jsonName] = toJson(collateral.asset());
+        jv[sfCollateralAsset.jsonName] =
+            toJson(vaultAssetCollateral ? Asset{usd.raw()} : Asset{xrpIssue()});
         if (!vaultAssetCollateral)
         {
             setXrpPrice(env, cl, 20, true);
@@ -1217,10 +1220,24 @@ private:
         env(loan_broker::coverDeposit(cl.lender, cl.broker.key, usd(100).value()));
         env.close();
 
+        if (auto const brokerSle = env.le(cl.broker); BEAST_EXPECT(brokerSle))
+            cl.pseudo = brokerSle->at(sfAccount);
+        return cl;
+    }
+
+    // Creates the broker of createCollateralBroker and a 500 USD loan to the borrower posting
+    // 1,000 of its collateral asset.
+    CollateralLoan
+    createCollateralLoan(jtx::Env& env, bool vaultAssetCollateral)
+    {
+        using namespace jtx;
+
+        auto cl = createCollateralBroker(env, vaultAssetCollateral);
+        STAmount const collateral =
+            vaultAssetCollateral ? cl.usd()(1'000).value() : XRP(1'000).value();
         auto const brokerSle = env.le(cl.broker);
         if (!BEAST_EXPECT(brokerSle))
             return cl;
-        cl.pseudo = brokerSle->at(sfAccount);
         cl.loan = keylet::loan(cl.broker.key, SeqProxy::rawSequence(brokerSle->at(sfLoanSequence)));
         auto loanJv = loan::set(cl.borrower, cl.broker.key, Number{500});
         loanJv[sfCollateralAmount.jsonName] = collateral.getJson(JsonOptions::Values::None);
@@ -1327,6 +1344,71 @@ private:
         auto const loan = view.peek(cl.loan);
         loan->at(sfCollateralAmount) = amount;
         view.update(loan);
+    }
+
+    // Adds value to the USD that account holds on its trust line with the gateway of cl.
+    static void
+    addUsd(ApplyView& view, CollateralLoan const& cl, AccountID const& account, Number const& value)
+    {
+        auto const line = view.peek(keylet::trustLine(account, cl.usd().raw().get<Issue>()));
+        STAmount const balance = line->getFieldAmount(sfBalance);
+        Number const credit = account < cl.gw.id() ? value : -value;
+        line->setFieldAmount(sfBalance, balance + STAmount{balance.asset(), credit});
+        view.update(line);
+    }
+
+    // Rewrites every quote of Oracles 1 to 3 of the oracle owner of cl to price × 10^-scale.
+    static void
+    setOracleQuotes(
+        ApplyView& view,
+        CollateralLoan const& cl,
+        std::uint64_t price,
+        std::uint8_t scale)
+    {
+        for (std::uint32_t documentID = 1; documentID <= 3; ++documentID)
+        {
+            auto const oracle = view.peek(keylet::oracle(cl.oracleOwner.id(), documentID));
+            STArray series = oracle->getFieldArray(sfPriceDataSeries);
+            for (auto& entry : series)
+            {
+                entry.setFieldU64(sfAssetPrice, price);
+                entry.setFieldU8(sfScale, scale);
+            }
+            oracle->setFieldArray(sfPriceDataSeries, series);
+            view.update(oracle);
+        }
+    }
+
+    // Marks the ledger entry at keylet modified without changing it.
+    static void
+    touch(ApplyView& view, Keylet const& keylet)
+    {
+        view.update(view.peek(keylet));
+    }
+
+    // Inserts a second LoanBroker of the lender of cl on its Vault and pseudo-account.
+    static void
+    insertBroker(ApplyView& view, CollateralLoan const& cl)
+    {
+        auto const original = view.read(cl.broker);
+        auto const broker =
+            std::make_shared<SLE>(keylet::loanBroker(cl.lender.id(), SeqProxy::rawSequence(999)));
+        broker->at(sfVaultID) = original->at(sfVaultID);
+        broker->at(sfAccount) = original->at(sfAccount);
+        broker->at(sfOwner) = original->at(sfOwner);
+        view.insert(broker);
+    }
+
+    // The sfRecoveryVault and sfRecoveryCover of the Loan of cl.
+    static std::pair<Number, Number>
+    recoveryClaimsOf(jtx::Env& env, CollateralLoan const& cl)
+    {
+        auto const loan = env.le(cl.loan);
+        if (!loan)
+            return {Number{}, Number{}};
+        return {
+            loan->at(~sfRecoveryVault).value_or(Number{}),
+            loan->at(~sfRecoveryCover).value_or(Number{})};
     }
 
     void
@@ -1451,6 +1533,15 @@ private:
             [&](ApplyView& view) {
                 auto const loan = view.peek(cl.loan);
                 loan->at(sfRecoveryVault) += Number{1};
+                view.update(loan);
+            },
+            "Loan recovery claim increased");
+        expectInvariantFailure(
+            env,
+            loanTx(ttLOAN_MANAGE, cl.lender.id(), cl, 0),
+            [&](ApplyView& view) {
+                auto const loan = view.peek(cl.loan);
+                loan->at(sfRecoveryCover) += Number{1};
                 view.update(loan);
             },
             "Loan recovery claim increased");
@@ -1650,6 +1741,678 @@ private:
         }
     }
 
+    void
+    testCollateralFieldRemovedInvariant()
+    {
+        testcase("Loan collateral invariant 1: CollateralAmount removed from a Loan");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralLoan(env, false);
+
+        // The 1,000 XRP stay with the pseudo-account while the Loan's CollateralAmount goes.
+        expectInvariantFailure(
+            env,
+            loanTx(ttLOAN_MANAGE, cl.lender.id(), cl, 0),
+            [&](ApplyView& view) {
+                auto const loan = view.peek(cl.loan);
+                loan->makeFieldAbsent(sfCollateralAmount);
+                view.update(loan);
+            },
+            "Loan Broker collateral balance change differs from its Loans and cover");
+    }
+
+    void
+    testBrokerZeroOwnerDirectoryInvariant()
+    {
+        testcase("LoanBroker with zero OwnerCount: directory pages");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralLoan(env, false);
+        auto const manage = loanTx(ttLOAN_MANAGE, cl.lender.id(), cl, 0);
+
+        // Sets the broker's OwnerCount to 0 and field of its pseudo-account's directory root.
+        auto const zeroOwnerWith = [&](SF_UINT64 const& field, std::uint64_t page) {
+            return [&cl, f = &field, page](ApplyView& view) {
+                auto const broker = view.peek(cl.broker);
+                broker->at(sfOwnerCount) = 0;
+                view.update(broker);
+                auto const dir = view.peek(keylet::ownerDir(cl.pseudo));
+                dir->setFieldU64(*f, page);
+                view.update(dir);
+            };
+        };
+
+        expectInvariantFailure(
+            env,
+            manage,
+            zeroOwnerWith(sfIndexPrevious, 1),
+            "Loan Broker with zero OwnerCount has multiple directory pages");
+        expectInvariantFailure(
+            env,
+            manage,
+            zeroOwnerWith(sfIndexNext, 1),
+            "Loan Broker with zero OwnerCount has multiple directory pages");
+
+        // A single page passes the page check; the Loan in the root then fails the entry check.
+        expectInvariantFailure(
+            env,
+            manage,
+            zeroOwnerWith(sfIndexNext, 0),
+            "Loan Broker with zero OwnerCount has an unexpected entry in the directory");
+    }
+
+    void
+    testLiquidationMissingLoanInvariant()
+    {
+        testcase("Loan collateral invariant 4: liquidation of a missing Loan");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralLoan(env, false);
+
+        // Preclaim refuses the Loan; the invariants then see only the fee and pass.
+        env(loan::pay(cl.liquidator, uint256{1}, cl.usd()(100).value(), tfLoanLiquidate),
+            Fee(env.current()->fees().base * 20),
+            Ter(tecNO_ENTRY));
+        env.close();
+    }
+
+    void
+    testLiquidationDelegatedFeeInvariant()
+    {
+        testcase("Loan collateral invariant 4: a delegated liquidation's fee");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralLoan(env, false);
+
+        // The delegate pays the fee, so the liquidator's 100 XRP are all seized collateral.
+        STTx const tx{ttLOAN_PAY, [&](STObject& obj) {
+                          obj.setAccountID(sfAccount, cl.liquidator.id());
+                          obj.setAccountID(sfDelegate, cl.lender.id());
+                          obj.setFieldH256(sfLoanID, cl.loan.key);
+                          obj.setFieldU32(sfFlags, tfLoanLiquidate);
+                          obj.setFieldAmount(sfAmount, cl.usd()(100).value());
+                      }};
+        expectInvariantFailure(
+            env,
+            tx,
+            [&](ApplyView& view) {
+                setCollateral(view, cl, XRP(900).value());
+                addXrp(view, cl.pseudo, -100'000'000);
+                addXrp(view, cl.liquidator.id(), 100'000'000);
+            },
+            "liquidation seized more collateral than its repayment and bonus");
+    }
+
+    void
+    testLiquidationWithoutPriceInvariant()
+    {
+        testcase("Loan collateral invariant 4: a seizure while no Oracle prices the collateral");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralLoan(env, false);
+
+        expectInvariantFailure(
+            env,
+            loanTx(ttLOAN_PAY, cl.liquidator.id(), cl, tfLoanLiquidate, cl.usd()(100).value()),
+            [&](ApplyView& view) {
+                setOracleQuotes(view, cl, 0, 1);
+                setCollateral(view, cl, XRP(900).value());
+                addXrp(view, cl.pseudo, -100'000'000);
+                addXrp(view, cl.liquidator.id(), 100'000'000);
+            },
+            "liquidation seized collateral without a price");
+    }
+
+    void
+    testLiquidationUnrepresentableBoundInvariant()
+    {
+        testcase("Loan collateral invariant 4: a bound no XRP amount can hold");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralLoan(env, false);
+
+        // At 10^-20 USD per XRP the 10 USD paid bounds the seizure above any XRP amount, so the
+        // 100 XRP received are within it.
+        checkMutation(
+            env,
+            loanTx(ttLOAN_PAY, cl.liquidator.id(), cl, tfLoanLiquidate, cl.usd()(10).value()),
+            [&](ApplyView& view) {
+                setOracleQuotes(view, cl, 1, 20);
+                addXrp(view, cl.borrower.id(), -100'000'000);
+                addXrp(view, cl.liquidator.id(), 100'000'000);
+                addUsd(view, cl, cl.liquidator.id(), Number{-10});
+                addUsd(view, cl, cl.borrower.id(), Number{10});
+                touch(view, cl.vault);
+            },
+            {tesSUCCESS, tesSUCCESS},
+            std::nullopt);
+    }
+
+    // Liquidates the Loan of cl by its borrower with 1,000 USD and returns the Loan after.
+    static SLE::const_pointer
+    liquidateByBorrower(jtx::Env& env, CollateralLoan const& cl)
+    {
+        using namespace jtx;
+
+        env(loan::pay(cl.borrower, cl.loan.key, cl.usd()(1'000).value(), tfLoanLiquidate),
+            Fee(env.current()->fees().base * 20));
+        env.close();
+        return env.le(cl.loan);
+    }
+
+    void
+    testSelfLiquidationSettledInvariant()
+    {
+        testcase("Loan collateral invariant 4: a borrower settling its own Loan");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralLoan(env, false);
+
+        // Past the grace period the liquidation settles the Loan and returns the surplus XRP.
+        env.close(std::chrono::seconds{2'000});
+        setXrpPrice(env, cl, 20, false);
+        if (auto const loan = liquidateByBorrower(env, cl); BEAST_EXPECT(loan))
+        {
+            BEAST_EXPECT(loan->at(sfPaymentRemaining) == 0);
+            BEAST_EXPECT(loan->at(sfCollateralAmount) == XRP(0).value());
+        }
+    }
+
+    void
+    testSelfLiquidationAllSeizedInvariant()
+    {
+        testcase("Loan collateral invariant 4: a borrower seizing all its collateral");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralLoan(env, false);
+
+        // At 0.4 USD per XRP the 1,000 XRP are worth less than the 500 USD debt.
+        env.close(std::chrono::seconds{20});
+        setXrpPrice(env, cl, 4, false);
+        if (auto const loan = liquidateByBorrower(env, cl); BEAST_EXPECT(loan))
+        {
+            BEAST_EXPECT(loan->at(sfPaymentRemaining) > 0);
+            BEAST_EXPECT(loan->at(sfCollateralAmount) == XRP(0).value());
+        }
+    }
+
+    void
+    testSelfLiquidationDefaultRecoveredInvariant()
+    {
+        testcase("Loan collateral invariant 4: a borrower repaying its defaulted Loan's claims");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralLoan(env, false);
+        defaultCollateralLoan(env, cl);
+
+        setXrpPrice(env, cl, 20, false);
+        if (auto const loan = liquidateByBorrower(env, cl); BEAST_EXPECT(loan))
+            BEAST_EXPECT(loan->at(sfCollateralAmount) == XRP(0).value());
+        auto const [vaultClaim, coverClaim] = recoveryClaimsOf(env, cl);
+        BEAST_EXPECT(vaultClaim == beast::kZero && coverClaim == beast::kZero);
+    }
+
+    void
+    testSelfLiquidationDefaultAllSeizedInvariant()
+    {
+        testcase("Loan collateral invariant 4: a borrower seizing all of its defaulted collateral");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralLoan(env, false);
+        defaultCollateralLoan(env, cl);
+
+        // At 0.1 USD per XRP the 1,000 XRP repay part of the claims.
+        setXrpPrice(env, cl, 1, false);
+        if (auto const loan = liquidateByBorrower(env, cl); BEAST_EXPECT(loan))
+            BEAST_EXPECT(loan->at(sfCollateralAmount) == XRP(0).value());
+        auto const [vaultClaim, coverClaim] = recoveryClaimsOf(env, cl);
+        BEAST_EXPECT(vaultClaim + coverClaim > beast::kZero);
+    }
+
+    void
+    testBrokerDeleteWithoutVaultInvariant()
+    {
+        testcase("LoanBroker deleted with DebtTotal and no Vault");
+
+        using namespace jtx;
+
+        Env env(*this, all_ | featureLendingProtocolV1_1);
+        auto const cl = createCollateralLoan(env, false);
+
+        expectInvariantFailure(
+            env,
+            STTx{
+                ttLOAN_BROKER_DELETE,
+                [&](STObject& obj) {
+                    obj.setAccountID(sfAccount, cl.lender.id());
+                    obj.setFieldH256(sfLoanBrokerID, cl.broker.key);
+                }},
+            [&](ApplyView& view) {
+                view.erase(view.peek(cl.broker));
+                view.erase(view.peek(cl.vault));
+            },
+            "Loan Broker deleted with non-zero debt total");
+    }
+
+    void
+    testBrokerNegativeTotalsInvariant()
+    {
+        testcase("LoanBroker DebtTotal and CoverAvailable never negative");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralLoan(env, false);
+        auto const manage = loanTx(ttLOAN_MANAGE, cl.lender.id(), cl, 0);
+
+        // Sets field of the broker to -1.
+        auto const negative = [&](SF_NUMBER const& field) {
+            return [&cl, f = &field](ApplyView& view) {
+                auto const broker = view.peek(cl.broker);
+                broker->at(*f) = Number{-1};
+                view.update(broker);
+            };
+        };
+        expectInvariantFailure(
+            env, manage, negative(sfDebtTotal), "Loan Broker debt total is negative");
+        expectInvariantFailure(
+            env, manage, negative(sfCoverAvailable), "Loan Broker cover available is negative");
+    }
+
+    void
+    testCollateralBrokerDelete()
+    {
+        testcase("LoanBroker taking collateral deleted");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralBroker(env, true);
+
+        env(loan_broker::del(cl.lender, cl.broker.key));
+        env.close();
+        BEAST_EXPECT(!env.le(cl.broker));
+    }
+
+    void
+    testCollateralClearedClaimCreditInvariant()
+    {
+        testcase("Loan collateral invariant 6: a cleared claim credits at most its fall");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralLoan(env, false);
+        defaultCollateralLoan(env, cl);
+        Number const vaultClaim = recoveryClaimsOf(env, cl).first;
+        BEAST_EXPECT(vaultClaim > beast::kZero);
+        auto const liquidation =
+            loanTx(ttLOAN_PAY, cl.liquidator.id(), cl, tfLoanLiquidate, cl.usd()(1'000).value());
+
+        // Clears the vault's claim and credits the Vault credit.
+        auto const clearVaultClaim = [&cl](Number const& credit) {
+            return [&cl, credit](ApplyView& view) {
+                auto const loan = view.peek(cl.loan);
+                loan->at(sfRecoveryVault) = Number{};
+                view.update(loan);
+                auto const vault = view.peek(cl.vault);
+                vault->at(sfAssetsAvailable) += credit;
+                view.update(vault);
+            };
+        };
+        expectInvariantFailure(
+            env,
+            liquidation,
+            clearVaultClaim(vaultClaim + Number{1}),
+            "recovery credit differs from the fall in its claim");
+        expectInvariantFailure(
+            env,
+            liquidation,
+            clearVaultClaim(Number{-1}),
+            "recovery credit differs from the fall in its claim");
+    }
+
+    void
+    testCollateralMarginCallStateInvariant()
+    {
+        testcase(
+            "Loan collateral invariant 3: margin call on a loan without collateral, repaid or "
+            "flagged defaulted");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralLoan(env, false);
+        auto const manage = loanTx(ttLOAN_MANAGE, cl.lender.id(), cl, 0);
+
+        expectInvariantFailure(
+            env,
+            manage,
+            [&](ApplyView& view) {
+                auto const loan = view.peek(cl.loan);
+                loan->at(sfCollateralAmount) = XRP(0).value();
+                loan->at(sfMarginCallTime) = 1;
+                view.update(loan);
+            },
+            "Loan margin call on a repaid or defaulted Loan or one without collateral");
+        expectInvariantFailure(
+            env,
+            manage,
+            [&](ApplyView& view) {
+                auto const loan = view.peek(cl.loan);
+                loan->at(sfPaymentRemaining) = 0;
+                loan->at(sfMarginCallTime) = 1;
+                view.update(loan);
+            },
+            "Loan margin call on a repaid or defaulted Loan or one without collateral");
+        expectInvariantFailure(
+            env,
+            manage,
+            [&](ApplyView& view) {
+                auto const loan = view.peek(cl.loan);
+                loan->setFlag(lsfLoanDefault);
+                loan->at(sfMarginCallTime) = 1;
+                view.update(loan);
+            },
+            "Loan margin call on a repaid or defaulted Loan or one without collateral");
+    }
+
+    void
+    testCollateralDefaultWithoutBrokerInvariant()
+    {
+        testcase("Loan collateral invariant 6: a default whose Loan names no LoanBroker");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralLoan(env, false);
+
+        // ValidLoan leaves the missing LoanBroker to ValidLoanBroker.
+        expectInvariantFailure(
+            env,
+            loanTx(ttLOAN_MANAGE, cl.lender.id(), cl, tfLoanDefault),
+            [&](ApplyView& view) {
+                auto const loan = view.peek(cl.loan);
+                loan->setFlag(lsfLoanDefault);
+                loan->at(sfLoanBrokerID) = uint256{1};
+                view.update(loan);
+            },
+            "Loan Broker missing");
+    }
+
+    void
+    testCollateralDefaultVaultAssetInvariant()
+    {
+        testcase("Loan collateral invariant 6: a default keeping vault-asset collateral");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralLoan(env, true);
+
+        // Collateral in the vault asset may stay with a defaulted Loan without claims.
+        checkMutation(
+            env,
+            loanTx(ttLOAN_MANAGE, cl.lender.id(), cl, tfLoanDefault),
+            [&](ApplyView& view) {
+                auto const loan = view.peek(cl.loan);
+                loan->setFlag(lsfLoanDefault);
+                view.update(loan);
+            },
+            {tesSUCCESS, tesSUCCESS},
+            std::nullopt);
+    }
+
+    // Moves one XRP of the borrower of cl into the collateral of its Loan.
+    static void
+    depositXrp(ApplyView& view, CollateralLoan const& cl)
+    {
+        setCollateral(view, cl, jtx::XRP(1'001).value());
+        addXrp(view, cl.borrower.id(), -1'000'000);
+        addXrp(view, cl.pseudo, 1'000'000);
+    }
+
+    void
+    testCollateralDepositDefaultedInvariant()
+    {
+        testcase("Loan collateral invariant 9: a deposit to a defaulted loan");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralLoan(env, false);
+        defaultCollateralLoan(env, cl);
+
+        // Only a liquidation is checked against the recovery credits.
+        checkMutation(
+            env,
+            loanTx(ttLOAN_PAY, cl.borrower.id(), cl, tfLoanCollateralDeposit, XRP(1).value()),
+            [&](ApplyView& view) { depositXrp(view, cl); },
+            {tesSUCCESS, tesSUCCESS},
+            std::nullopt);
+    }
+
+    void
+    testCollateralRecoveryCreatedBrokerInvariant()
+    {
+        testcase("Loan collateral invariant 9: a LoanBroker created in a liquidation");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralLoan(env, false);
+        defaultCollateralLoan(env, cl);
+
+        // A LoanBroker created in the transaction credits nothing to the Vault's claim.
+        expectInvariantFailure(
+            env,
+            loanTx(ttLOAN_PAY, cl.liquidator.id(), cl, tfLoanLiquidate, cl.usd()(10).value()),
+            [&](ApplyView& view) {
+                insertBroker(view, cl);
+                auto const loan = view.peek(cl.loan);
+                loan->at(sfRecoveryVault) -= Number{10};
+                view.update(loan);
+            },
+            "recovery credit differs from the fall in its claim");
+    }
+
+    void
+    testCollateralLiquidationWithoutBrokerInvariant()
+    {
+        testcase("Loan collateral invariant 9: a liquidation whose Loan names no LoanBroker");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralLoan(env, false);
+        defaultCollateralLoan(env, cl);
+
+        // ValidLoan leaves the missing LoanBroker to ValidLoanBroker.
+        expectInvariantFailure(
+            env,
+            loanTx(ttLOAN_PAY, cl.liquidator.id(), cl, tfLoanLiquidate, cl.usd()(10).value()),
+            [&](ApplyView& view) {
+                auto const loan = view.peek(cl.loan);
+                loan->at(sfLoanBrokerID) = uint256{1};
+                view.update(loan);
+            },
+            "Loan Broker missing");
+    }
+
+    void
+    testCollateralCoverCreditInvariant()
+    {
+        testcase("Loan collateral invariant 9: the cover's claim falls without a cover credit");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralLoan(env, false);
+        defaultCollateralLoan(env, cl);
+        auto const [vaultClaim, coverClaim] = recoveryClaimsOf(env, cl);
+        BEAST_EXPECT(coverClaim > Number{1});
+
+        // The Vault's claim is repaid in full; the cover's then falls by 1 USD with no credit.
+        expectInvariantFailure(
+            env,
+            loanTx(ttLOAN_PAY, cl.liquidator.id(), cl, tfLoanLiquidate, cl.usd()(1'000).value()),
+            [&, vaultClaim = vaultClaim](ApplyView& view) {
+                auto const loan = view.peek(cl.loan);
+                loan->at(sfRecoveryVault) = Number{};
+                loan->at(sfRecoveryCover) -= Number{1};
+                view.update(loan);
+                auto const vault = view.peek(cl.vault);
+                vault->at(sfAssetsAvailable) += vaultClaim;
+                view.update(vault);
+            },
+            "recovery credit differs from the fall in its claim");
+    }
+
+    void
+    testCollateralMoveEntriesInvariant()
+    {
+        testcase("Loan collateral invariant 5: LoanBroker entries in a deposit");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralLoan(env, false);
+        auto const deposit =
+            loanTx(ttLOAN_PAY, cl.borrower.id(), cl, tfLoanCollateralDeposit, XRP(1).value());
+
+        // A LoanBroker modified without change passes.
+        checkMutation(
+            env,
+            deposit,
+            [&](ApplyView& view) {
+                depositXrp(view, cl);
+                touch(view, cl.broker);
+            },
+            {tesSUCCESS, tesSUCCESS},
+            std::nullopt);
+
+        expectInvariantFailure(
+            env,
+            deposit,
+            [&](ApplyView& view) {
+                depositXrp(view, cl);
+                insertBroker(view, cl);
+            },
+            "collateral deposit or withdrawal changed a Vault or LoanBroker");
+        expectInvariantFailure(
+            env,
+            deposit,
+            [&](ApplyView& view) {
+                depositXrp(view, cl);
+                view.erase(view.peek(cl.broker));
+            },
+            "collateral deposit or withdrawal changed a Vault or LoanBroker");
+    }
+
+    void
+    testLoanPaidOffBalancesInvariant()
+    {
+        testcase("Loan with zero payments remaining owes nothing");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralLoan(env, false);
+        auto const payment = loanTx(ttLOAN_PAY, cl.borrower.id(), cl, 0, cl.usd()(100).value());
+
+        // Clears the Loan's payments and TotalValueOutstanding, leaving field at 1.
+        auto const owing = [&cl](SF_NUMBER const& field) {
+            return [&cl, f = &field](ApplyView& view) {
+                auto const loan = view.peek(cl.loan);
+                loan->at(sfPaymentRemaining) = 0;
+                loan->at(sfTotalValueOutstanding) = Number{};
+                loan->at(sfPrincipalOutstanding) = Number{};
+                loan->at(sfManagementFeeOutstanding) = Number{};
+                loan->at(*f) = Number{1};
+                view.update(loan);
+            };
+        };
+        expectInvariantFailure(
+            env,
+            payment,
+            owing(sfPrincipalOutstanding),
+            "Loan with zero payments remaining has not been paid off");
+        expectInvariantFailure(
+            env,
+            payment,
+            owing(sfManagementFeeOutstanding),
+            "Loan with zero payments remaining has not been paid off");
+    }
+
+    void
+    testImpairedLoanPayUnderLendingV11()
+    {
+        testcase(
+            "LoanPay liquidating an impaired loan passes the Loan invariants of "
+            "LendingProtocolV1_1");
+
+        using namespace jtx;
+
+        Env env(*this, all_ | featureLendingProtocolV1_1);
+        auto const cl = createCollateralLoan(env, false);
+
+        // A loan is impaired only once its payment is late; the liquidation clears it.
+        env.close(std::chrono::seconds{700});
+        env(loan::manage(cl.lender, cl.loan.key, tfLoanImpair));
+        env.close();
+        setXrpPrice(env, cl, 6, false);
+        env(loan::pay(cl.liquidator, cl.loan.key, cl.usd()(100).value(), tfLoanLiquidate),
+            Fee(env.current()->fees().base * 20));
+        env.close();
+        if (auto const loan = env.le(cl.loan); BEAST_EXPECT(loan))
+            BEAST_EXPECT(!loan->isFlag(lsfLoanImpaired));
+    }
+
+    void
+    testLoanPayZeroIntervalInvariant()
+    {
+        testcase("LoanPay must advance NextPaymentDueDate by a PaymentInterval above 0");
+
+        using namespace jtx;
+
+        Env env(*this, all_ | featureLendingProtocolV1_1);
+        auto const cl = createCollateralLoan(env, false);
+
+        expectInvariantFailure(
+            env,
+            loanTx(ttLOAN_PAY, cl.borrower.id(), cl, 0, cl.usd()(100).value()),
+            [&](ApplyView& view) {
+                auto const loan = view.peek(cl.loan);
+                loan->at(sfPrincipalOutstanding) -= Number{1};
+                loan->at(sfTotalValueOutstanding) -= Number{1};
+                loan->at(sfPaymentRemaining) -= 1;
+                loan->at(sfNextPaymentDueDate) += 600;
+                loan->at(sfPaymentInterval) = 0;
+                view.update(loan);
+            },
+            "loan pay must advance NextPaymentDueDate by a positive multiple of PaymentInterval");
+    }
+
     // Tests run under each entry in amendmentCombinations().
     void
     runAmendmentSensitive(FeatureBitset features)
@@ -1680,6 +2443,31 @@ public:
         testCollateralRecoveryInvariant();
         testCollateralMovesUnderLendingV11();
         testCollateralSeizedMarginCall();
+        testCollateralFieldRemovedInvariant();
+        testBrokerZeroOwnerDirectoryInvariant();
+        testLiquidationMissingLoanInvariant();
+        testLiquidationDelegatedFeeInvariant();
+        testLiquidationWithoutPriceInvariant();
+        testLiquidationUnrepresentableBoundInvariant();
+        testSelfLiquidationSettledInvariant();
+        testSelfLiquidationAllSeizedInvariant();
+        testSelfLiquidationDefaultRecoveredInvariant();
+        testSelfLiquidationDefaultAllSeizedInvariant();
+        testBrokerDeleteWithoutVaultInvariant();
+        testBrokerNegativeTotalsInvariant();
+        testCollateralBrokerDelete();
+        testCollateralClearedClaimCreditInvariant();
+        testCollateralMarginCallStateInvariant();
+        testCollateralDefaultWithoutBrokerInvariant();
+        testCollateralDefaultVaultAssetInvariant();
+        testCollateralDepositDefaultedInvariant();
+        testCollateralRecoveryCreatedBrokerInvariant();
+        testCollateralLiquidationWithoutBrokerInvariant();
+        testCollateralCoverCreditInvariant();
+        testCollateralMoveEntriesInvariant();
+        testLoanPaidOffBalancesInvariant();
+        testImpairedLoanPayUnderLendingV11();
+        testLoanPayZeroIntervalInvariant();
         for (auto const& features : jtx::amendmentCombinations(
                  {fixCleanup3_1_3, fixCleanup3_2_0, featureMPTokensV2}, all_))
             runAmendmentSensitive(features);
