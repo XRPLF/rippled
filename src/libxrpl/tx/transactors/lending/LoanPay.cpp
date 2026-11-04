@@ -1142,21 +1142,12 @@ LoanPay::doApply()
         return paymentParts.error();
     }
 
-    // The liquidator receives the seized collateral; a Loan the liquidation repaid returns the
-    // rest to the Borrower when the Borrower can receive it.
-    if (liquidation)
+    // The liquidator receives the seized collateral.
+    if (liquidation && liquidation->seized > beast::kZero)
     {
-        if (liquidation->seized > beast::kZero)
-        {
-            if (auto const ter = loanCollateralTransfer(
-                    view, loanSle, brokerSle, accountID_, liquidation->seized, false, j_))
-                return ter;
-        }
-        if (loanSle->at(sfPaymentRemaining) == 0)
-        {
-            if (auto const ter = loanReturnCollateral(view, loanSle, brokerSle, j_))
-                return ter;  // LCOV_EXCL_LINE
-        }
+        if (auto const ter = loanCollateralTransfer(
+                view, loanSle, brokerSle, accountID_, liquidation->seized, false, j_))
+            return ter;
     }
 
     auto const moved = settlePayment(
@@ -1171,6 +1162,14 @@ LoanPay::doApply()
         j_);
     if (!moved)
         return moved.error();
+
+    // The payment that repays the Loan returns its collateral when the Borrower can receive it.
+    if (loanSle->at(sfPaymentRemaining) == 0)
+    {
+        if (auto const ter = loanReturnCollateral(view, loanSle, brokerSle, j_))
+            return ter;  // LCOV_EXCL_LINE
+        view.update(loanSle);
+    }
     return tesSUCCESS;
 }
 

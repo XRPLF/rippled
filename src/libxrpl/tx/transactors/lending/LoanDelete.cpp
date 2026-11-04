@@ -70,11 +70,12 @@ LoanDelete::preclaim(PreclaimContext const& ctx)
         return tecNO_PERMISSION;
     }
 
-    // A defaulted Loan's collateral is kept for recovery while claims remain, then returned.
+    // Collateral returns to the Borrower before deletion; a defaulted Loan keeps it while claims
+    // remain.
     std::optional<STAmount> const collateral = loanSle->at(~sfCollateralAmount);
-    if (loanSle->isFlag(lsfLoanDefault) && collateral && *collateral > beast::kZero)
+    if (collateral && *collateral > beast::kZero)
     {
-        if (loanRecoveryClaims(loanSle) > beast::kZero)
+        if (loanSle->isFlag(lsfLoanDefault) && loanRecoveryClaims(loanSle) > beast::kZero)
         {
             JLOG(ctx.j.warn()) << "Defaulted loan holds collateral for its recovery.";
             return tecHAS_OBLIGATIONS;
@@ -119,11 +120,8 @@ LoanDelete::doApply()
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     auto const vaultAsset = vaultSle->at(sfAsset);
 
-    if (loanSle->isFlag(lsfLoanDefault))
-    {
-        if (auto const ter = loanReturnCollateral(view, loanSle, brokerSle, j_))
-            return ter;  // LCOV_EXCL_LINE
-    }
+    if (auto const ter = loanReturnCollateral(view, loanSle, brokerSle, j_))
+        return ter;  // LCOV_EXCL_LINE
 
     // Remove LoanID from Directory of the LoanBroker pseudo-account.
     if (!view.dirRemove(
