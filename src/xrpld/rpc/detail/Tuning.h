@@ -72,13 +72,73 @@ static constexpr LimitRange kAccountNfTokens = {.rmin = 20, .rDefault = 100, .rm
  */
 static constexpr LimitRange kNftOffers = {.rmin = 50, .rDefault = 250, .rmax = 500};
 
+/**
+ * Default `fee_mult_max` for auto-filling a transaction's fee.
+ *
+ * The server refuses to auto-fill a fee above
+ * `base * fee_mult_max / fee_div_max`.
+ */
 static constexpr int kDefaultAutoFillFeeMultiplier = 10;
+
+/**
+ * Default `fee_div_max` for auto-filling a transaction's fee.
+ *
+ * See kDefaultAutoFillFeeMultiplier.
+ */
 static constexpr int kDefaultAutoFillFeeDivisor = 1;
+
+/**
+ * Maximum number of legacy path finding requests running at once.
+ *
+ * Once this many are running, further requests fail with RpcTooBusy. Clients with
+ * unlimited access are always admitted, and count towards the number in progress.
+ */
 static constexpr int kMaxPathfindsInProgress = 2;
+
+/**
+ * Maximum number of queued jobs at which legacy path finding is accepted.
+ *
+ * Counts jobs at JtClient priority or higher. Above this, requests from clients
+ * without unlimited access fail with RpcTooBusy. This is lower than
+ * kMaxJobQueueClients, so path finding is refused before other commands are.
+ */
 static constexpr int kMaxPathfindJobCount = 50;
+
+/**
+ * Maximum number of queued jobs at which RPC commands are accepted.
+ *
+ * Counts jobs at JtClient priority or higher. Above this, commands from clients
+ * without unlimited access fail with RpcTooBusy.
+ */
 static constexpr int kMaxJobQueueClients = 500;
+
+/**
+ * Oldest age of the latest validated ledger at which RPC treats the server as
+ * in sync.
+ *
+ * Above this, requests that need a current ledger are refused. The error depends
+ * on the API version.
+ */
 constexpr auto kMaxValidatedLedgerAge = std::chrono::minutes{2};
-static constexpr int kMaxRequestSize = 1000000;
+
+/**
+ * Largest accepted RPC request, in bytes.
+ *
+ * Caps both the HTTP JSON-RPC body and the WebSocket message. ServerHandler
+ * hands it to the WebSocket transport as the largest message to read.
+ */
+static constexpr std::size_t kMaxRequestSize = 1'000'000;
+
+/**
+ * Longest prefix of a rejected request echoed back to the sender, in bytes.
+ *
+ * A rejected request is echoed only so the sender can tell which of its messages
+ * was refused, and a short prefix is enough for that. Escaping expands a control
+ * byte to six characters, so the echoed field holds at most 1536 characters
+ * however the prefix is filled. The value is chosen rather than derived from
+ * another limit.
+ */
+static constexpr std::size_t kMaxEchoedRequestSize = 256;
 
 /**
  * Entries covered by one reference RPC fee in subscribe and unsubscribe, where

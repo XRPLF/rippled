@@ -23,6 +23,7 @@
 #include <boost/utility/string_view.hpp>
 
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -148,6 +149,15 @@ public:
     //
     // Handler
     //
+
+    /**
+     * Largest request this handler accepts, in bytes.
+     *
+     * The WebSocket transport reads at most this much, so it refuses exactly
+     * what this handler would refuse.
+     */
+    static std::size_t
+    maxRequestSize();
 
     bool
     onAccept(Session& session, boost::asio::ip::tcp::endpoint endpoint);

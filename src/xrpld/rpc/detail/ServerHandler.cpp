@@ -48,6 +48,8 @@
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/beast/core/buffers_prefix.hpp>
+#include <boost/beast/core/buffers_to_string.hpp>
 #include <boost/beast/core/multi_buffer.hpp>
 #include <boost/beast/http/fields.hpp>
 #include <boost/beast/http/status.hpp>
@@ -55,11 +57,13 @@
 #include <boost/beast/http/verb.hpp>
 #include <boost/beast/websocket/impl/rfc6455.hpp>
 #include <boost/beast/websocket/rfc6455.hpp>
+#include <boost/locale/utf.hpp>
 #include <boost/system/detail/error_code.hpp>
 
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstddef>
 #include <exception>
 #include <map>
 #include <memory>
@@ -188,6 +192,12 @@ ServerHandler::stop()
 
 //------------------------------------------------------------------------------
 
+std::size_t
+ServerHandler::maxRequestSize()
+{
+    return rpc::tuning::kMaxRequestSize;
+}
+
 bool
 ServerHandler::onAccept(Session& session, boost::asio::ip::tcp::endpoint endpoint)
 {
@@ -284,18 +294,34 @@ buildMap(boost::beast::http::fields const& h)
     return c;
 }
 
+/**
+ * Returns the leading bytes of a buffer sequence, cut on a character boundary.
+ *
+ * Cutting at a byte offset can land in the middle of a multi-byte UTF-8
+ * character, so the cut is moved back to the start of that character. A sequence
+ * short enough to copy whole is returned untouched.
+ *
+ * @param bs Buffer sequence to copy from.
+ * @param nMaxBytes Most bytes to copy; a shorter sequence is copied whole.
+ * @return The copied prefix, never longer than nMaxBytes, and valid UTF-8 when
+ * the sequence held valid UTF-8.
+ */
 template <class ConstBufferSequence>
 static std::string
-buffersToString(ConstBufferSequence const& bs)
+buffersToStringPrefix(ConstBufferSequence const& bs, std::size_t nMaxBytes)
 {
-    using boost::asio::buffer_size;
-    std::string s;
-    s.reserve(buffer_size(bs));
-    // Use auto&& so the right thing happens whether bs returns a copy or
-    // a reference
-    for (auto&& b : bs)
-        s.append(static_cast<char const*>(b.data()), buffer_size(b));
-    return s;
+    // Copy one byte past the limit: it shows whether the cut splits a character.
+    auto prefix = boost::beast::buffers_to_string(boost::beast::buffers_prefix(nMaxBytes + 1, bs));
+    if (prefix.size() <= nMaxBytes)
+        return prefix;
+
+    // A continuation byte right after the cut means the cut is inside a character,
+    // so move the cut back to where that character starts.
+    auto nCut = nMaxBytes;
+    while (nCut > 0 && boost::locale::utf::utf_traits<char>::is_trail(prefix[nCut]))
+        --nCut;
+    prefix.resize(nCut);
+    return prefix;
 }
 
 void
@@ -337,19 +363,29 @@ ServerHandler::onWSMessage(
     std::vector<boost::asio::const_buffer> const& buffers)
 {
     json::Value jv;
-    auto const size = boost::asio::buffer_size(buffers);
-    if (size > rpc::tuning::kMaxRequestSize || !json::Reader{}.parse(jv, buffers) || !jv.isObject())
+    if (!json::Reader{}.parse(jv, buffers) || !jv.isObject())
     {
         json::Value jvResult(json::ValueType::Object);
         jvResult[jss::type] = jss::error;
         jvResult[jss::error] = "jsonInvalid";
-        jvResult[jss::value] = buffersToString(buffers);
+        jvResult[jss::value] = buffersToStringPrefix(buffers, rpc::tuning::kMaxEchoedRequestSize);
         boost::beast::multi_buffer sb;
         json::stream(jvResult, [&sb](auto const p, auto const n) {
             sb.commit(boost::asio::buffer_copy(sb.prepare(n), boost::asio::buffer(p, n)));
         });
         JLOG(journal_.trace()) << "Websocket sending '" << jvResult << "'";
         session->send(std::make_shared<StreambufWSMsg<decltype(sb)>>(std::move(sb)));
+
+        // Send first, then charge: close() lets a queued reply drain, so the
+        // sender still receives this error even when the charge drops it.
+        auto const is = std::static_pointer_cast<WSInfoSub>(session->appDefined);
+        is->getConsumer().charge(resource::kFeeMalformedRpc);
+        if (is->getConsumer().disconnect(journal_))
+        {
+            session->close({boost::beast::websocket::policy_error, "threshold exceeded"});
+            return;
+        }
+
         session->complete();
         return;
     }
@@ -561,7 +597,7 @@ ServerHandler::processSession(
 {
     processRequest(
         session->port(),
-        buffersToString(session->request().body().data()),
+        boost::beast::buffers_to_string(session->request().body().data()),
         session->remoteAddress().atPort(0),
         makeOutput(*session),
         coro,
