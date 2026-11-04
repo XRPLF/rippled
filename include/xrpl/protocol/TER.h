@@ -380,8 +380,8 @@ enum TECcodes : TERUnderlyingType {
     tecNO_SPONSOR_PERMISSION = 200,
     tecOUT_OF_GAS = 201,
     tecBYTECODE_REJECTED = 202,
-    tecINSUFFICIENT_COLLATERAL = 203,
-    tecSTALE_PRICE = 204,
+    tecINSUFFICIENT_COLLATERAL = 243,
+    tecSTALE_PRICE = 244,
 };
 
 //------------------------------------------------------------------------------
