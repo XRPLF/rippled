@@ -422,11 +422,12 @@ LoanBrokerSet::preclaim(PreclaimContext const& ctx)
     // fixCleanup3_5_0 also rejects out-of-range values, e.g. XRP above
     // STAmount::kMaxNativeN, which would otherwise throw.
     bool const fix350Enabled = ctx.view.rules().enabled(fixCleanup3_5_0);
+    // Whether value converts to an amount of asset unchanged.
+    auto const exact = [&asset](Number const& value) { return STAmount{asset, value} == value; };
     for (auto const& field : getValueFields())
     {
         if (auto const value = tx[field]; value &&
-            ((fix350Enabled && !isRepresentable(asset, *value)) ||
-             STAmount{asset, *value} != *value ||
+            ((fix350Enabled && !isRepresentable(asset, *value)) || !exact(*value) ||
              (getVaultVersion(sleVault) == VaultVersion::FixedPrecision &&
               !isOnVaultBaseGrid(asset, *value, getVaultBaseScale(sleVault)))))
         {
