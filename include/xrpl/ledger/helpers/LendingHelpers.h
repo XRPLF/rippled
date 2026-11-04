@@ -941,11 +941,66 @@ struct LoanLiquidation
 };
 
 /**
+ * What settles a Loan in full now.
+ */
+struct LoanSettlement
+{
+    // The Loan's debt, loanCollateralDebt.
+    Number debt;
+
+    // The repayment that settles the Loan: debt, or when a payment is past due,
+    // its late payment plus the debt after it.
+    Number amount;
+
+    // The total due of the past-due late payment; 0 when none is past due.
+    Number lateDue{};
+
+    // A payment is past due.
+    bool pastDue = false;
+};
+
+/**
+ * The repayment that settles a Loan now, making any past-due payment first.
+ *
+ * @param view Ledger whose parent close time accrues the interest.
+ * @param loan The Loan, not repaid.
+ * @param broker The Loan's LoanBroker.
+ * @param vaultAsset Asset of the LoanBroker's Vault.
+ * @return The settlement; the late payment's error when it cannot be computed.
+ */
+[[nodiscard]] std::expected<LoanSettlement, TER>
+loanSettlement(
+    ReadView const& view,
+    SLE::ConstRef loan,
+    SLE::ConstRef broker,
+    Asset const& vaultAsset);
+
+/**
+ * Whether a Loan's margin call has expired: the parent close time is at least
+ * sfMarginCallTime + sfMarginCallPeriod and LTV(priceHigh) is still above
+ * sfLTVMaintenance.
+ *
+ * @param view Ledger whose parent close time is checked.
+ * @param loan The Loan.
+ * @param broker The Loan's LoanBroker.
+ * @param debt The Loan's debt.
+ * @param priceHigh The upper middle price of the collateral.
+ */
+[[nodiscard]] bool
+loanMarginCallExpired(
+    ReadView const& view,
+    SLE::ConstRef loan,
+    SLE::ConstRef broker,
+    Number const& debt,
+    Number const& priceHigh);
+
+/**
  * The repayment and seizure of a liquidation offering amount, when the Loan
  * may be liquidated: its LoanBroker prices collateral by Oracle, the price is
  * fresh, the Loan holds collateral, and LTV(priceHigh) is above
- * sfLTVLiquidation, its margin call has expired, or a payment is past due and
- * its grace period.
+ * sfLTVLiquidation, its margin call has expired, a payment is past due and
+ * its grace period, or the Loan is defaulted with sfRecoveryVault +
+ * sfRecoveryCover above 0 (a recovery, repaying at most those claims).
  *
  * @param view Ledger to read.
  * @param loan The Loan, not repaid.
@@ -989,6 +1044,54 @@ loanMakeLiquidationPayment(
     Asset const& vaultAsset,
     Number const& repay,
     bool pastDue,
+    beast::Journal j);
+
+/**
+ * The claims a defaulted Loan's recovery still repays: sfRecoveryVault plus
+ * sfRecoveryCover, each 0 when absent.
+ */
+[[nodiscard]] Number
+loanRecoveryClaims(SLE::ConstRef loan);
+
+/**
+ * Send all of a Loan's collateral to its Borrower; when canReturnCollateral
+ * refuses, the collateral stays on the Loan.
+ *
+ * @param view Ledger to apply to.
+ * @param loan The Loan; the caller updates or erases it.
+ * @param broker The Loan's LoanBroker.
+ * @param j Journal.
+ * @return tesSUCCESS when the Loan holds none or the Borrower cannot receive
+ *     it; otherwise the accountSend result.
+ */
+[[nodiscard]] TER
+loanReturnCollateral(ApplyView& view, SLE::Ref loan, SLE::ConstRef broker, beast::Journal j);
+
+/**
+ * Recover a defaulted Loan's claims from payer: the Vault's first, up to
+ * sfRecoveryVault, into its available assets, then the cover's, up to
+ * sfRecoveryCover, into the LoanBroker's sfCoverAvailable; each claim falls by
+ * what it receives. A payer that is the LoanBroker pseudo-account pays from the
+ * Loan's collateral. Once both claims are 0 the remaining collateral goes to
+ * the Borrower through loanReturnCollateral.
+ *
+ * @param view Ledger to apply to.
+ * @param loan The defaulted Loan; updated.
+ * @param vault The LoanBroker's Vault; updated.
+ * @param broker The Loan's LoanBroker; updated.
+ * @param payer The liquidator, or the LoanBroker pseudo-account.
+ * @param repay The repayment, in the Vault's asset, at most the two claims.
+ * @param j Journal.
+ * @return tesSUCCESS, or the first Vault write or accountSend failure.
+ */
+[[nodiscard]] TER
+loanMakeRecoveryPayment(
+    ApplyView& view,
+    SLE::Ref loan,
+    SLE::Ref vault,
+    SLE::Ref broker,
+    AccountID const& payer,
+    Number const& repay,
     beast::Journal j);
 
 }  // namespace xrpl

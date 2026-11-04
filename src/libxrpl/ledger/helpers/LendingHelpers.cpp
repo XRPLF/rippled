@@ -25,6 +25,7 @@
 #include <xrpl/protocol/STCurrency.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
+#include <xrpl/protocol/STTakesAsset.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
@@ -2739,18 +2740,71 @@ loanCollateralTransfer(
     return tesSUCCESS;
 }
 
-/* Eligibility is any of: LTV(priceHigh) above sfLTVLiquidation; a margin call
- * whose sfMarginCallTime + sfMarginCallPeriod has passed with LTV(priceHigh)
- * still above sfLTVMaintenance; the parent close time past
- * sfNextPaymentDueDate + sfGracePeriod. The repayment is the liquidator's
- * amount truncated to the loan scale, capped at the amount that settles the
- * Loan now: the Debt, or when a payment is past due, its late payment plus the
- * Debt after it, read from a copy of the Loan the late payment is applied to.
- * Unless the grace period has passed it is also capped at the repayment that
- * brings LTV(priceHigh) to sfLTVInitial, rounded up to the loan scale. The
- * seizure is repay × (1 + sfLiquidationBonus) / priceHigh rounded down; when
- * that exceeds sfCollateralAmount, all of it is seized and repay becomes its
- * value / (1 + sfLiquidationBonus) rounded up to the loan scale.
+/* The Debt, and when a payment is past due, the late payment's total due and
+ * the Debt after it, read from a copy of the Loan the late payment is applied
+ * to; a late payment that leaves no payment remaining settles the Loan alone.
+ */
+std::expected<LoanSettlement, TER>
+loanSettlement(
+    ReadView const& view,
+    SLE::ConstRef loan,
+    SLE::ConstRef broker,
+    Asset const& vaultAsset)
+{
+    Number const debt = loanCollateralDebt(view, loan, broker, vaultAsset);
+    if (!isPaymentLate(view, loan))
+        return LoanSettlement{.debt = debt, .amount = debt};
+
+    auto const afterLate = std::make_shared<SLE>(*loan);
+    auto const [managementFeeRate, periodicRate] = detail::loanRatesFor(loan, broker);
+    detail::ExtendedPaymentComponents const periodic{
+        detail::computePaymentComponents(
+            view.rules(), vaultAsset, afterLate, periodicRate, managementFeeRate),
+        loan->at(sfLoanServiceFee)};
+    auto const late =
+        detail::computeLatePayment(vaultAsset, view, loan, periodic, managementFeeRate);
+    if (!late)
+        return std::unexpected(late.error());  // LCOV_EXCL_LINE
+    detail::doPayment(*late, afterLate);
+    return LoanSettlement{
+        .debt = debt,
+        .amount = late->totalDue +
+            (afterLate->at(sfPaymentRemaining) == 0
+                 ? kNumZero
+                 : loanCollateralDebt(view, afterLate, broker, vaultAsset)),
+        .lateDue = late->totalDue,
+        .pastDue = true,
+    };
+}
+
+bool
+loanMarginCallExpired(
+    ReadView const& view,
+    SLE::ConstRef loan,
+    SLE::ConstRef broker,
+    Number const& debt,
+    Number const& priceHigh)
+{
+    auto const callTime = loan->at(~sfMarginCallTime);
+    std::optional<STAmount> const collateral = loan->at(~sfCollateralAmount);
+    if (!callTime || !collateral)
+        return false;
+    std::uint64_t const now = view.parentCloseTime().time_since_epoch().count();
+    return now >= std::uint64_t{*callTime} + broker->at(~sfMarginCallPeriod).value_or(0) &&
+        loanLTVAbove(debt, *collateral, priceHigh, TenthBips32{broker->at(sfLTVMaintenance)});
+}
+
+/* Eligibility of a Loan being repaid is any of: LTV(priceHigh) above
+ * sfLTVLiquidation; an expired margin call; the parent close time past
+ * sfNextPaymentDueDate + sfGracePeriod. Its repayment is capped at the
+ * loanSettlement amount and, unless the grace period has passed, at the
+ * repayment that brings LTV(priceHigh) to sfLTVInitial, rounded up to the loan
+ * scale. A defaulted Loan is eligible while sfRecoveryVault + sfRecoveryCover
+ * is above 0, and its repayment is capped at that sum. The repayment is the
+ * liquidator's amount truncated to the loan scale, within the cap. The seizure
+ * is repay × (1 + sfLiquidationBonus) / priceHigh rounded down; when that
+ * exceeds sfCollateralAmount, all of it is seized and repay becomes its value /
+ * (1 + sfLiquidationBonus) rounded up to the loan scale.
  */
 std::expected<LoanLiquidation, TER>
 loanLiquidationTerms(
@@ -2777,59 +2831,53 @@ loanLiquidationTerms(
     if (!price)
         return std::unexpected(price.error());
 
-    Number const debt = loanCollateralDebt(view, loan, broker, vaultAsset);
-    std::uint64_t const now = view.parentCloseTime().time_since_epoch().count();
-    bool const pastGrace =
-        now > std::uint64_t{loan->at(sfNextPaymentDueDate)} + loan->at(sfGracePeriod);
-    bool const aboveLiquidation =
-        loanLTVAbove(debt, *collateral, price->high, TenthBips32{broker->at(sfLTVLiquidation)});
-    auto const callTime = loan->at(~sfMarginCallTime);
-    bool const callExpired = callTime &&
-        now >= std::uint64_t{*callTime} + broker->at(~sfMarginCallPeriod).value_or(0) &&
-        loanLTVAbove(debt, *collateral, price->high, TenthBips32{broker->at(sfLTVMaintenance)});
-    if (!aboveLiquidation && !callExpired && !pastGrace)
-    {
-        JLOG(j.warn()) << "Loan is not liquidatable.";
-        return std::unexpected(tecNO_PERMISSION);
-    }
-
-    bool const pastDue = isPaymentLate(view, loan);
     std::int32_t const loanScale = loan->at(sfLoanScale);
+    Number cap;
     Number lateDue = kNumZero;
-    Number settle = debt;
-    if (pastDue)
+    bool pastDue = false;
+    if (loan->isFlag(lsfLoanDefault))
     {
-        auto const afterLate = std::make_shared<SLE>(*loan);
-        auto const [managementFeeRate, periodicRate] = detail::loanRatesFor(loan, broker);
-        detail::ExtendedPaymentComponents const periodic{
-            detail::computePaymentComponents(
-                view.rules(), vaultAsset, afterLate, periodicRate, managementFeeRate),
-            loan->at(sfLoanServiceFee)};
-        auto const late =
-            detail::computeLatePayment(vaultAsset, view, loan, periodic, managementFeeRate);
-        if (!late)
-            return std::unexpected(late.error());  // LCOV_EXCL_LINE
-        lateDue = late->totalDue;
-        detail::doPayment(*late, afterLate);
-        settle = lateDue +
-            (afterLate->at(sfPaymentRemaining) == 0
-                 ? kNumZero
-                 : loanCollateralDebt(view, afterLate, broker, vaultAsset));
+        cap = loanRecoveryClaims(loan);
+        if (cap <= beast::kZero)
+        {
+            JLOG(j.warn()) << "Defaulted Loan has no claims to recover.";
+            return std::unexpected(tecNO_PERMISSION);
+        }
+    }
+    else
+    {
+        auto const settlement = loanSettlement(view, loan, broker, vaultAsset);
+        if (!settlement)
+            return std::unexpected(settlement.error());  // LCOV_EXCL_LINE
+        Number const& debt = settlement->debt;
+        std::uint64_t const now = view.parentCloseTime().time_since_epoch().count();
+        bool const pastGrace =
+            now > std::uint64_t{loan->at(sfNextPaymentDueDate)} + loan->at(sfGracePeriod);
+        bool const aboveLiquidation =
+            loanLTVAbove(debt, *collateral, price->high, TenthBips32{broker->at(sfLTVLiquidation)});
+        if (!aboveLiquidation && !pastGrace &&
+            !loanMarginCallExpired(view, loan, broker, debt, price->high))
+        {
+            JLOG(j.warn()) << "Loan is not liquidatable.";
+            return std::unexpected(tecNO_PERMISSION);
+        }
+        cap = settlement->amount;
+        lateDue = settlement->lateDue;
+        pastDue = settlement->pastDue;
+        if (!pastGrace)
+        {
+            Number const toHealth = repayToHealth(
+                debt,
+                Number{*collateral} * price->high,
+                TenthBips32{broker->at(sfLTVInitial)},
+                TenthBips32{broker->at(~sfLiquidationBonus).value_or(0)});
+            cap = std::min(
+                cap, roundToAsset(vaultAsset, toHealth, loanScale, Number::RoundingMode::Upward));
+        }
     }
 
     std::uint32_t const unity = kTenthBipsPerUnity.value();
     std::uint32_t const bonus = broker->at(~sfLiquidationBonus).value_or(0);
-    Number cap = settle;
-    if (!pastGrace)
-    {
-        Number const toHealth = repayToHealth(
-            debt,
-            Number{*collateral} * price->high,
-            TenthBips32{broker->at(sfLTVInitial)},
-            TenthBips32{bonus});
-        cap = std::min(
-            cap, roundToAsset(vaultAsset, toHealth, loanScale, Number::RoundingMode::Upward));
-    }
     Number repay = std::min(
         roundToAsset(vaultAsset, amount, loanScale, Number::RoundingMode::TowardsZero), cap);
 
@@ -2942,6 +2990,99 @@ loanMakeLiquidationPayment(
     }
     parts += *reduction;
     return parts;
+}
+
+Number
+loanRecoveryClaims(SLE::ConstRef loan)
+{
+    return loan->at(~sfRecoveryVault).value_or(kNumZero) +
+        loan->at(~sfRecoveryCover).value_or(kNumZero);
+}
+
+TER
+loanReturnCollateral(ApplyView& view, SLE::Ref loan, SLE::ConstRef broker, beast::Journal j)
+{
+    std::optional<STAmount> const held = loan->at(~sfCollateralAmount);
+    if (!held || *held <= beast::kZero)
+        return tesSUCCESS;
+    AccountID const borrower = loan->at(sfBorrower);
+    if (!isTesSuccess(canReturnCollateral(view, broker->at(sfAccount), borrower, held->asset())))
+        return tesSUCCESS;
+    return loanCollateralTransfer(view, loan, broker, borrower, *held, false, j);
+}
+
+/* The Vault's share is min(repay, sfRecoveryVault), credited as LoanPay credits
+ * AssetsAvailable: rounded down at the posterior grid on a FixedPrecision Vault
+ * and at the Vault scale otherwise. A repayment reaching sfRecoveryVault clears
+ * it, forgiving what the rounding drops, and only then does the rest, up to
+ * sfRecoveryCover, go to sfCoverAvailable, rounded down at the posterior cover
+ * grid on a FixedPrecision Vault. A pseudo-account payer sends its cover share
+ * to itself, so that share only moves from the collateral to the cover.
+ */
+TER
+loanMakeRecoveryPayment(
+    ApplyView& view,
+    SLE::Ref loan,
+    SLE::Ref vault,
+    SLE::Ref broker,
+    AccountID const& payer,
+    Number const& repay,
+    beast::Journal j)
+{
+    Asset const asset = vault->at(sfAsset);
+    bool const fixedPrecision = getVaultVersion(vault) == VaultVersion::FixedPrecision;
+    SLE const& claims = *loan;
+    Number const vaultClaim = claims[~sfRecoveryVault].value_or(kNumZero);
+    Number const coverClaim = claims[~sfRecoveryCover].value_or(kNumZero);
+
+    Number const vaultRaw = std::min(repay, vaultClaim);
+    STAmount const toVault = fixedPrecision
+        ? creditToPosteriorAvailableScale(vault, vaultRaw, Number::RoundingMode::Downward)
+        : STAmount{
+              asset,
+              roundToAsset(asset, vaultRaw, getVaultScale(vault), Number::RoundingMode::Downward)};
+    bool const vaultRepaid = repay >= vaultClaim;
+    Number const coverRaw = vaultRepaid ? std::min(repay - vaultClaim, coverClaim) : kNumZero;
+    Number const toCover = fixedPrecision
+        ? Number{creditToPosteriorBrokerCoverScale(
+              vault, broker, coverRaw, Number::RoundingMode::Downward)}
+        : coverRaw;
+    bool const coverRepaid = vaultRepaid && repay >= vaultClaim + coverClaim;
+
+    if (auto const ter = adjustVaultCash(vault, toVault, j))
+        return ter;  // LCOV_EXCL_LINE
+    broker->at(sfCoverAvailable) += toCover;
+    loan->at(sfRecoveryVault) = vaultRepaid ? kNumZero : vaultClaim - Number{toVault};
+    loan->at(sfRecoveryCover) = coverRepaid ? kNumZero : coverClaim - toCover;
+
+    AccountID const brokerPseudo = broker->at(sfAccount);
+    if (auto const ter = accountSendMulti(
+            view,
+            payer,
+            asset,
+            {{vault->at(sfAccount), Number{toVault}}, {brokerPseudo, toCover}},
+            j,
+            WaiveTransferFee::Yes))
+        return ter;
+    if (payer == brokerPseudo)
+    {
+        STAmount const held = loan->at(sfCollateralAmount);
+        loan->at(sfCollateralAmount) = held - STAmount{asset, Number{toVault} + toCover};
+    }
+
+    if (vaultRepaid && coverRepaid)
+    {
+        if (auto const ter = loanReturnCollateral(view, loan, broker, j))
+            return ter;  // LCOV_EXCL_LINE
+    }
+
+    associateAsset(*loan, asset);
+    associateAsset(*broker, asset);
+    associateAsset(*vault, asset);
+    view.update(vault);
+    view.update(broker);
+    view.update(loan);
+    return tesSUCCESS;
 }
 
 }  // namespace xrpl

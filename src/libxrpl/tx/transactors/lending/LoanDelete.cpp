@@ -8,6 +8,7 @@
 #include <xrpl/ledger/helpers/LendingHelpers.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>  // IWYU pragma: keep
 #include <xrpl/protocol/STLedgerEntry.h>
@@ -16,6 +17,8 @@
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
+
+#include <optional>
 
 namespace xrpl {
 
@@ -67,6 +70,26 @@ LoanDelete::preclaim(PreclaimContext const& ctx)
         return tecNO_PERMISSION;
     }
 
+    // A defaulted Loan's collateral is kept for recovery while claims remain, then returned.
+    std::optional<STAmount> const collateral = loanSle->at(~sfCollateralAmount);
+    if (loanSle->isFlag(lsfLoanDefault) && collateral && *collateral > beast::kZero)
+    {
+        if (loanRecoveryClaims(loanSle) > beast::kZero)
+        {
+            JLOG(ctx.j.warn()) << "Defaulted loan holds collateral for its recovery.";
+            return tecHAS_OBLIGATIONS;
+        }
+        if (!isTesSuccess(canReturnCollateral(
+                ctx.view,
+                loanBrokerSle->at(sfAccount),
+                loanSle->at(sfBorrower),
+                collateral->asset())))
+        {
+            JLOG(ctx.j.warn()) << "Borrower can not receive the collateral.";
+            return tecNO_PERMISSION;
+        }
+    }
+
     return tesSUCCESS;
 }
 
@@ -95,6 +118,12 @@ LoanDelete::doApply()
     if (!vaultSle)
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     auto const vaultAsset = vaultSle->at(sfAsset);
+
+    if (loanSle->isFlag(lsfLoanDefault))
+    {
+        if (auto const ter = loanReturnCollateral(view, loanSle, brokerSle, j_))
+            return ter;  // LCOV_EXCL_LINE
+    }
 
     // Remove LoanID from Directory of the LoanBroker pseudo-account.
     if (!view.dirRemove(

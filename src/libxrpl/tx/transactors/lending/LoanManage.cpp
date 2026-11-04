@@ -12,6 +12,7 @@
 #include <xrpl/ledger/helpers/LendingHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
+#include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
@@ -27,9 +28,13 @@
 #include <xrpl/protocol/Units.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
+#include <xrpl/tx/transactors/lending/LoanPay.h>
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
+#include <optional>
+
 namespace xrpl {
 
 namespace {
@@ -68,6 +73,67 @@ preclaimMarginCall(ReadView const& view, SLE::ConstRef loan, SLE::ConstRef broke
         return tecNO_PERMISSION;
     }
     return tesSUCCESS;
+}
+
+/* Past sfNextPaymentDueDate + sfGracePeriod a Loan may default, except one
+ * holding Oracle-priced collateral at a fresh price, which waits a further
+ * sfMarginCallPeriod for liquidators. Before then, a Loan may default when its
+ * same-asset collateral's margin call has expired, or when it takes collateral
+ * and holds no collateral.
+ */
+TER
+preclaimDefault(ReadView const& view, SLE::ConstRef loan, SLE::ConstRef broker, beast::Journal j)
+{
+    ExpiryComparison const comparison = view.rules().enabled(fixCleanup3_4_0)
+        ? ExpiryComparison::Exclusive
+        : ExpiryComparison::Inclusive;
+    std::uint32_t const graceEnd = loan->at(sfNextPaymentDueDate) + loan->at(sfGracePeriod);
+    bool const pastGrace = hasExpired(view, graceEnd, comparison);
+    auto const collateralAsset = broker->at(~sfCollateralAsset);
+    std::optional<STAmount> const collateral = loan->at(~sfCollateralAmount);
+    if (!collateralAsset || !collateral)
+    {
+        if (pastGrace)
+            return tesSUCCESS;
+    }
+    else if (*collateral <= beast::kZero)
+    {
+        return tesSUCCESS;
+    }
+    else
+    {
+        auto const vault = view.read(keylet::vault(broker->at(sfVaultID)));
+        if (!vault)
+            return tecINTERNAL;  // LCOV_EXCL_LINE
+        Asset const vaultAsset = vault->at(sfAsset);
+        if (*collateralAsset == vaultAsset)
+        {
+            if (pastGrace ||
+                loanMarginCallExpired(
+                    view,
+                    loan,
+                    broker,
+                    loanCollateralDebt(view, loan, broker, vaultAsset),
+                    Number{1}))
+                return tesSUCCESS;
+        }
+        else if (pastGrace)
+        {
+            std::uint64_t const cureEnd =
+                std::uint64_t{graceEnd} + broker->at(~sfMarginCallPeriod).value_or(0);
+            if (!collateralPrice(view, broker, vaultAsset) ||
+                hasExpired(
+                    view,
+                    static_cast<std::uint32_t>(std::min<std::uint64_t>(
+                        cureEnd, std::numeric_limits<std::uint32_t>::max())),
+                    comparison))
+                return tesSUCCESS;
+            JLOG(j.warn()) << "Collateral at a fresh price waits for the cure period.";
+            return tecTOO_SOON;
+        }
+    }
+    JLOG(j.warn()) << "A loan can not be defaulted before the next payment due date.";
+    return tecTOO_SOON;
 }
 
 }  // namespace
@@ -150,16 +216,6 @@ LoanManage::preclaim(PreclaimContext const& ctx)
                               "after it is fully paid.";
         return tecNO_PERMISSION;
     }
-    if (tx.isFlag(tfLoanDefault) &&
-        !hasExpired(
-            ctx.view,
-            loanSle->at(sfNextPaymentDueDate) + loanSle->at(sfGracePeriod),
-            ctx.view.rules().enabled(fixCleanup3_4_0) ? ExpiryComparison::Exclusive
-                                                      : ExpiryComparison::Inclusive))
-    {
-        JLOG(ctx.j.warn()) << "A loan can not be defaulted before the next payment due date.";
-        return tecTOO_SOON;
-    }
 
     auto const loanBrokerID = loanSle->at(sfLoanBrokerID);
     auto const loanBrokerSle = ctx.view.read(keylet::loanBroker(loanBrokerID));
@@ -167,6 +223,11 @@ LoanManage::preclaim(PreclaimContext const& ctx)
     {
         // should be impossible
         return tecINTERNAL;  // LCOV_EXCL_LINE
+    }
+    if (tx.isFlag(tfLoanDefault))
+    {
+        if (auto const ter = preclaimDefault(ctx.view, loanSle, loanBrokerSle, ctx.j))
+            return ter;
     }
     if (loanBrokerSle->at(sfOwner) != account)
     {
@@ -224,6 +285,20 @@ LoanManage::calculateDefaultCover(SLE::Ref loanSle, SLE::Ref brokerSle, SLE::Ref
 
 namespace {
 
+// Closes a defaulting Loan's margin call and, when it holds collateral, records the claims its
+// recovery repays.
+void
+setRecoveryClaims(SLE::Ref loanSle, Number const& vaultClaim, Number const& coverClaim)
+{
+    if (loanSle->isFieldPresent(sfMarginCallTime))
+        loanSle->makeFieldAbsent(sfMarginCallTime);
+    std::optional<STAmount> const collateral = loanSle->at(~sfCollateralAmount);
+    if (!collateral || *collateral <= beast::kZero)
+        return;
+    loanSle->at(sfRecoveryVault) = vaultClaim;
+    loanSle->at(sfRecoveryCover) = coverClaim;
+}
+
 // Defaults a Loan on a FixedPrecision Vault. Cover is the raw XLS-66
 // First-Loss Capital amount, capped at the LoanBroker's CoverAvailable and
 // floored so AssetsAvailable + cover lands exactly on its posterior grid (a
@@ -270,6 +345,7 @@ defaultLoanFixedPrecision(
     brokerSle->at(sfCoverAvailable) -= coverAmount;
     view.update(brokerSle);
 
+    setRecoveryClaims(loanSle, principalOutstanding - Number{coverAmount}, coverAmount);
     loanSle->setFlag(lsfLoanDefault);
     loanSle->at(sfTotalValueOutstanding) = 0;
     loanSle->at(sfPaymentRemaining) = 0;
@@ -289,6 +365,75 @@ defaultLoanFixedPrecision(
         j,
         {},
         WaiveTransferFee::Yes);
+}
+
+/* Same-asset collateral that reaches the Loan's settlement repays it through
+ * the payment path, paid by the LoanBroker pseudo-account from the collateral,
+ * and the rest returns to the Borrower; the Loan is repaid, not defaulted.
+ * Otherwise the Loan defaults, and same-asset collateral then recovers its
+ * claims at once from the pseudo-account, at a price of 1 and no bonus.
+ */
+TER
+defaultWithCollateral(
+    ApplyViewContext ctx,
+    SLE::Ref loanSle,
+    SLE::Ref brokerSle,
+    SLE::Ref vaultSle,
+    beast::Journal j)
+{
+    ApplyView& view = ctx.view;
+    Asset const vaultAsset = vaultSle->at(sfAsset);
+    AccountID const brokerPseudo = brokerSle->at(sfAccount);
+    std::optional<STAmount> const collateral = loanSle->at(~sfCollateralAmount);
+    bool const sameAsset =
+        collateral && *collateral > beast::kZero && brokerSle->at(~sfCollateralAsset) == vaultAsset;
+    if (sameAsset)
+    {
+        auto const settlement = loanSettlement(view, loanSle, brokerSle, vaultAsset);
+        if (!settlement)
+            return settlement.error();  // LCOV_EXCL_LINE
+        if (Number{*collateral} >= settlement->amount)
+        {
+            auto const setup = LoanPay::preparePayment(view, loanSle, brokerSle, vaultSle, j);
+            if (!setup)
+                return setup.error();
+            auto const parts = loanMakeLiquidationPayment(
+                view, loanSle, brokerSle, vaultAsset, settlement->amount, settlement->pastDue, j);
+            if (!parts)
+                return parts.error();  // LCOV_EXCL_LINE
+            auto const moved = LoanPay::settlePayment(
+                ctx,
+                *setup,
+                brokerPseudo,
+                STAmount{vaultAsset, settlement->amount},
+                loanSle,
+                brokerSle,
+                vaultSle,
+                *parts,
+                j);
+            if (!moved)
+                return moved.error();
+            loanSle->at(sfCollateralAmount) =
+                *collateral - STAmount{vaultAsset, Number{moved->toVault} + moved->toBroker};
+            if (auto const ter = loanReturnCollateral(view, loanSle, brokerSle, j))
+                return ter;  // LCOV_EXCL_LINE
+            view.update(loanSle);
+            return tesSUCCESS;
+        }
+    }
+
+    if (auto const ter = LoanManage::defaultLoan(view, loanSle, brokerSle, vaultSle, j))
+        return ter;
+    if (!sameAsset)
+        return tesSUCCESS;
+    return loanMakeRecoveryPayment(
+        view,
+        loanSle,
+        vaultSle,
+        brokerSle,
+        brokerPseudo,
+        std::min(Number{*collateral}, loanRecoveryClaims(loanSle)),
+        j);
 }
 
 }  // namespace
@@ -425,6 +570,7 @@ LoanManage::defaultLoan(
     }
 
     // Update the Loan object:
+    setRecoveryClaims(loanSle, vaultDefaultAmount, defaultCovered);
     loanSle->setFlag(lsfLoanDefault);
 
     loanSle->at(sfTotalValueOutstanding) = 0;
@@ -605,7 +751,10 @@ LoanManage::doApply()
         // Valid flag combinations are checked in preflight. No flags is valid -
         // just a noop.
         if (tx.isFlag(tfLoanDefault))
-            return defaultLoan(view, loanSle, brokerSle, vaultSle, j_);
+        {
+            return defaultWithCollateral(
+                ctx_.getApplyViewContext(), loanSle, brokerSle, vaultSle, j_);
+        }
         if (tx.isFlag(tfLoanImpair))
             return impairLoan(view, loanSle, vaultSle, vaultAsset, j_);
         if (tx.isFlag(tfLoanUnimpair))

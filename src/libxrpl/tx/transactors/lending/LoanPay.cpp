@@ -6,6 +6,7 @@
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/json/to_string.h>
+#include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/helpers/LendingHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
@@ -403,7 +404,10 @@ LoanPay::preclaim(PreclaimContext const& ctx)
     auto const principalOutstanding = loanSle->at(sfPrincipalOutstanding);
     auto const paymentRemaining = loanSle->at(sfPaymentRemaining);
 
-    if (paymentRemaining == 0 || principalOutstanding == 0)
+    // A recovery of a defaulted Loan's claims pays a Loan with nothing outstanding.
+    bool const recovery = tx.isFlag(tfLoanLiquidate) && loanSle->isFlag(lsfLoanDefault) &&
+        loanRecoveryClaims(loanSle) > beast::kZero;
+    if ((paymentRemaining == 0 || principalOutstanding == 0) && !recovery)
     {
         JLOG(ctx.j.warn()) << "Loan is already paid off.";
         return tecKILLED;
@@ -478,54 +482,24 @@ LoanPay::preclaim(PreclaimContext const& ctx)
     return tesSUCCESS;
 }
 
-TER
-LoanPay::doApply()
+/* The fee goes to the broker owner when the LoanBroker holds at least its
+ * minimum cover and the owner can receive the asset, and otherwise into cover
+ * on the pseudo-account, which then must not be deep frozen. The Loan is
+ * unimpaired before the payment is computed so the reversal uses its values
+ * before the payment.
+ */
+std::expected<LoanPay::PaymentSetup, TER>
+LoanPay::preparePayment(
+    ApplyView& view,
+    SLE::Ref loanSle,
+    SLE::Ref brokerSle,
+    SLE::Ref vaultSle,
+    beast::Journal j)
 {
-    auto const& tx = ctx_.tx;
-    auto& view = ctx_.view();
-
-    auto const amount = tx[sfAmount];
-
-    auto const loanID = tx[sfLoanID];
-    auto const loanSle = view.peek(keylet::loan(loanID));
-    if (!loanSle)
-        return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     std::int32_t const loanScale = loanSle->at(sfLoanScale);
-
-    auto const brokerID = loanSle->at(sfLoanBrokerID);
-    auto const brokerSle = view.peek(keylet::loanBroker(brokerID));
-    if (!brokerSle)
-        return tefBAD_LEDGER;  // LCOV_EXCL_LINE
-
-    // A collateral move changes only the Loan and the two balances. A deposit
-    // may cure a margin call; a withdrawal clears a cured one before it moves.
-    if (tx.isFlag(tfLoanCollateralDeposit) || tx.isFlag(tfLoanCollateralWithdraw))
-    {
-        bool const deposit = tx.isFlag(tfLoanCollateralDeposit);
-        auto const vault = view.read(keylet::vault(brokerSle->at(sfVaultID)));
-        if (!vault)
-            return tefBAD_LEDGER;  // LCOV_EXCL_LINE
-        Asset const vaultAsset = vault->at(sfAsset);
-        if (!deposit)
-            clearMarginCallIfCured(view, loanSle, brokerSle, vaultAsset);
-        if (auto const ter =
-                loanCollateralTransfer(view, loanSle, brokerSle, accountID_, amount, deposit, j_))
-            return ter;
-        if (deposit)
-            clearMarginCallIfCured(view, loanSle, brokerSle, vaultAsset);
-        view.update(loanSle);
-        return tesSUCCESS;
-    }
-
     auto const brokerOwner = brokerSle->at(sfOwner);
     auto const brokerPseudoAccount = brokerSle->at(sfAccount);
-    auto const vaultID = brokerSle->at(sfVaultID);
-    auto const vaultSle = view.peek(keylet::vault(vaultID));
-    if (!vaultSle)
-        return tefBAD_LEDGER;  // LCOV_EXCL_LINE
-    auto const vaultPseudoAccount = vaultSle->at(sfAccount);
     auto const asset = *vaultSle->at(sfAsset);
-
     // Determine where to send the broker's fee
     TenthBips32 const coverRateMinimum{brokerSle->at(sfCoverRateMinimum)};
     auto debtTotalProxy = brokerSle->at(sfDebtTotal);
@@ -563,16 +537,15 @@ LoanPay::doApply()
     }();
 
     auto const brokerPayee = sendBrokerFeeToOwner ? brokerOwner : brokerPseudoAccount;
-    auto const brokerPayeeSle = view.peek(keylet::account(brokerPayee));
     if (!sendBrokerFeeToOwner)
     {
         // If we can't send the fee to the owner, and the pseudo-account is
         // frozen, then we have to fail the payment.
         if (auto const ret = checkDeepFrozen(view, brokerPayee, asset))
         {
-            JLOG(j_.warn()) << "Both Loan Broker and Loan Broker pseudo-account "
-                               "can not receive funds (deep frozen).";
-            return ret;
+            JLOG(j.warn()) << "Both Loan Broker and Loan Broker pseudo-account "
+                              "can not receive funds (deep frozen).";
+            return std::unexpected(ret);
         }
     }
 
@@ -584,10 +557,10 @@ LoanPay::doApply()
     // change will be discarded.
     if (loanSle->isFlag(lsfLoanImpaired))
     {
-        if (auto const ret = LoanManage::unimpairLoan(view, loanSle, vaultSle, asset, j_))
+        if (auto const ret = LoanManage::unimpairLoan(view, loanSle, vaultSle, asset, j))
         {
-            JLOG(j_.fatal()) << "Failed to unimpair loan before payment.";
-            return ret;  // LCOV_EXCL_LINE
+            JLOG(j.fatal()) << "Failed to unimpair loan before payment.";
+            return std::unexpected(ret);  // LCOV_EXCL_LINE
         }
     }
 
@@ -596,6 +569,547 @@ LoanPay::doApply()
             loanSle->at(sfManagementFeeOutstanding);
     };
     Number const scheduledInterestBefore = fixedPrecision ? scheduledInterest() : kNumZero;
+
+    return PaymentSetup{
+        .brokerPayee = brokerPayee,
+        .sendBrokerFeeToOwner = sendBrokerFeeToOwner,
+        .scheduledInterestBefore = scheduledInterestBefore,
+        .vaultScale = vaultScale,
+    };
+}
+
+/* Runs after the payment's parts are applied to the Loan: clears a cured
+ * margin call, moves the LoanBroker's sfDebtTotal and the Vault's balances by
+ * the parts, rounds the Vault credit and a fee redirected into cover to their
+ * posterior grids, sends the credit and the fee from payer, and checks that
+ * the payer, Vault pseudo-account and fee payee balances are conserved.
+ */
+std::expected<LoanPay::PaymentMoved, TER>
+LoanPay::settlePayment(
+    ApplyViewContext ctx,
+    PaymentSetup const& setup,
+    AccountID const& payer,
+    STAmount const& amount,
+    SLE::Ref loanSle,
+    SLE::Ref brokerSle,
+    SLE::Ref vaultSle,
+    LoanPaymentParts const& parts,
+    beast::Journal j)
+{
+    ApplyView& view = ctx.view;
+    std::int32_t const loanScale = loanSle->at(sfLoanScale);
+    auto const vaultPseudoAccount = vaultSle->at(sfAccount);
+    auto const asset = *vaultSle->at(sfAsset);
+    bool const fixedPrecision = getVaultVersion(vaultSle) == VaultVersion::FixedPrecision;
+    auto const vaultScale = setup.vaultScale;
+    auto const& brokerPayee = setup.brokerPayee;
+    bool const sendBrokerFeeToOwner = setup.sendBrokerFeeToOwner;
+    auto const brokerPayeeSle = view.peek(keylet::account(brokerPayee));
+    Number const scheduledInterestBefore = setup.scheduledInterestBefore;
+    auto const scheduledInterest = [&loanSle] {
+        return loanSle->at(sfTotalValueOutstanding) - loanSle->at(sfPrincipalOutstanding) -
+            loanSle->at(sfManagementFeeOutstanding);
+    };
+
+    // If the payment computation completed without error, the loanSle object has been modified.
+    clearMarginCallIfCured(view, loanSle, brokerSle, asset);
+    view.update(loanSle);
+
+    Number const scheduledInterestDelta =
+        fixedPrecision ? scheduledInterest() - scheduledInterestBefore : kNumZero;
+
+    XRPL_ASSERT_PARTS(
+        // It is possible to pay 0 principal
+        parts.principalPaid >= 0,
+        "xrpl::LoanPay::settlePayment",
+        "valid principal paid");
+    XRPL_ASSERT_PARTS(
+        // It is possible to pay 0 interest
+        parts.interestPaid >= 0,
+        "xrpl::LoanPay::settlePayment",
+        "valid interest paid");
+    XRPL_ASSERT_PARTS(
+        // It should not be possible to pay 0 total
+        parts.principalPaid + parts.interestPaid > 0,
+        "xrpl::LoanPay::settlePayment",
+        "valid total paid");
+    XRPL_ASSERT_PARTS(parts.feePaid >= 0, "xrpl::LoanPay::settlePayment", "valid fee paid");
+
+    if (parts.principalPaid < 0 || parts.interestPaid < 0 || parts.feePaid < 0)
+    {
+        // LCOV_EXCL_START
+        JLOG(j.fatal()) << "Loan payment computation returned invalid values.";
+        return std::unexpected(tecLIMIT_EXCEEDED);
+        // LCOV_EXCL_STOP
+    }
+
+    //------------------------------------------------------
+    // LoanBroker object state changes
+    view.update(brokerSle);
+
+    Number const assetsAvailableBefore = *vaultSle->at(sfAssetsAvailable);
+    Number const assetsTotalBefore = vaultSle->at(sfAssetsTotal);
+
+    auto const totalPaidToVaultRaw = parts.principalPaid + parts.interestPaid;
+    auto const deltas = loanPaymentDeltas(vaultSle, parts);
+    // FixedPrecision never writes sfAssetsTotal directly, so assetsTotalDelta
+    // (cash_basis's interestPaid) is unused here and only meaningful for
+    // Legacy/CashBasis below.
+    Number const assetsTotalDelta = fixedPrecision ? kNumZero : deltas.assetsTotalDelta;
+    Number const debtTotalDelta = deltas.debtTotalDelta;
+    STAmount const totalPaidToVaultRounded = fixedPrecision
+        // Pass the exact Number sum: rounding it to 16 digits first could drop
+        // a tail that moves floor16(AssetsAvailable + sum).
+        ? creditToPosteriorAvailableScale(
+              vaultSle, totalPaidToVaultRaw, Number::RoundingMode::Downward)
+        : STAmount{
+              asset,
+              roundToAsset(asset, totalPaidToVaultRaw, vaultScale, Number::RoundingMode::Downward)};
+    XRPL_ASSERT_PARTS(
+        !asset.integral() || totalPaidToVaultRaw == Number(totalPaidToVaultRounded),
+        "xrpl::LoanPay::settlePayment",
+        "rounding does nothing for integral asset");
+    Number const totalPaidToBrokerRaw = parts.feePaid;
+    // Fee redirect into cover is an inflow to CoverAvailable, so it must
+    // floor the sum (see creditToPosteriorBrokerCoverScale's doc), not just
+    // the delta. Legacy/CashBasis keeps the fee as the original, unrounded
+    // Number: only the FixedPrecision path is 16-digit-rounded via STAmount.
+    Number const totalPaidToBroker = fixedPrecision && !sendBrokerFeeToOwner
+        // The exact fee, for the same reason as totalPaidToVaultRounded.
+        ? Number(creditToPosteriorBrokerCoverScale(
+              vaultSle, brokerSle, totalPaidToBrokerRaw, Number::RoundingMode::Downward))
+        : totalPaidToBrokerRaw;
+
+    JLOG(j.debug()) << "Loan Pay: principal paid: " << parts.principalPaid
+                    << ", interest paid: " << parts.interestPaid << ", fee paid: " << parts.feePaid
+                    << ", assets total delta: " << assetsTotalDelta
+                    << ", debt total delta: " << debtTotalDelta
+                    << ", scheduled interest delta: " << scheduledInterestDelta;
+
+    // Decrease LoanBroker Debt by the amount paid, add the Loan value change
+    // (which might be negative). debtTotalDelta may be negative, increasing the
+    // debt
+    XRPL_ASSERT_PARTS(
+        isRounded(asset, debtTotalDelta, loanScale),
+        "xrpl::LoanPay::settlePayment",
+        "debtTotalDelta rounding good");
+    // Despite our best efforts, it's possible for rounding errors to accumulate
+    // in the loan broker's debt total on Legacy/CashBasis Vaults. This is because
+    // the broker may have more than one loan with significantly different scales.
+    adjustBrokerDebtTotal(brokerSle, vaultSle, -debtTotalDelta, vaultScale);
+
+    //------------------------------------------------------
+    // Vault object state changes
+    view.update(vaultSle);
+
+    if (fixedPrecision)
+    {
+        // AssetsDeployed drops by exactly the principal paid this payment,
+        // taken from the Loan's own payment split rather than the
+        // broker-side debtTotalDelta.
+        if (auto const ter = adjustVaultBalances(
+                vaultSle,
+                {
+                    .cash = totalPaidToVaultRounded,
+                    .deployed = -parts.principalPaid,
+                    .yield = scheduledInterestDelta,
+                },
+                j);
+            !isTesSuccess(ter))
+            return std::unexpected(ter);
+    }
+    else
+    {
+        vaultSle->at(sfAssetsAvailable) += totalPaidToVaultRounded;
+        vaultSle->at(sfAssetsTotal) += assetsTotalDelta;
+    }
+
+    // Move funds
+    XRPL_ASSERT_PARTS(
+        totalPaidToVaultRounded + totalPaidToBroker <= amount,
+        "xrpl::LoanPay::settlePayment",
+        "amount is sufficient");
+
+    if (!sendBrokerFeeToOwner)
+    {
+        // If there is not enough first-loss capital, add the fee to First Loss
+        // Cover Pool. FixedPrecision rounds the redirected fee at the
+        // posterior cover scale; any sub-unit remainder is forgiven. The
+        // broker can Withdraw the credited amount later or leave it for future
+        // needs.
+        brokerSle->at(sfCoverAvailable) += totalPaidToBroker;
+    }
+
+    associateAsset(*loanSle, asset);
+    associateAsset(*brokerSle, asset);
+    associateAsset(*vaultSle, asset);
+
+    // Duplicate some checks after rounding
+    Number const assetsAvailableAfter = vaultSle->at(sfAssetsAvailable);
+    Number const assetsTotalAfter = vaultSle->at(sfAssetsTotal);
+
+    if (assetsAvailableAfter == assetsAvailableBefore)
+    {
+        // Credit rounded to zero. On FixedPrecision, if this payment also
+        // closes the Loan (XLS-66 section 3.2.8's terminal exception), let
+        // it through: AssetsDeployed (vault) and DebtTotal (broker) already
+        // dropped by the exact remaining principal, and YieldUnrealized was already
+        // reduced by this payment's scheduled interest, above. No cash moves for the sub-unit
+        // remainder; the Vault forgives it. A non-terminal zero-credit payment is still rejected:
+        // letting it through would change the Loan's schedule with no cash movement at all.
+        if (fixedPrecision && loanSle->at(sfPaymentRemaining) == 0)
+        {
+            JLOG(j.debug()) << "LoanPay: terminal payment closed the Loan with a zero cash "
+                               "credit; the sub-unit remainder is forgiven. Principal: "
+                            << parts.principalPaid << ", Interest: " << parts.interestPaid;
+
+            // Nothing moves for this terminal close when the sub-unit remainder is forgiven and
+            // either no fee is owed or the fee goes to the broker owner who is also the borrower,
+            // i.e. the owner would pay itself. Return before the transfer and its conservation
+            // checks, since they assume some transfer happens.
+            if (totalPaidToVaultRounded == beast::kZero &&
+                (totalPaidToBroker == beast::kZero || brokerPayee == payer))
+            {
+                return PaymentMoved{
+                    .toVault = totalPaidToVaultRounded, .toBroker = totalPaidToBroker};
+            }
+        }
+        else
+        {
+            JLOG(j.warn()) << "LoanPay: Vault assets available unchanged after rounding: "  //
+                           << "Before: " << assetsAvailableBefore                           //
+                           << ", After: " << assetsAvailableAfter                           //
+                           << ", Credit: " << totalPaidToVaultRounded                       //
+                           << ", Principal: " << parts.principalPaid                        //
+                           << ", Interest: " << parts.interestPaid;
+            return std::unexpected(tecPRECISION_LOSS);
+        }
+    }
+    if (!fixedPrecision && assetsTotalDelta != beast::kZero &&
+        assetsTotalAfter == assetsTotalBefore)
+    {
+        // Non-zero assetsTotalDelta with an unchanged assetsTotal indicates that
+        // the actual value change rounded to zero. That should be impossible, but
+        // I can't rule it out for extreme edge cases, so fail gracefully if it
+        // happens.
+        //
+        // LCOV_EXCL_START
+        JLOG(j.warn())
+            << "LoanPay: Vault assets expected change, but unchanged after rounding: "  //
+            << "Before: " << assetsTotalBefore                                          //
+            << ", After: " << assetsTotalAfter                                          //
+            << ", AssetsTotalDelta: " << assetsTotalDelta;
+        return std::unexpected(tecPRECISION_LOSS);
+        // LCOV_EXCL_STOP
+    }
+    if (!fixedPrecision && assetsTotalDelta == beast::kZero &&
+        assetsTotalAfter != assetsTotalBefore)
+    {
+        // A change in assetsTotal when there was no assetsTotalDelta indicates
+        // that something really weird happened. That should be flat out
+        // impossible.
+        //
+        // LCOV_EXCL_START
+        JLOG(j.fatal()) << "LoanPay: Vault assets changed unexpectedly after rounding: "  //
+                        << "Before: " << assetsTotalBefore                                //
+                        << ", After: " << assetsTotalAfter                                //
+                        << ", AssetsTotalDelta: " << assetsTotalDelta;
+        return std::unexpected(tecINTERNAL);
+        // LCOV_EXCL_STOP
+    }
+    if (assetsAvailableAfter > assetsTotalAfter)
+    {
+        // Assets available are not allowed to be larger than assets total.
+        // LCOV_EXCL_START
+        JLOG(j.fatal()) << "LoanPay: Vault assets available must not be greater "
+                           "than assets outstanding. Available: "
+                        << assetsAvailableAfter << ", Total: " << assetsTotalAfter;
+        return std::unexpected(tecINTERNAL);
+        // LCOV_EXCL_STOP
+    }
+
+    // These three values are used to check that funds are conserved after the transfers
+    auto const accountBalanceBefore = conservationBalance(view, payer, asset, j);
+    auto const vaultBalanceBefore = payer == vaultPseudoAccount
+        ? STAmount{asset, 0}
+        : conservationBalance(view, vaultPseudoAccount, asset, j);
+    auto const brokerBalanceBefore = payer == brokerPayee
+        ? STAmount{asset, 0}
+        : conservationBalance(view, brokerPayee, asset, j);
+
+    // Only ledgers without the rule below reach these payee checks. Once it is in force
+    // requireAuth can no longer reject a pseudo-account, so the whole block goes away with the
+    // gate.
+    bool const skipPayeeAuth = view.rules().enabled(fixCleanup3_4_0);
+
+    if (!skipPayeeAuth && totalPaidToVaultRounded != beast::kZero)
+    {
+        if (auto const ter = requireAuth(view, asset, vaultPseudoAccount, AuthType::StrongAuth))
+            return std::unexpected(ter);
+    }
+
+    if (totalPaidToBroker != beast::kZero)
+    {
+        if (brokerPayee == payer)
+        {
+            // The broker may have deleted their holding. Recreate it if needed
+            if (auto const ter = addEmptyHolding(
+                    ctx, brokerPayee, brokerPayeeSle->at(sfBalance).value().xrp(), asset, j);
+                ter && ter != tecDUPLICATE)
+            {
+                // ignore tecDUPLICATE. That means the holding already exists,
+                // and is fine here
+                return std::unexpected(ter);
+            }
+        }
+        if (!skipPayeeAuth)
+        {
+            if (auto const ter = requireAuth(view, asset, brokerPayee, AuthType::StrongAuth))
+                return std::unexpected(ter);
+        }
+    }
+
+    if (auto const ter = accountSendMulti(
+            view,
+            payer,
+            asset,
+            {{vaultPseudoAccount, totalPaidToVaultRounded}, {brokerPayee, totalPaidToBroker}},
+            j,
+            WaiveTransferFee::Yes))
+        return std::unexpected(ter);
+
+    // Check that funds are conserved
+    auto const accountBalanceAfter = conservationBalance(view, payer, asset, j);
+    auto const vaultBalanceAfter = payer == vaultPseudoAccount
+        ? STAmount{asset, 0}
+        : conservationBalance(view, vaultPseudoAccount, asset, j);
+    auto const brokerBalanceAfter = payer == brokerPayee
+        ? STAmount{asset, 0}
+        : conservationBalance(view, brokerPayee, asset, j);
+    auto const balanceScale = [&] {
+        // Find a reasonable scale to use for the balance comparisons.
+        //
+        // First find the minimum and maximum exponent of all the non-zero balances, before and
+        // after. If min and max are equal, use that value. If they are not, use "max + 1" to reduce
+        // rounding discrepancies without making the result meaningless. Cap the scale at
+        // STAmount::kMaxOffset, just in case the numbers are all very large.
+        std::vector<int> exponents;
+        exponents.reserve(6);
+
+        for (auto const& a : {
+                 accountBalanceBefore,
+                 vaultBalanceBefore,
+                 brokerBalanceBefore,
+                 accountBalanceAfter,
+                 vaultBalanceAfter,
+                 brokerBalanceAfter,
+             })
+        {
+            // Exclude zeroes
+            if (a != beast::kZero)
+                exponents.push_back(a.exponent());
+        }
+        if (exponents.empty())
+        {
+            UNREACHABLE("xrpl::LoanPay::settlePayment : all zeroes");
+            return 0;
+        }
+        auto const [minItr, maxItr] = std::ranges::minmax_element(exponents);
+        auto const min = *minItr;
+        auto const max = *maxItr;
+        JLOG(j.trace()) << "Min scale: " << min << ", max scale: " << max;
+        // IOU rounding can be interesting. We want all the balance checks to agree, but don't want
+        // to round to such an extreme that it becomes meaningless.  e.g. Everything rounds to one
+        // digit. So add 1 to the max (reducing the number of digits after the decimal point by 1)
+        // if the scales are not already all the same.
+        return std::min(min == max ? max : max + 1, STAmount::kMaxOffset);
+    }();
+
+    // No object changes are made below this point
+    NumberRoundModeGuard const mg(Number::RoundingMode::ToNearest);
+
+    auto const accountBalanceBeforeRounded = roundToScale(accountBalanceBefore, balanceScale);
+    auto const vaultBalanceBeforeRounded = roundToScale(vaultBalanceBefore, balanceScale);
+    auto const brokerBalanceBeforeRounded = roundToScale(brokerBalanceBefore, balanceScale);
+
+    auto const totalBalanceBefore = accountBalanceBefore + vaultBalanceBefore + brokerBalanceBefore;
+    auto const totalBalanceBeforeRounded = roundToScale(totalBalanceBefore, balanceScale);
+
+    JLOG(j.trace()) << "Before: "  //
+                    << "account " << Number(accountBalanceBeforeRounded) << " ("
+                    << Number(accountBalanceBefore) << ")"
+                    << ", vault " << Number(vaultBalanceBeforeRounded) << " ("
+                    << Number(vaultBalanceBefore) << ")"
+                    << ", broker " << Number(brokerBalanceBeforeRounded) << " ("
+                    << Number(brokerBalanceBefore) << ")"
+                    << ", total " << Number(totalBalanceBeforeRounded) << " ("
+                    << Number(totalBalanceBefore) << ")";
+
+    auto const accountBalanceAfterRounded = roundToScale(accountBalanceAfter, balanceScale);
+    auto const vaultBalanceAfterRounded = roundToScale(vaultBalanceAfter, balanceScale);
+    auto const brokerBalanceAfterRounded = roundToScale(brokerBalanceAfter, balanceScale);
+
+    auto const totalBalanceAfter = accountBalanceAfter + vaultBalanceAfter + brokerBalanceAfter;
+    auto const totalBalanceAfterRounded = roundToScale(totalBalanceAfter, balanceScale);
+
+    JLOG(j.trace()) << "After: "  //
+                    << "account " << Number(accountBalanceAfterRounded) << " ("
+                    << Number(accountBalanceAfter) << ")"
+                    << ", vault " << Number(vaultBalanceAfterRounded) << " ("
+                    << Number(vaultBalanceAfter) << ")"
+                    << ", broker " << Number(brokerBalanceAfterRounded) << " ("
+                    << Number(brokerBalanceAfter) << ")"
+                    << ", total " << Number(totalBalanceAfterRounded) << " ("
+                    << Number(totalBalanceAfter) << ")";
+
+    auto const accountBalanceChange = accountBalanceAfter - accountBalanceBefore;
+    auto const vaultBalanceChange = vaultBalanceAfter - vaultBalanceBefore;
+    auto const brokerBalanceChange = brokerBalanceAfter - brokerBalanceBefore;
+
+    auto const totalBalanceChange = accountBalanceChange + vaultBalanceChange + brokerBalanceChange;
+    auto const totalBalanceChangeRounded = roundToScale(totalBalanceChange, balanceScale);
+
+    JLOG(j.trace()) << "Changes: "                                    //
+                    << "account " << to_string(accountBalanceChange)  //
+                    << ", vault " << to_string(vaultBalanceChange)    //
+                    << ", broker " << to_string(brokerBalanceChange)  //
+                    << ", total " << to_string(totalBalanceChangeRounded) << " ("
+                    << Number(totalBalanceChange) << ")";
+
+    // Each trust line rounds its own change to 16 digits, so a side can move by up to one unit
+    // of its balance less or more than was sent. Integral assets move exactly.
+    auto const roundingUnit = [&](STAmount const& before, STAmount const& after) {
+        Number unit{0};
+        if (asset.integral())
+            return unit;
+        for (auto const& balance : {before, after})
+        {
+            if (balance != beast::kZero)
+                unit = std::max(unit, Number{1, balance.exponent()});
+        }
+        return unit;
+    };
+    Number const accountUnit = roundingUnit(accountBalanceBefore, accountBalanceAfter);
+    Number const vaultUnit = roundingUnit(vaultBalanceBefore, vaultBalanceAfter);
+    Number const brokerUnit = roundingUnit(brokerBalanceBefore, brokerBalanceAfter);
+
+    bool const goodRounding = totalBalanceBeforeRounded == totalBalanceAfterRounded ||
+        totalBalanceChangeRounded == beast::kZero ||
+        abs(Number(totalBalanceChange)) <= accountUnit + vaultUnit + brokerUnit;
+    if (totalBalanceBeforeRounded != totalBalanceAfterRounded)
+    {
+        JLOG((goodRounding ? j.debug() : j.warn()))
+            << "Total rounded balances don't match"
+            << (totalBalanceChangeRounded == beast::kZero ? ", but total changes do" : "");
+    }
+    if (totalBalanceChangeRounded != beast::kZero)
+    {
+        JLOG((goodRounding ? j.debug() : j.warn()))
+            << "Total balance changes don't match"
+            << (totalBalanceBeforeRounded == totalBalanceAfterRounded ? ", but total balances do"
+                                                                      : "");
+    }
+
+    // Rounding for IOUs can be weird, so check a few different ways to show
+    // that funds are conserved.
+    XRPL_ASSERT_PARTS(
+        goodRounding, "xrpl::LoanPay::settlePayment", "funds are conserved (with rounding)");
+
+    XRPL_ASSERT_PARTS(
+        // A payment below one unit of the payer's balance can round away on its trust line. A fee
+        // the owner-borrower pays to itself does not leave its balance.
+        accountBalanceAfter < accountBalanceBefore || payer == asset.getIssuer() ||
+            (accountBalanceAfter == accountBalanceBefore &&
+             totalPaidToVaultRounded + (brokerPayee == payer ? Number{0} : totalPaidToBroker) <=
+                 accountUnit),
+        "xrpl::LoanPay::settlePayment",
+        "account balance decreased");
+    XRPL_ASSERT_PARTS(
+        // A broker owner may owe the issuer on a reciprocal IOU trust line, so
+        // its stored balance can be negative. Pseudo-accounts cannot.
+        vaultBalanceAfter >= beast::kZero &&
+            (brokerBalanceAfter >= beast::kZero || (sendBrokerFeeToOwner && !asset.integral())),
+        "xrpl::LoanPay::settlePayment",
+        "non-negative vault and broker balances");
+    XRPL_ASSERT_PARTS(
+        vaultBalanceAfter >= vaultBalanceBefore,
+        "xrpl::LoanPay::settlePayment",
+        "vault balance did not decrease");
+    XRPL_ASSERT_PARTS(
+        brokerBalanceAfter >= brokerBalanceBefore,
+        "xrpl::LoanPay::settlePayment",
+        "broker balance did not decrease");
+    XRPL_ASSERT_PARTS(
+        // An IOU issuer's spendable balance does not change when it is paid, and a credit below
+        // one unit of the payee's balance can round away on its trust line.
+        vaultBalanceAfter > vaultBalanceBefore || brokerBalanceAfter > brokerBalanceBefore ||
+            brokerPayee == asset.getIssuer() ||
+            (Number(totalPaidToVaultRounded) <= vaultUnit && totalPaidToBroker <= brokerUnit),
+        "xrpl::LoanPay::settlePayment",
+        "vault and/or broker balance increased");
+
+    return PaymentMoved{.toVault = totalPaidToVaultRounded, .toBroker = totalPaidToBroker};
+}
+
+TER
+LoanPay::doApply()
+{
+    auto const& tx = ctx_.tx;
+    auto& view = ctx_.view();
+
+    auto const amount = tx[sfAmount];
+
+    auto const loanID = tx[sfLoanID];
+    auto const loanSle = view.peek(keylet::loan(loanID));
+    if (!loanSle)
+        return tefBAD_LEDGER;  // LCOV_EXCL_LINE
+
+    auto const brokerID = loanSle->at(sfLoanBrokerID);
+    auto const brokerSle = view.peek(keylet::loanBroker(brokerID));
+    if (!brokerSle)
+        return tefBAD_LEDGER;  // LCOV_EXCL_LINE
+
+    // A collateral move changes only the Loan and the two balances. A deposit
+    // may cure a margin call; a withdrawal clears a cured one before it moves.
+    if (tx.isFlag(tfLoanCollateralDeposit) || tx.isFlag(tfLoanCollateralWithdraw))
+    {
+        bool const deposit = tx.isFlag(tfLoanCollateralDeposit);
+        auto const vault = view.read(keylet::vault(brokerSle->at(sfVaultID)));
+        if (!vault)
+            return tefBAD_LEDGER;  // LCOV_EXCL_LINE
+        Asset const vaultAsset = vault->at(sfAsset);
+        if (!deposit)
+            clearMarginCallIfCured(view, loanSle, brokerSle, vaultAsset);
+        if (auto const ter =
+                loanCollateralTransfer(view, loanSle, brokerSle, accountID_, amount, deposit, j_))
+            return ter;
+        if (deposit)
+            clearMarginCallIfCured(view, loanSle, brokerSle, vaultAsset);
+        view.update(loanSle);
+        return tesSUCCESS;
+    }
+
+    auto const vaultSle = view.peek(keylet::vault(brokerSle->at(sfVaultID)));
+    if (!vaultSle)
+        return tefBAD_LEDGER;  // LCOV_EXCL_LINE
+    auto const asset = *vaultSle->at(sfAsset);
+
+    // A recovery repays the claims of a defaulted Loan and makes its own sends.
+    if (tx.isFlag(tfLoanLiquidate) && loanSle->isFlag(lsfLoanDefault))
+    {
+        auto const terms = loanLiquidationTerms(view, loanSle, brokerSle, asset, amount, j_);
+        if (!terms)
+            return terms.error();  // LCOV_EXCL_LINE
+        if (auto const ter = loanCollateralTransfer(
+                view, loanSle, brokerSle, accountID_, terms->seized, false, j_))
+            return ter;  // LCOV_EXCL_LINE
+        return loanMakeRecoveryPayment(
+            view, loanSle, vaultSle, brokerSle, accountID_, terms->repay, j_);
+    }
+
+    auto const setup = preparePayment(view, loanSle, brokerSle, vaultSle, j_);
+    if (!setup)
+        return setup.error();
 
     LoanPaymentType const paymentType = [&tx] {
         // preflight already checked that at most one flag is set.
@@ -638,463 +1152,25 @@ LoanPay::doApply()
                     view, loanSle, brokerSle, accountID_, liquidation->seized, false, j_))
                 return ter;
         }
-        AccountID const borrower = loanSle->at(sfBorrower);
-        std::optional<STAmount> const held = loanSle->at(~sfCollateralAmount);
-        STAmount const remaining = held.value_or(STAmount{liquidation->seized.asset()});
-        if (loanSle->at(sfPaymentRemaining) == 0 && remaining > beast::kZero &&
-            isTesSuccess(
-                canReturnCollateral(view, brokerPseudoAccount, borrower, remaining.asset())))
+        if (loanSle->at(sfPaymentRemaining) == 0)
         {
-            if (auto const ter = loanCollateralTransfer(
-                    view, loanSle, brokerSle, borrower, remaining, false, j_))
+            if (auto const ter = loanReturnCollateral(view, loanSle, brokerSle, j_))
                 return ter;  // LCOV_EXCL_LINE
         }
     }
 
-    // If the payment computation completed without error, the loanSle object has been modified.
-    clearMarginCallIfCured(view, loanSle, brokerSle, asset);
-    view.update(loanSle);
-
-    Number const scheduledInterestDelta =
-        fixedPrecision ? scheduledInterest() - scheduledInterestBefore : kNumZero;
-
-    XRPL_ASSERT_PARTS(
-        // It is possible to pay 0 principal
-        paymentParts->principalPaid >= 0,
-        "xrpl::LoanPay::doApply",
-        "valid principal paid");
-    XRPL_ASSERT_PARTS(
-        // It is possible to pay 0 interest
-        paymentParts->interestPaid >= 0,
-        "xrpl::LoanPay::doApply",
-        "valid interest paid");
-    XRPL_ASSERT_PARTS(
-        // It should not be possible to pay 0 total
-        paymentParts->principalPaid + paymentParts->interestPaid > 0,
-        "xrpl::LoanPay::doApply",
-        "valid total paid");
-    XRPL_ASSERT_PARTS(paymentParts->feePaid >= 0, "xrpl::LoanPay::doApply", "valid fee paid");
-
-    if (paymentParts->principalPaid < 0 || paymentParts->interestPaid < 0 ||
-        paymentParts->feePaid < 0)
-    {
-        // LCOV_EXCL_START
-        JLOG(j_.fatal()) << "Loan payment computation returned invalid values.";
-        return tecLIMIT_EXCEEDED;
-        // LCOV_EXCL_STOP
-    }
-
-    //------------------------------------------------------
-    // LoanBroker object state changes
-    view.update(brokerSle);
-
-    Number const assetsAvailableBefore = *vaultSle->at(sfAssetsAvailable);
-    Number const assetsTotalBefore = vaultSle->at(sfAssetsTotal);
-
-    auto const totalPaidToVaultRaw = paymentParts->principalPaid + paymentParts->interestPaid;
-    auto const deltas = loanPaymentDeltas(vaultSle, *paymentParts);
-    // FixedPrecision never writes sfAssetsTotal directly, so assetsTotalDelta
-    // (cash_basis's interestPaid) is unused here and only meaningful for
-    // Legacy/CashBasis below.
-    Number const assetsTotalDelta = fixedPrecision ? kNumZero : deltas.assetsTotalDelta;
-    Number const debtTotalDelta = deltas.debtTotalDelta;
-    STAmount const totalPaidToVaultRounded = fixedPrecision
-        // Pass the exact Number sum: rounding it to 16 digits first could drop
-        // a tail that moves floor16(AssetsAvailable + sum).
-        ? creditToPosteriorAvailableScale(
-              vaultSle, totalPaidToVaultRaw, Number::RoundingMode::Downward)
-        : STAmount{
-              asset,
-              roundToAsset(asset, totalPaidToVaultRaw, vaultScale, Number::RoundingMode::Downward)};
-    XRPL_ASSERT_PARTS(
-        !asset.integral() || totalPaidToVaultRaw == Number(totalPaidToVaultRounded),
-        "xrpl::LoanPay::doApply",
-        "rounding does nothing for integral asset");
-    Number const totalPaidToBrokerRaw = paymentParts->feePaid;
-    // Fee redirect into cover is an inflow to CoverAvailable, so it must
-    // floor the sum (see creditToPosteriorBrokerCoverScale's doc), not just
-    // the delta. Legacy/CashBasis keeps the fee as the original, unrounded
-    // Number: only the FixedPrecision path is 16-digit-rounded via STAmount.
-    Number const totalPaidToBroker = fixedPrecision && !sendBrokerFeeToOwner
-        // The exact fee, for the same reason as totalPaidToVaultRounded.
-        ? Number(creditToPosteriorBrokerCoverScale(
-              vaultSle, brokerSle, totalPaidToBrokerRaw, Number::RoundingMode::Downward))
-        : totalPaidToBrokerRaw;
-
-    JLOG(j_.debug()) << "Loan Pay: principal paid: " << paymentParts->principalPaid
-                     << ", interest paid: " << paymentParts->interestPaid
-                     << ", fee paid: " << paymentParts->feePaid
-                     << ", assets total delta: " << assetsTotalDelta
-                     << ", debt total delta: " << debtTotalDelta
-                     << ", scheduled interest delta: " << scheduledInterestDelta;
-
-    // Decrease LoanBroker Debt by the amount paid, add the Loan value change
-    // (which might be negative). debtTotalDelta may be negative, increasing the
-    // debt
-    XRPL_ASSERT_PARTS(
-        isRounded(asset, debtTotalDelta, loanScale),
-        "xrpl::LoanPay::doApply",
-        "debtTotalDelta rounding good");
-    // Despite our best efforts, it's possible for rounding errors to accumulate
-    // in the loan broker's debt total on Legacy/CashBasis Vaults. This is because
-    // the broker may have more than one loan with significantly different scales.
-    adjustBrokerDebtTotal(brokerSle, vaultSle, -debtTotalDelta, vaultScale);
-
-    //------------------------------------------------------
-    // Vault object state changes
-    view.update(vaultSle);
-
-    if (fixedPrecision)
-    {
-        // AssetsDeployed drops by exactly the principal paid this payment,
-        // taken from the Loan's own payment split rather than the
-        // broker-side debtTotalDelta.
-        if (auto const ter = adjustVaultBalances(
-                vaultSle,
-                {
-                    .cash = totalPaidToVaultRounded,
-                    .deployed = -paymentParts->principalPaid,
-                    .yield = scheduledInterestDelta,
-                },
-                j_);
-            !isTesSuccess(ter))
-            return ter;
-    }
-    else
-    {
-        vaultSle->at(sfAssetsAvailable) += totalPaidToVaultRounded;
-        vaultSle->at(sfAssetsTotal) += assetsTotalDelta;
-    }
-
-    // Move funds
-    XRPL_ASSERT_PARTS(
-        totalPaidToVaultRounded + totalPaidToBroker <= amount,
-        "xrpl::LoanPay::doApply",
-        "amount is sufficient");
-
-    if (!sendBrokerFeeToOwner)
-    {
-        // If there is not enough first-loss capital, add the fee to First Loss
-        // Cover Pool. FixedPrecision rounds the redirected fee at the
-        // posterior cover scale; any sub-unit remainder is forgiven. The
-        // broker can Withdraw the credited amount later or leave it for future
-        // needs.
-        brokerSle->at(sfCoverAvailable) += totalPaidToBroker;
-    }
-
-    associateAsset(*loanSle, asset);
-    associateAsset(*brokerSle, asset);
-    associateAsset(*vaultSle, asset);
-
-    // Duplicate some checks after rounding
-    Number const assetsAvailableAfter = vaultSle->at(sfAssetsAvailable);
-    Number const assetsTotalAfter = vaultSle->at(sfAssetsTotal);
-
-    if (assetsAvailableAfter == assetsAvailableBefore)
-    {
-        // Credit rounded to zero. On FixedPrecision, if this payment also
-        // closes the Loan (XLS-66 section 3.2.8's terminal exception), let
-        // it through: AssetsDeployed (vault) and DebtTotal (broker) already
-        // dropped by the exact remaining principal, and YieldUnrealized was already
-        // reduced by this payment's scheduled interest, above. No cash moves for the sub-unit
-        // remainder; the Vault forgives it. A non-terminal zero-credit payment is still rejected:
-        // letting it through would change the Loan's schedule with no cash movement at all.
-        if (fixedPrecision && loanSle->at(sfPaymentRemaining) == 0)
-        {
-            JLOG(j_.debug()) << "LoanPay: terminal payment closed the Loan with a zero cash "
-                                "credit; the sub-unit remainder is forgiven. Principal: "
-                             << paymentParts->principalPaid
-                             << ", Interest: " << paymentParts->interestPaid;
-
-            // Nothing moves for this terminal close when the sub-unit remainder is forgiven and
-            // either no fee is owed or the fee goes to the broker owner who is also the borrower,
-            // i.e. the owner would pay itself. Return before the transfer and its conservation
-            // checks, since they assume some transfer happens.
-            if (totalPaidToVaultRounded == beast::kZero &&
-                (totalPaidToBroker == beast::kZero || brokerPayee == accountID_))
-            {
-                return tesSUCCESS;
-            }
-        }
-        else
-        {
-            JLOG(j_.warn()) << "LoanPay: Vault assets available unchanged after rounding: "  //
-                            << "Before: " << assetsAvailableBefore                           //
-                            << ", After: " << assetsAvailableAfter                           //
-                            << ", Credit: " << totalPaidToVaultRounded                       //
-                            << ", Principal: " << paymentParts->principalPaid                //
-                            << ", Interest: " << paymentParts->interestPaid;
-            return tecPRECISION_LOSS;
-        }
-    }
-    if (!fixedPrecision && assetsTotalDelta != beast::kZero &&
-        assetsTotalAfter == assetsTotalBefore)
-    {
-        // Non-zero assetsTotalDelta with an unchanged assetsTotal indicates that
-        // the actual value change rounded to zero. That should be impossible, but
-        // I can't rule it out for extreme edge cases, so fail gracefully if it
-        // happens.
-        //
-        // LCOV_EXCL_START
-        JLOG(j_.warn())
-            << "LoanPay: Vault assets expected change, but unchanged after rounding: "  //
-            << "Before: " << assetsTotalBefore                                          //
-            << ", After: " << assetsTotalAfter                                          //
-            << ", AssetsTotalDelta: " << assetsTotalDelta;
-        return tecPRECISION_LOSS;
-        // LCOV_EXCL_STOP
-    }
-    if (!fixedPrecision && assetsTotalDelta == beast::kZero &&
-        assetsTotalAfter != assetsTotalBefore)
-    {
-        // A change in assetsTotal when there was no assetsTotalDelta indicates
-        // that something really weird happened. That should be flat out
-        // impossible.
-        //
-        // LCOV_EXCL_START
-        JLOG(j_.fatal()) << "LoanPay: Vault assets changed unexpectedly after rounding: "  //
-                         << "Before: " << assetsTotalBefore                                //
-                         << ", After: " << assetsTotalAfter                                //
-                         << ", AssetsTotalDelta: " << assetsTotalDelta;
-        return tecINTERNAL;
-        // LCOV_EXCL_STOP
-    }
-    if (assetsAvailableAfter > assetsTotalAfter)
-    {
-        // Assets available are not allowed to be larger than assets total.
-        // LCOV_EXCL_START
-        JLOG(j_.fatal()) << "LoanPay: Vault assets available must not be greater "
-                            "than assets outstanding. Available: "
-                         << assetsAvailableAfter << ", Total: " << assetsTotalAfter;
-        return tecINTERNAL;
-        // LCOV_EXCL_STOP
-    }
-
-    // These three values are used to check that funds are conserved after the transfers
-    auto const accountBalanceBefore = conservationBalance(view, accountID_, asset, j_);
-    auto const vaultBalanceBefore = accountID_ == vaultPseudoAccount
-        ? STAmount{asset, 0}
-        : conservationBalance(view, vaultPseudoAccount, asset, j_);
-    auto const brokerBalanceBefore = accountID_ == brokerPayee
-        ? STAmount{asset, 0}
-        : conservationBalance(view, brokerPayee, asset, j_);
-
-    // Only ledgers without the rule below reach these payee checks. Once it is in force
-    // requireAuth can no longer reject a pseudo-account, so the whole block goes away with the
-    // gate.
-    bool const skipPayeeAuth = view.rules().enabled(fixCleanup3_4_0);
-
-    if (!skipPayeeAuth && totalPaidToVaultRounded != beast::kZero)
-    {
-        if (auto const ter = requireAuth(view, asset, vaultPseudoAccount, AuthType::StrongAuth))
-            return ter;
-    }
-
-    if (totalPaidToBroker != beast::kZero)
-    {
-        if (brokerPayee == accountID_)
-        {
-            // The broker may have deleted their holding. Recreate it if needed
-            if (auto const ter = addEmptyHolding(
-                    ctx_.getApplyViewContext(),
-                    brokerPayee,
-                    brokerPayeeSle->at(sfBalance).value().xrp(),
-                    asset,
-                    j_);
-                ter && ter != tecDUPLICATE)
-            {
-                // ignore tecDUPLICATE. That means the holding already exists,
-                // and is fine here
-                return ter;
-            }
-        }
-        if (!skipPayeeAuth)
-        {
-            if (auto const ter = requireAuth(view, asset, brokerPayee, AuthType::StrongAuth))
-                return ter;
-        }
-    }
-
-    if (auto const ter = accountSendMulti(
-            view,
-            accountID_,
-            asset,
-            {{vaultPseudoAccount, totalPaidToVaultRounded}, {brokerPayee, totalPaidToBroker}},
-            j_,
-            WaiveTransferFee::Yes))
-        return ter;
-
-    // Check that funds are conserved
-    auto const accountBalanceAfter = conservationBalance(view, accountID_, asset, j_);
-    auto const vaultBalanceAfter = accountID_ == vaultPseudoAccount
-        ? STAmount{asset, 0}
-        : conservationBalance(view, vaultPseudoAccount, asset, j_);
-    auto const brokerBalanceAfter = accountID_ == brokerPayee
-        ? STAmount{asset, 0}
-        : conservationBalance(view, brokerPayee, asset, j_);
-    auto const balanceScale = [&] {
-        // Find a reasonable scale to use for the balance comparisons.
-        //
-        // First find the minimum and maximum exponent of all the non-zero balances, before and
-        // after. If min and max are equal, use that value. If they are not, use "max + 1" to reduce
-        // rounding discrepancies without making the result meaningless. Cap the scale at
-        // STAmount::kMaxOffset, just in case the numbers are all very large.
-        std::vector<int> exponents;
-        exponents.reserve(6);
-
-        for (auto const& a : {
-                 accountBalanceBefore,
-                 vaultBalanceBefore,
-                 brokerBalanceBefore,
-                 accountBalanceAfter,
-                 vaultBalanceAfter,
-                 brokerBalanceAfter,
-             })
-        {
-            // Exclude zeroes
-            if (a != beast::kZero)
-                exponents.push_back(a.exponent());
-        }
-        if (exponents.empty())
-        {
-            UNREACHABLE("xrpl::LoanPay::doApply : all zeroes");
-            return 0;
-        }
-        auto const [minItr, maxItr] = std::ranges::minmax_element(exponents);
-        auto const min = *minItr;
-        auto const max = *maxItr;
-        JLOG(j_.trace()) << "Min scale: " << min << ", max scale: " << max;
-        // IOU rounding can be interesting. We want all the balance checks to agree, but don't want
-        // to round to such an extreme that it becomes meaningless.  e.g. Everything rounds to one
-        // digit. So add 1 to the max (reducing the number of digits after the decimal point by 1)
-        // if the scales are not already all the same.
-        return std::min(min == max ? max : max + 1, STAmount::kMaxOffset);
-    }();
-
-    // No object changes are made below this point
-    NumberRoundModeGuard const mg(Number::RoundingMode::ToNearest);
-
-    auto const accountBalanceBeforeRounded = roundToScale(accountBalanceBefore, balanceScale);
-    auto const vaultBalanceBeforeRounded = roundToScale(vaultBalanceBefore, balanceScale);
-    auto const brokerBalanceBeforeRounded = roundToScale(brokerBalanceBefore, balanceScale);
-
-    auto const totalBalanceBefore = accountBalanceBefore + vaultBalanceBefore + brokerBalanceBefore;
-    auto const totalBalanceBeforeRounded = roundToScale(totalBalanceBefore, balanceScale);
-
-    JLOG(j_.trace()) << "Before: "  //
-                     << "account " << Number(accountBalanceBeforeRounded) << " ("
-                     << Number(accountBalanceBefore) << ")"
-                     << ", vault " << Number(vaultBalanceBeforeRounded) << " ("
-                     << Number(vaultBalanceBefore) << ")"
-                     << ", broker " << Number(brokerBalanceBeforeRounded) << " ("
-                     << Number(brokerBalanceBefore) << ")"
-                     << ", total " << Number(totalBalanceBeforeRounded) << " ("
-                     << Number(totalBalanceBefore) << ")";
-
-    auto const accountBalanceAfterRounded = roundToScale(accountBalanceAfter, balanceScale);
-    auto const vaultBalanceAfterRounded = roundToScale(vaultBalanceAfter, balanceScale);
-    auto const brokerBalanceAfterRounded = roundToScale(brokerBalanceAfter, balanceScale);
-
-    auto const totalBalanceAfter = accountBalanceAfter + vaultBalanceAfter + brokerBalanceAfter;
-    auto const totalBalanceAfterRounded = roundToScale(totalBalanceAfter, balanceScale);
-
-    JLOG(j_.trace()) << "After: "  //
-                     << "account " << Number(accountBalanceAfterRounded) << " ("
-                     << Number(accountBalanceAfter) << ")"
-                     << ", vault " << Number(vaultBalanceAfterRounded) << " ("
-                     << Number(vaultBalanceAfter) << ")"
-                     << ", broker " << Number(brokerBalanceAfterRounded) << " ("
-                     << Number(brokerBalanceAfter) << ")"
-                     << ", total " << Number(totalBalanceAfterRounded) << " ("
-                     << Number(totalBalanceAfter) << ")";
-
-    auto const accountBalanceChange = accountBalanceAfter - accountBalanceBefore;
-    auto const vaultBalanceChange = vaultBalanceAfter - vaultBalanceBefore;
-    auto const brokerBalanceChange = brokerBalanceAfter - brokerBalanceBefore;
-
-    auto const totalBalanceChange = accountBalanceChange + vaultBalanceChange + brokerBalanceChange;
-    auto const totalBalanceChangeRounded = roundToScale(totalBalanceChange, balanceScale);
-
-    JLOG(j_.trace()) << "Changes: "                                    //
-                     << "account " << to_string(accountBalanceChange)  //
-                     << ", vault " << to_string(vaultBalanceChange)    //
-                     << ", broker " << to_string(brokerBalanceChange)  //
-                     << ", total " << to_string(totalBalanceChangeRounded) << " ("
-                     << Number(totalBalanceChange) << ")";
-
-    // Each trust line rounds its own change to 16 digits, so a side can move by up to one unit
-    // of its balance less or more than was sent. Integral assets move exactly.
-    auto const roundingUnit = [&](STAmount const& before, STAmount const& after) {
-        Number unit{0};
-        if (asset.integral())
-            return unit;
-        for (auto const& balance : {before, after})
-        {
-            if (balance != beast::kZero)
-                unit = std::max(unit, Number{1, balance.exponent()});
-        }
-        return unit;
-    };
-    Number const accountUnit = roundingUnit(accountBalanceBefore, accountBalanceAfter);
-    Number const vaultUnit = roundingUnit(vaultBalanceBefore, vaultBalanceAfter);
-    Number const brokerUnit = roundingUnit(brokerBalanceBefore, brokerBalanceAfter);
-
-    bool const goodRounding = totalBalanceBeforeRounded == totalBalanceAfterRounded ||
-        totalBalanceChangeRounded == beast::kZero ||
-        abs(Number(totalBalanceChange)) <= accountUnit + vaultUnit + brokerUnit;
-    if (totalBalanceBeforeRounded != totalBalanceAfterRounded)
-    {
-        JLOG((goodRounding ? j_.debug() : j_.warn()))
-            << "Total rounded balances don't match"
-            << (totalBalanceChangeRounded == beast::kZero ? ", but total changes do" : "");
-    }
-    if (totalBalanceChangeRounded != beast::kZero)
-    {
-        JLOG((goodRounding ? j_.debug() : j_.warn()))
-            << "Total balance changes don't match"
-            << (totalBalanceBeforeRounded == totalBalanceAfterRounded ? ", but total balances do"
-                                                                      : "");
-    }
-
-    // Rounding for IOUs can be weird, so check a few different ways to show
-    // that funds are conserved.
-    XRPL_ASSERT_PARTS(
-        goodRounding, "xrpl::LoanPay::doApply", "funds are conserved (with rounding)");
-
-    XRPL_ASSERT_PARTS(
-        // A payment below one unit of the payer's balance can round away on its trust line. A fee
-        // the owner-borrower pays to itself does not leave its balance.
-        accountBalanceAfter < accountBalanceBefore || accountID_ == asset.getIssuer() ||
-            (accountBalanceAfter == accountBalanceBefore &&
-             totalPaidToVaultRounded +
-                     (brokerPayee == accountID_ ? Number{0} : totalPaidToBroker) <=
-                 accountUnit),
-        "xrpl::LoanPay::doApply",
-        "account balance decreased");
-    XRPL_ASSERT_PARTS(
-        // A broker owner may owe the issuer on a reciprocal IOU trust line, so
-        // its stored balance can be negative. Pseudo-accounts cannot.
-        vaultBalanceAfter >= beast::kZero &&
-            (brokerBalanceAfter >= beast::kZero || (sendBrokerFeeToOwner && !asset.integral())),
-        "xrpl::LoanPay::doApply",
-        "non-negative vault and broker balances");
-    XRPL_ASSERT_PARTS(
-        vaultBalanceAfter >= vaultBalanceBefore,
-        "xrpl::LoanPay::doApply",
-        "vault balance did not decrease");
-    XRPL_ASSERT_PARTS(
-        brokerBalanceAfter >= brokerBalanceBefore,
-        "xrpl::LoanPay::doApply",
-        "broker balance did not decrease");
-    XRPL_ASSERT_PARTS(
-        // An IOU issuer's spendable balance does not change when it is paid, and a credit below
-        // one unit of the payee's balance can round away on its trust line.
-        vaultBalanceAfter > vaultBalanceBefore || brokerBalanceAfter > brokerBalanceBefore ||
-            brokerPayee == asset.getIssuer() ||
-            (Number(totalPaidToVaultRounded) <= vaultUnit && totalPaidToBroker <= brokerUnit),
-        "xrpl::LoanPay::doApply",
-        "vault and/or broker balance increased");
-
+    auto const moved = settlePayment(
+        ctx_.getApplyViewContext(),
+        *setup,
+        accountID_,
+        amount,
+        loanSle,
+        brokerSle,
+        vaultSle,
+        *paymentParts,
+        j_);
+    if (!moved)
+        return moved.error();
     return tesSUCCESS;
 }
 
