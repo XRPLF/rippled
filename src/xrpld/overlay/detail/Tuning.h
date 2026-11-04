@@ -35,6 +35,16 @@ static constexpr auto kSoftMaxReplyNodes = 8192;
 static constexpr auto kHardMaxReplyNodes = 12288;
 
 /**
+ * The cap on the bytes of node data in a single reply. A reply stops taking
+ * nodes once it reaches this, so it exceeds it by at most one node.
+ */
+static constexpr std::size_t kSoftMaxReplyBytes{megabytes(8)};
+
+// Entry data is most of a reply, so capping it keeps the reply well within the
+// largest message a peer accepts.
+static_assert(kSoftMaxReplyBytes * 2 < kMaximumMessageSize);
+
+/**
  * How many timer intervals a sendq has to stay large before we disconnect
  */
 static constexpr auto kSendqIntervals = 4;

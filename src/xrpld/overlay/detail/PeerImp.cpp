@@ -11,13 +11,16 @@
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/overlay/Cluster.h>
 #include <xrpld/overlay/ClusterNode.h>
+#include <xrpld/overlay/Message.h>
 #include <xrpld/overlay/Peer.h>
 #include <xrpld/overlay/PeerRequests.h>
 #include <xrpld/overlay/ReduceRelayCommon.h>
+#include <xrpld/overlay/detail/Budget.h>
 #include <xrpld/overlay/detail/Handshake.h>
 #include <xrpld/overlay/detail/OverlayImpl.h>
 #include <xrpld/overlay/detail/ProtocolMessage.h>
 #include <xrpld/overlay/detail/ProtocolVersion.h>
+#include <xrpld/overlay/detail/RepeatFilter.h>
 #include <xrpld/overlay/detail/SignerNodeID.h>
 #include <xrpld/overlay/detail/TrafficCount.h>
 #include <xrpld/overlay/detail/Tuning.h>
@@ -103,6 +106,7 @@
 #include <numeric>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <shared_mutex>
 #include <span>
 #include <sstream>
@@ -290,6 +294,15 @@ PeerImp::stop()
 void
 PeerImp::send(std::shared_ptr<Message> const& m)
 {
+    if (m->oversized())
+    {
+        JLOG(journal_.debug()) << "send: dropping oversized "
+                               << TrafficCount::toString(
+                                      safeCast<TrafficCount::Category>(m->getCategory()))
+                               << " message";
+        return;
+    }
+
     dispatch(strand_, [self = shared_from_this(), m] {
         if (self->gracefulClose_)
             return;
@@ -1633,6 +1646,13 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetLedger> const& m)
             return;
         }
     }
+    else if (m->nodeids_size() > 0 && !m->has_requestcookie())
+    {
+        // A request for a ledger's header names no nodes. A relayed one is not charged, as an older
+        // relay forwards its requester's node IDs unchanged; they are never read.
+        badData("Ledger base request lists node IDs");
+        return;
+    }
 
     // Verify query type
     if (m->has_querytype() && m->querytype() != protocol::qtINDIRECT)
@@ -1660,12 +1680,16 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetLedger> const& m)
 
         std::vector<SHAMapNodeID> nodeIDs;
         bool tooManyNodeIds = false;
+        // A node ID listed more than once is served once.
+        auto repeats = RepeatFilter<SHAMapNodeID, std::set<SHAMapNodeID>>{};
         if (itype != protocol::liBASE)
         {
             nodeIDs.reserve(std::min(m->nodeids_size(), tuning::kSoftMaxReplyNodes));
+            // Counts every node ID read, including those listed more than once.
+            auto scanned = std::size_t{};
             for (auto const& nodeId : m->nodeids())
             {
-                if (nodeIDs.size() >= tuning::kSoftMaxReplyNodes)
+                if (scanned == static_cast<std::size_t>(tuning::kSoftMaxReplyNodes))
                 {
                     // The peer requested too many node IDs. Continue processing the received node
                     // IDs up to the limit. If the request is legitimate then at least they will get
@@ -1679,22 +1703,25 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetLedger> const& m)
                     peer->charge(resource::kFeeInvalidData, "TMGetLedger: Invalid node ID");
                     return;
                 }
-                nodeIDs.push_back(std::move(*parsed));
+                ++scanned;
+                if (repeats.insert(*parsed))
+                    nodeIDs.push_back(std::move(*parsed));
             }
         }
 
-        // These are two distinct infractions and are charged independently: requesting too many
-        // node IDs is charged even for a relay response, while the base "get ledger request" charge
-        // below is skipped for relay responses.
+        // A relayed request is charged for too many node IDs, but not for repeats (an older relay
+        // forwards them unchanged) nor the base charge below.
         if (tooManyNodeIds)
-        {
             peer->charge(resource::kFeeModerateBurdenPeer, "TMGetLedger: too many node IDs");
+        if (repeats.hasRepeats() && !m->has_requestcookie())
+            peer->charge(resource::kFeeUselessData, "TMGetLedger: duplicate node IDs");
 
-            // Truncate the request to what was actually parsed and charged for, so that if this
-            // request ends up being relayed to another peer, we don't forward the oversized list.
-            m->mutable_nodeids()->DeleteSubrange(
-                static_cast<int>(nodeIDs.size()),
-                m->nodeids_size() - static_cast<int>(nodeIDs.size()));
+        // Reduce the request to the node IDs served, so a relay forwards no excess or repeats.
+        if (tooManyNodeIds || repeats.hasRepeats())
+        {
+            m->clear_nodeids();
+            for (auto const& nodeID : nodeIDs)
+                m->add_nodeids(nodeID.getRawString());
         }
         if (!m->has_requestcookie())
         {
@@ -3837,9 +3864,11 @@ PeerImp::processLedgerRequest(
         data.reserve(tuning::kSoftMaxReplyNodes);
         auto const useLedgerNodeDepth = supportsFeature(ProtocolFeature::LedgerNodeDepth);
 
+        auto budget = Budget{tuning::kSoftMaxReplyBytes};
+
         for (auto const& nodeID : nodeIDs)
         {
-            if (ledgerData.nodes_size() >= tuning::kSoftMaxReplyNodes)
+            if (ledgerData.nodes_size() >= tuning::kSoftMaxReplyNodes || budget.isExhausted())
                 break;
 
             data.clear();
@@ -3853,11 +3882,13 @@ PeerImp::processLedgerRequest(
 
                     for (auto const& d : data)
                     {
-                        if (ledgerData.nodes_size() >= tuning::kHardMaxReplyNodes)
+                        if (ledgerData.nodes_size() >= tuning::kHardMaxReplyNodes ||
+                            budget.isExhausted())
                             break;
 
                         protocol::TMLedgerNode* node{ledgerData.add_nodes()};
                         node->set_nodedata(d.data.data(), d.data.size());
+                        budget.spend(d.data.size());
 
                         // When the LedgerNodeDepth protocol feature is not supported by the peer,
                         // we always set the `nodeid` field. However, when it is supported then we
@@ -3919,9 +3950,10 @@ PeerImp::processLedgerRequest(
             }
         }
 
-        JLOG(pJournal_.info()) << "processLedgerRequest: Got request for " << m->nodeids_size()
-                               << " node IDs at depth " << queryDepth << ", return "
-                               << ledgerData.nodes_size() << " nodes";
+        JLOG(pJournal_.debug()) << "processLedgerRequest: Got request for " << m->nodeids_size()
+                                << " distinct node IDs at depth " << queryDepth << ", return "
+                                << ledgerData.nodes_size() << " nodes, " << budget.spent()
+                                << " bytes";
     }
 
     if (ledgerData.nodes_size() == 0)

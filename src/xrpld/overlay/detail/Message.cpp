@@ -40,6 +40,13 @@ Message::Message(
 
     XRPL_ASSERT(messageBytes, "xrpl::Message::Message : non-empty message input");
 
+    // A payload larger than the header can describe is not serialized, and the message is not sent.
+    if (messageBytes > kMaxPayloadBytes)
+    {
+        oversized_ = true;
+        return;
+    }
+
     buffer_.resize(kHeaderBytes + messageBytes);
 
     setHeader(buffer_.data(), messageBytes, type, Algorithm::None, 0);
@@ -74,6 +81,9 @@ void
 Message::compress()
 {
     using namespace xrpl::compression;
+    if (oversized())
+        return;
+
     auto const messageBytes = buffer_.size() - kHeaderBytes;
 
     auto type = getType(buffer_.data());
@@ -124,13 +134,16 @@ Message::compress()
 
         if (compressedSize < (messageBytes - (kHeaderBytesCompressed - kHeaderBytes)))
         {
+            // The buffer was sized for the worst case, so release what compression didn't use.
             bufferCompressed_.resize(kHeaderBytesCompressed + compressedSize);
+            bufferCompressed_.shrink_to_fit();
             // NOLINTNEXTLINE(readability-suspicious-call-argument)
             setHeader(bufferCompressed_.data(), compressedSize, type, Algorithm::LZ4, messageBytes);
         }
         else
         {
-            bufferCompressed_.resize(0);
+            bufferCompressed_.clear();
+            bufferCompressed_.shrink_to_fit();
         }
     }
 }
@@ -208,7 +221,7 @@ Message::setHeader(
 }
 
 std::size_t
-Message::getBufferSize()
+Message::getBufferSize() const
 {
     return buffer_.size();
 }

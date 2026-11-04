@@ -336,6 +336,9 @@ public:
     // Network
     //
 
+    /**
+     * Queue a message to send; a message too large to frame is dropped.
+     */
     void
     send(std::shared_ptr<Message> const& m) override;
 
@@ -655,6 +658,9 @@ public:
     onMessage(std::shared_ptr<protocol::TMEndpoints> const& m);
     void
     onMessage(std::shared_ptr<protocol::TMTransaction> const& m);
+    /**
+     * Validate a ledger or transaction-set request and queue a job to answer it.
+     */
     void
     onMessage(std::shared_ptr<protocol::TMGetLedger> const& m);
     void
@@ -889,6 +895,10 @@ private:
     getTxSet(std::shared_ptr<protocol::TMGetLedger> const& m) const;
 
 protected:
+    /**
+     * Answer a request from the ledger or transaction set it names, or relay it to a peer that has
+     * it. Nodes stop at kHardMaxReplyNodes or about kSoftMaxReplyBytes of node data.
+     */
     void
     processLedgerRequest(
         std::shared_ptr<protocol::TMGetLedger> const& m,

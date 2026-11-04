@@ -78,7 +78,8 @@ class Message : public std::enable_shared_from_this<Message>
 public:
     /**
      * Builds a message that is counted under the traffic category of its type
-     * each time it is sent.
+     * each time it is sent. A payload too large to frame is not serialized
+     * (see oversized()).
      *
      * @param message Protocol message to serialize
      * @param type Protocol message type
@@ -112,8 +113,18 @@ public:
     /**
      * Retrieve the size of the packed but uncompressed message data.
      */
-    std::size_t
-    getBufferSize();
+    [[nodiscard]] std::size_t
+    getBufferSize() const;
+
+    /**
+     * Whether the payload is too large for a frame header, so the message was
+     * not serialized and its buffer is empty.
+     */
+    [[nodiscard]] bool
+    oversized() const
+    {
+        return oversized_;
+    }
 
     static std::size_t
     messageSize(::google::protobuf::Message const& message);
@@ -155,6 +166,9 @@ private:
     std::size_t category_;
     std::once_flag onceFlag_;
     std::optional<PublicKey> validatorKey_;
+
+    // Whether the payload was too large to frame, so buffer_ was left empty.
+    bool oversized_{};
 
     /**
      * Set the payload header
