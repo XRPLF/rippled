@@ -2871,6 +2871,42 @@ private:
     }
 
     void
+    testLiquidateByBrokerOwner()
+    {
+        testcase("LoanPay liquidate: by the broker owner, its own fee payee");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        LoanTerms const loanTerms{
+            .interestRate = TenthBips32{10'000},
+            .lateInterestRate = TenthBips32{10'000},
+            .latePaymentFee = Number{1}};
+        auto const sl = createSecuredLoan(
+            env, fx, XRP(1'000).value(), 20, {.managementFeeRate = 1'000}, loanTerms);
+        auto const loan = env.le(sl.loan);
+        if (!BEAST_EXPECT(loan))
+            return;
+        closeAt(env, loan->at(sfNextPaymentDueDate) + loan->at(sfGracePeriod) + 100);
+        setOraclePrice(env, fx, "XRP", 20);
+        auto const lenderUsd = env.balance(fx.lender, usd).value();
+        auto const lenderXrp = env.balance(fx.lender).value();
+
+        // The fee goes to the liquidator itself, so it pays the Vault's credit alone and is paid
+        // collateral for that.
+        auto const fee = liquidate(env, fx.lender, sl.loan, usd(1'000).value());
+
+        if (auto const after = env.le(sl.loan); BEAST_EXPECT(after))
+            BEAST_EXPECT(after->at(sfPaymentRemaining) == 0);
+        Number const paid = Number{lenderUsd} - Number{env.balance(fx.lender, usd).value()};
+        BEAST_EXPECT(paid > Number{500});
+        BEAST_EXPECT(
+            env.balance(fx.lender).value() == lenderXrp - fee + seizedXrp(paid, Number{2}, 5'000));
+    }
+
+    void
     testDefaultSetOff()
     {
         testcase("LoanManage default: same-asset collateral repays the loan");
@@ -4957,6 +4993,7 @@ public:
         testLiquidateWrongAsset();
         testLiquidatorWithoutLine();
         testLiquidateByBorrower();
+        testLiquidateByBrokerOwner();
         testDefaultSetOff();
         testMptCollateralLifecycle();
         testDefaultSetOffPartial();
