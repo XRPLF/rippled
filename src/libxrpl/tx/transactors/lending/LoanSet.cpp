@@ -2,10 +2,12 @@
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Number.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ApplyView.h>
+#include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/View.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
@@ -48,6 +50,62 @@ namespace xrpl {
 // buffer constants are independent; only their sum (plus the +1 for a
 // strictly-later StartDate) is required to fit in kMinInvestmentPeriod.
 static_assert(kMinInvestmentPeriod >= LoanSet::kMinPaymentInterval + kLoanRedemptionBuffer + 1);
+
+namespace {
+
+/* Checks sfCollateralAmount against the LoanBroker's terms and the Borrower's
+ * ability to post it. A broker with sfCollateralAsset requires the field and
+ * one without refuses it; the amount must be in sfCollateralAsset, and the
+ * Borrower must be able to send that much of it, unfrozen and authorized, to
+ * the broker pseudo-account.
+ */
+TER
+checkCollateral(
+    ReadView const& view,
+    STTx const& tx,
+    SLE::ConstRef broker,
+    AccountID const& borrower,
+    beast::Journal j)
+{
+    auto const collateralAsset = broker->at(~sfCollateralAsset);
+    auto const collateral = tx[~sfCollateralAmount];
+    if (collateralAsset.has_value() != collateral.has_value())
+    {
+        JLOG(j.warn()) << "CollateralAmount is required exactly when the LoanBroker has a "
+                          "CollateralAsset.";
+        return temMALFORMED;
+    }
+    if (!collateral)
+        return tesSUCCESS;
+    if (collateral->asset() != *collateralAsset)
+    {
+        JLOG(j.warn()) << "CollateralAmount is not in the LoanBroker's CollateralAsset.";
+        return tecWRONG_ASSET;
+    }
+
+    auto const brokerPseudo = broker->at(sfAccount);
+    if (auto const ter = canTransfer(view, *collateralAsset, borrower, brokerPseudo))
+        return ter;
+    if (auto const ter = checkDepositFreeze(view, borrower, brokerPseudo, *collateralAsset))
+        return ter;
+    if (auto const ter = requireAuth(view, *collateralAsset, borrower, AuthType::StrongAuth))
+        return ter;
+    if (accountHolds(
+            view,
+            borrower,
+            *collateralAsset,
+            FreezeHandling::ZeroIfFrozen,
+            AuthHandling::ZeroIfUnauthorized,
+            j,
+            SpendableHandling::FullBalance) < *collateral)
+    {
+        JLOG(j.warn()) << "Borrower does not hold the CollateralAmount.";
+        return tecINSUFFICIENT_FUNDS;
+    }
+    return tesSUCCESS;
+}
+
+}  // namespace
 
 bool
 LoanSet::checkExtraFeatures(PreflightContext const& ctx)
@@ -156,6 +214,9 @@ LoanSet::preflight(PreflightContext const& ctx)
 
     if (auto const brokerID = ctx.tx[~sfLoanBrokerID]; brokerID && *brokerID == beast::kZero)
         return temINVALID;
+
+    if (auto const collateral = tx[~sfCollateralAmount]; collateral && *collateral <= beast::kZero)
+        return temBAD_AMOUNT;
 
     return tesSUCCESS;
 }
@@ -316,6 +377,9 @@ LoanSet::preclaim(PreclaimContext const& ctx)
         JLOG(ctx.j.warn()) << "Borrower does not exist.";
         return terNO_ACCOUNT;
     }
+
+    if (auto const ter = checkCollateral(ctx.view, tx, brokerSle, borrower, ctx.j))
+        return ter;
 
     auto const vault = ctx.view.read(keylet::vault(brokerSle->at(sfVaultID)));
     if (!vault)
@@ -639,10 +703,14 @@ LoanSet::doApply()
 
     increaseOwnerCount(view, borrowerSle, {}, 1, j_);
 
+    auto const collateral = tx[~sfCollateralAmount];
     {
         auto const balance =
             accountID_ == borrower ? preFeeBalance_ : borrowerSle->at(sfBalance).value().xrp();
-        if (balance < accountReserve(view, borrowerSle, j_))
+        // XRP collateral leaves the Borrower's balance, which must still meet the reserve.
+        auto const collateralXrp =
+            collateral && collateral->native() ? collateral->xrp() : XRPAmount{0};
+        if (balance < accountReserve(view, borrowerSle, j_) + collateralXrp)
             return tecINSUFFICIENT_RESERVE;
     }
 
@@ -749,6 +817,26 @@ LoanSet::doApply()
     loan->at(sfPreviousPaymentDueDate) = 0;
     loan->at(sfNextPaymentDueDate) = startDate + paymentInterval;
     loan->at(sfPaymentRemaining) = paymentTotal;
+
+    // Collateral must keep LTV(priceLow) after disbursement within sfLTVInitial.
+    if (collateral)
+    {
+        auto const price = collateralPrice(view, brokerSle, vaultAsset);
+        if (!price)
+            return price.error();
+        Number const debt = loanCollateralDebt(view, loan, brokerSle, vaultAsset);
+        TenthBips32 const ltvInitial{brokerSle->at(sfLTVInitial)};
+        if (loanLTV(debt, *collateral, price->low) > tenthBipsOfValue(Number{1}, ltvInitial))
+        {
+            JLOG(j_.warn()) << "Collateral leaves the loan above its initial loan-to-value.";
+            return tecINSUFFICIENT_COLLATERAL;
+        }
+        if (auto const ter = accountSend(
+                view, borrower, brokerPseudo, *collateral, j_, {}, WaiveTransferFee::Yes))
+            return ter;
+        loan->at(sfCollateralAmount) = *collateral;
+    }
+
     view.insert(loan);
 
     // Update the balances in the vault

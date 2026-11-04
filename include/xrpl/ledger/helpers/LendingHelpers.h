@@ -760,9 +760,9 @@ loanMakePayment(
     beast::Journal j);
 
 /**
- * The price of one unit of a LoanBroker's sfCollateralAsset in its Vault's
- * asset: the lower and upper middle of the fresh Oracle quotes, equal when
- * the number of quotes is odd.
+ * The price of a LoanBroker's sfCollateralAsset in its Vault's asset, per
+ * Number unit of each (a drop for XRP): the lower and upper middle of the
+ * fresh Oracle quotes, equal when the number of quotes is odd.
  */
 struct CollateralPrice
 {

@@ -2,6 +2,7 @@
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Number.h>
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/ledger/ReadView.h>
@@ -21,6 +22,7 @@
 #include <xrpl/protocol/XRPAmount.h>
 
 #include <algorithm>
+#include <cstddef>
 
 namespace xrpl {
 
@@ -71,7 +73,11 @@ ValidLoanBroker::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef a
 }
 
 bool
-ValidLoanBroker::goodZeroDirectory(ReadView const& view, SLE::ConstRef dir, beast::Journal const& j)
+ValidLoanBroker::goodZeroDirectory(
+    ReadView const& view,
+    SLE::ConstRef dir,
+    std::size_t maxHoldings,
+    beast::Journal const& j)
 {
     auto const next = dir->at(~sfIndexNext);
     auto const prev = dir->at(~sfIndexPrevious);
@@ -82,15 +88,13 @@ ValidLoanBroker::goodZeroDirectory(ReadView const& view, SLE::ConstRef dir, beas
         return false;
     }
     auto const indexes = dir->getFieldV256(sfIndexes);
-    if (indexes.size() > 1)
+    if (indexes.size() > maxHoldings)
     {
         JLOG(j.fatal()) << "Invariant failed: Loan Broker with zero "
                            "OwnerCount has multiple indexes in the Directory root";
         return false;
     }
-    if (indexes.size() == 1)
-    {
-        auto const index = indexes.value().front();
+    return std::ranges::all_of(indexes.value(), [&](uint256 const& index) {
         auto const sle = view.read(keylet::unchecked(index));
         if (!sle)
         {
@@ -103,9 +107,8 @@ ValidLoanBroker::goodZeroDirectory(ReadView const& view, SLE::ConstRef dir, beas
                                "OwnerCount has an unexpected entry in the directory";
             return false;
         }
-    }
-
-    return true;
+        return true;
+    });
 }
 
 bool
@@ -244,13 +247,22 @@ ValidLoanBroker::finalize(
 
         // If `LoanBroker.OwnerCount = 0` the `DirectoryNode` will have at most
         // one node (the root), which will only hold entries for `RippleState`
-        // or `MPToken` objects.
+        // or `MPToken` objects: the vault asset's and, for collateral in another
+        // asset, the collateral's.
         if (after->at(sfOwnerCount) == 0)
         {
             auto const dir = view.read(keylet::ownerDir(after->at(sfAccount)));
             if (dir)
             {
-                if (!goodZeroDirectory(view, dir, j))
+                std::size_t const maxHoldings = [&] {
+                    auto const collateralAsset = after->at(~sfCollateralAsset);
+                    if (!collateralAsset)
+                        return std::size_t{1};
+                    auto const vault = view.read(keylet::vault(after->at(sfVaultID)));
+                    return vault && vault->at(sfAsset) == *collateralAsset ? std::size_t{1}
+                                                                           : std::size_t{2};
+                }();
+                if (!goodZeroDirectory(view, dir, maxHoldings, j))
                 {
                     return false;
                 }
@@ -286,7 +298,9 @@ ValidLoanBroker::finalize(
             FreezeHandling::IgnoreFreeze,
             AuthHandling::IgnoreAuth,
             j);
-        if (after->at(sfCoverAvailable) < pseudoBalance)
+        // Collateral in the vault asset adds to the pseudo-account balance beyond the cover.
+        bool const holdsVaultAssetCollateral = after->at(~sfCollateralAsset) == Asset{vaultAsset};
+        if (after->at(sfCoverAvailable) < pseudoBalance && !holdsVaultAssetCollateral)
         {
             JLOG(j.fatal()) << "Invariant failed: Loan Broker cover available "
                                "is less than pseudo-account asset balance";

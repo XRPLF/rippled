@@ -29,6 +29,7 @@
 #include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/Units.h>
+#include <xrpl/protocol/XRPAmount.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -2505,7 +2506,9 @@ loanMakePayment(
  * OracleSet omitted the pair gives no quote. The sorted quotes yield the lower
  * and upper middle; fewer than a majority of the listed Oracles is
  * tecSTALE_PRICE. Oracle pairs name currencies only, so an MPT on either side
- * of a priced pair is an internal error.
+ * of a priced pair is an internal error. An Oracle quotes whole units, while an
+ * XRP amount reads as a Number of drops, so the quote is divided by
+ * kDropsPerXrp for XRP collateral and multiplied by it for an XRP vault.
  */
 std::expected<CollateralPrice, TER>
 collateralPrice(ReadView const& view, SLE::ConstRef broker, Asset const& vaultAsset)
@@ -2523,6 +2526,14 @@ collateralPrice(ReadView const& view, SLE::ConstRef broker, Asset const& vaultAs
     Currency const& baseAsset = collateralAsset->get<Issue>().currency;
     Currency const& quoteAsset = vaultAsset.get<Issue>().currency;
     std::int64_t const priceMaxAge = broker->at(~sfPriceMaxAge).value_or(0);
+    Number const dropsPerXrp{kDropsPerXrp.drops()};
+    Number const unitScale = [&] {
+        if (isXRP(*collateralAsset))
+            return Number{1} / dropsPerXrp;
+        if (isXRP(vaultAsset))
+            return dropsPerXrp;
+        return Number{1};
+    }();
     std::int64_t const now =
         view.parentCloseTime().time_since_epoch().count() + kEpochOffset.count();
 
@@ -2545,7 +2556,8 @@ collateralPrice(ReadView const& view, SLE::ConstRef broker, Asset const& vaultAs
             continue;
 
         int const scale = entry->isFieldPresent(sfScale) ? entry->getFieldU8(sfScale) : 0;
-        quotes.emplace_back(STAmount{noIssue(), entry->getFieldU64(sfAssetPrice), -scale});
+        quotes.emplace_back(
+            Number{STAmount{noIssue(), entry->getFieldU64(sfAssetPrice), -scale}} * unitScale);
     }
 
     if (quotes.size() < (oracles.size() / 2) + 1)

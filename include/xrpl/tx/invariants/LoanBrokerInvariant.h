@@ -8,6 +8,7 @@
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/XRPAmount.h>
 
+#include <cstddef>
 #include <map>
 #include <vector>
 
@@ -18,7 +19,8 @@ namespace xrpl {
  *
  * 1. If `LoanBroker.OwnerCount = 0` the `DirectoryNode` will have at most one
  *    node (the root), which will only hold entries for `RippleState` or
- * `MPToken` objects.
+ *    `MPToken` objects: one for the vault asset and, when `sfCollateralAsset`
+ *    is another asset, one for the collateral.
  * 2. Under featureLendingProtocolV1_1, an `ltLOAN_BROKER` may only be deleted
  *    by a `ttLOAN_BROKER_DELETE` transaction, and only when its pre-state
  *    `OwnerCount` is zero and its pre-state `DebtTotal` rounds to zero at the
@@ -58,7 +60,11 @@ class ValidLoanBroker
     std::vector<SLE::const_pointer> mpts_;
 
     static bool
-    goodZeroDirectory(ReadView const& view, SLE::ConstRef dir, beast::Journal const& j);
+    goodZeroDirectory(
+        ReadView const& view,
+        SLE::ConstRef dir,
+        std::size_t maxHoldings,
+        beast::Journal const& j);
 
 public:
     void
