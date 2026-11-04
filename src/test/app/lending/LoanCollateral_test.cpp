@@ -13,6 +13,7 @@
 #include <test/jtx/sponsor.h>
 #include <test/jtx/ter.h>
 #include <test/jtx/trust.h>
+#include <test/jtx/vault.h>
 
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Number.h>
@@ -4038,6 +4039,99 @@ private:
         BEAST_EXPECT(env.balance(fx.liquidator, usd) == usd(1'000));
     }
 
+    // Funds the accounts of fx with 2 × 10^9 more USD for the lender and returns a new 1,000 USD
+    // Vault with an unsecured broker, at a Vault scale of 10^-12.
+    BrokerInfo
+    createSmallUsdVault(jtx::Env& env, CollateralFixture const& fx)
+    {
+        using namespace jtx;
+
+        fundAccounts(env, fx);
+        env(trust(fx.lender, fx.usd()(Number{1, 10})));
+        env(pay(fx.gw, fx.lender, fx.usd()(Number{2, 9})));
+        env.close();
+        return createVaultAndBroker(env, fx.usd(), fx.lender, {.vaultDeposit = 1'000});
+    }
+
+    // Deposits 10^9 USD of the lender into the Vault of broker, coarsening its scale to 10^-6, or
+    // withdraws it when deposit is false.
+    static void
+    moveBillion(jtx::Env& env, CollateralFixture const& fx, BrokerInfo const& broker, bool deposit)
+    {
+        using namespace jtx;
+
+        STAmount const amount = fx.usd()(Number{1, 9}).value();
+        if (deposit)
+        {
+            env(Vault::deposit({.depositor = fx.lender, .id = broker.vaultID, .amount = amount}));
+        }
+        else
+        {
+            env(Vault::withdraw({.depositor = fx.lender, .id = broker.vaultID, .amount = amount}));
+        }
+        env.close();
+    }
+
+    void
+    testLoanDeleteForgivesDebtDust()
+    {
+        testcase("LoanDelete: the last Loan leaves DebtTotal below the Vault scale");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const broker = createSmallUsdVault(env, fx);
+        auto const loanKeylet = submitCollateralLoan(
+            env,
+            fx,
+            broker.brokerKeylet(),
+            Number{100},
+            std::nullopt,
+            tesSUCCESS,
+            {.paymentTotal = 2, .interestRate = TenthBips32{10'000}});
+
+        // The first payment rounds DebtTotal at the coarse scale and the last one at the fine
+        // scale, leaving that rounding behind.
+        moveBillion(env, fx, broker, true);
+        auto const loan = env.le(loanKeylet);
+        if (!BEAST_EXPECT(loan))
+            return;
+        Number const periodic = roundToAsset(
+            usd.raw(),
+            loan->at(sfPeriodicPayment),
+            loan->at(sfLoanScale),
+            Number::RoundingMode::Upward);
+        env(loan::pay(fx.borrower, loanKeylet.key, STAmount{usd.raw(), periodic}));
+        env.close();
+        moveBillion(env, fx, broker, false);
+        auto const lastLoan = env.le(loanKeylet);
+        if (!BEAST_EXPECT(lastLoan))
+            return;
+        env(loan::pay(
+            fx.borrower,
+            loanKeylet.key,
+            STAmount{usd.raw(), Number{lastLoan->at(sfTotalValueOutstanding)}}));
+        env.close();
+        moveBillion(env, fx, broker, true);
+
+        auto const brokerBefore = env.le(broker.brokerKeylet());
+        if (!BEAST_EXPECT(brokerBefore))
+            return;
+        Number const dust = brokerBefore->at(sfDebtTotal);
+        BEAST_EXPECT(dust > beast::kZero && dust < Number(1, -6));
+
+        env(loan::del(fx.borrower, loanKeylet.key));
+        env.close();
+        BEAST_EXPECT(!env.le(loanKeylet));
+        auto const brokerAfter = env.le(broker.brokerKeylet());
+        if (!BEAST_EXPECT(brokerAfter))
+            return;
+        BEAST_EXPECT(brokerAfter->at(sfOwnerCount) == 0);
+        BEAST_EXPECT(Number{brokerAfter->at(sfDebtTotal)} == beast::kZero);
+    }
+
 public:
     void
     run() override
@@ -4138,6 +4232,7 @@ public:
         testLoanPayVaultPseudoDeepFrozen();
         testLoanSetMalformed();
         testLiquidateBelowLoanScale();
+        testLoanDeleteForgivesDebtDust();
     }
 };
 
