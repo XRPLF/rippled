@@ -80,27 +80,23 @@ ValidLoanBroker::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef a
 {
     // Balance changes, and the collateral changes of each broker's secured Loans, for the
     // collateral checks of finalize. An erased entry holds nothing after.
-    if (SLE::const_pointer const entry = before ? before : after)
+    auto const was = before ? entryBalance(*before) : std::nullopt;
+    auto const is = isDelete ? std::nullopt : entryBalance(*after);
+    if (was || is)
     {
-        auto const was = before ? entryBalance(*before) : std::nullopt;
-        auto const is = after && !isDelete ? entryBalance(*after) : std::nullopt;
-        if (was || is)
-        {
-            auto& balance = balanceDeltas_[entry->key()];
-            balance.delta = (is ? is->value : Number{}) - (was ? was->value : Number{});
-            balance.exponent =
-                std::max(was ? was->exponent : is->exponent, is ? is->exponent : was->exponent);
-        }
-        if (entry->getType() == ltLOAN &&
-            ((before && before->isFieldPresent(sfCollateralAmount)) ||
-             (after && after->isFieldPresent(sfCollateralAmount))))
-        {
-            uint256 const brokerID = entry->at(sfLoanBrokerID);
-            collateralDeltas_[brokerID] +=
-                (after && !isDelete ? loanCollateral(*after) : Number{}) -
-                (before ? loanCollateral(*before) : Number{});
-            brokers_.emplace(brokerID, BrokerInfo{});
-        }
+        auto& balance = balanceDeltas_[after->key()];
+        balance.delta = (is ? is->value : Number{}) - (was ? was->value : Number{});
+        balance.exponent =
+            std::max(was ? was->exponent : is->exponent, is ? is->exponent : was->exponent);
+    }
+    if (after->getType() == ltLOAN &&
+        ((before && before->isFieldPresent(sfCollateralAmount)) ||
+         after->isFieldPresent(sfCollateralAmount)))
+    {
+        uint256 const brokerID = after->at(sfLoanBrokerID);
+        collateralDeltas_[brokerID] += (isDelete ? Number{} : loanCollateral(*after)) -
+            (before ? loanCollateral(*before) : Number{});
+        brokers_.emplace(brokerID, BrokerInfo{});
     }
 
     // Track LoanBroker deletions so finalize() can enforce:
@@ -109,8 +105,8 @@ ValidLoanBroker::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef a
     //   (c) DebtTotal and OwnerCount were zero before deletion
     // `before` is the pre-transaction state, which is what
     // LoanBrokerDelete::preclaim reads. Erased trust lines and MPTokens need no
-    // special handling here: the `if (after)` branch below already records them.
-    if (isDelete && before && before->getType() == ltLOAN_BROKER)
+    // special handling here: the branches below already record them.
+    if (isDelete && after->getType() == ltLOAN_BROKER)
     {
         if (deletedBroker_)
         {
@@ -121,28 +117,25 @@ ValidLoanBroker::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef a
             deletedBroker_ = before;
         }
     }
-    if (after)
+    if (after->getType() == ltLOAN_BROKER)
     {
-        if (after->getType() == ltLOAN_BROKER)
-        {
-            auto& broker = brokers_[after->key()];
-            broker.brokerBefore = before;
-            broker.brokerAfter = after;
-        }
-        else if (after->getType() == ltACCOUNT_ROOT && after->isFieldPresent(sfLoanBrokerID))
-        {
-            auto const& loanBrokerID = after->at(sfLoanBrokerID);
-            // create an entry if one doesn't already exist
-            brokers_.emplace(loanBrokerID, BrokerInfo{});
-        }
-        else if (after->getType() == ltRIPPLE_STATE)
-        {
-            lines_.emplace_back(after);
-        }
-        else if (after->getType() == ltMPTOKEN)
-        {
-            mpts_.emplace_back(after);
-        }
+        auto& broker = brokers_[after->key()];
+        broker.brokerBefore = before;
+        broker.brokerAfter = after;
+    }
+    else if (after->getType() == ltACCOUNT_ROOT && after->isFieldPresent(sfLoanBrokerID))
+    {
+        auto const& loanBrokerID = after->at(sfLoanBrokerID);
+        // create an entry if one doesn't already exist
+        brokers_.emplace(loanBrokerID, BrokerInfo{});
+    }
+    else if (after->getType() == ltRIPPLE_STATE)
+    {
+        lines_.emplace_back(after);
+    }
+    else if (after->getType() == ltMPTOKEN)
+    {
+        mpts_.emplace_back(after);
     }
 }
 
@@ -188,25 +181,29 @@ ValidLoanBroker::goodZeroDirectory(
 std::optional<ValidLoanBroker::BalanceDelta>
 ValidLoanBroker::holdingDelta(AccountID const& account, Asset const& asset) const
 {
-    auto const lookup = [&](uint256 const& key) -> std::optional<BalanceDelta> {
-        auto const it = balanceDeltas_.find(key);
-        if (it == balanceDeltas_.end())
-            return std::nullopt;
-        return it->second;
-    };
-    return asset.visit(
-        [&](Issue const& issue) -> std::optional<BalanceDelta> {
-            if (isXRP(issue))
-                return lookup(keylet::account(account).key);
-            auto delta = lookup(keylet::trustLine(account, issue).key);
-            // A RippleState balance is the low account's; the high account holds its negation.
-            if (delta && account > issue.getIssuer())
-                delta->delta = -delta->delta;
-            return delta;
-        },
-        [&](MPTIssue const& issue) -> std::optional<BalanceDelta> {
-            return lookup(keylet::mptoken(issue.getMptID(), account).key);
-        });
+    uint256 key;
+    bool negate = false;
+    if (asset.holds<MPTIssue>())
+    {
+        key = keylet::mptoken(asset.get<MPTIssue>().getMptID(), account).key;
+    }
+    else if (asset.native())
+    {
+        key = keylet::account(account).key;
+    }
+    else
+    {
+        key = keylet::trustLine(account, asset.get<Issue>()).key;
+        // A RippleState balance is the low account's; the high account holds its negation.
+        negate = account > asset.getIssuer();
+    }
+    auto const it = balanceDeltas_.find(key);
+    if (it == balanceDeltas_.end())
+        return std::nullopt;
+    BalanceDelta delta = it->second;
+    if (negate)
+        delta.delta = -delta.delta;
+    return delta;
 }
 
 /* The liquidator's collateral and vault-asset changes, with an XRP fee it paid added back, are
@@ -235,11 +232,9 @@ ValidLoanBroker::finalizeLiquidation(
 
     AccountID const liquidator = tx[sfAccount];
     FeePayer const feePayer = Transactor::getFeePayer(view, tx);
+    // The fee leaves the liquidator only when it pays it; a sponsor is never sfAccount.
     auto const feeIn = [&](Asset const& asset) {
-        return asset.native() && feePayer.type != FeePayerType::SponsorPreFunded &&
-                feePayer.id == liquidator
-            ? Number{fee.drops()}
-            : Number{};
+        return asset.native() && feePayer.id == liquidator ? Number{fee.drops()} : Number{};
     };
     Number const received =
         holdingDelta(liquidator, *collateralAsset).value_or(BalanceDelta{}).delta +
@@ -262,12 +257,13 @@ ValidLoanBroker::finalizeLiquidation(
     Number const unity{kTenthBipsPerUnity.value()};
     Number const bound =
         paid * (unity + broker->at(~sfLiquidationBonus).value_or(0)) / unity / price->high;
-    bool const withinBound = [&] {
-        if (!isRepresentable(*collateralAsset, bound))
-            return bound > beast::kZero;
+    // A positive bound too large for the collateral asset exceeds anything received.
+    bool withinBound = bound > beast::kZero;
+    if (isRepresentable(*collateralAsset, bound))
+    {
         NumberRoundModeGuard const mg(Number::RoundingMode::Upward);
-        return received <= Number{STAmount{*collateralAsset, bound}};
-    }();
+        withinBound = received <= Number{STAmount{*collateralAsset, bound}};
+    }
     if (!withinBound)
     {
         JLOG(j.fatal()) << "Invariant failed: liquidation seized more collateral than its "
@@ -388,6 +384,14 @@ ValidLoanBroker::finalize(
         }
 
         auto const& before = broker.brokerBefore;
+        auto const vault = view.read(keylet::vault(after->at(sfVaultID)));
+        if (!vault)
+        {
+            JLOG(j.fatal()) << "Invariant failed: Loan Broker vault ID is invalid";
+            return false;
+        }
+        auto const& vaultAsset = vault->at(sfAsset);
+        auto const collateralAsset = after->at(~sfCollateralAsset);
 
         if (view.rules().enabled(featureLendingProtocolV1_2))
         {
@@ -420,14 +424,8 @@ ValidLoanBroker::finalize(
             auto const dir = view.read(keylet::ownerDir(after->at(sfAccount)));
             if (dir)
             {
-                std::size_t const maxHoldings = [&] {
-                    auto const collateralAsset = after->at(~sfCollateralAsset);
-                    if (!collateralAsset)
-                        return std::size_t{1};
-                    auto const vault = view.read(keylet::vault(after->at(sfVaultID)));
-                    return vault && vault->at(sfAsset) == *collateralAsset ? std::size_t{1}
-                                                                           : std::size_t{2};
-                }();
+                std::size_t const maxHoldings =
+                    collateralAsset && *collateralAsset != Asset{vaultAsset} ? 2 : 1;
                 if (!goodZeroDirectory(view, dir, maxHoldings, j))
                 {
                     return false;
@@ -450,13 +448,6 @@ ValidLoanBroker::finalize(
             JLOG(j.fatal()) << "Invariant failed: Loan Broker cover available is negative";
             return false;
         }
-        auto const vault = view.read(keylet::vault(after->at(sfVaultID)));
-        if (!vault)
-        {
-            JLOG(j.fatal()) << "Invariant failed: Loan Broker vault ID is invalid";
-            return false;
-        }
-        auto const& vaultAsset = vault->at(sfAsset);
         auto const pseudoBalance = accountHolds(
             view,
             after->at(sfAccount),
@@ -466,7 +457,6 @@ ValidLoanBroker::finalize(
             j);
         // The pseudo-account's collateral balance moves with its Loans' collateral and, for
         // collateral in the vault asset, the cover. A deleted broker's cover is not zeroed.
-        auto const collateralAsset = after->at(~sfCollateralAsset);
         if (collateralAsset && tx.getTxnType() != ttLOAN_BROKER_DELETE)
         {
             auto const held = holdingDelta(after->at(sfAccount), *collateralAsset);
