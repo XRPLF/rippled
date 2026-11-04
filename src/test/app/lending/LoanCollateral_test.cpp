@@ -1026,6 +1026,52 @@ private:
         BEAST_EXPECT(!env.le(loan));
     }
 
+    void
+    testLoanSetXrpCollateralReserve()
+    {
+        testcase("LoanSet: XRP collateral counts towards the reserve");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const vaultID = createCollateralVault(env, fx, fx.usd()).vaultID;
+        auto const oracles = createOracles(env, fx.oracleOwner, "XRP", "USD", {20, 20, 20});
+        auto const broker = submitCollateralBroker(
+            env,
+            fx.lender,
+            vaultID,
+            {.collateralAsset = Asset{xrpIssue()}, .oracles = oracles, .priceMaxAge = 300});
+        auto const principal = fx.usd()(500).value();
+        STAmount const fee{env.current()->fees().base * 2};
+
+        // Returns the Borrower's XRP balance less the reserve of its owner count plus extraOwners.
+        auto const aboveReserve = [&](std::uint32_t extraOwners) {
+            auto const borrowerSle = env.le(fx.borrower);
+            if (!BEAST_EXPECT(borrowerSle))
+                return STAmount{};
+            auto const reserve = env.current()->fees().accountReserve(
+                borrowerSle->at(sfOwnerCount) + extraOwners, 1);
+            return env.balance(fx.borrower).value() - STAmount{reserve};
+        };
+
+        testcase("LoanSet XRP reserve: collateral leaves no reserve for the Loan");
+        auto const balanceBefore = env.balance(fx.borrower).value();
+        auto const refused = submitCollateralLoan(
+            env, fx, broker, principal, aboveReserve(0), tecINSUFFICIENT_RESERVE);
+        BEAST_EXPECT(!env.le(refused));
+        BEAST_EXPECT(env.balance(fx.borrower).value() == balanceBefore - fee);
+
+        testcase("LoanSet XRP reserve: collateral leaves the reserve with the Loan");
+        auto const collateral = aboveReserve(1);
+        auto const pseudo = brokerPseudo(env, broker);
+        auto const pseudoBefore = env.balance(pseudo).value();
+        auto const accepted = submitCollateralLoan(env, fx, broker, principal, collateral);
+        if (auto const loan = env.le(accepted); BEAST_EXPECT(loan))
+            BEAST_EXPECT(loan->at(~sfCollateralAmount) == collateral);
+        BEAST_EXPECT(env.balance(pseudo).value() == pseudoBefore + collateral);
+    }
+
 public:
     void
     run() override
@@ -1043,6 +1089,7 @@ public:
         testLoanSetUnsecuredBroker();
         testLoanSetMissingCollateral();
         testLoanSetWrongCollateralAsset();
+        testLoanSetXrpCollateralReserve();
     }
 };
 
