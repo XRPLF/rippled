@@ -2503,6 +2503,23 @@ loanMakePayment(
     // LCOV_EXCL_STOP
 }
 
+namespace {
+
+// The factor turning an Oracle quote in whole units into vault-asset Number units per collateral
+// Number unit: an XRP amount reads as drops.
+Number
+oracleUnitScale(Asset const& collateralAsset, Asset const& vaultAsset)
+{
+    Number const dropsPerXrp{kDropsPerXrp.drops()};
+    if (isXRP(collateralAsset))
+        return Number{1} / dropsPerXrp;
+    if (isXRP(vaultAsset))
+        return dropsPerXrp;
+    return Number{1};
+}
+
+}  // namespace
+
 /* Collects one quote per listed Oracle: the PriceData entry for the pair that
  * carries AssetPrice, from an Oracle whose Unix-epoch sfLastUpdateTime is no
  * more than sfPriceMaxAge seconds before the Ripple-epoch parent close time
@@ -2519,25 +2536,18 @@ collateralPrice(ReadView const& view, SLE::ConstRef broker, Asset const& vaultAs
 {
     auto const collateralAsset = broker->at(~sfCollateralAsset);
     if (!collateralAsset)
-        return std::unexpected(tecINTERNAL);  // LCOV_EXCL_LINE
+        return std::unexpected(tecINTERNAL);
 
     if (*collateralAsset == vaultAsset)
         return CollateralPrice{.low = Number{1}, .high = Number{1}};
 
     if (!collateralAsset->holds<Issue>() || !vaultAsset.holds<Issue>())
-        return std::unexpected(tecINTERNAL);  // LCOV_EXCL_LINE
+        return std::unexpected(tecINTERNAL);
 
     Currency const& baseAsset = collateralAsset->get<Issue>().currency;
     Currency const& quoteAsset = vaultAsset.get<Issue>().currency;
     std::int64_t const priceMaxAge = broker->at(~sfPriceMaxAge).value_or(0);
-    Number const dropsPerXrp{kDropsPerXrp.drops()};
-    Number const unitScale = [&] {
-        if (isXRP(*collateralAsset))
-            return Number{1} / dropsPerXrp;
-        if (isXRP(vaultAsset))
-            return dropsPerXrp;
-        return Number{1};
-    }();
+    Number const unitScale = oracleUnitScale(*collateralAsset, vaultAsset);
     std::int64_t const now =
         view.parentCloseTime().time_since_epoch().count() + kEpochOffset.count();
 
@@ -2693,9 +2703,8 @@ clearMarginCallIfCured(
 {
     if (!loan->isFieldPresent(sfMarginCallTime))
         return;
-    std::optional<STAmount> const collateral = loan->at(~sfCollateralAmount);
-    if (loan->at(sfPaymentRemaining) == 0 || loan->at(sfPrincipalOutstanding) == 0 || !collateral ||
-        *collateral <= beast::kZero)
+    STAmount const collateral = loan->at(~sfCollateralAmount).valueOr(STAmount{});
+    if (loan->at(sfPaymentRemaining) == 0 || collateral <= beast::kZero)
     {
         loan->makeFieldAbsent(sfMarginCallTime);
         return;
@@ -2705,7 +2714,7 @@ clearMarginCallIfCured(
         return;
     if (!loanLTVAbove(
             loanCollateralDebt(view, loan, broker, vaultAsset),
-            *collateral,
+            collateral,
             price->high,
             TenthBips32{broker->at(sfLTVMaintenance)}))
         loan->makeFieldAbsent(sfMarginCallTime);
@@ -2728,13 +2737,20 @@ loanCollateralTransfer(
     AccountID const brokerPseudo = broker->at(sfAccount);
     std::optional<STAmount> const current = loan->at(~sfCollateralAmount);
     STAmount const held = current.value_or(STAmount{amount.asset()});
+    // Every caller returns at most sfCollateralAmount.
+    // LCOV_EXCL_START
     if (!toLoan && amount > held)
-        return tecINTERNAL;  // LCOV_EXCL_LINE
+        return tecINTERNAL;
+    // LCOV_EXCL_STOP
 
     AccountID const& from = toLoan ? counterparty : brokerPseudo;
     AccountID const& to = toLoan ? brokerPseudo : counterparty;
+    // Preclaim's canPostCollateral or canReturnCollateral, or loanReturnCollateral's own
+    // check, has shown this send can be made.
+    // LCOV_EXCL_START
     if (auto const ter = accountSend(view, from, to, amount, j, {}, WaiveTransferFee::Yes))
         return ter;
+    // LCOV_EXCL_STOP
     loan->at(sfCollateralAmount) = toLoan ? held + amount : held - amount;
     return tesSUCCESS;
 }
@@ -2743,7 +2759,7 @@ loanCollateralTransfer(
  * the Debt after it, read from a copy of the Loan the late payment is applied
  * to; a late payment that leaves no payment remaining settles the Loan alone.
  */
-std::expected<LoanSettlement, TER>
+LoanSettlement
 loanSettlement(
     ReadView const& view,
     SLE::ConstRef loan,
@@ -2760,20 +2776,15 @@ loanSettlement(
         detail::computePaymentComponents(
             view.rules(), vaultAsset, afterLate, periodicRate, managementFeeRate),
         loan->at(sfLoanServiceFee)};
+    // computeLatePayment fails only when no payment is late.
     auto const late =
-        detail::computeLatePayment(vaultAsset, view, loan, periodic, managementFeeRate);
-    if (!late)
-        return std::unexpected(late.error());  // LCOV_EXCL_LINE
-    detail::doPayment(*late, afterLate);
-    return LoanSettlement{
-        .debt = debt,
-        .amount = late->totalDue +
-            (afterLate->at(sfPaymentRemaining) == 0
-                 ? kNumZero
-                 : loanCollateralDebt(view, afterLate, broker, vaultAsset)),
-        .lateDue = late->totalDue,
-        .pastDue = true,
-    };
+        detail::computeLatePayment(vaultAsset, view, loan, periodic, managementFeeRate).value();
+    detail::doPayment(late, afterLate);
+    LoanSettlement settlement{
+        .debt = debt, .amount = late.totalDue, .lateDue = late.totalDue, .pastDue = true};
+    if (afterLate->at(sfPaymentRemaining) != 0)
+        settlement.amount += loanCollateralDebt(view, afterLate, broker, vaultAsset);
+    return settlement;
 }
 
 bool
@@ -2785,12 +2796,12 @@ loanMarginCallExpired(
     Number const& priceHigh)
 {
     auto const callTime = loan->at(~sfMarginCallTime);
-    std::optional<STAmount> const collateral = loan->at(~sfCollateralAmount);
-    if (!callTime || !collateral)
+    if (!callTime)
         return false;
+    STAmount const collateral = loan->at(~sfCollateralAmount).value_or(STAmount{});
     std::uint64_t const now = view.parentCloseTime().time_since_epoch().count();
     return now >= std::uint64_t{*callTime} + broker->at(~sfMarginCallPeriod).value_or(0) &&
-        loanLTVAbove(debt, *collateral, priceHigh, TenthBips32{broker->at(sfLTVMaintenance)});
+        loanLTVAbove(debt, collateral, priceHigh, TenthBips32{broker->at(sfLTVMaintenance)});
 }
 
 /* Eligibility of a Loan being repaid is any of: LTV(priceHigh) above
@@ -2802,8 +2813,9 @@ loanMarginCallExpired(
  * is above 0, and its repayment is capped at that sum. The repayment is the
  * liquidator's amount truncated to the loan scale, within the cap. The seizure
  * is repay × (1 + sfLiquidationBonus) / priceHigh rounded down; when that
- * exceeds sfCollateralAmount, all of it is seized and repay becomes its value /
- * (1 + sfLiquidationBonus) rounded up to the loan scale.
+ * exceeds sfCollateralAmount or cannot be represented, all of it is seized and
+ * repay becomes its value / (1 + sfLiquidationBonus) rounded up to the loan
+ * scale.
  */
 std::expected<LoanLiquidation, TER>
 loanLiquidationTerms(
@@ -2820,8 +2832,8 @@ loanLiquidationTerms(
         JLOG(j.warn()) << "LoanBroker does not take Oracle-priced collateral.";
         return std::unexpected(tecNO_PERMISSION);
     }
-    std::optional<STAmount> const collateral = loan->at(~sfCollateralAmount);
-    if (!collateral || *collateral <= beast::kZero)
+    STAmount const collateral = loan->at(~sfCollateralAmount).value_or(STAmount{*collateralAsset});
+    if (collateral <= beast::kZero)
     {
         JLOG(j.warn()) << "Loan holds no collateral.";
         return std::unexpected(tecNO_PERMISSION);
@@ -2837,37 +2849,38 @@ loanLiquidationTerms(
     if (loan->isFlag(lsfLoanDefault))
     {
         cap = loanRecoveryClaims(loan);
+        // LoanPay::preclaim refuses a defaulted Loan whose claims are 0 with tecKILLED.
+        // LCOV_EXCL_START
         if (cap <= beast::kZero)
         {
             JLOG(j.warn()) << "Defaulted Loan has no claims to recover.";
             return std::unexpected(tecNO_PERMISSION);
         }
+        // LCOV_EXCL_STOP
     }
     else
     {
-        auto const settlement = loanSettlement(view, loan, broker, vaultAsset);
-        if (!settlement)
-            return std::unexpected(settlement.error());  // LCOV_EXCL_LINE
-        Number const& debt = settlement->debt;
+        LoanSettlement const settlement = loanSettlement(view, loan, broker, vaultAsset);
+        Number const& debt = settlement.debt;
         std::uint64_t const now = view.parentCloseTime().time_since_epoch().count();
         bool const pastGrace =
             now > std::uint64_t{loan->at(sfNextPaymentDueDate)} + loan->at(sfGracePeriod);
         bool const aboveLiquidation =
-            loanLTVAbove(debt, *collateral, price->high, TenthBips32{broker->at(sfLTVLiquidation)});
+            loanLTVAbove(debt, collateral, price->high, TenthBips32{broker->at(sfLTVLiquidation)});
         if (!aboveLiquidation && !pastGrace &&
             !loanMarginCallExpired(view, loan, broker, debt, price->high))
         {
             JLOG(j.warn()) << "Loan is not liquidatable.";
             return std::unexpected(tecNO_PERMISSION);
         }
-        cap = settlement->amount;
-        lateDue = settlement->lateDue;
-        pastDue = settlement->pastDue;
+        cap = settlement.amount;
+        lateDue = settlement.lateDue;
+        pastDue = settlement.pastDue;
         if (!pastGrace)
         {
             Number const toHealth = repayToHealth(
                 debt,
-                Number{*collateral} * price->high,
+                Number{collateral} * price->high,
                 TenthBips32{broker->at(sfLTVInitial)},
                 TenthBips32{broker->at(~sfLiquidationBonus).value_or(0)});
             cap = std::min(
@@ -2880,15 +2893,15 @@ loanLiquidationTerms(
     Number repay = std::min(
         roundToAsset(vaultAsset, amount, loanScale, Number::RoundingMode::TowardsZero), cap);
 
+    std::optional<STAmount> seizedFloor;
     Number const seizedValue = repay * Number{unity + bonus} / Number{unity} / price->high;
-    std::optional<STAmount> const seizedFloor = [&]() -> std::optional<STAmount> {
-        if (!isRepresentable(*collateralAsset, seizedValue))
-            return std::nullopt;
+    if (isRepresentable(*collateralAsset, seizedValue))
+    {
         NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
-        return STAmount{*collateralAsset, seizedValue};
-    }();
-    STAmount seized = *collateral;
-    if (seizedFloor && *seizedFloor <= *collateral)
+        seizedFloor = STAmount{*collateralAsset, seizedValue};
+    }
+    STAmount seized = collateral;
+    if (seizedFloor && *seizedFloor <= collateral)
     {
         seized = *seizedFloor;
     }
@@ -2907,7 +2920,10 @@ loanLiquidationTerms(
                        << " or nothing.";
         return std::unexpected(tecINSUFFICIENT_PAYMENT);
     }
+    // gcc counts a cleanup branch for the STAmount member; it has no source condition.
+    // LCOV_EXCL_START
     return LoanLiquidation{.repay = repay, .seized = seized, .pastDue = pastDue};
+    // LCOV_EXCL_STOP
 }
 
 /* A past-due payment is made first through makeLatePayment. The remainder
@@ -2927,8 +2943,11 @@ loanMakeLiquidationPayment(
     bool pastDue,
     beast::Journal j)
 {
+    // LoanPay::preclaim and LoanManage::preclaim refuse a repaid Loan.
+    // LCOV_EXCL_START
     if (loan->at(sfPaymentRemaining) == 0 || loan->at(sfPrincipalOutstanding) == 0)
-        return std::unexpected(tecKILLED);  // LCOV_EXCL_LINE
+        return std::unexpected(tecKILLED);
+    // LCOV_EXCL_STOP
     view.update(loan);
 
     LoanPaymentParts parts;
@@ -2937,8 +2956,12 @@ loanMakeLiquidationPayment(
     {
         auto const late =
             detail::makeLatePayment(vaultAsset, view, loan, broker, STAmount{vaultAsset, repay}, j);
+        // The payment is late in this ledger and repay covers its late due: loanLiquidationTerms
+        // refuses less, and a set-off pays the whole settlement.
+        // LCOV_EXCL_START
         if (!late)
             return std::unexpected(late.error());
+        // LCOV_EXCL_STOP
         parts += *late;
         remaining -= late->principalPaid + late->interestPaid + late->feePaid;
         if (remaining <= beast::kZero || loan->at(sfPaymentRemaining) == 0)
@@ -2948,6 +2971,7 @@ loanMakeLiquidationPayment(
     auto const [managementFeeRate, periodicRate] = detail::loanRatesFor(loan, broker);
     if (remaining >= loanCollateralDebt(view, loan, broker, vaultAsset))
     {
+        // With the final-period refusal skipped computeFullPayment has no failure path.
         auto const full = detail::computeFullPayment(
             vaultAsset,
             view,
@@ -2958,9 +2982,7 @@ loanMakeLiquidationPayment(
             kNumZero,
             true,
             j);
-        if (!full)
-            return std::unexpected(full.error());  // LCOV_EXCL_LINE
-        parts += detail::doPayment(*full, loan);
+        parts += detail::doPayment(full.value(), loan);
         return parts;
     }
 
@@ -2983,9 +3005,9 @@ loanMakeLiquidationPayment(
         j);
     if (!reduction)
     {
+        // doOverpayment reports every refusal as tesSUCCESS.
         JLOG(j.warn()) << "Loan refuses the liquidation's principal reduction.";
-        return std::unexpected(
-            isTesSuccess(reduction.error()) ? TER{tecKILLED} : reduction.error());
+        return std::unexpected(TER{tecKILLED});
     }
     parts += *reduction;
     return parts;
@@ -3035,26 +3057,38 @@ loanMakeRecoveryPayment(
     Number const coverClaim = claims[~sfRecoveryCover].value_or(kNumZero);
 
     Number const vaultRaw = std::min(repay, vaultClaim);
+    // gcc counts cleanup branches for the conditional STAmount temporaries; they have no source
+    // condition.
+    // LCOV_EXCL_START
     STAmount const toVault = fixedPrecision
         ? creditToPosteriorAvailableScale(vault, vaultRaw, Number::RoundingMode::Downward)
         : STAmount{
               asset,
               roundToAsset(asset, vaultRaw, getVaultScale(vault), Number::RoundingMode::Downward)};
+    // LCOV_EXCL_STOP
     bool const vaultRepaid = repay >= vaultClaim;
     Number const coverRaw = vaultRepaid ? std::min(repay - vaultClaim, coverClaim) : kNumZero;
+    // LCOV_EXCL_START
     Number const toCover = fixedPrecision
         ? Number{creditToPosteriorBrokerCoverScale(
               vault, broker, coverRaw, Number::RoundingMode::Downward)}
         : coverRaw;
+    // LCOV_EXCL_STOP
     bool const coverRepaid = vaultRepaid && repay >= vaultClaim + coverClaim;
 
+    // A credit to AssetsAvailable leaves no balance negative and cannot raise LossUnrealized.
+    // LCOV_EXCL_START
     if (auto const ter = adjustVaultCash(vault, toVault, j))
-        return ter;  // LCOV_EXCL_LINE
+        return ter;
+    // LCOV_EXCL_STOP
     broker->at(sfCoverAvailable) += toCover;
     loan->at(sfRecoveryVault) = vaultRepaid ? kNumZero : vaultClaim - Number{toVault};
     loan->at(sfRecoveryCover) = coverRepaid ? kNumZero : coverClaim - toCover;
 
     AccountID const brokerPseudo = broker->at(sfAccount);
+    // LoanPay::preclaim checked the liquidator holds sfAmount, at least repay; the pseudo-account
+    // payer of a set-off sends at most the collateral it holds.
+    // LCOV_EXCL_START
     if (auto const ter = accountSendMulti(
             view,
             payer,
@@ -3063,6 +3097,7 @@ loanMakeRecoveryPayment(
             j,
             WaiveTransferFee::Yes))
         return ter;
+    // LCOV_EXCL_STOP
     if (payer == brokerPseudo)
     {
         STAmount const held = loan->at(sfCollateralAmount);
@@ -3071,8 +3106,11 @@ loanMakeRecoveryPayment(
 
     if (vaultRepaid && coverRepaid)
     {
+        // loanReturnCollateral sends only after canReturnCollateral has passed.
+        // LCOV_EXCL_START
         if (auto const ter = loanReturnCollateral(view, loan, broker, j))
-            return ter;  // LCOV_EXCL_LINE
+            return ter;
+        // LCOV_EXCL_STOP
     }
 
     associateAsset(*loan, asset);

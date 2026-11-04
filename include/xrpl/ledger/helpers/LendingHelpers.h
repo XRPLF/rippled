@@ -966,9 +966,9 @@ struct LoanSettlement
  * @param loan The Loan, not repaid.
  * @param broker The Loan's LoanBroker.
  * @param vaultAsset Asset of the LoanBroker's Vault.
- * @return The settlement; the late payment's error when it cannot be computed.
+ * @return The settlement.
  */
-[[nodiscard]] std::expected<LoanSettlement, TER>
+[[nodiscard]] LoanSettlement
 loanSettlement(
     ReadView const& view,
     SLE::ConstRef loan,
