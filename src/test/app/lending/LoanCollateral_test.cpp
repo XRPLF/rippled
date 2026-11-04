@@ -4016,6 +4016,28 @@ private:
         BEAST_EXPECT(env.le(loanKeylet));
     }
 
+    void
+    testLiquidateBelowLoanScale()
+    {
+        testcase("LoanPay liquidate: an amount below one unit of the loan scale");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(env, fx);
+        setOraclePrice(env, fx, "XRP", 6);
+        auto const loanBefore = serializedEntry(env, sl.loan);
+
+        // The amount truncates to 0 at the loan scale, so the liquidation repays nothing.
+        Number const amount{1, loanScaleOf(env, sl.loan) - 1};
+        liquidate(
+            env, fx.liquidator, sl.loan, STAmount{usd.raw(), amount}, tecINSUFFICIENT_PAYMENT);
+        BEAST_EXPECT(serializedEntry(env, sl.loan) == loanBefore);
+        BEAST_EXPECT(env.balance(fx.liquidator, usd) == usd(1'000));
+    }
+
 public:
     void
     run() override
@@ -4115,6 +4137,7 @@ public:
         testLoanSetBrokerPseudoDeepFrozen();
         testLoanPayVaultPseudoDeepFrozen();
         testLoanSetMalformed();
+        testLiquidateBelowLoanScale();
     }
 };
 
