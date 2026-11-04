@@ -3859,6 +3859,75 @@ private:
     }
 
     void
+    testRecoveryCrossesBothClaimsFixedPrecision()
+    {
+        testcase("LoanPay recovery: both claims on a FixedPrecision vault at its open limit");
+
+        using namespace jtx;
+
+        Env env(*this, all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_2);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        // A closed-ended Vault takes deposits only before its first Loan, so the Vault deposit
+        // and the cover come first, each 8 × 10^9 USD of the 9 × 10^9 open limit at scale -6.
+        fundAccounts(env, fx);
+        env(trust(fx.lender, usd(100'000'000'000)));
+        env(pay(fx.gw, fx.lender, usd(17'000'000'000)));
+        env.close();
+        BrokerParameters params;
+        params.vaultDeposit = Number{8'000'000'000};
+        auto const vaultID = createVaultAndBroker(env, usd, fx.lender, params).vaultID;
+        CollateralTerms terms = coveredTerms();
+        terms.collateralAsset = xrpIssue();
+        terms.oracles = createOracles(env, fx.oracleOwner, "XRP", "USD", {20, 20, 20});
+        terms.priceMaxAge = 300;
+        auto const broker = submitCollateralBroker(env, fx.lender, vaultID, terms);
+        env(loan_broker::coverDeposit(fx.lender, broker.key, usd(8'000'000'000)));
+        env.close();
+        // Cover past the open limit is refused, so CoverAvailable never reaches a coarser scale.
+        env(loan_broker::coverDeposit(fx.lender, broker.key, usd(1'000'000'001)),
+            Ter(tecLIMIT_EXCEEDED));
+        env.close();
+        auto const loan = submitCollateralLoan(
+            env,
+            fx,
+            broker,
+            usd(500).value(),
+            XRP(1'000).value(),
+            tesSUCCESS,
+            {.interestRate = TenthBips32{12'345}});
+        SecuredLoan const sl{.broker = broker, .loan = loan, .pseudo = brokerPseudo(env, broker)};
+        defaultSecuredLoan(env, fx, sl.loan);
+        setOraclePrice(env, fx, "XRP", 20);
+        auto const before = recoveryState(env, fx, sl);
+        BEAST_EXPECT(before.recoveryVault == Number{450} && before.recoveryCover == Number{50});
+        // The inflow checks keep AssetsTotal and CoverAvailable on the base scale, which is the
+        // Loan's, so a repayment at the loan scale is credited without rounding.
+        if (auto const vault = env.le(vaultOf(env, sl.broker)); BEAST_EXPECT(vault))
+        {
+            BEAST_EXPECT(getVaultVersion(vault) == VaultVersion::FixedPrecision);
+            BEAST_EXPECT(getVaultScale(vault) == -6 && getVaultBaseScale(vault) == -6);
+        }
+        BEAST_EXPECT(loanScaleOf(env, sl.loan) == -6);
+        auto const liquidatorUsd = env.balance(fx.liquidator, usd).value();
+
+        // 460.1234569999 USD is truncated to 460.123456 at the loan scale: 450 to the vault,
+        // 10.123456 to the cover.
+        Number const repay{460'123'456, -6};
+        liquidate(env, fx.liquidator, sl.loan, STAmount{usd.raw(), Number{4'601'234'569'999, -10}});
+
+        Number const coverCredit{10'123'456, -6};
+        auto const after = recoveryState(env, fx, sl);
+        BEAST_EXPECT(after.assetsAvailable == before.assetsAvailable + Number{450});
+        BEAST_EXPECT(after.coverAvailable == before.coverAvailable + coverCredit);
+        BEAST_EXPECT(after.recoveryVault == beast::kZero);
+        BEAST_EXPECT(after.recoveryCover == Number{50} - coverCredit);
+        BEAST_EXPECT(after.collateral == XRP(1'000).value() - seizedXrp(repay, Number{2}, 5'000));
+        BEAST_EXPECT(
+            env.balance(fx.liquidator, usd).value() == liquidatorUsd - STAmount(usd.raw(), repay));
+    }
+
+    void
     testLiquidateCoarseVaultScale()
     {
         testcase("LoanPay liquidate: vault scale coarser than the loan scale");
@@ -4693,6 +4762,7 @@ public:
         testLiquidateRecoveredLoan();
         testLiquidateCoarseVaultScale();
         testRecoveryCrossesBothClaimsCoarseScale();
+        testRecoveryCrossesBothClaimsFixedPrecision();
         testPayNoPrincipalWithPaymentsRemaining();
         testLoanBrokerDeleteCrossAssetCollateral();
         testMarginCallCollateralUsedUp();
