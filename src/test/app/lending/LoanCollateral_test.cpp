@@ -3325,6 +3325,123 @@ private:
         BEAST_EXPECT(!env.le(sl.loan));
     }
 
+    void
+    testFinalPaymentReturnsCollateral()
+    {
+        testcase("LoanPay: the final payment returns the collateral");
+
+        using namespace jtx;
+
+        {
+            Env env(*this, all_);
+            CollateralFixture const fx;
+            auto const eur = fx.eur();
+            auto const sl = createSecuredLoan(env, fx, eur(1'000).value(), 10);
+            auto const borrowerEur = env.balance(fx.borrower, eur).value();
+
+            repaySecuredLoan(env, fx, sl.loan);
+
+            BEAST_EXPECT(collateralOf(env, sl.loan) == eur(0).value());
+            BEAST_EXPECT(env.balance(fx.borrower, eur).value() == borrowerEur + eur(1'000).value());
+            BEAST_EXPECT(env.balance(sl.pseudo, eur).value() == eur(0).value());
+        }
+
+        testcase("LoanPay final payment: regular payment, collateral in the vault asset");
+        {
+            Env env(*this, all_);
+            CollateralFixture const fx;
+            auto const usd = fx.usd();
+            auto const sl =
+                createSecuredLoan(env, fx, usd(1'000).value(), 20, {}, {.paymentTotal = 1});
+            auto const borrowerUsd = env.balance(fx.borrower, usd).value();
+
+            env(loan::pay(fx.borrower, sl.loan.key, usd(500).value()));
+            env.close();
+
+            if (auto const loan = env.le(sl.loan); BEAST_EXPECT(loan))
+                BEAST_EXPECT(loan->at(sfPaymentRemaining) == 0);
+            BEAST_EXPECT(collateralOf(env, sl.loan) == usd(0).value());
+            BEAST_EXPECT(env.balance(fx.borrower, usd).value() == borrowerUsd + usd(500).value());
+            BEAST_EXPECT(env.balance(sl.pseudo, usd).value() == usd(0).value());
+        }
+    }
+
+    void
+    testFinalPaymentFrozenCollateral()
+    {
+        testcase("LoanPay: the final payment succeeds when the collateral cannot return");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const eur = fx.eur();
+        auto const sl = createSecuredLoan(env, fx, eur(1'000).value(), 10);
+        env(trust(fx.gw, eur(0), fx.borrower, tfSetFreeze | tfSetDeepFreeze));
+        env.close();
+        auto const borrowerEur = env.balance(fx.borrower, eur).value();
+
+        repaySecuredLoan(env, fx, sl.loan);
+
+        BEAST_EXPECT(collateralOf(env, sl.loan) == eur(1'000).value());
+        BEAST_EXPECT(env.balance(fx.borrower, eur).value() == borrowerEur);
+        BEAST_EXPECT(env.balance(sl.pseudo, eur).value() == eur(1'000).value());
+    }
+
+    void
+    testLoanDeleteReturnsCollateral()
+    {
+        testcase("LoanDelete: a repaid loan returns its collateral");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const eur = fx.eur();
+        auto const sl = createSecuredLoan(env, fx, eur(1'000).value(), 10);
+
+        // The deep-frozen line keeps the collateral on the Loan through the final payment.
+        env(trust(fx.gw, eur(0), fx.borrower, tfSetFreeze | tfSetDeepFreeze));
+        env.close();
+        repaySecuredLoan(env, fx, sl.loan);
+        env(trust(fx.gw, eur(0), fx.borrower, tfClearFreeze | tfClearDeepFreeze));
+        env.close();
+        BEAST_EXPECT(collateralOf(env, sl.loan) == eur(1'000).value());
+        auto const borrowerEur = env.balance(fx.borrower, eur).value();
+
+        env(loan::del(fx.borrower, sl.loan.key));
+        env.close();
+
+        BEAST_EXPECT(!env.le(sl.loan));
+        BEAST_EXPECT(env.balance(fx.borrower, eur).value() == borrowerEur + eur(1'000).value());
+        BEAST_EXPECT(env.balance(sl.pseudo, eur).value() == eur(0).value());
+    }
+
+    void
+    testLoanDeleteFrozenCollateral()
+    {
+        testcase("LoanDelete: a repaid loan whose collateral cannot return");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const eur = fx.eur();
+        auto const sl = createSecuredLoan(env, fx, eur(1'000).value(), 10);
+        env(trust(fx.gw, eur(0), fx.borrower, tfSetFreeze | tfSetDeepFreeze));
+        env.close();
+        repaySecuredLoan(env, fx, sl.loan);
+        auto const borrowerEur = env.balance(fx.borrower, eur).value();
+
+        env(loan::del(fx.borrower, sl.loan.key), Ter(tecNO_PERMISSION));
+        env.close();
+
+        BEAST_EXPECT(env.le(sl.loan));
+        BEAST_EXPECT(collateralOf(env, sl.loan) == eur(1'000).value());
+        BEAST_EXPECT(env.balance(fx.borrower, eur).value() == borrowerEur);
+        BEAST_EXPECT(env.balance(sl.pseudo, eur).value() == eur(1'000).value());
+    }
+
 public:
     void
     run() override
@@ -3400,6 +3517,10 @@ public:
         testRecoveryFixedPrecisionVault();
         testRecoveryOwnerNeverPaid();
         testLoanDeleteDefaultedWithCollateral();
+        testFinalPaymentReturnsCollateral();
+        testFinalPaymentFrozenCollateral();
+        testLoanDeleteReturnsCollateral();
+        testLoanDeleteFrozenCollateral();
     }
 };
 
