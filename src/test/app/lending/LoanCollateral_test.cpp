@@ -95,6 +95,7 @@ struct LoanTerms
     std::optional<Number> latePaymentFee = std::nullopt;
     std::optional<Number> closePaymentFee = std::nullopt;
     std::optional<std::uint32_t> gracePeriod = std::nullopt;
+    std::optional<Number> serviceFee = std::nullopt;
 };
 
 }  // namespace
@@ -339,6 +340,8 @@ private:
             loan::kClosePaymentFee (*loanTerms.closePaymentFee)(env, jt);
         if (loanTerms.gracePeriod)
             loan::kGracePeriod (*loanTerms.gracePeriod)(env, jt);
+        if (loanTerms.serviceFee)
+            loan::kLoanServiceFee (*loanTerms.serviceFee)(env, jt);
         env(jt,
             Sig(sfCounterpartySignature, fx.lender),
             loan::kPaymentTotal(loanTerms.paymentTotal),
@@ -4059,6 +4062,93 @@ private:
     }
 
     void
+    testRecoveryCoarseCoverGrid()
+    {
+        testcase("LoanPay recovery: both claims with the cover past the open limit");
+
+        using namespace jtx;
+
+        Env env(*this, all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_2);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        fundAccounts(env, fx);
+        env(trust(fx.lender, usd(100'000'000'000)));
+        env(trust(fx.borrower, usd(100'000'000'000)));
+        env(pay(fx.gw, fx.lender, usd(17'000'000'000)));
+        env(pay(fx.gw, fx.borrower, usd(2'000'000'000)));
+        env.close();
+        BrokerParameters params;
+        params.vaultDeposit = Number{1'000'000'000};
+        auto const vaultID = createVaultAndBroker(env, usd, fx.lender, params).vaultID;
+        CollateralTerms terms = coveredTerms();
+        terms.collateralAsset = xrpIssue();
+        terms.oracles = createOracles(env, fx.oracleOwner, "XRP", "USD", {20, 20, 20});
+        terms.priceMaxAge = 300;
+        auto const broker = submitCollateralBroker(env, fx.lender, vaultID, terms);
+        env(loan_broker::coverDeposit(fx.lender, broker.key, usd(8'500'000'000)));
+        env.close();
+
+        auto const loan = submitCollateralLoan(
+            env,
+            fx,
+            broker,
+            usd(500).value(),
+            XRP(1'000).value(),
+            tesSUCCESS,
+            {.interestRate = TenthBips32{12'345}});
+        SecuredLoan const sl{.broker = broker, .loan = loan, .pseudo = brokerPseudo(env, broker)};
+
+        // A Loan's 1.6 × 10^9 USD service fee goes into the cover while the broker owner is deep
+        // frozen, carrying it past 10^16 units at the base scale of -6.
+        auto const feeLoan = submitCollateralLoan(
+            env,
+            fx,
+            broker,
+            usd(1'000).value(),
+            XRP(2'000).value(),
+            tesSUCCESS,
+            {.paymentTotal = 1, .serviceFee = Number{1'600'000'000}});
+        env(trust(fx.gw, usd(0), fx.lender, tfSetFreeze | tfSetDeepFreeze));
+        env.close();
+        env(loan::pay(fx.borrower, feeLoan.key, usd(1'600'001'000).value()));
+        env.close();
+        if (auto const loanSle = env.le(feeLoan); BEAST_EXPECT(loanSle))
+            BEAST_EXPECT(loanSle->at(sfPaymentRemaining) == 0);
+        auto const vault = env.le(vaultOf(env, sl.broker));
+        auto const brokerSle = env.le(sl.broker);
+        if (!BEAST_EXPECT(vault && brokerSle))
+            return;
+        BEAST_EXPECT(getVaultBaseScale(vault) == -6);
+        BEAST_EXPECT(Number{brokerSle->at(sfCoverAvailable)} > Number(1, 10));
+
+        defaultSecuredLoan(env, fx, sl.loan);
+        setOraclePrice(env, fx, "XRP", 20);
+        auto const before = recoveryState(env, fx, sl);
+        BEAST_EXPECT(before.recoveryVault > beast::kZero && before.recoveryCover > beast::kZero);
+        BEAST_EXPECT(loanScaleOf(env, sl.loan) == -6);
+
+        // The cover is credited its share rounded down at its grid of -5, so the liquidator pays
+        // and is paid for that credit.
+        Number const coverRaw{5'123'456, -6};
+        Number const coverCredit{512'345, -5};
+        Number const repay = before.recoveryVault + coverRaw;
+        auto const liquidatorUsd = env.balance(fx.liquidator, usd).value();
+        liquidate(env, fx.liquidator, sl.loan, STAmount{usd.raw(), repay});
+
+        auto const after = recoveryState(env, fx, sl);
+        BEAST_EXPECT(after.assetsAvailable == before.assetsAvailable + before.recoveryVault);
+        BEAST_EXPECT(after.coverAvailable == before.coverAvailable + coverCredit);
+        BEAST_EXPECT(after.recoveryVault == beast::kZero);
+        BEAST_EXPECT(after.recoveryCover == before.recoveryCover - coverCredit);
+        Number const credited = before.recoveryVault + coverCredit;
+        BEAST_EXPECT(
+            after.collateral == XRP(1'000).value() - seizedXrp(credited, Number{2}, 5'000));
+        BEAST_EXPECT(
+            env.balance(fx.liquidator, usd).value() ==
+            liquidatorUsd - STAmount(usd.raw(), credited));
+    }
+
+    void
     testLiquidateCoarseVaultScale()
     {
         testcase("LoanPay liquidate: vault scale coarser than the loan scale");
@@ -4897,6 +4987,7 @@ public:
         testLiquidateCoarseVaultScale();
         testRecoveryCrossesBothClaimsCoarseScale();
         testRecoveryCrossesBothClaimsFixedPrecision();
+        testRecoveryCoarseCoverGrid();
         testPayNoPrincipalWithPaymentsRemaining();
         testLoanBrokerDeleteCrossAssetCollateral();
         testMarginCallCollateralUsedUp();
