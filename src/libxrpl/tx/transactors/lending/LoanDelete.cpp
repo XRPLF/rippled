@@ -59,7 +59,7 @@ LoanDelete::preclaim(PreclaimContext const& ctx)
 
     auto const loanBrokerID = loanSle->at(sfLoanBrokerID);
     auto const loanBrokerSle = ctx.view.read(keylet::loanBroker(loanBrokerID));
-    if (!loanBrokerSle)
+    if (!loanBrokerSle)  // LCOV_EXCL_LINE
     {
         // should be impossible
         return tecINTERNAL;  // LCOV_EXCL_LINE
@@ -102,34 +102,40 @@ LoanDelete::doApply()
 
     auto const loanID = tx[sfLoanID];
     auto const loanSle = view.peek(keylet::loan(loanID));
-    if (!loanSle)
+    if (!loanSle)              // LCOV_EXCL_LINE
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     auto const borrower = loanSle->at(sfBorrower);
     auto const borrowerSle = view.peek(keylet::account(borrower));
-    if (!borrowerSle)
+    if (!borrowerSle)          // LCOV_EXCL_LINE
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
 
     auto const brokerID = loanSle->at(sfLoanBrokerID);
     auto const brokerSle = view.peek(keylet::loanBroker(brokerID));
-    if (!brokerSle)
+    if (!brokerSle)            // LCOV_EXCL_LINE
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     auto const brokerPseudoAccount = brokerSle->at(sfAccount);
 
     auto const vaultSle = view.peek(keylet::vault(brokerSle->at(sfVaultID)));
-    if (!vaultSle)
+    if (!vaultSle)             // LCOV_EXCL_LINE
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     auto const vaultAsset = vaultSle->at(sfAsset);
 
+    // loanReturnCollateral sends only after canReturnCollateral has passed, as preclaim checked.
+    // LCOV_EXCL_START
     if (auto const ter = loanReturnCollateral(view, loanSle, brokerSle, j_))
-        return ter;  // LCOV_EXCL_LINE
+        return ter;
+    // LCOV_EXCL_STOP
 
+    // The Loan is in both directories at the nodes it records.
+    // LCOV_EXCL_START
     // Remove LoanID from Directory of the LoanBroker pseudo-account.
     if (!view.dirRemove(
             keylet::ownerDir(brokerPseudoAccount), loanSle->at(sfLoanBrokerNode), loanID, false))
-        return tefBAD_LEDGER;  // LCOV_EXCL_LINE
+        return tefBAD_LEDGER;
     // Remove LoanID from Directory of the Borrower.
     if (!view.dirRemove(keylet::ownerDir(borrower), loanSle->at(sfOwnerNode), loanID, false))
-        return tefBAD_LEDGER;  // LCOV_EXCL_LINE
+        return tefBAD_LEDGER;
+    // LCOV_EXCL_STOP
 
     // Delete the Loan object
     view.erase(loanSle);
