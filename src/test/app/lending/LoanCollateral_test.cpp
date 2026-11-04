@@ -75,13 +75,16 @@ struct CollateralTerms
     std::optional<std::uint32_t> marginCallPeriod = 86'400;
     std::optional<std::uint32_t> liquidationBonus = 5'000;
     std::optional<std::uint16_t> managementFeeRate;
+    std::optional<std::uint32_t> coverRateMinimum;
+    std::optional<std::uint32_t> coverRateLiquidation;
+    std::optional<Number> coverDeposit;
 };
 
-// Terms of a LoanSet beyond its principal and 600-second interval; an absent member leaves its
-// field out.
+// Terms of a LoanSet beyond its principal; an absent member leaves its field out.
 struct LoanTerms
 {
     std::uint32_t paymentTotal = 12;
+    std::uint32_t paymentInterval = 600;
     std::optional<TenthBips32> interestRate;
     std::optional<TenthBips32> lateInterestRate;
     std::optional<TenthBips32> closeInterestRate;
@@ -275,6 +278,8 @@ private:
         setUInt(sfLTVLiquidation, terms.ltvLiquidation);
         setUInt(sfMarginCallPeriod, terms.marginCallPeriod);
         setUInt(sfLiquidationBonus, terms.liquidationBonus);
+        setUInt(sfCoverRateMinimum, terms.coverRateMinimum);
+        setUInt(sfCoverRateLiquidation, terms.coverRateLiquidation);
         if (terms.managementFeeRate)
             jv[sfManagementFeeRate.jsonName] = *terms.managementFeeRate;
         return jv;
@@ -333,7 +338,7 @@ private:
         env(jt,
             Sig(sfCounterpartySignature, fx.lender),
             loan::kPaymentTotal(loanTerms.paymentTotal),
-            loan::kPaymentInterval(600),
+            loan::kPaymentInterval(loanTerms.paymentInterval),
             Fee(env.current()->fees().base * 2),
             Ter(expected));
         env.close();
@@ -368,8 +373,9 @@ private:
     }
 
     // Creates a USD vault, a broker with terms taking the asset of collateral priced at
-    // price × 10^-1 USD by Oracles 1 to 3 of the oracle owner (no Oracle for USD collateral), and
-    // a 500 USD loan of loanTerms to the borrower posting collateral.
+    // price × 10^-1 USD by Oracles 1 to 3 of the oracle owner (no Oracle for USD collateral) with
+    // the cover deposit of terms, and a 500 USD loan of loanTerms to the borrower posting
+    // collateral.
     SecuredLoan
     createSecuredLoan(
         jtx::Env& env,
@@ -392,6 +398,12 @@ private:
             terms.priceMaxAge = 300;
         }
         auto const broker = submitCollateralBroker(env, fx.lender, vaultID, terms);
+        if (terms.coverDeposit)
+        {
+            env(jtx::loan_broker::coverDeposit(
+                fx.lender, broker.key, STAmount{fx.usd().raw(), *terms.coverDeposit}));
+            env.close();
+        }
         auto const loan = submitCollateralLoan(
             env, fx, broker, fx.usd()(500).value(), collateral, tesSUCCESS, loanTerms);
         return {.broker = broker, .loan = loan, .pseudo = brokerPseudo(env, broker)};
@@ -645,6 +657,83 @@ private:
         }
         Number const paid = Number{100} - Number{env.balance(payer, usd).value()};
         return {paid, paymentState(env, fx, sl)};
+    }
+
+    // Cover terms under which the default of a 500 USD Loan draws 50 USD of a 100 USD cover
+    // deposit: 10 % minimum cover, all of it liquidated.
+    static CollateralTerms
+    coveredTerms()
+    {
+        return {
+            .coverRateMinimum = 10'000,
+            .coverRateLiquidation = 100'000,
+            .coverDeposit = Number{100},
+        };
+    }
+
+    // Submits a tfLoanDefault by the broker owner on the Loan at loanKeylet.
+    static void
+    submitDefault(
+        jtx::Env& env,
+        CollateralFixture const& fx,
+        Keylet const& loanKeylet,
+        TER expected = tesSUCCESS)
+    {
+        env(jtx::loan::manage(fx.lender, loanKeylet.key, tfLoanDefault), jtx::Ter(expected));
+        env.close();
+    }
+
+    // The Vault, LoanBroker and Loan fields a default or a recovery moves, and the broker owner's
+    // USD; an absent sfRecoveryVault or sfRecoveryCover reads as 0.
+    struct RecoveryState
+    {
+        Number assetsAvailable;
+        Number assetsTotal;
+        Number assetsDeployed;
+        Number coverAvailable;
+        Number recoveryVault;
+        Number recoveryCover;
+        STAmount collateral;
+        STAmount lenderUsd;
+    };
+
+    // Returns the RecoveryState of the secured loan sl.
+    RecoveryState
+    recoveryState(jtx::Env& env, CollateralFixture const& fx, SecuredLoan const& sl)
+    {
+        RecoveryState state;
+        auto const vault = env.le(vaultOf(env, sl.broker));
+        auto const broker = env.le(sl.broker);
+        auto const loan = env.le(sl.loan);
+        if (!BEAST_EXPECT(vault && broker && loan))
+            return state;
+        state.assetsAvailable = vault->at(sfAssetsAvailable);
+        state.assetsTotal = vault->at(sfAssetsTotal);
+        state.assetsDeployed = vault->at(sfAssetsDeployed);
+        state.coverAvailable = broker->at(sfCoverAvailable);
+        state.recoveryVault = loan->at(~sfRecoveryVault).value_or(Number{});
+        state.recoveryCover = loan->at(~sfRecoveryCover).value_or(Number{});
+        state.collateral = loan->at(~sfCollateralAmount).value_or(STAmount{});
+        state.lenderUsd = env.balance(fx.lender, fx.usd()).value();
+        return state;
+    }
+
+    // Returns whether the Loan at loanKeylet carries sfRecoveryVault or sfRecoveryCover.
+    static bool
+    hasRecoveryClaims(jtx::Env& env, Keylet const& loanKeylet)
+    {
+        auto const loan = env.le(loanKeylet);
+        return loan &&
+            (loan->isFieldPresent(sfRecoveryVault) || loan->isFieldPresent(sfRecoveryCover));
+    }
+
+    // Closes the ledger past the grace period of the next payment of the Loan at loanKeylet.
+    void
+    closePastGrace(jtx::Env& env, Keylet const& loanKeylet)
+    {
+        auto const loan = env.le(loanKeylet);
+        if (BEAST_EXPECT(loan))
+            closeAt(env, loan->at(sfNextPaymentDueDate) + loan->at(sfGracePeriod) + 10);
     }
 
     void
@@ -2633,6 +2722,609 @@ private:
         BEAST_EXPECT(env.balance(fx.borrower).value() == borrowerXrp - fee + seized);
     }
 
+    void
+    testDefaultSetOff()
+    {
+        testcase("LoanManage default: same-asset collateral repays the loan");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(env, fx, usd(1'000).value());
+        closePastGrace(env, sl.loan);
+        auto const before = recoveryState(env, fx, sl);
+        auto const borrowerUsd = env.balance(fx.borrower, usd).value();
+
+        submitDefault(env, fx, sl.loan);
+
+        if (auto const loan = env.le(sl.loan); BEAST_EXPECT(loan))
+        {
+            BEAST_EXPECT(!loan->isFlag(lsfLoanDefault));
+            BEAST_EXPECT(loan->at(sfPaymentRemaining) == 0);
+            BEAST_EXPECT(loan->at(sfPrincipalOutstanding) == 0);
+        }
+        BEAST_EXPECT(!hasRecoveryClaims(env, sl.loan));
+
+        // The zero-interest loan settles for its 500 USD principal; the other 500 USD returns.
+        auto const after = recoveryState(env, fx, sl);
+        BEAST_EXPECT(after.assetsAvailable == before.assetsAvailable + Number{500});
+        BEAST_EXPECT(after.coverAvailable == before.coverAvailable);
+        BEAST_EXPECT(after.lenderUsd == before.lenderUsd);
+        BEAST_EXPECT(after.collateral == usd(0).value());
+        BEAST_EXPECT(env.balance(fx.borrower, usd).value() == borrowerUsd + usd(500).value());
+        BEAST_EXPECT(env.balance(sl.pseudo, usd).value() == usd(0).value());
+    }
+
+    void
+    testDefaultSetOffPartial()
+    {
+        testcase("LoanManage default: same-asset collateral short of the settlement");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        CollateralTerms terms = coveredTerms();
+        terms.ltvInitial = 90'000;
+        terms.ltvMaintenance = 95'000;
+        terms.ltvLiquidation = 99'000;
+        LoanTerms const loanTerms{.latePaymentFee = Number{100}};
+        auto const sl = createSecuredLoan(env, fx, usd(556).value(), 20, terms, loanTerms);
+        closePastGrace(env, sl.loan);
+        auto const before = recoveryState(env, fx, sl);
+        auto const borrowerUsd = env.balance(fx.borrower, usd).value();
+
+        // The late payment with its 100 USD fee and the rest of the debt need 600 USD, more than
+        // the 556 USD held: the loan defaults, drawing 50 USD of cover, and the collateral then
+        // repays the vault's 450 USD loss, then the cover's 50 USD, and returns the other 56 USD.
+        submitDefault(env, fx, sl.loan);
+
+        if (auto const loan = env.le(sl.loan); BEAST_EXPECT(loan))
+            BEAST_EXPECT(loan->isFlag(lsfLoanDefault));
+        BEAST_EXPECT(hasRecoveryClaims(env, sl.loan));
+        auto const after = recoveryState(env, fx, sl);
+        BEAST_EXPECT(after.recoveryVault == beast::kZero);
+        BEAST_EXPECT(after.recoveryCover == beast::kZero);
+        BEAST_EXPECT(after.assetsAvailable == before.assetsAvailable + Number{500});
+        BEAST_EXPECT(after.assetsTotal == before.assetsTotal);
+        BEAST_EXPECT(after.coverAvailable == before.coverAvailable);
+        BEAST_EXPECT(after.lenderUsd == before.lenderUsd);
+        BEAST_EXPECT(after.collateral == usd(0).value());
+        BEAST_EXPECT(env.balance(fx.borrower, usd).value() == borrowerUsd + usd(56).value());
+    }
+
+    void
+    testDefaultSetOffAfterExpiredCall()
+    {
+        testcase("LoanManage default: same-asset collateral after an expired margin call");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        CollateralTerms terms;
+        terms.ltvMaintenance = 50'001;
+        terms.ltvLiquidation = 50'002;
+        terms.marginCallPeriod = 100;
+        LoanTerms const loanTerms{.paymentInterval = 6'000, .interestRate = TenthBips32{100'000}};
+        auto const sl = createSecuredLoan(env, fx, usd(1'000).value(), 20, terms, loanTerms);
+        auto const loan = env.le(sl.loan);
+        if (!BEAST_EXPECT(loan))
+            return;
+
+        // 1,000 seconds of 100 % interest lift the 50 % loan-to-value above 50.001 %.
+        closeAt(env, loan->at(sfStartDate) + 1'000);
+        auto const callTime = openMarginCall(env, fx, sl.loan);
+        BEAST_EXPECT(marginCallOf(env, sl.loan) == callTime);
+
+        testcase("LoanManage default after a margin call: within the cure period");
+        closeAt(env, callTime + 50);
+        submitDefault(env, fx, sl.loan, tecTOO_SOON);
+
+        testcase("LoanManage default after a margin call: cure period over");
+        closeAt(env, callTime + 100);
+        BEAST_EXPECT(parentCloseTime(env) < loan->at(sfNextPaymentDueDate));
+        auto const before = recoveryState(env, fx, sl);
+        auto const borrowerUsd = env.balance(fx.borrower, usd).value();
+
+        submitDefault(env, fx, sl.loan);
+
+        if (auto const repaid = env.le(sl.loan); BEAST_EXPECT(repaid))
+        {
+            BEAST_EXPECT(!repaid->isFlag(lsfLoanDefault));
+            BEAST_EXPECT(repaid->at(sfPaymentRemaining) == 0);
+        }
+        BEAST_EXPECT(!marginCallOf(env, sl.loan));
+        auto const after = recoveryState(env, fx, sl);
+        Number const paid = (after.assetsAvailable - before.assetsAvailable) +
+            (after.coverAvailable - before.coverAvailable) +
+            Number{after.lenderUsd - before.lenderUsd};
+        BEAST_EXPECT(paid > Number{500});
+        BEAST_EXPECT(after.collateral == usd(0).value());
+        BEAST_EXPECT(
+            env.balance(fx.borrower, usd).value() ==
+            borrowerUsd + usd(1'000).value() - STAmount(usd.raw(), paid));
+    }
+
+    void
+    testDefaultOracleCollateralWaits()
+    {
+        testcase("LoanManage default: fresh-priced collateral waits for the cure period");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl =
+            createSecuredLoan(env, fx, XRP(1'000).value(), 20, {.marginCallPeriod = 1'000});
+        auto const loan = env.le(sl.loan);
+        if (!BEAST_EXPECT(loan))
+            return;
+        std::uint32_t const graceEnd = loan->at(sfNextPaymentDueDate) + loan->at(sfGracePeriod);
+
+        testcase("LoanManage default fresh price: past the grace period");
+        closeAt(env, graceEnd + 10);
+        setOraclePrice(env, fx, "XRP", 20);
+        BEAST_EXPECT(parentCloseTime(env) > graceEnd);
+        submitDefault(env, fx, sl.loan, tecTOO_SOON);
+
+        testcase("LoanManage default fresh price: past the grace and cure periods");
+        closeAt(env, graceEnd + 1'010);
+        setOraclePrice(env, fx, "XRP", 20);
+        submitDefault(env, fx, sl.loan);
+
+        if (auto const defaulted = env.le(sl.loan); BEAST_EXPECT(defaulted))
+            BEAST_EXPECT(defaulted->isFlag(lsfLoanDefault));
+        auto const state = recoveryState(env, fx, sl);
+        BEAST_EXPECT(state.collateral == XRP(1'000).value());
+        BEAST_EXPECT(state.recoveryVault == Number{500});
+        BEAST_EXPECT(state.recoveryCover == beast::kZero);
+        BEAST_EXPECT(hasRecoveryClaims(env, sl.loan));
+    }
+
+    void
+    testDefaultOracleCollateralStale()
+    {
+        struct Version
+        {
+            std::string name;
+            FeatureBitset features;
+            VaultVersion version;
+        };
+        std::vector<Version> const versions{
+            {.name = "Legacy", .features = all_, .version = VaultVersion::Legacy},
+            {.name = "CashBasis",
+             .features = (all_ | featureLendingProtocolV1_1) - featureLendingProtocolV1_2,
+             .version = VaultVersion::CashBasis}};
+        for (auto const& v : versions)
+        {
+            testcase("LoanManage default: stale-priced collateral stays on the loan, " + v.name);
+
+            using namespace jtx;
+
+            Env env(*this, v.features);
+            CollateralFixture const fx;
+            LoanTerms const loanTerms{.interestRate = TenthBips32{10'000}};
+            auto const sl =
+                createSecuredLoan(env, fx, XRP(1'000).value(), 20, coveredTerms(), loanTerms);
+            auto const loan = env.le(sl.loan);
+            if (auto const vault = env.le(vaultOf(env, sl.broker)); BEAST_EXPECT(vault && loan))
+                BEAST_EXPECT(getVaultVersion(vault) == v.version);
+            if (!loan)
+                return;
+            Number const exposure = v.version == VaultVersion::Legacy
+                ? loan->at(sfTotalValueOutstanding) - loan->at(sfManagementFeeOutstanding)
+                : Number{loan->at(sfPrincipalOutstanding)};
+            auto const before = recoveryState(env, fx, sl);
+
+            // Past the grace period every Oracle quote is older than PriceMaxAge.
+            defaultSecuredLoan(env, fx, sl.loan);
+
+            auto const after = recoveryState(env, fx, sl);
+            Number const covered = before.coverAvailable - after.coverAvailable;
+            BEAST_EXPECT(covered > beast::kZero);
+            BEAST_EXPECT(after.recoveryCover == covered);
+            BEAST_EXPECT(after.recoveryVault == exposure - covered);
+            BEAST_EXPECT(after.recoveryVault > beast::kZero);
+            BEAST_EXPECT(after.collateral == XRP(1'000).value());
+            BEAST_EXPECT(after.lenderUsd == before.lenderUsd);
+        }
+    }
+
+    void
+    testDefaultOracleCollateralFixedPrecision()
+    {
+        testcase("LoanManage default: collateral on a FixedPrecision vault");
+
+        using namespace jtx;
+
+        Env env(*this, all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_2);
+        CollateralFixture const fx;
+        LoanTerms const loanTerms{.interestRate = TenthBips32{10'000}};
+        auto const sl =
+            createSecuredLoan(env, fx, XRP(1'000).value(), 20, coveredTerms(), loanTerms);
+        auto const loan = env.le(sl.loan);
+        if (auto const vault = env.le(vaultOf(env, sl.broker)); BEAST_EXPECT(vault && loan))
+            BEAST_EXPECT(getVaultVersion(vault) == VaultVersion::FixedPrecision);
+        if (!loan)
+            return;
+        Number const principal = loan->at(sfPrincipalOutstanding);
+        auto const before = recoveryState(env, fx, sl);
+
+        defaultSecuredLoan(env, fx, sl.loan);
+
+        auto const after = recoveryState(env, fx, sl);
+        Number const covered = before.coverAvailable - after.coverAvailable;
+        BEAST_EXPECT(covered > beast::kZero);
+        BEAST_EXPECT(after.recoveryCover == covered);
+        BEAST_EXPECT(after.recoveryVault == principal - covered);
+        BEAST_EXPECT(after.collateral == XRP(1'000).value());
+    }
+
+    void
+    testDefaultCoverCoversAll()
+    {
+        testcase("LoanManage default: cover absorbs the whole default");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        CollateralTerms terms;
+        terms.coverRateMinimum = 100'000;
+        terms.coverRateLiquidation = 100'000;
+        terms.coverDeposit = Number{1'000};
+        auto const sl = createSecuredLoan(env, fx, XRP(1'000).value(), 20, terms);
+        auto const before = recoveryState(env, fx, sl);
+
+        defaultSecuredLoan(env, fx, sl.loan);
+
+        auto const defaulted = recoveryState(env, fx, sl);
+        BEAST_EXPECT(defaulted.recoveryVault == beast::kZero);
+        BEAST_EXPECT(defaulted.recoveryCover == Number{500});
+        BEAST_EXPECT(defaulted.coverAvailable == before.coverAvailable - Number{500});
+        BEAST_EXPECT(defaulted.collateral == XRP(1'000).value());
+
+        testcase("LoanManage default cover covers all: recovery repays the cover");
+        setOraclePrice(env, fx, "XRP", 20);
+        liquidate(env, fx.liquidator, sl.loan, usd(1'000).value());
+        auto const recovered = recoveryState(env, fx, sl);
+        BEAST_EXPECT(recovered.recoveryCover == beast::kZero);
+        BEAST_EXPECT(recovered.coverAvailable == before.coverAvailable);
+        BEAST_EXPECT(recovered.assetsAvailable == defaulted.assetsAvailable);
+        BEAST_EXPECT(env.balance(fx.liquidator, usd) == usd(500));
+    }
+
+    void
+    testDefaultZeroCollateral()
+    {
+        testcase("LoanManage default: liquidation used up the collateral");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx);
+
+        testcase("LoanManage default zero collateral: collateral held, before the due date");
+        submitDefault(env, fx, sl.loan, tecTOO_SOON);
+
+        // 1,000 XRP at 0.4 USD per XRP is worth less than the 500 USD debt; all of it is seized.
+        testcase("LoanManage default zero collateral: no collateral, before the due date");
+        setOraclePrice(env, fx, "XRP", 4);
+        liquidate(env, fx.liquidator, sl.loan, fx.usd()(1'000).value());
+        BEAST_EXPECT(collateralOf(env, sl.loan) == XRP(0).value());
+        if (auto const loan = env.le(sl.loan); BEAST_EXPECT(loan))
+        {
+            BEAST_EXPECT(loan->at(sfPrincipalOutstanding) > beast::kZero);
+            BEAST_EXPECT(parentCloseTime(env) < loan->at(sfNextPaymentDueDate));
+        }
+
+        submitDefault(env, fx, sl.loan);
+
+        if (auto const loan = env.le(sl.loan); BEAST_EXPECT(loan))
+            BEAST_EXPECT(loan->isFlag(lsfLoanDefault));
+        BEAST_EXPECT(!hasRecoveryClaims(env, sl.loan));
+    }
+
+    void
+    testRecoveryPreclaim()
+    {
+        testcase("LoanPay recovery: a defaulted loan with claims");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(env, fx, XRP(1'000).value(), 20, coveredTerms());
+        defaultSecuredLoan(env, fx, sl.loan);
+        setOraclePrice(env, fx, "XRP", 20);
+
+        testcase("LoanPay recovery preclaim: payment by the borrower");
+        env(loan::pay(fx.borrower, sl.loan.key, usd(100).value()), Ter(tecKILLED));
+        env.close();
+
+        testcase("LoanPay recovery preclaim: liquidation");
+        liquidate(env, fx.liquidator, sl.loan, usd(100).value());
+        BEAST_EXPECT(env.balance(fx.liquidator, usd) == usd(900));
+        BEAST_EXPECT(collateralOf(env, sl.loan) < XRP(1'000).value());
+    }
+
+    void
+    testRecoveryVaultFirst()
+    {
+        testcase("LoanPay recovery: repayment below the vault's claim");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(env, fx, XRP(1'000).value(), 20, coveredTerms());
+        defaultSecuredLoan(env, fx, sl.loan);
+        setOraclePrice(env, fx, "XRP", 20);
+        auto const before = recoveryState(env, fx, sl);
+        BEAST_EXPECT(before.recoveryVault == Number{450});
+        BEAST_EXPECT(before.recoveryCover == Number{50});
+        auto const liquidatorXrp = env.balance(fx.liquidator).value();
+        STAmount const seized = seizedXrp(Number{300}, Number{2}, 5'000);
+
+        auto const fee = liquidate(env, fx.liquidator, sl.loan, usd(300).value());
+
+        auto const after = recoveryState(env, fx, sl);
+        BEAST_EXPECT(after.assetsAvailable == before.assetsAvailable + Number{300});
+        BEAST_EXPECT(after.assetsTotal == before.assetsTotal + Number{300});
+        BEAST_EXPECT(after.coverAvailable == before.coverAvailable);
+        BEAST_EXPECT(after.recoveryVault == Number{150});
+        BEAST_EXPECT(after.recoveryCover == Number{50});
+        BEAST_EXPECT(after.collateral == XRP(1'000).value() - seized);
+        BEAST_EXPECT(env.balance(fx.liquidator, usd) == usd(700));
+        BEAST_EXPECT(env.balance(fx.liquidator).value() == liquidatorXrp - fee + seized);
+    }
+
+    void
+    testRecoveryThenCover()
+    {
+        testcase("LoanPay recovery: repayment above the vault's claim");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(env, fx, XRP(1'000).value(), 20, coveredTerms());
+        defaultSecuredLoan(env, fx, sl.loan);
+        setOraclePrice(env, fx, "XRP", 20);
+        auto const before = recoveryState(env, fx, sl);
+        auto const pseudoUsd = env.balance(sl.pseudo, usd).value();
+
+        liquidate(env, fx.liquidator, sl.loan, usd(480).value());
+
+        auto const after = recoveryState(env, fx, sl);
+        BEAST_EXPECT(after.assetsAvailable == before.assetsAvailable + Number{450});
+        BEAST_EXPECT(after.coverAvailable == before.coverAvailable + Number{30});
+        BEAST_EXPECT(env.balance(sl.pseudo, usd).value() == pseudoUsd + usd(30).value());
+        BEAST_EXPECT(after.recoveryVault == beast::kZero);
+        BEAST_EXPECT(after.recoveryCover == Number{20});
+        BEAST_EXPECT(
+            after.collateral == XRP(1'000).value() - seizedXrp(Number{480}, Number{2}, 5'000));
+        BEAST_EXPECT(env.balance(fx.liquidator, usd) == usd(520));
+    }
+
+    void
+    testRecoverySurplus()
+    {
+        testcase("LoanPay recovery: both claims repaid, surplus to the borrower");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(env, fx, XRP(1'000).value(), 20, coveredTerms());
+        defaultSecuredLoan(env, fx, sl.loan);
+        setOraclePrice(env, fx, "XRP", 20);
+        auto const before = recoveryState(env, fx, sl);
+        auto const borrowerXrp = env.balance(fx.borrower).value();
+        STAmount const seized = seizedXrp(Number{500}, Number{2}, 5'000);
+
+        liquidate(env, fx.liquidator, sl.loan, usd(1'000).value());
+
+        auto const after = recoveryState(env, fx, sl);
+        BEAST_EXPECT(after.assetsAvailable == before.assetsAvailable + Number{450});
+        BEAST_EXPECT(after.coverAvailable == before.coverAvailable + Number{50});
+        BEAST_EXPECT(after.recoveryVault == beast::kZero);
+        BEAST_EXPECT(after.recoveryCover == beast::kZero);
+        BEAST_EXPECT(after.collateral == XRP(0).value());
+        BEAST_EXPECT(env.balance(fx.liquidator, usd) == usd(500));
+        BEAST_EXPECT(env.balance(fx.borrower).value() == borrowerXrp + XRP(1'000).value() - seized);
+    }
+
+    void
+    testRecoverySurplusFrozen()
+    {
+        testcase("LoanPay recovery: the borrower cannot receive the surplus");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const eur = fx.eur();
+        auto const sl = createSecuredLoan(env, fx, eur(1'000).value(), 10, coveredTerms());
+        defaultSecuredLoan(env, fx, sl.loan);
+        env(trust(fx.gw, eur(0), fx.borrower, tfSetFreeze | tfSetDeepFreeze));
+        env.close();
+        setOraclePrice(env, fx, "EUR", 10);
+        auto const liquidatorEur = env.balance(fx.liquidator, eur).value();
+
+        // 500 USD of claims at 1 USD per EUR with the 5 % bonus seize 525 EUR.
+        liquidate(env, fx.liquidator, sl.loan, usd(1'000).value());
+        auto const state = recoveryState(env, fx, sl);
+        BEAST_EXPECT(state.recoveryVault == beast::kZero);
+        BEAST_EXPECT(state.recoveryCover == beast::kZero);
+        BEAST_EXPECT(state.collateral == eur(475).value());
+        BEAST_EXPECT(env.balance(fx.liquidator, eur).value() == liquidatorEur + eur(525).value());
+
+        testcase("LoanPay recovery surplus frozen: LoanDelete while frozen");
+        env(loan::del(fx.borrower, sl.loan.key), Ter(tecNO_PERMISSION));
+        env.close();
+        BEAST_EXPECT(env.le(sl.loan));
+
+        testcase("LoanPay recovery surplus frozen: LoanDelete returns the surplus");
+        env(trust(fx.gw, eur(0), fx.borrower, tfClearFreeze | tfClearDeepFreeze));
+        env.close();
+        auto const borrowerEur = env.balance(fx.borrower, eur).value();
+        env(loan::del(fx.borrower, sl.loan.key));
+        env.close();
+        BEAST_EXPECT(!env.le(sl.loan));
+        BEAST_EXPECT(env.balance(fx.borrower, eur).value() == borrowerEur + eur(475).value());
+        BEAST_EXPECT(env.balance(sl.pseudo, eur).value() == eur(0).value());
+    }
+
+    void
+    testRecoveryStale()
+    {
+        testcase("LoanPay recovery: stale price");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx, XRP(1'000).value(), 20, coveredTerms());
+        defaultSecuredLoan(env, fx, sl.loan);
+        auto const loanBefore = serializedEntry(env, sl.loan);
+
+        liquidate(env, fx.liquidator, sl.loan, fx.usd()(1'000).value(), tecSTALE_PRICE);
+        BEAST_EXPECT(serializedEntry(env, sl.loan) == loanBefore);
+        BEAST_EXPECT(env.balance(fx.liquidator, fx.usd()) == fx.usd()(1'000));
+    }
+
+    void
+    testRecoveryCollateralCap()
+    {
+        testcase("LoanPay recovery: collateral worth less than the claims");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(env, fx, XRP(1'000).value(), 20, coveredTerms());
+        defaultSecuredLoan(env, fx, sl.loan);
+
+        // 1,000 XRP at 0.4 USD per XRP, with the 5 % bonus, repays 400 / 1.05 USD of the vault's
+        // 450 USD claim.
+        setOraclePrice(env, fx, "XRP", 4);
+        Number const repay = roundToAsset(
+            usd.raw(),
+            Number{400} * Number{100'000} / Number{105'000},
+            loanScaleOf(env, sl.loan),
+            Number::RoundingMode::Upward);
+        auto const before = recoveryState(env, fx, sl);
+
+        liquidate(env, fx.liquidator, sl.loan, usd(1'000).value());
+
+        auto const after = recoveryState(env, fx, sl);
+        BEAST_EXPECT(after.collateral == XRP(0).value());
+        BEAST_EXPECT(after.recoveryVault == Number{450} - repay);
+        BEAST_EXPECT(after.recoveryCover == Number{50});
+        BEAST_EXPECT(after.assetsAvailable == before.assetsAvailable + repay);
+        BEAST_EXPECT(
+            env.balance(fx.liquidator, usd).value() ==
+            usd(1'000).value() - STAmount(usd.raw(), repay));
+
+        testcase("LoanPay recovery collateral cap: LoanDelete with claims and no collateral");
+        env(loan::del(fx.borrower, sl.loan.key));
+        env.close();
+        BEAST_EXPECT(!env.le(sl.loan));
+    }
+
+    void
+    testRecoveryFixedPrecisionVault()
+    {
+        testcase("LoanPay recovery: FixedPrecision vault");
+
+        using namespace jtx;
+
+        Env env(*this, all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_2);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx, XRP(1'000).value(), 20, coveredTerms());
+        if (auto const vault = env.le(vaultOf(env, sl.broker)); BEAST_EXPECT(vault))
+            BEAST_EXPECT(getVaultVersion(vault) == VaultVersion::FixedPrecision);
+        defaultSecuredLoan(env, fx, sl.loan);
+        setOraclePrice(env, fx, "XRP", 20);
+        auto const before = recoveryState(env, fx, sl);
+        BEAST_EXPECT(before.recoveryVault == Number{450});
+
+        liquidate(env, fx.liquidator, sl.loan, fx.usd()(300).value());
+
+        auto const after = recoveryState(env, fx, sl);
+        BEAST_EXPECT(after.assetsAvailable == before.assetsAvailable + Number{300});
+        BEAST_EXPECT(after.assetsTotal == before.assetsTotal + Number{300});
+        BEAST_EXPECT(after.assetsDeployed == before.assetsDeployed);
+        BEAST_EXPECT(after.coverAvailable == before.coverAvailable);
+        BEAST_EXPECT(after.recoveryVault == Number{150});
+    }
+
+    void
+    testRecoveryOwnerNeverPaid()
+    {
+        testcase("LoanPay recovery: the broker owner receives nothing");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        CollateralTerms terms = coveredTerms();
+        terms.managementFeeRate = 1'000;
+        LoanTerms const loanTerms{.interestRate = TenthBips32{10'000}};
+        auto const sl = createSecuredLoan(env, fx, XRP(1'000).value(), 20, terms, loanTerms);
+        auto const lenderUsd = env.balance(fx.lender, usd).value();
+
+        defaultSecuredLoan(env, fx, sl.loan);
+        BEAST_EXPECT(env.balance(fx.lender, usd).value() == lenderUsd);
+
+        setOraclePrice(env, fx, "XRP", 20);
+        liquidate(env, fx.liquidator, sl.loan, usd(1'000).value());
+        auto const state = recoveryState(env, fx, sl);
+        BEAST_EXPECT(state.recoveryVault == beast::kZero);
+        BEAST_EXPECT(state.recoveryCover == beast::kZero);
+        BEAST_EXPECT(state.collateral == XRP(0).value());
+        BEAST_EXPECT(env.balance(fx.lender, usd).value() == lenderUsd);
+    }
+
+    void
+    testLoanDeleteDefaultedWithCollateral()
+    {
+        testcase("LoanDelete: defaulted loan with collateral and claims");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx, XRP(1'000).value(), 20, coveredTerms());
+        defaultSecuredLoan(env, fx, sl.loan);
+
+        env(loan::del(fx.borrower, sl.loan.key), Ter(tecHAS_OBLIGATIONS));
+        env.close();
+        BEAST_EXPECT(collateralOf(env, sl.loan) == XRP(1'000).value());
+
+        testcase("LoanDelete defaulted: after the recovery");
+        setOraclePrice(env, fx, "XRP", 20);
+        liquidate(env, fx.liquidator, sl.loan, fx.usd()(1'000).value());
+        env(loan::del(fx.borrower, sl.loan.key));
+        env.close();
+        BEAST_EXPECT(!env.le(sl.loan));
+    }
+
 public:
     void
     run() override
@@ -2690,6 +3382,24 @@ public:
         testLiquidateWrongAsset();
         testLiquidatorWithoutLine();
         testLiquidateByBorrower();
+        testDefaultSetOff();
+        testDefaultSetOffPartial();
+        testDefaultSetOffAfterExpiredCall();
+        testDefaultOracleCollateralWaits();
+        testDefaultOracleCollateralStale();
+        testDefaultOracleCollateralFixedPrecision();
+        testDefaultCoverCoversAll();
+        testDefaultZeroCollateral();
+        testRecoveryPreclaim();
+        testRecoveryVaultFirst();
+        testRecoveryThenCover();
+        testRecoverySurplus();
+        testRecoverySurplusFrozen();
+        testRecoveryStale();
+        testRecoveryCollateralCap();
+        testRecoveryFixedPrecisionVault();
+        testRecoveryOwnerNeverPaid();
+        testLoanDeleteDefaultedWithCollateral();
     }
 };
 
