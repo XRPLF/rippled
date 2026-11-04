@@ -408,9 +408,11 @@ defaultWithCollateral(
             if (!parts)
                 return parts.error();
             // LCOV_EXCL_STOP
-            auto const moved = LoanPay::settlePayment(
+            auto const credits = LoanPay::paymentCredits(*setup, vaultSle, brokerSle, *parts);
+            TER const settled = LoanPay::settlePayment(
                 ctx,
                 *setup,
+                credits,
                 brokerPseudo,
                 STAmount{vaultAsset, settlement.amount},
                 loanSle,
@@ -421,11 +423,11 @@ defaultWithCollateral(
             // A settlement of the whole Debt credits the Vault, and the pseudo-account holds the
             // collateral it pays from.
             // LCOV_EXCL_START
-            if (!moved)
-                return moved.error();
+            if (!isTesSuccess(settled))
+                return settled;
             // LCOV_EXCL_STOP
             loanSle->at(sfCollateralAmount) =
-                *collateral - STAmount{vaultAsset, Number{moved->toVault} + moved->toBroker};
+                *collateral - STAmount{vaultAsset, Number{credits.toVault} + credits.toBroker};
             // loanReturnCollateral sends only after canReturnCollateral has passed.
             // LCOV_EXCL_START
             if (auto const ter = loanReturnCollateral(view, loanSle, brokerSle, j))
@@ -449,7 +451,11 @@ defaultWithCollateral(
         vaultSle,
         brokerSle,
         brokerPseudo,
-        std::min(Number{*collateral}, loanRecoveryClaims(loanSle)),
+        loanRecoveryCredits(
+            loanSle,
+            vaultSle,
+            brokerSle,
+            std::min(Number{*collateral}, loanRecoveryClaims(loanSle))),
         j);
 }
 

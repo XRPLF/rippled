@@ -1858,6 +1858,32 @@ private:
     }
 
     void
+    testSeizureAboveCreditInvariant()
+    {
+        testcase("Loan collateral invariant 4: a seizure priced above what was paid");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralLoan(env, false);
+
+        // 5.25 XRP is what 10 USD buys at 2 USD per XRP with the 5 % bonus; the liquidator pays
+        // 9.999 USD, as when a Vault credit rounds down at a scale of -3.
+        expectInvariantFailure(
+            env,
+            loanTx(ttLOAN_PAY, cl.liquidator.id(), cl, tfLoanLiquidate, cl.usd()(10).value()),
+            [&](ApplyView& view) {
+                setCollateral(view, cl, XRP(1'000).value() - XRPAmount{5'250'000});
+                addXrp(view, cl.pseudo, -5'250'000);
+                addXrp(view, cl.liquidator.id(), 5'250'000);
+                addUsd(view, cl, cl.liquidator.id(), Number{-9'999, -3});
+                addUsd(view, cl, cl.borrower.id(), Number{9'999, -3});
+                touch(view, cl.vault);
+            },
+            "liquidation seized more collateral than its repayment and bonus");
+    }
+
+    void
     testLiquidationWithoutPriceInvariant()
     {
         testcase("Loan collateral invariant 4: a seizure while no Oracle prices the collateral");
@@ -2456,6 +2482,7 @@ public:
         testLiquidationWithoutPriceInvariant();
         testLiquidationUnrepresentableBoundInvariant();
         testSelfLiquidationSettledInvariant();
+        testSeizureAboveCreditInvariant();
         testSelfLiquidationAllSeizedInvariant();
         testSelfLiquidationDefaultRecoveredInvariant();
         testSelfLiquidationDefaultAllSeizedInvariant();

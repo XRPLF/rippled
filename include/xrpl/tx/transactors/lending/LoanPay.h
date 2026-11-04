@@ -63,9 +63,9 @@ public:
     };
 
     /**
-     * What a payment moved from the payer.
+     * What a payment credits, after rounding, and moves from the payer.
      */
-    struct PaymentMoved
+    struct PaymentCredits
     {
         // Credited to the Vault pseudo-account.
         STAmount toVault;
@@ -95,12 +95,31 @@ public:
         beast::Journal j);
 
     /**
+     * The credits of a payment whose parts are already applied to the Loan:
+     * the Vault's principal and interest and the broker fee, each rounded down
+     * to the grid its balance takes after the credit.
+     *
+     * @param setup The preparePayment result for this payment.
+     * @param vaultSle The LoanBroker's Vault, before the payment's credit.
+     * @param brokerSle The Loan's LoanBroker, before the payment's credit.
+     * @param parts The parts the payment applied to the Loan.
+     * @return The credits settlePayment applies.
+     */
+    [[nodiscard]] static PaymentCredits
+    paymentCredits(
+        PaymentSetup const& setup,
+        SLE::ConstRef vaultSle,
+        SLE::ConstRef brokerSle,
+        LoanPaymentParts const& parts);
+
+    /**
      * Apply a payment whose parts are already applied to the Loan: the
-     * LoanBroker and Vault changes, the sends from payer to the Vault
-     * pseudo-account and the fee payee, and the fund conservation checks.
+     * LoanBroker and Vault changes, the sends of credits from payer to the
+     * Vault pseudo-account and the fee payee, and the fund conservation checks.
      *
      * @param ctx View and transaction being applied.
      * @param setup The preparePayment result for this payment.
+     * @param credits The paymentCredits of this payment.
      * @param payer Account the funds come from.
      * @param amount The most the payment may move.
      * @param loanSle The Loan; updated.
@@ -108,13 +127,14 @@ public:
      * @param vaultSle The LoanBroker's Vault; updated.
      * @param parts The parts the payment applied to the Loan.
      * @param j Journal.
-     * @return What moved; tecPRECISION_LOSS when the Vault credit rounds to
+     * @return tesSUCCESS; tecPRECISION_LOSS when the Vault credit rounds to
      *     nothing on a payment that leaves the Loan open; a send failure.
      */
-    [[nodiscard]] static std::expected<PaymentMoved, TER>
+    [[nodiscard]] static TER
     settlePayment(
         ApplyViewContext ctx,
         PaymentSetup const& setup,
+        PaymentCredits const& credits,
         AccountID const& payer,
         STAmount const& amount,
         SLE::Ref loanSle,

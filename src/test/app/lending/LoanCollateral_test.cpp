@@ -3986,7 +3986,9 @@ private:
         BEAST_EXPECT(after.coverAvailable == before.coverAvailable + coverCredit);
         BEAST_EXPECT(after.recoveryVault == beast::kZero);
         BEAST_EXPECT(after.recoveryCover == before.recoveryCover - coverCredit);
-        BEAST_EXPECT(after.collateral == XRP(1'000).value() - seizedXrp(repay, Number{2}, 5'000));
+        BEAST_EXPECT(
+            after.collateral ==
+            XRP(1'000).value() - seizedXrp(vaultCredit + coverCredit, Number{2}, 5'000));
         BEAST_EXPECT(
             env.balance(fx.liquidator, usd).value() ==
             liquidatorUsd - STAmount(usd.raw(), vaultCredit + coverCredit));
@@ -4162,11 +4164,13 @@ private:
         BEAST_EXPECT(loanScaleOf(env, sl.loan) == -9);
         depositTrillion(env, fx, sl.broker);
 
-        // The repayment at the loan scale reaches the Vault rounded down to its scale of -3.
+        // The repayment at the loan scale reaches the Vault rounded down to its scale of -3, and
+        // the liquidator is paid for that credit.
         setOraclePrice(env, fx, "XRP", 6);
         Number const price{6, -1};
         Number const repay = repayToInitial(usd.raw(), price, -9);
-        STAmount const seized = seizedXrp(repay, price, 5'000);
+        STAmount const seized = seizedXrp(
+            roundToAsset(usd.raw(), repay, -3, Number::RoundingMode::Downward), price, 5'000);
         liquidate(env, fx.liquidator, sl.loan, usd(1'000).value());
 
         if (auto const loan = env.le(sl.loan); BEAST_EXPECT(loan))
@@ -4182,7 +4186,7 @@ private:
         depositTrillion(recoveryEnv, fx, defaulted.broker);
         setOraclePrice(recoveryEnv, fx, "XRP", 20);
         Number const recoveryRepay{3'000'001'234, -7};
-        STAmount const recoverySeized = seizedXrp(recoveryRepay, Number{2}, 5'000);
+        STAmount const recoverySeized = seizedXrp(Number{300}, Number{2}, 5'000);
         liquidate(recoveryEnv, fx.liquidator, defaulted.loan, STAmount{usd.raw(), recoveryRepay});
 
         BEAST_EXPECT(

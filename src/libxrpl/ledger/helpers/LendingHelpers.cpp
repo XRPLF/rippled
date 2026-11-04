@@ -2805,6 +2805,28 @@ loanMarginCallExpired(
         loanLTVAbove(debt, collateral, priceHigh, TenthBips32{broker->at(sfLTVMaintenance)});
 }
 
+namespace {
+
+// credited × (1 + sfLiquidationBonus) / priceHigh rounded down in collateralAsset; absent when that
+// value cannot be represented.
+std::optional<STAmount>
+liquidationSeizureFloor(
+    Asset const& collateralAsset,
+    SLE::ConstRef broker,
+    Number const& priceHigh,
+    Number const& credited)
+{
+    std::uint32_t const unity = kTenthBipsPerUnity.value();
+    std::uint32_t const bonus = broker->at(~sfLiquidationBonus).value_or(0);
+    Number const value = credited * Number{unity + bonus} / Number{unity} / priceHigh;
+    if (!isRepresentable(collateralAsset, value))
+        return std::nullopt;
+    NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
+    return STAmount{collateralAsset, value};
+}
+
+}  // namespace
+
 /* Eligibility of a Loan being repaid is any of: LTV(priceHigh) above
  * sfLTVLiquidation; an expired margin call; the parent close time past
  * sfNextPaymentDueDate + sfGracePeriod. Its repayment is capped at the
@@ -2816,7 +2838,8 @@ loanMarginCallExpired(
  * is repay × (1 + sfLiquidationBonus) / priceHigh rounded down; when that
  * exceeds sfCollateralAmount or cannot be represented, all of it is seized and
  * repay becomes its value / (1 + sfLiquidationBonus) rounded up to the loan
- * scale.
+ * scale. The transaction seizes the loanLiquidationSeizure of what it credits
+ * once the credits are rounded, which is at most this seizure.
  */
 std::expected<LoanLiquidation, TER>
 loanLiquidationTerms(
@@ -2894,13 +2917,8 @@ loanLiquidationTerms(
     Number repay = std::min(
         roundToAsset(vaultAsset, amount, loanScale, Number::RoundingMode::TowardsZero), cap);
 
-    std::optional<STAmount> seizedFloor;
-    Number const seizedValue = repay * Number{unity + bonus} / Number{unity} / price->high;
-    if (isRepresentable(*collateralAsset, seizedValue))
-    {
-        NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
-        seizedFloor = STAmount{*collateralAsset, seizedValue};
-    }
+    std::optional<STAmount> const seizedFloor =
+        liquidationSeizureFloor(*collateralAsset, broker, price->high, repay);
     STAmount seized = collateral;
     if (seizedFloor && *seizedFloor <= collateral)
     {
@@ -2923,8 +2941,21 @@ loanLiquidationTerms(
     }
     // gcc counts a cleanup branch for the STAmount member; it has no source condition.
     // LCOV_EXCL_START
-    return LoanLiquidation{.repay = repay, .seized = seized, .pastDue = pastDue};
+    return LoanLiquidation{
+        .repay = repay, .seized = seized, .priceHigh = price->high, .pastDue = pastDue};
     // LCOV_EXCL_STOP
+}
+
+STAmount
+loanLiquidationSeizure(
+    SLE::ConstRef loan,
+    SLE::ConstRef broker,
+    Number const& priceHigh,
+    Number const& credited)
+{
+    STAmount const collateral = loan->at(sfCollateralAmount);
+    auto const seized = liquidationSeizureFloor(collateral.asset(), broker, priceHigh, credited);
+    return seized ? std::min(*seized, collateral) : collateral;
 }
 
 /* A past-due payment is made first through makeLatePayment. The remainder
@@ -3038,26 +3069,19 @@ loanReturnCollateral(ApplyView& view, SLE::Ref loan, SLE::ConstRef broker, beast
  * and at the Vault scale otherwise. A repayment reaching sfRecoveryVault clears
  * it, forgiving what the rounding drops, and only then does the rest, up to
  * sfRecoveryCover, go to sfCoverAvailable, rounded down at the posterior cover
- * grid on a FixedPrecision Vault. A pseudo-account payer sends its cover share
- * to itself, so that share only moves from the collateral to the cover, and
- * the collateral the rounding leaves moves on to the cover, without lowering
- * sfRecoveryCover, while that claim is positive, and otherwise to the Borrower.
+ * grid on a FixedPrecision Vault.
  */
-TER
-loanMakeRecoveryPayment(
-    ApplyView& view,
-    SLE::Ref loan,
-    SLE::Ref vault,
-    SLE::Ref broker,
-    AccountID const& payer,
-    Number const& repay,
-    beast::Journal j)
+LoanRecoveryCredits
+loanRecoveryCredits(
+    SLE::ConstRef loan,
+    SLE::ConstRef vault,
+    SLE::ConstRef broker,
+    Number const& repay)
 {
     Asset const asset = vault->at(sfAsset);
     bool const fixedPrecision = getVaultVersion(vault) == VaultVersion::FixedPrecision;
-    SLE const& claims = *loan;
-    Number const vaultClaim = claims[~sfRecoveryVault].value_or(kNumZero);
-    Number const coverClaim = claims[~sfRecoveryCover].value_or(kNumZero);
+    Number const vaultClaim = loan->at(~sfRecoveryVault).value_or(kNumZero);
+    Number const coverClaim = loan->at(~sfRecoveryCover).value_or(kNumZero);
 
     Number const vaultRaw = std::min(repay, vaultClaim);
     // gcc counts cleanup branches for the conditional STAmount temporaries; they have no source
@@ -3077,7 +3101,36 @@ loanMakeRecoveryPayment(
               vault, broker, coverRaw, Number::RoundingMode::Downward)}
         : coverRaw;
     // LCOV_EXCL_STOP
-    bool const coverRepaid = vaultRepaid && repay >= vaultClaim + coverClaim;
+    // gcc counts a cleanup branch for the STAmount member; it has no source condition.
+    // LCOV_EXCL_START
+    return LoanRecoveryCredits{
+        .toVault = toVault,
+        .toCover = toCover,
+        .vaultRepaid = vaultRepaid,
+        .coverRepaid = vaultRepaid && repay >= vaultClaim + coverClaim};
+    // LCOV_EXCL_STOP
+}
+
+/* A pseudo-account payer sends its cover share to itself, so that share only
+ * moves from the collateral to the cover, and the collateral the rounding
+ * leaves moves on to the cover, without lowering sfRecoveryCover, while that
+ * claim is positive, and otherwise to the Borrower.
+ */
+TER
+loanMakeRecoveryPayment(
+    ApplyView& view,
+    SLE::Ref loan,
+    SLE::Ref vault,
+    SLE::Ref broker,
+    AccountID const& payer,
+    LoanRecoveryCredits const& credits,
+    beast::Journal j)
+{
+    Asset const asset = vault->at(sfAsset);
+    SLE const& claims = *loan;
+    Number const vaultClaim = claims[~sfRecoveryVault].value_or(kNumZero);
+    Number const coverClaim = claims[~sfRecoveryCover].value_or(kNumZero);
+    auto const& [toVault, toCover, vaultRepaid, coverRepaid] = credits;
 
     // A credit to AssetsAvailable leaves no balance negative and cannot raise LossUnrealized.
     // LCOV_EXCL_START

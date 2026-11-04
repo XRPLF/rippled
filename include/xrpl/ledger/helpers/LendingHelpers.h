@@ -926,15 +926,19 @@ loanCollateralTransfer(
     beast::Journal j);
 
 /**
- * What a tfLoanLiquidate LoanPay repays and seizes.
+ * What a tfLoanLiquidate LoanPay repays and the most it seizes.
  */
 struct LoanLiquidation
 {
-    // Vault asset the liquidator pays, on the loan scale.
+    // Vault asset the liquidation applies to the Loan, on the loan scale.
     Number repay;
 
-    // Collateral the liquidator receives from the LoanBroker's pseudo-account.
+    // Collateral repay seizes before its credits are rounded; the liquidation
+    // seizes loanLiquidationSeizure of what it credits, at most this.
     STAmount seized;
+
+    // The upper middle price of the collateral.
+    Number priceHigh;
 
     // A payment is past due, so the repayment makes the late payment first.
     bool pastDue = false;
@@ -995,7 +999,7 @@ loanMarginCallExpired(
     Number const& priceHigh);
 
 /**
- * The repayment and seizure of a liquidation offering amount, when the Loan
+ * The repayment and largest seizure of a liquidation offering amount, when the Loan
  * may be liquidated: its LoanBroker prices collateral by Oracle, the price is
  * fresh, the Loan holds collateral, and LTV(priceHigh) is above
  * sfLTVLiquidation, its margin call has expired, a payment is past due and
@@ -1020,6 +1024,24 @@ loanLiquidationTerms(
     Asset const& vaultAsset,
     STAmount const& amount,
     beast::Journal j);
+
+/**
+ * The collateral a liquidation seizes for credited, the Vault asset it
+ * credits after rounding: credited × (1 + sfLiquidationBonus) / priceHigh
+ * rounded down, at most sfCollateralAmount, and all of it when that value
+ * cannot be represented in the collateral asset.
+ *
+ * @param loan The Loan.
+ * @param broker The Loan's LoanBroker, taking Oracle-priced collateral.
+ * @param priceHigh The upper middle price of the collateral.
+ * @param credited The Vault asset the liquidation credits.
+ */
+[[nodiscard]] STAmount
+loanLiquidationSeizure(
+    SLE::ConstRef loan,
+    SLE::ConstRef broker,
+    Number const& priceHigh,
+    Number const& credited);
 
 /**
  * Apply a liquidation's repayment to a Loan: the late payment first when
@@ -1068,21 +1090,56 @@ loanRecoveryClaims(SLE::ConstRef loan);
 loanReturnCollateral(ApplyView& view, SLE::Ref loan, SLE::ConstRef broker, beast::Journal j);
 
 /**
- * Recover a defaulted Loan's claims from payer: the Vault's first, up to
- * sfRecoveryVault, into its available assets, then the cover's, up to
- * sfRecoveryCover, into the LoanBroker's sfCoverAvailable; each claim falls by
- * what it receives. A payer that is the LoanBroker pseudo-account pays from the
- * Loan's collateral, and what of it the Vault cannot take goes to
- * sfCoverAvailable while sfRecoveryCover is positive. Once both claims are 0,
- * or when that payer leaves collateral, the remaining collateral goes to the
- * Borrower through loanReturnCollateral.
+ * What a recovery of a defaulted Loan credits, after rounding, and which
+ * claims it clears.
+ */
+struct LoanRecoveryCredits
+{
+    // Credited to the Vault's available assets.
+    STAmount toVault;
+
+    // Credited to the LoanBroker's sfCoverAvailable.
+    Number toCover;
+
+    // The repayment reaches sfRecoveryVault, which it clears.
+    bool vaultRepaid = false;
+
+    // The repayment reaches both claims, which it clears.
+    bool coverRepaid = false;
+};
+
+/**
+ * The credits of a recovery repaying repay on a defaulted Loan: the Vault's
+ * share up to sfRecoveryVault first, then the cover's up to sfRecoveryCover.
+ *
+ * @param loan The defaulted Loan.
+ * @param vault The LoanBroker's Vault.
+ * @param broker The Loan's LoanBroker.
+ * @param repay The repayment, in the Vault's asset, at most the two claims.
+ * @return The credits loanMakeRecoveryPayment applies.
+ */
+[[nodiscard]] LoanRecoveryCredits
+loanRecoveryCredits(
+    SLE::ConstRef loan,
+    SLE::ConstRef vault,
+    SLE::ConstRef broker,
+    Number const& repay);
+
+/**
+ * Recover a defaulted Loan's claims from payer: the loanRecoveryCredits to
+ * the Vault's available assets and the LoanBroker's sfCoverAvailable; each
+ * claim falls by what it receives. A payer that is the LoanBroker
+ * pseudo-account pays from the Loan's collateral, and what of it the Vault
+ * cannot take goes to sfCoverAvailable while sfRecoveryCover is positive.
+ * Once both claims are 0, or when that payer leaves collateral, the remaining
+ * collateral goes to the Borrower through loanReturnCollateral.
  *
  * @param view Ledger to apply to.
  * @param loan The defaulted Loan; updated.
  * @param vault The LoanBroker's Vault; updated.
  * @param broker The Loan's LoanBroker; updated.
  * @param payer The liquidator, or the LoanBroker pseudo-account.
- * @param repay The repayment, in the Vault's asset, at most the two claims.
+ * @param credits The loanRecoveryCredits of the repayment.
  * @param j Journal.
  * @return tesSUCCESS, or the first Vault write or accountSend failure.
  */
@@ -1093,7 +1150,7 @@ loanMakeRecoveryPayment(
     SLE::Ref vault,
     SLE::Ref broker,
     AccountID const& payer,
-    Number const& repay,
+    LoanRecoveryCredits const& credits,
     beast::Journal j);
 
 }  // namespace xrpl
