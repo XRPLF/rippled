@@ -2,10 +2,12 @@
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Number.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ApplyView.h>
+#include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/View.h>
 #include <xrpl/ledger/helpers/LendingHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
@@ -29,6 +31,46 @@
 #include <algorithm>
 #include <cstdint>
 namespace xrpl {
+
+namespace {
+
+/* Preclaim of tfLoanMarginCall: the Loan holds collateral, has no open call,
+ * and a fresh price puts LTV(priceHigh) above sfLTVMaintenance.
+ */
+TER
+preclaimMarginCall(ReadView const& view, SLE::ConstRef loan, SLE::ConstRef broker, beast::Journal j)
+{
+    auto const collateral = loan->at(~sfCollateralAmount);
+    if (!broker->isFieldPresent(sfCollateralAsset) || !collateral || *collateral <= beast::kZero)
+    {
+        JLOG(j.warn()) << "Loan holds no collateral.";
+        return tecNO_PERMISSION;
+    }
+    if (loan->isFieldPresent(sfMarginCallTime))
+    {
+        JLOG(j.warn()) << "Loan already has an open margin call.";
+        return tecNO_PERMISSION;
+    }
+    auto const vault = view.read(keylet::vault(broker->at(sfVaultID)));
+    if (!vault)
+        return tecINTERNAL;  // LCOV_EXCL_LINE
+    Asset const vaultAsset = vault->at(sfAsset);
+    auto const price = collateralPrice(view, broker, vaultAsset);
+    if (!price)
+        return price.error();
+    if (!loanLTVAbove(
+            loanCollateralDebt(view, loan, broker, vaultAsset),
+            *collateral,
+            price->high,
+            TenthBips32{broker->at(sfLTVMaintenance)}))
+    {
+        JLOG(j.warn()) << "Loan is not above its maintenance loan-to-value.";
+        return tecNO_PERMISSION;
+    }
+    return tesSUCCESS;
+}
+
+}  // namespace
 
 bool
 LoanManage::checkExtraFeatures(PreflightContext const& ctx)
@@ -132,6 +174,9 @@ LoanManage::preclaim(PreclaimContext const& ctx)
                               "can only be submitted by the Loan Broker.";
         return tecNO_PERMISSION;
     }
+
+    if (tx.isFlag(tfLoanMarginCall))
+        return preclaimMarginCall(ctx.view, loanSle, loanBrokerSle, ctx.j);
 
     return tesSUCCESS;
 }
@@ -565,6 +610,12 @@ LoanManage::doApply()
             return impairLoan(view, loanSle, vaultSle, vaultAsset, j_);
         if (tx.isFlag(tfLoanUnimpair))
             return unimpairLoan(view, loanSle, vaultSle, vaultAsset, j_);
+        if (tx.isFlag(tfLoanMarginCall))
+        {
+            loanSle->at(sfMarginCallTime) = view.parentCloseTime().time_since_epoch().count();
+            view.update(loanSle);
+            return tesSUCCESS;
+        }
         // NoOp, as described above.
         return tesSUCCESS;
     }();

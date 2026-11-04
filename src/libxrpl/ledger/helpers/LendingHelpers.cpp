@@ -2677,6 +2677,38 @@ canReturnCollateral(
     return requireAuth(view, collateralAsset, borrower, AuthType::StrongAuth);
 }
 
+/* A repaid Loan has no debt, so its call clears without a price; otherwise the
+ * call clears only when a fresh price puts LTV(priceHigh) at or below
+ * sfLTVMaintenance.
+ */
+void
+clearMarginCallIfCured(
+    ReadView const& view,
+    SLE::Ref loan,
+    SLE::ConstRef broker,
+    Asset const& vaultAsset)
+{
+    if (!loan->isFieldPresent(sfMarginCallTime))
+        return;
+    if (loan->at(sfPaymentRemaining) == 0 || loan->at(sfPrincipalOutstanding) == 0)
+    {
+        loan->makeFieldAbsent(sfMarginCallTime);
+        return;
+    }
+    auto const price = collateralPrice(view, broker, vaultAsset);
+    if (!price)
+        return;
+    std::optional<STAmount> const collateral = loan->at(~sfCollateralAmount);
+    if (!collateral)
+        return;  // LCOV_EXCL_LINE
+    if (!loanLTVAbove(
+            loanCollateralDebt(view, loan, broker, vaultAsset),
+            *collateral,
+            price->high,
+            TenthBips32{broker->at(sfLTVMaintenance)}))
+        loan->makeFieldAbsent(sfMarginCallTime);
+}
+
 /* Sends amount from counterparty to the LoanBroker's pseudo-account when
  * posting and back when returning, then moves sfCollateralAmount by the same
  * amount; a Loan without the field starts from zero of the amount's asset.

@@ -910,9 +910,8 @@ TRANSACTION(ttLOAN_DELETE, 81, LoanDelete,
 TRANSACTION(ttLOAN_MANAGE, 82, LoanManage,
     ({
         .amendment = featureLendingProtocol,
-        // All of the LoanManage options will modify the vault, but the
-        // transaction can succeed without options, essentially making it
-        // a noop.
+        // tfLoanDefault, tfLoanImpair and tfLoanUnimpair modify the vault;
+        // tfLoanMarginCall and no option modify none.
         .privileges = Privilege::MayModifyVault,
     }),
     ({

@@ -884,6 +884,23 @@ canReturnCollateral(
     Asset const& collateralAsset);
 
 /**
+ * Clear a Loan's open margin call once the Loan is cured: repaid, or
+ * LTV(priceHigh) at most sfLTVMaintenance with a fresh price. A stale price
+ * leaves the call open.
+ *
+ * @param view Ledger the Oracles are read from.
+ * @param loan The Loan; the caller updates it.
+ * @param broker The Loan's LoanBroker.
+ * @param vaultAsset Asset of the LoanBroker's Vault.
+ */
+void
+clearMarginCallIfCured(
+    ReadView const& view,
+    SLE::Ref loan,
+    SLE::ConstRef broker,
+    Asset const& vaultAsset);
+
+/**
  * Move collateral between the Borrower and a LoanBroker's pseudo-account and
  * adjust the Loan's sfCollateralAmount by the same amount, waiving any
  * transfer fee.

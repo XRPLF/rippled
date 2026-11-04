@@ -94,8 +94,9 @@ conservationBalance(ReadView const& view, AccountID const& id, Asset const& asse
  * asset and a Loan that is not defaulted. A deposit needs a Loan still being
  * repaid and the Borrower's ability to post the amount. A withdrawal needs at
  * most sfCollateralAmount and the pseudo-account's ability to return it; on a
- * Loan still being repaid it also needs a fresh price, and LTV(priceLow) after
- * the withdrawal must not exceed sfLTVInitial.
+ * Loan still being repaid it also needs a fresh price, no margin call that
+ * LTV(priceHigh) above sfLTVMaintenance keeps open, and LTV(priceLow) after
+ * the withdrawal at most sfLTVInitial.
  */
 TER
 preclaimCollateral(PreclaimContext const& ctx, SLE::ConstRef loan)
@@ -155,6 +156,12 @@ preclaimCollateral(PreclaimContext const& ctx, SLE::ConstRef loan)
     if (!price)
         return price.error();
     Number const debt = loanCollateralDebt(ctx.view, loan, broker, vaultAsset);
+    if (loan->isFieldPresent(sfMarginCallTime) &&
+        loanLTVAbove(debt, held, price->high, TenthBips32{broker->at(sfLTVMaintenance)}))
+    {
+        JLOG(ctx.j.warn()) << "Loan has an open margin call.";
+        return tecNO_PERMISSION;
+    }
     if (loanLTVAbove(debt, held - amount, price->low, TenthBips32{broker->at(sfLTVInitial)}))
     {
         JLOG(ctx.j.warn()) << "Withdrawal leaves the loan above its initial loan-to-value.";
@@ -453,18 +460,22 @@ LoanPay::doApply()
     if (!brokerSle)
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
 
-    // A collateral move changes only the Loan and the two balances.
+    // A collateral move changes only the Loan and the two balances. A deposit
+    // may cure a margin call; a withdrawal clears a cured one before it moves.
     if (tx.isFlag(tfLoanCollateralDeposit) || tx.isFlag(tfLoanCollateralWithdraw))
     {
-        if (auto const ter = loanCollateralTransfer(
-                view,
-                loanSle,
-                brokerSle,
-                accountID_,
-                amount,
-                tx.isFlag(tfLoanCollateralDeposit),
-                j_))
+        bool const deposit = tx.isFlag(tfLoanCollateralDeposit);
+        auto const vault = view.read(keylet::vault(brokerSle->at(sfVaultID)));
+        if (!vault)
+            return tefBAD_LEDGER;  // LCOV_EXCL_LINE
+        Asset const vaultAsset = vault->at(sfAsset);
+        if (!deposit)
+            clearMarginCallIfCured(view, loanSle, brokerSle, vaultAsset);
+        if (auto const ter =
+                loanCollateralTransfer(view, loanSle, brokerSle, accountID_, amount, deposit, j_))
             return ter;
+        if (deposit)
+            clearMarginCallIfCured(view, loanSle, brokerSle, vaultAsset);
         view.update(loanSle);
         return tesSUCCESS;
     }
@@ -570,6 +581,7 @@ LoanPay::doApply()
     }
 
     // If the payment computation completed without error, the loanSle object has been modified.
+    clearMarginCallIfCured(view, loanSle, brokerSle, asset);
     view.update(loanSle);
 
     Number const scheduledInterestDelta =
