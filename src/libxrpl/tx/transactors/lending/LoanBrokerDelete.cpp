@@ -207,6 +207,15 @@ LoanBrokerDelete::doApply()
     if (auto ter = removeEmptyHolding(ctx_.getApplyViewContext(), brokerPseudoID, vaultAsset, j_))
         return ter;
 
+    // LoanBrokerSet gave the pseudo-account a holding of a collateral asset other than the vault's.
+    if (auto const collateralAsset = broker->at(~sfCollateralAsset);
+        collateralAsset && *collateralAsset != vaultAsset)
+    {
+        if (auto ter = removeEmptyHolding(
+                ctx_.getApplyViewContext(), brokerPseudoID, *collateralAsset, j_))
+            return ter;
+    }
+
     auto const brokerPseudoSLE = view().peek(keylet::account(brokerPseudoID));
     if (!brokerPseudoSLE)
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE

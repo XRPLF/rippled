@@ -3527,6 +3527,41 @@ private:
     }
 
     void
+    testLoanBrokerDeleteCrossAssetCollateral()
+    {
+        testcase("LoanBrokerDelete: collateral asset other than the vault asset");
+
+        using namespace jtx;
+
+        CollateralFixture const fx;
+        auto const expectDeleted = [&](Env& env, Keylet const& broker, Account const& pseudo) {
+            env(loan_broker::del(fx.lender, broker.key));
+            env.close();
+            BEAST_EXPECT(!env.le(broker));
+            BEAST_EXPECT(!env.le(keylet::account(pseudo.id())));
+            BEAST_EXPECT(!env.le(keylet::trustLine(pseudo.id(), fx.eur().raw().get<Issue>())));
+        };
+
+        {
+            Env env(*this, all_);
+            auto const broker = createEurBroker(env, fx);
+            auto const pseudo = brokerPseudo(env, broker);
+            BEAST_EXPECT(env.le(keylet::trustLine(pseudo.id(), fx.eur().raw().get<Issue>())));
+            expectDeleted(env, broker, pseudo);
+        }
+
+        testcase("LoanBrokerDelete: collateral returned by a repaid Loan");
+
+        Env env(*this, all_);
+        auto const sl = createSecuredLoan(env, fx, fx.eur()(1'000).value(), 10);
+        repaySecuredLoan(env, fx, sl.loan);
+        env(loan::del(fx.borrower, sl.loan.key));
+        env.close();
+        BEAST_EXPECT(!env.le(sl.loan));
+        expectDeleted(env, sl.broker, sl.pseudo);
+    }
+
+    void
     testLoanSetCollateralWithoutLine()
     {
         testcase("LoanSet: borrower without a collateral line");
@@ -4532,6 +4567,7 @@ public:
         testLiquidateSeizesNothing();
         testLiquidateRecoveredLoan();
         testLiquidateCoarseVaultScale();
+        testLoanBrokerDeleteCrossAssetCollateral();
         testMarginCallCollateralUsedUp();
         testDefaultClosesMarginCall();
         testDefaultSetOffFrozen();
