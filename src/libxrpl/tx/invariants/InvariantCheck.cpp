@@ -1075,31 +1075,30 @@ isOwnedByPseudoAccount(ReadView const& view, SLE const& pseudo, SLE const& entry
             isHolding(entry, (*vault)[sfAsset], pseudoAcctID);
     }
 
-    if (pseudo.isFieldPresent(sfLoanBrokerID))
-    {
-        if (entry.getType() == ltLOAN)
-            return entry[sfLoanBrokerID] == pseudo[sfLoanBrokerID];
+    // isPseudoAccount found sfAMMID, sfVaultID or sfLoanBrokerID; a new pseudo-account kind must
+    // say what it owns above, or reading sfLoanBrokerID throws and fails the invariant.
+    XRPL_ASSERT(
+        pseudo.isFieldPresent(sfLoanBrokerID),
+        "xrpl::isOwnedByPseudoAccount : LoanBroker pseudo-account");
+    if (entry.getType() == ltLOAN)
+        return entry[sfLoanBrokerID] == pseudo[sfLoanBrokerID];
 
-        auto const broker = view.read(keylet::loanBroker(pseudo[sfLoanBrokerID]));
-        // A LoanBroker is erased only together with its pseudo-account.
-        // LCOV_EXCL_START
-        if (!broker)
-            return false;
-        // LCOV_EXCL_STOP
-        if (auto const collateralAsset = (*broker)[~sfCollateralAsset];
-            collateralAsset && isHolding(entry, *collateralAsset, pseudoAcctID))
-            return true;
-        auto const vault = view.read(keylet::vault((*broker)[sfVaultID]));
-        // VaultDelete refuses a Vault whose pseudo-account directory still links a LoanBroker.
-        // LCOV_EXCL_START
-        if (!vault)
-            return false;
-        // LCOV_EXCL_STOP
-        return isHolding(entry, (*vault)[sfAsset], pseudoAcctID);
-    }
-
-    // A new pseudo-account kind must say what it owns.
-    return false;  // LCOV_EXCL_LINE
+    auto const broker = view.read(keylet::loanBroker(pseudo[sfLoanBrokerID]));
+    // A LoanBroker is erased only together with its pseudo-account.
+    // LCOV_EXCL_START
+    if (!broker)
+        return false;
+    // LCOV_EXCL_STOP
+    if (auto const collateralAsset = (*broker)[~sfCollateralAsset];
+        collateralAsset && isHolding(entry, *collateralAsset, pseudoAcctID))
+        return true;
+    auto const vault = view.read(keylet::vault((*broker)[sfVaultID]));
+    // VaultDelete refuses a Vault whose pseudo-account directory still links a LoanBroker.
+    // LCOV_EXCL_START
+    if (!vault)
+        return false;
+    // LCOV_EXCL_STOP
+    return isHolding(entry, (*vault)[sfAsset], pseudoAcctID);
 }
 
 void

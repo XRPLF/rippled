@@ -282,7 +282,7 @@ LoanPay::calculateBaseFee(ReadView const& view, STTx const& tx)
 
     auto const normalCost = Transactor::calculateBaseFee(view, tx);
 
-    if (fixEnabled340 && isPaymentAmountInvalid(tx[sfAmount]))
+    if (fixEnabled340 && isPaymentAmountInvalid(tx.getFieldAmount(sfAmount)))
     {
         // Let preflight worry about the error for this
         return normalCost;
