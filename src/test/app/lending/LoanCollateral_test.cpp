@@ -4325,6 +4325,26 @@ private:
         setOffSubGridRemainder({}, false);
     }
 
+    void
+    testDeliverMinInvalid()
+    {
+        testcase("LoanPay liquidate: DeliverMin of 0 or below");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx);
+        setOraclePrice(env, fx, "XRP", 6);
+        auto const loanBefore = serializedEntry(env, sl.loan);
+
+        liquidate(
+            env, fx.liquidator, sl.loan, fx.usd()(1'000).value(), temBAD_AMOUNT, XRP(0).value());
+        liquidate(
+            env, fx.liquidator, sl.loan, fx.usd()(1'000).value(), temBAD_AMOUNT, -XRP(1).value());
+        BEAST_EXPECT(serializedEntry(env, sl.loan) == loanBefore);
+    }
+
 public:
     void
     run() override
@@ -4430,6 +4450,7 @@ public:
         testDefaultVaultTotalDust();
         testLiquidateRoundedBalances();
         testSetOffSubGridRemainder();
+        testDeliverMinInvalid();
     }
 };
 

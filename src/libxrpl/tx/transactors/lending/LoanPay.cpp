@@ -263,6 +263,11 @@ LoanPay::preflight(PreflightContext const& ctx)
         JLOG(ctx.j.warn()) << "DeliverMin is only allowed with tfLoanLiquidate.";
         return temMALFORMED;
     }
+    if (auto const deliverMin = ctx.tx[~sfDeliverMin]; deliverMin && *deliverMin <= beast::kZero)
+    {
+        JLOG(ctx.j.warn()) << "DeliverMin is not positive.";
+        return temBAD_AMOUNT;
+    }
 
     return tesSUCCESS;
 }
