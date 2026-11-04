@@ -3865,7 +3865,13 @@ private:
             STAmount const held = env.balance(sl.pseudo, usd).value();
             BEAST_EXPECT((held - cover).signum() == residueSign);
 
-            // The owner withdraws all the cover the line holds.
+            // The owner withdraws all the cover the line holds; below the cover, the line cannot
+            // pay all of it, and LoanBrokerDelete pays the dust left.
+            if (residueSign < 0)
+            {
+                env(loan_broker::coverWithdraw(fx.lender, sl.broker.key, cover),
+                    Ter(tecINSUFFICIENT_FUNDS));
+            }
             env(loan_broker::coverWithdraw(fx.lender, sl.broker.key, std::min(cover, held)));
             env.close();
             if (auto const after = env.le(sl.broker); BEAST_EXPECT(after))

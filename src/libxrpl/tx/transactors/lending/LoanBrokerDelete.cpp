@@ -2,7 +2,9 @@
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Number.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
+#include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/LendingHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
@@ -21,6 +23,35 @@
 #include <xrpl/tx/Transactor.h>
 
 namespace xrpl {
+
+namespace {
+
+/* Brings the account's line for an IOU asset to exactly zero by sending its balance to the issuer,
+ * or the amount it owes from the issuer. A send between the issuer and a holder with a line only
+ * changes that line's balance. XRP and MPT amounts are integral and leave no residue.
+ */
+TER
+settleLineResidue(ApplyView& view, AccountID const& account, Asset const& asset, beast::Journal j)
+{
+    if (!asset.holds<Issue>() || asset.native())
+        return tesSUCCESS;
+    auto const& issue = asset.get<Issue>();
+    auto const line = view.read(keylet::trustLine(account, issue));
+    if (!line)
+        return tesSUCCESS;
+    STAmount balance = line->getFieldAmount(sfBalance);
+    if (account > issue.account)
+        balance.negate();
+    if (balance == beast::kZero)
+        return tesSUCCESS;
+    bool const held = balance > beast::kZero;
+    AccountID const& sender = held ? account : issue.account;
+    AccountID const& receiver = held ? issue.account : account;
+    STAmount const residue{issue, balance.mantissa(), balance.exponent()};
+    return accountSend(view, sender, receiver, residue, j, {}, WaiveTransferFee::Yes);
+}
+
+}  // namespace
 
 bool
 LoanBrokerDelete::checkExtraFeatures(PreflightContext const& ctx)
@@ -209,39 +240,26 @@ LoanBrokerDelete::doApply()
             return ter;
     }
 
+    // With no Loan left, a collateral broker's IOU lines are off by the residue of 16-digit
+    // trust-line rounding of its collateral moves, of either sign, which for collateral in the
+    // vault asset the cover payout leaves on the vault asset's line. Each is settled with the
+    // issuer to exactly zero.
+    auto const collateralAsset = broker->at(~sfCollateralAsset);
+    if (collateralAsset)
+    {
+        if (auto const ter = settleLineResidue(view(), brokerPseudoID, vaultAsset, j_))
+            return ter;  // LCOV_EXCL_LINE
+    }
+
     if (auto ter = removeEmptyHolding(ctx_.getApplyViewContext(), brokerPseudoID, vaultAsset, j_))
         return ter;
 
     // LoanBrokerSet gave the pseudo-account a holding of a collateral asset other than the vault's.
-    // With no Loan left, an IOU line's balance is the residue of 16-digit trust-line rounding of
-    // the collateral moves, of either sign, and is settled with the issuer to exactly zero. MPT
-    // and XRP amounts are integral and leave none.
-    if (auto const collateralAsset = broker->at(~sfCollateralAsset);
-        collateralAsset && *collateralAsset != vaultAsset)
+    if (collateralAsset && *collateralAsset != vaultAsset)
     {
         Asset const collateral = collateralAsset->value();
-        if (collateral.holds<Issue>() && !collateral.native())
-        {
-            auto const& issue = collateral.get<Issue>();
-            AccountID const pseudoID = brokerPseudoID;
-            if (auto const line = view().read(keylet::trustLine(pseudoID, issue)))
-            {
-                STAmount balance = line->getFieldAmount(sfBalance);
-                if (pseudoID > issue.account)
-                    balance.negate();
-                if (balance != beast::kZero)
-                {
-                    bool const held = balance > beast::kZero;
-                    AccountID const& sender = held ? pseudoID : issue.account;
-                    AccountID const& receiver = held ? issue.account : pseudoID;
-                    STAmount const residue{issue, balance.mantissa(), balance.exponent()};
-                    // A send between the issuer and a holder with a line only changes its balance.
-                    if (auto const ter = accountSend(
-                            view(), sender, receiver, residue, j_, {}, WaiveTransferFee::Yes))
-                        return ter;  // LCOV_EXCL_LINE
-                }
-            }
-        }
+        if (auto const ter = settleLineResidue(view(), brokerPseudoID, collateral, j_))
+            return ter;  // LCOV_EXCL_LINE
         // The holding exists from LoanBrokerSet and now holds exactly zero.
         // LCOV_EXCL_START
         if (auto ter =
