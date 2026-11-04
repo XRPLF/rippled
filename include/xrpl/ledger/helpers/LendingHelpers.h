@@ -774,7 +774,7 @@ struct CollateralPrice
  * Price a LoanBroker's sfCollateralAsset in vaultAsset from its sfPriceOracles.
  *
  * A quote is an Oracle's PriceData for (collateral currency, vault currency)
- * carrying AssetPrice, counted only when the Oracle's sfLastUpdateTime is at
+ * carrying an AssetPrice above 0, counted only when the Oracle's sfLastUpdateTime is at
  * most sfPriceMaxAge seconds before the parent close time.
  *
  * @param view Ledger the Oracles are read from.

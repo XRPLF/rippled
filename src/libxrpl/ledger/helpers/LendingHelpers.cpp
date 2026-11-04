@@ -2521,15 +2521,16 @@ oracleUnitScale(Asset const& collateralAsset, Asset const& vaultAsset)
 }  // namespace
 
 /* Collects one quote per listed Oracle: the PriceData entry for the pair that
- * carries AssetPrice, from an Oracle whose Unix-epoch sfLastUpdateTime is no
- * more than sfPriceMaxAge seconds before the Ripple-epoch parent close time
- * moved to the Unix epoch. A missing Oracle, a stale one, or one whose latest
- * OracleSet omitted the pair gives no quote. The sorted quotes yield the lower
- * and upper middle; fewer than a majority of the listed Oracles is
- * tecSTALE_PRICE. Oracle pairs name currencies only, so an MPT on either side
- * of a priced pair is an internal error. An Oracle quotes whole units, while an
- * XRP amount reads as a Number of drops, so the quote is divided by
- * kDropsPerXrp for XRP collateral and multiplied by it for an XRP vault.
+ * carries an AssetPrice above 0, from an Oracle whose Unix-epoch
+ * sfLastUpdateTime is no more than sfPriceMaxAge seconds before the
+ * Ripple-epoch parent close time moved to the Unix epoch. A missing Oracle, a
+ * stale one, one whose latest OracleSet omitted the pair, or one quoting 0
+ * gives no quote. The sorted quotes yield the lower and upper middle; fewer
+ * than a majority of the listed Oracles is tecSTALE_PRICE. Oracle pairs name
+ * currencies only, so an MPT on either side of a priced pair is an internal
+ * error. An Oracle quotes whole units, while an XRP amount reads as a Number of
+ * drops, so the quote is divided by kDropsPerXrp for XRP collateral and
+ * multiplied by it for an XRP vault.
  */
 std::expected<CollateralPrice, TER>
 collateralPrice(ReadView const& view, SLE::ConstRef broker, Asset const& vaultAsset)
@@ -2564,7 +2565,7 @@ collateralPrice(ReadView const& view, SLE::ConstRef broker, Asset const& vaultAs
         auto const entry = std::ranges::find_if(series, [&](STObject const& data) {
             return data.getFieldCurrency(sfBaseAsset).currency() == baseAsset &&
                 data.getFieldCurrency(sfQuoteAsset).currency() == quoteAsset &&
-                data.isFieldPresent(sfAssetPrice);
+                data.isFieldPresent(sfAssetPrice) && data.getFieldU64(sfAssetPrice) != 0;
         });
         if (entry == series.end())
             continue;
@@ -2813,9 +2814,9 @@ loanMarginCallExpired(
  * is above 0, and its repayment is capped at that sum. The repayment is the
  * liquidator's amount truncated to the loan scale, within the cap. The seizure
  * is repay × (1 + sfLiquidationBonus) / priceHigh rounded down; when that
- * exceeds sfCollateralAmount, cannot be represented, or priceHigh is 0, all of
- * it is seized and repay becomes its value / (1 + sfLiquidationBonus) rounded
- * up to the loan scale, so a zero price repays nothing and is refused.
+ * exceeds sfCollateralAmount or cannot be represented, all of it is seized and
+ * repay becomes its value / (1 + sfLiquidationBonus) rounded up to the loan
+ * scale.
  */
 std::expected<LoanLiquidation, TER>
 loanLiquidationTerms(
@@ -2894,14 +2895,11 @@ loanLiquidationTerms(
         roundToAsset(vaultAsset, amount, loanScale, Number::RoundingMode::TowardsZero), cap);
 
     std::optional<STAmount> seizedFloor;
-    if (price->high > beast::kZero)
+    Number const seizedValue = repay * Number{unity + bonus} / Number{unity} / price->high;
+    if (isRepresentable(*collateralAsset, seizedValue))
     {
-        Number const seizedValue = repay * Number{unity + bonus} / Number{unity} / price->high;
-        if (isRepresentable(*collateralAsset, seizedValue))
-        {
-            NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
-            seizedFloor = STAmount{*collateralAsset, seizedValue};
-        }
+        NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
+        seizedFloor = STAmount{*collateralAsset, seizedValue};
     }
     STAmount seized = collateral;
     if (seizedFloor && *seizedFloor <= collateral)
