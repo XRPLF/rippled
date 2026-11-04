@@ -7,9 +7,11 @@
 #include <xrpl/ledger/helpers/LendingHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
+#include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STLedgerEntry.h>
@@ -211,35 +213,36 @@ LoanBrokerDelete::doApply()
         return ter;
 
     // LoanBrokerSet gave the pseudo-account a holding of a collateral asset other than the vault's.
-    // With no Loan left, what it holds is what trust-line rounding of the collateral moves left
-    // behind, which is redeemed to the issuer.
+    // With no Loan left, an IOU line's balance is the residue of 16-digit trust-line rounding of
+    // the collateral moves, of either sign, and is settled with the issuer to exactly zero. MPT
+    // and XRP amounts are integral and leave none.
     if (auto const collateralAsset = broker->at(~sfCollateralAsset);
         collateralAsset && *collateralAsset != vaultAsset)
     {
         Asset const collateral = collateralAsset->value();
-        STAmount const held = accountHolds(
-            view(),
-            brokerPseudoID,
-            collateral,
-            FreezeHandling::IgnoreFreeze,
-            AuthHandling::IgnoreAuth,
-            j_);
-        if (held > beast::kZero)
+        if (collateral.holds<Issue>() && !collateral.native())
         {
-            // A send to the issuer of its own IOU only lowers the trust-line balance.
-            // LCOV_EXCL_START
-            if (auto const ter = accountSend(
-                    view(),
-                    brokerPseudoID,
-                    collateral.getIssuer(),
-                    held,
-                    j_,
-                    {},
-                    WaiveTransferFee::Yes))
-                return ter;
-            // LCOV_EXCL_STOP
+            auto const& issue = collateral.get<Issue>();
+            AccountID const pseudoID = brokerPseudoID;
+            if (auto const line = view().read(keylet::trustLine(pseudoID, issue)))
+            {
+                STAmount balance = line->getFieldAmount(sfBalance);
+                if (pseudoID > issue.account)
+                    balance.negate();
+                if (balance != beast::kZero)
+                {
+                    bool const held = balance > beast::kZero;
+                    AccountID const& sender = held ? pseudoID : issue.account;
+                    AccountID const& receiver = held ? issue.account : pseudoID;
+                    STAmount const residue{issue, balance.mantissa(), balance.exponent()};
+                    // A send between the issuer and a holder with a line only changes its balance.
+                    if (auto const ter = accountSend(
+                            view(), sender, receiver, residue, j_, {}, WaiveTransferFee::Yes))
+                        return ter;  // LCOV_EXCL_LINE
+                }
+            }
         }
-        // The holding exists from LoanBrokerSet and is now empty.
+        // The holding exists from LoanBrokerSet and now holds exactly zero.
         // LCOV_EXCL_START
         if (auto ter =
                 removeEmptyHolding(ctx_.getApplyViewContext(), brokerPseudoID, collateral, j_))
