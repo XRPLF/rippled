@@ -2903,6 +2903,69 @@ private:
     }
 
     void
+    testMptCollateralLifecycle()
+    {
+        testcase("Same-asset MPT collateral: LoanSet, deposit, withdrawal and default set-off");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        fundAccounts(env, fx);
+        MPTTester mpt{env, fx.gw, kMptInitNoFund};
+        mpt.create({.flags = tfMPTCanTransfer});
+        mpt.authorize({.account = fx.lender});
+        mpt.authorize({.account = fx.borrower});
+        mpt.pay(fx.gw, fx.lender, 10'000'000);
+        mpt.pay(fx.gw, fx.borrower, 100'000);
+        env.close();
+        PrettyAsset const asset{mpt.issuanceID()};
+        auto const vaultID = createVaultAndBroker(env, asset, fx.lender).vaultID;
+        auto const broker = submitCollateralBroker(
+            env, fx.lender, vaultID, {.collateralAsset = asset.raw(), .liquidationBonus = 0});
+        auto const loan = submitCollateralLoan(env, fx, broker, Number{500}, asset(1'000).value());
+        SecuredLoan const sl{.broker = broker, .loan = loan, .pseudo = brokerPseudo(env, broker)};
+        BEAST_EXPECT(collateralOf(env, sl.loan) == asset(1'000).value());
+        BEAST_EXPECT(env.balance(sl.pseudo, asset.raw()) == asset(1'000));
+        BEAST_EXPECT(env.balance(fx.borrower, asset.raw()) == asset(99'500));
+
+        testcase("Same-asset MPT collateral: deposit");
+        env(loan::pay(fx.borrower, sl.loan.key, asset(100).value(), tfLoanCollateralDeposit));
+        env.close();
+        BEAST_EXPECT(collateralOf(env, sl.loan) == asset(1'100).value());
+        BEAST_EXPECT(env.balance(sl.pseudo, asset.raw()) == asset(1'100));
+
+        testcase("Same-asset MPT collateral: withdrawal");
+        env(loan::pay(fx.borrower, sl.loan.key, asset(50).value(), tfLoanCollateralWithdraw));
+        env.close();
+        BEAST_EXPECT(collateralOf(env, sl.loan) == asset(1'050).value());
+        BEAST_EXPECT(env.balance(sl.pseudo, asset.raw()) == asset(1'050));
+        BEAST_EXPECT(env.balance(fx.borrower, asset.raw()) == asset(99'450));
+
+        testcase("Same-asset MPT collateral: default set-off");
+        closePastGrace(env, sl.loan);
+        auto const before = recoveryState(env, fx, sl);
+        submitDefault(env, fx, sl.loan);
+
+        // The zero-interest Loan settles for its 500 principal; the other 550 return.
+        if (auto const after = env.le(sl.loan); BEAST_EXPECT(after))
+        {
+            BEAST_EXPECT(!after->isFlag(lsfLoanDefault));
+            BEAST_EXPECT(after->at(sfPaymentRemaining) == 0);
+        }
+        BEAST_EXPECT(!hasRecoveryClaims(env, sl.loan));
+        auto const after = recoveryState(env, fx, sl);
+        BEAST_EXPECT(after.assetsAvailable == before.assetsAvailable + Number{500});
+        BEAST_EXPECT(after.collateral == asset(0).value());
+        BEAST_EXPECT(env.balance(sl.pseudo, asset.raw()) == asset(0));
+        BEAST_EXPECT(env.balance(fx.borrower, asset.raw()) == asset(100'000));
+
+        env(loan::del(fx.borrower, sl.loan.key));
+        env.close();
+        BEAST_EXPECT(!env.le(sl.loan));
+    }
+
+    void
     testDefaultSetOffPartial()
     {
         testcase("LoanManage default: same-asset collateral short of the settlement");
@@ -4801,6 +4864,7 @@ public:
         testLiquidatorWithoutLine();
         testLiquidateByBorrower();
         testDefaultSetOff();
+        testMptCollateralLifecycle();
         testDefaultSetOffPartial();
         testDefaultSetOffAfterExpiredCall();
         testDefaultOracleCollateralWaits();
