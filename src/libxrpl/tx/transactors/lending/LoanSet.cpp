@@ -696,7 +696,8 @@ LoanSet::doApply()
             collateral && collateral->native() ? collateral->xrp() : XRPAmount{0};
         auto const reserve = accountReserve(view, borrowerSle, j_);
         bool const borrowerPaysFee = accountID_ == borrower && tx.getFeePayerID() == accountID_;
-        auto const minimum = borrowerPaysFee ? std::max(reserve, tx[sfFee].xrp()) : reserve;
+        auto const minimum =
+            borrowerPaysFee ? std::max(reserve, tx.getFieldAmount(sfFee).xrp()) : reserve;
         if (balance < minimum + collateralXrp)
             return tecINSUFFICIENT_RESERVE;
     }
