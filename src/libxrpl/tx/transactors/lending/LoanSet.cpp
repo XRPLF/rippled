@@ -436,11 +436,12 @@ LoanSet::preclaim(PreclaimContext const& ctx)
     // integral (non-IOU) types. fixCleanup3_5_0 also rejects out-of-range
     // values, e.g. XRP above STAmount::kMaxNativeN, which would otherwise throw.
     bool const fix350Enabled = ctx.view.rules().enabled(fixCleanup3_5_0);
+    // Whether value converts to an amount of asset unchanged.
+    auto const exact = [&asset](Number const& value) { return STAmount{asset, value} == value; };
     for (auto const& field : getValueFields())
     {
-        if (auto const value = tx[field]; value &&
-            ((fix350Enabled && !isRepresentable(asset, *value)) ||
-             STAmount{asset, *value} != *value))
+        if (auto const value = tx[field];
+            value && ((fix350Enabled && !isRepresentable(asset, *value)) || !exact(*value)))
         {
             JLOG(ctx.j.warn()) << field.f->getName() << " (" << *value
                                << ") can not be represented as a(n) " << to_string(asset) << ".";
