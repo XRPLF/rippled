@@ -357,17 +357,13 @@ LoanSet::preclaim(PreclaimContext const& ctx)
     auto const brokerPseudo = brokerSle->at(sfAccount);
 
     auto const borrower = counterparty == brokerOwner ? account : counterparty;
-    // checkSign verified the Borrower's signature against its AccountRoot, as Account or as the
-    // Counterparty, which a Batch also requires among its BatchSigners.
-    // LCOV_EXCL_START
+    // A Batch verifies its BatchSigners before any inner applies, so an earlier inner of a
+    // tfIndependent Batch can delete the Borrower.
     if (auto const borrowerSle = ctx.view.read(keylet::account(borrower)); !borrowerSle)
     {
-        // It may not be possible to hit this case, because it'll fail the
-        // signature check with terNO_ACCOUNT.
         JLOG(ctx.j.warn()) << "Borrower does not exist.";
         return terNO_ACCOUNT;
     }
-    // LCOV_EXCL_STOP
 
     if (auto const ter = checkCollateral(ctx.view, tx, brokerSle, borrower, ctx.j))
         return ter;
@@ -442,10 +438,9 @@ LoanSet::preclaim(PreclaimContext const& ctx)
     bool const fix350Enabled = ctx.view.rules().enabled(fixCleanup3_5_0);
     for (auto const& field : getValueFields())
     {
-        // gcc counts cleanup branches for the conditional STAmount temporary.
         if (auto const value = tx[field]; value &&
             ((fix350Enabled && !isRepresentable(asset, *value)) ||
-             STAmount{asset, *value} != *value))  // LCOV_EXCL_LINE
+             STAmount{asset, *value} != *value))
         {
             JLOG(ctx.j.warn()) << field.f->getName() << " (" << *value
                                << ") can not be represented as a(n) " << to_string(asset) << ".";
@@ -693,11 +688,8 @@ LoanSet::doApply()
 
     auto const collateral = tx[~sfCollateralAmount];
     {
-        // gcc counts cleanup branches for the conditional temporaries.
-        // LCOV_EXCL_START
         auto const balance =
-            accountID_ == borrower ? preFeeBalance_ : borrowerSle->at(sfBalance).value().xrp();
-        // LCOV_EXCL_STOP
+            accountID_ == borrower ? preFeeBalance_ : borrowerSle->getFieldAmount(sfBalance).xrp();
         // XRP collateral leaves the Borrower's balance, which must still meet the reserve, or the
         // fee when the Borrower paid it, as a Payment's source must.
         auto const collateralXrp =

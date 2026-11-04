@@ -4168,6 +4168,11 @@ public:
         env.close();
         BEAST_EXPECT(env.ownerCount(alice) == ownerCount);
 
+        // A fraction of a drop is refused either way; without the fix its STAmount differs.
+        env(set(alice, keylet.key), kDebtMaximum(Number{15, -1}), Ter(tecPRECISION_LOSS));
+        env.close();
+        BEAST_EXPECT(env.ownerCount(alice) == ownerCount);
+
         env(set(alice, keylet.key), kDebtMaximum(maxXrp));
         env.close();
         BEAST_EXPECT(env.ownerCount(alice) > ownerCount);

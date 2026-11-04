@@ -425,7 +425,7 @@ LoanBrokerSet::preclaim(PreclaimContext const& ctx)
     {
         if (auto const value = tx[field]; value &&
             ((fix350Enabled && !isRepresentable(asset, *value)) ||
-             STAmount{asset, *value} != *value ||  // LCOV_EXCL_LINE
+             STAmount{asset, *value} != *value ||
              (getVaultVersion(sleVault) == VaultVersion::FixedPrecision &&
               !isOnVaultBaseGrid(asset, *value, getVaultBaseScale(sleVault)))))
         {
