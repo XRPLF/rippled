@@ -1797,11 +1797,17 @@ private:
             zeroOwnerWith(sfIndexNext, 1),
             "Loan Broker with zero OwnerCount has multiple directory pages");
 
-        // A single page passes the page check; the Loan in the root then fails the entry check.
+        // A link to page 0 is a single page and passes the page check; the Loan in the root then
+        // fails the entry check.
         expectInvariantFailure(
             env,
             manage,
             zeroOwnerWith(sfIndexNext, 0),
+            "Loan Broker with zero OwnerCount has an unexpected entry in the directory");
+        expectInvariantFailure(
+            env,
+            manage,
+            zeroOwnerWith(sfIndexPrevious, 0),
             "Loan Broker with zero OwnerCount has an unexpected entry in the directory");
     }
 
