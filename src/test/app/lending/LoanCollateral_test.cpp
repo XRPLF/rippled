@@ -390,6 +390,52 @@ private:
         BEAST_EXPECT(loan && loan->isFlag(lsfLoanDefault));
     }
 
+    // Moves Oracles 1 to 3 of the oracle owner to quote base/USD at price × 10^-1.
+    static void
+    setOraclePrice(
+        jtx::Env& env,
+        CollateralFixture const& fx,
+        std::string const& base,
+        std::uint32_t price)
+    {
+        using namespace jtx::oracle;
+
+        // OracleSet needs a LastUpdateTime later than the Oracle's current one.
+        env.close(std::chrono::seconds{20});
+        auto const baseFee = static_cast<int>(env.current()->fees().base.drops());
+        for (std::uint32_t documentID = 1; documentID <= 3; ++documentID)
+        {
+            Oracle oracle(env, {.owner = fx.oracleOwner.id(), .documentID = documentID}, false);
+            oracle.set(UpdateArg{.series = {{base, "USD", price, 1}}, .fee = baseFee});
+        }
+        env.close();
+    }
+
+    // Submits a margin call by the broker owner on the Loan at loanKeylet and returns the parent
+    // close time it applies at.
+    static std::uint32_t
+    openMarginCall(
+        jtx::Env& env,
+        CollateralFixture const& fx,
+        Keylet const& loanKeylet,
+        TER expected = tesSUCCESS)
+    {
+        auto const parentCloseTime = env.current()->parentCloseTime().time_since_epoch().count();
+        env(jtx::loan::manage(fx.lender, loanKeylet.key, tfLoanMarginCall), jtx::Ter(expected));
+        env.close();
+        return parentCloseTime;
+    }
+
+    // Returns the sfMarginCallTime of the Loan at loanKeylet, absent when no call is open.
+    static std::optional<std::uint32_t>
+    marginCallOf(jtx::Env& env, Keylet const& loanKeylet)
+    {
+        auto const loan = env.le(loanKeylet);
+        if (!loan)
+            return std::nullopt;
+        return loan->at(~sfMarginCallTime);
+    }
+
     // Repays the Loan at loanKeylet with one tfLoanFullPayment.
     void
     repaySecuredLoan(jtx::Env& env, CollateralFixture const& fx, Keylet const& loanKeylet)
@@ -1554,6 +1600,252 @@ private:
         BEAST_EXPECT(collateralOf(env, sl.loan) == eur(1'990).value());
     }
 
+    void
+    testMarginCall()
+    {
+        testcase("LoanManage: margin call");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx);
+        auto const vaultKeylet = vaultOf(env, sl.broker);
+
+        // 500 USD against 1,000 XRP at 0.7 USD per XRP is a loan-to-value of 71.4 %.
+        setOraclePrice(env, fx, "XRP", 7);
+        auto const vaultBefore = serializedEntry(env, vaultKeylet);
+        auto const brokerBefore = serializedEntry(env, sl.broker);
+        auto const callTime = openMarginCall(env, fx, sl.loan);
+        BEAST_EXPECT(marginCallOf(env, sl.loan) == callTime);
+        BEAST_EXPECT(collateralOf(env, sl.loan) == XRP(1'000).value());
+        BEAST_EXPECT(serializedEntry(env, vaultKeylet) == vaultBefore);
+        BEAST_EXPECT(serializedEntry(env, sl.broker) == brokerBefore);
+    }
+
+    void
+    testMarginCallHealthy()
+    {
+        testcase("LoanManage margin call: loan-to-value at most LTVMaintenance");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx);
+
+        testcase("LoanManage margin call healthy: 25 %");
+        openMarginCall(env, fx, sl.loan, tecNO_PERMISSION);
+
+        // 500 USD against 1,000 XRP at 0.8 USD per XRP is a loan-to-value of 62.5 %.
+        testcase("LoanManage margin call healthy: 62.5 %");
+        setOraclePrice(env, fx, "XRP", 8);
+        openMarginCall(env, fx, sl.loan, tecNO_PERMISSION);
+        BEAST_EXPECT(!marginCallOf(env, sl.loan));
+    }
+
+    void
+    testMarginCallTwice()
+    {
+        testcase("LoanManage margin call: call already open");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx);
+        setOraclePrice(env, fx, "XRP", 7);
+        auto const callTime = openMarginCall(env, fx, sl.loan);
+
+        openMarginCall(env, fx, sl.loan, tecNO_PERMISSION);
+        BEAST_EXPECT(marginCallOf(env, sl.loan) == callTime);
+    }
+
+    void
+    testMarginCallNotOwner()
+    {
+        testcase("LoanManage margin call: account other than the broker owner");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx);
+        setOraclePrice(env, fx, "XRP", 7);
+
+        env(loan::manage(fx.borrower, sl.loan.key, tfLoanMarginCall), Ter(tecNO_PERMISSION));
+        env.close();
+        BEAST_EXPECT(!marginCallOf(env, sl.loan));
+    }
+
+    void
+    testMarginCallUnsecured()
+    {
+        testcase("LoanManage margin call: loan without collateral");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const brokerKeylet = createCollateralVault(env, fx, fx.usd()).brokerKeylet();
+        auto const loan =
+            submitCollateralLoan(env, fx, brokerKeylet, fx.usd()(500).value(), std::nullopt);
+
+        openMarginCall(env, fx, loan, tecNO_PERMISSION);
+        BEAST_EXPECT(!marginCallOf(env, loan));
+    }
+
+    void
+    testMarginCallStale()
+    {
+        testcase("LoanManage margin call: stale price");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx);
+        setOraclePrice(env, fx, "XRP", 7);
+        env.close(std::chrono::seconds{400});
+
+        openMarginCall(env, fx, sl.loan, tecSTALE_PRICE);
+        BEAST_EXPECT(!marginCallOf(env, sl.loan));
+    }
+
+    void
+    testMarginCallWithOtherFlag()
+    {
+        testcase("LoanManage margin call: with another LoanManage flag");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx);
+        setOraclePrice(env, fx, "XRP", 7);
+
+        for (auto const flag : {tfLoanDefault, tfLoanImpair, tfLoanUnimpair})
+        {
+            testcase("LoanManage margin call with flag " + std::to_string(flag));
+            env(loan::manage(fx.lender, sl.loan.key, tfLoanMarginCall | flag),
+                Ter(temINVALID_FLAG));
+        }
+        env.close();
+        BEAST_EXPECT(!marginCallOf(env, sl.loan));
+    }
+
+    void
+    testMarginCallClearedByPayment()
+    {
+        testcase("LoanPay: payment clears the margin call");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx);
+        auto const second =
+            submitCollateralLoan(env, fx, sl.broker, fx.usd()(500).value(), XRP(1'000).value());
+        setOraclePrice(env, fx, "XRP", 7);
+        auto const callTime = openMarginCall(env, fx, sl.loan);
+        openMarginCall(env, fx, second);
+        auto const payment = fx.usd()(50).value();
+
+        // One payment of 500 / 12 leaves 458.33 USD, 65.5 % of 1,000 XRP at 0.7 USD.
+        testcase("LoanPay margin call: payment with a stale price");
+        env.close(std::chrono::seconds{400});
+        env(loan::pay(fx.borrower, sl.loan.key, payment));
+        env.close();
+        BEAST_EXPECT(marginCallOf(env, sl.loan) == callTime);
+
+        testcase("LoanPay margin call: final payment with a stale price");
+        repaySecuredLoan(env, fx, second);
+        BEAST_EXPECT(!marginCallOf(env, second));
+
+        // A second payment leaves 416.67 USD, 59.5 %.
+        testcase("LoanPay margin call: payment with a fresh price");
+        setOraclePrice(env, fx, "XRP", 7);
+        env(loan::pay(fx.borrower, sl.loan.key, payment));
+        env.close();
+        BEAST_EXPECT(!marginCallOf(env, sl.loan));
+    }
+
+    void
+    testDepositCuresCall()
+    {
+        testcase("LoanPay deposit: clears the margin call");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx);
+        setOraclePrice(env, fx, "XRP", 7);
+        auto const callTime = openMarginCall(env, fx, sl.loan);
+
+        // 500 USD against 1,010 XRP at 0.7 USD per XRP is a loan-to-value of 70.7 %.
+        testcase("LoanPay deposit cure: deposit short of LTVMaintenance");
+        env(loan::pay(fx.borrower, sl.loan.key, XRP(10).value(), tfLoanCollateralDeposit));
+        env.close();
+        BEAST_EXPECT(marginCallOf(env, sl.loan) == callTime);
+
+        // 1,030 XRP is 69.3 %, but the price is stale.
+        testcase("LoanPay deposit cure: stale price");
+        env.close(std::chrono::seconds{400});
+        env(loan::pay(fx.borrower, sl.loan.key, XRP(20).value(), tfLoanCollateralDeposit));
+        env.close();
+        BEAST_EXPECT(collateralOf(env, sl.loan) == XRP(1'030).value());
+        BEAST_EXPECT(marginCallOf(env, sl.loan) == callTime);
+
+        testcase("LoanPay deposit cure: fresh price");
+        setOraclePrice(env, fx, "XRP", 7);
+        env(loan::pay(fx.borrower, sl.loan.key, XRP(1).value(), tfLoanCollateralDeposit));
+        env.close();
+        BEAST_EXPECT(collateralOf(env, sl.loan) == XRP(1'031).value());
+        BEAST_EXPECT(!marginCallOf(env, sl.loan));
+    }
+
+    void
+    testWithdrawDuringCall()
+    {
+        testcase("LoanPay withdraw: open margin call");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx);
+        setOraclePrice(env, fx, "XRP", 7);
+        auto const callTime = openMarginCall(env, fx, sl.loan);
+
+        env(loan::pay(fx.borrower, sl.loan.key, XRP(1).value(), tfLoanCollateralWithdraw),
+            Ter(tecNO_PERMISSION));
+        env.close();
+        BEAST_EXPECT(collateralOf(env, sl.loan) == XRP(1'000).value());
+        BEAST_EXPECT(marginCallOf(env, sl.loan) == callTime);
+    }
+
+    void
+    testWithdrawAfterPriceRecovery()
+    {
+        testcase("LoanPay withdraw: price recovered after a margin call");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx);
+        setOraclePrice(env, fx, "XRP", 7);
+        openMarginCall(env, fx, sl.loan);
+
+        // 500 USD against 900 XRP at 2.0 USD per XRP is a loan-to-value of 27.8 %.
+        setOraclePrice(env, fx, "XRP", 20);
+        env(loan::pay(fx.borrower, sl.loan.key, XRP(100).value(), tfLoanCollateralWithdraw));
+        env.close();
+        BEAST_EXPECT(collateralOf(env, sl.loan) == XRP(900).value());
+        BEAST_EXPECT(!marginCallOf(env, sl.loan));
+    }
+
 public:
     void
     run() override
@@ -1583,6 +1875,17 @@ public:
         testWithdrawRepaidNoPrice();
         testWithdrawDefaulted();
         testWithdrawFrozenCollateral();
+        testMarginCall();
+        testMarginCallHealthy();
+        testMarginCallTwice();
+        testMarginCallNotOwner();
+        testMarginCallUnsecured();
+        testMarginCallStale();
+        testMarginCallWithOtherFlag();
+        testMarginCallClearedByPayment();
+        testDepositCuresCall();
+        testWithdrawDuringCall();
+        testWithdrawAfterPriceRecovery();
     }
 };
 
