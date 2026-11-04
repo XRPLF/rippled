@@ -4160,6 +4160,54 @@ private:
         BEAST_EXPECT(Number{brokerAfter->at(sfDebtTotal)} == beast::kZero);
     }
 
+    void
+    testDefaultVaultTotalDust()
+    {
+        testcase("LoanManage default: AssetsAvailable a dust above AssetsTotal");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const broker = createSmallUsdVault(env, fx);
+        auto const loanKeylet = submitCollateralLoan(
+            env,
+            fx,
+            broker.brokerKeylet(),
+            Number{100},
+            std::nullopt,
+            tesSUCCESS,
+            {.paymentTotal = 2, .interestRate = TenthBips32{10'000}});
+
+        // A 99,000 USD deposit and withdrawal round AssetsTotal to 16 digits, dropping the
+        // 10^-12 digit of the Loan's interest.
+        STAmount const amount = fx.usd()(99'000).value();
+        env(Vault::deposit({.depositor = fx.lender, .id = broker.vaultID, .amount = amount}));
+        env.close();
+        env(Vault::withdraw({.depositor = fx.lender, .id = broker.vaultID, .amount = amount}));
+        env.close();
+        auto const vaultBefore = env.le(broker.vaultKeylet());
+        auto const loan = env.le(loanKeylet);
+        if (!BEAST_EXPECT(vaultBefore && loan))
+            return;
+        Number const exposure =
+            loan->at(sfTotalValueOutstanding) - loan->at(sfManagementFeeOutstanding);
+        Number const tracked = vaultBefore->at(sfAssetsTotal) - vaultBefore->at(sfAssetsAvailable);
+        BEAST_EXPECT(tracked < exposure && exposure - tracked < Number(1, -11));
+
+        // The default then leaves AssetsAvailable that dust above AssetsTotal, which it raises.
+        closePastGrace(env, loanKeylet);
+        submitDefault(env, fx, loanKeylet);
+        auto const defaulted = env.le(loanKeylet);
+        auto const vaultAfter = env.le(broker.vaultKeylet());
+        if (!BEAST_EXPECT(defaulted && vaultAfter))
+            return;
+        BEAST_EXPECT(defaulted->isFlag(lsfLoanDefault));
+        BEAST_EXPECT(Number{vaultAfter->at(sfAssetsTotal)} == vaultAfter->at(sfAssetsAvailable));
+        BEAST_EXPECT(
+            Number{vaultAfter->at(sfAssetsAvailable)} > vaultBefore->at(sfAssetsAvailable));
+    }
+
 public:
     void
     run() override
@@ -4262,6 +4310,7 @@ public:
         testLiquidateBelowLoanScale();
         testLoanPayCreditBelowVaultScale();
         testLoanDeleteForgivesDebtDust();
+        testDefaultVaultTotalDust();
     }
 };
 

@@ -524,7 +524,8 @@ LoanManage::defaultLoan(
         // Increase the Asset Available of the Vault by liquidated First-Loss
         // Capital and any unclaimed funds amount:
         vaultAvailableProxy += defaultCovered;
-        if (*vaultAvailableProxy > *vaultTotalProxy && !vaultAsset.integral())
+        // An integral asset's Vault totals are exact, so only a non-integral one can exceed.
+        if (*vaultAvailableProxy > *vaultTotalProxy && !vaultAsset.integral())  // LCOV_EXCL_LINE
         {
             auto const difference = vaultAvailableProxy - vaultTotalProxy;
             JLOG(j.debug()) << "Vault assets available: " << *vaultAvailableProxy << "("
