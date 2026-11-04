@@ -12,6 +12,7 @@
 
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/chrono.h>
+#include <xrpl/beast/utility/Zero.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/Sandbox.h>
@@ -2720,6 +2721,51 @@ public:
     }
 
     void
+    testLiquidationPaymentAfterFinalLatePayment()
+    {
+        using namespace jtx;
+
+        testcase("loanMakeLiquidationPayment: repay above the final late payment");
+
+        Account const gw{"gateway"};
+        Asset const usd{gw["USD"].issue()};
+
+        Env env{*this};
+        env.close(std::chrono::hours{24 * 365});
+
+        // The last payment of 1010 (1000 principal, 10 interest) fell due one
+        // interval ago, with no late interest or fee.
+        std::uint32_t const interval = kSecondsInYear / 10;
+        std::uint32_t const now = env.current()->parentCloseTime().time_since_epoch().count();
+        auto const loan = makeDebtLoanSle({
+            .paymentRemaining = 1,
+            .periodicPayment = Number{1'010},
+            .principalOutstanding = Number{1'000},
+            .totalValueOutstanding = Number{1'010},
+            .interestRate = 10'000,
+            .paymentInterval = interval,
+            .startDate = now - (2 * interval),
+        });
+        auto const broker = std::make_shared<SLE>(ltLOAN_BROKER, UInt256{2u});
+
+        // The late payment repays the Loan, so the 10 left of 1020 pays nothing more.
+        Sandbox sb{env.current().get(), TapNone};
+        sb.insert(loan);
+        auto const loanSle = sb.peek(keylet::loan(UInt256{3u}));
+        auto const parts =
+            loanMakeLiquidationPayment(sb, loanSle, broker, usd, Number{1'020}, true, env.journal);
+        if (BEAST_EXPECT(parts.has_value()))
+        {
+            BEAST_EXPECT(parts->principalPaid == Number{1'000});
+            BEAST_EXPECT(parts->interestPaid == Number{10});
+            BEAST_EXPECT(parts->feePaid == beast::kZero);
+        }
+        BEAST_EXPECT(loanSle->at(sfPaymentRemaining) == 0);
+        BEAST_EXPECT(Number(loanSle->at(sfPrincipalOutstanding)) == beast::kZero);
+        BEAST_EXPECT(Number(loanSle->at(sfTotalValueOutstanding)) == beast::kZero);
+    }
+
+    void
     run() override
     {
         testTryOverpaymentNoInterestNoFee();
@@ -2769,6 +2815,7 @@ public:
         testLTVZeroCollateral();
         testRepayToHealth();
         testFullPaymentCloseTermsZero();
+        testLiquidationPaymentAfterFinalLatePayment();
     }
 };
 
