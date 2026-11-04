@@ -1,6 +1,7 @@
 #include <test/app/lending/LoanTestBase.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
+#include <test/jtx/JTx.h>
 #include <test/jtx/Oracle.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
@@ -17,11 +18,15 @@
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/basics/chrono.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/beast/utility/Zero.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/ledger/OpenView.h>
+#include <xrpl/ledger/helpers/LendingHelpers.h>
+#include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
@@ -29,6 +34,7 @@
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STArray.h>
@@ -40,6 +46,7 @@
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
+#include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/Units.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/jss.h>
@@ -53,6 +60,37 @@
 #include <vector>
 
 namespace xrpl::test {
+
+namespace {
+
+// Collateral terms of a LoanBrokerSet; an absent member leaves its field out.
+struct CollateralTerms
+{
+    std::optional<Asset> collateralAsset;
+    std::vector<std::pair<AccountID, std::uint32_t>> oracles;
+    std::optional<std::uint32_t> priceMaxAge;
+    std::optional<std::uint32_t> ltvInitial = 50'000;
+    std::optional<std::uint32_t> ltvMaintenance = 70'000;
+    std::optional<std::uint32_t> ltvLiquidation = 80'000;
+    std::optional<std::uint32_t> marginCallPeriod = 86'400;
+    std::optional<std::uint32_t> liquidationBonus = 5'000;
+    std::optional<std::uint16_t> managementFeeRate;
+};
+
+// Terms of a LoanSet beyond its principal and 600-second interval; an absent member leaves its
+// field out.
+struct LoanTerms
+{
+    std::uint32_t paymentTotal = 12;
+    std::optional<TenthBips32> interestRate;
+    std::optional<TenthBips32> lateInterestRate;
+    std::optional<TenthBips32> closeInterestRate;
+    std::optional<Number> latePaymentFee;
+    std::optional<Number> closePaymentFee;
+    std::optional<std::uint32_t> gracePeriod;
+};
+
+}  // namespace
 
 class LoanCollateral_test : public LoanTestBase
 {
@@ -130,6 +168,7 @@ private:
         jtx::Account lender{"lender"};
         jtx::Account borrower{"borrower"};
         jtx::Account oracleOwner{"oracleOwner"};
+        jtx::Account liquidator{"liquidator"};
 
         [[nodiscard]] jtx::PrettyAsset
         usd() const
@@ -150,7 +189,8 @@ private:
         }
     };
 
-    // Funds the accounts and gives the lender and the borrower funded USD and EUR lines.
+    // Funds the accounts and gives the lender, the borrower and the liquidator funded USD and EUR
+    // lines; the liquidator's 1,000 keeps its balance exact at the loan scale.
     static void
     fundAccounts(jtx::Env& env, CollateralFixture const& fx)
     {
@@ -158,14 +198,16 @@ private:
 
         // OracleSet needs a close time past its 300-second update window.
         env.close(std::chrono::seconds{10'000});
-        env.fund(XRP(10'000'000), fx.gw, fx.lender, fx.borrower, fx.oracleOwner);
+        env.fund(XRP(10'000'000), fx.gw, fx.lender, fx.borrower, fx.oracleOwner, fx.liquidator);
         env.close();
         for (auto const& asset : {fx.usd(), fx.eur()})
         {
             env(trust(fx.lender, asset(1'000'000'000)));
             env(trust(fx.borrower, asset(1'000'000'000)));
+            env(trust(fx.liquidator, asset(1'000'000'000)));
             env(pay(fx.gw, fx.lender, asset(2'000'000)));
             env(pay(fx.gw, fx.borrower, asset(100'000)));
+            env(pay(fx.gw, fx.liquidator, asset(1'000)));
         }
         env.close();
     }
@@ -209,19 +251,6 @@ private:
         return listed;
     }
 
-    // Collateral terms of a LoanBrokerSet; an absent member leaves its field out.
-    struct CollateralTerms
-    {
-        std::optional<Asset> collateralAsset;
-        std::vector<std::pair<AccountID, std::uint32_t>> oracles;
-        std::optional<std::uint32_t> priceMaxAge;
-        std::optional<std::uint32_t> ltvInitial = 50'000;
-        std::optional<std::uint32_t> ltvMaintenance = 70'000;
-        std::optional<std::uint32_t> ltvLiquidation = 80'000;
-        std::optional<std::uint32_t> marginCallPeriod = 86'400;
-        std::optional<std::uint32_t> liquidationBonus = 5'000;
-    };
-
     // Builds a LoanBrokerSet creating a broker on vaultID with terms.
     static json::Value
     collateralBrokerSet(
@@ -246,6 +275,8 @@ private:
         setUInt(sfLTVLiquidation, terms.ltvLiquidation);
         setUInt(sfMarginCallPeriod, terms.marginCallPeriod);
         setUInt(sfLiquidationBonus, terms.liquidationBonus);
+        if (terms.managementFeeRate)
+            jv[sfManagementFeeRate.jsonName] = *terms.managementFeeRate;
         return jv;
     }
 
@@ -264,8 +295,8 @@ private:
         return keylet;
     }
 
-    // Submits a 12-payment LoanSet of principal from the borrower on the broker at brokerKeylet,
-    // posting collateral when given, and returns the keylet of the Loan it creates.
+    // Submits a LoanSet of principal from the borrower on the broker at brokerKeylet with
+    // loanTerms, posting collateral when given, and returns the keylet of the Loan it creates.
     Keylet
     submitCollateralLoan(
         jtx::Env& env,
@@ -273,7 +304,8 @@ private:
         Keylet const& brokerKeylet,
         Number const& principal,
         std::optional<STAmount> const& collateral,
-        TER expected = tesSUCCESS)
+        TER expected = tesSUCCESS,
+        LoanTerms const& loanTerms = {})
     {
         using namespace jtx;
 
@@ -285,9 +317,22 @@ private:
         auto jv = loan::set(fx.borrower, brokerKeylet.key, principal);
         if (collateral)
             jv[sfCollateralAmount.jsonName] = collateral->getJson(JsonOptions::Values::None);
-        env(jv,
+        JTx jt{jv};
+        if (loanTerms.interestRate)
+            loan::kInterestRate (*loanTerms.interestRate)(env, jt);
+        if (loanTerms.lateInterestRate)
+            loan::kLateInterestRate (*loanTerms.lateInterestRate)(env, jt);
+        if (loanTerms.closeInterestRate)
+            loan::kCloseInterestRate (*loanTerms.closeInterestRate)(env, jt);
+        if (loanTerms.latePaymentFee)
+            loan::kLatePaymentFee (*loanTerms.latePaymentFee)(env, jt);
+        if (loanTerms.closePaymentFee)
+            loan::kClosePaymentFee (*loanTerms.closePaymentFee)(env, jt);
+        if (loanTerms.gracePeriod)
+            loan::kGracePeriod (*loanTerms.gracePeriod)(env, jt);
+        env(jt,
             Sig(sfCounterpartySignature, fx.lender),
-            loan::kPaymentTotal(12),
+            loan::kPaymentTotal(loanTerms.paymentTotal),
             loan::kPaymentInterval(600),
             Fee(env.current()->fees().base * 2),
             Ter(expected));
@@ -322,18 +367,20 @@ private:
         return to_string(amount.asset().get<Issue>().currency);
     }
 
-    // Creates a USD vault, a broker taking the asset of collateral priced at price × 10^-1 USD
-    // by Oracles 1 to 3 of the oracle owner (no Oracle for USD collateral), and a 500 USD loan
-    // to the borrower posting collateral.
+    // Creates a USD vault, a broker with terms taking the asset of collateral priced at
+    // price × 10^-1 USD by Oracles 1 to 3 of the oracle owner (no Oracle for USD collateral), and
+    // a 500 USD loan of loanTerms to the borrower posting collateral.
     SecuredLoan
     createSecuredLoan(
         jtx::Env& env,
         CollateralFixture const& fx,
         STAmount const& collateral = jtx::XRP(1'000).value(),
-        std::uint32_t price = 20)
+        std::uint32_t price = 20,
+        CollateralTerms terms = {},
+        LoanTerms const& loanTerms = {})
     {
         auto const vaultID = createCollateralVault(env, fx, fx.usd()).vaultID;
-        CollateralTerms terms{.collateralAsset = collateral.asset()};
+        terms.collateralAsset = collateral.asset();
         if (collateral.asset() == fx.usd().raw())
         {
             terms.liquidationBonus = 0;
@@ -345,7 +392,8 @@ private:
             terms.priceMaxAge = 300;
         }
         auto const broker = submitCollateralBroker(env, fx.lender, vaultID, terms);
-        auto const loan = submitCollateralLoan(env, fx, broker, fx.usd()(500).value(), collateral);
+        auto const loan = submitCollateralLoan(
+            env, fx, broker, fx.usd()(500).value(), collateral, tesSUCCESS, loanTerms);
         return {.broker = broker, .loan = loan, .pseudo = brokerPseudo(env, broker)};
     }
 
@@ -445,6 +493,158 @@ private:
         env.close();
         auto const loan = env.le(loanKeylet);
         BEAST_EXPECT(loan && loan->at(sfPaymentRemaining) == 0);
+    }
+
+    // Closes the ledger at closeTime seconds of the network clock.
+    static void
+    closeAt(jtx::Env& env, std::uint32_t closeTime)
+    {
+        env.close(NetClock::time_point{NetClock::duration{closeTime}});
+    }
+
+    // Returns the parent close time of the open ledger.
+    static std::uint32_t
+    parentCloseTime(jtx::Env& env)
+    {
+        return env.current()->parentCloseTime().time_since_epoch().count();
+    }
+
+    // Submits a tfLoanLiquidate LoanPay of amount by account on the Loan at loanKeylet, with
+    // sfDeliverMin when given, at 20 base fees, the most a LoanPay is charged; returns that fee.
+    static STAmount
+    liquidate(
+        jtx::Env& env,
+        jtx::Account const& account,
+        Keylet const& loanKeylet,
+        STAmount const& amount,
+        TER expected = tesSUCCESS,
+        std::optional<STAmount> const& deliverMin = std::nullopt)
+    {
+        auto jv = jtx::loan::pay(account, loanKeylet.key, amount, tfLoanLiquidate);
+        if (deliverMin)
+            jv[sfDeliverMin.jsonName] = deliverMin->getJson(JsonOptions::Values::None);
+        STAmount const fee{env.current()->fees().base * 20};
+        env(jv, jtx::Fee(fee), jtx::Ter(expected));
+        env.close();
+        return fee;
+    }
+
+    // Returns the XRP a repayment of repay USD seizes at usdPerXrp with a liquidation bonus in
+    // 1/10 bps: repay × (1 + bonus) / price, rounded down to the drop.
+    static STAmount
+    seizedXrp(Number const& repay, Number const& usdPerXrp, std::uint32_t bonus)
+    {
+        Number const perDrop = usdPerXrp / Number{1'000'000};
+        Number const drops = repay * Number{100'000 + bonus} / Number{100'000} / perDrop;
+        NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
+        return STAmount{xrpIssue(), drops};
+    }
+
+    // Returns the repayment that brings a 500 USD Loan on 1,000 XRP at usdPerXrp to the 50 %
+    // LTVInitial with the 5 % bonus, (500 − 50 % × C) / (1 − 50 % × 105 %), rounded up to scale.
+    static Number
+    repayToInitial(Asset const& usd, Number const& usdPerXrp, std::int32_t scale)
+    {
+        Number const collateralValue = Number{1'000} * usdPerXrp;
+        return roundToAsset(
+            usd,
+            (Number{500} - (collateralValue / 2)) / Number{475, -3},
+            scale,
+            Number::RoundingMode::Upward);
+    }
+
+    // Returns the sfLoanScale of the Loan at loanKeylet.
+    std::int32_t
+    loanScaleOf(jtx::Env& env, Keylet const& loanKeylet)
+    {
+        auto const loan = env.le(loanKeylet);
+        if (!BEAST_EXPECT(loan))
+            return 0;
+        return loan->at(sfLoanScale);
+    }
+
+    // Returns the Vault, LoanBroker and Loan fields a LoanPay moves and the broker owner's USD.
+    std::vector<Number>
+    paymentState(jtx::Env& env, CollateralFixture const& fx, SecuredLoan const& sl)
+    {
+        std::vector<Number> state;
+        auto const vault = env.le(vaultOf(env, sl.broker));
+        auto const broker = env.le(sl.broker);
+        auto const loan = env.le(sl.loan);
+        if (!BEAST_EXPECT(vault && broker && loan))
+            return state;
+        for (auto const* field :
+             {&sfAssetsTotal,
+              &sfAssetsAvailable,
+              &sfLossUnrealized,
+              &sfYieldUnrealized,
+              &sfAssetsDeployed})
+        {
+            Number const value = vault->at(*field);
+            state.push_back(value);
+        }
+        for (auto const* field : {&sfDebtTotal, &sfCoverAvailable})
+        {
+            Number const value = broker->at(*field);
+            state.push_back(value);
+        }
+        for (auto const* field :
+             {&sfPrincipalOutstanding, &sfTotalValueOutstanding, &sfManagementFeeOutstanding})
+        {
+            Number const value = loan->at(*field);
+            state.push_back(value);
+        }
+        std::uint32_t const paymentRemaining = loan->at(sfPaymentRemaining);
+        std::uint32_t const nextPaymentDueDate = loan->at(sfNextPaymentDueDate);
+        state.emplace_back(paymentRemaining);
+        state.emplace_back(nextPaymentDueDate);
+        state.push_back(Number{env.balance(fx.lender, fx.usd()).value()});
+        return state;
+    }
+
+    // Makes the missed payment of a 10 %-interest Loan on a 1 % management fee broker in a vault
+    // of features, by the borrower when liquidation is absent and otherwise as a liquidation of
+    // that amount, each payer holding exactly 100 USD; returns the amount paid and paymentState.
+    std::pair<Number, std::vector<Number>>
+    missedPaymentState(
+        FeatureBitset features,
+        VaultVersion version,
+        std::optional<Number> const& liquidation)
+    {
+        using namespace jtx;
+
+        Env env(*this, features);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        LoanTerms const loanTerms{
+            .interestRate = TenthBips32{10'000},
+            .lateInterestRate = TenthBips32{10'000},
+            .latePaymentFee = Number{1}};
+        auto const sl = createSecuredLoan(
+            env, fx, XRP(1'000).value(), 20, {.managementFeeRate = 1'000}, loanTerms);
+        if (auto const vault = env.le(vaultOf(env, sl.broker)); BEAST_EXPECT(vault))
+            BEAST_EXPECT(getVaultVersion(vault) == version);
+
+        auto const& payer = liquidation ? fx.liquidator : fx.borrower;
+        env(pay(payer, fx.gw, env.balance(payer, usd).value() - usd(100).value()));
+        auto const loan = env.le(sl.loan);
+        if (!BEAST_EXPECT(loan))
+            return {Number{}, std::vector<Number>{}};
+        closeAt(env, loan->at(sfNextPaymentDueDate) + 100);
+        setOraclePrice(env, fx, "XRP", 20);
+
+        if (liquidation)
+        {
+            liquidate(env, fx.liquidator, sl.loan, STAmount{usd.raw(), *liquidation});
+            BEAST_EXPECT(collateralOf(env, sl.loan) < XRP(1'000).value());
+        }
+        else
+        {
+            env(loan::pay(fx.borrower, sl.loan.key, usd(100).value(), tfLoanLatePayment));
+            env.close();
+        }
+        Number const paid = Number{100} - Number{env.balance(payer, usd).value()};
+        return {paid, paymentState(env, fx, sl)};
     }
 
     void
@@ -1846,6 +2046,593 @@ private:
         BEAST_EXPECT(!marginCallOf(env, sl.loan));
     }
 
+    void
+    testLiquidateHealthy()
+    {
+        testcase("LoanPay liquidate: loan-to-value at most LTVLiquidation");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx);
+        auto const amount = fx.usd()(1'000).value();
+
+        testcase("LoanPay liquidate healthy: 25 %");
+        liquidate(env, fx.liquidator, sl.loan, amount, tecNO_PERMISSION);
+
+        // 500 USD against 1,000 XRP at 0.7 USD per XRP is a loan-to-value of 71.4 %.
+        testcase("LoanPay liquidate healthy: above LTVMaintenance without a margin call");
+        setOraclePrice(env, fx, "XRP", 7);
+        liquidate(env, fx.liquidator, sl.loan, amount, tecNO_PERMISSION);
+        BEAST_EXPECT(collateralOf(env, sl.loan) == XRP(1'000).value());
+        BEAST_EXPECT(env.balance(fx.liquidator, fx.usd()) == fx.usd()(1'000));
+    }
+
+    void
+    testLiquidateDuringCurePeriod()
+    {
+        testcase("LoanPay liquidate: margin call within its cure period");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx);
+        setOraclePrice(env, fx, "XRP", 7);
+        auto const callTime = openMarginCall(env, fx, sl.loan);
+
+        liquidate(env, fx.liquidator, sl.loan, fx.usd()(1'000).value(), tecNO_PERMISSION);
+        BEAST_EXPECT(marginCallOf(env, sl.loan) == callTime);
+        BEAST_EXPECT(collateralOf(env, sl.loan) == XRP(1'000).value());
+        BEAST_EXPECT(env.balance(fx.liquidator, fx.usd()) == fx.usd()(1'000));
+    }
+
+    void
+    testLiquidateAboveLiquidationLine()
+    {
+        testcase("LoanPay liquidate: loan-to-value above LTVLiquidation");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(env, fx);
+
+        // 500 USD against 1,000 XRP at 0.6 USD per XRP is a loan-to-value of 83.3 %.
+        setOraclePrice(env, fx, "XRP", 6);
+        Number const price{6, -1};
+        Number const repay = repayToInitial(usd.raw(), price, loanScaleOf(env, sl.loan));
+        STAmount const seized = seizedXrp(repay, price, 5'000);
+        auto const liquidatorUsd = env.balance(fx.liquidator, usd).value();
+        auto const liquidatorXrp = env.balance(fx.liquidator).value();
+
+        auto const fee = liquidate(env, fx.liquidator, sl.loan, usd(1'000).value());
+
+        auto const loan = env.le(sl.loan);
+        if (!BEAST_EXPECT(loan))
+            return;
+        Number const debt = loan->at(sfPrincipalOutstanding);
+        STAmount const collateral = XRP(1'000).value() - seized;
+        BEAST_EXPECT(debt == Number{500} - repay);
+        BEAST_EXPECT(loan->at(sfPaymentRemaining) == 12);
+        BEAST_EXPECT(collateralOf(env, sl.loan) == collateral);
+        BEAST_EXPECT(
+            env.balance(fx.liquidator, usd).value() == liquidatorUsd - STAmount(usd.raw(), repay));
+        BEAST_EXPECT(env.balance(fx.liquidator).value() == liquidatorXrp - fee + seized);
+
+        // The loan lands on LTVInitial: at it, and above it one drop of collateral lower.
+        Number const perDrop = price / Number{1'000'000};
+        TenthBips32 const initial{50'000};
+        BEAST_EXPECT(!loanLTVAbove(debt, collateral, perDrop, initial));
+        BEAST_EXPECT(loanLTVAbove(debt, collateral - STAmount{XRPAmount{1}}, perDrop, initial));
+
+        testcase("LoanPay liquidate above LTVLiquidation: not liquidatable again");
+        liquidate(env, fx.liquidator, sl.loan, usd(500).value(), tecNO_PERMISSION);
+    }
+
+    void
+    testLiquidateExpiredCall()
+    {
+        testcase("LoanPay liquidate: expired margin call");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl =
+            createSecuredLoan(env, fx, XRP(1'000).value(), 20, {.marginCallPeriod = 100});
+        setOraclePrice(env, fx, "XRP", 7);
+        auto const callTime = openMarginCall(env, fx, sl.loan);
+        closeAt(env, callTime + 100);
+
+        // 500 USD against 1,000 XRP at 0.8 USD per XRP is a loan-to-value of 62.5 %.
+        testcase("LoanPay liquidate expired call: period over, loan-to-value recovered");
+        setOraclePrice(env, fx, "XRP", 8);
+        liquidate(env, fx.liquidator, sl.loan, usd(1'000).value(), tecNO_PERMISSION);
+        BEAST_EXPECT(marginCallOf(env, sl.loan) == callTime);
+
+        testcase("LoanPay liquidate expired call: period over, above LTVMaintenance");
+        setOraclePrice(env, fx, "XRP", 7);
+        if (auto const loan = env.le(sl.loan); BEAST_EXPECT(loan))
+            BEAST_EXPECT(parentCloseTime(env) < loan->at(sfNextPaymentDueDate));
+        Number const price{7, -1};
+        Number const repay = repayToInitial(usd.raw(), price, loanScaleOf(env, sl.loan));
+        STAmount const seized = seizedXrp(repay, price, 5'000);
+        auto const liquidatorUsd = env.balance(fx.liquidator, usd).value();
+
+        liquidate(env, fx.liquidator, sl.loan, usd(1'000).value());
+
+        if (auto const loan = env.le(sl.loan); BEAST_EXPECT(loan))
+            BEAST_EXPECT(loan->at(sfPrincipalOutstanding) == Number{500} - repay);
+        BEAST_EXPECT(collateralOf(env, sl.loan) == XRP(1'000).value() - seized);
+        BEAST_EXPECT(
+            env.balance(fx.liquidator, usd).value() == liquidatorUsd - STAmount(usd.raw(), repay));
+        BEAST_EXPECT(!marginCallOf(env, sl.loan));
+    }
+
+    void
+    testLiquidateMissedPayment()
+    {
+        testcase("LoanPay liquidate: payment past due and grace");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        LoanTerms const loanTerms{.latePaymentFee = Number{5}, .gracePeriod = 300};
+        auto const sl = createSecuredLoan(env, fx, XRP(1'000).value(), 20, {}, loanTerms);
+        auto const settled = submitCollateralLoan(
+            env, fx, sl.broker, usd(500).value(), XRP(1'000).value(), tesSUCCESS, loanTerms);
+        auto const partialLoan = env.le(sl.loan);
+        auto const settledLoan = env.le(settled);
+        if (!BEAST_EXPECT(partialLoan && settledLoan))
+            return;
+        std::uint32_t const partialDue = partialLoan->at(sfNextPaymentDueDate);
+        std::uint32_t const settledDue = settledLoan->at(sfNextPaymentDueDate);
+        Number const periodic = roundPeriodicPayment(
+            usd.raw(), partialLoan->at(sfPeriodicPayment), partialLoan->at(sfLoanScale));
+        Number const lateDue = periodic + Number{5};
+
+        testcase("LoanPay liquidate missed payment: late within the grace period");
+        closeAt(env, partialDue + 10);
+        setOraclePrice(env, fx, "XRP", 20);
+        BEAST_EXPECT(parentCloseTime(env) > partialDue);
+        BEAST_EXPECT(parentCloseTime(env) <= partialDue + 300);
+        liquidate(env, fx.liquidator, sl.loan, usd(1'000).value(), tecNO_PERMISSION);
+
+        testcase("LoanPay liquidate missed payment: below the late payment");
+        closeAt(env, settledDue + 310);
+        setOraclePrice(env, fx, "XRP", 20);
+        BEAST_EXPECT(parentCloseTime(env) > settledDue + 300);
+        liquidate(
+            env,
+            fx.liquidator,
+            sl.loan,
+            STAmount{usd.raw(), lateDue - Number{1}},
+            tecINSUFFICIENT_PAYMENT);
+        BEAST_EXPECT(collateralOf(env, sl.loan) == XRP(1'000).value());
+
+        testcase("LoanPay liquidate missed payment: late payment, then principal");
+        Number const repay = lateDue + Number{100};
+        STAmount const seized = seizedXrp(repay, Number{2}, 5'000);
+        auto const lenderUsd = env.balance(fx.lender, usd).value();
+        auto liquidatorUsd = env.balance(fx.liquidator, usd).value();
+        auto liquidatorXrp = env.balance(fx.liquidator).value();
+        auto fee = liquidate(env, fx.liquidator, sl.loan, STAmount(usd.raw(), repay));
+        if (auto const loan = env.le(sl.loan); BEAST_EXPECT(loan))
+        {
+            BEAST_EXPECT(loan->at(sfPaymentRemaining) == 11);
+            BEAST_EXPECT(loan->at(sfPrincipalOutstanding) == Number{500} - periodic - Number{100});
+        }
+        BEAST_EXPECT(collateralOf(env, sl.loan) == XRP(1'000).value() - seized);
+        BEAST_EXPECT(
+            env.balance(fx.liquidator, usd).value() == liquidatorUsd - STAmount(usd.raw(), repay));
+        BEAST_EXPECT(env.balance(fx.liquidator).value() == liquidatorXrp - fee + seized);
+        BEAST_EXPECT(env.balance(fx.lender, usd).value() == lenderUsd + usd(5).value());
+
+        // The late payment and the principal after it settle the loan for 505 USD.
+        testcase("LoanPay liquidate missed payment: late payment, then the rest of the debt");
+        STAmount const seizedAll = seizedXrp(Number{505}, Number{2}, 5'000);
+        auto const borrowerXrp = env.balance(fx.borrower).value();
+        liquidatorUsd = env.balance(fx.liquidator, usd).value();
+        liquidatorXrp = env.balance(fx.liquidator).value();
+        fee = liquidate(env, fx.liquidator, settled, usd(600).value());
+        if (auto const loan = env.le(settled); BEAST_EXPECT(loan))
+            BEAST_EXPECT(loan->at(sfPaymentRemaining) == 0);
+        BEAST_EXPECT(collateralOf(env, settled) == XRP(0).value());
+        BEAST_EXPECT(env.balance(fx.liquidator, usd).value() == liquidatorUsd - usd(505).value());
+        BEAST_EXPECT(env.balance(fx.liquidator).value() == liquidatorXrp - fee + seizedAll);
+        BEAST_EXPECT(
+            env.balance(fx.borrower).value() == borrowerXrp + XRP(1'000).value() - seizedAll);
+    }
+
+    void
+    testLiquidateCollateralCap()
+    {
+        testcase("LoanPay liquidate: collateral worth less than the debt");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(env, fx);
+
+        // 1,000 XRP at 0.4 USD per XRP, with the 5 % bonus, repays 400 / 1.05 USD.
+        setOraclePrice(env, fx, "XRP", 4);
+        Number const repay = roundToAsset(
+            usd.raw(),
+            Number{400} * Number{100'000} / Number{105'000},
+            loanScaleOf(env, sl.loan),
+            Number::RoundingMode::Upward);
+        auto const liquidatorUsd = env.balance(fx.liquidator, usd).value();
+        auto const liquidatorXrp = env.balance(fx.liquidator).value();
+
+        auto const fee = liquidate(env, fx.liquidator, sl.loan, usd(1'000).value());
+
+        if (auto const loan = env.le(sl.loan); BEAST_EXPECT(loan))
+            BEAST_EXPECT(loan->at(sfPrincipalOutstanding) == Number{500} - repay);
+        BEAST_EXPECT(collateralOf(env, sl.loan) == XRP(0).value());
+        BEAST_EXPECT(
+            env.balance(fx.liquidator, usd).value() == liquidatorUsd - STAmount(usd.raw(), repay));
+        BEAST_EXPECT(
+            env.balance(fx.liquidator).value() == liquidatorXrp - fee + XRP(1'000).value());
+
+        testcase("LoanPay liquidate collateral cap: no collateral left");
+        liquidate(env, fx.liquidator, sl.loan, usd(500).value(), tecNO_PERMISSION);
+    }
+
+    void
+    testLiquidateDeliverMin()
+    {
+        testcase("LoanPay liquidate: DeliverMin");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(env, fx);
+        setOraclePrice(env, fx, "XRP", 6);
+        Number const price{6, -1};
+        STAmount const seized =
+            seizedXrp(repayToInitial(usd.raw(), price, loanScaleOf(env, sl.loan)), price, 5'000);
+
+        testcase("LoanPay liquidate DeliverMin: above the collateral seized");
+        auto const loanBefore = serializedEntry(env, sl.loan);
+        liquidate(
+            env,
+            fx.liquidator,
+            sl.loan,
+            usd(1'000).value(),
+            tecPATH_PARTIAL,
+            seized + STAmount{XRPAmount{1}});
+        BEAST_EXPECT(serializedEntry(env, sl.loan) == loanBefore);
+        BEAST_EXPECT(env.balance(fx.liquidator, usd) == usd(1'000));
+
+        testcase("LoanPay liquidate DeliverMin: at the collateral seized");
+        liquidate(env, fx.liquidator, sl.loan, usd(1'000).value(), tesSUCCESS, seized);
+        BEAST_EXPECT(collateralOf(env, sl.loan) == XRP(1'000).value() - seized);
+    }
+
+    void
+    testLiquidateFullDebtWithCloseTerms()
+    {
+        testcase("LoanPay liquidate: full debt of a loan with close terms");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        LoanTerms loanTerms{
+            .paymentTotal = 4,
+            .interestRate = TenthBips32{10'000},
+            .closeInterestRate = TenthBips32{10'000},
+            .closePaymentFee = Number{2}};
+        auto const sl = createSecuredLoan(env, fx, XRP(600).value(), 20, {}, loanTerms);
+        loanTerms.paymentTotal = 3;
+        auto const lastPeriod = submitCollateralLoan(
+            env, fx, sl.broker, usd(500).value(), XRP(600).value(), tesSUCCESS, loanTerms);
+
+        // Payments ahead of their due dates leave no accrued interest.
+        env(loan::pay(fx.borrower, sl.loan.key, usd(130).value()));
+        env(loan::pay(fx.borrower, lastPeriod.key, usd(170).value()));
+        env.close();
+        env(loan::pay(fx.borrower, lastPeriod.key, usd(170).value()));
+        env.close();
+        setOraclePrice(env, fx, "XRP", 20);
+
+        struct Case
+        {
+            Keylet loan;
+            std::uint32_t paymentRemaining;
+            TER fullPayment;
+            Number debt = Number{};
+            STAmount collateral = STAmount{XRPAmount{0}};
+        };
+        std::vector<Case> cases{
+            {.loan = sl.loan, .paymentRemaining = 3, .fullPayment = tecINSUFFICIENT_PAYMENT},
+            {.loan = lastPeriod, .paymentRemaining = 1, .fullPayment = tecKILLED}};
+        for (auto& c : cases)
+        {
+            auto const loan = env.le(c.loan);
+            if (!BEAST_EXPECT(loan))
+                return;
+            BEAST_EXPECT(loan->at(sfPaymentRemaining) == c.paymentRemaining);
+            BEAST_EXPECT(parentCloseTime(env) < loan->at(sfPreviousPaymentDueDate));
+            c.debt = loanCollateralDebt(*env.current(), loan, env.le(sl.broker), usd.raw());
+            BEAST_EXPECT(c.debt == loan->at(sfPrincipalOutstanding));
+
+            // The borrower's full payment of Debt is short of the close fee and close interest,
+            // and is refused with one payment remaining.
+            env(loan::pay(fx.borrower, c.loan.key, STAmount{usd.raw(), c.debt}, tfLoanFullPayment),
+                Ter(c.fullPayment));
+
+            // At 0.5 USD per XRP, collateral worth Debt × 105 % is seized whole by Debt.
+            c.collateral = seizedXrp(c.debt, Number{5, -1}, 5'000);
+            STAmount const held = XRP(600).value();
+            if (c.collateral > held)
+            {
+                env(loan::pay(
+                    fx.borrower, c.loan.key, c.collateral - held, tfLoanCollateralDeposit));
+            }
+            else
+            {
+                env(loan::pay(
+                    fx.borrower, c.loan.key, held - c.collateral, tfLoanCollateralWithdraw));
+            }
+            env.close();
+            BEAST_EXPECT(collateralOf(env, c.loan) == c.collateral);
+        }
+
+        setOraclePrice(env, fx, "XRP", 5);
+        for (auto const& c : cases)
+        {
+            testcase(
+                "LoanPay liquidate full debt: " + std::to_string(c.paymentRemaining) +
+                " payments remaining");
+            auto const liquidatorUsd = env.balance(fx.liquidator, usd).value();
+            auto const liquidatorXrp = env.balance(fx.liquidator).value();
+            auto const fee = liquidate(env, fx.liquidator, c.loan, usd(500).value());
+            if (auto const loan = env.le(c.loan); BEAST_EXPECT(loan))
+            {
+                BEAST_EXPECT(loan->at(sfPaymentRemaining) == 0);
+                BEAST_EXPECT(loan->at(sfPrincipalOutstanding) == 0);
+            }
+            BEAST_EXPECT(collateralOf(env, c.loan) == XRP(0).value());
+            BEAST_EXPECT(
+                env.balance(fx.liquidator, usd).value() ==
+                liquidatorUsd - STAmount(usd.raw(), c.debt));
+            BEAST_EXPECT(env.balance(fx.liquidator).value() == liquidatorXrp - fee + c.collateral);
+        }
+    }
+
+    void
+    testLiquidateOverpaymentRefused()
+    {
+        testcase("LoanPay liquidate: principal reduction the loan refuses");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(env, fx);
+        auto const loan = env.le(sl.loan);
+        if (!BEAST_EXPECT(loan))
+            return;
+        closeAt(env, loan->at(sfNextPaymentDueDate) + 100);
+        setOraclePrice(env, fx, "XRP", 20);
+
+        // 500 USD settles the loan. One unit of the loan scale less makes the late payment, then
+        // leaves that unit of principal over 11 payments, which the re-amortization refuses.
+        Number const unit{1, loanScaleOf(env, sl.loan)};
+        auto const loanBefore = serializedEntry(env, sl.loan);
+        liquidate(env, fx.liquidator, sl.loan, STAmount{usd.raw(), Number{500} - unit}, tecKILLED);
+        BEAST_EXPECT(serializedEntry(env, sl.loan) == loanBefore);
+        BEAST_EXPECT(env.balance(fx.liquidator, usd) == usd(1'000));
+    }
+
+    void
+    testLiquidateImpaired()
+    {
+        testcase("LoanPay liquidate: impaired loan");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx);
+        auto const vaultKeylet = vaultOf(env, sl.broker);
+        auto const loanBefore = env.le(sl.loan);
+        if (!BEAST_EXPECT(loanBefore))
+            return;
+
+        // A loan is impaired only once its payment is late.
+        closeAt(env, loanBefore->at(sfNextPaymentDueDate) + 10);
+        env(loan::manage(fx.lender, sl.loan.key, tfLoanImpair));
+        env.close();
+        if (auto const vault = env.le(vaultKeylet); BEAST_EXPECT(vault))
+            BEAST_EXPECT(vault->at(sfLossUnrealized) > beast::kZero);
+
+        setOraclePrice(env, fx, "XRP", 6);
+        liquidate(env, fx.liquidator, sl.loan, fx.usd()(1'000).value());
+
+        if (auto const loan = env.le(sl.loan); BEAST_EXPECT(loan))
+            BEAST_EXPECT(!loan->isFlag(lsfLoanImpaired));
+        if (auto const vault = env.le(vaultKeylet); BEAST_EXPECT(vault))
+            BEAST_EXPECT(vault->at(sfLossUnrealized) == beast::kZero);
+        BEAST_EXPECT(collateralOf(env, sl.loan) < XRP(1'000).value());
+    }
+
+    void
+    testLiquidateVaultDeltas()
+    {
+        struct Version
+        {
+            std::string name;
+            FeatureBitset features;
+            VaultVersion version;
+        };
+        std::vector<Version> const versions{
+            {.name = "Legacy", .features = all_, .version = VaultVersion::Legacy},
+            {.name = "CashBasis",
+             .features = (all_ | featureLendingProtocolV1_1) - featureLendingProtocolV1_2,
+             .version = VaultVersion::CashBasis},
+            {.name = "FixedPrecision",
+             .features = all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_2,
+             .version = VaultVersion::FixedPrecision}};
+        for (auto const& v : versions)
+        {
+            testcase(
+                "LoanPay liquidate: vault and broker deltas of the borrower's payment, " + v.name);
+            auto const [paid, byBorrower] = missedPaymentState(v.features, v.version, std::nullopt);
+            auto const [repaid, byLiquidator] = missedPaymentState(v.features, v.version, paid);
+            BEAST_EXPECT(paid > beast::kZero);
+            BEAST_EXPECT(repaid == paid);
+            BEAST_EXPECT(!byBorrower.empty());
+            BEAST_EXPECT(byLiquidator == byBorrower);
+        }
+    }
+
+    void
+    testLiquidateSameAssetRefused()
+    {
+        testcase("LoanPay liquidate: same-asset collateral");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx, fx.usd()(3'000).value());
+        auto const loan = env.le(sl.loan);
+        if (!BEAST_EXPECT(loan))
+            return;
+        closeAt(env, loan->at(sfNextPaymentDueDate) + 100);
+
+        liquidate(env, fx.liquidator, sl.loan, fx.usd()(1'000).value(), tecNO_PERMISSION);
+        BEAST_EXPECT(collateralOf(env, sl.loan) == fx.usd()(3'000).value());
+    }
+
+    void
+    testLiquidateUnsecuredBroker()
+    {
+        testcase("LoanPay liquidate: loan without collateral");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const brokerKeylet = createCollateralVault(env, fx, fx.usd()).brokerKeylet();
+        auto const loanKeylet =
+            submitCollateralLoan(env, fx, brokerKeylet, fx.usd()(500).value(), std::nullopt);
+        auto const loan = env.le(loanKeylet);
+        if (!BEAST_EXPECT(loan))
+            return;
+        closeAt(env, loan->at(sfNextPaymentDueDate) + 100);
+
+        liquidate(env, fx.liquidator, loanKeylet, fx.usd()(1'000).value(), tecNO_PERMISSION);
+        BEAST_EXPECT(env.balance(fx.liquidator, fx.usd()) == fx.usd()(1'000));
+    }
+
+    void
+    testLiquidateStale()
+    {
+        testcase("LoanPay liquidate: stale price");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx);
+        setOraclePrice(env, fx, "XRP", 6);
+        env.close(std::chrono::seconds{400});
+
+        liquidate(env, fx.liquidator, sl.loan, fx.usd()(1'000).value(), tecSTALE_PRICE);
+        BEAST_EXPECT(collateralOf(env, sl.loan) == XRP(1'000).value());
+    }
+
+    void
+    testLiquidateWrongAsset()
+    {
+        testcase("LoanPay liquidate: Amount and DeliverMin assets");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx);
+        setOraclePrice(env, fx, "XRP", 6);
+
+        testcase("LoanPay liquidate asset: Amount in the collateral asset");
+        liquidate(env, fx.liquidator, sl.loan, XRP(1'000).value(), tecWRONG_ASSET);
+
+        testcase("LoanPay liquidate asset: DeliverMin in the vault asset");
+        liquidate(
+            env,
+            fx.liquidator,
+            sl.loan,
+            fx.usd()(1'000).value(),
+            tecWRONG_ASSET,
+            fx.usd()(1).value());
+        BEAST_EXPECT(collateralOf(env, sl.loan) == XRP(1'000).value());
+    }
+
+    void
+    testLiquidatorWithoutLine()
+    {
+        testcase("LoanPay liquidate: liquidator cannot hold the collateral");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const eur = fx.eur();
+        auto const sl = createSecuredLoan(env, fx, eur(1'000).value(), 10);
+        env(pay(fx.liquidator, fx.gw, env.balance(fx.liquidator, eur)));
+        env(trust(fx.liquidator, eur(0)));
+        env.close();
+        BEAST_EXPECT(!env.le(keylet::trustLine(fx.liquidator.id(), eur.raw().get<Issue>())));
+
+        // 500 USD against 1,000 EUR at 0.6 USD per EUR is a loan-to-value of 83.3 %.
+        setOraclePrice(env, fx, "EUR", 6);
+        liquidate(env, fx.liquidator, sl.loan, fx.usd()(1'000).value(), tecNO_LINE);
+        BEAST_EXPECT(collateralOf(env, sl.loan) == eur(1'000).value());
+    }
+
+    void
+    testLiquidateByBorrower()
+    {
+        testcase("LoanPay liquidate: by the borrower");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(env, fx);
+        setOraclePrice(env, fx, "XRP", 6);
+        Number const price{6, -1};
+        Number const repay = repayToInitial(usd.raw(), price, loanScaleOf(env, sl.loan));
+        STAmount const seized = seizedXrp(repay, price, 5'000);
+        auto const borrowerUsd = env.balance(fx.borrower, usd).value();
+        auto const borrowerXrp = env.balance(fx.borrower).value();
+
+        auto const fee = liquidate(env, fx.borrower, sl.loan, usd(1'000).value());
+
+        if (auto const loan = env.le(sl.loan); BEAST_EXPECT(loan))
+            BEAST_EXPECT(loan->at(sfPrincipalOutstanding) == Number{500} - repay);
+        BEAST_EXPECT(collateralOf(env, sl.loan) == XRP(1'000).value() - seized);
+        BEAST_EXPECT(
+            env.balance(fx.borrower, usd).value() == borrowerUsd - STAmount(usd.raw(), repay));
+        BEAST_EXPECT(env.balance(fx.borrower).value() == borrowerXrp - fee + seized);
+    }
+
 public:
     void
     run() override
@@ -1886,6 +2673,23 @@ public:
         testDepositCuresCall();
         testWithdrawDuringCall();
         testWithdrawAfterPriceRecovery();
+        testLiquidateHealthy();
+        testLiquidateDuringCurePeriod();
+        testLiquidateAboveLiquidationLine();
+        testLiquidateExpiredCall();
+        testLiquidateMissedPayment();
+        testLiquidateCollateralCap();
+        testLiquidateDeliverMin();
+        testLiquidateFullDebtWithCloseTerms();
+        testLiquidateOverpaymentRefused();
+        testLiquidateImpaired();
+        testLiquidateVaultDeltas();
+        testLiquidateSameAssetRefused();
+        testLiquidateUnsecuredBroker();
+        testLiquidateStale();
+        testLiquidateWrongAsset();
+        testLiquidatorWithoutLine();
+        testLiquidateByBorrower();
     }
 };
 
