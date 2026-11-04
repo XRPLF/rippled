@@ -208,12 +208,40 @@ LoanBrokerDelete::doApply()
         return ter;
 
     // LoanBrokerSet gave the pseudo-account a holding of a collateral asset other than the vault's.
+    // With no Loan left, what it holds is what trust-line rounding of the collateral moves left
+    // behind, which is redeemed to the issuer.
     if (auto const collateralAsset = broker->at(~sfCollateralAsset);
         collateralAsset && *collateralAsset != vaultAsset)
     {
-        if (auto ter = removeEmptyHolding(
-                ctx_.getApplyViewContext(), brokerPseudoID, *collateralAsset, j_))
+        Asset const collateral = collateralAsset->value();
+        STAmount const held = accountHolds(
+            view(),
+            brokerPseudoID,
+            collateral,
+            FreezeHandling::IgnoreFreeze,
+            AuthHandling::IgnoreAuth,
+            j_);
+        if (held > beast::kZero)
+        {
+            // A send to the issuer of its own IOU only lowers the trust-line balance.
+            // LCOV_EXCL_START
+            if (auto const ter = accountSend(
+                    view(),
+                    brokerPseudoID,
+                    collateral.getIssuer(),
+                    held,
+                    j_,
+                    {},
+                    WaiveTransferFee::Yes))
+                return ter;
+            // LCOV_EXCL_STOP
+        }
+        // The holding exists from LoanBrokerSet and is now empty.
+        // LCOV_EXCL_START
+        if (auto ter =
+                removeEmptyHolding(ctx_.getApplyViewContext(), brokerPseudoID, collateral, j_))
             return ter;
+        // LCOV_EXCL_STOP
     }
 
     auto const brokerPseudoSLE = view().peek(keylet::account(brokerPseudoID));
