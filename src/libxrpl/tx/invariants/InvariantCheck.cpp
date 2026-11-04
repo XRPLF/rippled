@@ -1080,6 +1080,9 @@ isOwnedByPseudoAccount(ReadView const& view, SLE const& pseudo, SLE const& entry
         auto const broker = view.read(keylet::loanBroker(pseudo[sfLoanBrokerID]));
         if (!broker)
             return false;  // LCOV_EXCL_LINE
+        if (auto const collateralAsset = (*broker)[~sfCollateralAsset];
+            collateralAsset && isHolding(entry, *collateralAsset, pseudoAcctID))
+            return true;
         auto const vault = view.read(keylet::vault((*broker)[sfVaultID]));
         return vault && isHolding(entry, (*vault)[sfAsset], pseudoAcctID);
     }
