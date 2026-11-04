@@ -147,30 +147,33 @@ LoanBrokerDelete::doApply()
 
     // Delete the loan broker
     auto const broker = view().peek(keylet::loanBroker(brokerID));
-    if (!broker)
+    if (!broker)               // LCOV_EXCL_LINE
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     auto const vaultID = broker->at(sfVaultID);
     auto const sleVault = view().read(keylet::vault(vaultID));
-    if (!sleVault)
+    if (!sleVault)             // LCOV_EXCL_LINE
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     auto const vaultPseudoID = sleVault->at(sfAccount);
     auto const vaultAsset = sleVault->at(sfAsset);
 
     auto const brokerPseudoID = broker->at(sfAccount);
 
+    // The LoanBroker is in both directories from LoanBrokerSet.
+    // LCOV_EXCL_START
     if (!view().dirRemove(
             keylet::ownerDir(accountID_), broker->at(sfOwnerNode), broker->key(), false))
     {
-        return tefBAD_LEDGER;  // LCOV_EXCL_LINE
+        return tefBAD_LEDGER;
     }
     if (!view().dirRemove(
             keylet::ownerDir(vaultPseudoID), broker->at(sfVaultNode), broker->key(), false))
     {
-        return tefBAD_LEDGER;  // LCOV_EXCL_LINE
+        return tefBAD_LEDGER;
     }
+    // LCOV_EXCL_STOP
 
     auto const owner = view().peek(keylet::account(accountID_));
-    if (!owner)
+    if (!owner)                // LCOV_EXCL_LINE
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
 
     // Pre-fixCleanup3_5_0: the owner count drops after the pseudo-account is erased.
@@ -245,26 +248,28 @@ LoanBrokerDelete::doApply()
     }
 
     auto const brokerPseudoSLE = view().peek(keylet::account(brokerPseudoID));
-    if (!brokerPseudoSLE)
+    if (!brokerPseudoSLE)      // LCOV_EXCL_LINE
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
 
     // Making the payment and removing the empty holding should have deleted any
     // obligations associated with the broker or broker pseudo-account.
+    // LCOV_EXCL_START
     if (*brokerPseudoSLE->at(sfBalance))
     {
         JLOG(j_.warn()) << "LoanBrokerDelete: Pseudo-account has a balance";
-        return tecHAS_OBLIGATIONS;  // LCOV_EXCL_LINE
+        return tecHAS_OBLIGATIONS;
     }
     if (brokerPseudoSLE->at(sfOwnerCount) != 0)
     {
         JLOG(j_.warn()) << "LoanBrokerDelete: Pseudo-account still owns objects";
-        return tecHAS_OBLIGATIONS;  // LCOV_EXCL_LINE
+        return tecHAS_OBLIGATIONS;
     }
     if (auto const directory = keylet::ownerDir(brokerPseudoID); view().read(directory))
     {
         JLOG(j_.warn()) << "LoanBrokerDelete: Pseudo-account has a directory";
-        return tecHAS_OBLIGATIONS;  // LCOV_EXCL_LINE
+        return tecHAS_OBLIGATIONS;
     }
+    // LCOV_EXCL_STOP
 
     view().erase(brokerPseudoSLE);
 
