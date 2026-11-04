@@ -1095,6 +1095,25 @@ private:
     }
 
     void
+    testBrokerPriceMaxAgeZero()
+    {
+        testcase("LoanBrokerSet: PriceMaxAge of 0");
+
+        using namespace jtx;
+
+        // A quote is at most 0 seconds old only while its LastUpdateTime is ahead of the ledger.
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const vaultID = createCollateralVault(env, fx, fx.usd()).vaultID;
+        CollateralTerms const terms{
+            .collateralAsset = Asset{xrpIssue()},
+            .oracles = createOracles(env, fx.oracleOwner, "XRP", "USD", {20, 20, 20}),
+            .priceMaxAge = 0};
+        auto const broker = submitCollateralBroker(env, fx.lender, vaultID, terms, temMALFORMED);
+        BEAST_EXPECT(!env.le(broker));
+    }
+
+    void
     testBrokerAssetRestrictions()
     {
         testcase("LoanBrokerSet: collateral asset restrictions");
@@ -4730,6 +4749,7 @@ public:
         testFieldsRoundTrip();
         testBrokerOrdering();
         testBrokerOracleChecks();
+        testBrokerPriceMaxAgeZero();
         testBrokerAssetRestrictions();
         testBrokerImmutable();
         testBrokerCollateralLine();

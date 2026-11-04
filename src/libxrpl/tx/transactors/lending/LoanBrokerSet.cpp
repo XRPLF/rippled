@@ -70,7 +70,8 @@ hasCollateralTerms(STTx const& tx)
  * levels must satisfy 0 < initial < maintenance < liquidation and
  * liquidation × (1 + bonus) < 1, so a liquidation at any level up to
  * liquidation lowers the loan-to-value, and the bonus is at most
- * kMaxLiquidationBonus. sfPriceOracles and sfPriceMaxAge come together; the
+ * kMaxLiquidationBonus. sfPriceOracles and sfPriceMaxAge come together, with
+ * an age above 0, which only a quote dated ahead of the ledger could meet; the
  * oracles name currencies only, so they cannot price an MPT, and each listed
  * Oracle is a distinct sfPriceOracle, at most kMaxPriceOracles of them.
  */
@@ -99,7 +100,7 @@ checkCollateralTerms(STTx const& tx)
         return temMALFORMED;
     if (!hasOracles)
         return tesSUCCESS;
-    if (collateralAsset->holds<MPTIssue>())
+    if (tx[sfPriceMaxAge] == 0 || collateralAsset->holds<MPTIssue>())
         return temMALFORMED;
 
     auto const& oracles = tx.getFieldArray(sfPriceOracles);
