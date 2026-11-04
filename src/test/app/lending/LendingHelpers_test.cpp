@@ -22,6 +22,7 @@
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
@@ -2351,6 +2352,123 @@ public:
             BEAST_EXPECT(other.error() == tecSTALE_PRICE);
     }
 
+    void
+    testCollateralPriceNoOraclePair()
+    {
+        using namespace jtx;
+
+        testcase("collateralPrice: a LoanBroker or Vault no Oracle can price");
+
+        Account const gw{"gateway"};
+        Account const owner{"owner"};
+        Asset const usd{gw["USD"].issue()};
+        Asset const mpt{MPTIssue{makeMptID(1, gw.id())}};
+
+        Env const env{*this};
+
+        // A LoanBroker without sfCollateralAsset.
+        auto const unsecured = std::make_shared<SLE>(ltLOAN_BROKER, UInt256{1u});
+        auto const none = collateralPrice(*env.current(), unsecured, usd);
+        if (BEAST_EXPECT(!none.has_value()))
+            BEAST_EXPECT(none.error() == tecINTERNAL);
+
+        // Oracle pairs name currencies only, so an MPT on either side has no quote.
+        auto const mptCollateral = makeCollateralBrokerSle(mpt, {{owner, 1}}, 300);
+        auto const onIou = collateralPrice(*env.current(), mptCollateral, usd);
+        if (BEAST_EXPECT(!onIou.has_value()))
+            BEAST_EXPECT(onIou.error() == tecINTERNAL);
+
+        auto const iouCollateral = makeCollateralBrokerSle(usd, {{owner, 1}}, 300);
+        auto const onMpt = collateralPrice(*env.current(), iouCollateral, mpt);
+        if (BEAST_EXPECT(!onMpt.has_value()))
+            BEAST_EXPECT(onMpt.error() == tecINTERNAL);
+    }
+
+    void
+    testCollateralPriceSeveralPairs()
+    {
+        using namespace jtx;
+        using namespace jtx::oracle;
+
+        testcase("collateralPrice: the pair among an Oracle's other pairs");
+
+        Account const gw{"gateway"};
+        Account const owner{"owner"};
+        Asset const usd{gw["USD"].issue()};
+
+        Env env{*this};
+        env.fund(XRP(100'000), gw, owner);
+        env.close(std::chrono::seconds{10'000});
+        auto const baseFee = static_cast<int>(env.current()->fees().base.drops());
+
+        // Each pair differs from the others in its base or its quote currency.
+        Oracle const oracle(
+            env,
+            {.owner = owner.id(),
+             .documentID = 1,
+             .series =
+                 {{"XRP", "EUR", 30, 1},
+                  {"XRP", "USD", 20, 1},
+                  {"BTC", "USD", 250, 1},
+                  {"EUR", "USD", 11, 1}},
+             .fee = baseFee});
+        env.close();
+
+        auto const expectPrice = [&](Asset const& collateral, Number const& expected) {
+            auto const broker = makeCollateralBrokerSle(collateral, {{owner, 1}}, 300);
+            auto const price = collateralPrice(*env.current(), broker, usd);
+            if (BEAST_EXPECT(price.has_value()))
+            {
+                BEAST_EXPECT(price->low == expected);
+                BEAST_EXPECT(price->high == expected);
+            }
+        };
+        // 2.0 USD per XRP is 2.0 × 10^-6 USD per drop.
+        expectPrice(Asset{xrpIssue()}, Number(20, -7));
+        expectPrice(Asset{gw["BTC"].issue()}, Number(25));
+        expectPrice(Asset{gw["EUR"].issue()}, Number(11, -1));
+    }
+
+    void
+    testCollateralPriceWithoutScale()
+    {
+        using namespace jtx;
+        using namespace jtx::oracle;
+
+        testcase("collateralPrice: a PriceData without Scale quotes whole units");
+
+        Account const gw{"gateway"};
+        Account const owner{"owner"};
+        Asset const usd{gw["USD"].issue()};
+
+        Env env{*this};
+        env.fund(XRP(100'000), gw, owner);
+        env.close(std::chrono::seconds{10'000});
+        auto const baseFee = static_cast<int>(env.current()->fees().base.drops());
+
+        Oracle const oracle(
+            env,
+            {.owner = owner.id(),
+             .documentID = 1,
+             .series = {{"XRP", "USD", 3, std::nullopt}},
+             .fee = baseFee});
+        env.close();
+        if (auto const sle = env.le(keylet::oracle(owner, 1)); BEAST_EXPECT(sle))
+        {
+            for (auto const& entry : sle->getFieldArray(sfPriceDataSeries))
+                BEAST_EXPECT(!entry.isFieldPresent(sfScale));
+        }
+
+        // 3 USD per XRP is 3 × 10^-6 USD per drop.
+        auto const broker = makeCollateralBrokerSle(Asset{xrpIssue()}, {{owner, 1}}, 300);
+        auto const price = collateralPrice(*env.current(), broker, usd);
+        if (BEAST_EXPECT(price.has_value()))
+        {
+            BEAST_EXPECT(price->low == Number(3, -6));
+            BEAST_EXPECT(price->high == Number(3, -6));
+        }
+    }
+
     // Loan terms for a bare ltLOAN SLE built by makeDebtLoanSle.
     struct DebtLoanTerms
     {
@@ -2577,6 +2695,9 @@ public:
         testCollateralPriceStale();
         testCollateralPriceMissingPair();
         testCollateralPriceSameAsset();
+        testCollateralPriceNoOraclePair();
+        testCollateralPriceSeveralPairs();
+        testCollateralPriceWithoutScale();
         testCollateralDebtLastPayment();
         testLTVZeroCollateral();
         testRepayToHealth();
