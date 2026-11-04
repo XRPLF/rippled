@@ -275,15 +275,21 @@ using RCLValidations = Validations<RCLValidationsAdaptor>;
  *
  * @param app Application object containing validations and ledgerMaster
  * @param val The validation to add
- * @param source Name associated with validation used in logging
+ * @param source Where the validation came from. Unused.
+ * @param bypassAccept Yes to skip `LedgerMaster::checkAccept` for a current
+ *        trusted validation
+ * @param journal Journal for the trace message logged when bypassAccept is
+ *        Yes
+ *
+ * @return The outcome of adding the validation to this node's validations
  */
-void
+ValStatus
 handleNewValidation(
     Application& app,
     std::shared_ptr<STValidation> const& val,
     std::string const& source,
     BypassAccept const bypassAccept = BypassAccept::No,
-    std::optional<beast::Journal> j = std::nullopt);
+    beast::Journal journal = beast::Journal{beast::Journal::getNullSink()});
 
 /**
  * Calculate the key that identifies a serialized validation, such as in the

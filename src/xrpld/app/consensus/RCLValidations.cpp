@@ -149,13 +149,13 @@ RCLValidationsAdaptor::acquire(LedgerHash const& hash)
     return RCLValidatedLedger(ledger, j_);
 }
 
-void
+ValStatus
 handleNewValidation(
     Application& app,
     std::shared_ptr<STValidation> const& val,
     std::string const& source,
     BypassAccept const bypassAccept,
-    std::optional<beast::Journal> j)
+    beast::Journal journal)
 {
     auto const& signingKey = val->getSignerPublic();
     auto const& hash = val->getLedgerHash();
@@ -182,29 +182,24 @@ handleNewValidation(
         {
             if (bypassAccept == BypassAccept::Yes)
             {
-                XRPL_ASSERT(j, "xrpl::handleNewValidation : journal is available");
-                if (j.has_value())
-                {
-                    JLOG(j->trace())
-                        << "Bypassing checkAccept for validation " << val->getLedgerHash();
-                }
+                JLOG(journal.trace())
+                    << "Bypassing checkAccept for validation " << val->getLedgerHash();
             }
             else
             {
                 app.getLedgerMaster().checkAccept(hash, seq);
             }
         }
-        return;
+        return outcome;
     }
 
-    // Ensure that problematic validations from validators we trust are
-    // logged at the highest possible level.
+    // Log conflicting and multiple validations, at error level when the
+    // validator is trusted and at info level otherwise.
     //
-    // One might think that we should more than just log: we ought to also
-    // not relay validations that fail these checks. Alas, and somewhat
-    // counterintuitively, we *especially* want to forward such validations,
-    // so that our peers will also observe them and take independent notice of
-    // such validators, informing their operators.
+    // NetworkOPsImp::recvValidation asks for them to be relayed, so that
+    // peers observe them too and can alert the validators' operators: always
+    // when the validator is trusted, and otherwise when [relay_validations]
+    // is "all" and the signer is listed.
     if (auto const ls = val->isTrusted() ? validations.adaptor().journal().error()
                                          : validations.adaptor().journal().info();
         ls.active())
@@ -232,6 +227,8 @@ handleNewValidation(
                << val->getSerializer().slice() << "]";
         }
     }
+
+    return outcome;
 }
 
 UInt256
