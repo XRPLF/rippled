@@ -31,6 +31,7 @@
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/Units.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <limits>
@@ -2185,15 +2186,18 @@ public:
             {owner, 1}, {owner, 2}, {owner, 3}};
 
         // sfLastUpdateTime is Unix time; the age is measured against the
-        // parent close time moved to the Unix epoch.
-        auto const staleAge = oracleAge(*env.current(), owner, 3);
-        BEAST_EXPECT(staleAge >= 200);
-        BEAST_EXPECT(oracleAge(*env.current(), owner, 1) < 100);
+        // parent close time moved to the Unix epoch. Each OracleSet closes a
+        // ledger, so oracles 2 and 3 have different ages.
+        auto const age1 = oracleAge(*env.current(), owner, 1);
+        auto const age2 = oracleAge(*env.current(), owner, 2);
+        auto const age3 = oracleAge(*env.current(), owner, 3);
+        BEAST_EXPECT(age2 >= 200 && age3 >= 200);
+        BEAST_EXPECT(age1 < 100);
 
-        // An age equal to sfPriceMaxAge is fresh: 3 of 3.
+        // The oldest age equal to sfPriceMaxAge is fresh: 3 of 3.
         {
-            auto const broker =
-                makeCollateralBrokerSle(xrp, list, static_cast<std::uint32_t>(staleAge));
+            auto const broker = makeCollateralBrokerSle(
+                xrp, list, static_cast<std::uint32_t>(std::max(age2, age3)));
             auto const price = collateralPrice(*env.current(), broker, usd);
             if (BEAST_EXPECT(price.has_value()))
             {
@@ -2202,10 +2206,10 @@ public:
             }
         }
 
-        // One second older than sfPriceMaxAge is stale: 1 of 3.
+        // Both older than sfPriceMaxAge: 1 of 3.
         {
-            auto const broker =
-                makeCollateralBrokerSle(xrp, list, static_cast<std::uint32_t>(staleAge - 1));
+            auto const broker = makeCollateralBrokerSle(
+                xrp, list, static_cast<std::uint32_t>(std::min(age2, age3) - 1));
             auto const price = collateralPrice(*env.current(), broker, usd);
             if (BEAST_EXPECT(!price.has_value()))
                 BEAST_EXPECT(price.error() == tecSTALE_PRICE);

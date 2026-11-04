@@ -759,4 +759,76 @@ loanMakePayment(
     LoanPaymentType const paymentType,
     beast::Journal j);
 
+/**
+ * The price of one unit of a LoanBroker's sfCollateralAsset in its Vault's
+ * asset: the lower and upper middle of the fresh Oracle quotes, equal when
+ * the number of quotes is odd.
+ */
+struct CollateralPrice
+{
+    Number low;
+    Number high;
+};
+
+/**
+ * Price a LoanBroker's sfCollateralAsset in vaultAsset from its sfPriceOracles.
+ *
+ * A quote is an Oracle's PriceData for (collateral currency, vault currency)
+ * carrying AssetPrice, counted only when the Oracle's sfLastUpdateTime is at
+ * most sfPriceMaxAge seconds before the parent close time.
+ *
+ * @param view Ledger the Oracles are read from.
+ * @param broker LoanBroker carrying sfCollateralAsset.
+ * @param vaultAsset Asset of the LoanBroker's Vault.
+ * @return {1, 1} without reading any Oracle when the collateral is vaultAsset;
+ *     otherwise the middle of the fresh quotes, or tecSTALE_PRICE when fewer
+ *     than floor(n/2)+1 of the n listed Oracles give one.
+ */
+[[nodiscard]] std::expected<CollateralPrice, TER>
+collateralPrice(ReadView const& view, SLE::ConstRef broker, Asset const& vaultAsset);
+
+/**
+ * The amount that settles a Loan in full now: the full payment's total due
+ * with the close interest rate and the close payment fee both 0, defined for
+ * every sfPaymentRemaining including the last.
+ *
+ * @param view Ledger whose parent close time accrues the interest.
+ * @param loan The Loan.
+ * @param broker The Loan's LoanBroker.
+ * @param vaultAsset Asset of the LoanBroker's Vault.
+ */
+[[nodiscard]] Number
+loanCollateralDebt(
+    ReadView const& view,
+    SLE::ConstRef loan,
+    SLE::ConstRef broker,
+    Asset const& vaultAsset);
+
+/**
+ * Loan-to-value as a fraction: debt / (collateral × price).
+ *
+ * @return Number::max(), above every level, when the collateral is worth 0.
+ */
+[[nodiscard]] Number
+loanLTV(Number const& debt, STAmount const& collateral, Number const& price);
+
+/**
+ * The repayment that, seizing repayment × (1 + bonus) of collateral value,
+ * brings the loan-to-value to target: (debt − target·collateralValue) /
+ * (1 − target·(1 + bonus)).
+ *
+ * @param debt The Loan's debt.
+ * @param collateralValue The collateral valued in the Vault's asset.
+ * @param target Loan-to-value to land on, in 1/10 bps.
+ * @param bonus Liquidation bonus, in 1/10 bps.
+ * @return Positive when debt / collateralValue exceeds target.
+ * @note Requires target × (1 + bonus) < 1.
+ */
+[[nodiscard]] Number
+repayToHealth(
+    Number const& debt,
+    Number const& collateralValue,
+    TenthBips32 target,
+    TenthBips32 bonus);
+
 }  // namespace xrpl

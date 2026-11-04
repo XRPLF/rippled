@@ -13,16 +13,21 @@
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STArray.h>
+#include <xrpl/protocol/STCurrency.h>
 #include <xrpl/protocol/STLedgerEntry.h>
+#include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/TxFormats.h>
+#include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/Units.h>
 
 #include <algorithm>
@@ -32,6 +37,7 @@
 #include <optional>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace xrpl {
 
@@ -1294,6 +1300,11 @@ computeLatePayment(
  * The loan's value may increase or decrease depending on whether the prepayment
  * penalty exceeds the scheduled interest that would have been paid.
  *
+ * The close interest rate and close payment fee are parameters so a settlement
+ * at close terms 0 shares this computation; allowFinalPeriod skips the refusal
+ * at one payment remaining or fewer. The caller compares the payment amount
+ * against the returned totalDue.
+ *
  * Implements equation (26) from XLS-66 spec, Section A-2 Equation Glossary
  */
 std::expected<ExtendedPaymentComponents, TER>
@@ -1302,15 +1313,17 @@ computeFullPayment(
     ReadView const& view,
     SLE::ConstRef loan,
     Number const& periodicRate,
-    STAmount const& amount,
     TenthBips16 managementFeeRate,
+    TenthBips32 closeInterestRate,
+    Number const& closePaymentFee,
+    bool allowFinalPeriod,
     beast::Journal j)
 {
     std::uint32_t const paymentRemaining = loan->at(sfPaymentRemaining);
     std::int32_t const loanScale = loan->at(sfLoanScale);
 
     // Full payment must be made before the final scheduled payment.
-    if (paymentRemaining <= 1)
+    if (paymentRemaining <= 1 && !allowFinalPeriod)
     {
         // If this is the last payment, it has to be a regular payment
         JLOG(j.warn()) << "Last payment cannot be a full payment.";
@@ -1332,7 +1345,7 @@ computeFullPayment(
         loan->at(sfPaymentInterval),
         loan->at(sfPreviousPaymentDueDate),
         loan->at(sfStartDate),
-        TenthBips32{loan->at(sfCloseInterestRate)});
+        closeInterestRate);
 
     // Split the full payment interest into net interest (to vault) and management fee (to broker),
     // applying proper rounding.
@@ -1343,7 +1356,7 @@ computeFullPayment(
     Number const principalOutstanding = loanState.principalOutstanding;
     Number const managementFeeOutstanding = loanState.managementFeeDue;
     Number const totalInterestOutstanding = loanState.interestDue;
-    Number const closePaymentFee = roundToAsset(asset, loan->at(sfClosePaymentFee), loanScale);
+    Number const roundedClosePaymentFee = roundToAsset(asset, closePaymentFee, loanScale);
 
     ExtendedPaymentComponents const full{
         PaymentComponents{
@@ -1367,7 +1380,7 @@ computeFullPayment(
         // This can be negative because the outstanding fee is subtracted, but
         // it gets combined with trackedManagementFeeDelta in the final
         // accounting.
-        closePaymentFee + roundedFullManagementFee - managementFeeOutstanding,
+        roundedClosePaymentFee + roundedFullManagementFee - managementFeeOutstanding,
 
         // Value change represents the difference between what the loan was
         // expected to earn (totalInterestOutstanding) and what it actually
@@ -1391,13 +1404,6 @@ computeFullPayment(
                     << ", roundedFullInterest: " << roundedFullInterest
                     << ", roundedFullManagementFee: " << roundedFullManagementFee
                     << ", untrackedInterest: " << full.untrackedInterest;
-
-    if (amount < full.totalDue)
-    {
-        // If the payment is less than the full payment amount, it's not
-        // sufficient to be a full payment.
-        return std::unexpected(tecINSUFFICIENT_PAYMENT);
-    }
 
     return full;
 }
@@ -1773,14 +1779,27 @@ makeFullPayment(
 {
     auto const [managementFeeRate, periodicRate] = loanRatesFor(loan, brokerSle);
 
-    auto const fullPaymentComponents =
-        computeFullPayment(asset, view, loan, periodicRate, amount, managementFeeRate, j);
+    auto const fullPaymentComponents = computeFullPayment(
+        asset,
+        view,
+        loan,
+        periodicRate,
+        managementFeeRate,
+        TenthBips32{loan->at(sfCloseInterestRate)},
+        loan->at(sfClosePaymentFee),
+        false,
+        j);
 
     // computeFullPayment only ever fails with a genuine error TER (never
     // tesSUCCESS), so there is no separate "no-op" outcome to handle here.
-    if (fullPaymentComponents.has_value())
-        return doPayment(*fullPaymentComponents, loan);
-    return std::unexpected(fullPaymentComponents.error());
+    if (!fullPaymentComponents.has_value())
+        return std::unexpected(fullPaymentComponents.error());
+
+    // An amount below the full payment amount is not a full payment.
+    if (amount < fullPaymentComponents->totalDue)
+        return std::unexpected(tecINSUFFICIENT_PAYMENT);
+
+    return doPayment(*fullPaymentComponents, loan);
 }
 
 /* Handles a late payment (past due date, with the late-payment flag set).
@@ -2478,4 +2497,120 @@ loanMakePayment(
     return std::unexpected(tecINTERNAL);
     // LCOV_EXCL_STOP
 }
+
+/* Collects one quote per listed Oracle: the PriceData entry for the pair that
+ * carries AssetPrice, from an Oracle whose Unix-epoch sfLastUpdateTime is no
+ * more than sfPriceMaxAge seconds before the Ripple-epoch parent close time
+ * moved to the Unix epoch. A missing Oracle, a stale one, or one whose latest
+ * OracleSet omitted the pair gives no quote. The sorted quotes yield the lower
+ * and upper middle; fewer than a majority of the listed Oracles is
+ * tecSTALE_PRICE. Oracle pairs name currencies only, so an MPT on either side
+ * of a priced pair is an internal error.
+ */
+std::expected<CollateralPrice, TER>
+collateralPrice(ReadView const& view, SLE::ConstRef broker, Asset const& vaultAsset)
+{
+    auto const collateralAsset = broker->at(~sfCollateralAsset);
+    if (!collateralAsset)
+        return std::unexpected(tecINTERNAL);  // LCOV_EXCL_LINE
+
+    if (*collateralAsset == vaultAsset)
+        return CollateralPrice{.low = Number{1}, .high = Number{1}};
+
+    if (!collateralAsset->holds<Issue>() || !vaultAsset.holds<Issue>())
+        return std::unexpected(tecINTERNAL);  // LCOV_EXCL_LINE
+
+    Currency const& baseAsset = collateralAsset->get<Issue>().currency;
+    Currency const& quoteAsset = vaultAsset.get<Issue>().currency;
+    std::int64_t const priceMaxAge = broker->at(~sfPriceMaxAge).value_or(0);
+    std::int64_t const now =
+        view.parentCloseTime().time_since_epoch().count() + kEpochOffset.count();
+
+    auto const& oracles = broker->getFieldArray(sfPriceOracles);
+    std::vector<Number> quotes;
+    quotes.reserve(oracles.size());
+    for (auto const& listed : oracles)
+    {
+        auto const oracle = view.read(keylet::oracle(listed[sfOwner], listed[sfOracleDocumentID]));
+        if (!oracle || now - std::int64_t{oracle->at(sfLastUpdateTime)} > priceMaxAge)
+            continue;
+
+        auto const& series = oracle->getFieldArray(sfPriceDataSeries);
+        auto const entry = std::ranges::find_if(series, [&](STObject const& data) {
+            return data.getFieldCurrency(sfBaseAsset).currency() == baseAsset &&
+                data.getFieldCurrency(sfQuoteAsset).currency() == quoteAsset &&
+                data.isFieldPresent(sfAssetPrice);
+        });
+        if (entry == series.end())
+            continue;
+
+        int const scale = entry->isFieldPresent(sfScale) ? entry->getFieldU8(sfScale) : 0;
+        quotes.emplace_back(STAmount{noIssue(), entry->getFieldU64(sfAssetPrice), -scale});
+    }
+
+    if (quotes.size() < (oracles.size() / 2) + 1)
+        return std::unexpected(tecSTALE_PRICE);
+
+    std::ranges::sort(quotes);
+    return CollateralPrice{
+        .low = quotes[(quotes.size() - 1) / 2],
+        .high = quotes[quotes.size() / 2],
+    };
+}
+
+/* Runs the full-payment computation with the close interest rate and close
+ * payment fee both 0 and the final-period refusal skipped, which leaves it no
+ * failure path: totalDue is the outstanding principal plus the interest accrued
+ * since the last payment, split into vault interest and management fee.
+ */
+Number
+loanCollateralDebt(
+    ReadView const& view,
+    SLE::ConstRef loan,
+    SLE::ConstRef broker,
+    Asset const& vaultAsset)
+{
+    auto const [managementFeeRate, periodicRate] = detail::loanRatesFor(loan, broker);
+    return detail::computeFullPayment(
+               vaultAsset,
+               view,
+               loan,
+               periodicRate,
+               managementFeeRate,
+               TenthBips32{0},
+               kNumZero,
+               true,
+               beast::Journal{beast::Journal::getNullSink()})
+        .value()
+        .totalDue;
+}
+
+Number
+loanLTV(Number const& debt, STAmount const& collateral, Number const& price)
+{
+    Number const collateralValue = Number{collateral} * price;
+    if (collateralValue <= beast::kZero)
+        return Number::max();
+    return debt / collateralValue;
+}
+
+/* Solves (debt − r) / (collateralValue − r(1 + bonus)) = target for r, with
+ * the rates as integer tenth-basis-points over a unity of 100,000 so the
+ * denominator 1 − target(1 + bonus) is exact.
+ */
+Number
+repayToHealth(
+    Number const& debt,
+    Number const& collateralValue,
+    TenthBips32 target,
+    TenthBips32 bonus)
+{
+    std::int64_t const unity = kTenthBipsPerUnity.value();
+    std::int64_t const denominator =
+        (unity * unity) - (std::int64_t{target.value()} * (unity + bonus.value()));
+    XRPL_ASSERT(denominator > 0, "xrpl::repayToHealth : target times bonus below unity");
+    return (debt - tenthBipsOfValue(collateralValue, target)) * Number{unity * unity} /
+        Number{denominator};
+}
+
 }  // namespace xrpl
