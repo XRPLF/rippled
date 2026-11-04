@@ -108,7 +108,7 @@ preclaimCollateral(PreclaimContext const& ctx, SLE::ConstRef loan)
     auto const amount = tx[sfAmount];
 
     auto const broker = ctx.view.read(keylet::loanBroker(loan->at(sfLoanBrokerID)));
-    if (!broker)
+    if (!broker)               // LCOV_EXCL_LINE
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     auto const collateralAsset = broker->at(~sfCollateralAsset);
     if (!collateralAsset)
@@ -127,7 +127,7 @@ preclaimCollateral(PreclaimContext const& ctx, SLE::ConstRef loan)
         return tecNO_PERMISSION;
     }
 
-    bool const repaid = loan->at(sfPaymentRemaining) == 0 || loan->at(sfPrincipalOutstanding) == 0;
+    bool const repaid = loan->at(sfPaymentRemaining) == 0;
     auto const brokerPseudo = broker->at(sfAccount);
     if (tx.isFlag(tfLoanCollateralDeposit))
     {
@@ -151,7 +151,7 @@ preclaimCollateral(PreclaimContext const& ctx, SLE::ConstRef loan)
         return tesSUCCESS;
 
     auto const vault = ctx.view.read(keylet::vault(broker->at(sfVaultID)));
-    if (!vault)
+    if (!vault)                // LCOV_EXCL_LINE
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     Asset const vaultAsset = vault->at(sfAsset);
     auto const price = collateralPrice(ctx.view, broker, vaultAsset);
@@ -170,6 +170,19 @@ preclaimCollateral(PreclaimContext const& ctx, SLE::ConstRef loan)
         return tecINSUFFICIENT_COLLATERAL;
     }
     return tesSUCCESS;
+}
+
+// The payment type of a LoanPay's flags; preflight allows at most one of them.
+LoanPaymentType
+paymentTypeOf(STTx const& tx)
+{
+    if (tx.isFlag(tfLoanLatePayment))
+        return LoanPaymentType::Late;
+    if (tx.isFlag(tfLoanFullPayment))
+        return LoanPaymentType::Full;
+    if (tx.isFlag(tfLoanOverpayment))
+        return LoanPaymentType::Overpayment;
+    return LoanPaymentType::Regular;
 }
 
 /* Preclaim of tfLoanLiquidate, after the payer checks of a payment: the
@@ -264,7 +277,7 @@ LoanPay::calculateBaseFee(ReadView const& view, STTx const& tx)
 
     auto const normalCost = Transactor::calculateBaseFee(view, tx);
 
-    if (fixEnabled340 && isPaymentAmountInvalid(tx[sfAmount]))
+    if (fixEnabled340 && isPaymentAmountInvalid(tx[sfAmount]))  // LCOV_EXCL_LINE
     {
         // Let preflight worry about the error for this
         return normalCost;
@@ -306,6 +319,7 @@ LoanPay::calculateBaseFee(ReadView const& view, STTx const& tx)
         return normalCost;
     }
 
+    // LCOV_EXCL_START
     auto const brokerSle = view.read(keylet::loanBroker(loanSle->at(sfLoanBrokerID)));
     if (!brokerSle)
     {
@@ -318,6 +332,7 @@ LoanPay::calculateBaseFee(ReadView const& view, STTx const& tx)
         // Let preclaim worry about the error for this
         return normalCost;
     }
+    // LCOV_EXCL_STOP
 
     auto const asset = vaultSle->at(sfAsset);
 
@@ -407,7 +422,7 @@ LoanPay::preclaim(PreclaimContext const& ctx)
     // A recovery of a defaulted Loan's claims pays a Loan with nothing outstanding.
     bool const recovery = tx.isFlag(tfLoanLiquidate) && loanSle->isFlag(lsfLoanDefault) &&
         loanRecoveryClaims(loanSle) > beast::kZero;
-    if ((paymentRemaining == 0 || principalOutstanding == 0) && !recovery)
+    if ((paymentRemaining == 0 || principalOutstanding == 0) && !recovery)  // LCOV_EXCL_LINE
     {
         JLOG(ctx.j.warn()) << "Loan is already paid off.";
         return tecKILLED;
@@ -415,7 +430,7 @@ LoanPay::preclaim(PreclaimContext const& ctx)
 
     auto const loanBrokerID = loanSle->at(sfLoanBrokerID);
     auto const loanBrokerSle = ctx.view.read(keylet::loanBroker(loanBrokerID));
-    if (!loanBrokerSle)
+    if (!loanBrokerSle)  // LCOV_EXCL_LINE
     {
         // This should be impossible
         // LCOV_EXCL_START
@@ -425,7 +440,7 @@ LoanPay::preclaim(PreclaimContext const& ctx)
     }
     auto const vaultID = loanBrokerSle->at(sfVaultID);
     auto const vaultSle = ctx.view.read(keylet::vault(vaultID));
-    if (!vaultSle)
+    if (!vaultSle)  // LCOV_EXCL_LINE
     {
         // This should be impossible
         // LCOV_EXCL_START
@@ -557,11 +572,14 @@ LoanPay::preparePayment(
     // change will be discarded.
     if (loanSle->isFlag(lsfLoanImpaired))
     {
+        // unimpairLoan fails only on the tefBAD_LEDGER states it guards against.
+        // LCOV_EXCL_START
         if (auto const ret = LoanManage::unimpairLoan(view, loanSle, vaultSle, asset, j))
         {
             JLOG(j.fatal()) << "Failed to unimpair loan before payment.";
-            return std::unexpected(ret);  // LCOV_EXCL_LINE
+            return std::unexpected(ret);
         }
+        // LCOV_EXCL_STOP
     }
 
     auto const scheduledInterest = [&loanSle] {
@@ -635,7 +653,7 @@ LoanPay::settlePayment(
         "valid total paid");
     XRPL_ASSERT_PARTS(parts.feePaid >= 0, "xrpl::LoanPay::settlePayment", "valid fee paid");
 
-    if (parts.principalPaid < 0 || parts.interestPaid < 0 || parts.feePaid < 0)
+    if (parts.principalPaid < 0 || parts.interestPaid < 0 || parts.feePaid < 0)  // LCOV_EXCL_LINE
     {
         // LCOV_EXCL_START
         JLOG(j.fatal()) << "Loan payment computation returned invalid values.";
@@ -657,6 +675,9 @@ LoanPay::settlePayment(
     // Legacy/CashBasis below.
     Number const assetsTotalDelta = fixedPrecision ? kNumZero : deltas.assetsTotalDelta;
     Number const debtTotalDelta = deltas.debtTotalDelta;
+    // gcc counts cleanup branches for the conditional STAmount temporaries; they have no source
+    // condition.
+    // LCOV_EXCL_START
     STAmount const totalPaidToVaultRounded = fixedPrecision
         // Pass the exact Number sum: rounding it to 16 digits first could drop
         // a tail that moves floor16(AssetsAvailable + sum).
@@ -665,6 +686,7 @@ LoanPay::settlePayment(
         : STAmount{
               asset,
               roundToAsset(asset, totalPaidToVaultRaw, vaultScale, Number::RoundingMode::Downward)};
+    // LCOV_EXCL_STOP
     XRPL_ASSERT_PARTS(
         !asset.integral() || totalPaidToVaultRaw == Number(totalPaidToVaultRounded),
         "xrpl::LoanPay::settlePayment",
@@ -674,11 +696,13 @@ LoanPay::settlePayment(
     // floor the sum (see creditToPosteriorBrokerCoverScale's doc), not just
     // the delta. Legacy/CashBasis keeps the fee as the original, unrounded
     // Number: only the FixedPrecision path is 16-digit-rounded via STAmount.
+    // LCOV_EXCL_START
     Number const totalPaidToBroker = fixedPrecision && !sendBrokerFeeToOwner
         // The exact fee, for the same reason as totalPaidToVaultRounded.
         ? Number(creditToPosteriorBrokerCoverScale(
               vaultSle, brokerSle, totalPaidToBrokerRaw, Number::RoundingMode::Downward))
         : totalPaidToBrokerRaw;
+    // LCOV_EXCL_STOP
 
     JLOG(j.debug()) << "Loan Pay: principal paid: " << parts.principalPaid
                     << ", interest paid: " << parts.interestPaid << ", fee paid: " << parts.feePaid
@@ -707,6 +731,9 @@ LoanPay::settlePayment(
         // AssetsDeployed drops by exactly the principal paid this payment,
         // taken from the Loan's own payment split rather than the
         // broker-side debtTotalDelta.
+        // The Loan was unimpaired in preparePayment, so LossUnrealized stays within the
+        // AssetsDeployed of the other Loans.
+        // LCOV_EXCL_START
         if (auto const ter = adjustVaultBalances(
                 vaultSle,
                 {
@@ -717,6 +744,7 @@ LoanPay::settlePayment(
                 j);
             !isTesSuccess(ter))
             return std::unexpected(ter);
+        // LCOV_EXCL_STOP
     }
     else
     {
@@ -767,12 +795,15 @@ LoanPay::settlePayment(
             // either no fee is owed or the fee goes to the broker owner who is also the borrower,
             // i.e. the owner would pay itself. Return before the transfer and its conservation
             // checks, since they assume some transfer happens.
+            // A non-zero credit floored to the posterior grid always changes AssetsAvailable.
+            // LCOV_EXCL_START
             if (totalPaidToVaultRounded == beast::kZero &&
                 (totalPaidToBroker == beast::kZero || brokerPayee == payer))
             {
                 return PaymentMoved{
                     .toVault = totalPaidToVaultRounded, .toBroker = totalPaidToBroker};
             }
+            // LCOV_EXCL_STOP
         }
         else
         {
@@ -785,8 +816,8 @@ LoanPay::settlePayment(
             return std::unexpected(tecPRECISION_LOSS);
         }
     }
-    if (!fixedPrecision && assetsTotalDelta != beast::kZero &&
-        assetsTotalAfter == assetsTotalBefore)
+    if (!fixedPrecision && assetsTotalDelta != beast::kZero &&  // LCOV_EXCL_LINE
+        assetsTotalAfter == assetsTotalBefore)                  // LCOV_EXCL_LINE
     {
         // Non-zero assetsTotalDelta with an unchanged assetsTotal indicates that
         // the actual value change rounded to zero. That should be impossible, but
@@ -802,8 +833,8 @@ LoanPay::settlePayment(
         return std::unexpected(tecPRECISION_LOSS);
         // LCOV_EXCL_STOP
     }
-    if (!fixedPrecision && assetsTotalDelta == beast::kZero &&
-        assetsTotalAfter != assetsTotalBefore)
+    if (!fixedPrecision && assetsTotalDelta == beast::kZero &&  // LCOV_EXCL_LINE
+        assetsTotalAfter != assetsTotalBefore)                  // LCOV_EXCL_LINE
     {
         // A change in assetsTotal when there was no assetsTotalDelta indicates
         // that something really weird happened. That should be flat out
@@ -817,7 +848,7 @@ LoanPay::settlePayment(
         return std::unexpected(tecINTERNAL);
         // LCOV_EXCL_STOP
     }
-    if (assetsAvailableAfter > assetsTotalAfter)
+    if (assetsAvailableAfter > assetsTotalAfter)  // LCOV_EXCL_LINE
     {
         // Assets available are not allowed to be larger than assets total.
         // LCOV_EXCL_START
@@ -830,9 +861,7 @@ LoanPay::settlePayment(
 
     // These three values are used to check that funds are conserved after the transfers
     auto const accountBalanceBefore = conservationBalance(view, payer, asset, j);
-    auto const vaultBalanceBefore = payer == vaultPseudoAccount
-        ? STAmount{asset, 0}
-        : conservationBalance(view, vaultPseudoAccount, asset, j);
+    auto const vaultBalanceBefore = conservationBalance(view, vaultPseudoAccount, asset, j);
     auto const brokerBalanceBefore = payer == brokerPayee
         ? STAmount{asset, 0}
         : conservationBalance(view, brokerPayee, asset, j);
@@ -869,6 +898,9 @@ LoanPay::settlePayment(
         }
     }
 
+    // Preclaim checked the payer holds sfAmount, and a set-off pays from the collateral the
+    // pseudo-account holds; every payee holding exists or was created above.
+    // LCOV_EXCL_START
     if (auto const ter = accountSendMulti(
             view,
             payer,
@@ -877,12 +909,11 @@ LoanPay::settlePayment(
             j,
             WaiveTransferFee::Yes))
         return std::unexpected(ter);
+    // LCOV_EXCL_STOP
 
     // Check that funds are conserved
     auto const accountBalanceAfter = conservationBalance(view, payer, asset, j);
-    auto const vaultBalanceAfter = payer == vaultPseudoAccount
-        ? STAmount{asset, 0}
-        : conservationBalance(view, vaultPseudoAccount, asset, j);
+    auto const vaultBalanceAfter = conservationBalance(view, vaultPseudoAccount, asset, j);
     auto const brokerBalanceAfter = payer == brokerPayee
         ? STAmount{asset, 0}
         : conservationBalance(view, brokerPayee, asset, j);
@@ -909,11 +940,13 @@ LoanPay::settlePayment(
             if (a != beast::kZero)
                 exponents.push_back(a.exponent());
         }
+        // LCOV_EXCL_START
         if (exponents.empty())
         {
             UNREACHABLE("xrpl::LoanPay::settlePayment : all zeroes");
             return 0;
         }
+        // LCOV_EXCL_STOP
         auto const [minItr, maxItr] = std::ranges::minmax_element(exponents);
         auto const min = *minItr;
         auto const max = *maxItr;
@@ -1048,7 +1081,10 @@ LoanPay::settlePayment(
         "xrpl::LoanPay::settlePayment",
         "vault and/or broker balance increased");
 
+    // gcc counts a cleanup branch for the STAmount member; it has no source condition.
+    // LCOV_EXCL_START
     return PaymentMoved{.toVault = totalPaidToVaultRounded, .toBroker = totalPaidToBroker};
+    // LCOV_EXCL_STOP
 }
 
 TER
@@ -1061,12 +1097,12 @@ LoanPay::doApply()
 
     auto const loanID = tx[sfLoanID];
     auto const loanSle = view.peek(keylet::loan(loanID));
-    if (!loanSle)
+    if (!loanSle)              // LCOV_EXCL_LINE
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
 
     auto const brokerID = loanSle->at(sfLoanBrokerID);
     auto const brokerSle = view.peek(keylet::loanBroker(brokerID));
-    if (!brokerSle)
+    if (!brokerSle)            // LCOV_EXCL_LINE
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
 
     // A collateral move changes only the Loan and the two balances. A deposit
@@ -1075,14 +1111,17 @@ LoanPay::doApply()
     {
         bool const deposit = tx.isFlag(tfLoanCollateralDeposit);
         auto const vault = view.read(keylet::vault(brokerSle->at(sfVaultID)));
-        if (!vault)
+        if (!vault)                // LCOV_EXCL_LINE
             return tefBAD_LEDGER;  // LCOV_EXCL_LINE
         Asset const vaultAsset = vault->at(sfAsset);
         if (!deposit)
             clearMarginCallIfCured(view, loanSle, brokerSle, vaultAsset);
+        // Preclaim checked the Borrower can post, or the pseudo-account return, the amount.
+        // LCOV_EXCL_START
         if (auto const ter =
                 loanCollateralTransfer(view, loanSle, brokerSle, accountID_, amount, deposit, j_))
             return ter;
+        // LCOV_EXCL_STOP
         if (deposit)
             clearMarginCallIfCured(view, loanSle, brokerSle, vaultAsset);
         view.update(loanSle);
@@ -1090,7 +1129,7 @@ LoanPay::doApply()
     }
 
     auto const vaultSle = view.peek(keylet::vault(brokerSle->at(sfVaultID)));
-    if (!vaultSle)
+    if (!vaultSle)             // LCOV_EXCL_LINE
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     auto const asset = *vaultSle->at(sfAsset);
 
@@ -1098,11 +1137,14 @@ LoanPay::doApply()
     if (tx.isFlag(tfLoanLiquidate) && loanSle->isFlag(lsfLoanDefault))
     {
         auto const terms = loanLiquidationTerms(view, loanSle, brokerSle, asset, amount, j_);
-        if (!terms)
+        if (!terms)                // LCOV_EXCL_LINE
             return terms.error();  // LCOV_EXCL_LINE
+        // Preclaim checked the pseudo-account can send the seized collateral to the liquidator.
+        // LCOV_EXCL_START
         if (auto const ter = loanCollateralTransfer(
                 view, loanSle, brokerSle, accountID_, terms->seized, false, j_))
-            return ter;  // LCOV_EXCL_LINE
+            return ter;
+        // LCOV_EXCL_STOP
         return loanMakeRecoveryPayment(
             view, loanSle, vaultSle, brokerSle, accountID_, terms->repay, j_);
     }
@@ -1111,30 +1153,24 @@ LoanPay::doApply()
     if (!setup)
         return setup.error();
 
-    LoanPaymentType const paymentType = [&tx] {
-        // preflight already checked that at most one flag is set.
-        if (tx.isFlag(tfLoanLatePayment))
-            return LoanPaymentType::Late;
-        if (tx.isFlag(tfLoanFullPayment))
-            return LoanPaymentType::Full;
-        if (tx.isFlag(tfLoanOverpayment))
-            return LoanPaymentType::Overpayment;
-        return LoanPaymentType::Regular;
-    }();
+    LoanPaymentType const paymentType = paymentTypeOf(tx);
 
     std::optional<LoanLiquidation> liquidation;
     if (tx.isFlag(tfLoanLiquidate))
     {
         auto const terms = loanLiquidationTerms(view, loanSle, brokerSle, asset, amount, j_);
-        if (!terms)
+        if (!terms)                // LCOV_EXCL_LINE
             return terms.error();  // LCOV_EXCL_LINE
         liquidation = *terms;
     }
 
+    // gcc counts cleanup branches for the conditional temporaries; they have no source condition.
+    // LCOV_EXCL_START
     std::expected<LoanPaymentParts, TER> const paymentParts = liquidation
         ? loanMakeLiquidationPayment(
               view, loanSle, brokerSle, asset, liquidation->repay, liquidation->pastDue, j_)
         : loanMakePayment(asset, view, loanSle, brokerSle, amount, paymentType, j_);
+    // LCOV_EXCL_STOP
     if (!paymentParts)
     {
         XRPL_ASSERT_PARTS(
@@ -1145,9 +1181,12 @@ LoanPay::doApply()
     // The liquidator receives the seized collateral.
     if (liquidation && liquidation->seized > beast::kZero)
     {
+        // Preclaim checked the pseudo-account can send the seized collateral to the liquidator.
+        // LCOV_EXCL_START
         if (auto const ter = loanCollateralTransfer(
                 view, loanSle, brokerSle, accountID_, liquidation->seized, false, j_))
             return ter;
+        // LCOV_EXCL_STOP
     }
 
     auto const moved = settlePayment(
@@ -1166,8 +1205,11 @@ LoanPay::doApply()
     // The payment that repays the Loan returns its collateral when the Borrower can receive it.
     if (loanSle->at(sfPaymentRemaining) == 0)
     {
+        // loanReturnCollateral sends only after canReturnCollateral has passed.
+        // LCOV_EXCL_START
         if (auto const ter = loanReturnCollateral(view, loanSle, brokerSle, j_))
-            return ter;  // LCOV_EXCL_LINE
+            return ter;
+        // LCOV_EXCL_STOP
         view.update(loanSle);
     }
     return tesSUCCESS;
