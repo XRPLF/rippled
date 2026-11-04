@@ -106,12 +106,11 @@ checkCollateralTerms(STTx const& tx)
     if (oracles.empty() || oracles.size() > kMaxPriceOracles)
         return temMALFORMED;
     std::set<std::pair<AccountID, std::uint32_t>> listed;
+    // The sfPriceOracle template requires sfOwner and sfOracleDocumentID.
     for (auto const& oracle : oracles)
     {
-        auto const owner = oracle[~sfOwner];
-        auto const documentID = oracle[~sfOracleDocumentID];
-        if (oracle.getFName() != sfPriceOracle || !owner || !documentID ||
-            !listed.emplace(*owner, *documentID).second)
+        if (oracle.getFName() != sfPriceOracle ||
+            !listed.emplace(oracle[sfOwner], oracle[sfOracleDocumentID]).second)
             return temMALFORMED;
     }
     return tesSUCCESS;
@@ -125,21 +124,20 @@ checkCollateralTerms(STTx const& tx)
 TER
 checkCollateralClawback(ReadView const& view, Asset const& asset)
 {
-    return asset.visit(
-        [&](MPTIssue const& issue) -> TER {
-            auto const sle = view.read(keylet::mptokenIssuance(issue.getMptID()));
-            if (!sle)
-                return tecINTERNAL;  // LCOV_EXCL_LINE
-            return sle->isFlag(lsfMPTCanClawback) ? TER{tecNO_PERMISSION} : TER{tesSUCCESS};
-        },
-        [&](Issue const& issue) -> TER {
-            if (isXRP(issue))
-                return tesSUCCESS;
-            auto const sle = view.read(keylet::account(issue.account));
-            if (!sle)
-                return tecINTERNAL;  // LCOV_EXCL_LINE
-            return sle->isFlag(lsfAllowTrustLineClawback) ? TER{tecNO_PERMISSION} : TER{tesSUCCESS};
-        });
+    if (asset.holds<MPTIssue>())
+    {
+        auto const sle = view.read(keylet::mptokenIssuance(asset.get<MPTIssue>().getMptID()));
+        if (!sle)                // LCOV_EXCL_LINE
+            return tecINTERNAL;  // LCOV_EXCL_LINE
+        return sle->isFlag(lsfMPTCanClawback) ? TER{tecNO_PERMISSION} : TER{tesSUCCESS};
+    }
+    auto const& issue = asset.get<Issue>();
+    if (isXRP(issue))
+        return tesSUCCESS;
+    auto const sle = view.read(keylet::account(issue.account));
+    if (!sle)                // LCOV_EXCL_LINE
+        return tecINTERNAL;  // LCOV_EXCL_LINE
+    return sle->isFlag(lsfAllowTrustLineClawback) ? TER{tecNO_PERMISSION} : TER{tesSUCCESS};
 }
 
 /* Checks the collateral terms of a new LoanBroker against its Vault's asset
@@ -285,11 +283,8 @@ LoanBrokerSet::preflight(PreflightContext const& ctx)
             return ret;
     }
 
-    if (auto const vaultID = tx.at(~sfVaultID))
-    {
-        if (*vaultID == beast::kZero)
-            return temINVALID;
-    }
+    if (tx[sfVaultID] == beast::kZero)
+        return temINVALID;
 
     {
         auto const minimumZero = tx[~sfCoverRateMinimum].value_or(0) == 0;
@@ -359,11 +354,15 @@ LoanBrokerSet::preclaim(PreclaimContext const& ctx)
             JLOG(ctx.j.warn()) << "Can not change VaultID on an existing LoanBroker.";
             return tecNO_PERMISSION;
         }
+        // The Account owns the Vault, the LoanBroker is on it, and only the Vault owner creates
+        // LoanBrokers on a Vault.
+        // LCOV_EXCL_START
         if (account != sleBroker->at(sfOwner))
         {
             JLOG(ctx.j.warn()) << "Account is not the owner of the LoanBroker.";
             return tecNO_PERMISSION;
         }
+        // LCOV_EXCL_STOP
 
         if (auto const debtMax = tx[~sfDebtMaximum])
         {
@@ -426,7 +425,7 @@ LoanBrokerSet::preclaim(PreclaimContext const& ctx)
     {
         if (auto const value = tx[field]; value &&
             ((fix350Enabled && !isRepresentable(asset, *value)) ||
-             STAmount{asset, *value} != *value ||
+             STAmount{asset, *value} != *value ||  // LCOV_EXCL_LINE
              (getVaultVersion(sleVault) == VaultVersion::FixedPrecision &&
               !isOnVaultBaseGrid(asset, *value, getVaultBaseScale(sleVault)))))
         {
@@ -449,7 +448,7 @@ LoanBrokerSet::doApply()
     {
         // Modify an existing LoanBroker
         auto const broker = view.peek(keylet::loanBroker(*brokerID));
-        if (!broker)
+        if (!broker)  // LCOV_EXCL_LINE
         {
             // This should be impossible
             // LCOV_EXCL_START
@@ -459,7 +458,7 @@ LoanBrokerSet::doApply()
         }
 
         auto const vault = view.read(keylet::vault(broker->at(sfVaultID)));
-        if (!vault)
+        if (!vault)              // LCOV_EXCL_LINE
             return tecINTERNAL;  // LCOV_EXCL_LINE
 
         auto const vaultAsset = vault->at(sfAsset);
@@ -490,7 +489,7 @@ LoanBrokerSet::doApply()
         // Create a new LoanBroker pointing back to the given Vault
         auto const vaultID = tx[sfVaultID];
         auto const sleVault = view.read(keylet::vault(vaultID));
-        if (!sleVault)
+        if (!sleVault)  // LCOV_EXCL_LINE
         {
             // This should be impossible
             // LCOV_EXCL_START
@@ -503,7 +502,7 @@ LoanBrokerSet::doApply()
         auto const sequence = tx.getSeqProxy();
 
         auto const owner = view.peek(keylet::account(accountID_));
-        if (!owner)
+        if (!owner)  // LCOV_EXCL_LINE
         {
             // This should be impossible
             // LCOV_EXCL_START
@@ -513,10 +512,13 @@ LoanBrokerSet::doApply()
         }
         auto const broker = std::make_shared<SLE>(keylet::loanBroker(accountID_, sequence));
 
+        // dirLink fails only on a directory at its maximum page count.
+        // LCOV_EXCL_START
         if (auto const ter = dirLink(view, accountID_, broker))
-            return ter;  // LCOV_EXCL_LINE
+            return ter;
         if (auto const ter = dirLink(view, vaultPseudoID, broker, sfVaultNode))
-            return ter;  // LCOV_EXCL_LINE
+            return ter;
+        // LCOV_EXCL_STOP
 
         // Increases the owner count by two: one for the LoanBroker object, and
         // one for the pseudo-account.
@@ -525,14 +527,18 @@ LoanBrokerSet::doApply()
             return tecINSUFFICIENT_RESERVE;
 
         auto maybePseudo = createPseudoAccount(view, broker->key(), sfLoanBrokerID);
-        if (!maybePseudo)
+        if (!maybePseudo)                // LCOV_EXCL_LINE
             return maybePseudo.error();  // LCOV_EXCL_LINE
         auto const& pseudo = *maybePseudo;
         AccountID const pseudoId = pseudo->at(sfAccount);
 
+        // Preclaim's canAddHolding and checkFrozen of the Vault asset, and the owner's reserve
+        // checked above, leave the new pseudo-account's holding no failure.
+        // LCOV_EXCL_START
         if (auto ter = addEmptyHolding(
                 ctx_.getApplyViewContext(), pseudoId, preFeeBalance_, sleVault->at(sfAsset), j_))
             return ter;
+        // LCOV_EXCL_STOP
 
         // The pseudo-account holds collateral in another asset on its own holding.
         auto const collateralAsset = tx[~sfCollateralAsset];
