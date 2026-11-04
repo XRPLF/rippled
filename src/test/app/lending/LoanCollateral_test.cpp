@@ -3578,6 +3578,25 @@ private:
     }
 
     void
+    testLiquidateZeroPrice()
+    {
+        testcase("LoanPay liquidate: Oracles quoting 0");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx);
+        auto const loanBefore = serializedEntry(env, sl.loan);
+
+        // Collateral worth nothing seizes all of it for a repayment of 0, which is refused.
+        setOraclePrice(env, fx, "XRP", 0);
+        liquidate(env, fx.liquidator, sl.loan, fx.usd()(1'000).value(), tecINSUFFICIENT_PAYMENT);
+        BEAST_EXPECT(serializedEntry(env, sl.loan) == loanBefore);
+        BEAST_EXPECT(env.balance(fx.liquidator, fx.usd()) == fx.usd()(1'000));
+    }
+
+    void
     testLiquidateUnrepresentableSeizure()
     {
         testcase("LoanPay liquidate: a seizure no XRP amount can hold");
@@ -4080,6 +4099,7 @@ public:
         testLoanSetCollateralNoRipple();
         testLoanSetCollateralWithoutLine();
         testLiquidateCollateralNoRipple();
+        testLiquidateZeroPrice();
         testLiquidateUnrepresentableSeizure();
         testLiquidateSeizesNothing();
         testLiquidateRecoveredLoan();

@@ -2813,9 +2813,9 @@ loanMarginCallExpired(
  * is above 0, and its repayment is capped at that sum. The repayment is the
  * liquidator's amount truncated to the loan scale, within the cap. The seizure
  * is repay × (1 + sfLiquidationBonus) / priceHigh rounded down; when that
- * exceeds sfCollateralAmount or cannot be represented, all of it is seized and
- * repay becomes its value / (1 + sfLiquidationBonus) rounded up to the loan
- * scale.
+ * exceeds sfCollateralAmount, cannot be represented, or priceHigh is 0, all of
+ * it is seized and repay becomes its value / (1 + sfLiquidationBonus) rounded
+ * up to the loan scale, so a zero price repays nothing and is refused.
  */
 std::expected<LoanLiquidation, TER>
 loanLiquidationTerms(
@@ -2894,11 +2894,14 @@ loanLiquidationTerms(
         roundToAsset(vaultAsset, amount, loanScale, Number::RoundingMode::TowardsZero), cap);
 
     std::optional<STAmount> seizedFloor;
-    Number const seizedValue = repay * Number{unity + bonus} / Number{unity} / price->high;
-    if (isRepresentable(*collateralAsset, seizedValue))
+    if (price->high > beast::kZero)
     {
-        NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
-        seizedFloor = STAmount{*collateralAsset, seizedValue};
+        Number const seizedValue = repay * Number{unity + bonus} / Number{unity} / price->high;
+        if (isRepresentable(*collateralAsset, seizedValue))
+        {
+            NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
+            seizedFloor = STAmount{*collateralAsset, seizedValue};
+        }
     }
     STAmount seized = collateral;
     if (seizedFloor && *seizedFloor <= collateral)
