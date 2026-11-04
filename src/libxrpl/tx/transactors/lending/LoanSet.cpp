@@ -35,6 +35,7 @@
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -697,10 +698,14 @@ LoanSet::doApply()
         auto const balance =
             accountID_ == borrower ? preFeeBalance_ : borrowerSle->at(sfBalance).value().xrp();
         // LCOV_EXCL_STOP
-        // XRP collateral leaves the Borrower's balance, which must still meet the reserve.
+        // XRP collateral leaves the Borrower's balance, which must still meet the reserve, or the
+        // fee when the Borrower paid it, as a Payment's source must.
         auto const collateralXrp =
             collateral && collateral->native() ? collateral->xrp() : XRPAmount{0};
-        if (balance < accountReserve(view, borrowerSle, j_) + collateralXrp)
+        auto const reserve = accountReserve(view, borrowerSle, j_);
+        bool const borrowerPaysFee = accountID_ == borrower && tx.getFeePayerID() == accountID_;
+        auto const minimum = borrowerPaysFee ? std::max(reserve, tx[sfFee].xrp()) : reserve;
+        if (balance < minimum + collateralXrp)
             return tecINSUFFICIENT_RESERVE;
     }
 
@@ -824,7 +829,8 @@ LoanSet::doApply()
             JLOG(j_.warn()) << "Collateral leaves the loan above its initial loan-to-value.";
             return tecINSUFFICIENT_COLLATERAL;
         }
-        // Preclaim's canPostCollateral checked the Borrower can post the collateral.
+        // Preclaim's canPostCollateral checked the Borrower can post the collateral, and the
+        // reserve check above that XRP collateral is left after the fee.
         // LCOV_EXCL_START
         if (auto const ter =
                 loanCollateralTransfer(view, loan, brokerSle, borrower, *collateral, true, j_))

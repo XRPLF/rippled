@@ -1523,6 +1523,27 @@ private:
         BEAST_EXPECT(!env.le(refused));
         BEAST_EXPECT(env.balance(fx.borrower).value() == balanceBefore - fee);
 
+        testcase("LoanSet XRP reserve: a fee above the reserve");
+        {
+            auto const borrowerSle = env.le(fx.borrower);
+            if (!BEAST_EXPECT(borrowerSle))
+                return;
+            STAmount const highFee{
+                env.current()->fees().accountReserve(borrowerSle->at(sfOwnerCount) + 1, 1) +
+                XRPAmount{1}};
+            auto const balance = env.balance(fx.borrower).value();
+            auto jv = loan::set(fx.borrower, broker.key, principal);
+            jv[sfCollateralAmount.jsonName] = aboveReserve(1).getJson(JsonOptions::Values::None);
+            env(jv,
+                Sig(sfCounterpartySignature, fx.lender),
+                loan::kPaymentTotal(12),
+                loan::kPaymentInterval(600),
+                Fee(highFee),
+                Ter(tecINSUFFICIENT_RESERVE));
+            env.close();
+            BEAST_EXPECT(env.balance(fx.borrower).value() == balance - highFee);
+        }
+
         testcase("LoanSet XRP reserve: collateral leaves the reserve with the Loan");
         auto const collateral = aboveReserve(1);
         auto const pseudo = brokerPseudo(env, broker);
@@ -1531,6 +1552,32 @@ private:
         if (auto const loan = env.le(accepted); BEAST_EXPECT(loan))
             BEAST_EXPECT(loan->at(~sfCollateralAmount) == collateral);
         BEAST_EXPECT(env.balance(pseudo).value() == pseudoBefore + collateral);
+
+        testcase("LoanSet XRP reserve: a sponsored fee above the reserve");
+        env(pay(fx.gw, fx.borrower, XRP(10'000)));
+        env.close();
+        {
+            auto const borrowerSle = env.le(fx.borrower);
+            if (!BEAST_EXPECT(borrowerSle))
+                return;
+            STAmount const highFee{
+                env.current()->fees().accountReserve(borrowerSle->at(sfOwnerCount) + 1, 1) +
+                XRPAmount{1}};
+            auto const sponsoredCollateral = aboveReserve(1);
+            auto jv = loan::set(fx.borrower, broker.key, principal);
+            jv[sfCollateralAmount.jsonName] =
+                sponsoredCollateral.getJson(JsonOptions::Values::None);
+            env(jv,
+                Sig(sfCounterpartySignature, fx.lender),
+                sponsor::As(fx.liquidator, spfSponsorFee),
+                Sig(sfSponsorSignature, fx.liquidator),
+                loan::kPaymentTotal(12),
+                loan::kPaymentInterval(600),
+                Fee(highFee));
+            env.close();
+            BEAST_EXPECT(
+                env.balance(pseudo).value() == pseudoBefore + collateral + sponsoredCollateral);
+        }
     }
 
     void
