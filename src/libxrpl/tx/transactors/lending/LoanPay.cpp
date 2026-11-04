@@ -185,6 +185,19 @@ paymentTypeOf(STTx const& tx)
     return LoanPaymentType::Regular;
 }
 
+// Whether the seizure reaches the transaction's sfDeliverMin; true without one.
+bool
+seizesDeliverMin(STTx const& tx, STAmount const& seized, beast::Journal j)
+{
+    auto const deliverMin = tx[~sfDeliverMin];
+    if (deliverMin && seized < *deliverMin)
+    {
+        JLOG(j.warn()) << "Liquidation seizes less collateral than DeliverMin.";
+        return false;
+    }
+    return true;
+}
+
 /* Preclaim of tfLoanLiquidate, after the payer checks of a payment: the
  * liquidation terms (eligibility, a fresh price and a repayment), sfDeliverMin
  * in the collateral asset and at most the collateral seized, and the LoanBroker
@@ -209,11 +222,8 @@ preclaimLiquidation(
             JLOG(ctx.j.warn()) << "DeliverMin is not in the LoanBroker's CollateralAsset.";
             return tecWRONG_ASSET;
         }
-        if (terms->seized < *deliverMin)
-        {
-            JLOG(ctx.j.warn()) << "Liquidation seizes less collateral than DeliverMin.";
+        if (!seizesDeliverMin(ctx.tx, terms->seized, ctx.j))
             return tecPATH_PARTIAL;
-        }
     }
     return canReturnCollateral(ctx.view, broker->at(sfAccount), ctx.tx[sfAccount], collateralAsset);
 }
@@ -1171,9 +1181,13 @@ LoanPay::doApply()
     std::optional<LoanLiquidation> liquidation;
     if (tx.isFlag(tfLoanLiquidate))
     {
+        // Without fixCleanup3_4_0 clearing the impairment moves sfNextPaymentDueDate, so the
+        // eligibility and the seizure can differ from the ones preclaim checked.
         auto const terms = loanLiquidationTerms(view, loanSle, brokerSle, asset, amount, j_);
-        if (!terms)                // LCOV_EXCL_LINE
-            return terms.error();  // LCOV_EXCL_LINE
+        if (!terms)
+            return terms.error();
+        if (!seizesDeliverMin(tx, terms->seized, j_))
+            return tecPATH_PARTIAL;
         liquidation = *terms;
     }
 

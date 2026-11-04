@@ -2486,6 +2486,55 @@ private:
     }
 
     void
+    testLiquidateDeliverMinAfterUnimpair()
+    {
+        testcase("LoanPay liquidate: DeliverMin against the seizure after unimpairment");
+
+        using namespace jtx;
+
+        // Without fixCleanup3_4_0 an impairment moves sfNextPaymentDueDate to now and the
+        // unimpairment before the payment moves it back to the end of the period.
+        Env env(*this, all_ - fixCleanup3_4_0);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(env, fx, XRP(1'000).value(), 20, {}, {.gracePeriod = 60});
+        env(loan::manage(fx.lender, sl.loan.key, tfLoanImpair));
+        env.close();
+        auto const impaired = env.le(sl.loan);
+        if (!BEAST_EXPECT(impaired))
+            return;
+        closeAt(env, impaired->at(sfNextPaymentDueDate) + 100);
+
+        // Past the grace period preclaim seizes for the whole settlement, about 875 XRP at 0.6
+        // USD per XRP; once unimpaired the Loan is within its period and the repayment stops at
+        // the 50 % LTVInitial, about 737 XRP.
+        setOraclePrice(env, fx, "XRP", 6);
+        auto const loanBefore = serializedEntry(env, sl.loan);
+        liquidate(
+            env, fx.liquidator, sl.loan, usd(1'000).value(), tecPATH_PARTIAL, XRP(800).value());
+        BEAST_EXPECT(serializedEntry(env, sl.loan) == loanBefore);
+        BEAST_EXPECT(env.balance(fx.liquidator, usd) == usd(1'000));
+
+        liquidate(env, fx.liquidator, sl.loan, usd(1'000).value());
+        BEAST_EXPECT(collateralOf(env, sl.loan) > XRP(200).value());
+
+        testcase("LoanPay liquidate: eligible only before unimpairment");
+
+        // At 0.7 USD per XRP the LTV is 71 %, so only the passed grace period made the Loan
+        // eligible, and the unimpairment ends it.
+        Env healthyEnv(*this, all_ - fixCleanup3_4_0);
+        auto const healthy =
+            createSecuredLoan(healthyEnv, fx, XRP(1'000).value(), 20, {}, {.gracePeriod = 60});
+        healthyEnv(loan::manage(fx.lender, healthy.loan.key, tfLoanImpair));
+        healthyEnv.close();
+        closeAt(healthyEnv, parentCloseTime(healthyEnv) + 100);
+        setOraclePrice(healthyEnv, fx, "XRP", 7);
+        auto const healthyBefore = serializedEntry(healthyEnv, healthy.loan);
+        liquidate(healthyEnv, fx.liquidator, healthy.loan, usd(1'000).value(), tecNO_PERMISSION);
+        BEAST_EXPECT(serializedEntry(healthyEnv, healthy.loan) == healthyBefore);
+    }
+
+    void
     testLiquidateFullDebtWithCloseTerms()
     {
         testcase("LoanPay liquidate: full debt of a loan with close terms");
@@ -4720,6 +4769,7 @@ public:
         testLiquidateMissedPayment();
         testLiquidateCollateralCap();
         testLiquidateDeliverMin();
+        testLiquidateDeliverMinAfterUnimpair();
         testLiquidateFullDebtWithCloseTerms();
         testLiquidateOverpaymentRefused();
         testLiquidateImpaired();
