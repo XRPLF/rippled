@@ -213,12 +213,9 @@ LoanBrokerCoverDeposit::doApply()
     }
 
     // Transfer assets from depositor to pseudo-account.
-    // Preclaim checked the depositor can send the amount, at least what is sent here.
-    // LCOV_EXCL_START
     if (auto ter =
             accountSend(view(), accountID_, brokerPseudoID, amount, j_, {}, WaiveTransferFee::Yes))
         return ter;
-    // LCOV_EXCL_STOP
 
     // Increase the LoanBroker's CoverAvailable by Amount
     Number credit = amount;

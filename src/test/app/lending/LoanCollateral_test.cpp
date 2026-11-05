@@ -28,6 +28,7 @@
 #include <xrpl/json/to_string.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
+#include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/LendingHelpers.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/AccountID.h>
@@ -4253,6 +4254,37 @@ private:
     }
 
     void
+    testCoverDepositWholeLiquidXrp()
+    {
+        testcase(
+            "LoanBrokerCoverDeposit: an XRP owner's whole liquid balance with a fee above its "
+            "reserve");
+
+        using namespace jtx;
+
+        // Preclaim compares the deposit with the owner's balance less its reserve before the fee;
+        // the send compares it with the balance after the fee, so a fee above the reserve leaves
+        // too little for it, which the open ledger reports as telFAILED_PROCESSING.
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const broker = createCollateralVault(env, fx, CollateralFixture::xrp());
+        auto const owner = env.le(keylet::account(fx.lender));
+        auto const brokerKeylet = keylet::loanBroker(broker.brokerID);
+        auto const brokerBefore = env.le(brokerKeylet);
+        if (!BEAST_EXPECT(owner && brokerBefore))
+            return;
+        Number const cover = brokerBefore->at(sfCoverAvailable);
+        XRPAmount const liquid = xrpLiquid(*env.current(), fx.lender.id(), 0, env.journal);
+        XRPAmount const reserve = owner->getFieldAmount(sfBalance).xrp() - liquid;
+        env(loan_broker::coverDeposit(fx.lender, broker.brokerID, STAmount{liquid}),
+            Fee(reserve + drops(1)),
+            Ter(telFAILED_PROCESSING));
+        env.close();
+        if (auto const brokerSle = env.le(brokerKeylet); BEAST_EXPECT(brokerSle))
+            BEAST_EXPECT(Number{brokerSle->at(sfCoverAvailable)} == cover);
+    }
+
+    void
     testCollateralDustDriftAttack()
     {
         using namespace jtx;
@@ -5636,6 +5668,7 @@ public:
         testSameAssetIouCollateralDust();
         testCollateralDustDriftAttack();
         testRecoveryCoverRoundsLegacy();
+        testCoverDepositWholeLiquidXrp();
         testReturnBelowLineDigit();
         testCoverDepositSharedLineDigit();
         testCoverWithdrawSharedLineDigit();
