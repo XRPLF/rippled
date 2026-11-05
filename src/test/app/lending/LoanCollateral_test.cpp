@@ -6062,6 +6062,102 @@ private:
         BEAST_EXPECT(env.balance(sl.pseudo, eur).value() == line);
     }
 
+    // Deletes Oracle documentID of the oracle owner.
+    static void
+    deleteOracle(jtx::Env& env, CollateralFixture const& fx, std::uint32_t documentID)
+    {
+        using namespace jtx::oracle;
+
+        auto const baseFee = static_cast<int>(env.current()->fees().base.drops());
+        Oracle oracle(env, {.owner = fx.oracleOwner.id(), .documentID = documentID}, false);
+        oracle.remove({.fee = baseFee});
+        env.close();
+    }
+
+    // Submits a LoanBrokerSet by the owner of the broker of sl replacing its Oracles with oracles
+    // and its sfPriceMaxAge with maxAge.
+    void
+    replaceOracles(
+        jtx::Env& env,
+        CollateralFixture const& fx,
+        SecuredLoan const& sl,
+        std::vector<std::pair<AccountID, std::uint32_t>> const& oracles,
+        TER expected,
+        std::uint32_t maxAge = 300)
+    {
+        auto const broker = env.le(sl.broker);
+        if (!BEAST_EXPECT(broker))
+            return;
+        auto jv = jtx::loan_broker::set(fx.lender, broker->at(sfVaultID));
+        jv[sfLoanBrokerID.jsonName] = to_string(sl.broker.key);
+        jv[sfPriceOracles.jsonName] = jtx::PriceOraclesField(sfPriceOracles, oracles).value();
+        jv[sfPriceMaxAge.jsonName] = maxAge;
+        env(jv, jtx::Ter(expected));
+        env.close();
+    }
+
+    void
+    testBrokerSetReplacesDeadOracles()
+    {
+        testcase("LoanBrokerSet: a broker whose Oracles are all deleted takes new ones");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(env, fx, XRP(1'000).value(), 20, coveredTerms());
+        defaultSecuredLoan(env, fx, sl.loan);
+        for (std::uint32_t documentID = 1; documentID <= 3; ++documentID)
+            deleteOracle(env, fx, documentID);
+        // With no listed Oracle left no recovery can be priced.
+        liquidate(env, fx.liquidator, sl.loan, usd(1'000).value(), tecSTALE_PRICE);
+
+        auto const fresh = createOracles(env, fx.oracleOwner, "XRP", "USD", {4, 4, 4}, 4);
+        replaceOracles(env, fx, sl, fresh, tesSUCCESS);
+        if (auto const broker = env.le(sl.broker); BEAST_EXPECT(broker))
+        {
+            std::vector<std::pair<AccountID, std::uint32_t>> listed;
+            for (auto const& oracle : broker->getFieldArray(sfPriceOracles))
+                listed.emplace_back(oracle[sfOwner], oracle[sfOracleDocumentID]);
+            BEAST_EXPECT(listed == fresh);
+            BEAST_EXPECT(broker->at(sfPriceMaxAge) == 300);
+        }
+
+        // At 0.4 USD per XRP the collateral is worth less than the claims; the recovery takes it
+        // all.
+        liquidate(env, fx.liquidator, sl.loan, usd(1'000).value());
+        BEAST_EXPECT(recoveryState(env, fx, sl).collateral == XRP(0).value());
+    }
+
+    void
+    testBrokerSetKeepsLiveOracles()
+    {
+        testcase("LoanBrokerSet: a broker with a live Oracle keeps its Oracles");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx, XRP(1'000).value(), 20, coveredTerms());
+        deleteOracle(env, fx, 1);
+        deleteOracle(env, fx, 2);
+        auto const fresh = createOracles(env, fx.oracleOwner, "XRP", "USD", {4, 4, 4}, 4);
+        auto const before = serializedEntry(env, sl.broker);
+        replaceOracles(env, fx, sl, fresh, tecNO_PERMISSION);
+        BEAST_EXPECT(serializedEntry(env, sl.broker) == before);
+
+        testcase("LoanBrokerSet live Oracle: a zero PriceMaxAge is malformed");
+        replaceOracles(env, fx, sl, fresh, temMALFORMED, 0);
+
+        testcase("LoanBrokerSet live Oracle: a broker without Oracles takes none");
+        Env usdEnv(*this, all_);
+        auto const usdLoan =
+            createSecuredLoan(usdEnv, fx, fx.usd()(1'000).value(), 20, coveredTerms());
+        auto const fresher = createOracles(usdEnv, fx.oracleOwner, "XRP", "USD", {4, 4, 4}, 4);
+        replaceOracles(usdEnv, fx, usdLoan, fresher, tecNO_PERMISSION);
+    }
+
 public:
     void
     run() override
@@ -6206,6 +6302,8 @@ public:
         testSetOffLineCoarserThanVault();
         testRecoveryUnderWaterCoarseVault();
         testLoanDeleteCollateralBelowLineDigit();
+        testBrokerSetReplacesDeadOracles();
+        testBrokerSetKeepsLiveOracles();
     }
 };
 

@@ -47,14 +47,13 @@ namespace xrpl {
 
 namespace {
 
-// True when the transaction carries any of the broker's collateral terms.
+// True when the transaction carries any of the broker's collateral terms other than its Oracles
+// and their maximum age.
 bool
-hasCollateralTerms(STTx const& tx)
+hasFixedCollateralTerms(STTx const& tx)
 {
-    static std::array<SField const*, 8> const kCollateralTermFields{
+    static std::array<SField const*, 6> const kFixedTermFields{
         &sfCollateralAsset,
-        &sfPriceOracles,
-        &sfPriceMaxAge,
         &sfLTVInitial,
         &sfLTVMaintenance,
         &sfLTVLiquidation,
@@ -62,7 +61,46 @@ hasCollateralTerms(STTx const& tx)
         &sfLiquidationBonus,
     };
     return std::ranges::any_of(
-        kCollateralTermFields, [&tx](SField const* field) { return tx.isFieldPresent(*field); });
+        kFixedTermFields, [&tx](SField const* field) { return tx.isFieldPresent(*field); });
+}
+
+// True when the transaction carries any of the broker's collateral terms.
+bool
+hasCollateralTerms(STTx const& tx)
+{
+    return hasFixedCollateralTerms(tx) || tx.isFieldPresent(sfPriceOracles) ||
+        tx.isFieldPresent(sfPriceMaxAge);
+}
+
+/* sfPriceOracles and sfPriceMaxAge come together, with an age above 0, which only a quote dated
+ * ahead of the ledger could meet, and each listed Oracle is a distinct sfPriceOracle, at most
+ * kMaxPriceOracles of them.
+ */
+NotTEC
+checkPriceOracles(STTx const& tx)
+{
+    using namespace lending;
+
+    bool const hasOracles = tx.isFieldPresent(sfPriceOracles);
+    if (hasOracles != tx.isFieldPresent(sfPriceMaxAge))
+        return temMALFORMED;
+    if (!hasOracles)
+        return tesSUCCESS;
+    if (tx[sfPriceMaxAge] == 0)
+        return temMALFORMED;
+
+    auto const& oracles = tx.getFieldArray(sfPriceOracles);
+    if (oracles.empty() || oracles.size() > kMaxPriceOracles)
+        return temMALFORMED;
+    std::set<std::pair<AccountID, std::uint32_t>> listed;
+    // The sfPriceOracle template requires sfOwner and sfOracleDocumentID.
+    for (auto const& oracle : oracles)
+    {
+        if (oracle.getFName() != sfPriceOracle ||
+            !listed.emplace(oracle[sfOwner], oracle[sfOracleDocumentID]).second)
+            return temMALFORMED;
+    }
+    return tesSUCCESS;
 }
 
 /* Checks the collateral terms of a new LoanBroker that need no ledger state.
@@ -70,10 +108,8 @@ hasCollateralTerms(STTx const& tx)
  * levels must satisfy 0 < initial < maintenance < liquidation and
  * liquidation × (1 + bonus) < 1, so a liquidation at any level up to
  * liquidation lowers the loan-to-value, and the bonus is at most
- * kMaxLiquidationBonus. sfPriceOracles and sfPriceMaxAge come together, with
- * an age above 0, which only a quote dated ahead of the ledger could meet; the
- * oracles name currencies only, so they cannot price an MPT, and each listed
- * Oracle is a distinct sfPriceOracle, at most kMaxPriceOracles of them.
+ * kMaxLiquidationBonus. The Oracles pass checkPriceOracles; they name
+ * currencies only, so they cannot price an MPT.
  */
 NotTEC
 checkCollateralTerms(STTx const& tx)
@@ -95,25 +131,10 @@ checkCollateralTerms(STTx const& tx)
         liquidation * (unity + bonus) >= unity * unity)
         return temMALFORMED;
 
-    bool const hasOracles = tx.isFieldPresent(sfPriceOracles);
-    if (hasOracles != tx.isFieldPresent(sfPriceMaxAge))
+    if (auto const ret = checkPriceOracles(tx))
+        return ret;
+    if (tx.isFieldPresent(sfPriceOracles) && collateralAsset->holds<MPTIssue>())
         return temMALFORMED;
-    if (!hasOracles)
-        return tesSUCCESS;
-    if (tx[sfPriceMaxAge] == 0 || collateralAsset->holds<MPTIssue>())
-        return temMALFORMED;
-
-    auto const& oracles = tx.getFieldArray(sfPriceOracles);
-    if (oracles.empty() || oracles.size() > kMaxPriceOracles)
-        return temMALFORMED;
-    std::set<std::pair<AccountID, std::uint32_t>> listed;
-    // The sfPriceOracle template requires sfOwner and sfOracleDocumentID.
-    for (auto const& oracle : oracles)
-    {
-        if (oracle.getFName() != sfPriceOracle ||
-            !listed.emplace(oracle[sfOwner], oracle[sfOracleDocumentID]).second)
-            return temMALFORMED;
-    }
     return tesSUCCESS;
 }
 
@@ -141,12 +162,46 @@ checkCollateralClawback(ReadView const& view, Asset const& asset)
     return sle->isFlag(lsfAllowTrustLineClawback) ? TER{tecNO_PERMISSION} : TER{tesSUCCESS};
 }
 
+/* Each Oracle tx lists must exist and carry a PriceData for the collateral's currency in the
+ * vault asset's.
+ */
+TER
+checkListedOracles(
+    ReadView const& view,
+    STTx const& tx,
+    Asset const& collateralAsset,
+    Asset const& vaultAsset,
+    beast::Journal j)
+{
+    Currency const& baseAsset = collateralAsset.get<Issue>().currency;
+    Currency const& quoteAsset = vaultAsset.get<Issue>().currency;
+    for (auto const& listed : tx.getFieldArray(sfPriceOracles))
+    {
+        auto const oracle = view.read(keylet::oracle(listed[sfOwner], listed[sfOracleDocumentID]));
+        if (!oracle)
+        {
+            JLOG(j.warn()) << "Listed Oracle does not exist.";
+            return tecNO_ENTRY;
+        }
+        auto const& series = oracle->getFieldArray(sfPriceDataSeries);
+        if (std::ranges::none_of(series, [&](STObject const& data) {
+                return data.getFieldCurrency(sfBaseAsset).currency() == baseAsset &&
+                    data.getFieldCurrency(sfQuoteAsset).currency() == quoteAsset;
+            }))
+        {
+            JLOG(j.warn()) << "Listed Oracle does not price the collateral in the vault asset.";
+            return tecNO_ENTRY;
+        }
+    }
+    return tesSUCCESS;
+}
+
 /* Checks the collateral terms of a new LoanBroker against its Vault's asset
  * and the listed Oracles. Collateral in the vault asset takes no oracles and
  * no bonus. Other collateral needs oracles, a vault asset an oracle can name
  * (XRP or IOU), and a holding the broker pseudo-account can open. Collateral
- * its issuer can claw back is refused. Each listed Oracle must exist and carry
- * a PriceData entry for (collateral currency, vault currency).
+ * its issuer can claw back is refused. The listed Oracles pass
+ * checkListedOracles.
  */
 TER
 checkCollateralSources(
@@ -187,28 +242,34 @@ checkCollateralSources(
 
     if (!hasOracles)
         return tesSUCCESS;
+    return checkListedOracles(view, tx, *collateralAsset, vaultAsset, j);
+}
 
-    Currency const& baseAsset = collateralAsset->get<Issue>().currency;
-    Currency const& quoteAsset = vaultAsset.get<Issue>().currency;
-    for (auto const& listed : tx.getFieldArray(sfPriceOracles))
+/* An existing LoanBroker's Oracles may be replaced only once none of them exists on the ledger,
+ * when no price can come from them again; the new ones pass checkListedOracles.
+ */
+TER
+checkOracleReplacement(
+    ReadView const& view,
+    STTx const& tx,
+    SLE const& broker,
+    Asset const& vaultAsset,
+    beast::Journal j)
+{
+    if (!broker.isFieldPresent(sfPriceOracles))
     {
-        auto const oracle = view.read(keylet::oracle(listed[sfOwner], listed[sfOracleDocumentID]));
-        if (!oracle)
+        JLOG(j.warn()) << "LoanBroker does not price collateral by Oracle.";
+        return tecNO_PERMISSION;
+    }
+    for (auto const& listed : broker.getFieldArray(sfPriceOracles))
+    {
+        if (view.exists(keylet::oracle(listed[sfOwner], listed[sfOracleDocumentID])))
         {
-            JLOG(j.warn()) << "Listed Oracle does not exist.";
-            return tecNO_ENTRY;
-        }
-        auto const& series = oracle->getFieldArray(sfPriceDataSeries);
-        if (std::ranges::none_of(series, [&](STObject const& data) {
-                return data.getFieldCurrency(sfBaseAsset).currency() == baseAsset &&
-                    data.getFieldCurrency(sfQuoteAsset).currency() == quoteAsset;
-            }))
-        {
-            JLOG(j.warn()) << "Listed Oracle does not price the collateral in the vault asset.";
-            return tecNO_ENTRY;
+            JLOG(j.warn()) << "A listed Oracle of the LoanBroker still exists.";
+            return tecNO_PERMISSION;
         }
     }
-    return tesSUCCESS;
+    return checkListedOracles(view, tx, broker[sfCollateralAsset], vaultAsset, j);
 }
 
 }  // namespace
@@ -259,9 +320,13 @@ LoanBrokerSet::preflight(PreflightContext const& ctx)
             return temINVALID;
         }
 
-        // Collateral terms are fixed at creation.
-        if (hasCollateralTerms(tx))
+        // Collateral terms are fixed at creation, except that the Oracles and their maximum age
+        // replace dead Oracles together.
+        if (hasFixedCollateralTerms(tx) ||
+            tx.isFieldPresent(sfPriceOracles) != tx.isFieldPresent(sfPriceMaxAge))
             return temINVALID;
+        if (auto const ret = checkPriceOracles(tx))
+            return ret;
     }
     else
     {
@@ -378,6 +443,12 @@ LoanBrokerSet::preclaim(PreclaimContext const& ctx)
 
         if (!sleBroker->isFlag(lsfLoanBrokerPrivate) && tx.isFieldPresent(sfDomainID))
             return tecNO_PERMISSION;
+
+        if (tx.isFieldPresent(sfPriceOracles))
+        {
+            if (auto const ter = checkOracleReplacement(ctx.view, tx, *sleBroker, asset, ctx.j))
+                return ter;
+        }
     }
     else
     {
@@ -469,6 +540,11 @@ LoanBrokerSet::doApply()
             broker->at(sfData) = *data;
         if (auto const debtMax = tx[~sfDebtMaximum])
             broker->at(sfDebtMaximum) = *debtMax;
+        if (tx.isFieldPresent(sfPriceOracles))
+        {
+            broker->setFieldArray(sfPriceOracles, tx.getFieldArray(sfPriceOracles));
+            broker->at(sfPriceMaxAge) = tx[sfPriceMaxAge];
+        }
 
         if (auto const domainID = tx[~sfDomainID])
         {
