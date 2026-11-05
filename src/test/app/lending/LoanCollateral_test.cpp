@@ -5925,6 +5925,107 @@ private:
         BEAST_EXPECT(env.balance(fx.liquidator, fx.usd()) == fx.usd()(1'000));
     }
 
+    void
+    testFinalPaymentFeeToCoverReturn()
+    {
+        testcase("LoanPay: final payment with its fee to a shared-line cover and a full return");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const vaultID = createCollateralVault(env, fx, usd).vaultID;
+        CollateralTerms terms;
+        terms.collateralAsset = usd.raw();
+        terms.liquidationBonus = 0;
+        terms.ltvInitial = 90'000;
+        terms.ltvMaintenance = 95'000;
+        terms.ltvLiquidation = 99'000;
+        auto const broker = submitCollateralBroker(env, fx.lender, vaultID, terms);
+        env(loan_broker::coverDeposit(fx.lender, broker.key, usd(5).value()));
+        env.close();
+        auto const loan = submitCollateralLoan(
+            env,
+            fx,
+            broker,
+            Number{4},
+            STAmount{usd.raw(), Number{4'999'999'999'999'999, -15}},
+            tesSUCCESS,
+            {.closePaymentFee = Number{1}});
+        SecuredLoan const sl{.broker = broker, .loan = loan, .pseudo = brokerPseudo(env, broker)};
+        // The owner's deep freeze sends the fee to the cover, on the line the collateral shares.
+        env(trust(fx.gw, usd(0), fx.lender, tfSetFreeze | tfSetDeepFreeze));
+        env.close();
+
+        env(loan::pay(fx.borrower, loan.key, usd(1'000).value(), tfLoanFullPayment));
+        env.close();
+        if (auto const l = env.le(loan); BEAST_EXPECT(l))
+        {
+            BEAST_EXPECT(l->at(sfPaymentRemaining) == 0);
+            BEAST_EXPECT(collateralOf(env, loan).value_or(STAmount{}) == beast::kZero);
+        }
+        BEAST_EXPECT(lineHoldsRecords(env, fx, sl, {loan}));
+    }
+
+    void
+    testSetOffLineCoarserThanVault()
+    {
+        testcase(
+            "LoanManage default: same-asset set-off from a line coarser than the vault credit");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        CollateralTerms terms;
+        terms.ltvInitial = 90'000;
+        terms.ltvMaintenance = 95'000;
+        terms.ltvLiquidation = 99'000;
+        LoanTerms const loanTerms{
+            .paymentInterval = 2'592'000,
+            .interestRate = TenthBips32{100'000},
+            .latePaymentFee = Number{100}};
+        auto const sl = createSecuredLoan(
+            env, fx, STAmount{usd.raw(), Number{556'123'456'789, -9}}, 20, terms, loanTerms);
+        // A large posting takes the pseudo-account's line's last digit to 10^-8 USD, coarser than
+        // the vault's credit.
+        auto const large = postLargeCollateral(env, fx, sl, 20'000'000, -8);
+        closePastGrace(env, sl.loan);
+
+        submitDefault(env, fx, sl.loan);
+        if (auto const l = env.le(sl.loan); BEAST_EXPECT(l))
+            BEAST_EXPECT(l->isFlag(lsfLoanDefault));
+        BEAST_EXPECT(lineHoldsRecords(env, fx, sl, {sl.loan, large}));
+    }
+
+    void
+    testRecoveryUnderWaterCoarseVault()
+    {
+        testcase("LoanPay recovery: under water at a vault scale coarser than the loan scale");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(env, fx, XRP(1'000).value(), 20, coveredTerms());
+        defaultSecuredLoan(env, fx, sl.loan);
+        depositTrillion(env, fx, sl.broker);
+        setOraclePrice(env, fx, "XRP", 4);
+
+        // The collateral is worth less than the claims, so the recovery seizes all of it.
+        liquidate(env, fx.liquidator, sl.loan, usd(1'000).value());
+        auto const after = recoveryState(env, fx, sl);
+        BEAST_EXPECT(after.collateral == XRP(0).value());
+        BEAST_EXPECT(after.recoveryVault + after.recoveryCover > beast::kZero);
+
+        env(loan::del(fx.borrower, sl.loan.key));
+        env.close();
+        BEAST_EXPECT(!env.le(sl.loan));
+    }
+
 public:
     void
     run() override
@@ -6065,6 +6166,9 @@ public:
         testDeliverMinInvalid();
         testLoanPayInvalidAmountFee();
         testLiquidateRepaidLoan();
+        testFinalPaymentFeeToCoverReturn();
+        testSetOffLineCoarserThanVault();
+        testRecoveryUnderWaterCoarseVault();
     }
 };
 
