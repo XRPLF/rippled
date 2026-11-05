@@ -4220,6 +4220,39 @@ private:
     }
 
     void
+    testRecoveryCoverRoundsLegacy()
+    {
+        testcase("LoanPay recovery: a Legacy cover credit finer than the cover's last digit");
+
+        using namespace jtx;
+
+        // 100,000,000 USD of cover puts its last digit at 10^-7 USD. A recovery of
+        // 480.123456789 USD repays the 450 USD vault claim and 30.123456789 USD of the 50 USD cover
+        // claim, finer than that digit, so the cover claim stays positive.
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(env, fx, XRP(1'000).value(), 20, coveredTerms());
+        env(pay(fx.gw, fx.lender, usd(100'000'000)));
+        env(loan_broker::coverDeposit(fx.lender, sl.broker.key, usd(100'000'000)));
+        env.close();
+        defaultSecuredLoan(env, fx, sl.loan);
+        setOraclePrice(env, fx, "XRP", 20);
+        auto const before = recoveryState(env, fx, sl);
+        BEAST_EXPECT(before.recoveryVault == Number{450});
+        BEAST_EXPECT(before.recoveryCover == Number{50});
+
+        liquidate(env, fx.liquidator, sl.loan, STAmount{usd.raw(), Number{480'123'456'789, -9}});
+
+        auto const after = recoveryState(env, fx, sl);
+        BEAST_EXPECT(after.recoveryVault == beast::kZero);
+        BEAST_EXPECT(after.recoveryCover > beast::kZero);
+        BEAST_EXPECT(
+            after.coverAvailable - before.coverAvailable ==
+            before.recoveryCover - after.recoveryCover);
+    }
+
+    void
     testCollateralDustDriftAttack()
     {
         using namespace jtx;
@@ -5602,6 +5635,7 @@ public:
         testLoanBrokerDeleteCollateralDust();
         testSameAssetIouCollateralDust();
         testCollateralDustDriftAttack();
+        testRecoveryCoverRoundsLegacy();
         testReturnBelowLineDigit();
         testCoverDepositSharedLineDigit();
         testCoverWithdrawSharedLineDigit();
