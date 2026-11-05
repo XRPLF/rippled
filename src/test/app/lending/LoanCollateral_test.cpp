@@ -3769,13 +3769,29 @@ private:
 
         testcase("LoanBrokerDelete: collateral returned by a repaid Loan");
 
+        {
+            Env env(*this, all_);
+            auto const sl = createSecuredLoan(env, fx, fx.eur()(1'000).value(), 10);
+            repaySecuredLoan(env, fx, sl.loan);
+            env(loan::del(fx.borrower, sl.loan.key));
+            env.close();
+            BEAST_EXPECT(!env.le(sl.loan));
+            expectDeleted(env, sl.broker, sl.pseudo);
+        }
+
+        // XRP collateral is integral and leaves no residue to settle.
+        testcase("LoanBrokerDelete: XRP collateral returned by a repaid Loan");
+
         Env env(*this, all_);
-        auto const sl = createSecuredLoan(env, fx, fx.eur()(1'000).value(), 10);
+        auto const sl = createSecuredLoan(env, fx);
         repaySecuredLoan(env, fx, sl.loan);
         env(loan::del(fx.borrower, sl.loan.key));
         env.close();
         BEAST_EXPECT(!env.le(sl.loan));
-        expectDeleted(env, sl.broker, sl.pseudo);
+        env(loan_broker::del(fx.lender, sl.broker.key));
+        env.close();
+        BEAST_EXPECT(!env.le(sl.broker));
+        BEAST_EXPECT(!env.le(keylet::account(sl.pseudo.id())));
     }
 
     void

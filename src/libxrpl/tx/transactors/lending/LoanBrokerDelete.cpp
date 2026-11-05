@@ -9,11 +9,9 @@
 #include <xrpl/ledger/helpers/LendingHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
-#include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
-#include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STLedgerEntry.h>
@@ -26,26 +24,20 @@ namespace xrpl {
 
 namespace {
 
-/* Brings the account's line for an IOU asset to exactly zero by sending its balance to the issuer.
- * A send from a holder to the issuer only changes that line's balance. XRP and MPT amounts are
- * integral and leave no residue.
+/* Brings the broker pseudo-account's line for an IOU asset to exactly zero by sending its balance
+ * to the issuer. A send from a holder to the issuer only changes that line's balance. XRP and MPT
+ * amounts are integral and leave no residue.
  */
 TER
-settleLineResidue(ApplyView& view, AccountID const& account, Asset const& asset, beast::Journal j)
+settleLineResidue(ApplyView& view, SLE::ConstRef broker, Asset const& asset, beast::Journal j)
 {
-    if (!asset.holds<Issue>() || asset.native())
+    if (asset.integral())
         return tesSUCCESS;
-    auto const& issue = asset.get<Issue>();
-    auto const line = view.read(keylet::trustLine(account, issue));
-    if (!line)
+    STAmount const residue = loanCollateralLine(view, broker, asset);
+    if (residue <= beast::kZero)
         return tesSUCCESS;
-    STAmount balance = line->getFieldAmount(sfBalance);
-    if (account > issue.account)
-        balance.negate();
-    if (balance <= beast::kZero)
-        return tesSUCCESS;
-    STAmount const residue{issue, balance.mantissa(), balance.exponent()};
-    return accountSend(view, account, issue.account, residue, j, {}, WaiveTransferFee::Yes);
+    return accountSend(
+        view, broker->at(sfAccount), asset.getIssuer(), residue, j, {}, WaiveTransferFee::Yes);
 }
 
 }  // namespace
@@ -241,10 +233,11 @@ LoanBrokerDelete::doApply()
     // in the line's favour, which for collateral in the vault asset the cover payout leaves on the
     // vault asset's line. Each is redeemed to the issuer, leaving exactly zero.
     auto const collateralAsset = broker->at(~sfCollateralAsset);
+    // A holder's send of its positive balance to the issuer cannot fail.
     if (collateralAsset)
     {
-        if (auto const ter = settleLineResidue(view(), brokerPseudoID, vaultAsset, j_))
-            return ter;  // LCOV_EXCL_LINE
+        if (auto const ter = settleLineResidue(view(), broker, vaultAsset, j_))  // LCOV_EXCL_LINE
+            return ter;                                                          // LCOV_EXCL_LINE
     }
 
     if (auto ter = removeEmptyHolding(ctx_.getApplyViewContext(), brokerPseudoID, vaultAsset, j_))
@@ -254,8 +247,8 @@ LoanBrokerDelete::doApply()
     if (collateralAsset && *collateralAsset != vaultAsset)
     {
         Asset const collateral = collateralAsset->value();
-        if (auto const ter = settleLineResidue(view(), brokerPseudoID, collateral, j_))
-            return ter;  // LCOV_EXCL_LINE
+        if (auto const ter = settleLineResidue(view(), broker, collateral, j_))  // LCOV_EXCL_LINE
+            return ter;                                                          // LCOV_EXCL_LINE
         // The holding exists from LoanBrokerSet and now holds exactly zero.
         // LCOV_EXCL_START
         if (auto ter =
