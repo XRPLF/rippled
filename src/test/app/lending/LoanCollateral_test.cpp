@@ -4548,6 +4548,65 @@ private:
     }
 
     void
+    testCoverDepositCrossesPowerOfTen()
+    {
+        using namespace jtx;
+
+        // 99,999,999,999,999.99 USD of cover and 899,999,999,999,999.8 USD of collateral put the
+        // shared line at 999,999,999,999,999.8 USD; a deposit of 1,000,000,000,000,001 USD carries
+        // it past 10^15, where its last digit is 1 USD. The line rounds up past what is sent, and
+        // the cover or the Loan records the gain rounded down to its own last digit.
+        auto const run = [this](std::uint32_t flag) {
+            Env env(*this, all_);
+            CollateralFixture const fx;
+            auto const usd = fx.usd();
+            auto const vaultID = createCollateralVault(env, fx, usd).vaultID;
+            env(trust(fx.lender, usd(9'000'000'000'000'000)));
+            env(trust(fx.borrower, usd(9'000'000'000'000'000)));
+            env(pay(fx.gw, fx.lender, STAmount{usd.raw(), Number{12, 14}}));
+            env(pay(fx.gw, fx.borrower, STAmount{usd.raw(), Number{2, 15}}));
+            env.close();
+            CollateralTerms terms;
+            terms.collateralAsset = usd.raw();
+            terms.liquidationBonus = 0;
+            terms.ltvInitial = 90'000;
+            terms.ltvMaintenance = 95'000;
+            terms.ltvLiquidation = 99'000;
+            auto const broker = submitCollateralBroker(env, fx.lender, vaultID, terms);
+            env(loan_broker::coverDeposit(
+                fx.lender, broker.key, STAmount{usd.raw(), Number{9'999'999'999'999'999, -2}}));
+            env.close();
+            auto const loan = submitCollateralLoan(
+                env,
+                fx,
+                broker,
+                usd(500).value(),
+                STAmount{usd.raw(), Number{8'999'999'999'999'999, -1}});
+            SecuredLoan const sl{
+                .broker = broker, .loan = loan, .pseudo = brokerPseudo(env, broker)};
+            BEAST_EXPECT((coverAndLine(env, fx, sl).second == Number{9'999'999'999'999'998, -1}));
+
+            STAmount const deposit{usd.raw(), Number{1'000'000'000'000'001, 0}};
+            if (flag == 0)
+            {
+                env(loan_broker::coverDeposit(fx.lender, broker.key, deposit));
+            }
+            else
+            {
+                env(loan::pay(fx.borrower, loan.key, deposit, flag));
+            }
+            env.close();
+            BEAST_EXPECT((coverAndLine(env, fx, sl).second > Number{1, 15}));
+            BEAST_EXPECT(lineHoldsRecords(env, fx, sl, {loan}));
+        };
+
+        testcase("LoanBrokerCoverDeposit: a shared line carried past a power of ten");
+        run(0);
+        testcase("LoanPay collateral deposit: a shared line carried past a power of ten");
+        run(tfLoanCollateralDeposit);
+    }
+
+    void
     testCollateralDustDriftAttack()
     {
         using namespace jtx;
@@ -5930,6 +5989,7 @@ public:
         testLoanBrokerDeleteCollateralDust();
         testSameAssetIouCollateralDust();
         testCollateralDustDriftAttack();
+        testCoverDepositCrossesPowerOfTen();
         testRecoveryVaultAvailableCrossesLegacy();
         testRecoveryVaultCreditTwoSendsLegacy();
         testDefaultSetOffFeeToCoverCrossing();
