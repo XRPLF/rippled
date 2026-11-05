@@ -55,7 +55,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -65,7 +64,6 @@
 #include <string>
 #include <string_view>
 #include <tuple>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -448,13 +446,8 @@ public:
     /**
      * Send a set of PeerFinder endpoints as a protocol message.
      */
-    template <class FwdIt>
     void
-    sendEndpoints(FwdIt first, FwdIt last)
-        requires(
-            std::is_same_v< //
-                typename std::iterator_traits<FwdIt>::value_type,
-                peer_finder::Endpoint>);
+    sendEndpoints(std::vector<peer_finder::Endpoint> const& endpoints);
 
     beast::ip::Endpoint
     getRemoteAddress() const override
@@ -1536,26 +1529,6 @@ PeerImp::PeerImp(
         << peerFeatureEnabled(headers_, kFeatureVprr, app_.config().vpReduceRelayBaseSquelchEnable)
         << " tx reduce-relay enabled " << txReduceRelayEnabled_ << " on " << remoteAddress_ << " "
         << id_;
-}
-
-template <class FwdIt>
-void
-PeerImp::sendEndpoints(FwdIt first, FwdIt last)
-    requires(
-        std::is_same_v<typename std::iterator_traits<FwdIt>::value_type, peer_finder::Endpoint>)
-{
-    protocol::TMEndpoints tm;
-
-    while (first != last)
-    {
-        auto& tme2(*tm.add_endpoints_v2());
-        tme2.set_endpoint(first->address.toString());
-        tme2.set_hops(first->hops);
-        first++;
-    }
-    tm.set_version(2);
-
-    send(std::make_shared<Message>(tm, protocol::mtENDPOINTS));
 }
 
 }  // namespace xrpl

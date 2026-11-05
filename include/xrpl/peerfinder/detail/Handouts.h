@@ -196,6 +196,12 @@ public:
         return slot_;
     }
 
+    std::vector<Endpoint>&
+    list()
+    {
+        return list_;
+    }
+
     [[nodiscard]] std::vector<Endpoint> const&
     list() const
     {

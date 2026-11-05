@@ -165,8 +165,26 @@ public:
     virtual std::vector<beast::ip::Endpoint>
     autoconnect() = 0;
 
-    virtual std::vector<std::pair<std::shared_ptr<Slot>, std::vector<Endpoint>>>
-    buildEndpointsForPeers() = 0;
+    /**
+     * Begin a round of endpoint broadcasts, if one is due.
+     *
+     * When this returns `true` the caller should call buildEndpointsForPeer
+     * once for each of its active peers and send each peer the endpoints
+     * returned for it.
+     *
+     * @return `true` if a new round has begun, `false` if none is due yet.
+     */
+    [[nodiscard]] virtual bool
+    beginBroadcast() = 0;
+
+    /**
+     * Build the set of endpoints to send to one peer in the current round.
+     *
+     * @return The endpoints to send, which is empty if the slot is not active
+     *         or if there is nothing suitable to send to it.
+     */
+    [[nodiscard]] virtual std::vector<Endpoint>
+    buildEndpointsForPeer(std::shared_ptr<Slot> const& slot) = 0;
 
     /**
      * Perform periodic activity.

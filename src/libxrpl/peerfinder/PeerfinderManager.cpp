@@ -196,10 +196,17 @@ public:
         logic_.oncePerSecond();
     }
 
-    std::vector<std::pair<std::shared_ptr<Slot>, std::vector<Endpoint>>>
-    buildEndpointsForPeers() override
+    bool
+    beginBroadcast() override
     {
-        return logic_.buildEndpointsForPeers();
+        return logic_.beginBroadcast();
+    }
+
+    std::vector<Endpoint>
+    buildEndpointsForPeer(std::shared_ptr<Slot> const& slot) override
+    {
+        SlotImp::Ptr const impl(std::dynamic_pointer_cast<SlotImp>(slot));
+        return logic_.buildEndpointsForPeer(impl);
     }
 
     void
