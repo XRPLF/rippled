@@ -3904,6 +3904,194 @@ private:
             tecPRECISION_LOSS);
     }
 
+    // The sfCoverAvailable of the broker of sl and the USD its pseudo-account holds.
+    std::pair<Number, Number>
+    coverAndLine(jtx::Env& env, CollateralFixture const& fx, SecuredLoan const& sl)
+    {
+        auto const broker = env.le(sl.broker);
+        if (!BEAST_EXPECT(broker))
+            return {Number{}, Number{}};
+        return {broker->at(sfCoverAvailable), env.balance(sl.pseudo, fx.usd()).value()};
+    }
+
+    // Whether the USD line of the pseudo-account of sl holds at least its cover and the
+    // collateral of loans.
+    bool
+    lineHoldsRecords(
+        jtx::Env& env,
+        CollateralFixture const& fx,
+        SecuredLoan const& sl,
+        std::vector<Keylet> const& loans)
+    {
+        auto const [cover, line] = coverAndLine(env, fx, sl);
+        Number recorded = cover;
+        for (auto const& loan : loans)
+            recorded += Number{collateralOf(env, loan).value_or(STAmount{})};
+        return line >= recorded;
+    }
+
+    // Gives the borrower collateral USD more and posts it on a 500 USD loan from the broker of sl,
+    // taking the pseudo-account's USD line's last digit to 10^exponent USD; returns that Loan's
+    // keylet.
+    Keylet
+    postLargeCollateral(
+        jtx::Env& env,
+        CollateralFixture const& fx,
+        SecuredLoan const& sl,
+        std::int64_t collateral = 10'000'000,
+        int exponent = -8)
+    {
+        auto const usd = fx.usd();
+        env(jtx::trust(fx.borrower, usd(100'000'000'000)));
+        env(jtx::pay(fx.gw, fx.borrower, usd(collateral)));
+        env.close();
+        auto const loan =
+            submitCollateralLoan(env, fx, sl.broker, usd(500).value(), usd(collateral).value());
+        BEAST_EXPECT(env.balance(sl.pseudo, usd).value().exponent() == exponent);
+        return loan;
+    }
+
+    void
+    testCoverDepositSharedLineDigit()
+    {
+        testcase("LoanBrokerCoverDeposit: cover sharing a line with collateral moves exactly");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl =
+            createSecuredLoan(env, fx, usd(90'000).value(), 20, {.coverDeposit = Number{1'000}});
+        auto const [cover, line] = coverAndLine(env, fx, sl);
+        BEAST_EXPECT(env.balance(sl.pseudo, usd).value().exponent() == -11);
+
+        // 4 × 10^-12 USD is below the line's last digit; 1.4 × 10^-11 USD moves one digit.
+        env(loan_broker::coverDeposit(
+                fx.lender, sl.broker.key, STAmount{usd.raw(), Number{4, -12}}),
+            Ter(tecPRECISION_LOSS));
+        env.close();
+        BEAST_EXPECT(coverAndLine(env, fx, sl) == std::pair(cover, line));
+        env(loan_broker::coverDeposit(
+            fx.lender, sl.broker.key, STAmount{usd.raw(), Number{14, -12}}));
+        env.close();
+        BEAST_EXPECT(
+            coverAndLine(env, fx, sl) == std::pair(cover + Number{1, -11}, line + Number{1, -11}));
+    }
+
+    void
+    testCoverWithdrawSharedLineDigit()
+    {
+        testcase("LoanBrokerCoverWithdraw: cover sharing a line with collateral moves exactly");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl =
+            createSecuredLoan(env, fx, usd(90'000).value(), 20, {.coverDeposit = Number{1'000}});
+        auto const [cover, line] = coverAndLine(env, fx, sl);
+
+        // 6 × 10^-12 USD is below the line's last digit; 1.6 × 10^-11 USD moves one digit.
+        env(loan_broker::coverWithdraw(
+                fx.lender, sl.broker.key, STAmount{usd.raw(), Number{6, -12}}),
+            Ter(tecPRECISION_LOSS));
+        env.close();
+        BEAST_EXPECT(coverAndLine(env, fx, sl) == std::pair(cover, line));
+        env(loan_broker::coverWithdraw(
+            fx.lender, sl.broker.key, STAmount{usd.raw(), Number{16, -12}}));
+        env.close();
+        BEAST_EXPECT(
+            coverAndLine(env, fx, sl) == std::pair(cover - Number{1, -11}, line - Number{1, -11}));
+    }
+
+    void
+    testFeeToCoverSharedLine()
+    {
+        testcase("LoanPay: a fee to cover sharing a line with collateral moves exactly");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl =
+            createSecuredLoan(env, fx, usd(90'000).value(), 20, {.coverDeposit = Number{1'000}});
+        auto const large = postLargeCollateral(env, fx, sl);
+
+        // With the broker owner deep frozen a 0.123456781 USD service fee goes to the cover, finer
+        // than the line's last digit.
+        auto const feeLoan = submitCollateralLoan(
+            env,
+            fx,
+            sl.broker,
+            usd(500).value(),
+            usd(1'000).value(),
+            tesSUCCESS,
+            {.serviceFee = Number{123'456'781, -9}});
+        env(trust(fx.gw, usd(0), fx.lender, tfSetFreeze | tfSetDeepFreeze));
+        env.close();
+        auto const [cover, line] = coverAndLine(env, fx, sl);
+        env(loan::pay(fx.borrower, feeLoan.key, usd(100).value()));
+        env.close();
+        auto const [coverAfter, lineAfter] = coverAndLine(env, fx, sl);
+        BEAST_EXPECT(coverAfter > cover);
+        BEAST_EXPECT(coverAfter - cover <= lineAfter - line);
+        BEAST_EXPECT(lineHoldsRecords(env, fx, sl, {sl.loan, large, feeLoan}));
+    }
+
+    void
+    testDefaultDrawdownSharedLine()
+    {
+        using namespace jtx;
+
+        // A loan of principal puts DebtTotal's 10 % minimum cover, the drawdown, finer than the
+        // line's last digit; its 556 USD of collateral is short of the late payment with its 100
+        // USD fee, so the loan defaults, draws the cover, and the collateral then repays both
+        // claims. The Borrower is deep frozen, so the surplus stays on the Loan.
+        auto const run = [this](
+                             FeatureBitset features,
+                             std::int64_t largeCollateral,
+                             int lineExponent,
+                             Number const& principal) {
+            Env env(*this, features);
+            CollateralFixture const fx;
+            auto const usd = fx.usd();
+            CollateralTerms terms = coveredTerms();
+            terms.coverDeposit = Number{1'000};
+            terms.ltvInitial = 90'000;
+            terms.ltvMaintenance = 95'000;
+            terms.ltvLiquidation = 99'000;
+            auto const sl = createSecuredLoan(env, fx, usd(90'000).value(), 20, terms);
+            auto const large = postLargeCollateral(env, fx, sl, largeCollateral, lineExponent);
+            LoanTerms const loanTerms{.latePaymentFee = Number{100}};
+            auto const shortLoan = submitCollateralLoan(
+                env, fx, sl.broker, principal, usd(556).value(), tesSUCCESS, loanTerms);
+            closePastGrace(env, shortLoan);
+            env(trust(fx.gw, usd(0), fx.borrower, tfSetFreeze | tfSetDeepFreeze));
+            env.close();
+            submitDefault(env, fx, shortLoan);
+            if (auto const loan = env.le(shortLoan); BEAST_EXPECT(loan))
+            {
+                BEAST_EXPECT(loan->isFlag(lsfLoanDefault));
+                BEAST_EXPECT(loanRecoveryClaims(loan) == beast::kZero);
+                BEAST_EXPECT(*collateralOf(env, shortLoan) > usd(0).value());
+            }
+            BEAST_EXPECT(lineHoldsRecords(env, fx, sl, {sl.loan, large, shortLoan}));
+        };
+
+        testcase("LoanManage default: a Legacy vault's cover drawdown on a line with collateral");
+        run(all_, 10'000'000, -8, Number{500'123'456'789, -9});
+        testcase(
+            "LoanManage default: a FixedPrecision vault's cover drawdown on a line with "
+            "collateral");
+        run(all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_2,
+            10'000'000'000,
+            -5,
+            Number{500'123'470, -6});
+    }
+
     void
     testCollateralDustDriftAttack()
     {
@@ -5287,6 +5475,10 @@ public:
         testLoanBrokerDeleteCollateralDust();
         testSameAssetIouCollateralDust();
         testCollateralDustDriftAttack();
+        testCoverDepositSharedLineDigit();
+        testCoverWithdrawSharedLineDigit();
+        testFeeToCoverSharedLine();
+        testDefaultDrawdownSharedLine();
         testLoanSetCollateralBelowLineDigit();
         testMarginCallCollateralUsedUp();
         testDefaultClosesMarginCall();
