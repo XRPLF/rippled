@@ -350,7 +350,7 @@ defaultLoanFixedPrecision(
     view.update(vaultSle);
 
     brokerSle->at(sfDebtTotal) -= principalOutstanding;
-    brokerSle->at(sfCoverAvailable) -= coverAmount;
+    loanAdjustCover(brokerSle, vaultSle->at(sfAsset), -Number{coverAmount});
     view.update(brokerSle);
 
     setRecoveryClaims(loanSle, principalOutstanding - Number{coverAmount}, coverAmount);
@@ -604,7 +604,7 @@ LoanManage::defaultLoan(
             return tefBAD_LEDGER;
             // LCOV_EXCL_STOP
         }
-        coverAvailableProxy -= defaultCovered;
+        loanAdjustCover(brokerSle, vaultAsset, -defaultCovered);
         view.update(brokerSle);
     }
 

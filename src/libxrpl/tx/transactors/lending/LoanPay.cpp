@@ -999,8 +999,8 @@ LoanPay::settlePayment(
     // LCOV_EXCL_STOP
     if (feeOnSharedLine)
     {
-        brokerSle->at(sfCoverAvailable) +=
-            loanCoverLineGain(view, brokerSle, lineBefore, totalPaidToBroker);
+        loanAdjustCover(
+            brokerSle, asset, loanCoverLineGain(view, brokerSle, lineBefore, totalPaidToBroker));
     }
 
     // Check that funds are conserved

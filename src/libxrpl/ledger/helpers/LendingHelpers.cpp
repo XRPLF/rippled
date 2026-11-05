@@ -2800,7 +2800,25 @@ loanCoverLineGain(
     Number const& sent)
 {
     STAmount const lineAfter = loanCollateralLine(view, broker, lineBefore.asset());
+    NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
     return std::min(sent, Number{lineAfter} - Number{lineBefore});
+}
+
+/* Rounding the sum down to the asset's 16 digits, which associateAsset would otherwise round to
+ * nearest, keeps a cover sharing its line with collateral from moving by more than the line: an
+ * inflow never exceeds the line's gain, and an outflow takes at least its loss.
+ */
+void
+loanAdjustCover(SLE::Ref broker, Asset const& vaultAsset, Number const& delta)
+{
+    if (!loanCoverSharesCollateralLine(broker, vaultAsset))
+    {
+        broker->at(sfCoverAvailable) += delta;
+        return;
+    }
+    NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
+    STAmount const sum{vaultAsset, Number{broker->at(sfCoverAvailable)} + delta};
+    broker->at(sfCoverAvailable) = Number{sum};
 }
 
 /* sfCollateralAmount moves by the line's change, less what became cover without leaving it,
@@ -3247,7 +3265,8 @@ loanMakeRecoveryPayment(
     if (auto const ter = adjustVaultCash(vault, toVault, j))
         return ter;
     // LCOV_EXCL_STOP
-    broker->at(sfCoverAvailable) += toCover;
+    Number const coverBefore = broker->at(sfCoverAvailable);
+    loanAdjustCover(broker, asset, toCover);
     loan->at(sfRecoveryVault) = vaultRepaid ? kNumZero : vaultClaim - Number{toVault};
     loan->at(sfRecoveryCover) = coverRepaid ? kNumZero : coverClaim - toCover;
 
@@ -3267,14 +3286,15 @@ loanMakeRecoveryPayment(
     // LCOV_EXCL_STOP
     if (payer == brokerPseudo)
     {
-        loanRecordCollateralMove(view, loan, broker, lineBefore, toCover);
+        loanRecordCollateralMove(
+            view, loan, broker, lineBefore, Number{broker->at(sfCoverAvailable)} - coverBefore);
         // Short of both claims the set-off pays all the collateral; what the Vault's scale leaves
         // goes to the cover while it has a claim. Only a Legacy Vault's claims, which count future
         // interest, exceed the collateral, and its cover has no grid.
         if (!coverRepaid && Number{loan->at(sfRecoveryCover)} > beast::kZero)
         {
             STAmount const remainder = loan->at(sfCollateralAmount);
-            broker->at(sfCoverAvailable) += Number{remainder};
+            loanAdjustCover(broker, asset, remainder);
             loan->at(sfCollateralAmount) = STAmount{asset};
         }
     }

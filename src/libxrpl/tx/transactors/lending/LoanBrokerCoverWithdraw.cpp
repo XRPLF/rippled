@@ -271,7 +271,7 @@ LoanBrokerCoverWithdraw::doApply()
     auto const brokerPseudoID = *broker->at(sfAccount);
 
     // Decrease the LoanBroker's CoverAvailable by Amount
-    broker->at(sfCoverAvailable) -= amount;
+    loanAdjustCover(broker, vaultAsset, -Number{amount});
     view().update(broker);
 
     associateAsset(*broker, vaultAsset);

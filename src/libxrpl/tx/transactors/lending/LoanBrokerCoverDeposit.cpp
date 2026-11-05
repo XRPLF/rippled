@@ -215,8 +215,10 @@ LoanBrokerCoverDeposit::doApply()
 
     // Increase the LoanBroker's CoverAvailable by Amount, or on a line shared with collateral by
     // what the line gained
-    broker->at(sfCoverAvailable) +=
-        sharedLine ? loanCoverLineGain(view(), broker, lineBefore, amount) : Number{amount};
+    loanAdjustCover(
+        broker,
+        vaultAsset,
+        sharedLine ? loanCoverLineGain(view(), broker, lineBefore, amount) : Number{amount});
     view().update(broker);
 
     associateAsset(*broker, vaultAsset);

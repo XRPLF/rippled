@@ -960,7 +960,8 @@ loanCoverMoveAmount(
 
 /**
  * What a send of sent into a LoanBroker pseudo-account's line may add to
- * sfCoverAvailable: the line's gain since lineBefore, at most sent.
+ * sfCoverAvailable: the line's gain since lineBefore, rounded down and at most
+ * sent.
  *
  * @param view Ledger the pseudo-account's holding is read from.
  * @param broker The LoanBroker.
@@ -973,6 +974,18 @@ loanCoverLineGain(
     SLE::ConstRef broker,
     STAmount const& lineBefore,
     Number const& sent);
+
+/**
+ * Add delta to a LoanBroker's sfCoverAvailable, rounding the sum down to the
+ * vault asset's precision when loanCoverSharesCollateralLine, so the cover
+ * never moves by more than that line.
+ *
+ * @param broker The LoanBroker; the caller updates it.
+ * @param vaultAsset Asset of the LoanBroker's Vault.
+ * @param delta The change, negative for an outflow.
+ */
+void
+loanAdjustCover(SLE::Ref broker, Asset const& vaultAsset, Number const& delta);
 
 /**
  * Set a Loan's sfCollateralAmount from what the LoanBroker pseudo-account's
