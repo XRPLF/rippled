@@ -46,6 +46,18 @@ public:
     {
     }
 
+    [[nodiscard]] bool
+    isSendQueueBusy() const override
+    {
+        return false;
+    }
+
+    [[nodiscard]] bool
+    isSendQueueOverBytes() const override
+    {
+        return false;
+    }
+
     [[nodiscard]] beast::ip::Endpoint
     getRemoteAddress() const override
     {

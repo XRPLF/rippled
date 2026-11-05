@@ -216,6 +216,9 @@ private:
     HttpResponseType response_;
     boost::beast::http::fields const& headers_;
     std::queue<std::shared_ptr<Message>> sendQueue_;
+    // The number of messages and bytes in `sendQueue_`, readable off the strand.
+    std::atomic<std::size_t> sendQueueCount_;
+    std::atomic<std::size_t> sendQueueBytes_;
     bool gracefulClose_ = false;
     int largeSendq_ = 0;
     std::unique_ptr<LoadEvent> loadEvent_;
@@ -337,10 +340,24 @@ public:
     //
 
     /**
-     * Queue a message to send; a message too large to frame is dropped.
+     * Queue a message to send. A message too large to frame is dropped, and a peer whose queue
+     * would pass tuning::kMaxSendQueueBytes is failed.
      */
     void
     send(std::shared_ptr<Message> const& m) override;
+
+    /**
+     * Whether the queue is at `tuning::kDropSendQueue` messages or `tuning::kDropSendQueueBytes`
+     * bytes. Safe to call from any thread.
+     */
+    [[nodiscard]] bool
+    isSendQueueBusy() const override;
+
+    /**
+     * Whether the queue is at `tuning::kDropSendQueueBytes` bytes. Safe to call from any thread.
+     */
+    [[nodiscard]] bool
+    isSendQueueOverBytes() const override;
 
     /**
      * Send aggregated transactions' hashes
@@ -552,10 +569,6 @@ private:
     static std::string
     makePrefix(std::string const& fingerprint);
 
-    // Called when the timer wait completes
-    void
-    onTimer(boost::system::error_code const& ec);
-
     // Called when SSL shutdown completes
     void
     onShutdown(ErrorCode ec);
@@ -727,9 +740,6 @@ private:
     void
     addLedger(UInt256 const& hash, std::scoped_lock<std::mutex> const& lockedRecentLock);
 
-    void
-    doFetchPack(std::shared_ptr<protocol::TMGetObjectByHash> const& packet);
-
     /**
      * Rejects, and charges for, a TMGetObjectByHash holding more than `limit`
      * objects.
@@ -776,14 +786,6 @@ private:
         std::string const& manifest,
         std::uint32_t version,
         std::vector<ValidatorBlobInfo> const& blobs);
-
-    /**
-     * Process peer's request to send missing transactions. The request is
-     * sent in response to TMHaveTransactions.
-     * @param packet protocol message containing missing transactions' hashes.
-     */
-    void
-    doTransactions(std::shared_ptr<protocol::TMGetObjectByHash> const& packet);
 
     void
     checkTransaction(
@@ -897,7 +899,8 @@ private:
 protected:
     /**
      * Answer a request from the ledger or transaction set it names, or relay it to a peer that has
-     * it. Nodes stop at kHardMaxReplyNodes or about kSoftMaxReplyBytes of node data.
+     * it. Nodes stop at kHardMaxReplyNodes or about kSoftMaxReplyBytes of node data. Does nothing
+     * while the send queue is busy (for a transaction set candidate, only by bytes).
      */
     void
     processLedgerRequest(
@@ -909,14 +912,36 @@ protected:
      *
      * Dispatched from `onMessage(TMGetObjectByHash)` to the JobQueue
      * (`JtLedgerReq`) so synchronous NodeStore lookups do not block the
-     * peer's I/O strand. Caps iteration at `tuning::kHardMaxReplyNodes`
-     * regardless of hit/miss outcome and applies differential pricing
-     * via `computeGetObjectByHashFee()` after the fetch loop completes.
+     * peer's I/O strand. Does nothing while the send queue is busy. Caps
+     * iteration at `tuning::kHardMaxReplyNodes` regardless of hit/miss
+     * outcome and applies differential pricing via
+     * `computeGetObjectByHashFee()` after the fetch loop completes.
      *
      * @param m The protocol message containing requested object hashes.
      */
     void
     processGetObjectByHash(std::shared_ptr<protocol::TMGetObjectByHash> const& m);
+
+    /**
+     * Process peer's request to send missing transactions. The request is
+     * sent in response to TMHaveTransactions.
+     *
+     * Dispatched from `onMessage(TMGetObjectByHash)` to the JobQueue
+     * (`JtRequestedTxn`).
+     *
+     * @param packet protocol message containing missing transactions' hashes.
+     */
+    void
+    doTransactions(std::shared_ptr<protocol::TMGetObjectByHash> const& packet);
+
+    /**
+     * Queue a job to build the fetch pack a peer asked for, unless this node is too busy. The job
+     * does nothing if the peer's send queue is busy by the time it runs.
+     *
+     * @param packet The fetch pack request.
+     */
+    void
+    doFetchPack(std::shared_ptr<protocol::TMGetObjectByHash> const& packet);
 
     /**
      * Compute the per-message resource charge for a TMGetObjectByHash
@@ -956,6 +981,37 @@ protected:
      */
     static resource::Charge
     computeOversizedGetObjectByHashFee(bool query, std::size_t limit);
+
+    /**
+     * Account for `bytes` joining the send queue.
+     *
+     * Must run on the strand. If the queue would then hold more than
+     * `tuning::kMaxSendQueueBytes`, fails the peer instead.
+     *
+     * @param bytes The size of the message being queued.
+     * @return `false` if the peer was failed and the message must not be
+     *         queued.
+     */
+    bool
+    reserveSendQueueBytes(std::size_t bytes);
+
+    /**
+     * Pings the peer, or fails it, when the timer expires, and re-arms the
+     * timer while the peer stays open. Must run on the strand.
+     *
+     * @param ec The timer wait's result.
+     */
+    void
+    onTimer(boost::system::error_code const& ec);
+
+    /**
+     * @return The strand this peer's I/O and timer run on.
+     */
+    [[nodiscard]] boost::asio::strand<boost::asio::executor> const&
+    strand() const
+    {
+        return strand_;
+    }
 
     /**
      * How long a reply to a request of the given type is awaited: a fetch

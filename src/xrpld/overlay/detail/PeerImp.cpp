@@ -132,6 +132,16 @@ constexpr std::chrono::milliseconds kPeerHighLatency{300};
  */
 constexpr std::chrono::seconds kPeerTimerInterval{60};
 
+/**
+ * Whether `peer` has no room for ledger data of `type`. A transaction set candidate, which
+ * consensus needs promptly, is held back only by bytes.
+ */
+bool
+isSendQueueBusyFor(Peer const& peer, protocol::TMLedgerInfoType type)
+{
+    return type == protocol::liTS_CANDIDATE ? peer.isSendQueueOverBytes() : peer.isSendQueueBusy();
+}
+
 }  // namespace
 
 // TODO: Remove this exclusion once unit tests are added after the hotfix
@@ -321,6 +331,12 @@ PeerImp::send(std::shared_ptr<Message> const& m)
             return;
         }
 
+        // The queue is charged the uncompressed size: a message keeps its uncompressed buffer
+        // even when a compressed copy is sent, and the size is the same for every peer.
+        auto const sendqBytes{self->sendQueueBytes_.load()};
+        if (!self->reserveSendQueueBytes(m->getBufferSize()))
+            return;
+
         // report categorized outgoing traffic
         self->overlay_.reportOutboundTraffic(
             safeCast<TrafficCount::Category>(m->getCategory()),
@@ -332,11 +348,11 @@ PeerImp::send(std::shared_ptr<Message> const& m)
 
         auto const sendqSize = self->sendQueue_.size();
 
-        if (sendqSize < tuning::kTargetSendQueue)
+        if (sendqSize < tuning::kTargetSendQueue && sendqBytes < tuning::kDropSendQueueBytes)
         {
-            // To detect a peer that does not read from their
-            // side of the connection, we expect a peer to have
-            // a small sendq periodically
+            // To detect a peer that does not read from their side of the connection, we expect a
+            // peer to have a small sendq periodically: under the target count, and under the byte
+            // limit for serving.
             self->largeSendq_ = 0;
         }
         else if (
@@ -344,10 +360,11 @@ PeerImp::send(std::shared_ptr<Message> const& m)
             sink && (sendqSize % tuning::kSendQueueLogFreq) == 0)
         {
             std::string const n = self->name();
-            sink << n << " sendq: " << sendqSize;
+            sink << n << " sendq: " << sendqSize << " messages, " << sendqBytes << " bytes";
         }
 
         self->sendQueue_.push(m);
+        self->sendQueueCount_ = self->sendQueue_.size();
 
         if (sendqSize != 0)
             return;
@@ -359,6 +376,31 @@ PeerImp::send(std::shared_ptr<Message> const& m)
                 self->onWriteMessage(ec, bytesTransferred);
             }));
     });
+}
+
+bool
+PeerImp::isSendQueueBusy() const
+{
+    return sendQueueCount_ >= tuning::kDropSendQueue || isSendQueueOverBytes();
+}
+
+bool
+PeerImp::isSendQueueOverBytes() const
+{
+    return sendQueueBytes_ >= tuning::kDropSendQueueBytes;
+}
+
+bool
+PeerImp::reserveSendQueueBytes(std::size_t bytes)
+{
+    if (sendQueueBytes_ + bytes > tuning::kMaxSendQueueBytes)
+    {
+        fail("Send queue over byte limit");
+        return false;
+    }
+
+    sendQueueBytes_ += bytes;
+    return true;
 }
 
 void
@@ -814,7 +856,9 @@ PeerImp::onTimer(ErrorCode const& ec)
 
     send(std::make_shared<Message>(message, protocol::mtPING));
 
-    setTimer();
+    // send() closes the peer if its send queue is over the byte limit.
+    if (socket_.is_open())
+        setTimer();
 }
 
 void
@@ -1142,7 +1186,9 @@ PeerImp::onWriteMessage(ErrorCode ec, std::size_t bytesTransferred)
     metrics_.sent.addMessage(bytesTransferred);
 
     XRPL_ASSERT(!sendQueue_.empty(), "xrpl::PeerImp::onWriteMessage : non-empty send buffer");
+    sendQueueBytes_ -= sendQueue_.front()->getBufferSize();
     sendQueue_.pop();
+    sendQueueCount_ = sendQueue_.size();
     if (!sendQueue_.empty())
     {
         // Timeout on writes only
@@ -1744,10 +1790,23 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProofPathRequest> const& m)
     }
 
     fee_.update(resource::kFeeModerateBurdenPeer, "received a proof path request");
+    if (isSendQueueBusy())
+    {
+        JLOG(pJournal_.debug()) << "TMProofPathRequest: Large send queue";
+        return;
+    }
+
     std::weak_ptr<PeerImp> const weak = shared_from_this();
     app_.getJobQueue().addJob(JtReplayReq, "RcvProofPReq", [weak, m] {
         if (auto const peer = weak.lock())
         {
+            // Checked again here, since the queue may have filled while this job waited.
+            if (peer->isSendQueueBusy())
+            {
+                JLOG(peer->pJournal_.debug()) << "processProofPathRequest: Large send queue";
+                return;
+            }
+
             auto const reply = peer->ledgerReplayMsgHandler_.processProofPathRequest(m);
             if (reply.has_error())
             {
@@ -1801,10 +1860,23 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMReplayDeltaRequest> const& m)
     }
 
     fee_.fee = resource::kFeeModerateBurdenPeer;
+    if (isSendQueueBusy())
+    {
+        JLOG(pJournal_.debug()) << "TMReplayDeltaRequest: Large send queue";
+        return;
+    }
+
     std::weak_ptr<PeerImp> const weak = shared_from_this();
     app_.getJobQueue().addJob(JtReplayReq, "RcvReplDReq", [weak, m] {
         if (auto const peer = weak.lock())
         {
+            // Checked again here, since the queue may have filled while this job waited.
+            if (peer->isSendQueueBusy())
+            {
+                JLOG(peer->pJournal_.debug()) << "processReplayDeltaRequest: Large send queue";
+                return;
+            }
+
             auto const reply = peer->ledgerReplayMsgHandler_.processReplayDeltaRequest(m);
             if (reply.has_error())
             {
@@ -1913,6 +1985,13 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
     {
         if (auto const peer = overlay_.findPeerByShortID(m->requestcookie()))
         {
+            // A reply the requester has no room for is dropped, and the requester asks again.
+            if (isSendQueueBusyFor(*peer, m->type()))
+            {
+                JLOG(pJournal_.debug()) << "TMLedgerData: requester's send queue is busy";
+                return;
+            }
+
             m->clear_requestcookie();
 
             // If the original requester doesn't support the new depth-based format, rewrite any
@@ -2792,7 +2871,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetObjectByHash> const& m)
         if (rejectOversized(packet, tuning::kHardMaxReplyNodes))
             return;
 
-        if (sendQueue_.size() >= tuning::kDropSendQueue)
+        if (isSendQueueBusy())
         {
             JLOG(pJournal_.debug()) << "GetObject: Large send queue";
             return;
@@ -3040,6 +3119,13 @@ PeerImp::chargeUnawaited(bool const late, std::int32_t const entries, std::strin
 void
 PeerImp::processGetObjectByHash(std::shared_ptr<protocol::TMGetObjectByHash> const& m)
 {
+    // Checked again here, since the queue may have filled while this job waited.
+    if (isSendQueueBusy())
+    {
+        JLOG(pJournal_.debug()) << "processGetObjectByHash: Large send queue";
+        return;
+    }
+
     protocol::TMGetObjectByHash const& packet = *m;
 
     protocol::TMGetObjectByHash reply;
@@ -3281,6 +3367,15 @@ PeerImp::doFetchPack(std::shared_ptr<protocol::TMGetObjectByHash> const& packet)
     auto const elapsed = UptimeClock::now();
     auto const pap = &app_;
     app_.getJobQueue().addJob(JtPack, "MakeFetchPack", [pap, weak, packet, hash, elapsed] {
+        // Checked again here, since the queue may have filled while this job waited.
+        auto const peer = weak.lock();
+        if (!peer)
+            return;
+        if (peer->isSendQueueBusy())
+        {
+            JLOG(peer->pJournal_.debug()) << "MakeFetchPack: Large send queue";
+            return;
+        }
         pap->getLedgerMaster().makeFetchPack(weak, packet, hash, elapsed);
     });
 }
@@ -3297,6 +3392,13 @@ PeerImp::doTransactions(std::shared_ptr<protocol::TMGetObjectByHash> const& pack
     {
         JLOG(pJournal_.error()) << "doTransactions, invalid number of hashes";
         fee_.update(resource::kFeeMalformedRequest, "too big");
+        return;
+    }
+
+    // Checked again here, since the queue may have filled while this job waited.
+    if (isSendQueueBusy())
+    {
+        JLOG(pJournal_.debug()) << "doTransactions: Large send queue";
         return;
     }
 
@@ -3786,6 +3888,12 @@ PeerImp::processLedgerRequest(
     bool fatLeaves{true};
     auto const itype{m->itype()};
 
+    if (isSendQueueBusyFor(*this, itype))
+    {
+        JLOG(pJournal_.debug()) << "processLedgerRequest: Large send queue";
+        return;
+    }
+
     if (itype == protocol::liTS_CANDIDATE)
     {
         if (sharedMap = getTxSet(m); !sharedMap)
@@ -3804,11 +3912,6 @@ PeerImp::processLedgerRequest(
     }
     else
     {
-        if (sendQueue_.size() >= tuning::kDropSendQueue)
-        {
-            JLOG(pJournal_.debug()) << "processLedgerRequest: Large send queue";
-            return;
-        }
         if (app_.getFeeTrack().isLoadedLocal() && !cluster())
         {
             JLOG(pJournal_.debug()) << "processLedgerRequest: Too busy";

@@ -60,6 +60,18 @@ static constexpr auto kDropSendQueue = 192;
 static constexpr auto kTargetSendQueue = 128;
 
 /**
+ * How many bytes on a send queue before we refuse queries and count the queue
+ * as large. Send queue bytes count each message's uncompressed size, whether or
+ * not it is sent compressed.
+ */
+static constexpr std::size_t kDropSendQueueBytes{megabytes(32)};
+
+/**
+ * How many bytes a send queue may hold before we disconnect.
+ */
+static constexpr std::size_t kMaxSendQueueBytes{megabytes(128)};
+
+/**
  * How long a fetch pack request sent to a peer is awaited. A full pack is far
  * larger than any other reply, so it is given longer to arrive over a slow link
  * than PeerRequests::kTimeout.
@@ -90,6 +102,10 @@ constexpr std::size_t kReadBufferBytes = kilobytes(16);
  * The largest frame the protocol admits: the maximum declared payload plus the longer header.
  */
 constexpr std::size_t kMaxFrameBytes = kMaximumMessageSize + compression::kHeaderBytesCompressed;
+
+// Room for one largest message past the serving limit. Concurrent jobs and relays can each pass
+// the busy check, so this is a backstop, not a bound.
+static_assert(kDropSendQueueBytes + kMaxFrameBytes <= kMaxSendQueueBytes);
 
 /**
  * Ceiling on the read buffer, which holds an incomplete frame until the rest arrives.

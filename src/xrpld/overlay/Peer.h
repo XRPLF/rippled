@@ -60,6 +60,20 @@ public:
     virtual void
     send(std::shared_ptr<Message> const& m) = 0;
 
+    /**
+     * Whether the send queue holds too much to take on serving a request. Safe to call from any
+     * thread.
+     */
+    [[nodiscard]] virtual bool
+    isSendQueueBusy() const = 0;
+
+    /**
+     * Whether the send queue holds too many bytes to take on serving a request, whatever its
+     * message count. Safe to call from any thread.
+     */
+    [[nodiscard]] virtual bool
+    isSendQueueOverBytes() const = 0;
+
     [[nodiscard]] virtual beast::ip::Endpoint
     getRemoteAddress() const = 0;
 
