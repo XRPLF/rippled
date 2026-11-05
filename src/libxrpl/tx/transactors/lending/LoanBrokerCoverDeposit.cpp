@@ -169,22 +169,21 @@ LoanBrokerCoverDeposit::doApply()
     // value drives both the trustline transfer and the cover increment;
     // see the rationale comment in preclaim.
     bool const fix320Enabled = view().rules().enabled(fixCleanup3_2_0);
-    auto amount = [&] -> STAmount {
-        if (getVaultVersion(vault) == VaultVersion::FixedPrecision)
-        {
-            // Cover deposit is an inflow to CoverAvailable, so it must floor
-            // the sum, not just the delta.
-            return creditToPosteriorBrokerCoverScale(
-                vault, broker, tx[sfAmount], Number::RoundingMode::Downward);
-        }
-        if (!fix320Enabled)
-            return tx[sfAmount];
-
-        return roundToScale(
+    STAmount amount = tx[sfAmount];
+    if (getVaultVersion(vault) == VaultVersion::FixedPrecision)
+    {
+        // Cover deposit is an inflow to CoverAvailable, so it must floor
+        // the sum, not just the delta.
+        amount = creditToPosteriorBrokerCoverScale(
+            vault, broker, tx[sfAmount], Number::RoundingMode::Downward);
+    }
+    else if (fix320Enabled)
+    {
+        amount = roundToScale(
             tx[sfAmount],
             scale(broker->at(sfCoverAvailable), vaultAsset),
             Number::RoundingMode::Downward);
-    }();
+    }
 
     // We validated zero-or-negative amount in preclaim, if we ended up with one now, fail hard.
     // LCOV_EXCL_START
