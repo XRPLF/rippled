@@ -71,20 +71,24 @@ LoanDelete::preclaim(PreclaimContext const& ctx)
     }
 
     // Collateral returns to the Borrower before deletion; a defaulted Loan keeps it while claims
-    // remain.
+    // remain, unless the pseudo-account's holding cannot send any of it to a recovery.
     std::optional<STAmount> const collateral = loanSle->at(~sfCollateralAmount);
     if (collateral && *collateral > beast::kZero)
     {
         if (loanSle->isFlag(lsfLoanDefault) && loanRecoveryClaims(loanSle) > beast::kZero)
         {
-            JLOG(ctx.j.warn()) << "Defaulted loan holds collateral for its recovery.";
-            return tecHAS_OBLIGATIONS;
+            if (loanLineMoveAmount(ctx.view, loanBrokerSle->at(sfAccount), *collateral, false) >
+                beast::kZero)
+            {
+                JLOG(ctx.j.warn()) << "Defaulted loan holds collateral for its recovery.";
+                return tecHAS_OBLIGATIONS;
+            }
         }
-        if (!isTesSuccess(canReturnCollateral(
-                ctx.view,
-                loanBrokerSle->at(sfAccount),
-                loanSle->at(sfBorrower),
-                collateral->asset())))
+        else if (!isTesSuccess(canReturnCollateral(
+                     ctx.view,
+                     loanBrokerSle->at(sfAccount),
+                     loanSle->at(sfBorrower),
+                     collateral->asset())))
         {
             JLOG(ctx.j.warn()) << "Borrower can not receive the collateral.";
             return tecNO_PERMISSION;
@@ -120,11 +124,18 @@ LoanDelete::doApply()
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     auto const vaultAsset = vaultSle->at(sfAsset);
 
-    // loanReturnCollateral sends only after canReturnCollateral has passed, as preclaim checked.
-    // LCOV_EXCL_START
-    if (auto const ter = loanReturnCollateral(view, loanSle, brokerSle, j_))
-        return ter;
-    // LCOV_EXCL_STOP
+    // Collateral no recovery can seize, which preclaim allows only while claims remain, is forgiven
+    // to the pseudo-account's holding with the Loan, as a full return forgives what its last digit
+    // keeps.
+    if (!loanSle->isFlag(lsfLoanDefault) || loanRecoveryClaims(loanSle) == beast::kZero)
+    {
+        // loanReturnCollateral sends only after canReturnCollateral has passed, as preclaim
+        // checked.
+        // LCOV_EXCL_START
+        if (auto const ter = loanReturnCollateral(view, loanSle, brokerSle, j_))
+            return ter;
+        // LCOV_EXCL_STOP
+    }
 
     // The Loan is in both directories at the nodes it records.
     // LCOV_EXCL_START

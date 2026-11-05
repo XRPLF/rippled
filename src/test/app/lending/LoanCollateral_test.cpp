@@ -6026,6 +6026,42 @@ private:
         BEAST_EXPECT(!env.le(sl.loan));
     }
 
+    void
+    testLoanDeleteCollateralBelowLineDigit()
+    {
+        testcase("LoanDelete: a defaulted Loan holding collateral no recovery can seize");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const eur = fx.eur();
+        auto const sl = createSecuredLoan(
+            env, fx, STAmount{eur.raw(), Number{1'000'000'000'000'004, -12}}, 10, coveredTerms());
+        // Another Loan's posting takes the pseudo-account's EUR line's last digit to 10^-6 EUR.
+        env(trust(fx.borrower, eur(10'000'000'000)));
+        env(pay(fx.gw, fx.borrower, eur(1'000'000'000)));
+        env.close();
+        submitCollateralLoan(env, fx, sl.broker, usd(500).value(), eur(1'000'000'000).value());
+        BEAST_EXPECT(env.balance(sl.pseudo, eur).value().exponent() == -6);
+        defaultSecuredLoan(env, fx, sl.loan);
+
+        // At 0.21 USD per EUR with the 5 % bonus a 200 USD recovery seizes 1,000 EUR, leaving
+        // 4e-12 EUR the line cannot send while claims remain.
+        setOraclePrice(env, fx, "EUR", 21, 2);
+        liquidate(env, fx.liquidator, sl.loan, usd(200).value());
+        auto const state = recoveryState(env, fx, sl);
+        BEAST_EXPECT(state.collateral == STAmount(eur.raw(), Number{4, -12}));
+        BEAST_EXPECT(state.recoveryVault + state.recoveryCover > beast::kZero);
+
+        auto const line = env.balance(sl.pseudo, eur).value();
+        env(loan::del(fx.borrower, sl.loan.key));
+        env.close();
+        BEAST_EXPECT(!env.le(sl.loan));
+        BEAST_EXPECT(env.balance(sl.pseudo, eur).value() == line);
+    }
+
 public:
     void
     run() override
@@ -6169,6 +6205,7 @@ public:
         testFinalPaymentFeeToCoverReturn();
         testSetOffLineCoarserThanVault();
         testRecoveryUnderWaterCoarseVault();
+        testLoanDeleteCollateralBelowLineDigit();
     }
 };
 

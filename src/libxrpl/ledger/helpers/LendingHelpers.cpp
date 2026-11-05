@@ -2978,6 +2978,20 @@ liquidationSeizureFloor(
     return STAmount{collateralAsset, value};
 }
 
+// repay rounded up to the grid a recovery credits AssetsAvailable on: the posterior grid on a
+// FixedPrecision Vault and the Vault scale otherwise.
+Number
+vaultCreditCeiling(ReadView const& view, SLE::ConstRef broker, Number const& repay)
+{
+    auto const vault = view.read(keylet::vault(broker->at(sfVaultID)));
+    if (!vault)        // LCOV_EXCL_LINE
+        return repay;  // LCOV_EXCL_LINE
+    if (getVaultVersion(vault) == VaultVersion::FixedPrecision)
+        return creditToPosteriorAvailableScale(vault, repay, Number::RoundingMode::Upward);
+    return roundToAsset(
+        vault->at(sfAsset), repay, getVaultScale(vault), Number::RoundingMode::Upward);
+}
+
 }  // namespace
 
 /* Eligibility of a Loan being repaid is any of: LTV(priceHigh) above
@@ -2991,8 +3005,10 @@ liquidationSeizureFloor(
  * is repay × (1 + sfLiquidationBonus) / priceHigh rounded down; when that
  * exceeds sfCollateralAmount or cannot be represented, all of it is seized and
  * repay becomes its value / (1 + sfLiquidationBonus) rounded up to the loan
- * scale. The transaction seizes the loanLiquidationSeizure of what it credits
- * once the credits are rounded, which is at most this seizure.
+ * scale and, for a recovery, to the grid the Vault is credited on. The
+ * transaction seizes the loanLiquidationSeizure of what it credits once the
+ * credits are rounded, or of what a recovery's liquidator pays when that is
+ * less, which is at most this seizure.
  */
 std::expected<LoanLiquidation, TER>
 loanLiquidationTerms(
@@ -3084,6 +3100,10 @@ loanLiquidationTerms(
             Number{seized} * price->high * Number{unity} / Number{unity + bonus},
             loanScale,
             Number::RoundingMode::Upward);
+        // A recovery credits the Vault on its own grid, so the repayment is rounded up to it too:
+        // the credit then reaches the collateral's value and all of it is seized.
+        if (loan->isFlag(lsfLoanDefault))
+            repay = vaultCreditCeiling(view, broker, repay);
     }
 
     if (repay <= beast::kZero || repay < lateDue)
