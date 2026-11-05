@@ -4162,6 +4162,48 @@ private:
     }
 
     void
+    testReturnBelowLineDigit()
+    {
+        testcase("LoanDelete: collateral below the last digit of the pseudo-account's line");
+
+        using namespace jtx;
+
+        // 1,000.000000000004 EUR posted before 90,000 EUR keeps its last digit on the Loan while
+        // the line's last digit becomes 10^-11 EUR. A frozen Borrower keeps the collateral on the
+        // repaid Loan, withdraws 1,000 EUR, and LoanDelete returns the 4 × 10^-12 EUR left, which
+        // the line cannot move: the Loan forgives it to the line.
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const eur = fx.eur();
+        auto const usd = fx.usd();
+        auto const broker = createEurBroker(env, fx);
+        auto const pseudo = brokerPseudo(env, broker);
+        auto const small = submitCollateralLoan(
+            env,
+            fx,
+            broker,
+            usd(500).value(),
+            STAmount{eur.raw(), Number{1'000'000'000'000'004, -12}});
+        auto const large =
+            submitCollateralLoan(env, fx, broker, usd(500).value(), eur(90'000).value());
+        env(trust(fx.gw, eur(0), fx.borrower, tfSetFreeze | tfSetDeepFreeze));
+        env.close();
+        repaySecuredLoan(env, fx, small);
+        env(trust(fx.gw, eur(0), fx.borrower, tfClearFreeze | tfClearDeepFreeze));
+        env.close();
+        env(loan::pay(fx.borrower, small.key, eur(1'000).value(), tfLoanCollateralWithdraw));
+        env.close();
+        BEAST_EXPECT(collateralOf(env, small) == STAmount(eur.raw(), Number{4, -12}));
+
+        auto const line = env.balance(pseudo, eur).value();
+        env(loan::del(fx.borrower, small.key));
+        env.close();
+        BEAST_EXPECT(!env.le(small));
+        BEAST_EXPECT(env.balance(pseudo, eur).value() == line);
+        BEAST_EXPECT(line >= collateralOf(env, large).value_or(STAmount{eur.raw(), Number{1, 10}}));
+    }
+
+    void
     testCollateralDustDriftAttack()
     {
         using namespace jtx;
@@ -5544,6 +5586,7 @@ public:
         testLoanBrokerDeleteCollateralDust();
         testSameAssetIouCollateralDust();
         testCollateralDustDriftAttack();
+        testReturnBelowLineDigit();
         testCoverDepositSharedLineDigit();
         testCoverWithdrawSharedLineDigit();
         testFeeToCoverSharedLine();
