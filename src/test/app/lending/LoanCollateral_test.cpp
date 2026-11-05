@@ -4245,12 +4245,12 @@ private:
 
         liquidate(env, fx.liquidator, sl.loan, STAmount{usd.raw(), Number{480'123'456'789, -9}});
 
+        // The claim falls by the 30.123456789 USD repaid; the cover rises by that rounded down to
+        // its last digit.
         auto const after = recoveryState(env, fx, sl);
         BEAST_EXPECT(after.recoveryVault == beast::kZero);
-        BEAST_EXPECT(after.recoveryCover > beast::kZero);
-        BEAST_EXPECT(
-            after.coverAvailable - before.coverAvailable ==
-            before.recoveryCover - after.recoveryCover);
+        BEAST_EXPECT((after.recoveryCover == Number{19'876'543'211, -9}));
+        BEAST_EXPECT((after.coverAvailable - before.coverAvailable == Number{301'234'567, -7}));
     }
 
     void

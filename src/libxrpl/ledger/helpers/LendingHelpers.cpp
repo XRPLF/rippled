@@ -3197,8 +3197,10 @@ loanReturnCollateral(ApplyView& view, SLE::Ref loan, SLE::ConstRef broker, beast
  * and at the Vault scale otherwise. A repayment reaching sfRecoveryVault clears
  * it, forgiving what the rounding drops, and only then does the rest, up to
  * sfRecoveryCover, go to sfCoverAvailable, rounded down at the posterior cover
- * grid on a FixedPrecision Vault and otherwise so that sfCoverAvailable plus
- * the credit rounds down to the 16 digits the cover is stored at.
+ * grid on a FixedPrecision Vault. Otherwise the claim left is rounded up to the
+ * 16 digits it is stored at, so it falls exactly, and the cover is credited
+ * that fall rounded down to its own 16 digits, at most one unit of its last
+ * digit less: across a power of ten no single credit lands both exactly.
  */
 LoanRecoveryCredits
 loanRecoveryCredits(
@@ -3225,22 +3227,31 @@ loanRecoveryCredits(
     bool const vaultRepaid = repay >= vaultClaim;
     Number const coverRaw = vaultRepaid ? std::min(repay - vaultClaim, coverClaim) : kNumZero;
     Number toCover;
+    Number coverClaimFall;
     if (fixedPrecision)
     {
         toCover = creditToPosteriorBrokerCoverScale(
             vault, broker, coverRaw, Number::RoundingMode::Downward);
+        coverClaimFall = toCover;
     }
     else
     {
+        Number claimAfter;
+        {
+            NumberRoundModeGuard const up(Number::RoundingMode::Upward);
+            claimAfter = Number{STAmount{asset, coverClaim - coverRaw}};
+        }
+        coverClaimFall = coverClaim - claimAfter;
         Number const cover = broker->at(sfCoverAvailable);
-        NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
-        toCover = Number{STAmount{asset, cover + coverRaw}} - cover;
+        NumberRoundModeGuard const down(Number::RoundingMode::Downward);
+        toCover = Number{STAmount{asset, cover + coverClaimFall}} - cover;
     }
     // gcc counts a cleanup branch for the STAmount member; it has no source condition.
     // LCOV_EXCL_START
     return LoanRecoveryCredits{
         .toVault = toVault,
         .toCover = toCover,
+        .coverClaimFall = coverClaimFall,
         .vaultRepaid = vaultRepaid,
         .coverRepaid = vaultRepaid && repay >= vaultClaim + coverClaim};
     // LCOV_EXCL_STOP
@@ -3265,7 +3276,7 @@ loanMakeRecoveryPayment(
     SLE const& claims = *loan;
     Number const vaultClaim = claims[~sfRecoveryVault].value_or(kNumZero);
     Number const coverClaim = claims[~sfRecoveryCover].value_or(kNumZero);
-    auto const& [toVault, toCover, vaultRepaid, coverRepaid] = credits;
+    auto const& [toVault, toCover, coverClaimFall, vaultRepaid, coverRepaid] = credits;
 
     // A credit to AssetsAvailable leaves no balance negative and cannot raise LossUnrealized.
     // LCOV_EXCL_START
@@ -3275,7 +3286,7 @@ loanMakeRecoveryPayment(
     Number const coverBefore = broker->at(sfCoverAvailable);
     loanAdjustCover(broker, asset, toCover);
     loan->at(sfRecoveryVault) = vaultRepaid ? kNumZero : vaultClaim - Number{toVault};
-    loan->at(sfRecoveryCover) = coverRepaid ? kNumZero : coverClaim - toCover;
+    loan->at(sfRecoveryCover) = coverRepaid ? kNumZero : coverClaim - coverClaimFall;
 
     AccountID const brokerPseudo = broker->at(sfAccount);
     STAmount const lineBefore = loanCollateralLine(view, broker, asset);

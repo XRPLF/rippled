@@ -1211,6 +1211,10 @@ struct LoanRecoveryCredits
     // Credited to the LoanBroker's sfCoverAvailable.
     Number toCover;
 
+    // The fall in sfRecoveryCover: toCover, or for an IOU on a Vault other than
+    // FixedPrecision up to one unit of the cover's last digit more.
+    Number coverClaimFall;
+
     // The repayment reaches sfRecoveryVault, which it clears.
     bool vaultRepaid = false;
 
