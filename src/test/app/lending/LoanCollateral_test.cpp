@@ -55,7 +55,6 @@
 #include <xrpl/protocol/jss.h>
 #include <xrpl/tx/applySteps.h>
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -3784,10 +3783,11 @@ private:
     {
         using namespace jtx;
 
-        // 1,000.000000000006 EUR posted before 90,000 EUR loses its last digit on the
-        // pseudo-account's line, so returning both leaves 4 × 10^-12 EUR there; 1,000.000000000004
-        // EUR rounds the other way and leaves the pseudo-account owing 4 × 10^-12 EUR.
-        auto const run = [this](std::int64_t smallMantissa, int residueSign) {
+        // 90,000 EUR posted after 1,000.000000000006 or 1,000.000000000004 EUR takes the
+        // pseudo-account's line to its 10^-11 EUR digit, and the large Loan records the line's
+        // change rounded down, so returning both leaves dust held on the line whichever way the
+        // line rounds.
+        auto const run = [this](std::int64_t smallMantissa) {
             Env env(*this, all_);
             CollateralFixture const fx;
             auto const eur = fx.eur();
@@ -3811,7 +3811,7 @@ private:
                 STAmount balance = line->getFieldAmount(sfBalance);
                 if (pseudo.id() > fx.gw.id())
                     balance.negate();
-                BEAST_EXPECT(balance.signum() == residueSign);
+                BEAST_EXPECT(balance.signum() == 1);
             }
 
             env(loan_broker::del(fx.lender, broker.key));
@@ -3821,10 +3821,10 @@ private:
             BEAST_EXPECT(!env.le(lineKeylet));
         };
 
-        testcase("LoanBrokerDelete: collateral line rounding leaves dust held");
-        run(1'000'000'000'000'006, 1);
-        testcase("LoanBrokerDelete: collateral line rounding leaves dust owed");
-        run(1'000'000'000'000'004, -1);
+        testcase("LoanBrokerDelete: collateral line rounding up leaves dust held");
+        run(1'000'000'000'000'006);
+        testcase("LoanBrokerDelete: collateral line rounding down leaves dust held");
+        run(1'000'000'000'000'004);
     }
 
     void
@@ -3832,11 +3832,11 @@ private:
     {
         using namespace jtx;
 
-        // USD collateral shares the pseudo-account's line with 1,000 USD of cover. Posted before
-        // 90,000 USD, 1,000.000000000006 USD loses its last digit there, so returning both leaves
-        // the line 4 × 10^-12 USD above the cover; 1,000.000000000004 USD rounds the other way and
-        // leaves it 4 × 10^-12 USD below.
-        auto const run = [this](std::int64_t smallMantissa, int residueSign) {
+        // USD collateral shares the pseudo-account's line with 1,000 USD of cover. 90,000 USD
+        // posted after 1,000.000000000006 or 1,000.000000000004 USD takes the line to its 10^-11
+        // USD digit, and the large Loan records the line's change rounded down, so returning both
+        // leaves the line above the cover whichever way the line rounds.
+        auto const run = [this](std::int64_t smallMantissa) {
             Env env(*this, all_);
             CollateralFixture const fx;
             auto const usd = fx.usd();
@@ -3862,24 +3862,12 @@ private:
                 return;
             STAmount const cover{usd.raw(), brokerSle->at(sfCoverAvailable)};
             BEAST_EXPECT(cover == usd(1'000).value());
-            STAmount const held = env.balance(sl.pseudo, usd).value();
-            BEAST_EXPECT((held - cover).signum() == residueSign);
+            BEAST_EXPECT(env.balance(sl.pseudo, usd).value() > cover);
 
-            // The owner withdraws all the cover the line holds; below the cover, the line cannot
-            // pay all of it, and LoanBrokerDelete pays the dust left.
-            if (residueSign < 0)
-            {
-                env(loan_broker::coverWithdraw(fx.lender, sl.broker.key, cover),
-                    Ter(tecINSUFFICIENT_FUNDS));
-            }
-            env(loan_broker::coverWithdraw(fx.lender, sl.broker.key, std::min(cover, held)));
+            env(loan_broker::coverWithdraw(fx.lender, sl.broker.key, cover));
             env.close();
             if (auto const after = env.le(sl.broker); BEAST_EXPECT(after))
-            {
-                BEAST_EXPECT(
-                    Number{after->at(sfCoverAvailable)} ==
-                    (residueSign < 0 ? Number{cover - held} : Number{}));
-            }
+                BEAST_EXPECT(Number{after->at(sfCoverAvailable)} == Number{});
 
             auto const lineKeylet = keylet::trustLine(sl.pseudo.id(), usd.raw().get<Issue>());
             env(loan_broker::del(fx.lender, sl.broker.key));
@@ -3889,10 +3877,31 @@ private:
             BEAST_EXPECT(!env.le(lineKeylet));
         };
 
-        testcase("Same-asset IOU collateral: line rounding leaves dust above the cover");
-        run(1'000'000'000'000'006, 1);
-        testcase("Same-asset IOU collateral: line rounding leaves dust below the cover");
-        run(1'000'000'000'000'004, -1);
+        testcase("Same-asset IOU collateral: line rounding up leaves dust above the cover");
+        run(1'000'000'000'000'006);
+        testcase("Same-asset IOU collateral: line rounding down leaves dust above the cover");
+        run(1'000'000'000'000'004);
+    }
+
+    void
+    testLoanSetCollateralBelowLineDigit()
+    {
+        testcase("LoanSet: collateral below the last digit of the pseudo-account's line");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl =
+            createSecuredLoan(env, fx, usd(90'000).value(), 20, {.coverDeposit = Number{1'000}});
+        submitCollateralLoan(
+            env,
+            fx,
+            sl.broker,
+            usd(500).value(),
+            STAmount{usd.raw(), Number{4, -12}},
+            tecPRECISION_LOSS);
     }
 
     void
@@ -3915,13 +3924,14 @@ private:
             auto const line = [&] { return env.balance(sl.pseudo, usd).value(); };
             BEAST_EXPECT(line().exponent() == -11);
 
+            // Each move is below the line's last digit, so none moves anything.
             auto const move = [&](std::int64_t mantissa, std::uint32_t flag) {
                 env(loan::pay(
                         fx.borrower,
                         attacker.key,
                         STAmount{usd.raw(), Number{mantissa, -12}},
                         flag),
-                    Ter(std::ignore));
+                    Ter(tecPRECISION_LOSS));
             };
             for (int cycle = 0; cycle < 202; ++cycle)
             {
@@ -5277,6 +5287,7 @@ public:
         testLoanBrokerDeleteCollateralDust();
         testSameAssetIouCollateralDust();
         testCollateralDustDriftAttack();
+        testLoanSetCollateralBelowLineDigit();
         testMarginCallCollateralUsedUp();
         testDefaultClosesMarginCall();
         testDefaultSetOffFrozen();

@@ -901,15 +901,68 @@ clearMarginCallIfCured(
     Asset const& vaultAsset);
 
 /**
- * Move collateral between the Borrower and a LoanBroker's pseudo-account and
- * adjust the Loan's sfCollateralAmount by the same amount, waiving any
- * transfer fee.
+ * What a LoanBroker's pseudo-account holds of asset, in its own terms.
+ *
+ * @param view Ledger to read.
+ * @param broker The LoanBroker.
+ * @param asset The asset held.
+ * @return The pseudo-account's XRP balance, MPToken amount or trust line
+ *     balance; zero when it has no holding.
+ */
+[[nodiscard]] STAmount
+loanCollateralLine(ReadView const& view, SLE::ConstRef broker, Asset const& asset);
+
+/**
+ * The collateral a move of amount sends, rounded down to what the LoanBroker
+ * pseudo-account's line can take or give at its last digit.
+ *
+ * @param view Ledger the pseudo-account's holding is read from.
+ * @param broker The LoanBroker.
+ * @param amount Collateral requested, in the LoanBroker's sfCollateralAsset.
+ * @param toLoan True for a move into the pseudo-account, false out of it.
+ * @return At most amount; amount itself for XRP and MPT. Zero when the
+ *     pseudo-account's line cannot move by any part of it.
+ */
+[[nodiscard]] STAmount
+loanCollateralMoveAmount(
+    ReadView const& view,
+    SLE::ConstRef broker,
+    STAmount const& amount,
+    bool toLoan);
+
+/**
+ * Set a Loan's sfCollateralAmount from what the LoanBroker pseudo-account's
+ * holding of the collateral moved since lineBefore, less coverCredit, rounded
+ * down and at least zero, so the Loan never records more than the holding
+ * moved.
+ *
+ * @param view Ledger the pseudo-account's holding is read from.
+ * @param loan The Loan; the caller updates it.
+ * @param broker The Loan's LoanBroker.
+ * @param lineBefore The loanCollateralLine before the move.
+ * @param coverCredit Collateral that became sfCoverAvailable without leaving
+ *     the holding.
+ */
+void
+loanRecordCollateralMove(
+    ReadView const& view,
+    SLE::Ref loan,
+    SLE::ConstRef broker,
+    STAmount const& lineBefore,
+    Number const& coverCredit);
+
+/**
+ * Move the loanCollateralMoveAmount of amount between the Borrower and a
+ * LoanBroker's pseudo-account, waiving any transfer fee, and record the
+ * holding's change in the Loan's sfCollateralAmount. Returning all of it sets
+ * sfCollateralAmount to zero and forgives the remainder below the line's last
+ * digit.
  *
  * @param view Ledger to apply to.
  * @param loan The Loan; the caller updates or inserts it.
  * @param broker The Loan's LoanBroker.
  * @param counterparty The account the collateral comes from or goes to.
- * @param amount Collateral to move, in the LoanBroker's sfCollateralAsset.
+ * @param amount Collateral requested, in the LoanBroker's sfCollateralAsset.
  * @param toLoan True to post the collateral, false to return it.
  * @param j Journal.
  * @return The accountSend result; tecINTERNAL when returning more than the

@@ -409,6 +409,8 @@ defaultWithCollateral(
                 return parts.error();
             // LCOV_EXCL_STOP
             auto const credits = LoanPay::paymentCredits(*setup, vaultSle, brokerSle, *parts);
+            STAmount const lineBefore = loanCollateralLine(view, brokerSle, vaultAsset);
+            Number const coverBefore = brokerSle->at(sfCoverAvailable);
             TER const settled = LoanPay::settlePayment(
                 ctx,
                 *setup,
@@ -426,8 +428,12 @@ defaultWithCollateral(
             if (!isTesSuccess(settled))
                 return settled;
             // LCOV_EXCL_STOP
-            loanSle->at(sfCollateralAmount) =
-                *collateral - STAmount{vaultAsset, Number{credits.toVault} + credits.toBroker};
+            loanRecordCollateralMove(
+                view,
+                loanSle,
+                brokerSle,
+                lineBefore,
+                Number{brokerSle->at(sfCoverAvailable)} - coverBefore);
             // loanReturnCollateral sends only after canReturnCollateral has passed.
             // LCOV_EXCL_START
             if (auto const ter = loanReturnCollateral(view, loanSle, brokerSle, j))

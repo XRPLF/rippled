@@ -58,7 +58,7 @@ namespace {
  * ability to post it. A broker with sfCollateralAsset requires the field and
  * one without refuses it; the amount must be in sfCollateralAsset, and the
  * Borrower must be able to send that much of it, unfrozen and authorized, to
- * the broker pseudo-account.
+ * the broker pseudo-account, whose line must be able to take some of it.
  */
 TER
 checkCollateral(
@@ -84,7 +84,14 @@ checkCollateral(
         return tecWRONG_ASSET;
     }
 
-    return canPostCollateral(view, borrower, broker->at(sfAccount), *collateral, j);
+    if (auto const ter = canPostCollateral(view, borrower, broker->at(sfAccount), *collateral, j))
+        return ter;
+    if (loanCollateralMoveAmount(view, broker, *collateral, true) <= beast::kZero)
+    {
+        JLOG(j.warn()) << "CollateralAmount is below the last digit of the pseudo-account's line.";
+        return tecPRECISION_LOSS;
+    }
+    return tesSUCCESS;
 }
 
 }  // namespace
@@ -811,18 +818,13 @@ LoanSet::doApply()
     loan->at(sfNextPaymentDueDate) = startDate + paymentInterval;
     loan->at(sfPaymentRemaining) = paymentTotal;
 
-    // Collateral must keep LTV(priceLow) after disbursement within sfLTVInitial.
+    // The collateral the Loan records must keep LTV(priceLow) after disbursement within
+    // sfLTVInitial.
     if (collateral)
     {
         auto const price = collateralPrice(view, brokerSle, vaultAsset);
         if (!price)
             return price.error();
-        Number const debt = loanCollateralDebt(view, loan, brokerSle, vaultAsset);
-        if (loanLTVAbove(debt, *collateral, price->low, TenthBips32{brokerSle->at(sfLTVInitial)}))
-        {
-            JLOG(j_.warn()) << "Collateral leaves the loan above its initial loan-to-value.";
-            return tecINSUFFICIENT_COLLATERAL;
-        }
         // Preclaim's canPostCollateral checked the Borrower can post the collateral, and the
         // reserve check above that XRP collateral is left after the fee.
         // LCOV_EXCL_START
@@ -830,6 +832,16 @@ LoanSet::doApply()
                 loanCollateralTransfer(view, loan, brokerSle, borrower, *collateral, true, j_))
             return ter;
         // LCOV_EXCL_STOP
+        Number const debt = loanCollateralDebt(view, loan, brokerSle, vaultAsset);
+        if (loanLTVAbove(
+                debt,
+                loan->at(sfCollateralAmount),
+                price->low,
+                TenthBips32{brokerSle->at(sfLTVInitial)}))
+        {
+            JLOG(j_.warn()) << "Collateral leaves the loan above its initial loan-to-value.";
+            return tecINSUFFICIENT_COLLATERAL;
+        }
     }
 
     view.insert(loan);

@@ -91,11 +91,27 @@ conservationBalance(ReadView const& view, AccountID const& id, Asset const& asse
         SpendableHandling::FullBalance);
 }
 
+// tecPRECISION_LOSS when the pseudo-account's line cannot move by any part of amount.
+TER
+movesCollateral(
+    ReadView const& view,
+    SLE::ConstRef broker,
+    STAmount const& amount,
+    bool toLoan,
+    beast::Journal j)
+{
+    if (loanCollateralMoveAmount(view, broker, amount, toLoan) > beast::kZero)
+        return tesSUCCESS;
+    JLOG(j.warn()) << "Collateral amount is below the last digit of the pseudo-account's line.";
+    return tecPRECISION_LOSS;
+}
+
 /* Preclaim of tfLoanCollateralDeposit and tfLoanCollateralWithdraw by the
  * Borrower. Both need a LoanBroker with sfCollateralAsset, an amount in that
- * asset and a Loan that is not defaulted. A deposit needs a Loan still being
- * repaid and the Borrower's ability to post the amount. A withdrawal needs at
- * most sfCollateralAmount and the pseudo-account's ability to return it; on a
+ * asset, a Loan that is not defaulted, and a loanCollateralMoveAmount above
+ * zero. A deposit needs a Loan still being repaid and the Borrower's ability
+ * to post the amount. A withdrawal needs at most sfCollateralAmount and the
+ * pseudo-account's ability to return it; on a
  * Loan still being repaid it also needs a fresh price, no margin call that
  * LTV(priceHigh) above sfLTVMaintenance keeps open, and LTV(priceLow) after
  * the withdrawal at most sfLTVInitial.
@@ -136,7 +152,9 @@ preclaimCollateral(PreclaimContext const& ctx, SLE::ConstRef loan)
             JLOG(ctx.j.warn()) << "Loan is already paid off.";
             return tecNO_PERMISSION;
         }
-        return canPostCollateral(ctx.view, borrower, brokerPseudo, amount, ctx.j);
+        if (auto const ter = canPostCollateral(ctx.view, borrower, brokerPseudo, amount, ctx.j))
+            return ter;
+        return movesCollateral(ctx.view, broker, amount, true, ctx.j);
     }
 
     STAmount const held = loan->at(~sfCollateralAmount).value_or(STAmount{*collateralAsset});
@@ -146,6 +164,8 @@ preclaimCollateral(PreclaimContext const& ctx, SLE::ConstRef loan)
         return tecINSUFFICIENT_FUNDS;
     }
     if (auto const ter = canReturnCollateral(ctx.view, brokerPseudo, borrower, *collateralAsset))
+        return ter;
+    if (auto const ter = movesCollateral(ctx.view, broker, amount, false, ctx.j))
         return ter;
     if (repaid)
         return tesSUCCESS;
@@ -185,12 +205,18 @@ paymentTypeOf(STTx const& tx)
     return LoanPaymentType::Regular;
 }
 
-// Whether the seizure reaches the transaction's sfDeliverMin; true without one.
+// Whether the collateral the pseudo-account's line sends for a seizure reaches the transaction's
+// sfDeliverMin; true without one.
 bool
-seizesDeliverMin(STTx const& tx, STAmount const& seized, beast::Journal j)
+seizesDeliverMin(
+    ReadView const& view,
+    SLE::ConstRef broker,
+    STTx const& tx,
+    STAmount const& seized,
+    beast::Journal j)
 {
     auto const deliverMin = tx[~sfDeliverMin];
-    if (deliverMin && seized < *deliverMin)
+    if (deliverMin && loanCollateralMoveAmount(view, broker, seized, false) < *deliverMin)
     {
         JLOG(j.warn()) << "Liquidation seizes less collateral than DeliverMin.";
         return false;
@@ -240,7 +266,7 @@ preclaimLiquidation(
             JLOG(ctx.j.warn()) << "DeliverMin is not in the LoanBroker's CollateralAsset.";
             return tecWRONG_ASSET;
         }
-        if (!seizesDeliverMin(ctx.tx, terms->seized, ctx.j))
+        if (!seizesDeliverMin(ctx.view, broker, ctx.tx, terms->seized, ctx.j))
             return tecPATH_PARTIAL;
     }
     return canReturnCollateral(ctx.view, broker->at(sfAccount), ctx.tx[sfAccount], collateralAsset);
@@ -1199,7 +1225,7 @@ LoanPay::doApply()
         auto const credits = loanRecoveryCredits(loanSle, vaultSle, brokerSle, terms->repay);
         STAmount const seized = loanLiquidationSeizure(
             loanSle, brokerSle, terms->priceHigh, Number{credits.toVault} + credits.toCover);
-        if (!seizesDeliverMin(tx, seized, j_))
+        if (!seizesDeliverMin(view, brokerSle, tx, seized, j_))
             return tecPATH_PARTIAL;
         if (auto const ter = seizeCollateral(view, loanSle, brokerSle, accountID_, seized, j_))
             return ter;
@@ -1245,7 +1271,7 @@ LoanPay::doApply()
             (setup->brokerPayee == accountID_ ? kNumZero : credits.toBroker);
         STAmount const seized =
             loanLiquidationSeizure(loanSle, brokerSle, liquidation->priceHigh, paid);
-        if (!seizesDeliverMin(tx, seized, j_))
+        if (!seizesDeliverMin(view, brokerSle, tx, seized, j_))
             return tecPATH_PARTIAL;
         if (auto const ter = seizeCollateral(view, loanSle, brokerSle, accountID_, seized, j_))
             return ter;
