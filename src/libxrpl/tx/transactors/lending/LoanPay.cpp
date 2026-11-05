@@ -839,7 +839,11 @@ LoanPay::settlePayment(
         "xrpl::LoanPay::settlePayment",
         "amount is sufficient");
 
-    if (!sendBrokerFeeToOwner)
+    // A fee sent into a line shared with collateral is credited after the send, by what the line
+    // gained.
+    bool const feeOnSharedLine = !sendBrokerFeeToOwner && payer != brokerPayee &&
+        loanCoverSharesCollateralLine(brokerSle, asset);
+    if (!sendBrokerFeeToOwner && !feeOnSharedLine)
     {
         // If there is not enough first-loss capital, add the fee to First Loss
         // Cover Pool. FixedPrecision rounds the redirected fee at the
@@ -979,6 +983,8 @@ LoanPay::settlePayment(
         }
     }
 
+    STAmount const lineBefore =
+        feeOnSharedLine ? loanCollateralLine(view, brokerSle, asset) : STAmount{asset};
     // Preclaim checked the payer holds sfAmount, and a set-off pays from the collateral the
     // pseudo-account holds; every payee holding exists or was created above.
     // LCOV_EXCL_START
@@ -991,6 +997,11 @@ LoanPay::settlePayment(
             WaiveTransferFee::Yes))
         return ter;
     // LCOV_EXCL_STOP
+    if (feeOnSharedLine)
+    {
+        brokerSle->at(sfCoverAvailable) +=
+            loanCoverLineGain(view, brokerSle, lineBefore, totalPaidToBroker);
+    }
 
     // Check that funds are conserved
     auto const accountBalanceAfter = conservationBalance(view, payer, asset, j);

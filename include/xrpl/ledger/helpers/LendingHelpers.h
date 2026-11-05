@@ -931,6 +931,50 @@ loanCollateralMoveAmount(
     bool toLoan);
 
 /**
+ * Whether a LoanBroker's cover shares its pseudo-account's line with
+ * collateral: the collateral is the vault asset, and that asset is an IOU.
+ *
+ * @param broker The LoanBroker.
+ * @param vaultAsset Asset of the LoanBroker's Vault.
+ */
+[[nodiscard]] bool
+loanCoverSharesCollateralLine(SLE::ConstRef broker, Asset const& vaultAsset);
+
+/**
+ * The cover a move of amount on a LoanBroker pseudo-account's vault-asset line
+ * sends: the loanCollateralMoveAmount when the cover shares that line with
+ * collateral, so the line moves by exactly what sfCoverAvailable records.
+ *
+ * @param view Ledger the pseudo-account's holding is read from.
+ * @param broker The LoanBroker.
+ * @param amount Cover requested, in the vault asset.
+ * @param toCover True for a move into the pseudo-account, false out of it.
+ * @return amount itself when loanCoverSharesCollateralLine is false.
+ */
+[[nodiscard]] STAmount
+loanCoverMoveAmount(
+    ReadView const& view,
+    SLE::ConstRef broker,
+    STAmount const& amount,
+    bool toCover);
+
+/**
+ * What a send of sent into a LoanBroker pseudo-account's line may add to
+ * sfCoverAvailable: the line's gain since lineBefore, at most sent.
+ *
+ * @param view Ledger the pseudo-account's holding is read from.
+ * @param broker The LoanBroker.
+ * @param lineBefore The loanCollateralLine before the send.
+ * @param sent The amount sent.
+ */
+[[nodiscard]] Number
+loanCoverLineGain(
+    ReadView const& view,
+    SLE::ConstRef broker,
+    STAmount const& lineBefore,
+    Number const& sent);
+
+/**
  * Set a Loan's sfCollateralAmount from what the LoanBroker pseudo-account's
  * holding of the collateral moved since lineBefore, less coverCredit, rounded
  * down and at least zero, so the Loan never records more than the holding

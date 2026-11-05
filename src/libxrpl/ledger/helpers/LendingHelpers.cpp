@@ -2774,6 +2774,35 @@ loanCollateralMoveAmount(
     return STAmount{amount.asset(), Number{target} - Number{line}};
 }
 
+bool
+loanCoverSharesCollateralLine(SLE::ConstRef broker, Asset const& vaultAsset)
+{
+    return !vaultAsset.integral() && broker->at(~sfCollateralAsset) == vaultAsset;
+}
+
+STAmount
+loanCoverMoveAmount(
+    ReadView const& view,
+    SLE::ConstRef broker,
+    STAmount const& amount,
+    bool toCover)
+{
+    if (!loanCoverSharesCollateralLine(broker, amount.asset()))
+        return amount;
+    return loanCollateralMoveAmount(view, broker, amount, toCover);
+}
+
+Number
+loanCoverLineGain(
+    ReadView const& view,
+    SLE::ConstRef broker,
+    STAmount const& lineBefore,
+    Number const& sent)
+{
+    STAmount const lineAfter = loanCollateralLine(view, broker, lineBefore.asset());
+    return std::min(sent, Number{lineAfter} - Number{lineBefore});
+}
+
 /* sfCollateralAmount moves by the line's change, less what became cover without leaving it,
  * rounded down; the line's change is never more favourable to the Loan than what it records.
  */

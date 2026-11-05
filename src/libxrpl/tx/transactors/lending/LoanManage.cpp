@@ -320,7 +320,9 @@ defaultLoanFixedPrecision(
     Number const scheduledInterest = loanSle->at(sfTotalValueOutstanding) - principalOutstanding -
         loanSle->at(sfManagementFeeOutstanding);
 
-    STAmount const coverAmount = LoanManage::calculateDefaultCover(loanSle, brokerSle, vaultSle);
+    // On a line shared with collateral the drawdown is what the line gives at its last digit.
+    STAmount const coverAmount = loanCoverMoveAmount(
+        view, brokerSle, LoanManage::calculateDefaultCover(loanSle, brokerSle, vaultSle), false);
 
     // The broker's CoverAvailable decrease and the broker-to-vault transfer
     // both use this amount. AssetsAvailable + cover is exact unless
@@ -505,6 +507,13 @@ LoanManage::defaultLoan(
             loanScale);
         auto const coverAvailable = *brokerSle->at(sfCoverAvailable);
 
+        // On a line shared with collateral the drawdown is what the line gives at its last digit.
+        if (loanCoverSharesCollateralLine(brokerSle, vaultAsset))
+        {
+            NumberRoundModeGuard const down(Number::RoundingMode::Downward);
+            return Number{loanCoverMoveAmount(
+                view, brokerSle, STAmount{vaultAsset, std::min(covered, coverAvailable)}, false)};
+        }
         return std::min(covered, coverAvailable);
     }();
 

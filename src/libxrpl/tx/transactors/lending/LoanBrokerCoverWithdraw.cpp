@@ -127,6 +127,15 @@ LoanBrokerCoverWithdraw::preclaim(PreclaimContext const& ctx)
             return ret;
     }
 
+    // On a line shared with collateral the withdrawal is what the line gives at its last digit.
+    roundedAmount = loanCoverMoveAmount(ctx.view, sleBroker, roundedAmount, false);
+    if (roundedAmount == beast::kZero)
+    {
+        JLOG(ctx.j.warn()) << "LoanBrokerCoverWithdraw: withdraw amount: " << amount
+                           << " is below the last digit of the pseudo-account's line";
+        return tecPRECISION_LOSS;
+    }
+
     // The broker's pseudo-account is the source of funds.
     auto const pseudoAccountID = sleBroker->at(sfAccount);
     // Post-fixCleanup3_2_0: cover withdraw is a recovery path that bypasses
@@ -250,10 +259,14 @@ LoanBrokerCoverWithdraw::doApply()
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
     auto const vaultAsset = vault->at(sfAsset);
-    auto const amount = getVaultVersion(vault) == VaultVersion::FixedPrecision
-        ? debitToPosteriorBrokerCoverScale(
-              vault, broker, requestedAmount, Number::RoundingMode::TowardsZero)
-        : requestedAmount;
+    auto const amount = loanCoverMoveAmount(
+        view(),
+        broker,
+        getVaultVersion(vault) == VaultVersion::FixedPrecision
+            ? debitToPosteriorBrokerCoverScale(
+                  vault, broker, requestedAmount, Number::RoundingMode::TowardsZero)
+            : requestedAmount,
+        false);
 
     auto const brokerPseudoID = *broker->at(sfAccount);
 
