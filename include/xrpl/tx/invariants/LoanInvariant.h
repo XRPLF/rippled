@@ -57,9 +57,9 @@ namespace xrpl {
  *    changes no `ltVAULT` and no `ltLOAN_BROKER`.
  * 9. A `tfLoanLiquidate` `ttLOAN_PAY` on a defaulted Loan raises the Vault's
  *    `sfAssetsAvailable` by the fall in `sfRecoveryVault` and the LoanBroker's
- *    `sfCoverAvailable` by the fall in `sfRecoveryCover`, or for an IOU by up
- *    to one unit of the cover's last digit less; a claim brought to 0 may fall
- *    by more, the rounding it forgives.
+ *    `sfCoverAvailable` by the fall in `sfRecoveryCover`, each for an IOU by up
+ *    to one unit of its own last digit less; a claim brought to 0 may fall by
+ *    more, the rounding it forgives.
  *
  */
 class ValidLoan

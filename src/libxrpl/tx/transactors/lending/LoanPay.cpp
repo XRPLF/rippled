@@ -1239,7 +1239,10 @@ LoanPay::doApply()
             return terms.error();  // LCOV_EXCL_LINE
         auto const credits = loanRecoveryCredits(loanSle, vaultSle, brokerSle, terms->repay);
         STAmount const seized = loanLiquidationSeizure(
-            loanSle, brokerSle, terms->priceHigh, Number{credits.toVault} + credits.toCover);
+            loanSle,
+            brokerSle,
+            terms->priceHigh,
+            Number{credits.toVault} + Number{credits.toVaultRest} + credits.toCover);
         if (!seizesDeliverMin(view, brokerSle, tx, seized, j_))
             return tecPATH_PARTIAL;
         // seizeCollateral fails only where loanCollateralTransfer's send, which preclaim's

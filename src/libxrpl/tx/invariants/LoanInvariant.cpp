@@ -144,14 +144,21 @@ ValidLoan::finalizeCollateral(
     auto const vault = broker ? view.read(keylet::vault(broker->at(sfVaultID))) : nullptr;
     if (!vault)
         return true;
-    // The cover stores 16 digits of an IOU, so its credit may fall short of its claim's fall by
-    // one unit of its last digit.
+    // AssetsAvailable and the cover store 16 digits of an IOU, so a credit may fall short of its
+    // claim's fall by one unit of its last digit.
     Asset const asset = vault->at(sfAsset);
+    Number vaultUnit;
     Number coverUnit;
     if (!asset.integral())
+    {
+        vaultUnit = Number{1, STAmount{asset, vault->at(sfAssetsAvailable)}.exponent()};
         coverUnit = Number{1, STAmount{asset, broker->at(sfCoverAvailable)}.exponent()};
+    }
     if (!creditMatchesClaim(
-            change(*vault, sfAssetsAvailable), vaultClaimBefore - vaultClaim, vaultClaim) ||
+            change(*vault, sfAssetsAvailable),
+            vaultClaimBefore - vaultClaim,
+            vaultClaim,
+            vaultUnit) ||
         !creditMatchesClaim(
             change(*broker, sfCoverAvailable),
             coverClaimBefore - coverClaim,

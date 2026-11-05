@@ -42,6 +42,7 @@
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -2953,6 +2954,27 @@ liquidationSeizureFloor(
     return STAmount{collateralAsset, value};
 }
 
+/* The two sends that take a Legacy or CashBasis Vault's sfAssetsAvailable, which stores each sum
+ * rounded to nearest at 16 digits, to its sum with fall rounded down. The difference rounded down
+ * lands there unless it needs a 17th digit, and then it lands one unit below or on it, and a second
+ * send of the unit left lands exactly; no single 16-digit send does when the sum is odd and the
+ * first lands half a unit below.
+ */
+std::pair<STAmount, STAmount>
+legacyVaultCredit(SLE::ConstRef vault, Asset const& asset, Number const& fall)
+{
+    Number const available = vault->at(sfAssetsAvailable);
+    Number target;
+    STAmount first;
+    {
+        NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
+        target = STAmount{asset, available + fall};
+        first = STAmount{asset, target - available};
+    }
+    Number const landed = STAmount{asset, available + Number{first}};
+    return {first, STAmount{asset, target - landed}};
+}
+
 }  // namespace
 
 /* Eligibility of a Loan being repaid is any of: LTV(priceHigh) above
@@ -3215,15 +3237,20 @@ loanRecoveryCredits(
     Number const coverClaim = loan->at(~sfRecoveryCover).value_or(kNumZero);
 
     Number const vaultRaw = std::min(repay, vaultClaim);
-    // gcc counts cleanup branches for the conditional STAmount temporaries; they have no source
-    // condition.
-    // LCOV_EXCL_START
-    STAmount const toVault = fixedPrecision
-        ? creditToPosteriorAvailableScale(vault, vaultRaw, Number::RoundingMode::Downward)
-        : STAmount{
-              asset,
-              roundToAsset(asset, vaultRaw, getVaultScale(vault), Number::RoundingMode::Downward)};
-    // LCOV_EXCL_STOP
+    STAmount toVault;
+    STAmount toVaultRest{asset};
+    Number vaultClaimFall;
+    if (fixedPrecision)
+    {
+        toVault = creditToPosteriorAvailableScale(vault, vaultRaw, Number::RoundingMode::Downward);
+        vaultClaimFall = toVault;
+    }
+    else
+    {
+        vaultClaimFall =
+            roundToAsset(asset, vaultRaw, getVaultScale(vault), Number::RoundingMode::Downward);
+        std::tie(toVault, toVaultRest) = legacyVaultCredit(vault, asset, vaultClaimFall);
+    }
     bool const vaultRepaid = repay >= vaultClaim;
     Number const coverRaw = vaultRepaid ? std::min(repay - vaultClaim, coverClaim) : kNumZero;
     Number toCover;
@@ -3250,6 +3277,8 @@ loanRecoveryCredits(
     // LCOV_EXCL_START
     return LoanRecoveryCredits{
         .toVault = toVault,
+        .toVaultRest = toVaultRest,
+        .vaultClaimFall = vaultClaimFall,
         .toCover = toCover,
         .coverClaimFall = coverClaimFall,
         .vaultRepaid = vaultRepaid,
@@ -3276,16 +3305,29 @@ loanMakeRecoveryPayment(
     SLE const& claims = *loan;
     Number const vaultClaim = claims[~sfRecoveryVault].value_or(kNumZero);
     Number const coverClaim = claims[~sfRecoveryCover].value_or(kNumZero);
-    auto const& [toVault, toCover, coverClaimFall, vaultRepaid, coverRepaid] = credits;
+    auto const& [toVault, toVaultRest, vaultClaimFall, toCover, coverClaimFall, vaultRepaid, coverRepaid] =
+        credits;
 
     // A credit to AssetsAvailable leaves no balance negative and cannot raise LossUnrealized.
     // LCOV_EXCL_START
     if (auto const ter = adjustVaultCash(vault, toVault, j))
         return ter;
     // LCOV_EXCL_STOP
+    bool const rest = toVaultRest != beast::kZero;
+    if (rest)
+    {
+        // The totals are stored at 16 digits after the first credit, as a credit of its own would
+        // leave them, before the unit left lands on the sum.
+        vault->at(sfAssetsAvailable) = Number{STAmount{asset, vault->at(sfAssetsAvailable)}};
+        vault->at(sfAssetsTotal) = Number{STAmount{asset, vault->at(sfAssetsTotal)}};
+        // LCOV_EXCL_START
+        if (auto const ter = adjustVaultCash(vault, toVaultRest, j))
+            return ter;
+        // LCOV_EXCL_STOP
+    }
     Number const coverBefore = broker->at(sfCoverAvailable);
     loanAdjustCover(broker, asset, toCover);
-    loan->at(sfRecoveryVault) = vaultRepaid ? kNumZero : vaultClaim - Number{toVault};
+    loan->at(sfRecoveryVault) = vaultRepaid ? kNumZero : vaultClaim - vaultClaimFall;
     loan->at(sfRecoveryCover) = coverRepaid ? kNumZero : coverClaim - coverClaimFall;
 
     AccountID const brokerPseudo = broker->at(sfAccount);
@@ -3301,6 +3343,12 @@ loanMakeRecoveryPayment(
             j,
             WaiveTransferFee::Yes))
         return ter;
+    if (rest)
+    {
+        if (auto const ter = accountSend(
+                view, payer, vault->at(sfAccount), toVaultRest, j, {}, WaiveTransferFee::Yes))
+            return ter;
+    }
     // LCOV_EXCL_STOP
     if (payer == brokerPseudo)
     {

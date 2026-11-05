@@ -1208,6 +1208,16 @@ struct LoanRecoveryCredits
     // Credited to the Vault's available assets.
     STAmount toVault;
 
+    // Credited to the Vault's available assets after toVault is stored: zero,
+    // or on a Vault other than FixedPrecision the unit of sfAssetsAvailable's
+    // last digit toVault falls short of the sum by.
+    STAmount toVaultRest;
+
+    // The fall in sfRecoveryVault: toVault, or for an IOU on a Vault other than
+    // FixedPrecision toVault and toVaultRest plus less than one unit of
+    // sfAssetsAvailable's last digit.
+    Number vaultClaimFall;
+
     // Credited to the LoanBroker's sfCoverAvailable.
     Number toCover;
 
