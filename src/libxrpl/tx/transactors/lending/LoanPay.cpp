@@ -216,7 +216,10 @@ seizesDeliverMin(
     beast::Journal j)
 {
     auto const deliverMin = tx[~sfDeliverMin];
-    if (deliverMin && loanCollateralMoveAmount(view, broker, seized, false) < *deliverMin)
+    if (!deliverMin)
+        return true;
+    STAmount const sent = loanCollateralMoveAmount(view, broker, seized, false);
+    if (sent < *deliverMin)
     {
         JLOG(j.warn()) << "Liquidation seizes less collateral than DeliverMin.";
         return false;
@@ -841,8 +844,8 @@ LoanPay::settlePayment(
 
     // A fee sent into a line shared with collateral is credited after the send, by what the line
     // gained.
-    bool const feeOnSharedLine = !sendBrokerFeeToOwner && payer != brokerPayee &&
-        loanCoverSharesCollateralLine(brokerSle, asset);
+    bool const sharedLine = loanCoverSharesCollateralLine(brokerSle, asset);
+    bool const feeOnSharedLine = !sendBrokerFeeToOwner && payer != brokerPayee && sharedLine;
     if (!sendBrokerFeeToOwner && !feeOnSharedLine)
     {
         // If there is not enough first-loss capital, add the fee to First Loss
@@ -983,8 +986,9 @@ LoanPay::settlePayment(
         }
     }
 
-    STAmount const lineBefore =
-        feeOnSharedLine ? loanCollateralLine(view, brokerSle, asset) : STAmount{asset};
+    STAmount lineBefore{asset};
+    if (feeOnSharedLine)
+        lineBefore = loanCollateralLine(view, brokerSle, asset);
     // Preclaim checked the payer holds sfAmount, and a set-off pays from the collateral the
     // pseudo-account holds; every payee holding exists or was created above.
     // LCOV_EXCL_START
@@ -1238,8 +1242,12 @@ LoanPay::doApply()
             loanSle, brokerSle, terms->priceHigh, Number{credits.toVault} + credits.toCover);
         if (!seizesDeliverMin(view, brokerSle, tx, seized, j_))
             return tecPATH_PARTIAL;
+        // seizeCollateral fails only where loanCollateralTransfer's send, which preclaim's
+        // canReturnCollateral covers, does.
+        // LCOV_EXCL_START
         if (auto const ter = seizeCollateral(view, loanSle, brokerSle, accountID_, seized, j_))
             return ter;
+        // LCOV_EXCL_STOP
         return loanMakeRecoveryPayment(view, loanSle, vaultSle, brokerSle, accountID_, credits, j_);
     }
 
@@ -1284,8 +1292,12 @@ LoanPay::doApply()
             loanLiquidationSeizure(loanSle, brokerSle, liquidation->priceHigh, paid);
         if (!seizesDeliverMin(view, brokerSle, tx, seized, j_))
             return tecPATH_PARTIAL;
+        // seizeCollateral fails only where loanCollateralTransfer's send, which preclaim's
+        // canReturnCollateral covers, does.
+        // LCOV_EXCL_START
         if (auto const ter = seizeCollateral(view, loanSle, brokerSle, accountID_, seized, j_))
             return ter;
+        // LCOV_EXCL_STOP
     }
 
     if (auto const ter = settlePayment(
