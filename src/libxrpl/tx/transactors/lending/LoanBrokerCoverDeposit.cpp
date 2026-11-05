@@ -105,27 +105,22 @@ LoanBrokerCoverDeposit::preclaim(PreclaimContext const& ctx)
     // `sfCoverAvailable  +=` could credit the broker more than the depositor paid  Computing it
     // here in preclaim lets  us reject sub-cover-scale dust early with tecPRECISION_LOSS instead of
     // failing only in  doApply.
-    // On a line shared with collateral the deposit is what the line can take at its last digit.
-    auto const roundedAmount = loanCoverMoveAmount(
-        ctx.view,
-        sleBroker,
-        [&] -> STAmount {
-            if (getVaultVersion(vault) == VaultVersion::FixedPrecision)
-            {
-                // Cover deposit is an inflow to CoverAvailable, so it must floor
-                // the sum, not just the delta.
-                return creditToPosteriorBrokerCoverScale(
-                    vault, sleBroker, amount, Number::RoundingMode::Downward);
-            }
-            if (!fix320Enabled)
-                return STAmount{amount};
+    auto const roundedAmount = [&] -> STAmount {
+        if (getVaultVersion(vault) == VaultVersion::FixedPrecision)
+        {
+            // Cover deposit is an inflow to CoverAvailable, so it must floor
+            // the sum, not just the delta.
+            return creditToPosteriorBrokerCoverScale(
+                vault, sleBroker, amount, Number::RoundingMode::Downward);
+        }
+        if (!fix320Enabled)
+            return STAmount{amount};
 
-            return roundToScale(
-                amount,
-                scale(sleBroker->at(sfCoverAvailable), vaultAsset),
-                Number::RoundingMode::Downward);
-        }(),
-        true);
+        return roundToScale(
+            amount,
+            scale(sleBroker->at(sfCoverAvailable), vaultAsset),
+            Number::RoundingMode::Downward);
+    }();
 
     // fixCleanup3_2_0 is enabled on the network, so this also covers the
     // FixedPrecision zero-credit case.
@@ -160,11 +155,11 @@ LoanBrokerCoverDeposit::doApply()
 
     auto const brokerID = tx[sfLoanBrokerID];
     auto broker = view().peek(keylet::loanBroker(brokerID));
-    if (!broker)
+    if (!broker)             // LCOV_EXCL_LINE
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
     auto const vault = view().read(keylet::vault(broker->at(sfVaultID)));
-    if (!vault)
+    if (!vault)              // LCOV_EXCL_LINE
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
     auto const vaultAsset = vault->at(sfAsset);
@@ -174,51 +169,62 @@ LoanBrokerCoverDeposit::doApply()
     // value drives both the trustline transfer and the cover increment;
     // see the rationale comment in preclaim.
     bool const fix320Enabled = view().rules().enabled(fixCleanup3_2_0);
-    auto const amount = loanCoverMoveAmount(
-        view(),
-        broker,
-        [&] -> STAmount {
-            if (getVaultVersion(vault) == VaultVersion::FixedPrecision)
-            {
-                // Cover deposit is an inflow to CoverAvailable, so it must floor
-                // the sum, not just the delta.
-                return creditToPosteriorBrokerCoverScale(
-                    vault, broker, tx[sfAmount], Number::RoundingMode::Downward);
-            }
-            if (!fix320Enabled)
-                return tx[sfAmount];
+    auto amount = [&] -> STAmount {
+        if (getVaultVersion(vault) == VaultVersion::FixedPrecision)
+        {
+            // Cover deposit is an inflow to CoverAvailable, so it must floor
+            // the sum, not just the delta.
+            return creditToPosteriorBrokerCoverScale(
+                vault, broker, tx[sfAmount], Number::RoundingMode::Downward);
+        }
+        if (!fix320Enabled)
+            return tx[sfAmount];
 
-            return roundToScale(
-                tx[sfAmount],
-                scale(broker->at(sfCoverAvailable), vaultAsset),
-                Number::RoundingMode::Downward);
-        }(),
-        true);
+        return roundToScale(
+            tx[sfAmount],
+            scale(broker->at(sfCoverAvailable), vaultAsset),
+            Number::RoundingMode::Downward);
+    }();
 
     // We validated zero-or-negative amount in preclaim, if we ended up with one now, fail hard.
+    // LCOV_EXCL_START
     if (amount <= beast::kZero)
     {
-        // LCOV_EXCL_START
         JLOG(j_.error()) << "LoanBrokerCoverDeposit: deposit amount: " << tx[sfAmount]
                          << " is zero or negative";
         return tecINTERNAL;
-        // LCOV_EXCL_STOP
+    }
+    // LCOV_EXCL_STOP
+
+    // On a line shared with collateral the deposit is what the line can take at its last digit,
+    // and the cover rises by what the line gained.
+    bool const sharedLine = loanCoverSharesCollateralLine(broker, vaultAsset);
+    STAmount lineBefore{vaultAsset};
+    if (sharedLine)
+    {
+        amount = loanCoverMoveAmount(view(), broker, amount, true);
+        if (amount == beast::kZero)
+        {
+            JLOG(j_.warn()) << "LoanBrokerCoverDeposit: deposit amount: " << tx[sfAmount]
+                            << " is below the last digit of the pseudo-account's line";
+            return tecPRECISION_LOSS;
+        }
+        lineBefore = loanCollateralLine(view(), broker, vaultAsset);
     }
 
     // Transfer assets from depositor to pseudo-account.
-    bool const sharedLine = loanCoverSharesCollateralLine(broker, vaultAsset);
-    STAmount const lineBefore =
-        sharedLine ? loanCollateralLine(view(), broker, vaultAsset) : STAmount{vaultAsset};
+    // Preclaim checked the depositor can send the amount, at least what is sent here.
+    // LCOV_EXCL_START
     if (auto ter =
             accountSend(view(), accountID_, brokerPseudoID, amount, j_, {}, WaiveTransferFee::Yes))
         return ter;
+    // LCOV_EXCL_STOP
 
-    // Increase the LoanBroker's CoverAvailable by Amount, or on a line shared with collateral by
-    // what the line gained
-    loanAdjustCover(
-        broker,
-        vaultAsset,
-        sharedLine ? loanCoverLineGain(view(), broker, lineBefore, amount) : Number{amount});
+    // Increase the LoanBroker's CoverAvailable by Amount
+    Number credit = amount;
+    if (sharedLine)
+        credit = loanCoverLineGain(view(), broker, lineBefore, amount);
+    loanAdjustCover(broker, vaultAsset, credit);
     view().update(broker);
 
     associateAsset(*broker, vaultAsset);
