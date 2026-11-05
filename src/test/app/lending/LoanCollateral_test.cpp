@@ -4383,6 +4383,137 @@ private:
             before.recoveryCover - after.recoveryCover);
     }
 
+    // A Legacy vault whose AssetsAvailable carries a 10^-9 USD digit below 10^7 USD and a defaulted
+    // 9,000,000 USD loan on 9,500,000 XRP with no cover, its vault claim 9,000,000 USD; the 500 USD
+    // deposit after the default puts AssetsAvailable at 1,000,0xx.666666666 USD, so a recovery
+    // credit of about 9,000,000 USD carries it past 10^7 USD, where that digit no longer fits.
+    struct VaultCrossing
+    {
+        SecuredLoan big;
+        RecoveryState before;
+    };
+
+    VaultCrossing
+    setUpVaultCrossing(jtx::Env& env, CollateralFixture const& fx)
+    {
+        using namespace jtx;
+
+        auto const usd = fx.usd();
+        LoanTerms loanTerms;
+        loanTerms.paymentTotal = 3;
+        auto const sl = createSecuredLoan(env, fx, XRP(1'000).value(), 20, {}, loanTerms);
+        Vault const vault{env};
+        auto const vaultKeylet = vaultOf(env, sl.broker);
+        env(pay(fx.gw, fx.lender, usd(20'000'000)));
+        env(pay(fx.gw, fx.liquidator, usd(20'000'000)));
+        env.close();
+        env(loan::pay(fx.borrower, sl.loan.key, usd(170).value()));
+        env.close();
+        env(vault.deposit(
+            {.depositor = fx.lender, .id = vaultKeylet.key, .amount = usd(9'000'000).value()}));
+        env.close();
+        auto const big =
+            submitCollateralLoan(env, fx, sl.broker, Number{9'000'000}, XRP(9'500'000).value());
+        defaultSecuredLoan(env, fx, big);
+        setOraclePrice(env, fx, "XRP", 20);
+        env(vault.deposit(
+            {.depositor = fx.lender, .id = vaultKeylet.key, .amount = usd(500).value()}));
+        env.close();
+        SecuredLoan const bigLoan{.broker = sl.broker, .loan = big, .pseudo = sl.pseudo};
+        return {.big = bigLoan, .before = recoveryState(env, fx, bigLoan)};
+    }
+
+    void
+    testRecoveryVaultAvailableCrossesLegacy()
+    {
+        using namespace jtx;
+
+        // The claim falls by the repayment; AssetsAvailable rises by that rounded down to its 16
+        // digits, at most one unit of its last digit less.
+        auto const run = [this](Number const& repay, Number const& claimAfter) {
+            Env env(*this, all_);
+            CollateralFixture const fx;
+            auto const [big, before] = setUpVaultCrossing(env, fx);
+            BEAST_EXPECT(before.recoveryVault == Number{9'000'000});
+            BEAST_EXPECT(before.assetsAvailable < Number{10'000'000});
+
+            liquidate(env, fx.liquidator, big.loan, STAmount{fx.usd().raw(), repay});
+
+            auto const after = recoveryState(env, fx, big);
+            BEAST_EXPECT(after.assetsAvailable > Number{10'000'000});
+            BEAST_EXPECT(after.recoveryVault == claimAfter);
+            Number const credit = after.assetsAvailable - before.assetsAvailable;
+            Number const fall = before.recoveryVault - after.recoveryVault;
+            BEAST_EXPECT(credit <= fall);
+            BEAST_EXPECT((fall - credit < Number{1, -8}));
+        };
+
+        testcase("LoanPay recovery: a Legacy vault credit carrying AssetsAvailable past 10^7");
+        run(Number{9'000'000}, Number{});
+        testcase("LoanPay recovery: a Legacy vault credit past 10^7 with the claim left owed");
+        run(Number{8'999'999}, Number{1});
+    }
+
+    void
+    testRecoveryVaultCreditTwoSendsLegacy()
+    {
+        using namespace jtx;
+
+        // A 20,000,000 USD loan on a vault grown by 20,000,000 USD defaults, leaving AssetsTotal
+        // near 10^6 USD; a late instalment on a loan of paymentTotal payments then gives
+        // AssetsAvailable a 10^-9 USD digit, and a recovery past 2 × 10^7 USD needs a 17th digit
+        // to reach the sum. With that digit at 4 the first send lands a unit short of the sum and
+        // at 5 half a unit short, which rounds to the even neighbour; a second send of the unit
+        // left lands on it.
+        auto const run =
+            [this](std::uint32_t paymentTotal, Number const& repay, Number const& claimAfter) {
+                Env env(*this, all_);
+                CollateralFixture const fx;
+                auto const usd = fx.usd();
+                LoanTerms loanTerms;
+                loanTerms.paymentTotal = paymentTotal;
+                auto const sl = createSecuredLoan(env, fx, XRP(1'000).value(), 200, {}, loanTerms);
+                Vault const vault{env};
+                auto const vaultKeylet = vaultOf(env, sl.broker);
+                env(pay(fx.gw, fx.lender, usd(30'000'000)));
+                env(pay(fx.gw, fx.liquidator, usd(30'000'000)));
+                env.close();
+                env(vault.deposit(
+                    {.depositor = fx.lender,
+                     .id = vaultKeylet.key,
+                     .amount = usd(20'000'000).value()}));
+                env.close();
+                auto const big = submitCollateralLoan(
+                    env, fx, sl.broker, Number{20'000'000}, XRP(2'500'000).value());
+                defaultSecuredLoan(env, fx, big);
+                setOraclePrice(env, fx, "XRP", 200);
+                env(loan::pay(fx.borrower, sl.loan.key, usd(400).value(), tfLoanLatePayment));
+                env.close();
+                SecuredLoan const bigLoan{.broker = sl.broker, .loan = big, .pseudo = sl.pseudo};
+                auto const before = recoveryState(env, fx, bigLoan);
+                BEAST_EXPECT(before.assetsAvailable < Number{1'000'000});
+
+                liquidate(env, fx.liquidator, big, STAmount{usd.raw(), repay});
+
+                auto const after = recoveryState(env, fx, bigLoan);
+                BEAST_EXPECT(after.recoveryVault == claimAfter);
+                Number const credit = after.assetsAvailable - before.assetsAvailable;
+                Number const fall = before.recoveryVault - after.recoveryVault;
+                BEAST_EXPECT(credit <= fall);
+                BEAST_EXPECT((fall - credit < Number{1, -8}));
+                BEAST_EXPECT(
+                    env.balance(vaultPseudo(env, sl.broker), usd).value() ==
+                    STAmount(usd.raw(), after.assetsAvailable));
+            };
+
+        testcase("LoanPay recovery: a Legacy vault credit landing a unit short of the sum");
+        run(11, Number{20'000'000}, Number{});
+        testcase("LoanPay recovery: a Legacy vault credit landing half a unit short of the sum");
+        run(9, Number{20'000'000}, Number{});
+        testcase("LoanPay recovery: half a unit short of the sum with the claim left owed");
+        run(9, Number{19'999'999}, Number{1});
+    }
+
     void
     testCollateralDustDriftAttack()
     {
@@ -5766,6 +5897,8 @@ public:
         testLoanBrokerDeleteCollateralDust();
         testSameAssetIouCollateralDust();
         testCollateralDustDriftAttack();
+        testRecoveryVaultAvailableCrossesLegacy();
+        testRecoveryVaultCreditTwoSendsLegacy();
         testRecoveryCoverClaimCrossesMagnitude();
         testRecoveryVaultClaimFineDigitLegacy();
         testRecoveryBothClaimsFixedPrecisionExact();

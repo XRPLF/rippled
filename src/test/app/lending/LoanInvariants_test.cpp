@@ -2432,6 +2432,57 @@ private:
     }
 
     void
+    testCollateralVaultCreditInvariant()
+    {
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralLoan(env, false);
+        defaultCollateralLoan(env, cl);
+        BEAST_EXPECT(recoveryClaimsOf(env, cl).first > Number{10});
+
+        // The Vault's claim falls by 10 USD and AssetsAvailable, AssetsTotal and the Vault
+        // pseudo-account's USD rise by units units of AssetsAvailable's last digit less, or more
+        // when negative.
+        auto const unit = [&] {
+            auto const vault = env.le(cl.vault);
+            STAmount const available{
+                cl.usd().raw(), vault ? Number{vault->at(sfAssetsAvailable)} + 10 : Number{}};
+            return Number{1, available.exponent()};
+        }();
+        auto const vaultShort = [&](int units) {
+            return [&, units](ApplyView& view) {
+                auto const loan = view.peek(cl.loan);
+                loan->at(sfRecoveryVault) -= Number{10};
+                view.update(loan);
+                Number const credit = Number{10} - unit * units;
+                auto const vault = view.peek(cl.vault);
+                vault->at(sfAssetsAvailable) += credit;
+                vault->at(sfAssetsTotal) += credit;
+                view.update(vault);
+                addUsd(view, cl, vault->at(sfAccount), credit);
+            };
+        };
+        auto const liquidation =
+            loanTx(ttLOAN_PAY, cl.liquidator.id(), cl, tfLoanLiquidate, cl.usd()(10).value());
+
+        testcase(
+            "Loan collateral invariant 9: AssetsAvailable rises one unit less than its claim "
+            "falls");
+        checkMutation(env, liquidation, vaultShort(1), {tesSUCCESS, tesSUCCESS}, std::nullopt);
+
+        testcase(
+            "Loan collateral invariant 9: AssetsAvailable rises two units less than its claim "
+            "falls");
+        expectInvariantFailure(
+            env, liquidation, vaultShort(2), "recovery credit differs from the fall in its claim");
+
+        testcase("Loan collateral invariant 9: AssetsAvailable rises more than its claim falls");
+        expectInvariantFailure(
+            env, liquidation, vaultShort(-1), "recovery credit differs from the fall in its claim");
+    }
+
+    void
     testCollateralMoveEntriesInvariant()
     {
         testcase("Loan collateral invariant 5: LoanBroker entries in a deposit");
@@ -2610,6 +2661,7 @@ public:
         testCollateralRecoveryCreatedBrokerInvariant();
         testCollateralLiquidationWithoutBrokerInvariant();
         testCollateralCoverCreditInvariant();
+        testCollateralVaultCreditInvariant();
         testCollateralMoveEntriesInvariant();
         testLoanPaidOffBalancesInvariant();
         testImpairedLoanPayUnderLendingV11();
