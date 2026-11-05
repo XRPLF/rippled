@@ -58,14 +58,18 @@ recoveryClaims(SLE const& loan)
     return {loan[~sfRecoveryVault].value_or(Number{}), loan[~sfRecoveryCover].value_or(Number{})};
 }
 
-// Whether a recovery credit matches the fall in its claim; a claim cleared to 0 may fall by
-// more than it credits.
+// Whether a recovery credit matches the fall in its claim: a claim cleared to 0 may fall by more
+// than it credits, and one still owed by at most unit more.
 bool
-creditMatchesClaim(Number const& credit, Number const& fall, Number const& claimAfter)
+creditMatchesClaim(
+    Number const& credit,
+    Number const& fall,
+    Number const& claimAfter,
+    Number const& unit = Number{})
 {
     if (claimAfter == beast::kZero)
         return credit >= beast::kZero && credit <= fall;
-    return credit == fall;
+    return credit <= fall && fall - credit <= unit;
 }
 
 }  // namespace
@@ -140,10 +144,19 @@ ValidLoan::finalizeCollateral(
     auto const vault = broker ? view.read(keylet::vault(broker->at(sfVaultID))) : nullptr;
     if (!vault)
         return true;
+    // The cover stores 16 digits of an IOU, so its credit may fall short of its claim's fall by
+    // one unit of its last digit.
+    Asset const asset = vault->at(sfAsset);
+    Number coverUnit;
+    if (!asset.integral())
+        coverUnit = Number{1, STAmount{asset, broker->at(sfCoverAvailable)}.exponent()};
     if (!creditMatchesClaim(
             change(*vault, sfAssetsAvailable), vaultClaimBefore - vaultClaim, vaultClaim) ||
         !creditMatchesClaim(
-            change(*broker, sfCoverAvailable), coverClaimBefore - coverClaim, coverClaim))
+            change(*broker, sfCoverAvailable),
+            coverClaimBefore - coverClaim,
+            coverClaim,
+            coverUnit))
     {
         JLOG(j.fatal()) << "Invariant failed: recovery credit differs from the fall in its claim";
         return false;
