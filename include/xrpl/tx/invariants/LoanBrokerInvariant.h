@@ -34,9 +34,11 @@ namespace xrpl {
  *    the change in its pseudo-account's balance of that asset is never less
  *    than the change in `sfCollateralAmount` of its Loans, plus the change in
  *    `sfCoverAvailable` when the collateral is the vault asset, and exceeds it
- *    by less than one unit at the balance's exponent for an IOU and not at all
- *    for XRP and MPT; and for collateral in the vault asset,
- *    `sfCoverAvailable` is at most that balance.
+ *    for an IOU by less than one unit at the balance's exponent plus one unit
+ *    at the exponent of each stored field that changed (`sfCoverAvailable`,
+ *    and a Loan's positive `sfCollateralAmount`), and not at all for XRP and
+ *    MPT; and for collateral in the vault asset, `sfCoverAvailable` is at most
+ *    that balance.
  * 5. A `ttLOAN_PAY` with `tfLoanLiquidate` gives the liquidator at most
  *    `repay × (1 + sfLiquidationBonus) / priceHigh` of collateral, `repay`
  *    being what the liquidator paid in the vault asset.
@@ -86,6 +88,9 @@ class ValidLoanBroker
     // The change in sfCollateralAmount of the modified Loans of each LoanBroker,
     // keyed by LoanBroker.
     std::map<uint256, Number> collateralDeltas_;
+    // The largest exponent of a positive sfCollateralAmount a modified Loan of
+    // each LoanBroker holds after the transaction, keyed by LoanBroker.
+    std::map<uint256, int> collateralExponents_;
 
     /**
      * The change in what account holds of asset, from the entries this

@@ -96,6 +96,13 @@ ValidLoanBroker::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef a
         uint256 const brokerID = after->at(sfLoanBrokerID);
         collateralDeltas_[brokerID] += (isDelete ? Number{} : loanCollateral(*after)) -
             (before ? loanCollateral(*before) : Number{});
+        std::optional<STAmount> const held = after->at(~sfCollateralAmount);
+        if (!isDelete && held && *held > beast::kZero)
+        {
+            auto const [it, inserted] = collateralExponents_.emplace(brokerID, held->exponent());
+            if (!inserted)
+                it->second = std::max(it->second, held->exponent());
+        }
         brokers_.emplace(brokerID, BrokerInfo{});
     }
 
@@ -470,14 +477,17 @@ ValidLoanBroker::finalize(
             auto const held = holdingDelta(after->at(sfAccount), *collateralAsset);
             auto const loans = collateralDeltas_.find(brokerID);
             Number expected = loans == collateralDeltas_.end() ? Number{} : loans->second;
+            Number coverChange;
             if (*collateralAsset == Asset{vaultAsset} && broker.brokerAfter)
             {
-                expected += after->at(sfCoverAvailable) -
+                coverChange = after->at(sfCoverAvailable) -
                     (before ? Number{before->at(sfCoverAvailable)} : Number{});
+                expected += coverChange;
             }
-            // A move records exactly what the balance moved, except that a deposit rounds what it
-            // records down and a full return forgives what the line's last digit keeps, which is
-            // all of it when the line cannot move at all.
+            // A move records exactly what the balance moved, except that a full return forgives
+            // what the line's last digit keeps, all of it when the line cannot move at all, and an
+            // inflow the line rounds past what was sent is recorded rounded down to the last digit
+            // of the cover or the Loan's collateral it lands on.
             Number const kept = held.value_or(BalanceDelta{}).delta - expected;
             int exponent = 0;
             if (held)
@@ -488,7 +498,21 @@ ValidLoanBroker::finalize(
             {
                 exponent = loanCollateralLine(view, after, *collateralAsset).exponent();
             }
-            Number const forgiven = collateralAsset->integral() ? Number{} : Number{1, exponent};
+            Number forgiven;
+            if (!collateralAsset->integral())
+            {
+                forgiven = Number{1, exponent};
+                if (coverChange != beast::kZero)
+                {
+                    forgiven += Number{
+                        1, STAmount{*collateralAsset, after->at(sfCoverAvailable)}.exponent()};
+                }
+                if (auto const it = collateralExponents_.find(brokerID);
+                    it != collateralExponents_.end())
+                {
+                    forgiven += Number{1, it->second};
+                }
+            }
             if (kept < beast::kZero || (kept > beast::kZero && kept >= forgiven))
             {
                 JLOG(j.fatal()) << "Invariant failed: Loan Broker collateral balance change "

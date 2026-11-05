@@ -1558,11 +1558,16 @@ private:
             move(1, 2),
             "Loan Broker collateral balance change differs from its Loans and cover");
 
-        testcase("Loan collateral invariant 1: the Loan records a whole unit less");
+        // The line and the Loan's collateral share a last digit, so the Loan may record up to two
+        // of its units less than the line moves, one for each rounding.
+        testcase("Loan collateral invariant 1: the Loan records one unit less");
+        checkMutation(env, deposit, move(2, 1), {tesSUCCESS, tesSUCCESS}, std::nullopt);
+
+        testcase("Loan collateral invariant 1: the Loan records two units less");
         expectInvariantFailure(
             env,
             deposit,
-            move(2, 1),
+            move(3, 1),
             "Loan Broker collateral balance change differs from its Loans and cover");
     }
 
