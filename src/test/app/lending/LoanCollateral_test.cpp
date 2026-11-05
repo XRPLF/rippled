@@ -4515,6 +4515,39 @@ private:
     }
 
     void
+    testDefaultSetOffFeeToCoverCrossing()
+    {
+        testcase("LoanManage default: a set-off's fee carrying the cover past a power of ten");
+
+        using namespace jtx;
+
+        // 9.999999999999999 USD of cover plus the late payment's 10 USD fee needs a 17th digit. The
+        // fee stays on the line the cover shares with the collateral, and the Loan's collateral
+        // records the cover's actual rise. The line takes 1,000 USD posted onto that cover only to
+        // its last digit, so 1,001 USD keeps the loan within its initial loan-to-value.
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(
+            env,
+            fx,
+            usd(1'001).value(),
+            20,
+            {.coverDeposit = Number{9'999'999'999'999'999, -15}},
+            {.latePaymentFee = Number{10}});
+        closePastGrace(env, sl.loan);
+        env(trust(fx.gw, usd(0), fx.lender, tfSetFreeze | tfSetDeepFreeze));
+        env.close();
+        auto const [cover, line] = coverAndLine(env, fx, sl);
+        BEAST_EXPECT(cover < Number{10});
+        submitDefault(env, fx, sl.loan);
+        if (auto const loan = env.le(sl.loan); BEAST_EXPECT(loan))
+            BEAST_EXPECT(loan->at(sfPaymentRemaining) == 0);
+        BEAST_EXPECT(coverAndLine(env, fx, sl).first > Number{19});
+        BEAST_EXPECT(lineHoldsRecords(env, fx, sl, {sl.loan}));
+    }
+
+    void
     testCollateralDustDriftAttack()
     {
         using namespace jtx;
@@ -5899,6 +5932,7 @@ public:
         testCollateralDustDriftAttack();
         testRecoveryVaultAvailableCrossesLegacy();
         testRecoveryVaultCreditTwoSendsLegacy();
+        testDefaultSetOffFeeToCoverCrossing();
         testRecoveryCoverClaimCrossesMagnitude();
         testRecoveryVaultClaimFineDigitLegacy();
         testRecoveryBothClaimsFixedPrecisionExact();
