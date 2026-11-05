@@ -3197,7 +3197,8 @@ loanReturnCollateral(ApplyView& view, SLE::Ref loan, SLE::ConstRef broker, beast
  * and at the Vault scale otherwise. A repayment reaching sfRecoveryVault clears
  * it, forgiving what the rounding drops, and only then does the rest, up to
  * sfRecoveryCover, go to sfCoverAvailable, rounded down at the posterior cover
- * grid on a FixedPrecision Vault.
+ * grid on a FixedPrecision Vault and otherwise so that sfCoverAvailable plus
+ * the credit rounds down to the 16 digits the cover is stored at.
  */
 LoanRecoveryCredits
 loanRecoveryCredits(
@@ -3223,12 +3224,18 @@ loanRecoveryCredits(
     // LCOV_EXCL_STOP
     bool const vaultRepaid = repay >= vaultClaim;
     Number const coverRaw = vaultRepaid ? std::min(repay - vaultClaim, coverClaim) : kNumZero;
-    // LCOV_EXCL_START
-    Number const toCover = fixedPrecision
-        ? Number{creditToPosteriorBrokerCoverScale(
-              vault, broker, coverRaw, Number::RoundingMode::Downward)}
-        : coverRaw;
-    // LCOV_EXCL_STOP
+    Number toCover;
+    if (fixedPrecision)
+    {
+        toCover = creditToPosteriorBrokerCoverScale(
+            vault, broker, coverRaw, Number::RoundingMode::Downward);
+    }
+    else
+    {
+        Number const cover = broker->at(sfCoverAvailable);
+        NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
+        toCover = Number{STAmount{asset, cover + coverRaw}} - cover;
+    }
     // gcc counts a cleanup branch for the STAmount member; it has no source condition.
     // LCOV_EXCL_START
     return LoanRecoveryCredits{
