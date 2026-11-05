@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <optional>
 
 namespace xrpl {
 
@@ -60,6 +61,10 @@ public:
 
         // The Vault's live exponent.
         int vaultScale = 0;
+
+        // For a set-off, the exponent of the last digit of the LoanBroker
+        // pseudo-account's holding the payment is paid from.
+        std::optional<int> payerExponent = std::nullopt;
     };
 
     /**

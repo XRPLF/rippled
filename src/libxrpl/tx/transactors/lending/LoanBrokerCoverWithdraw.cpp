@@ -256,35 +256,42 @@ LoanBrokerCoverWithdraw::doApply()
         amount = debitToPosteriorBrokerCoverScale(
             vault, broker, requestedAmount, Number::RoundingMode::TowardsZero);
     }
-    // On a line shared with collateral the withdrawal is what the line gives at its last digit.
-    if (loanCoverSharesCollateralLine(broker, vaultAsset))
-    {
-        amount = loanCoverMoveAmount(view(), broker, amount, false);
-        if (amount == beast::kZero)
-        {
-            JLOG(j_.warn()) << "LoanBrokerCoverWithdraw: withdraw amount: " << requestedAmount
-                            << " is below the last digit of the pseudo-account's line";
-            return tecPRECISION_LOSS;
-        }
-    }
-
     auto const brokerPseudoID = *broker->at(sfAccount);
+    auto const withdraw = [&](STAmount const& part) {
+        return doWithdraw(
+            ctx_.getApplyViewContext(),
+            accountID_,
+            dstAcct,
+            brokerPseudoID,
+            preFeeBalance_,
+            part,
+            part,
+            j_);
+    };
 
-    // Decrease the LoanBroker's CoverAvailable by Amount
-    loanAdjustCover(broker, vaultAsset, -Number{amount});
+    // On a line shared with collateral the withdrawal goes through loanLineSend, which sends what
+    // the line gives at its last digit.
+    if (!loanCoverSharesCollateralLine(broker, vaultAsset))
+    {
+        // Decrease the LoanBroker's CoverAvailable by Amount
+        loanAdjustCover(broker, vaultAsset, -Number{amount});
+        view().update(broker);
+        associateAsset(*broker, vaultAsset);
+        return withdraw(amount);
+    }
+    if (loanLineMoveAmount(view(), brokerPseudoID, amount, false) <= beast::kZero)
+    {
+        JLOG(j_.warn()) << "LoanBrokerCoverWithdraw: withdraw amount: " << requestedAmount
+                        << " is below the last digit of the pseudo-account's line";
+        return tecPRECISION_LOSS;
+    }
+    auto const moved = loanLineSend(view(), brokerPseudoID, amount, false, withdraw);
+    if (!moved)
+        return moved.error();
+    loanAdjustCover(broker, vaultAsset, -*moved);
     view().update(broker);
-
     associateAsset(*broker, vaultAsset);
-
-    return doWithdraw(
-        ctx_.getApplyViewContext(),
-        accountID_,
-        dstAcct,
-        brokerPseudoID,
-        preFeeBalance_,
-        amount,
-        amount,
-        j_);
+    return tesSUCCESS;
 }
 
 void

@@ -287,6 +287,24 @@ LoanManage::calculateDefaultCover(SLE::Ref loanSle, SLE::Ref brokerSle, SLE::Ref
 
 namespace {
 
+// Sends a default's cover drawdown from the LoanBroker pseudo-account to the Vault pseudo-account,
+// through loanLineSend on a line shared with collateral.
+TER
+sendDefaultCover(
+    ApplyView& view,
+    SLE::ConstRef brokerSle,
+    SLE::ConstRef vaultSle,
+    STAmount const& cover,
+    beast::Journal j)
+{
+    AccountID const brokerPseudo = brokerSle->at(sfAccount);
+    AccountID const vaultPseudo = vaultSle->at(sfAccount);
+    if (!loanCoverSharesCollateralLine(brokerSle, cover.asset()))
+        return accountSend(view, brokerPseudo, vaultPseudo, cover, j, {}, WaiveTransferFee::Yes);
+    auto const moved = loanLineSend(view, brokerPseudo, vaultPseudo, cover, false, j);
+    return moved ? TER{tesSUCCESS} : moved.error();
+}
+
 // Closes a defaulting Loan's margin call and, when it holds collateral, records the claims its
 // recovery repays.
 void
@@ -321,8 +339,13 @@ defaultLoanFixedPrecision(
         loanSle->at(sfManagementFeeOutstanding);
 
     // On a line shared with collateral the drawdown is what the line gives at its last digit.
-    STAmount const coverAmount = loanCoverMoveAmount(
-        view, brokerSle, LoanManage::calculateDefaultCover(loanSle, brokerSle, vaultSle), false);
+    STAmount coverAmount = LoanManage::calculateDefaultCover(loanSle, brokerSle, vaultSle);
+    if (loanCoverSharesCollateralLine(brokerSle, vaultSle->at(sfAsset)))
+    {
+        coverAmount = STAmount{
+            coverAmount.asset(),
+            loanLineMoveAmount(view, brokerSle->at(sfAccount), coverAmount, false)};
+    }
 
     // The broker's CoverAvailable decrease and the broker-to-vault transfer
     // both use this amount. AssetsAvailable + cover is exact unless
@@ -365,14 +388,7 @@ defaultLoanFixedPrecision(
     if (coverAmount == beast::kZero)
         return tesSUCCESS;
 
-    return accountSend(
-        view,
-        brokerSle->at(sfAccount),
-        vaultSle->at(sfAccount),
-        coverAmount,
-        j,
-        {},
-        WaiveTransferFee::Yes);
+    return sendDefaultCover(view, brokerSle, vaultSle, coverAmount, j);
 }
 
 /* Same-asset collateral that reaches the Loan's settlement repays it through
@@ -400,9 +416,11 @@ defaultWithCollateral(
         LoanSettlement const settlement = loanSettlement(view, loanSle, brokerSle, vaultAsset);
         if (Number{*collateral} >= settlement.amount)
         {
-            auto const setup = LoanPay::preparePayment(view, loanSle, brokerSle, vaultSle, j);
+            auto setup = LoanPay::preparePayment(view, loanSle, brokerSle, vaultSle, j);
             if (!setup)
                 return setup.error();
+            STAmount const lineBefore = loanLineBalance(view, brokerPseudo, vaultAsset);
+            setup->payerExponent = lineBefore.exponent();
             auto const parts = loanMakeLiquidationPayment(
                 view, loanSle, brokerSle, vaultAsset, settlement.amount, settlement.pastDue, j);
             // The settlement pays the late due and then the whole Debt after it.
@@ -411,7 +429,6 @@ defaultWithCollateral(
                 return parts.error();
             // LCOV_EXCL_STOP
             auto const credits = LoanPay::paymentCredits(*setup, vaultSle, brokerSle, *parts);
-            STAmount const lineBefore = loanCollateralLine(view, brokerSle, vaultAsset);
             Number const coverBefore = brokerSle->at(sfCoverAvailable);
             TER const settled = LoanPay::settlePayment(
                 ctx,
@@ -430,15 +447,19 @@ defaultWithCollateral(
             if (!isTesSuccess(settled))
                 return settled;
             // LCOV_EXCL_STOP
-            loanRecordCollateralMove(
-                view,
-                loanSle,
-                brokerSle,
-                lineBefore,
-                Number{brokerSle->at(sfCoverAvailable)} - coverBefore);
+            // What the collateral paid is what left the holding and what became cover in it; the
+            // rest goes to the Borrower.
+            Number remaining;
+            {
+                NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
+                remaining = Number{*collateral} -
+                    (Number{lineBefore} - Number{loanLineBalance(view, brokerPseudo, vaultAsset)}) -
+                    (Number{brokerSle->at(sfCoverAvailable)} - coverBefore);
+            }
             // loanReturnCollateral sends only after canReturnCollateral has passed.
             // LCOV_EXCL_START
-            if (auto const ter = loanReturnCollateral(view, loanSle, brokerSle, j))
+            if (auto const ter =
+                    loanSettleSetOffRemainder(view, loanSle, brokerSle, remaining, false, j))
                 return ter;
             // LCOV_EXCL_STOP
             view.update(loanSle);
@@ -463,7 +484,8 @@ defaultWithCollateral(
             loanSle,
             vaultSle,
             brokerSle,
-            std::min(Number{*collateral}, loanRecoveryClaims(loanSle))),
+            std::min(Number{*collateral}, loanRecoveryClaims(loanSle)),
+            loanLineBalance(view, brokerPseudo, vaultAsset).exponent()),
         j);
 }
 
@@ -511,8 +533,11 @@ LoanManage::defaultLoan(
         if (loanCoverSharesCollateralLine(brokerSle, vaultAsset))
         {
             NumberRoundModeGuard const down(Number::RoundingMode::Downward);
-            return Number{loanCoverMoveAmount(
-                view, brokerSle, STAmount{vaultAsset, std::min(covered, coverAvailable)}, false)};
+            return loanLineMoveAmount(
+                view,
+                brokerSle->at(sfAccount),
+                STAmount{vaultAsset, std::min(covered, coverAvailable)},
+                false);
         }
         return std::min(covered, coverAvailable);
     }();
@@ -623,14 +648,7 @@ LoanManage::defaultLoan(
 
     // Return funds from the LoanBroker pseudo-account to the
     // Vault pseudo-account:
-    return accountSend(
-        view,
-        brokerSle->at(sfAccount),
-        vaultSle->at(sfAccount),
-        STAmount{vaultAsset, defaultCovered},
-        j,
-        {},
-        WaiveTransferFee::Yes);
+    return sendDefaultCover(view, brokerSle, vaultSle, STAmount{vaultAsset, defaultCovered}, j);
 }
 
 TER

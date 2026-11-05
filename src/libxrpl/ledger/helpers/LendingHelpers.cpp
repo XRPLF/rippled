@@ -2723,86 +2723,133 @@ clearMarginCallIfCured(
         loan->makeFieldAbsent(sfMarginCallTime);
 }
 
-/* XRP is the pseudo-account's AccountRoot balance and an MPT its MPToken amount; an IOU is its
- * trust line balance, negated when the pseudo-account is the line's high account. LoanBrokerSet
- * creates the pseudo-account and its holdings of the Vault and collateral assets, and they last
- * until LoanBrokerDelete, so a missing one is never read.
+/* XRP is the AccountRoot balance and an MPT the MPToken amount; an IOU is the trust line balance,
+ * negated when the holder is the line's high account. LoanBrokerSet and VaultCreate create the
+ * pseudo-accounts and their holdings of the Vault and collateral assets, and they last until the
+ * LoanBroker or Vault is deleted, so a missing one is never read.
  */
 STAmount
-loanCollateralLine(ReadView const& view, SLE::ConstRef broker, Asset const& asset)
+loanLineBalance(ReadView const& view, AccountID const& holder, Asset const& asset)
 {
-    AccountID const pseudo = broker->at(sfAccount);
     if (asset.native())
     {
-        auto const account = view.read(keylet::account(pseudo));
+        auto const account = view.read(keylet::account(holder));
         if (!account)                // LCOV_EXCL_LINE
             return STAmount{asset};  // LCOV_EXCL_LINE
         return account->getFieldAmount(sfBalance);
     }
     if (asset.holds<MPTIssue>())
     {
-        auto const token = view.read(keylet::mptoken(asset.get<MPTIssue>().getMptID(), pseudo));
+        auto const token = view.read(keylet::mptoken(asset.get<MPTIssue>().getMptID(), holder));
         if (!token)                  // LCOV_EXCL_LINE
             return STAmount{asset};  // LCOV_EXCL_LINE
         return STAmount{asset, Number{static_cast<std::int64_t>(token->getFieldU64(sfMPTAmount))}};
     }
     auto const& issue = asset.get<Issue>();
-    auto const line = view.read(keylet::trustLine(pseudo, issue));
+    auto const line = view.read(keylet::trustLine(holder, issue));
     if (!line)                   // LCOV_EXCL_LINE
         return STAmount{asset};  // LCOV_EXCL_LINE
     Number const balance = line->getFieldAmount(sfBalance);
-    return STAmount{asset, pseudo > issue.account ? -balance : balance};
+    return STAmount{asset, holder > issue.account ? -balance : balance};
 }
 
-/* A withdrawal is amount rounded down to the line's last digit, so the line lands exactly on it.
- * A deposit is what takes the line to L + amount rounded down to 16 digits, itself rounded down to
- * 16 digits. XRP and MPT amounts are integral and move whole.
+/* The difference rounded down lands on the target unless it needs a 17th digit; then the balance,
+ * stored rounded to nearest, lands on the target or one unit below it, and a second send of that
+ * unit lands exactly. No single 16-digit send does when the target is odd and the first lands
+ * half a unit below.
  */
-STAmount
-loanCollateralMoveAmount(
+std::pair<STAmount, STAmount>
+loanLandingSends(Asset const& asset, Number const& balance, Number const& add)
+{
+    Number target;
+    STAmount first;
+    {
+        NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
+        target = STAmount{asset, balance + add};
+        first = STAmount{asset, target - balance};
+    }
+    Number const landed = STAmount{asset, balance + Number{first}};
+    return {first, STAmount{asset, target - landed}};
+}
+
+Number
+loanLineMoveAmount(
     ReadView const& view,
-    SLE::ConstRef broker,
+    AccountID const& holder,
     STAmount const& amount,
-    bool toLoan)
+    bool toHolder)
 {
     if (amount.integral())
         return amount;
-    STAmount const line = loanCollateralLine(view, broker, amount.asset());
-    if (!toLoan)
+    STAmount const line = loanLineBalance(view, holder, amount.asset());
+    if (!toHolder)
         return roundToScale(amount, line.exponent(), Number::RoundingMode::Downward);
     NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
-    STAmount const target{amount.asset(), Number{line} + Number{amount}};
-    return STAmount{amount.asset(), Number{target} - Number{line}};
+    return Number{STAmount{amount.asset(), Number{line} + Number{amount}}} - Number{line};
+}
+
+/* An outflow is rounded down to the holding's last digit, which leaves a remainder the holding
+ * stores exactly. An inflow is the loanLandingSends of the holding and the amount. What the holding
+ * moved is read back, rounded so a record built on it never gains more, or loses less, than the
+ * holding did.
+ */
+std::expected<Number, TER>
+loanLineSend(
+    ApplyView& view,
+    AccountID const& holder,
+    STAmount const& amount,
+    bool toHolder,
+    LoanLineSender const& send)
+{
+    if (amount.integral())
+    {
+        if (amount > beast::kZero)
+        {
+            if (auto const ter = send(amount))
+                return std::unexpected(ter);
+        }
+        return Number{amount};
+    }
+    Asset const& asset = amount.asset();
+    STAmount const before = loanLineBalance(view, holder, asset);
+    auto const [first, rest] = toHolder
+        ? loanLandingSends(asset, before, amount)
+        : std::pair{
+              roundToScale(amount, before.exponent(), Number::RoundingMode::Downward),
+              STAmount{asset}};
+    for (STAmount const& part : {first, rest})
+    {
+        if (part <= beast::kZero)
+            continue;
+        if (auto const ter = send(part))
+            return std::unexpected(ter);
+    }
+    STAmount const after = loanLineBalance(view, holder, asset);
+    NumberRoundModeGuard const mg(
+        toHolder ? Number::RoundingMode::Downward : Number::RoundingMode::Upward);
+    return toHolder ? Number{after} - Number{before} : Number{before} - Number{after};
+}
+
+std::expected<Number, TER>
+loanLineSend(
+    ApplyView& view,
+    AccountID const& holder,
+    AccountID const& counterparty,
+    STAmount const& amount,
+    bool toHolder,
+    beast::Journal j)
+{
+    AccountID const& from = toHolder ? counterparty : holder;
+    AccountID const& to = toHolder ? holder : counterparty;
+    return loanLineSend(view, holder, amount, toHolder, [&](STAmount const& part) {
+        return accountSend(view, from, to, part, j, {}, WaiveTransferFee::Yes);
+    });
 }
 
 bool
 loanCoverSharesCollateralLine(SLE::ConstRef broker, Asset const& vaultAsset)
 {
     return !vaultAsset.integral() && broker->at(~sfCollateralAsset) == vaultAsset;
-}
-
-STAmount
-loanCoverMoveAmount(
-    ReadView const& view,
-    SLE::ConstRef broker,
-    STAmount const& amount,
-    bool toCover)
-{
-    if (!loanCoverSharesCollateralLine(broker, amount.asset()))
-        return amount;
-    return loanCollateralMoveAmount(view, broker, amount, toCover);
-}
-
-Number
-loanCoverLineGain(
-    ReadView const& view,
-    SLE::ConstRef broker,
-    STAmount const& lineBefore,
-    Number const& sent)
-{
-    STAmount const lineAfter = loanCollateralLine(view, broker, lineBefore.asset());
-    NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
-    return std::min(sent, Number{lineAfter} - Number{lineBefore});
 }
 
 /* Rounding the sum down to the asset's 16 digits, which associateAsset would otherwise round to
@@ -2822,28 +2869,10 @@ loanAdjustCover(SLE::Ref broker, Asset const& vaultAsset, Number const& delta)
     broker->at(sfCoverAvailable) = Number{sum};
 }
 
-/* sfCollateralAmount moves by the line's change, less what became cover without leaving it,
- * rounded down; the line's change is never more favourable to the Loan than what it records.
- */
-void
-loanRecordCollateralMove(
-    ReadView const& view,
-    SLE::Ref loan,
-    SLE::ConstRef broker,
-    STAmount const& lineBefore,
-    Number const& coverCredit)
-{
-    STAmount const held = loan->at(~sfCollateralAmount).valueOr(STAmount{lineBefore.asset()});
-    STAmount const lineAfter = loanCollateralLine(view, broker, lineBefore.asset());
-    NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
-    STAmount const after{
-        held.asset(), Number{held} - coverCredit + (Number{lineAfter} - Number{lineBefore})};
-    loan->at(sfCollateralAmount) = std::max(after, STAmount{held.asset()});
-}
-
-/* Sends the loanCollateralMoveAmount of amount, then moves sfCollateralAmount by the pseudo-account
- * balance's change through loanRecordCollateralMove. Returning all the collateral forgives what the
- * line's last digit keeps.
+/* sfCollateralAmount moves by what loanLineSend reports the holding moved, rounded down: an inflow
+ * records at most the gain; an outflow, rounded to the holding's last digit, which is at least
+ * sfCollateralAmount's, leaves a remainder sfCollateralAmount stores exactly. Returning all the
+ * collateral forgives what the holding's last digit keeps.
  */
 TER
 loanCollateralTransfer(
@@ -2855,7 +2884,6 @@ loanCollateralTransfer(
     bool toLoan,
     beast::Journal j)
 {
-    AccountID const brokerPseudo = broker->at(sfAccount);
     STAmount const held = loan->at(~sfCollateralAmount).valueOr(STAmount{amount.asset()});
     // Every caller returns at most sfCollateralAmount.
     // LCOV_EXCL_START
@@ -2863,25 +2891,21 @@ loanCollateralTransfer(
         return tecINTERNAL;
     // LCOV_EXCL_STOP
 
-    STAmount const lineBefore = loanCollateralLine(view, broker, amount.asset());
-    STAmount const moved = loanCollateralMoveAmount(view, broker, amount, toLoan);
-    if (moved > beast::kZero)
-    {
-        AccountID const& from = toLoan ? counterparty : brokerPseudo;
-        AccountID const& to = toLoan ? brokerPseudo : counterparty;
-        // Preclaim's canPostCollateral or canReturnCollateral, or loanReturnCollateral's own
-        // check, has shown this send can be made.
-        // LCOV_EXCL_START
-        if (auto const ter = accountSend(view, from, to, moved, j, {}, WaiveTransferFee::Yes))
-            return ter;
-        // LCOV_EXCL_STOP
-    }
+    auto const moved = loanLineSend(view, broker->at(sfAccount), counterparty, amount, toLoan, j);
+    // Preclaim's canPostCollateral or canReturnCollateral, or loanReturnCollateral's own check,
+    // has shown the send can be made.
+    // LCOV_EXCL_START
+    if (!moved)
+        return moved.error();
+    // LCOV_EXCL_STOP
     if (!toLoan && amount == held)
     {
         loan->at(sfCollateralAmount) = STAmount{amount.asset()};
         return tesSUCCESS;
     }
-    loanRecordCollateralMove(view, loan, broker, lineBefore, kNumZero);
+    NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
+    loan->at(sfCollateralAmount) =
+        STAmount{held.asset(), toLoan ? Number{held} + *moved : Number{held} - *moved};
     return tesSUCCESS;
 }
 
@@ -2952,27 +2976,6 @@ liquidationSeizureFloor(
         return std::nullopt;
     NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
     return STAmount{collateralAsset, value};
-}
-
-/* The two sends that take a Legacy or CashBasis Vault's sfAssetsAvailable, which stores each sum
- * rounded to nearest at 16 digits, to its sum with fall rounded down. The difference rounded down
- * lands there unless it needs a 17th digit, and then it lands one unit below or on it, and a second
- * send of the unit left lands exactly; no single 16-digit send does when the sum is odd and the
- * first lands half a unit below.
- */
-std::pair<STAmount, STAmount>
-legacyVaultCredit(SLE::ConstRef vault, Asset const& asset, Number const& fall)
-{
-    Number const available = vault->at(sfAssetsAvailable);
-    Number target;
-    STAmount first;
-    {
-        NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
-        target = STAmount{asset, available + fall};
-        first = STAmount{asset, target - available};
-    }
-    Number const landed = STAmount{asset, available + Number{first}};
-    return {first, STAmount{asset, target - landed}};
 }
 
 }  // namespace
@@ -3214,7 +3217,8 @@ loanReturnCollateral(ApplyView& view, SLE::Ref loan, SLE::ConstRef broker, beast
     return loanCollateralTransfer(view, loan, broker, borrower, *held, false, j);
 }
 
-/* The Vault's share is min(repay, sfRecoveryVault), credited as LoanPay credits
+/* The Vault's share is min(repay, sfRecoveryVault), rounded down to the last
+ * digit of a pseudo-account payer's holding, credited as LoanPay credits
  * AssetsAvailable: rounded down at the posterior grid on a FixedPrecision Vault
  * and at the Vault scale otherwise. A repayment reaching sfRecoveryVault clears
  * it, forgiving what the rounding drops, and only then does the rest, up to
@@ -3229,14 +3233,17 @@ loanRecoveryCredits(
     SLE::ConstRef loan,
     SLE::ConstRef vault,
     SLE::ConstRef broker,
-    Number const& repay)
+    Number const& repay,
+    std::optional<int> const& payerExponent)
 {
     Asset const asset = vault->at(sfAsset);
     bool const fixedPrecision = getVaultVersion(vault) == VaultVersion::FixedPrecision;
     Number const vaultClaim = loan->at(~sfRecoveryVault).value_or(kNumZero);
     Number const coverClaim = loan->at(~sfRecoveryCover).value_or(kNumZero);
 
-    Number const vaultRaw = std::min(repay, vaultClaim);
+    Number vaultRaw = std::min(repay, vaultClaim);
+    if (payerExponent && !asset.integral())
+        vaultRaw = roundToAsset(asset, vaultRaw, *payerExponent, Number::RoundingMode::Downward);
     STAmount toVault;
     STAmount toVaultRest{asset};
     Number vaultClaimFall;
@@ -3249,7 +3256,8 @@ loanRecoveryCredits(
     {
         vaultClaimFall =
             roundToAsset(asset, vaultRaw, getVaultScale(vault), Number::RoundingMode::Downward);
-        std::tie(toVault, toVaultRest) = legacyVaultCredit(vault, asset, vaultClaimFall);
+        std::tie(toVault, toVaultRest) =
+            loanLandingSends(asset, vault->at(sfAssetsAvailable), vaultClaimFall);
     }
     bool const vaultRepaid = repay >= vaultClaim;
     Number const coverRaw = vaultRepaid ? std::min(repay - vaultClaim, coverClaim) : kNumZero;
@@ -3286,10 +3294,65 @@ loanRecoveryCredits(
     // LCOV_EXCL_STOP
 }
 
-/* A pseudo-account payer sends its cover share to itself, so that share only
- * moves from the collateral to the cover, and the collateral the rounding
- * leaves moves on to the cover, without lowering sfRecoveryCover, while that
- * claim is positive, and otherwise to the Borrower.
+namespace {
+
+// The vault claim's fall and the cover credit of credits as amounts at least as large, so a
+// holding they are sent into lands on its sum with each.
+std::pair<STAmount, STAmount>
+recoverySends(Asset const& asset, LoanRecoveryCredits const& credits)
+{
+    NumberRoundModeGuard const mg(Number::RoundingMode::Upward);
+    return {STAmount{asset, credits.vaultClaimFall}, STAmount{asset, credits.toCover}};
+}
+
+}  // namespace
+
+Number
+loanRecoveryPaid(
+    ReadView const& view,
+    SLE::ConstRef vault,
+    SLE::ConstRef broker,
+    LoanRecoveryCredits const& credits)
+{
+    auto const [fall, coverCredit] = recoverySends(vault->at(sfAsset), credits);
+    return loanLineMoveAmount(view, vault->at(sfAccount), fall, true) +
+        loanLineMoveAmount(view, broker->at(sfAccount), coverCredit, true);
+}
+
+/* What is left after a set-off is computed from sfCollateralAmount less what the set-off paid, not
+ * from a record of it, so it is rounded once: down to 16 digits when it stays on the Loan, into
+ * sfCoverAvailable's 16 digits when it goes there, or down to the holding's last digit when it
+ * returns.
+ */
+TER
+loanSettleSetOffRemainder(
+    ApplyView& view,
+    SLE::Ref loan,
+    SLE::Ref broker,
+    Number const& remaining,
+    bool toCover,
+    beast::Journal j)
+{
+    STAmount const held = loan->at(sfCollateralAmount);
+    Asset const& asset = held.asset();
+    if (toCover)
+    {
+        loanAdjustCover(broker, asset, remaining);
+        loan->at(sfCollateralAmount) = STAmount{asset};
+        return tesSUCCESS;
+    }
+    {
+        NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
+        loan->at(sfCollateralAmount) = STAmount{asset, std::max(remaining, kNumZero)};
+    }
+    return loanReturnCollateral(view, loan, broker, j);
+}
+
+/* The Vault receives the fall in sfRecoveryVault through loanLineSend and records the credits that
+ * land AssetsAvailable on its sum with that fall rounded down. A liquidator pays the cover its
+ * credit the same way. A pseudo-account payer pays the Vault from the collateral and moves its
+ * cover share to the cover without a send; the collateral left moves on to the cover, without
+ * lowering sfRecoveryCover, while that claim is positive, and otherwise to the Borrower.
  */
 TER
 loanMakeRecoveryPayment(
@@ -3313,8 +3376,7 @@ loanMakeRecoveryPayment(
     if (auto const ter = adjustVaultCash(vault, toVault, j))
         return ter;
     // LCOV_EXCL_STOP
-    bool const rest = toVaultRest != beast::kZero;
-    if (rest)
+    if (toVaultRest != beast::kZero)
     {
         // The totals are stored at 16 digits after the first credit, as a credit of its own would
         // leave them, before the unit left lands on the sum.
@@ -3325,54 +3387,56 @@ loanMakeRecoveryPayment(
             return ter;
         // LCOV_EXCL_STOP
     }
-    Number const coverBefore = broker->at(sfCoverAvailable);
-    loanAdjustCover(broker, asset, toCover);
     loan->at(sfRecoveryVault) = vaultRepaid ? kNumZero : vaultClaim - vaultClaimFall;
     loan->at(sfRecoveryCover) = coverRepaid ? kNumZero : coverClaim - coverClaimFall;
 
     AccountID const brokerPseudo = broker->at(sfAccount);
-    STAmount const lineBefore = loanCollateralLine(view, broker, asset);
-    // LoanPay::preclaim checked the liquidator holds sfAmount, at least repay; the pseudo-account
-    // payer of a set-off sends at most the collateral it holds.
-    // LCOV_EXCL_START
-    if (auto const ter = accountSendMulti(
-            view,
-            payer,
-            asset,
-            {{vault->at(sfAccount), Number{toVault}}, {brokerPseudo, toCover}},
-            j,
-            WaiveTransferFee::Yes))
-        return ter;
-    if (rest)
-    {
-        if (auto const ter = accountSend(
-                view, payer, vault->at(sfAccount), toVaultRest, j, {}, WaiveTransferFee::Yes))
-            return ter;
-    }
-    // LCOV_EXCL_STOP
+    AccountID const vaultPseudo = vault->at(sfAccount);
+    auto const [fall, coverCredit] = recoverySends(asset, credits);
+    TER result = tesSUCCESS;
     if (payer == brokerPseudo)
     {
-        loanRecordCollateralMove(
-            view, loan, broker, lineBefore, Number{broker->at(sfCoverAvailable)} - coverBefore);
-        // Short of both claims the set-off pays all the collateral; what the Vault's scale leaves
-        // goes to the cover while it has a claim. Only a Legacy Vault's claims, which count future
-        // interest, exceed the collateral, and its cover has no grid.
-        if (!coverRepaid && Number{loan->at(sfRecoveryCover)} > beast::kZero)
-        {
-            STAmount const remainder = loan->at(sfCollateralAmount);
-            loanAdjustCover(broker, asset, remainder);
-            loan->at(sfCollateralAmount) = STAmount{asset};
-        }
-    }
-
-    if (coverRepaid || payer == brokerPseudo)
-    {
-        // loanReturnCollateral sends only after canReturnCollateral has passed.
+        // The pseudo-account pays from the collateral it holds, the fall on its last digit.
+        auto const paid = loanLineSend(view, brokerPseudo, vaultPseudo, fall, false, j);
         // LCOV_EXCL_START
-        if (auto const ter = loanReturnCollateral(view, loan, broker, j))
-            return ter;
+        if (!paid)
+            return paid.error();
         // LCOV_EXCL_STOP
+        loanAdjustCover(broker, asset, toCover);
+        Number remaining;
+        {
+            NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
+            remaining = Number{STAmount{loan->at(sfCollateralAmount)}} - *paid - toCover;
+        }
+        // Short of both claims the set-off pays all the collateral; what the Vault's grid leaves
+        // goes to the cover while it has a claim.
+        result = loanSettleSetOffRemainder(
+            view,
+            loan,
+            broker,
+            remaining,
+            !coverRepaid && Number{loan->at(sfRecoveryCover)} > beast::kZero,
+            j);
     }
+    else
+    {
+        // LoanPay::preclaim checked the liquidator holds sfAmount, at least repay.
+        // LCOV_EXCL_START
+        if (auto const paid = loanLineSend(view, vaultPseudo, payer, fall, true, j); !paid)
+            return paid.error();
+        auto const coverPaid = loanLineSend(view, brokerPseudo, payer, coverCredit, true, j);
+        if (!coverPaid)
+            return coverPaid.error();
+        // LCOV_EXCL_STOP
+        loanAdjustCover(broker, asset, *coverPaid);
+        if (coverRepaid)
+            result = loanReturnCollateral(view, loan, broker, j);
+    }
+    // loanReturnCollateral sends only after canReturnCollateral has passed.
+    // LCOV_EXCL_START
+    if (!isTesSuccess(result))
+        return result;
+    // LCOV_EXCL_STOP
 
     associateAsset(*loan, asset);
     associateAsset(*broker, asset);

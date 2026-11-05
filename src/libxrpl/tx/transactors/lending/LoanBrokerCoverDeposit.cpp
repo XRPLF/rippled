@@ -195,31 +195,29 @@ LoanBrokerCoverDeposit::doApply()
     }
     // LCOV_EXCL_STOP
 
-    // On a line shared with collateral the deposit is what the line can take at its last digit,
-    // and the cover rises by what the line gained.
-    bool const sharedLine = loanCoverSharesCollateralLine(broker, vaultAsset);
-    STAmount lineBefore{vaultAsset};
-    if (sharedLine)
+    // Increase the LoanBroker's CoverAvailable by Amount; on a line shared with collateral by what
+    // loanLineSend moved.
+    Number credit = amount;
+    if (loanCoverSharesCollateralLine(broker, vaultAsset))
     {
-        amount = loanCoverMoveAmount(view(), broker, amount, true);
-        if (amount == beast::kZero)
+        if (loanLineMoveAmount(view(), brokerPseudoID, amount, true) <= beast::kZero)
         {
             JLOG(j_.warn()) << "LoanBrokerCoverDeposit: deposit amount: " << tx[sfAmount]
                             << " is below the last digit of the pseudo-account's line";
             return tecPRECISION_LOSS;
         }
-        lineBefore = loanCollateralLine(view(), broker, vaultAsset);
+        auto const moved = loanLineSend(view(), brokerPseudoID, accountID_, amount, true, j_);
+        if (!moved)
+            return moved.error();
+        credit = *moved;
     }
-
-    // Transfer assets from depositor to pseudo-account.
-    if (auto ter =
-            accountSend(view(), accountID_, brokerPseudoID, amount, j_, {}, WaiveTransferFee::Yes))
-        return ter;
-
-    // Increase the LoanBroker's CoverAvailable by Amount
-    Number credit = amount;
-    if (sharedLine)
-        credit = loanCoverLineGain(view(), broker, lineBefore, amount);
+    else
+    {
+        // Transfer assets from depositor to pseudo-account.
+        if (auto ter = accountSend(
+                view(), accountID_, brokerPseudoID, amount, j_, {}, WaiveTransferFee::Yes))
+            return ter;
+    }
     loanAdjustCover(broker, vaultAsset, credit);
     view().update(broker);
 

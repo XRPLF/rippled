@@ -1558,16 +1558,34 @@ private:
             move(1, 2),
             "Loan Broker collateral balance change differs from its Loans and cover");
 
-        // The line and the Loan's collateral share a last digit, so the Loan may record up to two
-        // of its units less than the line moves, one for each rounding.
+        // The deposit changes one field, which rounds once, so the Loan records less than the line
+        // moves by less than one unit of the line.
         testcase("Loan collateral invariant 1: the Loan records one unit less");
-        checkMutation(env, deposit, move(2, 1), {tesSUCCESS, tesSUCCESS}, std::nullopt);
-
-        testcase("Loan collateral invariant 1: the Loan records two units less");
         expectInvariantFailure(
             env,
             deposit,
-            move(3, 1),
+            move(2, 1),
+            "Loan Broker collateral balance change differs from its Loans and cover");
+
+        // Two changed fields, the Loan's collateral and the cover, round once each.
+        auto const manage = loanTx(ttLOAN_MANAGE, cl.lender.id(), cl, 0);
+        auto const both = [&cl, &usd, unit](int lineUnits) {
+            return [&cl, &usd, unit, lineUnits](ApplyView& view) {
+                setCollateral(view, cl, STAmount{usd.raw(), Number{1'000} + unit});
+                auto const broker = view.peek(cl.broker);
+                broker->at(sfCoverAvailable) += unit;
+                view.update(broker);
+                addUsd(view, cl, cl.pseudo, unit * lineUnits);
+            };
+        };
+        testcase("Loan collateral invariant 1: two fields record one unit less");
+        checkMutation(env, manage, both(3), {tesSUCCESS, tesSUCCESS}, std::nullopt);
+
+        testcase("Loan collateral invariant 1: two fields record two units less");
+        expectInvariantFailure(
+            env,
+            manage,
+            both(4),
             "Loan Broker collateral balance change differs from its Loans and cover");
     }
 

@@ -94,14 +94,14 @@ ValidLoanBroker::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef a
          after->isFieldPresent(sfCollateralAmount)))
     {
         uint256 const brokerID = after->at(sfLoanBrokerID);
-        collateralDeltas_[brokerID] += (isDelete ? Number{} : loanCollateral(*after)) -
-            (before ? loanCollateral(*before) : Number{});
-        std::optional<STAmount> const held = after->at(~sfCollateralAmount);
-        if (!isDelete && held && *held > beast::kZero)
+        Number const was = before ? loanCollateral(*before) : Number{};
+        Number const is = isDelete ? Number{} : loanCollateral(*after);
+        auto& change = collateralChanges_[brokerID];
+        change.delta += is - was;
+        if (is != was)
         {
-            auto const [it, inserted] = collateralExponents_.emplace(brokerID, held->exponent());
-            if (!inserted)
-                it->second = std::max(it->second, held->exponent());
+            change.falls += std::max(was - is, Number{});
+            ++change.changed;
         }
         brokers_.emplace(brokerID, BrokerInfo{});
     }
@@ -211,6 +211,32 @@ ValidLoanBroker::holdingDelta(AccountID const& account, Asset const& asset) cons
     if (negate)
         delta.delta = -delta.delta;
     return delta;
+}
+
+/* Every amount on the holding goes through loanLineSend: an outflow is rounded to the holding's
+ * last digit, so the holding lands exactly and the field it leaves falls by exactly what was sent;
+ * an inflow lands on the holding's last digit and the field records the gain rounded down. So each
+ * field a transaction changes rounds once: an inflow it records below the gain by less than one
+ * unit of its own last digit, a full return forgiving less than one unit of the holding's, a
+ * set-off's remainder rounded once into the cover or the Loan. Each unit is at most one unit of
+ * the largest balance the holding reaches. On every path inflows come before outflows, and each
+ * field falls by at least what the holding pays from it, so that balance is at most the larger of
+ * the balance before and the balance after plus the fields' falls.
+ */
+Number
+ValidLoanBroker::lineRoundingAllowance(
+    ReadView const& view,
+    AccountID const& pseudo,
+    Asset const& asset,
+    Number const& lineDelta,
+    CollateralChange const& records)
+{
+    if (asset.integral())
+        return Number{};
+    Number const after = loanLineBalance(view, pseudo, asset);
+    NumberRoundModeGuard const mg(Number::RoundingMode::Upward);
+    Number const peak = std::max(abs(after - lineDelta), abs(after) + records.falls);
+    return Number{records.changed} * Number{1, STAmount{asset, peak}.exponent()};
 }
 
 /* The liquidator's collateral and vault-asset changes, with an XRP fee it paid added back, are
@@ -474,45 +500,25 @@ ValidLoanBroker::finalize(
         // collateral in the vault asset, the cover. A deleted broker's cover is not zeroed.
         if (collateralAsset && tx.getTxnType() != ttLOAN_BROKER_DELETE)
         {
-            auto const held = holdingDelta(after->at(sfAccount), *collateralAsset);
-            auto const loans = collateralDeltas_.find(brokerID);
-            Number expected = loans == collateralDeltas_.end() ? Number{} : loans->second;
-            Number coverChange;
+            Number const lineDelta =
+                holdingDelta(after->at(sfAccount), *collateralAsset).value_or(BalanceDelta{}).delta;
+            auto const loans = collateralChanges_.find(brokerID);
+            CollateralChange records =
+                loans == collateralChanges_.end() ? CollateralChange{} : loans->second;
             if (*collateralAsset == Asset{vaultAsset} && broker.brokerAfter)
             {
-                coverChange = after->at(sfCoverAvailable) -
+                Number const coverChange = after->at(sfCoverAvailable) -
                     (before ? Number{before->at(sfCoverAvailable)} : Number{});
-                expected += coverChange;
-            }
-            // A move records exactly what the balance moved, except that a full return forgives
-            // what the line's last digit keeps, all of it when the line cannot move at all, and an
-            // inflow the line rounds past what was sent is recorded rounded down to the last digit
-            // of the cover or the Loan's collateral it lands on.
-            Number const kept = held.value_or(BalanceDelta{}).delta - expected;
-            int exponent = 0;
-            if (held)
-            {
-                exponent = held->exponent;
-            }
-            else
-            {
-                exponent = loanCollateralLine(view, after, *collateralAsset).exponent();
-            }
-            Number forgiven;
-            if (!collateralAsset->integral())
-            {
-                forgiven = Number{1, exponent};
+                records.delta += coverChange;
                 if (coverChange != beast::kZero)
                 {
-                    forgiven += Number{
-                        1, STAmount{*collateralAsset, after->at(sfCoverAvailable)}.exponent()};
-                }
-                if (auto const it = collateralExponents_.find(brokerID);
-                    it != collateralExponents_.end())
-                {
-                    forgiven += Number{1, it->second};
+                    records.falls += std::max(-coverChange, Number{});
+                    ++records.changed;
                 }
             }
+            Number const kept = lineDelta - records.delta;
+            Number const forgiven = lineRoundingAllowance(
+                view, after->at(sfAccount), *collateralAsset, lineDelta, records);
             if (kept < beast::kZero || (kept > beast::kZero && kept >= forgiven))
             {
                 JLOG(j.fatal()) << "Invariant failed: Loan Broker collateral balance change "

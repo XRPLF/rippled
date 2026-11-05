@@ -12,6 +12,7 @@
 #include <xrpl/protocol/XRPAmount.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <vector>
@@ -34,11 +35,10 @@ namespace xrpl {
  *    the change in its pseudo-account's balance of that asset is never less
  *    than the change in `sfCollateralAmount` of its Loans, plus the change in
  *    `sfCoverAvailable` when the collateral is the vault asset, and exceeds it
- *    for an IOU by less than one unit at the balance's exponent plus one unit
- *    at the exponent of each stored field that changed (`sfCoverAvailable`,
- *    and a Loan's positive `sfCollateralAmount`), and not at all for XRP and
- *    MPT; and for collateral in the vault asset, `sfCoverAvailable` is at most
- *    that balance.
+ *    for an IOU by less than one unit at the exponent of the largest balance
+ *    the transaction can reach for each of those fields that changed, and not
+ *    at all for XRP and MPT; and for collateral in the vault asset,
+ *    `sfCoverAvailable` is at most that balance.
  * 5. A `ttLOAN_PAY` with `tfLoanLiquidate` gives the liquidator at most
  *    `repay × (1 + sfLiquidationBonus) / priceHigh` of collateral, `repay`
  *    being what the liquidator paid in the vault asset.
@@ -85,12 +85,19 @@ class ValidLoanBroker
     // The change in the balance of every modified AccountRoot, RippleState and
     // MPToken, keyed by ledger entry.
     std::map<uint256, BalanceDelta> balanceDeltas_;
-    // The change in sfCollateralAmount of the modified Loans of each LoanBroker,
-    // keyed by LoanBroker.
-    std::map<uint256, Number> collateralDeltas_;
-    // The largest exponent of a positive sfCollateralAmount a modified Loan of
-    // each LoanBroker holds after the transaction, keyed by LoanBroker.
-    std::map<uint256, int> collateralExponents_;
+    // How the sfCollateralAmount of a LoanBroker's modified Loans changed.
+    struct CollateralChange
+    {
+        // The sum of the changes.
+        Number delta = Number{};
+        // The sum of the falls.
+        Number falls = Number{};
+        // The number of Loans whose sfCollateralAmount changed.
+        std::int64_t changed = 0;
+    };
+    // The collateral changes of the modified Loans of each LoanBroker, keyed by
+    // LoanBroker.
+    std::map<uint256, CollateralChange> collateralChanges_;
 
     /**
      * The change in what account holds of asset, from the entries this
@@ -101,6 +108,22 @@ class ValidLoanBroker
      */
     [[nodiscard]] std::optional<BalanceDelta>
     holdingDelta(AccountID const& account, Asset const& asset) const;
+
+    /**
+     * Invariant 4's allowance on pseudo's holding of asset: for an IOU, one
+     * unit at the exponent of the largest balance the holding reaches in the
+     * transaction for each field in records that changed; zero for XRP and MPT.
+     *
+     * @param lineDelta The holding's change.
+     * @param records The changes of the fields the holding backs.
+     */
+    [[nodiscard]] static Number
+    lineRoundingAllowance(
+        ReadView const& view,
+        AccountID const& pseudo,
+        Asset const& asset,
+        Number const& lineDelta,
+        CollateralChange const& records);
 
     /**
      * Check invariant 5 for a `ttLOAN_PAY` with `tfLoanLiquidate`; any other

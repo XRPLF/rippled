@@ -91,6 +91,56 @@ conservationBalance(ReadView const& view, AccountID const& id, Asset const& asse
         SpendableHandling::FullBalance);
 }
 
+/* A payment from a holder sends the Vault credit and the fee in one accountSendMulti. A set-off,
+ * whose payer is the LoanBroker pseudo-account, pays both from the collateral through loanLineSend,
+ * the fee to itself being only a credit to the cover. A fee into a pseudo-account line shared with
+ * collateral goes through loanLineSend, and the cover rises by what it moved.
+ */
+TER
+sendPaymentCredits(
+    ApplyView& view,
+    SLE::Ref brokerSle,
+    AccountID const& payer,
+    AccountID const& vaultPseudo,
+    STAmount const& toVault,
+    AccountID const& brokerPayee,
+    Number const& toBroker,
+    bool feeOnSharedLine,
+    beast::Journal j)
+{
+    Asset const& asset = toVault.asset();
+    AccountID const brokerPseudo = brokerSle->at(sfAccount);
+    if (payer != brokerPseudo && !feeOnSharedLine)
+    {
+        return accountSendMulti(
+            view,
+            payer,
+            asset,
+            {{vaultPseudo, toVault}, {brokerPayee, toBroker}},
+            j,
+            WaiveTransferFee::Yes);
+    }
+    if (payer == brokerPseudo)
+    {
+        if (auto const paid = loanLineSend(view, brokerPseudo, vaultPseudo, toVault, false, j);
+            !paid)
+            return paid.error();
+        if (brokerPayee == brokerPseudo || toBroker == beast::kZero)
+            return tesSUCCESS;
+        auto const fee =
+            loanLineSend(view, brokerPseudo, brokerPayee, STAmount{asset, toBroker}, false, j);
+        return fee ? TER{tesSUCCESS} : fee.error();
+    }
+    if (auto const ter =
+            accountSend(view, payer, vaultPseudo, toVault, j, {}, WaiveTransferFee::Yes))
+        return ter;
+    auto const fee = loanLineSend(view, brokerPseudo, payer, STAmount{asset, toBroker}, true, j);
+    if (!fee)
+        return fee.error();
+    loanAdjustCover(brokerSle, asset, *fee);
+    return tesSUCCESS;
+}
+
 // tecPRECISION_LOSS when the pseudo-account's line cannot move by any part of amount.
 TER
 movesCollateral(
@@ -100,7 +150,7 @@ movesCollateral(
     bool toLoan,
     beast::Journal j)
 {
-    if (loanCollateralMoveAmount(view, broker, amount, toLoan) > beast::kZero)
+    if (loanLineMoveAmount(view, broker->at(sfAccount), amount, toLoan) > beast::kZero)
         return tesSUCCESS;
     JLOG(j.warn()) << "Collateral amount is below the last digit of the pseudo-account's line.";
     return tecPRECISION_LOSS;
@@ -108,7 +158,7 @@ movesCollateral(
 
 /* Preclaim of tfLoanCollateralDeposit and tfLoanCollateralWithdraw by the
  * Borrower. Both need a LoanBroker with sfCollateralAsset, an amount in that
- * asset, a Loan that is not defaulted, and a loanCollateralMoveAmount above
+ * asset, a Loan that is not defaulted, and a loanLineMoveAmount above
  * zero. A deposit needs a Loan still being repaid and the Borrower's ability
  * to post the amount. A withdrawal needs at most sfCollateralAmount and the
  * pseudo-account's ability to return it; on a
@@ -218,8 +268,7 @@ seizesDeliverMin(
     auto const deliverMin = tx[~sfDeliverMin];
     if (!deliverMin)
         return true;
-    STAmount const sent = loanCollateralMoveAmount(view, broker, seized, false);
-    if (sent < *deliverMin)
+    if (loanLineMoveAmount(view, broker->at(sfAccount), seized, false) < Number{*deliverMin})
     {
         JLOG(j.warn()) << "Liquidation seizes less collateral than DeliverMin.";
         return false;
@@ -663,8 +712,9 @@ LoanPay::preparePayment(
 
 /* The Vault credit is the principal and interest paid rounded down at the
  * posterior AssetsAvailable grid on a FixedPrecision Vault and at the Vault
- * scale otherwise. A fee redirected into cover on a FixedPrecision Vault is
- * rounded down at the posterior CoverAvailable grid; any other fee is the
+ * scale otherwise, then for a set-off at the last digit of the LoanBroker
+ * pseudo-account's holding. A fee redirected into cover on a FixedPrecision
+ * Vault is rounded down at the posterior CoverAvailable grid; any other fee is the
  * exact feePaid. Each rounds the exact Number sum, since rounding it to 16
  * digits first could drop a tail that moves the floor of balance + sum.
  */
@@ -681,7 +731,7 @@ LoanPay::paymentCredits(
     // gcc counts cleanup branches for the conditional STAmount temporaries; they have no source
     // condition.
     // LCOV_EXCL_START
-    STAmount const toVault = fixedPrecision
+    STAmount toVault = fixedPrecision
         ? creditToPosteriorAvailableScale(
               vaultSle, totalPaidToVaultRaw, Number::RoundingMode::Downward)
         : STAmount{
@@ -693,6 +743,9 @@ LoanPay::paymentCredits(
         !asset.integral() || totalPaidToVaultRaw == Number(toVault),
         "xrpl::LoanPay::paymentCredits",
         "rounding does nothing for integral asset");
+    // A set-off pays the credit from the LoanBroker pseudo-account, which sends at its last digit.
+    if (setup.payerExponent && !asset.integral())
+        toVault = roundToScale(toVault, *setup.payerExponent, Number::RoundingMode::Downward);
     // gcc counts a cleanup branch for the conditional STAmount temporary; it has no source
     // condition.
     // LCOV_EXCL_START
@@ -853,7 +906,7 @@ LoanPay::settlePayment(
         // posterior cover scale; any sub-unit remainder is forgiven. The
         // broker can Withdraw the credited amount later or leave it for future
         // needs.
-        brokerSle->at(sfCoverAvailable) += totalPaidToBroker;
+        loanAdjustCover(brokerSle, asset, totalPaidToBroker);
     }
 
     associateAsset(*loanSle, asset);
@@ -986,26 +1039,21 @@ LoanPay::settlePayment(
         }
     }
 
-    STAmount lineBefore{asset};
-    if (feeOnSharedLine)
-        lineBefore = loanCollateralLine(view, brokerSle, asset);
     // Preclaim checked the payer holds sfAmount, and a set-off pays from the collateral the
     // pseudo-account holds; every payee holding exists or was created above.
     // LCOV_EXCL_START
-    if (auto const ter = accountSendMulti(
+    if (auto const ter = sendPaymentCredits(
             view,
+            brokerSle,
             payer,
-            asset,
-            {{vaultPseudoAccount, totalPaidToVaultRounded}, {brokerPayee, totalPaidToBroker}},
-            j,
-            WaiveTransferFee::Yes))
+            vaultPseudoAccount,
+            totalPaidToVaultRounded,
+            brokerPayee,
+            totalPaidToBroker,
+            feeOnSharedLine,
+            j))
         return ter;
     // LCOV_EXCL_STOP
-    if (feeOnSharedLine)
-    {
-        loanAdjustCover(
-            brokerSle, asset, loanCoverLineGain(view, brokerSle, lineBefore, totalPaidToBroker));
-    }
 
     // Check that funds are conserved
     auto const accountBalanceAfter = conservationBalance(view, payer, asset, j);
@@ -1198,32 +1246,36 @@ LoanPay::doApply()
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
 
     auto const brokerID = loanSle->at(sfLoanBrokerID);
-    auto const brokerSle = view.peek(keylet::loanBroker(brokerID));
-    if (!brokerSle)            // LCOV_EXCL_LINE
-        return tefBAD_LEDGER;  // LCOV_EXCL_LINE
 
     // A collateral move changes only the Loan and the two balances. A deposit
     // may cure a margin call; a withdrawal clears a cured one before it moves.
     if (tx.isFlag(tfLoanCollateralDeposit) || tx.isFlag(tfLoanCollateralWithdraw))
     {
+        auto const broker = view.read(keylet::loanBroker(brokerID));
+        if (!broker)               // LCOV_EXCL_LINE
+            return tefBAD_LEDGER;  // LCOV_EXCL_LINE
         bool const deposit = tx.isFlag(tfLoanCollateralDeposit);
-        auto const vault = view.read(keylet::vault(brokerSle->at(sfVaultID)));
+        auto const vault = view.read(keylet::vault(broker->at(sfVaultID)));
         if (!vault)                // LCOV_EXCL_LINE
             return tefBAD_LEDGER;  // LCOV_EXCL_LINE
         Asset const vaultAsset = vault->at(sfAsset);
         if (!deposit)
-            clearMarginCallIfCured(view, loanSle, brokerSle, vaultAsset);
+            clearMarginCallIfCured(view, loanSle, broker, vaultAsset);
         // Preclaim checked the Borrower can post, or the pseudo-account return, the amount.
         // LCOV_EXCL_START
         if (auto const ter =
-                loanCollateralTransfer(view, loanSle, brokerSle, accountID_, amount, deposit, j_))
+                loanCollateralTransfer(view, loanSle, broker, accountID_, amount, deposit, j_))
             return ter;
         // LCOV_EXCL_STOP
         if (deposit)
-            clearMarginCallIfCured(view, loanSle, brokerSle, vaultAsset);
+            clearMarginCallIfCured(view, loanSle, broker, vaultAsset);
         view.update(loanSle);
         return tesSUCCESS;
     }
+
+    auto const brokerSle = view.peek(keylet::loanBroker(brokerID));
+    if (!brokerSle)            // LCOV_EXCL_LINE
+        return tefBAD_LEDGER;  // LCOV_EXCL_LINE
 
     auto const vaultSle = view.peek(keylet::vault(brokerSle->at(sfVaultID)));
     if (!vaultSle)             // LCOV_EXCL_LINE
@@ -1238,11 +1290,15 @@ LoanPay::doApply()
         if (!terms)                // LCOV_EXCL_LINE
             return terms.error();  // LCOV_EXCL_LINE
         auto const credits = loanRecoveryCredits(loanSle, vaultSle, brokerSle, terms->repay);
+        // The seizure is priced from the credits, or from what the liquidator pays when the Vault
+        // pseudo-account's holding lands lower.
+        Number const paid = loanRecoveryPaid(view, vaultSle, brokerSle, credits);
         STAmount const seized = loanLiquidationSeizure(
             loanSle,
             brokerSle,
             terms->priceHigh,
-            Number{credits.toVault} + Number{credits.toVaultRest} + credits.toCover);
+            std::min(
+                paid, Number{credits.toVault} + Number{credits.toVaultRest} + credits.toCover));
         if (!seizesDeliverMin(view, brokerSle, tx, seized, j_))
             return tecPATH_PARTIAL;
         // seizeCollateral fails only where loanCollateralTransfer's send, which preclaim's

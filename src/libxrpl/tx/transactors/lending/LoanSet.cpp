@@ -86,7 +86,7 @@ checkCollateral(
 
     if (auto const ter = canPostCollateral(view, borrower, broker->at(sfAccount), *collateral, j))
         return ter;
-    if (loanCollateralMoveAmount(view, broker, *collateral, true) <= beast::kZero)
+    if (loanLineMoveAmount(view, broker->at(sfAccount), *collateral, true) <= beast::kZero)
     {
         JLOG(j.warn()) << "CollateralAmount is below the last digit of the pseudo-account's line.";
         return tecPRECISION_LOSS;

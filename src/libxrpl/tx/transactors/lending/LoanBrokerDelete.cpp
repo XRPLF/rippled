@@ -33,11 +33,12 @@ settleLineResidue(ApplyView& view, SLE::ConstRef broker, Asset const& asset, bea
 {
     if (asset.integral())
         return tesSUCCESS;
-    STAmount const residue = loanCollateralLine(view, broker, asset);
+    STAmount const residue = loanLineBalance(view, broker->at(sfAccount), asset);
     if (residue <= beast::kZero)
         return tesSUCCESS;
-    return accountSend(
-        view, broker->at(sfAccount), asset.getIssuer(), residue, j, {}, WaiveTransferFee::Yes);
+    auto const moved =
+        loanLineSend(view, broker->at(sfAccount), asset.getIssuer(), residue, false, j);
+    return moved ? TER{tesSUCCESS} : moved.error();
 }
 
 }  // namespace
