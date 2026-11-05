@@ -1496,42 +1496,74 @@ private:
     }
 
     void
-    testCollateralCoverDustAllowance()
+    testCollateralCoverOneUnitAboveBalance()
     {
+        testcase("Loan collateral: cover one unit of the line above the balance");
+
         using namespace jtx;
 
         Env env(*this, all_);
         auto const cl = createCollateralLoan(env, true);
         auto const usd = cl.usd();
-        auto const vault = env.le(cl.vault);
         auto const line = env.le(keylet::trustLine(cl.pseudo, usd.raw().get<Issue>()));
-        if (!BEAST_EXPECT(vault && line))
+        if (!BEAST_EXPECT(line))
             return;
-        int const lineExponent = line->getFieldAmount(sfBalance).exponent();
-        BEAST_EXPECT(getVaultScale(vault) > lineExponent);
-        Number const unit{1, std::max(lineExponent, getVaultScale(vault))};
+        Number const unit{1, line->getFieldAmount(sfBalance).exponent()};
 
-        // Moving 1,000 USD of collateral and excess more into cover keeps the deltas equal and
-        // puts the cover excess above the pseudo-account's USD.
-        auto const coverAbove = [&cl, &usd](Number const& excess) {
-            return [&cl, &usd, excess](ApplyView& view) {
-                setCollateral(view, cl, STAmount{usd.raw(), -excess});
-                auto const broker = view.peek(cl.broker);
-                broker->at(sfCoverAvailable) += Number{1'000} + excess;
-                view.update(broker);
-            };
-        };
-        auto const manage = loanTx(ttLOAN_MANAGE, cl.lender.id(), cl, 0);
-
-        testcase("Loan collateral: cover one unit of the vault scale above the balance");
-        checkMutation(env, manage, coverAbove(unit), {tesSUCCESS, tesSUCCESS}, std::nullopt);
-
-        testcase("Loan collateral: cover two units of the vault scale above the balance");
+        // Moving 1,000 USD of collateral and one unit more into cover keeps the deltas equal and
+        // puts the cover one unit of the line above the pseudo-account's USD.
         expectInvariantFailure(
             env,
-            manage,
-            coverAbove(unit * 2),
+            loanTx(ttLOAN_MANAGE, cl.lender.id(), cl, 0),
+            [&](ApplyView& view) {
+                setCollateral(view, cl, STAmount{usd.raw(), -unit});
+                auto const broker = view.peek(cl.broker);
+                broker->at(sfCoverAvailable) += Number{1'000} + unit;
+                view.update(broker);
+            },
             "Loan Broker cover available is greater than pseudo-account asset balance");
+    }
+
+    void
+    testCollateralLineMoveExact()
+    {
+        testcase("Loan collateral invariant 1: the Loan records what the line moves");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        auto const cl = createCollateralLoan(env, true);
+        auto const usd = cl.usd();
+        auto const line = env.le(keylet::trustLine(cl.pseudo, usd.raw().get<Issue>()));
+        if (!BEAST_EXPECT(line))
+            return;
+        Number const unit{1, line->getFieldAmount(sfBalance).exponent()};
+        auto const deposit =
+            loanTx(ttLOAN_PAY, cl.borrower.id(), cl, tfLoanCollateralDeposit, usd(1).value());
+        // The pseudo-account's line rises by lineUnits units and the Loan records loanUnits more.
+        auto const move = [&cl, &usd, unit](int lineUnits, int loanUnits) {
+            return [&cl, &usd, unit, lineUnits, loanUnits](ApplyView& view) {
+                setCollateral(view, cl, STAmount{usd.raw(), Number{1'000} + unit * loanUnits});
+                addUsd(view, cl, cl.pseudo, unit * lineUnits);
+            };
+        };
+
+        testcase("Loan collateral invariant 1: the Loan records the line's move");
+        checkMutation(env, deposit, move(1, 1), {tesSUCCESS, tesSUCCESS}, std::nullopt);
+
+        testcase("Loan collateral invariant 1: the Loan records more than the line moves");
+        expectInvariantFailure(
+            env,
+            deposit,
+            move(1, 2),
+            "Loan Broker collateral balance change differs from its Loans and cover");
+
+        testcase("Loan collateral invariant 1: the Loan records a whole unit less");
+        expectInvariantFailure(
+            env,
+            deposit,
+            move(2, 1),
+            "Loan Broker collateral balance change differs from its Loans and cover");
     }
 
     void
@@ -2504,7 +2536,8 @@ public:
         testCollateralBalanceInvariant();
         testCollateralBalanceInvariantVaultAsset();
         testCollateralCoverAboveBalanceInvariant();
-        testCollateralCoverDustAllowance();
+        testCollateralCoverOneUnitAboveBalance();
+        testCollateralLineMoveExact();
         testCollateralDefaultClaimsInvariant();
         testCollateralClaimIncreaseInvariant();
         testCollateralCoverClaimOrderInvariant();

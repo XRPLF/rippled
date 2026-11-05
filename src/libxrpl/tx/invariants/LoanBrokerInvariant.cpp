@@ -475,9 +475,12 @@ ValidLoanBroker::finalize(
                 expected += after->at(sfCoverAvailable) -
                     (before ? Number{before->at(sfCoverAvailable)} : Number{});
             }
-            Number const tolerance =
+            // A move records exactly what the balance moved, except that a deposit rounds what it
+            // records down and a full return forgives what the line's last digit keeps.
+            Number const kept = held.value_or(BalanceDelta{}).delta - expected;
+            Number const forgiven =
                 held && !collateralAsset->integral() ? Number{1, held->exponent} : Number{};
-            if (abs(held.value_or(BalanceDelta{}).delta - expected) > tolerance)
+            if (kept < beast::kZero || (kept > beast::kZero && kept >= forgiven))
             {
                 JLOG(j.fatal()) << "Invariant failed: Loan Broker collateral balance change "
                                    "differs from its Loans and cover";
@@ -497,16 +500,10 @@ ValidLoanBroker::finalize(
 
         if (view.rules().enabled(fixCleanup3_1_3) || holdsVaultAssetCollateral)
         {
-            // An IOU line shared by the cover and the collateral rounds each move to 16 digits, so
-            // the cover may exceed it by the dust LoanBrokerDelete settles: up to one unit at the
-            // vault scale, the precision below which DebtTotal is dust, or at the line's exponent.
-            Number const allowance = holdsVaultAssetCollateral && !Asset{vaultAsset}.integral()
-                ? Number{1, std::max(pseudoBalance.exponent(), getVaultScale(vault))}
-                : Number{};
             // Don't check the balance when LoanBroker is deleted,
             // sfCoverAvailable is not zeroed
             if (tx.getTxnType() != ttLOAN_BROKER_DELETE &&
-                Number{after->at(sfCoverAvailable)} > Number{pseudoBalance} + allowance)
+                after->at(sfCoverAvailable) > pseudoBalance)
             {
                 JLOG(j.fatal()) << "Invariant failed: Loan Broker cover available is greater "
                                    "than pseudo-account asset balance";

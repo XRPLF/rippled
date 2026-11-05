@@ -31,12 +31,12 @@ namespace xrpl {
  *    vault's `AssetsTotal` scale, as `LoanBrokerDelete::preclaim` requires.
  * 3. At most one `ltLOAN_BROKER` may be deleted in a single transaction.
  * 4. For a LoanBroker with `sfCollateralAsset`, outside `ttLOAN_BROKER_DELETE`:
- *    the change in its pseudo-account's balance of that asset equals the
- *    change in `sfCollateralAmount` of its Loans, plus the change in
- *    `sfCoverAvailable` when the collateral is the vault asset; and for
- *    collateral in the vault asset, `sfCoverAvailable` is at most that balance,
- *    plus for an IOU one unit at the coarser of the vault scale and the
- *    balance's exponent, the rounding dust `ttLOAN_BROKER_DELETE` settles.
+ *    the change in its pseudo-account's balance of that asset is never less
+ *    than the change in `sfCollateralAmount` of its Loans, plus the change in
+ *    `sfCoverAvailable` when the collateral is the vault asset, and exceeds it
+ *    by less than one unit at the balance's exponent for an IOU and not at all
+ *    for XRP and MPT; and for collateral in the vault asset,
+ *    `sfCoverAvailable` is at most that balance.
  * 5. A `ttLOAN_PAY` with `tfLoanLiquidate` gives the liquidator at most
  *    `repay × (1 + sfLiquidationBonus) / priceHigh` of collateral, `repay`
  *    being what the liquidator paid in the vault asset.

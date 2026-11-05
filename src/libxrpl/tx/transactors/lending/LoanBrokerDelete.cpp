@@ -26,9 +26,9 @@ namespace xrpl {
 
 namespace {
 
-/* Brings the account's line for an IOU asset to exactly zero by sending its balance to the issuer,
- * or the amount it owes from the issuer. A send between the issuer and a holder with a line only
- * changes that line's balance. XRP and MPT amounts are integral and leave no residue.
+/* Brings the account's line for an IOU asset to exactly zero by sending its balance to the issuer.
+ * A send from a holder to the issuer only changes that line's balance. XRP and MPT amounts are
+ * integral and leave no residue.
  */
 TER
 settleLineResidue(ApplyView& view, AccountID const& account, Asset const& asset, beast::Journal j)
@@ -42,13 +42,10 @@ settleLineResidue(ApplyView& view, AccountID const& account, Asset const& asset,
     STAmount balance = line->getFieldAmount(sfBalance);
     if (account > issue.account)
         balance.negate();
-    if (balance == beast::kZero)
+    if (balance <= beast::kZero)
         return tesSUCCESS;
-    bool const held = balance > beast::kZero;
-    AccountID const& sender = held ? account : issue.account;
-    AccountID const& receiver = held ? issue.account : account;
     STAmount const residue{issue, balance.mantissa(), balance.exponent()};
-    return accountSend(view, sender, receiver, residue, j, {}, WaiveTransferFee::Yes);
+    return accountSend(view, account, issue.account, residue, j, {}, WaiveTransferFee::Yes);
 }
 
 }  // namespace
@@ -240,10 +237,9 @@ LoanBrokerDelete::doApply()
             return ter;
     }
 
-    // With no Loan left, a collateral broker's IOU lines are off by the residue of 16-digit
-    // trust-line rounding of its collateral moves, of either sign, which for collateral in the
-    // vault asset the cover payout leaves on the vault asset's line. Each is settled with the
-    // issuer to exactly zero.
+    // With no Loan left, a collateral broker's IOU lines hold the dust its collateral moves left
+    // in the line's favour, which for collateral in the vault asset the cover payout leaves on the
+    // vault asset's line. Each is redeemed to the issuer, leaving exactly zero.
     auto const collateralAsset = broker->at(~sfCollateralAsset);
     if (collateralAsset)
     {
