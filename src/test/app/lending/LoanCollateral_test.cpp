@@ -1053,12 +1053,12 @@ private:
         CollateralTerms sameAsset = valid;
         sameAsset.collateralAsset = Asset{fx.usd().raw()};
         sameAsset.liquidationBonus = 0;
-        expect("same-asset collateral with oracles", sameAsset, temMALFORMED);
+        expect("same-asset collateral with oracles", sameAsset, tecNO_PERMISSION);
 
         CollateralTerms noOracles = valid;
         noOracles.oracles->clear();
         noOracles.priceMaxAge.reset();
-        expect("different asset without oracles", noOracles, temMALFORMED);
+        expect("different asset without oracles", noOracles, tecNO_PERMISSION);
 
         CollateralTerms six = valid;
         for (std::uint32_t documentID = 10; documentID < 13; ++documentID)
@@ -1163,7 +1163,7 @@ private:
             "oracle-priced collateral on an MPT vault",
             plainVault.vaultID,
             {.collateralAsset = Asset{xrpIssue()}, .oracles = oracles, .priceMaxAge = 300},
-            temMALFORMED);
+            tecNO_PERMISSION);
 
         expect(
             "same-asset MPT with lsfMPTCanClawback",
@@ -1175,7 +1175,7 @@ private:
             "same-asset with LiquidationBonus",
             vaultID,
             {.collateralAsset = Asset{fx.usd().raw()}, .liquidationBonus = 1},
-            temMALFORMED);
+            tecNO_PERMISSION);
 
         expect(
             "same-asset MPT",
@@ -1452,7 +1452,7 @@ private:
 
         testcase("LoanSet unsecured: CollateralAmount");
         submitCollateralLoan(
-            env, fx, brokerKeylet, fx.usd()(500).value(), XRP(1'000).value(), temMALFORMED);
+            env, fx, brokerKeylet, fx.usd()(500).value(), XRP(1'000).value(), tecNO_PERMISSION);
 
         testcase("LoanSet unsecured: no CollateralAmount");
         auto const loan =
@@ -1479,7 +1479,8 @@ private:
             {.collateralAsset = Asset{xrpIssue()}, .oracles = oracles, .priceMaxAge = 300});
 
         testcase("LoanSet missing collateral: no CollateralAmount");
-        submitCollateralLoan(env, fx, broker, fx.usd()(500).value(), std::nullopt, temMALFORMED);
+        submitCollateralLoan(
+            env, fx, broker, fx.usd()(500).value(), std::nullopt, tecINSUFFICIENT_COLLATERAL);
 
         testcase("LoanSet missing collateral: CollateralAmount 0");
         submitCollateralLoan(env, fx, broker, fx.usd()(500).value(), XRP(0).value(), temBAD_AMOUNT);

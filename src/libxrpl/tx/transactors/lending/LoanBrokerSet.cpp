@@ -220,7 +220,7 @@ checkCollateralSources(
         if (hasOracles || tx[~sfLiquidationBonus].value_or(0) != 0)
         {
             JLOG(j.warn()) << "Collateral in the vault asset takes no oracles and no bonus.";
-            return temMALFORMED;
+            return tecNO_PERMISSION;
         }
     }
     else
@@ -228,7 +228,7 @@ checkCollateralSources(
         if (!hasOracles || !vaultAsset.holds<Issue>())
         {
             JLOG(j.warn()) << "Collateral in another asset needs oracles and an XRP or IOU vault.";
-            return temMALFORMED;
+            return tecNO_PERMISSION;
         }
         if (auto const ter = canAddHolding(view, *collateralAsset))
             return ter;

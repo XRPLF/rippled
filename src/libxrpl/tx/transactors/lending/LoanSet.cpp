@@ -55,8 +55,9 @@ static_assert(kMinInvestmentPeriod >= LoanSet::kMinPaymentInterval + kLoanRedemp
 namespace {
 
 /* Checks sfCollateralAmount against the LoanBroker's terms and the Borrower's
- * ability to post it. A broker with sfCollateralAsset requires the field and
- * one without refuses it; the amount must be in sfCollateralAsset, and the
+ * ability to post it. A broker with sfCollateralAsset requires the field
+ * (tecINSUFFICIENT_COLLATERAL) and one without refuses it (tecNO_PERMISSION);
+ * the amount must be in sfCollateralAsset, and the
  * Borrower must be able to send that much of it, unfrozen and authorized, to
  * the broker pseudo-account, whose line must be able to take some of it.
  */
@@ -70,14 +71,18 @@ checkCollateral(
 {
     auto const collateralAsset = broker->at(~sfCollateralAsset);
     auto const collateral = tx[~sfCollateralAmount];
-    if (collateralAsset.has_value() != collateral.has_value())
+    if (!collateralAsset)
     {
-        JLOG(j.warn()) << "CollateralAmount is required exactly when the LoanBroker has a "
-                          "CollateralAsset.";
-        return temMALFORMED;
+        if (!collateral)
+            return tesSUCCESS;
+        JLOG(j.warn()) << "LoanBroker takes no collateral.";
+        return tecNO_PERMISSION;
     }
     if (!collateral)
-        return tesSUCCESS;
+    {
+        JLOG(j.warn()) << "LoanBroker requires CollateralAmount.";
+        return tecINSUFFICIENT_COLLATERAL;
+    }
     if (collateral->asset() != *collateralAsset)
     {
         JLOG(j.warn()) << "CollateralAmount is not in the LoanBroker's CollateralAsset.";
