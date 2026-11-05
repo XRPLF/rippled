@@ -483,14 +483,15 @@ private:
         BEAST_EXPECT(loan && loan->isFlag(lsfLoanDefault));
     }
 
-    // Moves Oracles 1 to 3 of the oracle owner to quote base/USD at price × 10^-scale.
+    // Moves Oracles 1 to 3 of the oracle owner to quote base/quote at price × 10^-scale.
     static void
     setOraclePrice(
         jtx::Env& env,
         CollateralFixture const& fx,
         std::string const& base,
         std::uint32_t price,
-        std::uint8_t scale = 1)
+        std::uint8_t scale = 1,
+        std::string const& quote = "USD")
     {
         using namespace jtx::oracle;
 
@@ -500,7 +501,7 @@ private:
         for (std::uint32_t documentID = 1; documentID <= 3; ++documentID)
         {
             Oracle oracle(env, {.owner = fx.oracleOwner.id(), .documentID = documentID}, false);
-            oracle.set(UpdateArg{.series = {{base, "USD", price, scale}}, .fee = baseFee});
+            oracle.set(UpdateArg{.series = {{base, quote, price, scale}}, .fee = baseFee});
         }
         env.close();
     }
@@ -4607,6 +4608,42 @@ private:
     }
 
     void
+    testRecoveryXrpVault()
+    {
+        testcase("LoanPay recovery: an XRP vault's integral credits");
+
+        using namespace jtx;
+
+        // EUR collateral priced at 2 XRP on an XRP vault; the recovery repays both claims in drops,
+        // which the Vault and the cover store exactly.
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const vaultID = createCollateralVault(env, fx, CollateralFixture::xrp()).vaultID;
+        CollateralTerms terms = coveredTerms();
+        terms.collateralAsset = Asset{fx.eur().raw()};
+        terms.oracles = createOracles(env, fx.oracleOwner, "EUR", "XRP", {20, 20, 20});
+        terms.priceMaxAge = 300;
+        auto const broker = submitCollateralBroker(env, fx.lender, vaultID, terms);
+        env(loan_broker::coverDeposit(fx.lender, broker.key, XRP(100)));
+        env.close();
+        auto const loan =
+            submitCollateralLoan(env, fx, broker, Number{500'000'000}, fx.eur()(1'000).value());
+        defaultSecuredLoan(env, fx, loan);
+        setOraclePrice(env, fx, "EUR", 20, 1, "XRP");
+        auto const before = env.le(loan);
+        if (!BEAST_EXPECT(before))
+            return;
+        Number const claims = loanRecoveryClaims(before);
+        BEAST_EXPECT(claims > beast::kZero);
+
+        liquidate(env, fx.liquidator, loan, XRP(480).value());
+
+        auto const after = env.le(loan);
+        if (BEAST_EXPECT(after))
+            BEAST_EXPECT(loanRecoveryClaims(after) == claims - Number{480'000'000});
+    }
+
+    void
     testCollateralDustDriftAttack()
     {
         using namespace jtx;
@@ -5989,6 +6026,7 @@ public:
         testLoanBrokerDeleteCollateralDust();
         testSameAssetIouCollateralDust();
         testCollateralDustDriftAttack();
+        testRecoveryXrpVault();
         testCoverDepositCrossesPowerOfTen();
         testRecoveryVaultAvailableCrossesLegacy();
         testRecoveryVaultCreditTwoSendsLegacy();
