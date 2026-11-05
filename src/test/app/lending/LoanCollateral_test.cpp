@@ -4093,6 +4093,75 @@ private:
     }
 
     void
+    testCoverDepositSeventeenthDigit()
+    {
+        using namespace jtx;
+
+        // The cover's sum with a deposit needs a 17th digit; the cover rounds it down, never above
+        // what the shared line gained.
+        auto const run =
+            [this](Number const& cover, STAmount const& collateral, STAmount const& deposit) {
+                Env env(*this, all_);
+                CollateralFixture const fx;
+                // A loan-to-value of up to 90 % lets 700 USD of collateral secure the 500 USD loan.
+                auto const sl = createSecuredLoan(
+                    env,
+                    fx,
+                    collateral,
+                    20,
+                    {.ltvInitial = 90'000,
+                     .ltvMaintenance = 95'000,
+                     .ltvLiquidation = 99'000,
+                     .coverDeposit = cover});
+                auto const [coverBefore, lineBefore] = coverAndLine(env, fx, sl);
+                env(loan_broker::coverDeposit(fx.lender, sl.broker.key, deposit));
+                env.close();
+                auto const [coverAfter, lineAfter] = coverAndLine(env, fx, sl);
+                BEAST_EXPECT(coverAfter > coverBefore);
+                BEAST_EXPECT(coverAfter - coverBefore <= lineAfter - lineBefore);
+                BEAST_EXPECT(lineHoldsRecords(env, fx, sl, {sl.loan}));
+            };
+
+        auto const usd = CollateralFixture{}.usd();
+        testcase("LoanBrokerCoverDeposit: 1.4e-11 USD onto 999.9999999999996 USD of cover");
+        run(Number{9'999'999'999'999'996, -13},
+            usd(81'000).value(),
+            STAmount{usd.raw(), Number{14, -12}});
+        testcase("LoanBrokerCoverDeposit: 90,000 USD onto 300.000000000001 USD of cover");
+        run(Number{3'000'000'000'000'010, -13},
+            STAmount{usd.raw(), Number{7'000'000'000'000'030, -13}},
+            usd(90'000).value());
+    }
+
+    void
+    testDefaultSetOffFeeToCover()
+    {
+        testcase("LoanManage default: a set-off's fee to cover sharing a line with collateral");
+
+        using namespace jtx;
+
+        // With the broker owner deep frozen, the late payment's 10 USD fee that the full set-off
+        // pays from the collateral goes to the cover on the same line.
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl =
+            createSecuredLoan(env, fx, usd(1'000).value(), 20, {}, {.latePaymentFee = Number{10}});
+        closePastGrace(env, sl.loan);
+        env(trust(fx.gw, usd(0), fx.lender, tfSetFreeze | tfSetDeepFreeze));
+        env.close();
+        auto const [cover, line] = coverAndLine(env, fx, sl);
+        submitDefault(env, fx, sl.loan);
+        if (auto const loan = env.le(sl.loan); BEAST_EXPECT(loan))
+        {
+            BEAST_EXPECT(!loan->isFlag(lsfLoanDefault));
+            BEAST_EXPECT(loan->at(sfPaymentRemaining) == 0);
+        }
+        BEAST_EXPECT(coverAndLine(env, fx, sl).first == cover + Number{10});
+        BEAST_EXPECT(lineHoldsRecords(env, fx, sl, {sl.loan}));
+    }
+
+    void
     testCollateralDustDriftAttack()
     {
         using namespace jtx;
@@ -5479,6 +5548,8 @@ public:
         testCoverWithdrawSharedLineDigit();
         testFeeToCoverSharedLine();
         testDefaultDrawdownSharedLine();
+        testCoverDepositSeventeenthDigit();
+        testDefaultSetOffFeeToCover();
         testLoanSetCollateralBelowLineDigit();
         testMarginCallCollateralUsedUp();
         testDefaultClosesMarginCall();
