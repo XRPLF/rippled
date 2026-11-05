@@ -476,10 +476,19 @@ ValidLoanBroker::finalize(
                     (before ? Number{before->at(sfCoverAvailable)} : Number{});
             }
             // A move records exactly what the balance moved, except that a deposit rounds what it
-            // records down and a full return forgives what the line's last digit keeps.
+            // records down and a full return forgives what the line's last digit keeps, which is
+            // all of it when the line cannot move at all.
             Number const kept = held.value_or(BalanceDelta{}).delta - expected;
-            Number const forgiven =
-                held && !collateralAsset->integral() ? Number{1, held->exponent} : Number{};
+            int exponent = 0;
+            if (held)
+            {
+                exponent = held->exponent;
+            }
+            else
+            {
+                exponent = loanCollateralLine(view, after, *collateralAsset).exponent();
+            }
+            Number const forgiven = collateralAsset->integral() ? Number{} : Number{1, exponent};
             if (kept < beast::kZero || (kept > beast::kZero && kept >= forgiven))
             {
                 JLOG(j.fatal()) << "Invariant failed: Loan Broker collateral balance change "
