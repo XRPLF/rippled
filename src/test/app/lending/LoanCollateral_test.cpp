@@ -4285,6 +4285,105 @@ private:
     }
 
     void
+    testRecoveryCoverClaimCrossesMagnitude()
+    {
+        using namespace jtx;
+
+        // 59 USD of cover less the 50 USD drawdown leaves 9 USD; a deposit of 10^-15 USD gives it a
+        // 16th digit. A recovery repaying the 450 USD vault claim and 1 or 1.5 USD of the 50 USD
+        // cover claim carries the cover past 10, where that digit no longer fits: the claim falls
+        // exactly, and the cover by that rounded down to its 16 digits.
+        auto const run =
+            [this](Number const& repay, Number const& claimAfter, Number const& coverAfter) {
+                Env env(*this, all_);
+                CollateralFixture const fx;
+                auto const usd = fx.usd();
+                CollateralTerms terms = coveredTerms();
+                terms.coverDeposit = Number{59};
+                auto const sl = createSecuredLoan(env, fx, XRP(1'000).value(), 20, terms);
+                defaultSecuredLoan(env, fx, sl.loan);
+                env(loan_broker::coverDeposit(
+                    fx.lender, sl.broker.key, STAmount{usd.raw(), Number{1, -15}}));
+                env.close();
+                setOraclePrice(env, fx, "XRP", 20);
+                auto const before = recoveryState(env, fx, sl);
+                BEAST_EXPECT((before.coverAvailable == Number{9'000'000'000'000'001, -15}));
+                BEAST_EXPECT(before.recoveryVault == Number{450});
+                BEAST_EXPECT(before.recoveryCover == Number{50});
+
+                liquidate(env, fx.liquidator, sl.loan, STAmount{usd.raw(), repay});
+
+                auto const after = recoveryState(env, fx, sl);
+                BEAST_EXPECT(after.recoveryVault == beast::kZero);
+                BEAST_EXPECT(after.recoveryCover == claimAfter);
+                BEAST_EXPECT(after.coverAvailable == coverAfter);
+                BEAST_EXPECT(
+                    env.balance(sl.pseudo, usd).value() == STAmount(usd.raw(), coverAfter));
+            };
+
+        testcase("LoanPay recovery: a Legacy cover credit carrying the cover to 10");
+        run(Number{451}, Number{49}, Number{10});
+        testcase("LoanPay recovery: a Legacy cover credit carrying the cover past 10");
+        run(Number{4'515, -1}, Number{485, -1}, Number{105, -1});
+    }
+
+    void
+    testRecoveryVaultClaimFineDigitLegacy()
+    {
+        testcase(
+            "LoanPay recovery: a Legacy vault claim with a fine digit falls past its magnitude");
+
+        using namespace jtx;
+
+        // A second loan of 400.000000003 USD defaults with a 90.000000001 USD drawdown, leaving a
+        // 310.000000002 USD vault claim; a recovery of 300 USD takes it to 10.000000002 USD.
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(env, fx, XRP(1'000).value(), 20, coveredTerms());
+        auto const fine = submitCollateralLoan(
+            env, fx, sl.broker, Number{400'000'000'003, -9}, XRP(1'000).value());
+        defaultSecuredLoan(env, fx, fine);
+        setOraclePrice(env, fx, "XRP", 20);
+        SecuredLoan const fineLoan{.broker = sl.broker, .loan = fine, .pseudo = sl.pseudo};
+        auto const before = recoveryState(env, fx, fineLoan);
+        BEAST_EXPECT((before.recoveryVault == Number{310'000'000'002, -9}));
+
+        liquidate(env, fx.liquidator, fine, usd(300).value());
+
+        auto const after = recoveryState(env, fx, fineLoan);
+        BEAST_EXPECT((after.recoveryVault == Number{10'000'000'002, -9}));
+        BEAST_EXPECT(
+            after.assetsAvailable - before.assetsAvailable ==
+            before.recoveryVault - after.recoveryVault);
+    }
+
+    void
+    testRecoveryBothClaimsFixedPrecisionExact()
+    {
+        testcase("LoanPay recovery: a FixedPrecision credit to the cover equals its claim's fall");
+
+        using namespace jtx;
+
+        Env env(*this, all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_2);
+        CollateralFixture const fx;
+        auto const usd = fx.usd();
+        auto const sl = createSecuredLoan(env, fx, XRP(1'000).value(), 20, coveredTerms());
+        defaultSecuredLoan(env, fx, sl.loan);
+        setOraclePrice(env, fx, "XRP", 20);
+        auto const before = recoveryState(env, fx, sl);
+
+        liquidate(env, fx.liquidator, sl.loan, STAmount{usd.raw(), Number{480'123'456, -6}});
+
+        auto const after = recoveryState(env, fx, sl);
+        BEAST_EXPECT(after.recoveryVault == beast::kZero);
+        BEAST_EXPECT(after.recoveryCover > beast::kZero);
+        BEAST_EXPECT(
+            after.coverAvailable - before.coverAvailable ==
+            before.recoveryCover - after.recoveryCover);
+    }
+
+    void
     testCollateralDustDriftAttack()
     {
         using namespace jtx;
@@ -5667,6 +5766,9 @@ public:
         testLoanBrokerDeleteCollateralDust();
         testSameAssetIouCollateralDust();
         testCollateralDustDriftAttack();
+        testRecoveryCoverClaimCrossesMagnitude();
+        testRecoveryVaultClaimFineDigitLegacy();
+        testRecoveryBothClaimsFixedPrecisionExact();
         testRecoveryCoverRoundsLegacy();
         testCoverDepositWholeLiquidXrp();
         testReturnBelowLineDigit();

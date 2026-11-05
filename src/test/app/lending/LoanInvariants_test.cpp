@@ -2389,6 +2389,46 @@ private:
                 view.update(vault);
             },
             "recovery credit differs from the fall in its claim");
+
+        // The cover's claim falls by 1 USD and the cover rises by creditUnits units of its last
+        // digit less, or more when negative.
+        auto const unit = [&] {
+            auto const broker = env.le(cl.broker);
+            STAmount const cover{
+                cl.usd().raw(), broker ? Number{broker->at(sfCoverAvailable)} + 1 : Number{}};
+            return Number{1, cover.exponent()};
+        }();
+        auto const coverShort = [&, vaultClaim = vaultClaim](int units) {
+            return [&, vaultClaim, units](ApplyView& view) {
+                auto const loan = view.peek(cl.loan);
+                loan->at(sfRecoveryVault) = Number{};
+                loan->at(sfRecoveryCover) -= Number{1};
+                view.update(loan);
+                auto const vault = view.peek(cl.vault);
+                vault->at(sfAssetsAvailable) += vaultClaim;
+                vault->at(sfAssetsTotal) += vaultClaim;
+                view.update(vault);
+                addUsd(view, cl, vault->at(sfAccount), vaultClaim);
+                auto const broker = view.peek(cl.broker);
+                broker->at(sfCoverAvailable) += Number{1} - unit * units;
+                view.update(broker);
+                addUsd(view, cl, cl.pseudo, Number{1} - unit * units);
+            };
+        };
+        auto const liquidation =
+            loanTx(ttLOAN_PAY, cl.liquidator.id(), cl, tfLoanLiquidate, cl.usd()(1'000).value());
+
+        testcase("Loan collateral invariant 9: the cover rises one unit less than its claim falls");
+        checkMutation(env, liquidation, coverShort(1), {tesSUCCESS, tesSUCCESS}, std::nullopt);
+
+        testcase(
+            "Loan collateral invariant 9: the cover rises two units less than its claim falls");
+        expectInvariantFailure(
+            env, liquidation, coverShort(2), "recovery credit differs from the fall in its claim");
+
+        testcase("Loan collateral invariant 9: the cover rises more than its claim falls");
+        expectInvariantFailure(
+            env, liquidation, coverShort(-1), "recovery credit differs from the fall in its claim");
     }
 
     void
