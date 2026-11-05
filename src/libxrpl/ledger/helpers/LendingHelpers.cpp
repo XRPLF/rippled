@@ -2805,8 +2805,8 @@ loanCoverLineGain(
 }
 
 /* Rounding the sum down to the asset's 16 digits, which associateAsset would otherwise round to
- * nearest, keeps a cover sharing its line with collateral from moving by more than the line: an
- * inflow never exceeds the line's gain, and an outflow takes at least its loss.
+ * nearest, keeps a cover inflow on a line shared with collateral from exceeding the line's gain.
+ * An outflow is already rounded to the line's last digit, so its sum is exact.
  */
 void
 loanAdjustCover(SLE::Ref broker, Asset const& vaultAsset, Number const& delta)
