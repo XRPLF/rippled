@@ -202,7 +202,8 @@ public:
      * How to handle a validation from an untrusted validator, set by
      * `[relay_validations]`. 1 ("all") processes it. It relays it when
      * `Validations::add` stores it as current. It also relays it when `add`
-     * finds it `Conflicting` or `Multiple` and its signer is listed.
+     * finds it `Conflicting` or `Multiple` and its signer is listed, and when
+     * its signer is not listed, so it is not stored.
      * 0 ("trusted") processes it without relaying it. -1 ("drop_untrusted")
      * drops it unprocessed.
      *

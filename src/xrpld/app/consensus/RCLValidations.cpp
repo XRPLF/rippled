@@ -149,7 +149,7 @@ RCLValidationsAdaptor::acquire(LedgerHash const& hash)
     return RCLValidatedLedger(ledger, j_);
 }
 
-ValStatus
+std::optional<ValStatus>
 handleNewValidation(
     Application& app,
     std::shared_ptr<STValidation> const& val,
@@ -171,10 +171,13 @@ handleNewValidation(
     if (!masterKey)
         masterKey = app.getValidators().getListedKey(signingKey);
 
+    // masterKey is set only if the validator is trusted or listed.
+    if (!masterKey)
+        return std::nullopt;
+
     auto& validations = app.getValidations();
 
-    // masterKey is seated only if validator is trusted or listed
-    auto const outcome = validations.add(calcNodeID(masterKey.value_or(signingKey)), val);
+    auto const outcome = validations.add(calcNodeID(*masterKey), val);
 
     if (outcome == ValStatus::Current)
     {

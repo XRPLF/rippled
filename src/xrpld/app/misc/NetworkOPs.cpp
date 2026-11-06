@@ -742,23 +742,26 @@ private:
      * Decides whether to relay a validation that recvValidation has handled.
      *
      * A trusted validation is always relayed. Under `[relay_validations]`
-     * "all", an untrusted one is relayed when the outcome is `Current`, or
-     * when it is `Conflicting` or `Multiple` and its signer is listed. Any
-     * other validation gets false.
+     * "all", an untrusted one is relayed when the outcome is `Current`, when
+     * it is `Conflicting` or `Multiple` and its signer is listed, or when its
+     * signer is not listed, so it was not added. Any other validation gets
+     * false.
      *
      * `PeerImp::checkValidation`, which calls recvValidation, relays a
      * validation from a cluster peer regardless of this result, even when
-     * `outcome` is unseated.
+     * handling it threw.
      *
      * @param val The validation, with its trust status as handleNewValidation
      *        left it
+     * @param handled false if handling the validation threw
      * @param outcome What adding it to this node's validations returned, or
-     *        unseated if handling it threw
+     *        unset if its signer is neither trusted nor listed
      *
      * @return true to relay the validation to peers
      */
     [[nodiscard]] bool
-    shouldRelayValidation(STValidation const& val, std::optional<ValStatus> outcome) const;
+    shouldRelayValidation(STValidation const& val, bool handled, std::optional<ValStatus> outcome)
+        const;
 
     void
     setTimer(
@@ -2827,6 +2830,7 @@ NetworkOPsImp::recvValidation(std::shared_ptr<STValidation> const& val, std::str
 
     std::unique_lock lock(validationsMutex_);
     BypassAccept bypassAccept = BypassAccept::No;
+    bool handled = false;
     std::optional<ValStatus> outcome;
     try
     {
@@ -2841,6 +2845,7 @@ NetworkOPsImp::recvValidation(std::shared_ptr<STValidation> const& val, std::str
         ScopeUnlock const unlock(lock);
         outcome =
             handleNewValidation(registry_.get().getApp(), val, source, bypassAccept, journal_);
+        handled = true;
     }
     catch (std::exception const& ex)
     {
@@ -2875,12 +2880,14 @@ NetworkOPsImp::recvValidation(std::shared_ptr<STValidation> const& val, std::str
         return ss.str();
     }();
 
-    return shouldRelayValidation(*val, outcome);
+    return shouldRelayValidation(*val, handled, outcome);
 }
 
 bool
-NetworkOPsImp::shouldRelayValidation(STValidation const& val, std::optional<ValStatus> outcome)
-    const
+NetworkOPsImp::shouldRelayValidation(
+    STValidation const& val,
+    bool handled,
+    std::optional<ValStatus> outcome) const
 {
     // The values of Config::relayUntrustedValidations
     enum class RelayUntrustedValidations : int { DropUntrusted = -1, Trusted = 0, All = 1 };
@@ -2889,8 +2896,13 @@ NetworkOPsImp::shouldRelayValidation(STValidation const& val, std::optional<ValS
         return true;
 
     if (registry_.get().getApp().config().relayUntrustedValidations !=
-        std::to_underlying(RelayUntrustedValidations::All))
+            std::to_underlying(RelayUntrustedValidations::All) ||
+        !handled)
         return false;
+
+    // Its signer is neither trusted nor listed, so it was not added
+    if (!outcome)
+        return true;
 
     if (outcome == ValStatus::Current)
         return true;

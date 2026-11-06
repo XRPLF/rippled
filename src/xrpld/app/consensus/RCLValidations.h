@@ -273,6 +273,8 @@ using RCLValidations = Validations<RCLValidationsAdaptor>;
  * Also sets the trust status of a validation based on the validating node's
  * public key and this node's current UNL.
  *
+ * A validation whose signer is neither trusted nor listed is not added.
+ *
  * @param app Application object containing validations and ledgerMaster
  * @param val The validation to add
  * @param source Where the validation came from. Unused.
@@ -281,9 +283,10 @@ using RCLValidations = Validations<RCLValidationsAdaptor>;
  * @param journal Journal for the trace message logged when bypassAccept is
  *        Yes
  *
- * @return The outcome of adding the validation to this node's validations
+ * @return The outcome of adding the validation to this node's validations,
+ *         or unset when its signer is neither trusted nor listed
  */
-ValStatus
+std::optional<ValStatus>
 handleNewValidation(
     Application& app,
     std::shared_ptr<STValidation> const& val,
