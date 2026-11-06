@@ -12,7 +12,9 @@
 #include <xrpld/overlay/detail/ProtocolVersion.h>
 #include <xrpld/overlay/detail/Tuning.h>
 
+#include <xrpl/basics/DecayingSample.h>
 #include <xrpl/basics/Log.h>
+#include <xrpl/basics/Mutex.hpp>
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/UptimeClock.h>
@@ -34,6 +36,7 @@
 #include <xrpl/resource/Charge.h>
 #include <xrpl/resource/Consumer.h>
 #include <xrpl/resource/Fees.h>
+#include <xrpl/resource/Tuning.h>
 #include <xrpl/server/Handoff.h>
 #include <xrpl/server/Manifest.h>
 #include <xrpl/shamap/SHAMapNodeID.h>
@@ -59,6 +62,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -75,6 +79,22 @@ public:
      * Whether the peer's view of the ledger converges or diverges from ours
      */
     enum class Tracking { Diverged, Unknown, Converged };
+
+    /**
+     * A request relayed to a peer: the requester's ID, the ledger or
+     * transaction set hash, and the info type, which the reply repeats.
+     */
+    using RelayedRequest = std::tuple<Peer::ID, UInt256, protocol::TMLedgerInfoType>;
+
+    /**
+     * The balance relayed requests and their replies build up, measured as a
+     * resource manager measures a peer's balance.
+     */
+    using RelayedBalance = DecayingSample<resource::kDecayWindowSeconds, Stopwatch>;
+
+    static_assert(
+        2 * tuning::kMaxRelayedBalance <= resource::kWarningThreshold,
+        "kMaxRelayedBalance is at most half the balance at which a peer is warned");
 
 private:
     using ClockType = std::chrono::steady_clock;
@@ -201,6 +221,10 @@ private:
     resource::Consumer usage_;
     ChargeWithContext fee_;
 
+    // The size of the message being handled as it arrived, uncompressed and with its header,
+    // fields its parse discarded included. Set by onMessageBegin and read only on the strand.
+    std::size_t inboundMessageBytes_{};
+
     // One-shot guard so concurrent JobQueue workers cannot double-count
     // the per-connection peer-disconnect-by-charge metric (and cannot
     // post duplicate fail() calls) when several queued requests cross
@@ -235,6 +259,17 @@ private:
 
     // The objects and fetch packs this peer was asked for, so its reply holding them is accepted.
     PeerRequests<ObjectRequest> objectRequests_{stopwatch()};
+
+    // The ledger and transaction set requests relayed to this peer on others' behalf.
+    PeerRequests<RelayedRequest> relayedRequests_{stopwatch()};
+
+    // What this peer charges for the requests relayed to it and their replies, as its resource
+    // manager measures the balance they build up.
+    mutable Mutex<RelayedBalance> relayedBalance_{RelayedBalance{stopwatch().now()}};
+
+    // What this node charges this peer for the requests it relays here and their replies, as this
+    // node's resource manager measures the balance they build up.
+    mutable Mutex<RelayedBalance> servedRelayedBalance_{RelayedBalance{stopwatch().now()}};
 
     // true if tx reduce-relay feature is enabled on the peer.
     bool txReduceRelayEnabled_ = false;
@@ -500,6 +535,28 @@ public:
 
     void
     addObjectRequests(std::span<ObjectRequest const> requests) override;
+
+    /**
+     * Records a request relayed to this peer, so its reply is passed back to
+     * the requester, and what this peer charges for it. Refused unless
+     * `hasRelayedRequestRoom`.
+     *
+     * @param request The requester, and what it asks for.
+     * @param fee What this peer charges for the request.
+     * @return Whether it was recorded, and so may be relayed.
+     */
+    [[nodiscard]] bool
+    addRelayedRequest(RelayedRequest const& request, resource::Charge const& fee);
+
+    /**
+     * Whether a request from `requester` may be relayed to this peer, by
+     * `hasRelayedBalanceRoom`.
+     *
+     * @param requester The peer whose request would be relayed.
+     * @return Whether its request may be relayed to this peer.
+     */
+    [[nodiscard]] bool
+    hasRelayedRequestRoom(Peer::ID requester) const;
 
     // Called to determine our priority for querying
     int
@@ -780,6 +837,34 @@ private:
     void
     chargeUnawaited(bool late, std::int32_t entries, std::string const& what);
 
+    /**
+     * Charges for ledger data that answers no awaited request, which is
+     * dropped, as useless data. Unrequested data is also charged by its size,
+     * as replies are, if that costs more.
+     *
+     * @param late Whether it answers a request whose timeout ran out.
+     * @param bytes The size of the data as it arrived, uncompressed.
+     * @param what What the reply is, for the charge's reason.
+     */
+    void
+    chargeUnawaitedLedgerData(bool late, std::size_t bytes, std::string const& what);
+
+    /**
+     * Whether another request from `requester` may be relayed to this peer:
+     * the balance relayed requests have built up here, with each reply still
+     * to come counted as a full-size reply, is under
+     * `tuning::kMaxRelayedBalance`, and `requester`'s requests await fewer
+     * than `tuning::kMaxRelayedRepliesPerRequester` replies.
+     *
+     * Call with `relayedBalance_` held, so no request is recorded meanwhile.
+     *
+     * @param balance The balance their requests and arrived replies built up.
+     * @param requester The peer whose request would be relayed.
+     * @return Whether its request may be relayed to this peer.
+     */
+    [[nodiscard]] bool
+    hasRelayedBalanceRoom(std::int64_t balance, Peer::ID requester) const;
+
     void
     onValidatorListMessage(
         std::string const& messageType,
@@ -981,6 +1066,62 @@ protected:
      */
     static resource::Charge
     computeOversizedGetObjectByHashFee(bool query, std::size_t limit);
+
+    /**
+     * Compute the charge for a reply from its size.
+     *
+     * Replies of up to `tuning::kFreeReplyBytes` are free; each further
+     * `tuning::kReplyBytesPerUnit` bytes, or part of them, cost one unit.
+     *
+     * @param replyBytes The size of the reply.
+     * @return The charge for the reply.
+     */
+    static resource::Charge
+    computeReplyBytesFee(std::size_t replyBytes);
+
+    /**
+     * Compute the least a relayed TMGetLedger request is charged.
+     *
+     * @param nodeIds How many node IDs the request lists, up to
+     *        `tuning::kSoftMaxReplyNodes`.
+     * @return The charge for the request, before its reply.
+     */
+    static resource::Charge
+    computeRelayedRequestFee(std::size_t nodeIds);
+
+    /**
+     * Records the charge for a request this peer relays here, unless
+     * `hasRelayedAllowance` is false. A relay keeps its own requests under
+     * that, so past it a request is dropped rather than charged, and a relay
+     * pays only the per-message charge for the requests it passes on past it.
+     *
+     * @param fee What the request is charged.
+     * @return Whether the request may be served.
+     */
+    [[nodiscard]] bool
+    admitRelayedRequest(resource::Charge const& fee);
+
+    /**
+     * Whether the requests this peer relays here and their replies have built
+     * up less than `tuning::kMaxRelayedBalance` here. A relayed request
+     * admitted while earlier replies were queued is checked again before it
+     * is served.
+     *
+     * @return Whether another request this peer relays may be served.
+     */
+    [[nodiscard]] bool
+    hasRelayedAllowance() const;
+
+    /**
+     * Send a reply, first charging for it by its size if it is large enough to
+     * be charged.
+     *
+     * @param reply The reply.
+     * @param context Why the charge was made.
+     * @return What the reply was charged.
+     */
+    resource::Charge
+    sendChargedReply(std::shared_ptr<Message> const& reply, std::string_view context);
 
     /**
      * Account for `bytes` joining the send queue.

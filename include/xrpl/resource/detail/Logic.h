@@ -17,6 +17,7 @@
 #include <xrpl/resource/Disposition.h>
 #include <xrpl/resource/Fees.h>
 #include <xrpl/resource/Gossip.h>
+#include <xrpl/resource/Tuning.h>
 #include <xrpl/resource/detail/Import.h>
 
 #include <mutex>

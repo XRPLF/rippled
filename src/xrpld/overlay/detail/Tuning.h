@@ -72,6 +72,54 @@ static constexpr std::size_t kDropSendQueueBytes{megabytes(32)};
 static constexpr std::size_t kMaxSendQueueBytes{megabytes(128)};
 
 /**
+ * How many bytes of reply a request is served before the reply is charged by
+ * its size. Typical replies are free, including one to the request an inbound
+ * ledger sends after each reply: up to 128 node IDs at depth 1. A relay pays
+ * the size charge for each TMGetLedger request it relays, and charges its
+ * origin the same when it passes the reply back.
+ */
+static constexpr std::size_t kFreeReplyBytes{megabytes(1)};
+
+/**
+ * How many bytes of reply past `kFreeReplyBytes` cost one unit of charge.
+ */
+static constexpr std::size_t kReplyBytesPerUnit{kilobytes(4)};
+
+/**
+ * The least a relayed TMGetLedger request is charged, in units: a tenth of the
+ * per-request charge it skips (kFeeModerateBurdenPeer, 250), since any peer can
+ * set the cookie.
+ */
+static constexpr std::size_t kRelayedRequestBaseUnits{25};
+
+/**
+ * How many node IDs a relayed TMGetLedger request lists per unit of its minimum
+ * charge, on top of `kRelayedRequestBaseUnits`.
+ */
+static constexpr std::size_t kRelayedNodeIdsPerUnit{256};
+
+/**
+ * The most balance requests relayed to one peer, and their replies, may build
+ * up at that peer, as its resource manager measures a balance. Each reply still
+ * to come counts as a full-size reply (`kSoftMaxReplyBytes`) until it arrives.
+ * It is half the balance at which a peer is warned (resource::kWarningThreshold,
+ * 5,000), so relaying, which sums the requests of all origins, keeps this node
+ * well below being disconnected by that peer. Past it, a request goes to
+ * another peer with the data, or is not relayed. A server drops the requests a
+ * peer relays to it past the same balance, rather than charging them, so a
+ * relay that keeps no such balance is not disconnected either.
+ */
+static constexpr std::int64_t kMaxRelayedBalance{2'500};
+
+/**
+ * The most replies the requests one requester relayed through this node to one
+ * peer may be awaiting at once. Each awaited reply holds part of that peer's
+ * room under `kMaxRelayedBalance`, so without a share per requester, one
+ * requester could hold all of it and leave none for the others.
+ */
+static constexpr std::size_t kMaxRelayedRepliesPerRequester{10};
+
+/**
  * How long a fetch pack request sent to a peer is awaited. A full pack is far
  * larger than any other reply, so it is given longer to arrive over a slow link
  * than PeerRequests::kTimeout.

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <ranges>
 #include <span>
@@ -73,13 +74,7 @@ public:
         dropForgotten(*requests, now);
 
         for (auto const& key : keys)
-        {
-            auto const timeout{timeoutFor(key)};
-            auto& replies{(*requests)[key]};
-            ++replies.count;
-            replies.expires = now + timeout;
-            replies.forgotten = replies.expires + timeout;
-        }
+            record(*requests, key, now, timeoutFor(key));
     }
 
     /**
@@ -104,6 +99,36 @@ public:
     add(Key const& key, std::chrono::seconds timeout = kTimeout)
     {
         add(std::span<Key const>{&key, 1}, timeout);
+    }
+
+    /**
+     * @return How many replies are still allowed, counting those to requests
+     *         whose timeout ran out.
+     */
+    [[nodiscard]] std::size_t
+    pendingReplies() const
+    {
+        return pendingReplies([](Key const&) { return true; });
+    }
+
+    /**
+     * @param matches Which requests to count, called with each request's key.
+     * @return How many replies are still allowed to the requests `matches`
+     *         selects, counting those whose timeout ran out.
+     */
+    template <class Predicate>
+    [[nodiscard]] std::size_t
+    pendingReplies(Predicate const& matches) const
+    {
+        auto const requests{requests_.lock()};
+        auto const now{clock_.now()};
+        auto pending = std::size_t{};
+        for (auto const& [key, replies] : *requests)
+        {
+            if (now <= replies.forgotten && matches(key))
+                pending += replies.count;
+        }
+        return pending;
     }
 
     /**
@@ -177,6 +202,23 @@ private:
     };
 
     using Map = HardenedHashMap<Key, Kept>;
+
+    /**
+     * Records one more request for `key`.
+     *
+     * @param requests The requests.
+     * @param key What was asked for.
+     * @param now The time now.
+     * @param timeout How long the reply is awaited.
+     */
+    static void
+    record(Map& requests, Key const& key, Stopwatch::time_point now, std::chrono::seconds timeout)
+    {
+        auto& replies{requests[key]};
+        ++replies.count;
+        replies.expires = now + timeout;
+        replies.forgotten = replies.expires + timeout;
+    }
 
     /**
      * Drops the requests no longer kept.

@@ -4,8 +4,8 @@
 #include <xrpl/beast/clock/abstract_clock.h>
 #include <xrpl/beast/core/List.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/resource/Tuning.h>
 #include <xrpl/resource/detail/Key.h>
-#include <xrpl/resource/detail/Tuning.h>
 
 #include <algorithm>
 #include <chrono>

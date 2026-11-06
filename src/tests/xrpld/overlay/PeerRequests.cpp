@@ -109,6 +109,41 @@ TEST_F(PeerRequestsTest, asking_again_while_late_makes_the_earlier_request_await
     EXPECT_EQ(requests_.take(1), Answer::Unrequested);
 }
 
+TEST_F(PeerRequestsTest, pending_replies_count_each_request_until_taken_or_forgotten)
+{
+    EXPECT_EQ(requests_.pendingReplies(), 0u);
+    requests_.add(1);
+    requests_.add(1);
+    requests_.add(2);
+    EXPECT_EQ(requests_.pendingReplies(), 3u);
+
+    EXPECT_EQ(requests_.take(1), Answer::Awaited);
+    EXPECT_EQ(requests_.pendingReplies(), 2u);
+
+    // Late requests still count, forgotten ones do not, though nothing has dropped them yet.
+    clock_.advance(kTimeout + kSecond);
+    EXPECT_EQ(requests_.pendingReplies(), 2u);
+    clock_.advance(kTimeout);
+    EXPECT_EQ(requests_.pendingReplies(), 0u);
+}
+
+TEST_F(PeerRequestsTest, pending_replies_can_count_only_the_requests_a_predicate_selects)
+{
+    requests_.add(1);
+    requests_.add(1);
+    requests_.add(2);
+    requests_.add(3);
+    auto const odd = [](std::uint32_t const key) { return key % 2 == 1; };
+    EXPECT_EQ(requests_.pendingReplies(odd), 3u);
+
+    EXPECT_EQ(requests_.take(1), Answer::Awaited);
+    EXPECT_EQ(requests_.pendingReplies(odd), 2u);
+
+    // Forgotten requests do not count, as with no predicate.
+    clock_.advance(kTimeout + kTimeout + kSecond);
+    EXPECT_EQ(requests_.pendingReplies(odd), 0u);
+}
+
 TEST_F(PeerRequestsTest, take_each_consumes_one_request_for_each_awaited_key)
 {
     std::vector<std::uint32_t> const asked{1, 2, 3};

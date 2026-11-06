@@ -25,8 +25,8 @@
 #include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/resource/ResourceManager.h>
+#include <xrpl/resource/Tuning.h>
 #include <xrpl/resource/detail/Entry.h>
-#include <xrpl/resource/detail/Tuning.h>
 
 #include <chrono>
 #include <string>

@@ -11,6 +11,7 @@
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/overlay/Cluster.h>
 #include <xrpld/overlay/ClusterNode.h>
+#include <xrpld/overlay/Compression.h>
 #include <xrpld/overlay/Message.h>
 #include <xrpld/overlay/Peer.h>
 #include <xrpld/overlay/PeerRequests.h>
@@ -67,6 +68,7 @@
 #include <xrpl/resource/Disposition.h>
 #include <xrpl/resource/Fees.h>
 #include <xrpl/resource/Gossip.h>
+#include <xrpl/resource/Tuning.h>
 #include <xrpl/server/LoadFeeTrack.h>
 #include <xrpl/server/Manifest.h>
 #include <xrpl/server/NetworkOPs.h>
@@ -668,6 +670,64 @@ PeerImp::hasRange(std::uint32_t uMin, std::uint32_t uMax)
     return (tracking_ != Tracking::Diverged) && (uMin >= minLedger_) && (uMax <= maxLedger_);
 }
 
+bool
+PeerImp::addRelayedRequest(RelayedRequest const& request, resource::Charge const& fee)
+{
+    auto balance{relayedBalance_.lock()};
+    auto const now{stopwatch().now()};
+    if (!hasRelayedBalanceRoom(balance->value(now), std::get<Peer::ID>(request)))
+        return false;
+
+    relayedRequests_.add(request);
+    balance->add(fee.cost(), now);
+    return true;
+}
+
+bool
+PeerImp::admitRelayedRequest(resource::Charge const& fee)
+{
+    auto balance{servedRelayedBalance_.lock()};
+    auto const now{stopwatch().now()};
+    if (balance->value(now) >= tuning::kMaxRelayedBalance)
+        return false;
+
+    balance->add(fee.cost(), now);
+    return true;
+}
+
+bool
+PeerImp::hasRelayedAllowance() const
+{
+    return servedRelayedBalance_.lock()->value(stopwatch().now()) < tuning::kMaxRelayedBalance;
+}
+
+bool
+PeerImp::hasRelayedRequestRoom(Peer::ID const requester) const
+{
+    // Held through the check, so no request is recorded meanwhile. Not const: reading the balance
+    // applies its decay.
+    auto balance{relayedBalance_.lock()};
+    return hasRelayedBalanceRoom(balance->value(stopwatch().now()), requester);
+}
+
+bool
+PeerImp::hasRelayedBalanceRoom(std::int64_t const balance, Peer::ID const requester) const
+{
+    // A reply's charge is added to the balance when it arrives, so until then each counts as a
+    // full-size reply's charge, measured over the decay window.
+    static auto const kLargestReplyCost{computeReplyBytesFee(tuning::kSoftMaxReplyBytes).cost()};
+    auto const reserve{kLargestReplyCost / resource::kDecayWindowSeconds};
+    auto const pending{static_cast<std::int64_t>(relayedRequests_.pendingReplies())};
+    if (balance + (pending * reserve) >= tuning::kMaxRelayedBalance)
+        return false;
+
+    // A share for each requester, so one cannot hold all of this peer's room.
+    auto const fromRequester = [requester](RelayedRequest const& request) {
+        return std::get<Peer::ID>(request) == requester;
+    };
+    return relayedRequests_.pendingReplies(fromRequester) < tuning::kMaxRelayedRepliesPerRequester;
+}
+
 void
 PeerImp::addObjectRequests(std::span<ObjectRequest const> requests)
 {
@@ -1239,6 +1299,7 @@ PeerImp::onMessageBegin(
     auto const name = protocolMessageName(type);
     loadEvent_ = app_.getJobQueue().makeLoadEvent(JtPeer, name);
     fee_ = {.fee = resource::kFeeTrivialPeer, .context = name};
+    inboundMessageBytes_ = uncompressedSize + compression::kHeaderBytes;
 
     auto const category = TrafficCount::attribute(
         TrafficCount::categorize(*m, static_cast<protocol::MessageType>(type), true),
@@ -1670,6 +1731,14 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetLedger> const& m)
         if (app_.getLedgerMaster().getValidatedLedgerAge() <= 10s &&
             ledgerSeq > app_.getLedgerMaster().getValidLedgerIndex() + 10)
         {
+            // A relay judges the sequence by its own validated ledger, so one ahead of this node
+            // passes on requests this node finds out of range.
+            if (m->has_requestcookie())
+            {
+                JLOG(pJournal_.debug()) << "TMGetLedger: relayed request for ledger sequence "
+                                        << ledgerSeq << " out of range";
+                return;
+            }
             badData("Invalid ledger sequence " + std::to_string(ledgerSeq));
             return;
         }
@@ -1718,12 +1787,42 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetLedger> const& m)
         }
     }
 
+    // A relayed request skips the per-request charge, which its relay charged its origin. Any peer
+    // can set the cookie, so it pays a minimum instead, more for more node IDs, admitted and
+    // charged before it takes a job so a peer past its allowance takes none. processLedgerRequest
+    // also charges by reply size.
+    if (m->has_requestcookie())
+    {
+        auto const listed{
+            itype == protocol::liBASE ? std::size_t{}
+                                      : std::min(
+                                            static_cast<std::size_t>(m->nodeids_size()),
+                                            static_cast<std::size_t>(tuning::kSoftMaxReplyNodes)),
+        };
+        auto const fee{computeRelayedRequestFee(listed)};
+        if (!admitRelayedRequest(fee))
+        {
+            JLOG(pJournal_.debug()) << "TMGetLedger: relayed requests are over their allowance";
+            return;
+        }
+        charge(fee, "TMGetLedger: relayed request minimum");
+    }
+
     // Queue a job to process the request.
     std::weak_ptr<PeerImp> const weak = shared_from_this();
     app_.getJobQueue().addJob(JtLedgerReq, "RcvGetLedger", [weak, m, itype] {
         auto const peer = weak.lock();
         if (!peer)
             return;
+
+        // Replies served since this relayed request was admitted may have used up the allowance.
+        // It has paid its minimum, so it is dropped without a further charge.
+        if (m->has_requestcookie() && !peer->hasRelayedAllowance())
+        {
+            JLOG(peer->pJournal_.debug())
+                << "TMGetLedger: relayed requests went over their allowance while queued";
+            return;
+        }
 
         std::vector<SHAMapNodeID> nodeIDs;
         bool tooManyNodeIds = false;
@@ -1756,12 +1855,15 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetLedger> const& m)
             }
         }
 
-        // A relayed request is charged for too many node IDs, but not for repeats (an older relay
-        // forwards them unchanged) nor the base charge below.
-        if (tooManyNodeIds)
-            peer->charge(resource::kFeeModerateBurdenPeer, "TMGetLedger: too many node IDs");
-        if (repeats.hasRepeats() && !m->has_requestcookie())
-            peer->charge(resource::kFeeUselessData, "TMGetLedger: duplicate node IDs");
+        // A relayed request is not charged for too many node IDs or for repeats, which an older
+        // relay forwards unchanged; it paid the relayed minimum before the job was queued.
+        if (!m->has_requestcookie())
+        {
+            if (tooManyNodeIds)
+                peer->charge(resource::kFeeModerateBurdenPeer, "TMGetLedger: too many node IDs");
+            if (repeats.hasRepeats())
+                peer->charge(resource::kFeeUselessData, "TMGetLedger: duplicate node IDs");
+        }
 
         // Reduce the request to the node IDs served, so a relay forwards no excess or repeats.
         if (tooManyNodeIds || repeats.hasRepeats())
@@ -1770,10 +1872,10 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetLedger> const& m)
             for (auto const& nodeID : nodeIDs)
                 m->add_nodeids(nodeID.getRawString());
         }
+        // A relayed request paid its minimum before the job was queued. processLedgerRequest also
+        // charges by reply size.
         if (!m->has_requestcookie())
-        {
             peer->charge(resource::kFeeModerateBurdenPeer, "TMGetLedger: get ledger request");
-        }
 
         peer->processLedgerRequest(m, std::move(nodeIDs));
     });
@@ -1980,10 +2082,38 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
         return;
     }
 
+    auto const ledgerHash = UInt256::fromRaw(m->ledgerhash());
+
     // If there is a request cookie, attempt to relay the message.
     if (m->has_requestcookie())
     {
-        if (auto const peer = overlay_.findPeerByShortID(m->requestcookie()))
+        // Pass on only a reply to a request this node relayed to this peer.
+        using Answer = PeerRequests<RelayedRequest>::Answer;
+        auto const requester{m->requestcookie()};
+        auto const request = RelayedRequest{requester, ledgerHash, m->type()};
+        // Its size as it arrived, which counts the fields its parse discarded, as the sender's
+        // charge for it does. That is never less than its parsed size; the max is for callers
+        // that pass a message without onMessageBegin, as tests do.
+        auto const bytes{std::max(Message::totalSize(*m), inboundMessageBytes_)};
+
+        // This peer charged this node for a reply to a request it relayed, even a late one. The
+        // reply stops counting as a full-size reply and its charge is added in one step under the
+        // balance's lock, so no request is recorded between the two.
+        auto const answer = [&] {
+            auto balance{relayedBalance_.lock()};
+            auto const taken{relayedRequests_.take(request)};
+            if (taken != Answer::Unrequested)
+                balance->add(computeReplyBytesFee(bytes).cost(), stopwatch().now());
+            return taken;
+        }();
+
+        if (answer != Answer::Awaited)
+        {
+            chargeUnawaitedLedgerData(answer == Answer::Late, bytes, "relayed ledger data");
+            return;
+        }
+
+        if (auto const peer = overlay_.findPeerByShortID(requester))
         {
             // A reply the requester has no room for is dropped, and the requester asks again.
             if (isSendQueueBusyFor(*peer, m->type()))
@@ -2013,8 +2143,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
                 {
                     badData(
                         "Received node with empty data while relaying ledger data for " +
-                        to_string(UInt256::fromRaw(m->ledgerhash())) + " to peer " +
-                        std::to_string(peer->id()));
+                        to_string(ledgerHash) + " to peer " + std::to_string(peer->id()));
                     return;
                 }
 
@@ -2026,8 +2155,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
                         badData(
                             "Received liBASE message with node reference while relaying ledger "
                             "data for " +
-                            to_string(UInt256::fromRaw(m->ledgerhash())) + " to peer " +
-                            std::to_string(peer->id()));
+                            to_string(ledgerHash) + " to peer " + std::to_string(peer->id()));
                         return;
                     }
                     msgType = MessageType::Base;
@@ -2040,8 +2168,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
                 {
                     badData(
                         "Received mixed mode message while relaying ledger data for " +
-                        to_string(UInt256::fromRaw(m->ledgerhash())) + " to peer " +
-                        std::to_string(peer->id()));
+                        to_string(ledgerHash) + " to peer " + std::to_string(peer->id()));
                     return;
                 }
                 messageType = msgType;
@@ -2069,8 +2196,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
                         {
                             badData(
                                 "Unable to get tree node while relaying ledger data for " +
-                                to_string(UInt256::fromRaw(m->ledgerhash())) + " to peer " +
-                                std::to_string(peer->id()));
+                                to_string(ledgerHash) + " to peer " + std::to_string(peer->id()));
                             return;
                         }
 
@@ -2079,8 +2205,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
                         {
                             badData(
                                 "Unable to get node ID while relaying ledger data for " +
-                                to_string(UInt256::fromRaw(m->ledgerhash())) + " to peer " +
-                                std::to_string(peer->id()));
+                                to_string(ledgerHash) + " to peer " + std::to_string(peer->id()));
                             return;
                         }
 
@@ -2093,14 +2218,21 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
                         SOMETIMES(true, "xrpl::PeerImp : relay node has empty reference");
                         badData(
                             "Empty node reference while relaying ledger data for " +
-                            to_string(UInt256::fromRaw(m->ledgerhash())) + " to peer " +
-                            std::to_string(peer->id()));
+                            to_string(ledgerHash) + " to peer " + std::to_string(peer->id()));
                         return;
                     }
                 }
             }
 
-            peer->send(std::make_shared<Message>(*m, protocol::mtLEDGER_DATA));
+            auto const message{std::make_shared<Message>(*m, protocol::mtLEDGER_DATA)};
+
+            // Charge the requester as this node was charged, but only up to about the largest reply
+            // this code sends: a larger one's size is not the requester's doing.
+            auto const chargedBytes{std::min(message->getBufferSize(), tuning::kSoftMaxReplyBytes)};
+            if (auto const fee{computeReplyBytesFee(chargedBytes)}; fee.cost() > 0)
+                peer->charge(fee, "TMLedgerData: relayed reply");
+
+            peer->send(message);
         }
         else
         {
@@ -2108,8 +2240,6 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
         }
         return;
     }
-
-    UInt256 const ledgerHash = UInt256::fromRaw(m->ledgerhash());
 
     // Otherwise check if received data for a candidate transaction set
     if (m->type() == protocol::liTS_CANDIDATE)
@@ -3117,6 +3247,19 @@ PeerImp::chargeUnawaited(bool const late, std::int32_t const entries, std::strin
 }
 
 void
+PeerImp::chargeUnawaitedLedgerData(
+    bool const late,
+    std::size_t const bytes,
+    std::string const& what)
+{
+    auto const reason{(late ? "late " : "unrequested ") + what};
+    JLOG(pJournal_.debug()) << reason << " from peer " << id_;
+    fee_.raiseTo(resource::kFeeUselessData, reason);
+    if (!late)
+        fee_.raiseTo(computeReplyBytesFee(bytes), reason);
+}
+
+void
 PeerImp::processGetObjectByHash(std::shared_ptr<protocol::TMGetObjectByHash> const& m)
 {
     // Checked again here, since the queue may have filled while this job waited.
@@ -3671,17 +3814,21 @@ PeerImp::checkValidation(
     }
 }
 
-// Returns the set of peers that can help us get
-// the TX tree with the specified root hash.
+// Returns the best peer that can help us get the TX tree `rootHash`, and has room to relay a
+// request from `requester`.
 //
 static std::shared_ptr<PeerImp>
-getPeerWithTree(OverlayImpl const& ov, UInt256 const& rootHash, PeerImp const* skip)
+getPeerWithTree(
+    OverlayImpl const& ov,
+    UInt256 const& rootHash,
+    Peer::ID requester,
+    PeerImp const* skip)
 {
     std::shared_ptr<PeerImp> ret;
     int retScore = 0;
 
     ov.forEach([&](std::shared_ptr<PeerImp>&& p) {
-        if (p->hasTxSet(rootHash) && p.get() != skip)
+        if (p->hasTxSet(rootHash) && p.get() != skip && p->hasRelayedRequestRoom(requester))
         {
             auto const score = p->getScore(true);
             if (!ret || (score > retScore))
@@ -3695,13 +3842,14 @@ getPeerWithTree(OverlayImpl const& ov, UInt256 const& rootHash, PeerImp const* s
     return ret;
 }
 
-// Returns a random peer weighted by how likely to
-// have the ledger and how responsive it is.
+// Returns a random peer weighted by how likely to have the ledger `ledgerHash` and how responsive
+// it is, among those with room to relay a request from `requester`.
 //
 static std::shared_ptr<PeerImp>
 getPeerWithLedger(
     OverlayImpl const& ov,
     UInt256 const& ledgerHash,
+    Peer::ID requester,
     LedgerIndex ledger,
     PeerImp const* skip)
 {
@@ -3709,7 +3857,8 @@ getPeerWithLedger(
     int retScore = 0;
 
     ov.forEach([&](std::shared_ptr<PeerImp>&& p) {
-        if (p->hasLedger(ledgerHash, ledger) && p.get() != skip)
+        if (p->hasLedger(ledgerHash, ledger) && p.get() != skip &&
+            p->hasRelayedRequestRoom(requester))
         {
             auto const score = p->getScore(true);
             if (!ret || (score > retScore))
@@ -3779,8 +3928,13 @@ PeerImp::getLedger(std::shared_ptr<protocol::TMGetLedger> const& m)
             if (m->has_querytype() && !m->has_requestcookie())
             {
                 // Attempt to relay the request to a peer
+                auto const request = RelayedRequest{id(), ledgerHash, m->itype()};
                 if (auto const peer = getPeerWithLedger(
-                        overlay_, ledgerHash, m->has_ledgerseq() ? m->ledgerseq() : 0, this))
+                        overlay_, ledgerHash, id(), m->has_ledgerseq() ? m->ledgerseq() : 0, this);
+                    peer &&
+                    peer->addRelayedRequest(
+                        request,
+                        computeRelayedRequestFee(static_cast<std::size_t>(m->nodeids_size()))))
                 {
                     m->set_requestcookie(id());
                     peer->send(std::make_shared<Message>(*m, protocol::mtGET_LEDGER));
@@ -3788,7 +3942,7 @@ PeerImp::getLedger(std::shared_ptr<protocol::TMGetLedger> const& m)
                     return ledger;
                 }
 
-                JLOG(pJournal_.trace()) << "getLedger: Failed to find peer to relay request";
+                JLOG(pJournal_.trace()) << "getLedger: No peer to relay request to has room for it";
             }
         }
     }
@@ -3856,7 +4010,10 @@ PeerImp::getTxSet(std::shared_ptr<protocol::TMGetLedger> const& m) const
         if (m->has_querytype() && !m->has_requestcookie())
         {
             // Attempt to relay the request to a peer
-            if (auto const peer = getPeerWithTree(overlay_, txSetHash, this))
+            auto const request = RelayedRequest{id(), txSetHash, m->itype()};
+            if (auto const peer = getPeerWithTree(overlay_, txSetHash, id(), this); peer &&
+                peer->addRelayedRequest(
+                    request, computeRelayedRequestFee(static_cast<std::size_t>(m->nodeids_size()))))
             {
                 m->set_requestcookie(id());
                 peer->send(std::make_shared<Message>(*m, protocol::mtGET_LEDGER));
@@ -3864,7 +4021,7 @@ PeerImp::getTxSet(std::shared_ptr<protocol::TMGetLedger> const& m) const
             }
             else
             {
-                JLOG(pJournal_.debug()) << "getTxSet: Failed to find relay peer";
+                JLOG(pJournal_.debug()) << "getTxSet: No peer to relay request to has room for it";
             }
         }
         else
@@ -4065,7 +4222,16 @@ PeerImp::processLedgerRequest(
     if (ledgerData.nodes_size() == 0)
         return;
 
-    send(std::make_shared<Message>(ledgerData, protocol::mtLEDGER_DATA));
+    // Every node reply is charged by its size, so a large reply costs the same whether the request
+    // was relayed or not.
+    auto const reply{std::make_shared<Message>(ledgerData, protocol::mtLEDGER_DATA)};
+    if (!m->has_requestcookie())
+    {
+        sendChargedReply(reply, "TMGetLedger: reply size");
+        return;
+    }
+    if (auto const fee{sendChargedReply(reply, "TMGetLedger: relayed reply size")}; fee.cost() > 0)
+        servedRelayedBalance_.lock()->add(fee.cost(), stopwatch().now());
 }
 
 // Differential pricing helper.  Returns only the *dynamic* component
@@ -4130,6 +4296,39 @@ PeerImp::computeOversizedGetObjectByHashFee(bool const query, std::size_t const 
     auto const limitFee{computeGetObjectByHashFee(objects, query ? 0 : objects)};
     return resource::Charge{
         limitFee.cost() + resource::kFeeInvalidData.cost(), "oversized get object"};
+}
+
+resource::Charge
+PeerImp::computeReplyBytesFee(std::size_t const replyBytes)
+{
+    // The largest reply that can be sent is charged a cost that fits a resource::Charge.
+    static_assert(
+        kMaximumMessageSize / tuning::kReplyBytesPerUnit <=
+        static_cast<std::size_t>(std::numeric_limits<resource::Charge::value_type>::max()));
+
+    if (replyBytes <= tuning::kFreeReplyBytes)
+        return resource::Charge{0, "reply size"};
+
+    auto const billableBytes{replyBytes - tuning::kFreeReplyBytes};
+    auto const units{(billableBytes + tuning::kReplyBytesPerUnit - 1) / tuning::kReplyBytesPerUnit};
+    return resource::Charge{static_cast<resource::Charge::value_type>(units), "reply size"};
+}
+
+resource::Charge
+PeerImp::computeRelayedRequestFee(std::size_t const nodeIds)
+{
+    auto const units{tuning::kRelayedRequestBaseUnits + (nodeIds / tuning::kRelayedNodeIdsPerUnit)};
+    return resource::kFeeTrivialPeer * static_cast<resource::Charge::value_type>(units);
+}
+
+resource::Charge
+PeerImp::sendChargedReply(std::shared_ptr<Message> const& reply, std::string_view const context)
+{
+    auto const fee{computeReplyBytesFee(reply->getBufferSize())};
+    if (fee.cost() > 0)
+        charge(fee, std::string{context});
+    send(reply);
+    return fee;
 }
 
 resource::Charge
