@@ -475,7 +475,9 @@ public:
 
         try
         {
-            std::array<std::uint8_t, 7> const payload{{0xe9, 0x12, 0xab, 0xcd, 0x12, 0xfe, 0xdc}};
+            std::array<std::uint8_t, 8> const payload{
+                {0xe9, 0x12, 0xab, 0xcd, 0x12, 0xfe, 0xdc, 0xe1},
+            };
             SerialIter sit{makeSlice(payload)};
             auto const obj = std::make_shared<STArray>(sit, sfMetadata);
             BEAST_EXPECT(!obj);
@@ -487,7 +489,7 @@ public:
 
         try
         {
-            std::array<std::uint8_t, 3> const payload{{0xe2, 0xe1, 0xe2}};
+            std::array<std::uint8_t, 4> const payload{{0xe2, 0xe1, 0xe2, 0xe1}};
             SerialIter sit{makeSlice(payload)};
             auto const obj = std::make_shared<STObject>(sit, sfMetadata);
             BEAST_EXPECT(!obj);

@@ -88,8 +88,7 @@ STTx::STTx(SerialIter& sit) : STObject(sfTransaction)
     if ((length < kTxMinSizeBytes) || (length > kTxMaxSizeBytes))
         Throw<std::runtime_error>("Transaction length invalid");
 
-    if (set(sit))
-        Throw<std::runtime_error>("Transaction contains an object terminator");
+    set(sit);
 
     txType_ = safeCast<TxType>(getFieldU16(sfTransactionType));
 

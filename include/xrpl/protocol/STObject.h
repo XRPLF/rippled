@@ -91,7 +91,7 @@ public:
 
     STObject(SOTemplate const& type, SField const& name);
     STObject(SOTemplate const& type, SerialIter& sit, SField const& name);
-    STObject(SerialIter& sit, SField const& name, int depth = 0);
+    STObject(SerialIter& sit, SField const& name, std::size_t depth = 0);
     STObject(SerialIter&& sit, SField const& name);
     explicit STObject(SField const& name);
 
@@ -122,8 +122,8 @@ public:
     void
     set(SOTemplate const&);
 
-    bool
-    set(SerialIter& u, int depth = 0, bool requireCanonicalOrder = false);
+    void
+    set(SerialIter& u, std::size_t depth = 0, bool requireCanonicalOrder = false);
 
     [[nodiscard]] SerializedTypeID
     getSType() const override;
