@@ -30,12 +30,6 @@ public:
     operator=(Consumer const& other);
 
     /**
-     * Returns `true` if both consumers refer to the same resource entry.
-     */
-    [[nodiscard]] bool
-    operator==(Consumer const&) const = default;
-
-    /**
      * Return a human readable string uniquely identifying this consumer.
      */
     [[nodiscard]] std::string

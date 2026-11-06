@@ -141,6 +141,11 @@ static constexpr std::size_t kMaxRequestSize = 1'000'000;
 static constexpr std::size_t kMaxEchoedRequestSize = 256;
 
 /**
+ * Largest number of entries accepted in one `method: "batch"` request.
+ */
+static constexpr unsigned kMaxBatchEntries = 100;
+
+/**
  * Entries covered by one reference RPC fee in subscribe and unsubscribe, where
  * an entry is an account or an MPT issuance named by the request.
  *

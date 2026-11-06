@@ -647,12 +647,32 @@ ServerHandler::processRequest(
 {
     auto const rpcJ = app_.getJournal("RPC");
 
+    // The parameter object passed to requestRole for a request that has none.
+    static json::Value const kNoParams(json::ValueType::Object);
+
+    // Charges kFeeMalformedRpc for a request rejected before its method is read.
+    // The consumer charged is the one for the role that the port, the remote address and
+    // `params` give. Returns that consumer.
+    // Doesn't call disconnect(), since each call over the drop threshold charges kFeeDrop.
+    // A caller calls it only when a drop would stop further work, as in a batch.
+    auto const chargeMalformed = [&](json::Value const& params) {
+        resource::Consumer usage = requestInboundEndpoint(
+            resourceManager_,
+            remoteIPAddress,
+            requestRole(Role::GUEST, port, params, remoteIPAddress, user),
+            user,
+            forwardedFor);
+        usage.charge(resource::kFeeMalformedRpc);
+        return usage;
+    };
+
     json::Value jsonOrig;
     {
         json::Reader reader;
         if ((request.size() > rpc::tuning::kMaxRequestSize) || !reader.parse(request, jsonOrig) ||
             !jsonOrig || !jsonOrig.isObject())
         {
+            chargeMalformed(kNoParams);
             httpReply(
                 400,
                 "Unable to parse request: " + reader.getFormattedErrorMessages(),
@@ -669,18 +689,21 @@ ServerHandler::processRequest(
         batch = true;
         if (!jsonOrig.isMember(jss::params) || !jsonOrig[jss::params].isArray())
         {
+            chargeMalformed(kNoParams);
             httpReply(400, "Malformed batch request", output, rpcJ);
             return;
         }
         size = jsonOrig[jss::params].size();
+        if (size > rpc::tuning::kMaxBatchEntries)
+        {
+            chargeMalformed(kNoParams);
+            httpReply(400, "Batch has too many entries", output, rpcJ);
+            return;
+        }
     }
 
     json::Value reply(batch ? json::ValueType::Array : json::ValueType::Object);
     auto const start(std::chrono::high_resolution_clock::now());
-
-    // Resource consumers that an earlier element of this request found over the drop
-    // threshold. Their later elements are rejected without calling disconnect() again.
-    std::vector<resource::Consumer> droppedConsumers;
 
     for (unsigned i = 0; i < size; ++i)
     {
@@ -688,12 +711,24 @@ ServerHandler::processRequest(
 
         if (!jsonRPC.isObject())
         {
+            bool const dropped = chargeMalformed(kNoParams).disconnect(journal_);
             json::Value r(json::ValueType::Object);
             r[jss::request] = jsonRPC;
             r[jss::error] = makeJsonError(kMethodNotFound, "Method not found");
             reply.append(r);
+            if (dropped)
+            {
+                break;
+            }
             continue;
         }
+
+        // The parameter object requestRole reads credentials from, or kNoParams if there is none.
+        json::Value const& credentials = jsonRPC.isMember(jss::params) &&
+                jsonRPC[jss::params].isArray() && jsonRPC[jss::params].size() > 0 &&
+                jsonRPC[jss::params][json::UInt(0)].isObjectOrNull()
+            ? jsonRPC[jss::params][json::UInt(0)]
+            : kNoParams;
 
         unsigned apiVersion = rpc::kApiVersionIfUnspecified;
         if (jsonRPC.isMember(jss::params) && jsonRPC[jss::params].isArray() &&
@@ -711,20 +746,25 @@ ServerHandler::processRequest(
 
         if (apiVersion == rpc::kApiInvalidVersion)
         {
+            resource::Consumer usage = chargeMalformed(credentials);
             if (!batch)
             {
                 httpReply(400, jss::invalid_API_version.cStr(), output, rpcJ);
                 return;
             }
+            bool const dropped = usage.disconnect(journal_);
             json::Value r(json::ValueType::Object);
             r[jss::request] = jsonRPC;
             r[jss::error] = makeJsonError(kWrongVersion, jss::invalid_API_version.cStr());
             reply.append(r);
+            if (dropped)
+            {
+                break;
+            }
             continue;
         }
 
         /* ------------------------------------------------------------------ */
-        auto role = Role::FORBID;
         auto required = Role::FORBID;
         if (jsonRPC.isMember(jss::method) && jsonRPC[jss::method].isString())
         {
@@ -732,43 +772,21 @@ ServerHandler::processRequest(
                 apiVersion, app_.config().betaRpcApi, jsonRPC[jss::method].asString());
         }
 
-        if (jsonRPC.isMember(jss::params) && jsonRPC[jss::params].isArray() &&
-            jsonRPC[jss::params].size() > 0 && jsonRPC[jss::params][json::UInt(0)].isObjectOrNull())
-        {
-            role = requestRole(
-                required, port, jsonRPC[jss::params][json::UInt(0)], remoteIPAddress, user);
-        }
-        else
-        {
-            role = requestRole(required, port, json::ValueType::Object, remoteIPAddress, user);
-        }
+        auto const role = requestRole(required, port, credentials, remoteIPAddress, user);
 
-        resource::Consumer usage;
-        if (isUnlimited(role))
+        resource::Consumer usage =
+            requestInboundEndpoint(resourceManager_, remoteIPAddress, role, user, forwardedFor);
+        if (!isUnlimited(role) && usage.disconnect(journal_))
         {
-            usage = resourceManager_.newUnlimitedEndpoint(remoteIPAddress);
-        }
-        else
-        {
-            usage = resourceManager_.newInboundEndpoint(
-                remoteIPAddress, role == Role::PROXY, forwardedFor);
-            bool const alreadyDropped = std::ranges::contains(droppedConsumers, usage);
-            if (alreadyDropped || usage.disconnect(journal_))
+            if (!batch)
             {
-                if (!batch)
-                {
-                    httpReply(503, "Server is overloaded", output, rpcJ);
-                    return;
-                }
-                if (!alreadyDropped)
-                {
-                    droppedConsumers.push_back(usage);
-                }
-                json::Value r = jsonRPC;
-                r[jss::error] = makeJsonError(kServerOverloaded, "Server is overloaded");
-                reply.append(r);
-                continue;
+                httpReply(503, "Server is overloaded", output, rpcJ);
+                return;
             }
+            json::Value r = jsonRPC;
+            r[jss::error] = makeJsonError(kServerOverloaded, "Server is overloaded");
+            reply.append(r);
+            break;
         }
 
         if (role == Role::FORBID)
