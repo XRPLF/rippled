@@ -673,7 +673,8 @@ private:
     /**
      * Handle protocol message with hashes of transactions that have not
      * been relayed by an upstream node down to its peers - request
-     * transactions, which have not been relayed to this peer.
+     * transactions, which have not been relayed to this peer. A hash
+     * announced more than once is requested once.
      * @param m protocol message with transactions' hashes
      */
     void
@@ -999,8 +1000,10 @@ protected:
      * (`JtLedgerReq`) so synchronous NodeStore lookups do not block the
      * peer's I/O strand. Does nothing while the send queue is busy. Caps
      * iteration at `tuning::kHardMaxReplyNodes` regardless of hit/miss
-     * outcome and applies differential pricing via
-     * `computeGetObjectByHashFee()` after the fetch loop completes.
+     * outcome, serves a repeated hash once, and stops taking objects once the
+     * reply reaches `tuning::kSoftMaxReplyBytes`. After the loop, charges for
+     * repeated hashes once per message, per object via
+     * `computeGetObjectByHashFee()`, and by size via `sendChargedReply()`.
      *
      * @param m The protocol message containing requested object hashes.
      */
@@ -1013,6 +1016,11 @@ protected:
      *
      * Dispatched from `onMessage(TMGetObjectByHash)` to the JobQueue
      * (`JtRequestedTxn`).
+     *
+     * Serves a repeated hash once and charges for repeats once per message,
+     * stops taking transactions once the reply reaches
+     * `tuning::kSoftMaxReplyBytes`, and charges the reply by its size via
+     * `sendChargedReply()`.
      *
      * @param packet protocol message containing missing transactions' hashes.
      */
@@ -1115,6 +1123,10 @@ protected:
     /**
      * Send a reply, first charging for it by its size if it is large enough to
      * be charged.
+     *
+     * Used for TMGetLedger replies and TMGetObjectByHash replies of objects or
+     * transactions, since their other charges do not see the reply's size.
+     * Fetch packs are not charged by size.
      *
      * @param reply The reply.
      * @param context Why the charge was made.

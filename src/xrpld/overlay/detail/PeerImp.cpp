@@ -3023,10 +3023,17 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetObjectByHash> const& m)
             }
 
             std::weak_ptr<PeerImp> const weak = shared_from_this();
-            app_.getJobQueue().addJob(JtRequestedTxn, "DoTxs", [weak, m] {
+            bool const queued = app_.getJobQueue().addJob(JtRequestedTxn, "DoTxs", [weak, m] {
                 if (auto const peer = weak.lock())
                     peer->doTransactions(m);
             });
+            if (!queued)
+            {
+                JLOG(pJournal_.warn()) << "DoTxs: job queue refused request from peer " << id_;
+                return;
+            }
+            // Charged on admission, like an object request.
+            fee_.update(resource::kFeeModerateBurdenPeer, "received a transactions request");
             return;
         }
 
@@ -3288,16 +3295,31 @@ PeerImp::processGetObjectByHash(std::shared_ptr<protocol::TMGetObjectByHash> con
     // remains safe if invoked directly by tests or future callers, and
     // a peer cannot drive unbounded NodeStore lookups by sending
     // non-existent hashes.
-    int const requested = packet.objects_size();
-    int const iterLimit = std::min(requested, tuning::kHardMaxReplyNodes);
+    auto const requested = packet.objects_size();
+    auto const iterLimit = std::min(requested, tuning::kHardMaxReplyNodes);
+    auto const entries = packet.objects() | std::views::take(iterLimit);
 
-    for (int i = 0; i < iterLimit; ++i)
+    // Every hash is checked before any lookup, so a malformed one cannot end the request after the
+    // lookups and before they are charged.
+    if (!std::ranges::all_of(
+            entries, [](auto const& obj) { return stringIsUInt256Sized(obj.hash()); }))
     {
-        auto const& obj = packet.objects(i);
-        if (!obj.has_hash() || !stringIsUInt256Sized(obj.hash()))
-            continue;
+        charge(resource::kFeeMalformedRequest, "TMGetObjectByHash: object hash size");
+        return;
+    }
+
+    // A hash listed more than once is served once.
+    auto repeats = RepeatFilter<UInt256>{static_cast<std::size_t>(iterLimit)};
+    auto budget = Budget{tuning::kSoftMaxReplyBytes};
+
+    for (auto const& obj : entries)
+    {
+        if (budget.isExhausted())
+            break;
 
         UInt256 const hash = UInt256::fromRaw(obj.hash());
+        if (!repeats.insert(hash))
+            continue;
         // VFALCO TODO Move this someplace more sensible so we don't
         //             need to inject the NodeStore interfaces.
         std::uint32_t const seq{obj.has_ledgerseq() ? obj.ledgerseq() : 0};
@@ -3309,24 +3331,30 @@ PeerImp::processGetObjectByHash(std::shared_ptr<protocol::TMGetObjectByHash> con
         newObj.set_hash(hash.begin(), hash.size());
         auto const& data = nodeObject->getData();
         newObj.set_data(data.data(), data.size());
-        if (obj.has_nodeid())
-            newObj.set_index(obj.nodeid());
+        budget.spend(data.size());
         if (obj.has_ledgerseq())
             newObj.set_ledgerseq(obj.ledgerseq());
     }
+
+    if (repeats.hasRepeats())
+        charge(resource::kFeeUselessData, "TMGetObjectByHash: repeated hashes");
 
     // Apply work-proportional charge. `charge()` posts the disconnect
     // step (if any) back to strand_, so it is safe to call from this
     // JobQueue worker thread.
     charge(
-        // We pass `requested` directly here, instead of actual lookups done. Which could be
-        // std::min(packet.objects_size(), static_cast<int>(tuning::kHardMaxReplyNodes));
-        // Because we want to charge as per the request size, to discourage large requests.
+        // Charged by the request's size, not the lookups done, to discourage large requests. A
+        // repeated hash, or one left out once the reply is full, is billed as a miss.
         computeGetObjectByHashFee(requested, reply.objects_size()),
         "processed get object by hash request");
 
-    JLOG(pJournal_.trace()) << "GetObj: " << reply.objects_size() << " of " << requested;
-    send(std::make_shared<Message>(reply, protocol::mtGET_OBJECTS));
+    JLOG(pJournal_.trace()) << "GetObj: " << reply.objects_size() << " of " << requested << ", "
+                            << budget.spent() << " bytes";
+
+    // The per-object charge does not see how large the objects are, so the reply is also charged
+    // by its size.
+    sendChargedReply(
+        std::make_shared<Message>(reply, protocol::mtGET_OBJECTS), "TMGetObjectByHash: reply size");
 }
 
 void
@@ -3355,16 +3383,23 @@ PeerImp::handleHaveTransactions(std::shared_ptr<protocol::TMHaveTransactions> co
 
     JLOG(pJournal_.trace()) << "received TMHaveTransactions " << m->hashes_size();
 
-    for (std::uint32_t i = 0; i < m->hashes_size(); i++)
+    // A hash listed more than once is requested once, since the peer serves a repeated hash once
+    // and charges for the repeat.
+    auto repeats = RepeatFilter<UInt256>{
+        std::min(static_cast<std::size_t>(m->hashes_size()), reduce_relay::kMaxTxQueueSize)};
+
+    for (auto const& rawHash : m->hashes())
     {
-        if (!stringIsUInt256Sized(m->hashes(i)))
+        if (!stringIsUInt256Sized(rawHash))
         {
-            JLOG(pJournal_.error()) << "TMHaveTransactions with invalid hash size";
-            fee_.update(resource::kFeeMalformedRequest, "hash size");
+            JLOG(pJournal_.debug()) << "TMHaveTransactions with invalid hash size";
+            charge(resource::kFeeMalformedRequest, "TMHaveTransactions: hash size");
             return;
         }
 
-        UInt256 hash = UInt256::fromRaw(m->hashes(i));
+        UInt256 hash = UInt256::fromRaw(rawHash);
+        if (!repeats.insert(hash))
+            continue;
 
         auto const txn = app_.getMasterTransaction().fetchFromCache(hash);
 
@@ -3533,8 +3568,8 @@ PeerImp::doTransactions(std::shared_ptr<protocol::TMGetObjectByHash> const& pack
 
     if (packet->objects_size() > reduce_relay::kMaxTxQueueSize)
     {
-        JLOG(pJournal_.error()) << "doTransactions, invalid number of hashes";
-        fee_.update(resource::kFeeMalformedRequest, "too big");
+        JLOG(pJournal_.debug()) << "doTransactions, invalid number of hashes";
+        charge(resource::kFeeMalformedRequest, "TMGetObjectByHash: too many transactions");
         return;
     }
 
@@ -3545,25 +3580,36 @@ PeerImp::doTransactions(std::shared_ptr<protocol::TMGetObjectByHash> const& pack
         return;
     }
 
-    for (std::uint32_t i = 0; i < packet->objects_size(); ++i)
+    // Every hash is checked before any lookup, as for an object request.
+    if (!std::ranges::all_of(
+            packet->objects(), [](auto const& obj) { return stringIsUInt256Sized(obj.hash()); }))
     {
-        auto const& obj = packet->objects(i);
+        charge(resource::kFeeMalformedRequest, "TMGetObjectByHash: transaction hash size");
+        return;
+    }
 
-        if (!stringIsUInt256Sized(obj.hash()))
-        {
-            fee_.update(resource::kFeeMalformedRequest, "hash size");
-            return;
-        }
+    // A hash listed more than once is served once.
+    auto repeats = RepeatFilter<UInt256>{static_cast<std::size_t>(packet->objects_size())};
+    auto budget = Budget{tuning::kSoftMaxReplyBytes};
 
-        UInt256 hash = UInt256::fromRaw(obj.hash());
+    for (auto const& obj : packet->objects())
+    {
+        if (budget.isExhausted())
+            break;
+
+        auto const hash{UInt256::fromRaw(obj.hash())};
+        if (!repeats.insert(hash))
+            continue;
 
         auto const txn = app_.getMasterTransaction().fetchFromCache(hash);
 
         if (!txn)
         {
-            JLOG(pJournal_.error())
-                << "doTransactions, transaction not found " << Slice(hash.data(), hash.size());
-            fee_.update(resource::kFeeMalformedRequest, "tx not found");
+            JLOG(pJournal_.debug()) << "doTransactions, transaction not found " << hash;
+            charge(resource::kFeeMalformedRequest, "TMGetObjectByHash: transaction not found");
+            // The transactions already serialized are charged as a reply of their size would be.
+            if (auto const fee{computeReplyBytesFee(budget.spent())}; fee.cost() > 0)
+                charge(fee, "TMGetObjectByHash: transactions reply size");
             return;
         }
 
@@ -3572,14 +3618,23 @@ PeerImp::doTransactions(std::shared_ptr<protocol::TMGetObjectByHash> const& pack
         auto const sttx = txn->getSTransaction();
         sttx->add(s);
         tx->set_rawtransaction(s.data(), s.size());
+        budget.spend(s.size());
         tx->set_status(
             txn->getStatus() == TransStatus::INCLUDED ? protocol::tsCURRENT : protocol::tsNEW);
         tx->set_receivetimestamp(app_.getTimeKeeper().now().time_since_epoch().count());
         tx->set_deferred(txn->getSubmitResult().queued);
     }
 
-    if (reply.transactions_size() > 0)
-        send(std::make_shared<Message>(reply, protocol::mtTRANSACTIONS));
+    if (repeats.hasRepeats())
+        charge(resource::kFeeUselessData, "TMGetObjectByHash: repeated transaction hashes");
+
+    if (reply.transactions_size() == 0)
+        return;
+
+    // Free up to tuning::kFreeReplyBytes, then charged by size.
+    sendChargedReply(
+        std::make_shared<Message>(reply, protocol::mtTRANSACTIONS),
+        "TMGetObjectByHash: transactions reply size");
 }
 
 void

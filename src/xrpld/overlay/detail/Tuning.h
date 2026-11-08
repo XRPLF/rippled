@@ -35,8 +35,9 @@ static constexpr auto kSoftMaxReplyNodes = 8192;
 static constexpr auto kHardMaxReplyNodes = 12288;
 
 /**
- * The cap on the bytes of node data in a single reply. A reply stops taking
- * nodes once it reaches this, so it exceeds it by at most one node.
+ * The cap on the bytes of data in a single TMLedgerData, TMGetObjectByHash or
+ * TMTransactions reply, fetch packs aside. A reply stops taking entries once it
+ * reaches this, so it exceeds it by at most one entry.
  */
 static constexpr std::size_t kSoftMaxReplyBytes{megabytes(8)};
 
@@ -74,9 +75,10 @@ static constexpr std::size_t kMaxSendQueueBytes{megabytes(128)};
 /**
  * How many bytes of reply a request is served before the reply is charged by
  * its size. Typical replies are free, including one to the request an inbound
- * ledger sends after each reply: up to 128 node IDs at depth 1. A relay pays
- * the size charge for each TMGetLedger request it relays, and charges its
- * origin the same when it passes the reply back.
+ * ledger sends after each reply: up to 128 node IDs at depth 1. An object
+ * reply's size charge is on top of its per-object charge. A relay pays the size
+ * charge for each TMGetLedger request it relays, and charges its origin the
+ * same when it passes the reply back.
  */
 static constexpr std::size_t kFreeReplyBytes{megabytes(1)};
 
@@ -203,25 +205,10 @@ constexpr std::size_t kMinValidationBytes = 50;
  * TMGetObjectByHash differential pricing.
  *
  * Honest peers ask for at most 8 hashes per call (the header, or up to
- * 4 state + 4 tx hashes from `InboundLedger::getNeededHashes()`). The
- * free tier covers them at zero cost. Beyond that, each lookup is billed:
- * 'misses' cost much more than 'hits' because a miss does a node store seek
- * while a hit is usually served from cache. On top of that, a size-band
- * surcharge kicks in for larger requests so an attacker who crams a
- * single message with thousands of hashes blows past
- * `resource::kDropThreshold` and gets disconnected.
- *
- * The numbers below are picked to keep three things true given
- * `kDropThreshold = 25000`:
- *
- *   - Honest traffic (<= 8 objects per request) is free.
- *   - A single all-miss request at `kHardMaxReplyNodes` (12288) costs
- *     more than the drop threshold, so an attacker gets dropped in one
- *     message.
- *   - A peer spamming 1024-object hit-only requests gets dropped in
- *     ~19 messages — fast enough to be useful, slow enough that an
- *     honest peer momentarily sending oversized requests has time to
- *     back off.
+ * 4 state + 4 tx hashes from `InboundLedger::getNeededHashes()`), which the
+ * free tier covers. Requests past the free tier are charged per object, a
+ * miss more than a hit, with a surcharge by size band. A request that fills
+ * the reply budget is charged as if the rest had missed.
  */
 
 /**
