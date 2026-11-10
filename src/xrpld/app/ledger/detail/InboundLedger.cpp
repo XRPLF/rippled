@@ -188,13 +188,6 @@ InboundLedger::checkLocal()
 
 InboundLedger::~InboundLedger()
 {
-    // Save any received AS data not processed. It could be useful
-    // for populating a different ledger
-    for (auto const& entry : receivedData_)
-    {
-        if (entry.second->type() == protocol::liAS_NODE)
-            app_.getInboundLedgers().gotStaleData(entry.second);
-    }
     if (!isDone())
     {
         JLOG(journal_.debug()) << "Acquire " << hash_ << " abort "

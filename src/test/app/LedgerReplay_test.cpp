@@ -192,11 +192,6 @@ public:
     }
 
     void
-    gotStaleData(std::shared_ptr<protocol::TMLedgerData> packet) override
-    {
-    }
-
-    void
     logFailure(UInt256 const& h, std::uint32_t seq) override
     {
     }
