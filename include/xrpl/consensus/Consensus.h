@@ -447,6 +447,22 @@ public:
     getJson(bool full) const;
 
 private:
+    /**
+     * Log why a round failed and the full consensus state, at error level.
+     *
+     * Each call logs the reason and a short summary. The first call in a
+     * round also logs the full state: a summary, then each peer position,
+     * acquired set and dispute on its own line, all starting with "Consensus
+     * state for ledger", so the log's per-message size limit does not cut
+     * off the per-validator votes. A round without close-time consensus can
+     * fail again on each timer tick, and the full state is too large to log
+     * each time.
+     *
+     * @param reason Why the round failed, such as "Consensus expired".
+     */
+    void
+    logRoundFailure(std::string const& reason);
+
     void
     startRoundInternal(
         NetClock::time_point const& now,
@@ -565,6 +581,7 @@ private:
     MonitoredMode mode_{ConsensusMode::Observing};
     bool firstRound_ = true;
     bool haveCloseTimeConsensus_ = false;
+    bool loggedFullState_ = false;
 
     ClockType const& clock_;
 
@@ -705,6 +722,7 @@ Consensus<Adaptor>::startRoundInternal(
     convergePercent_ = 0;
     closeTimeAvalancheState_ = ConsensusParms::AvalancheState::Init;
     haveCloseTimeConsensus_ = false;
+    loggedFullState_ = false;
     openTime_.reset(clock_.now());
     currPeerPositions_.clear();
     acquired_.clear();
@@ -1047,6 +1065,47 @@ Consensus<Adaptor>::getJson(bool full) const
     }
 
     return ret;
+}
+
+template <class Adaptor>
+void
+Consensus<Adaptor>::logRoundFailure(std::string const& reason)
+{
+    using std::to_string;
+
+    auto const seq = to_string(static_cast<std::uint32_t>(previousLedger_.seq()) + 1);
+    JLOG(j_.error()) << reason << " for ledger " << seq << ". " << json::Compact{getJson(false)};
+
+    if (std::exchange(loggedFullState_, true))
+        return;
+
+    auto const header = "Consensus state for ledger " + seq;
+
+    // One line per entry: with hundreds of disputes, the whole state is far
+    // over the log's 12 KB per-message limit.
+    auto summary = getJson(true);
+    summary.removeMember("peer_positions");
+    summary.removeMember("acquired");
+    summary.removeMember("disputes");
+    JLOG(j_.error()) << header << " summary " << json::Compact{std::move(summary)};
+
+    for (auto const& [nodeId, peerPos] : currPeerPositions_)
+    {
+        JLOG(j_.error()) << header << " peer_position " << to_string(nodeId) << " "
+                         << json::Compact{peerPos.getJson()};
+    }
+
+    for (auto const& at : acquired_)
+        JLOG(j_.error()) << header << " acquired " << to_string(at.first);
+
+    if (result_)
+    {
+        for (auto const& [txId, dispute] : result_->disputes)
+        {
+            JLOG(j_.error()) << header << " dispute " << to_string(txId) << " "
+                             << json::Compact{dispute.getJson()};
+        }
+    }
 }
 
 // Handle a change in the prior ledger during a consensus round
@@ -1750,18 +1809,16 @@ Consensus<Adaptor>::haveConsensus(std::unique_ptr<std::stringstream> const& clog
             CLOG(clog) << ss.str() << ". ";
             return false;
         }
-        ss << "Consensus expired. " << json::Compact{getJson(true)};
-        JLOG(j_.error()) << ss.str();
-        CLOG(clog) << ss.str() << ". ";
+        logRoundFailure("Consensus expired");
+        CLOG(clog) << "Consensus expired. " << json::Compact{getJson(false)} << ". ";
         leaveConsensus(clog);
     }
     // There is consensus, but we need to track if the network moved on
     // without us.
     if (result_->state == ConsensusState::MovedOn)
     {
-        JLOG(j_.error()) << "Unable to reach consensus";
-        JLOG(j_.error()) << json::Compact{getJson(true)};
-        CLOG(clog) << "Unable to reach consensus " << json::Compact{getJson(true)} << ". ";
+        logRoundFailure("Unable to reach consensus");
+        CLOG(clog) << "Unable to reach consensus " << json::Compact{getJson(false)} << ". ";
     }
 
     CLOG(clog) << "Consensus has been reached. ";
