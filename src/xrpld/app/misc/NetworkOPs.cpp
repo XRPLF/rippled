@@ -2035,13 +2035,15 @@ NetworkOPsImp::getOwnerInfo(std::shared_ptr<ReadView const> lpLedger, AccountID 
 
                     case ltACCOUNT_ROOT:
                     case ltDIR_NODE:
-                    // LCOV_EXCL_START
-                    default:
+                        // LCOV_EXCL_START
                         UNREACHABLE(
                             "xrpl::NetworkOPsImp::getOwnerInfo : invalid "
                             "type");
                         break;
                         // LCOV_EXCL_STOP
+
+                    default:
+                        break;
                 }
             }
 
