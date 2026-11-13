@@ -77,6 +77,61 @@ countSnapshots(BookRequest const& request)
     return request.both ? 2 : 1;
 }
 
+/**
+ * Handle the `account_history_tx_stream` field of a subscribe request.
+ *
+ * The stream is experimental and restricted to admin connections.
+ *
+ * @param context         The request context; its load type may be raised.
+ * @param ispSub          The connection's InfoSub to subscribe.
+ * @param subscriptionCap The effective per-connection cap for this request.
+ * @param jvResult        The response under construction; gains a warning on
+ *                        success.
+ * @return The error response if the request must be rejected, otherwise
+ *         std::nullopt.
+ */
+[[nodiscard]] std::optional<json::Value>
+subscribeAccountHistory(
+    rpc::JsonContext& context,
+    InfoSub::Ref ispSub,
+    std::size_t subscriptionCap,
+    json::Value& jvResult)
+{
+    if (context.role != Role::ADMIN)
+        return rpcError(RpcNoPermission);
+
+    if (!context.app.config().useTxTables())
+        return rpcError(RpcNotEnabled);
+
+    context.loadType = std::max(context.loadType, resource::kFeeMediumBurdenRpc);
+    auto const& req = context.params[jss::account_history_tx_stream];
+    if (!req.isMember(jss::account) || !req[jss::account].isString())
+        return rpcError(RpcInvalidParams);
+
+    auto const id = parseBase58<AccountID>(req[jss::account].asString());
+    if (!id)
+        return rpcError(RpcInvalidParams);
+
+    // Charge the cap only when net-new, like the account branches. Not
+    // atomic here (subAccountHistory does its own dup-detecting insert), but
+    // a concurrent race adds at most one entry, so the overshoot is trivial.
+    std::size_t const historyCharge = ispSub->hasAccountHistorySubscription(*id) ? 0 : 1;
+    if (wouldExceedSubscriptionCap(ispSub, historyCharge, subscriptionCap))
+        return rpc::makeParamError("Too many subscriptions for this connection.");
+
+    if (auto const result = context.netOps.subAccountHistory(ispSub, *id); result != RpcSuccess)
+    {
+        return rpcError(result);
+    }
+
+    jvResult[jss::warning] =
+        "account_history_tx_stream is an experimental feature and likely "
+        "to be removed in the future";
+    JLOG(context.j.debug()) << "doSubscribe: account_history_tx_stream: " << toBase58(*id);
+
+    return std::nullopt;
+}
+
 }  // namespace
 
 json::Value
@@ -288,34 +343,8 @@ doSubscribe(rpc::JsonContext& context)
 
     if (context.params.isMember(jss::account_history_tx_stream))
     {
-        if (!context.app.config().useTxTables())
-            return rpcError(RpcNotEnabled);
-
-        context.loadType = std::max(context.loadType, resource::kFeeMediumBurdenRpc);
-        auto const& req = context.params[jss::account_history_tx_stream];
-        if (!req.isMember(jss::account) || !req[jss::account].isString())
-            return rpcError(RpcInvalidParams);
-
-        auto const id = parseBase58<AccountID>(req[jss::account].asString());
-        if (!id)
-            return rpcError(RpcInvalidParams);
-
-        // Charge the cap only when net-new, like the account branches. Not
-        // atomic here (subAccountHistory does its own dup-detecting insert), but
-        // a concurrent race adds at most one entry, so the overshoot is trivial.
-        std::size_t const historyCharge = ispSub->hasAccountHistorySubscription(*id) ? 0 : 1;
-        if (wouldExceedSubscriptionCap(ispSub, historyCharge, subscriptionCap))
-            return rpc::makeParamError("Too many subscriptions for this connection.");
-
-        if (auto const result = context.netOps.subAccountHistory(ispSub, *id); result != RpcSuccess)
-        {
-            return rpcError(result);
-        }
-
-        jvResult[jss::warning] =
-            "account_history_tx_stream is an experimental feature and likely "
-            "to be removed in the future";
-        JLOG(context.j.debug()) << "doSubscribe: account_history_tx_stream: " << toBase58(*id);
+        if (auto error = subscribeAccountHistory(context, ispSub, subscriptionCap, jvResult))
+            return *error;
     }
 
     if (context.params.isMember(jss::books))
