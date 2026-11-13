@@ -713,6 +713,16 @@ std::uint64_t
 getRate(STAmount const& offerOut, STAmount const& offerIn);
 
 /**
+ * Whether the rate of an offer, in per out, is too large to be represented.
+ *
+ * getRate() folds that overflow into 0, the value it also returns for an
+ * offer too good to represent, so a caller ranking offers by quality cannot
+ * tell an offer too bad to represent from the best possible one.
+ */
+bool
+rateOverflows(STAmount const& offerOut, STAmount const& offerIn);
+
+/**
  * Round an arbitrary precision Amount to the precision of an STAmount that has
  * a given exponent.
  *

@@ -9,6 +9,7 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/helpers/AMMHelpers.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/AmountConversions.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/IOUAmount.h>
@@ -128,6 +129,8 @@ AMMLiquidity<TIn, TOut>::getOffer(ReadView const& view, std::optional<Quality> c
     if (ammContext_.maxItersReached())
         return std::nullopt;
 
+    bool const fix360Enabled = view.rules().enabled(fixCleanup3_6_0);
+
     auto const balances = fetchBalances(view);
 
     // Frozen accounts
@@ -203,6 +206,20 @@ AMMLiquidity<TIn, TOut>::getOffer(ReadView const& view, std::optional<Quality> c
 
     if (offer)
     {
+        // An offer whose rate is too large to represent gets the best quality
+        // from getRate(), the value of an offer too good to represent, so
+        // BookStep would consume it ahead of every CLOB offer.
+        // Pre-fixCleanup3_6_0: the offer is returned and ranks first.
+        // Post-fixCleanup3_6_0: no offer, the CLOB offers are consumed.
+        if (fix360Enabled &&
+            rateOverflows(toSTAmount(offer->amount().out), toSTAmount(offer->amount().in)))
+        {
+            JLOG(j_.debug()) << "AMMLiquidity::getOffer, quality overflow "
+                             << to_string(offer->amount().in) << " "
+                             << to_string(offer->amount().out);
+            return std::nullopt;
+        }
+
         if (offer->amount().in > beast::kZero && offer->amount().out > beast::kZero)
         {
             JLOG(j_.trace()) << "AMMLiquidity::getOffer, created " << to_string(offer->amount().in)

@@ -446,6 +446,25 @@ getRate(STAmount const& offerOut, STAmount const& offerIn)
 }
 
 bool
+rateOverflows(STAmount const& offerOut, STAmount const& offerIn)
+{
+    if (offerOut == beast::kZero)
+        return false;
+
+    try
+    {
+        // getRate() performs the same division; it throws std::overflow_error
+        // when the quotient exceeds the STAmount range.
+        [[maybe_unused]] STAmount const r = divide(offerIn, offerOut, noIssue());
+        return false;
+    }
+    catch (std::overflow_error const&)
+    {
+        return true;
+    }
+}
+
+bool
 isRepresentable(Asset const& asset, Number const& value)
 {
     try
