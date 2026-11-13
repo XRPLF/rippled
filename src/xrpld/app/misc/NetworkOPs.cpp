@@ -3742,9 +3742,7 @@ NetworkOPsImp::transJson(
         jvObj[jss::meta] = meta->get().getJson(JsonOptions::Values::None);
         try
         {
-            json::Value syntheticMeta = jvObj[jss::meta];
-            rpc::insertAllSyntheticInJson(syntheticMeta, *ledger, transaction, meta->get());
-            jvObj[jss::meta] = std::move(syntheticMeta);
+            rpc::insertAllSyntheticInJson(jvObj[jss::meta], *ledger, transaction, meta->get());
         }
         // LCOV_EXCL_START
         catch (std::exception const& e)
