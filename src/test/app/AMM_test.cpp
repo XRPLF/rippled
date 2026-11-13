@@ -5913,6 +5913,100 @@ private:
     }
 
     void
+    testAMMQualityOverflow(FeatureBitset features)
+    {
+        testcase("AMM Quality Overflow");
+        using namespace jtx;
+
+        // A pool of 1e18 USD against 1e-79 EUR has a spot price of 1e97 USD
+        // per EUR, which does not fit the quality encoding. getRate() folds
+        // that overflow into 0, the best quality, which ranks the AMM ahead
+        // of a CLOB offer selling EUR at par.
+        auto const poolUSD = STAmount{USD, 1, 18};
+        auto const poolEUR = STAmount{EUR, 1, -79};
+        auto const senderUSD = STAmount{USD, 1, 20};
+        Account const dan{"dan"};
+
+        auto const setup = [&](Env& env) {
+            env.fund(XRP(10'000), gw_, alice_, bob_, carol_, dan);
+            env.close();
+            env(trust(alice_, STAmount{USD, 1, 21}));
+            env(trust(alice_, EUR(1'000)));
+            env(trust(bob_, USD(1'000)));
+            env(trust(bob_, EUR(1'000)));
+            env(trust(carol_, senderUSD));
+            env(trust(dan, EUR(1'000)));
+            env.close();
+            env(pay(gw_, alice_, poolUSD));
+            env(pay(gw_, alice_, poolEUR));
+            env(pay(gw_, bob_, EUR(100)));
+            env(pay(gw_, carol_, senderUSD));
+            env.close();
+            AMM amm(env, alice_, poolUSD, poolEUR);
+            env(offer(bob_, USD(100), EUR(100)));
+            env.close();
+            return amm;
+        };
+
+        // A large SendMax: the CLOB offer alone fills the payment at par.
+        {
+            Env env(*this, features);
+            auto const amm = setup(env);
+
+            env(pay(carol_, dan, EUR(100)),
+                Path(~EUR),
+                Sendmax(senderUSD),
+                Txflags(tfNoRippleDirect));
+            env.close();
+
+            BEAST_EXPECT(env.balance(dan, EUR) == EUR(100));
+            BEAST_EXPECT(expectOffers(env, bob_, 0));
+            if (features[fixCleanup3_6_0])
+            {
+                BEAST_EXPECT(amm.expectBalances(poolUSD, poolEUR, amm.tokens()));
+                BEAST_EXPECT(env.balance(carol_, USD) == senderUSD - USD(100));
+            }
+            else
+            {
+                // The AMM takes 99% of its EUR side for 9.9e19 USD first; the
+                // 100 USD paid to the CLOB offer is lost in the 16-digit
+                // mantissa of the sender's total.
+                BEAST_EXPECT(
+                    amm.expectBalances(STAmount{USD, 1, 20}, STAmount{EUR, 1, -81}, amm.tokens()));
+                BEAST_EXPECT(env.balance(carol_, USD) == poolUSD);
+            }
+        }
+
+        // A SendMax the CLOB offer can satisfy but the AMM cannot.
+        {
+            Env env(*this, features);
+            auto const amm = setup(env);
+
+            auto const ter = features[fixCleanup3_6_0] ? Ter(tesSUCCESS) : Ter(tecPATH_PARTIAL);
+            env(pay(carol_, dan, EUR(100)),
+                Path(~EUR),
+                Sendmax(USD(200)),
+                Txflags(tfNoRippleDirect),
+                ter);
+            env.close();
+
+            BEAST_EXPECT(amm.expectBalances(poolUSD, poolEUR, amm.tokens()));
+            if (features[fixCleanup3_6_0])
+            {
+                BEAST_EXPECT(env.balance(dan, EUR) == EUR(100));
+                BEAST_EXPECT(expectOffers(env, bob_, 0));
+                BEAST_EXPECT(env.balance(carol_, USD) == senderUSD - USD(100));
+            }
+            else
+            {
+                BEAST_EXPECT(env.balance(dan, EUR) == EUR(0));
+                BEAST_EXPECT(expectOffers(env, bob_, 1, {{Amounts{USD(100), EUR(100)}}}));
+                BEAST_EXPECT(env.balance(carol_, USD) == senderUSD);
+            }
+        }
+    }
+
+    void
     testLPTokenBalance(FeatureBitset features)
     {
         testcase("LPToken Balance");
@@ -6857,6 +6951,8 @@ private:
         testFixChangeSpotPriceQuality(all - fixAMMv1_3);
         testFixAMMOfferBlockedByLOB(all);
         testFixAMMOfferBlockedByLOB(all - fixAMMv1_3);
+        testAMMQualityOverflow(all);
+        testAMMQualityOverflow(all - fixCleanup3_6_0);
         testLPTokenBalance(all);
         testLPTokenBalance(all - fixAMMv1_3);
         testAMMClawback(all);

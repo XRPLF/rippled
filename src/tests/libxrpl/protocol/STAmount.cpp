@@ -85,3 +85,25 @@ TEST(STAmount, mul_ratio_xrp)
             STAmount{XRPAmount{31}}, QUALITY_ONE, kTransferRate125, Number::RoundingMode::Upward),
         STAmount{XRPAmount{25}});
 }
+
+TEST(STAmount, rate_overflows)
+{
+    Issue const usd{toCurrency("USD"), kUsdIssuer};
+    Issue const eur{toCurrency("EUR"), kUsdIssuer};
+
+    // 1e18 USD for 1e-79 EUR is a rate of 1e97, past the STAmount range.
+    STAmount const in{usd, 1, 18};
+    STAmount const out{eur, 1, -79};
+    EXPECT_TRUE(rateOverflows(out, in));
+    EXPECT_EQ(getRate(out, in), 0);
+
+    // The inverse rate underflows: getRate() reports the same 0, but it is
+    // not an overflow.
+    EXPECT_FALSE(rateOverflows(in, out));
+    EXPECT_EQ(getRate(in, out), 0);
+
+    // An ordinary rate and the two zero cases.
+    EXPECT_FALSE(rateOverflows(STAmount{eur, 100}, STAmount{usd, 100}));
+    EXPECT_FALSE(rateOverflows(STAmount{eur, 0}, in));
+    EXPECT_FALSE(rateOverflows(out, STAmount{usd, 0}));
+}
