@@ -421,6 +421,33 @@ private:
         std::unique_lock<std::mutex>& lock,
         std::function<bool(std::unique_lock<std::mutex> const&)> retryCallback);
 
+    /**
+     * Does the work of apply(), which handles any exception thrown here.
+     */
+    void
+    applyTransactions(
+        std::unique_lock<std::mutex>& batchLock,
+        std::vector<TransactionStatus>& transactions,
+        std::vector<TransactionStatus>& submitHeld,
+        bool& resultsSet);
+
+    /**
+     * Records the result of an applied transaction, then holds and relays it.
+     */
+    void
+    postProcess(
+        TransactionStatus const& txStatus,
+        std::unique_lock<std::mutex>& batchLock,
+        std::vector<TransactionStatus>& submitHeld,
+        std::optional<LedgerIndex> const& validatedLedgerIndex,
+        std::shared_ptr<OpenView const> const& newOL);
+
+    /**
+     * Gives a transaction its result after an exception.
+     */
+    static void
+    recover(TransactionStatus const& txStatus, bool resultsSet);
+
 public:
     /**
      * Apply transactions in batches. Continue until none are queued.
@@ -1732,14 +1759,19 @@ NetworkOPsImp::transactionBatch()
 }
 
 void
-NetworkOPsImp::apply(std::unique_lock<std::mutex>& batchLock)
+NetworkOPsImp::applyTransactions(
+    std::unique_lock<std::mutex>& batchLock,
+    std::vector<TransactionStatus>& transactions,
+    std::vector<TransactionStatus>& submitHeld,
+    bool& resultsSet)
 {
-    std::vector<TransactionStatus> submitHeld;
-    std::vector<TransactionStatus> transactions;
+    XRPL_ASSERT(batchLock.owns_lock(), "xrpl::NetworkOPsImp::applyTransactions : lock is owned");
     transactions_.swap(transactions);
-    XRPL_ASSERT(!transactions.empty(), "xrpl::NetworkOPsImp::apply : non-empty transactions");
     XRPL_ASSERT(
-        dispatchState_ != DispatchState::Running, "xrpl::NetworkOPsImp::apply : is not running");
+        !transactions.empty(), "xrpl::NetworkOPsImp::applyTransactions : non-empty transactions");
+    XRPL_ASSERT(
+        dispatchState_ != DispatchState::Running,
+        "xrpl::NetworkOPsImp::applyTransactions : is not running");
 
     dispatchState_ = DispatchState::Running;
 
@@ -1770,6 +1802,7 @@ NetworkOPsImp::apply(std::unique_lock<std::mutex>& batchLock)
                 }
                 return changed;
             });
+            resultsSet = true;
         }
         if (changed)
             reportFeeChange();
@@ -1779,197 +1812,274 @@ NetworkOPsImp::apply(std::unique_lock<std::mutex>& batchLock)
             validatedLedgerIndex = l->header().seq;
 
         auto const newOL = registry_.get().getOpenLedger().current();
-        for (TransactionStatus const& e : transactions)
+        for (TransactionStatus const& txStatus : transactions)
         {
-            e.transaction->clearSubmitResult();
-
-            if (e.applied)
+            try
             {
-                pubProposedTransaction(newOL, e.transaction->getSTransaction(), e.result);
-                e.transaction->setApplied();
+                postProcess(txStatus, batchLock, submitHeld, validatedLedgerIndex, newOL);
+            }
+            catch (std::exception const& ex)
+            {
+                JLOG(journal_.error()) << "Unable to finish transaction "
+                                       << txStatus.transaction->getID() << ": " << ex.what();
+                recover(txStatus, true);
+            }
+            catch (...)
+            {
+                JLOG(journal_.error()) << "Unable to finish transaction "
+                                       << txStatus.transaction->getID() << ": unknown exception";
+                recover(txStatus, true);
             }
 
-            e.transaction->setResult(e.result);
+            // A throw can leave the lock held.
+            if (batchLock.owns_lock())
+                batchLock.unlock();
+        }
+    }
+}
 
-            if (isTemMalformed(e.result))
-            {
-                registry_.get().getHashRouter().setFlags(
-                    e.transaction->getID(), HashRouterFlags::BAD);
-            }
+void
+NetworkOPsImp::postProcess(
+    TransactionStatus const& txStatus,
+    std::unique_lock<std::mutex>& batchLock,
+    std::vector<TransactionStatus>& submitHeld,
+    std::optional<LedgerIndex> const& validatedLedgerIndex,
+    std::shared_ptr<OpenView const> const& newOL)
+{
+    txStatus.transaction->clearSubmitResult();
+
+    if (txStatus.applied)
+    {
+        pubProposedTransaction(newOL, txStatus.transaction->getSTransaction(), txStatus.result);
+        txStatus.transaction->setApplied();
+    }
+
+    txStatus.transaction->setResult(txStatus.result);
+
+    if (isTemMalformed(txStatus.result))
+    {
+        registry_.get().getHashRouter().setFlags(
+            txStatus.transaction->getID(), HashRouterFlags::BAD);
+    }
 
 #ifdef DEBUG
-            if (!isTesSuccess(e.result))
-            {
-                std::string token, human;
+    if (!isTesSuccess(txStatus.result))
+    {
+        std::string token, human;
 
-                if (transResultInfo(e.result, token, human))
-                {
-                    JLOG(journal_.info()) << "TransactionResult: " << token << ": " << human;
-                }
-            }
+        if (transResultInfo(txStatus.result, token, human))
+        {
+            JLOG(journal_.info()) << "TransactionResult: " << token << ": " << human;
+        }
+    }
 #endif
 
-            bool const addLocal = e.local;
+    bool const addLocal = txStatus.local;
 
-            if (isTesSuccess(e.result))
-            {
-                JLOG(journal_.debug()) << "Transaction is now included in open ledger";
-                e.transaction->setStatus(TransStatus::INCLUDED);
+    if (isTesSuccess(txStatus.result))
+    {
+        JLOG(journal_.debug()) << "Transaction is now included in open ledger";
+        txStatus.transaction->setStatus(TransStatus::INCLUDED);
 
-                // Pop as many "reasonable" transactions for this account as
-                // possible. "Reasonable" means they have sequential sequence
-                // numbers, or use tickets.
-                auto const& txCur = e.transaction->getSTransaction();
+        // Pop as many "reasonable" transactions for this account as
+        // possible. "Reasonable" means they have sequential sequence
+        // numbers, or use tickets.
+        auto const& txCur = txStatus.transaction->getSTransaction();
 
-                std::size_t count = 0;
-                for (auto txNext = ledgerMaster_.popAcctTransaction(txCur);
-                     txNext && count < kMaxPoppedTransactions;
-                     txNext = ledgerMaster_.popAcctTransaction(txCur), ++count)
-                {
-                    if (!batchLock.owns_lock())
-                        batchLock.lock();
-                    std::string reason;
-                    auto const trans = sterilize(*txNext);
-                    auto const t =
-                        std::make_shared<Transaction>(trans, reason, registry_.get().getApp());
-                    if (t->getApplying())
-                        break;
-                    submitHeld.emplace_back(t, false, false, FailHard::No);
-                    t->setApplying();
-                }
-                if (batchLock.owns_lock())
-                    batchLock.unlock();
-            }
-            else if (e.result == tefPAST_SEQ)
-            {
-                // duplicate or conflict
-                JLOG(journal_.info()) << "Transaction is obsolete";
-                e.transaction->setStatus(TransStatus::OBSOLETE);
-            }
-            else if (e.result == terQUEUED)
-            {
-                JLOG(journal_.debug()) << "Transaction is likely to claim a"
-                                       << " fee, but is queued until fee drops";
+        std::size_t count = 0;
+        for (auto txNext = ledgerMaster_.popAcctTransaction(txCur);
+             txNext && count < kMaxPoppedTransactions;
+             txNext = ledgerMaster_.popAcctTransaction(txCur), ++count)
+        {
+            if (!batchLock.owns_lock())
+                batchLock.lock();
+            std::string reason;
+            auto const trans = sterilize(*txNext);
+            auto const tx = std::make_shared<Transaction>(trans, reason, registry_.get().getApp());
+            if (tx->getApplying())
+                break;
+            submitHeld.emplace_back(tx, false, false, FailHard::No);
+            tx->setApplying();
+        }
+        if (batchLock.owns_lock())
+            batchLock.unlock();
+    }
+    else if (txStatus.result == tefPAST_SEQ)
+    {
+        // duplicate or conflict
+        JLOG(journal_.info()) << "Transaction is obsolete";
+        txStatus.transaction->setStatus(TransStatus::OBSOLETE);
+    }
+    else if (txStatus.result == terQUEUED)
+    {
+        JLOG(journal_.debug()) << "Transaction is likely to claim a"
+                               << " fee, but is queued until fee drops";
 
-                e.transaction->setStatus(TransStatus::HELD);
-                // Add to held transactions, because it could get
-                // kicked out of the queue, and this will try to
-                // put it back.
-                ledgerMaster_.addHeldTransaction(e.transaction);
-                e.transaction->setQueued();
-                e.transaction->setKept();
-            }
-            else if (isTerRetry(e.result) || isTelLocal(e.result) || isTefFailure(e.result))
+        txStatus.transaction->setStatus(TransStatus::HELD);
+        // Add to held transactions, because it could get
+        // kicked out of the queue, and this will try to
+        // put it back.
+        ledgerMaster_.addHeldTransaction(txStatus.transaction);
+        txStatus.transaction->setQueued();
+        txStatus.transaction->setKept();
+    }
+    else if (
+        isTerRetry(txStatus.result) || isTelLocal(txStatus.result) || isTefFailure(txStatus.result))
+    {
+        if (txStatus.failType != FailHard::Yes)
+        {
+            auto const lastLedgerSeq =
+                txStatus.transaction->getSTransaction()->at(~sfLastLedgerSequence);
+            auto const ledgersLeft = lastLedgerSeq
+                ? *lastLedgerSeq - ledgerMaster_.getCurrentLedgerIndex()
+                : std::optional<LedgerIndex>{};
+            // If any of these conditions are met, the transaction can
+            // be held:
+            // 1. It was submitted locally. (Note that this flag is only
+            //    true on the initial submission.)
+            // 2. The transaction has a LastLedgerSequence, and the
+            //    LastLedgerSequence is fewer than LocalTxs::kHoldLedgers
+            //    (5) ledgers into the future. (Remember that an
+            //    unseated optional compares as less than all seated
+            //    values, so it has to be checked explicitly first.)
+            // 3. The HashRouterFlags::BAD flag is not set on the txID.
+            // (setFlags
+            //    checks before setting. If the flag is set, it returns
+            //    false, which means it's been held once without one of
+            //    the other conditions, so don't hold it again. Time's
+            //    up!)
+            //
+            if (txStatus.local || (ledgersLeft && ledgersLeft <= LocalTxs::kHoldLedgers) ||
+                registry_.get().getHashRouter().setFlags(
+                    txStatus.transaction->getID(), HashRouterFlags::HELD))
             {
-                if (e.failType != FailHard::Yes)
-                {
-                    auto const lastLedgerSeq =
-                        e.transaction->getSTransaction()->at(~sfLastLedgerSequence);
-                    auto const ledgersLeft = lastLedgerSeq
-                        ? *lastLedgerSeq - ledgerMaster_.getCurrentLedgerIndex()
-                        : std::optional<LedgerIndex>{};
-                    // If any of these conditions are met, the transaction can
-                    // be held:
-                    // 1. It was submitted locally. (Note that this flag is only
-                    //    true on the initial submission.)
-                    // 2. The transaction has a LastLedgerSequence, and the
-                    //    LastLedgerSequence is fewer than LocalTxs::kHoldLedgers
-                    //    (5) ledgers into the future. (Remember that an
-                    //    unseated optional compares as less than all seated
-                    //    values, so it has to be checked explicitly first.)
-                    // 3. The HashRouterFlags::BAD flag is not set on the txID.
-                    // (setFlags
-                    //    checks before setting. If the flag is set, it returns
-                    //    false, which means it's been held once without one of
-                    //    the other conditions, so don't hold it again. Time's
-                    //    up!)
-                    //
-                    if (e.local || (ledgersLeft && ledgersLeft <= LocalTxs::kHoldLedgers) ||
-                        registry_.get().getHashRouter().setFlags(
-                            e.transaction->getID(), HashRouterFlags::HELD))
-                    {
-                        // transaction should be held
-                        JLOG(journal_.debug()) << "Transaction should be held: " << e.result;
-                        e.transaction->setStatus(TransStatus::HELD);
-                        ledgerMaster_.addHeldTransaction(e.transaction);
-                        e.transaction->setKept();
-                    }
-                    else
-                    {
-                        JLOG(journal_.debug())
-                            << "Not holding transaction " << e.transaction->getID() << ": "
-                            << (e.local ? "local" : "network") << ", "
-                            << "result: " << e.result << " ledgers left: "
-                            << (ledgersLeft ? to_string(*ledgersLeft) : "unspecified");
-                    }
-                }
+                // transaction should be held
+                JLOG(journal_.debug()) << "Transaction should be held: " << txStatus.result;
+                txStatus.transaction->setStatus(TransStatus::HELD);
+                ledgerMaster_.addHeldTransaction(txStatus.transaction);
+                txStatus.transaction->setKept();
             }
             else
             {
-                JLOG(journal_.debug()) << "Status other than success " << e.result;
-                e.transaction->setStatus(TransStatus::INVALID);
-            }
-
-            auto const enforceFailHard = e.failType == FailHard::Yes && !isTesSuccess(e.result);
-
-            if (addLocal && !enforceFailHard && !isTemMalformed(e.result))
-            {
-                localTX_->pushBack(
-                    ledgerMaster_.getCurrentLedgerIndex(), e.transaction->getSTransaction());
-                e.transaction->setKept();
-            }
-
-            if ((e.applied ||
-                 ((mode_ != OperatingMode::FULL) && (e.failType != FailHard::Yes) && e.local) ||
-                 (e.result == terQUEUED)) &&
-                !enforceFailHard)
-            {
-                auto const toSkip =
-                    registry_.get().getHashRouter().shouldRelay(e.transaction->getID());
-                if (auto const sttx = *e.transaction->getSTransaction(); toSkip &&
-                    // Skip relaying if it's an inner batch txn. The flag should
-                    // only be set if the Batch feature is enabled. If Batch is
-                    // not enabled, the flag is always invalid, so don't relay
-                    // it regardless.
-                    !sttx.isFlag(tfInnerBatchTxn))
-                {
-                    protocol::TMTransaction tx;
-                    Serializer s;
-
-                    sttx.add(s);
-                    tx.set_rawtransaction(s.data(), s.size());
-                    tx.set_status(protocol::tsCURRENT);
-                    tx.set_receivetimestamp(
-                        registry_.get().getTimeKeeper().now().time_since_epoch().count());
-                    tx.set_deferred(e.result == terQUEUED);
-                    // FIXME: This should be when we received it
-                    registry_.get().getOverlay().relay(e.transaction->getID(), tx, *toSkip);
-                    e.transaction->setBroadcast();
-                }
-            }
-
-            if (validatedLedgerIndex)
-            {
-                auto maybeFeeAndSeq = registry_.get().getTxQ().getTxRequiredFeeAndSeq(
-                    *newOL, e.transaction->getSTransaction());
-                if (maybeFeeAndSeq.has_value())
-                {
-                    auto [fee, accountSeq, availableSeq] = *maybeFeeAndSeq;
-                    e.transaction->setCurrentLedgerState(
-                        *validatedLedgerIndex, fee, accountSeq, availableSeq);
-                }
-                else
-                {
-                    JLOG(journal_.debug())
-                        << "Unable to compute current ledger state for tx "
-                        << e.transaction->getID() << " in validated ledger "
-                        << *validatedLedgerIndex << ": " << transToken(maybeFeeAndSeq.error());
-                }
+                JLOG(journal_.debug())
+                    << "Not holding transaction " << txStatus.transaction->getID() << ": "
+                    << (txStatus.local ? "local" : "network") << ", "
+                    << "result: " << txStatus.result
+                    << " ledgers left: " << (ledgersLeft ? to_string(*ledgersLeft) : "unspecified");
             }
         }
     }
+    else
+    {
+        JLOG(journal_.debug()) << "Status other than success " << txStatus.result;
+        txStatus.transaction->setStatus(TransStatus::INVALID);
+    }
 
-    batchLock.lock();
+    auto const enforceFailHard =
+        txStatus.failType == FailHard::Yes && !isTesSuccess(txStatus.result);
+
+    if (addLocal && !enforceFailHard && !isTemMalformed(txStatus.result))
+    {
+        localTX_->pushBack(
+            ledgerMaster_.getCurrentLedgerIndex(), txStatus.transaction->getSTransaction());
+        txStatus.transaction->setKept();
+    }
+
+    if ((txStatus.applied ||
+         ((mode_ != OperatingMode::FULL) && (txStatus.failType != FailHard::Yes) &&
+          txStatus.local) ||
+         (txStatus.result == terQUEUED)) &&
+        !enforceFailHard)
+    {
+        auto const toSkip =
+            registry_.get().getHashRouter().shouldRelay(txStatus.transaction->getID());
+        if (auto const sttx = *txStatus.transaction->getSTransaction(); toSkip &&
+            // Skip relaying if it's an inner batch txn. The flag should
+            // only be set if the Batch feature is enabled. If Batch is
+            // not enabled, the flag is always invalid, so don't relay
+            // it regardless.
+            !sttx.isFlag(tfInnerBatchTxn))
+        {
+            protocol::TMTransaction tx;
+            Serializer s;
+
+            sttx.add(s);
+            tx.set_rawtransaction(s.data(), s.size());
+            tx.set_status(protocol::tsCURRENT);
+            tx.set_receivetimestamp(
+                registry_.get().getTimeKeeper().now().time_since_epoch().count());
+            tx.set_deferred(txStatus.result == terQUEUED);
+            // FIXME: This should be when we received it
+            registry_.get().getOverlay().relay(txStatus.transaction->getID(), tx, *toSkip);
+            txStatus.transaction->setBroadcast();
+        }
+    }
+
+    if (validatedLedgerIndex)
+    {
+        auto const maybeFeeAndSeq = registry_.get().getTxQ().getTxRequiredFeeAndSeq(
+            *newOL, txStatus.transaction->getSTransaction());
+        if (maybeFeeAndSeq.has_value())
+        {
+            auto const [fee, accountSeq, availableSeq] = *maybeFeeAndSeq;
+            txStatus.transaction->setCurrentLedgerState(
+                *validatedLedgerIndex, fee, accountSeq, availableSeq);
+        }
+        else
+        {
+            JLOG(journal_.debug())
+                << "Unable to compute current ledger state for tx " << txStatus.transaction->getID()
+                << " in validated ledger " << *validatedLedgerIndex << ": "
+                << transToken(maybeFeeAndSeq.error());
+        }
+    }
+}
+
+void
+NetworkOPsImp::recover(TransactionStatus const& txStatus, bool resultsSet)
+{
+    if (resultsSet)
+    {
+        if (txStatus.applied)
+            txStatus.transaction->setApplied();
+        txStatus.transaction->setResult(txStatus.result);
+    }
+    else
+    {
+        txStatus.transaction->clearSubmitResult();
+        txStatus.transaction->setResult(tefEXCEPTION);
+    }
+}
+
+void
+NetworkOPsImp::apply(std::unique_lock<std::mutex>& batchLock)
+{
+    std::vector<TransactionStatus> submitHeld;
+    std::vector<TransactionStatus> transactions;
+
+    // Results are final once the open ledger has been modified.
+    bool resultsSet = false;
+
+    try
+    {
+        applyTransactions(batchLock, transactions, submitHeld, resultsSet);
+    }
+    catch (std::exception const& ex)
+    {
+        JLOG(journal_.error()) << "Unable to apply transactions: " << ex.what();
+        for (TransactionStatus const& txStatus : transactions)
+            recover(txStatus, resultsSet);
+    }
+    catch (...)
+    {
+        JLOG(journal_.error()) << "Unable to apply transactions: unknown exception";
+        for (TransactionStatus const& txStatus : transactions)
+            recover(txStatus, resultsSet);
+    }
+
+    // The helper can throw with the lock held.
+    if (!batchLock.owns_lock())
+        batchLock.lock();
 
     for (TransactionStatus const& e : transactions)
         e.transaction->clearApplying();

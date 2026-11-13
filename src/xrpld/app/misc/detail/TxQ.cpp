@@ -1540,8 +1540,22 @@ TxQ::apply(
     ApplyFlags flags,
     beast::Journal j)
 {
-    TxQApplyImpl impl(*this, app, view, tx, flags, j);
-    return impl.apply();
+    try
+    {
+        TxQApplyImpl impl(*this, app, view, tx, flags, j);
+        return impl.apply();
+    }
+    catch (std::exception const& e)
+    {
+        JLOG(j.warn()) << "TxQ::apply: transaction " << tx->getTransactionID() << ": " << e.what();
+        return {tefEXCEPTION, false};
+    }
+    catch (...)
+    {
+        JLOG(j.warn()) << "TxQ::apply: transaction " << tx->getTransactionID()
+                       << ": unknown exception";
+        return {tefEXCEPTION, false};
+    }
 }
 
 ApplyResult
