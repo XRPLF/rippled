@@ -932,7 +932,7 @@ TRANSACTION(ttLOAN_PAY, 84, LoanPay,
 #if TRANSACTION_INCLUDE
 #   include <xrpl/tx/transactors/lending/LoanTransfer.h>
 #endif
-TRANSACTION(ttLOAN_TRANSFER, 129, LoanTransfer,
+TRANSACTION(ttLOAN_TRANSFER, 242, LoanTransfer,
     ({
         .amendment = featureStructuredCredit,
         .privileges = Privilege::MustModifyVault,

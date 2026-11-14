@@ -18,7 +18,7 @@ class LoanTransferBuilder;
 /**
  * @brief Transaction: LoanTransfer
  *
- * Type: ttLOAN_TRANSFER (129)
+ * Type: ttLOAN_TRANSFER (242)
  * Delegable: Delegation::NotDelegable
  * Amendment: featureStructuredCredit
  * Privileges: Privilege::MustModifyVault
