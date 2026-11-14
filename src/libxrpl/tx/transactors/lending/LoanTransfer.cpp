@@ -189,6 +189,29 @@ LoanTransfer::preclaim(PreclaimContext const& ctx)
         isFrozen(ctx.view, buyingVault->at(sfAccount), asset))
         return asset.holds<Issue>() ? tecFROZEN : tecLOCKED;
 
+    if (getVaultVersion(buyingVault) == VaultVersion::FixedPrecision)
+    {
+        // The Loan's amounts sit on the selling vault's base grid, and each vault's
+        // sfAssetsAvailable must take the price exactly.
+        int const baseScale = getVaultBaseScale(sellingVault);
+        if (getVaultBaseScale(buyingVault) != baseScale)
+        {
+            JLOG(ctx.j.debug()) << "LoanTransfer: the vaults or brokers do not match.";
+            return tecNO_PERMISSION;
+        }
+        if (getVaultScale(sellingVault) != baseScale || getVaultScale(buyingVault) != baseScale)
+        {
+            JLOG(ctx.j.debug()) << "LoanTransfer: a vault is coarsened.";
+            return tecLIMIT_EXCEEDED;
+        }
+        if (vaultOpenZoneCapacity(buyingVault, loanScheduledInterest(loan)) >
+            getVaultOpenLimit(buyingVault))
+        {
+            JLOG(ctx.j.debug()) << "LoanTransfer: the buying vault would exceed its Open zone.";
+            return tecLIMIT_EXCEEDED;
+        }
+    }
+
     Number const price = loanVaultExposure(sellingVault, loan);
     if (buyingVault->at(sfAssetsAvailable) < price)
     {

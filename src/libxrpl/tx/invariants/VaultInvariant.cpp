@@ -411,6 +411,7 @@ ValidVault::finalizeLoanTransfer(beast::Journal const& j) const
     bool result = true;
     Asset const& asset = afterVault_[0].asset;
     Number availableSum;
+    Number yieldSum;
     for (auto const& after : afterVault_)
     {
         auto const before =
@@ -441,6 +442,30 @@ ValidVault::finalizeLoanTransfer(beast::Journal const& j) const
                                "available by its balance change";
             result = false;
         }
+
+        if (after.version == VaultVersion::FixedPrecision)
+        {
+            // The Loan's principal leaves sfAssetsDeployed as the price enters sfAssetsAvailable.
+            if (after.assetsDeployed < kZero ||
+                after.assetsDeployed - before->assetsDeployed != -availableDelta.delta)
+            {
+                JLOG(j.fatal()) << "Invariant failed: loan transfer must move a vault's assets "
+                                   "deployed against its assets available";
+                result = false;
+            }
+            if (after.yieldUnrealized < kZero)
+            {
+                JLOG(j.fatal()) << "Invariant failed: YieldUnrealized must not be negative";
+                result = false;
+            }
+            yieldSum += after.yieldUnrealized - before->yieldUnrealized;
+        }
+    }
+    if (yieldSum != kZero)
+    {
+        JLOG(j.fatal()) << "Invariant failed: loan transfer must move yield unrealized from one "
+                           "vault to the other";
+        result = false;
     }
     if (availableSum != kZero)
     {

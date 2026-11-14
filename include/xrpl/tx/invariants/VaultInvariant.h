@@ -245,7 +245,9 @@ private:
      *
      * Exactly two vaults of one asset change; neither's @c sfAssetsTotal or @c sfLossUnrealized
      * moves; one's @c sfAssetsAvailable rises by what the other's falls, and each change equals
-     * the change in that vault pseudo-account's balance of the asset.
+     * the change in that vault pseudo-account's balance of the asset. A FixedPrecision vault's
+     * @c sfAssetsDeployed moves by the opposite of its @c sfAssetsAvailable, and what one vault's
+     * @c sfYieldUnrealized loses the other's gains.
      */
     [[nodiscard]] bool
     finalizeLoanTransfer(beast::Journal const& j) const;
