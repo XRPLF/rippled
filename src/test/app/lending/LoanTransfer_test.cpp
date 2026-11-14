@@ -14,12 +14,16 @@
 
 #include <xrpl/basics/Number.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/ledger/OpenView.h>
 #include <xrpl/ledger/helpers/LendingHelpers.h>
+#include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STArray.h>
+#include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 
@@ -27,6 +31,7 @@
 #include <chrono>
 #include <cstdint>
 #include <initializer_list>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -214,43 +219,194 @@ class LoanTransfer_test : public LoanTestBase
         BEAST_EXPECT(env.le(m.brokerB)->at(sfOwnerCount) == brokerB->at(sfOwnerCount) + 1);
     }
 
+    // Two closed-ended vaults of `deposit`'s asset past their Subscription phase, each with a
+    // LoanBroker of ownerA, and one Loan on the first broker.
+    Market
+    makeClosedEndedMarket(
+        jtx::Env& env,
+        STAmount const& deposit,
+        std::optional<std::uint8_t> scaleB = std::nullopt)
+    {
+        using namespace jtx;
+        Vault const vault{env};
+        auto [txA, vaultA, subA] =
+            vault.createClosedEnded({.owner = ownerA_, .asset = deposit.asset()});
+        env(txA);
+        auto [txB, vaultB, subB] =
+            vault.createClosedEnded({.owner = ownerA_, .asset = deposit.asset()});
+        if (scaleB)
+            txB[sfScale] = *scaleB;
+        env(txB);
+        env.close();
+        env(vault.deposit({.depositor = depositor_, .id = vaultA.key, .amount = deposit}));
+        env(vault.deposit({.depositor = depositor_, .id = vaultB.key, .amount = deposit}));
+        env.close();
+        vault.closePastSubscription(std::max(subA, subB));
+
+        auto const brokerA = makeBroker(env, ownerA_, vaultA);
+        auto const brokerB = makeBroker(env, ownerA_, vaultB);
+        // A closed-ended vault's loans must end inside its investment window.
+        auto const loan = makeLoan(
+            env,
+            ownerA_,
+            borrower_,
+            brokerA,
+            {.principal = STAmount{deposit.asset(), 500}, .paymentInterval = 3'600});
+        return {vaultA, vaultB, brokerA, brokerB, loan};
+    }
+
+    // Funds the accounts with an IOU of a new issuer and returns 10'000 of it.
+    STAmount
+    fundIou(jtx::Env& env)
+    {
+        using namespace jtx;
+        Account const issuer{"issuer"};
+        fundAccounts(env);
+        env.fund(XRP(1'000), issuer);
+        env.close();
+        PrettyAsset const iou = issuer[iouCurrency_];
+        env(trust(ownerA_, iou(1'000'000)));
+        env(trust(depositor_, iou(1'000'000)));
+        env(trust(borrower_, iou(1'000'000)));
+        env.close();
+        env(pay(issuer, depositor_, iou(100'000)));
+        env.close();
+        return iou(10'000);
+    }
+
+    // Replaces a ledger entry in the open ledger with a copy changed by `change`.
+    template <class Fn>
+    void
+    changeEntry(jtx::Env& env, Keylet const& keylet, Fn&& change)
+    {
+        BEAST_EXPECT(env.app().getOpenLedger().modify([&](OpenView& view, beast::Journal) {
+            auto const sle = view.read(keylet);
+            if (!sle)
+                return false;
+            auto const replacement = std::make_shared<SLE>(*sle);
+            change(*replacement);
+            view.rawReplace(replacement);
+            return true;
+        }));
+    }
+
     void
     testTransferCashBasis()
     {
         testcase("transfer between cash-basis vaults");
         using namespace jtx;
 
+        Env env(*this, (all_ | featureLendingProtocolV1_1) - featureLendingProtocolV1_2);
+        fundAccounts(env);
+        auto const m = makeClosedEndedMarket(env, XRP(10'000));
+        BEAST_EXPECT(getVaultVersion(env.le(m.vaultA)) == VaultVersion::CashBasis);
+
+        auto const principal = env.le(m.loan)->at(sfPrincipalOutstanding);
+        BEAST_EXPECT(exposureOf(env, m) == principal);
+        auto const availableB = env.le(m.vaultB)->at(sfAssetsAvailable);
+
+        env(transferTx(m));
+        env.close();
+        BEAST_EXPECT(env.le(m.loan)->at(sfLoanBrokerID) == m.brokerB.key);
+        BEAST_EXPECT(env.le(m.vaultB)->at(sfAssetsAvailable) == availableB - principal);
+    }
+
+    void
+    testTransferFixedPrecision()
+    {
+        testcase("transfer between FixedPrecision vaults");
+        using namespace jtx;
+
         Env env(*this, all_ | featureLendingProtocolV1_1);
         fundAccounts(env);
+        auto const m = makeClosedEndedMarket(env, XRP(10'000));
+        auto const vaultA = env.le(m.vaultA);
+        auto const vaultB = env.le(m.vaultB);
+        auto const brokerA = env.le(m.brokerA);
+        auto const brokerB = env.le(m.brokerB);
+        auto const loan = env.le(m.loan);
+        BEAST_EXPECT(getVaultVersion(vaultA) == VaultVersion::FixedPrecision);
+        BEAST_EXPECT(getVaultVersion(vaultB) == VaultVersion::FixedPrecision);
 
-        Vault const vault{env};
-        auto [txA, vaultA, subA] = vault.createClosedEnded({.owner = ownerA_, .asset = xrpIssue()});
-        env(txA);
-        auto [txB, vaultB, subB] = vault.createClosedEnded({.owner = ownerB_, .asset = xrpIssue()});
-        env(txB);
-        env.close();
-        env(vault.deposit({.depositor = depositor_, .id = vaultA.key, .amount = XRP(10'000)}));
-        env(vault.deposit({.depositor = depositor_, .id = vaultB.key, .amount = XRP(10'000)}));
-        env.close();
-        vault.closePastSubscription(std::max(subA, subB));
+        Number const principal = loan->at(sfPrincipalOutstanding);
+        Number const interest =
+            loan->at(sfTotalValueOutstanding) - principal - loan->at(sfManagementFeeOutstanding);
+        BEAST_EXPECT(interest > beast::kZero);
+        BEAST_EXPECTS(
+            vaultA->at(sfYieldUnrealized) == interest, to_string(vaultA->at(sfYieldUnrealized)));
 
-        auto const brokerA = makeBroker(env, ownerA_, vaultA);
-        auto const brokerB = makeBroker(env, ownerB_, vaultB);
-        // A closed-ended vault's loans must end inside its investment window.
-        auto const loan = makeLoan(env, ownerA_, borrower_, brokerA, {.paymentInterval = 3'600});
-        auto const sleLoan = env.le(loan);
-        if (!BEAST_EXPECT(sleLoan))
-            return;
-        auto const principal = sleLoan->at(sfPrincipalOutstanding);
-        BEAST_EXPECT(loanVaultExposure(env.le(vaultA), env.le(loan)) == principal);
-        auto const availableB = env.le(vaultB)->at(sfAssetsAvailable);
-
-        env(loan::transfer(ownerA_, loan.key, brokerB.key),
-            Sig(sfCounterpartySignature, ownerB_),
-            Fee(env.current()->fees().base * 2));
+        env(transferTx(m));
         env.close();
-        BEAST_EXPECT(env.le(loan)->at(sfLoanBrokerID) == brokerB.key);
-        BEAST_EXPECT(env.le(vaultB)->at(sfAssetsAvailable) == availableB - principal);
+
+        auto const afterA = env.le(m.vaultA);
+        auto const afterB = env.le(m.vaultB);
+        BEAST_EXPECT(env.le(m.loan)->at(sfLoanBrokerID) == m.brokerB.key);
+        BEAST_EXPECT(afterA->at(sfAssetsTotal) == vaultA->at(sfAssetsTotal));
+        BEAST_EXPECT(afterB->at(sfAssetsTotal) == vaultB->at(sfAssetsTotal));
+        BEAST_EXPECT(afterA->at(sfAssetsAvailable) == vaultA->at(sfAssetsAvailable) + principal);
+        BEAST_EXPECT(afterB->at(sfAssetsAvailable) == vaultB->at(sfAssetsAvailable) - principal);
+        BEAST_EXPECT(afterA->at(sfAssetsDeployed) == vaultA->at(sfAssetsDeployed) - principal);
+        BEAST_EXPECT(afterB->at(sfAssetsDeployed) == vaultB->at(sfAssetsDeployed) + principal);
+        BEAST_EXPECT(afterA->at(sfYieldUnrealized) == vaultA->at(sfYieldUnrealized) - interest);
+        BEAST_EXPECT(afterB->at(sfYieldUnrealized) == vaultB->at(sfYieldUnrealized) + interest);
+        BEAST_EXPECT(env.le(m.brokerA)->at(sfDebtTotal) == brokerA->at(sfDebtTotal) - principal);
+        BEAST_EXPECT(env.le(m.brokerB)->at(sfDebtTotal) == brokerB->at(sfDebtTotal) + principal);
+    }
+
+    void
+    testTransferBaseScaleMismatch()
+    {
+        testcase("transfer between FixedPrecision vaults of different Scale");
+        using namespace jtx;
+
+        Env env(*this, all_ | featureLendingProtocolV1_1);
+        auto const deposit = fundIou(env);
+        auto const m = makeClosedEndedMarket(env, deposit, 4);
+        BEAST_EXPECT(getVaultBaseScale(env.le(m.vaultA)) != getVaultBaseScale(env.le(m.vaultB)));
+
+        env(transferTx(m), Ter(tecNO_PERMISSION));
+    }
+
+    void
+    testTransferCoarsenedVault()
+    {
+        testcase("transfer while a FixedPrecision vault is coarsened");
+        using namespace jtx;
+
+        for (bool const sellerCoarsened : {true, false})
+        {
+            Env env(*this, all_ | featureLendingProtocolV1_1);
+            auto const deposit = fundIou(env);
+            auto const m = makeClosedEndedMarket(env, deposit);
+            auto const& coarsened = sellerCoarsened ? m.vaultA : m.vaultB;
+
+            // 17 digits at the vault's Scale, so its live exponent leaves the base exponent.
+            changeEntry(env, coarsened, [&](SLE& vault) {
+                vault.at(sfAssetsAvailable) = STAmount{deposit.asset(), Number{1, 11}};
+            });
+            auto const sle = env.current()->read(coarsened);
+            if (!BEAST_EXPECT(sle))
+                continue;
+            BEAST_EXPECT(getVaultScale(sle) != getVaultBaseScale(sle));
+
+            env(transferTx(m), Ter(tecLIMIT_EXCEEDED));
+        }
+    }
+
+    void
+    testTransferBeyondOpenZone()
+    {
+        testcase("transfer beyond the buying FixedPrecision vault's Open zone");
+        using namespace jtx;
+
+        Env env(*this, all_ | featureLendingProtocolV1_1);
+        fundAccounts(env);
+        auto const m = makeClosedEndedMarket(env, XRP(10'000));
+
+        Number const limit = getVaultOpenLimit(env.le(m.vaultB));
+        changeEntry(env, m.vaultB, [&](SLE& vault) { vault.at(sfYieldUnrealized) = limit; });
+
+        env(transferTx(m), Ter(tecLIMIT_EXCEEDED));
     }
 
     void
@@ -883,6 +1039,10 @@ public:
         testDisabled();
         testTransferSameOwner();
         testTransferCashBasis();
+        testTransferFixedPrecision();
+        testTransferBaseScaleMismatch();
+        testTransferCoarsenedVault();
+        testTransferBeyondOpenZone();
         testTransferCounterparty();
         testTransferMissingCounterparty();
         testTransferWrongCounterparty();

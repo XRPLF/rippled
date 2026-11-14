@@ -3789,6 +3789,41 @@ class InvariantsVault_test : public InvariantsBase
             STTx{ttLOAN_TRANSFER, [](STObject&) {}},
             {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
             twoVaults(first, second));
+
+        // twoVaults creates FixedPrecision vaults: sfAssetsDeployed and sfYieldUnrealized exist.
+        doInvariantCheck(
+            {"loan transfer must move a vault's assets deployed against its assets available"},
+            [&](Account const&, Account const&, ApplyContext& ac) {
+                auto vaultA = ac.view().peek(*first);
+                auto vaultB = ac.view().peek(*second);
+                if (!vaultA || !vaultB)
+                    return false;
+                vaultA->at(sfAssetsDeployed) += Number(5);
+                ac.view().update(vaultA);
+                ac.view().update(vaultB);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttLOAN_TRANSFER, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+            twoVaults(first, second));
+
+        doInvariantCheck(
+            {"loan transfer must move yield unrealized from one vault to the other"},
+            [&](Account const&, Account const&, ApplyContext& ac) {
+                auto vaultA = ac.view().peek(*first);
+                auto vaultB = ac.view().peek(*second);
+                if (!vaultA || !vaultB)
+                    return false;
+                vaultA->at(sfYieldUnrealized) += Number(5);
+                ac.view().update(vaultA);
+                ac.view().update(vaultB);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttLOAN_TRANSFER, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+            twoVaults(first, second));
     }
 
     void
