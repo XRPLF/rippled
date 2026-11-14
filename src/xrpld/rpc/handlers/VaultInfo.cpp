@@ -21,14 +21,14 @@
 
 namespace xrpl {
 
-static std::optional<uint256>
+static std::optional<UInt256>
 parseVault(json::Value const& params, json::Value& jvResult)
 {
     auto const hasVaultId = params.isMember(jss::vault_id);
     auto const hasOwner = params.isMember(jss::owner);
     auto const hasSeq = params.isMember(jss::seq);
 
-    uint256 uNodeIndex = beast::kZero;
+    UInt256 uNodeIndex = beast::kZero;
     if (hasVaultId && !hasOwner && !hasSeq)
     {
         // asString() throws on an object or an array, so the type comes first.
@@ -80,7 +80,7 @@ parseVault(json::Value const& params, json::Value& jvResult)
 }
 
 json::Value
-doVaultInfo(rpc::JsonContext& context)
+doVaultInfo(rpc::JsonContext const& context)
 {
     std::shared_ptr<ReadView const> lpLedger;
     auto jvResult = rpc::lookupLedger(lpLedger, context);
@@ -119,7 +119,7 @@ doVaultInfo(rpc::JsonContext& context)
     if (sleVault->isFieldPresent(sfTranches))
     {
         auto const now = lpLedger->parentCloseTime();
-        Number const gross = sleVault->at(sfAssetsTotal) - sleVault->at(sfLossUnrealized);
+        Number const gross = getAssetsTotal(sleVault) - sleVault->at(sfLossUnrealized);
         auto const values = vaultClassValues(sleVault, now, gross);
         auto const accrualTime = sleVault->at(~sfTrancheAccrualTime).value_or(0);
         auto& tranches = vault[jss::tranches];

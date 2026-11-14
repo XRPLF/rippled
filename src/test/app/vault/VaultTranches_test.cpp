@@ -957,7 +957,7 @@ class VaultTranches_test : public VaultTestBase
         auto const redemptionDate = env.le(keylet)->at(~sfRedemptionDate);
         if (!BEAST_EXPECT(redemptionDate))
             return;
-        closeToTime(env, tp{d{*redemptionDate}});
+        closeToTime(env, Tp{D{*redemptionDate}});
 
         env(withdrawTx(lender, keylet, shares(senior, sharesHeld(env, lender, senior))));
         env(withdrawTx(lender, keylet, shares(mezzanine, sharesHeld(env, lender, mezzanine))));

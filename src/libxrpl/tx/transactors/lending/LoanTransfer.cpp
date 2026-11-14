@@ -48,6 +48,15 @@ otherOwner(ReadView const& view, STTx const& tx)
     return tx[sfAccount] == selling->at(sfOwner) ? buying->at(sfOwner) : selling->at(sfOwner);
 }
 
+// The interest the Loan still schedules for its vault, counted in a FixedPrecision vault's
+// sfYieldUnrealized.
+Number
+loanScheduledInterest(SLE::ConstRef loan)
+{
+    return loan->at(sfTotalValueOutstanding) - loan->at(sfPrincipalOutstanding) -
+        loan->at(sfManagementFeeOutstanding);
+}
+
 }  // namespace
 
 NotTEC
@@ -233,14 +242,31 @@ LoanTransfer::doApply()
             {},
             WaiveTransferFee::Yes))
         return ter;
-    sellingVault->at(sfAssetsAvailable) += price;
-    buyingVault->at(sfAssetsAvailable) -= price;
+    if (getVaultVersion(sellingVault) == VaultVersion::FixedPrecision)
+    {
+        // The price is the Loan's principal: it and the Loan's scheduled interest leave the
+        // selling vault's sfAssetsDeployed and sfYieldUnrealized for the buying vault's.
+        STAmount const cash{asset, price};
+        Number const yield = loanScheduledInterest(loan);
+        if (auto const ter = adjustVaultBalances(
+                sellingVault, {.cash = cash, .deployed = -price, .yield = -yield}, j_);
+            !isTesSuccess(ter))
+            return ter;  // LCOV_EXCL_LINE
+        if (auto const ter = adjustVaultBalances(
+                buyingVault, {.cash = -cash, .deployed = price, .yield = yield}, j_);
+            !isTesSuccess(ter))
+            return ter;  // LCOV_EXCL_LINE
+    }
+    else
+    {
+        sellingVault->at(sfAssetsAvailable) += price;
+        buyingVault->at(sfAssetsAvailable) -= price;
+    }
     view.update(sellingVault);
     view.update(buyingVault);
 
-    adjustImpreciseNumber(
-        selling->at(sfDebtTotal), -price, asset, getAssetsTotalScale(sellingVault));
-    adjustImpreciseNumber(buying->at(sfDebtTotal), price, asset, getAssetsTotalScale(buyingVault));
+    adjustBrokerDebtTotal(selling, sellingVault, -price, getVaultScale(sellingVault));
+    adjustBrokerDebtTotal(buying, buyingVault, price, getVaultScale(buyingVault));
     adjustLoanBrokerOwnerCount(view, selling, -1, j_);
     adjustLoanBrokerOwnerCount(view, buying, 1, j_);
     view.update(selling);
@@ -268,7 +294,7 @@ LoanTransfer::doApply()
 }
 
 void
-LoanTransfer::visitInvariantEntry(bool, SLE::const_ref, SLE::const_ref)
+LoanTransfer::visitInvariantEntry(bool, SLE::ConstRef, SLE::ConstRef)
 {
     // No transaction-specific invariants yet (future work).
 }
