@@ -612,6 +612,9 @@ private:
     void
     autoConnect();
 
+    /**
+     * Sends each activated peer the endpoints PeerFinder picked for it.
+     */
     void
     sendEndpoints();
 

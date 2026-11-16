@@ -622,6 +622,10 @@ private:
     void
     gracefulClose();
 
+    /**
+     * Arms the peer timer, unless this peer is closed: close() cannot cancel a wait armed after
+     * it, and the wait holds this peer alive until it fires.
+     */
     void
     setTimer();
 
@@ -635,6 +639,10 @@ private:
     void
     onShutdown(ErrorCode ec);
 
+    /**
+     * Writes the handshake response to an inbound peer, then activates it and starts the
+     * protocol. Must run on the strand.
+     */
     void
     doAccept();
 

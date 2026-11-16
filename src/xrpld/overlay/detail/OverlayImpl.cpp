@@ -1488,13 +1488,18 @@ OverlayImpl::sendEndpoints()
     for (auto const& e : result)
     {
         std::shared_ptr<PeerImp> peer;
+        bool activated{};
         {
             std::scoped_lock const lock(mutex_);
             auto const iter = peers_.find(e.first);
             if (iter != peers_.end())
                 peer = iter->second.lock();
+
+            // Only an activated peer (in ids_) is sent endpoints: an inbound one may still be
+            // writing its handshake response, and a send would start a second write on the stream.
+            activated = peer && ids_.contains(peer->id());
         }
-        if (peer)
+        if (activated)
             peer->sendEndpoints(e.second.begin(), e.second.end());
     }
 }

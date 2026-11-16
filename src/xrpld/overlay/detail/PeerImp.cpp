@@ -834,6 +834,9 @@ PeerImp::gracefulClose()
 void
 PeerImp::setTimer()
 {
+    if (!socket_.is_open())
+        return;
+
     try
     {
         timer_.expires_after(kPeerTimerInterval);
@@ -927,10 +930,7 @@ PeerImp::onTimer(ErrorCode const& ec)
     message.set_seq(*lastPingSeq_);
 
     send(std::make_shared<Message>(message, protocol::mtPING));
-
-    // send() closes the peer if its send queue is over the byte limit.
-    if (socket_.is_open())
-        setTimer();
+    setTimer();
 }
 
 void
@@ -985,8 +985,6 @@ PeerImp::doAccept()
         JLOG(journal_.info()) << "Cluster name: " << *member;
     }
 
-    overlay_.activate(shared_from_this());
-
     // XXX Set timer: connection is in grace period to be useful.
     // XXX Set timer: connection idle (idle may vary depending on connection
     // type.)
@@ -1025,6 +1023,9 @@ PeerImp::doAccept()
 
                 if (writeBuffer->size() == bytesTransferred)
                 {
+                    // Activate only now: an activated peer is sent broadcasts and endpoints, so a
+                    // send during the write would start a second write on the stream.
+                    overlay_.activate(self);
                     doProtocolStart();
                     return;
                 }
@@ -1058,9 +1059,7 @@ PeerImp::doProtocolStart()
     // That call is synchronous and can close this peer: on an outbound
     // connection the constructor seeds the read buffer with whatever the
     // handshake left, so the first parse happens here rather than from a socket
-    // read. Nothing below may run on a closed peer, and in particular nothing
-    // may re-arm the timer, which failNoThrow cancelled so that a pending wait
-    // would stop holding this peer alive.
+    // read. Nothing below may run on a closed peer.
     if (!socket_.is_open())
         return;
 
