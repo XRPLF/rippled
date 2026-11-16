@@ -179,6 +179,7 @@ static std::pair<TER, bool>
 applyBid(ApplyContext& ctx, Sandbox& sb, AccountID const& account, beast::Journal j)
 {
     using namespace std::chrono;
+    bool const fix350Enabled = ctx.view().rules().enabled(fixCleanup3_5_0);
     auto const ammSle = sb.peek(keylet::amm(ctx.tx[sfAsset], ctx.tx[sfAsset2]));
     if (!ammSle)
         return {tecINTERNAL, false};
@@ -213,6 +214,19 @@ applyBid(ApplyContext& ctx, Sandbox& sb, AccountID const& account, beast::Journa
 
     auto const updateSlot =
         [&](std::uint32_t fee, Number const& minPrice, Number const& burn) -> TER {
+        auto const price = toSTAmount(lpTokens.asset(), minPrice);
+        // Burn the remaining bid amount
+        auto const saBurn =
+            adjustLPTokens(lptAMMBalance, toSTAmount(lptAMMBalance.asset(), burn), IsDeposit::No);
+        // Neither the price nor the burn may round to zero LPTokens.
+        // Pre-fixCleanup3_5_0: the bidder gets the slot for free and nothing is burned.
+        // Post-fixCleanup3_5_0: refused.
+        if (fix350Enabled && (price == beast::kZero || saBurn == beast::kZero))
+        {
+            JLOG(ctx.journal.debug())
+                << "AMM Bid: price or burn rounds to zero " << minPrice << " " << burn;
+            return tecPRECISION_LOSS;
+        }
         auctionSlot.setAccountID(sfAccount, account);
         auctionSlot.setFieldU32(sfExpiration, current + kTotalTimeSlotSecs);
         if (fee != 0)
@@ -223,7 +237,7 @@ applyBid(ApplyContext& ctx, Sandbox& sb, AccountID const& account, beast::Journa
         {
             auctionSlot.makeFieldAbsent(sfDiscountedFee);
         }
-        auctionSlot.setFieldAmount(sfPrice, toSTAmount(lpTokens.asset(), minPrice));
+        auctionSlot.setFieldAmount(sfPrice, price);
         if (ctx.tx.isFieldPresent(sfAuthAccounts))
         {
             auctionSlot.setFieldArray(sfAuthAccounts, ctx.tx.getFieldArray(sfAuthAccounts));
@@ -232,9 +246,6 @@ applyBid(ApplyContext& ctx, Sandbox& sb, AccountID const& account, beast::Journa
         {
             auctionSlot.makeFieldAbsent(sfAuthAccounts);
         }
-        // Burn the remaining bid amount
-        auto const saBurn =
-            adjustLPTokens(lptAMMBalance, toSTAmount(lptAMMBalance.asset(), burn), IsDeposit::No);
         if (saBurn >= lptAMMBalance)
         {
             // This error case should never occur.

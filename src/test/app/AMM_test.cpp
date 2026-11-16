@@ -6858,7 +6858,7 @@ private:
         testFeeVote();
         testInvalidBid();
         testBid(all);
-        testBid(all - fixCleanup3_4_0);
+        testBid(all - fixCleanup3_4_0 - fixCleanup3_5_0);
         testBid(all - fixAMMv1_3);
         testInvalidAMMPayment();
         testBasicPaymentEngine(all);
