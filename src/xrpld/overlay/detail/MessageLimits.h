@@ -493,15 +493,9 @@ struct MessageLimits<protocol::TMReplayDeltaRequest> : SmallMessageLimits
 {
 };
 
-// Nothing sends or reads a proposal's transaction lists.
 template <>
-struct MessageLimits<protocol::TMProposeSet> : MessageLimitsBase
+struct MessageLimits<protocol::TMProposeSet> : SmallMessageLimits
 {
-    static constexpr std::size_t kMaxPayloadBytes{kSmallMessageBytes};
-    static constexpr std::array kRepeated{
-        RepeatedField{.field = protocol::TMProposeSet::kAddedTransactionsFieldNumber, .max = 0},
-        RepeatedField{.field = protocol::TMProposeSet::kRemovedTransactionsFieldNumber, .max = 0},
-    };
 };
 
 // One validation; its amendment list is the largest part, a few KB.
