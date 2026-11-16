@@ -5,6 +5,7 @@
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/Sandbox.h>
+#include <xrpl/ledger/View.h>
 #include <xrpl/ledger/helpers/AMMHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
@@ -133,6 +134,19 @@ AMMBid::preclaim(PreclaimContext const& ctx)
     {
         JLOG(ctx.j.debug()) << "AMM Bid: account is not LP.";
         return tecAMM_INVALID_TOKENS;
+    }
+
+    // An account not authorized for both pool assets may not spend its
+    // LPTokens.
+    if (ctx.view.rules().enabled(fixCleanup3_5_0))
+    {
+        if (auto const ter = checkLPTokenAuthorization(
+                ctx.view, ctx.tx[sfAccount], lpTokensBalance.get<Issue>());
+            !isTesSuccess(ter))
+        {
+            JLOG(ctx.j.debug()) << "AMM Bid: account is not authorized for the AMM's assets.";
+            return ter;
+        }
     }
 
     auto const bidMin = ctx.tx[~sfBidMin];
@@ -359,6 +373,10 @@ applyBid(ApplyContext& ctx, Sandbox& sb, AccountID const& account, beast::Journa
                 << "AMM Bid: refund exceeds payPrice " << refund << " " << *payPrice;
             return {tecINTERNAL, false};
         }
+
+        // The previous owner is refunded even if it is no longer authorized for
+        // both pool assets: burning the refund would seize funds it paid, and
+        // failing the bid would let it lock the slot.
         res = accountSend(
             sb, account, auctionSlot[sfAccount], toSTAmount(lpTokens.asset(), refund), ctx.journal);
         if (!isTesSuccess(res))

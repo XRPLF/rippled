@@ -7,17 +7,21 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Book.h>
 #include <xrpl/protocol/Concepts.h>
 #include <xrpl/protocol/Quality.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/TER.h>
 #include <xrpl/tx/paths/BookTip.h>
 #include <xrpl/tx/paths/Offer.h>
 
 #include <boost/container/flat_set.hpp>
 
 #include <cstdint>
+#include <expected>
 #include <optional>
+#include <utility>
 
 namespace xrpl {
 
@@ -73,6 +77,10 @@ protected:
     ApplyView& cancelView_;
     Book book_;
     bool validBook_;
+    // The pool assets of each side of the book that is an AMM's LPToken,
+    // resolved once so that each offer only checks its owner's authorization.
+    std::expected<std::optional<std::pair<Asset, Asset>>, TER> const lpTokenIn_;
+    std::expected<std::optional<std::pair<Asset, Asset>>, TER> const lpTokenOut_;
     NetClock::time_point const expire_;
     BookTip tip_;
     TOffer<TIn, TOut> offer_;

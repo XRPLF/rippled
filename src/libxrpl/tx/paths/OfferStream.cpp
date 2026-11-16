@@ -10,6 +10,7 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/View.h>
 #include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/ledger/helpers/PermissionedDEXHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
@@ -33,9 +34,11 @@
 #include <xrpl/tx/paths/detail/Steps.h>
 
 #include <algorithm>
+#include <expected>
 #include <optional>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 
 namespace xrpl {
 
@@ -48,6 +51,14 @@ checkIssuers(ReadView const& view, Book const& book)
         return isXRP(issuer) || view.exists(keylet::account(issuer));
     };
     return issuerExists(view, book.in) && issuerExists(view, book.out);
+}
+
+std::expected<std::optional<std::pair<Asset, Asset>>, TER>
+lpTokenPoolAssets(ReadView const& view, Asset const& asset)
+{
+    if (!view.rules().enabled(fixCleanup3_5_0) || !asset.holds<Issue>() || isXRP(asset))
+        return std::nullopt;
+    return getLPTokenPoolAssets(view, asset.get<Issue>());
 }
 }  // namespace
 
@@ -64,6 +75,8 @@ TOfferStreamBase<TIn, TOut>::TOfferStreamBase(
     , cancelView_(cancelView)
     , book_(book)
     , validBook_(checkIssuers(view, book))
+    , lpTokenIn_(lpTokenPoolAssets(view, book.in))
+    , lpTokenOut_(lpTokenPoolAssets(view, book.out))
     , expire_(when)
     , tip_(view, book_)
     , counter_(counter)
@@ -296,6 +309,26 @@ TOfferStreamBase<TIn, TOut>::step()
         if (isDeepFrozen(view_, offer_.owner(), offer_.assetIn()))
         {
             JLOG(j_.trace()) << "Removing deep frozen unfunded offer " << entry->key();
+            permRmOffer(entry->key());
+            offer_ = TOffer<TIn, TOut>{};
+            continue;
+        }
+
+        // The owner may have placed the offer before the amendment or lost a
+        // pool-asset authorization since. An unauthorized owner may neither
+        // receive the LPToken nor give it, as with the funds of an unauthorized
+        // IOU line.
+        auto const lpTokenAuthorized = [&](auto const& poolAssets) {
+            if (!poolAssets)
+                return false;  // LCOV_EXCL_LINE
+            return !*poolAssets ||
+                isTesSuccess(checkLPTokenAuthorization(view_, offer_.owner(), **poolAssets));
+        };
+        if (!lpTokenAuthorized(lpTokenIn_) || !lpTokenAuthorized(lpTokenOut_))
+        {
+            JLOG(j_.trace()) << "Removing offer of an owner not authorized for the "
+                                "LPToken's pool assets "
+                             << entry->key();
             permRmOffer(entry->key());
             offer_ = TOffer<TIn, TOut>{};
             continue;
