@@ -61,6 +61,16 @@ public:
     send(std::shared_ptr<Message> const& m) = 0;
 
     /**
+     * Queue a message this node passes on from another peer, unless the send queue holds too many
+     * bytes. Unlike send(), it never closes the peer: traffic other peers make this node pass on
+     * must not disconnect this one. Safe to call from any thread.
+     *
+     * @return Whether the message was queued.
+     */
+    [[nodiscard]] virtual bool
+    sendRelayed(std::shared_ptr<Message> const& m) = 0;
+
+    /**
      * Whether the send queue holds too much to take on serving a request. Safe to call from any
      * thread.
      */

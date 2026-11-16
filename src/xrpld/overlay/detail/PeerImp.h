@@ -245,8 +245,10 @@ private:
     HttpResponseType response_;
     boost::beast::http::fields const& headers_;
     std::queue<std::shared_ptr<Message>> sendQueue_;
-    // The number of messages and bytes in `sendQueue_`, readable off the strand.
+    // The number of messages in `sendQueue_`, readable off the strand.
     std::atomic<std::size_t> sendQueueCount_;
+    // The uncompressed bytes of `sendQueue_` and of sends still waiting for the strand, readable
+    // off the strand. A message keeps its uncompressed buffer even when a compressed copy is sent.
     std::atomic<std::size_t> sendQueueBytes_;
     bool gracefulClose_ = false;
     int largeSendq_ = 0;
@@ -380,11 +382,23 @@ public:
     //
 
     /**
-     * Queue a message to send. A message too large to frame is dropped, and a peer whose queue
-     * would pass tuning::kMaxSendQueueBytes is failed.
+     * Queue a message to send. A message too large to frame is dropped. A peer whose queue
+     * would still pass tuning::kMaxSendQueueBytes once the strand runs is failed, unless the
+     * message would not be queued anyway (see discarded()). Safe to call from any thread.
      */
     void
     send(std::shared_ptr<Message> const& m) override;
+
+    /**
+     * Queue a message this node passes on from another peer. It is dropped, and the peer kept, if
+     * the queue is at tuning::kDropSendQueueBytes, so relayed messages alone never take the queue
+     * to tuning::kMaxSendQueueBytes. A message too large to frame is dropped. Safe to call from
+     * any thread.
+     *
+     * @return Whether the message was queued.
+     */
+    [[nodiscard]] bool
+    sendRelayed(std::shared_ptr<Message> const& m) override;
 
     /**
      * Whether the queue is at `tuning::kDropSendQueue` messages or `tuning::kDropSendQueueBytes`
@@ -601,6 +615,50 @@ public:
     }
 
 private:
+    /**
+     * Reserve `bytes` on the send queue in one atomic step, so concurrent senders cannot all pass
+     * the check.
+     *
+     * @param bytes The size of the message being queued.
+     * @param refused Given the bytes already reserved, whether to refuse the reservation.
+     * @return Whether the bytes were reserved.
+     */
+    template <class Refused>
+    [[nodiscard]] bool
+    reserveSendQueueBytesUnless(std::size_t bytes, Refused const& refused);
+
+    /**
+     * Reserve `bytes` of a relayed message on the send queue, unless the queue is already at
+     * `tuning::kDropSendQueueBytes`.
+     *
+     * @param bytes The size of the message being queued.
+     * @return Whether the bytes were reserved.
+     */
+    [[nodiscard]] bool
+    reserveRelayedSendQueueBytes(std::size_t bytes);
+
+    /**
+     * Whether `m` is too large to frame, logging it if so.
+     */
+    [[nodiscard]] bool
+    droppedOversized(Message const& m) const;
+
+    /**
+     * Whether `m` is not to be queued: the peer is closing, or `m` is from a validator squelched
+     * for this peer, which is reported as suppressed traffic. Must run on the strand.
+     *
+     * @param m The message about to be queued.
+     */
+    [[nodiscard]] bool
+    discarded(Message& m);
+
+    /**
+     * Queue `m`, whose bytes are already reserved, on the strand; a message not queued gives its
+     * bytes back.
+     */
+    void
+    enqueue(std::shared_ptr<Message> const& m);
+
     void
     close();
 
@@ -763,6 +821,10 @@ public:
      */
     void
     onMessage(std::shared_ptr<protocol::TMGetLedger> const& m);
+    /**
+     * Handles ledger data. A reply to a request this node relayed for another peer is passed on
+     * to that peer; any other goes to the ledger or transaction set being acquired.
+     */
     void
     onMessage(std::shared_ptr<protocol::TMLedgerData> const& m);
     /**
@@ -1165,16 +1227,13 @@ protected:
     sendChargedReply(std::shared_ptr<Message> const& reply, std::string_view context);
 
     /**
-     * Account for `bytes` joining the send queue.
-     *
-     * Must run on the strand. If the queue would then hold more than
-     * `tuning::kMaxSendQueueBytes`, fails the peer instead.
+     * Reserve `bytes` on the send queue, unless the queue would then hold more than
+     * `tuning::kMaxSendQueueBytes`.
      *
      * @param bytes The size of the message being queued.
-     * @return `false` if the peer was failed and the message must not be
-     *         queued.
+     * @return Whether the bytes were reserved.
      */
-    bool
+    [[nodiscard]] bool
     reserveSendQueueBytes(std::size_t bytes);
 
     /**

@@ -47,6 +47,12 @@ public:
     }
 
     [[nodiscard]] bool
+    sendRelayed(std::shared_ptr<Message> const&) override
+    {
+        return true;
+    }
+
+    [[nodiscard]] bool
     isSendQueueBusy() const override
     {
         return false;

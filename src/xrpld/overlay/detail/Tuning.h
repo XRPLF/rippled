@@ -41,6 +41,14 @@ static constexpr auto kHardMaxReplyNodes = 12288;
  */
 static constexpr std::size_t kSoftMaxReplyBytes{megabytes(8)};
 
+/**
+ * The largest TMLedgerData reply passed on for another peer, as parsed. A larger one is not passed
+ * on, so it never fills the requester's queue, and its requester is charged as for a full-size
+ * reply. Its sender is not charged: one that caps replies by node count, as 3.4.1 does,
+ * can honestly build a reply over this size.
+ */
+static constexpr std::size_t kMaxRelayedReplyBytes{kSoftMaxReplyBytes + megabytes(2)};
+
 // Entry data is most of a reply, so capping it keeps the reply well within the
 // largest message a peer accepts.
 static_assert(kSoftMaxReplyBytes * 2 < kMaximumMessageSize);
@@ -78,7 +86,7 @@ static constexpr std::size_t kMaxSendQueueBytes{megabytes(128)};
  * ledger sends after each reply: up to 128 node IDs at depth 1. An object
  * reply's size charge is on top of its per-object charge. A relay pays the size
  * charge for each TMGetLedger request it relays, and charges its origin the
- * same when it passes the reply back.
+ * same, up to a full-size reply's charge, when it passes the reply back.
  */
 static constexpr std::size_t kFreeReplyBytes{megabytes(1)};
 
@@ -153,8 +161,9 @@ constexpr std::size_t kReadBufferBytes = kilobytes(16);
  */
 constexpr std::size_t kMaxFrameBytes = kMaximumMessageSize + compression::kHeaderBytesCompressed;
 
-// Room for one largest message past the serving limit. Concurrent jobs and relays can each pass
-// the busy check, so this is a backstop, not a bound.
+// Room for one largest message past the serving limit, so relayed messages, queued only below
+// it, never take a queue to the limit at which the peer is failed. For jobs serving this peer,
+// which can each pass the busy check, it is a backstop, not a bound.
 static_assert(kDropSendQueueBytes + kMaxFrameBytes <= kMaxSendQueueBytes);
 
 /**

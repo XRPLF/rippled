@@ -319,37 +319,78 @@ PeerImp::stop()
 void
 PeerImp::send(std::shared_ptr<Message> const& m)
 {
-    if (m->oversized())
+    if (droppedOversized(*m))
+        return;
+
+    // Reserved before the dispatch, so a send still waiting for the strand counts against the
+    // limit.
+    if (reserveSendQueueBytes(m->getBufferSize()))
     {
-        JLOG(journal_.debug()) << "send: dropping oversized "
-                               << TrafficCount::toString(
-                                      safeCast<TrafficCount::Category>(m->getCategory()))
-                               << " message";
+        enqueue(m);
         return;
     }
 
+    // Retried on the strand, where the queue may have drained; the peer is failed only if it is
+    // refused again and the message would be queued.
     dispatch(strand_, [self = shared_from_this(), m] {
-        if (self->gracefulClose_)
-            return;
-        if (self->detaching_)
-            return;
-        if (!self->socket_.is_open())
-            return;
-
-        auto validator = m->getValidatorKey();
-        if (validator && !self->squelch_.expireSquelch(*validator))
+        if (self->reserveSendQueueBytes(m->getBufferSize()))
         {
-            self->overlay_.reportOutboundTraffic(
-                TrafficCount::Category::SquelchSuppressed,
-                m->getBuffer(self->compressionEnabled_).size());
+            self->enqueue(m);
+        }
+        else if (!self->discarded(*m))
+        {
+            self->fail("Send queue over byte limit");
+        }
+    });
+}
+
+bool
+PeerImp::sendRelayed(std::shared_ptr<Message> const& m)
+{
+    if (droppedOversized(*m))
+        return false;
+
+    if (!reserveRelayedSendQueueBytes(m->getBufferSize()))
+    {
+        JLOG(journal_.debug()) << "send queue busy, dropping relayed "
+                               << TrafficCount::toString(
+                                      safeCast<TrafficCount::Category>(m->getCategory()))
+                               << " message";
+        return false;
+    }
+
+    enqueue(m);
+    return true;
+}
+
+bool
+PeerImp::droppedOversized(Message const& m) const
+{
+    if (!m.oversized())
+        return false;
+
+    JLOG(journal_.debug()) << "dropping oversized "
+                           << TrafficCount::toString(
+                                  safeCast<TrafficCount::Category>(m.getCategory()))
+                           << " message";
+    return true;
+}
+
+void
+PeerImp::enqueue(std::shared_ptr<Message> const& m)
+{
+    dispatch(strand_, [self = shared_from_this(), m] {
+        auto const bytes{m->getBufferSize()};
+
+        // A message that is not queued gives back the bytes reserved for it.
+        if (self->discarded(*m))
+        {
+            self->sendQueueBytes_ -= bytes;
             return;
         }
 
-        // The queue is charged the uncompressed size: a message keeps its uncompressed buffer
-        // even when a compressed copy is sent, and the size is the same for every peer.
-        auto const sendqBytes{self->sendQueueBytes_.load()};
-        if (!self->reserveSendQueueBytes(m->getBufferSize()))
-            return;
+        // The queue's bytes before this message, counting sends still waiting for the strand.
+        auto const sendqBytes{self->sendQueueBytes_.load() - bytes};
 
         // report categorized outgoing traffic
         self->overlay_.reportOutboundTraffic(
@@ -393,6 +434,26 @@ PeerImp::send(std::shared_ptr<Message> const& m)
 }
 
 bool
+PeerImp::discarded(Message& m)
+{
+    XRPL_ASSERT(
+        strand_.running_in_this_thread(), "xrpl::PeerImp::discarded : strand in this thread");
+
+    if (gracefulClose_ || detaching_ || !socket_.is_open())
+        return true;
+
+    auto const validator = m.getValidatorKey();
+    if (validator && !squelch_.expireSquelch(*validator))
+    {
+        overlay_.reportOutboundTraffic(
+            TrafficCount::Category::SquelchSuppressed, m.getBuffer(compressionEnabled_).size());
+        return true;
+    }
+
+    return false;
+}
+
+bool
 PeerImp::isSendQueueBusy() const
 {
     return sendQueueCount_ >= tuning::kDropSendQueue || isSendQueueOverBytes();
@@ -404,17 +465,32 @@ PeerImp::isSendQueueOverBytes() const
     return sendQueueBytes_ >= tuning::kDropSendQueueBytes;
 }
 
+template <class Refused>
 bool
-PeerImp::reserveSendQueueBytes(std::size_t bytes)
+PeerImp::reserveSendQueueBytesUnless(std::size_t const bytes, Refused const& refused)
 {
-    if (sendQueueBytes_ + bytes > tuning::kMaxSendQueueBytes)
+    auto reserved{sendQueueBytes_.load()};
+    do
     {
-        fail("Send queue over byte limit");
-        return false;
-    }
-
-    sendQueueBytes_ += bytes;
+        if (refused(reserved))
+            return false;
+    } while (!sendQueueBytes_.compare_exchange_weak(reserved, reserved + bytes));
     return true;
+}
+
+bool
+PeerImp::reserveSendQueueBytes(std::size_t const bytes)
+{
+    return reserveSendQueueBytesUnless(bytes, [bytes](std::size_t const reserved) {
+        return reserved + bytes > tuning::kMaxSendQueueBytes;
+    });
+}
+
+bool
+PeerImp::reserveRelayedSendQueueBytes(std::size_t const bytes)
+{
+    return reserveSendQueueBytesUnless(
+        bytes, [](std::size_t const reserved) { return reserved >= tuning::kDropSendQueueBytes; });
 }
 
 void
@@ -2211,6 +2287,25 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
 
         if (auto const peer = overlay_.findPeerByShortID(requester))
         {
+            // A reply over kMaxRelayedReplyBytes as parsed is not passed on, so it never fills the
+            // requester's queue; see kMaxRelayedReplyBytes for who is charged.
+            auto const droppedOversizedReply = [&](std::string_view const when) {
+                auto const replyBytes{Message::totalSize(*m)};
+                if (replyBytes <= tuning::kMaxRelayedReplyBytes)
+                    return false;
+
+                JLOG(pJournal_.debug()) << "TMLedgerData: dropping relayed reply of " << replyBytes
+                                        << " bytes " << when;
+                peer->charge(
+                    computeReplyBytesFee(tuning::kSoftMaxReplyBytes),
+                    "TMLedgerData: oversized relayed reply");
+                return true;
+            };
+
+            // Only a reply over the cap as received can be over it as parsed.
+            if (bytes > tuning::kMaxRelayedReplyBytes && droppedOversizedReply("before rewriting"))
+                return;
+
             // A reply the requester has no room for is dropped, and the requester asks again.
             if (isSendQueueBusyFor(*peer, m->type()))
             {
@@ -2229,6 +2324,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
                 peer->supportsFeature(ProtocolFeature::LedgerNodeDepth);
             enum class MessageType { Unknown, Base, Legacy, Depth };
             MessageType messageType = MessageType::Unknown;
+            bool rewritten{};
             for (int i = 0; i < m->nodes_size(); ++i)
             {
                 auto* ledgerNode = m->mutable_nodes(i);
@@ -2308,6 +2404,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
                         REACHABLE("xrpl::PeerImp : relay downgrade depth to nodeid");
                         ledgerNode->set_nodeid(nodeID->getRawString());
                         ledgerNode->clear_depth();
+                        rewritten = true;
                         break;
                     }
                     default: {
@@ -2320,15 +2417,21 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
                 }
             }
 
-            auto const message{std::make_shared<Message>(*m, protocol::mtLEDGER_DATA)};
+            // Rewriting depths as node IDs for a requester without LedgerNodeDepth grows the
+            // reply, so a rewritten reply is checked again.
+            if (rewritten && droppedOversizedReply("after rewriting depths as node IDs"))
+                return;
 
-            // Charge the requester as this node was charged, but only up to about the largest reply
-            // this code sends: a larger one's size is not the requester's doing.
+            // Other peers' relays may fill the queue after the busy check above; sendRelayed then
+            // drops the reply rather than fail the requester.
+            auto const message{std::make_shared<Message>(*m, protocol::mtLEDGER_DATA)};
+            if (!peer->sendRelayed(message))
+                return;
+
+            // Charge the requester as this node was charged, up to a full-size reply's charge.
             auto const chargedBytes{std::min(message->getBufferSize(), tuning::kSoftMaxReplyBytes)};
             if (auto const fee{computeReplyBytesFee(chargedBytes)}; fee.cost() > 0)
                 peer->charge(fee, "TMLedgerData: relayed reply");
-
-            peer->send(message);
         }
         else
         {
