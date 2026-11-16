@@ -505,7 +505,7 @@ parseSubUnsubJson(
     {
         Issue issue = xrpIssue();
         // Parse mandatory currency.
-        if (!jv.isMember(jss::currency) ||
+        if (!jv[jss::currency].isString() ||
             !toCurrency(issue.currency, jv[jss::currency].asString()))
         {
             JLOG(j.info()) << std::format("Bad {} currency.", name.cStr());
@@ -526,7 +526,8 @@ parseSubUnsubJson(
     else if (jv.isMember(jss::mpt_issuance_id))
     {
         MPTID mptid;
-        if (!mptid.parseHex(jv[jss::mpt_issuance_id].asString()))
+        if (!jv[jss::mpt_issuance_id].isString() ||
+            !mptid.parseHex(jv[jss::mpt_issuance_id].asString()))
             return assetError;
         asset = mptid;
     }

@@ -19,6 +19,7 @@
 
 #include <rpcspec/Errors.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -181,8 +182,7 @@ callMethod(JsonContext& context, Handler::Method method, std::string_view name, 
         perfLog.rpcError(name, curId);
         JLOG(context.j.info()) << "Caught throw: " << e.what();
 
-        if (context.loadType == resource::kFeeReferenceRpc)
-            context.loadType = resource::kFeeExceptionRpc;
+        context.loadType = std::max(context.loadType, resource::kFeeExceptionRpc);
 
         injectError(RpcInternal, result);
         return RpcInternal;
