@@ -269,6 +269,23 @@ applyBid(ApplyContext& ctx, Sandbox& sb, AccountID const& account, beast::Journa
             return tecINTERNAL;
             // LCOV_EXCL_STOP
         }
+        // The burn can't take the LPToken balance below the floor relative to the pool
+        if (ctx.view().rules().enabled(fixCleanup3_5_0))
+        {
+            if (auto const ter = checkLPTokenFloor(
+                    sb,
+                    (*ammSle)[sfAccount],
+                    (*ammSle)[sfAsset],
+                    (*ammSle)[sfAsset2],
+                    lptAMMBalance - saBurn,
+                    ctx.journal);
+                !isTesSuccess(ter))
+            {
+                JLOG(ctx.journal.debug()) << "AMM Bid: LP Token burn exceeds the floor " << saBurn
+                                          << " " << lptAMMBalance;
+                return ter;
+            }
+        }
         auto res = redeemIOU(sb, account, saBurn, lpTokens.get<Issue>(), ctx.journal);
         if (!isTesSuccess(res))
         {
