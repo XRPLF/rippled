@@ -101,8 +101,8 @@ LoanSet::preflight(PreflightContext const& ctx)
 
     if (counterPartySig)
     {
-        if (auto const ret =
-                xrpl::detail::preflightCheckSigningKeys(*counterPartySig, ctx.rules, ctx.j))
+        if (auto const ret = xrpl::detail::preflightCheckSigningKeys(
+                *counterPartySig, ctx.rules, ctx.j, !tx.isFlag(tfInnerBatchTxn)))
             return ret;
     }
 

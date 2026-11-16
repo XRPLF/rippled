@@ -643,7 +643,11 @@ namespace detail {
  * Normally called from preflight1 with ctx.tx.
  */
 NotTEC
-preflightCheckSigningKeys(STObject const& sigObject, Rules const& rules, beast::Journal j);
+preflightCheckSigningKeys(
+    STObject const& sigObject,
+    Rules const& rules,
+    beast::Journal j,
+    bool innerSigObject = false);
 
 /**
  * Checks the special signing key state needed for simulation

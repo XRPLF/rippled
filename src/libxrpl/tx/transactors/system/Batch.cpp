@@ -566,7 +566,8 @@ Batch::preflightSigValidated(PreflightContext const& ctx)
             }
             lastBatchSigner = signerAccount;
 
-            if (auto const ret = xrpl::detail::preflightCheckSigningKeys(signer, ctx.rules, ctx.j))
+            if (auto const ret =
+                    xrpl::detail::preflightCheckSigningKeys(signer, ctx.rules, ctx.j, true))
                 return ret;
 
             if (numReqSignersMatched >= requiredSigners.size() ||

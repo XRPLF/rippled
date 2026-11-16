@@ -586,9 +586,11 @@ transactionPreProcessImpl(
     }
 
     // If multisigning there should not be a single signature and vice versa.
+    auto const& sigJson = signatureTarget ? std::as_const(txJson)[signatureTarget->get().jsonName]
+                                          : std::as_const(txJson);
     if (signingArgs.isMultiSigning())
     {
-        if (txJson.isMember(jss::TxnSignature))
+        if (sigJson.isMember(jss::TxnSignature))
             return rpcError(RpcAlreadySingleSig);
 
         // If multisigning then we need to return the public key.
@@ -596,7 +598,7 @@ transactionPreProcessImpl(
     }
     else if (signingArgs.isSingleSigning())
     {
-        if (txJson.isMember(jss::Signers))
+        if (sigJson.isMember(jss::Signers))
             return rpcError(RpcAlreadyMultisig);
     }
 
@@ -673,8 +675,15 @@ transactionPreProcessImpl(
             }
             sigObject = &parsed.object->peekFieldObject(*signatureTarget);
         }
-        sigObject->setFieldVL(
-            sfSigningPubKey, signingArgs.isMultiSigning() ? Slice(nullptr, 0) : pk.slice());
+        if (signatureTarget && signingArgs.isMultiSigning())
+        {
+            sigObject->makeFieldAbsent(sfSigningPubKey);
+        }
+        else
+        {
+            sigObject->setFieldVL(
+                sfSigningPubKey, signingArgs.isMultiSigning() ? Slice(nullptr, 0) : pk.slice());
+        }
 
         stTx = std::make_shared<STTx>(std::move(parsed.object.value()));
     }

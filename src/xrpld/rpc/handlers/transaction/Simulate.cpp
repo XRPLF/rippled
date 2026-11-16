@@ -79,7 +79,8 @@ getAutofillSequence(json::Value const& txJson, rpc::JsonContext& context)
 static std::optional<json::Value>
 autofillSignature(json::Value& sigObject, std::string const& fieldPrefix = "tx")
 {
-    if (!sigObject.isMember(jss::SigningPubKey))
+    bool const isInnerMultiSig = fieldPrefix != "tx" && sigObject.isMember(jss::Signers);
+    if (!sigObject.isMember(jss::SigningPubKey) && !isInnerMultiSig)
     {
         // autofill SigningPubKey
         sigObject[jss::SigningPubKey] = "";

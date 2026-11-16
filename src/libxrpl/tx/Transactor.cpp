@@ -123,16 +123,29 @@ namespace detail {
  * Normally called from preflight1.
  */
 NotTEC
-preflightCheckSigningKeys(STObject const& sigObject, Rules const& rules, beast::Journal j)
+preflightCheckSigningKeys(
+    STObject const& sigObject,
+    Rules const& rules,
+    beast::Journal j,
+    bool innerSigObject)
 {
-    if (auto const spk = sigObject.getFieldVL(sfSigningPubKey); !spk.empty())
+    auto const signingPubKey = sigObject.getFieldVL(sfSigningPubKey);
+
+    if (innerSigObject && rules.enabled(fixCleanup3_5_0) && signingPubKey.empty() &&
+        sigObject.isFieldPresent(sfSigningPubKey) && sigObject.isFieldPresent(sfSigners))
     {
-        if (!publicKeyType(makeSlice(spk)))
+        JLOG(j.debug()) << "preflightCheckSigningKeys: empty SigningPubKey in inner signature";
+        return temBAD_SIGNATURE;
+    }
+
+    if (!signingPubKey.empty())
+    {
+        if (!publicKeyType(makeSlice(signingPubKey)))
         {
             JLOG(j.debug()) << "preflightCheckSigningKeys: invalid signing key";
             return temBAD_SIGNATURE;
         }
-        if (rules.enabled(fixCleanup3_5_0) && isWeakEd25519Key(makeSlice(spk)))
+        if (rules.enabled(fixCleanup3_5_0) && isWeakEd25519Key(makeSlice(signingPubKey)))
         {
             JLOG(j.debug()) << "preflightCheckSigningKeys: weak Ed25519 signing key";
             return temBAD_SIGNATURE;
@@ -191,7 +204,7 @@ preflightCheckSimulateKeys(ApplyFlags flags, STObject const& sigObject, beast::J
             }
         }
 
-        Slice const signingPubKey = sigObject[sfSigningPubKey];
+        auto const signingPubKey = sigObject.getFieldVL(sfSigningPubKey);
         if (!signingPubKey.empty())
         {
             // trying to single-sign _and_ multi-sign a transaction
@@ -256,7 +269,8 @@ preflight1Sponsor(PreflightContext const& ctx)
     if (hasSponsorSig)
     {
         auto const sponsorSig = ctx.tx.getFieldObject(sfSponsorSignature);
-        if (auto const ret = detail::preflightCheckSigningKeys(sponsorSig, ctx.rules, ctx.j))
+        if (auto const ret = detail::preflightCheckSigningKeys(
+                sponsorSig, ctx.rules, ctx.j, !ctx.tx.isFlag(tfInnerBatchTxn)))
             return ret;
     }
 
