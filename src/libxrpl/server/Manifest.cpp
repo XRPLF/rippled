@@ -23,16 +23,21 @@
 #include <xrpl/rdb/DatabaseCon.h>
 #include <xrpl/server/Wallet.h>
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <format>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <mutex>
 #include <numeric>
 #include <optional>
+#include <ranges>
 #include <shared_mutex>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -54,6 +59,128 @@ to_string(Manifest const& m)
     return "Manifest " + mk + " (" + std::to_string(m.sequence) + ": " +
         toBase58(TokenType::NodePublic, *m.signingKey) + ")";
 }
+
+namespace {
+
+/**
+ * Whether an STObject can be built from `slice` and `format` applied to it without throwing. That
+ * holds when each field is one `format` names, encoded as SerialIter reads it, appears once and
+ * fits within `slice`; every required field is present; and no SoeDefault field holds its default.
+ * Building the object to find out costs an exception and a log line for each run of bytes a peer
+ * sends that is not a manifest.
+ *
+ * @param slice The serialized object, no larger than kMaxManifestBytes.
+ * @param format The template. Its fields must be UINT16, UINT32 or VL.
+ * @return true if the object can be built and the template applied.
+ */
+bool
+fitsTemplate(Slice const slice, SOTemplate const& format)
+{
+    // A 3-byte VL header gives a length no manifest has room for, so such a field never fits.
+    static_assert(kMaxManifestBytes < Serializer::kMinValueOfLengthFor3ByteHeader);
+    XRPL_ASSERT(
+        slice.size() <= kMaxManifestBytes, "xrpl::fitsTemplate : no larger than a manifest");
+
+    static constexpr std::size_t kMaxFields{16};
+    if (format.size() > kMaxFields)
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::fitsTemplate : template too large");
+        return false;
+        // LCOV_EXCL_STOP
+    }
+
+    auto seen = std::array<bool, kMaxFields>{};
+    std::size_t at{};
+    // Every byte is read through this, so `at` never passes the end of `slice`.
+    auto const read = [&] -> std::optional<std::uint8_t> {
+        if (at == slice.size())
+            return std::nullopt;
+        return slice[at++];
+    };
+
+    while (auto const header = read())
+    {
+        // The field's type and code, as SerialIter::getFieldID reads them.
+        std::int32_t type{*header >> 4};
+        std::int32_t code{*header & 15};
+        if (type == 0)
+        {
+            auto const uncommon = read();
+            if (!uncommon || *uncommon < 16)
+                return false;
+            type = *uncommon;
+        }
+        if (code == 0)
+        {
+            auto const uncommon = read();
+            if (!uncommon || *uncommon < 16)
+                return false;
+            code = *uncommon;
+        }
+
+        auto const entry = std::ranges::find_if(format, [&](SOElement const& e) {
+            return e.sField().fieldType == type && e.sField().fieldValue == code;
+        });
+        if (entry == format.end())
+            return false;
+        auto const index{static_cast<std::size_t>(std::distance(format.begin(), entry))};
+        if (seen[index])
+            return false;
+        seen[index] = true;
+
+        std::size_t bytes{};
+        switch (type)
+        {
+            case STI_UINT16:
+                bytes = 2;
+                break;
+            case STI_UINT32:
+                bytes = 4;
+                break;
+            case STI_VL: {
+                // The length, as SerialIter::getVLDataLength reads it.
+                auto const first = read();
+                if (!first || *first > Serializer::kMaxValueOfFirstByteFor2ByteHeader)
+                    return false;
+                if (*first <= Serializer::kMaxValueOfFirstByteFor1ByteHeader)
+                {
+                    bytes = static_cast<std::size_t>(Serializer::decodeVLLength(std::byte{*first}));
+                    break;
+                }
+                auto const second = read();
+                if (!second)
+                    return false;
+                bytes = static_cast<std::size_t>(
+                    Serializer::decodeVLLength(std::byte{*first}, std::byte{*second}));
+                break;
+            }
+            default:
+                // LCOV_EXCL_START
+                UNREACHABLE("xrpl::fitsTemplate : unsupported field type");
+                return false;
+                // LCOV_EXCL_STOP
+        }
+        if (slice.size() - at < bytes)
+            return false;
+
+        // A number is its default when zero, a VL when empty.
+        auto const value = std::span{slice.begin() + at, bytes};
+        bool const isDefault = type == STI_VL
+            ? value.empty()
+            : std::ranges::all_of(value, [](std::uint8_t b) { return b == 0; });
+        if (isDefault && entry->style() == SoeDefault)
+            return false;
+        at += bytes;
+    }
+
+    return std::ranges::none_of(std::views::zip(format, seen), [](auto const& field) {
+        auto const& [entry, present] = field;
+        return !present && entry.style() == SoeRequired;
+    });
+}
+
+}  // namespace
 
 std::optional<Manifest>
 deserializeManifest(Slice s, beast::Journal journal)
@@ -93,6 +220,11 @@ deserializeManifest(Slice s, beast::Journal journal)
 
     try
     {
+        // Bytes that are not a manifest are refused here, without the exception and log line
+        // building their STObject would cost.
+        if (!fitsTemplate(s, kManifestFormat))
+            return std::nullopt;
+
         SerialIter sit{s};
         STObject st{sit, sfGeneric};
 

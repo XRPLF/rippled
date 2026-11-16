@@ -2348,10 +2348,11 @@ private:
             if (BEAST_EXPECT(header) &&
                 BEAST_EXPECT(header->messageType == protocol::mtVALIDATOR_LIST_COLLECTION))
             {
-                auto const msg = detail::parseMessageContent<protocol::TMValidatorListCollection>(
-                    *header, buffers.data());
-                BEAST_EXPECT(msg);
-                return msg;
+                auto const parsed =
+                    detail::parseMessageContent<protocol::TMValidatorListCollection>(
+                        *header, buffers.data());
+                BEAST_EXPECT(parsed && *parsed);
+                return parsed.value_or(nullptr);
             }
             return std::shared_ptr<protocol::TMValidatorListCollection>();
         };

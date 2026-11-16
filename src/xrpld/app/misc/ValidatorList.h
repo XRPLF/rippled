@@ -284,13 +284,14 @@ class ValidatorList
 
     // Currently supported versions of publisher list format
     static constexpr std::uint32_t kSupportedListVersions[]{1, 2};
-    // In the initial release, to prevent potential abuse and attacks, any VL
-    // collection with more than 5 entries will be considered malformed.
-    static constexpr std::size_t kMaxSupportedBlobs = 5;
     // Prefix of the file name used to store cache files.
     static std::string const kFilePrefix;
 
 public:
+    // The most blobs a collection may hold; more is malformed. Also checked
+    // before a collection is parsed (see MessageLimits).
+    static constexpr std::size_t kMaxSupportedBlobs{5};
+
     ValidatorList(
         ManifestCache& validatorManifests,
         ManifestCache& publisherManifests,

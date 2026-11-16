@@ -231,6 +231,7 @@ words:
   - ostr
   - otool
   - oxalica
+  - packable
   - pargs
   - partitioner
   - paychan

@@ -8,6 +8,7 @@
 #include <xrpld/overlay/Peer.h>
 #include <xrpld/overlay/PeerRequests.h>
 #include <xrpld/overlay/Squelch.h>
+#include <xrpld/overlay/detail/MessageRejection.h>
 #include <xrpld/overlay/detail/OverlayImpl.h>
 #include <xrpld/overlay/detail/ProtocolVersion.h>
 #include <xrpld/overlay/detail/Tuning.h>
@@ -236,6 +237,10 @@ protected:
     boost::beast::multi_buffer readBuffer_{tuning::kMaxReadBufferBytes};
 
 private:
+    // Bytes still to arrive of a frame handled from its header, dropped as they do. Used only on
+    // the strand.
+    std::size_t skipBytes_{};
+
     HttpRequestType request_;
     HttpResponseType response_;
     boost::beast::http::fields const& headers_;
@@ -577,8 +582,8 @@ public:
     /**
      * Largest TMManifests message this node accepts, in bytes.
      *
-     * Read by invokeProtocolMessage to drop oversized messages before
-     * parsing. Not part of the Peer interface: the message handler is a
+     * Read by invokeProtocolMessage to drop oversized messages from their
+     * header. Not part of the Peer interface: the message handler is a
      * template parameter, so only PeerImp needs to provide this.
      */
     [[nodiscard]] std::size_t
@@ -707,6 +712,22 @@ public:
      */
     void
     onMessageUnknown(std::uint16_t type, std::size_t size);
+
+    /**
+     * Account for a message dropped before it was parsed (see MessageRejection and MessageLimits).
+     * The sender is charged kFeeInvalidData for too many entries, an entry too small or too many
+     * unknown fields (a TMGetObjectByHash over its cap more), kFeeUselessData for an oversized
+     * message or one from outside the cluster, and kFeeTrivialPeer for a TMManifests over this
+     * node's configured size. A validation, proposal, ledger request or ledger data, which older
+     * releases relay as received, is charged kFeeTrivialPeer for any reason. The connection is
+     * kept unless the charge drops it.
+     *
+     * @param type The message type read from the header.
+     * @param size The payload size on the wire, excluding the header.
+     * @param reason Why it was dropped.
+     */
+    void
+    onMessageRejected(std::uint16_t type, std::size_t size, MessageRejection reason);
 
     void
     onMessageBegin(
@@ -1225,10 +1246,12 @@ protected:
     onReadMessage(ErrorCode ec, std::size_t bytesTransferred);
 
     /**
-     * Consumes every whole frame at the front of the read buffer.
+     * Drops what has arrived of a frame handled from its header, then consumes every whole frame
+     * at the front of the read buffer. A frame that cannot be read is charged as malformed data
+     * and closes the connection.
      *
-     * @return The size of the largest frame consumed, 0 if none was, or `std::nullopt` once the
-     *         connection is closing, so the caller stops touching it.
+     * @return The most bytes of one frame consumed from the buffer, 0 if none were, or
+     *         `std::nullopt` once the connection is closing, so the caller stops touching it.
      */
     std::optional<std::size_t>
     consumeFrames();

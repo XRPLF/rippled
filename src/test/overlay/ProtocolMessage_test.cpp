@@ -1,5 +1,6 @@
 #include <xrpld/overlay/Compression.h>
 #include <xrpld/overlay/Message.h>
+#include <xrpld/overlay/detail/MessageRejection.h>
 #include <xrpld/overlay/detail/ProtocolMessage.h>
 
 #include <xrpl/beast/unit_test/suite.h>
@@ -46,6 +47,12 @@ class ProtocolMessage_test : public beast::unit_test::Suite
         }
 
         void
+        onMessageRejected(std::uint16_t type, std::size_t, MessageRejection)
+        {
+            lastType = type;
+        }
+
+        void
         onMessageBegin(
             std::uint16_t type,
             std::shared_ptr<::google::protobuf::Message> const&,
@@ -74,6 +81,12 @@ class ProtocolMessage_test : public beast::unit_test::Suite
         maxManifestsMessageSize()
         {
             return std::numeric_limits<std::size_t>::max();
+        }
+
+        [[nodiscard]] static bool
+        cluster()
+        {
+            return false;
         }
     };
 

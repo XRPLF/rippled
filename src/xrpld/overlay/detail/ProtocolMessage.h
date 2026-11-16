@@ -2,6 +2,8 @@
 
 #include <xrpld/overlay/Compression.h>
 #include <xrpld/overlay/Message.h>
+#include <xrpld/overlay/detail/MessageLimits.h>
+#include <xrpld/overlay/detail/MessageRejection.h>
 #include <xrpld/overlay/detail/ZeroCopyStream.h>
 
 #include <xrpl/basics/safe_cast.h>
@@ -10,12 +12,15 @@
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/buffers_iterator.hpp>
 
+#include <google/protobuf/io/coded_stream.h>
 #include <google/protobuf/message.h>
 
 #include <xrpl.pb.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <memory>
 #include <optional>
 #include <string>
@@ -257,28 +262,32 @@ parseMessageHeader(boost::system::error_code& ec, BufferSequence const& bufs, st
  * @param buffers Sequence positioned at the header; may hold more than this one frame. The caller
  *                must have checked that it holds @p header's whole frame, and must have gated both
  *                declared sizes against kMaximumMessageSize.
- * @return The parsed message, or an empty pointer if the payload did not decode.
+ * @return The parsed message, or why it was not parsed.
  */
 template <class T, class Buffers>
-std::shared_ptr<T>
+std::expected<std::shared_ptr<T>, ParseFailure>
 parseMessageContent(MessageHeader const& header, Buffers const& buffers)
     requires(std::is_base_of_v<::google::protobuf::Message, T>)
 {
-    auto m = std::make_shared<T>();
+    auto m = std::shared_ptr<T>{};
 
-    ZeroCopyInputStream<Buffers> stream(buffers);
-
-    // The caller has checked the whole frame is present, so the header is always skippable. That
-    // relies on Skip reporting success when the count lands exactly on the end of the sequence,
-    // which is a property of the stream rather than of this call.
-    if (!stream.Skip(unsafeCast<int>(header.headerSize)))
-    {
+    // The caller checked the whole frame is present, and Skip succeeds when it lands exactly on the
+    // end of the sequence.
+    auto const skipHeader = [&header](ZeroCopyInputStream<Buffers>& in) {
+        if (in.Skip(unsafeCast<int>(header.headerSize)))
+            return true;
         // LCOV_EXCL_START
         UNREACHABLE("xrpl::detail::parseMessageContent : frame shorter than the caller checked");
-        return {};
+        return false;
         // LCOV_EXCL_STOP
-    }
+    };
 
+    auto stream = ZeroCopyInputStream<Buffers>{buffers};
+    if (!skipHeader(stream))
+        return std::unexpected{ParseFailure{}};  // LCOV_EXCL_LINE
+
+    // Its entries and unknown fields are checked before it is parsed (its size, by
+    // rejectFromHeader), so a message over a limit, or one the parser would fail, is never built.
     if (header.algorithm != compression::Algorithm::None)
     {
         // make_unique_for_overwrite skips zero-filling this buffer.
@@ -294,12 +303,31 @@ parseMessageContent(MessageHeader const& header, Buffers const& buffers)
             header.uncompressedSize,
             header.algorithm);
 
-        if (payloadSize == 0 || !m->ParseFromArray(payload.get(), unsafeCast<int>(payloadSize)))
-            return {};
+        if (payloadSize == 0)
+            return std::unexpected{ParseFailure{}};
+
+        auto in =
+            google::protobuf::io::CodedInputStream{payload.get(), unsafeCast<int>(payloadSize)};
+        if (auto const checked = MessageLimitsBase::checkLimits<T>(in); !checked)
+            return std::unexpected{checked.error()};
+        m = std::make_shared<T>();
+        if (!m->ParseFromArray(payload.get(), unsafeCast<int>(payloadSize)))
+            return std::unexpected{ParseFailure{}};
     }
-    else if (!m->ParseFromBoundedZeroCopyStream(&stream, unsafeCast<int>(header.payloadWireSize)))
+    else
     {
-        return {};
+        // Checked through a stream of its own, so the parse below starts at the payload.
+        auto scan = ZeroCopyInputStream<Buffers>{buffers};
+        if (!skipHeader(scan))
+            return std::unexpected{ParseFailure{}};  // LCOV_EXCL_LINE
+        auto in = google::protobuf::io::CodedInputStream{&scan};
+        in.PushLimit(unsafeCast<int>(header.payloadWireSize));
+        if (auto const checked = MessageLimitsBase::checkLimits<T>(in); !checked)
+            return std::unexpected{checked.error()};
+
+        m = std::make_shared<T>();
+        if (!m->ParseFromBoundedZeroCopyStream(&stream, unsafeCast<int>(header.payloadWireSize)))
+            return std::unexpected{ParseFailure{}};
     }
 
     m->DiscardUnknownFields();
@@ -307,14 +335,127 @@ parseMessageContent(MessageHeader const& header, Buffers const& buffers)
     return m;
 }
 
+/**
+ * Whether a message's header alone shows it is to be dropped unparsed: only the cluster may send
+ * its type and its sender is not in it, or its payload is larger than its type can carry, or, for
+ * a TMManifests, than this node is configured to accept.
+ *
+ * @tparam T The protobuf message type the header names.
+ * @param header The message's header.
+ * @param handler The handler, which says whether the sender is in the cluster and how large a
+ *        TMManifests may be.
+ * @return Why it is to be dropped, or nothing if it is to be parsed.
+ */
+template <class T, class Handler>
+std::optional<MessageRejection>
+rejectFromHeader(MessageHeader const& header, Handler const& handler)
+    requires(std::is_base_of_v<::google::protobuf::Message, T>)
+{
+    using Limits = MessageLimits<T>;
+    if constexpr (Limits::kFromClusterOnly)
+    {
+        if (!handler.cluster())
+            return MessageRejection::NotFromCluster;
+    }
+
+    auto const size{std::max(header.payloadWireSize, header.uncompressedSize)};
+    if (size > Limits::kMaxPayloadBytes)
+        return MessageRejection::Oversized;
+
+    // A TMManifests is also held to this node's configured count of manifests per message, which a
+    // relay configured with larger counts may exceed.
+    if constexpr (std::is_same_v<T, protocol::TMManifests>)
+    {
+        if (size > handler.maxManifestsMessageSize())
+            return MessageRejection::OverConfiguredSize;
+    }
+    return std::nullopt;
+}
+
+/**
+ * Calls `known` with the protobuf type a message type names as its template argument, or
+ * `unknown` if it names none.
+ *
+ * @param type The message type.
+ * @param known Called as `known.template operator()<T>()`.
+ * @param unknown Called with no arguments.
+ * @return What the call returns.
+ */
+template <class Known, class Unknown>
+auto
+withMessageType(std::uint16_t type, Known&& known, Unknown&& unknown)
+{
+    switch (type)
+    {
+        case protocol::mtMANIFESTS:
+            return known.template operator()<protocol::TMManifests>();
+        case protocol::mtPING:
+            return known.template operator()<protocol::TMPing>();
+        case protocol::mtCLUSTER:
+            return known.template operator()<protocol::TMCluster>();
+        case protocol::mtENDPOINTS:
+            return known.template operator()<protocol::TMEndpoints>();
+        case protocol::mtTRANSACTION:
+            return known.template operator()<protocol::TMTransaction>();
+        case protocol::mtGET_LEDGER:
+            return known.template operator()<protocol::TMGetLedger>();
+        case protocol::mtLEDGER_DATA:
+            return known.template operator()<protocol::TMLedgerData>();
+        case protocol::mtPROPOSE_LEDGER:
+            return known.template operator()<protocol::TMProposeSet>();
+        case protocol::mtSTATUS_CHANGE:
+            return known.template operator()<protocol::TMStatusChange>();
+        case protocol::mtHAVE_SET:
+            return known.template operator()<protocol::TMHaveTransactionSet>();
+        case protocol::mtVALIDATION:
+            return known.template operator()<protocol::TMValidation>();
+        case protocol::mtVALIDATOR_LIST_COLLECTION:
+            return known.template operator()<protocol::TMValidatorListCollection>();
+        case protocol::mtGET_OBJECTS:
+            return known.template operator()<protocol::TMGetObjectByHash>();
+        case protocol::mtHAVE_TRANSACTIONS:
+            return known.template operator()<protocol::TMHaveTransactions>();
+        case protocol::mtTRANSACTIONS:
+            return known.template operator()<protocol::TMTransactions>();
+        case protocol::mtSQUELCH:
+            return known.template operator()<protocol::TMSquelch>();
+        case protocol::mtPROOF_PATH_REQ:
+            return known.template operator()<protocol::TMProofPathRequest>();
+        case protocol::mtPROOF_PATH_RESPONSE:
+            return known.template operator()<protocol::TMProofPathResponse>();
+        case protocol::mtREPLAY_DELTA_REQ:
+            return known.template operator()<protocol::TMReplayDeltaRequest>();
+        case protocol::mtREPLAY_DELTA_RESPONSE:
+            return known.template operator()<protocol::TMReplayDeltaResponse>();
+        default:
+            return unknown();
+    }
+}
+
+/**
+ * Parses one message's payload and passes it to the handler, or, if MessageLimits drops it
+ * unparsed, passes the handler why. Its header has passed rejectFromHeader.
+ *
+ * @tparam T The protobuf message type the header names.
+ * @param header The header already parsed from the front of @p buffers.
+ * @param buffers Sequence positioned at the header, holding its whole frame.
+ * @param handler The handler to call.
+ * @return false if the payload did not decompress or decode, true otherwise.
+ */
 template <class T, class Buffers, class Handler>
 bool
 invoke(MessageHeader const& header, Buffers const& buffers, Handler& handler)
     requires(std::is_base_of_v<::google::protobuf::Message, T>)
 {
-    auto const m = parseMessageContent<T>(header, buffers);
-    if (!m)
-        return false;
+    auto const parsed = parseMessageContent<T>(header, buffers);
+    if (!parsed)
+    {
+        if (!parsed.error())
+            return false;
+        handler.onMessageRejected(header.messageType, header.payloadWireSize, *parsed.error());
+        return true;
+    }
+    auto const& m = *parsed;
 
     using namespace xrpl::compression;
     handler.onMessageBegin(
@@ -341,7 +482,9 @@ invoke(MessageHeader const& header, Buffers const& buffers, Handler& handler)
  * @tparam Handler A type providing the onMessage* handlers the dispatch below calls.
  * @param buffers The buffers that contain the data received.
  * @param handler The handler that will be used to process the message.
- * @return The number of bytes consumed, or the error code if any.
+ * @return The number of bytes consumed, or the error code if any. A frame handled from its header
+ *         alone is consumed whole, so this can exceed the bytes passed; the caller skips the rest
+ *         as it arrives.
  */
 template <class Buffers, class Handler>
 std::pair<std::size_t, boost::system::error_code>
@@ -402,96 +545,42 @@ invokeProtocolMessage(Buffers const& buffers, Handler& handler)
         return result;
     }
 
+    // A frame whose header shows it is to be dropped, or whose type has no handler, is handled
+    // before its payload is buffered.
+    bool const handledFromHeader = detail::withMessageType(
+        header->messageType,
+        [&]<class T> {
+            auto const rejection{detail::rejectFromHeader<T>(*header, handler)};
+            if (rejection)
+                handler.onMessageRejected(header->messageType, header->payloadWireSize, *rejection);
+            return rejection.has_value();
+        },
+        [&] {
+            // This charges the sender, so a new message type must be gated behind a capability
+            // check at every site that sends it, and sent only to peers that announced it.
+            handler.onMessageUnknown(header->messageType, header->payloadWireSize);
+            return true;
+        });
+    if (handledFromHeader)
+    {
+        result.first = header->totalWireSize;
+        return result;
+    }
+
     // We don't have the whole message yet. This isn't an error but we have
     // nothing to do.
     if (header->totalWireSize > size)
         return result;
 
-    // Drop an oversized TMManifests without penalty: consume the bytes and
-    // return no error, so the connection is preserved. The limit follows this
-    // node's configured manifests-per-message count.
-    if (header->messageType == protocol::mtMANIFESTS)
-    {
-        auto const maxSize = handler.maxManifestsMessageSize();
-        if (header->payloadWireSize > maxSize || header->uncompressedSize > maxSize)
-        {
-            result.first = header->totalWireSize;
-            return result;
-        }
-    }
-
-    bool success = false;
-
-    switch (header->messageType)
-    {
-        case protocol::mtMANIFESTS:
-            success = detail::invoke<protocol::TMManifests>(*header, buffers, handler);
-            break;
-        case protocol::mtPING:
-            success = detail::invoke<protocol::TMPing>(*header, buffers, handler);
-            break;
-        case protocol::mtCLUSTER:
-            success = detail::invoke<protocol::TMCluster>(*header, buffers, handler);
-            break;
-        case protocol::mtENDPOINTS:
-            success = detail::invoke<protocol::TMEndpoints>(*header, buffers, handler);
-            break;
-        case protocol::mtTRANSACTION:
-            success = detail::invoke<protocol::TMTransaction>(*header, buffers, handler);
-            break;
-        case protocol::mtGET_LEDGER:
-            success = detail::invoke<protocol::TMGetLedger>(*header, buffers, handler);
-            break;
-        case protocol::mtLEDGER_DATA:
-            success = detail::invoke<protocol::TMLedgerData>(*header, buffers, handler);
-            break;
-        case protocol::mtPROPOSE_LEDGER:
-            success = detail::invoke<protocol::TMProposeSet>(*header, buffers, handler);
-            break;
-        case protocol::mtSTATUS_CHANGE:
-            success = detail::invoke<protocol::TMStatusChange>(*header, buffers, handler);
-            break;
-        case protocol::mtHAVE_SET:
-            success = detail::invoke<protocol::TMHaveTransactionSet>(*header, buffers, handler);
-            break;
-        case protocol::mtVALIDATION:
-            success = detail::invoke<protocol::TMValidation>(*header, buffers, handler);
-            break;
-        case protocol::mtVALIDATOR_LIST_COLLECTION:
-            success =
-                detail::invoke<protocol::TMValidatorListCollection>(*header, buffers, handler);
-            break;
-        case protocol::mtGET_OBJECTS:
-            success = detail::invoke<protocol::TMGetObjectByHash>(*header, buffers, handler);
-            break;
-        case protocol::mtHAVE_TRANSACTIONS:
-            success = detail::invoke<protocol::TMHaveTransactions>(*header, buffers, handler);
-            break;
-        case protocol::mtTRANSACTIONS:
-            success = detail::invoke<protocol::TMTransactions>(*header, buffers, handler);
-            break;
-        case protocol::mtSQUELCH:
-            success = detail::invoke<protocol::TMSquelch>(*header, buffers, handler);
-            break;
-        case protocol::mtPROOF_PATH_REQ:
-            success = detail::invoke<protocol::TMProofPathRequest>(*header, buffers, handler);
-            break;
-        case protocol::mtPROOF_PATH_RESPONSE:
-            success = detail::invoke<protocol::TMProofPathResponse>(*header, buffers, handler);
-            break;
-        case protocol::mtREPLAY_DELTA_REQ:
-            success = detail::invoke<protocol::TMReplayDeltaRequest>(*header, buffers, handler);
-            break;
-        case protocol::mtREPLAY_DELTA_RESPONSE:
-            success = detail::invoke<protocol::TMReplayDeltaResponse>(*header, buffers, handler);
-            break;
-        default:
-            // This arm charges the sender, so a new message type must be gated behind a capability
-            // check at every site that sends it, and sent only to peers that announced it.
-            handler.onMessageUnknown(header->messageType, header->payloadWireSize);
-            success = true;
-            break;
-    }
+    bool const success = detail::withMessageType(
+        header->messageType,
+        [&]<class T> { return detail::invoke<T>(*header, buffers, handler); },
+        [] {
+            // LCOV_EXCL_START
+            UNREACHABLE("xrpl::invokeProtocolMessage : unknown type past its header");
+            return false;
+            // LCOV_EXCL_STOP
+        });
 
     result.first = header->totalWireSize;
 

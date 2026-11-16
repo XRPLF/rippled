@@ -19,6 +19,7 @@
 #include <xrpld/overlay/Squelch.h>
 #include <xrpld/overlay/detail/Budget.h>
 #include <xrpld/overlay/detail/Handshake.h>
+#include <xrpld/overlay/detail/MessageLimits.h>
 #include <xrpld/overlay/detail/OverlayImpl.h>
 #include <xrpld/overlay/detail/ProtocolMessage.h>
 #include <xrpld/overlay/detail/ProtocolVersion.h>
@@ -123,6 +124,14 @@ using namespace std::chrono_literals;
 
 namespace xrpl {
 
+// MessageLimits caps these types without the app headers that hold their limits.
+static_assert(
+    LedgerMaster::kFetchPackMaxObjects <= MessageLimitsBase::kMaxGetObjectsEntries,
+    "the largest fetch pack makeFetchPack builds must fit a TMGetObjectByHash");
+static_assert(
+    MessageLimitsBase::kMaxValidatorListBlobs == ValidatorList::kMaxSupportedBlobs,
+    "a TMValidatorListCollection is capped at the blobs a validator list may hold");
+
 namespace {
 /**
  * The threshold above which we treat a peer connection as high latency
@@ -220,11 +229,14 @@ PeerImp::~PeerImp()
     }
 }
 
-// Helper function to check for valid UInt256 values in protobuf buffers
-static bool
-stringIsUInt256Sized(std::string const& pBuffStr)
+// Reads a hash from a protobuf bytes field, or nothing if it is not 32 bytes. An unset field reads
+// as empty, so it is rejected too.
+static std::optional<UInt256>
+parseHash(std::string const& bytes)
 {
-    return pBuffStr.size() == UInt256::size();
+    if (bytes.size() != UInt256::size())
+        return std::nullopt;
+    return UInt256::fromRaw(bytes);
 }
 
 void
@@ -1173,6 +1185,11 @@ PeerImp::onReadMessage(ErrorCode ec, std::size_t bytesTransferred)
 std::optional<std::size_t>
 PeerImp::consumeFrames()
 {
+    // The rest of a frame handled from its header is dropped as it arrives.
+    auto const skipped{std::min(skipBytes_, readBuffer_.size())};
+    readBuffer_.consume(skipped);
+    skipBytes_ -= skipped;
+
     std::size_t largestConsumed = 0;
     while (readBuffer_.size() > 0)
     {
@@ -1180,6 +1197,8 @@ PeerImp::consumeFrames()
 
         if (ec)
         {
+            // A frame that cannot be read leaves no way to find the next one.
+            charge(resource::kFeeMalformedData, "malformed frame");
             fail("onReadMessage", ec);
             return std::nullopt;
         }
@@ -1192,8 +1211,12 @@ PeerImp::consumeFrames()
 
         if (bytesConsumed == 0)
             break;
-        readBuffer_.consume(bytesConsumed);
-        largestConsumed = std::max(largestConsumed, bytesConsumed);
+
+        // A frame handled from its header is consumed whole, the bytes yet to arrive included.
+        auto const buffered{std::min(bytesConsumed, readBuffer_.size())};
+        skipBytes_ = bytesConsumed - buffered;
+        readBuffer_.consume(buffered);
+        largestConsumed = std::max(largestConsumed, buffered);
     }
 
     return largestConsumed;
@@ -1286,6 +1309,77 @@ PeerImp::onMessageUnknown(std::uint16_t type, std::size_t size)
     overlay_.reportInboundTraffic(TrafficCount::Category::Unknown, size);
 
     charge(resource::kFeeUselessData, "unknown type");
+}
+
+void
+PeerImp::onMessageRejected(std::uint16_t type, std::size_t size, MessageRejection reason)
+{
+    auto const why = [reason] {
+        switch (reason)
+        {
+            case MessageRejection::Oversized:
+                return "oversized message";
+            case MessageRejection::OverConfiguredSize:
+                return "over configured size";
+            case MessageRejection::TooManyEntries:
+                return "too many entries";
+            case MessageRejection::EntryTooSmall:
+                return "entry too small";
+            case MessageRejection::TooManyUnknownFields:
+                return "too many unknown fields";
+            case MessageRejection::NotFromCluster:
+                return "unknown cluster";
+        }
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::PeerImp::onMessageRejected : unknown rejection");
+        return "rejected message";
+        // LCOV_EXCL_STOP
+    }();
+    JLOG(pJournal_.debug()) << "onMessageRejected: " << protocolMessageName(type) << ", " << size
+                            << " bytes, " << why;
+
+    // Its category comes from the parsed message, so it is counted as unknown.
+    overlay_.reportInboundTraffic(TrafficCount::Category::Total, size);
+    overlay_.reportInboundTraffic(TrafficCount::Category::Unknown, size);
+
+    // Older releases relay these as received (with unknown fields before 3.4.0, and before 3.5.0
+    // oversized, or a TMGetLedger with too many node IDs), so the sender may be an honest relay.
+    // Ledger data over its node cap is not relayed by them, but costs no more than unknown fields.
+    if (type == protocol::mtVALIDATION || type == protocol::mtPROPOSE_LEDGER ||
+        type == protocol::mtGET_LEDGER || type == protocol::mtLEDGER_DATA)
+    {
+        charge(resource::kFeeTrivialPeer, why);
+        return;
+    }
+
+    // No conforming peer sends too many or too small entries, or too many unknown fields, so these
+    // are invalid data. A TMGetObjectByHash over its cap may be a query or a reply, so it pays the
+    // query's oversized charge, which is the larger. Size limits are estimates, so an oversized
+    // message is useless data, as is a cluster message from outside the cluster. A relay
+    // configured with larger manifest counts may send a TMManifests over this node's configured
+    // size, so that costs what any message does.
+    switch (reason)
+    {
+        case MessageRejection::TooManyEntries:
+            charge(
+                type == protocol::mtGET_OBJECTS
+                    ? computeOversizedGetObjectByHashFee(
+                          true, static_cast<std::size_t>(tuning::kHardMaxReplyNodes))
+                    : resource::kFeeInvalidData,
+                why);
+            break;
+        case MessageRejection::EntryTooSmall:
+        case MessageRejection::TooManyUnknownFields:
+            charge(resource::kFeeInvalidData, why);
+            break;
+        case MessageRejection::Oversized:
+        case MessageRejection::NotFromCluster:
+            charge(resource::kFeeUselessData, why);
+            break;
+        case MessageRejection::OverConfiguredSize:
+            charge(resource::kFeeTrivialPeer, why);
+            break;
+    }
 }
 
 void
@@ -1407,6 +1501,8 @@ void
 PeerImp::onMessage(std::shared_ptr<protocol::TMCluster> const& m)
 {
     // VFALCO NOTE I think we should drop the peer immediately
+    // A message from outside the cluster is dropped before parsing (see MessageLimits); this is
+    // a backstop.
     if (!cluster())
     {
         fee_.update(resource::kFeeUselessData, "unknown cluster");
@@ -1481,9 +1577,8 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMEndpoints> const& m)
     if (tracking_.load() != Tracking::Converged || m->version() != 2)
         return;
 
-    // The number is arbitrary and doesn't have any real significance or
-    // implication for the protocol.
-    if (m->endpoints_v2().size() >= 1024)
+    // Also dropped before parsing (see MessageLimits); this is a backstop.
+    if (m->endpoints_v2().size() > MessageLimitsBase::kMaxEndpoints)
     {
         fee_.update(resource::kFeeUselessData, "endpoints too large");
         return;
@@ -1715,7 +1810,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetLedger> const& m)
     }
 
     // Verify ledger hash
-    if (m->has_ledgerhash() && !stringIsUInt256Sized(m->ledgerhash()))
+    if (m->has_ledgerhash() && !parseHash(m->ledgerhash()))
     {
         badData("Invalid ledger hash");
         return;
@@ -1754,6 +1849,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetLedger> const& m)
             return;
         }
 
+        // Also dropped before parsing (see MessageLimits); this is a backstop.
         if (m->nodeids_size() > tuning::kHardMaxReplyNodes)
         {
             badData(
@@ -2030,7 +2126,8 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
     };
 
     // Verify ledger hash
-    if (!stringIsUInt256Sized(m->ledgerhash()))
+    auto const parsedLedgerHash{parseHash(m->ledgerhash())};
+    if (!parsedLedgerHash)
     {
         badData("Invalid ledger hash");
         return;
@@ -2075,14 +2172,14 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
         return;
     }
 
-    // Verify ledger nodes.
+    // Verify ledger nodes. Too many are also dropped before parsing (see MessageLimits).
     if (m->nodes_size() <= 0 || m->nodes_size() > tuning::kHardMaxReplyNodes)
     {
         badData("Invalid Ledger/TXset nodes " + std::to_string(m->nodes_size()));
         return;
     }
 
-    auto const ledgerHash = UInt256::fromRaw(m->ledgerhash());
+    auto const ledgerHash = *parsedLedgerHash;
 
     // If there is a request cookie, attempt to relay the message.
     if (m->has_requestcookie())
@@ -2275,7 +2372,9 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
         return;
     }
 
-    if (!stringIsUInt256Sized(set.currenttxhash()) || !stringIsUInt256Sized(set.previousledger()))
+    auto const parsedProposeHash{parseHash(set.currenttxhash())};
+    auto const parsedPrevLedger{parseHash(set.previousledger())};
+    if (!parsedProposeHash || !parsedPrevLedger)
     {
         JLOG(pJournal_.warn()) << "Proposal: malformed";
         fee_.update(resource::kFeeMalformedRequest, "bad hashes");
@@ -2303,8 +2402,8 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
             return;
     }
 
-    UInt256 const proposeHash = UInt256::fromRaw(set.currenttxhash());
-    UInt256 const prevLedger = UInt256::fromRaw(set.previousledger());
+    UInt256 const proposeHash = *parsedProposeHash;
+    UInt256 const prevLedger = *parsedPrevLedger;
 
     NetClock::time_point const closeTime{NetClock::duration{set.closetime()}};
 
@@ -2413,15 +2512,15 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMStatusChange> const& m)
 
     {
         UInt256 closedLedgerHash{};
-        bool const peerChangedLedgers{m->has_ledgerhash() && stringIsUInt256Sized(m->ledgerhash())};
+        auto const closed{parseHash(m->ledgerhash())};
 
         {
             // Operations on closedLedgerHash_ and previousLedgerHash_ must be
             // guarded by recentLock_.
             std::scoped_lock const sl(recentLock_);
-            if (peerChangedLedgers)
+            if (closed)
             {
-                closedLedgerHash_ = m->ledgerhash();
+                closedLedgerHash_ = *closed;
                 closedLedgerHash = closedLedgerHash_;
                 addLedger(closedLedgerHash, sl);
             }
@@ -2430,9 +2529,9 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMStatusChange> const& m)
                 closedLedgerHash_.zero();
             }
 
-            if (m->has_ledgerhashprevious() && stringIsUInt256Sized(m->ledgerhashprevious()))
+            if (auto const previous{parseHash(m->ledgerhashprevious())})
             {
-                previousLedgerHash_ = m->ledgerhashprevious();
+                previousLedgerHash_ = *previous;
                 addLedger(previousLedgerHash_, sl);
             }
             else
@@ -2440,7 +2539,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMStatusChange> const& m)
                 previousLedgerHash_.zero();
             }
         }
-        if (peerChangedLedgers)
+        if (closed)
         {
             JLOG(pJournal_.debug()) << "LCL is " << closedLedgerHash;
         }
@@ -2583,13 +2682,14 @@ PeerImp::checkTracking(std::uint32_t seq1, std::uint32_t seq2)
 void
 PeerImp::onMessage(std::shared_ptr<protocol::TMHaveTransactionSet> const& m)
 {
-    if (!stringIsUInt256Sized(m->hash()))
+    auto const parsedHash{parseHash(m->hash())};
+    if (!parsedHash)
     {
         fee_.update(resource::kFeeMalformedRequest, "bad hash");
         return;
     }
 
-    UInt256 const hash = UInt256::fromRaw(m->hash());
+    UInt256 const hash = *parsedHash;
 
     if (m->status() == protocol::tsHAVE)
     {
@@ -3039,7 +3139,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetObjectByHash> const& m)
 
         if (packet.has_ledgerhash())
         {
-            if (!stringIsUInt256Sized(packet.ledgerhash()))
+            if (!parseHash(packet.ledgerhash()))
             {
                 JLOG(pJournal_.debug()) << "GetObj: malformed ledgerhash from peer " << id_;
                 fee_.update(resource::kFeeMalformedRequest, "get object ledger hash");
@@ -3116,12 +3216,12 @@ PeerImp::onFetchPackReply(protocol::TMGetObjectByHash const& pack)
 
     using Answer = PeerRequests<ObjectRequest>::Answer;
     auto answer{Answer::Unrequested};
-    if (stringIsUInt256Sized(pack.ledgerhash()))
+    if (auto const packHash{parseHash(pack.ledgerhash())})
     {
         answer = objectRequests_.take(
             ObjectRequest{
                 protocol::TMGetObjectByHash::otFETCH_PACK,
-                UInt256::fromRaw(pack.ledgerhash()),
+                *packHash,
             });
     }
     if (answer != Answer::Awaited)
@@ -3137,7 +3237,8 @@ PeerImp::onFetchPackReply(protocol::TMGetObjectByHash const& pack)
 
     for (auto const& obj : pack.objects())
     {
-        if (!obj.has_hash() || !stringIsUInt256Sized(obj.hash()))
+        auto const hash{parseHash(obj.hash())};
+        if (!hash)
             continue;
 
         // The part of a pack for a ledger this node already has is not stored.
@@ -3162,8 +3263,7 @@ PeerImp::onFetchPackReply(protocol::TMGetObjectByHash const& pack)
 
         if (pLDo)
         {
-            app_.getLedgerMaster().addFetchPack(
-                UInt256::fromRaw(obj.hash()), makeSlice(obj.data()));
+            app_.getLedgerMaster().addFetchPack(*hash, makeSlice(obj.data()));
         }
     }
 
@@ -3198,12 +3298,12 @@ PeerImp::onObjectReply(protocol::TMGetObjectByHash const& reply)
     bool dropped = false;
     for (auto const& obj : reply.objects())
     {
-        if (obj.has_hash() && stringIsUInt256Sized(obj.hash()))
+        if (auto const hash{parseHash(obj.hash())})
         {
             received.emplace_back(
                 ObjectRequest{
                     reply.type(),
-                    UInt256::fromRaw(obj.hash()),
+                    *hash,
                 },
                 makeSlice(obj.data()));
         }
@@ -3302,7 +3402,7 @@ PeerImp::processGetObjectByHash(std::shared_ptr<protocol::TMGetObjectByHash> con
     // Every hash is checked before any lookup, so a malformed one cannot end the request after the
     // lookups and before they are charged.
     if (!std::ranges::all_of(
-            entries, [](auto const& obj) { return stringIsUInt256Sized(obj.hash()); }))
+            entries, [](auto const& obj) { return parseHash(obj.hash()).has_value(); }))
     {
         charge(resource::kFeeMalformedRequest, "TMGetObjectByHash: object hash size");
         return;
@@ -3390,14 +3490,15 @@ PeerImp::handleHaveTransactions(std::shared_ptr<protocol::TMHaveTransactions> co
 
     for (auto const& rawHash : m->hashes())
     {
-        if (!stringIsUInt256Sized(rawHash))
+        auto const parsedHash{parseHash(rawHash)};
+        if (!parsedHash)
         {
             JLOG(pJournal_.debug()) << "TMHaveTransactions with invalid hash size";
             charge(resource::kFeeMalformedRequest, "TMHaveTransactions: hash size");
             return;
         }
 
-        UInt256 hash = UInt256::fromRaw(rawHash);
+        UInt256 const hash = *parsedHash;
         if (!repeats.insert(hash))
             continue;
 
@@ -3437,6 +3538,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMTransactions> const& m)
         return;
     }
 
+    // Also dropped before parsing (see MessageLimits); this is a backstop.
     if (m->transactions_size() > reduce_relay::kMaxTxQueueSize)
     {
         JLOG(pJournal_.error()) << "TMTransactions: transaction list too large";
@@ -3530,7 +3632,8 @@ PeerImp::doFetchPack(std::shared_ptr<protocol::TMGetObjectByHash> const& packet)
         return;
     }
 
-    if (!stringIsUInt256Sized(packet->ledgerhash()))
+    auto const parsedHash{parseHash(packet->ledgerhash())};
+    if (!parsedHash)
     {
         JLOG(pJournal_.warn()) << "FetchPack hash size malformed";
         fee_.update(resource::kFeeMalformedRequest, "hash size");
@@ -3539,7 +3642,7 @@ PeerImp::doFetchPack(std::shared_ptr<protocol::TMGetObjectByHash> const& packet)
 
     fee_.fee = resource::kFeeHeavyBurdenPeer;
 
-    UInt256 const hash = UInt256::fromRaw(packet->ledgerhash());
+    UInt256 const hash = *parsedHash;
 
     std::weak_ptr<PeerImp> const weak = shared_from_this();
     auto const elapsed = UptimeClock::now();
@@ -3582,7 +3685,7 @@ PeerImp::doTransactions(std::shared_ptr<protocol::TMGetObjectByHash> const& pack
 
     // Every hash is checked before any lookup, as for an object request.
     if (!std::ranges::all_of(
-            packet->objects(), [](auto const& obj) { return stringIsUInt256Sized(obj.hash()); }))
+            packet->objects(), [](auto const& obj) { return parseHash(obj.hash()).has_value(); }))
     {
         charge(resource::kFeeMalformedRequest, "TMGetObjectByHash: transaction hash size");
         return;

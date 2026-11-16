@@ -365,7 +365,8 @@ public:
     // network or a deliberately tight limit; note that setting a count below
     // what peers actually send means their manifest messages are dropped for
     // being oversized. The upper bound keeps the implied message size well
-    // under the overall protocol message limit.
+    // under the overall protocol message limit. Peers charge a TMManifests
+    // larger than the upper bound allows as oversized (MessageLimits).
     static constexpr std::size_t kMinManifestCount = 50;
     static constexpr std::size_t kMaxManifestCount = 1000;
 
