@@ -15,7 +15,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -155,9 +157,10 @@ private:
     bool signingEnabled_ = false;
 
     /**
-     * Determines if the server will run the `simulate` RPC for non-admin users.
+     * The methods from [disabled_public_rpcs], which the server will not run for
+     * non-admin users.
      */
-    bool simulateEnabled_ = true;
+    std::set<std::string, std::less<>> disabledPublicRpcs_;
 
     // The amount of RAM, in bytes, that we detected on this system.
     std::uint64_t const ramSize_;
@@ -432,10 +435,10 @@ public:
         return signingEnabled_;
     }
 
-    [[nodiscard]] bool
-    canSimulate() const
+    [[nodiscard]] std::set<std::string, std::less<>> const&
+    disabledPublicRpcs() const
     {
-        return simulateEnabled_;
+        return disabledPublicRpcs_;
     }
 
     /**

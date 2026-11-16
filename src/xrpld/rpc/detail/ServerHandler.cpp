@@ -4,6 +4,7 @@
 #include <xrpld/overlay/Overlay.h>
 #include <xrpld/rpc/RPCHandler.h>
 #include <xrpld/rpc/Role.h>
+#include <xrpld/rpc/detail/Handler.h>
 #include <xrpld/rpc/detail/Tuning.h>
 #include <xrpld/rpc/detail/WSInfoSub.h>
 
@@ -1317,6 +1318,26 @@ setupServerHandler(Config const& config, std::ostream& log)
     setupOverlay(setup);
 
     return setup;
+}
+
+void
+checkDisabledPublicRpcs(Config const& config, std::ostream& log)
+{
+    std::vector<std::string_view> unknown;
+    for (auto const& name : config.disabledPublicRpcs())
+    {
+        if (!std::ranges::binary_search(
+                rpc::getHandlerNames(), std::string_view{name}, {}, &NullTerminatedView::view))
+            unknown.emplace_back(name);
+    }
+
+    if (unknown.empty())
+        return;
+
+    log << "Unknown methods in [" << Sections::kDisabledPublicRpcs << "]: ";
+    for (std::size_t i = 0; i < unknown.size(); ++i)
+        log << (i == 0 ? "'" : ", '") << unknown[i] << "'";
+    Throw<std::exception>();
 }
 
 std::unique_ptr<ServerHandler>

@@ -1407,6 +1407,7 @@ ApplicationImp::setup(boost::program_options::variables_map const& cmdline)
         try
         {
             auto logStream = beast::LogStream{journal_.error()};
+            checkDisabledPublicRpcs(*config_, logStream);
             auto setup = setupServerHandler(*config_, logStream);
             setup.makeContexts();
             serverHandler_->setup(setup, journal_);

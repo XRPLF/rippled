@@ -610,31 +610,18 @@ port_wss_admin
     }
 
     void
-    testSimulateSupport()
+    testDisabledPublicRpcs()
     {
-        testcase("simulate_support");
+        testcase("disabled_public_rpcs");
 
-        auto const load = [](std::string const& toLoad) -> std::optional<bool> {
-            Config c;
-            try
-            {
-                c.loadFromString(toLoad);
-            }
-            catch (std::runtime_error const&)
-            {
-                return std::nullopt;
-            }
-            return c.canSimulate();
-        };
+        Config c;
+        c.loadFromString("");
+        BEAST_EXPECT(c.disabledPublicRpcs().empty());
 
-        BEAST_EXPECT(load("") == true);
-        BEAST_EXPECT(load("[simulate_support]\ntrue\n") == true);
-        BEAST_EXPECT(load("[simulate_support]\nfalse\n") == false);
-
-        // An empty or repeated section fails instead of keeping the default.
-        BEAST_EXPECT(load("[simulate_support]\n") == std::nullopt);
-        BEAST_EXPECT(
-            load("[simulate_support]\nfalse\n[simulate_support]\nfalse\n") == std::nullopt);
+        c.loadFromString("[disabled_public_rpcs]\ngateway_balances\nsimulate\n");
+        BEAST_EXPECT(c.disabledPublicRpcs().contains("gateway_balances"));
+        BEAST_EXPECT(c.disabledPublicRpcs().contains("simulate"));
+        BEAST_EXPECT(!c.disabledPublicRpcs().contains("account_info"));
     }
 
     void
@@ -1825,7 +1812,7 @@ r.ripple.com:51235
         testAmendment();
         testOverlay();
         testNetworkID();
-        testSimulateSupport();
+        testDisabledPublicRpcs();
         testToFees();
     }
 };

@@ -12,6 +12,7 @@ struct Sections
     static constexpr auto kCrawl = "crawl";
     static constexpr auto kDatabasePath = "database_path";
     static constexpr auto kDebugLogfile = "debug_logfile";
+    static constexpr auto kDisabledPublicRpcs = "disabled_public_rpcs";
     static constexpr auto kElbSupport = "elb_support";
     static constexpr auto kFeatures = "features";
     static constexpr auto kFeeDefault = "fee_default";
@@ -57,7 +58,6 @@ struct Sections
     static constexpr auto kServer = "server";
     static constexpr auto kServerDomain = "server_domain";
     static constexpr auto kSigningSupport = "signing_support";
-    static constexpr auto kSimulateSupport = "simulate_support";
     static constexpr auto kSntp = "sntp_servers";
     static constexpr auto kSqdb = "sqdb";
     static constexpr auto kSqlite = "sqlite";

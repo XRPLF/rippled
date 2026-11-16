@@ -611,16 +611,8 @@ Config::loadFromString(std::string const& fileContents)
     if (getSingleSection(secConfig, Sections::kSigningSupport, strTemp, j_))
         signingEnabled_ = beast::lexicalCastThrow<bool>(strTemp);
 
-    if (getSingleSection(secConfig, Sections::kSimulateSupport, strTemp, j_))
-    {
-        simulateEnabled_ = beast::lexicalCastThrow<bool>(strTemp);
-    }
-    else if (getIniFileSection(secConfig, Sections::kSimulateSupport) != nullptr)
-    {
-        // Fail closed: an empty or repeated section must not leave simulate enabled.
-        Throw<std::runtime_error>(
-            std::format("[{}] requires exactly one value", Sections::kSimulateSupport));
-    }
+    if (auto const s = getIniFileSection(secConfig, Sections::kDisabledPublicRpcs))
+        disabledPublicRpcs_.insert_range(*s);
 
     if (getSingleSection(secConfig, Sections::kElbSupport, strTemp, j_))
         elbSupport = beast::lexicalCastThrow<bool>(strTemp);

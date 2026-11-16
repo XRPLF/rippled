@@ -316,11 +316,6 @@ simulateTxn(rpc::JsonContext& context, std::shared_ptr<Transaction> transaction)
 json::Value
 doSimulate(rpc::JsonContext& context)
 {
-    if (context.role != Role::ADMIN && !context.app.config().canSimulate())
-    {
-        return rpc::makeError(RpcNotSupported, "Simulation is not supported by this server.");
-    }
-
     context.loadType = resource::kFeeMediumBurdenRpc;
 
     json::Value txJson;  // the tx as a JSON

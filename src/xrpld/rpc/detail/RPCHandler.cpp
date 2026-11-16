@@ -146,6 +146,10 @@ fillHandler(JsonContext& context, Handler const*& result)
     if (handler->role == Role::ADMIN && context.role != Role::ADMIN)
         return RpcNoPermission;
 
+    if (context.role != Role::ADMIN &&
+        context.app.config().disabledPublicRpcs().contains(handler->name))
+        return RpcNotSupported;
+
     ErrorCodeI const res = conditionMet(handler->condition, context);
     if (res != RpcSuccess)
     {

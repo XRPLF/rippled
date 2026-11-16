@@ -219,6 +219,16 @@ private:
 ServerHandler::Setup
 setupServerHandler(Config const& c, std::ostream& log);
 
+/**
+ * Check that every line of [disabled_public_rpcs] names a method.
+ *
+ * @param config The config to check.
+ * @param log The stream that names every unknown method, on one line.
+ * @throws std::exception if a line is not the name of a method.
+ */
+void
+checkDisabledPublicRpcs(Config const& config, std::ostream& log);
+
 std::unique_ptr<ServerHandler>
 makeServerHandler(
     Application& app,
