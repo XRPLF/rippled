@@ -831,13 +831,15 @@ BookStep<TIn, TOut, TDerived>::forEachOffer(
         bool const isAssetInMPT = assetIn.holds<MPTIssue>();
         auto const& owner = offer.owner();
 
-        auto const removeOffer = [&](std::string_view logMessage = {}) {
+        // When an offer is force removed, it stays removed even if the
+        // payment fails. Otherwise it is only stepped over.
+        auto const removeOffer = [&](std::string_view logMessage = {}, bool forceRemove = true) {
             auto const key = offer.key();
             if (!logMessage.empty())
             {
                 JLOG(j_.trace()) << logMessage << (key ? " " + to_string(*key) : "");
             }
-            if (key)
+            if (key && forceRemove)
                 offers.permRmOffer(*key);
             if (!offerAttempted)
             {
@@ -943,9 +945,15 @@ BookStep<TIn, TOut, TDerived>::forEachOffer(
                 if (sb.rules().enabled(featureMPTokensV2) &&
                     (stpAmt.out <= beast::kZero || ofrAmt.in <= beast::kZero))
                 {
+                    // The owner's funds differ from the start of the pass, so
+                    // this strand spent some of them. The offer may round to
+                    // zero only because of that, and a failed payment
+                    // restores the funds: step over it without force
+                    // removing it. Earlier passes are handled in flow().
                     removeOffer(
                         "Removing offer whose fee-clipped amount rounds to "
-                        "zero");
+                        "zero",
+                        offers.ownerFundsUnchanged());
                     return true;
                 }
 

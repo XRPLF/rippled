@@ -15,6 +15,7 @@
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/AmountConversions.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Book.h>
 #include <xrpl/protocol/Concepts.h>
@@ -25,6 +26,7 @@
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Quality.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/XRPAmount.h>
@@ -132,6 +134,40 @@ accountFundsHelper(
     }
 
     return toAmount<T>(accountHolds(view, id, asset, freezeHandling, authHandling, j));
+}
+
+template <StepAmount T>
+static STAmount
+offerOwnerFundsAs(
+    ReadView const& view,
+    AccountID const& owner,
+    STAmount const& takerGets,
+    beast::Journal j)
+{
+    return toSTAmount(
+        accountFundsHelper(
+            view,
+            owner,
+            toAmount<T>(takerGets),
+            takerGets.asset(),
+            FreezeHandling::ZeroIfFrozen,
+            AuthHandling::ZeroIfUnauthorized,
+            j),
+        takerGets.asset());
+}
+
+STAmount
+offerOwnerFunds(
+    ReadView const& view,
+    AccountID const& owner,
+    STAmount const& takerGets,
+    beast::Journal j)
+{
+    if (takerGets.holds<MPTIssue>())
+        return offerOwnerFundsAs<MPTAmount>(view, owner, takerGets, j);
+    if (takerGets.native())
+        return offerOwnerFundsAs<XRPAmount>(view, owner, takerGets, j);
+    return offerOwnerFundsAs<IOUAmount>(view, owner, takerGets, j);
 }
 
 template <StepAmount TIn, StepAmount TOut>
@@ -314,16 +350,7 @@ TOfferStreamBase<TIn, TOut>::step()
             // If the owner's balance in the pristine view is the same,
             // we haven't modified the balance and therefore the
             // offer is "found unfunded" versus "became unfunded"
-            auto const originalFunds = accountFundsHelper(
-                cancelView_,
-                offer_.owner(),
-                amount.out,
-                offer_.assetOut(),
-                FreezeHandling::ZeroIfFrozen,
-                AuthHandling::ZeroIfUnauthorized,
-                j_);
-
-            if (originalFunds == *ownerFunds_)
+            if (ownerFundsUnchanged())
             {
                 permRmOffer(entry->key());
                 JLOG(j_.trace()) << "Removing unfunded offer " << entry->key();
@@ -373,16 +400,7 @@ TOfferStreamBase<TIn, TOut>::step()
 
         if (shouldRemoveSmallIncreasedQOffer)
         {
-            auto const originalFunds = accountFundsHelper(
-                cancelView_,
-                offer_.owner(),
-                amount.out,
-                offer_.assetOut(),
-                FreezeHandling::ZeroIfFrozen,
-                AuthHandling::ZeroIfUnauthorized,
-                j_);
-
-            if (originalFunds == *ownerFunds_)
+            if (ownerFundsUnchanged())
             {
                 permRmOffer(entry->key());
                 JLOG(j_.trace()) << "Removing tiny offer due to reduced quality " << entry->key();
@@ -402,6 +420,21 @@ TOfferStreamBase<TIn, TOut>::step()
     }
 
     return true;
+}
+
+template <StepAmount TIn, StepAmount TOut>
+bool
+TOfferStreamBase<TIn, TOut>::ownerFundsUnchanged() const
+{
+    return ownerFunds_ ==
+        accountFundsHelper(
+               cancelView_,
+               offer_.owner(),
+               offer_.amount().out,
+               offer_.assetOut(),
+               FreezeHandling::ZeroIfFrozen,
+               AuthHandling::ZeroIfUnauthorized,
+               j_);
 }
 
 template <StepAmount TIn, StepAmount TOut>
