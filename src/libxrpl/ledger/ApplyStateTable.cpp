@@ -6,6 +6,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/json/to_string.h>  // IWYU pragma: keep
+#include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/ledger/RawView.h>
 #include <xrpl/ledger/ReadView.h>
@@ -108,7 +109,7 @@ ApplyStateTable::visit(
     }
 }
 
-std::optional<TxMeta>
+ApplyOutcome
 ApplyStateTable::apply(
     OpenView& to,
     STTx const& tx,
@@ -122,7 +123,7 @@ ApplyStateTable::apply(
     auto const sTx = std::make_shared<Serializer>();
     tx.add(*sTx);
     std::shared_ptr<Serializer> sMeta;
-    std::optional<TxMeta> metadata;
+    ApplyOutcome outcome;
     if (!to.open() || isDryRun)
     {
         TxMeta meta(tx.getTransactionID(), to.seq());
@@ -257,6 +258,20 @@ ApplyStateTable::apply(
             }
         }
 
+        sMeta = std::make_shared<Serializer>();
+        meta.addRaw(*sMeta, ter, to.txCount());
+
+        // A transaction entry cannot hold metadata longer than
+        // Serializer::kMaxValueOfLengthFor3ByteHeader bytes.
+        if (sMeta->getDataLength() > Serializer::kMaxValueOfLengthFor3ByteHeader)
+        {
+            JLOG(j.debug()) << "Transaction " << tx.getTransactionID()
+                            << " metadata is too large to record: " << sMeta->getDataLength()
+                            << " bytes";
+            outcome.metaDataTooLarge = true;
+            return outcome;
+        }
+
         if (!isDryRun)
         {
             // add any new modified nodes to the modification set
@@ -264,14 +279,11 @@ ApplyStateTable::apply(
                 to.rawReplace(mod.second);
         }
 
-        sMeta = std::make_shared<Serializer>();
-        meta.addRaw(*sMeta, ter, to.txCount());
-
         // VFALCO For diagnostics do we want to show
         //        metadata even when the base view is open?
         JLOG(j.trace()) << "metadata " << meta.getJson(JsonOptions::Values::None);
 
-        metadata = meta;
+        outcome.metadata = std::move(meta);
     }
 
     if (!isDryRun)
@@ -281,7 +293,7 @@ ApplyStateTable::apply(
             to.addInnerTxCount(tx.getFieldArray(sfRawTransactions).size());
         apply(to);
     }
-    return metadata;
+    return outcome;
 }
 
 //---

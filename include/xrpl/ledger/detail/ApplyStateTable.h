@@ -3,6 +3,7 @@
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/ledger/RawView.h>
 #include <xrpl/ledger/ReadView.h>
@@ -65,7 +66,15 @@ public:
     void
     apply(RawView& to) const;
 
-    std::optional<TxMeta>
+    /**
+     * Writes the transaction and its changes to the base view.
+     *
+     * On a closed ledger or in a dry run the metadata is built first. If its
+     * serialized form is larger than a transaction entry can hold, nothing is
+     * written, not even the owner entries threaded while building it, and
+     * the outcome says so.
+     */
+    [[nodiscard]] ApplyOutcome
     apply(
         OpenView& to,
         STTx const& tx,

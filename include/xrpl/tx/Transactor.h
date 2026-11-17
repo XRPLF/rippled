@@ -203,10 +203,11 @@ public:
      *
      * ProtocolOnly runs only the protocol invariants and is used
      * exclusively for the second invariant pass that follows a
-     * fee-claim reset — specifically, the reset that
-     * Transactor::operator() performs when the initial invariant pass
-     * returns tecINVARIANT_FAILED, rolling the transaction's effects back
-     * to a fee-claim-only state.  In that reduced state the
+     * fee-claim reset — specifically, the reset that resetToFeeClaim
+     * performs when the initial invariant pass returns
+     * tecINVARIANT_FAILED or the metadata is too large to record, rolling
+     * the transaction's effects back to a fee-claim-only state.  In that
+     * reduced state the
      * transaction-specific post-conditions no longer apply, but the
      * protocol invariants must still hold against the fee claim itself.
      * ProtocolOnly is not intended for other context discards (e.g. the
@@ -555,6 +556,24 @@ private:
 
     std::pair<TER, XRPAmount>
     reset(XRPAmount fee);
+
+    /**
+     * Roll the transaction's effects back to a fee claim for `result` and
+     * re-check the protocol invariants against it.
+     *
+     * This is the reset referenced by InvariantScope::ProtocolOnly. The
+     * transaction's effects are gone, so only the protocol invariants are
+     * re-run, and a failure excludes the claim from the ledger.
+     *
+     * @param result the tec result to record for the fee claim.
+     * @param fee    the fee the transaction specified.
+     *
+     * @return `result` and the fee actually charged when the claim stands;
+     *         tefINTERNAL when the fee could not be charged;
+     *         tefINVARIANT_FAILED when the claim breaks a protocol invariant.
+     */
+    std::pair<TER, XRPAmount>
+    resetToFeeClaim(TER result, XRPAmount fee);
 
     TER
     consumeSeqProxy(SLE::pointer const& sleAccount);

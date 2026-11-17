@@ -1470,6 +1470,24 @@ Transactor::reset(XRPAmount fee)
     return {ter, fee};
 }
 
+std::pair<TER, XRPAmount>
+Transactor::resetToFeeClaim(TER result, XRPAmount fee)
+{
+    auto const [resetResult, resetFee] = reset(fee);
+    if (!isTesSuccess(resetResult))
+        return {resetResult, resetFee};
+
+    // Re-check invariants against the post-reset (fee-claim only) state.
+    // The transaction's effects are gone, so the transaction-specific
+    // invariants no longer apply and only the protocol invariants are
+    // re-run. A failure here excludes the tx from the ledger, whatever the
+    // result being claimed was.
+    if (checkInvariants(result, resetFee, InvariantScope::ProtocolOnly) != result)
+        return {tefINVARIANT_FAILED, resetFee};
+
+    return {result, resetFee};
+}
+
 FeePayer
 Transactor::getFeePayer(ReadView const& view, STTx const& tx)
 {
@@ -1740,21 +1758,8 @@ Transactor::operator()()
     if (result == tecINVARIANT_FAILED)
     {
         // Fee-claim reset: roll the transaction's effects back so that
-        // only the fee deduction remains. This is the reset referenced
-        // by InvariantScope::ProtocolOnly.
-        auto const resetResult = reset(fee);
-        if (!isTesSuccess(resetResult.first))
-            result = resetResult.first;
-
-        fee = resetResult.second;
-
-        // Re-check invariants against the post-reset (fee-claim only)
-        // state. The transaction's effects are gone, so the
-        // transaction-specific invariants no longer apply and only the
-        // protocol invariants are re-run. A failure here escalates to
-        // tefINVARIANT_FAILED and excludes the tx from the ledger.
-        if (isTesSuccess(result) || isTecClaim(result))
-            result = checkInvariants(result, fee, InvariantScope::ProtocolOnly);
+        // only the fee deduction remains.
+        std::tie(result, fee) = resetToFeeClaim(result, fee);
     }
 
     // We ran through the invariant checker, which can, in some cases,
@@ -1781,7 +1786,36 @@ Transactor::operator()()
         ctx_.destroyXRP(fee);
 
     // Once we call apply, we will no longer be able to look at view()
-    metadata = ctx_.apply(result);
+    auto outcome = ctx_.apply(result);
+
+    if (outcome.metaDataTooLarge)
+    {
+        // The metadata does not fit in a transaction entry, so nothing was
+        // written. Replace the result with a tecOVERSIZE fee claim from a
+        // plain reset.
+        //
+        // TapFailHard is not re-checked here. It is only ever set on the
+        // open-ledger submission path, and metadata is only built on a
+        // closed ledger or in a dry run, so this branch cannot run with it.
+        std::tie(result, fee) = resetToFeeClaim(tecOVERSIZE, fee);
+        if (result != tecOVERSIZE)
+            return logger(result, false);
+
+        // The reset discarded the fee destroyed above along with the view.
+        if (!view().open() && fee != beast::kZero)
+            ctx_.destroyXRP(fee);
+
+        outcome = ctx_.apply(result);
+        if (outcome.metaDataTooLarge)
+        {
+            // Fee claims also consume the Ticket and delete its proposal. If that
+            // metadata cannot fit, reject without charging or applying anything.
+            ctx_.discard();
+            return logger(tefTOO_BIG, false);
+        }
+    }
+
+    metadata = std::move(outcome.metadata);
 
     if ((ctx_.flags() & TapDryRun) != 0u)
         return logger(result, false, std::move(metadata));
