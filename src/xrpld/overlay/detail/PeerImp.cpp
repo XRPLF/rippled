@@ -1278,8 +1278,9 @@ PeerImp::onReadMessage(ErrorCode ec, std::size_t bytesTransferred)
         // spanning many reads from being released mid-delivery. The consumed-frame test covers a
         // drained frame whose blocks the capacity does not show. The high-water mark keeps ordinary
         // traffic, which reuses one block, from freeing and reallocating it on every read.
-        // shrink_to_fit reclaims the consumed prefix either way, and the copy it costs is bounded
-        // by what is still readable.
+        // Either way the buffer is rebuilt fresh at the kMaxReadBufferBytes ceiling, holding only
+        // what is still readable, so the consumed prefix is reclaimed and the copy it costs is
+        // bounded by that readable size.
         //
         // Nothing may hold a buffer sequence into readBuffer_ across this call: the parse above has
         // finished with it, and the read below takes its buffers afterwards.
@@ -1289,7 +1290,7 @@ PeerImp::onReadMessage(ErrorCode ec, std::size_t bytesTransferred)
         bool const drainedLargeFrame = *largestConsumed > tuning::kReadBufferHighWater;
         if (excessCapacity || drainedLargeFrame)
         {
-            readBuffer_.shrink_to_fit();
+            rebuildReadBuffer();
         }
 
         readInto(readBuffer_.prepare(tuning::kReadBufferBytes));
@@ -1303,6 +1304,18 @@ PeerImp::onReadMessage(ErrorCode ec, std::size_t bytesTransferred)
     {
         failNoThrow("onReadMessage", "unknown exception");
     }
+}
+
+void
+PeerImp::rebuildReadBuffer()
+{
+    // Move the readable bytes into a fresh buffer at the ceiling so the blocks a large frame grew
+    // are freed. The fresh buffer carries kMaxReadBufferBytes through the move-assignment, and an
+    // empty buffer copies nothing.
+    boost::beast::multi_buffer rebuilt{tuning::kMaxReadBufferBytes};
+    rebuilt.commit(
+        boost::asio::buffer_copy(rebuilt.prepare(readBuffer_.size()), readBuffer_.data()));
+    readBuffer_ = std::move(rebuilt);
 }
 
 std::optional<std::size_t>

@@ -1414,6 +1414,14 @@ protected:
     onReadMessage(ErrorCode ec, std::size_t bytesTransferred);
 
     /**
+     * Moves the readable bytes of the read buffer into a fresh buffer at the kMaxReadBufferBytes
+     * ceiling, releasing any blocks a large frame grew. Called from the read loop; no buffer
+     * sequence into the read buffer may be held across it.
+     */
+    void
+    rebuildReadBuffer();
+
+    /**
      * Drops what has arrived of a frame handled from its header, then consumes every whole frame
      * at the front of the read buffer. A frame that cannot be read is charged as malformed data
      * and closes the connection.

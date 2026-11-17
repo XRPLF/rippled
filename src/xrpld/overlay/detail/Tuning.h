@@ -191,9 +191,10 @@ static_assert(kDropSendQueueBytes + kMaxFrameBytes <= kMaxSendQueueBytes);
  * Ceiling on the read buffer, which holds an incomplete frame until the rest arrives.
  *
  * @note This bounds the buffer's readable size, not its heap. beast does not count a front block's
- *       consumed prefix against its own limit, so the peak allocation exceeds this. The read loop
- *       releases the blocks once it consumes a frame above kReadBufferHighWater or the capacity
- *       exceeds that mark, so the excess does not outlive the frame.
+ *       consumed prefix against its own limit, so the peak allocation exceeds this. Once the read
+ *       loop consumes a frame above kReadBufferHighWater or the capacity exceeds that mark, it
+ *       rebuilds the buffer fresh at this ceiling, holding only what is still readable, so the
+ *       excess does not outlive the frame.
  */
 constexpr std::size_t kMaxReadBufferBytes = kMaxFrameBytes + kReadBufferBytes;
 
