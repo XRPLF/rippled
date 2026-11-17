@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -713,14 +714,16 @@ std::uint64_t
 getRate(STAmount const& offerOut, STAmount const& offerIn);
 
 /**
- * Whether the rate of an offer, in per out, is too large to be represented.
+ * The rate of an offer, encoded as getRate() encodes it, or nullopt when the
+ * division throws, which is how a rate too large to represent shows up.
  *
- * getRate() folds that overflow into 0, the value it also returns for an
- * offer too good to represent, so a caller ranking offers by quality cannot
- * tell an offer too bad to represent from the best possible one.
+ * getRate() returns 0 in that case, the value it also returns for a rate too
+ * small to represent, and Quality treats 0 as the best quality. A caller that
+ * must not rank an offer too bad to represent as the best one uses this
+ * function instead.
  */
-bool
-rateOverflows(STAmount const& offerOut, STAmount const& offerIn);
+std::optional<std::uint64_t>
+tryGetRate(STAmount const& offerOut, STAmount const& offerIn);
 
 /**
  * Round an arbitrary precision Amount to the precision of an STAmount that has

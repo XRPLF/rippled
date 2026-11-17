@@ -9,7 +9,6 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/helpers/AMMHelpers.h>
 #include <xrpl/protocol/AccountID.h>
-#include <xrpl/protocol/AmountConversions.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/IOUAmount.h>
@@ -206,13 +205,13 @@ AMMLiquidity<TIn, TOut>::getOffer(ReadView const& view, std::optional<Quality> c
 
     if (offer)
     {
-        // An offer whose rate is too large to represent gets the best quality
-        // from getRate(), the value of an offer too good to represent, so
-        // BookStep would consume it ahead of every CLOB offer.
+        // getRate() returns 0 on overflow, which Quality treats as the best
+        // quality. That matters where the offer's quality is compared: against
+        // the CLOB tip, or against other strands on a multi-path payment.
         // Pre-fixCleanup3_6_0: the offer is returned and ranks first.
-        // Post-fixCleanup3_6_0: no offer, the CLOB offers are consumed.
-        if (fix360Enabled &&
-            rateOverflows(toSTAmount(offer->amount().out), toSTAmount(offer->amount().in)))
+        // Post-fixCleanup3_6_0: no offer in those cases.
+        if (fix360Enabled && (clobQuality || ammContext_.multiPath()) &&
+            !tryQuality(offer->amount()))
         {
             JLOG(j_.debug()) << "AMMLiquidity::getOffer, quality overflow "
                              << to_string(offer->amount().in) << " "
