@@ -102,7 +102,7 @@ TransactionAcquire::onTimer(bool progress, ScopedLockType&)
     if (timeouts_ >= kNormTimeouts)
         trigger(nullptr);
 
-    addPeers(1);
+    addPeers(peerSet_->getPeerIds().empty() ? startPeers_ : 1);
 }
 
 std::weak_ptr<TimeoutCounter>
@@ -205,6 +205,7 @@ TransactionAcquire::takeNodes(
             return SHAMapAddNode::invalid();
 
         ConsensusTransSetSF sf(app_, app_.getTempNodeCache());
+        bool gotNew = false;
 
         for (auto& d : data)
         {
@@ -224,18 +225,25 @@ TransactionAcquire::takeNodes(
                 else
                 {
                     haveRoot_ = true;
+                    gotNew = true;
                 }
             }
-            else if (!map_->addKnownNode(d.first, std::move(d.second), &sf).isGood())
+            else
             {
-                JLOG(journal_.warn()) << "TX acquire got bad non-root node " << d.first
-                                      << " for TX set " << hash_ << " from peer " << peer->id();
-                return SHAMapAddNode::invalid();
+                auto const added = map_->addKnownNode(d.first, std::move(d.second), &sf);
+                if (!added.isGood())
+                {
+                    JLOG(journal_.warn()) << "TX acquire got bad non-root node " << d.first
+                                          << " for TX set " << hash_ << " from peer " << peer->id();
+                    return SHAMapAddNode::invalid();
+                }
+                gotNew = gotNew || added.isUseful();
             }
         }
 
         trigger(peer);
-        progress_ = true;
+        if (gotNew)
+            progress_ = true;
         return SHAMapAddNode::useful();
     }
     catch (std::exception const& ex)
@@ -249,9 +257,11 @@ TransactionAcquire::takeNodes(
 void
 TransactionAcquire::addPeers(std::size_t limit)
 {
+    bool const requireItem = timeouts_ < kNormTimeouts;
     peerSet_->addPeers(
         limit,
         [this](auto peer) { return peer->hasTxSet(hash_); },
+        requireItem,
         [this](auto peer) { trigger(peer); });
 }
 
@@ -260,7 +270,8 @@ TransactionAcquire::init(int numPeers)
 {
     ScopedLockType sl(mtx_);
 
-    addPeers(numPeers);
+    startPeers_ = static_cast<std::size_t>(numPeers);
+    addPeers(startPeers_);
 
     setTimer(sl);
 }

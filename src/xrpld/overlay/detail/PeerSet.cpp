@@ -31,6 +31,7 @@ public:
     addPeers(
         std::size_t limit,
         std::function<bool(std::shared_ptr<Peer> const&)> hasItem,
+        bool requireItem,
         std::function<void(std::shared_ptr<Peer> const&)> onPeerAdded) override;
 
     /**
@@ -65,6 +66,7 @@ void
 PeerSetImpl::addPeers(
     std::size_t limit,
     std::function<bool(std::shared_ptr<Peer> const&)> hasItem,
+    bool requireItem,
     std::function<void(std::shared_ptr<Peer> const&)> onPeerAdded)
 {
     using ScoredPeer = std::pair<int, std::shared_ptr<Peer>>;
@@ -75,7 +77,10 @@ PeerSetImpl::addPeers(
     pairs.reserve(overlay.size());
 
     overlay.foreach([&](auto const& peer) {
-        auto const score = peer->getScore(hasItem(peer));
+        bool const has = hasItem(peer);
+        if (requireItem && !has)
+            return;
+        auto const score = peer->getScore(has);
         pairs.emplace_back(score, std::move(peer));
     });
 
@@ -154,6 +159,7 @@ public:
     addPeers(
         std::size_t limit,
         std::function<bool(std::shared_ptr<Peer> const&)> hasItem,
+        bool requireItem,
         std::function<void(std::shared_ptr<Peer> const&)> onPeerAdded) override
     {
         JLOG(j_.error()) << "DummyPeerSet addPeers should not be called";

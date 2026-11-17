@@ -67,6 +67,7 @@ protected:
 private:
     bool haveRoot_{false};
     std::unique_ptr<PeerSet> peerSet_;
+    std::size_t startPeers_{1};
 
     void
     onTimer(bool progress, ScopedLockType& sl) override;

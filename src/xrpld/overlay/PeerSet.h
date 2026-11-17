@@ -41,6 +41,7 @@ public:
     addPeers(
         std::size_t limit,
         std::function<bool(std::shared_ptr<Peer> const&)> hasItem,
+        bool requireItem,
         std::function<void(std::shared_ptr<Peer> const&)> onPeerAdded) = 0;
 
     /**
