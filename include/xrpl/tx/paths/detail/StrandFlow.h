@@ -612,6 +612,8 @@ flow(
         }
     };
 
+    bool const fix360Enabled = baseView.rules().enabled(fixCleanup3_6_0);
+
     std::size_t const maxTries = 1000;
     std::size_t curTry = 0;
     std::uint32_t const maxOffersToConsider = 1500;
@@ -721,6 +723,17 @@ flow(
                 "xrpl::flow : remaining constraints");
 
             Quality const q(f.out, f.in);
+
+            // A rate too large to represent becomes the best quality, so it
+            // would pass any limit quality.
+            // Pre-fixCleanup3_6_0: the strand is taken.
+            // Post-fixCleanup3_6_0: the strand is rejected when a limit quality is set.
+            if (fix360Enabled && limitQuality &&
+                !tryQuality(TAmounts<TInAmt, TOutAmt>{f.in, f.out}))
+            {
+                JLOG(j.trace()) << "Path rejected by limitQuality: quality overflow";
+                continue;
+            }
 
             JLOG(j.trace()) << "New flow iter (iter, in, out): " << curTry - 1 << " "
                             << to_string(f.in) << " " << to_string(f.out);
