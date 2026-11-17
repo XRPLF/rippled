@@ -23,6 +23,7 @@ struct Sections
     static constexpr auto kIoWorkers = "io_workers";
     static constexpr auto kIps = "ips";
     static constexpr auto kIpsFixed = "ips_fixed";
+    static constexpr auto kLedgerBuild = "ledger_build";
     static constexpr auto kLedgerHistory = "ledger_history";
     static constexpr auto kLedgerReplay = "ledger_replay";
     static constexpr auto kLedgerTxTables = "ledger_tx_tables";
@@ -122,6 +123,7 @@ struct Keys
     static constexpr auto kLedgersInQueue = "ledgers_in_queue";
     static constexpr auto kLimit = "limit";
     static constexpr auto kLogInterval = "log_interval";
+    static constexpr auto kMaxCachedItems = "max_cached_items";
     static constexpr auto kMaxDivergedTime = "max_diverged_time";
     static constexpr auto kMaxLedgerCountsToStore = "max_ledger_counts_to_store";
     static constexpr auto kMaxTrustedCount = "max_trusted_count";

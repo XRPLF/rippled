@@ -284,6 +284,14 @@ public:
     // Enable the experimental Ledger Replay functionality
     bool ledgerReplay = false;
 
+    // [ledger_build] max_cached_items: the most keys the cache of
+    // BuildReadView holds while a ledger is built. BuildReadView parses each
+    // ledger entry once per build instead of on every read. Unset means use
+    // the built-in default (kDefaultMaxEntries in BuildReadView.h); 0 turns
+    // the cache off.
+    std::optional<std::size_t> ledgerBuildEntryCacheMaxEntries;
+    static constexpr std::size_t kMaxLedgerBuildEntryCacheMaxEntries = 10'000'000;
+
     // Work queue limits
     int maxTransactions = 250;
     static constexpr int kMaxJobQueueTx = 1000;

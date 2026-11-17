@@ -794,6 +794,36 @@ Config::loadFromString(std::string const& fileContents)
     if (getSingleSection(secConfig, Sections::kLedgerReplay, strTemp, j_))
         ledgerReplay = beast::lexicalCastThrow<bool>(strTemp);
 
+    if (exists(Sections::kLedgerBuild))
+    {
+        auto const sec = section(Sections::kLedgerBuild);
+
+        try
+        {
+            if (auto val = sec.get(Keys::kMaxCachedItems))
+                ledgerBuildEntryCacheMaxEntries = beast::lexicalCastThrow<std::size_t>(*val);
+        }
+        catch (...)
+        {
+            Throw<std::runtime_error>(std::format(
+                "Invalid value '{}' in {}: must be of the form '<number>' representing a count "
+                "of ledger entries.",
+                Keys::kMaxCachedItems,
+                Sections::kLedgerBuild));
+        }
+
+        if (ledgerBuildEntryCacheMaxEntries &&
+            *ledgerBuildEntryCacheMaxEntries > kMaxLedgerBuildEntryCacheMaxEntries)
+        {
+            Throw<std::runtime_error>(std::format(
+                "Invalid value '{}' in {}: the count must be between 0 and {}, inclusive. 0 "
+                "turns the cache off.",
+                Keys::kMaxCachedItems,
+                Sections::kLedgerBuild,
+                kMaxLedgerBuildEntryCacheMaxEntries));
+        }
+    }
+
     if (exists(Sections::kReduceRelay))
     {
         auto const sec = section(Sections::kReduceRelay);
