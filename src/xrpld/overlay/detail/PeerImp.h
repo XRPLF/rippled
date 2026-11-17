@@ -223,7 +223,8 @@ private:
     ChargeWithContext fee_;
 
     // The size of the message being handled as it arrived, uncompressed and with its header,
-    // fields its parse discarded included. Set by onMessageBegin and read only on the strand.
+    // fields its parse discarded included, or 0 between messages. Set by onMessageBegin, cleared by
+    // onMessageEnd, and read only on the strand.
     std::size_t inboundMessageBytes_{};
 
     // One-shot guard so concurrent JobQueue workers cannot double-count
@@ -385,6 +386,8 @@ public:
      * Queue a message to send. A message too large to frame is dropped. A peer whose queue
      * would still pass tuning::kMaxSendQueueBytes once the strand runs is failed, unless the
      * message would not be queued anyway (see discarded()). Safe to call from any thread.
+     *
+     * @param m The message.
      */
     void
     send(std::shared_ptr<Message> const& m) override;
@@ -395,6 +398,7 @@ public:
      * to tuning::kMaxSendQueueBytes. A message too large to frame is dropped. Safe to call from
      * any thread.
      *
+     * @param m The message.
      * @return Whether the message was queued.
      */
     [[nodiscard]] bool
@@ -619,6 +623,7 @@ private:
      * Reserve `bytes` on the send queue in one atomic step, so concurrent senders cannot all pass
      * the check.
      *
+     * @tparam Refused A callable taking the bytes already reserved and returning whether to refuse.
      * @param bytes The size of the message being queued.
      * @param refused Given the bytes already reserved, whether to refuse the reservation.
      * @return Whether the bytes were reserved.
@@ -639,6 +644,9 @@ private:
 
     /**
      * Whether `m` is too large to frame, logging it if so.
+     *
+     * @param m The message.
+     * @return Whether it is too large to frame.
      */
     [[nodiscard]] bool
     droppedOversized(Message const& m) const;
@@ -648,6 +656,7 @@ private:
      * for this peer, which is reported as suppressed traffic. Must run on the strand.
      *
      * @param m The message about to be queued.
+     * @return Whether it is not to be queued.
      */
     [[nodiscard]] bool
     discarded(Message& m);
@@ -655,6 +664,8 @@ private:
     /**
      * Queue `m`, whose bytes are already reserved, on the strand; a message not queued gives its
      * bytes back.
+     *
+     * @param m The message.
      */
     void
     enqueue(std::shared_ptr<Message> const& m);
@@ -803,6 +814,12 @@ public:
         std::size_t uncompressedSize,
         bool isCompressed);
 
+    /**
+     * Applies the charge built up while handling a message, and clears the size onMessageBegin set.
+     *
+     * @param type The message's type.
+     * @param m The message.
+     */
     void
     onMessageEnd(std::uint16_t type, std::shared_ptr<::google::protobuf::Message> const& m);
 
@@ -824,6 +841,8 @@ public:
     /**
      * Handles ledger data. A reply to a request this node relayed for another peer is passed on
      * to that peer; any other goes to the ledger or transaction set being acquired.
+     *
+     * @param m The message.
      */
     void
     onMessage(std::shared_ptr<protocol::TMLedgerData> const& m);
@@ -901,8 +920,11 @@ private:
     rejectOversized(protocol::TMGetObjectByHash const& message, std::size_t limit);
 
     /**
-     * Handles a fetch pack. It is accepted only if this peer was asked for the
-     * ledger it names; its part for a ledger this node already has is dropped.
+     * Handles a fetch pack, stored only if this peer was asked for the ledger it names and only for
+     * ledgers this node lacks. It is charged by the size it arrived with, less the objects of a
+     * size the cache takes; a late one also as useless data and stores nothing; one never asked
+     * for, also as unrequested and by its whole size; one with too many objects, by its object
+     * count or its whole size, whichever is more.
      *
      * @param pack The fetch pack.
      */
@@ -910,8 +932,10 @@ private:
     onFetchPackReply(protocol::TMGetObjectByHash const& pack);
 
     /**
-     * Handles a reply to a by-hash query. Only objects this peer was asked for
-     * are kept, each once.
+     * Handles a reply to a by-hash query. Only objects this peer was asked for are kept, each once.
+     * An object too large to cache is dropped and its request stays awaited. The reply is charged
+     * by the size it arrived with, less the data of the objects that answer a request, and for the
+     * objects without a usable hash or never asked for.
      *
      * @param reply The reply.
      */
@@ -919,15 +943,40 @@ private:
     onObjectReply(protocol::TMGetObjectByHash const& reply);
 
     /**
-     * Charges for a reply that answers no awaited request, which is dropped: a
-     * late one as useless data, and any other as unrequested data.
+     * Charges for the part of a reply that answers no awaited request: as useless data if any of
+     * it answers a late one, and otherwise as unrequested data.
      *
-     * @param late Whether it answers a request whose timeout ran out.
-     * @param entries How many entries it holds.
+     * @param late Whether any of it answers a request whose timeout ran out.
+     * @param entries How many of its entries answer no request.
      * @param what What the reply is, for the charge's reason.
      */
     void
     chargeUnawaited(bool late, std::int32_t entries, std::string const& what);
+
+    /**
+     * The size a message arrived with, uncompressed and with its header, counting fields its
+     * parse discarded, as set by onMessageBegin and cleared by onMessageEnd. Must run while
+     * handling it. Never less than its parsed size: the parse drops unknown fields, and the
+     * messages measured (TMGetObjectByHash, TMLedgerData) have no repeated scalar field whose
+     * encoding could grow. A message handled without onMessageBegin, as in tests, is measured by
+     * its parsed size.
+     *
+     * @param m The message being handled.
+     * @return Its size in bytes.
+     */
+    [[nodiscard]] std::size_t
+    inboundBytes(::google::protobuf::Message const& m) const;
+
+    /**
+     * Charges `bytes` of a message this node does not use by their size, if that costs more than
+     * the charge already raised. Up to tuning::kFreeReplyBytes is free, so an honest reply's
+     * framing costs nothing.
+     *
+     * @param bytes The unused bytes.
+     * @param reason The charge's reason.
+     */
+    void
+    chargeUnusedBytes(std::size_t bytes, std::string_view reason);
 
     /**
      * Charges for ledger data that answers no awaited request, which is
@@ -1264,6 +1313,17 @@ protected:
      */
     static std::chrono::seconds
     objectRequestTimeout(protocol::TMGetObjectByHash::ObjectType type);
+
+    /**
+     * Consumes one request for each of `requests` that this peer was asked for, as
+     * PeerRequests::takeEach does. Overridable so a test subclass can make a reply late without
+     * waiting out its timeout.
+     *
+     * @param requests What the reply holds.
+     * @return What each of `requests` answers, in the same order.
+     */
+    [[nodiscard]] virtual std::vector<PeerRequests<ObjectRequest>::Answer>
+    takeObjectRequests(std::span<ObjectRequest const> requests);
 
     /**
      * The charge for data this node did not ask for: priced like a request for

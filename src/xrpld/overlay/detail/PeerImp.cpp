@@ -96,6 +96,7 @@
 #include <xrpl.pb.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -131,6 +132,25 @@ static_assert(
 static_assert(
     MessageLimitsBase::kMaxValidatorListBlobs == ValidatorList::kMaxSupportedBlobs,
     "a TMValidatorListCollection is capped at the blobs a validator list may hold");
+
+/**
+ * The most bytes besides its data that one object of a fetch pack built by makeFetchPack takes:
+ * its hash with tag and length (34), ledger sequence with tag (at most 6), its data's tag and
+ * length (at most 5, for data up to LedgerMaster::kFetchPackMaxNodeBytes) and its own tag and
+ * length within the pack (at most 5).
+ */
+constexpr std::size_t kFetchPackObjectFramingBytes{34 + 6 + 5 + 5};
+
+/**
+ * The most bytes a fetch pack built by makeFetchPack takes besides its objects: the message
+ * header, its ledger hash with tag and length (34) and its type and query flags (2 each).
+ */
+constexpr std::size_t kFetchPackFramingBytes{compression::kHeaderBytes + 34 + 2 + 2};
+
+static_assert(
+    (LedgerMaster::kFetchPackMaxObjects * kFetchPackObjectFramingBytes) + kFetchPackFramingBytes <
+        tuning::kFreeReplyBytes,
+    "an honest fetch pack's framing must fit the bytes a reply is not charged for");
 
 namespace {
 /**
@@ -1504,6 +1524,7 @@ PeerImp::onMessageEnd(std::uint16_t, std::shared_ptr<::google::protobuf::Message
 {
     loadEvent_.reset();
     charge(fee_.fee, fee_.context);
+    inboundMessageBytes_ = 0;
 }
 
 void
@@ -2264,9 +2285,8 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
         auto const requester{m->requestcookie()};
         auto const request = RelayedRequest{requester, ledgerHash, m->type()};
         // Its size as it arrived, which counts the fields its parse discarded, as the sender's
-        // charge for it does. That is never less than its parsed size; the max is for callers
-        // that pass a message without onMessageBegin, as tests do.
-        auto const bytes{std::max(Message::totalSize(*m), inboundMessageBytes_)};
+        // charge for it does.
+        auto const bytes{inboundBytes(*m)};
 
         // This peer charged this node for a reply to a request it relayed, even a late one. The
         // reply stops counting as a full-size reply and its charge is added in one step under the
@@ -3313,29 +3333,45 @@ PeerImp::rejectOversized(protocol::TMGetObjectByHash const& message, std::size_t
 void
 PeerImp::onFetchPackReply(protocol::TMGetObjectByHash const& pack)
 {
+    auto const bytes{inboundBytes(pack)};
+
     if (rejectOversized(pack, LedgerMaster::kFetchPackMaxObjects))
+    {
+        chargeUnusedBytes(bytes, "oversized fetch pack");
         return;
+    }
 
     using Answer = PeerRequests<ObjectRequest>::Answer;
     auto answer{Answer::Unrequested};
     if (auto const packHash{parseHash(pack.ledgerhash())})
     {
-        answer = objectRequests_.take(
-            ObjectRequest{
-                protocol::TMGetObjectByHash::otFETCH_PACK,
-                *packHash,
-            });
+        auto const request = ObjectRequest{
+            protocol::TMGetObjectByHash::otFETCH_PACK,
+            *packHash,
+        };
+        auto const answers{takeObjectRequests(std::span{&request, 1})};
+        XRPL_ASSERT(
+            answers.size() == 1, "xrpl::PeerImp::onFetchPackReply : one answer for the pack");
+        answer = answers.front();
     }
+    bool const late{answer == Answer::Late};
     if (answer != Answer::Awaited)
+        chargeUnawaited(late, pack.objects_size(), "fetch pack");
+    if (answer == Answer::Unrequested)
     {
-        chargeUnawaited(answer == Answer::Late, pack.objects_size(), "fetch pack");
+        chargeUnusedBytes(bytes, "unrequested fetch pack");
         return;
     }
 
-    // Nothing is stored until an object names a ledger this node lacks.
+    // Nothing is stored until an object names a ledger this node lacks, and nothing from a late
+    // pack.
     std::uint32_t pLSeq = 0;
     bool pLDo = false;
     bool progress = false;
+
+    // The data not charged by size: each object of a size the cache takes, once a ledger is named,
+    // whether it is stored, for a ledger this node holds, or in a late pack.
+    std::size_t usedBytes{};
 
     for (auto const& obj : pack.objects())
     {
@@ -3351,22 +3387,26 @@ PeerImp::onFetchPackReply(protocol::TMGetObjectByHash const& pack)
                 JLOG(pJournal_.debug()) << "GetObj: Full fetch pack for " << pLSeq;
             }
             pLSeq = obj.ledgerseq();
-            pLDo = !app_.getLedgerMaster().haveLedger(pLSeq);
+            pLDo = !late && !app_.getLedgerMaster().haveLedger(pLSeq);
 
-            if (!pLDo)
-            {
-                JLOG(pJournal_.debug()) << "GetObj: fetch pack for held ledger " << pLSeq;
-            }
-            else
+            if (pLDo)
             {
                 progress = true;
             }
+            else if (!late)
+            {
+                JLOG(pJournal_.debug()) << "GetObj: fetch pack for held ledger " << pLSeq;
+            }
         }
 
+        // An object while no ledger is named is not used. One too large to cache is not stored,
+        // and is charged by its size even for a ledger this node holds.
+        if (pLSeq == 0 || obj.data().size() > LedgerMaster::kFetchPackMaxNodeBytes)
+            continue;
+
         if (pLDo)
-        {
             app_.getLedgerMaster().addFetchPack(*hash, makeSlice(obj.data()));
-        }
+        usedBytes += obj.data().size();
     }
 
     if (pLDo && (pLSeq != 0))
@@ -3378,69 +3418,87 @@ PeerImp::onFetchPackReply(protocol::TMGetObjectByHash const& pack)
     // ledgers this node got meanwhile is not charged.
     if (pLSeq == 0)
         fee_.raiseTo(resource::kFeeUselessData, "get object fetch pack without ledger");
-    app_.getLedgerMaster().gotFetchPack(progress, pLSeq);
+    chargeUnusedBytes(bytes - std::min(usedBytes, bytes), "unused fetch pack data");
+    if (!late)
+        app_.getLedgerMaster().gotFetchPack(progress, pLSeq);
 }
 
 void
 PeerImp::onObjectReply(protocol::TMGetObjectByHash const& reply)
 {
-    // A reply holds at most the few objects this node's query asked for.
-    if (rejectOversized(reply, tuning::kFreeObjectsPerRequest))
-        return;
+    auto const bytes{inboundBytes(reply)};
 
-    // A peer that has none of the objects asked of it replies with none. The requests stay
-    // awaited, so a later reply may still hold the objects.
-    auto const objects{reply.objects_size()};
-    if (objects == 0)
+    // A reply holds at most the few objects this node's query asked for, which bounds the arrays
+    // below.
+    static constexpr auto kMaxObjects{static_cast<std::size_t>(tuning::kFreeObjectsPerRequest)};
+    if (rejectOversized(reply, kMaxObjects))
+    {
+        chargeUnusedBytes(bytes, "oversized get object reply");
         return;
+    }
 
-    // The objects with a usable hash, each with its data. An object without one is dropped.
-    auto received = std::vector<std::pair<ObjectRequest, Slice>>{};
-    received.reserve(objects);
-    bool dropped = false;
+    // The objects with a usable hash, each with its data. An object without one is dropped. One
+    // too large to cache is dropped without taking its request, which stays awaited.
+    auto requestArray = std::array<ObjectRequest, kMaxObjects>{};
+    auto data = std::array<Slice, kMaxObjects>{};
+    std::size_t usable{};
+    std::int32_t withoutHash{};
     for (auto const& obj : reply.objects())
     {
-        if (auto const hash{parseHash(obj.hash())})
+        auto const hash{parseHash(obj.hash())};
+        if (!hash)
         {
-            received.emplace_back(
-                ObjectRequest{
-                    reply.type(),
-                    *hash,
-                },
-                makeSlice(obj.data()));
+            ++withoutHash;
         }
-        else
+        else if (obj.data().size() <= LedgerMaster::kFetchPackMaxNodeBytes)
         {
-            dropped = true;
+            requestArray[usable] = ObjectRequest{reply.type(), *hash};
+            data[usable] = makeSlice(obj.data());
+            ++usable;
         }
+    }
+    auto const requests{std::span{requestArray}.first(usable)};
+
+    // No usable object, so no request is taken: a reply holding none (as from a peer that has none
+    // of the objects asked of it) or only objects too large to cache is charged by its size, and
+    // its objects without a usable hash as unrequested.
+    if (requests.empty())
+    {
+        chargeUnusedBytes(bytes, "get object reply with no usable object");
+        if (withoutHash > 0)
+            chargeUnrequested(withoutHash, "get object reply objects without a usable hash");
+        return;
     }
 
     using Answer = PeerRequests<ObjectRequest>::Answer;
-    auto const answers{objectRequests_.takeEach(received | std::views::keys)};
+    auto const answers{takeObjectRequests(requests)};
+    XRPL_ASSERT(
+        answers.size() == requests.size(), "xrpl::PeerImp::onObjectReply : one answer per request");
     bool const late{std::ranges::contains(answers, Answer::Late)};
-    if (!std::ranges::contains(answers, Answer::Awaited))
-    {
-        chargeUnawaited(late, objects, "get object reply");
-        return;
-    }
 
-    // Store each object whose request was awaited. Drop the rest, which includes a later copy of
-    // an object already stored.
-    for (std::size_t i{}; i < received.size(); ++i)
+    // The objects that answer no request. An object too large to cache is charged by its size
+    // alone, as its request stays awaited.
+    auto const unrequested{
+        withoutHash + static_cast<std::int32_t>(std::ranges::count(answers, Answer::Unrequested)),
+    };
+
+    // Store each object whose request was awaited, and drop the rest, which includes a later copy
+    // of an object already stored. The reply is charged by its size less the data that answers a
+    // request, awaited or late.
+    std::size_t usedBytes{};
+    for (std::size_t i{}; i < requests.size(); ++i)
     {
         if (answers[i] == Answer::Awaited)
-        {
-            app_.getLedgerMaster().addFetchPack(received[i].first.second, received[i].second);
-        }
-        else
-        {
-            dropped = true;
-        }
+            app_.getLedgerMaster().addFetchPack(requests[i].second, data[i]);
+        if (answers[i] != Answer::Unrequested)
+            usedBytes += data[i].size();
     }
+    chargeUnusedBytes(bytes - std::min(usedBytes, bytes), "unused get object reply data");
 
-    // Charged as late if any object answered a request that had expired.
-    if (dropped)
-        chargeUnawaited(late, objects, "get object reply");
+    // Charged as late if any object answered a request that had expired, otherwise for the objects
+    // that answer none.
+    if (late || unrequested > 0)
+        chargeUnawaited(late, unrequested, "get object reply");
 }
 
 void
@@ -3453,6 +3511,24 @@ PeerImp::chargeUnawaited(bool const late, std::int32_t const entries, std::strin
         return;
     }
     chargeUnrequested(entries, "unrequested " + what);
+}
+
+std::size_t
+PeerImp::inboundBytes(::google::protobuf::Message const& m) const
+{
+    // A message handled without onMessageBegin, as in tests, is measured by its parsed size.
+    return inboundMessageBytes_ != 0 ? inboundMessageBytes_ : Message::totalSize(m);
+}
+
+void
+PeerImp::chargeUnusedBytes(std::size_t const bytes, std::string_view const reason)
+{
+    auto const fee{computeReplyBytesFee(bytes)};
+    if (fee.cost() == 0)
+        return;
+
+    JLOG(pJournal_.debug()) << reason << ": " << bytes << " bytes from peer " << id_;
+    fee_.raiseTo(fee, std::string{reason});
 }
 
 void
@@ -4539,6 +4615,12 @@ PeerImp::computeGetObjectByHashFee(int const requested, int const found)
         (billableMisses * tuning::kCostPerLookupMiss) + sizeBand;
 
     return resource::Charge(dynamic, "GetObject differential");
+}
+
+std::vector<PeerRequests<Peer::ObjectRequest>::Answer>
+PeerImp::takeObjectRequests(std::span<Peer::ObjectRequest const> const requests)
+{
+    return objectRequests_.takeEach(requests);
 }
 
 std::chrono::seconds

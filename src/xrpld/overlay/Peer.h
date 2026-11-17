@@ -65,6 +65,7 @@ public:
      * bytes. Unlike send(), it never closes the peer: traffic other peers make this node pass on
      * must not disconnect this one. Safe to call from any thread.
      *
+     * @param m The message.
      * @return Whether the message was queued.
      */
     [[nodiscard]] virtual bool
