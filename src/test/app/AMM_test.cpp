@@ -6094,6 +6094,48 @@ private:
     }
 
     void
+    testAMMQualityOverflowLimitQuality(FeatureBitset features)
+    {
+        testcase("AMM Quality Overflow against a limit quality");
+        using namespace jtx;
+
+        // The realized rate of a pool priced above 1e97 USD per EUR is too
+        // large for a quality. Without fixCleanup3_6_0 it reads as the best
+        // quality and passes a limit of 1e15 USD per EUR.
+        bool const fix360Enabled = features[fixCleanup3_6_0];
+        Account const dan{"dan"};
+        Env env(*this, features);
+        auto const amm = setupQualityOverflow(
+            env, dan, STAmount{USD, 1, 18}, STAmount{EUR, 1, -79}, STAmount{USD, 1, 17});
+
+        env(pay(carol_, dan, EUR(100)),
+            Path(~EUR),
+            Sendmax(STAmount{USD, 1, 17}),
+            Txflags(tfNoRippleDirect | tfPartialPayment | tfLimitQuality),
+            Ter(fix360Enabled ? TER{tecPATH_DRY} : TER{tesSUCCESS}));
+        env.close();
+
+        if (fix360Enabled)
+        {
+            BEAST_EXPECT(
+                amm.expectBalances(STAmount{USD, 1, 18}, STAmount{EUR, 1, -79}, amm.tokens()));
+            BEAST_EXPECT(env.balance(carol_, USD) == STAmount(USD, 1, 17));
+            BEAST_EXPECT(env.balance(dan, EUR) == EUR(0));
+        }
+        else
+        {
+            // All of SendMax is paid in for 9.09e-81 EUR.
+            BEAST_EXPECT(amm.expectBalances(
+                STAmount{USD, 11, 17},
+                STAmount{EUR, UINT64_C(9'090'909'090'909'091), -95},
+                amm.tokens()));
+            BEAST_EXPECT(env.balance(carol_, USD) == USD(0));
+            BEAST_EXPECT(
+                env.balance(dan, EUR) == STAmount(EUR, UINT64_C(9'090'909'090'909'090), -96));
+        }
+    }
+
+    void
     testAMMQualityOverflowMultiPath(FeatureBitset features)
     {
         testcase("AMM Quality Overflow on a multi-path payment");
@@ -7073,6 +7115,8 @@ private:
         testAMMQualityOverflow(all - fixCleanup3_6_0);
         testAMMQualityOverflowNoCLOB(all);
         testAMMQualityOverflowNoCLOB(all - fixCleanup3_6_0);
+        testAMMQualityOverflowLimitQuality(all);
+        testAMMQualityOverflowLimitQuality(all - fixCleanup3_6_0);
         testAMMQualityOverflowMultiPath(all);
         testLPTokenBalance(all);
         testLPTokenBalance(all - fixAMMv1_3);
