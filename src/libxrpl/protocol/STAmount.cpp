@@ -424,6 +424,12 @@ STAmount::setIssue(Asset const& asset)
 std::uint64_t
 getRate(STAmount const& offerOut, STAmount const& offerIn)
 {
+    return tryGetRate(offerOut, offerIn).value_or(0);
+}
+
+std::optional<std::uint64_t>
+tryGetRate(STAmount const& offerOut, STAmount const& offerIn)
+{
     if (offerOut == beast::kZero)
         return 0;
 
@@ -434,33 +440,14 @@ getRate(STAmount const& offerOut, STAmount const& offerIn)
             return 0;
         XRPL_ASSERT(
             (r.exponent() >= -100) && (r.exponent() <= 155),
-            "xrpl::getRate : exponent inside range");
+            "xrpl::tryGetRate : exponent inside range");
         std::uint64_t const ret = r.exponent() + 100;
         return (ret << (64 - 8)) | r.mantissa();
     }
     catch (...)
     {
         // overflow -- very bad offer
-        return 0;
-    }
-}
-
-bool
-rateOverflows(STAmount const& offerOut, STAmount const& offerIn)
-{
-    if (offerOut == beast::kZero)
-        return false;
-
-    try
-    {
-        // getRate() performs the same division; it throws std::overflow_error
-        // when the quotient exceeds the STAmount range.
-        [[maybe_unused]] STAmount const r = divide(offerIn, offerOut, noIssue());
-        return false;
-    }
-    catch (std::overflow_error const&)
-    {
-        return true;
+        return std::nullopt;
     }
 }
 
