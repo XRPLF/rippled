@@ -2,6 +2,7 @@
 
 #include <xrpld/app/ledger/InboundLedger.h>
 #include <xrpld/app/main/Application.h>
+#include <xrpld/overlay/Peer.h>
 #include <xrpld/overlay/PeerSet.h>
 
 #include <xrpl/basics/DecayingSample.h>
@@ -190,9 +191,12 @@ public:
             JLOG(j_.trace()) << "Got data (" << packet->nodes().size()
                              << ") for acquiring ledger: " << hash;
 
+            // The data is used whether or not it answers a request.
+            bool const requested{consumeLedgerDataRequest(*peer, hash)};
+
             // Stash the data for later processing and see if we need to
             // dispatch
-            if (ledger->gotData(std::weak_ptr<Peer>(peer), packet))
+            if (ledger->gotData(std::weak_ptr<Peer>(peer), packet, requested))
             {
                 app_.getJobQueue().addJob(
                     JtLedgerData, "ProcessLData", [ledger] { ledger->runData(); });

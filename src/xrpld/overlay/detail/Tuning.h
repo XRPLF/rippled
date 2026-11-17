@@ -137,6 +137,19 @@ static constexpr std::size_t kMaxRelayedRepliesPerRequester{10};
 static constexpr std::chrono::seconds kFetchPackRequestTimeout{60};
 
 /**
+ * How long a ledger data request is awaited: far longer than an honest reply
+ * takes.
+ */
+static constexpr std::chrono::seconds kLedgerDataRequestTimeout{240};
+
+/**
+ * The most awaited replies kept per ledger or transaction set per peer. A peer
+ * is asked again at most once per reply or timeout, and twice on a tick after
+ * unrequested progress.
+ */
+static constexpr std::uint32_t kMaxAwaitedRepliesPerHash{4};
+
+/**
  * How often to log send queue size
  */
 static constexpr auto kSendQueueLogFreq = 64;
@@ -150,6 +163,14 @@ static constexpr auto kCheckIdlePeers = 4;
  * The maximum number of levels to search
  */
 static constexpr auto kMaxQueryDepth = 3;
+
+/**
+ * The most transaction set data jobs one peer may have queued or running before
+ * more data from it that answers no request is dropped. Replies, which this
+ * node's requests bound, are always queued. The limit is per peer, so with many
+ * peers their unrequested jobs can still wait ahead of replies.
+ */
+static constexpr std::int32_t kMaxTxSetDataJobsPerPeer{4};
 
 /**
  * Bytes reserved for each read from the socket.

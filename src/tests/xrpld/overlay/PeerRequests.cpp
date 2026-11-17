@@ -109,6 +109,26 @@ TEST_F(PeerRequestsTest, asking_again_while_late_makes_the_earlier_request_await
     EXPECT_EQ(requests_.take(1), Answer::Unrequested);
 }
 
+TEST_F(PeerRequestsTest, add_up_to_allows_at_most_that_many_replies)
+{
+    requests_.addUpTo(1, 2);
+    requests_.addUpTo(1, 2);
+    requests_.addUpTo(1, 2);
+    EXPECT_EQ(requests_.take(1), Answer::Awaited);
+    EXPECT_EQ(requests_.take(1), Answer::Awaited);
+    EXPECT_EQ(requests_.take(1), Answer::Unrequested);
+}
+
+TEST_F(PeerRequestsTest, add_up_to_at_the_limit_still_restarts_the_wait)
+{
+    requests_.addUpTo(1, 1);
+    clock_.advance(kTimeout);
+    requests_.addUpTo(1, 1);
+    clock_.advance(kTimeout);
+    EXPECT_EQ(requests_.take(1), Answer::Awaited);
+    EXPECT_EQ(requests_.take(1), Answer::Unrequested);
+}
+
 TEST_F(PeerRequestsTest, pending_replies_count_each_request_until_taken_or_forgotten)
 {
     EXPECT_EQ(requests_.pendingReplies(), 0u);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <xrpld/overlay/Message.h>
+#include <xrpld/overlay/PeerRequests.h>
 
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/net/IPEndpoint.h>
@@ -185,6 +186,45 @@ public:
     {
         addObjectRequests(std::span{&request, 1});
     }
+
+    /**
+     * Records that this peer was asked for data of a ledger, so its reply is
+     * known to answer a request, which decides whether it is asked for more. At
+     * most `tuning::kMaxAwaitedRepliesPerHash` replies are allowed for one.
+     *
+     * @param ledgerHash The ledger asked about.
+     */
+    virtual void
+    addLedgerDataRequest(UInt256 const& ledgerHash) = 0;
+
+    /**
+     * Consumes one request for data of a ledger, if this peer was asked for it.
+     *
+     * @param ledgerHash The ledger the reply is for.
+     * @return What the reply answers.
+     */
+    [[nodiscard]] virtual PeerRequests<UInt256>::Answer
+    takeLedgerDataRequest(UInt256 const& ledgerHash) = 0;
+
+    /**
+     * Records that this peer was asked for nodes of a transaction set, kept
+     * apart from ledger requests so data for a ledger cannot answer one. At
+     * most `tuning::kMaxAwaitedRepliesPerHash` replies are allowed for one.
+     *
+     * @param setHash The transaction set asked about.
+     */
+    virtual void
+    addTxSetRequest(UInt256 const& setHash) = 0;
+
+    /**
+     * Consumes one request for nodes of a transaction set, if this peer was
+     * asked for it.
+     *
+     * @param setHash The transaction set the reply is for.
+     * @return What the reply answers.
+     */
+    [[nodiscard]] virtual PeerRequests<UInt256>::Answer
+    takeTxSetRequest(UInt256 const& setHash) = 0;
 
     [[nodiscard]] virtual bool
     compressionEnabled() const = 0;

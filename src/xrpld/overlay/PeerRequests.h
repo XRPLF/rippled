@@ -3,12 +3,14 @@
 #include <xrpl/basics/Mutex.hpp>
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/chrono.h>
+#include <xrpl/beast/utility/instrumentation.h>
 
 #include <algorithm>
 #include <chrono>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <ranges>
 #include <span>
 #include <type_traits>
@@ -21,10 +23,11 @@ namespace xrpl {
  *
  * Each request asks the peer for something identified by a `Key`, and a reply
  * holding that thing consumes one request. So asking twice for the same thing
- * allows two replies. Requests for the same thing expire together, a timeout
- * after the latest was sent, since replies to the earlier ones arrive first.
- * An expired request is kept for one more timeout, so a reply that arrives in
- * that time is known to be late rather than unrequested.
+ * allows two replies, unless `addUpTo` caps how many are allowed. Requests for
+ * the same thing expire together, a timeout after the latest was sent, since
+ * replies to the earlier ones arrive first. An expired request is kept for one
+ * more timeout, so a reply that arrives in that time is known to be late
+ * rather than unrequested.
  *
  * Safe to use from any thread. Each call costs time linear in the requests
  * kept.
@@ -102,6 +105,27 @@ public:
     }
 
     /**
+     * Records that the peer was asked for `key`, allowing at most `maxReplies`
+     * replies for it. Asking again once that many are allowed only restarts the
+     * wait.
+     *
+     * @param key What was asked for.
+     * @param maxReplies The most replies to allow for `key`; at least 1.
+     * @param timeout How long the reply is awaited.
+     */
+    void
+    addUpTo(Key const& key, std::uint32_t maxReplies, std::chrono::seconds timeout = kTimeout)
+    {
+        XRPL_ASSERT(maxReplies > 0, "xrpl::PeerRequests::addUpTo : allows a reply");
+        if (maxReplies == 0)
+            return;  // LCOV_EXCL_LINE
+        auto requests{requests_.lock()};
+        auto const now{clock_.now()};
+        dropForgotten(*requests, now);
+        record(*requests, key, now, timeout, maxReplies);
+    }
+
+    /**
      * @return How many replies are still allowed, counting those to requests
      *         whose timeout ran out.
      */
@@ -152,17 +176,15 @@ public:
         auto taken = std::vector<Key>{};
         for (Key const& key : keys)
         {
-            auto const replies{requests->find(key)};
-            if (replies == requests->end() || std::ranges::contains(taken, key))
+            if (std::ranges::contains(taken, key))
             {
                 answers.push_back(Answer::Unrequested);
                 continue;
             }
 
-            taken.push_back(key);
-            answers.push_back(now > replies->second.expires ? Answer::Late : Answer::Awaited);
-            if (--replies->second.count == 0)
-                requests->erase(replies);
+            answers.push_back(consume(*requests, key, now));
+            if (answers.back() != Answer::Unrequested)
+                taken.push_back(key);
         }
         return answers;
     }
@@ -176,7 +198,11 @@ public:
     Answer
     take(Key const& key)
     {
-        return takeEach(std::span<Key const>{&key, 1}).front();
+        auto requests{requests_.lock()};
+        auto const now{clock_.now()};
+        dropForgotten(*requests, now);
+
+        return consume(*requests, key, now);
     }
 
 private:
@@ -186,7 +212,7 @@ private:
     struct Kept
     {
         /**
-         * Replies still allowed, one for each request.
+         * Replies still allowed, one for each request up to any cap.
          */
         std::uint32_t count{};
 
@@ -204,20 +230,49 @@ private:
     using Map = HardenedHashMap<Key, Kept>;
 
     /**
-     * Records one more request for `key`.
+     * Records one more request for `key`, allowing one more reply unless
+     * `maxReplies` are already allowed.
      *
      * @param requests The requests.
      * @param key What was asked for.
      * @param now The time now.
      * @param timeout How long the reply is awaited.
+     * @param maxReplies The most replies to allow for `key`.
      */
     static void
-    record(Map& requests, Key const& key, Stopwatch::time_point now, std::chrono::seconds timeout)
+    record(
+        Map& requests,
+        Key const& key,
+        Stopwatch::time_point now,
+        std::chrono::seconds timeout,
+        std::uint32_t maxReplies = std::numeric_limits<std::uint32_t>::max())
     {
         auto& replies{requests[key]};
-        ++replies.count;
+        if (replies.count < maxReplies)
+            ++replies.count;
         replies.expires = now + timeout;
         replies.forgotten = replies.expires + timeout;
+    }
+
+    /**
+     * Consumes one request for `key`, if one is kept.
+     *
+     * @param requests The requests.
+     * @param key What the reply holds.
+     * @param now The time now.
+     * @return What the reply answers.
+     */
+    static Answer
+    consume(Map& requests, Key const& key, Stopwatch::time_point now)
+    {
+        auto const replies{requests.find(key)};
+        if (replies == requests.end())
+            return Answer::Unrequested;
+
+        auto const answer{now > replies->second.expires ? Answer::Late : Answer::Awaited};
+        if (--replies->second.count == 0)
+            requests.erase(replies);
+        return answer;
     }
 
     /**

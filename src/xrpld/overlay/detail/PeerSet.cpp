@@ -6,6 +6,7 @@
 #include <xrpld/overlay/Peer.h>
 
 #include <xrpl/basics/Log.h>
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
 
 #include <google/protobuf/message.h>
@@ -190,6 +191,41 @@ std::unique_ptr<PeerSet>
 makeDummyPeerSet(Application& app)
 {
     return std::make_unique<DummyPeerSet>(app);
+}
+
+void
+sendLedgerDataRequest(
+    Application& app,
+    PeerSet& peerSet,
+    UInt256 const& hash,
+    protocol::TMGetLedger const& request,
+    std::shared_ptr<Peer> const& peer)
+{
+    bool const isTxSet{request.itype() == protocol::liTS_CANDIDATE};
+    auto const record = [&hash, isTxSet](Peer& asked) {
+        if (isTxSet)
+        {
+            asked.addTxSetRequest(hash);
+        }
+        else
+        {
+            asked.addLedgerDataRequest(hash);
+        }
+    };
+
+    if (peer)
+    {
+        record(*peer);
+    }
+    else
+    {
+        for (auto const id : peerSet.getPeerIds())
+        {
+            if (auto const p = app.getOverlay().findPeerByShortID(id))
+                record(*p);
+        }
+    }
+    peerSet.sendRequest(request, peer);
 }
 
 }  // namespace xrpl

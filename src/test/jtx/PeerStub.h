@@ -2,6 +2,7 @@
 
 #include <xrpld/overlay/Message.h>
 #include <xrpld/overlay/Peer.h>
+#include <xrpld/overlay/PeerRequests.h>
 
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/net/IPEndpoint.h>
@@ -186,6 +187,28 @@ public:
     void
     addObjectRequests(std::span<ObjectRequest const>) override
     {
+    }
+
+    void
+    addLedgerDataRequest(UInt256 const&) override
+    {
+    }
+
+    [[nodiscard]] PeerRequests<UInt256>::Answer
+    takeLedgerDataRequest(UInt256 const&) override
+    {
+        return PeerRequests<UInt256>::Answer::Unrequested;
+    }
+
+    void
+    addTxSetRequest(UInt256 const&) override
+    {
+    }
+
+    [[nodiscard]] PeerRequests<UInt256>::Answer
+    takeTxSetRequest(UInt256 const&) override
+    {
+        return PeerRequests<UInt256>::Answer::Unrequested;
     }
 
     [[nodiscard]] bool

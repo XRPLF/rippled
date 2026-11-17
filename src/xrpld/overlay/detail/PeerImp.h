@@ -26,6 +26,7 @@
 #include <xrpl/beast/utility/WrappedSink.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/core/HashRouter.h>
+#include <xrpl/core/Job.h>
 #include <xrpl/core/LoadEvent.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/peerfinder/Slot.h>
@@ -232,6 +233,10 @@ private:
     // post duplicate fail() calls) when several queued requests cross
     // kDropThreshold before the first fail() lands on the strand.
     std::atomic<bool> chargeDisconnectFired_{false};
+
+    // Transaction set data jobs queued for this peer's messages and not yet finished.
+    std::atomic<std::int32_t> txSetDataJobs_;
+
     std::shared_ptr<peer_finder::Slot> const slot_;
 
 protected:
@@ -278,6 +283,12 @@ private:
     // What this node charges this peer for the requests it relays here and their replies, as this
     // node's resource manager measures the balance they build up.
     mutable Mutex<RelayedBalance> servedRelayedBalance_{RelayedBalance{stopwatch().now()}};
+
+    // The ledgers whose data this peer was asked for.
+    PeerRequests<UInt256> ledgerDataRequests_{stopwatch()};
+
+    // The transaction sets whose nodes this peer was asked for.
+    PeerRequests<UInt256> txSetRequests_{stopwatch()};
 
     // true if tx reduce-relay feature is enabled on the peer.
     bool txReduceRelayEnabled_ = false;
@@ -558,6 +569,18 @@ public:
 
     void
     addObjectRequests(std::span<ObjectRequest const> requests) override;
+
+    void
+    addLedgerDataRequest(UInt256 const& ledgerHash) override;
+
+    [[nodiscard]] PeerRequests<UInt256>::Answer
+    takeLedgerDataRequest(UInt256 const& ledgerHash) override;
+
+    void
+    addTxSetRequest(UInt256 const& setHash) override;
+
+    [[nodiscard]] PeerRequests<UInt256>::Answer
+    takeTxSetRequest(UInt256 const& setHash) override;
 
     /**
      * Records a request relayed to this peer, so its reply is passed back to
@@ -1005,6 +1028,24 @@ private:
      */
     [[nodiscard]] bool
     hasRelayedBalanceRoom(std::int64_t balance, Peer::ID requester) const;
+
+    /**
+     * Queues a job, counting it in this peer's `jobs` member until it has run.
+     * The job does not keep this peer alive: once the peer is gone, it does
+     * nothing, and the count went with the peer.
+     *
+     * @param jobs The member that counts this peer's jobs of its kind queued or running.
+     * @param type The job type.
+     * @param name The job name.
+     * @param handler What the job runs, given this peer.
+     */
+    template <class Handler>
+    void
+    addCountedJob(
+        std::atomic<std::int32_t> PeerImp::* jobs,
+        JobType type,
+        std::string const& name,
+        Handler&& handler);
 
     void
     onValidatorListMessage(

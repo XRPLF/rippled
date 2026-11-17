@@ -48,7 +48,8 @@ public:
 
     /**
      * Hands ledger data from a peer to its acquisition, or discards it if the
-     * ledger is no longer being acquired.
+     * ledger is no longer being acquired. Data for a ledger being acquired
+     * consumes one of the peer's requests for the ledger, if it has one.
      *
      * @param ledgerHash The ledger the data is for.
      * @param peer The peer that sent it.

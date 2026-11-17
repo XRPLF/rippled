@@ -15,6 +15,7 @@
 #include <xrpld/overlay/Message.h>
 #include <xrpld/overlay/Peer.h>
 #include <xrpld/overlay/PeerRequests.h>
+#include <xrpld/overlay/PeerSet.h>
 #include <xrpld/overlay/ReduceRelayCommon.h>
 #include <xrpld/overlay/Squelch.h>
 #include <xrpld/overlay/detail/Budget.h>
@@ -39,6 +40,7 @@
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/random.h>
 #include <xrpl/basics/safe_cast.h>
+#include <xrpl/basics/scope.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
@@ -776,6 +778,32 @@ PeerImp::hasRange(std::uint32_t uMin, std::uint32_t uMax)
 {
     std::scoped_lock const sl(recentLock_);
     return (tracking_ != Tracking::Diverged) && (uMin >= minLedger_) && (uMax <= maxLedger_);
+}
+
+void
+PeerImp::addLedgerDataRequest(UInt256 const& ledgerHash)
+{
+    ledgerDataRequests_.addUpTo(
+        ledgerHash, tuning::kMaxAwaitedRepliesPerHash, tuning::kLedgerDataRequestTimeout);
+}
+
+PeerRequests<UInt256>::Answer
+PeerImp::takeLedgerDataRequest(UInt256 const& ledgerHash)
+{
+    return ledgerDataRequests_.take(ledgerHash);
+}
+
+void
+PeerImp::addTxSetRequest(UInt256 const& setHash)
+{
+    // A set is acquired in seconds, so its requests keep the default timeout.
+    txSetRequests_.addUpTo(setHash, tuning::kMaxAwaitedRepliesPerHash);
+}
+
+PeerRequests<UInt256>::Answer
+PeerImp::takeTxSetRequest(UInt256 const& setHash)
+{
+    return txSetRequests_.take(setHash);
 }
 
 bool
@@ -2242,12 +2270,14 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
         }
         else
         {
-            // Check if within a reasonable range
+            // Check if within a reasonable range. Each node judges that by its own validated
+            // ledger, so a relay may pass on data out of range here: dropped, but not charged.
             using namespace std::chrono_literals;
             if (app_.getLedgerMaster().getValidatedLedgerAge() <= 10s &&
                 ledgerSeq > app_.getLedgerMaster().getValidLedgerIndex() + 10)
             {
-                badData("Invalid ledger sequence " + std::to_string(ledgerSeq));
+                JLOG(pJournal_.debug())
+                    << "TMLedgerData: ledger sequence " << ledgerSeq << " out of range";
                 return;
             }
         }
@@ -2463,13 +2493,29 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
     // Otherwise check if received data for a candidate transaction set
     if (m->type() == protocol::liTS_CANDIDATE)
     {
-        std::weak_ptr<PeerImp> const weak{shared_from_this()};
-        app_.getJobQueue().addJob(JtTxnData, "RcvPeerData", [weak, ledgerHash, m] {
-            if (auto const peer = weak.lock())
-            {
-                peer->app_.getInboundTransactions().gotData(ledgerHash, peer, m);
-            }
-        });
+        // Data for a set not being acquired is dropped before it takes one of this peer's jobs.
+        if (!app_.getInboundTransactions().isAcquiring(ledgerHash))
+        {
+            JLOG(pJournal_.debug()) << "TMLedgerData: transaction set not being acquired";
+            return;
+        }
+
+        // Data answering a request made of this peer is queued past the job limit; see
+        // kMaxTxSetDataJobsPerPeer.
+        bool const requested{consumeTxSetRequest(*this, ledgerHash)};
+        if (!requested && txSetDataJobs_.load() >= tuning::kMaxTxSetDataJobsPerPeer)
+        {
+            JLOG(pJournal_.debug()) << "TMLedgerData: too many transaction set jobs";
+            return;
+        }
+
+        addCountedJob(
+            &PeerImp::txSetDataJobs_,
+            JtTxnData,
+            "RcvPeerData",
+            [ledgerHash, m, requested](auto const& that) {
+                that->app_.getInboundTransactions().gotData(ledgerHash, that, m, requested);
+            });
         return;
     }
 
@@ -3542,6 +3588,32 @@ PeerImp::chargeUnawaitedLedgerData(
     fee_.raiseTo(resource::kFeeUselessData, reason);
     if (!late)
         fee_.raiseTo(computeReplyBytesFee(bytes), reason);
+}
+
+template <class Handler>
+void
+PeerImp::addCountedJob(
+    std::atomic<std::int32_t> PeerImp::* jobs,
+    JobType type,
+    std::string const& name,
+    Handler&& handler)
+{
+    ++(this->*jobs);
+    if (!app_.getJobQueue().addJob(
+            type,
+            name,
+            [jobs,
+             weak = std::weak_ptr<PeerImp>{shared_from_this()},
+             handler = std::forward<Handler>(handler)] {
+                auto const that = weak.lock();
+                if (!that)
+                    return;
+                ScopeExit const done{[&count = (*that).*jobs] { --count; }};
+                handler(that);
+            }))
+    {
+        --(this->*jobs);
+    }
 }
 
 void
