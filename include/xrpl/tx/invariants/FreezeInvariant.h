@@ -98,7 +98,6 @@ private:
         bool enforce,
         bool globalFreeze,
         bool fixOverrideFreeze,
-        bool fixIssuerGrouping,
         std::optional<LoanDefaultFreezeExemptAccounts> const& loanDefaultAccounts);
 };
 

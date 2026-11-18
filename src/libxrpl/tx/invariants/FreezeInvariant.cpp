@@ -299,7 +299,6 @@ TransfersNotFrozen::validateIssuerChanges(
                     enforce,
                     globalFreeze,
                     fixOverrideFreeze,
-                    fixIssuerGrouping,
                     loanDefaultAccounts))
             {
                 return false;
@@ -318,21 +317,11 @@ TransfersNotFrozen::validateFrozenState(
     bool enforce,
     bool globalFreeze,
     bool fixOverrideFreeze,
-    bool fixIssuerGrouping,
     std::optional<LoanDefaultFreezeExemptAccounts> const& loanDefaultAccounts)
 {
     bool const freeze =
         change.balanceChangeSign < 0 && change.line->isFlag(high ? lsfLowFreeze : lsfHighFreeze);
-    /* Deep freeze is bilateral in the engine: `isDeepFrozen` (and the
-     * `getLineIfUsable` gate driving `accountHolds`/`accountFunds`) treats a
-     * line as deep-frozen when EITHER `lsfLowDeepFreeze` or `lsfHighDeepFreeze`
-     * is set, and `OfferStream`'s deep-freeze filter mirrors that. Groups
-     * with no issuer leg are skipped, so both bits are checked here to cover
-     * a movement on a line its holder has deep frozen.
-     */
-    bool const deepFreeze = fixIssuerGrouping
-        ? (change.line->isFlag(lsfLowDeepFreeze) || change.line->isFlag(lsfHighDeepFreeze))
-        : change.line->isFlag(high ? lsfLowDeepFreeze : lsfHighDeepFreeze);
+    bool const deepFreeze = change.line->isFlag(high ? lsfLowDeepFreeze : lsfHighDeepFreeze);
     bool const frozen = globalFreeze || deepFreeze || freeze;
 
     if (!frozen)
