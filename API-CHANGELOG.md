@@ -26,6 +26,13 @@ This version is supported by all `xrpld` versions. For WebSocket and HTTP JSON-R
 
 Version 3.5.0 is not yet released.
 
+### Behavior changes in 3.5.0
+
+These apply to every API version. Clients must follow `marker` to get complete results, passing it back unchanged. To page consistently, request a validated ledger and pass its `ledger_index` or `ledger_hash` back with each `marker`: on `current` or `validated`, a page can skip entries added since the last one, and a `marker` whose entry has since been deleted returns `invalidParams`. Both commands now report a medium resource cost, or a heavy one for a request that inspects more than 400 owner directory entries, instead of the reference cost.
+
+- `account_currencies`: Added `limit` and `marker` (request) and `limit`/`marker` (response), matching `account_lines`. `limit` (default 10,000; at most 10,000 except for an admin or unlimited role) counts owner directory entries, not currencies, so a page can hold zero to `limit` currencies and a currency can repeat across pages; follow `marker` until a response has none and merge the pages. A `limit` or `marker` that is not valid, including a `marker` whose page hint does not name the page holding its entry, returns `invalidParams`; both fields were ignored before. A request without `limit` on an account with more than 400 entries is now charged heavy.
+- `noripple_check`: Added the `marker` request field and `limit`/`marker` response fields, matching `account_lines`. A request inspects at most 10,000 owner directory entries, whether or not they are problems. A response cut short by that cap or by `limit` carries a `marker`, so one without a `marker` means no problems remain. The account-level default ripple problem is reported only on the first page. With `transactions`, each page numbers its suggested transactions from the account's current `Sequence`, so later pages' numbers overlap earlier pages' until those are submitted. A `marker` that is not a string, does not parse, or whose page hint does not name the page holding its entry returns `invalidParams`.
+
 ### Additions in 3.5.0
 
 - Added the `[disabled_public_rpcs]` config option, a list of methods, one per line, that the server does not run for non-admin users. A non-admin request for a listed method returns a `notSupported` error. If any line is not the name of a method, the server logs all such lines and does not start.

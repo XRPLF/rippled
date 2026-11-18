@@ -28,6 +28,12 @@ static constexpr LimitRange kAccountLines = {.rmin = 10, .rDefault = 200, .rmax 
 static constexpr LimitRange kAccountChannels = {.rmin = 10, .rDefault = 200, .rmax = 400};
 
 /**
+ * Limits for the account_currencies command. The default and maximum let most accounts get every
+ * entry in one response; the walk is charged by kOwnerDirWalkMediumEntries.
+ */
+static constexpr LimitRange kAccountCurrencies = {.rmin = 10, .rDefault = 10'000, .rmax = 10'000};
+
+/**
  * Limits for the account_objects command.
  */
 static constexpr LimitRange kAccountObjects = {.rmin = 10, .rDefault = 200, .rmax = 400};
@@ -58,9 +64,23 @@ static constexpr LimitRange kBookOffers = {.rmin = 1, .rDefault = 60, .rmax = 10
 static constexpr std::size_t kMaxSubscribeBookSnapshots = 100;
 
 /**
- * Limits for the no_ripple_check command.
+ * Limits for the noripple_check command.
  */
 static constexpr LimitRange kNoRippleCheck = {.rmin = 10, .rDefault = 300, .rmax = 400};
+
+/**
+ * The maximum number of owner directory entries the noripple_check command
+ * will inspect in one request, independent of the `limit` on problems
+ * reported. A response that stops early carries a `marker` to resume from.
+ */
+static constexpr std::size_t kNoRippleCheckMaxEntries = 10'000;
+
+/**
+ * An owner directory walk by account_currencies or noripple_check that inspects at most this many
+ * entries is charged medium, as account_lines is for a full page, and one that inspects more is
+ * charged heavy.
+ */
+static constexpr std::size_t kOwnerDirWalkMediumEntries = 400;
 
 /**
  * Limits for the account_nftokens command, in pages.
