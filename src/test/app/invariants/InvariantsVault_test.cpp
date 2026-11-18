@@ -4141,8 +4141,8 @@ class InvariantsVault_test : public InvariantsBase
                     // corruption, not the transaction type, so one transaction
                     // type per asset covers it and keeps the suite's runtime
                     // down.
-                    bool const checkDisabled = (a.kind != LoanTestAsset::IOU || a.pseudoHigh) &&
-                        tx.type == ttLOAN_SET;
+                    bool const checkDisabled =
+                        (a.kind != LoanTestAsset::IOU || a.pseudoHigh) && tx.type == ttLOAN_SET;
                     for (auto const& corruption : corruptions)
                     {
                         check(version.features, corruption, {failure});
@@ -4356,78 +4356,85 @@ class InvariantsVault_test : public InvariantsBase
                 .vaultHigh = false,
             },
         });
-        for (auto const& c : cases)
+        for (FeatureBitset const features : {legacy, legacy - fixCleanup3_2_0})
         {
-            Env env = makeEnv(legacy);
-            Account const a1{"A1"};
-            Account const a2{"A2"};
-            // The issuer's leading byte fixes which side of the trust line the
-            // vault pseudo-account lands on.
-            Account const issuer =
-                c.vaultHigh ? accountWithLeadingByte(0x00) : accountWithLeadingByte(0xFF);
-            env.fund(XRP(1000), a1, a2, issuer);
-            env.close();
-            PrettyAsset const iou = issuer["IOU"];
-            env.trust(iou(1000), a1, a2);
-            env(pay(issuer, a1, iou(1000)));
-            env.close();
-            Vault const vault{env};
-            auto [createTx, keylet] = vault.create({.owner = a1, .asset = iou});
-            env(createTx);
-            env(vault.deposit({.depositor = a1, .id = keylet.key, .amount = iou(100)}));
-            env.close();
+            bool const fix320 = features[fixCleanup3_2_0];
+            testcase << "Loan assets available existing difference, fixCleanup3_2_0 "
+                     << (fix320 ? "on" : "off");
+            for (auto const& c : cases)
+            {
+                Env env = makeEnv(features);
+                Account const a1{"A1"};
+                Account const a2{"A2"};
+                // The issuer's leading byte fixes which side of the trust line the
+                // vault pseudo-account lands on.
+                Account const issuer =
+                    c.vaultHigh ? accountWithLeadingByte(0x00) : accountWithLeadingByte(0xFF);
+                env.fund(XRP(1000), a1, a2, issuer);
+                env.close();
+                PrettyAsset const iou = issuer["IOU"];
+                env.trust(iou(1000), a1, a2);
+                env(pay(issuer, a1, iou(1000)));
+                env.close();
+                Vault const vault{env};
+                auto [createTx, keylet] = vault.create({.owner = a1, .asset = iou});
+                env(createTx);
+                env(vault.deposit({.depositor = a1, .id = keylet.key, .amount = iou(100)}));
+                env.close();
 
-            // Seed the existing difference into the open ledger, which the
-            // invariant check below reads as its starting state.
-            Issue const issue = Asset{iou}.get<Issue>();
-            bool const seeded = env.app().getOpenLedger().modify([&](OpenView& view,
-                                                                     beast::Journal) {
-                Sandbox sb(&view, TapNone);
-                auto const sleVault = sb.peek(keylet);
-                if (!sleVault)
-                    return false;
-                sleVault->at(sfAssetsAvailable) = seededTotal;
-                sleVault->at(sfAssetsTotal) = seededTotal;
-                sb.update(sleVault);
-                AccountID const pseudo = sleVault->at(sfAccount);
-                auto const line = sb.peek(keylet::trustLine(pseudo, issue));
-                if (!line)
-                    return false;
-                auto const balance = line->getFieldAmount(sfBalance);
-                line->setFieldAmount(
-                    sfBalance,
-                    STAmount{balance.asset(), pseudo > issue.getIssuer() ? -c.holding : c.holding});
-                sb.update(line);
-                sb.apply(view);
-                return true;
-            });
-            if (!BEAST_EXPECT(seeded))
-                continue;
-
-            TER const expected = c.pass ? TER{tesSUCCESS} : TER{tecINVARIANT_FAILED};
-            doInvariantCheck(
-                std::move(env),
-                a1,
-                a2,
-                c.pass ? std::vector<std::string>{}
-                       : std::vector<std::string>{
-                             "vault balance and assets available must add up",
-                         },
-                [&](Account const&, Account const&, ApplyContext& ac) -> bool {
-                    auto const sleVault = ac.view().peek(keylet);
+                // Seed the existing difference into the open ledger, which the
+                // invariant check below reads as its starting state.
+                Issue const issue = Asset{iou}.get<Issue>();
+                bool const seeded = env.app().getOpenLedger().modify([&](OpenView& view,
+                                                                         beast::Journal) {
+                    Sandbox sb(&view, TapNone);
+                    auto const sleVault = sb.peek(keylet);
                     if (!sleVault)
                         return false;
-                    addToVaultField(sleVault, sfAssetsAvailable, c.availableDelta);
-                    addToVaultField(sleVault, sfAssetsTotal, c.totalDelta);
-                    ac.view().update(sleVault);
-                    // The transfer always updates the trust line, even when
-                    // the amount rounds away on it.
-                    return adjustHolding(
-                        ac.view(), sleVault->at(sfAccount), Asset{iou}, c.holdingDelta);
-                },
-                XRPAmount{},
-                STTx{c.txType, [](STObject&) {}},
-                {expected, expected});
+                    sleVault->at(sfAssetsAvailable) = seededTotal;
+                    sleVault->at(sfAssetsTotal) = seededTotal;
+                    sb.update(sleVault);
+                    AccountID const pseudo = sleVault->at(sfAccount);
+                    auto const line = sb.peek(keylet::trustLine(pseudo, issue));
+                    if (!line)
+                        return false;
+                    auto const balance = line->getFieldAmount(sfBalance);
+                    line->setFieldAmount(
+                        sfBalance,
+                        STAmount{
+                            balance.asset(), pseudo > issue.getIssuer() ? -c.holding : c.holding});
+                    sb.update(line);
+                    sb.apply(view);
+                    return true;
+                });
+                if (!BEAST_EXPECT(seeded))
+                    continue;
+
+                TER const expected = c.pass ? TER{tesSUCCESS} : TER{tecINVARIANT_FAILED};
+                doInvariantCheck(
+                    std::move(env),
+                    a1,
+                    a2,
+                    c.pass ? std::vector<std::string>{}
+                           : std::vector<std::string>{
+                                 "vault balance and assets available must add up",
+                             },
+                    [&](Account const&, Account const&, ApplyContext& ac) -> bool {
+                        auto const sleVault = ac.view().peek(keylet);
+                        if (!sleVault)
+                            return false;
+                        addToVaultField(sleVault, sfAssetsAvailable, c.availableDelta);
+                        addToVaultField(sleVault, sfAssetsTotal, c.totalDelta);
+                        ac.view().update(sleVault);
+                        // The transfer always updates the trust line, even when
+                        // the amount rounds away on it.
+                        return adjustHolding(
+                            ac.view(), sleVault->at(sfAccount), Asset{iou}, c.holdingDelta);
+                    },
+                    XRPAmount{},
+                    STTx{c.txType, [](STObject&) {}},
+                    {expected, expected});
+            }
         }
     }
 
