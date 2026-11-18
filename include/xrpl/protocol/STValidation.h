@@ -40,16 +40,18 @@ class STValidation final : public STObject, public CountedObject<STValidation>
 {
     bool trusted_ = false;
 
-    // Determines the validity of the signature in this validation; unseated
-    // optional if we haven't yet checked it, a boolean otherwise.
+    /**
+     * Determines the validity of the signature in this validation; unseated
+     * optional if we haven't yet checked it, a boolean otherwise.
+     */
     mutable std::optional<bool> valid_;
 
-    // The public key associated with the key used to sign this validation
+    /**
+     * The public key associated with the key used to sign this validation
+     */
     PublicKey const signingPubKey_;
 
-    // The ID of the validator that issued this validation. For validators
-    // that use manifests this will be derived from the master public key.
-    NodeID const nodeID_;
+    NodeID nodeID_;  ///< The ID of the validator that issued this validation; setNodeID updates it.
 
     NetClock::time_point seenTime_;
 
@@ -151,6 +153,14 @@ public:
 
     void
     setSeen(NetClock::time_point s);
+
+    /**
+     * Set the NodeID the validation is stored under once its trust is decided.
+     *
+     * @param nodeID NodeID derived from the master public key a manifest maps the signer to
+     */
+    void
+    setNodeID(NodeID const& nodeID);
 
     [[nodiscard]] Blob
     getSerialized() const;
@@ -306,6 +316,13 @@ inline void
 STValidation::setSeen(NetClock::time_point s)
 {
     seenTime_ = s;
+}
+
+inline void
+STValidation::setNodeID(NodeID const& nodeID)
+{
+    XRPL_ASSERT(nodeID.isNonZero(), "xrpl::STValidation::setNodeID : nonzero node");
+    nodeID_ = nodeID;
 }
 
 }  // namespace xrpl

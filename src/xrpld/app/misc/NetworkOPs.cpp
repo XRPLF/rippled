@@ -2992,7 +2992,7 @@ NetworkOPsImp::recvValidation(std::shared_ptr<STValidation> const& val, std::str
         }
         ScopeUnlock const unlock(lock);
         outcome =
-            handleNewValidation(registry_.get().getApp(), val, source, bypassAccept, journal_);
+            handleNewValidation(registry_.get().getApp(), val, source, journal_, bypassAccept);
         handled = true;
     }
     catch (std::exception const& ex)

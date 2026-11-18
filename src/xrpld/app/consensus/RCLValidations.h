@@ -271,17 +271,19 @@ using RCLValidations = Validations<RCLValidationsAdaptor>;
  * Handle a new validation
  *
  * Also sets the trust status of a validation based on the validating node's
- * public key and this node's current UNL.
+ * public key and this node's current UNL, and sets its NodeID to the one it
+ * is stored under, from the master key a manifest now maps its signer to. A
+ * validation this node signed is marked untrusted when a manifest has since
+ * revoked or replaced the signing key it was signed with.
  *
  * A validation whose signer is neither trusted nor listed is not added.
  *
  * @param app Application object containing validations and ledgerMaster
  * @param val The validation to add
  * @param source Where the validation came from. Unused.
+ * @param j Journal for the messages this function logs
  * @param bypassAccept Yes to skip `LedgerMaster::checkAccept` for a current
  *        trusted validation
- * @param journal Journal for the trace message logged when bypassAccept is
- *        Yes
  *
  * @return The outcome of adding the validation to this node's validations,
  *         or unset when its signer is neither trusted nor listed
@@ -291,8 +293,8 @@ handleNewValidation(
     Application& app,
     std::shared_ptr<STValidation> const& val,
     std::string const& source,
-    BypassAccept const bypassAccept = BypassAccept::No,
-    beast::Journal journal = beast::Journal{beast::Journal::getNullSink()});
+    beast::Journal j,
+    BypassAccept const bypassAccept = BypassAccept::No);
 
 /**
  * Calculate the key that identifies a serialized validation, such as in the
