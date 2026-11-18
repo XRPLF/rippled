@@ -518,8 +518,16 @@ ValidVault::checkAssetsAvailableFollowsBalance(Rules const& rules, beast::Journa
     // holding above AssetsTotal, or when a withdrawal or clawback shrinks the
     // vault, and those keep their own check at the AssetsTotal scale.
     auto const minScale = computeVaultMinScale(vaultDeltaAssets, rules);
-    auto const toleranceScale =
-        std::max<std::int32_t>(minScale, vaultDeltaAssets.scale.value_or(Number::kMinExponent));
+    auto const holdingScale = vaultDeltaAssets.scale.value_or(Number::kMinExponent);
+    auto const toleranceScale = std::max<std::int32_t>(minScale, holdingScale);
+
+    // Posterior AssetsTotal scale, computed the same way as the fixCleanup3_2_0
+    // branch of computeVaultMinScale, so the exact-difference bound below no
+    // longer depends on which earlier fix is active.
+    std::int32_t const totalScale = [&] {
+        NumberRoundModeGuard const roundGuard(Number::RoundingMode::ToNearest);
+        return scale(afterVault.assetsTotal, vaultAsset);
+    }();
 
     // The one-unit IOU tolerance is applied unconditionally here, independent
     // of the order in which fixCleanup3_4_0 and fixCleanup3_6_0 activate (their
@@ -540,11 +548,13 @@ ValidVault::checkAssetsAvailableFollowsBalance(Rules const& rules, beast::Journa
     // to one unit as well. Both roundings together stay under that: half a
     // unit of the holding's scale plus half a unit of the finer AssetsTotal
     // scale.
-    if (addsUp && toleranceScale > minScale)
+    // Integral (XRP/MPT) assets use the strict comparison above; the one-unit
+    // bound is IOU-only and must hold whether or not fixCleanup3_2_0 is active.
+    if (addsUp && !vaultAsset.integral() && holdingScale > totalScale)
     {
         Number const difference =
             (afterVault.assetsAvailable - beforeVault.assetsAvailable) - vaultDeltaAssets.delta;
-        addsUp = (difference < kZero ? -difference : difference) <= Number{1, toleranceScale};
+        addsUp = (difference < kZero ? -difference : difference) <= Number{1, holdingScale};
     }
 
     if (!addsUp)
