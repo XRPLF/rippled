@@ -4,6 +4,7 @@
 #include <xrpld/app/consensus/RCLCxPeerPos.h>
 #include <xrpld/app/consensus/RCLValidations.h>
 #include <xrpld/app/ledger/AcceptedLedger.h>
+#include <xrpld/app/ledger/HeldTransactions.h>
 #include <xrpld/app/ledger/InboundLedger.h>
 #include <xrpld/app/ledger/InboundLedgers.h>
 #include <xrpld/app/ledger/LedgerMaster.h>
@@ -415,6 +416,15 @@ public:
 private:
     bool
     preProcessTransaction(std::shared_ptr<Transaction>& transaction);
+
+    /**
+     * Holds a transaction for the next open ledger, if its signer may sign for its account in
+     * @p openLedger and its account has room.
+     *
+     * @return Whether the transaction was held.
+     */
+    bool
+    holdTransaction(TransactionStatus const& e, ReadView const& openLedger);
 
     void
     doTransactionSyncBatch(
@@ -1758,6 +1768,29 @@ NetworkOPsImp::transactionBatch()
     }
 }
 
+bool
+NetworkOPsImp::holdTransaction(TransactionStatus const& e, ReadView const& openLedger)
+{
+    // Anyone can sign a future-sequence transaction for an account they do not control, and it
+    // would be held and replayed at every close, so only an authorized signer's is held.
+    auto const& id = e.transaction->getID();
+    auto const authorized =
+        SignerCheckedTx::check(openLedger, e.transaction->getSTransaction(), journal_);
+    if (!authorized)
+    {
+        JLOG(journal_.debug()) << "Not holding transaction " << id << ": signer not authorized, "
+                               << transToken(authorized.error());
+        return false;
+    }
+    if (!ledgerMaster_.addHeldTransaction(*authorized, e.local, openLedger))
+    {
+        JLOG(journal_.debug()) << "Not holding transaction " << id
+                               << ": its account holds too many";
+        return false;
+    }
+    return true;
+}
+
 void
 NetworkOPsImp::applyTransactions(
     std::unique_lock<std::mutex>& batchLock,
@@ -1919,7 +1952,7 @@ NetworkOPsImp::postProcess(
         // Add to held transactions, because it could get
         // kicked out of the queue, and this will try to
         // put it back.
-        ledgerMaster_.addHeldTransaction(txStatus.transaction);
+        holdTransaction(txStatus, *newOL);
         txStatus.transaction->setQueued();
         txStatus.transaction->setKept();
     }
@@ -1942,27 +1975,30 @@ NetworkOPsImp::postProcess(
             //    (5) ledgers into the future. (Remember that an
             //    unseated optional compares as less than all seated
             //    values, so it has to be checked explicitly first.)
-            // 3. The HashRouterFlags::BAD flag is not set on the txID.
-            // (setFlags
-            //    checks before setting. If the flag is set, it returns
-            //    false, which means it's been held once without one of
-            //    the other conditions, so don't hold it again. Time's
-            //    up!)
+            // 3. The HashRouterFlags::HELD flag is not set on the txID.
+            //    It is set once the transaction is held without one of
+            //    the other conditions, so it is not held that way
+            //    again. Time's up!
             //
-            if (txStatus.local || (ledgersLeft && ledgersLeft <= LocalTxs::kHoldLedgers) ||
-                registry_.get().getHashRouter().setFlags(
-                    txStatus.transaction->getID(), HashRouterFlags::HELD))
+            auto& hashRouter = registry_.get().getHashRouter();
+            auto const& txID = txStatus.transaction->getID();
+            bool const expiresSoon = ledgersLeft && ledgersLeft <= LocalTxs::kHoldLedgers;
+            bool const onlyOneHold = !txStatus.local && !expiresSoon;
+            auto const usedOneHold = [&] {
+                return any(hashRouter.getFlags(txID) & HashRouterFlags::HELD);
+            };
+            if ((!onlyOneHold || !usedOneHold()) && holdTransaction(txStatus, *newOL))
             {
-                // transaction should be held
-                JLOG(journal_.debug()) << "Transaction should be held: " << txStatus.result;
+                if (onlyOneHold)
+                    hashRouter.setFlags(txID, HashRouterFlags::HELD);
+                JLOG(journal_.debug()) << "Transaction is held: " << txStatus.result;
                 txStatus.transaction->setStatus(TransStatus::HELD);
-                ledgerMaster_.addHeldTransaction(txStatus.transaction);
                 txStatus.transaction->setKept();
             }
             else
             {
                 JLOG(journal_.debug())
-                    << "Not holding transaction " << txStatus.transaction->getID() << ": "
+                    << "Not holding transaction " << txID << ": "
                     << (txStatus.local ? "local" : "network") << ", "
                     << "result: " << txStatus.result
                     << " ledgers left: " << (ledgersLeft ? to_string(*ledgersLeft) : "unspecified");

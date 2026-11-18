@@ -1,6 +1,7 @@
 #pragma once
 
 #include <xrpld/app/ledger/AbstractFetchPackContainer.h>
+#include <xrpld/app/ledger/HeldTransactions.h>
 #include <xrpld/app/ledger/InboundLedger.h>
 #include <xrpld/app/ledger/LedgerHistory.h>
 #include <xrpld/app/ledger/LedgerHolder.h>
@@ -20,7 +21,6 @@
 #include <xrpl/beast/insight/Hook.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/json/json_value.h>
-#include <xrpl/ledger/CanonicalTXSet.h>
 #include <xrpl/ledger/Ledger.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/Protocol.h>
@@ -43,7 +43,6 @@
 namespace xrpl {
 
 class Peer;
-class Transaction;
 
 /**
  * Tracks the current ledger and any ledgers in the process of closing.
@@ -452,10 +451,20 @@ public:
     /**
      * Defers a transaction to the next open ledger.
      *
-     * @param trans Transaction to hold.
+     * @param transaction Transaction to hold.
+     * @param local Whether a client of this server submitted it.
+     * @param openLedger The current open ledger.
+     * @return False if it was not held because its account is at the limit.
+     * @see HeldTransactions::tryInsert
      */
-    void
-    addHeldTransaction(std::shared_ptr<Transaction> const& trans);
+    [[nodiscard]] bool
+    addHeldTransaction(SignerCheckedTx const& transaction, bool local, ReadView const& openLedger);
+
+    /**
+     * @return How many transactions are held for the next open ledger.
+     */
+    [[nodiscard]] std::size_t
+    getHeldTransactionCount() const;
 
     /**
      * Walks back from a ledger, dropping every resident ledger it cannot confirm
@@ -992,7 +1001,7 @@ private:
      * Transactions deferred to the next open ledger, in canonical order. One
      * can leave earlier, when the account's previous transaction applies.
      */
-    CanonicalTXSet heldTransactions_{UInt256()};
+    HeldTransactions heldTransactions_;
 
     /**
      * A set of transactions to replay during the next close.

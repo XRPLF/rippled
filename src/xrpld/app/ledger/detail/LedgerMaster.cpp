@@ -1,6 +1,7 @@
 #include <xrpld/app/ledger/LedgerMaster.h>
 
 #include <xrpld/app/consensus/RCLValidations.h>
+#include <xrpld/app/ledger/HeldTransactions.h>
 #include <xrpld/app/ledger/InboundLedger.h>
 #include <xrpld/app/ledger/InboundLedgers.h>
 #include <xrpld/app/ledger/LedgerPersistence.h>
@@ -9,7 +10,6 @@
 #include <xrpld/app/ledger/OpenLedger.h>
 #include <xrpld/app/main/Application.h>
 #include <xrpld/app/misc/SHAMapStore.h>
-#include <xrpld/app/misc/Transaction.h>
 #include <xrpld/app/misc/TxQ.h>
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/core/Config.h>
@@ -36,6 +36,7 @@
 #include <xrpl/core/Job.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/ledger/AmendmentTable.h>
+#include <xrpl/ledger/CanonicalTXSet.h>
 #include <xrpl/ledger/Ledger.h>
 #include <xrpl/ledger/LedgerTiming.h>
 #include <xrpl/ledger/OrderBookDB.h>
@@ -153,6 +154,8 @@ LedgerMaster::LedgerMaster(
     : app_(app)
     , journal_(journal)
     , ledgerHistory_(collector, app)
+    // A queued transaction is also held, so allow as many as the queue takes from one account.
+    , heldTransactions_(setupTxQ(app_.config()).maximumTxnPerAccount)
     , standalone_(app_.config().standalone())
     , fetchDepth_(app_.getSHAMapStore().clampFetchDepth(app_.config().fetchDepth))
     , ledgerHistorySize_(app_.config().ledgerHistory)
@@ -366,11 +369,19 @@ LedgerMaster::setPubLedger(std::shared_ptr<Ledger const> const& l)
     pubLedgerSeq_ = l->header().seq;
 }
 
-void
-LedgerMaster::addHeldTransaction(std::shared_ptr<Transaction> const& transaction)
+bool
+LedgerMaster::addHeldTransaction(
+    SignerCheckedTx const& transaction,
+    bool const local,
+    ReadView const& openLedger)
 {
-    std::scoped_lock const ml(mutex_);
-    heldTransactions_.insert(transaction->getSTransaction());
+    return heldTransactions_.tryInsert(transaction, local, openLedger);
+}
+
+std::size_t
+LedgerMaster::getHeldTransactionCount() const
+{
+    return heldTransactions_.size();
 }
 
 // Validate a ledger's close time and sequence number if we're considering
@@ -497,14 +508,10 @@ LedgerMaster::storeLedger(std::shared_ptr<Ledger const> ledger)
 void
 LedgerMaster::applyHeldTransactions()
 {
-    CanonicalTXSet const set = [this] {
-        std::scoped_lock const sl(mutex_);
-        // VFALCO NOTE The hash for an open ledger is undefined so we use
-        // something that is a reasonable substitute.
-        CanonicalTXSet set(app_.getOpenLedger().current()->header().parentHash);
-        std::swap(heldTransactions_, set);
-        return set;
-    }();
+    // VFALCO NOTE The hash for an open ledger is undefined so we use
+    // something that is a reasonable substitute.
+    CanonicalTXSet const set =
+        heldTransactions_.take(app_.getOpenLedger().current()->header().parentHash);
 
     if (!set.empty())
         app_.getOPs().processTransactionSet(set);
@@ -513,8 +520,6 @@ LedgerMaster::applyHeldTransactions()
 std::shared_ptr<STTx const>
 LedgerMaster::popAcctTransaction(std::shared_ptr<STTx const> const& tx)
 {
-    std::scoped_lock const sl(mutex_);
-
     return heldTransactions_.popAcctTransaction(tx);
 }
 

@@ -1103,9 +1103,20 @@ Transactor::checkSign(
 NotTEC
 Transactor::checkSign(PreclaimContext const& ctx)
 {
-    auto const idAccount = ctx.tx.isFieldPresent(sfDelegate) ? ctx.tx.getAccountID(sfDelegate)
-                                                             : ctx.tx.getAccountID(sfAccount);
-    return checkSign(ctx.view, ctx.flags, ctx.parentBatchId, idAccount, ctx.tx, ctx.j);
+    return checkSign(ctx.view, ctx.flags, ctx.parentBatchId, ctx.tx.getInitiator(), ctx.tx, ctx.j);
+}
+
+NotTEC
+Transactor::checkSignerAuthorization(ReadView const& view, STTx const& tx, beast::Journal j)
+{
+    // `checkSign` asserts a signing key unless the transaction is multi-signed.
+    if (tx.getFieldVL(sfSigningPubKey).empty() && !tx.isFieldPresent(sfSigners))
+        return tefBAD_AUTH;
+
+    if (NotTEC const result = xrpl::invokeCheckPermission(view, tx); !isTesSuccess(result))
+        return result;
+
+    return checkSign(view, TapNone, std::nullopt, tx.getInitiator(), tx, j);
 }
 
 NotTEC

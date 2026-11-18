@@ -238,6 +238,20 @@ public:
     [[nodiscard]] TER
     checkInvariants(TER result, XRPAmount fee, InvariantScope scope);
 
+    /**
+     * Checks that the transaction's signer may sign for its account in @p view: the account's
+     * master key, regular key or signer list, or those of a delegate the account permits.
+     *
+     * A co-signing sponsor is checked the same way. Other co-signers, such as the `BatchSigners` of
+     * a `Batch` or the counterparty of a `LoanSet`, are not checked.
+     *
+     * Signatures are not verified; `STTx::checkSign` does that.
+     *
+     * @return tesSUCCESS if the signer is authorized, otherwise why not.
+     */
+    static NotTEC
+    checkSignerAuthorization(ReadView const& view, STTx const& tx, beast::Journal j);
+
     /////////////////////////////////////////////////////
     /*
     These static functions are called from invoke_preclaim<Tx>
