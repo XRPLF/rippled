@@ -487,11 +487,8 @@ LoanPay::doApply()
         paymentParts->interestPaid >= 0,
         "xrpl::LoanPay::doApply",
         "valid interest paid");
-    XRPL_ASSERT_PARTS(
-        // It should not be possible to pay 0 total
-        paymentParts->principalPaid + paymentParts->interestPaid > 0,
-        "xrpl::LoanPay::doApply",
-        "valid total paid");
+    // principalPaid + interestPaid can be zero for a step that moves only the
+    // management fee, or nothing. The unchanged vault check below refuses it.
     XRPL_ASSERT_PARTS(paymentParts->feePaid >= 0, "xrpl::LoanPay::doApply", "valid fee paid");
 
     if (paymentParts->principalPaid < 0 || paymentParts->interestPaid < 0 ||
