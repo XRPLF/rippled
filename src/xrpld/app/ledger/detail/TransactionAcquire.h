@@ -64,6 +64,18 @@ public:
         std::shared_ptr<Peer> const& peer,
         bool requested);
 
+    /**
+     * Whether takeNodes() would use nodes for this set now, as a best-effort check before
+     * parsing: takeNodes() checks again under the lock.
+     *
+     * A failed set uses none until stillNeed() revives it.
+     *
+     * @return false if the set is complete or has failed; true while another thread holds the
+     *         set's lock, rather than waiting for it.
+     */
+    [[nodiscard]] bool
+    wantsNodes() const;
+
     void
     init(int startPeers);
 

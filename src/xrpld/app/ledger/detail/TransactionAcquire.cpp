@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <exception>
 #include <memory>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -307,6 +308,17 @@ TransactionAcquire::init(int numPeers)
     addPeers(startPeers_);
 
     setTimer(sl);
+}
+
+bool
+TransactionAcquire::wantsNodes() const
+{
+    // A held lock means a job is taking nodes or the timer is running, so the set is almost
+    // certainly still being acquired; takeNodes() checks again under the lock.
+    ScopedLockType const sl{mtx_, std::try_to_lock};
+    if (!sl.owns_lock())
+        return true;
+    return !isDone();
 }
 
 void

@@ -150,6 +150,15 @@ public:
         if (ta == nullptr)
             return;
 
+        // A failed set stays registered until consensus drops it or it falls more than
+        // kSetKeepRounds behind, and a complete one until giveSet() runs. takeNodes() would use
+        // none of their nodes, so they are not parsed.
+        if (!ta->wantsNodes())
+        {
+            JLOG(j_.trace()) << "Got data for TX set " << hash << " that is complete or failed";
+            return;
+        }
+
         std::vector<std::pair<SHAMapNodeID, SHAMapTreeNodePtr>> data;
         data.reserve(packet.nodes().size());
 
