@@ -358,6 +358,14 @@ public:
     reportInboundTraffic(TrafficCount::Category cat, std::size_t bytes);
 
     /**
+     * Account for more bytes of a message already reported, received after it was handled.
+     * @param cat The category the message was reported under.
+     * @param bytes The number of bytes received.
+     */
+    void
+    reportInboundBytes(TrafficCount::Category cat, std::size_t bytes);
+
+    /**
      * Account for bytes sent to a peer under the given category.
      * @param cat The category to account the traffic under.
      * @param bytes The number of bytes sent.

@@ -452,7 +452,14 @@ invoke(MessageHeader const& header, Buffers const& buffers, Handler& handler)
     {
         if (!parsed.error())
             return false;
-        handler.onMessageRejected(header.messageType, header.payloadWireSize, *parsed.error());
+        handler.onMessageRejected(
+            header.messageType,
+            {
+                .received = header.payloadWireSize,
+                .wire = header.payloadWireSize,
+                .uncompressed = header.uncompressedSize,
+            },
+            *parsed.error());
         return true;
     }
     auto const& m = *parsed;
@@ -546,19 +553,30 @@ invokeProtocolMessage(Buffers const& buffers, Handler& handler)
     }
 
     // A frame whose header shows it is to be dropped, or whose type has no handler, is handled
-    // before its payload is buffered.
+    // before its payload is buffered. The handler is given only the part of the payload received
+    // so far, since the rest may never arrive.
+    auto const received{std::min<std::size_t>(header->payloadWireSize, size - header->headerSize)};
     bool const handledFromHeader = detail::withMessageType(
         header->messageType,
         [&]<class T> {
             auto const rejection{detail::rejectFromHeader<T>(*header, handler)};
             if (rejection)
-                handler.onMessageRejected(header->messageType, header->payloadWireSize, *rejection);
+            {
+                handler.onMessageRejected(
+                    header->messageType,
+                    {
+                        .received = received,
+                        .wire = header->payloadWireSize,
+                        .uncompressed = header->uncompressedSize,
+                    },
+                    *rejection);
+            }
             return rejection.has_value();
         },
         [&] {
             // This charges the sender, so a new message type must be gated behind a capability
             // check at every site that sends it, and sent only to peers that announced it.
-            handler.onMessageUnknown(header->messageType, header->payloadWireSize);
+            handler.onMessageUnknown(header->messageType, received);
             return true;
         });
     if (handledFromHeader)

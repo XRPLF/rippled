@@ -755,6 +755,12 @@ OverlayImpl::reportInboundTraffic(TrafficCount::Category cat, std::size_t size)
 }
 
 void
+OverlayImpl::reportInboundBytes(TrafficCount::Category cat, std::size_t bytes)
+{
+    traffic_.addInboundBytes(cat, bytes);
+}
+
+void
 OverlayImpl::reportOutboundTraffic(TrafficCount::Category cat, std::size_t size)
 {
     traffic_.addCount(cat, false, size);

@@ -808,7 +808,7 @@ public:
      * Accounts for a frame whose type the dispatch switch does not handle.
      *
      * @param type The message type read from the header.
-     * @param size The payload size on the wire, excluding the header.
+     * @param size The payload bytes received with the header; consumeFrames counts the rest.
      */
     void
     onMessageUnknown(std::uint16_t type, std::size_t size);
@@ -823,11 +823,13 @@ public:
      * kept unless the charge drops it.
      *
      * @param type The message type read from the header.
-     * @param size The payload size on the wire, excluding the header.
+     * @param size The payload bytes received with the header, which are counted (consumeFrames
+     *        counts the rest), and the wire and uncompressed sizes the header declares, which are
+     *        logged.
      * @param reason Why it was dropped.
      */
     void
-    onMessageRejected(std::uint16_t type, std::size_t size, MessageRejection reason);
+    onMessageRejected(std::uint16_t type, RejectedSize const& size, MessageRejection reason);
 
     void
     onMessageBegin(
@@ -1422,15 +1424,31 @@ protected:
     rebuildReadBuffer();
 
     /**
-     * Drops what has arrived of a frame handled from its header, then consumes every whole frame
-     * at the front of the read buffer. A frame that cannot be read is charged as malformed data
-     * and closes the connection.
+     * Drops and counts what has arrived of a frame handled from its header, then consumes every
+     * whole frame at the front of the read buffer. A frame that cannot be read is charged as
+     * malformed data and closes the connection.
      *
      * @return The most bytes of one frame consumed from the buffer, 0 if none were, or
      *         `std::nullopt` once the connection is closing, so the caller stops touching it.
      */
     std::optional<std::size_t>
     consumeFrames();
+
+    /**
+     * Whether bytes reported for a frame start it, so a message is counted too, or are the rest of
+     * one already counted.
+     */
+    enum class IsNewMessage : bool { No = false, Yes };
+
+    /**
+     * Counts bytes of a frame handled from its header under Total and Unknown, as its category
+     * comes from the parsed message.
+     *
+     * @param bytes        How many bytes arrived.
+     * @param isNewMessage Whether they start the frame or are the rest of one already counted.
+     */
+    void
+    reportUnknownInbound(std::size_t bytes, IsNewMessage isNewMessage);
 
     /**
      * Parses the frame at the front of the read buffer.

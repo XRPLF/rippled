@@ -47,7 +47,7 @@ class ProtocolMessage_test : public beast::unit_test::Suite
         }
 
         void
-        onMessageRejected(std::uint16_t type, std::size_t, MessageRejection)
+        onMessageRejected(std::uint16_t type, RejectedSize const&, MessageRejection)
         {
             lastType = type;
         }

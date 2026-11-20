@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 
@@ -43,5 +44,18 @@ enum class MessageRejection : std::uint8_t {
  * the rejection found before parsing it (see MessageLimits), passed to the handler as is.
  */
 using ParseFailure = std::optional<MessageRejection>;
+
+/**
+ * The sizes of a message dropped before it was parsed.
+ */
+struct RejectedSize
+{
+    // The payload bytes received with the header; the traffic counters count these.
+    std::size_t received{};
+    // The payload size the header declares on the wire.
+    std::size_t wire{};
+    // The payload size the header declares uncompressed; the wire size for an uncompressed frame.
+    std::size_t uncompressed{};
+};
 
 }  // namespace xrpl

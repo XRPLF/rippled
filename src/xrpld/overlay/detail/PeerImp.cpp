@@ -1321,10 +1321,13 @@ PeerImp::rebuildReadBuffer()
 std::optional<std::size_t>
 PeerImp::consumeFrames()
 {
-    // The rest of a frame handled from its header is dropped as it arrives.
+    // The rest of a frame handled from its header is dropped as it arrives, and counted where
+    // onMessageUnknown and onMessageRejected counted its start.
     auto const skipped{std::min(skipBytes_, readBuffer_.size())};
     readBuffer_.consume(skipped);
     skipBytes_ -= skipped;
+    if (skipped > 0)
+        reportUnknownInbound(skipped, IsNewMessage::No);
 
     std::size_t largestConsumed = 0;
     while (readBuffer_.size() > 0)
@@ -1441,14 +1444,29 @@ PeerImp::onMessageUnknown(std::uint16_t type, std::size_t size)
 {
     JLOG(journal_.trace()) << "onMessageUnknown: type " << type;
 
-    overlay_.reportInboundTraffic(TrafficCount::Category::Total, size);
-    overlay_.reportInboundTraffic(TrafficCount::Category::Unknown, size);
+    reportUnknownInbound(size, IsNewMessage::Yes);
 
     charge(resource::kFeeUselessData, "unknown type");
 }
 
 void
-PeerImp::onMessageRejected(std::uint16_t type, std::size_t size, MessageRejection reason)
+PeerImp::reportUnknownInbound(std::size_t bytes, IsNewMessage isNewMessage)
+{
+    for (auto const category : {TrafficCount::Category::Total, TrafficCount::Category::Unknown})
+    {
+        if (isNewMessage == IsNewMessage::Yes)
+        {
+            overlay_.reportInboundTraffic(category, bytes);
+        }
+        else
+        {
+            overlay_.reportInboundBytes(category, bytes);
+        }
+    }
+}
+
+void
+PeerImp::onMessageRejected(std::uint16_t type, RejectedSize const& size, MessageRejection reason)
 {
     auto const why = [reason] {
         switch (reason)
@@ -1471,12 +1489,11 @@ PeerImp::onMessageRejected(std::uint16_t type, std::size_t size, MessageRejectio
         return "rejected message";
         // LCOV_EXCL_STOP
     }();
-    JLOG(pJournal_.debug()) << "onMessageRejected: " << protocolMessageName(type) << ", " << size
-                            << " bytes, " << why;
+    JLOG(pJournal_.debug()) << "onMessageRejected: " << protocolMessageName(type) << ", "
+                            << size.received << " of " << size.wire << " wire bytes received, "
+                            << size.uncompressed << " uncompressed, " << why;
 
-    // Its category comes from the parsed message, so it is counted as unknown.
-    overlay_.reportInboundTraffic(TrafficCount::Category::Total, size);
-    overlay_.reportInboundTraffic(TrafficCount::Category::Unknown, size);
+    reportUnknownInbound(size.received, IsNewMessage::Yes);
 
     // Older releases relay these as received (with unknown fields before 3.4.0, and before 3.5.0
     // oversized, or a TMGetLedger with too many node IDs), so the sender may be an honest relay.
