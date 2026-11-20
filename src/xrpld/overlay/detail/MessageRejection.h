@@ -28,11 +28,18 @@ enum class MessageRejection : std::uint8_t {
      */
     EntryTooSmall,
     /**
-     * It holds more fields its type does not define, or enum values their enum does not define,
-     * than MessageLimitsBase::kMaxUnknownFields, or a message nested in it more than its type's
-     * kMaxNestedUnknownFields, or it holds any group.
+     * It holds any group, or a field its type does not define or an enum value its enum does not
+     * define took it past its allowance: MessageLimitsBase::kMaxUnknownFields, or a nested
+     * message's kMaxNestedUnknownFields. Unknown fields, undefined enum values and repeats of
+     * singular fields share that one count; the reason names the kind that passed it.
      */
     TooManyUnknownFields,
+    /**
+     * A repeat of a singular field took it past its allowance, the count it shares with unknown
+     * fields and undefined enum values (see TooManyUnknownFields). A peer that serializes a parsed
+     * message never repeats one.
+     */
+    RepeatedSingularField,
     /**
      * Only a peer in this node's cluster may send it, and its sender is not.
      */

@@ -1481,6 +1481,8 @@ PeerImp::onMessageRejected(std::uint16_t type, RejectedSize const& size, Message
                 return "entry too small";
             case MessageRejection::TooManyUnknownFields:
                 return "too many unknown fields";
+            case MessageRejection::RepeatedSingularField:
+                return "repeated singular field";
             case MessageRejection::NotFromCluster:
                 return "unknown cluster";
         }
@@ -1505,12 +1507,12 @@ PeerImp::onMessageRejected(std::uint16_t type, RejectedSize const& size, Message
         return;
     }
 
-    // No conforming peer sends too many or too small entries, or too many unknown fields, so these
-    // are invalid data. A TMGetObjectByHash over its cap may be a query or a reply, so it pays the
-    // query's oversized charge, which is the larger. Size limits are estimates, so an oversized
-    // message is useless data, as is a cluster message from outside the cluster. A relay
-    // configured with larger manifest counts may send a TMManifests over this node's configured
-    // size, so that costs what any message does.
+    // No conforming peer sends too many or too small entries, or too many unknown or repeated
+    // singular fields, so these are invalid data. A TMGetObjectByHash over its cap may be
+    // a query or a reply, so it pays the query's oversized charge, which is the larger. Size limits
+    // are estimates, so an oversized message is useless data, as is a cluster message from outside
+    // the cluster. A relay configured with larger manifest counts may send a TMManifests over this
+    // node's configured size, so that costs what any message does.
     switch (reason)
     {
         case MessageRejection::TooManyEntries:
@@ -1523,6 +1525,7 @@ PeerImp::onMessageRejected(std::uint16_t type, RejectedSize const& size, Message
             break;
         case MessageRejection::EntryTooSmall:
         case MessageRejection::TooManyUnknownFields:
+        case MessageRejection::RepeatedSingularField:
             charge(resource::kFeeInvalidData, why);
             break;
         case MessageRejection::Oversized:

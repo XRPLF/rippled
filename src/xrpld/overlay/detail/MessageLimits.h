@@ -20,6 +20,7 @@
 #include <xrpl.pb.h>
 
 #include <array>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -70,10 +71,11 @@ struct MessageLimitsBase
     static constexpr bool kFromClusterOnly{false};
 
     /**
-     * The most fields a message may hold that its type does not define, an undefined enum value
-     * included; each message nested in it may hold kMaxNestedUnknownFields. The parser allocates
-     * for each, so empty ones cost far more memory than their size. A later field sent more often
-     * than this must go only to peers that announce support for it.
+     * The most fields a message may hold that its type does not define, undefined enum values and
+     * repeats of a singular field counted with them; each message nested in it may hold
+     * kMaxNestedUnknownFields. The parser allocates for each unknown field, so empty ones cost far
+     * more memory than their size. A later field sent more often than this must go only to peers
+     * that announce support for it.
      */
     static constexpr std::size_t kMaxUnknownFields{16};
 
@@ -93,6 +95,12 @@ struct MessageLimitsBase
      * The deepest messages may nest within one another: the parser's own default.
      */
     static constexpr std::int32_t kMaxNesting{100};
+
+    /**
+     * The most fields a message type may define for the scan to tell a singular field's first
+     * occurrence from a repeat. A test checks every type in xrpl.proto against it.
+     */
+    static constexpr std::size_t kMaxFieldsPerType{64};
 
     /**
      * Room for a message's fixed fields: the length of each, its tag, and
@@ -147,8 +155,8 @@ struct MessageLimitsBase
 
     /**
      * Check a serialized message against MessageLimits<T>, without parsing it: the capped
-     * repeated fields it lists, the size of their entries, and the unknown fields it and every
-     * message nested in it hold.
+     * repeated fields it lists, the size of their entries, and the unknown fields and repeated
+     * singular fields it and every message nested in it hold.
      *
      * @tparam T The protobuf message type.
      * @param in The message's payload, with a limit set at its end: a length-delimited field is
@@ -216,19 +224,15 @@ private:
     }
 
     /**
-     * Skip a field as the parser does: its tags and lengths in at most kMaxTagOrLengthBytes, and a
-     * group to its matching end.
+     * Skip a field that is not a group, as the parser does, reading its length in at most
+     * kMaxTagOrLengthBytes.
      *
      * @param in The payload, positioned after the field's tag.
      * @param tag The field's tag.
-     * @param depth How deep the field is nested, counting messages and groups.
      * @return Whether the parser would decode the field.
      */
     [[nodiscard]] static bool
-    skipField(
-        google::protobuf::io::CodedInputStream& in,
-        std::uint32_t const tag,
-        std::int32_t const depth)
+    skipField(google::protobuf::io::CodedInputStream& in, std::uint32_t const tag)
     {
         using google::protobuf::internal::WireFormatLite;
 
@@ -246,24 +250,6 @@ private:
                 auto const length{readLength(in)};
                 return length && in.Skip(static_cast<std::int32_t>(*length));
             }
-            case WireFormatLite::WIRETYPE_START_GROUP: {
-                if (depth >= kMaxNesting)
-                    return false;
-                while (true)
-                {
-                    auto const inner{readTag(in)};
-                    if (!inner || WireFormatLite::GetTagFieldNumber(*inner) == 0)
-                        return false;
-                    if (WireFormatLite::GetTagWireType(*inner) ==
-                        WireFormatLite::WIRETYPE_END_GROUP)
-                    {
-                        return WireFormatLite::GetTagFieldNumber(*inner) ==
-                            WireFormatLite::GetTagFieldNumber(tag);
-                    }
-                    if (!skipField(in, *inner, depth + 1))
-                        return false;
-                }
-            }
             default:
                 return false;
         }
@@ -271,8 +257,9 @@ private:
 
     /**
      * Check the fields of one message of a T, at `depth`, and of the messages nested in it, against
-     * MessageLimits<T>: the outermost message's repeated fields against its `kRepeated`, and each
-     * nested message's unknown fields against its `kMaxNestedUnknownFields`.
+     * MessageLimits<T>: the outermost message's repeated fields against its `kRepeated`, each
+     * nested message's unknown fields against its `kMaxNestedUnknownFields`, and each message's
+     * repeats of a field it does not repeat against the same allowance as its unknown fields.
      *
      * @tparam T The protobuf type of the outermost message.
      * @param in The payload, positioned at this message's fields.
@@ -300,6 +287,31 @@ private:
 
         auto const malformed{std::unexpected{ParseFailure{}}};
         auto unknown = std::size_t{};
+        auto seen = std::bitset<kMaxFieldsPerType>{};
+
+        // Marks `field` seen in this message, and returns whether it already was: true only for a
+        // repeat of a singular field. The parser keeps one value of a singular field, so each
+        // repeat is counted with the unknown fields. A message's singular fields then cost this
+        // scan at most the fields its type defines plus that allowance; its repeated fields, one
+        // step per entry.
+        auto const markSeen = [&seen](FieldDescriptor const& field) {
+            if (field.is_repeated())
+                return false;
+            auto const index{static_cast<std::size_t>(field.index())};
+            if (index >= seen.size())
+            {
+                // LCOV_EXCL_START
+                UNREACHABLE(
+                    "xrpl::MessageLimitsBase::checkFields : field index past kMaxFieldsPerType");
+                return false;
+                // LCOV_EXCL_STOP
+            }
+            if (seen.test(index))
+                return true;
+            seen.set(index);
+            return false;
+        };
+
         while (true)
         {
             auto const read{readTag(in)};
@@ -325,10 +337,13 @@ private:
                 // limit it would also break.
                 if (number == 0)
                     return malformed;
-                if (!skipField(in, tag, depth))
+                // xrpl.proto defines no group (a test fails if it gains one), so one is rejected
+                // unread, however much it holds.
+                if (wireType == WireFormatLite::WIRETYPE_START_GROUP)
+                    return std::unexpected{MessageRejection::TooManyUnknownFields};
+                if (!skipField(in, tag))
                     return malformed;
-                // xrpl.proto defines no group, and skipField does not count what one holds.
-                if (wireType == WireFormatLite::WIRETYPE_START_GROUP || ++unknown > maxUnknown)
+                if (++unknown > maxUnknown)
                     return std::unexpected{MessageRejection::TooManyUnknownFields};
                 continue;
             }
@@ -345,7 +360,8 @@ private:
             }
 
             // xrpl.proto's enums are closed, so the parser keeps a value its enum does not define
-            // as an unknown field, however often the field appears.
+            // as an unknown field, however often the field appears. Such a value is not an
+            // occurrence of the field, so it does not mark the field seen.
             if (field->type() == FieldDescriptor::TYPE_ENUM)
             {
                 auto value = std::uint64_t{};
@@ -355,15 +371,37 @@ private:
                     field->enum_type()->FindValueByNumber(static_cast<std::int32_t>(value)) !=
                         nullptr,
                 };
-                if (!defined && ++unknown > maxUnknown)
-                    return std::unexpected{MessageRejection::TooManyUnknownFields};
+                if (!defined)
+                {
+                    ++unknown;
+                    if (unknown > maxUnknown)
+                        return std::unexpected{MessageRejection::TooManyUnknownFields};
+                    continue;
+                }
+                if (markSeen(*field))
+                {
+                    ++unknown;
+                    if (unknown > maxUnknown)
+                        return std::unexpected{MessageRejection::RepeatedSingularField};
+                }
                 continue;
             }
 
-            if (wireType != WireFormatLite::WIRETYPE_LENGTH_DELIMITED)
+            // A repeat, or a value that is not length-delimited, is skipped. A repeat is counted
+            // only once its value decodes, so bytes the parser would not decode stay malformed.
+            // xrpl.proto has no singular message field, which the parser would merge rather than
+            // replace; a test fails if it gains one.
+            bool const repeat{markSeen(*field)};
+            if (repeat || wireType != WireFormatLite::WIRETYPE_LENGTH_DELIMITED)
             {
-                if (!skipField(in, tag, depth))
+                if (!skipField(in, tag))
                     return malformed;
+                if (repeat)
+                {
+                    ++unknown;
+                    if (unknown > maxUnknown)
+                        return std::unexpected{MessageRejection::RepeatedSingularField};
+                }
                 continue;
             }
 

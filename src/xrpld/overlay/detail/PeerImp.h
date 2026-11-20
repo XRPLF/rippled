@@ -815,12 +815,12 @@ public:
 
     /**
      * Account for a message dropped before it was parsed (see MessageRejection and MessageLimits).
-     * The sender is charged kFeeInvalidData for too many entries, an entry too small or too many
-     * unknown fields (a TMGetObjectByHash over its cap more), kFeeUselessData for an oversized
-     * message or one from outside the cluster, and kFeeTrivialPeer for a TMManifests over this
-     * node's configured size. A validation, proposal, ledger request or ledger data, which older
-     * releases relay as received, is charged kFeeTrivialPeer for any reason. The connection is
-     * kept unless the charge drops it.
+     * The sender is charged kFeeInvalidData for too many entries, an entry too small, or too many
+     * unknown or repeated singular fields (a TMGetObjectByHash over its cap more),
+     * kFeeUselessData for an oversized message or one from outside the cluster, and kFeeTrivialPeer
+     * for a TMManifests over this node's configured size. A validation, proposal, ledger request or
+     * ledger data, which older releases relay as received, is charged kFeeTrivialPeer for any
+     * reason. The connection is kept unless the charge drops it.
      *
      * @param type The message type read from the header.
      * @param size The payload bytes received with the header, which are counted (consumeFrames
