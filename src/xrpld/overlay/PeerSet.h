@@ -36,16 +36,31 @@ public:
     virtual ~PeerSet() = default;
 
     /**
+     * Which peers addPeers() may add.
+     */
+    enum class Candidates {
+        /**
+         * Only peers for which hasItem is true.
+         */
+        WithItem,
+        /**
+         * Any peer, with hasItem only ranking them.
+         */
+        Any,
+    };
+
+    /**
      * Try add more peers
      * @param limit  number of peers to add
      * @param hasItem  callback that helps to select peers
+     * @param candidates  whether hasItem filters the peers or only ranks them
      * @param onPeerAdded  callback called when a peer is added
      */
     virtual void
     addPeers(
         std::size_t limit,
         std::function<bool(std::shared_ptr<Peer> const&)> hasItem,
-        bool requireItem,
+        Candidates candidates,
         std::function<void(std::shared_ptr<Peer> const&)> onPeerAdded) = 0;
 
     /**

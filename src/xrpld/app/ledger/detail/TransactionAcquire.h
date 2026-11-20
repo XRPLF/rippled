@@ -127,8 +127,15 @@ private:
     void
     done();
 
+    /**
+     * Add peers to ask for the set, and ask them.
+     *
+     * @param limit The most peers to add.
+     * @param candidates Only peers that announced the set, or any peer, ranked
+     *        by a score that favors announcers.
+     */
     void
-    addPeers(std::size_t limit);
+    addPeers(std::size_t limit, PeerSet::Candidates candidates);
 
     /**
      * Ask for the nodes still missing, or settle the set once none are.

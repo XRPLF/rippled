@@ -467,7 +467,7 @@ InboundLedger::addPeers()
     peerSet_->addPeers(
         (getPeerCount() == 0) ? kPeerCountStart : kPeerCountAdd,
         [this](auto peer) { return peer->hasLedger(hash_, seq_); },
-        false,
+        PeerSet::Candidates::Any,
         [this](auto peer) {
             // For historical nodes, do not trigger too soon
             // since a fetch pack is probably coming

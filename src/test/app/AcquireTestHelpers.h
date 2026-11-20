@@ -175,14 +175,14 @@ public:
      *
      * @param limit The most peers to add, recorded for firstLimit().
      * @param hasItem Filters the candidates worth asking.
-     * @param requireItem Ignored: this set always filters by hasItem.
+     * @param candidates Ignored: this set always filters by hasItem.
      * @param onPeerAdded Called for each selected candidate.
      */
     void
     addPeers(
         std::size_t limit,
         std::function<bool(std::shared_ptr<Peer> const&)> hasItem,
-        bool requireItem,
+        Candidates candidates,
         std::function<void(std::shared_ptr<Peer> const&)> onPeerAdded) override
     {
         std::vector<std::shared_ptr<Peer>> selected;

@@ -108,7 +108,11 @@ TransactionAcquire::onTimer(bool const progress, ScopedLockType&)
     if (askAgain || afterDuplicate || timeouts_ >= kNormTimeouts)
         trigger(nullptr);
 
-    addPeers(peerSet_->getPeerIds().empty() ? startPeers_ : 1);
+    // A tick without progress also asks peers that did not announce the set. A hub that relays a
+    // proposal it does not trust never announces the set, and an announcer may never send it.
+    addPeers(
+        peerSet_->getPeerIds().empty() ? startPeers_ : 1,
+        progress ? PeerSet::Candidates::WithItem : PeerSet::Candidates::Any);
 }
 
 std::weak_ptr<TimeoutCounter>
@@ -289,13 +293,12 @@ TransactionAcquire::takeNodes(
 }
 
 void
-TransactionAcquire::addPeers(std::size_t limit)
+TransactionAcquire::addPeers(std::size_t limit, PeerSet::Candidates const candidates)
 {
-    bool const requireItem = timeouts_ < kNormTimeouts;
     peerSet_->addPeers(
         limit,
         [this](auto peer) { return peer->hasTxSet(hash_); },
-        requireItem,
+        candidates,
         [this](auto peer) { trigger(peer); });
 }
 
@@ -305,7 +308,7 @@ TransactionAcquire::init(int numPeers)
     ScopedLockType sl(mtx_);
 
     startPeers_ = static_cast<std::size_t>(numPeers);
-    addPeers(startPeers_);
+    addPeers(startPeers_, PeerSet::Candidates::WithItem);
 
     setTimer(sl);
 }
