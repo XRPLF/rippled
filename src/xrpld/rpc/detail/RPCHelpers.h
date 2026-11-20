@@ -65,8 +65,10 @@ getStartHint(SLE::ConstRef sle, AccountID const& accountID);
  * @param ledger The ledger view the entry was read from.
  * @param sle The ledger entry, which must be in the account's owner directory.
  * @param accountID The account whose owner directory holds the entry.
- * @return The page holding the entry: the page one of its node fields names. An entry whose node
- *         field is absent is on page 0.
+ * @return The page holding the entry: the page getStartHint names if it holds the entry, else the
+ *         page another of its node fields names. getStartHint reads a trust line's sfLowNode or
+ *         sfHighNode for the account's side, or sfOwnerNode, as page 0 when absent; the other
+ *         node fields, such as sfDestinationNode, are read only when present.
  */
 std::uint64_t
 getOwnerDirPage(ReadView const& ledger, SLE::ConstRef sle, AccountID const& accountID);

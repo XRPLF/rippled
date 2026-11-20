@@ -111,6 +111,9 @@ AccountCurrenciesHandler::process(Input const& input) const
             // LCOV_EXCL_STOP
         }
 
+        // The entry past `limit` must return true: forEachItemAfter counts only entries for which
+        // this returns true against probeLimit, so returning false here would walk the rest of the
+        // directory.
         if (++count > limit)
             return true;
         if (count == limit)
