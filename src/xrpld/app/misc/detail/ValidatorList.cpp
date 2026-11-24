@@ -875,17 +875,45 @@ ValidatorList::applyLists(
     std::string siteUri,
     std::optional<UInt256> const& hash /* = {} */)
 {
-    if (std::count(std::begin(kSupportedListVersions), std::end(kSupportedListVersions), version) !=
-        1)
+    if (!std::ranges::contains(kSupportedListVersions, version))
         return PublisherListStats{ListDisposition::UnsupportedVersion};
 
+    // The collection manifest is stored, relayed, cached and served even when
+    // every blob carries its own manifest, so it must be checked up front.
+    if (manifest.size() > kMaxManifestBase64)
+    {
+        JLOG(j_.warn()) << "UNL collection manifest exceeds maximum size";
+        return PublisherListStats{ListDisposition::Invalid};
+    }
+
+    auto const globalManifest = deserializeManifest(base64Decode(manifest));
+    if (!globalManifest)
+    {
+        JLOG(j_.warn()) << "UNL collection manifest cannot be deserialized";
+        return PublisherListStats{ListDisposition::Invalid};
+    }
+
+    if (!globalManifest->verify())
+    {
+        JLOG(j_.warn()) << "UNL collection manifest has an invalid signature";
+        return PublisherListStats{ListDisposition::Invalid};
+    }
+
     std::scoped_lock const lock{mutex_};
+
+    if (!publisherLists_.contains(globalManifest->masterKey))
+    {
+        JLOG(j_.warn())
+            << "UNL collection manifest is signed with an unrecognized master public key";
+        return PublisherListStats{ListDisposition::Untrusted};
+    }
 
     PublisherListStats result;
     for (auto const& blobInfo : blobs)
     {
         auto stats = applyList(
             manifest,
+            globalManifest->masterKey,
             blobInfo.manifest,
             blobInfo.blob,
             blobInfo.signature,
@@ -1017,6 +1045,7 @@ ValidatorList::updatePublisherList(
 ValidatorList::PublisherListStats
 ValidatorList::applyList(
     std::string const& globalManifest,
+    PublicKey const& globalMasterKey,
     std::optional<std::string> const& localManifest,
     std::string const& blob,
     std::string const& signature,
@@ -1042,6 +1071,12 @@ ValidatorList::applyList(
     if (!m)
     {
         JLOG(j_.warn()) << "UNL manifest cannot be deserialized";
+        return PublisherListStats{ListDisposition::Invalid};
+    }
+
+    if (m->masterKey != globalMasterKey)
+    {
+        JLOG(j_.warn()) << "UNL manifest master key does not match the collection manifest";
         return PublisherListStats{ListDisposition::Invalid};
     }
 

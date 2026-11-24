@@ -808,6 +808,8 @@ private:
      *
      * @param manifest base64-encoded publisher key manifest
      *
+     * @param globalMasterKey Master key of the verified collection manifest
+     *
      * @param blob base64-encoded json containing published validator list
      *
      * @param signature Signature of the decoded blob
@@ -829,6 +831,7 @@ private:
     PublisherListStats
     applyList(
         std::string const& globalManifest,
+        PublicKey const& globalMasterKey,
         std::optional<std::string> const& localManifest,
         std::string const& blob,
         std::string const& signature,

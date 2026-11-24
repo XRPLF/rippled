@@ -2923,6 +2923,17 @@ PeerImp::onValidatorListMessage(
         return;
     }
 
+    // Reject oversized manifests before hashing or applying the message.
+    if (manifest.size() > kMaxManifestBase64 ||
+        std::ranges::any_of(blobs, [](ValidatorBlobInfo const& b) {
+            return b.manifest && b.manifest->size() > kMaxManifestBase64;
+        }))
+    {
+        JLOG(pJournal_.warn()) << "Ignored " << messageType << " with oversized manifest";
+        fee_.update(resource::kFeeMalformedData, "oversized manifest");
+        return;
+    }
+
     auto const hash = sha512Half(manifest, blobs, version);
 
     JLOG(pJournal_.debug()) << "Received " << messageType;
