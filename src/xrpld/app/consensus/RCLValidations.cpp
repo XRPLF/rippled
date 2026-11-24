@@ -6,6 +6,9 @@
 #include <xrpld/app/main/Application.h>
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/core/TimeKeeper.h>
+#include <xrpld/overlay/Message.h>
+#include <xrpld/overlay/Overlay.h>
+#include <xrpld/overlay/Peer.h>
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Slice.h>
@@ -23,6 +26,8 @@
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
+
+#include <xrpl.pb.h>
 
 #include <algorithm>
 #include <memory>
@@ -181,9 +186,21 @@ handleNewValidation(
     if (!masterKey)
         masterKey = app.getValidators().getListedKey(signingKey);
 
-    // masterKey is set only if the validator is trusted or listed.
+    // masterKey is set only if the validator is trusted or listed. For an
+    // unlisted signer with a verified signature, record liveness in the
+    // manifest cache. If this promotes the key's manifest out of probation or
+    // releases a throttled update, relay it once so peers learn the key.
     if (!masterKey)
+    {
+        if (auto const serialized = app.getValidatorManifests().noteKeyUse(signingKey))
+        {
+            protocol::TMManifests tm;
+            tm.add_list()->set_stobject(*serialized);
+            app.getOverlay().foreach([m = std::make_shared<Message>(tm, protocol::mtMANIFESTS)](
+                                         std::shared_ptr<Peer> const& p) { p->send(m); });
+        }
         return std::nullopt;
+    }
 
     auto& validations = app.getValidations();
 

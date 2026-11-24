@@ -32,9 +32,11 @@
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Manifest.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -222,6 +224,85 @@ class RCLValidations_test : public beast::unit_test::Suite
         BEAST_EXPECT(applyManifest(*env, makeRevocation(master)) == ManifestDisposition::Accepted);
         env->close();
         BEAST_EXPECT(!validating(*env));
+    }
+
+    // The tier of `master` in the manifest cache; empty if the key is not
+    // cached or is not tracked as untrusted.
+    static std::optional<UntrustedTier>
+    untrustedTier(test::jtx::Env& env, PublicKey const& master)
+    {
+        std::optional<UntrustedTier> result;
+        env.app().getValidatorManifests().forEachManifest(
+            [](std::size_t) {},
+            [&](Manifest const& manifest, std::optional<UntrustedTier> tier) {
+                if (manifest.masterKey == master)
+                    result = tier;
+            });
+        return result;
+    }
+
+    void
+    testUnlistedValidationNotesKeyUse()
+    {
+        testcase("Validation from an unlisted validator notes key use");
+
+        using namespace test::jtx;
+
+        Env env{*this};
+        env.close();
+
+        auto& manifests = env.app().getValidatorManifests();
+
+        // A validation as it arrives from a peer: untrusted until
+        // handleNewValidation finds its signer on the UNL.
+        auto const validate = [&](KeyPair const& master, KeyPair const& signing) {
+            auto const validation = std::make_shared<STValidation>(
+                env.app().getTimeKeeper().closeTime(),
+                signing.first,
+                signing.second,
+                calcNodeID(master.first),
+                [&](STValidation& stValidation) {
+                    stValidation.setFieldU32(sfLedgerSequence, env.closed()->seq());
+                    stValidation.setFieldH256(sfLedgerHash, env.closed()->header().hash);
+                });
+            validation->setUntrusted();
+            auto const status = handleNewValidation(env.app(), validation, "peer", env.journal);
+            BEAST_EXPECT(!status);
+            BEAST_EXPECT(!validation->isTrusted());
+        };
+
+        auto const gossip = [&](KeyPair const& master, KeyPair const& signing) {
+            auto manifest = deserializeManifest(makeManifest(master, signing, 1));
+            BEAST_EXPECT(manifest.has_value());
+            return manifests.applyManifest(
+                std::move(*manifest),  // NOLINT(bugprone-unchecked-optional-access)
+                ManifestRateLimitCapPolicy::Capped);
+        };
+
+        // An unlisted key's manifest received from a peer waits in probation.
+        // The key's first validation promotes it.
+        auto const master = randomKeyPair(KeyType::Ed25519);
+        auto const signing = randomKeyPair(KeyType::Secp256k1);
+        BEAST_EXPECT(gossip(master, signing) == ManifestDisposition::AcceptedProbation);
+        BEAST_EXPECT(untrustedTier(env, master.first) == UntrustedTier::Probation);
+
+        validate(master, signing);
+        BEAST_EXPECT(untrustedTier(env, master.first) == UntrustedTier::Live);
+
+        // A key that does not validate stays in probation.
+        auto const idleMaster = randomKeyPair(KeyType::Ed25519);
+        BEAST_EXPECT(
+            gossip(idleMaster, randomKeyPair(KeyType::Secp256k1)) ==
+            ManifestDisposition::AcceptedProbation);
+        BEAST_EXPECT(untrustedTier(env, idleMaster.first) == UntrustedTier::Probation);
+
+        // A validation seen before the signer's manifest is remembered, so
+        // the manifest is admitted live when it arrives.
+        auto const lateMaster = randomKeyPair(KeyType::Ed25519);
+        auto const lateSigning = randomKeyPair(KeyType::Secp256k1);
+        validate(lateMaster, lateSigning);
+        BEAST_EXPECT(gossip(lateMaster, lateSigning) == ManifestDisposition::Accepted);
+        BEAST_EXPECT(untrustedTier(env, lateMaster.first) == UntrustedTier::Live);
     }
 
     void
@@ -500,6 +581,7 @@ public:
         testLocalValidationNotOnUNL();
         testOwnKeyRotated();
         testOwnKeyRevoked();
+        testUnlistedValidationNotesKeyUse();
         testRCLValidatedLedger();
         testLedgerTrieRCLValidatedLedger();
     }

@@ -664,6 +664,7 @@ OverlayImpl::onManifests(
     auto const maxUntrusted = untrustedManifestCount(app_.config().maxUntrustedCount);
     auto const total = static_cast<std::size_t>(m->list_size());
     std::size_t untrusted = 0;
+    std::size_t throttled = 0;
     bool skippedUntrusted = false;
 
     protocol::TMManifests relay;
@@ -698,7 +699,9 @@ OverlayImpl::onManifests(
                 isTrusted ? ManifestRateLimitCapPolicy::Uncapped
                           : ManifestRateLimitCapPolicy::Capped);
 
-            if (result == ManifestDisposition::Accepted)
+            if (result == ManifestDisposition::Accepted ||
+                result == ManifestDisposition::AcceptedProbation ||
+                result == ManifestDisposition::UntrustedThrottled)
             {
                 // N.B.: this is important; the applyManifest call above moves
                 //       the loaded Manifest out of the optional so we need to
@@ -711,6 +714,16 @@ OverlayImpl::onManifests(
                 // NOLINTBEGIN(bugprone-unchecked-optional-access) assert above
                 app_.getOPs().pubManifest(*mo);
                 // NOLINTEND(bugprone-unchecked-optional-access)
+
+                // Probation entries are held locally until the key validates;
+                // a throttled update is relayed by the cache once the key
+                // validates after the interval. Neither charges the sender.
+                if (result != ManifestDisposition::Accepted)
+                {
+                    if (result == ManifestDisposition::UntrustedThrottled)
+                        ++throttled;
+                    continue;
+                }
 
                 relay.add_list()->set_stobject(s);
 
@@ -739,6 +752,12 @@ OverlayImpl::onManifests(
         JLOG(journal.warn()) << "Manifests: message had " << total
                              << " entries; processed all trusted plus the first " << maxUntrusted
                              << " untrusted";
+    }
+
+    if (throttled > 0)
+    {
+        JLOG(journal.debug()) << "Manifests: " << throttled << " of " << total
+                              << " untrusted updates stored with relay deferred";
     }
 
     if (!relay.list().empty())
@@ -1295,6 +1314,7 @@ OverlayImpl::getManifestsMessage()
         // inside the callback would invert the lock order used elsewhere
         // (see onManifests) and risk deadlock. Capture the manifest hash now,
         // while we have the Manifest object, for the suppression key.
+        // Probation entries are local-only and never sent to peers.
         struct CachedManifest
         {
             PublicKey masterKey;
@@ -1304,7 +1324,9 @@ OverlayImpl::getManifestsMessage()
         std::vector<CachedManifest> cached;
         app_.getValidatorManifests().forEachManifest(
             [&cached](std::size_t s) { cached.reserve(s); },
-            [&cached](Manifest const& manifest) {
+            [&cached](Manifest const& manifest, std::optional<UntrustedTier> tier) {
+                if (tier == UntrustedTier::Probation)
+                    return;
                 cached.push_back({
                     .masterKey = manifest.masterKey,
                     .serialized = manifest.serialized,

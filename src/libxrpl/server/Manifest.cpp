@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -40,6 +41,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -305,10 +307,15 @@ deserializeManifest(Slice s, beast::Journal journal)
 
 template <class Stream>
 Stream&
-logMftAct(Stream& s, std::string const& action, PublicKey const& pk, std::uint32_t seq)
+logMftAct(
+    Stream& s,
+    std::string const& action,
+    PublicKey const& pk,
+    std::uint32_t seq,
+    std::string_view extra = {})
 {
     s << "Manifest: " << action << ";Pk: " << toBase58(TokenType::NodePublic, pk) << ";Seq: " << seq
-      << ";";
+      << ";" << extra;
     return s;
 }
 
@@ -319,11 +326,32 @@ logMftAct(
     std::string const& action,
     PublicKey const& pk,
     std::uint32_t seq,
-    std::uint32_t oldSeq)
+    std::uint32_t oldSeq,
+    std::string_view extra = {})
 {
     s << "Manifest: " << action << ";Pk: " << toBase58(TokenType::NodePublic, pk) << ";Seq: " << seq
-      << ";OldSeq: " << oldSeq << ";";
+      << ";OldSeq: " << oldSeq << ";" << extra;
     return s;
+}
+
+std::string
+ManifestCache::tierCounts(std::unique_lock<std::shared_mutex> const& lock) const
+{
+    XRPL_ASSERT(
+        lock.owns_lock() && lock.mutex() == &mutex_, "xrpl::ManifestCache::tierCounts : locked");
+    return "Live: " + std::to_string(liveUntrustedCount_) + "/" +
+        std::to_string(maxUntrustedCount_) +
+        ";Probation: " + std::to_string(probationOrder_.size()) + "/" +
+        std::to_string(maxProbationCount()) + ";";
+}
+
+std::uint32_t
+ManifestCache::cachedSeq(PublicKey const& pk, std::unique_lock<std::shared_mutex> const& lock) const
+{
+    XRPL_ASSERT(
+        lock.owns_lock() && lock.mutex() == &mutex_, "xrpl::ManifestCache::cachedSeq : locked");
+    auto const iter = map_.find(pk);
+    return iter == map_.end() ? 0 : iter->second.sequence;
 }
 
 bool
@@ -524,9 +552,11 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
     // time it is read; the second run (under the write lock) skips it.
     bool checkSignature = true;
 
+    auto const now = clock_.now();
+
     // Check the manifest against the conditions that do not require a
     // `unique_lock` (write lock) on the `mutex_`.
-    auto const prewriteCheck = [this, &m, &checkSignature](
+    auto const prewriteCheck = [this, &m, &checkSignature, uncapped, now](
                                    auto const& iter,
                                    auto const& lock) -> std::optional<ManifestDisposition> {
         XRPL_ASSERT(lock.owns_lock(), "xrpl::ManifestCache::applyManifest::prewriteCheck : locked");
@@ -541,6 +571,16 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
             if (auto stream = j_.debug())
                 logMftAct(stream, "Stale", m.masterKey, m.sequence, iter->second.sequence);
             return ManifestDisposition::Stale;
+        }
+
+        // At the probation cap, a new capped key must have validated recently.
+        // Checked before the signature so a flood costs a lookup per key.
+        if (iter == map_.end() && !uncapped && probationOrder_.size() >= maxProbationCount() &&
+            !(m.signingKey && recentlyValidated(*m.signingKey, now)))
+        {
+            if (auto stream = j_.debug())
+                logMftAct(stream, "Refused", m.masterKey, m.sequence);
+            return ManifestDisposition::UntrustedCapacity;
         }
 
         if (checkSignature)
@@ -611,50 +651,24 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
         return std::nullopt;
     };
 
-    // Reject a brand-new manifest for an unlisted key once the untrusted cap
-    // is full. Updates to a cached key and uncapped manifests always pass.
-    // Called under both the read and write lock, since the cap can be reached
-    // between the two. The lock param enforces that.
-    auto const atUntrustedCap = [this, &m, uncapped](auto const& iter, auto const& lock) {
-        XRPL_ASSERT(
-            lock.owns_lock(), "xrpl::ManifestCache::applyManifest::atUntrustedCap : locked");
-        (void)lock;  // not used. parameter is present to ensure the mutex is
-                     // locked when the lambda is called.
-        if (iter == map_.end() && !uncapped && untrustedKeys_.size() >= maxUntrustedCount_)
-        {
-            // Log each rejection at debug, but warn only once per interval so a
-            // flood does not fill the log.
-            if (auto stream = j_.debug())
-                logMftAct(stream, "UntrustedCapacity", m.masterKey, m.sequence);
-            if (auto const n = untrustedRejectCount_.fetch_add(1) + 1;
-                n % kUntrustedRejectCount == 0)
-            {
-                JLOG(j_.warn()) << "Untrusted manifest cap reached; " << n
-                                << " manifests rejected so far";
-            }
-            return true;
-        }
-        return false;
-    };
-
+    bool firstSight = false;
     {
         std::shared_lock const sl{mutex_};
         auto const iter = map_.find(m.masterKey);
 
-        if (atUntrustedCap(iter, sl))
-            return ManifestDisposition::UntrustedCapacity;
-
         if (auto d = prewriteCheck(iter, sl); d.has_value())
             return *d;
+
+        firstSight = iter == map_.end();
     }
+
+    // Liveness evidence for a brand-new capped key, gathered while no cache
+    // lock is held.
+    bool const validatedRecently = !uncapped && firstSight && !m.revoked() && m.signingKey &&
+        recentlyValidated(*m.signingKey, now);
 
     std::unique_lock const sl{mutex_};
     auto const iter = map_.find(m.masterKey);
-
-    // Re-check the cap under the write lock: the cache may have grown while the
-    // read lock above was released.
-    if (atUntrustedCap(iter, sl))
-        return ManifestDisposition::UntrustedCapacity;
 
     // Since we released the previously held read lock, it's possible that the
     // collections have been written to. This means we need to run
@@ -673,8 +687,16 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
     // only ever happen once per validator run.
     if (iter == map_.end())
     {
-        if (auto stream = j_.info())
-            logMftAct(stream, "AcceptedNew", m.masterKey, m.sequence);
+        // Capped keys enter probation unless a recent validation from the
+        // signing key earns a live slot. Uncapped keys (listed, configured,
+        // or DB-loaded) have no tier.
+        std::optional<UntrustedTier> tier;
+        if (!uncapped)
+        {
+            tier = UntrustedTier::Probation;
+            if (validatedRecently && liveSlotAvailable(now, sl))
+                tier = UntrustedTier::Live;
+        }
 
         if (!revoked)
         {
@@ -685,12 +707,35 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
 
         auto const masterKey = m.masterKey;
 
-        // Count this key against the untrusted cap. Uncapped keys (listed,
-        // configured, or DB-loaded) are not tracked.
-        if (!uncapped)
-            untrustedKeys_.insert(masterKey);
+        if (tier)
+        {
+            auto const [ut, inserted] = untrustedKeys_.try_emplace(masterKey, *tier, now);
+            XRPL_ASSERT(inserted, "xrpl::ManifestCache::applyManifest : new untrusted key");
+            if (*tier == UntrustedTier::Live)
+            {
+                ++liveUntrustedCount_;
+            }
+            else
+            {
+                ut->second.lruPos = probationOrder_.insert(probationOrder_.end(), masterKey);
+                trimProbation(sl);
+            }
+        }
+
+        if (auto stream = j_.info())
+        {
+            logMftAct(
+                stream,
+                tier == UntrustedTier::Probation ? "AcceptedProbation" : "AcceptedNew",
+                masterKey,
+                m.sequence,
+                tierCounts(sl));
+        }
 
         map_.emplace(masterKey, std::move(m));
+
+        if (tier == UntrustedTier::Probation)
+            return ManifestDisposition::AcceptedProbation;
 
         // Something has changed. Keep track of it.
         seq_++;
@@ -698,15 +743,48 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
         return ManifestDisposition::Accepted;
     }
 
+    // If this key had a tier but now arrives uncapped, free its slot without
+    // waiting for promoteToTrusted.
+    auto ut = untrustedKeys_.find(m.masterKey);
+    if (uncapped && ut != untrustedKeys_.end())
+    {
+        eraseUntrusted(ut);
+        ut = untrustedKeys_.end();
+    }
+
+    // An update to a tiered key inside the minimum interval is stored but not
+    // relayed; revocations, uncapped manifests and untiered keys are exempt.
+    bool const throttle = ut != untrustedKeys_.end() && !revoked &&
+        now - ut->second.lastAccepted < kUntrustedUpdateMinInterval;
+
     // An ephemeral key was revoked and superseded by a new key. This is
     // expected, but should happen infrequently.
-    if (auto stream = j_.info())
-        logMftAct(stream, "AcceptedUpdate", m.masterKey, m.sequence, iter->second.sequence);
-
-    // If this key was counted against the cap but now arrives uncapped, free
-    // its slot without waiting for promoteToTrusted.
-    if (uncapped)
-        untrustedKeys_.erase(m.masterKey);
+    if (throttle)
+    {
+        ++throttledTotal_;
+        if (auto stream = j_.debug())
+        {
+            logMftAct(
+                stream,
+                "UntrustedThrottled",
+                m.masterKey,
+                m.sequence,
+                iter->second.sequence,
+                tierCounts(sl) + "Throttled: " + std::to_string(throttledTotal_) + ";");
+        }
+    }
+    else if (auto stream = j_.info())
+    {
+        bool const probation =
+            ut != untrustedKeys_.end() && ut->second.tier == UntrustedTier::Probation;
+        logMftAct(
+            stream,
+            probation ? "AcceptedUpdateProbation" : "AcceptedUpdate",
+            m.masterKey,
+            m.sequence,
+            iter->second.sequence,
+            tierCounts(sl));
+    }
 
     signingToMasterKeys_.erase(
         *iter->second.signingKey);  // NOLINT(bugprone-unchecked-optional-access) prewriteCheck
@@ -721,20 +799,369 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
 
     iter->second = std::move(m);
 
+    if (ut != untrustedKeys_.end())
+    {
+        auto& state = ut->second;
+
+        // Probation order is refreshed by validation only, so an update
+        // cannot keep an unvalidated key ahead of older honest ones.
+        if (state.tier == UntrustedTier::Probation)
+        {
+            if (!throttle)
+                state.lastAccepted = now;
+            return throttle ? ManifestDisposition::UntrustedThrottled
+                            : ManifestDisposition::AcceptedProbation;
+        }
+
+        // Live: the throttled copy is served to new peers (seq_ bumps) and
+        // relayed by noteKeyUse once the interval has passed.
+        if (throttle)
+        {
+            state.relayPending = true;
+            seq_++;
+            return ManifestDisposition::UntrustedThrottled;
+        }
+        state.lastAccepted = now;
+        state.relayPending = false;
+    }
+
     // Something has changed. Keep track of it.
     seq_++;
 
     return ManifestDisposition::Accepted;
 }
 
+std::optional<std::string>
+ManifestCache::noteKeyUse(PublicKey const& signingKey)
+{
+    auto const now = clock_.now();
+    auto const nowRep = now.time_since_epoch().count();
+
+    // A live key's held-back update is relayed once the interval has passed.
+    // Both fields are written only under the unique lock.
+    auto const relayDue = [now](UntrustedKeyState const& state) {
+        return state.relayPending && now - state.lastAccepted >= kUntrustedUpdateMinInterval;
+    };
+
+    bool unknown = false;
+    {
+        std::shared_lock const sl{mutex_};
+        auto const sm = signingToMasterKeys_.find(signingKey);
+        if (sm == signingToMasterKeys_.end())
+        {
+            unknown = true;
+        }
+        else
+        {
+            auto const ut = untrustedKeys_.find(sm->second);
+            if (ut == untrustedKeys_.end())
+                return std::nullopt;
+
+            if (ut->second.tier == UntrustedTier::Live)
+            {
+                ut->second.lastUse.store(nowRep, std::memory_order_relaxed);
+                if (!relayDue(ut->second))
+                    return std::nullopt;
+            }
+            else
+            {
+                // Take the write lock only when it can do something: promote
+                // into a free slot, run a due sweep, or refresh this key's
+                // position in probationOrder_, at most once per interval.
+                // Otherwise a full live tier would cost one write lock per
+                // validation from every probation key.
+                ut->second.lastUse.store(nowRep, std::memory_order_relaxed);
+                bool const slotFree = liveUntrustedCount_ < maxUntrustedCount_;
+                bool const sweepDue =
+                    !lastSweep_ || now - *lastSweep_ >= kUntrustedSweepMinInterval;
+                // Timed from when the key was last placed, not from its
+                // previous validation: an active validator's previous
+                // validation is always more recent than the interval.
+                bool const refreshDue = now - ut->second.lastPlaced >= kUntrustedSweepMinInterval;
+                if (!slotFree && !sweepDue && !refreshDue)
+                    return std::nullopt;
+            }
+        }
+    }
+
+    // No manifest cached for this signer: remember it so the manifest is
+    // admitted live when it arrives. Taken with no cache lock held.
+    if (unknown)
+    {
+        noteUnknownSigner(signingKey, now);
+        return std::nullopt;
+    }
+
+    // Promote or release a relay under the write lock, re-checking the state
+    // since another thread may have changed it meanwhile.
+    std::unique_lock const sl{mutex_};
+    auto const sm = signingToMasterKeys_.find(signingKey);
+    if (sm == signingToMasterKeys_.end())
+        return std::nullopt;
+
+    auto const ut = untrustedKeys_.find(sm->second);
+    if (ut == untrustedKeys_.end())
+        return std::nullopt;
+
+    auto& state = ut->second;
+    state.lastUse.store(nowRep, std::memory_order_relaxed);
+
+    if (state.tier == UntrustedTier::Live)
+    {
+        if (!relayDue(state))
+            return std::nullopt;
+
+        auto const iter = map_.find(sm->second);
+        XRPL_ASSERT(iter != map_.end(), "xrpl::ManifestCache::noteKeyUse : live key is cached");
+
+        state.relayPending = false;
+        state.lastAccepted = now;
+        ++deferredRelayTotal_;
+
+        if (auto stream = j_.info())
+        {
+            logMftAct(
+                stream,
+                "RelayReleased",
+                sm->second,
+                iter->second.sequence,
+                tierCounts(sl) + "RelayReleased: " + std::to_string(deferredRelayTotal_) + ";");
+        }
+
+        return iter->second.serialized;
+    }
+
+    // Unlink first: a sweep may demote into a full probation tier and evict
+    // its front, which must not be this key.
+    probationOrder_.erase(state.lruPos);
+
+    if (!liveSlotAvailable(now, sl))
+    {
+        state.lruPos = probationOrder_.insert(probationOrder_.end(), sm->second);
+        state.lastPlaced = now;
+        trimProbation(sl);
+        return std::nullopt;
+    }
+
+    // The promotion relay starts the per-key relay interval.
+    state.tier = UntrustedTier::Live;
+    state.relayPending = false;
+    state.lastAccepted = now;
+    ++liveUntrustedCount_;
+    ++promotedTotal_;
+
+    auto const iter = map_.find(sm->second);
+    XRPL_ASSERT(iter != map_.end(), "xrpl::ManifestCache::noteKeyUse : tiered key is cached");
+
+    if (auto stream = j_.info())
+    {
+        logMftAct(
+            stream,
+            "Promoted",
+            sm->second,
+            iter->second.sequence,
+            tierCounts(sl) + "Promoted: " + std::to_string(promotedTotal_) + ";");
+    }
+
+    // Something has changed. Keep track of it.
+    seq_++;
+
+    return iter->second.serialized;
+}
+
 void
 ManifestCache::promoteToTrusted(PublicKey const& pk)
 {
     // Frees the key's untrusted slot; a no-op (and idempotent) if the key was
-    // never counted. Not re-added on de-listing, so list/de-list cannot grow
+    // never tracked. Not re-added on de-listing, so list/de-list cannot grow
     // the count.
     std::unique_lock const sl{mutex_};
-    untrustedKeys_.erase(pk);
+    auto const ut = untrustedKeys_.find(pk);
+    if (ut == untrustedKeys_.end())
+        return;
+
+    eraseUntrusted(ut);
+
+    // The key now goes out as trusted (a probation key was withheld).
+    seq_++;
+}
+
+bool
+ManifestCache::recentlyValidated(PublicKey const& signingKey, Stopwatch::time_point now) const
+{
+    std::scoped_lock const lock{recentMutex_};
+    auto const it = recentValidators_.find(signingKey);
+    return it != recentValidators_.end() && now - it->second.seen < kLivenessWindow;
+}
+
+void
+ManifestCache::noteUnknownSigner(PublicKey const& signingKey, Stopwatch::time_point now)
+{
+    std::scoped_lock const lock{recentMutex_};
+
+    if (auto const it = recentValidators_.find(signingKey); it != recentValidators_.end())
+    {
+        it->second.seen = now;
+        recentOrder_.splice(recentOrder_.end(), recentOrder_, it->second.lruPos);
+        return;
+    }
+
+    if (recentValidators_.size() >= maxRecentValidators())
+    {
+        recentValidators_.erase(recentOrder_.front());
+        recentOrder_.pop_front();
+    }
+
+    auto const pos = recentOrder_.insert(recentOrder_.end(), signingKey);
+    recentValidators_.emplace(signingKey, RecentValidator{.seen = now, .lruPos = pos});
+}
+
+void
+ManifestCache::eraseManifest(PublicKey const& masterKey)
+{
+    auto const iter = map_.find(masterKey);
+    if (iter == map_.end())
+        return;
+
+    if (iter->second.signingKey)
+        signingToMasterKeys_.erase(*iter->second.signingKey);
+
+    map_.erase(iter);
+}
+
+void
+ManifestCache::eraseUntrusted(HashMap<PublicKey, UntrustedKeyState>::iterator it)
+{
+    if (it->second.tier == UntrustedTier::Live)
+    {
+        --liveUntrustedCount_;
+    }
+    else
+    {
+        probationOrder_.erase(it->second.lruPos);
+    }
+
+    untrustedKeys_.erase(it);
+}
+
+void
+ManifestCache::trimProbation(std::unique_lock<std::shared_mutex> const& lock)
+{
+    while (probationOrder_.size() > maxProbationCount())
+    {
+        auto const masterKey = probationOrder_.front();
+        auto const seq = cachedSeq(masterKey, lock);
+
+        eraseManifest(masterKey);
+        untrustedKeys_.erase(masterKey);
+        probationOrder_.pop_front();
+        ++probationEvictedTotal_;
+
+        if (auto stream = j_.debug())
+        {
+            logMftAct(
+                stream,
+                "ProbationEvicted",
+                masterKey,
+                seq,
+                tierCounts(lock) + "ProbationEvicted: " + std::to_string(probationEvictedTotal_) +
+                    ";");
+        }
+    }
+}
+
+bool
+ManifestCache::liveSlotAvailable(
+    Stopwatch::time_point now,
+    std::unique_lock<std::shared_mutex> const& lock)
+{
+    // Sweep on the interval even while slots remain.
+    bool const swept = !lastSweep_ || now - *lastSweep_ >= kUntrustedSweepMinInterval;
+    if (swept)
+    {
+        lastSweep_ = now;
+        sweepLive(now, lock);
+    }
+
+    if (liveUntrustedCount_ < maxUntrustedCount_)
+        return true;
+
+    // Warn only once per interval so a flood does not fill the log.
+    if (auto const n = untrustedRejectCount_.fetch_add(1) + 1; n % kUntrustedRejectCount == 0)
+    {
+        JLOG(j_.warn()) << "Live untrusted tier full; " << n << " live slots refused so far; "
+                        << tierCounts(lock) << (swept ? "" : " sweep deferred");
+    }
+    return false;
+}
+
+void
+ManifestCache::sweepLive(Stopwatch::time_point now, std::unique_lock<std::shared_mutex> const& lock)
+{
+    auto const lastUseOf = [](UntrustedKeyState const& state) {
+        return Stopwatch::time_point{
+            Stopwatch::duration{state.lastUse.load(std::memory_order_relaxed)}};
+    };
+
+    // Collect first: evicting below erases from untrustedKeys_.
+    std::vector<std::pair<Stopwatch::time_point, PublicKey>> stale;
+    for (auto const& [masterKey, state] : untrustedKeys_)
+    {
+        if (auto const lastUse = lastUseOf(state);
+            state.tier == UntrustedTier::Live && now - lastUse >= kLivenessWindow)
+        {
+            stale.emplace_back(lastUse, masterKey);
+        }
+    }
+
+    if (stale.empty())
+        return;
+
+    // Demote in lastUse order so a stale key cannot outlive probation keys
+    // validated more recently. Attribution stays via getMasterKey.
+    //
+    // probationOrder_ is sorted by lastUse, so with the stale keys sorted the
+    // insertion point only moves forward: one pass over the list places all
+    // of them, instead of a scan from the front per key.
+    std::ranges::sort(stale, {}, &std::pair<Stopwatch::time_point, PublicKey>::first);
+    auto pos = probationOrder_.begin();
+    for (auto const& [lastUse, masterKey] : stale)
+    {
+        auto const ut = untrustedKeys_.find(masterKey);
+        XRPL_ASSERT(
+            ut != untrustedKeys_.end(), "xrpl::ManifestCache::sweepLive : stale key tracked");
+        auto& state = ut->second;
+
+        while (pos != probationOrder_.end() &&
+               lastUseOf(untrustedKeys_.find(*pos)->second) <= lastUse)
+        {
+            ++pos;
+        }
+        state.tier = UntrustedTier::Probation;
+        state.lruPos = probationOrder_.insert(pos, masterKey);
+        state.lastPlaced = lastUse;
+        --liveUntrustedCount_;
+        ++demotedTotal_;
+        if (auto stream = j_.debug())
+        {
+            logMftAct(
+                stream,
+                "Demoted",
+                masterKey,
+                cachedSeq(masterKey, lock),
+                tierCounts(lock) + "Demoted: " + std::to_string(demotedTotal_) + ";");
+        }
+    }
+
+    // Trim once all are placed: the oldest keys overall are evicted, the same
+    // set as a trim per insert, and the cursor is never invalidated mid-pass.
+    trimProbation(lock);
+
+    JLOG(j_.info()) << "Manifest sweep: demoted " << stale.size() << ";" << tierCounts(lock)
+                    << "Totals: promoted " << promotedTotal_ << ", demoted " << demotedTotal_
+                    << ", probationEvicted " << probationEvictedTotal_ << ", throttled "
+                    << throttledTotal_ << ", relayReleased " << deferredRelayTotal_;
+    seq_++;
 }
 
 void
