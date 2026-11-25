@@ -1602,12 +1602,20 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMManifests> const& m)
     if (s > 100)
         fee_.update(resource::kFeeModerateBurdenPeer, "oversize");
 
-    // OverlayImpl::onManifests bounds the untrusted work and charges the fee
-    // if the untrusted count exceeds the per-message cap; trusted manifests
-    // are always processed and not counted against it.
-    app_.getJobQueue().addJob(JtManifest, "RcvManifests", [this, that = shared_from_this(), m] {
-        overlay_.onManifests(m, that);
-    });
+    // Enqueue onto the overlay's bounded intake queue instead of adding a job
+    // per message. A single JtManifest job drains the queue serially, so a
+    // flood cannot fan out across the worker pool or grow memory without
+    // bound. OverlayImpl::onManifests still bounds the untrusted work and
+    // charges the fee if the untrusted count exceeds the per-message cap;
+    // trusted manifests are always processed and not counted against it.
+    //
+    // The in-memory size feeds the queue's byte budget. SpaceUsedLong() walks
+    // the message once (O(number of manifest entries)) and estimates retained
+    // heap, not the smaller serialized size, so a flood of tiny entries cannot
+    // stay under the budget while pinning far more memory. Computed here on the
+    // peer's IO strand, off the queue lock, so the drain path never pays for it
+    // and the queue mutex is never held across the traversal.
+    overlay_.enqueueManifests(m, shared_from_this(), m->SpaceUsedLong());
 }
 
 void

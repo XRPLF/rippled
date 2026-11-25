@@ -48,6 +48,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <queue>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -141,6 +142,57 @@ private:
     std::optional<std::uint32_t> manifestListSeq_;
     // Protects the message and the sequence list of manifests
     std::mutex manifestLock_;
+
+    // Inbound manifest intake queue. Manifest messages received from peers
+    // are enqueued here and drained by a single JtManifest job, so manifest
+    // processing is serialized and can never fan out across the worker pool
+    // (the condition that let a manifest flood starve consensus). The queue
+    // is bounded by both a message count (tuning::kMaxManifestQueue) and a
+    // byte budget (tuning::kMaxManifestQueueBytes); overflow is tail-dropped.
+    // A per-peer cap limits any single peer.
+    struct QueuedManifest
+    {
+        std::shared_ptr<protocol::TMManifests> message;
+        // weak_ptr so a queued message does not extend the sending peer's
+        // lifetime: if the peer disconnects before its message is drained, the
+        // lock() below yields null and the message is skipped. This also keeps
+        // any queue remainder left at shutdown from holding Child references
+        // that OverlayImpl::stop() waits on.
+        std::weak_ptr<PeerImp> from;
+        // Sender id; used to decrement at pop time.
+        Peer::ID fromId{0};
+        // In-memory size of message (SpaceUsedLong), computed once at enqueue
+        // (outside the lock) so the byte budget tracks retained heap with plain
+        // integer ops.
+        std::size_t bytes{0};
+    };
+
+    std::mutex manifestQueueMutex_;
+    std::queue<QueuedManifest> manifestQueue_;
+    bool manifestJobRunning_{false};
+    // Running sum of QueuedManifest::bytes for the queued messages; enforces
+    // tuning::kMaxManifestQueueBytes. Guarded by manifestQueueMutex_.
+    std::size_t manifestQueueBytes_{0};
+
+    // Per-peer queued count; the entry is erased once it
+    // returns to zero. Guarded by manifestQueueMutex_.
+    struct PeerManifestState
+    {
+        std::size_t queued{0};
+    };
+
+    std::unordered_map<Peer::ID, PeerManifestState> manifestQueueByPeer_;
+
+    // Messages rejected for exceeding per-peer cap.
+    std::uint64_t manifestPerPeerCapHits_{0};
+    // Intake metrics, all guarded by manifestQueueMutex_.
+    std::size_t manifestQueueHighWater_{0};
+    std::uint64_t manifestOverflowCount_{0};
+    // Queued messages skipped at drain time because the sending peer had
+    // disconnected (QueuedManifest::from expired). A new drop path relative to
+    // the old strong-ref job; fires most under the reconnect storms this bound
+    // targets. Guarded by manifestQueueMutex_.
+    std::uint64_t manifestDeadPeerDrops_{0};
 
     //--------------------------------------------------------------------------
 
@@ -304,11 +356,17 @@ public:
         }
     }
 
-    // Called when TMManifests is received from a peer
+    // Called when TMManifests is received from a peer. Enqueues the message
+    // onto the bounded intake queue and starts the single drain job if one is
+    // not already running. Tail-drops (without charging) when either the
+    // message-count or byte-budget bound is reached. bytes is the message's
+    // in-memory size (SpaceUsedLong), computed by the caller outside the queue
+    // lock. Cheap enough to run on the peer's IO strand.
     void
-    onManifests(
+    enqueueManifests(
         std::shared_ptr<protocol::TMManifests> const& m,
-        std::shared_ptr<PeerImp> const& from);
+        std::shared_ptr<PeerImp> const& from,
+        std::size_t bytes);
 
     static bool
     isPeerUpgrade(HttpRequestType const& request);
@@ -679,6 +737,25 @@ private:
     std::mutex statsMutex_;
 
 private:
+    // Drains the manifest intake queue serially via onManifests, as a single
+    // JtManifest job that processes a bounded batch per pass and re-arms if work
+    // remains. See OverlayImpl.cpp for the batch/re-arm mechanism.
+    void
+    processManifestQueue();
+
+    // Processes a single dequeued TMManifests message (apply and relay),
+    // bounding untrusted work; requires a live peer.
+    void
+    onManifests(
+        std::shared_ptr<protocol::TMManifests> const& m,
+        std::shared_ptr<PeerImp> const& from);
+
+    // Posts the single JtManifest drain job, preserving the invariant that
+    // manifestJobRunning_ is true iff a drain job is pending/running. See
+    // OverlayImpl.cpp for the shutdown/addJob-rejection handling.
+    void
+    armManifestDrainJob();
+
     void
     collectMetrics()
     {

@@ -319,4 +319,83 @@ static constexpr auto kLegitHashesPerType = 4;
 static constexpr auto kBandSmallMax = kLegitHashesPerType * SHAMapInnerNode::kBranchFactor;
 static constexpr auto kBandMediumMax = kBandSmallMax * SHAMapInnerNode::kBranchFactor;
 
+/**
+ * Maximum number of inbound manifest messages held in the OverlayImpl
+ * intake queue. The queue is drained by a single JtManifest job so
+ * manifest processing can never fan out across the worker pool. This is a
+ * secondary count guard; the memory bound that matters in practice is the
+ * byte budget kMaxManifestQueueBytes. 10000 leaves ample headroom for a
+ * simultaneous reconnect well above any normal peer count (measured normal
+ * high-water is ~2), so it only bites under a sustained flood. A message
+ * that arrives when either bound is reached is tail-dropped (no charge) and
+ * counted.
+ */
+static constexpr std::size_t kMaxManifestQueue = 10000;
+
+/**
+ * Byte budget for the OverlayImpl manifest intake queue, tracked as the sum
+ * of the in-memory sizes of the queued messages (SpaceUsedLong, an estimate
+ * of retained heap rather than the smaller serialized size, so a flood of
+ * tiny manifest entries cannot stay under the budget while pinning far more
+ * memory). This is the memory bound that matters in practice: the per-message
+ * wire size is capped at ingress (maximumManifestsMessageSize, ~214 KiB at
+ * default counts), but the count cap alone would still permit many GiB of
+ * queued payload, so this budget bounds it directly. It is deliberately not sized to peer count:
+ * its purpose is to buffer the manifest backlog that accumulates while the single drain job is
+ * starved (the job queue can stall for seconds, up to a minute, under worker contention, which is
+ * the failure this queue exists to survive), so legitimate manifests are retained rather than
+ * tail-dropped before the drain resumes. 1 GiB is deliberate headroom for a prolonged stall or
+ * flood; it only bites once sustained inflow exceeds it.
+ */
+static constexpr std::size_t kMaxManifestQueueBytes = std::size_t{1} << 30;
+
+/**
+ * Maximum number of manifest messages one peer may have waiting in the intake
+ * queue. A message over this cap is rejected, not enqueued, and the sender is
+ * charged kFeeHeavyBurdenPeer for it. Whether the sender is disconnected is
+ * decided by the resource manager alone: charges accumulate and decay over its
+ * 32-second window, so a flooder refused hundreds of times within the window
+ * crosses the drop threshold within seconds, while a peer that overflows by a
+ * few messages during a drain stall accrues a balance that decays away. An
+ * honest peer sends its manifest set as a few bundled messages and relays
+ * single updates after that, so it never approaches this cap; it is kept small
+ * so a flooder holding several connections cannot fill kMaxManifestQueue.
+ */
+static constexpr std::size_t kMaxManifestQueuedPerPeer = 100;
+
+/**
+ * Emit the manifest-intake overflow warning at most once per this many
+ * dropped messages, so the log stays throttled under sustained overflow.
+ */
+static constexpr std::size_t kManifestOverflowLogInterval = 1000;
+
+/**
+ * Maximum number of messages a single JtManifest drain job processes before
+ * yielding its worker thread back to the pool. If the queue still holds work,
+ * the job re-arms a follow-up JtManifest job rather than draining in one
+ * unbounded pass. This bounds how many messages one worker handles per pass
+ * under a sustained flood, letting other jobs interleave; kManifestDrainMaxElapsed
+ * bounds the wall-clock of the same pass. Normal operation (queue far below
+ * this) still drains in a single pass.
+ */
+static constexpr std::size_t kManifestDrainBatch = 1024;
+
+/**
+ * Wall-clock ceiling on a single JtManifest drain pass, checked at the batch
+ * boundary alongside kManifestDrainBatch; whichever is reached first ends the
+ * pass. Bounds a pass's run time so a sustained flood stays well under the
+ * JtManifest LoadMonitor average target and cannot by itself raise the node's
+ * advertised fee via JobQueue::isOverloaded(); genuine pool contention still
+ * surfaces through the re-armed follow-up job's queue-wait.
+ */
+static constexpr std::chrono::milliseconds kManifestDrainMaxElapsed{500};
+
+/**
+ * Warn when a single manifest message's processing exceeds this. The batch and
+ * elapsed caps bound time between messages, not within one, so this is the only
+ * signal for an in-message stall (a slow wallet-DB write or a contended
+ * validator-list/manifest-cache lock) that pins the drain worker mid-message.
+ */
+static constexpr std::chrono::milliseconds kManifestSlowProcessWarn{500};
+
 }  // namespace xrpl::tuning
