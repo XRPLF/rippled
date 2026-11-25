@@ -457,9 +457,11 @@ limitOut(
 /* Return true if an offer that a strand marked for removal may be removable
    only because of the passes already taken, which are in view and not in
    baseView. That is the case if the owner's funds for the offer's TakerGets
-   differ between the two views. The funds are read the way OfferStream reads
-   them. An expired offer is removable whatever the funds are. An offer that
-   is not in baseView reports false.
+   differ between the two views. It is also the case if the owner is
+   authorized for an LPToken's pool assets in baseView and not in view. The
+   funds are read the way OfferStream reads them. An expired offer is
+   removable whatever the funds are. An offer that is not in baseView reports
+   false.
 
    A strand does not report why it marked an offer. An offer marked for
    another reason that does not depend on funds (bad amount, deep freeze,
@@ -473,6 +475,11 @@ isRemovalCausedByPriorPasses(
     uint256 const& offerKey,
     beast::Journal j)
 {
+    // The only caller is already gated, but the check is cheap and makes the
+    // gate obvious without tracing every caller.
+    if (!view.rules().enabled(fixCleanup3_5_0))
+        return false;
+
     auto const offerSle = baseView.read(keylet::offer(offerKey));
     if (!offerSle)
         return false;  // LCOV_EXCL_LINE
@@ -480,8 +487,18 @@ isRemovalCausedByPriorPasses(
         return false;
     AccountID const owner = (*offerSle)[sfAccount];
     STAmount const takerGets = (*offerSle)[sfTakerGets];
-    return offerOwnerFunds(baseView, owner, takerGets, j) !=
-        offerOwnerFunds(view, owner, takerGets, j);
+    if (offerOwnerFunds(baseView, owner, takerGets, j) !=
+        offerOwnerFunds(view, owner, takerGets, j))
+        return true;
+
+    auto const lpTokenAuthorized = [&](ReadView const& v, STAmount const& amount) {
+        return !amount.holds<Issue>() || isXRP(amount) ||
+            isTesSuccess(checkLPTokenAuthorization(v, owner, amount.get<Issue>()));
+    };
+    auto const lostAuth = [&](STAmount const& amount) {
+        return lpTokenAuthorized(baseView, amount) && !lpTokenAuthorized(view, amount);
+    };
+    return lostAuth(takerGets) || lostAuth((*offerSle)[sfTakerPays]);
 }
 /** @endcond */
 

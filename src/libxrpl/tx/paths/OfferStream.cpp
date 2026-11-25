@@ -314,6 +314,8 @@ TOfferStreamBase<TIn, TOut>::step()
             continue;
         }
 
+        // With fixCleanup3_5_0, the owner of an LPToken offer must be
+        // authorized for both pool assets of the AMM.
         // The owner may have placed the offer before the amendment or lost a
         // pool-asset authorization since. An unauthorized owner may neither
         // receive the LPToken nor give it, as with the funds of an unauthorized
@@ -322,9 +324,10 @@ TOfferStreamBase<TIn, TOut>::step()
             if (!poolAssets)
                 return false;  // LCOV_EXCL_LINE
             return !*poolAssets ||
-                isTesSuccess(checkLPTokenAuthorization(view_, offer_.owner(), **poolAssets));
+                isTesSuccess(checkLPTokenAuthorization(cancelView_, offer_.owner(), **poolAssets));
         };
-        if (!lpTokenAuthorized(lpTokenIn_) || !lpTokenAuthorized(lpTokenOut_))
+        if (view_.rules().enabled(fixCleanup3_5_0) &&
+            (!lpTokenAuthorized(lpTokenIn_) || !lpTokenAuthorized(lpTokenOut_)))
         {
             JLOG(j_.trace()) << "Removing offer of an owner not authorized for the "
                                 "LPToken's pool assets "
