@@ -30,6 +30,26 @@ public:
     operator=(Consumer const& other);
 
     /**
+     * Takes the entry of @p other. The reference count of the entry does not
+     * change, and the lock of the resource manager is not taken.
+     *
+     * @param other The consumer that gives its entry. It is then a consumer
+     *        with no entry, as a default-constructed one.
+     */
+    Consumer(Consumer&& other) noexcept;
+
+    /**
+     * Releases the entry of this consumer and takes the entry of @p other.
+     * The reference count of the entry of @p other does not change.
+     *
+     * @param other The consumer that gives its entry. It is then a consumer
+     *        with no entry, as a default-constructed one.
+     * @return This consumer.
+     */
+    Consumer&
+    operator=(Consumer&& other) noexcept;
+
+    /**
      * Return a human readable string uniquely identifying this consumer.
      */
     [[nodiscard]] std::string
