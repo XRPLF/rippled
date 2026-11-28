@@ -5,6 +5,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/Book.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/UintTypes.h>
@@ -14,6 +15,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -447,9 +449,28 @@ public:
     std::shared_ptr<InfoSubRequest> const&
     getRequest();
 
-    void
-    setApiVersion(unsigned int apiVersion);
+    /**
+     * Sets @p apiVersion as the API version of this subscriber, if none is
+     * set. Nothing clears the version.
+     *
+     * A subscriber has one version, because the server sends an event one
+     * time, also when the event matches two or more of its subscriptions.
+     *
+     * @param apiVersion The version that the `subscribe` request names.
+     * @return Nothing when @p apiVersion is the version of this subscriber,
+     *         else the version that an earlier call set, as the error.
+     * @note Thread-safe: one atomic compare-exchange.
+     */
+    [[nodiscard]] std::expected<void, unsigned int>
+    claimApiVersion(unsigned int apiVersion) noexcept;
 
+    /**
+     * Returns the API version of this subscriber.
+     *
+     * @return The version that claimApiVersion set. If none is set, the
+     *         function asserts and returns rpc::kApiVersionIfUnspecified.
+     * @note Thread-safe: one atomic load.
+     */
     [[nodiscard]] unsigned int
     getApiVersion() const noexcept;
 
@@ -485,9 +506,16 @@ private:
     HashSet<AccountID> accountHistorySubscriptions_;
     HashSet<Book> bookSubscriptions_;
     HashSet<MPTID> mptSubscriptions_;
-    unsigned int apiVersion_ = 0;
+    // The API version of every subscription of this subscriber, or the invalid version before
+    // the first `subscribe` call. It is written one time.
+    std::atomic<unsigned int> apiVersion_{rpc::kApiInvalidVersion};
 
-    static int
+    /**
+     * Returns the next sequence number, which identifies a connection.
+     *
+     * @return A 64-bit number that no live connection has.
+     */
+    static std::uint64_t
     assignId()
     {
         static std::atomic<std::uint64_t> kID(0);

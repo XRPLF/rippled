@@ -134,6 +134,17 @@ json::Value
 doSubmit(rpc::JsonContext& context);
 json::Value
 doSubmitMultiSigned(rpc::JsonContext&);
+/**
+ * Registers the streams, accounts, books and MPT issuances that the request
+ * names, for its connection or for the `url` that it names.
+ *
+ * The first `subscribe` call of a subscriber fixes its API version, also
+ * when the call fails a later check. A call that names another version gets
+ * `apiVersionConflict` and changes nothing.
+ *
+ * @param context The request, its connection and the server.
+ * @return The first messages of the streams that have one, or an error object.
+ */
 json::Value
 doSubscribe(rpc::JsonContext&);
 json::Value

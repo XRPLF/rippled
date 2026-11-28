@@ -1,5 +1,9 @@
 #include <test/jtx/Env.h>
+#include <test/jtx/RawTransport.h>
+#include <test/jtx/RpcReply.h>
+#include <test/jtx/RpcRequests.h>
 #include <test/jtx/TestHelpers.h>
+#include <test/jtx/TrustedPublisherServer.h>
 #include <test/jtx/WSClient.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/batch.h>
@@ -8,6 +12,7 @@
 #include <test/jtx/escrow.h>
 #include <test/jtx/fee.h>
 #include <test/jtx/mpt.h>
+#include <test/jtx/noop.h>
 #include <test/jtx/offer.h>
 #include <test/jtx/owners.h>  // IWYU pragma: keep
 #include <test/jtx/paths.h>
@@ -24,6 +29,7 @@
 #include <xrpld/core/Config.h>
 
 #include <xrpl/basics/UnorderedContainers.h>
+#include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
@@ -49,6 +55,7 @@
 #include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/server/LoadFeeTrack.h>
+#include <xrpl/server/Manifest.h>
 #include <xrpl/server/NetworkOPs.h>
 
 #include <algorithm>
@@ -56,10 +63,13 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <format>
+#include <functional>
 #include <initializer_list>
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <source_location>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -2242,6 +2252,516 @@ public:
         wscB->invoke("unsubscribe", accountsRequest({alice.human()}));
     }
 
+    /**
+     * A `subscribe` request for one stream.
+     *
+     * @param stream The stream to name.
+     * @param apiVersion The `api_version` to name, or none.
+     * @return The request parameters.
+     */
+    static json::Value
+    streamRequest(char const* stream, std::optional<unsigned> apiVersion = std::nullopt)
+    {
+        json::Value jv;
+        jv[jss::streams] = json::ValueType::Array;
+        jv[jss::streams].append(stream);
+        if (apiVersion)
+            jv[jss::api_version] = *apiVersion;
+        return jv;
+    }
+
+    /**
+     * A predicate that selects a message by its type.
+     *
+     * @param type The `type` to match.
+     * @return The predicate, for `findMsg`.
+     */
+    static std::function<bool(json::Value const&)>
+    ofType(char const* type)
+    {
+        return [type](json::Value const& jv) { return jv[jss::type] == type; };
+    }
+
+    /**
+     * Asserts that a `subscribe` reply is the refusal of a second API version.
+     *
+     * @param reply The reply, as `WSClient::invoke` returns it.
+     * @param message The expected `error_message`.
+     * @param location The caller, for a failure.
+     */
+    void
+    expectVersionConflict(
+        json::Value const& reply,
+        std::string const& message,
+        std::source_location const location = std::source_location::current())
+    {
+        // `invoke` nests an error reply under `result`.
+        checkErrorValue(
+            *this,
+            memberOf(reply, jss::result),
+            "apiVersionConflict",
+            RpcApiVersionConflict,
+            message,
+            location);
+    }
+
+    /**
+     * The message of the refusal on a connection.
+     *
+     * @param fixed The version of the connection.
+     * @return The `error_message`.
+     */
+    static std::string
+    connectionConflict(unsigned fixed)
+    {
+        return std::format(
+            "Subscriptions on this connection are served at api_version {}; use a new connection.",
+            fixed);
+    }
+
+    /**
+     * The message of the refusal for a webhook url.
+     *
+     * @param fixed The version of the url.
+     * @return The `error_message`.
+     */
+    static std::string
+    urlConflict(unsigned fixed)
+    {
+        return std::format("Subscriptions on this url are served at api_version {}.", fixed);
+    }
+
+    /**
+     * Sends a `subscribe` request through Env::rpc.
+     *
+     * @param env The server.
+     * @param request The parameters of the request.
+     * @return The `result` of the reply.
+     */
+    static json::Value
+    subscribeByRpc(jtx::Env& env, json::Value const& request)
+    {
+        return env.rpc("json", "subscribe", to_string(request))[jss::result];
+    }
+
+    void
+    testOneApiVersionPerConnection()
+    {
+        testcase("A connection subscribes at one API version only");
+
+        using namespace std::chrono_literals;
+        using namespace jtx;
+
+        Env env{*this, singleThreadIo(envconfig())};
+
+        // A second request at another version is refused, and the first subscription publishes.
+        // A request with no version names version 1.
+        struct Pair
+        {
+            std::optional<unsigned> first;
+            unsigned second = 0;
+        };
+        for (auto const& [first, second] : {
+                 Pair{.first = 3u, .second = 1u},
+                 Pair{.first = 1u, .second = 2u},
+                 Pair{.first = std::nullopt, .second = 2u},
+             })
+        {
+            auto wsc = makeWSClient(env.app().config());
+
+            auto const accepted = wsc->invoke("subscribe", streamRequest("ledger", first));
+            BEAST_EXPECTS(accepted[jss::status] == jss::success, to_string(accepted));
+
+            expectVersionConflict(
+                wsc->invoke("subscribe", streamRequest("transactions", second)),
+                connectionConflict(first.value_or(1u)));
+
+            // The transaction events of a ledger follow its `ledgerClosed` event. So when the
+            // event of the second ledger is here, each event of the first ledger is here too.
+            env(noop(env.master));
+            for (auto ledger = 0; ledger < 2; ++ledger)
+            {
+                BEAST_EXPECT(env.syncClose());
+                BEAST_EXPECT(wsc->findMsg(5s, ofType("ledgerClosed")));
+            }
+            BEAST_EXPECT(!wsc->findMsg(0s, ofType("transaction")));
+        }
+
+        // The version stays when the connection has no subscription left. The `unsubscribe`
+        // names another version and is served.
+        {
+            auto wsc = makeWSClient(env.app().config());
+            BEAST_EXPECT(
+                wsc->invoke("subscribe", streamRequest("ledger", 3u))[jss::status] == jss::success);
+
+            auto const unsubscribed = wsc->invoke("unsubscribe", streamRequest("ledger", 1u));
+            BEAST_EXPECTS(unsubscribed[jss::status] == jss::success, to_string(unsubscribed));
+
+            expectVersionConflict(
+                wsc->invoke("subscribe", streamRequest("ledger", 1u)), connectionConflict(3u));
+        }
+
+        // Two streams at one version on one connection are both served.
+        {
+            auto wsc = makeWSClient(env.app().config());
+            BEAST_EXPECT(
+                wsc->invoke("subscribe", streamRequest("ledger", 3u))[jss::status] == jss::success);
+            BEAST_EXPECT(
+                wsc->invoke("subscribe", streamRequest("transactions", 3u))[jss::status] ==
+                jss::success);
+        }
+
+        // A request that is not a `subscribe` is answered at the version that it names.
+        {
+            auto wsc = makeWSClient(env.app().config());
+            BEAST_EXPECT(
+                wsc->invoke("subscribe", streamRequest("ledger", 3u))[jss::status] == jss::success);
+
+            // `tx_history` runs at version 1 and writes `index`. Version 2 does not have it.
+            auto const txHistory = [](unsigned apiVersion) {
+                json::Value jv;
+                jv[jss::start] = 0u;
+                jv[jss::api_version] = apiVersion;
+                return jv;
+            };
+            auto const atV1 = wsc->invoke("tx_history", txHistory(1u));
+            BEAST_EXPECTS(atV1[jss::status] == jss::success, to_string(atV1));
+            BEAST_EXPECTS(atV1[jss::result].isMember(jss::index), to_string(atV1));
+
+            auto const atV2 = wsc->invoke("tx_history", txHistory(2u));
+            BEAST_EXPECTS(atV2[jss::error] == "unknownCmd", to_string(atV2));
+
+            json::Value atV3;
+            atV3[jss::api_version] = 3u;
+            BEAST_EXPECT(wsc->invoke("ledger_closed", atV3)[jss::status] == jss::success);
+        }
+
+        // Requests at two versions on a connection with no subscription set no version.
+        {
+            auto wsc = makeWSClient(env.app().config());
+
+            json::Value atV1;
+            atV1[jss::api_version] = 1u;
+            BEAST_EXPECT(wsc->invoke("ledger_closed", atV1)[jss::status] == jss::success);
+
+            json::Value atV3;
+            atV3[jss::api_version] = 3u;
+            BEAST_EXPECT(wsc->invoke("ledger_closed", atV3)[jss::status] == jss::success);
+
+            BEAST_EXPECT(
+                wsc->invoke("subscribe", streamRequest("ledger", 1u))[jss::status] == jss::success);
+        }
+
+        // A `path_find` request fixes no version.
+        {
+            auto wsc = makeWSClient(env.app().config());
+
+            json::Value status;
+            status[jss::subcommand] = "status";
+            status[jss::api_version] = 2u;
+            auto const noRequest = wsc->invoke("path_find", status);
+            BEAST_EXPECTS(noRequest[jss::error] == "noPathRequest", to_string(noRequest));
+
+            BEAST_EXPECT(
+                wsc->invoke("subscribe", streamRequest("ledger", 1u))[jss::status] == jss::success);
+        }
+    }
+
+    /**
+     * A `subscribe` request for one stream of a webhook.
+     *
+     * @param url The url of the webhook.
+     * @param apiVersion The `api_version` to name.
+     * @param stream The stream to name.
+     * @return The request parameters.
+     */
+    static json::Value
+    urlRequest(std::string const& url, unsigned apiVersion, char const* stream = "ledger")
+    {
+        json::Value jv = streamRequest(stream, apiVersion);
+        jv[jss::url] = url;
+        return jv;
+    }
+
+    void
+    testAFailedSubscribeFixesTheVersion()
+    {
+        testcase("A subscribe that fails fixes the API version of the connection");
+
+        using namespace jtx;
+
+        {
+            // No admin role, and room for two subscriptions on a connection.
+            Env env{*this, envconfig([](std::unique_ptr<Config> cfg) {
+                        cfg->maxSubscriptionsPerConnection = 2;
+                        return singleThreadIo(noAdmin(std::move(cfg)));
+                    })};
+
+            auto const atVersion1 = [](json::Value request) {
+                request[jss::api_version] = 1u;
+                return request;
+            };
+
+            struct Case
+            {
+                char const* label;
+                json::Value request;
+                char const* error;
+            };
+            for (auto const& [label, request, error] : {
+                     Case{
+                         .label = "unknown stream",
+                         .request = streamRequest("ledgr", 1u),
+                         .error = "malformedStream",
+                     },
+                     Case{
+                         .label = "peer_status with no admin role",
+                         .request = streamRequest("peer_status", 1u),
+                         .error = "noPermission",
+                     },
+                     Case{
+                         .label = "malformed account",
+                         .request = atVersion1(accountsRequest({"x"})),
+                         .error = "actMalformed",
+                     },
+                     Case{
+                         .label = "more MPT issuances than the cap",
+                         .request = atVersion1(mptIssuancesRequest(makeMPTIssuanceStrings(3))),
+                         .error = "invalidParams",
+                     },
+                     Case{
+                         .label = "malformed account history",
+                         .request = atVersion1(accountHistoryRequest("x")),
+                         .error = "invalidParams",
+                     },
+                 })
+            {
+                auto wsc = makeWSClient(env.app().config());
+
+                auto const failed = wsc->invoke("subscribe", request);
+                BEAST_EXPECTS(
+                    failed[jss::error] == error, std::format("{} {}", label, to_string(failed)));
+
+                expectVersionConflict(
+                    wsc->invoke("subscribe", streamRequest("transactions", 2u)),
+                    connectionConflict(1u));
+            }
+        }
+
+        // A request that fails before its subscriber is found fixes no version.
+        StandInHttpServer const webhook;
+        Env env{*this, withAdminCredentials(envconfig())};
+        auto const subscribe = [&env](json::Value const& request) {
+            return post(env, makeRequest("subscribe", request));
+        };
+        auto const withLogin = [](json::Value request) {
+            request[jss::admin_user] = kConfiguredUser;
+            request[jss::admin_password] = kConfiguredPassword;
+            return request;
+        };
+
+        // A request over HTTP has no connection, so it must name a `url`.
+        auto const noSubscriber = subscribe(withLogin(streamRequest("ledger", 1u)));
+        BEAST_EXPECTS(
+            memberOf(noSubscriber.json, jss::result)[jss::error] == "invalidParams",
+            noSubscriber.body);
+
+        // A `url` with no admin role is refused. The `url` then accepts another version.
+        auto const noRole = subscribe(urlRequest(webhook.url(), 1u));
+        BEAST_EXPECTS(
+            memberOf(noRole.json, jss::result)[jss::error] == "noPermission", noRole.body);
+        auto const served = subscribe(withLogin(urlRequest(webhook.url(), 2u)));
+        BEAST_EXPECTS(memberOf(served.json, jss::result)[jss::status] == jss::success, served.body);
+
+        // A `url` that makes no subscriber gets the same refusal at each version.
+        for (auto const apiVersion : {1u, 2u})
+        {
+            auto const refused = subscribe(withLogin(urlRequest("not a url", apiVersion)));
+            BEAST_EXPECTS(
+                memberOf(refused.json, jss::result)[jss::error] == "invalidParams",
+                std::format("{} {}", apiVersion, refused.body));
+        }
+    }
+
+    void
+    testOneApiVersionPerUrl()
+    {
+        testcase("A webhook url subscribes at one API version only");
+
+        using namespace jtx;
+
+        // Receives each post of the subscription.
+        StandInHttpServer const webhook;
+        Env env{*this};
+        auto const url = webhook.url();
+        auto const expectUrlConflict = [&](json::Value const& reply, unsigned fixed) {
+            checkErrorValue(
+                *this, reply, "apiVersionConflict", RpcApiVersionConflict, urlConflict(fixed));
+        };
+
+        // A request that fails after the subscriber of the url exists fixes its version.
+        auto const failed = subscribeByRpc(env, urlRequest(url, 1u, "ledgr"));
+        BEAST_EXPECTS(failed[jss::error] == "malformedStream", to_string(failed));
+        expectUrlConflict(subscribeByRpc(env, urlRequest(url, 3u)), 1u);
+
+        // An `unsubscribe` of the url removes the subscriber, and its version with it.
+        env.rpc("json", "unsubscribe", to_string(urlRequest(url, 1u)));
+
+        auto const first = subscribeByRpc(env, urlRequest(url, 3u));
+        BEAST_EXPECTS(first[jss::status] == jss::success, to_string(first));
+        expectUrlConflict(subscribeByRpc(env, urlRequest(url, 1u)), 3u);
+
+        env.rpc("json", "unsubscribe", to_string(urlRequest(url, 1u)));
+
+        auto const again = subscribeByRpc(env, urlRequest(url, 1u));
+        BEAST_EXPECTS(again[jss::status] == jss::success, to_string(again));
+    }
+
+    void
+    testARefusedSubscribeKeepsTheWebhookLogin()
+    {
+        testcase("A refused subscribe does not change the login of a webhook");
+
+        using namespace jtx;
+
+        // Receives each post of the subscription.
+        StandInHttpServer webhook;
+        Env env{*this, singleThreadIo(envconfig())};
+
+        json::Value make = urlRequest(webhook.url(), 1u);
+        make[jss::url_username] = "a";
+        make[jss::url_password] = "p1";
+        auto const made = subscribeByRpc(env, make);
+        BEAST_EXPECTS(made[jss::status] == jss::success, to_string(made));
+
+        // A request for the same url with another login.
+        auto const change = [&webhook](unsigned apiVersion) {
+            json::Value request = urlRequest(webhook.url(), apiVersion);
+            request[jss::username] = "b";
+            request[jss::password] = "p2";
+            return request;
+        };
+        checkErrorValue(
+            *this,
+            subscribeByRpc(env, change(2u)),
+            "apiVersionConflict",
+            RpcApiVersionConflict,
+            urlConflict(1u));
+
+        // The event of the next ledger has the login of the first request.
+        BEAST_EXPECT(env.syncClose());
+        auto const afterRefusal = webhook.requests(1);
+        if (BEAST_EXPECT(!afterRefusal.empty()))
+        {
+            BEAST_EXPECTS(
+                afterRefusal.back().authorization == basicAuthorization("a:p1"),
+                afterRefusal.back().authorization);
+        }
+
+        // A request at the version of the url changes the login.
+        auto const accepted = subscribeByRpc(env, change(1u));
+        BEAST_EXPECTS(accepted[jss::status] == jss::success, to_string(accepted));
+
+        BEAST_EXPECT(env.syncClose());
+        auto const afterChange = webhook.requests(afterRefusal.size() + 1);
+        if (BEAST_EXPECT(afterChange.size() > afterRefusal.size()))
+        {
+            BEAST_EXPECTS(
+                afterChange.back().authorization == basicAuthorization("b:p2"),
+                afterChange.back().authorization);
+        }
+    }
+
+    void
+    testProposedStreamsFollowTheConnectionVersion()
+    {
+        testcase("transactions_proposed and accounts_proposed publish at the connection's version");
+
+        using namespace std::chrono_literals;
+        using namespace jtx;
+
+        Account const alice{"alice"};
+
+        for (auto const apiVersion : {1u, 2u, 3u})
+        {
+            auto const label = std::to_string(apiVersion);
+
+            Env env{*this, singleThreadIo(envconfig())};
+            env.fund(XRP(10000), alice);
+            BEAST_EXPECT(env.syncClose());
+
+            // One connection for each subscription, so that each message has one publisher.
+            auto stream = makeWSClient(env.app().config());
+            auto const streamReply =
+                stream->invoke("subscribe", streamRequest("transactions_proposed", apiVersion));
+            BEAST_EXPECTS(streamReply[jss::status] == jss::success, to_string(streamReply));
+
+            auto account = makeWSClient(env.app().config());
+            json::Value accountRequest;
+            accountRequest[jss::accounts_proposed] = json::ValueType::Array;
+            accountRequest[jss::accounts_proposed].append(alice.human());
+            accountRequest[jss::api_version] = apiVersion;
+            auto const accountReply = account->invoke("subscribe", accountRequest);
+            BEAST_EXPECTS(accountReply[jss::status] == jss::success, to_string(accountReply));
+
+            // Version 1 nests the transaction under `transaction` with its hash inside. A later
+            // version nests it under `tx_json` and has `hash` at the top level.
+            auto const hasShape = [apiVersion](json::Value const& jv, bool validated) {
+                if (jv[jss::type] != "transaction" || jv[jss::validated].asBool() != validated)
+                    return false;
+                if (apiVersion == 1)
+                {
+                    return jv[jss::transaction][jss::TransactionType] == jss::AccountSet &&
+                        jv[jss::transaction].isMember(jss::hash) && !jv.isMember(jss::tx_json) &&
+                        !jv.isMember(jss::hash);
+                }
+                return jv[jss::tx_json][jss::TransactionType] == jss::AccountSet &&
+                    jv.isMember(jss::hash) && !jv.isMember(jss::transaction);
+            };
+
+            auto const subscribers = std::to_array<std::pair<std::string, WSClient*>>(
+                {{"transactions_proposed", stream.get()}, {"accounts_proposed", account.get()}});
+
+            env(noop(alice));
+
+            // The proposed transaction, on each subscription.
+            for (auto const& [name, wsc] : subscribers)
+            {
+                auto const proposed = wsc->getMsg(5s);
+                BEAST_EXPECTS(
+                    proposed && hasShape(*proposed, false),
+                    std::format(
+                        "{} {} {}", label, name, proposed ? to_string(*proposed) : "no message"));
+            }
+
+            BEAST_EXPECT(env.syncClose());
+
+            // The validated transaction, on each subscription.
+            for (auto const& [name, wsc] : subscribers)
+            {
+                auto const validated = wsc->getMsg(5s);
+                BEAST_EXPECTS(
+                    validated && hasShape(*validated, true),
+                    std::format(
+                        "{} {} {}", label, name, validated ? to_string(*validated) : "no message"));
+            }
+        }
+    }
+
+    void
+    testConsensusNeedsNoAdminRole()
+    {
+        testcase("consensus accepts a subscription with no admin role");
+
+        using namespace test::jtx;
+
+        Env env{*this, singleThreadIo(noAdmin(envconfig()))};
+
+        auto wsc = makeWSClient(env.app().config());
+        auto const accepted = wsc->invoke("subscribe", streamRequest("consensus"));
+        BEAST_EXPECTS(accepted[jss::result][jss::status] == jss::success, to_string(accepted));
+    }
+
     void
     testSubMPT()
     {
@@ -2511,6 +3031,101 @@ public:
         expectTransaction("EscrowCreate");
     }
 
+    /**
+     * Makes a manifest of sequence 1 with new keys.
+     *
+     * @return The manifest, or nullopt when it does not deserialize.
+     */
+    static std::optional<Manifest>
+    makeManifest()
+    {
+        auto const masterSecret = randomSecretKey();
+        auto const masterPublic = derivePublicKey(KeyType::Ed25519, masterSecret);
+        auto const [signingPublic, signingSecret] = randomKeyPair(KeyType::Secp256k1);
+        return deserializeManifest(base64Decode(
+            TrustedPublisherServer::makeManifestString(
+                masterPublic, masterSecret, signingPublic, signingSecret, 1)));
+    }
+
+    /**
+     * Makes the argument of `pubPeerStatus` for one action.
+     *
+     * @param action The `action` of the event.
+     * @return A function that returns the event.
+     */
+    static std::function<json::Value()>
+    peerStatus(char const* action)
+    {
+        return [action] {
+            json::Value jv(json::ValueType::Object);
+            jv[jss::action] = action;
+            return jv;
+        };
+    }
+
+    void
+    testManifestAndPeerStatusPublish()
+    {
+        testcase("manifests and peer_status publish one message per subscriber");
+
+        using namespace std::chrono_literals;
+        using namespace test::jtx;
+
+        Env env{*this, singleThreadIo(envconfig())};
+
+        auto atV1 = makeWSClient(env.app().config());
+        auto atV3 = makeWSClient(env.app().config());
+        for (auto const* stream : {"manifests", "peer_status"})
+        {
+            BEAST_EXPECTS(
+                atV1->invoke("subscribe", streamRequest(stream, 1u))[jss::status] == jss::success,
+                stream);
+            BEAST_EXPECTS(
+                atV3->invoke("subscribe", streamRequest(stream, 3u))[jss::status] == jss::success,
+                stream);
+        }
+
+        auto const manifest = makeManifest();
+        if (!manifest)
+        {
+            fail("The manifest does not deserialize.");
+            return;
+        }
+
+        auto& ops = env.app().getOPs();
+        ops.pubManifest(*manifest);
+        ops.pubPeerStatus(peerStatus("CLOSING_LEDGER"));
+
+        // A marker event after the two events. When a connection has the marker, it has each
+        // event that the server sent before it.
+        ops.pubPeerStatus(peerStatus("ACCEPTED_LEDGER"));
+        auto const isMarker = [](json::Value const& jv) {
+            return jv[jss::type] == "peerStatusChange" && jv[jss::action] == "ACCEPTED_LEDGER";
+        };
+
+        auto const masterKey = toBase58(TokenType::NodePublic, manifest->masterKey);
+        auto const isManifest = [&](json::Value const& jv) {
+            return jv[jss::type] == "manifestReceived" && jv[jss::master_key] == masterKey &&
+                jv[jss::seq] == 1;
+        };
+        auto const isPeerStatus = [](json::Value const& jv) {
+            return jv[jss::type] == "peerStatusChange" && jv[jss::action] == "CLOSING_LEDGER";
+        };
+
+        // Each connection receives each event one time.
+        for (auto const& [label, wsc] : {
+                 std::pair{"version 1", atV1.get()},
+                 std::pair{"version 3", atV3.get()},
+             })
+        {
+            BEAST_EXPECTS(wsc->findMsg(5s, isMarker), label);
+            BEAST_EXPECTS(wsc->findMsg(0s, isManifest), label);
+            BEAST_EXPECTS(wsc->findMsg(0s, isPeerStatus), label);
+            BEAST_EXPECTS(!wsc->findMsg(0s, ofType("manifestReceived")), label);
+            BEAST_EXPECTS(!wsc->findMsg(0s, ofType("peerStatusChange")), label);
+        }
+    }
+
     void
     run() override
     {
@@ -2546,6 +3161,13 @@ public:
         testMPTReSubscribeNotOvercounted();
         testMPTSharesCapWithAccounts();
         testMPTUnsubscribeFreesCap();
+        testOneApiVersionPerConnection();
+        testAFailedSubscribeFixesTheVersion();
+        testOneApiVersionPerUrl();
+        testARefusedSubscribeKeepsTheWebhookLogin();
+        testProposedStreamsFollowTheConnectionVersion();
+        testConsensusNeedsNoAdminRole();
+        testManifestAndPeerStatusPublish();
     }
 };
 

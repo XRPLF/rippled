@@ -28,8 +28,6 @@ doPathFind(rpc::JsonContext& context)
     if (!context.infoSub)
         return rpcError(RpcNoEvents);
 
-    context.infoSub->setApiVersion(context.apiVersion);
-
     auto const sSubCommand = context.params[jss::subcommand].asString();
 
     if (sSubCommand == "create")
