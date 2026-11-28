@@ -197,9 +197,12 @@ class ErrorReplies_test : public beast::unit_test::Suite
                 BEAST_EXPECTS(error[jss::error_code].isNull(), label);
                 BEAST_EXPECTS(error[jss::code].isNull(), label);
                 BEAST_EXPECTS(error[jss::message].isNull(), label);
+                BEAST_EXPECTS(error[jss::status] == jss::error, label);
+                BEAST_EXPECTS(!error.isMember(jss::error_message), label);
+                BEAST_EXPECTS(!error.isMember(jss::request), label);
             }
 
-            // The 1.0 envelope reports the token with no code and no message.
+            // The 1.0 envelope reports the token and the request, with no code and no message.
             {
                 auto const reply =
                     postAtRippleRpc(env, "transaction_entry", rpc::kRippleRpcVersion1, params);
@@ -207,7 +210,8 @@ class ErrorReplies_test : public beast::unit_test::Suite
                 auto const& result = memberOf(reply.json, jss::result);
                 BEAST_EXPECTS(result[jss::error] == std::string{kToken}, label);
                 BEAST_EXPECTS(!result.isMember(jss::error_code), label);
-                BEAST_EXPECTS(result[jss::error_message].isNull(), label);
+                BEAST_EXPECTS(!result.isMember(jss::error_message), label);
+                BEAST_EXPECTS(result.isMember(jss::request), label);
             }
         }
     }
@@ -265,6 +269,40 @@ class ErrorReplies_test : public beast::unit_test::Suite
         }
     }
 
+    void
+    testAnErrorWithNoMessageAtTheDebugLogLevel()
+    {
+        testcase("An error with no message has no error_message member at the debug log level");
+
+        using namespace jtx;
+
+        // `transaction_entry` reports `notYetImplemented` for the open ledger, with no message.
+        json::Value params(json::ValueType::Object);
+        params[jss::ledger] = "current";
+        params[jss::tx_hash] = "E2FE8D4AF3FCC3944DDF6CD8CDDC5E3F0AD50863EF8919AFEF10CB6408CD4D05";
+
+        std::string logs;
+        {
+            Env env = capturingEnv(*this, logs, beast::Severity::Debug);
+
+            // An empty value stands for a request with no `ripplerpc`.
+            for (std::string_view const ripplerpc : {"", "1.0", "2.0", "3.0"})
+            {
+                auto const label = std::format("ripplerpc '{}'", ripplerpc);
+                auto const reply = ripplerpc.empty()
+                    ? post(env, makeRequest("transaction_entry", params))
+                    : postAtRippleRpc(env, "transaction_entry", std::string{ripplerpc}, params);
+                auto const& error = reply.json.isMember(jss::result)
+                    ? memberOf(reply.json, jss::result)
+                    : errorObject(reply.json);
+                BEAST_EXPECTS(error[jss::error] == "notYetImplemented", label);
+                BEAST_EXPECTS(!error.isMember(jss::error_message), label);
+            }
+        }
+        // The server wrote the debug line of each error.
+        BEAST_EXPECT(logs.contains("rpcError: "));
+    }
+
 public:
     void
     run() override
@@ -273,6 +311,7 @@ public:
         testAnInternalErrorAnswers500();
         testHandlerErrorsBelowApiVersion3();
         testInvalidTransactionReportsItsDetail();
+        testAnErrorWithNoMessageAtTheDebugLogLevel();
     }
 };
 
