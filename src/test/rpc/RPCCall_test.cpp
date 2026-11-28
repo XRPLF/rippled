@@ -1,6 +1,7 @@
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/RawTransport.h>
+#include <test/jtx/RpcReply.h>
 #include <test/jtx/RpcRequests.h>
 #include <test/jtx/envconfig.h>
 #include <test/jtx/utility.h>
@@ -16,6 +17,7 @@
 #include <xrpl/beast/net/IPEndpoint.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/config/Constants.h>
 #include <xrpl/json/Secret.h>
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
@@ -6920,6 +6922,60 @@ public:
     }
 
     void
+    testCommandLineBatchIsServedWithTheAdminRole()
+    {
+        testcase("A json2 batch of the command line client is served with the admin role");
+
+        using namespace jtx;
+        Env env{*this, withAdminCredentials(envconfig())};
+        env.setRetries(0);
+
+        auto const batchOf = [](std::string_view method) {
+            json::Value batch(json::ValueType::Array);
+            for (auto const id : {1, 2})
+                batch.append(json2Request(method, id));
+            return to_string(batch);
+        };
+
+        // The client adds the login of its configuration to each entry.
+        auto const pings = env.rpc("json2", batchOf("ping"));
+        BEAST_EXPECTS(pings.isArray() && pings.size() == 2, to_string(pings));
+        for (auto const& entry : pings)
+        {
+            BEAST_EXPECTS(
+                memberOf(memberOf(entry, jss::result), jss::role) == "admin", to_string(entry));
+        }
+
+        auto const accepted = env.rpc("json2", batchOf("ledger_accept"));
+        BEAST_EXPECTS(accepted.isArray() && accepted.size() == 2, to_string(accepted));
+        for (auto const& entry : accepted)
+        {
+            BEAST_EXPECTS(
+                memberOf(entry, jss::result).isMember(jss::ledger_current_index), to_string(entry));
+        }
+
+        // A client with another password in its configuration gets no admin role.
+        static constexpr auto kOtherPassword = "another-password";
+        auto const endpoint = portEndpoint(env, Sections::kPortRpc);
+        Env client{*this, envconfig([&endpoint](std::unique_ptr<Config> cfg) {
+                       cfg->rpcIp = beast::ip::Endpoint{endpoint.address(), endpoint.port()};
+                       (*cfg)[Sections::kPortRpc].set(Keys::kAdminUser, kConfiguredUser);
+                       (*cfg)[Sections::kPortRpc].set(Keys::kAdminPassword, kOtherPassword);
+                       return cfg;
+                   })};
+        auto const refused = rpcClient(
+                                 {"json2", batchOf("ledger_accept")},
+                                 client.app().config(),
+                                 client.app().getLogs(),
+                                 rpc::kApiCommandLineVersion)
+                                 .second;
+        BEAST_EXPECTS(refused.isArray() && refused.size() == 2, to_string(refused));
+        for (auto const& entry : refused)
+            expectLegacyEntryError(*this, entry, -32605, "Forbidden");
+        BEAST_EXPECT(!to_string(refused).contains(kOtherPassword));
+    }
+
+    void
     testAPlainTextRefusalIsReportedWithItsReason()
     {
         testcase("The command line client reports a plain-text refusal with its reason");
@@ -7250,6 +7306,7 @@ public:
         testCommandLineTableMatchesHandlers();
         testCommandLineCredentialsAreMasked();
         testThePrintedOutputMasksARequestSecret();
+        testCommandLineBatchIsServedWithTheAdminRole();
         testAPlainTextRefusalIsReportedWithItsReason();
         testAJsonRefusalAfterWhiteSpaceIsParsed();
         testAPlainTextReplyWithAnotherStatusIsNotARefusal();

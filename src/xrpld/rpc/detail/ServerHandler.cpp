@@ -673,8 +673,9 @@ ServerHandler::processSession(
  * admin login, before the form of `params` is checked.
  *
  * That is `params` when it is an object, or the first element of a non-empty
- * array. A batch entry does not present the two in a `params` that is an
- * object. Each other form gives an empty object.
+ * array. A batch entry with no `params` member is itself that object, and a
+ * batch entry does not present the two in a `params` that is an object. Each
+ * other form gives an empty object.
  *
  * @param request The lone request or the batch entry, an object.
  * @param batch Whether @p request is an entry of a `method: "batch"` body.
@@ -685,6 +686,9 @@ static json::Value const&
 requestParams(json::Value const& request, bool batch)
 {
     static json::Value const kNoParams{json::ValueType::Object};
+    if (batch && !request.isMember(jss::params))
+        return request;
+
     auto const& params = request[jss::params];
     if (params.isArray() && params.size() > 0 && params[0u].isObjectOrNull())
         return params[0u];

@@ -2188,11 +2188,23 @@ rpcClient(
 
             json::Value jvParams(json::ValueType::Array);
 
-            if (!setup.client.adminUser.empty())
-                jvRequest[jss::admin_user] = setup.client.adminUser;
-
-            if (!setup.client.adminPassword.empty())
-                jvRequest[jss::admin_password] = setup.client.adminPassword;
+            // A `json2` batch is an array, so each request in it gets the credentials.
+            auto const withCredentials = [&client = setup.client](json::Value request) {
+                if (!client.adminUser.empty())
+                    request[jss::admin_user] = client.adminUser;
+                if (!client.adminPassword.empty())
+                    request[jss::admin_password] = client.adminPassword;
+                return request;
+            };
+            if (jvRequest.isArray())
+            {
+                for (auto& request : jvRequest)
+                    request = withCredentials(std::move(request));
+            }
+            else
+            {
+                jvRequest = withCredentials(std::move(jvRequest));
+            }
 
             // The credentials of the config are marked as the rest of the request is.
             json::markSecretMembers(jvRequest, json::SecretOrigin::Request);
