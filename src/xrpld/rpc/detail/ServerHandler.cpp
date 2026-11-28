@@ -129,6 +129,7 @@ constexpr std::string_view kRipplerpcIsNotString = "ripplerpc is not a string";
 constexpr std::string_view kRipplerpcIsNotSupported = "ripplerpc is not a supported version";
 constexpr std::string_view kParamsAreUnparsable = "params unparsable";
 constexpr std::string_view kBatchIsMalformed = "Malformed batch request";
+constexpr std::string_view kBatchHasTooManyEntries = "Batch has too many entries";
 constexpr std::string_view kThresholdIsExceeded = "threshold exceeded";
 /** @} */
 
@@ -988,7 +989,8 @@ parseBody(std::string const& request)
  *
  * @param body The parsed body, an object.
  * @return Whether the body is a `method: "batch"` body, or the reason that
- *         such a body is refused: its `params` is not an array.
+ *         such a body is refused: its `params` is not an array, has no entry
+ *         or has more than rpc::tuning::kMaxBatchEntries entries.
  */
 [[nodiscard]] static std::expected<bool, std::string_view>
 screenBody(json::Value const& body)
@@ -999,6 +1001,12 @@ screenBody(json::Value const& body)
     auto const& entries = body[jss::params];
     if (!entries.isArray())
         return std::unexpected(kBatchIsMalformed);
+
+    // The count is checked before an entry is read.
+    if (entries.size() == 0)
+        return std::unexpected(kRequestIsEmpty);
+    if (entries.size() > rpc::tuning::kMaxBatchEntries)
+        return std::unexpected(kBatchHasTooManyEntries);
 
     return true;
 }
