@@ -1,29 +1,44 @@
+#include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
+#include <test/jtx/RawTransport.h>
+#include <test/jtx/RpcRequests.h>
 #include <test/jtx/envconfig.h>
 #include <test/jtx/utility.h>
 
+#include <xrpld/app/main/Application.h>
 #include <xrpld/core/Config.h>
 #include <xrpld/rpc/MethodNames.h>
 #include <xrpld/rpc/RPCCall.h>
 #include <xrpld/rpc/detail/Handler.h>
 
+#include <xrpl/basics/scope.h>
+#include <xrpl/beast/net/IPEndpoint.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/beast/utility/Journal.h>
+#include <xrpl/json/Secret.h>
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/json/to_string.h>
 #include <xrpl/protocol/ApiVersion.h>
+#include <xrpl/protocol/JsonRpc.h>
 #include <xrpl/protocol/jss.h>
 
 #include <boost/algorithm/string/replace.hpp>
+#include <boost/asio/ip/address.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <initializer_list>
+#include <iostream>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <typeinfo>
+#include <utility>
 #include <vector>
 
 namespace xrpl::test {
@@ -6772,11 +6787,386 @@ public:
         }
     }
 
+    /**
+     * The JSON text of a transaction, as an argument of the command line.
+     */
+    static constexpr auto kAccountSetText = R"({ "TransactionType" : "AccountSet" })";
+
+    /**
+     * A seed that is not kSensitiveSeed.
+     */
+    static constexpr auto kSecondSeed = "shHM53KPZ87Gwdqarm1bAmPeXg8Tn";
+
+    /**
+     * Builds a request for the `json2` form of the command line client.
+     *
+     * @param method The method that the request names.
+     * @param id The `id` of the request.
+     * @return The request, with `jsonrpc` and `ripplerpc` at version 2.0 and
+     *         no `params`.
+     */
+    [[nodiscard]] static json::Value
+    json2Request(std::string_view method, int id)
+    {
+        json::Value request(json::ValueType::Object);
+        request[jss::jsonrpc] = rpc::kJsonRpcVersion;
+        request[jss::ripplerpc] = rpc::kRippleRpcVersion2;
+        request[jss::id] = id;
+        request[jss::method] = std::string{method};
+        return request;
+    }
+
+    void
+    testCommandLineCredentialsAreMasked()
+    {
+        testcase("The command line client masks the credentials it adds");
+
+        using namespace jtx;
+
+        Env env{*this, withAdminCredentials(envconfig())};
+
+        // `Env::doRpc` retries an internal error, repeating the request for no gain here.
+        env.setRetries(0);
+
+        // A well-formed account, so that the request reaches the server.
+        auto const account = Account{"never-funded"}.human();
+        auto const output = env.rpc("account_info", account);
+
+        // The call reached the server, so the echo below is the request the client built.
+        auto const& result = output[jss::result];
+        BEAST_EXPECTS(result[jss::error] == "actNotFound", to_string(output));
+
+        // The credentials from the config are masked. The account that the operator typed is
+        // not.
+        BEAST_EXPECT(result[jss::request][jss::admin_password] == json::kSecretMask);
+        BEAST_EXPECT(result[jss::request][jss::admin_user] == json::kSecretMask);
+        BEAST_EXPECT(result[jss::request][jss::account] == account);
+
+        // The configured password reaches no member of the output.
+        BEAST_EXPECT(!to_string(output).contains(kConfiguredPassword));
+
+        // The same rejection through `json2`, which the server answers with a top-level `error`.
+        auto request = json2Request("account_info", 5);
+        request[jss::params][jss::account] = account;
+        auto const rejected = env.rpc("json2", to_string(request));
+        auto const& error = rejected[jss::error];
+        if (!BEAST_EXPECTS(
+                error.isObject() && error[jss::error] == "actNotFound", to_string(rejected)))
+            return;
+
+        // The echo that the client adds of the request that it built is masked the same way
+        // in the text that the client prints.
+        json::Value sent;
+        if (!BEAST_EXPECT(
+                json::Reader{}.parse(
+                    json::pretty(rejected["request_sent"], json::SecretPolicy::RevealReply), sent)))
+            return;
+        BEAST_EXPECT(sent[jss::admin_password] == json::kSecretMask);
+        BEAST_EXPECT(sent[jss::admin_user] == json::kSecretMask);
+        BEAST_EXPECT(sent[jss::account] == account);
+        BEAST_EXPECT(!to_string(rejected).contains(kConfiguredPassword));
+    }
+
+    /**
+     * Runs the command line client as the xrpld binary does, and captures
+     * the text that it prints.
+     *
+     * @param env The environment that runs the server.
+     * @param args The command, followed by its arguments.
+     * @return The printed text.
+     */
+    [[nodiscard]] static std::string
+    printedByCommandLine(jtx::Env& env, std::vector<std::string> const& args)
+    {
+        std::stringbuf printed;
+        auto* const console = std::cout.rdbuf(&printed);
+        ScopeExit const restore{[console] { std::cout.rdbuf(console); }};
+
+        rpc_call::fromCommandLine(env.app().config(), args, env.app().getLogs());
+        return printed.str();
+    }
+
+    void
+    testThePrintedOutputMasksARequestSecret()
+    {
+        testcase("The printed output of the command line client masks a request secret");
+
+        using namespace jtx;
+
+        Env env{*this, withAdminCredentials(envconfig())};
+
+        // The server rejects the request with a top-level `error`, so the output has the
+        // request that the client built as `request_sent`.
+        {
+            auto request = json2Request("account_info", 5);
+            request[jss::params][jss::account] = Account{"never-funded"}.human();
+            auto const printed = printedByCommandLine(env, {"json2", to_string(request)});
+            BEAST_EXPECTS(printed.contains(R"("error" : "actNotFound")"), printed);
+            BEAST_EXPECTS(printed.contains(R"("request_sent" : )"), printed);
+            BEAST_EXPECTS(
+                printed.contains(std::format(R"("admin_password" : "{}")", json::kSecretMask)),
+                printed);
+            BEAST_EXPECTS(!printed.contains(kConfiguredPassword), printed);
+        }
+
+        // The user receives the key that the server generated.
+        {
+            auto const printed = printedByCommandLine(env, {"wallet_propose", kPassphrase});
+            BEAST_EXPECTS(printed.contains(kSensitiveSeed), printed);
+            BEAST_EXPECTS(!printed.contains(kPassphrase), printed);
+        }
+    }
+
+    /**
+     * Runs one command of the command line client against a stand-in server,
+     * which answers 200 with @p body.
+     *
+     * @param body The body of the reply.
+     * @param args The command the client runs, followed by its arguments.
+     * @param threshold The severity the log is captured at.
+     * @param logs Receives the captured log.
+     * @return What the client returns for the command.
+     */
+    json::Value
+    rpcAgainstStandIn(
+        std::string_view body,
+        std::vector<std::string> const& args,
+        beast::Severity threshold,
+        std::string& logs)
+    {
+        using namespace jtx;
+
+        StandInHttpServer const server{body};
+        auto const port = server.port();
+
+        json::Value output;
+        {
+            auto env =
+                capturingEnv(*this, logs, threshold, envconfig([port](std::unique_ptr<Config> cfg) {
+                    cfg->rpcIp =
+                        beast::ip::Endpoint{boost::asio::ip::make_address("127.0.0.1"), port};
+                    return cfg;
+                }));
+
+            // Called directly, since `Env::rpc` retries an internal error and the stand-in
+            // answers once.
+            output = rpcClient(
+                         args, env.app().config(), env.app().getLogs(), rpc::kApiCommandLineVersion)
+                         .second;
+        }
+        return output;
+    }
+
+    void
+    testUnparsableReplyIsNotLogged()
+    {
+        testcase("The command line client does not log a reply it cannot parse");
+
+        auto const body = std::format(
+            R"([{{"result":{{"master_seed":"{}"}}}},{{"result":{{"master_seed":"{}"}}}})",
+            kSensitiveSeed,
+            kSecondSeed);
+
+        std::string logs;
+        auto const output =
+            rpcAgainstStandIn(body, {"wallet_propose"}, beast::Severity::Debug, logs);
+
+        BEAST_EXPECTS(
+            output["error_what"] == "couldn't parse reply from server", to_string(output));
+
+        // The line was written, so the absence assertions below are not vacuous.
+        BEAST_EXPECT(logs.contains(std::format("RPC reply: unparsable, {}", body.size())));
+        BEAST_EXPECT(!logs.contains(kSensitiveSeed));
+        BEAST_EXPECT(!logs.contains(kSecondSeed));
+    }
+
+    void
+    testHeaderTraceHoldsNoBody()
+    {
+        testcase("The header trace of the command line client ends at the header");
+
+        static constexpr auto kSeed = "ssHeaderTraceMarkerNotARealSeed";
+
+        auto const body =
+            std::format(R"({{"result":{{"status":"success","validation_seed":"{}"}}}})", kSeed);
+
+        // The stand-in sends the header and the body in a single write, so the client can read
+        // body bytes together with the header.
+        std::string logs;
+        auto const output =
+            rpcAgainstStandIn(body, {"validation_create"}, beast::Severity::Trace, logs);
+
+        // The client received the body.
+        BEAST_EXPECTS(output[jss::result][jss::validation_seed] == kSeed, to_string(output));
+
+        // The header line was written, so the absence assertion below is not vacuous.
+        BEAST_EXPECT(logs.contains("Header: \"HTTP/1.1 200 OK"));
+        BEAST_EXPECT(!logs.contains(kSeed));
+    }
+
+    void
+    testTheEchoedInvocationIsMasked()
+    {
+        testcase("The command line client masks a secret in the invocation it echoes");
+
+        // The client adds the invocation to an output that has a top-level `error`.
+        static constexpr auto kError = R"({"error":"internal","error_code":73,"status":"error"})";
+        std::string const masked{json::kSecretMask};
+
+        auto const withSecretField =
+            std::format(R"({{ "secret" : "{}", "tx_json" : {{}} }})", kSensitiveSeed);
+
+        struct Case
+        {
+            std::string_view name;
+            std::vector<std::string> args;
+            // The `params` of the echoed invocation.
+            std::vector<std::string> echoed;
+        };
+        auto const account = jtx::Account::kMaster.human();
+        auto const pathRequest = std::format(
+            R"({{ "secret" : "{}", "source_account" : "{}" }})", kSensitiveSeed, account);
+        auto const maskedPathRequest =
+            std::format(R"({{"secret":"{}","source_account":"{}"}})", masked, account);
+        auto const numberSecretRequest =
+            std::format(R"({{ "secret" : 5, "source_account" : "{}" }})", account);
+        std::vector<Case> const cases{
+            {
+                .name = "an argument that is a secret of the built request",
+                .args = {"sign", kSensitiveSeed, kAccountSetText},
+                .echoed = {masked, kAccountSetText},
+            },
+            {
+                .name = "JSON text with a secret field",
+                .args = {"json", "sign", withSecretField},
+                .echoed = {"sign", std::format(R"({{"secret":"{}","tx_json":{{}}}})", masked)},
+            },
+            {
+                .name = "JSON text of a path request with a secret field",
+                .args = {"ripple_path_find", pathRequest},
+                .echoed = {maskedPathRequest},
+            },
+            // The ledger argument has the text of the secret, and it is not masked.
+            {
+                .name = "a secret field that is a number",
+                .args = {"ripple_path_find", numberSecretRequest, "5"},
+                .echoed = {maskedPathRequest, "5"},
+            },
+            // The parser of the client refuses the next two, so the client builds no request.
+            {
+                .name = "a secret by position in a refused command line",
+                .args = {"sign", kSensitiveSeed, "not JSON"},
+                .echoed = {masked, masked},
+            },
+            {
+                .name = "JSON text in a refused command line",
+                .args = {"json", "sign", std::format(R"([ {{ "seed" : "{}" }} ])", kSensitiveSeed)},
+                .echoed = {masked, masked},
+            },
+        };
+
+        for (auto const& c : cases)
+        {
+            std::string logs;
+            auto const output = rpcAgainstStandIn(kError, c.args, beast::Severity::Trace, logs);
+            auto const what = std::format("{}: {}", c.name, to_string(output));
+            BEAST_EXPECTS(output.isMember(jss::error), what);
+
+            auto const& params = output["rpc"][jss::params];
+            if (!BEAST_EXPECTS(params.isArray() && params.size() == c.echoed.size(), what))
+                continue;
+            for (auto i = 0u; i < params.size(); ++i)
+                BEAST_EXPECTS(params[i] == c.echoed[i], what);
+            BEAST_EXPECTS(!to_string(output).contains(kSensitiveSeed), what);
+
+            // The client logs the request, or the error of its parser, in the line `RPC Request:`
+            // at trace. The parser of the command writes no `RPC json:` line.
+            BEAST_EXPECTS(logs.contains("RPC Request: "), what);
+            BEAST_EXPECTS(!logs.contains("RPC json: "), what);
+            BEAST_EXPECTS(!logs.contains(kSensitiveSeed), what);
+        }
+    }
+
+    void
+    testAnEchoedRequestOfAReplyIsMasked()
+    {
+        testcase("The command line client masks a secret in a request that a reply echoes");
+
+        // The stand-in does not mask, so the request that its error echoes has the secret.
+        auto const error = std::format(
+            R"({{"error":"badSecret","error_code":41,"request":)"
+            R"({{"command":"sign","secret":"{}","tx_json":{{}}}},"status":"error"}})",
+            kSensitiveSeed);
+        auto const generated =
+            std::format(R"({{"master_seed":"{}","status":"success"}})", kSecondSeed);
+
+        auto sign = json2Request("sign", 1);
+        sign[jss::params][jss::secret] = kSensitiveSeed;
+        sign[jss::params][jss::tx_json] = json::Value{json::ValueType::Object};
+        auto const batch =
+            std::format("[{},{}]", to_string(sign), to_string(json2Request("wallet_propose", 2)));
+
+        struct Case
+        {
+            std::string_view name;
+            std::string body;
+            std::vector<std::string> args;
+            // The reply echoes a request with the secret.
+            bool echoes;
+            // The reply has a generated key.
+            bool generates;
+        };
+        std::vector<Case> const cases{
+            {
+                .name = "a lone error reply",
+                .body = std::format(R"({{"result":{}}})", error),
+                .args = {"sign", kSensitiveSeed, kAccountSetText},
+                .echoes = true,
+                .generates = false,
+            },
+            {
+                .name = "a batch reply",
+                .body = std::format(
+                    R"([{{"error":{},"id":1}},{{"id":2,"result":{}}}])", error, generated),
+                .args = {"json2", batch},
+                .echoes = true,
+                .generates = true,
+            },
+            {
+                .name = "a lone reply with a generated key",
+                .body = std::format(R"({{"result":{}}})", generated),
+                .args = {"wallet_propose"},
+                .echoes = false,
+                .generates = true,
+            },
+        };
+
+        auto const maskedSecret = std::format(R"("secret" : "{}")", json::kSecretMask);
+        for (auto const& c : cases)
+        {
+            std::string logs;
+            auto const output = rpcAgainstStandIn(c.body, c.args, beast::Severity::Debug, logs);
+
+            // The text that `fromCommandLine` prints for the output.
+            auto const printed = json::pretty(output, json::SecretPolicy::RevealReply);
+            auto const what = std::format("{}: {}", c.name, printed);
+            BEAST_EXPECTS(!printed.contains(kSensitiveSeed), what);
+            BEAST_EXPECTS(printed.contains(maskedSecret) == c.echoes, what);
+            BEAST_EXPECTS(printed.contains(kSecondSeed) == c.generates, what);
+        }
+    }
+
     void
     run() override
     {
         forAllApiVersions([this](unsigned apiVersion) { testRPCCall(apiVersion); });
         testCommandLineTableMatchesHandlers();
+        testCommandLineCredentialsAreMasked();
+        testThePrintedOutputMasksARequestSecret();
+        testUnparsableReplyIsNotLogged();
+        testHeaderTraceHoldsNoBody();
+        testTheEchoedInvocationIsMasked();
+        testAnEchoedRequestOfAReplyIsMasked();
     }
 };
 
