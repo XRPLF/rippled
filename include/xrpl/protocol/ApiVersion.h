@@ -20,7 +20,10 @@ namespace xrpl {
  * the config the range extends to kApiBetaVersion.
  *
  * A request naming no version is served at kApiVersionIfUnspecified, which is 1
- * because a request wanting any later version states it.
+ * because a request wanting any later version states it. A WebSocket message
+ * names it at its top level. A JSON-RPC request names a version below
+ * kApiMinimumSpecVersion in its parameters, and a version from
+ * kApiMinimumSpecVersion at its top level only.
  */
 
 namespace rpc {
@@ -35,6 +38,12 @@ static constexpr auto kApiVersionIfUnspecified = kApiVersion<1>;
 static constexpr auto kApiCommandLineVersion = kApiVersion<1>;  // TODO Bump to 2 later
 static constexpr auto kApiBetaVersion = kApiVersion<3>;
 static constexpr auto kApiMaximumValidVersion = kApiBetaVersion;
+
+/**
+ * The first API version that a JSON-RPC request names at its top level. It is
+ * not kApiBetaVersion, which is the version that needs [beta_rpc_api].
+ */
+static constexpr auto kApiMinimumSpecVersion = kApiVersion<3>;
 
 static_assert(kApiInvalidVersion < kApiMinimumSupportedVersion);
 static_assert(
@@ -129,6 +138,22 @@ getAPIVersionNumber(json::Value const& jv, bool betaEnabled)
     {
         return rpc::kApiInvalidVersion;
     }
+}
+
+/**
+ * Returns whether an `api_version` member names an integer of
+ * kApiMinimumSpecVersion or above.
+ *
+ * @param named The value of the member, or null for an absent member.
+ * @return True for an integer of kApiMinimumSpecVersion or above. False for
+ *         each other value, also for a string or a real number.
+ * @note The result does not tell whether the server serves that version.
+ */
+[[nodiscard]] inline bool
+namesSpecVersion(json::Value const& named)
+{
+    return (named.isUInt() || (named.isInt() && named.asInt() > 0)) &&
+        named.asUInt() >= kApiMinimumSpecVersion;
 }
 
 }  // namespace rpc
