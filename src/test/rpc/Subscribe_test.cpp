@@ -73,6 +73,7 @@
 #include <optional>
 #include <source_location>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -3175,6 +3176,329 @@ public:
         }
     }
 
+    /**
+     * The members of a message, each with the kind of its value, in the order
+     * of the names.
+     *
+     * @param message A stream message.
+     * @return For example `ledger_index:number type:string`.
+     */
+    static std::string
+    memberKinds(json::Value const& message)
+    {
+        if (!message.isObject())
+            return "not an object";
+
+        auto const kind = [](json::Value const& value) -> std::string_view {
+            if (value.isString())
+                return "string";
+            if (value.isBool())
+                return "bool";
+            if (value.isArray())
+                return "array";
+            if (value.isObject())
+                return "object";
+            if (value.isNull())
+                return "null";
+            return "number";
+        };
+
+        std::string kinds;
+        for (auto const& name : message.getMemberNames())
+        {
+            if (!kinds.empty())
+                kinds += ' ';
+            kinds += std::format("{}:{}", name, kind(message[name]));
+        }
+        return kinds;
+    }
+
+    /**
+     * A predicate that selects a transaction message.
+     *
+     * @param transactionType The `TransactionType` to match.
+     * @param validated The `validated` member to match.
+     * @return The predicate, for `findMsg`.
+     */
+    static std::function<bool(json::Value const&)>
+    ofTransaction(std::string const& transactionType, bool validated)
+    {
+        return [transactionType, validated](json::Value const& jv) {
+            // The transaction is in `transaction` at version 1 and in `tx_json` at version 2.
+            auto const& tx = jv.isMember(jss::tx_json) ? jv[jss::tx_json] : jv[jss::transaction];
+            return jv[jss::type] == "transaction" && jv[jss::validated] == validated &&
+                tx[jss::TransactionType] == transactionType;
+        };
+    }
+
+    void
+    testStreamMessages()
+    {
+        testcase("A stream message has the members of its API version");
+
+        using namespace std::chrono_literals;
+        using namespace jtx;
+
+        // The test publishes one message or more on each stream. The whole member list of a
+        // message, with the kind of each value, is the contract. A member that a publisher adds
+        // or removes fails the test.
+
+        // A validator publishes a validation for each ledger that it closes.
+        Env env{*this, singleThreadIo(envconfig(validator, ""))};
+        // The load manager can change the fee, which publishes a `serverStatus` message.
+        env.app().getLoadManager().stop();
+
+        Account const gw{"gw"};
+        Account const alice{"alice"};
+        MPTTester mpt(env, gw, {.holders = {alice}});
+        mpt.create({.ownerCount = 1, .flags = tfMPTCanTransfer});
+        BEAST_EXPECT(env.syncClose());
+
+        // One connection for each subscription and version, so that each message on a
+        // connection has one publisher.
+        struct Subscriber
+        {
+            std::string name;
+            unsigned version = 0;
+            std::unique_ptr<WSClient> client;
+        };
+        std::vector<Subscriber> subscribers;
+        auto const subscribe = [&](std::string const& name, json::Value const& items) {
+            for (auto const version : {1u, 2u})
+            {
+                auto request = items;
+                request[jss::api_version] = version;
+                auto client = makeWSClient(env.app().config());
+                auto const reply = client->invoke("subscribe", request);
+                BEAST_EXPECTS(
+                    reply[jss::status] == jss::success,
+                    std::format("{} {} {}", name, version, to_string(reply)));
+                subscribers.emplace_back(name, version, std::move(client));
+            }
+        };
+
+        for (auto const* stream : {
+                 "ledger",
+                 "transactions",
+                 "transactions_proposed",
+                 "validations",
+                 "book_changes",
+                 "server",
+                 "manifests",
+                 "peer_status",
+             })
+        {
+            subscribe(stream, streamRequest(stream));
+        }
+        for (auto const& name : {jss::accounts, jss::accounts_proposed})
+        {
+            json::Value request;
+            request[name] = json::ValueType::Array;
+            request[name].append(gw.human());
+            subscribe(name.cStr(), request);
+        }
+        {
+            json::Value request;
+            auto& book = request[jss::books][0u];
+            book[jss::taker_pays][jss::currency] = "USD";
+            book[jss::taker_pays][jss::issuer] = gw.human();
+            book[jss::taker_gets][jss::currency] = "XRP";
+            subscribe("books", request);
+        }
+        {
+            json::Value request;
+            request[jss::mpt_issuances][0u] = to_string(mpt.issuanceID());
+            subscribe("mpt_issuances", request);
+        }
+        {
+            json::Value request;
+            request[jss::account_history_tx_stream][jss::account] = gw.human();
+            subscribe("account_history_tx_stream", request);
+        }
+
+        // Asserts the members of the message that `select` finds, for each version of `name`.
+        auto const expectMembers = [&](std::string const& name,
+                                       std::string const& event,
+                                       std::function<bool(json::Value const&)> const& select,
+                                       std::string const& version1,
+                                       std::string const& version2) {
+            for (auto const& subscriber : subscribers)
+            {
+                if (subscriber.name != name)
+                    continue;
+                // With no message the value is null, which has no members.
+                auto const message = subscriber.client->findMsg(5s, select).value_or(json::Value{});
+                auto const kinds = memberKinds(message);
+                BEAST_EXPECTS(
+                    kinds == (subscriber.version == 1 ? version1 : version2),
+                    std::format("{} {} v{}: {}", name, event, subscriber.version, kinds));
+            }
+        };
+
+        // The members of a transaction message. Version 1 has the transaction in `transaction`,
+        // version 2 has it in `tx_json` with its `hash` beside it.
+        std::string const proposed1 =
+            "engine_result:string engine_result_code:number engine_result_message:string "
+            "ledger_current_index:number status:string transaction:object type:string "
+            "validated:bool";
+        std::string const proposed2 =
+            "engine_result:string engine_result_code:number engine_result_message:string "
+            "hash:string ledger_current_index:number status:string tx_json:object type:string "
+            "validated:bool";
+        std::string const validated1 =
+            "close_time_iso:string ctid:string engine_result:string engine_result_code:number "
+            "engine_result_message:string ledger_hash:string ledger_index:number meta:object "
+            "status:string transaction:object type:string validated:bool";
+        std::string const validated2 =
+            "close_time_iso:string ctid:string engine_result:string engine_result_code:number "
+            "engine_result_message:string hash:string ledger_hash:string ledger_index:number "
+            "meta:object status:string tx_json:object type:string validated:bool";
+
+        // The history job sends the transactions of the account before the subscription. The
+        // oldest one has `account_history_tx_first`.
+        std::string const backfill =
+            "account_history_boundary:bool account_history_tx_first:bool "
+            "account_history_tx_index:number ";
+        expectMembers(
+            "account_history_tx_stream",
+            "backfill",
+            [](json::Value const& jv) { return jv.isMember(jss::account_history_tx_first); },
+            std::format("{}{}", backfill, validated1),
+            std::format("{}{}", backfill, validated2));
+
+        auto& feeTrack = env.app().getFeeTrack();
+        for (int i = 0; i < 5; ++i)
+            feeTrack.raiseLocalFee();
+        auto& ops = env.app().getOPs();
+        ops.reportFeeChange();
+        std::string const server =
+            "base_fee:number load_base:number load_factor:number "
+            "load_factor_fee_escalation:number load_factor_fee_queue:number "
+            "load_factor_fee_reference:number load_factor_server:number server_status:string "
+            "type:string";
+        expectMembers("server", "fee change", ofType("serverStatus"), server, server);
+
+        auto const manifest = makeManifest();
+        if (!manifest)
+        {
+            fail("The manifest does not deserialize.");
+            return;
+        }
+        ops.pubManifest(*manifest);
+        std::string const manifestMembers =
+            "manifest:string master_key:string master_signature:string seq:number "
+            "signature:string signing_key:string type:string";
+        expectMembers(
+            "manifests", "manifest", ofType("manifestReceived"), manifestMembers, manifestMembers);
+
+        ops.pubPeerStatus(peerStatus("CLOSING_LEDGER"));
+        std::string const peerStatusMembers = "action:string type:string";
+        expectMembers(
+            "peer_status",
+            "status",
+            ofType("peerStatusChange"),
+            peerStatusMembers,
+            peerStatusMembers);
+
+        // One transaction that each transaction stream publishes: an offer of the account.
+        env(offer(gw, XRP(10), gw["USD"](10)));
+        auto const proposed = ofTransaction("OfferCreate", false);
+        expectMembers("transactions_proposed", "proposed", proposed, proposed1, proposed2);
+        expectMembers("accounts_proposed", "proposed", proposed, proposed1, proposed2);
+
+        BEAST_EXPECT(env.syncClose());
+        auto const validated = ofTransaction("OfferCreate", true);
+        std::string const ledger =
+            "bytecode_size_limit:number fee_base:number gas_limit:number gas_price:number "
+            "ledger_hash:string ledger_index:number ledger_time:number network_id:number "
+            "reserve_base:number reserve_inc:number txn_count:number type:string "
+            "validated_ledgers:string";
+        expectMembers("ledger", "close", ofType("ledgerClosed"), ledger, ledger);
+        std::string const bookChanges =
+            "changes:array ledger_hash:string ledger_index:number ledger_time:number "
+            "type:string validated:bool";
+        expectMembers("book_changes", "close", ofType("bookChanges"), bookChanges, bookChanges);
+        // Version 1 has the `ledger_index` of a validation as a string.
+        auto const validation = [](std::string_view ledgerIndex) {
+            return std::format(
+                "cookie:string data:string flags:number full:bool ledger_hash:string "
+                "ledger_index:{} load_fee:number network_id:number signature:string "
+                "signing_time:number type:string validated_hash:string "
+                "validation_public_key:string",
+                ledgerIndex);
+        };
+        expectMembers(
+            "validations",
+            "close",
+            ofType("validationReceived"),
+            validation("string"),
+            validation("number"));
+        expectMembers("transactions", "validated", validated, validated1, validated2);
+        expectMembers("transactions_proposed", "validated", validated, validated1, validated2);
+        expectMembers("accounts", "validated", validated, validated1, validated2);
+        expectMembers("books", "validated", validated, validated1, validated2);
+        std::string const history =
+            "account_history_boundary:bool account_history_tx_index:number ";
+        expectMembers(
+            "account_history_tx_stream",
+            "validated",
+            validated,
+            std::format("{}{}", history, validated1),
+            std::format("{}{}", history, validated2));
+
+        mpt.authorize({.account = alice});
+        BEAST_EXPECT(env.syncClose());
+        expectMembers(
+            "mpt_issuances",
+            "validated",
+            ofTransaction("MPTokenAuthorize", true),
+            validated1,
+            validated2);
+    }
+
+    void
+    testConsensusPhaseMessages()
+    {
+        testcase("The consensus stream publishes each change of the phase");
+
+        using namespace std::chrono_literals;
+        using namespace jtx;
+
+        // With a quorum of no peers, the heartbeat of the server runs the consensus round.
+        Env env{*this, singleThreadIo(envconfig([](std::unique_ptr<Config> cfg) {
+                    cfg->networkQuorum = 0;
+                    return cfg;
+                }))};
+
+        auto const versions = {1u, 2u};
+        std::vector<std::pair<unsigned, std::unique_ptr<WSClient>>> clients;
+        clients.reserve(versions.size());
+        for (auto const version : versions)
+        {
+            auto client = makeWSClient(env.app().config());
+            auto const reply = client->invoke("subscribe", streamRequest("consensus", version));
+            BEAST_EXPECTS(
+                reply[jss::status] == jss::success,
+                std::format("version {}: {}", version, to_string(reply)));
+            clients.emplace_back(version, std::move(client));
+        }
+
+        // A ledger whose parent closed more than ten minutes ago closes at the next heartbeat,
+        // and the phase changes from open to establish. The heartbeat runs each second.
+        env.timeKeeper().set(env.now() + 11min);
+        env.app().getOPs().setStateTimer();
+
+        for (auto const& [version, client] : clients)
+        {
+            // With no message the value is null, which has no members.
+            auto const message =
+                client->findMsg(10s, ofType("consensusPhase")).value_or(json::Value{});
+            auto const label = std::format("version {}: {}", version, to_string(message));
+            BEAST_EXPECTS(memberKinds(message) == "consensus:string type:string", label);
+            BEAST_EXPECTS(memberOf(message, jss::consensus) == "establish", label);
+        }
+    }
+
     void
     run() override
     {
@@ -3218,6 +3542,8 @@ public:
         testProposedStreamsFollowTheConnectionVersion();
         testConsensusNeedsNoAdminRole();
         testManifestAndPeerStatusPublish();
+        testStreamMessages();
+        testConsensusPhaseMessages();
     }
 };
 
