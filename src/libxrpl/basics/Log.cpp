@@ -7,7 +7,6 @@
 #include <boost/algorithm/string/predicate.hpp>
 
 #include <chrono>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -299,37 +298,6 @@ Logs::format(
         output.resize(kMaximumMessageCharacters - 3);
         output += "...";
     }
-
-    // Attempt to prevent sensitive information from appearing in log files by
-    // redacting it with asterisks.
-    auto const scrubber = [&output](char const* token) {
-        auto first = output.find(token);
-
-        // If we have found the specified token, then attempt to isolate the
-        // sensitive data (it's enclosed by double quotes) and mask it off:
-        if (first != std::string::npos)
-        {
-            first = output.find('\"', first + std::strlen(token));
-
-            if (first != std::string::npos)
-            {
-                auto last = output.find('\"', ++first);
-
-                if (last == std::string::npos)
-                    last = output.size();
-
-                output.replace(first, last - first, last - first, '*');
-            }
-        }
-    };
-
-    scrubber("\"seed\"");
-    scrubber("\"seed_hex\"");
-    scrubber("\"secret\"");
-    scrubber("\"master_key\"");
-    scrubber("\"master_seed\"");
-    scrubber("\"master_seed_hex\"");
-    scrubber("\"passphrase\"");
 }
 
 //------------------------------------------------------------------------------
