@@ -181,6 +181,8 @@ class SecretMasking_test : public beast::unit_test::Suite
         invalidVersion[jss::api_version] = "invalid";
         json::Value nonStringRippleRpc = withMethod("ping");
         nonStringRippleRpc[jss::ripplerpc] = 1;
+        json::Value unsupportedRippleRpc = withMethod("ping");
+        unsupportedRippleRpc[jss::ripplerpc] = "10.0";
 
         // Returns the echoed entry of a reply element, by value.
         using Locate = json::Value (*)(json::Value const&);
@@ -227,6 +229,11 @@ class SecretMasking_test : public beast::unit_test::Suite
             {.name = "method is not a string", .env = env, .entry = withMethod(1)},
             {.name = "method is empty", .env = env, .entry = withMethod("")},
             {.name = "ripplerpc is not a string", .env = env, .entry = nonStringRippleRpc},
+            {
+                .name = "ripplerpc is not a supported version",
+                .env = env,
+                .entry = unsupportedRippleRpc,
+            },
         };
 
         // Held for the rest of the loop, so that the balance that it carries is not released.

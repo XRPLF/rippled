@@ -70,6 +70,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <ostream>
 #include <string>
 #include <string_view>
@@ -123,6 +124,7 @@ constexpr std::string_view kLegacyMethodIsMissing = "Null method";
 constexpr std::string_view kLegacyMethodIsNotString = "method is not string";
 constexpr std::string_view kMethodIsEmpty = "method is empty";
 constexpr std::string_view kRipplerpcIsNotString = "ripplerpc is not a string";
+constexpr std::string_view kRipplerpcIsNotSupported = "ripplerpc is not a supported version";
 constexpr std::string_view kParamsAreUnparsable = "params unparsable";
 /** @} */
 
@@ -662,6 +664,91 @@ ServerHandler::processSession(
     }
 }
 
+namespace {
+
+/**
+ * Version of the JSON-RPC reply envelope, which the `ripplerpc` request
+ * parameter selects. No handler reads it.
+ */
+enum class RpcVersion {
+    /**
+     * An error is under `result`, has `error_message` and has the request
+     * with its secrets masked. The HTTP status is 200.
+     */
+    V1,
+    /**
+     * An error is under `error`, has `message` and does not have the request.
+     * The HTTP status is 200.
+     */
+    V2,
+    /**
+     * As V2, but the error code selects the HTTP status.
+     */
+    V3,
+};
+
+/**
+ * The envelope of a request that has no `ripplerpc` member.
+ */
+constexpr RpcVersion kRpcVersionIfUnspecified = RpcVersion::V1;
+
+/**
+ * A reply body and the HTTP status of the reply.
+ */
+struct ShapedReply
+{
+    json::Value body;  ///< The reply object.
+    int status = 200;  ///< The HTTP status of the reply to a lone request.
+};
+
+}  // namespace
+
+/**
+ * Reads a `ripplerpc` value.
+ *
+ * @param value The text of the `ripplerpc` member.
+ * @return The envelope version, or nullopt for a text that is not exactly
+ *         `1.0`, `2.0` or `3.0`.
+ */
+[[nodiscard]] static constexpr std::optional<RpcVersion>
+rpcVersion(std::string_view value) noexcept
+{
+    if (value == rpc::kRippleRpcVersion1)
+        return RpcVersion::V1;
+    if (value == rpc::kRippleRpcVersion2)
+        return RpcVersion::V2;
+    if (value == rpc::kRippleRpcVersion3)
+        return RpcVersion::V3;
+    return std::nullopt;
+}
+
+/**
+ * Selects the reply envelope of a request.
+ *
+ * @param params The object that the handler reads.
+ * @return The envelope, or the rejection for a `ripplerpc` that is not a
+ *         string or that the server does not support.
+ */
+static std::expected<RpcVersion, Rejection>
+selectEnvelope(json::Value const& params)
+{
+    if (!params.isMember(jss::ripplerpc))
+        return kRpcVersionIfUnspecified;
+
+    // A `ripplerpc` that is not a string reports the method-not-found code, which clients match
+    // on. A string that is not supported is a bad parameter.
+    auto const& ripplerpc = params[jss::ripplerpc];
+    if (!ripplerpc.isString())
+    {
+        return std::unexpected(
+            Rejection{.code = rpc::kJsonRpcMethodNotFound, .reason = kRipplerpcIsNotString});
+    }
+    if (auto const version = rpcVersion(ripplerpc.asString()))
+        return *version;
+    return std::unexpected(
+        Rejection{.code = rpc::kJsonRpcInvalidParams, .reason = kRipplerpcIsNotSupported});
+}
+
 /**
  * The HTTP status the `ripplerpc: "3.0"` envelope reports for @p code.
  *
@@ -686,6 +773,73 @@ legacyHttpStatus(ErrorCodeI code)
     }
 }
 
+/**
+ * Shapes the result of a handler into the reply envelope of @p version.
+ *
+ * @param version The envelope of the reply.
+ * @param result The result of the handler.
+ * @param request The parameters of the request. An error in the V1 envelope
+ *        has a copy of them. The `jsonrpc`, `ripplerpc` and `id` members of
+ *        the reply come from them. Each secret field of the copy, of
+ *        `jsonrpc` and of `id` is masked.
+ * @param journal Where an error is logged.
+ * @return The reply and its HTTP status. Only RpcVersion::V3 takes the
+ *         status from the error code. The other versions give 200.
+ */
+[[nodiscard]] static ShapedReply
+shapeReply(
+    RpcVersion version,
+    json::Value result,
+    json::Value const& request,
+    beast::Journal journal)
+{
+    ShapedReply shaped{.body = json::Value{json::ValueType::Object}};
+
+    if (!result.isMember(jss::error))
+    {
+        result[jss::status] = jss::success;
+        shaped.body[jss::result] = std::move(result);
+    }
+    else
+    {
+        // A const reference, because the non-const `operator[]` inserts a member.
+        json::Value const& reported = result;
+
+        JLOG(journal.debug()) << "rpcError: " << reported[jss::error] << ": "
+                              << reported[jss::error_message];
+
+        if (version == RpcVersion::V3 && reported[jss::error_code].isInt())
+        {
+            shaped.status =
+                legacyHttpStatus(static_cast<ErrorCodeI>(reported[jss::error_code].asInt()));
+        }
+
+        result[jss::status] = jss::error;
+
+        if (version == RpcVersion::V1)
+        {
+            result[jss::request] = rpc::maskSecrets(request);
+            shaped.body[jss::result] = std::move(result);
+        }
+        else
+        {
+            result[jss::code] = result[jss::error_code];
+            result[jss::message] = result[jss::error_message];
+            result.removeMember(jss::error_message);
+            shaped.body[jss::error] = std::move(result);
+        }
+    }
+
+    if (request.isMember(jss::jsonrpc))
+        shaped.body[jss::jsonrpc] = rpc::maskSecrets(request[jss::jsonrpc]);
+    if (request.isMember(jss::ripplerpc))
+        shaped.body[jss::ripplerpc] = request[jss::ripplerpc];
+    if (request.isMember(jss::id))
+        shaped.body[jss::id] = rpc::maskSecrets(request[jss::id]);
+
+    return shaped;
+}
+
 namespace {
 
 /**
@@ -698,7 +852,7 @@ struct ScreenedRequest
     resource::Consumer usage;       ///< The resource entry that pays for the request.
     std::string method;             ///< The name of the command.
     json::Value params;             ///< The object that the handler reads.
-    std::string ripplerpc;          ///< The text that selects the reply envelope.
+    RpcVersion envelope;            ///< The envelope of the reply.
     std::string_view user;          ///< The `X-User` header that the handler receives.
     std::string_view forwardedFor;  ///< The `X-Forwarded-For` header that the handler receives.
 };
@@ -820,7 +974,7 @@ RequestScreener::screen(json::Value const& request, bool batch)
             requestInboundEndpoint(resourceManager_, remoteAddress_, role, user_, forwardedFor_),
         .method = std::move(name),
         .params = {},
-        .ripplerpc = std::string{rpc::kRippleRpcVersion1},
+        .envelope = kRpcVersionIfUnspecified,
         .user = {},
         .forwardedFor = {},
     };
@@ -878,14 +1032,10 @@ RequestScreener::screen(json::Value const& request, bool batch)
         }
     }
 
-    if (screened.params.isMember(jss::ripplerpc))
-    {
-        // Clients match on the method-not-found code for this condition.
-        json::Value const& ripplerpc = screened.params[jss::ripplerpc];
-        if (!ripplerpc.isString())
-            return refuse({.code = rpc::kJsonRpcMethodNotFound, .reason = kRipplerpcIsNotString});
-        screened.ripplerpc = ripplerpc.asString();
-    }
+    auto const envelope = selectEnvelope(screened.params);
+    if (!envelope)
+        return refuse(envelope.error());
+    screened.envelope = *envelope;
 
     // The header values are cleared for the rest of the body when a request is not positively
     // identified from a secure gateway.
@@ -953,6 +1103,8 @@ ServerHandler::processRequest(
         forwardedFor,
     };
     json::Value reply(batch ? json::ValueType::Array : json::ValueType::Object);
+    // A batch has the HTTP status 200. Only a lone request selects the status.
+    int httpStatus = 200;
     auto const start(std::chrono::high_resolution_clock::now());
     for (unsigned i = 0; i < size; ++i)
     {
@@ -1023,57 +1175,15 @@ ServerHandler::processRequest(
         if (screened->usage.warn())
             result[jss::warning] = jss::load;
 
-        json::Value r(json::ValueType::Object);
-        if (screened->ripplerpc >= rpc::kRippleRpcVersion2)
-        {
-            if (result.isMember(jss::error))
-            {
-                result[jss::status] = jss::error;
-                result["code"] = result[jss::error_code];
-                result["message"] = result[jss::error_message];
-                result.removeMember(jss::error_message);
-                JLOG(journal_.debug())
-                    << "rpcError: " << result[jss::error] << ": " << result[jss::error_message];
-                r[jss::error] = std::move(result);
-            }
-            else
-            {
-                result[jss::status] = jss::success;
-                r[jss::result] = std::move(result);
-            }
-        }
-        else
-        {
-            // Always report "status".  On an error report the request as
-            // received.
-            if (result.isMember(jss::error))
-            {
-                result[jss::status] = jss::error;
-                result[jss::request] = rpc::maskSecrets(params);
-
-                JLOG(journal_.debug())
-                    << "rpcError: " << result[jss::error] << ": " << result[jss::error_message];
-            }
-            else
-            {
-                result[jss::status] = jss::success;
-            }
-            r[jss::result] = std::move(result);
-        }
-
-        if (params.isMember(jss::jsonrpc))
-            r[jss::jsonrpc] = rpc::maskSecrets(params[jss::jsonrpc]);
-        if (params.isMember(jss::ripplerpc))
-            r[jss::ripplerpc] = params[jss::ripplerpc];
-        if (params.isMember(jss::id))
-            r[jss::id] = rpc::maskSecrets(params[jss::id]);
+        auto shaped = shapeReply(screened->envelope, std::move(result), params, journal_);
         if (batch)
         {
-            reply.append(std::move(r));
+            reply.append(std::move(shaped.body));
         }
         else
         {
-            reply = std::move(r);
+            reply = std::move(shaped.body);
+            httpStatus = shaped.status;
         }
 
         if (reply.isMember(jss::result) && reply[jss::result].isMember(jss::result))
@@ -1086,25 +1196,6 @@ ServerHandler::processRequest(
             }
         }
     }
-
-    // If we're returning an error_code, use that to determine the HTTP status.
-    int const httpStatus = [&reply] {
-        // This feature is enabled with ripplerpc version 3.0 and above.
-        // Before ripplerpc version 3.0 always return 200.
-        if (reply.isMember(jss::ripplerpc) && reply[jss::ripplerpc].isString() &&
-            reply[jss::ripplerpc].asString() >= rpc::kRippleRpcVersion3)
-        {
-            // If there's an error_code, use that to determine the HTTP Status.
-            if (reply.isMember(jss::error) && reply[jss::error].isMember(jss::error_code) &&
-                reply[jss::error][jss::error_code].isInt())
-            {
-                int const errCode = reply[jss::error][jss::error_code].asInt();
-                return legacyHttpStatus(static_cast<ErrorCodeI>(errCode));
-            }
-        }
-        // Return OK.
-        return 200;
-    }();
 
     JLOG(journal_.debug()) << "Reply: " << rpc::maskSecrets(reply);
 

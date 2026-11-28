@@ -30,6 +30,7 @@ Version 3.6.0 is not yet released.
 
 - A WebSocket frame that does not parse, exceeds the request size limit or is not a JSON object is answered `{"type": "error", "error": "jsonInvalid", "size": <bytes>}`, at every API version. The reply has the size of the frame in `size`, where it had the text of the frame in `value`. The server does not send back the text of a frame that it did not accept. Such a frame can be larger than the request size limit, and a secret in text that does not parse cannot be masked. ([#8778](https://github.com/XRPLF/rippled/pull/8778))
 - A JSON string that holds a NUL character, written as `\u0000` or as a raw byte, does not parse. The message of the parser is `Null character in string`. This applies to every reader of JSON, at every API version. A request on the HTTP or the WebSocket transport gets the reply to a body that does not parse. The same rule applies to the `[rpc_startup]` and `[validator_token]` configuration sections, a validator list, the reply of a validator list site, the body of a peer redirect and a ledger file that the server loads at startup, and to the JSON arguments and the server reply that the command line client reads. ([#8782](https://github.com/XRPLF/rippled/pull/8782))
+- The `ripplerpc` request field, which selects the shape of the JSON-RPC reply envelope, must be `"1.0"`, `"2.0"` or `"3.0"`. A lone request with a different string gets HTTP 400 and the plain text `ripplerpc is not a supported version`, and is charged as a malformed request. An entry of a `"method": "batch"` request with such a value gets that text with code -32602 in its own reply, and the batch gets HTTP 200. This applies to the JSON-RPC (HTTP) transport at every API version. A WebSocket request is not checked. A client that sends a different value, for example `"2"`, `"2.00"` or `"abc"`, must send one of the three values or omit the field. ([#8494](https://github.com/XRPLF/rippled/pull/8494))
 
 ### Additions in 3.6.0
 
@@ -49,6 +50,7 @@ Version 3.6.0 is not yet released.
   - The client prints the keys that `wallet_propose` and `validation_create` return.
 - `simulate`: a `tx_json` that has a member named `error` is handled as each other `tx_json` with an unknown field, at every API version: the reply is `invalidParams` with the message `Field 'tx_json.error' is unknown.`. ([#8499](https://github.com/XRPLF/rippled/pull/8499))
 - A reply with the HTTP status 402 or 502 has a status line. A request that sends `ripplerpc: "3.0"` gets 402 with `highFee` from `sign` or `submit`, and 502 with `dbDeserialization` from `tx`. ([#8492](https://github.com/XRPLF/rippled/pull/8492))
+- On the JSON-RPC (HTTP) transport, an error reply has an `error_message` member only when the error has a message and the request sends no `ripplerpc` or `ripplerpc: "1.0"`, at every log level. ([#8494](https://github.com/XRPLF/rippled/pull/8494))
 
 ## XRP Ledger server version 3.5.0
 
