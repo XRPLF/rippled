@@ -259,4 +259,13 @@ private:
     std::thread thread_;
 };
 
+/**
+ * Returns the value of an `Authorization` header of the Basic scheme.
+ *
+ * @param login The user and the password, as `user:password`.
+ * @return The value, as StandInHttpServer::Request::authorization has it.
+ */
+[[nodiscard]] std::string
+basicAuthorization(std::string_view login);
+
 }  // namespace xrpl::test
