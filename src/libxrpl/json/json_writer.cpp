@@ -1,10 +1,14 @@
 #include <xrpl/json/json_writer.h>
 
+#include <xrpl/basics/Log.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_value.h>
 
+#include <algorithm>
 #include <charconv>
+#include <cstddef>
 #include <cstring>
 #include <iomanip>
 #include <ios>
@@ -724,6 +728,98 @@ operator<<(std::ostream& sout, Value const& root)
     json::StyledStreamWriter writer;
     writer.write(sout, root);
     return sout;
+}
+
+namespace {
+
+/**
+ * A value that is written as one compact line, cut to
+ * xrpl::Logs::kMaximumMessageCharacters bytes.
+ */
+struct CappedLine
+{
+    Value const& value;
+};
+
+/**
+ * A writer that gives a stream a limited number of bytes and drops the rest.
+ */
+struct CappedWriter
+{
+    std::ostream& os;   ///< The stream that receives the bytes.
+    std::size_t& left;  ///< The number of bytes that the stream still takes.
+
+    /**
+     * Writes the bytes that are within the limit.
+     *
+     * @param data The bytes to write.
+     * @param n The number of bytes.
+     */
+    void
+    operator()(void const* data, std::size_t n) const
+    {
+        auto const take = std::min(n, left);
+        os.write(static_cast<char const*>(data), static_cast<std::streamsize>(take));
+        left -= take;
+    }
+
+    /**
+     * @return True when the limit is reached, so that the walk of the value
+     *         can stop.
+     */
+    [[nodiscard]] bool
+    full() const
+    {
+        return left == 0;
+    }
+};
+
+/**
+ * Writes the line of a CappedLine.
+ *
+ * The writer sends the text to the stream in pieces, so the line of a value
+ * is not built in a second buffer. The walk stops when the line is full. A
+ * string value is escaped as one piece, and the member names of an object
+ * are collected, before the limit applies to them.
+ *
+ * @param os The stream to write to.
+ * @param line The value to write.
+ * @return @p os.
+ */
+std::ostream&
+operator<<(std::ostream& os, CappedLine const& line)
+{
+    auto left = xrpl::Logs::kMaximumMessageCharacters;
+    detail::writeValue(CappedWriter{.os = os, .left = left}, line.value);
+    return os;
+}
+
+}  // namespace
+
+beast::Journal::ScopedStream
+operator<<(beast::Journal::Stream const& stream, Value const& value)
+{
+    if (!stream.active())
+        return {stream.sink(), stream.level()};
+    return {stream, CappedLine{value}};
+}
+
+beast::Journal::ScopedStream const&
+operator<<(beast::Journal::ScopedStream const& stream, Value const& value)
+{
+    return stream << CappedLine{value};
+}
+
+beast::Journal::ScopedStream
+operator<<(beast::Journal::Stream const& stream, Compact const& value)
+{
+    return stream << value.value();
+}
+
+beast::Journal::ScopedStream const&
+operator<<(beast::Journal::ScopedStream const& stream, Compact const& value)
+{
+    return stream << value.value();
 }
 
 }  // namespace json
