@@ -16,6 +16,16 @@
 #include <system_error>
 
 namespace json {
+
+namespace {
+
+/**
+ * The message of the reader for a string that holds a NUL character.
+ */
+constexpr char const* kNulInString = "Null character in string";
+
+}  // namespace
+
 // Implementation of class Reader
 // ////////////////////////////////
 
@@ -703,6 +713,10 @@ Reader::decodeString(Token& token, std::string& decoded)
                     if (!decodeUnicodeCodePoint(token, current, end, unicode))
                         return false;
 
+                    // A NUL is refused as an escape and as a raw byte.
+                    if (unicode == 0)
+                        return addError(kNulInString, token, current);
+
                     decoded += codePointToUTF8(unicode);
                 }
                 break;
@@ -710,6 +724,10 @@ Reader::decodeString(Token& token, std::string& decoded)
                 default:
                     return addError("Bad escape sequence in string", token, current);
             }
+        }
+        else if (c == '\0')
+        {
+            return addError(kNulInString, token, current);
         }
         else
         {

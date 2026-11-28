@@ -278,6 +278,33 @@ expectLegacyEntryError(
 }
 
 /**
+ * Sends @p text on an open WebSocket connection and returns the reply.
+ *
+ * @param suite The suite that records the check.
+ * @param ws The connection.
+ * @param text The frame to send, as it is. It need not be JSON.
+ * @param location The caller, which a failed check reports.
+ * @return The reply, or null when there is none or it is not JSON, which
+ *         is reported as a failure.
+ */
+inline json::Value
+exchangeWS(
+    beast::unit_test::Suite& suite,
+    RawWebSocket& ws,
+    std::string_view text,
+    std::source_location const location = std::source_location::current())
+{
+    auto const received = ws.exchange(text);
+    json::Value reply;
+    suite.expect(
+        received && json::Reader{}.parse(*received, reply),
+        "The WebSocket request has no reply, or the reply is not JSON",
+        location.file_name(),
+        static_cast<int>(location.line()));
+    return reply;
+}
+
+/**
  * Sends @p frame on a new WebSocket connection and returns the reply.
  *
  * @param suite The suite that records the check.
@@ -294,14 +321,8 @@ exchangeWS(
     json::Value const& frame,
     std::source_location const location = std::source_location::current())
 {
-    auto const text = RawWebSocket{env}.exchange(to_string(frame));
-    json::Value reply;
-    suite.expect(
-        text && json::Reader{}.parse(*text, reply),
-        "The WebSocket request has no reply, or the reply is not JSON",
-        location.file_name(),
-        static_cast<int>(location.line()));
-    return reply;
+    RawWebSocket ws{env};
+    return exchangeWS(suite, ws, to_string(frame), location);
 }
 
 }  // namespace xrpl::test
