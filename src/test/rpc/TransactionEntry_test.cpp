@@ -241,7 +241,7 @@ class TransactionEntry_test : public beast::unit_test::Suite
                 auto versioned = params;
                 versioned[jss::api_version] = apiVersion;
                 auto const reply = env.client().invoke("transaction_entry", versioned);
-                auto const& result = test::memberOf(reply, jss::result);
+                auto const result = test::rpcPayload(reply);
                 auto const label = std::format("{} at version {}", token, apiVersion);
                 if (apiVersion < 3u)
                 {
