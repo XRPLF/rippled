@@ -5,6 +5,7 @@
 #include <test/jtx/ThrowingLogs.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/envconfig.h>
+#include <test/jtx/pay.h>
 
 #include <xrpld/core/Config.h>
 
@@ -79,6 +80,12 @@ class ErrorReplies_test : public beast::unit_test::Suite
         singleSigned[jss::tx_json] = accountSet();
         singleSigned[jss::tx_json][jss::TxnSignature] = "DEADBEEF";
 
+        // A fee limit of zero is below each fee, so `sign` reports `highFee`.
+        json::Value highFee(json::ValueType::Object);
+        highFee[jss::secret] = secret;
+        highFee[jss::fee_mult_max] = 0;
+        highFee[jss::tx_json] = pay(alice, env.master, XRP(1));
+
         // The status of the reply is a literal, so that a wrong envelope fails. The error table
         // names another status for each of the first four codes.
         struct Case
@@ -121,6 +128,12 @@ class ErrorReplies_test : public beast::unit_test::Suite
                      .params = json::Value(json::ValueType::Object),
                      .code = RpcUnknownCommand,
                      .replyStatus = 405,
+                 },
+                 Case{
+                     .method = "sign",
+                     .params = highFee,
+                     .code = RpcHighFee,
+                     .replyStatus = 402,
                  },
              })
         {
