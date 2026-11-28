@@ -797,7 +797,7 @@ PeerImp::PeerImp(
     , lastPingTime_(ClockType::now())
     , creationTime_(ClockType::now())
     , squelch_(app_.getJournal("Squelch"))
-    , usage_(usage)
+    , usage_(std::move(usage))
     , fee_{.fee = resource::kFeeTrivialPeer}
     , slot_(std::move(slot))
     , response_(std::move(response))

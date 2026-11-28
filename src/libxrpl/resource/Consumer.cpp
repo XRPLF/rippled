@@ -11,6 +11,7 @@
 
 #include <ostream>
 #include <string>
+#include <utility>
 
 namespace xrpl::resource {
 
@@ -53,6 +54,26 @@ Consumer::operator=(Consumer const& other)
     // add new ref
     if ((logic_ != nullptr) && (entry_ != nullptr))
         logic_->acquire(*entry_);
+
+    return *this;
+}
+
+Consumer::Consumer(Consumer&& other) noexcept
+    : logic_(std::exchange(other.logic_, nullptr)), entry_(std::exchange(other.entry_, nullptr))
+{
+}
+
+Consumer&
+Consumer::operator=(Consumer&& other) noexcept
+{
+    if (this == &other)
+        return *this;
+
+    if ((logic_ != nullptr) && (entry_ != nullptr))
+        logic_->release(*entry_);
+
+    logic_ = std::exchange(other.logic_, nullptr);
+    entry_ = std::exchange(other.entry_, nullptr);
 
     return *this;
 }
