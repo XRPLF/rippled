@@ -27,6 +27,7 @@
 #include <boost/beast/http/string_body.hpp>
 #include <boost/beast/http/verb.hpp>
 #include <boost/beast/http/write.hpp>
+#include <boost/beast/websocket/error.hpp>
 #include <boost/beast/websocket/stream.hpp>
 #include <boost/system/detail/error_code.hpp>
 #include <boost/system/system_error.hpp>
@@ -276,6 +277,7 @@ class RawWebSocket
 {
     boost::asio::io_context ioc_;
     boost::beast::websocket::stream<boost::asio::ip::tcp::socket> stream_{ioc_};
+    bool closed_ = false;  ///< A read ended because the server closed the connection.
 
     /**
      * Runs one asynchronous operation of the stream to its end, for at most
@@ -324,7 +326,8 @@ public:
      * @param frame The text to send, as it is.
      * @return The text of the frame that the server sent, or nullopt when the
      *         server closed the connection, a step reached the time limit or
-     *         a step failed with another error.
+     *         a step failed with another error. closed() is true only for the
+     *         first.
      */
     [[nodiscard]] std::optional<std::string>
     exchange(std::string_view frame)
@@ -338,13 +341,24 @@ public:
         }
 
         boost::beast::flat_buffer buffer;
-        if (await([&](auto&& handler) {
+        if (auto const ec = await([&](auto&& handler) {
                 stream_.async_read(buffer, std::forward<decltype(handler)>(handler));
             }))
         {
+            closed_ = ec == boost::beast::websocket::error::closed;
             return std::nullopt;
         }
         return boost::beast::buffers_to_string(buffer.data());
+    }
+
+    /**
+     * @return Whether a read of exchange() ended because the server closed the
+     *         connection. A read that reached the time limit does not count.
+     */
+    [[nodiscard]] bool
+    closed() const
+    {
+        return closed_;
     }
 };
 

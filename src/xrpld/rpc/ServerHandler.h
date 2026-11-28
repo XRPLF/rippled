@@ -177,7 +177,9 @@ public:
      *
      * A frame that exceeds the request size limit, does not parse or is not
      * an object is answered here with `jsonInvalid` and the `size` of the
-     * frame. Each other frame is posted to the job queue and answered from
+     * frame. Such a frame is charged the fee of a malformed request, and a
+     * connection at or above the drop threshold is closed and gets no reply.
+     * Each other frame is posted to the job queue and answered from
      * processSession.
      *
      * @param session The WebSocket session the frame arrived on.
