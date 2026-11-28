@@ -350,7 +350,7 @@ public:
         env.setRetries(0);
         auto const result = env.rpc("ledger_request", "1")[jss::result];
         // The current HTTP/S ServerHandler returns an HTTP 403 error code here
-        // rather than a noPermission JSON error.  The JSONRPCClient just eats
+        // rather than a noPermission JSON error.  The JsonRpcClient just eats
         // that error and returns an null result.
         BEAST_EXPECT(result.type() == json::ValueType::Null);
     }

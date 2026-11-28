@@ -25,7 +25,7 @@ race:src/test/app/Offer_test.cpp
 race:src/test/app/ValidatorSite_test.cpp
 race:src/test/consensus/NegativeUNL_test.cpp
 race:src/test/jtx/impl/Env.cpp
-race:src/test/jtx/impl/JSONRPCClient.cpp
+race:src/test/jtx/impl/JsonRpcClient.cpp
 race:src/test/jtx/impl/pay.cpp
 race:src/test/jtx/impl/token.cpp
 race:src/test/rpc/Book_test.cpp

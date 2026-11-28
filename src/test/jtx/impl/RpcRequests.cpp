@@ -1,0 +1,134 @@
+#include <test/jtx/RpcRequests.h>
+
+#include <test/jtx/CaptureLogs.h>
+#include <test/jtx/Env.h>
+#include <test/jtx/RawTransport.h>
+#include <test/jtx/envconfig.h>
+
+#include <xrpld/app/main/Application.h>
+#include <xrpld/core/Config.h>
+
+#include <xrpl/beast/net/IPEndpoint.h>
+#include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/beast/utility/Journal.h>
+#include <xrpl/json/json_reader.h>
+#include <xrpl/json/json_value.h>
+#include <xrpl/json/to_string.h>
+#include <xrpl/protocol/jss.h>
+#include <xrpl/resource/Charge.h>
+#include <xrpl/resource/Consumer.h>
+#include <xrpl/resource/ResourceManager.h>
+#include <xrpl/resource/detail/Tuning.h>
+
+#include <boost/beast/http/fields.hpp>
+
+#include <cstddef>
+#include <format>
+#include <memory>
+#include <source_location>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace xrpl::test {
+
+jtx::Env
+capturingEnv(
+    beast::unit_test::Suite& suite,
+    std::string& logs,
+    beast::Severity threshold,
+    std::unique_ptr<Config> config)
+{
+    return jtx::Env{suite, std::move(config), std::make_unique<CaptureLogs>(&logs), threshold};
+}
+
+resource::Consumer
+chargeEndpoint(jtx::Env& env, int balance)
+{
+    auto usage = env.app().getResourceManager().newInboundEndpoint(
+        beast::ip::Endpoint::fromString(getEnvLocalhostAddr()));
+    usage.charge(resource::Charge{balance * resource::kDecayWindowSeconds, "test load"});
+    return usage;
+}
+
+resource::Consumer
+overloadEndpoint(jtx::Env& env)
+{
+    return chargeEndpoint(env, 2 * resource::kDropThreshold);
+}
+
+HttpReply
+postText(jtx::Env& env, std::string const& body, boost::beast::http::fields const& fields)
+{
+    auto raw = rawPost(env, body, fields);
+    HttpReply reply{.status = raw.status, .body = std::move(raw.body), .json = {}};
+    if (!json::Reader{}.parse(reply.body, reply.json))
+        reply.json = json::Value{};
+    return reply;
+}
+
+HttpReply
+post(jtx::Env& env, json::Value const& request, boost::beast::http::fields const& fields)
+{
+    return postText(env, to_string(request), fields);
+}
+
+json::Value
+makeRequest(std::string_view method, json::Value params)
+{
+    json::Value request;
+    request[jss::method] = std::string{method};
+    request[jss::params] = json::ValueType::Array;
+    request[jss::params].append(std::move(params));
+    return request;
+}
+
+json::Value
+makeBatch(std::vector<json::Value> const& entries)
+{
+    json::Value batch;
+    batch[jss::method] = "batch";
+    batch[jss::params] = json::ValueType::Array;
+    for (auto const& entry : entries)
+        batch[jss::params].append(entry);
+    return batch;
+}
+
+json::Value const&
+expectEntries(
+    beast::unit_test::Suite& suite,
+    HttpReply const& posted,
+    std::size_t size,
+    std::string_view label,
+    std::source_location const location)
+{
+    static json::Value const kNone{json::ValueType::Array};
+
+    auto const served = posted.status == kOk && posted.json.isArray() && posted.json.size() == size;
+    suite.expect(
+        served,
+        std::format("{}: expected status 200 and {} entries, got {}", label, size, posted.body),
+        location.file_name(),
+        static_cast<int>(location.line()));
+    return served ? posted.json : kNone;
+}
+
+json::Value
+exchangeWS(
+    beast::unit_test::Suite& suite,
+    jtx::Env& env,
+    json::Value const& frame,
+    std::source_location const location)
+{
+    auto const text = RawWebSocket{env}.exchange(to_string(frame));
+    json::Value reply;
+    suite.expect(
+        text && json::Reader{}.parse(*text, reply),
+        "The WebSocket request has no reply, or the reply is not JSON",
+        location.file_name(),
+        static_cast<int>(location.line()));
+    return reply;
+}
+
+}  // namespace xrpl::test

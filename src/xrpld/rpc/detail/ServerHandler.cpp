@@ -29,6 +29,7 @@
 #include <xrpl/protocol/BuildInfo.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/RPCErr.h>
+#include <xrpl/protocol/SecretFilter.h>
 #include <xrpl/protocol/SystemParameters.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/resource/Charge.h>
@@ -43,7 +44,7 @@
 #include <xrpl/server/Session.h>
 #include <xrpl/server/SimpleWriter.h>
 #include <xrpl/server/WSSession.h>
-#include <xrpl/server/detail/JSONRPCUtil.h>
+#include <xrpl/server/detail/JsonRpcUtil.h>
 
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/io_context.hpp>
@@ -60,7 +61,10 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstddef>
 #include <exception>
+#include <format>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -101,6 +105,15 @@ statusRequestResponse(HttpRequestType const& request, boost::beast::http::status
     handoff.response = std::make_shared<SimpleWriter>(msg);
     return handoff;
 }
+
+namespace {
+
+/**
+ * The reason that a client receives for a request that does not parse.
+ */
+constexpr std::string_view kRequestIsNotParsable = "Unable to parse request";
+
+}  // namespace
 
 // VFALCO TODO Rewrite to use boost::beast::http::fields
 static bool
@@ -304,7 +317,7 @@ ServerHandler::onRequest(Session& session)
     // Make sure RPC is enabled on the port
     if (!session.port().protocol.contains("http") && !session.port().protocol.contains("https"))
     {
-        httpReply(403, "Forbidden", makeOutput(session), app_.getJournal("RPC"));
+        httpTextReply(403, "Forbidden", makeOutput(session), app_.getJournal("RPC"));
         session.close(true);
         return;
     }
@@ -312,7 +325,7 @@ ServerHandler::onRequest(Session& session)
     // Check user/password authorization
     if (!authorized(session.port(), buildMap(session.request())))
     {
-        httpReply(403, "Forbidden", makeOutput(session), app_.getJournal("RPC"));
+        httpTextReply(403, "Forbidden", makeOutput(session), app_.getJournal("RPC"));
         session.close(true);
         return;
     }
@@ -325,7 +338,8 @@ ServerHandler::onRequest(Session& session)
     if (postResult == nullptr)
     {
         // The coroutine was rejected, probably because we're shutting down.
-        httpReply(503, "Service Unavailable", makeOutput(*detachedSession), app_.getJournal("RPC"));
+        httpTextReply(
+            503, "Service Unavailable", makeOutput(*detachedSession), app_.getJournal("RPC"));
         detachedSession->close(true);
         return;
     }
@@ -340,10 +354,12 @@ ServerHandler::onWSMessage(
     auto const size = boost::asio::buffer_size(buffers);
     if (size > rpc::tuning::kMaxRequestSize || !json::Reader{}.parse(jv, buffers) || !jv.isObject())
     {
+        // The reply has only the size of the frame, clamped to json::UInt.
         json::Value jvResult(json::ValueType::Object);
         jvResult[jss::type] = jss::error;
         jvResult[jss::error] = "jsonInvalid";
-        jvResult[jss::value] = buffersToString(buffers);
+        jvResult[jss::size] =
+            json::UInt(std::min<std::size_t>(size, std::numeric_limits<json::UInt>::max()));
         boost::beast::multi_buffer sb;
         json::stream(jvResult, [&sb](auto const p, auto const n) {
             sb.commit(boost::asio::buffer_copy(sb.prepare(n), boost::asio::buffer(p, n)));
@@ -354,7 +370,7 @@ ServerHandler::onWSMessage(
         return;
     }
 
-    JLOG(journal_.trace()) << "Websocket received '" << jv << "'";
+    JLOG(journal_.trace()) << "Websocket received '" << rpc::maskSecrets(jv) << "'";
 
     auto const postResult = jobQueue_.postCoro(
         JtClientWebsocket,
@@ -407,7 +423,7 @@ logDuration(json::Value const& request, T const& duration, beast::Journal& journ
 
     JLOG(level) << "RPC request processing duration = "
                 << std::chrono::duration_cast<std::chrono::microseconds>(duration).count()
-                << " microseconds. request = " << request;
+                << " microseconds. request = " << rpc::maskSecrets(request);
 }
 
 json::Value
@@ -442,15 +458,15 @@ ServerHandler::processSession(
             jr[jss::status] = jss::error;
             jr[jss::error] = apiVersion == rpc::kApiInvalidVersion ? jss::invalid_API_version
                                                                    : jss::missingCommand;
-            jr[jss::request] = jv;
+            jr[jss::request] = rpc::maskSecrets(jv);
             if (jv.isMember(jss::id))
-                jr[jss::id] = jv[jss::id];
+                jr[jss::id] = rpc::maskSecrets(jv[jss::id]);
             if (jv.isMember(jss::jsonrpc))
-                jr[jss::jsonrpc] = jv[jss::jsonrpc];
+                jr[jss::jsonrpc] = rpc::maskSecrets(jv[jss::jsonrpc]);
             if (jv.isMember(jss::ripplerpc))
-                jr[jss::ripplerpc] = jv[jss::ripplerpc];
+                jr[jss::ripplerpc] = rpc::maskSecrets(jv[jss::ripplerpc]);
             if (jv.isMember(jss::api_version))
-                jr[jss::api_version] = jv[jss::api_version];
+                jr[jss::api_version] = rpc::maskSecrets(jv[jss::api_version]);
 
             is->getConsumer().charge(resource::kFeeMalformedRpc);
             return jr;
@@ -498,11 +514,9 @@ ServerHandler::processSession(
     }
     catch (std::exception const& ex)
     {
-        // LCOV_EXCL_START
         jr[jss::result] = rpc::makeError(RpcInternal);
         JLOG(journal_.error()) << "Exception while processing WS: " << ex.what() << "\n"
-                               << "Input JSON: " << json::Compact{json::Value{jv}};
-        // LCOV_EXCL_STOP
+                               << "Input JSON: " << json::Compact{rpc::maskSecrets(jv)};
     }
 
     is->getConsumer().charge(loadType);
@@ -519,21 +533,7 @@ ServerHandler::processSession(
         jr = jr[jss::result];
         jr[jss::status] = jss::error;
 
-        auto rq = jv;
-
-        if (rq.isObject())
-        {
-            if (rq.isMember(jss::passphrase.cStr()))
-                rq[jss::passphrase.cStr()] = "<masked>";
-            if (rq.isMember(jss::secret.cStr()))
-                rq[jss::secret.cStr()] = "<masked>";
-            if (rq.isMember(jss::seed.cStr()))
-                rq[jss::seed.cStr()] = "<masked>";
-            if (rq.isMember(jss::seed_hex.cStr()))
-                rq[jss::seed_hex.cStr()] = "<masked>";
-        }
-
-        jr[jss::request] = rq;
+        jr[jss::request] = rpc::maskSecrets(jv);
     }
     else
     {
@@ -541,13 +541,13 @@ ServerHandler::processSession(
     }
 
     if (jv.isMember(jss::id))
-        jr[jss::id] = jv[jss::id];
+        jr[jss::id] = rpc::maskSecrets(jv[jss::id]);
     if (jv.isMember(jss::jsonrpc))
-        jr[jss::jsonrpc] = jv[jss::jsonrpc];
+        jr[jss::jsonrpc] = rpc::maskSecrets(jv[jss::jsonrpc]);
     if (jv.isMember(jss::ripplerpc))
-        jr[jss::ripplerpc] = jv[jss::ripplerpc];
+        jr[jss::ripplerpc] = rpc::maskSecrets(jv[jss::ripplerpc]);
     if (jv.isMember(jss::api_version))
-        jr[jss::api_version] = jv[jss::api_version];
+        jr[jss::api_version] = rpc::maskSecrets(jv[jss::api_version]);
 
     jr[jss::type] = jss::response;
     return jr;
@@ -617,11 +617,12 @@ ServerHandler::processRequest(
         if ((request.size() > rpc::tuning::kMaxRequestSize) || !reader.parse(request, jsonOrig) ||
             !jsonOrig || !jsonOrig.isObject())
         {
-            httpReply(
+            // The client receives the parser's message. The log line holds only the fixed text.
+            logHttpReply(rpcJ, 400, kRequestIsNotParsable);
+            writeHttpReply(
                 400,
-                "Unable to parse request: " + reader.getFormattedErrorMessages(),
-                output,
-                rpcJ);
+                std::format("{}: {}", kRequestIsNotParsable, reader.getFormattedErrorMessages()),
+                output);
             return;
         }
     }
@@ -633,7 +634,7 @@ ServerHandler::processRequest(
         batch = true;
         if (!jsonOrig.isMember(jss::params) || !jsonOrig[jss::params].isArray())
         {
-            httpReply(400, "Malformed batch request", output, rpcJ);
+            httpTextReply(400, "Malformed batch request", output, rpcJ);
             return;
         }
         size = jsonOrig[jss::params].size();
@@ -648,7 +649,7 @@ ServerHandler::processRequest(
         if (!jsonRPC.isObject())
         {
             json::Value r(json::ValueType::Object);
-            r[jss::request] = jsonRPC;
+            r[jss::request] = rpc::maskSecrets(jsonRPC);
             r[jss::error] = makeJsonError(kMethodNotFound, "Method not found");
             reply.append(r);
             continue;
@@ -672,11 +673,11 @@ ServerHandler::processRequest(
         {
             if (!batch)
             {
-                httpReply(400, jss::invalid_API_version.cStr(), output, rpcJ);
+                httpTextReply(400, jss::invalid_API_version.cStr(), output, rpcJ);
                 return;
             }
             json::Value r(json::ValueType::Object);
-            r[jss::request] = jsonRPC;
+            r[jss::request] = rpc::maskSecrets(jsonRPC);
             r[jss::error] = makeJsonError(kWrongVersion, jss::invalid_API_version.cStr());
             reply.append(r);
             continue;
@@ -715,10 +716,10 @@ ServerHandler::processRequest(
             {
                 if (!batch)
                 {
-                    httpReply(503, "Server is overloaded", output, rpcJ);
+                    httpTextReply(503, "Server is overloaded", output, rpcJ);
                     return;
                 }
-                json::Value r = jsonRPC;
+                json::Value r = rpc::maskSecrets(jsonRPC);
                 r[jss::error] = makeJsonError(kServerOverloaded, "Server is overloaded");
                 reply.append(r);
                 continue;
@@ -730,10 +731,10 @@ ServerHandler::processRequest(
             usage.charge(resource::kFeeMalformedRpc);
             if (!batch)
             {
-                httpReply(403, "Forbidden", output, rpcJ);
+                httpTextReply(403, "Forbidden", output, rpcJ);
                 return;
             }
-            json::Value r = jsonRPC;
+            json::Value r = rpc::maskSecrets(jsonRPC);
             r[jss::error] = makeJsonError(kForbidden, "Forbidden");
             reply.append(r);
             continue;
@@ -744,10 +745,10 @@ ServerHandler::processRequest(
             usage.charge(resource::kFeeMalformedRpc);
             if (!batch)
             {
-                httpReply(400, "Null method", output, rpcJ);
+                httpTextReply(400, "Null method", output, rpcJ);
                 return;
             }
-            json::Value r = jsonRPC;
+            json::Value r = rpc::maskSecrets(jsonRPC);
             r[jss::error] = makeJsonError(kMethodNotFound, "Null method");
             reply.append(r);
             continue;
@@ -759,10 +760,10 @@ ServerHandler::processRequest(
             usage.charge(resource::kFeeMalformedRpc);
             if (!batch)
             {
-                httpReply(400, "method is not string", output, rpcJ);
+                httpTextReply(400, "method is not string", output, rpcJ);
                 return;
             }
-            json::Value r = jsonRPC;
+            json::Value r = rpc::maskSecrets(jsonRPC);
             r[jss::error] = makeJsonError(kMethodNotFound, "method is not string");
             reply.append(r);
             continue;
@@ -774,10 +775,10 @@ ServerHandler::processRequest(
             usage.charge(resource::kFeeMalformedRpc);
             if (!batch)
             {
-                httpReply(400, "method is empty", output, rpcJ);
+                httpTextReply(400, "method is empty", output, rpcJ);
                 return;
             }
-            json::Value r = jsonRPC;
+            json::Value r = rpc::maskSecrets(jsonRPC);
             r[jss::error] = makeJsonError(kMethodNotFound, "method is empty");
             reply.append(r);
             continue;
@@ -800,7 +801,7 @@ ServerHandler::processRequest(
             else if (!params.isArray() || params.size() != 1)
             {
                 usage.charge(resource::kFeeMalformedRpc);
-                httpReply(400, "params unparsable", output, rpcJ);
+                httpTextReply(400, "params unparsable", output, rpcJ);
                 return;
             }
             else
@@ -809,7 +810,7 @@ ServerHandler::processRequest(
                 if (!params.isObjectOrNull())
                 {
                     usage.charge(resource::kFeeMalformedRpc);
-                    httpReply(400, "params unparsable", output, rpcJ);
+                    httpTextReply(400, "params unparsable", output, rpcJ);
                     return;
                 }
             }
@@ -827,11 +828,11 @@ ServerHandler::processRequest(
                 usage.charge(resource::kFeeMalformedRpc);
                 if (!batch)
                 {
-                    httpReply(400, "ripplerpc is not a string", output, rpcJ);
+                    httpTextReply(400, "ripplerpc is not a string", output, rpcJ);
                     return;
                 }
 
-                json::Value r = jsonRPC;
+                json::Value r = rpc::maskSecrets(jsonRPC);
                 r[jss::error] = makeJsonError(kMethodNotFound, "ripplerpc is not a string");
                 reply.append(r);
                 continue;
@@ -849,11 +850,13 @@ ServerHandler::processRequest(
             user.remove_suffix(user.size());
         }
 
-        JLOG(journal_.debug()) << "Query: " << strMethod << params;
+        JLOG(journal_.debug()) << "Query: " << rpc::loggableCommandName(strMethod)
+                               << rpc::maskSecrets(params);
 
         // Provide the JSON-RPC method as the field "command" in the request.
         params[jss::command] = strMethod;
-        JLOG(journal_.trace()) << "doRpcCommand:" << strMethod << ":" << params;
+        JLOG(journal_.trace()) << "doRpcCommand:" << rpc::loggableCommandName(strMethod) << ":"
+                               << rpc::maskSecrets(params);
 
         resource::Charge loadType = resource::kFeeReferenceRpc;
 
@@ -883,12 +886,10 @@ ServerHandler::processRequest(
         }
         catch (std::exception const& ex)
         {
-            // LCOV_EXCL_START
             result = rpc::makeError(RpcInternal);
             JLOG(journal_.error())
                 << "Internal error : " << ex.what()
-                << " when processing request: " << json::Compact{json::Value{params}};
-            // LCOV_EXCL_STOP
+                << " when processing request: " << json::Compact{rpc::maskSecrets(params)};
         }
 
         auto const end = std::chrono::system_clock::now();
@@ -924,22 +925,8 @@ ServerHandler::processRequest(
             // received.
             if (result.isMember(jss::error))
             {
-                auto rq = params;
-
-                if (rq.isObject())
-                {  // But mask potentially sensitive information.
-                    if (rq.isMember(jss::passphrase.cStr()))
-                        rq[jss::passphrase.cStr()] = "<masked>";
-                    if (rq.isMember(jss::secret.cStr()))
-                        rq[jss::secret.cStr()] = "<masked>";
-                    if (rq.isMember(jss::seed.cStr()))
-                        rq[jss::seed.cStr()] = "<masked>";
-                    if (rq.isMember(jss::seed_hex.cStr()))
-                        rq[jss::seed_hex.cStr()] = "<masked>";
-                }
-
                 result[jss::status] = jss::error;
-                result[jss::request] = rq;
+                result[jss::request] = rpc::maskSecrets(params);
 
                 JLOG(journal_.debug())
                     << "rpcError: " << result[jss::error] << ": " << result[jss::error_message];
@@ -952,11 +939,11 @@ ServerHandler::processRequest(
         }
 
         if (params.isMember(jss::jsonrpc))
-            r[jss::jsonrpc] = params[jss::jsonrpc];
+            r[jss::jsonrpc] = rpc::maskSecrets(params[jss::jsonrpc]);
         if (params.isMember(jss::ripplerpc))
             r[jss::ripplerpc] = params[jss::ripplerpc];
         if (params.isMember(jss::id))
-            r[jss::id] = params[jss::id];
+            r[jss::id] = rpc::maskSecrets(params[jss::id]);
         if (batch)
         {
             reply.append(std::move(r));
@@ -996,30 +983,16 @@ ServerHandler::processRequest(
         return 200;
     }();
 
-    auto response = to_string(reply);
+    JLOG(journal_.debug()) << "Reply: " << rpc::maskSecrets(reply);
+
+    // The reported size excludes the end of line after the reply.
+    auto const replySize = httpJsonReply(httpStatus, reply, output, rpcJ);
 
     rpcTime_.notify(
         std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::high_resolution_clock::now() - start));
     ++rpcRequests_;
-    rpcSize_.notify(beast::insight::Event::value_type{response.size()});
-
-    response += '\n';
-
-    if (auto const stream = journal_.debug())
-    {
-        static int const kMaxSize = 10000;
-        if (response.size() <= kMaxSize)
-        {
-            stream << "Reply: " << response;
-        }
-        else
-        {
-            stream << "Reply: " << response.substr(0, kMaxSize);
-        }
-    }
-
-    httpReply(httpStatus, response, output, rpcJ);
+    rpcSize_.notify(beast::insight::Event::value_type{replySize});
 }
 
 //------------------------------------------------------------------------------

@@ -2830,7 +2830,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
 
 };
 
-class JSONRPC_test : public beast::unit_test::Suite
+class JsonRpc_test : public beast::unit_test::Suite
 {
 public:
     void
@@ -3567,7 +3567,7 @@ public:
                 json::Value req;
                 json::Reader().parse(txnTest.json, req);
                 if (rpc::containsError(req))
-                    Throw<std::runtime_error>("Internal JSONRPC_test error.  Bad test JSON.");
+                    Throw<std::runtime_error>("Internal JsonRpc_test error.  Bad test JSON.");
 
                 static Role const kTestedRoles[] = {
                     Role::GUEST,
@@ -3634,6 +3634,6 @@ public:
     }
 };
 
-BEAST_DEFINE_TESTSUITE(JSONRPC, rpc, xrpl);
+BEAST_DEFINE_TESTSUITE(JsonRpc, rpc, xrpl);
 
 }  // namespace xrpl::rpc

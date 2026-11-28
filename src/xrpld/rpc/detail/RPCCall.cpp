@@ -1903,11 +1903,8 @@ struct RPCCallImp
         std::unordered_map<std::string, std::string> const& headers,
         std::string const& strPath,
         boost::asio::streambuf& sb,
-        std::string const& strHost,
-        beast::Journal j)
+        std::string const& strHost)
     {
-        JLOG(j.debug()) << "requestRPC: strPath='" << strPath << "'";
-
         std::ostream osRequest(&sb);
         osRequest << createHTTPPost(
             strHost, strPath, jsonrpcRequest(strMethod, jvParams, json::Value(1)), headers);
@@ -2178,9 +2175,9 @@ fromNetwork(
         ioContext,
         strIp,
         iPort,
-        [strMethod, jvParams, headers, strPath, j](
+        [strMethod, jvParams, headers, strPath](
             boost::asio::streambuf& sb, std::string const& strHost) {
-            RPCCallImp::onRequest(strMethod, jvParams, headers, strPath, sb, strHost, j);
+            RPCCallImp::onRequest(strMethod, jvParams, headers, strPath, sb, strHost);
         },
         kRpcReplyMaxBytes,
         kRpcWebhookTimeout,

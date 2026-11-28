@@ -16,8 +16,7 @@ doFee(rpc::JsonContext& context)
 
     // LCOV_EXCL_START
     UNREACHABLE("xrpl::doFee : invalid result type");
-    rpc::injectError(RpcInternal, context.params);
-    return context.params;
+    return rpc::makeError(RpcInternal);
     // LCOV_EXCL_STOP
 }
 
