@@ -101,6 +101,18 @@ public:
         }
     }
 
+    /**
+     * Reports that this subscriber cannot receive a notification. sendThread
+     * posts each message as the `params` of an `event` request.
+     *
+     * @return False.
+     */
+    [[nodiscard]] bool
+    canReceiveNotifications() const noexcept override
+    {
+        return false;
+    }
+
     void
     setUsername(std::string const& strUsername) override
     {

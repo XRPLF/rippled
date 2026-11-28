@@ -129,7 +129,15 @@ PathRequestManager::updateAll(std::shared_ptr<ReadView const> const& inLedger)
                             ipSub = getSubscriber(request);
                             if (ipSub)
                             {
-                                ipSub->send(update, false);
+                                // The update has the version of its own request.
+                                if (ipSub->receivesNotificationsAt(request->apiVersion()))
+                                {
+                                    ipSub->send(toNotification(std::move(update)), false);
+                                }
+                                else
+                                {
+                                    ipSub->send(update, false);
+                                }
                                 remove = false;
                                 ++processed;
                             }
@@ -235,10 +243,11 @@ json::Value
 PathRequestManager::makePathRequest(
     std::shared_ptr<InfoSub> const& subscriber,
     std::shared_ptr<ReadView const> const& inLedger,
-    json::Value const& requestJson)
+    json::Value const& requestJson,
+    unsigned int apiVersion)
 {
-    auto const req =
-        std::make_shared<PathRequest>(app_, subscriber, ++lastIdentifier_, *this, journal_);
+    auto const req = std::make_shared<PathRequest>(
+        app_, subscriber, ++lastIdentifier_, *this, journal_, apiVersion);
 
     auto [valid, jvRes] = req->doCreate(getAssetCache(inLedger, false), requestJson);
 
