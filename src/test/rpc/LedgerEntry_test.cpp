@@ -3,6 +3,7 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/Oracle.h>
 #include <test/jtx/RpcReply.h>
+#include <test/jtx/RpcRequests.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/credentials.h>
@@ -31,6 +32,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/core/StartUpType.h>
+#include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/ledger/OpenView.h>
@@ -56,11 +58,13 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <memory>
 #include <optional>
 #include <source_location>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -167,6 +171,70 @@ class LedgerEntry_test : public beast::unit_test::Suite
         std::source_location const location = std::source_location::current())
     {
         test::checkErrorValue(*this, jv, err, code, msg, location);
+    }
+    /**
+     * Returns the `error_code` that a `ledger_entry` error has at an API
+     * version.
+     *
+     * @param apiVersion The API version that the request named.
+     * @param token The `error` token of the reply.
+     * @param legacyCode The `error_code` below API version 3.
+     * @return @p legacyCode below API version 3. From version 3 the code that
+     *         owns @p token, which is @p legacyCode for a token that is not
+     *         in the table of this function.
+     */
+    static ErrorCodeI
+    codeAtVersion(unsigned apiVersion, std::string_view token, ErrorCodeI legacyCode)
+    {
+        // Below API version 3 `ledger_entry` reports each of these tokens with RpcInvalidParams.
+        using OwnCode = std::pair<std::string_view, ErrorCodeI>;
+        static constexpr auto kOwnCodes = std::to_array<OwnCode>({
+            {"malformedRequest", RpcMalformedRequest},
+            {"malformedAccount", RpcMalformedAccount},
+            {"malformedAddress", RpcMalformedAddress},
+            {"malformedAuthorized", RpcMalformedAuthorized},
+            {"malformedAuthorizedCredentials", RpcMalformedAuthorizedCredentials},
+            {"malformedBroker", RpcMalformedBroker},
+            {"malformedCurrency", RpcMalformedCurrency},
+            {"malformedDirRoot", RpcMalformedDirRoot},
+            {"malformedDocumentID", RpcMalformedDocumentID},
+            {"malformedMPTIssuanceID", RpcMalformedMPTIssuanceID},
+            {"malformedMPTokenIssuance", RpcMalformedMPTokenIssuance},
+            {"malformedOwner", RpcMalformedOwner},
+            {"malformedSeq", RpcMalformedSeq},
+            {"malformedSponsee", RpcMalformedSponsee},
+            {"malformedSponsor", RpcMalformedSponsor},
+        });
+
+        if (apiVersion < 3u)
+            return legacyCode;
+        auto const row = std::ranges::find(kOwnCodes, token, &OwnCode::first);
+        return row != kOwnCodes.end() ? row->second : legacyCode;
+    }
+
+    /**
+     * Checks that a reply is an error with a token, a message and the code
+     * that the token has at @p apiVersion.
+     *
+     * @param apiVersion The API version that the request named.
+     * @param jv The payload of the reply.
+     * @param err The `error` token expected.
+     * @param code The `error_code` expected below API version 3. From version
+     *        3 the reply has the code of the token, which codeAtVersion()
+     *        gives.
+     * @param msg The `error_message` expected, or empty for no message.
+     * @param location The caller, which a failed check reports.
+     */
+    void
+    checkErrorValue(
+        unsigned apiVersion,
+        json::Value const& jv,
+        std::string const& err,
+        ErrorCodeI code,
+        std::string const& msg,
+        std::source_location const location = std::source_location::current())
+    {
+        test::checkErrorValue(*this, jv, err, codeAtVersion(apiVersion, err, code), msg, location);
     }
 
     static std::vector<json::Value>
@@ -337,6 +405,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
                 else
                 {
                     checkErrorValue(
+                        apiVersion,
                         jrr,
                         "invalidParams",
                         RpcInvalidParams,
@@ -350,7 +419,8 @@ class LedgerEntry_test : public beast::unit_test::Suite
                     apiVersion, "json", "ledger_entry", to_string(correctRequest))[jss::result];
                 auto const expectedErrMsg = rpc::expectedFieldMessage(
                     fieldName, typeNameOverride.value_or(getTypeName(typeID)));
-                checkErrorValue(jrr, expectedError, RpcInvalidParams, expectedErrMsg, location);
+                checkErrorValue(
+                    apiVersion, jrr, expectedError, RpcInvalidParams, expectedErrMsg, location);
             };
 
             auto const& badValues = getBadValues(typeID);
@@ -383,6 +453,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
                 json::Value const jrr = env.rpc(
                     apiVersion, "json", "ledger_entry", to_string(correctRequest))[jss::result];
                 checkErrorValue(
+                    apiVersion,
                     jrr,
                     "malformedRequest",
                     RpcInvalidParams,
@@ -393,6 +464,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
                 json::Value const jrr2 = env.rpc(
                     apiVersion, "json", "ledger_entry", to_string(correctRequest))[jss::result];
                 checkErrorValue(
+                    apiVersion,
                     jrr2,
                     "malformedRequest",
                     RpcInvalidParams,
@@ -405,6 +477,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
                 json::Value const jrr = env.rpc(
                     apiVersion, "json", "ledger_entry", to_string(correctRequest))[jss::result];
                 checkErrorValue(
+                    apiVersion,
                     jrr,
                     expectedError,
                     RpcInvalidParams,
@@ -516,6 +589,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
                     json::Value const jrr = env.rpc(
                         apiVersion, "json", "ledger_entry", to_string(jvParams))[jss::result];
                     checkErrorValue(
+                        apiVersion,
                         jrr,
                         "invalidParams",
                         RpcInvalidParams,
@@ -562,7 +636,11 @@ class LedgerEntry_test : public beast::unit_test::Suite
                 else
                 {
                     checkErrorValue(
-                        jrr, "invalidParams", RpcInvalidParams, "No ledger_entry params provided.");
+                        apiVersion,
+                        jrr,
+                        "invalidParams",
+                        RpcInvalidParams,
+                        "No ledger_entry params provided.");
                 }
             }
         });
@@ -2520,6 +2598,23 @@ class LedgerEntry_test : public beast::unit_test::Suite
             testMalformedField(
                 env, jvParams, jss::mptoken, FieldType::HashOrObjectField, "malformedRequest");
         }
+        {
+            // A malformed mpt_issuance_id in an MPToken object.
+            forAllApiVersions([&, this](unsigned apiVersion) {
+                json::Value jvParams;
+                jvParams[jss::mptoken] = json::ValueType::Object;
+                jvParams[jss::mptoken][jss::account] = bob.human();
+                jvParams[jss::mptoken][jss::mpt_issuance_id] = "notahex";
+                json::Value const jrr =
+                    env.rpc(apiVersion, "json", "ledger_entry", to_string(jvParams))[jss::result];
+                checkErrorValue(
+                    apiVersion,
+                    jrr,
+                    "malformedMPTIssuanceID",
+                    RpcInvalidParams,
+                    "Invalid field 'mpt_issuance_id', not Hash192.");
+            });
+        }
     }
 
     void
@@ -3083,6 +3178,110 @@ class LedgerEntry_test : public beast::unit_test::Suite
         BEAST_EXPECT(jrr[jss::node][sfSendMax.jsonName] == "100000000");
     }
 
+    void
+    testMalformedTypedFields()
+    {
+        testcase("Malformed typed fields");
+        using namespace test::jtx;
+        Env env{*this};
+        Account const alice{"alice"};
+        env.fund(XRP(10000), alice);
+        env.close();
+
+        // A 64-hex string parses as a UInt256, so a `loan` case can reach the field after it.
+        static constexpr auto kHash =
+            "1111111111111111111111111111111111111111111111111111111111111111";
+        auto const owner = alice.human();
+
+        struct Row
+        {
+            // The parameter object of the request, as JSON text.
+            std::string params;
+            char const* token;
+            char const* message;
+        };
+        std::vector<Row> const rows{
+            // The handler first requires exactly one of `owner` and `dir_root`, so the hash check
+            // is reached only with `dir_root` named.
+            Row{
+                .params = R"({"directory":{"dir_root":"notahash"}})",
+                .token = "malformedDirRoot",
+                .message = "Invalid field 'dir_root', not hash.",
+            },
+            Row{
+                .params = R"({"loan_broker":{"seq":1}})",
+                .token = "malformedRequest",
+                .message = "Missing field 'owner'.",
+            },
+            Row{
+                .params = std::format(R"({{"loan_broker":{{"owner":"{}"}}}})", owner),
+                .token = "malformedRequest",
+                .message = "Missing field 'seq'.",
+            },
+            Row{
+                .params = R"({"loan":{"loan_seq":1}})",
+                .token = "malformedRequest",
+                .message = "Missing field 'loan_broker_id'.",
+            },
+            Row{
+                .params = std::format(R"({{"loan":{{"loan_broker_id":"{}"}}}})", kHash),
+                .token = "malformedRequest",
+                .message = "Missing field 'loan_seq'.",
+            },
+            Row{
+                .params = R"({"loan_broker":{"owner":"notanaccount"}})",
+                .token = "malformedOwner",
+                .message = "Invalid field 'owner', not AccountID.",
+            },
+            Row{
+                .params =
+                    std::format(R"({{"loan_broker":{{"owner":"{}","seq":"notanumber"}}}})", owner),
+                .token = "malformedSeq",
+                .message = "Invalid field 'seq', not number.",
+            },
+            Row{
+                .params = R"({"loan":{"loan_broker_id":"notahash"}})",
+                .token = "malformedBroker",
+                .message = "Invalid field 'loan_broker_id', not Hash256.",
+            },
+            Row{
+                .params = std::format(
+                    R"({{"loan":{{"loan_broker_id":"{}","loan_seq":"notanumber"}}}})", kHash),
+                .token = "malformedSeq",
+                .message = "Invalid field 'loan_seq', not number.",
+            },
+            // A hash of the wrong width reaches the same arm as text does.
+            Row{
+                .params = std::format(R"({{"mpt_issuance":"{}"}})", kHash),
+                .token = "malformedMPTokenIssuance",
+                .message = "Invalid field 'mpt_issuance', not Hash192.",
+            },
+        };
+
+        for (auto const& [params, token, message] : rows)
+        {
+            json::Value parsed;
+            if (!BEAST_EXPECTS(json::Reader().parse(params, parsed), params))
+                continue;
+
+            // The reply has the token of the row with `error_code` 31.
+            auto const plain = post(env, makeRequest("ledger_entry", parsed));
+            BEAST_EXPECTS(plain.status == kOk, params);
+            checkErrorValue(memberOf(plain.json, jss::result), token, RpcInvalidParams, message);
+
+            // At `ripplerpc: "3.0"` the status is that of `error_code` 31, and the error object
+            // has the same token and code, with the message in `message`.
+            auto const versioned =
+                postAtRippleRpc(env, "ledger_entry", rpc::kRippleRpcVersion3, parsed);
+            BEAST_EXPECTS(versioned.status == kBadRequest, params);
+            auto const& error = errorObject(versioned.json);
+            BEAST_EXPECTS(memberOf(error, jss::error) == token, params);
+            BEAST_EXPECTS(memberOf(error, jss::error_code) == RpcInvalidParams, params);
+            BEAST_EXPECTS(memberOf(error, jss::message) == message, params);
+            BEAST_EXPECTS(!error.isMember(jss::error_message), params);
+        }
+    }
+
 public:
     void
     run() override
@@ -3118,6 +3317,7 @@ public:
         testFixed();
         testHashes();
         testCLI();
+        testMalformedTypedFields();
     }
 };
 

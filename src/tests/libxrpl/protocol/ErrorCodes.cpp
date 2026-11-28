@@ -44,6 +44,32 @@ constexpr auto kHandlerErrors = std::to_array<HandlerError>({
     {RpcTransactionNotFound, 106, "transactionNotFound", "Transaction not found.", 404},
     {RpcMalformedRequest, 107, "malformedRequest", "Request is malformed.", 400},
     {RpcNotStandAlone, 108, "notStandAlone", "Server is not running stand-alone.", 501},
+    {RpcMalformedAccount, 109, "malformedAccount", "Account is malformed.", 400},
+    {RpcMalformedAddress, 110, "malformedAddress", "Address is malformed.", 400},
+    {RpcMalformedAuthorized, 111, "malformedAuthorized", "Authorized is malformed.", 400},
+    {
+        RpcMalformedAuthorizedCredentials,
+        112,
+        "malformedAuthorizedCredentials",
+        "AuthorizedCredentials is malformed.",
+        400,
+    },
+    {RpcMalformedBroker, 113, "malformedBroker", "Broker is malformed.", 400},
+    {RpcMalformedCurrency, 114, "malformedCurrency", "Currency is malformed.", 400},
+    {RpcMalformedDirRoot, 115, "malformedDirRoot", "DirRoot is malformed.", 400},
+    {RpcMalformedDocumentID, 116, "malformedDocumentID", "DocumentID is malformed.", 400},
+    {RpcMalformedMPTIssuanceID, 117, "malformedMPTIssuanceID", "MPTIssuanceID is malformed.", 400},
+    {
+        RpcMalformedMPTokenIssuance,
+        118,
+        "malformedMPTokenIssuance",
+        "MPTokenIssuance is malformed.",
+        400,
+    },
+    {RpcMalformedOwner, 119, "malformedOwner", "Owner is malformed.", 400},
+    {RpcMalformedSeq, 120, "malformedSeq", "Seq is malformed.", 400},
+    {RpcMalformedSponsee, 121, "malformedSponsee", "Sponsee is malformed.", 400},
+    {RpcMalformedSponsor, 122, "malformedSponsor", "Sponsor is malformed.", 400},
 });
 
 /**
