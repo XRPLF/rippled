@@ -216,7 +216,7 @@ FastWriter::writeValue(Value const& value)
             break;
 
         case ValueType::String:
-            document_ += valueToQuotedString(value.asCString());
+            document_ += valueToQuotedString(value.asSecretCString());
             break;
 
         case ValueType::Boolean:
@@ -307,7 +307,7 @@ StyledWriter::writeValue(Value const& value)
             break;
 
         case ValueType::String:
-            pushValue(valueToQuotedString(value.asCString()));
+            pushValue(valueToQuotedString(value.asSecretCString()));
             break;
 
         case ValueType::Boolean:
@@ -551,7 +551,7 @@ StyledStreamWriter::writeValue(Value const& value)
             break;
 
         case ValueType::String:
-            pushValue(valueToQuotedString(value.asCString()));
+            pushValue(valueToQuotedString(value.asSecretCString()));
             break;
 
         case ValueType::Boolean:

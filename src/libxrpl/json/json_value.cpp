@@ -514,12 +514,28 @@ operator==(Value const& x, Value const& y)
 char const*
 Value::asCString() const
 {
-    XRPL_ASSERT(type_ == ValueType::String, "json::Value::asCString : valid type");
-    return value_.stringVal;
+    JSON_ASSERT_MESSAGE(
+        secretOrigin_ != SecretOrigin::Request, "A request secret is read with asSecretCString");
+    return asSecretCString();
 }
 
 std::string
 Value::asString() const
+{
+    JSON_ASSERT_MESSAGE(
+        secretOrigin_ != SecretOrigin::Request, "A request secret is read with asSecretString");
+    return asSecretString();
+}
+
+char const*
+Value::asSecretCString() const
+{
+    XRPL_ASSERT(type_ == ValueType::String, "json::Value::asSecretCString : valid type");
+    return value_.stringVal;
+}
+
+std::string
+Value::asSecretString() const
 {
     switch (type_)
     {
@@ -547,7 +563,7 @@ Value::asString() const
 
             // LCOV_EXCL_START
         default:
-            UNREACHABLE("json::Value::asString : invalid type");
+            UNREACHABLE("json::Value::asSecretString : invalid type");
             // LCOV_EXCL_STOP
     }
 
@@ -870,7 +886,7 @@ operator bool() const
 
     if (isString())
     {
-        auto s = asCString();
+        auto s = asSecretCString();
         return (s != nullptr) && (s[0] != 0);
     }
 

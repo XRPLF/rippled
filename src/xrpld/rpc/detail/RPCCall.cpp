@@ -2077,7 +2077,7 @@ collectSecrets(json::Value const& value)
     if (value.isSecret())
     {
         if (value.isString())
-            return {value.asString()};
+            return {value.asSecretString()};
         return {};
     }
 

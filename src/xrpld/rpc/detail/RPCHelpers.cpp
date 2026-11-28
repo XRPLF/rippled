@@ -207,7 +207,7 @@ parseXrplLibSeed(json::Value const& value)
     if (!value.isString())
         return std::nullopt;
 
-    auto const result = decodeBase58Token(value.asString(), TokenType::None);
+    auto const result = decodeBase58Token(value.asSecretString(), TokenType::None);
 
     if (result.size() == 18 && static_cast<std::uint8_t>(result[0]) == std::uint8_t(0xE1) &&
         static_cast<std::uint8_t>(result[1]) == std::uint8_t(0x4B))
@@ -264,7 +264,7 @@ getSeedFromRPC(json::Value const& params, json::Value& error)
         return std::nullopt;
     }
 
-    auto const fieldContents = param.asString();
+    auto const fieldContents = param.asSecretString();
 
     // Convert string to seed.
     std::optional<Seed> seed = seedType->second(fieldContents);
@@ -391,7 +391,7 @@ keypairForSignature(json::Value const& params, json::Value& error, unsigned int 
                 return {};
             }
 
-            seed = parseGenericSeed(params[jss::secret].asString());
+            seed = parseGenericSeed(params[jss::secret].asSecretString());
         }
     }
 

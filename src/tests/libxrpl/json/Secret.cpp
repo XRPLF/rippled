@@ -1,5 +1,6 @@
 #include <xrpl/json/Secret.h>
 
+#include <xrpl/json/json_errors.h>
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/json_writer.h>
@@ -14,6 +15,7 @@
 #include <format>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -493,7 +495,7 @@ TEST_P(SecretOriginTest, secret_assigned_to_a_plain_member_keeps_its_origin)
     EXPECT_EQ(to_string(removed), json::detail::kQuotedSecretMask);
 
     // A value built from the text of a secret is a new value, so it is not a secret.
-    json::Value const rebuilt{removed.asString()};
+    json::Value const rebuilt{removed.asSecretString()};
     EXPECT_FALSE(rebuilt.isSecret());
 }
 
@@ -687,6 +689,81 @@ TEST(Secret, generated_secret_is_revealed_to_the_client_only)
         to_string(reply, SecretPolicy::RevealReply),
         R"({"account_id":"rSomeAccount","master_seed":"sensitive",)"
         R"("request":{"secret":"<masked>"}})");
+}
+
+namespace {
+
+struct SecretAccessorTest : ::testing::Test
+{
+    /**
+     * A request whose member `secret` is a secret of the request.
+     */
+    json::Value request = markedRequest(SecretOrigin::Request);
+};
+
+}  // namespace
+
+TEST_F(SecretAccessorTest, plain_accessor_throws_for_a_request_secret)
+{
+    request[jss::account] = "rSomeAccount";
+    auto const& secret = request[jss::secret];
+
+    EXPECT_THROW((void)secret.asCString(), json::Error);
+
+    // The message of the error does not hold the value.
+    try
+    {
+        (void)secret.asString();
+        FAIL() << "asString returned";
+    }
+    catch (json::Error const& e)
+    {
+        EXPECT_FALSE(std::string_view{e.what()}.contains(kSensitive));
+    }
+
+    // The plain accessors read a member that is not a secret.
+    EXPECT_EQ(request[jss::account].asString(), "rSomeAccount");
+    EXPECT_STREQ(request[jss::account].asCString(), "rSomeAccount");
+}
+
+TEST_F(SecretAccessorTest, secret_accessor_reads_each_value)
+{
+    EXPECT_EQ(request[jss::secret].asSecretString(), kSensitive);
+    EXPECT_STREQ(request[jss::secret].asSecretCString(), kSensitive);
+
+    // A secret of a reply is read by each accessor.
+    auto const generated = json::Value::secret(kSensitive);
+    EXPECT_EQ(generated.asSecretString(), kSensitive);
+    EXPECT_EQ(generated.asString(), kSensitive);
+    EXPECT_STREQ(generated.asCString(), kSensitive);
+
+    json::Value reply(json::ValueType::Object);
+    reply[jss::master_seed] = kSensitive;
+    json::markSecretMembers(reply, SecretOrigin::Reply);
+    EXPECT_EQ(reply[jss::master_seed].asString(), kSensitive);
+
+    // A value that is not a secret.
+    json::Value const plain{"text"};
+    EXPECT_EQ(plain.asSecretString(), "text");
+    EXPECT_STREQ(plain.asSecretCString(), "text");
+    EXPECT_EQ(json::Value{7}.asSecretString(), "7");
+}
+
+TEST_F(SecretAccessorTest, comparison_and_writers_read_a_request_secret)
+{
+    auto const& secret = request[jss::secret];
+
+    // The comparisons read the text and ignore the origin.
+    EXPECT_FALSE(secret == "other");
+    EXPECT_TRUE(secret == json::Value{kSensitive});
+    EXPECT_FALSE(secret < json::Value{kSensitive});
+    EXPECT_TRUE(static_cast<bool>(secret));
+
+    // Each writer reads the value. The policy selects what it writes.
+    EXPECT_EQ(to_string(request), R"({"secret":"<masked>"})");
+    EXPECT_EQ(
+        to_string(request, SecretPolicy::RevealAll),
+        std::format(R"({{"secret":"{}"}})", kSensitive));
 }
 
 }  // namespace xrpl

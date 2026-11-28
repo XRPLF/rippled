@@ -20,7 +20,7 @@ validationSeed(json::Value const& params)
     if (!params.isMember(jss::secret))
         return randomSeed();
 
-    return parseGenericSeed(params[jss::secret].asString());
+    return parseGenericSeed(params[jss::secret].asSecretString());
 }
 
 // {

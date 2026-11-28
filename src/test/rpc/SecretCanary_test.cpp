@@ -3,6 +3,7 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/RawTransport.h>
 #include <test/jtx/RpcRequests.h>
+#include <test/jtx/amount.h>
 #include <test/jtx/envconfig.h>
 
 #include <xrpld/app/main/Application.h>
@@ -48,7 +49,8 @@ namespace xrpl::test {
  *
  * The cover of a command is the echo of its request and each log line of
  * the transport. A handler that needs other valid parameters before it reads
- * a secret does not read the marker here.
+ * a secret does not read the marker here. It needs a row in
+ * testCommandsReadARealSecret.
  *
  * The search finds the marker as it was sent. It does not find a marker in
  * another encoding, for example base64, hex or another letter case. The
@@ -458,6 +460,9 @@ class SecretCanary_test : public beast::unit_test::Suite
     {
         auto const reply = exchange(http, ws, form, method, entries);
         BEAST_EXPECTS(!reply.empty(), label);
+        // A handler that reads a request secret with a plain accessor answers `internal`.
+        BEAST_EXPECTS(
+            !reply.contains(R"("error":"internal")"), std::format("{}: {}", label, reply));
         search(reply, "reply");
         return reply;
     }
@@ -899,12 +904,250 @@ class SecretCanary_test : public beast::unit_test::Suite
             BEAST_EXPECTS(!logs.contains(text), what);
     }
 
+    void
+    testCommandsReadARealSecret()
+    {
+        testcase("Each command that reads a secret works with a real one");
+
+        using namespace jtx;
+
+        // The seed of the master account as hex. kPassphrase and kSensitiveSeed are its other
+        // two forms.
+        static constexpr std::string_view kSeedHex = "DEDCE9CE67B451D852FD4E846FCDE31C";
+
+        // The account of a transaction that the master account signs for.
+        Account const alice{"alice"};
+        auto const master = Account::kMaster.human();
+
+        struct Case
+        {
+            std::string_view method;
+            std::string_view field;
+            std::string_view value;
+            // Whether the request names the key type, which `seed` and `seed_hex` need to sign.
+            bool keyType = false;
+            // A member of the reply, and the start of its text, when the server read the secret.
+            std::string_view member;
+            std::string_view text;
+            // The other members of the request, as the JSON text of an object. A member
+            // `tx_json` replaces the transaction of the master account.
+            std::string more = "{}";
+        };
+        auto const cases = std::to_array<Case>({
+            {
+                .method = rpc::method::kWalletPropose,
+                .field = "passphrase",
+                .value = kPassphrase,
+                .member = "master_seed",
+                .text = kSensitiveSeed,
+            },
+            {
+                .method = rpc::method::kWalletPropose,
+                .field = "seed",
+                .value = kSensitiveSeed,
+                .member = "master_seed_hex",
+                .text = kSeedHex,
+            },
+            {
+                .method = rpc::method::kWalletPropose,
+                .field = "seed_hex",
+                .value = kSeedHex,
+                .member = "master_seed",
+                .text = kSensitiveSeed,
+            },
+            {
+                .method = rpc::method::kValidationCreate,
+                .field = "secret",
+                .value = kPassphrase,
+                .member = "validation_seed",
+                .text = kSensitiveSeed,
+            },
+            {
+                .method = rpc::method::kSign,
+                .field = "secret",
+                .value = kPassphrase,
+                .member = "tx_blob",
+                .text = "",
+            },
+            {
+                .method = rpc::method::kSubmit,
+                .field = "secret",
+                .value = kPassphrase,
+                .member = "tx_blob",
+                .text = "",
+            },
+            {
+                .method = rpc::method::kSignFor,
+                .field = "secret",
+                .value = kPassphrase,
+                .member = "tx_blob",
+                .text = "",
+                .more = std::format(
+                    R"({{"account":"{}","tx_json":{{"TransactionType":"AccountSet","Account":"{}",)"
+                    R"("Sequence":1,"Fee":"100","SigningPubKey":""}}}})",
+                    master,
+                    alice.human()),
+            },
+            {
+                .method = rpc::method::kChannelAuthorize,
+                .field = "secret",
+                .value = kPassphrase,
+                .member = "signature",
+                .text = "",
+                .more = std::format(R"({{"channel_id":"{:064}","amount":"1000"}})", 1),
+            },
+            {
+                .method = rpc::method::kSign,
+                .field = "passphrase",
+                .value = kPassphrase,
+                .keyType = true,
+                .member = "tx_blob",
+                .text = "",
+            },
+            {
+                .method = rpc::method::kSign,
+                .field = "seed",
+                .value = kSensitiveSeed,
+                .keyType = true,
+                .member = "tx_blob",
+                .text = "",
+            },
+            {
+                .method = rpc::method::kSign,
+                .field = "seed_hex",
+                .value = kSeedHex,
+                .keyType = true,
+                .member = "tx_blob",
+                .text = "",
+            },
+        });
+
+        reset();
+        {
+            Env env{*this};
+            env.fund(XRP(10000), alice);
+            env.close();
+            RawHttpConnection http{env};
+            RawWebSocket ws{env};
+
+            for (auto const& c : cases)
+            {
+                for (auto const& form : forms())
+                {
+                    // The request of a form with one entry has the secret where the
+                    // handler reads it.
+                    if (form.entries != 1)
+                        continue;
+                    auto const label = std::format("{} {} {}", c.method, form.name, c.field);
+
+                    Marked entry;
+                    entry.params[std::string{c.field}] = std::string{c.value};
+                    if (c.keyType)
+                        entry.params[jss::key_type] = "secp256k1";
+                    auto& tx = entry.params[jss::tx_json] = json::Value{json::ValueType::Object};
+                    tx[jss::TransactionType] = "AccountSet";
+                    tx[jss::Account] = master;
+
+                    json::Value more;
+                    if (!BEAST_EXPECTS(
+                            json::Reader{}.parse(c.more, more) && more.isObject(), label))
+                        continue;
+                    for (auto const& name : more.getMemberNames())
+                        entry.params[name] = more[name];
+
+                    auto const reply = exchange(http, ws, form, std::string{c.method}, {&entry, 1});
+
+                    auto const what = std::format("{}: {}", label, reply);
+                    BEAST_EXPECTS(
+                        reply.contains(std::format(R"("{}":"{})", c.member, c.text)), what);
+                    BEAST_EXPECTS(!reply.contains(R"("error")"), what);
+                }
+            }
+        }
+    }
+
+    void
+    testSubscribeReadsBothLoginPairs()
+    {
+        testcase("subscribe reads the login of a webhook from each pair of fields");
+
+        using namespace jtx;
+
+        reset();
+
+        // One stand-in for each pair of login fields.
+        StandInHttpServer current;
+        StandInHttpServer deprecated;
+
+        struct Login
+        {
+            std::string_view name;
+            StandInHttpServer& server;
+            json::StaticString const& user;
+            json::StaticString const& password;
+            Form const& form;
+        };
+        auto const logins = std::to_array<Login>({
+            {
+                .name = "url_username and url_password",
+                .server = current,
+                .user = jss::url_username,
+                .password = jss::url_password,
+                .form = form("HTTP params array"),
+            },
+            {
+                .name = "username and password",
+                .server = deprecated,
+                .user = jss::username,
+                .password = jss::password,
+                .form = form("WebSocket"),
+            },
+        });
+
+        {
+            Env env{*this};
+            RawHttpConnection http{env};
+            RawWebSocket ws{env};
+
+            for (auto const& login : logins)
+            {
+                Marked entry;
+                entry.params[jss::url] = login.server.url();
+                entry.params[login.user] = "canary-user";
+                entry.params[login.password] = "canary-password";
+                entry.params[jss::streams] = json::Value{json::ValueType::Array};
+                entry.params[jss::streams].append("ledger");
+
+                auto const reply = exchange(http, ws, login.form, "subscribe", {&entry, 1});
+                BEAST_EXPECTS(
+                    reply.contains(R"("status":"success")"),
+                    std::format("{}: {}", login.name, reply));
+            }
+
+            // The closed ledger is a message of the `ledger` stream for each subscriber.
+            env.close();
+            for (auto const& login : logins)
+            {
+                auto const posts = login.server.requests();
+                if (BEAST_EXPECTS(!posts.empty(), std::string{login.name}))
+                {
+                    BEAST_EXPECTS(
+                        posts.front().authorization ==
+                            basicAuthorization("canary-user:canary-password"),
+                        std::format("{}: {}", login.name, posts.front().authorization));
+                }
+            }
+        }
+    }
+
 public:
     void
     run() override
     {
         testEveryCommand();
         testGeneratedKeys();
+        testCommandsReadARealSecret();
+        testSubscribeReadsBothLoginPairs();
     }
 };
 

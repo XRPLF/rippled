@@ -282,13 +282,50 @@ public:
         return secretOrigin_ != SecretOrigin::None;
     }
 
+    /**
+     * Returns the characters of a string value.
+     *
+     * @return The characters, or a null pointer for a string that holds none.
+     * @throws json::Error if the value is a secret of a request. Read such
+     *         a value with asSecretCString() or asSecretString().
+     */
     [[nodiscard]] char const*
     asCString() const;
+
     /**
      * Returns the unquoted string value.
+     *
+     * @return The text of the value.
+     * @throws json::Error if the value is a secret of a request, or if it
+     *         is an array or an object. Read a request secret with
+     *         asSecretString().
      */
     [[nodiscard]] std::string
     asString() const;
+
+    /**
+     * Returns the text of a value that can be a secret of a request.
+     *
+     * asString() and asCString() refuse a secret of a request.
+     * asSecretString() and asSecretCString() return its text. For each other
+     * value they return what asString() and asCString() return.
+     *
+     * @return The text of the value.
+     * @throws json::Error if the value is an array or an object.
+     */
+    [[nodiscard]] std::string
+    asSecretString() const;
+
+    /**
+     * Returns the characters of a string value that can be a secret.
+     *
+     * See asSecretString(). The JSON writers and the comparison with text use
+     * it, because they must read each value.
+     *
+     * @return The characters, or a null pointer for a string that holds none.
+     */
+    [[nodiscard]] char const*
+    asSecretCString() const;
     [[nodiscard]] Int
     asInt() const;
     [[nodiscard]] UInt
@@ -563,7 +600,7 @@ operator==(Value const& value, T const& text)
         return false;
 
     // A string value holding a null pointer equals no text, not even the empty one.
-    char const* const s = value.asCString();
+    char const* const s = value.asSecretCString();
     if (s == nullptr)
         return false;
 

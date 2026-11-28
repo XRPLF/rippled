@@ -366,7 +366,7 @@ writeValue(Write const& write, Value const& value, SecretPolicy policy)
             break;
 
         case ValueType::String:
-            writeString(write, valueToQuotedString(value.asCString()));
+            writeString(write, valueToQuotedString(value.asSecretCString()));
             break;
 
         case ValueType::Boolean:

@@ -145,7 +145,7 @@ walletPropose(json::Value const& params)
     // "brain wallets" can be easily attacked.
     if (!libSeed && params.isMember(jss::passphrase))
     {
-        auto const passphrase = params[jss::passphrase].asString();
+        auto const passphrase = params[jss::passphrase].asSecretString();
 
         if (passphrase != seed1751 && passphrase != seedBase58 && passphrase != seedHex)
         {

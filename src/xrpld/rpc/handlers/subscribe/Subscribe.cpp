@@ -66,19 +66,19 @@ doSubscribe(rpc::JsonContext& context)
 
         std::string const strUrl = context.params[jss::url].asString();
         std::string strUsername = context.params.isMember(jss::url_username)
-            ? context.params[jss::url_username].asString()
+            ? context.params[jss::url_username].asSecretString()
             : "";
         std::string strPassword = context.params.isMember(jss::url_password)
-            ? context.params[jss::url_password].asString()
+            ? context.params[jss::url_password].asSecretString()
             : "";
 
         // DEPRECATED
         if (context.params.isMember(jss::username))
-            strUsername = context.params[jss::username].asString();
+            strUsername = context.params[jss::username].asSecretString();
 
         // DEPRECATED
         if (context.params.isMember(jss::password))
-            strPassword = context.params[jss::password].asString();
+            strPassword = context.params[jss::password].asSecretString();
 
         ispSub = context.netOps.findRpcSub(strUrl);
         if (!ispSub)
