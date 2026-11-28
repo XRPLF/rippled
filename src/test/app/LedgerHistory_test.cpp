@@ -2,9 +2,11 @@
 #include <test/jtx/CheckMessageLogs.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/JTx.h>
+#include <test/jtx/RpcRequests.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/envconfig.h>
 #include <test/jtx/noop.h>
+#include <test/jtx/pay.h>
 
 #include <xrpld/app/ledger/LedgerHistory.h>
 #include <xrpld/app/ledger/LedgerMaster.h>
@@ -16,16 +18,22 @@
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/json/to_string.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/Ledger.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/nodestore/NodeObject.h>
+#include <xrpl/protocol/STBase.h>
 #include <xrpl/protocol/STTx.h>
+#include <xrpl/protocol/TxMeta.h>
 #include <xrpl/tx/apply.h>
 
 #include <cassert>
+#include <format>
 #include <memory>
 #include <stdexcept>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace xrpl::test {
@@ -35,10 +43,18 @@ class LedgerHistory_test : public beast::unit_test::Suite
 public:
     /**
      * Generate a new ledger by hand, applying a specific close time offset
-     * and optionally inserting a transaction.
+     * and optionally inserting transactions.
      *
      * If prev is nullptr, then the genesis ledger is made and no offset or
      * transaction is applied.
+     *
+     * @param prev The parent ledger, or nullptr for the genesis ledger.
+     * @param env The environment that supplies the application.
+     * @param lh The history the new ledger is inserted into.
+     * @param closeOffset The close time of the new ledger, relative to the
+     *        parent.
+     * @param txs The transactions to apply, in this order.
+     * @return The accepted ledger.
      */
     static std::shared_ptr<Ledger>
     makeLedger(
@@ -46,11 +62,11 @@ public:
         jtx::Env& env,
         LedgerHistory& lh,
         NetClock::duration closeOffset,
-        std::shared_ptr<STTx const> stx = {})
+        std::vector<std::shared_ptr<STTx const>> const& txs = {})
     {
         if (!prev)
         {
-            assert(!stx);
+            assert(txs.empty());
             return std::make_shared<Ledger>(
                 kCreateGenesis,
                 Rules{env.app().config().features},
@@ -60,10 +76,11 @@ public:
         }
         auto res = std::make_shared<Ledger>(*prev, prev->header().closeTime + closeOffset);
 
-        if (stx)
+        if (!txs.empty())
         {
             OpenView accum(&*res);
-            applyTransaction(env.app(), accum, *stx, false, TapNone, env.journal);
+            for (auto const& stx : txs)
+                applyTransaction(env.app(), accum, *stx, false, TapNone, env.journal);
             accum.apply(*res);
         }
         res->updateSkipList();
@@ -235,10 +252,10 @@ public:
             auto const ledgerBase = env.app().getLedgerMaster().getClosedLedger();
 
             JTx const txAlice = env.jt(noop(alice));
-            auto const ledgerA = makeLedger(ledgerBase, env, lh, 4s, txAlice.stx);
+            auto const ledgerA = makeLedger(ledgerBase, env, lh, 4s, {txAlice.stx});
 
             JTx const txBob = env.jt(noop(bob));
-            auto const ledgerB = makeLedger(ledgerBase, env, lh, 4s, txBob.stx);
+            auto const ledgerB = makeLedger(ledgerBase, env, lh, 4s, {txBob.stx});
 
             lh.builtLedger(ledgerA, txAlice.stx->getTransactionID(), {});
             // Simulate the bug by claiming ledgerB had the same consensus hash
@@ -308,6 +325,114 @@ public:
     }
 
     void
+    testMetadataMismatch()
+    {
+        testcase("LedgerHistory metadata mismatch");
+        using namespace jtx;
+        using namespace std::chrono;
+
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        Account const carol{"carol"};
+        Account const dave{"dave"};
+
+        using Txs = std::vector<std::shared_ptr<STTx const>>;
+
+        // `makeTxs` returns the transactions of the built and of the valid ledger. Their last
+        // transaction is the same, with different metadata. With `nodesOnly` the log line has
+        // the affected nodes only.
+        auto const check = [&](std::string const& headline, bool nodesOnly, auto const& makeTxs) {
+            std::string logs;
+            std::string builtText;
+            std::string validText;
+            std::string otherText;
+            {
+                auto env = capturingEnv(*this, logs, beast::Severity::Debug);
+                LedgerHistory lh{beast::insight::NullCollector::make(), env.app()};
+
+                // `bob` has no account, so a small payment to him fails with a `tec` code.
+                env.fund(XRP(10000), alice, carol, dave);
+                env.close();
+                auto const ledgerBase = env.app().getLedgerMaster().getClosedLedger();
+
+                std::pair<Txs, Txs> const txs = makeTxs(env);
+                auto const& [builtTxs, validTxs] = txs;
+                auto const built = makeLedger(ledgerBase, env, lh, 4s, builtTxs);
+                auto const valid = makeLedger(ledgerBase, env, lh, 4s, validTxs);
+
+                auto const render = [nodesOnly](Ledger const& ledger, UInt256 const& id) {
+                    auto const raw = ledger.txRead(id).second;
+                    if (!raw)
+                        return std::string{};
+                    TxMeta const meta{id, ledger.seq(), *raw};
+                    return to_string(
+                        nodesOnly ? meta.getNodes().getJson(JsonOptions::Values::None)
+                                  : meta.getJson(JsonOptions::Values::None));
+                };
+                auto const shared = builtTxs.back()->getTransactionID();
+                builtText = render(*built, shared);
+                validText = render(*valid, shared);
+
+                // The first transaction of the valid ledger, when the built ledger lacks it.
+                if (auto const other = validTxs.front()->getTransactionID(); other != shared)
+                {
+                    auto const raw = valid->txRead(other).second;
+                    if (BEAST_EXPECT(raw))
+                        otherText = to_string(raw->getJson(JsonOptions::Values::None));
+                }
+
+                UInt256 const consensusHash{1};
+                lh.builtLedger(built, consensusHash, {});
+                lh.validatedLedger(valid, consensusHash);
+            }
+
+            BEAST_EXPECT(!builtText.empty() && !validText.empty() && builtText != validText);
+            BEAST_EXPECTS(logs.contains(headline), headline);
+
+            // Each side follows its label, so the two cannot be swapped.
+            auto const builtAt = logs.find(std::format("\n{} Valid:", builtText));
+            BEAST_EXPECTS(builtAt != std::string::npos, headline);
+            BEAST_EXPECTS(
+                logs.find(std::format("\n{}", validText), builtAt + 1) != std::string::npos,
+                headline);
+
+            if (!otherText.empty())
+            {
+                BEAST_EXPECTS(
+                    logs.contains(std::format("built is missing this transaction:\n{}", otherText)),
+                    headline);
+            }
+        };
+
+        // The same payment after a different first payment to the same destination.
+        check(": Different nodes!", true, [&](Env& env) {
+            auto const tx = env.jt(pay(alice, dave, XRP(10))).stx;
+            return std::pair{
+                Txs{env.jt(pay(carol, dave, XRP(1))).stx, tx},
+                Txs{env.jt(pay(carol, dave, XRP(2))).stx, tx}};
+        });
+
+        // The valid ledger has one more transaction first, which changes the destination.
+        check(": Different index and nodes!", true, [&](Env& env) {
+            auto const tx = env.jt(pay(alice, dave, XRP(10))).stx;
+            return std::pair{Txs{tx}, Txs{env.jt(pay(carol, dave, XRP(1))).stx, tx}};
+        });
+
+        // The valid ledger creates the destination first, so the payment succeeds only there.
+        check(": Different result and nodes!", true, [&](Env& env) {
+            auto const tx = env.jt(pay(alice, bob, XRP(1))).stx;
+            return std::pair{
+                Txs{env.jt(pay(carol, dave, XRP(1))).stx, tx},
+                Txs{env.jt(pay(carol, bob, XRP(1000))).stx, tx}};
+        });
+
+        check(": Different result, index and nodes!", false, [&](Env& env) {
+            auto const tx = env.jt(pay(alice, bob, XRP(1))).stx;
+            return std::pair{Txs{tx}, Txs{env.jt(pay(carol, bob, XRP(1000))).stx, tx}};
+        });
+    }
+
+    void
     testFixIndex()
     {
         testcase("LedgerHistory fixIndex");
@@ -338,6 +463,7 @@ public:
     {
         testHashIndexInvariant();
         testHandleMismatch();
+        testMetadataMismatch();
         testFixIndex();
     }
 };
