@@ -1,6 +1,7 @@
 
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
+#include <test/jtx/RpcReply.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/balance.h>  // IWYU pragma: keep
@@ -249,17 +250,16 @@ public:
                 params[jss::role] = "gateway";
                 params[jss::transactions] = "asdf";
 
-                auto lines = env.rpc("json", "noripple_check", to_string(params));
+                auto const lines = rpcPayload(env.rpc("json", "noripple_check", to_string(params)));
                 if (apiVersion < 2u)
                 {
-                    BEAST_EXPECT(lines[jss::result][jss::status] == "success");
+                    BEAST_EXPECT(lines[jss::status] == "success");
                 }
                 else
                 {
-                    BEAST_EXPECT(lines[jss::result][jss::error] == "invalidParams");
-                    BEAST_EXPECT(lines[jss::result][jss::error_code] == RpcInvalidParams);
-                    BEAST_EXPECT(
-                        lines[jss::result][jss::error_message] == "Invalid field 'transactions'.");
+                    BEAST_EXPECT(lines[jss::error] == "invalidParams");
+                    BEAST_EXPECT(lines[jss::error_code] == RpcInvalidParams);
+                    BEAST_EXPECT(lines[jss::error_message] == "Invalid field 'transactions'.");
                 }
             }
         }

@@ -1,6 +1,7 @@
 
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
+#include <test/jtx/RpcReply.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/acctdelete.h>
 #include <test/jtx/amount.h>
@@ -1325,8 +1326,7 @@ struct PayChan_test : public beast::unit_test::Suite
         forAllApiVersions([&, this](unsigned apiVersion) {
             testcase("PayChan Channel_Auth RPC Api " + std::to_string(apiVersion));
             args[jss::api_version] = apiVersion;
-            auto const rs =
-                env.rpc("json", "channel_authorize", args.toStyledString())[jss::result];
+            auto const rs = rpcPayload(env.rpc("json", "channel_authorize", args.toStyledString()));
             auto const error = apiVersion < 2u ? "invalidParams" : "badKeyType";
             auto const errorCode = apiVersion < 2u ? RpcInvalidParams : RpcBadKeyType;
             auto const errorMessage =
