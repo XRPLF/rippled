@@ -257,24 +257,6 @@ findPathsRequest(
     resource::Charge loadType = resource::kFeeReferenceRpc;
     resource::Consumer c;
 
-    rpc::JsonContext context{
-        {
-            .j = env.journal,
-            .app = app,
-            .loadType = loadType,
-            .netOps = app.getOPs(),
-            .ledgerMaster = app.getLedgerMaster(),
-            .consumer = c,
-            .role = Role::USER,
-            .coro = {},
-            .infoSub = {},
-            .apiVersion = rpc::kApiVersionIfUnspecified,
-        },
-        {},
-        // NOLINTNEXTLINE(readability-trailing-comma) fix-it drops comma after `{}`
-        {},
-    };
-
     json::Value params = json::ValueType::Object;
     params[jss::command] = "ripple_path_find";
     params[jss::source_account] = toBase58(src);
@@ -294,10 +276,27 @@ findPathsRequest(
     if (domain)
         params[jss::domain] = to_string(*domain);
 
+    rpc::JsonContext context{
+        {
+            .j = env.journal,
+            .app = app,
+            .loadType = loadType,
+            .netOps = app.getOPs(),
+            .ledgerMaster = app.getLedgerMaster(),
+            .consumer = c,
+            .role = Role::USER,
+            .coro = {},
+            .infoSub = {},
+            .apiVersion = rpc::kApiVersionIfUnspecified,
+        },
+        std::move(params),
+        // NOLINTNEXTLINE(readability-trailing-comma) fix-it drops comma after `{}`
+        {},
+    };
+
     json::Value result;
     Gate g;
     app.getJobQueue().postCoro(JtClient, "RPC-Client", [&](auto const& coro) {
-        context.params = std::move(params);
         context.coro = coro;
         rpc::doCommand(context, result);
         g.signal();
