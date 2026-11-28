@@ -1,20 +1,27 @@
+#include <test/jtx/CaptureLogs.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/RawTransport.h>
 #include <test/jtx/RpcReply.h>
 #include <test/jtx/RpcRequests.h>
 #include <test/jtx/envconfig.h>
 
+#include <xrpld/core/Config.h>
+
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/beast/utility/Journal.h>
+#include <xrpl/config/Constants.h>
 #include <xrpl/json/Secret.h>
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/ApiVersion.h>
+#include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/jss.h>
 
 #include <boost/beast/http/status.hpp>
 
 #include <format>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -311,6 +318,112 @@ class RequestScreening_test : public beast::unit_test::Suite
         }
     }
 
+    void
+    testNonStringCommandNameIsUnknown()
+    {
+        testcase("A command name that is not a string is an unknown command");
+
+        using namespace jtx;
+
+        std::string logs;
+        {
+            auto env = capturingEnv(*this, logs, beast::Severity::Error);
+
+            struct Case
+            {
+                std::string_view label;
+                json::Value method;
+            };
+            for (auto const& [label, method] : {
+                     Case{.label = "object", .method = json::ValueType::Object},
+                     Case{.label = "array", .method = json::ValueType::Array},
+                     Case{.label = "integer", .method = 5},
+                     Case{.label = "real", .method = 1.5},
+                     Case{.label = "null", .method = json::ValueType::Null},
+                     Case{.label = "boolean", .method = true},
+                 })
+            {
+                json::Value params(json::ValueType::Object);
+                params[jss::method] = method;
+                params[jss::secret] = kSensitiveSeed;
+
+                auto const reply = post(env, makeRequest("ping", params));
+                BEAST_EXPECTS(reply.status == kOk, std::string{label});
+
+                auto const& result = memberOf(reply.json, jss::result);
+                BEAST_EXPECTS(memberOf(result, jss::error) == "unknownCmd", reply.body);
+                BEAST_EXPECTS(
+                    memberOf(result, jss::error_code) == RpcUnknownCommand, std::string{label});
+
+                // The copy of the request has the member as the client sent it, and the secret
+                // masked.
+                auto const& request = memberOf(result, jss::request);
+                BEAST_EXPECTS(memberOf(request, jss::command) == "ping", std::string{label});
+                BEAST_EXPECTS(memberOf(request, jss::method) == method, std::string{label});
+                BEAST_EXPECTS(
+                    memberOf(request, jss::secret) == std::string{json::kSecretMask},
+                    std::string{label});
+            }
+
+            // A string that is equal to `command` names the command.
+            json::Value params(json::ValueType::Object);
+            params[jss::method] = "ping";
+            auto const served = post(env, makeRequest("ping", params));
+            BEAST_EXPECTS(
+                memberOf(memberOf(served.json, jss::result), jss::status) == jss::success,
+                served.body);
+
+            // A string that is not equal to `command` names no command.
+            params[jss::method] = "server_info";
+            auto const refused = post(env, makeRequest("ping", params));
+            BEAST_EXPECTS(
+                memberOf(memberOf(refused.json, jss::result), jss::error) == "unknownCmd",
+                refused.body);
+        }
+
+        // The reply is the error of the handler lookup, and the log has no error line.
+        BEAST_EXPECTS(!logs.contains("Internal error"), logs);
+    }
+
+    void
+    testStartupCommandWithNoUsableNameIsRefused()
+    {
+        testcase(
+            "A startup command with no command name, or with a name that is not a string, is "
+            "refused");
+
+        using namespace jtx;
+
+        std::string logs;
+        {
+            auto const env = capturingEnv(
+                *this, logs, beast::Severity::Fatal, envconfig([](std::unique_ptr<Config> cfg) {
+                    // The test config is quiet, and a quiet server does not write the result.
+                    cfg->setupControl(false, false, true);
+                    // The text after the array keeps the line from the form of a section name.
+                    cfg->loadFromString(
+                        std::format(
+                            "[{}]\n"
+                            R"({{"command": {{}}}})"
+                            "\n"
+                            R"({{"method": []}})"
+                            "\n"
+                            R"({{"command": null}})"
+                            "\n"
+                            R"({{"passphrase": "x"}})"
+                            "\n"
+                            "[1] // An array.\n",
+                            Sections::kRpcStartup));
+                    return cfg;
+                }));
+        }
+
+        // Each of the five commands ran and was refused with the error of the handler lookup.
+        BEAST_EXPECTS(occurrences(logs, "Startup RPC: ") == 5, logs);
+        BEAST_EXPECTS(occurrences(logs, R"("error":"unknownCmd")") == 3, logs);
+        BEAST_EXPECTS(occurrences(logs, R"("error":"commandMissing")") == 2, logs);
+    }
+
 public:
     void
     run() override
@@ -320,6 +433,8 @@ public:
         testLegacyBatchEntryRejections();
         testLoneRejections();
         testANulInAStringIsRefused();
+        testNonStringCommandNameIsUnknown();
+        testStartupCommandWithNoUsableNameIsRefused();
     }
 };
 

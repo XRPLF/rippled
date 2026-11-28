@@ -52,6 +52,7 @@ Version 3.6.0 is not yet released.
 - A reply with the HTTP status 402 or 502 has a status line. A request that sends `ripplerpc: "3.0"` gets 402 with `highFee` from `sign` or `submit`, and 502 with `dbDeserialization` from `tx`. ([#8492](https://github.com/XRPLF/rippled/pull/8492))
 - On the JSON-RPC (HTTP) transport, an error reply has an `error_message` member only when the error has a message and the request sends no `ripplerpc` or `ripplerpc: "1.0"`, at every log level. ([#8494](https://github.com/XRPLF/rippled/pull/8494))
 - The command line client reports a reply with the HTTP status 400 and a plain-text body as `invalidParams`, with the text of the server in `error_what`. ([#8494](https://github.com/XRPLF/rippled/pull/8494))
+- In a JSON-RPC (HTTP) request, a `method` member inside `params` that is not a string names no command: the reply is `unknownCmd`, at API versions 1 and 2. The same applies to a `command` or `method` member of an `[rpc_startup]` command. A WebSocket request with such a member gets `missingCommand`. ([#8783](https://github.com/XRPLF/rippled/pull/8783))
 
 ## XRP Ledger server version 3.5.0
 
