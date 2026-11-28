@@ -1,3 +1,4 @@
+// cspell:words memoizer
 #include <xrpl/protocol/Indexes.h>
 
 #include <xrpl/basics/Slice.h>
@@ -22,6 +23,8 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <concepts>
 #include <cstdint>
 #include <cstring>
 #include <set>
@@ -132,6 +135,99 @@ indexHash(LedgerNameSpace space, Args const&... args)
     return sha512Half(safeCast<std::uint16_t>(space), args...);
 }
 
+/**
+ * Fixed-capacity FIFO memoizer, Key -> UInt256.
+ *
+ * Linear scan over the occupied slots; a miss overwrites the oldest
+ * slot. No allocation, constexpr default constructor and trivial
+ * destructor, so it can be `constinit thread_local`.
+ */
+template <class Key, std::uint8_t N>
+    requires(
+        std::has_single_bit(N) && N <= 64 && std::equality_comparable<Key> &&
+        std::is_trivially_destructible_v<Key> && std::copyable<Key>)
+class KeyletCache
+{
+    struct Entry
+    {
+        Key key;
+        UInt256 id;
+    };
+
+    LedgerNameSpace space_;
+    std::size_t curr_ = 0;  // insertions so far
+    std::array<Entry, N> cache_{};
+
+public:
+    constexpr explicit KeyletCache(LedgerNameSpace space) noexcept : space_(space)
+    {
+    }
+
+    [[nodiscard]] UInt256
+    operator()(Key const& key) noexcept
+    {
+        auto const n = std::min(curr_, cache_.size());
+
+        for (std::size_t i = 1; i <= n; ++i)
+        {
+            if (auto const& e = cache_[(curr_ - i) % cache_.size()]; e.key == key)
+                return e.id;
+        }
+
+        auto const ret = indexHash(space_, key);
+
+        auto const index = curr_++ % cache_.size();
+
+        cache_[index].key = key;
+        cache_[index].id = ret;
+
+        return ret;
+    }
+
+    template <class... Args>
+    [[nodiscard]] UInt256
+    operator()(Args const&... args) noexcept
+        requires(sizeof...(Args) > 1) && requires { Key{args...}; }
+    {
+        return (*this)(Key{args...});
+    }
+};
+
+struct LineKey
+{
+    std::pair<AccountID, AccountID> accounts;
+    Currency currency;
+
+    constexpr LineKey() = default;
+
+    // A trust line is shared between two accounts; while we typically think of
+    // these as an "issuer" and a "holder", that does not affect how the ledger
+    // represents lines and the relationship is fully bidirectional.
+    //
+    // So that we can generate a unique ID for a trust line, for whichever side
+    // of the line we are looking at, we define a "canonical" order for the two
+    // accounts (smallest then largest) so we can hash them in that order:
+    constexpr LineKey(AccountID const& a, AccountID const& b, Currency const& c) noexcept
+        : accounts(std::minmax(a, b)), currency(c)
+    {
+    }
+
+    bool
+    operator==(LineKey const&) const = default;
+
+    template <class Hasher>
+    friend void
+    hash_append(Hasher& h, LineKey const& k) noexcept
+    {
+        using beast::hash_append;
+        hash_append(h, k.accounts.first, k.accounts.second, k.currency);
+    }
+};
+
+constinit thread_local KeyletCache<AccountID, 16> gAccountMemo{LedgerNameSpace::Account};
+constinit thread_local KeyletCache<LineKey, 16> gLineMemo{LedgerNameSpace::TrustLine};
+constinit thread_local KeyletCache<AccountID, 16> gOwnerDirMemo{LedgerNameSpace::OwnerDir};
+
 UInt256
 getBookBase(Book const& book)
 {
@@ -232,7 +328,7 @@ namespace keylet {
 Keylet
 account(AccountID const& id) noexcept
 {
-    return Keylet{ltACCOUNT_ROOT, indexHash(LedgerNameSpace::Account, id)};
+    return Keylet{ltACCOUNT_ROOT, gAccountMemo(id)};
 }
 
 Keylet
@@ -292,18 +388,7 @@ trustLine(AccountID const& id0, AccountID const& id1, Currency const& currency) 
     // XRPL_ASSERT(id0 != id1, "xrpl::keylet::trustLine : accounts must be
     // different");
 
-    // A trust line is shared between two accounts; while we typically think
-    // of this as an "issuer" and a "holder" the relationship is actually fully
-    // bidirectional.
-    //
-    // So that we can generate a unique ID for a trust line, regardless of which
-    // side of the line we're looking at, we define a "canonical" order for the
-    // two accounts (smallest then largest)  and hash them in that order:
-    auto const accounts = std::minmax(id0, id1);
-
-    return {
-        ltRIPPLE_STATE,
-        indexHash(LedgerNameSpace::TrustLine, accounts.first, accounts.second, currency)};
+    return {ltRIPPLE_STATE, gLineMemo(id0, id1, currency)};
 }
 
 Keylet
@@ -414,7 +499,7 @@ unchecked(UInt256 const& key) noexcept
 Keylet
 ownerDir(AccountID const& id) noexcept
 {
-    return {ltDIR_NODE, indexHash(LedgerNameSpace::OwnerDir, id)};
+    return {ltDIR_NODE, gOwnerDirMemo(id)};
 }
 
 Keylet
