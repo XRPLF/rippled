@@ -44,10 +44,11 @@ doValidationCreate(rpc::JsonContext const& context)
     obj[jss::validation_public_key] =
         toBase58(TokenType::NodePublic, derivePublicKey(KeyType::Secp256k1, privateKey));
 
-    obj[jss::validation_private_key] = toBase58(TokenType::NodePrivate, privateKey);
+    obj[jss::validation_private_key] =
+        json::Value::secret(toBase58(TokenType::NodePrivate, privateKey));
 
-    obj[jss::validation_seed] = toBase58(*seed);
-    obj[jss::validation_key] = seedAs1751(*seed);
+    obj[jss::validation_seed] = json::Value::secret(toBase58(*seed));
+    obj[jss::validation_key] = json::Value::secret(seedAs1751(*seed));
 
     return obj;
 }

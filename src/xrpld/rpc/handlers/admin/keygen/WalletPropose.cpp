@@ -132,9 +132,9 @@ walletPropose(json::Value const& params)
     auto const seedHex = strHex(*seed);
     auto const seedBase58 = toBase58(*seed);
 
-    obj[jss::master_seed] = seedBase58;
-    obj[jss::master_seed_hex] = seedHex;
-    obj[jss::master_key] = seed1751;
+    obj[jss::master_seed] = json::Value::secret(seedBase58);
+    obj[jss::master_seed_hex] = json::Value::secret(seedHex);
+    obj[jss::master_key] = json::Value::secret(seed1751);
     obj[jss::account_id] = toBase58(calcAccountID(publicKey));
     obj[jss::public_key] = toBase58(TokenType::AccountPublic, publicKey);
     obj[jss::key_type] = to_string(*keyType);

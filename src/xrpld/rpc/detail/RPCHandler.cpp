@@ -9,9 +9,11 @@
 #include <xrpld/rpc/detail/Tuning.h>
 
 #include <xrpl/basics/Log.h>
+#include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/core/Job.h>
 #include <xrpl/core/JobQueue.h>
 #include <xrpl/core/PerfLog.h>
+#include <xrpl/json/Secret.h>
 #include <xrpl/json/to_string.h>  // IWYU pragma: keep
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/jss.h>
@@ -21,6 +23,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <string>
@@ -135,7 +138,7 @@ fillHandler(JsonContext& context, Handler const*& result)
         ? context.params[jss::command].asString()
         : context.params[jss::method].asString();
 
-    JLOG(context.j.trace()) << "COMMAND:" << strCommand;
+    JLOG(context.j.trace()) << "COMMAND:" << loggableCommandName(strCommand);
     JLOG(context.j.trace()) << "REQUEST:" << context.params;
     auto handler = getHandler(context.apiVersion, context.app.config().betaRpcApi, strCommand);
 
@@ -191,9 +194,24 @@ callMethod(JsonContext& context, Handler::Method method, std::string_view name, 
 
 }  // namespace
 
+std::string
+loggableCommandName(std::string_view name)
+{
+    // The most bytes of a command name that a log line carries.
+    static constexpr std::size_t kMaxLoggedCommandChars = 32;
+
+    return to_string(json::Value{std::string{name.substr(0, kMaxLoggedCommandChars)}});
+}
+
 ::rpc::Status
 doCommand(rpc::JsonContext& context, json::Value& result)
 {
+    // Each entry point marks the secrets of the request where it parses it. The log lines and
+    // the request echo rely on that.
+    XRPL_ASSERT(
+        json::secretMembersHaveOrigin(context.params, json::SecretOrigin::Request),
+        "xrpl::rpc::doCommand : secrets of the request are marked");
+
     Handler const* handler = nullptr;
     if (auto const error = fillHandler(context, handler))
     {
