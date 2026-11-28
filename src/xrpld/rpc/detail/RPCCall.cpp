@@ -2018,37 +2018,26 @@ struct RPCCallImp
     /**
      * Writes the HTTP request into a buffer.
      *
-     * @param strMethod The method to call.
-     * @param jvParams The parameters of the call.
+     * @param body The body of the request.
      * @param headers Extra HTTP headers to send.
      * @param strPath The path of the request.
      * @param sb Receives the request.
      * @param strHost The host name for the `Host` header.
      * @param j The journal the path is logged to.
-     * @param policy Selects which secrets of @p jvParams the request reveals.
-     * @param apiVersion The API version that the request names at its top
-     *        level, if any.
      */
     static void
     onRequest(
-        std::string const& strMethod,
-        json::Value const& jvParams,
+        std::string const& body,
         std::unordered_map<std::string, std::string> const& headers,
         std::string const& strPath,
         boost::asio::streambuf& sb,
         std::string const& strHost,
-        beast::Journal j,
-        json::SecretPolicy policy,
-        std::optional<unsigned> apiVersion)
+        beast::Journal j)
     {
         JLOG(j.debug()) << "requestRPC: strPath='" << strPath << "'";
 
         std::ostream osRequest(&sb);
-        osRequest << createHTTPPost(
-            strHost,
-            strPath,
-            jsonrpcRequest(strMethod, jvParams, json::Value(1), policy, apiVersion),
-            headers);
+        osRequest << createHTTPPost(strHost, strPath, body, headers);
     }
 };
 
@@ -2169,6 +2158,116 @@ maskedInvocation(json::Value invocation, json::Value const& request)
     return invocation;
 }
 
+/**
+ * Posts a JSON-RPC body to a server and gives the reply to a callback.
+ *
+ * @param ioContext The context that runs the request.
+ * @param strIp The address of the server.
+ * @param iPort The port of the server.
+ * @param strUsername The user name of the HTTP basic authentication.
+ * @param strPassword The password of the HTTP basic authentication.
+ * @param strPath The path of the request.
+ * @param body The body of the request.
+ * @param bSSL Whether the connection is secure.
+ * @param quiet Whether the connection is not logged.
+ * @param logs The log manager.
+ * @param callbackFuncP Receives the parsed reply. Empty when the reply is not
+ *        needed.
+ * @param headers Extra HTTP headers to send.
+ */
+void
+postBody(
+    boost::asio::io_context& ioContext,
+    std::string const& strIp,
+    std::uint16_t const iPort,
+    std::string const& strUsername,
+    std::string const& strPassword,
+    std::string const& strPath,
+    std::string const& body,
+    bool const bSSL,
+    bool const quiet,
+    Logs& logs,
+    std::function<void(json::Value const& jvInput)> callbackFuncP,
+    std::unordered_map<std::string, std::string> headers)
+{
+    auto const j = logs.journal("HTTPClient");
+
+    // Connect to localhost
+    if (!quiet)
+    {
+        JLOG(j.info()) << (bSSL ? "Securely connecting to " : "Connecting to ") << strIp << ":"
+                       << iPort << std::endl;
+    }
+
+    // HTTP basic authentication
+    headers["Authorization"] =
+        std::string("Basic ") + base64Encode(strUsername + ":" + strPassword);
+
+    // Send request
+
+    // Number of bytes to try to receive if no
+    // Content-Length header received
+    constexpr auto kRpcReplyMaxBytes = megabytes(256);
+
+    using namespace std::chrono_literals;
+    static constexpr auto kRpcWebhookTimeout = 30s;
+
+    HTTPClient::request(
+        bSSL,
+        ioContext,
+        strIp,
+        iPort,
+        [body, headers, strPath, j](boost::asio::streambuf& sb, std::string const& strHost) {
+            RPCCallImp::onRequest(body, headers, strPath, sb, strHost, j);
+        },
+        kRpcReplyMaxBytes,
+        kRpcWebhookTimeout,
+        [callbackFuncP, j](
+            boost::system::error_code const& ecResult, int iStatus, std::string const& strData) {
+            return RPCCallImp::onResponse(callbackFuncP, ecResult, iStatus, strData, j);
+        },
+        j);
+}
+
+/**
+ * Returns whether a `json2` batch goes out as an array, which is the batch of
+ * JSON-RPC 2.0 and the only batch of rpc::kApiMinimumSpecVersion and above.
+ *
+ * @param requests The requests that the client built, an array with one
+ *        element or more.
+ * @return True when each request names an API version of
+ *         rpc::kApiMinimumSpecVersion or above.
+ */
+[[nodiscard]] bool
+goesOutAsArray(json::Value const& requests)
+{
+    return std::ranges::all_of(requests, [](json::Value const& request) {
+        return request.isObject() && rpc::namesSpecVersion(request[jss::api_version]);
+    });
+}
+
+/**
+ * Builds the entry of an array body from one request of a `json2` batch.
+ *
+ * @param request The request that the client built: the parameter object,
+ *        which also has the `jsonrpc`, `ripplerpc`, `id`, `method` and
+ *        `api_version` of the request.
+ * @return An object with those five members at its top level and each other
+ *         member in `params`.
+ */
+[[nodiscard]] json::Value
+arrayEntry(json::Value request)
+{
+    json::Value entry{json::ValueType::Object};
+    for (auto const& name : {jss::jsonrpc, jss::ripplerpc, jss::id, jss::method, jss::api_version})
+    {
+        if (request.isMember(name))
+            entry[name] = request.removeMember(name);
+    }
+    entry[jss::params] = std::move(request);
+    return entry;
+}
+
 }  // namespace
 
 //------------------------------------------------------------------------------
@@ -2224,8 +2323,6 @@ rpcClient(
                 setup.client.port = config.rpcIp->port();
             }
 
-            json::Value jvParams(json::ValueType::Array);
-
             // A `json2` batch is an array, so each request in it gets the credentials.
             auto const withCredentials = [&client = setup.client](json::Value request) {
                 if (!client.adminUser.empty())
@@ -2247,48 +2344,66 @@ rpcClient(
             // The credentials of the config are marked as the rest of the request is.
             json::markSecretMembers(jvRequest, json::SecretOrigin::Request);
 
-            // A lone request names a version of rpc::kApiMinimumSpecVersion or above at the top
-            // level of the body, and not in `params`.
-            std::optional<unsigned> topLevelVersion;
-            if (jvRequest.isObject())
+            // The server must receive the secrets of the request, so the body reveals them.
+            std::string body;
+            if (jvRequest.isArray() && goesOutAsArray(jvRequest))
             {
-                json::Value& sent = jvParams.append(jvRequest);
-                // The const `operator[]` gives null for an absent member.
-                if (rpc::namesSpecVersion(std::as_const(sent)[jss::api_version]))
-                    topLevelVersion = sent.removeMember(jss::api_version).asUInt();
+                json::Value entries{json::ValueType::Array};
+                for (auto const& request : jvRequest)
+                    entries.append(arrayEntry(request));
+                body = std::format("{}\n", to_string(entries, json::SecretPolicy::RevealAll));
             }
-            else if (jvRequest.isArray())
+            else
             {
-                for (json::UInt i = 0; i < jvRequest.size(); ++i)
-                    jvParams.append(jvRequest[i]);
+                // A lone request names a version of rpc::kApiMinimumSpecVersion or above at the
+                // top level of the body, and not in `params`. Each request of a
+                // `method: "batch"` body is an element of `params`.
+                json::Value jvParams(json::ValueType::Array);
+                std::optional<unsigned> topLevelVersion;
+                if (jvRequest.isObject())
+                {
+                    json::Value& sent = jvParams.append(jvRequest);
+                    // The const `operator[]` gives null for an absent member.
+                    if (rpc::namesSpecVersion(std::as_const(sent)[jss::api_version]))
+                        topLevelVersion = sent.removeMember(jss::api_version).asUInt();
+                }
+                else
+                {
+                    for (auto const& request : jvRequest)
+                        jvParams.append(request);
+                }
+
+                // Allow parser to rewrite method.
+                auto const method = [&] -> std::string {
+                    if (jvRequest.isMember(jss::method))
+                        return jvRequest[jss::method].asString();
+                    return jvRequest.isArray() ? "batch" : args[0];
+                }();
+                body = jsonrpcRequest(
+                    method,
+                    jvParams,
+                    json::Value(1),
+                    json::SecretPolicy::RevealAll,
+                    topLevelVersion);
             }
 
             {
                 boost::asio::io_context isService;
-                rpc_call::fromNetwork(
+                postBody(
                     isService,
                     setup.client.ip,
                     setup.client.port,
                     setup.client.user,
                     setup.client.password,
                     "",
-                    // Allow parser to rewrite method.
-                    [&] -> std::string {
-                        if (jvRequest.isMember(jss::method))
-                            return jvRequest[jss::method].asString();
-                        return jvRequest.isArray() ? "batch" : args[0];
-                    }(),
-                    jvParams,                                    // Parsed, execute.
+                    body,
                     static_cast<int>(setup.client.secure) != 0,  // Use SSL
                     config.quiet(),
                     logs,
                     [&jvOutput](json::Value const& jvInput) {
                         RPCCallImp::callRPCHandler(&jvOutput, jvInput);
                     },
-                    headers,
-                    // The server must receive the secrets of the request.
-                    json::SecretPolicy::RevealAll,
-                    topLevelVersion);
+                    headers);
                 isService.run();  // This blocks until there are no more
                                   // outstanding async calls.
             }
@@ -2399,45 +2514,19 @@ fromNetwork(
     json::SecretPolicy policy,
     std::optional<unsigned> apiVersion)
 {
-    auto const j = logs.journal("HTTPClient");
-
-    // Connect to localhost
-    if (!quiet)
-    {
-        JLOG(j.info()) << (bSSL ? "Securely connecting to " : "Connecting to ") << strIp << ":"
-                       << iPort << std::endl;
-    }
-
-    // HTTP basic authentication
-    headers["Authorization"] =
-        std::string("Basic ") + base64Encode(strUsername + ":" + strPassword);
-
-    // Send request
-
-    // Number of bytes to try to receive if no
-    // Content-Length header received
-    constexpr auto kRpcReplyMaxBytes = megabytes(256);
-
-    using namespace std::chrono_literals;
-    static constexpr auto kRpcWebhookTimeout = 30s;
-
-    HTTPClient::request(
-        bSSL,
+    postBody(
         ioContext,
         strIp,
         iPort,
-        [strMethod, jvParams, headers, strPath, j, policy, apiVersion](
-            boost::asio::streambuf& sb, std::string const& strHost) {
-            RPCCallImp::onRequest(
-                strMethod, jvParams, headers, strPath, sb, strHost, j, policy, apiVersion);
-        },
-        kRpcReplyMaxBytes,
-        kRpcWebhookTimeout,
-        [callbackFuncP, j](
-            boost::system::error_code const& ecResult, int iStatus, std::string const& strData) {
-            return RPCCallImp::onResponse(callbackFuncP, ecResult, iStatus, strData, j);
-        },
-        j);
+        strUsername,
+        strPassword,
+        strPath,
+        jsonrpcRequest(strMethod, jvParams, json::Value(1), policy, apiVersion),
+        bSSL,
+        quiet,
+        logs,
+        std::move(callbackFuncP),
+        std::move(headers));
 }
 
 }  // namespace rpc_call

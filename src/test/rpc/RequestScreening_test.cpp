@@ -49,7 +49,9 @@ class RequestScreening_test : public beast::unit_test::Suite
     {
         std::string_view label;
         std::string body;
-        std::string_view reason;  ///< The start of the plain text of the reply.
+        std::string_view reason;  ///< The start of the plain text, or the reason of the error.
+        bool spec = false;        ///< The reply is a JSON-RPC 2.0 error object.
+        json::Int code = rpc::kJsonRpcInvalidRequest;  ///< The code of the error object.
     };
 
     /**
@@ -79,11 +81,77 @@ class RequestScreening_test : public beast::unit_test::Suite
             },
             UnreadBody{.label = "null", .body = "null", .reason = "Request is empty\r\n"},
             UnreadBody{.label = "empty object", .body = "{}", .reason = "Request is empty\r\n"},
-            // An array has the reply to a body that does not parse, with no message.
+            // The refusal of an array is an error object.
             UnreadBody{
                 .label = "empty array",
                 .body = "[]",
-                .reason = "Unable to parse request: \r\n",
+                .reason = "Request is empty",
+                .spec = true,
+            },
+            // The entries are counted before one is read.
+            UnreadBody{
+                .label = "array with 101 entries",
+                .body = to_string(makeArray(std::vector<json::Value>(101, 7))),
+                .reason = "Batch has too many entries",
+                .spec = true,
+            },
+            UnreadBody{
+                .label = "array that names no version",
+                .body = R"([{"method":"ping"},7])",
+                .reason = "Batch requires API version 3 or above",
+                .spec = true,
+            },
+            UnreadBody{
+                .label = "array at versions 1 and 2",
+                .body = R"([{"method":"ping","api_version":1},{"method":"ping","api_version":2}])",
+                .reason = "Batch requires API version 3 or above",
+                .spec = true,
+            },
+            UnreadBody{
+                .label = "array at a version that is not served and at version 2",
+                .body = R"([{"method":"ping","api_version":99},{"method":"ping","api_version":2}])",
+                .reason = "Batch requires API version 3 or above",
+                .spec = true,
+            },
+            UnreadBody{
+                .label = "array at only a version that is not served",
+                .body = R"([{"method":"ping","api_version":99},{"method":"ping"}])",
+                .reason = "invalid_API_version",
+                .spec = true,
+                .code = rpc::kJsonRpcWrongVersion,
+            },
+            UnreadBody{
+                .label = "array at versions 3 and 2",
+                .body = R"([{"method":"ping","api_version":3},{"method":"ping","api_version":2}])",
+                .reason = "Batch entries name different versions",
+                .spec = true,
+            },
+            UnreadBody{
+                .label = "array at versions 2 and 3",
+                .body = R"([{"method":"ping","api_version":2},{"method":"ping","api_version":3}])",
+                .reason = "Batch entries name different versions",
+                .spec = true,
+            },
+            // An `api_version` in the `params` of one entry refuses the array, with each value.
+            UnreadBody{
+                .label = "array at version 3 and at version 1 in a params object",
+                .body = R"([{"method":"ping","api_version":3},)"
+                        R"({"method":"ping","params":{"api_version":1}}])",
+                .reason = "Batch entry names api_version in params",
+                .spec = true,
+            },
+            UnreadBody{
+                .label = "array at version 3 and at version 3 in a params array",
+                .body = R"([{"method":"ping","api_version":3},{"method":"ping","api_version":3,)"
+                        R"("params":[{"api_version":3}]},{"method":"ping"}])",
+                .reason = "Batch entry names api_version in params",
+                .spec = true,
+            },
+            UnreadBody{
+                .label = "array with a version only in a params object",
+                .body = R"([{"method":"ping","params":{"api_version":3}}])",
+                .reason = "Batch entry names api_version in params",
+                .spec = true,
             },
             UnreadBody{
                 .label = "batch whose params is not an array",
@@ -140,6 +208,13 @@ class RequestScreening_test : public beast::unit_test::Suite
     expectUnread(HttpReply const& reply, UnreadBody const& row)
     {
         BEAST_EXPECTS(reply.status == kBadRequest, std::string{row.label});
+        if (row.spec)
+        {
+            // No body of the table has an `id`.
+            expectSpecError(*this, reply.json, row.code, row.reason, row.label);
+            BEAST_EXPECTS(memberOf(reply.json, jss::id).isNull(), std::string{row.label});
+            return;
+        }
         BEAST_EXPECTS(
             reply.body.starts_with(row.reason),
             std::format("{}: expected '{}', got '{}'", row.label, row.reason, reply.body));
@@ -1042,6 +1117,49 @@ class RequestScreening_test : public beast::unit_test::Suite
     }
 
     void
+    testAnArrayWithNoObjectAnswersEachEntry()
+    {
+        testcase("An array with no JSON object gets one error object for each entry");
+
+        using namespace jtx;
+        static constexpr std::string_view kNoObject = R"([1,"a",[2]])";
+        static constexpr std::size_t kEntries = 3;
+
+        std::string logs;
+        {
+            // The port gives no admin role, because a privileged connection is not charged.
+            auto env = capturingEnv(*this, logs, beast::Severity::Debug, envconfig(noAdmin));
+
+            // The reply has one entry for each entry of the request.
+            auto const expectEachEntryRefused = [&](std::string_view sender) {
+                auto const posted = postText(env, std::string{kNoObject});
+                auto const label = std::format("{}: {}", sender, posted.body);
+                BEAST_EXPECTS(posted.status == kBadRequest, label);
+                if (!BEAST_EXPECTS(posted.json.isArray() && posted.json.size() == kEntries, label))
+                    return;
+                for (auto const& entry : posted.json)
+                {
+                    expectSpecError(
+                        *this,
+                        entry,
+                        rpc::kJsonRpcInvalidRequest,
+                        "Request is not a JSON object",
+                        label);
+                    BEAST_EXPECTS(memberOf(entry, jss::id).isNull(), label);
+                }
+            };
+            expectEachEntryRefused("a sender below the drop threshold");
+
+            // A sender at the drop threshold gets the same reply.
+            auto const usage = overloadEndpoint(env);
+            expectEachEntryRefused("a sender at the drop threshold");
+        }
+
+        // Each entry of the two bodies pays the fee of a malformed request.
+        BEAST_EXPECT(occurrences(logs, malformedCharge()) == 2 * kEntries);
+    }
+
+    void
     testBatchEntryLimit()
     {
         testcase("A method:batch body has at most 100 entries at each API version");
@@ -1226,6 +1344,7 @@ public:
         testWSSpecRejectionsAreCharged();
         testBatchOverload();
         testABatchAtTheDropThresholdGetsOneDropVerdict();
+        testAnArrayWithNoObjectAnswersEachEntry();
         testBatchEntryLimit();
         testAClientBehindAGatewayPaysForItsBody();
         testNonStringCommandNameIsUnknown();
