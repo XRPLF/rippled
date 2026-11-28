@@ -6975,6 +6975,56 @@ public:
     }
 
     void
+    testAVersion3BatchIsServedAsAnArray()
+    {
+        testcase("A json2 batch of the command line client at API version 3 is served");
+
+        using namespace jtx;
+        Env env{*this, withAdminCredentials(envconfig())};
+
+        json::Value batch(json::ValueType::Array);
+        for (auto const id : {1, 2})
+            batch.append(json2Request("ping", id));
+
+        // The client gives each request API version 3, and adds the login of its configuration
+        // to the parameters of each entry.
+        auto const served = rpcClient(
+                                {"json2", to_string(batch)},
+                                env.app().config(),
+                                env.app().getLogs(),
+                                rpc::kApiMinimumSpecVersion)
+                                .second;
+        if (BEAST_EXPECTS(served.isArray() && served.size() == 2, to_string(served)))
+        {
+            for (auto i = 0u; i < served.size(); ++i)
+            {
+                auto const& entry = served[i];
+                BEAST_EXPECTS(
+                    memberOf(entry, jss::jsonrpc) == rpc::kJsonRpcVersion, to_string(entry));
+                BEAST_EXPECTS(memberOf(entry, jss::id) == i + 1, to_string(entry));
+                BEAST_EXPECTS(
+                    memberOf(memberOf(entry, jss::result), jss::role) == "admin", to_string(entry));
+            }
+        }
+
+        // A batch in which one request names version 2 is a `method: "batch"` body, which is
+        // served below API version 3. The request at version 3 gets its own rejection.
+        batch[1u][jss::params][jss::api_version] = 2u;
+        auto const mixed = rpcClient(
+                               {"json2", to_string(batch)},
+                               env.app().config(),
+                               env.app().getLogs(),
+                               rpc::kApiMinimumSpecVersion)
+                               .second;
+        if (BEAST_EXPECTS(mixed.isArray() && mixed.size() == 2, to_string(mixed)))
+        {
+            expectLegacyEntryError(*this, mixed[0u], -32606, "invalid_API_version");
+            BEAST_EXPECTS(
+                memberOf(memberOf(mixed[1u], jss::result), jss::role) == "admin", to_string(mixed));
+        }
+    }
+
+    void
     testTheVersionIsNamedWhereTheServerReadsIt()
     {
         testcase("The command line client names API version 3 or above beside the method");
@@ -7023,10 +7073,12 @@ public:
             json::Value topLevel;  ///< The `api_version` beside `method`, or null for none.
             /**
              * The `api_version` in each element of `params`, in order. Null
-             * for none.
+             * for none. For an array body, the `api_version` at the top
+             * level of each entry.
              */
             std::vector<json::Value> inParams;
             bool refused = false;  ///< Whether the client refuses the argument and sends nothing.
+            bool array = false;    ///< Whether the body is an array.
         };
         std::size_t sent = 0;
         for (auto const& c : {
@@ -7072,15 +7124,17 @@ public:
                      .topLevel = none,
                      .inParams = {2u, 2u},
                  },
-                 // An entry of a batch is its own parameter object, so the member of the entry
-                 // is at the top level of the entry. The body of a batch names no version.
+                 // A batch in which each request names version 3 or above is an array. Each entry
+                 // names its version at its top level.
                  Case{
                      .label = "a json2 batch at version 3",
                      .args = {"json2", to_string(batch)},
                      .apiVersion = 3,
                      .topLevel = none,
                      .inParams = {3u, 3u},
+                     .array = true,
                  },
+                 // A batch in which a request names a version below 3 is a `method: "batch"` body.
                  Case{
                      .label = "a json2 batch with entries at 3 and 2",
                      .args = {"json2", to_string(mixed)},
@@ -7131,6 +7185,7 @@ public:
                      .apiVersion = 1,
                      .topLevel = none,
                      .inParams = {3u, 3u},
+                     .array = true,
                  },
                  Case{
                      .label = "a json2 batch with 3 in each params",
@@ -7138,6 +7193,7 @@ public:
                      .apiVersion = 1,
                      .topLevel = none,
                      .inParams = {3u, 3u},
+                     .array = true,
                  },
                  Case{
                      .label = "a json2 batch with 3 beside each method and in each params",
@@ -7145,6 +7201,7 @@ public:
                      .apiVersion = 1,
                      .topLevel = none,
                      .inParams = {3u, 3u},
+                     .array = true,
                  },
                  Case{
                      .label = "a json2 batch with 2 beside each method and 3 in each params",
@@ -7178,6 +7235,24 @@ public:
             auto const label = std::format("{}: {}", c.label, requests.back().body);
             if (!BEAST_EXPECTS(json::Reader{}.parse(requests.back().body, body), label))
                 continue;
+            if (c.array)
+            {
+                if (!BEAST_EXPECTS(body.isArray() && body.size() == c.inParams.size(), label))
+                    continue;
+                for (auto i = 0u; i < body.size(); ++i)
+                {
+                    auto const& entry = body[i];
+                    BEAST_EXPECTS(memberOf(entry, jss::api_version) == c.inParams[i], label);
+                    BEAST_EXPECTS(memberOf(entry, jss::method) == "ping", label);
+                    BEAST_EXPECTS(memberOf(entry, jss::id) == i + 1, label);
+                    auto const& params = memberOf(entry, jss::params);
+                    BEAST_EXPECTS(params.isObject(), label);
+                    for (auto const& name : {jss::api_version, jss::method, jss::id})
+                        BEAST_EXPECTS(!params.isMember(name), label);
+                }
+                continue;
+            }
+            BEAST_EXPECTS(body.isObject(), label);
             BEAST_EXPECTS(memberOf(body, jss::api_version) == c.topLevel, label);
             auto const& params = memberOf(body, jss::params);
             if (!BEAST_EXPECTS(params.isArray() && params.size() == c.inParams.size(), label))
@@ -7538,6 +7613,7 @@ public:
         testCommandLineCredentialsAreMasked();
         testThePrintedOutputMasksARequestSecret();
         testCommandLineBatchIsServedWithTheAdminRole();
+        testAVersion3BatchIsServedAsAnArray();
         testTheVersionIsNamedWhereTheServerReadsIt();
         testAPlainTextRefusalIsReportedWithItsReason();
         testAJsonRefusalAfterWhiteSpaceIsParsed();

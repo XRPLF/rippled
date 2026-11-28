@@ -109,6 +109,15 @@ makeBatch(std::vector<json::Value> const& entries)
     return batch;
 }
 
+json::Value
+makeArray(std::vector<json::Value> const& entries)
+{
+    json::Value array{json::ValueType::Array};
+    for (auto const& entry : entries)
+        array.append(entry);
+    return array;
+}
+
 json::Value const&
 expectEntries(
     beast::unit_test::Suite& suite,
