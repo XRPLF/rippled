@@ -93,6 +93,17 @@ parseUrl(ParsedUrl& pUrl, std::string const& strUrl)
     return true;
 }
 
+bool
+urlHoldsLogin(std::string_view url)
+{
+    auto const start = url.find("//");
+    if (start == std::string_view::npos)
+        return false;
+
+    auto const authority = url.substr(start + 2);
+    return authority.substr(0, authority.find_first_of("/?#")).contains('@');
+}
+
 namespace {
 
 // Deliberately not std::isspace / std::tolower: those consult the current C

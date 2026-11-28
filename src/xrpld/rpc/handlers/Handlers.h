@@ -142,6 +142,11 @@ doSubmitMultiSigned(rpc::JsonContext&);
  * when the call fails a later check. A call that names another version gets
  * `apiVersionConflict` and changes nothing.
  *
+ * From rpc::kApiMinimumSpecVersion a call gets `invalidParams` for an old
+ * name (see rpc::refusedSubscriptionName()) and, as an admin call with a
+ * `url`, for `username`, `password` or a login inside the `url`. Such a call
+ * fixes no version.
+ *
  * @param context The request, its connection and the server.
  * @return The first messages of the streams that have one, or an error object.
  */
@@ -155,6 +160,17 @@ json::Value
 doTxReduceRelay(rpc::JsonContext&);
 json::Value
 doUnlList(rpc::JsonContext&);
+/**
+ * Removes the streams, accounts, books and MPT issuances that the request
+ * names from its connection or from the `url` that it names. A request with
+ * a `url` then removes the subscriber of the `url`.
+ *
+ * From rpc::kApiMinimumSpecVersion a call gets `invalidParams` for an old
+ * name (see rpc::refusedSubscriptionName()).
+ *
+ * @param context The request, its connection and the server.
+ * @return An empty object, or an error object.
+ */
 json::Value
 doUnsubscribe(rpc::JsonContext&);
 json::Value

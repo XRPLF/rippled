@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 
 namespace xrpl {
 
@@ -107,13 +108,28 @@ void
 injectLedgerFields(ReadView const& ledger, Context const& context, json::Value& result);
 
 /**
+ * Refuses the `ledger` member of a request that is served at
+ * rpc::kApiMinimumSpecVersion or above.
+ *
+ * Such a request selects its ledger with `ledger_index` or `ledger_hash`.
+ * Call it before the ledger of a request is looked up.
+ *
+ * @param context The request.
+ * @return The `invalidParams` status with a message that names the two
+ *         members, or nullopt when the request has no `ledger` member or is
+ *         served at a lower version.
+ */
+[[nodiscard]] std::optional<::rpc::Status>
+refusedLedgerField(JsonContext const& context);
+
+/**
  * @brief Looks up a ledger from a request and returns a json::Value with either
  * an error or ledger data.
  *
  * This function attempts to find a ledger based on the parameters in the given
  * JsonContext. On success, the ledger pointer is filled and a json::Value
  * representing the ledger is returned. On failure, a json::Value describing the
- * error is returned.
+ * error is returned. A request that refusedLedgerField() refuses is a failure.
  *
  * @param ledger Reference to a shared pointer to the ledger to be filled.
  * @param context The RPC JsonContext containing request parameters and
@@ -131,7 +147,7 @@ lookupLedger(std::shared_ptr<ReadView const>&, JsonContext const&);
  * This function attempts to find a ledger based on the parameters in the given
  * JsonContext. On success, the ledger pointer is filled and the result
  * parameter is populated with ledger data. On failure, an error status is
- * returned.
+ * returned. A request that refusedLedgerField() refuses is a failure.
  *
  * @param ledger Reference to a shared pointer to the ledger to be filled.
  * @param context The RPC JsonContext containing request parameters and
