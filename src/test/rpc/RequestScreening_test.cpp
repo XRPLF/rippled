@@ -439,6 +439,38 @@ class RequestScreening_test : public beast::unit_test::Suite
         BEAST_EXPECT(occurrences(logs, std::format("start command: ping, user: {}", kUser)) == 3);
     }
 
+    /**
+     * @param reply The reply to a `ping`, or one entry of a batch reply.
+     * @return True if `ping` reports the admin role.
+     */
+    [[nodiscard]] static bool
+    isAdmin(json::Value const& reply)
+    {
+        return memberOf(memberOf(reply, jss::result), jss::role) == "admin";
+    }
+
+    /**
+     * @param reply The reply to a `ping`, or one entry of a batch reply.
+     * @return True if `ping` is served and reports no role.
+     */
+    [[nodiscard]] static bool
+    hasNoRole(json::Value const& reply)
+    {
+        auto const& result = memberOf(reply, jss::result);
+        return memberOf(result, jss::status) == jss::success && !result.isMember(jss::role);
+    }
+
+    /**
+     * @param reply The reply to a `ledger_accept`, or one entry of a batch
+     *        reply.
+     * @return True if the command ran.
+     */
+    [[nodiscard]] static bool
+    accepted(json::Value const& reply)
+    {
+        return memberOf(reply, jss::result).isMember(jss::ledger_current_index);
+    }
+
     void
     testParamsByName()
     {
@@ -545,6 +577,104 @@ class RequestScreening_test : public beast::unit_test::Suite
             posted.body);
         BEAST_EXPECTS(
             memberOf(memberOf(reply[2u], jss::result), jss::status) == jss::success, posted.body);
+    }
+
+    void
+    testBatchEntryCredentials()
+    {
+        testcase("A method:batch entry with no params presents its admin login in the entry");
+
+        using namespace jtx;
+        Env env{*this, withAdminCredentials(envconfig())};
+
+        auto const login = [](std::string_view password) {
+            json::Value object(json::ValueType::Object);
+            object[jss::admin_user] = kConfiguredUser;
+            object[jss::admin_password] = std::string{password};
+            return object;
+        };
+        auto const flat = [&login](std::string_view method, std::string_view password) {
+            auto entry = login(password);
+            entry[jss::method] = std::string{method};
+            return entry;
+        };
+        static constexpr auto kWrongPassword = "not-the-password";
+
+        // The login is beside a `params` member, so it is not read.
+        auto besideParams = flat("ping", kConfiguredPassword);
+        besideParams[jss::params].append(json::ValueType::Object);
+
+        struct Case
+        {
+            std::string_view label;
+            json::Value entry;
+            bool (*expect)(json::Value const&);
+        };
+        std::vector<Case> const cases{
+            {
+                .label = "ping, login in the entry",
+                .entry = flat("ping", kConfiguredPassword),
+                .expect = isAdmin,
+            },
+            {
+                .label = "ping, wrong password in the entry",
+                .entry = flat("ping", kWrongPassword),
+                .expect = hasNoRole,
+            },
+            {
+                .label = "ledger_accept, login in the entry",
+                .entry = flat("ledger_accept", kConfiguredPassword),
+                .expect = accepted,
+            },
+            {
+                .label = "ping, login in params",
+                .entry = makeRequest("ping", login(kConfiguredPassword)),
+                .expect = isAdmin,
+            },
+            {
+                .label = "ping, wrong password in params",
+                .entry = makeRequest("ping", login(kWrongPassword)),
+                .expect = hasNoRole,
+            },
+            {
+                .label = "ping, login beside params",
+                .entry = besideParams,
+                .expect = hasNoRole,
+            },
+        };
+
+        std::vector<json::Value> entries;
+        entries.reserve(cases.size() + 1);
+        for (auto const& row : cases)
+            entries.push_back(row.entry);
+        // The last entry is an admin command with a wrong password.
+        entries.push_back(flat("ledger_accept", kWrongPassword));
+
+        auto const posted = post(env, makeBatch(entries));
+        auto const& reply = expectEntries(*this, posted, entries.size());
+        for (auto i = 0u; i < cases.size(); ++i)
+        {
+            BEAST_EXPECTS(
+                cases[i].expect(reply[i]),
+                std::format("{}: {}", cases[i].label, to_string(reply[i])));
+        }
+        auto const& refused = reply[static_cast<unsigned>(cases.size())];
+        expectLegacyEntryError(
+            *this, refused, -32605, "Forbidden", "ledger_accept, wrong password");
+        BEAST_EXPECT(memberOf(refused, jss::admin_password) == std::string{rpc::kSecretMask});
+        BEAST_EXPECT(!posted.body.contains(kConfiguredPassword));
+        BEAST_EXPECT(!posted.body.contains(kWrongPassword));
+
+        // A lone request presents its login in `params`, in the two forms. A login at the top
+        // level of a lone request is not read.
+        json::Value byName;
+        byName[jss::method] = "ping";
+        byName[jss::params] = login(kConfiguredPassword);
+        BEAST_EXPECT(isAdmin(post(env, byName).json));
+        BEAST_EXPECT(isAdmin(post(env, makeRequest("ping", login(kConfiguredPassword))).json));
+        BEAST_EXPECT(hasNoRole(post(env, flat("ping", kConfiguredPassword)).json));
+        auto const forbidden = post(env, flat("ledger_accept", kConfiguredPassword));
+        BEAST_EXPECT(forbidden.status == boost::beast::http::status::forbidden);
     }
 
     void
@@ -677,6 +807,7 @@ public:
         testBatchIdentity();
         testParamsByName();
         testABatchEntryIsItsOwnParameterObject();
+        testBatchEntryCredentials();
         testAnUnreadBodyNamesItsReason();
         testNonStringCommandNameIsUnknown();
         testStartupCommandWithNoUsableNameIsRefused();
