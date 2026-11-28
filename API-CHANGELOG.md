@@ -36,6 +36,7 @@ Version 3.6.0 is not yet released.
 ### Additions in 3.6.0
 
 - API version 3 (beta, needs `[beta_rpc_api]`): `transaction_entry` answers `invalidParams` with the message `Command 'transaction_entry' needs a closed ledger.` for a request on the open ledger. API versions 1 and 2 answer `notYetImplemented`. ([#8491](https://github.com/XRPLF/rippled/pull/8491))
+- A JSON-RPC (HTTP) request can send `params` as an object, `"params": {"account": "r..."}`, in addition to an array of one object. This applies to every API version. The server reads `api_version` and the admin credentials from that object. An entry of a `"method": "batch"` request has its arguments at the top level of the entry. ([#8497](https://github.com/XRPLF/rippled/pull/8497))
 
 ### Bugfixes in 3.6.0
 

@@ -440,6 +440,114 @@ class RequestScreening_test : public beast::unit_test::Suite
     }
 
     void
+    testParamsByName()
+    {
+        testcase("A lone request can send its parameters as an object");
+
+        using namespace jtx;
+        Env env{*this};
+
+        json::Value account(json::ValueType::Object);
+        account[jss::account] = env.master.human();
+
+        json::Value byName;
+        byName[jss::method] = "account_info";
+        byName[jss::params] = account;
+
+        // The object form and the array form give the same result.
+        for (auto const& request : {byName, makeRequest("account_info", account)})
+        {
+            auto const reply = post(env, request);
+            BEAST_EXPECTS(reply.status == kOk, reply.body);
+            BEAST_EXPECTS(
+                memberOf(
+                    memberOf(memberOf(reply.json, jss::result), jss::account_data), jss::Account) ==
+                    env.master.human(),
+                reply.body);
+        }
+
+        // `tx_history` is a command of version 1 only, so the reply shows that the version is read
+        // from the object.
+        for (auto const version : {1u, 2u})
+        {
+            json::Value request;
+            request[jss::method] = "tx_history";
+            request[jss::params][jss::start] = 0;
+            request[jss::params][jss::api_version] = version;
+            auto const reply = post(env, request);
+            BEAST_EXPECTS(
+                (memberOf(memberOf(reply.json, jss::result), jss::error) == "unknownCmd") ==
+                    (version == 2u),
+                reply.body);
+        }
+
+        // A value that is empty is an empty parameter object.
+        for (auto const& empty :
+             {json::Value{}, json::Value{""}, json::Value{json::ValueType::Array}})
+        {
+            json::Value request;
+            request[jss::method] = "ping";
+            request[jss::params] = empty;
+            auto const reply = post(env, request);
+            BEAST_EXPECTS(reply.status == kOk, to_string(empty));
+        }
+
+        // Each other form is refused.
+        json::Value twoObjects(json::ValueType::Array);
+        twoObjects.append(json::ValueType::Object);
+        twoObjects.append(json::ValueType::Object);
+        json::Value oneNumber(json::ValueType::Array);
+        oneNumber.append(1);
+        for (auto const& params : {json::Value{7}, oneNumber, twoObjects})
+        {
+            json::Value request;
+            request[jss::method] = "ping";
+            request[jss::params] = params;
+            auto const reply = post(env, request);
+            BEAST_EXPECTS(reply.status == kBadRequest, to_string(params));
+            BEAST_EXPECTS(reply.body == "params unparsable\r\n", to_string(params));
+        }
+    }
+
+    void
+    testABatchEntryIsItsOwnParameterObject()
+    {
+        testcase("The handler of a method:batch entry reads the members of the entry");
+
+        using namespace jtx;
+        Env env{*this};
+
+        json::Value account(json::ValueType::Object);
+        account[jss::account] = env.master.human();
+
+        // The handler does not read an object in `params`.
+        json::Value byName;
+        byName[jss::method] = "account_info";
+        byName[jss::params] = account;
+
+        // The handler reads the account of the entry, not the account in `params`.
+        json::Value both = account;
+        both[jss::method] = "account_info";
+        both[jss::params][jss::account] = "bogus";
+
+        // `params` of each form is accepted, because the handler does not read it.
+        json::Value number;
+        number[jss::method] = "ping";
+        number[jss::params] = 7;
+
+        auto const posted = post(env, makeBatch({byName, both, number}));
+        auto const& reply = expectEntries(*this, posted, 3);
+        BEAST_EXPECTS(
+            memberOf(memberOf(reply[0u], jss::result), jss::error) == "invalidParams", posted.body);
+        BEAST_EXPECTS(
+            memberOf(memberOf(memberOf(reply[1u], jss::result), jss::account_data), jss::Account) ==
+                env.master.human(),
+            posted.body);
+        BEAST_EXPECTS(
+            memberOf(memberOf(reply[2u], jss::result), jss::status) == jss::success, posted.body);
+    }
+
+    void
     testAnUnreadBodyNamesItsReason()
     {
         testcase("A body that the server does not read is answered with its reason");
@@ -567,6 +675,8 @@ public:
         testLoneRejections();
         testANulInAStringIsRefused();
         testBatchIdentity();
+        testParamsByName();
+        testABatchEntryIsItsOwnParameterObject();
         testAnUnreadBodyNamesItsReason();
         testNonStringCommandNameIsUnknown();
         testStartupCommandWithNoUsableNameIsRefused();
