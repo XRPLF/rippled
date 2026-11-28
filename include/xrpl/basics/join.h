@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <ostream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -31,9 +32,16 @@ public:
     {
     }
 
-    template <class Stream>
-    friend Stream&
-    operator<<(Stream& s, CollectionAndDelimiter const& cd)
+    /**
+     * Writes the elements of the collection to a stream, with the delimiter
+     * between them.
+     *
+     * @param s The stream to write to.
+     * @param cd The collection and its delimiter.
+     * @return @p s.
+     */
+    friend std::ostream&
+    operator<<(std::ostream& s, CollectionAndDelimiter const& cd)
     {
         return join(s, std::begin(cd.collection), std::end(cd.collection), cd.delimiter);
     }
@@ -51,9 +59,16 @@ public:
     {
     }
 
-    template <class Stream>
-    friend Stream&
-    operator<<(Stream& s, CollectionAndDelimiter const& cd)
+    /**
+     * Writes the elements of the collection to a stream, with the delimiter
+     * between them.
+     *
+     * @param s The stream to write to.
+     * @param cd The collection and its delimiter.
+     * @return @p s.
+     */
+    friend std::ostream&
+    operator<<(std::ostream& s, CollectionAndDelimiter const& cd)
     {
         return join(s, cd.collection, cd.collection + N, cd.delimiter);
     }
@@ -72,9 +87,16 @@ public:
     {
     }
 
-    template <class Stream>
-    friend Stream&
-    operator<<(Stream& s, CollectionAndDelimiter const& cd)
+    /**
+     * Writes the characters of the string to a stream, with the delimiter
+     * between them. A NUL at the end of the string is not written.
+     *
+     * @param s The stream to write to.
+     * @param cd The string and its delimiter.
+     * @return @p s.
+     */
+    friend std::ostream&
+    operator<<(std::ostream& s, CollectionAndDelimiter const& cd)
     {
         auto end = cd.collection + N;
         if (N > 0 && *(end - 1) == '\0')

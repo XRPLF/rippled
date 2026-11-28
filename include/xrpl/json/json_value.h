@@ -1,6 +1,7 @@
 #pragma once
 
 #include <xrpl/basics/Number.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/json/Secret.h>
 #include <xrpl/json/json_forwards.h>
 
@@ -595,6 +596,28 @@ operator>=(Value const& x, Value const& y)
 {
     return !(x < y);
 }
+
+/**
+ * Writes a value into a log message as one line: the compact form with
+ * every secret masked, cut to xrpl::Logs::kMaximumMessageCharacters bytes.
+ * When the value starts the message and the stream is not active, the value
+ * is not serialized. Use `JLOG`, which evaluates no operand of an inactive
+ * stream.
+ *
+ * These overloads are a better match than the member templates of the
+ * Journal streams, which write the styled form with no cut. They are
+ * declared with the type, so each file that has the type has them.
+ *
+ * @param stream The journal stream or the scoped stream of the message.
+ * @param value The value to write.
+ * @return The scoped stream that carries the message.
+ */
+/** @{ */
+beast::Journal::ScopedStream
+operator<<(beast::Journal::Stream const& stream, Value const& value);
+beast::Journal::ScopedStream const&
+operator<<(beast::Journal::ScopedStream const& stream, Value const& value);
+/** @} */
 
 /**
  * @brief Experimental do not use: Allocator to customize member name and

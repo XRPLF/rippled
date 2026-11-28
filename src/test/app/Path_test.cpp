@@ -2,6 +2,7 @@
 #include <test/jtx/AMMTest.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
+#include <test/jtx/RpcRequests.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/balance.h>
@@ -27,6 +28,7 @@
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/hardened_hash.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/Job.h>
 #include <xrpl/core/JobQueue.h>
 #include <xrpl/json/json_reader.h>
@@ -53,6 +55,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -801,6 +804,53 @@ public:
         env.require(Balance("dan", Account("alice")["USD"](0)));
         env.require(Balance("dan", Account("bob")["USD"](0)));
         env.require(Balance("dan", Account("carol")["USD"](0)));
+    }
+
+    void
+    alternativePathsLogAnExtraFullPath()
+    {
+        testcase("alternative paths - an extra full path is logged");
+        using namespace jtx;
+
+        // The number of paths a reply carries, which is the private PathRequest::kMaxPaths.
+        static constexpr std::size_t kReplyPaths = 4;
+        // One more alternative than that. Each one can move the whole amount.
+        static constexpr std::size_t kHops = kReplyPaths + 1;
+
+        std::string logs;
+        std::set<std::string> hops;
+        {
+            auto env = capturingEnv(*this, logs, beast::Severity::Debug);
+            Account const alice{"alice"};
+            Account const bob{"bob"};
+            env.fund(XRP(10000), alice, bob);
+            for (auto i = 0uz; i < kHops; ++i)
+            {
+                Account const hop{std::format("hop{}", i)};
+                env.fund(XRP(10000), hop);
+                env.trust(alice["USD"](100), hop);
+                env.trust(hop["USD"](100), bob);
+                hops.insert(toBase58(hop.id()));
+            }
+            env.close();
+
+            auto const result = findPathsRequest(env, alice, bob, bob["USD"](10));
+            if (BEAST_EXPECT(result[jss::alternatives].size() == 1))
+            {
+                BEAST_EXPECT(
+                    result[jss::alternatives][0u][jss::paths_computed].size() == kReplyPaths);
+            }
+        }
+
+        // The line carries the one path that the reply has no room for.
+        static constexpr std::string_view kLine = R"(Found extra full path: [{"account":")";
+        auto const at = logs.find(kLine);
+        if (BEAST_EXPECT(at != std::string::npos))
+        {
+            auto const start = at + kLine.size();
+            auto const account = logs.substr(start, logs.find('"', start) - start);
+            BEAST_EXPECTS(hops.contains(account), account);
+        }
     }
 
     // alice_ -- limit 40 --> bob_
@@ -2261,6 +2311,7 @@ public:
         paymentAutoPathFind();
         indirectPathsPathFind();
         alternativePathsConsumeBestTransferFirst();
+        alternativePathsLogAnExtraFullPath();
         issuesPathNegativeRippleClientIssue23Smaller();
         issuesPathNegativeRippleClientIssue23Larger();
         qualityPathsQualitySetAndTest();

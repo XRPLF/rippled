@@ -1,8 +1,11 @@
 #include <xrpl/basics/join.h>
 
+#include <xrpl/basics/Log.h>
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/beast/utility/Journal.h>
 
 #include <gtest/gtest.h>
+#include <helpers/CaptureSink.h>
 
 #include <array>
 #include <cstddef>
@@ -76,6 +79,17 @@ TEST_F(JoinTest, join)
     test(CollectionAndDelimiter(std::string{""}, "*"), "");
     // Single char std::string edge case
     test(CollectionAndDelimiter(std::string{"y"}, "*"), "y");
+}
+
+TEST_F(JoinTest, joined_collection_is_the_third_operand_of_a_log_statement)
+{
+    CaptureSink sink;
+    beast::Journal const journal{sink};
+    std::vector<int> const values{1, 2, 3};
+
+    JLOG(journal.debug()) << "values" << ' ' << CollectionAndDelimiter(values, ", ");
+
+    EXPECT_EQ(sink.messages(), "values 1, 2, 3\n");
 }
 
 }  // namespace xrpl::test
