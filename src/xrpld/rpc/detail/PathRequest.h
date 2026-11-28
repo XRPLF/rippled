@@ -59,8 +59,16 @@ public:
         PathRequestManager&,
         beast::Journal journal);
 
-    // ripple_path_find semantics
-    // Completion function is called after path update is complete
+    /**
+     * Makes a request that has no subscriber, as `ripple_path_find` uses.
+     *
+     * @param app The application.
+     * @param completion Called after the path update is complete.
+     * @param consumer The resource consumer that the search is charged to.
+     * @param id The number of the request, for its log lines.
+     * @param owner The manager that holds the request.
+     * @param journal Where the request writes its log lines.
+     */
     PathRequest(
         Application& app,
         std::function<void()> completion,

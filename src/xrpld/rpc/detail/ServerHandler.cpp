@@ -583,6 +583,13 @@ ServerHandler::processSession(
     }
 }
 
+/**
+ * Builds the error object of a JSON-RPC rejection.
+ *
+ * @param code The JSON-RPC error code.
+ * @param message The reason of the rejection.
+ * @return An object with one member `error`, which has `code` and `message`.
+ */
 static json::Value
 makeJsonError(json::Int code, json::Value&& message)
 {

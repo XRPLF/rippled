@@ -24,6 +24,15 @@
 
 namespace xrpl {
 
+/**
+ * Checks the admin credentials of a request against those of a port.
+ *
+ * @param port The port that the request arrived on. It has admin networks.
+ * @param params The parameters of the request.
+ * @return True if the port configures no `admin_user` and no `admin_password`,
+ *         or if `admin_user` and `admin_password` of @p params are strings that
+ *         equal the two values of the port.
+ */
 bool
 passwordUnrequiredOrSentCorrect(Port const& port, json::Value const& params)
 {

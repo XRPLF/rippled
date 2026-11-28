@@ -81,6 +81,14 @@ public:
 
     ~RPCSubImp() override = default;
 
+    /**
+     * Queues @p jvObj for the sending job, which posts it to the url as the
+     * parameters of an `event` call.
+     *
+     * @param jvObj The message.
+     * @param broadcast False for a `path_find` update, true for each other
+     *        message. It selects the level of the log line.
+     */
     void
     send(json::Value const& jvObj, bool broadcast) override
     {

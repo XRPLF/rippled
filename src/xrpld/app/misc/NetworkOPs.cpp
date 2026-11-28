@@ -745,12 +745,34 @@ private:
         std::shared_ptr<ReadView const> const& ledger,
         std::optional<std::reference_wrapper<TxMeta const>> meta);
 
+    /**
+     * Sends a validated transaction to each subscriber of the `transactions`
+     * and `transactions_proposed` streams, and to the subscribers of each
+     * account and MPT issuance that the transaction affects. A successful
+     * transaction also goes to the subscribers of each order book that it
+     * affects.
+     *
+     * @param ledger The ledger that holds the transaction.
+     * @param transaction The transaction with its metadata.
+     * @param last True for the last transaction of the ledger.
+     */
     void
     pubValidatedTransaction(
         std::shared_ptr<ReadView const> const& ledger,
         AcceptedLedgerTx const& transaction,
         bool last);
 
+    /**
+     * Sends a validated transaction to each subscriber of an account that the
+     * transaction affects. Each account history subscriber of such an account,
+     * whose stream of new transactions started before @p ledger, gets the
+     * transaction with its index in that subscription.
+     *
+     * @param ledger The ledger that holds the transaction.
+     * @param transaction The transaction with its metadata.
+     * @param last True for the last transaction of the ledger, which marks the
+     *        message of an account history subscriber.
+     */
     void
     pubAccountTransaction(
         std::shared_ptr<ReadView const> const& ledger,
@@ -783,6 +805,14 @@ private:
     void
     pubBookTransaction(AcceptedLedgerTx const& transaction, MultiApiJson const& jvObj);
 
+    /**
+     * Sends a transaction that is not validated to each `accounts_proposed`
+     * subscriber of an account that the transaction names.
+     *
+     * @param ledger The open ledger that the transaction was applied to.
+     * @param transaction The transaction.
+     * @param result The preliminary result of the transaction.
+     */
     void
     pubProposedAccountTransaction(
         std::shared_ptr<ReadView const> const& ledger,
@@ -806,8 +836,18 @@ private:
     void
     kickoffAccountHistory(std::shared_ptr<AcceptedLedger const> const& alpAccepted);
 
+    /**
+     * Sends a `serverStatus` message with the load and the fee values of the
+     * server to each subscriber of the `server` stream.
+     */
     void
     pubServer();
+    /**
+     * Sends a `consensusPhase` message to each subscriber of the `consensus`
+     * stream.
+     *
+     * @param phase The phase that the consensus round entered.
+     */
     void
     pubConsensus(ConsensusPhase phase);
     void
@@ -869,6 +909,15 @@ private:
     subAccountHistoryStart(
         std::shared_ptr<ReadView const> const& ledger,
         SubAccountHistoryInfoWeak& subInfo);
+    /**
+     * Starts the job that sends the earlier transactions of an account to an
+     * `account_history_tx_stream` subscriber, newest first. The job ends at the
+     * first transaction of the account, when the subscriber stops the history,
+     * or when the subscriber is gone.
+     *
+     * @param subInfo The subscription, which has the subscriber and its
+     *        position in the history of the account.
+     */
     void
     addAccountHistoryJob(SubAccountHistoryInfoWeak subInfo);
     void

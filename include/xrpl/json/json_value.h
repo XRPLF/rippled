@@ -223,6 +223,11 @@ public:
     Value(std::string_view value);
 
     Value(bool value);
+    /**
+     * Copies a value.
+     *
+     * @param other The value to copy.
+     */
     Value(Value const& other);
     ~Value();
 
@@ -231,6 +236,11 @@ public:
     Value&
     operator=(Value&& other);
 
+    /**
+     * Takes the content of a value.
+     *
+     * @param other The value to move from. It becomes null.
+     */
     Value(Value&& other) noexcept;
 
     /**

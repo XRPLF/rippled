@@ -49,6 +49,12 @@ public:
         return fwdfor_;
     }
 
+    /**
+     * Writes @p jv to the WebSocket session as compact JSON, if the session is
+     * still alive. The second parameter (the broadcast flag) is not read.
+     *
+     * @param jv The message.
+     */
     void
     send(json::Value const& jv, bool) override
     {

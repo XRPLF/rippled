@@ -169,6 +169,17 @@ public:
         return onHandoff(session, {}, std::forward<HttpRequestType>(request), remoteAddress);
     }
 
+    /**
+     * Handles one HTTP request of a session.
+     *
+     * Answers 403 and closes the session when the port does not serve HTTP, or
+     * when the port has a user and a password and the request does not carry
+     * them. Each other request is posted to the job queue, where processSession
+     * answers it. Answers 503 and closes the session when the job queue refuses
+     * the job.
+     *
+     * @param session The session that received the request.
+     */
     void
     onRequest(Session& session);
 

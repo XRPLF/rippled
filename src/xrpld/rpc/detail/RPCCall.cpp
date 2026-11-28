@@ -1756,8 +1756,16 @@ public:
 
     //--------------------------------------------------------------------------
 
-    // Convert a rpc method and params to a request.
-    // <-- { method: xyz, params: [... ] } or { error: ..., ... }
+    /**
+     * Converts a command and its arguments to a request.
+     *
+     * @param strMethod The name of the command.
+     * @param jvParams The arguments of the command, by position.
+     * @param allowAnyCommand Whether a command that the table does not have is
+     *        sent with its arguments as they are.
+     * @return The request, or an error object when the command is unknown or
+     *         its arguments are not valid.
+     */
     json::Value
     parseCommand(std::string_view strMethod, json::Value const& jvParams, bool allowAnyCommand)
     {

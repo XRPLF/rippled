@@ -251,11 +251,27 @@ public:
     //
     virtual void
     pubLedger(std::shared_ptr<ReadView const> const& lpAccepted) = 0;
+    /**
+     * Sends a transaction that is not validated to each subscriber of the
+     * `transactions_proposed` stream, and to each `accounts_proposed`
+     * subscriber of an account that the transaction names. An inner transaction
+     * of a batch is not sent.
+     *
+     * @param ledger The open ledger that the transaction was applied to.
+     * @param transaction The transaction.
+     * @param result The preliminary result of the transaction.
+     */
     virtual void
     pubProposedTransaction(
         std::shared_ptr<ReadView const> const& ledger,
         std::shared_ptr<STTx const> const& transaction,
         TER result) = 0;
+    /**
+     * Sends a `validationReceived` message to each subscriber of the
+     * `validations` stream.
+     *
+     * @param val The validation to publish.
+     */
     virtual void
     pubValidation(std::shared_ptr<STValidation> const& val) = 0;
 
