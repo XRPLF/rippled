@@ -15,6 +15,7 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/ledger/View.h>
+#include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/RPCErr.h>
 #include <xrpl/protocol/RippleLedgerHash.h>
@@ -30,12 +31,17 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <variant>
 
 namespace xrpl::rpc {
 
 namespace {
+
+// What a request that is served at kApiMinimumSpecVersion or above gets for the member `ledger`.
+constexpr auto kLedgerFieldIsRefused =
+    "Field 'ledger' is not supported. Use 'ledger_index' or 'ledger_hash'.";
 
 template <typename... Ts>
 struct Overload : Ts...
@@ -96,11 +102,24 @@ ledgerFromIndex(
     return getLedger(ledger, iVal, context);
 }
 
+/**
+ * Finds the ledger that a request selects with `ledger_index`,
+ * `ledger_hash` or, below kApiMinimumSpecVersion, `ledger`.
+ *
+ * @param ledger Receives the ledger. It is reset first.
+ * @param context The request.
+ * @return kOK, or the error: what refusedLedgerField() gives, more than one
+ *         selector, a selector of the wrong type, or a ledger that the
+ *         server does not have.
+ */
 template <class T>
 ::rpc::Status
 ledgerFromRequest(T& ledger, JsonContext const& context)
 {
     ledger.reset();
+
+    if (auto const refused = refusedLedgerField(context))
+        return *refused;
 
     auto& params = context.params;
     auto const hasLedger = context.params.isMember(jss::ledger);
@@ -162,6 +181,15 @@ ledgerFromRequest(T& ledger, JsonContext const& context)
     return getLedger(ledger, ::rpc::spec::LedgerShortcut::Current, context);
 }
 }  // namespace
+
+std::optional<::rpc::Status>
+refusedLedgerField(JsonContext const& context)
+{
+    if (!isSpecVersion(context.apiVersion) || !context.params.isMember(jss::ledger))
+        return std::nullopt;
+
+    return ::rpc::Status{RpcInvalidParams, kLedgerFieldIsRefused};
+}
 
 template <class T, class R>
 ::rpc::Status

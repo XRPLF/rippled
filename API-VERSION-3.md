@@ -162,7 +162,7 @@ The server reads `api_version` from each request and answers that request at tha
 
 For subscriptions this is a rule: **all subscriptions of a connection are served at one `api_version`**. The first `subscribe` request on a connection fixes the version of the connection, also when the server then refuses the request, for example for an unknown stream. A later `subscribe` request that names a different version gets `apiVersionConflict` and registers nothing. A request with no `api_version` names version 1. The reason for the rule is that one event can match two or more subscriptions of a connection, and the server sends one message for it. A client that needs a second version opens a second connection. A request that is not a `subscribe` is not affected: a connection that subscribed at version 3 can call `account_info` at version 1. A `path_find` request fixes no version.
 
-A subscriber named by a `url` is identified by the `url` only, so the rule applies to every caller that names that `url`. A refused first `subscribe` for a `url` fixes the version of that `url` too. Three refusals fix nothing, because the server makes them before it looks for the subscriber: a `subscribe` on the JSON-RPC transport with no `url` (`invalidParams`), one that names a `url` with no admin role (`noPermission`), and one that names a `url` that the server cannot use (`invalidParams`). To subscribe a `url` at a different version, first send `unsubscribe` with the `url` and each of its streams. This also ends the subscription of each other caller of that `url`. If a `url` can be shared, use a different `url`. An `unsubscribe` removes the subscriber of a `url` only when no stream of it is left. A refused `subscribe` can leave streams, because the server registers the streams of a request in their order and keeps those before the stream that it refuses. `unsubscribe` refuses the stream `book_changes` with `malformedStream`, so a `url` that has this stream keeps its subscriber and its version. Use a different `url` for a different version.
+A subscriber named by a `url` is identified by the `url` only, so the rule applies to every caller that names that `url`. A refused first `subscribe` for a `url` fixes the version of that `url` too. Four refusals fix nothing, because the server makes them before it looks for the subscriber: a `subscribe` on the JSON-RPC transport with no `url` (`invalidParams`), one that names a `url` with no admin role (`noPermission`), one that names a `url` that the server cannot use (`invalidParams`), and at version 3 one with a request field that version 3 refuses (`invalidParams`, see [Request fields that version 3 refuses](#request-fields-that-version-3-refuses)). To subscribe a `url` at a different version, first send `unsubscribe` with the `url` and each of its streams. This also ends the subscription of each other caller of that `url`. If a `url` can be shared, use a different `url`. An `unsubscribe` removes the subscriber of a `url` only when no stream of it is left. A refused `subscribe` can leave streams, because the server registers the streams of a request in their order and keeps those before the stream that it refuses. `unsubscribe` refuses the stream `book_changes` with `malformedStream`, so a `url` that has this stream keeps its subscriber and its version. Use a different `url` for a different version.
 
 ### Batch requests
 
@@ -307,6 +307,38 @@ An item names the section that has the detail, where the document has one.
 - **A batch is served at one API version and has a maximum of 100 entries.** See [Batch requests](#batch-requests).
 - **A subscriber named by a `url` gets the `event` call**, not a notification.
 - **A `subscribe` that names a second `api_version` on a connection is refused.** See [Use one API version per connection](#use-one-api-version-per-connection).
+
+### Request fields that version 3 refuses
+
+Version 3 refuses each request field in this table. Each field has a newer name, which every API version serves. The reply is `invalidParams` (code 31, HTTP 400 for a lone JSON-RPC request), and its `message` names the field and the field to use. API versions 1 and 2 serve each field.
+
+| Command                          | Refused                                                | Use                                |
+| -------------------------------- | ------------------------------------------------------ | ---------------------------------- |
+| `subscribe`, `unsubscribe`       | The stream `rt_transactions`                           | The stream `transactions_proposed` |
+| `subscribe`, `unsubscribe`       | `rt_accounts`                                          | `accounts_proposed`                |
+| `subscribe`, `unsubscribe`       | `both_sides` in an entry of `books`                    | `both`                             |
+| `subscribe`                      | `state_now` in an entry of `books`                     | `snapshot`                         |
+| `subscribe` with a `url`         | `username`                                             | `url_username`                     |
+| `subscribe` with a `url`         | `password`                                             | `url_password`                     |
+| `subscribe` with a `url`         | A login inside the `url`: `http://user:password@host/` | `url_username` and `url_password`  |
+| Each command that reads `ledger` | `ledger`                                               | `ledger_index` or `ledger_hash`    |
+
+The messages are:
+
+- `Stream 'rt_transactions' is not supported. Use 'transactions_proposed'.`
+- `Field 'rt_accounts' is not supported. Use 'accounts_proposed'.` The messages for `both_sides`, `state_now`, `username` and `password` have the same form.
+- `Field 'url' has a login. Use 'url_username' and 'url_password'.`
+- `Field 'ledger' is not supported. Use 'ledger_index' or 'ledger_hash'.`
+
+Details:
+
+- The server refuses a field when the request has it, also when the request has the newer name too.
+- `unsubscribe` does not read `state_now` at any version, so it does not refuse it.
+- A `url` has a login when the text between `//` and the next `/`, `?` or `#` has an `@`, also when no user name is before the `@`.
+- `unsubscribe` accepts a `url` with a login at version 3. The text of the `url` identifies its subscriber, so this is how a client removes a subscriber that a request at version 1 or 2 made.
+- A `subscribe` that names a `url` with no admin role gets `noPermission`, also when it has `username`, `password` or a login inside the `url`.
+- A `subscribe` for a `url` that already has a subscriber changes the user name of that subscriber when the request has `url_username`, and its password when the request has `url_password`.
+- A command reads `ledger` when, at API versions 1 and 2, it selects its ledger by `ledger`, `ledger_index` or `ledger_hash`. Examples are `account_info`, `account_objects`, `ledger`, `ledger_entry` and `ripple_path_find`. The refusal of `ledger` comes before each other check of the ledger selection. The `ledger` parameter of `ledger_cleaner` and the `ledger` member of an `account_tx` marker are other fields, and version 3 serves them.
 
 ### Modifications to `transaction_entry`
 

@@ -12,8 +12,10 @@
 #include <xrpl/basics/contract.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/ServiceRegistry.h>
+#include <xrpl/json/json_value.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Indexes.h>
@@ -70,6 +72,15 @@ getStartHint(SLE::ConstRef sle, AccountID const& accountID)
 }
 
 namespace {
+
+// What a `subscribe` or `unsubscribe` request that is served at kApiMinimumSpecVersion or above
+// gets for an old name.
+constexpr auto kRtTransactionsIsRefused =
+    "Stream 'rt_transactions' is not supported. Use 'transactions_proposed'.";
+constexpr auto kRtAccountsIsRefused =
+    "Field 'rt_accounts' is not supported. Use 'accounts_proposed'.";
+constexpr auto kBothSidesIsRefused = "Field 'both_sides' is not supported. Use 'both'.";
+constexpr auto kStateNowIsRefused = "Field 'state_now' is not supported. Use 'snapshot'.";
 
 // UINT64 sf*Node fields that record a page number in an owner directory.
 // Keep in sync with sfields.macro; the xrpl.rpc.RPCHelpers test enforces it.
@@ -527,6 +538,35 @@ parseSubUnsubJson(
     }
 
     return RpcSuccess;
+}
+
+std::optional<json::Value>
+refusedSubscriptionName(JsonContext const& context, SubscriptionCommand command)
+{
+    if (!isSpecVersion(context.apiVersion))
+        return std::nullopt;
+
+    auto const& params = context.params;
+    if (params.isMember(jss::rt_accounts))
+        return makeParamError(kRtAccountsIsRefused);
+
+    // The const `operator[]` gives null for an absent member, and null has no elements.
+    for (auto const& stream : params[jss::streams])
+    {
+        if (stream.isString() && stream.asString() == "rt_transactions")
+            return makeParamError(kRtTransactionsIsRefused);
+    }
+
+    for (auto const& book : params[jss::books])
+    {
+        if (book.isMember(jss::both_sides))
+            return makeParamError(kBothSidesIsRefused);
+        // `unsubscribe` does not read `state_now`.
+        if (command == SubscriptionCommand::Subscribe && book.isMember(jss::state_now))
+            return makeParamError(kStateNowIsRefused);
+    }
+
+    return std::nullopt;
 }
 
 }  // namespace xrpl::rpc

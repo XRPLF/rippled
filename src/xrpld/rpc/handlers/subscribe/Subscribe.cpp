@@ -13,6 +13,7 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/Book.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/RPCErr.h>
@@ -31,6 +32,13 @@
 namespace xrpl {
 
 namespace {
+
+// What a `subscribe` request with a `url` that is served at rpc::kApiMinimumSpecVersion or above
+// gets for a login that is not in `url_username` and `url_password`.
+constexpr auto kUsernameIsRefused = "Field 'username' is not supported. Use 'url_username'.";
+constexpr auto kPasswordIsRefused = "Field 'password' is not supported. Use 'url_password'.";
+constexpr auto kUrlLoginIsRefused =
+    "Field 'url' has a login. Use 'url_username' and 'url_password'.";
 
 /**
  * Names the host and the port of a URL for a log line. The text holds no
@@ -85,11 +93,42 @@ versionConflict(rpc::JsonContext const& context, unsigned int fixed)
     return rpc::makeError(RpcApiVersionConflict, message);
 }
 
+/**
+ * Refuses the login of a `subscribe` request with a `url` that is served at
+ * rpc::kApiMinimumSpecVersion or above, unless the login is in `url_username`
+ * and `url_password`.
+ *
+ * @param context The request.
+ * @param url The text of the `url` member.
+ * @return The `invalidParams` error with a message that names the two
+ *         members, for the field `username`, the field `password` or a login
+ *         inside @p url. Else nullopt.
+ */
+[[nodiscard]] std::optional<json::Value>
+refusedUrlLogin(rpc::JsonContext const& context, std::string const& url)
+{
+    if (!rpc::isSpecVersion(context.apiVersion))
+        return std::nullopt;
+
+    if (context.params.isMember(jss::username))
+        return rpc::makeParamError(kUsernameIsRefused);
+    if (context.params.isMember(jss::password))
+        return rpc::makeParamError(kPasswordIsRefused);
+    if (urlHoldsLogin(url))
+        return rpc::makeParamError(kUrlLoginIsRefused);
+
+    return std::nullopt;
+}
+
 }  // namespace
 
 json::Value
 doSubscribe(rpc::JsonContext& context)
 {
+    if (auto const refused =
+            rpc::refusedSubscriptionName(context, rpc::SubscriptionCommand::Subscribe))
+        return *refused;
+
     InfoSub::pointer ispSub;
     // The subscriber of the `url`, if an earlier `subscribe` made it.
     std::shared_ptr<RPCSub> reusedRpcSub;
@@ -108,6 +147,9 @@ doSubscribe(rpc::JsonContext& context)
             return rpcError(RpcNoPermission);
 
         std::string const strUrl = context.params[jss::url].asString();
+        if (auto const refused = refusedUrlLogin(context, strUrl))
+            return *refused;
+
         std::string strUsername = context.params.isMember(jss::url_username)
             ? context.params[jss::url_username].asString()
             : "";
@@ -164,14 +206,17 @@ doSubscribe(rpc::JsonContext& context)
     // A refused `subscribe` does not change the login of the subscriber.
     if (reusedRpcSub)
     {
-        // Why do we need to check isMember against jss::username and
-        // jss::password here instead of just setting the username and
-        // the password? What about url_username and url_password?
-        if (context.params.isMember(jss::username))
-            reusedRpcSub->setUsername(context.params[jss::username].asString());
+        // The request changes only the part of the login that it has. From
+        // rpc::kApiMinimumSpecVersion the login is in `url_username` and `url_password`. Below
+        // that version only `username` and `password` change the login of a subscriber.
+        bool const spec = rpc::isSpecVersion(context.apiVersion);
+        auto const& username = spec ? jss::url_username : jss::username;
+        auto const& password = spec ? jss::url_password : jss::password;
+        if (context.params.isMember(username))
+            reusedRpcSub->setUsername(context.params[username].asString());
 
-        if (context.params.isMember(jss::password))
-            reusedRpcSub->setPassword(context.params[jss::password].asString());
+        if (context.params.isMember(password))
+            reusedRpcSub->setPassword(context.params[password].asString());
     }
 
     // Effective per-connection subscription cap: a configured override if set,

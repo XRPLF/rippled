@@ -20,6 +20,10 @@ namespace xrpl {
 json::Value
 doUnsubscribe(rpc::JsonContext& context)
 {
+    if (auto const refused =
+            rpc::refusedSubscriptionName(context, rpc::SubscriptionCommand::Unsubscribe))
+        return *refused;
+
     InfoSub::pointer ispSub;
     json::Value jvResult(json::ValueType::Object);
     bool removeUrl{false};
