@@ -18,6 +18,7 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/PaymentSandbox.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Indexes.h>
@@ -53,12 +54,14 @@ PathRequest::PathRequest(
     std::shared_ptr<InfoSub> const& subscriber,
     int id,
     PathRequestManager& owner,
-    beast::Journal journal)
+    beast::Journal journal,
+    unsigned int apiVersion)
     : app_(app)
     , journal_(journal)
     , owner_(owner)
     , wpSubscriber_(subscriber)
     , consumer_(subscriber->getConsumer())
+    , apiVersion_(apiVersion)
     , jvStatus_(json::ValueType::Object)
     , lastIndex_(0)
     , inProgress_(false)
@@ -82,6 +85,8 @@ PathRequest::PathRequest(
     , owner_(owner)
     , fCompletion_(std::move(completion))
     , consumer_(consumer)
+    // A ripple_path_find request sends no update, so it has no version.
+    , apiVersion_(rpc::kApiInvalidVersion)
     , jvStatus_(json::ValueType::Object)
     , lastIndex_(0)
     , inProgress_(false)

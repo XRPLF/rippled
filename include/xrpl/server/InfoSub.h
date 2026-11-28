@@ -59,6 +59,20 @@ exceedsSubscriptionCap(
     return additional > cap || current > cap - additional;
 }
 
+/**
+ * Moves a message of a subscription into a JSON-RPC 2.0 notification.
+ *
+ * A sender calls this for a subscriber for which
+ * InfoSub::receivesNotificationsAt is true.
+ *
+ * @param message The message. Each publisher builds an object with a string
+ *        `type`. Each other message fails an assertion.
+ * @return The notification. `method` is the `type` of the message, `params`
+ *         has its other members, and there is no `id`.
+ */
+[[nodiscard]] json::Value
+toNotification(json::Value message);
+
 class InfoSubRequest : public CountedObject<InfoSubRequest>
 {
 public:
@@ -324,6 +338,35 @@ public:
 
     virtual void
     send(json::Value const& jvObj, bool broadcast) = 0;
+
+    /**
+     * Reports whether this subscriber can receive a JSON-RPC 2.0 notification.
+     *
+     * @return True, unless a subclass overrides it.
+     */
+    [[nodiscard]] virtual bool
+    canReceiveNotifications() const noexcept
+    {
+        return true;
+    }
+
+    /**
+     * Reports whether a message for this subscriber at @p apiVersion is a
+     * JSON-RPC 2.0 notification.
+     *
+     * Each sender calls this before it shapes a message. A subscriber for
+     * which the answer is false gets the message as the publisher built it.
+     * The version is tested first, so below version 3 the cost is one compare.
+     *
+     * @param apiVersion The version that the message is sent at.
+     * @return True from version 3, for a subscriber that can receive a
+     *         notification.
+     */
+    [[nodiscard]] bool
+    receivesNotificationsAt(unsigned int apiVersion) const noexcept
+    {
+        return rpc::isSpecVersion(apiVersion) && canReceiveNotifications();
+    }
 
     [[nodiscard]] std::uint64_t
     getSeq() const;

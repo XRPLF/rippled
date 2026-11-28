@@ -37,7 +37,8 @@ public:
     }
 
     /**
-     * Update all of the contained PathRequest instances.
+     * Updates each PathRequest against @p ledger and sends each update to its
+     * subscriber, in the shape of the API version of the request.
      *
      * @param ledger Ledger we are pathfinding in.
      */
@@ -50,13 +51,22 @@ public:
     std::shared_ptr<AssetCache>
     getAssetCache(std::shared_ptr<ReadView const> const& ledger, bool authoritative);
 
-    // Create a new-style path request that pushes
-    // updates to a subscriber
+    /**
+     * Creates a path request that sends updates to @p subscriber.
+     *
+     * @param subscriber The connection that the updates go to.
+     * @param ledger The ledger of the first search.
+     * @param request The parameters of `path_find create`.
+     * @param apiVersion The API version of the request, which the path request
+     *        keeps.
+     * @return The first result, or an error when the request is malformed.
+     */
     json::Value
     makePathRequest(
         std::shared_ptr<InfoSub> const& subscriber,
         std::shared_ptr<ReadView const> const& ledger,
-        json::Value const& request);
+        json::Value const& request,
+        unsigned int apiVersion);
 
     // Create an old-style path request that is
     // managed by a coroutine and updated by

@@ -50,14 +50,25 @@ public:
     using Wref = Wptr const&;
 
 public:
-    // path_find semantics
-    // Subscriber is updated
+    /**
+     * Makes the request of a `path_find create` call, which sends each update
+     * to its subscriber.
+     *
+     * @param app The application.
+     * @param subscriber The connection that the updates go to.
+     * @param id The number of the request, for its log lines.
+     * @param owner The manager that holds the request.
+     * @param journal Where the request writes its log lines.
+     * @param apiVersion The API version of the `path_find create` call, which
+     *        each update is shaped for.
+     */
     PathRequest(
         Application& app,
         std::shared_ptr<InfoSub> const& subscriber,
         int id,
-        PathRequestManager&,
-        beast::Journal journal);
+        PathRequestManager& owner,
+        beast::Journal journal,
+        unsigned int apiVersion);
 
     // ripple_path_find semantics
     // Completion function is called after path update is complete
@@ -98,6 +109,19 @@ public:
         std::function<bool()> const& continueCallback = {});
     InfoSub::pointer
     getSubscriber() const;
+
+    /**
+     * Returns the API version of the `path_find create` request, which each
+     * update of the request is shaped for.
+     *
+     * @return The version, or rpc::kApiInvalidVersion for a `ripple_path_find`
+     *         request.
+     */
+    [[nodiscard]] unsigned int
+    apiVersion() const noexcept
+    {
+        return apiVersion_;
+    }
     bool
     hasCompletion();
 
@@ -138,6 +162,8 @@ private:
     std::weak_ptr<InfoSub> wpSubscriber_;  // Who this request came from
     std::function<void()> fCompletion_;
     resource::Consumer& consumer_;  // Charge according to source currencies
+
+    unsigned int const apiVersion_;
 
     json::Value jvId_;
     json::Value jvStatus_;  // Last result
