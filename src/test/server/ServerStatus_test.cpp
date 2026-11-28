@@ -1060,7 +1060,7 @@ class ServerStatus_test : public beast::unit_test::Suite, public beast::test::En
             boost::beast::http::response<boost::beast::http::string_body> resp;
             doHTTPRequest(env, yield, false, resp, ec, "{}");
             BEAST_EXPECT(resp.result() == boost::beast::http::status::bad_request);
-            BEAST_EXPECT(resp.body() == "Unable to parse request: \r\n");
+            BEAST_EXPECT(resp.body() == "Request is empty\r\n");
         }
 
         {
