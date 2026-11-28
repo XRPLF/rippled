@@ -16,6 +16,7 @@
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
+#include <xrpl/protocol/JsonRpc.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/resource/Charge.h>
 #include <xrpl/resource/Consumer.h>
@@ -143,6 +144,43 @@ expectLegacyEntryError(
             "{}: expected the error {} '{}', got {}", label, code, message, to_string(entry)),
         location.file_name(),
         static_cast<int>(location.line()));
+}
+
+void
+expectSpecError(
+    beast::unit_test::Suite& suite,
+    json::Value const& reply,
+    json::Int code,
+    std::string_view reason,
+    std::string_view label,
+    std::source_location const location)
+{
+    auto const text = std::format(
+        "{}: expected the error {} '{}', got {}", label, code, reason, to_string(reply));
+    auto const check = [&](bool condition) {
+        return suite.expect(
+            condition, text, location.file_name(), static_cast<int>(location.line()));
+    };
+    if (!check(reply.isObject()))
+        return;
+
+    auto const& error = errorObject(reply);
+    check(reply[jss::jsonrpc] == rpc::kJsonRpcVersion && reply.isMember(jss::id));
+    check(reply.size() == 3);
+    check(memberOf(error, jss::code) == code);
+    if (code == rpc::kJsonRpcInvalidRequest || code == rpc::kJsonRpcInvalidParams)
+    {
+        check(
+            memberOf(error, jss::message) ==
+            (code == rpc::kJsonRpcInvalidRequest ? rpc::kJsonRpcInvalidRequestMessage
+                                                 : rpc::kJsonRpcInvalidParamsMessage));
+        check(memberOf(error, jss::data) == std::string{reason});
+    }
+    else
+    {
+        check(memberOf(error, jss::message) == std::string{reason});
+        check(!error.isMember(jss::data));
+    }
 }
 
 json::Value

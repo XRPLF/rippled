@@ -206,10 +206,13 @@ class SecretCanary_test : public beast::unit_test::Suite
      * @param only When not empty, the one secret field of the request. It
      *        is at the top level only, and `tx_json` is a transaction that
      *        the signing commands accept.
-     * @return The parameters and the `id`.
+     * @param objectId Whether a request at API version 3 or above has the
+     *        object `id` too. The server refuses such a request for its `id`.
+     * @return The parameters and the `id`. The `id` is null when the request
+     *         has none.
      */
     Marked
-    marked(std::string label, unsigned version, std::string_view only = {})
+    marked(std::string label, unsigned version, std::string_view only = {}, bool objectId = false)
     {
         Marked result;
         result.serial = labels_.size();
@@ -236,8 +239,11 @@ class SecretCanary_test : public beast::unit_test::Suite
             tx[jss::Account] = jtx::Account::kMaster.human();
         }
 
-        result.id = json::Value{json::ValueType::Object};
-        addSecrets(result.id, result.serial, "id");
+        if (!rpc::isSpecVersion(version) || objectId)
+        {
+            result.id = json::Value{json::ValueType::Object};
+            addSecrets(result.id, result.serial, "id");
+        }
         return result;
     }
 
@@ -374,15 +380,22 @@ class SecretCanary_test : public beast::unit_test::Suite
      * @param label Names the request in a failure message.
      * @param version The API version of the request.
      * @param form The form of the body.
+     * @param objectId The parameter of marked() with this name.
      * @return The entries.
      */
     std::vector<Marked>
-    markedEntries(std::string const& label, unsigned version, Form const& form)
+    markedEntries(
+        std::string const& label,
+        unsigned version,
+        Form const& form,
+        bool objectId = false)
     {
         std::vector<Marked> entries;
         entries.reserve(form.entries);
         for (std::size_t i = 0; i < form.entries; ++i)
-            entries.push_back(marked(std::format("{} entry {}", label, i), version));
+        {
+            entries.push_back(marked(std::format("{} entry {}", label, i), version, {}, objectId));
+        }
         return entries;
     }
 
@@ -774,6 +787,17 @@ class SecretCanary_test : public beast::unit_test::Suite
             RawHttpConnection http{env};
             RawWebSocket ws{env};
             sweep(http, ws, methods);
+
+            // A request at API version 3 with an object `id`, which the JSON-RPC 2.0 envelope
+            // does not allow.
+            for (auto const& form : forms())
+            {
+                unsigned const version = rpc::kApiMinimumSpecVersion;
+                if (version < form.minVersion || version > form.maxVersion)
+                    continue;
+                auto const label = std::format("ping v{} {} object id", version, form.name);
+                send(http, ws, form, "ping", markedEntries(label, version, form, true), label);
+            }
 
             sweepOneSecretAtATime(http, ws, methods);
 

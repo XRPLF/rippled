@@ -4,6 +4,7 @@
 #include <xrpld/overlay/Overlay.h>
 #include <xrpld/rpc/RPCHandler.h>
 #include <xrpld/rpc/Role.h>
+#include <xrpld/rpc/detail/SpecBridge.hpp>
 #include <xrpld/rpc/detail/Tuning.h>
 #include <xrpld/rpc/detail/WSInfoSub.h>
 
@@ -59,6 +60,8 @@
 #include <boost/beast/websocket/rfc6455.hpp>
 #include <boost/container/small_vector.hpp>
 #include <boost/system/detail/error_code.hpp>
+
+#include <rpcspec/Errors.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -123,9 +126,13 @@ constexpr std::string_view kRequestIsEmpty = "Request is empty";
 constexpr std::string_view kRequestIsForbidden = "Forbidden";
 constexpr std::string_view kServiceIsUnavailable = "Service Unavailable";
 constexpr std::string_view kServerIsOverloaded = "Server is overloaded";
+constexpr std::string_view kIdIsUnusable = "id is not a string, a number or null";
+constexpr std::string_view kMethodIsMissing = "Missing method";
 constexpr std::string_view kLegacyMethodIsMissing = "Null method";
+constexpr std::string_view kMethodIsNotString = "method is not a string";
 constexpr std::string_view kLegacyMethodIsNotString = "method is not string";
 constexpr std::string_view kMethodIsEmpty = "method is empty";
+constexpr std::string_view kMethodsDisagree = "command and method disagree";
 constexpr std::string_view kRipplerpcIsNotString = "ripplerpc is not a string";
 constexpr std::string_view kRipplerpcIsNotSupported = "ripplerpc is not a supported version";
 constexpr std::string_view kParamsAreUnparsable = "params unparsable";
@@ -144,6 +151,24 @@ struct Rejection
     std::string_view reason;    ///< The reason that the client receives.
     int status = 400;           ///< The HTTP status of the reply to a lone request.
     bool underRequest = false;  ///< The reply to a batch entry has the entry under `request`.
+};
+
+/**
+ * The rejection of a request whose role is Role::FORBID.
+ */
+constexpr Rejection kForbiddenRejection{
+    .code = rpc::kJsonRpcForbidden,
+    .reason = kRequestIsForbidden,
+    .status = 403,
+};
+
+/**
+ * A reply body and the HTTP status of the reply.
+ */
+struct ShapedReply
+{
+    json::Value body;  ///< The reply object.
+    int status = 200;  ///< The HTTP status of the reply to a lone request.
 };
 
 }  // namespace
@@ -180,7 +205,109 @@ rejectedEntry(json::Value const& entry, Rejection const& rejection)
 }
 
 /**
- * Checks the `method` of one request.
+ * Returns whether the JSON-RPC 2.0 specification allows @p id as the `id` of
+ * a request.
+ *
+ * @param id The `id` member, or null for a request that has none.
+ * @return True for a string, a number or null.
+ */
+[[nodiscard]] static bool
+isSpecId(json::Value const& id)
+{
+    // isNumeric() is not used, because it is true for a boolean.
+    return id.isNull() || id.isString() || id.isInt() || id.isUInt() || id.isDouble();
+}
+
+/**
+ * Returns the two members that each JSON-RPC 2.0 reply has: `jsonrpc` and
+ * `id`.
+ *
+ * @param request The request, which need not be an object.
+ * @return The object. `id` is the top-level `id` of @p request, or null when
+ *         the request has none or has one that isSpecId() refuses.
+ */
+[[nodiscard]] static json::Value
+specEnvelope(json::Value const& request)
+{
+    json::Value envelope(json::ValueType::Object);
+    envelope[jss::jsonrpc] = rpc::kJsonRpcVersion;
+    json::Value& id = envelope[jss::id];
+    if (request.isObject())
+    {
+        if (auto const& named = request[jss::id]; isSpecId(named))
+            id = named;
+    }
+    return envelope;
+}
+
+/**
+ * Returns the `message` that the JSON-RPC 2.0 specification fixes for the
+ * @p code of a rejection.
+ *
+ * @param code A JSON-RPC error code, from JsonRpc.h.
+ * @return The text for rpc::kJsonRpcInvalidRequest and
+ *         rpc::kJsonRpcInvalidParams, nullopt for each other code.
+ */
+[[nodiscard]] static constexpr std::optional<json::StaticString>
+fixedSpecMessage(json::Int code) noexcept
+{
+    switch (code)
+    {
+        case rpc::kJsonRpcInvalidRequest:
+            return rpc::kJsonRpcInvalidRequestMessage;
+        case rpc::kJsonRpcInvalidParams:
+            return rpc::kJsonRpcInvalidParamsMessage;
+        default:
+            return std::nullopt;
+    }
+}
+
+/**
+ * Returns a JSON-RPC 2.0 error object.
+ *
+ * @param code The JSON-RPC error code, from JsonRpc.h.
+ * @param message The `message` member.
+ * @param data The `data` member, or null for an error that has none.
+ * @return The object.
+ */
+[[nodiscard]] static json::Value
+specErrorObject(json::Int code, json::Value message, json::Value data = json::ValueType::Null)
+{
+    json::Value error(json::ValueType::Object);
+    error[jss::code] = code;
+    error[jss::message] = std::move(message);
+    if (!data.isNull())
+        error[jss::data] = std::move(data);
+    return error;
+}
+
+/**
+ * Returns the JSON-RPC 2.0 error reply for a request that is rejected before
+ * it reaches a handler.
+ *
+ * For a code that fixedSpecMessage() knows, `message` is the fixed text and
+ * `data` is the reason. For each other code, `message` is the reason.
+ *
+ * @param request The rejected request, which need not be an object. Only its
+ *        `id` is read.
+ * @param rejection The rejection.
+ * @return The reply.
+ */
+[[nodiscard]] static json::Value
+specError(json::Value const& request, Rejection const& rejection)
+{
+    json::Value reason = std::string{rejection.reason};
+    auto const fixed = fixedSpecMessage(rejection.code);
+
+    json::Value reply = specEnvelope(request);
+    reply[jss::error] = fixed ? specErrorObject(rejection.code, *fixed, std::move(reason))
+                              : specErrorObject(rejection.code, std::move(reason));
+    return reply;
+}
+
+/**
+ * Checks the `method` of one request that is served below
+ * rpc::kApiMinimumSpecVersion.
  *
  * @param method The `method` member of the request, or null when the request
  *        has none.
@@ -201,6 +328,193 @@ checkMethod(json::Value const& method)
     if (method == "")
         return refusal(kMethodIsEmpty);
     return {};
+}
+
+/**
+ * Checks that a request that is served at rpc::kApiMinimumSpecVersion or
+ * above names one method that the server can look up.
+ *
+ * @param first The first name, or nullptr when the request does not have it.
+ * @param second The second name, or nullptr when the request does not have
+ *        it.
+ * @return Nothing, or the rejection: no name, a name that is not a string,
+ *         two names that differ, or an empty name.
+ */
+[[nodiscard]] static std::expected<void, Rejection>
+checkSpecMethod(json::Value const* first, json::Value const* second)
+{
+    auto const refusal = [](std::string_view reason) {
+        return std::unexpected(Rejection{.code = rpc::kJsonRpcInvalidRequest, .reason = reason});
+    };
+
+    if (first == nullptr && second == nullptr)
+        return refusal(kMethodIsMissing);
+    if ((first != nullptr && !first->isString()) || (second != nullptr && !second->isString()))
+        return refusal(kMethodIsNotString);
+    if (first != nullptr && second != nullptr && *first != *second)
+        return refusal(kMethodsDisagree);
+    if (*(first != nullptr ? first : second) == "")
+        return refusal(kMethodIsEmpty);
+    return {};
+}
+
+/**
+ * Checks the `id`, the method and the role of one JSON-RPC request that is
+ * served at rpc::kApiMinimumSpecVersion or above, in that order.
+ *
+ * A `method` in the parameters is a second name of the method.
+ *
+ * @param request The request, an object.
+ * @param presented The result of requestParams() for @p request.
+ * @param role The role of the request.
+ * @return Nothing, or the rejection.
+ */
+[[nodiscard]] static std::expected<void, Rejection>
+checkSpecRequest(json::Value const& request, json::Value const& presented, Role role)
+{
+    // The const `operator[]` gives null for an absent member.
+    if (!isSpecId(request[jss::id]))
+    {
+        return std::unexpected(
+            Rejection{.code = rpc::kJsonRpcInvalidRequest, .reason = kIdIsUnusable});
+    }
+
+    // A null `method` is no method.
+    json::Value const& named = request[jss::method];
+    json::Value const* const method = named.isNull() ? nullptr : &named;
+    json::Value const* const inParams =
+        method != nullptr && presented.isMember(jss::method) ? &presented[jss::method] : nullptr;
+    if (auto const checked = checkSpecMethod(method, inParams); !checked)
+        return checked;
+
+    if (role == Role::FORBID)
+        return std::unexpected(kForbiddenRejection);
+    return {};
+}
+
+/**
+ * Adds the load notice to a handler @p result that is served at
+ * rpc::kApiMinimumSpecVersion or above: one more entry of the `warnings`
+ * array, which shapeSpecReply() moves to the top level of the reply.
+ *
+ * @param result The handler result.
+ */
+static void
+addLoadWarning(json::Value& result)
+{
+    rpc::injectSpecWarnings(
+        result, {{.code = ::rpc::WarningCode::WarnRpcRateLimit, .field = "", .message = ""}});
+}
+
+/**
+ * The HTTP status that a reply at rpc::kApiMinimumSpecVersion or above
+ * reports for @p code.
+ *
+ * @param code The error code that the reply reports.
+ * @return 404 for RpcUnknownCommand, 403 for RpcNoPermission, and for each
+ *         other code the status that the error table names.
+ */
+static int
+specHttpStatus(ErrorCodeI code)
+{
+    switch (code)
+    {
+        case RpcUnknownCommand:
+            return 404;
+        case RpcNoPermission:
+            return 403;
+        default:
+            return rpc::errorCodeHttpStatus(code);
+    }
+}
+
+/**
+ * Shapes the result of a handler into a JSON-RPC 2.0 response object.
+ *
+ * Each top-level notice (`warning`, `warnings`, `deprecated`) moves to the
+ * top level of the reply. An error has rpc::kJsonRpcServerError, the text of
+ * the handler in `message` (`error_exception`, else `error_message`, else
+ * the token) and the XRPL token, code and other members in `data`.
+ * `unknownCmd` has rpc::kJsonRpcMethodNotFound and its fixed text.
+ *
+ * @param result The result of the handler.
+ * @param request The request, where `id` is read.
+ * @param journal Where an error is logged.
+ * @return The reply and its HTTP status: what specHttpStatus() gives for an
+ *         error with an XRPL code, else 200.
+ */
+[[nodiscard]] static ShapedReply
+shapeSpecReply(json::Value result, json::Value const& request, beast::Journal journal)
+{
+    ShapedReply shaped{.body = specEnvelope(request)};
+
+    for (auto const& name : {jss::warning, jss::warnings, jss::deprecated})
+    {
+        // removeMember() returns null for a name that the result does not have.
+        if (json::Value notice = result.removeMember(name); !notice.isNull())
+            shaped.body[name] = std::move(notice);
+    }
+
+    if (!result.isMember(jss::error))
+    {
+        // `result` or `error` states the outcome, so `status` is removed.
+        result.removeMember(jss::status);
+        shaped.body[jss::result] = std::move(result);
+        return shaped;
+    }
+
+    // A const reference, because the non-const `operator[]` inserts a member.
+    json::Value const& reported = result;
+
+    JLOG(journal.debug()) << "rpcError: " << reported[jss::error] << ": "
+                          << reported[jss::error_message];
+
+    // The reply has the `error_code` that the handler reports, where RpcUnknown is no code.
+    std::optional<ErrorCodeI> code;
+    if (reported[jss::error_code].isInt())
+    {
+        auto const own = static_cast<ErrorCodeI>(reported[jss::error_code].asInt());
+        if (own != RpcUnknown)
+            code = own;
+    }
+
+    bool const methodNotFound = code == RpcUnknownCommand;
+    json::Value message;
+    if (methodNotFound)
+    {
+        message = rpc::kJsonRpcMethodNotFoundMessage;
+    }
+    else if (reported.isMember(jss::error_exception))
+    {
+        // The `error_message` of the command stays in `data`.
+        message = result.removeMember(jss::error_exception);
+    }
+    else if (reported.isMember(jss::error_message))
+    {
+        message = result.removeMember(jss::error_message);
+    }
+    else
+    {
+        message = reported[jss::error];
+    }
+
+    // The result becomes `data`: the token, the code, and each member that the envelope does
+    // not replace.
+    result.removeMember(jss::status);
+    if (code)
+    {
+        shaped.status = specHttpStatus(*code);
+    }
+    else
+    {
+        result.removeMember(jss::error_code);
+    }
+
+    shaped.body[jss::error] = specErrorObject(
+        methodNotFound ? rpc::kJsonRpcMethodNotFound : rpc::kJsonRpcServerError,
+        std::move(message),
+        std::move(result));
+    return shaped;
 }
 
 // VFALCO TODO Rewrite to use boost::beast::http::fields
@@ -752,13 +1066,39 @@ static json::Value const&
 requestParams(json::Value const&&, RequestForm) = delete;
 
 /**
- * Returns the object that the handler of @p request reads.
+ * Returns the object that a `params` member holds.
+ *
+ * @param params The member, which is not empty.
+ * @return The member when it is an object, or the one element of an array
+ *         when that element is an object or null. Else the rejection.
+ */
+static std::expected<json::Value, Rejection>
+heldParams(json::Value params)
+{
+    if (params.isArray() && params.size() == 1 && params[0u].isObjectOrNull())
+    {
+        json::Value first = std::move(params[0u]);
+        return first;
+    }
+    if (!params.isObject())
+    {
+        return std::unexpected(
+            Rejection{.code = rpc::kJsonRpcInvalidParams, .reason = kParamsAreUnparsable});
+    }
+    return params;
+}
+
+/**
+ * Returns the object that the handler of @p request reads, for a request
+ * that is served below rpc::kApiMinimumSpecVersion.
  *
  * `params` has that object: the object itself, or an array that holds it. A
- * RequestForm::LegacyEntry is itself that object.
+ * `params` that is null or an empty string, array or object is an empty
+ * object. A RequestForm::LegacyEntry is itself that object.
  *
  * @param request The lone request or the batch entry, an object.
- * @param form The form of @p request.
+ * @param form The form of @p request: RequestForm::Lone or
+ *        RequestForm::LegacyEntry.
  * @return The parameters, or the rejection of a `params` that has another
  *         form.
  */
@@ -768,17 +1108,34 @@ dispatchParams(json::Value const& request, RequestForm form)
     if (form == RequestForm::LegacyEntry)
         return request;
 
+    // `operator bool` is false for null and for an empty string, array or object.
     json::Value params = request[jss::params];
     if (!params)
         return json::Value{json::ValueType::Object};
-    if (params.isObject())
-        return params;
-    if (!params.isArray() || params.size() != 1 || !params[0u].isObjectOrNull())
-    {
-        return std::unexpected(
-            Rejection{.code = rpc::kJsonRpcInvalidParams, .reason = kParamsAreUnparsable});
-    }
-    return std::move(params[0u]);
+    return heldParams(std::move(params));
+}
+
+/**
+ * Returns the object that the handler of @p request reads, for a request
+ * that is served at rpc::kApiMinimumSpecVersion or above.
+ *
+ * `params` has that object: the object itself, or an array that holds it. An
+ * empty array is an empty object, and so is an absent `params`.
+ *
+ * @param request The request, an object.
+ * @return The parameters, or the rejection of a `params` that has another
+ *         form.
+ */
+static std::expected<json::Value, Rejection>
+dispatchSpecParams(json::Value const& request)
+{
+    if (!request.isMember(jss::params))
+        return json::Value{json::ValueType::Object};
+
+    json::Value params = request[jss::params];
+    if (params.isArray() && params.size() == 0)
+        return json::Value{json::ValueType::Object};
+    return heldParams(std::move(params));
 }
 
 /**
@@ -859,15 +1216,6 @@ enum class RpcVersion {
  * The envelope of a request that has no `ripplerpc` member.
  */
 constexpr RpcVersion kRpcVersionIfUnspecified = RpcVersion::V1;
-
-/**
- * A reply body and the HTTP status of the reply.
- */
-struct ShapedReply
-{
-    json::Value body;  ///< The reply object.
-    int status = 200;  ///< The HTTP status of the reply to a lone request.
-};
 
 }  // namespace
 
@@ -1071,9 +1419,43 @@ struct BodyShape
     RequestForm form = RequestForm::Lone;  ///< The form of each request in the body.
 
     /**
+     * The version of a body that is served at rpc::kApiMinimumSpecVersion or
+     * above.
+     */
+    std::optional<unsigned> version;
+
+    /**
      * What apiVersionOf() gives for each request, in the order of the body.
      */
     boost::container::small_vector<std::optional<unsigned>, rpc::tuning::kMaxBatchEntries> named;
+
+    /**
+     * Returns whether each reply to the body follows the JSON-RPC 2.0
+     * specification.
+     *
+     * @return True for a body that is served at rpc::kApiMinimumSpecVersion or
+     *         above.
+     */
+    [[nodiscard]] bool
+    spec() const
+    {
+        return version.has_value();
+    }
+};
+
+/**
+ * The refusal of a whole request body.
+ */
+struct RefusedBody
+{
+    Rejection rejection;  ///< The code and the reason that the client receives.
+
+    /**
+     * Whether the reply is the error object of specError(), which is the
+     * reply to a body that is served at rpc::kApiMinimumSpecVersion or above.
+     * Each other body gets the reason as plain text.
+     */
+    bool spec;
 };
 
 }  // namespace
@@ -1087,25 +1469,36 @@ struct BodyShape
  * batch is a RequestForm::LegacyEntry, which is served at its own version.
  * Each other body is a lone request.
  *
- * A lone request is refused when it names a served version of
- * rpc::kApiMinimumSpecVersion or above at its top level and has an
- * `api_version` in its `params`, and when its `params` names such a version
- * and its top level names none.
+ * A lone request has the version of its body when it names a served version
+ * of rpc::kApiMinimumSpecVersion or above at its top level. It is refused
+ * when it then has an `api_version` in its `params`, and when its `params`
+ * names such a version and its top level names none.
  *
  * @param body The parsed body, an object.
  * @param betaEnabled Whether the server serves the beta version.
- * @return The form and the versions, or the reason that the body is
- *         refused.
+ * @return The form, or the refusal of the body. The refusal of a body whose
+ *         version is known is an error object.
  */
-[[nodiscard]] static std::expected<BodyShape, std::string_view>
+[[nodiscard]] static std::expected<BodyShape, RefusedBody>
 screenBody(json::Value const& body, bool betaEnabled)
 {
     BodyShape shape;
+    auto const refuse = [&shape](std::string_view reason) {
+        return std::unexpected(
+            RefusedBody{
+                .rejection = {.code = rpc::kJsonRpcInvalidRequest, .reason = reason},
+                .spec = shape.spec(),
+            });
+    };
+
     // The const `operator[]` gives null for an absent member.
     bool const namesSpec = rpc::namesSpecVersion(body[jss::api_version]);
     if (namesSpec || body[jss::method] != "batch")
     {
         auto const named = apiVersionOf(body, RequestForm::Lone, betaEnabled);
+        if (named && rpc::isSpecVersion(*named))
+            shape.version = named;
+
         // The version reader gives a version of rpc::kApiMinimumSpecVersion or above only when
         // the server serves it.
         bool const misplaced = namesSpec
@@ -1113,20 +1506,20 @@ screenBody(json::Value const& body, bool betaEnabled)
             : rpc::getAPIVersionNumber(requestParams(body, RequestForm::Lone), betaEnabled) >=
                 rpc::kApiMinimumSpecVersion;
         if (misplaced)
-            return std::unexpected(kRequestNamesVersionInParams);
+            return refuse(kRequestNamesVersionInParams);
         shape.named.push_back(named);
         return shape;
     }
 
     auto const& entries = body[jss::params];
     if (!entries.isArray())
-        return std::unexpected(kBatchIsMalformed);
+        return refuse(kBatchIsMalformed);
 
     // The count is checked before an entry is read.
     if (entries.size() == 0)
-        return std::unexpected(kRequestIsEmpty);
+        return refuse(kRequestIsEmpty);
     if (entries.size() > rpc::tuning::kMaxBatchEntries)
-        return std::unexpected(kBatchHasTooManyEntries);
+        return refuse(kBatchHasTooManyEntries);
 
     shape.form = RequestForm::LegacyEntry;
     for (auto const& entry : entries)
@@ -1146,10 +1539,58 @@ struct ScreenedRequest
     resource::Consumer usage;       ///< The resource entry that pays for the request.
     std::string method;             ///< The name of the command.
     json::Value params;             ///< The object that the handler reads.
-    RpcVersion envelope;            ///< The envelope of the reply.
+    RpcVersion envelope;            ///< The `ripplerpc` envelope of the reply.
     std::string_view user;          ///< The `X-User` header that the handler receives.
     std::string_view forwardedFor;  ///< The `X-Forwarded-For` header that the handler receives.
 };
+
+/**
+ * Checks one request that is served below rpc::kApiMinimumSpecVersion and
+ * reads its parameters and its reply envelope.
+ *
+ * The order is the role, the method, `params`, `ripplerpc`.
+ *
+ * @param request The lone request or the batch entry, an object.
+ * @param form The form of @p request.
+ * @param screened The request with its role. It receives the parameters and
+ *        the reply envelope.
+ * @return Nothing, or the rejection.
+ */
+[[nodiscard]] std::expected<void, Rejection>
+readLegacyRequest(json::Value const& request, RequestForm form, ScreenedRequest& screened)
+{
+    if (screened.role == Role::FORBID)
+        return std::unexpected(kForbiddenRejection);
+
+    // The const `operator[]` gives null for an absent member.
+    return checkMethod(request[jss::method])
+        .and_then([&] { return dispatchParams(request, form); })
+        .and_then([&](json::Value&& params) {
+            screened.params = std::move(params);
+            return selectEnvelope(screened.params);
+        })
+        .transform([&](RpcVersion envelope) { screened.envelope = envelope; });
+}
+
+/**
+ * Checks one request that is served at rpc::kApiMinimumSpecVersion or above
+ * and reads its parameters.
+ *
+ * The order is the `id`, the method, the role, `params`. The reply has the
+ * JSON-RPC 2.0 envelope, so `ripplerpc` is not read.
+ *
+ * @param request The request, an object.
+ * @param presented The result of requestParams() for @p request.
+ * @param screened The request with its role. It receives the parameters.
+ * @return Nothing, or the rejection.
+ */
+[[nodiscard]] std::expected<void, Rejection>
+readSpecRequest(json::Value const& request, json::Value const& presented, ScreenedRequest& screened)
+{
+    return checkSpecRequest(request, presented, screened.role)
+        .and_then([&] { return dispatchSpecParams(request); })
+        .transform([&](json::Value&& params) { screened.params = std::move(params); });
+}
 
 /**
  * Screens the requests of one HTTP body before dispatch.
@@ -1188,9 +1629,9 @@ public:
     }
 
     /**
-     * Screens one request: finds its role and its resource entry, and
-     * checks its API version, its `method`, its `params` and its
-     * `ripplerpc`.
+     * Screens one request: finds its role and its resource entry, checks
+     * its API version, and checks and reads it by the rules of its family
+     * of API versions, with readLegacyRequest() or readSpecRequest().
      *
      * @param request The lone request or the batch entry.
      * @param shape What screenBody() gives for the body of @p request.
@@ -1325,29 +1766,10 @@ RequestScreener::screen(json::Value const& request, BodyShape const& shape, unsi
             });
     }
 
-    if (role == Role::FORBID)
-    {
-        return refuse(
-            screened.usage,
-            {
-                .code = rpc::kJsonRpcForbidden,
-                .reason = kRequestIsForbidden,
-                .status = 403,
-            });
-    }
-
-    if (auto const checked = checkMethod(method); !checked)
-        return refuse(screened.usage, checked.error());
-
-    auto dispatched = dispatchParams(request, shape.form);
-    if (!dispatched)
-        return refuse(screened.usage, dispatched.error());
-    screened.params = std::move(*dispatched);
-
-    auto const envelope = selectEnvelope(screened.params);
-    if (!envelope)
-        return refuse(screened.usage, envelope.error());
-    screened.envelope = *envelope;
+    auto const read = shape.spec() ? readSpecRequest(request, presented, screened)
+                                   : readLegacyRequest(request, shape.form, screened);
+    if (!read)
+        return refuse(screened.usage, read.error());
 
     return screened;
 }
@@ -1391,10 +1813,20 @@ ServerHandler::processRequest(
     if (!shape)
     {
         screener.payerWithoutRole().charge(resource::kFeeMalformedRpc);
-        httpTextReply(400, shape.error(), output, rpcJ);
+        auto const& [rejection, specBody] = shape.error();
+        if (specBody)
+        {
+            httpJsonReply(rejection.status, specError(jsonOrig, rejection), output, rpcJ);
+        }
+        else
+        {
+            httpTextReply(rejection.status, rejection.reason, output, rpcJ);
+        }
         return;
     }
     bool const batch = shape->form != RequestForm::Lone;
+    // The family of API versions of the body is decided here, one time.
+    bool const spec = shape->spec();
     unsigned const size = batch ? jsonOrig[jss::params].size() : 1;
 
     json::Value reply(batch ? json::ValueType::Array : json::ValueType::Object);
@@ -1408,15 +1840,23 @@ ServerHandler::processRequest(
         auto screened = screener.screen(jsonRPC, *shape, i);
         if (!screened)
         {
-            // A lone request gets the HTTP reply, and a batch entry gets its error object in the
-            // reply array.
-            if (!batch)
+            // A batch entry gets its error object in the reply array, and a lone request gets
+            // the HTTP reply: an error object with the JSON-RPC 2.0 envelope, else plain text.
+            Rejection const& rejection = screened.error();
+            if (batch)
             {
-                httpTextReply(screened.error().status, screened.error().reason, output, rpcJ);
-                return;
+                reply.append(rejectedEntry(jsonRPC, rejection));
+                continue;
             }
-            reply.append(rejectedEntry(jsonRPC, screened.error()));
-            continue;
+            if (spec)
+            {
+                httpJsonReply(rejection.status, specError(jsonRPC, rejection), output, rpcJ);
+            }
+            else
+            {
+                httpTextReply(rejection.status, rejection.reason, output, rpcJ);
+            }
+            return;
         }
         json::Value& params = screened->params;
 
@@ -1468,9 +1908,21 @@ ServerHandler::processRequest(
 
         screened->usage.charge(loadType);
         if (screened->usage.warn())
-            result[jss::warning] = jss::load;
+        {
+            // With the JSON-RPC 2.0 envelope the load notice is an entry of `warnings`, so that
+            // the `warning` of a command stays.
+            if (spec)
+            {
+                addLoadWarning(result);
+            }
+            else
+            {
+                result[jss::warning] = jss::load;
+            }
+        }
 
-        auto shaped = shapeReply(screened->envelope, std::move(result), params, journal_);
+        auto shaped = spec ? shapeSpecReply(std::move(result), jsonRPC, journal_)
+                           : shapeReply(screened->envelope, std::move(result), params, journal_);
         if (batch)
         {
             reply.append(std::move(shaped.body));
@@ -1481,7 +1933,9 @@ ServerHandler::processRequest(
             httpStatus = shaped.status;
         }
 
-        if (reply.isMember(jss::result) && reply[jss::result].isMember(jss::result))
+        // The JSON-RPC 2.0 envelope has a fixed shape, so a `result` member of a handler result
+        // stays where it is.
+        if (!spec && reply.isMember(jss::result) && reply[jss::result].isMember(jss::result))
         {
             reply = reply[jss::result];
             if (reply.isMember(jss::status))

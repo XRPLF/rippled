@@ -22,6 +22,7 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/ApiVersion.h>
+#include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/JsonRpc.h>
 #include <xrpl/protocol/SecretFilter.h>
 #include <xrpl/protocol/jss.h>
@@ -7511,6 +7512,25 @@ public:
     }
 
     void
+    testClientExitCode()
+    {
+        testcase("The exit code of the client is the error code of a version 3 reply");
+
+        using namespace jtx;
+        Env env{*this};
+
+        // The ledger does not hold the account, so the server reports the failure and the client
+        // reads the code from the reply.
+        Account const alice{"alice"};
+        auto const [exitCode, reply] = rpcClient(
+            {"account_info", alice.human()},
+            env.app().config(),
+            env.app().getLogs(),
+            rpc::kApiMinimumSpecVersion);
+        BEAST_EXPECTS(exitCode == RpcActNotFound, to_string(reply));
+    }
+
+    void
     run() override
     {
         forAllApiVersions([this](unsigned apiVersion) { testRPCCall(apiVersion); });
@@ -7526,6 +7546,7 @@ public:
         testHeaderTraceHoldsNoBody();
         testTheEchoedInvocationIsMasked();
         testAnEchoedRequestOfAReplyIsMasked();
+        testClientExitCode();
     }
 };
 

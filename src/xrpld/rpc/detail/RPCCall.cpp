@@ -2319,6 +2319,13 @@ rpcClient(
             {
                 nRet = std::stoi(jvOutput[jss::error][jss::error_code].asString());
             }
+            else if (
+                jvOutput[jss::error].isMember(jss::data) &&
+                jvOutput[jss::error][jss::data].isMember(jss::error_code))
+            {
+                // From API version 3 the XRPL code is in `data`.
+                nRet = std::stoi(jvOutput[jss::error][jss::data][jss::error_code].asString());
+            }
             else
             {
                 nRet = RpcBadSyntax;
