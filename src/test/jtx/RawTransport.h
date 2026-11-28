@@ -4,6 +4,7 @@
 
 #include <xrpld/app/main/Application.h>
 
+#include <xrpl/basics/base64.h>
 #include <xrpl/config/Constants.h>
 
 #include <boost/asio/buffer.hpp>
@@ -482,5 +483,17 @@ private:
     std::vector<Request> requests_;
     std::thread thread_;
 };
+
+/**
+ * Returns the value of an `Authorization` header of the Basic scheme.
+ *
+ * @param login The user and the password, as `user:password`.
+ * @return The value, as StandInHttpServer::Request::authorization has it.
+ */
+[[nodiscard]] inline std::string
+basicAuthorization(std::string_view login)
+{
+    return std::format("Basic {}", base64Encode(login));
+}
 
 }  // namespace xrpl::test
