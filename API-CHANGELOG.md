@@ -29,6 +29,7 @@ Version 3.6.0 is not yet released.
 ### Breaking changes in 3.6.0
 
 - A WebSocket frame that does not parse, exceeds the request size limit or is not a JSON object is answered `{"type": "error", "error": "jsonInvalid", "size": <bytes>}`, at every API version. The reply has the size of the frame in `size`, where it had the text of the frame in `value`. The server does not send back the text of a frame that it did not accept. Such a frame can be larger than the request size limit, and a secret in text that does not parse cannot be masked. ([#8778](https://github.com/XRPLF/rippled/pull/8778))
+- A JSON string that holds a NUL character, written as `\u0000` or as a raw byte, does not parse. The message of the parser is `Null character in string`. This applies to every reader of JSON, at every API version. A request on the HTTP or the WebSocket transport gets the reply to a body that does not parse. The same rule applies to the `[rpc_startup]` and `[validator_token]` configuration sections, a validator list, the reply of a validator list site, the body of a peer redirect and a ledger file that the server loads at startup, and to the JSON arguments and the server reply that the command line client reads. ([#8782](https://github.com/XRPLF/rippled/pull/8782))
 
 ### Additions in 3.6.0
 

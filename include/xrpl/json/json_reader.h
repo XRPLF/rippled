@@ -146,6 +146,16 @@ private:
     decodeNumber(Token& token);
     bool
     decodeString(Token& token);
+    /**
+     * Decodes the string of a token: removes the quotes and resolves each
+     * escape.
+     *
+     * @param token The string token.
+     * @param decoded Receives the decoded text.
+     * @return False, with an error added, for an escape that is not valid
+     *         and for a NUL character, written as the escape `\u0000` or as
+     *         a raw byte.
+     */
     bool
     decodeString(Token& token, std::string& decoded);
     bool

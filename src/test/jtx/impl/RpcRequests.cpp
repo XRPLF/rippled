@@ -148,18 +148,29 @@ expectLegacyEntryError(
 json::Value
 exchangeWS(
     beast::unit_test::Suite& suite,
-    jtx::Env& env,
-    json::Value const& frame,
+    RawWebSocket& ws,
+    std::string_view text,
     std::source_location const location)
 {
-    auto const text = RawWebSocket{env}.exchange(to_string(frame));
+    auto const received = ws.exchange(text);
     json::Value reply;
     suite.expect(
-        text && json::Reader{}.parse(*text, reply),
+        received && json::Reader{}.parse(*received, reply),
         "The WebSocket request has no reply, or the reply is not JSON",
         location.file_name(),
         static_cast<int>(location.line()));
     return reply;
+}
+
+json::Value
+exchangeWS(
+    beast::unit_test::Suite& suite,
+    jtx::Env& env,
+    json::Value const& frame,
+    std::source_location const location)
+{
+    RawWebSocket ws{env};
+    return exchangeWS(suite, ws, to_string(frame), location);
 }
 
 }  // namespace xrpl::test
