@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -61,6 +62,8 @@ fromCommandLine(Config const& config, std::vector<std::string> const& vCmd, Logs
  * @param callbackFuncP Receives the parsed reply, with each secret of an
  *        echoed request masked. Empty when the reply is not needed.
  * @param headers Extra HTTP headers to send.
+ * @param apiVersion The API version that the request names at its top level,
+ *        beside `method`, if any.
  *
  * The body has each value of @p jvParams as it is, also a secret.
  */
@@ -79,7 +82,8 @@ fromNetwork(
     Logs& logs,
     std::function<void(json::Value const& jvInput)> callbackFuncP =
         std::function<void(json::Value const& jvInput)>(),
-    std::unordered_map<std::string, std::string> headers = {});
+    std::unordered_map<std::string, std::string> headers = {},
+    std::optional<unsigned> apiVersion = std::nullopt);
 }  // namespace rpc_call
 
 /**
@@ -118,6 +122,11 @@ commandLineMethodNames();
  * of each argument that is a secret of the request and of each secret field
  * of an argument that is JSON text). When the parser refuses the command
  * line, `rpc` has the mask in place of each argument.
+ *
+ * A request that names an `api_version` of rpc::kApiMinimumSpecVersion or
+ * above is sent with that member at the top level of the body, beside
+ * `method`, and not in `params`. A lower version is sent in `params`, and so
+ * is each version that an entry of a `json2` batch names.
  *
  * @param args The method name followed by its arguments.
  * @param config The client configuration naming the server and credentials.

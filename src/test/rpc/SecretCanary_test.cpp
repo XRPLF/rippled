@@ -136,6 +136,7 @@ class SecretCanary_test : public beast::unit_test::Suite
         std::string_view name;  ///< The name of the form in a label.
         Transport transport;    ///< The transport that carries the body.
         unsigned minVersion;    ///< The lowest API version that accepts the form.
+        unsigned maxVersion;    ///< The highest API version that accepts the form.
         std::size_t entries;    ///< The number of requests in one body.
 
         /**
@@ -241,7 +242,9 @@ class SecretCanary_test : public beast::unit_test::Suite
     }
 
     /**
-     * Builds a JSON-RPC request that carries its parameters in `params`.
+     * Builds a JSON-RPC request that carries its parameters in `params`. An
+     * `api_version` of rpc::kApiMinimumSpecVersion or above is beside the
+     * method.
      *
      * @param method The command.
      * @param entry The parameters and the `id`.
@@ -253,14 +256,17 @@ class SecretCanary_test : public beast::unit_test::Suite
     {
         json::Value request{json::ValueType::Object};
         request[jss::method] = method;
+        json::Value params = entry.params;
+        if (rpc::namesSpecVersion(entry.params[jss::api_version]))
+            request[jss::api_version] = params.removeMember(jss::api_version);
         if (inArray)
         {
             request[jss::params] = json::Value{json::ValueType::Array};
-            request[jss::params].append(entry.params);
+            request[jss::params].append(params);
         }
         else
         {
-            request[jss::params] = entry.params;
+            request[jss::params] = params;
         }
         if (!entry.id.isNull())
             request[jss::id] = entry.id;
@@ -299,6 +305,7 @@ class SecretCanary_test : public beast::unit_test::Suite
                 .name = "HTTP params array",
                 .transport = Transport::Http,
                 .minVersion = rpc::kApiMinimumSupportedVersion,
+                .maxVersion = rpc::kApiMaximumValidVersion,
                 .entries = 1,
                 .build = [](std::string const& method,
                             Entries e) { return nestedRequest(method, e[0], true); },
@@ -307,6 +314,7 @@ class SecretCanary_test : public beast::unit_test::Suite
                 .name = "HTTP params object",
                 .transport = Transport::Http,
                 .minVersion = rpc::kApiMinimumSupportedVersion,
+                .maxVersion = rpc::kApiMaximumValidVersion,
                 .entries = 1,
                 .build = [](std::string const& method,
                             Entries e) { return nestedRequest(method, e[0], false); },
@@ -315,6 +323,7 @@ class SecretCanary_test : public beast::unit_test::Suite
                 .name = "WebSocket",
                 .transport = Transport::WebSocket,
                 .minVersion = rpc::kApiMinimumSupportedVersion,
+                .maxVersion = rpc::kApiMaximumValidVersion,
                 .entries = 1,
                 .build = [](std::string const& method,
                             Entries e) { return flatRequest(method, e[0], jss::command); },
@@ -323,6 +332,7 @@ class SecretCanary_test : public beast::unit_test::Suite
                 .name = "HTTP method batch",
                 .transport = Transport::Http,
                 .minVersion = rpc::kApiMinimumSupportedVersion,
+                .maxVersion = rpc::kApiMinimumSpecVersion - 1,
                 .entries = 2,
                 .build =
                     [](std::string const& method, Entries e) {
@@ -491,7 +501,7 @@ class SecretCanary_test : public beast::unit_test::Suite
             {
                 for (auto const& form : forms())
                 {
-                    if (version < form.minVersion)
+                    if (version < form.minVersion || version > form.maxVersion)
                         continue;
 
                     auto const label = std::format("{} v{} {}", method, version, form.name);
@@ -848,7 +858,7 @@ class SecretCanary_test : public beast::unit_test::Suite
                 {
                     for (auto const& form : forms())
                     {
-                        if (version < form.minVersion)
+                        if (version < form.minVersion || version > form.maxVersion)
                             continue;
 
                         auto const label = std::format(

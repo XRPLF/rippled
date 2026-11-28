@@ -9,6 +9,7 @@
 #include <xrpl/basics/chrono.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/jss.h>
 
@@ -52,7 +53,7 @@ TransactionEntryHandler::process(Input const& input) const
     else if (output.ledger->open())
     {
         // We don't work on ledger current.
-        output.error = context_.get().apiVersion < 3u
+        output.error = context_.get().apiVersion < kApiMinimumSpecVersion
             ? ::rpc::Status{RpcNotYetImplemented}
             : ::rpc::Status{RpcInvalidParams, kClosedLedgerIsNeeded};
     }
@@ -82,7 +83,7 @@ TransactionEntryHandler::writeResult(json::Value& value, Output const& output) c
     {
         // The error travels in the Output, not as a failed process(), so the reply keeps the
         // ledger fields written above beside the error.
-        if (context.apiVersion < 3u)
+        if (context.apiVersion < kApiMinimumSpecVersion)
         {
             value[jss::error] = getErrorInfo(std::get<ErrorCodeI>(output.error->code)).token;
         }
