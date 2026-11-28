@@ -125,6 +125,23 @@ post(jtx::Env& env, json::Value const& request, boost::beast::http::fields const
 makeRequest(std::string_view method, json::Value params = json::ValueType::Object);
 
 /**
+ * Posts a request that names a `ripplerpc` version, which selects the reply
+ * envelope.
+ *
+ * @param env The environment that names the port.
+ * @param method The method that the request names.
+ * @param ripplerpc The value of `ripplerpc`.
+ * @param params The parameter object.
+ * @return The reply. `json` is null when the body is not JSON.
+ */
+[[nodiscard]] HttpReply
+postAtRippleRpc(
+    jtx::Env& env,
+    std::string_view method,
+    json::Value const& ripplerpc,
+    json::Value params = json::ValueType::Object);
+
+/**
  * Builds a `method: "batch"` body.
  *
  * @param entries The entries, in order.

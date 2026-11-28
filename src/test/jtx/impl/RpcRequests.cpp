@@ -84,6 +84,17 @@ makeRequest(std::string_view method, json::Value params)
     return request;
 }
 
+HttpReply
+postAtRippleRpc(
+    jtx::Env& env,
+    std::string_view method,
+    json::Value const& ripplerpc,
+    json::Value params)
+{
+    params[jss::ripplerpc] = ripplerpc;
+    return post(env, makeRequest(method, std::move(params)));
+}
+
 json::Value
 makeBatch(std::vector<json::Value> const& entries)
 {

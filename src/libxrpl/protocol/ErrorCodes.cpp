@@ -20,9 +20,8 @@ namespace detail {
 // will remain in the object file.  But the string literals will remain.
 //
 // There's a certain amount of tension in determining the correct HTTP
-// status to associate with a given RPC error.  Initially all RPC errors
-// returned 200 (OK).  And that's the default behavior if no HTTP status code
-// is specified below.
+// status to associate with a given RPC error.  Every row below names its
+// HTTP status. ErrorInfo has no constructor without one.
 //
 // The codes currently selected target the load balancer fail-over use case.
 // If a query fails on one node but is likely to have a positive outcome
@@ -33,10 +32,10 @@ namespace detail {
 // one column is scanned. The rows exceed the 100-column limit.
 // clang-format off
 static constexpr ErrorInfo kUnorderedErrorInfos[]{
-    {RpcActMalformed,                             "actMalformed",                             "Account malformed."},
-    {RpcActNotFound,                              "actNotFound",                              "Account not found."},
-    {RpcAlreadyMultisig,                          "alreadyMultisig",                          "Already multisigned."},
-    {RpcAlreadySingleSig,                         "alreadySingleSig",                         "Already single-signed."},
+    {RpcActMalformed,                             "actMalformed",                             "Account malformed.",                                                  400},
+    {RpcActNotFound,                              "actNotFound",                              "Account not found.",                                                  404},
+    {RpcAlreadyMultisig,                          "alreadyMultisig",                          "Already multisigned.",                                                400},
+    {RpcAlreadySingleSig,                         "alreadySingleSig",                         "Already single-signed.",                                              400},
     {RpcAmendmentBlocked,                         "amendmentBlocked",                         "Amendment blocked, need upgrade.",                                    503},
     {RpcExpiredValidatorList,                     "unlBlocked",                               "Validator list expired.",                                             503},
     {RpcAtxDeprecated,                            "deprecated",                               "Use the new API or specify a ledger range.",                          400},
