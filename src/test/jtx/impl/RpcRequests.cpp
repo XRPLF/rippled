@@ -211,4 +211,22 @@ exchangeWS(
     return exchangeWS(suite, ws, to_string(frame), location);
 }
 
+json::Value
+exchangeWSAsRpc(
+    beast::unit_test::Suite& suite,
+    jtx::Env& env,
+    json::Value const& frame,
+    std::source_location const location)
+{
+    json::Value reply = exchangeWS(suite, env, frame, location);
+    suite.expect(
+        memberOf(reply, jss::type) == jss::response,
+        std::format("The type of the reply is not response: {}", to_string(reply)),
+        location.file_name(),
+        static_cast<int>(location.line()));
+    if (reply.isObject())
+        reply.removeMember(jss::type);
+    return reply;
+}
+
 }  // namespace xrpl::test
