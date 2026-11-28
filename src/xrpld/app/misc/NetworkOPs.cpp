@@ -154,9 +154,86 @@
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace xrpl {
+
+namespace {
+
+/**
+ * One stream event, sent to each subscriber with the content of its API
+ * version.
+ *
+ * The instance borrows the event, which must outlive it, and serves one
+ * publish call on one thread. Do not use it for a message that differs per
+ * subscriber.
+ */
+class StreamBroadcast
+{
+    std::variant<json::Value const*, MultiApiJson const*> event_;
+
+public:
+    StreamBroadcast(StreamBroadcast const&) = delete;
+    StreamBroadcast&
+    operator=(StreamBroadcast const&) = delete;
+
+    /**
+     * Binds an event that has one content for every API version.
+     *
+     * @param event The event as the publisher built it.
+     */
+    explicit StreamBroadcast(json::Value const& event) : event_(&event)
+    {
+    }
+
+    /**
+     * Binds an event that has one content per API version.
+     *
+     * @param event The event as the publisher built it for each version.
+     */
+    explicit StreamBroadcast(MultiApiJson const& event) : event_(&event)
+    {
+    }
+
+    // A temporary, const or not, does not outlive the instance.
+    explicit StreamBroadcast(json::Value const&&) = delete;
+    explicit StreamBroadcast(MultiApiJson const&&) = delete;
+
+    /**
+     * Sends the event to @p subscriber, with the content of its API version.
+     *
+     * @param subscriber Where the message goes.
+     */
+    void
+    sendTo(InfoSub& subscriber)
+    {
+        if (auto const* single = std::get_if<json::Value const*>(&event_))
+        {
+            send(subscriber, **single);
+            return;
+        }
+
+        std::get<MultiApiJson const*>(event_)->visit(
+            subscriber.getApiVersion(),
+            [&](json::Value const& message) { send(subscriber, message); });
+    }
+
+private:
+    /**
+     * Sends @p message, the content of the event for @p subscriber.
+     *
+     * @param subscriber Where the message goes.
+     * @param message The event as the publisher built it.
+     */
+    static void
+    send(InfoSub& subscriber, json::Value const& message)
+    {
+        subscriber.send(message, /*broadcast=*/true);
+    }
+};
+
+}  // namespace
 
 /**
  * Concrete NetworkOPs: server sequencer, network tracker, and owner of all
@@ -761,7 +838,7 @@ private:
      * Fan transaction notifications out to all book subscribers.
      *
      * Extracts the set of order books affected by @p transaction, then
-     * delivers @p jvObj to every live subscriber of those books.
+     * sends the event of @p broadcast to every live subscriber of those books.
      *
      * Uses a two-pass design to keep bookLock_ hold time short:
      * 1. Under bookLock_, collect strong InfoSub pointers for all live
@@ -769,7 +846,7 @@ private:
      * 2. Release bookLock_, then call send() on each collected pointer.
      *
      * @param transaction The accepted ledger transaction to inspect.
-     * @param jvObj JSON representation of the transaction to deliver.
+     * @param broadcast The transaction event of the caller.
      *
      * @note Thread-safety: acquires bookLock_ for the collection pass only.
      * send() is intentionally called outside the lock to avoid blocking
@@ -781,7 +858,7 @@ private:
      * locks did. This is an accepted trade-off for lock-domain simplicity.
      */
     void
-    pubBookTransaction(AcceptedLedgerTx const& transaction, MultiApiJson const& jvObj);
+    pubBookTransaction(AcceptedLedgerTx const& transaction, StreamBroadcast& broadcast);
 
     void
     pubProposedAccountTransaction(
@@ -810,8 +887,16 @@ private:
     pubServer();
     void
     pubConsensus(ConsensusPhase phase);
+
+    /**
+     * Sends a transaction to the subscribers of each MPT issuance that it
+     * affects.
+     *
+     * @param transaction The accepted ledger transaction to inspect.
+     * @param broadcast The transaction event of the caller.
+     */
     void
-    pubMPTTransaction(AcceptedLedgerTx const& transaction, MultiApiJson const& jvObj);
+    pubMPTTransaction(AcceptedLedgerTx const& transaction, StreamBroadcast& broadcast);
 
     std::string
     getHostId(bool forAdmin);
@@ -2424,11 +2509,12 @@ NetworkOPsImp::pubManifest(Manifest const& mo)
             jvObj[jss::domain] = mo.domain;
         jvObj[jss::manifest] = strHex(mo.serialized);
 
+        StreamBroadcast broadcast{jvObj};
         for (auto i = streamMaps_[SManifests].begin(); i != streamMaps_[SManifests].end();)
         {
             if (auto p = i->second.lock())
             {
-                p->send(jvObj, true);
+                broadcast.sendTo(*p);
                 toRelease.push_back(std::move(p));
                 ++i;
             }
@@ -2526,6 +2612,7 @@ NetworkOPsImp::pubServer()
 
         lastFeeSummary_ = f;
 
+        StreamBroadcast broadcast{jvObj};
         for (auto i = streamMaps_[SServer].begin(); i != streamMaps_[SServer].end();)
         {
             InfoSub::pointer p = i->second.lock();
@@ -2535,7 +2622,7 @@ NetworkOPsImp::pubServer()
             //             sending of JSON data.
             if (p)
             {
-                p->send(jvObj, true);
+                broadcast.sendTo(*p);
                 toRelease.push_back(std::move(p));
                 ++i;
             }
@@ -2564,11 +2651,12 @@ NetworkOPsImp::pubConsensus(ConsensusPhase phase)
         jvObj[jss::type] = "consensusPhase";
         jvObj[jss::consensus] = to_string(phase);
 
+        StreamBroadcast broadcast{jvObj};
         for (auto i = streamMap.begin(); i != streamMap.end();)
         {
             if (auto p = i->second.lock())
             {
-                p->send(jvObj, true);
+                broadcast.sendTo(*p);
                 toRelease.push_back(std::move(p));
                 ++i;
             }
@@ -2674,13 +2762,12 @@ NetworkOPsImp::pubValidation(std::shared_ptr<STValidation> const& val)
                 }
             });
 
+        StreamBroadcast broadcast{multiObj};
         for (auto i = streamMaps_[SValidations].begin(); i != streamMaps_[SValidations].end();)
         {
             if (auto p = i->second.lock())
             {
-                multiObj.visit(
-                    p->getApiVersion(),  //
-                    [&](json::Value const& jv) { p->send(jv, true); });
+                broadcast.sendTo(*p);
                 toRelease.push_back(std::move(p));
                 ++i;
             }
@@ -2708,13 +2795,14 @@ NetworkOPsImp::pubPeerStatus(std::function<json::Value()> const& func)
 
         jvObj[jss::type] = "peerStatusChange";
 
+        StreamBroadcast broadcast{jvObj};
         for (auto i = streamMaps_[SPeerStatus].begin(); i != streamMaps_[SPeerStatus].end();)
         {
             InfoSub::pointer p = i->second.lock();
 
             if (p)
             {
-                p->send(jvObj, true);
+                broadcast.sendTo(*p);
                 toRelease.push_back(std::move(p));
                 ++i;
             }
@@ -3287,6 +3375,7 @@ NetworkOPsImp::pubProposedTransaction(
 
         std::scoped_lock const sl(streamLock_);
 
+        StreamBroadcast broadcast{jvObj};
         auto it = streamMaps_[SRtTransactions].begin();
         while (it != streamMaps_[SRtTransactions].end())
         {
@@ -3294,9 +3383,7 @@ NetworkOPsImp::pubProposedTransaction(
 
             if (p)
             {
-                jvObj.visit(
-                    p->getApiVersion(),  //
-                    [&](json::Value const& jv) { p->send(jv, true); });
+                broadcast.sendTo(*p);
                 toRelease.push_back(std::move(p));
                 ++it;
             }
@@ -3388,13 +3475,14 @@ NetworkOPsImp::publishLedgerStreams(
         {
             jvObj[jss::validated_ledgers] = registry_.get().getLedgerMaster().getCompleteLedgers();
         }
+        StreamBroadcast broadcast{jvObj};
         auto it = streamMaps_[SLedger].begin();
         while (it != streamMaps_[SLedger].end())
         {
             InfoSub::pointer p = it->second.lock();
             if (p)
             {
-                p->send(jvObj, true);
+                broadcast.sendTo(*p);
                 toRelease.push_back(std::move(p));
                 ++it;
             }
@@ -3409,13 +3497,14 @@ NetworkOPsImp::publishLedgerStreams(
     {
         json::Value const jvObj = xrpl::rpc::computeBookChanges(lpAccepted);
 
+        StreamBroadcast broadcast{jvObj};
         auto it = streamMaps_[SBookChanges].begin();
         while (it != streamMaps_[SBookChanges].end())
         {
             InfoSub::pointer p = it->second.lock();
             if (p)
             {
-                p->send(jvObj, true);
+                broadcast.sendTo(*p);
                 toRelease.push_back(std::move(p));
                 ++it;
             }
@@ -3609,6 +3698,7 @@ NetworkOPsImp::pubValidatedTransaction(
     auto const metaRef = std::ref(transaction.getMeta());
     auto const trResult = transaction.getResult();
     MultiApiJson const jvObj = transJson(stTxn, trResult, true, ledger, metaRef);
+    StreamBroadcast broadcast{jvObj};
 
     {
         // Hold each locked subscriber alive until after streamLock_ is
@@ -3626,9 +3716,7 @@ NetworkOPsImp::pubValidatedTransaction(
 
             if (p)
             {
-                jvObj.visit(
-                    p->getApiVersion(),  //
-                    [&](json::Value const& jv) { p->send(jv, true); });
+                broadcast.sendTo(*p);
                 toRelease.push_back(std::move(p));
                 ++it;
             }
@@ -3646,9 +3734,7 @@ NetworkOPsImp::pubValidatedTransaction(
 
             if (p)
             {
-                jvObj.visit(
-                    p->getApiVersion(),  //
-                    [&](json::Value const& jv) { p->send(jv, true); });
+                broadcast.sendTo(*p);
                 toRelease.push_back(std::move(p));
                 ++it;
             }
@@ -3660,14 +3746,14 @@ NetworkOPsImp::pubValidatedTransaction(
     }
 
     if (transaction.getResult() == tesSUCCESS)
-        pubBookTransaction(transaction, jvObj);
+        pubBookTransaction(transaction, broadcast);
 
     pubAccountTransaction(ledger, transaction, last);
-    pubMPTTransaction(transaction, jvObj);
+    pubMPTTransaction(transaction, broadcast);
 }
 
 void
-NetworkOPsImp::pubBookTransaction(AcceptedLedgerTx const& alTx, MultiApiJson const& jvObj)
+NetworkOPsImp::pubBookTransaction(AcceptedLedgerTx const& alTx, StreamBroadcast& broadcast)
 {
     auto const books = affectedBooks(alTx, journal_);
     if (books.empty())
@@ -3737,9 +3823,7 @@ NetworkOPsImp::pubBookTransaction(AcceptedLedgerTx const& alTx, MultiApiJson con
     }
 
     for (auto const& p : listeners)
-    {
-        jvObj.visit(p->getApiVersion(), [&](json::Value const& jv) { p->send(jv, true); });
-    }
+        broadcast.sendTo(*p);
     // listeners destructs here, outside bookLock_; ~InfoSub (if any fires)
     // will reacquire bookLock_ via unsubBook with no iterator hazard.
 }
@@ -3850,11 +3934,11 @@ NetworkOPsImp::pubAccountTransaction(
         auto const trResult = transaction.getResult();
         MultiApiJson jvObj = transJson(stTxn, trResult, true, ledger, metaRef);
 
-        for (InfoSub::Ref isrListener : notify)
         {
-            jvObj.visit(
-                isrListener->getApiVersion(),  //
-                [&](json::Value const& jv) { isrListener->send(jv, true); });
+            // The instance ends here, because the event changes below.
+            StreamBroadcast broadcast{jvObj};
+            for (InfoSub::Ref isrListener : notify)
+                broadcast.sendTo(*isrListener);
         }
 
         if (last)
@@ -3927,12 +4011,9 @@ NetworkOPsImp::pubProposedAccountTransaction(
         // Create two different Json objects, for different API versions
         MultiApiJson const jvObj = transJson(tx, result, false, ledger, std::nullopt);
 
+        StreamBroadcast broadcast{jvObj};
         for (InfoSub::Ref isrListener : notify)
-        {
-            jvObj.visit(
-                isrListener->getApiVersion(),  //
-                [&](json::Value const& jv) { isrListener->send(jv, true); });
-        }
+            broadcast.sendTo(*isrListener);
     }
 }
 
@@ -4137,7 +4218,7 @@ NetworkOPsImp::scheduleAccountCleanup(
 }
 
 void
-NetworkOPsImp::pubMPTTransaction(AcceptedLedgerTx const& alTx, MultiApiJson const& jvObj)
+NetworkOPsImp::pubMPTTransaction(AcceptedLedgerTx const& alTx, StreamBroadcast& broadcast)
 {
     {
         std::scoped_lock const sl(mptLock_);
@@ -4187,11 +4268,7 @@ NetworkOPsImp::pubMPTTransaction(AcceptedLedgerTx const& alTx, MultiApiJson cons
         return;
 
     for (InfoSub::Ref isrListener : notify)
-    {
-        jvObj.visit(isrListener->getApiVersion(), [&](json::Value const& jv) {
-            isrListener->send(jv, true);
-        });
-    }
+        broadcast.sendTo(*isrListener);
 }
 
 void
