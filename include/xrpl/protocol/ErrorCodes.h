@@ -155,12 +155,31 @@ enum ErrorCodeI {
     // API versions 1 and 2 report the token of this code. No reply has the number.
     RpcNotYetImplemented = 105,
     RpcTransactionNotFound = 106,
+
+    // transaction_entry + ledger_entry
     RpcMalformedRequest = 107,
 
     // ledger_accept
     RpcNotStandAlone = 108,
 
-    RpcLast = RpcNotStandAlone,  // rpcLAST should always equal the last code.
+    // ledger_entry field validation, one code per malformed field, in alphabetical order by token.
+    // API versions 1 and 2 report `error_code` 31 for each.
+    RpcMalformedAccount = 109,
+    RpcMalformedAddress = 110,
+    RpcMalformedAuthorized = 111,
+    RpcMalformedAuthorizedCredentials = 112,
+    RpcMalformedBroker = 113,
+    RpcMalformedCurrency = 114,
+    RpcMalformedDirRoot = 115,
+    RpcMalformedDocumentID = 116,
+    RpcMalformedMPTIssuanceID = 117,
+    RpcMalformedMPTokenIssuance = 118,
+    RpcMalformedOwner = 119,
+    RpcMalformedSeq = 120,
+    RpcMalformedSponsee = 121,
+    RpcMalformedSponsor = 122,
+
+    RpcLast = RpcMalformedSponsor,  // rpcLAST should always equal the last code.
 };
 
 /**
