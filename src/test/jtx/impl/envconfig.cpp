@@ -113,6 +113,14 @@ singleThreadIo(std::unique_ptr<Config> cfg)
     return cfg;
 }
 
+std::unique_ptr<Config>
+withAdminCredentials(std::unique_ptr<Config> cfg, std::string const& section)
+{
+    (*cfg)[section].set(Keys::kAdminUser, kConfiguredUser);
+    (*cfg)[section].set(Keys::kAdminPassword, kConfiguredPassword);
+    return cfg;
+}
+
 constexpr auto kDefaultSeed = "shUwVw52ofnCUX5m7kPTKzJdr4HEH";
 
 std::unique_ptr<Config>

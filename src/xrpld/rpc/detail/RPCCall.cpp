@@ -15,6 +15,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
+#include <xrpl/json/Secret.h>
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
@@ -44,8 +45,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <format>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <span>
@@ -615,7 +618,15 @@ private:
         return rpcError(RpcInvalidParams);
     }
 
-    // json <command> <json>
+    /**
+     * Parses the `json <command> <json>` form. The second argument is parsed
+     * as the request and the first becomes its `method`. The text of the
+     * argument is not logged.
+     *
+     * @param jvParams The command name and the JSON text.
+     * @return The request, or `invalidParams` when the text does not parse
+     *         to an object or to `null`.
+     */
     json::Value
     parseJson(json::Value const& jvParams)
     {
@@ -623,7 +634,6 @@ private:
         json::Value jvRequest;
 
         JLOG(j_.trace()) << "RPC method: " << jvParams[0u];
-        JLOG(j_.trace()) << "RPC json: " << jvParams[1u];
 
         if (reader.parse(jvParams[1u].asString(), jvRequest))
         {
@@ -1021,15 +1031,21 @@ private:
         return jvRequest;
     }
 
-    // ripple_path_find <json> [<ledger>]
+    /**
+     * Parses the `ripple_path_find <json> [<ledger>]` form. The first
+     * argument is parsed as the request. The optional second argument names
+     * the ledger.
+     *
+     * @param jvParams The JSON text and, optionally, the ledger.
+     * @return The request, or `invalidParams` when the text does not parse.
+     */
     json::Value
+    // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseRipplePathFind(json::Value const& jvParams)
     {
         json::Reader reader;
         json::Value jvRequest{json::ValueType::Object};
         bool const bLedger = 2 == jvParams.size();
-
-        JLOG(j_.trace()) << "RPC json: " << jvParams[0u];
 
         if (reader.parse(jvParams[0u].asString(), jvRequest))
         {
@@ -1761,11 +1777,7 @@ public:
     json::Value
     parseCommand(std::string_view strMethod, json::Value const& jvParams, bool allowAnyCommand)
     {
-        if (auto const stream = j_.trace())
-        {
-            stream << "Method: '" << strMethod << "'";
-            stream << "Params: " << jvParams;
-        }
+        JLOG(j_.trace()) << "Method: '" << strMethod << "'";
 
         auto const found = std::ranges::lower_bound(kSortedCommands, strMethod, {}, &Command::name);
 
@@ -1820,17 +1832,60 @@ static_assert(
 // 1.2 spec: http://groups.google.com/group/json-rpc/web/json-rpc-over-http
 //
 
+namespace {
+
+/**
+ * Builds the body of a JSON-RPC request.
+ *
+ * @param strMethod The method to call.
+ * @param params The parameters of the call.
+ * @param id The id of the request.
+ * @param policy Selects which secrets of @p params the body reveals.
+ * @return The serialized request, with a line end.
+ */
 std::string
-jsonrpcRequest(std::string const& strMethod, json::Value const& params, json::Value const& id)
+jsonrpcRequest(
+    std::string const& strMethod,
+    json::Value const& params,
+    json::Value const& id,
+    json::SecretPolicy policy)
 {
     json::Value request;
     request[jss::method] = strMethod;
     request[jss::params] = params;
     request[jss::id] = id;
-    return to_string(request) + "\n";
+    return std::format("{}\n", to_string(request, policy));
 }
 
-namespace {
+/**
+ * Gives the origin Request to each secret of each request that a reply
+ * echoes.
+ *
+ * A server returns the request in a member `request` of an error. The member
+ * is searched for by name at every depth, so each entry of a batch reply is
+ * covered.
+ *
+ * @param value The parsed reply, or a part of it.
+ */
+void
+markEchoedRequests(json::Value& value)
+{
+    if (!value.isObject() && !value.isArray())
+        return;
+
+    for (auto it = value.begin(); it != value.end(); ++it)
+    {
+        if (std::string_view{it.memberName()} == jss::request.cStr())
+        {
+            json::markSecretMembers(*it, json::SecretOrigin::Request);
+        }
+        else
+        {
+            markEchoedRequests(*it);
+        }
+    }
+}
+
 // Special local exception type thrown when request can't be parsed.
 class RequestNotParsable : public std::runtime_error
 {
@@ -1850,6 +1905,22 @@ struct RPCCallImp
         (*jvOutput) = jvInput;
     }
 
+    /**
+     * Parses the reply of the server and gives it to the callback.
+     *
+     * The reply is logged at debug: a parsed reply masked, a plain-text
+     * rejection capped, and a body that does not parse by its size. In a
+     * parsed reply, a secret inside an echoed `request` gets the origin
+     * Request, and each other secret gets the origin Reply.
+     *
+     * @param callbackFuncP Receives the parsed reply. Empty when the reply is
+     *        not needed.
+     * @param ecResult The outcome of the HTTP request.
+     * @param iStatus The HTTP status of the reply.
+     * @param strData The body of the reply.
+     * @param j The journal the reply is logged to.
+     * @return false, because the request is complete.
+     */
     static bool
     onResponse(
         std::function<void(json::Value const& jvInput)> callbackFuncP,
@@ -1872,15 +1943,29 @@ struct RPCCallImp
                     "process.");
             }
 
-            // Parse reply
-            JLOG(j.debug()) << "RPC reply: " << strData << std::endl;
+            // A body that starts with one of these texts is a plain-text rejection of the
+            // server. It is logged as it is, capped.
             if (strData.starts_with("Unable to parse request") ||
                 strData.starts_with(jss::invalid_API_version.cStr()))
+            {
+                JLOG(j.debug()) << "RPC reply: " << Logs::capped(strData);
                 Throw<RequestNotParsable>(strData);
+            }
             json::Reader reader;
             json::Value jvReply;
             if (!reader.parse(strData, jvReply))
+            {
+                // A body that does not parse has no field to mask, so the log has its size.
+                JLOG(j.debug()) << "RPC reply: unparsable, " << strData.size() << " bytes";
                 Throw<std::runtime_error>("couldn't parse reply from server");
+            }
+            // A parsed reply has no marks, so each secret in it is marked by name. A mark by name
+            // also masks a public `master_key` and the `username` of `ping`.
+            json::markSecretMembers(jvReply, json::SecretOrigin::Reply);
+            // A secret inside an echoed request is a secret of the request, also when the
+            // server did not mask it.
+            markEchoedRequests(jvReply);
+            JLOG(j.debug()) << "RPC reply: " << jvReply;
 
             if (!jvReply)
                 Throw<std::runtime_error>("expected reply to have result, error and id properties");
@@ -1895,7 +1980,18 @@ struct RPCCallImp
         return false;
     }
 
-    // Build the request.
+    /**
+     * Writes the HTTP request into a buffer.
+     *
+     * @param strMethod The method to call.
+     * @param jvParams The parameters of the call.
+     * @param headers Extra HTTP headers to send.
+     * @param strPath The path of the request.
+     * @param sb Receives the request.
+     * @param strHost The host name for the `Host` header.
+     * @param j The journal the path is logged to.
+     * @param policy Selects which secrets of @p jvParams the request reveals.
+     */
     static void
     onRequest(
         std::string const& strMethod,
@@ -1904,13 +2000,14 @@ struct RPCCallImp
         std::string const& strPath,
         boost::asio::streambuf& sb,
         std::string const& strHost,
-        beast::Journal j)
+        beast::Journal j,
+        json::SecretPolicy policy)
     {
         JLOG(j.debug()) << "requestRPC: strPath='" << strPath << "'";
 
         std::ostream osRequest(&sb);
         osRequest << createHTTPPost(
-            strHost, strPath, jsonrpcRequest(strMethod, jvParams, json::Value(1)), headers);
+            strHost, strPath, jsonrpcRequest(strMethod, jvParams, json::Value(1), policy), headers);
     }
 };
 
@@ -1922,7 +2019,6 @@ commandLineMethodNames()
     return RPCParser::methodNames();
 }
 
-// Used internally by rpcClient.
 json::Value
 rpcCmdToJson(
     std::vector<std::string> const& args,
@@ -1962,9 +2058,77 @@ rpcCmdToJson(
         std::for_each(jvRequest.begin(), jvRequest.end(), insertApiVersion);
     }
 
+    json::markSecretMembers(jvRequest, json::SecretOrigin::Request);
     JLOG(j.trace()) << "RPC Request: " << jvRequest << std::endl;
     return jvRequest;
 }
+
+namespace {
+
+/**
+ * Collects the text of each secret of a request that is a string.
+ *
+ * @param value The request, or a part of it, with its secrets marked.
+ * @return The text of each such secret, at every depth.
+ */
+[[nodiscard]] std::vector<std::string>
+collectSecrets(json::Value const& value)
+{
+    if (value.isSecret())
+    {
+        if (value.isString())
+            return {value.asString()};
+        return {};
+    }
+
+    std::vector<std::string> secrets;
+    if (value.isObject() || value.isArray())
+    {
+        for (auto const& child : value)
+            std::ranges::move(collectSecrets(child), std::back_inserter(secrets));
+    }
+    return secrets;
+}
+
+/**
+ * Masks each secret in the echo of a command line invocation.
+ *
+ * The echo has the arguments by position, so an argument has no field name.
+ * An argument that is equal to a secret of the request that the client built
+ * becomes the secret mask. An argument that is the JSON text of an object or
+ * an array, and that has a secret field, becomes that text on one line with
+ * each secret field masked.
+ *
+ * @param invocation The `method` and the `params` of the command line.
+ * @param request The request that the client built, with its secrets marked.
+ * @return The invocation with each such argument replaced.
+ */
+json::Value
+maskedInvocation(json::Value invocation, json::Value const& request)
+{
+    auto const secrets = collectSecrets(request);
+
+    for (auto& argument : invocation[jss::params])
+    {
+        auto const text = argument.asString();
+        if (std::ranges::contains(secrets, text))
+        {
+            argument = std::string{json::kSecretMask};
+            continue;
+        }
+
+        json::Value parsed;
+        if (!json::Reader{}.parse(text, parsed) || (!parsed.isObject() && !parsed.isArray()))
+            continue;
+        json::markSecretMembers(parsed, json::SecretOrigin::Request);
+        auto const masked = to_string(parsed);
+        if (masked != to_string(parsed, json::SecretPolicy::RevealAll))
+            argument = masked;
+    }
+    return invocation;
+}
+
+}  // namespace
 
 //------------------------------------------------------------------------------
 
@@ -1991,6 +2155,11 @@ rpcClient(
 
         if (jvRequest.isMember(jss::error))
         {
+            // The parser refused the command line, so no request names the arguments that
+            // are secrets. Each argument is masked.
+            for (auto& argument : jvRpc[jss::params])
+                argument = std::string{json::kSecretMask};
+
             jvOutput = jvRequest;
             jvOutput["rpc"] = jvRpc;
         }
@@ -2017,10 +2186,13 @@ rpcClient(
             json::Value jvParams(json::ValueType::Array);
 
             if (!setup.client.adminUser.empty())
-                jvRequest["admin_user"] = setup.client.adminUser;
+                jvRequest[jss::admin_user] = setup.client.adminUser;
 
             if (!setup.client.adminPassword.empty())
-                jvRequest["admin_password"] = setup.client.adminPassword;
+                jvRequest[jss::admin_password] = setup.client.adminPassword;
+
+            // The credentials of the config are marked as the rest of the request is.
+            json::markSecretMembers(jvRequest, json::SecretOrigin::Request);
 
             if (jvRequest.isObject())
             {
@@ -2054,7 +2226,9 @@ rpcClient(
                     [&jvOutput](json::Value const& jvInput) {
                         RPCCallImp::callRPCHandler(&jvOutput, jvInput);
                     },
-                    headers);
+                    headers,
+                    // The server must receive the secrets of the request.
+                    json::SecretPolicy::RevealAll);
                 isService.run();  // This blocks until there are no more
                                   // outstanding async calls.
             }
@@ -2078,8 +2252,11 @@ rpcClient(
             // If had an error, supply invocation in result.
             if (jvOutput.isMember(jss::error))
             {
-                jvOutput["rpc"] = jvRpc;  // How the command was seen as method + params.
-                jvOutput["request_sent"] = jvRequest;  // How the command was translated.
+                // `rpc` has the command as `method` and `params`. The arguments are by position,
+                // so a mark by name does not apply to them.
+                jvOutput["rpc"] = maskedInvocation(jvRpc, jvRequest);
+                // `request_sent` can hold the `admin_password` of the config, marked.
+                jvOutput["request_sent"] = jvRequest;
             }
         }
 
@@ -2128,7 +2305,9 @@ fromCommandLine(Config const& config, std::vector<std::string> const& vCmd, Logs
 {
     auto const result = rpcClient(vCmd, config, logs, rpc::kApiCommandLineVersion);
 
-    std::cout << result.second.toStyledString();
+    // The user receives a key that the server generated. A secret of the request stays
+    // masked.
+    std::cout << json::pretty(result.second, json::SecretPolicy::RevealReply);
 
     return result.first;
 }
@@ -2149,7 +2328,8 @@ fromNetwork(
     bool const quiet,
     Logs& logs,
     std::function<void(json::Value const& jvInput)> callbackFuncP,
-    std::unordered_map<std::string, std::string> headers)
+    std::unordered_map<std::string, std::string> headers,
+    json::SecretPolicy policy)
 {
     auto const j = logs.journal("HTTPClient");
 
@@ -2178,9 +2358,9 @@ fromNetwork(
         ioContext,
         strIp,
         iPort,
-        [strMethod, jvParams, headers, strPath, j](
+        [strMethod, jvParams, headers, strPath, j, policy](
             boost::asio::streambuf& sb, std::string const& strHost) {
-            RPCCallImp::onRequest(strMethod, jvParams, headers, strPath, sb, strHost, j);
+            RPCCallImp::onRequest(strMethod, jvParams, headers, strPath, sb, strHost, j, policy);
         },
         kRpcReplyMaxBytes,
         kRpcWebhookTimeout,
