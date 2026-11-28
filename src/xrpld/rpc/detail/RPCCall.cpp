@@ -1943,10 +1943,13 @@ struct RPCCallImp
                     "process.");
             }
 
-            // A body that starts with one of these texts is a plain-text rejection of the
-            // server. It is logged as it is, capped.
-            if (strData.starts_with("Unable to parse request") ||
-                strData.starts_with(jss::invalid_API_version.cStr()))
+            // A reply with the HTTP status 400 and a body that is not JSON is a plain-text
+            // rejection of the server. It is logged as it is, capped. JSON text can start with
+            // white space, so the first other character decides.
+            auto const first = strData.find_first_not_of(" \t\r\n");
+            bool const isJson =
+                first != std::string::npos && (strData[first] == '{' || strData[first] == '[');
+            if (iStatus == 400 && !isJson)
             {
                 JLOG(j.debug()) << "RPC reply: " << Logs::capped(strData);
                 Throw<RequestNotParsable>(strData);

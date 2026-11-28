@@ -25,6 +25,7 @@
 
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/asio/ip/address.hpp>
+#include <boost/beast/http/status.hpp>
 
 #include <algorithm>
 #include <array>
@@ -6917,14 +6918,94 @@ public:
         }
     }
 
+    void
+    testAPlainTextRefusalIsReportedWithItsReason()
+    {
+        testcase("The command line client reports a plain-text refusal with its reason");
+
+        using namespace jtx;
+        Env env{*this};
+
+        struct Case
+        {
+            std::string_view arguments;
+            std::string_view reason;
+        };
+        for (auto const& [arguments, reason] : {
+                 Case{
+                     .arguments = R"({"ripplerpc":"2"})",
+                     .reason = "ripplerpc is not a supported version",
+                 },
+                 Case{.arguments = R"({"ripplerpc":2})", .reason = "ripplerpc is not a string"},
+                 Case{.arguments = R"({"api_version":99})", .reason = "invalid_API_version"},
+             })
+        {
+            auto const printed =
+                printedByCommandLine(env, {"json", "ping", std::string{arguments}});
+            BEAST_EXPECTS(printed.contains(R"("error" : "invalidParams")"), printed);
+            BEAST_EXPECTS(
+                printed.contains(std::format(R"("error_what" : "{}\r\n")", reason)), printed);
+        }
+    }
+
+    void
+    testAJsonRefusalAfterWhiteSpaceIsParsed()
+    {
+        testcase("The command line client parses a JSON refusal that starts with white space");
+
+        // The stand-in answers 400 and does not mask, so its reply echoes the secret.
+        auto const reply = std::format(
+            R"({{"error":{{"error":"badSecret","request":{{"command":"sign","secret":"{}"}}}}}})",
+            kSensitiveSeed);
+
+        for (std::string_view const prefix : {"", " ", "\n", " \t\r\n "})
+        {
+            std::string logs;
+            auto const output = rpcAgainstStandIn(
+                std::format("{}{}", prefix, reply),
+                {"sign", kSensitiveSeed, kAccountSetText},
+                beast::Severity::Debug,
+                logs,
+                boost::beast::http::status::bad_request);
+
+            // The text that `fromCommandLine` prints for the output.
+            auto const printed = json::pretty(output, json::SecretPolicy::RevealReply);
+            auto const what = std::format("{} bytes of white space: {}", prefix.size(), printed);
+            BEAST_EXPECTS(!output.isMember("error_what"), what);
+            BEAST_EXPECTS(printed.contains(R"("error" : "badSecret")"), what);
+            BEAST_EXPECTS(!printed.contains(kSensitiveSeed), what);
+
+            // The reply was logged, so the absence assertion below is not vacuous.
+            BEAST_EXPECTS(logs.contains("RPC reply: "), what);
+            BEAST_EXPECTS(!logs.contains(kSensitiveSeed), logs);
+        }
+    }
+
+    void
+    testAPlainTextReplyWithAnotherStatusIsNotARefusal()
+    {
+        testcase("The command line client reads a plain-text refusal only from the status 400");
+
+        // The stand-in answers 200 with a body that is not JSON.
+        static constexpr std::string_view kBody = "Forbidden";
+
+        std::string logs;
+        auto const output = rpcAgainstStandIn(kBody, {"ping"}, beast::Severity::Debug, logs);
+
+        // The client reports that it cannot parse the reply, and not the body as a reason.
+        BEAST_EXPECTS(
+            output["error_what"] == "couldn't parse reply from server", to_string(output));
+    }
+
     /**
      * Runs one command of the command line client against a stand-in server,
-     * which answers 200 with @p body.
+     * which answers @p status with @p body.
      *
      * @param body The body of the reply.
      * @param args The command the client runs, followed by its arguments.
      * @param threshold The severity the log is captured at.
      * @param logs Receives the captured log.
+     * @param status The HTTP status of the reply.
      * @return What the client returns for the command.
      */
     json::Value
@@ -6932,11 +7013,12 @@ public:
         std::string_view body,
         std::vector<std::string> const& args,
         beast::Severity threshold,
-        std::string& logs)
+        std::string& logs,
+        boost::beast::http::status status = boost::beast::http::status::ok)
     {
         using namespace jtx;
 
-        StandInHttpServer const server{body};
+        StandInHttpServer const server{body, status};
         auto const port = server.port();
 
         json::Value output;
@@ -7163,6 +7245,9 @@ public:
         testCommandLineTableMatchesHandlers();
         testCommandLineCredentialsAreMasked();
         testThePrintedOutputMasksARequestSecret();
+        testAPlainTextRefusalIsReportedWithItsReason();
+        testAJsonRefusalAfterWhiteSpaceIsParsed();
+        testAPlainTextReplyWithAnotherStatusIsNotARefusal();
         testUnparsableReplyIsNotLogged();
         testHeaderTraceHoldsNoBody();
         testTheEchoedInvocationIsMasked();

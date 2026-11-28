@@ -51,6 +51,7 @@ Version 3.6.0 is not yet released.
 - `simulate`: a `tx_json` that has a member named `error` is handled as each other `tx_json` with an unknown field, at every API version: the reply is `invalidParams` with the message `Field 'tx_json.error' is unknown.`. ([#8499](https://github.com/XRPLF/rippled/pull/8499))
 - A reply with the HTTP status 402 or 502 has a status line. A request that sends `ripplerpc: "3.0"` gets 402 with `highFee` from `sign` or `submit`, and 502 with `dbDeserialization` from `tx`. ([#8492](https://github.com/XRPLF/rippled/pull/8492))
 - On the JSON-RPC (HTTP) transport, an error reply has an `error_message` member only when the error has a message and the request sends no `ripplerpc` or `ripplerpc: "1.0"`, at every log level. ([#8494](https://github.com/XRPLF/rippled/pull/8494))
+- The command line client reports a reply with the HTTP status 400 and a plain-text body as `invalidParams`, with the text of the server in `error_what`. ([#8494](https://github.com/XRPLF/rippled/pull/8494))
 
 ## XRP Ledger server version 3.5.0
 

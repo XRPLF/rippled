@@ -349,7 +349,8 @@ public:
 };
 
 /**
- * An HTTP server that records each request and answers 200 with a fixed body.
+ * An HTTP server that records each request and answers with a fixed status
+ * and body.
  *
  * It serves one connection at a time on its own thread. It sends the header
  * and the body of its reply in one write.
@@ -370,12 +371,17 @@ public:
      * Starts the server on a free port of the loopback address.
      *
      * @param body The body of each reply.
+     * @param status The HTTP status of each reply.
      */
-    explicit StandInHttpServer(std::string_view body = R"({"result":{}})")
+    explicit StandInHttpServer(
+        std::string_view body = R"({"result":{}})",
+        boost::beast::http::status status = boost::beast::http::status::ok)
         : reply_(
               std::format(
-                  "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n"
+                  "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n"
                   "Connection: close\r\n\r\n{}",
+                  static_cast<unsigned>(status),
+                  std::string_view{boost::beast::http::obsolete_reason(status)},
                   body.size(),
                   body))
     {
