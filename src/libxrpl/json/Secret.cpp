@@ -1,0 +1,67 @@
+#include <xrpl/json/Secret.h>
+
+#include <xrpl/json/json_value.h>
+
+#include <algorithm>
+#include <string_view>
+
+namespace json {
+
+namespace {
+
+/**
+ * Reports whether @p name is one of kSecretFields.
+ *
+ * @param name The member name to look up.
+ * @return True if @p name is a secret field.
+ */
+bool
+isSecretField(std::string_view name)
+{
+    return std::ranges::contains(kSecretFields, name);
+}
+
+}  // namespace
+
+void
+markSecretMembers(Value& value, SecretOrigin origin)
+{
+    if (!value.isObject() && !value.isArray())
+        return;
+
+    for (auto it = value.begin(); it != value.end(); ++it)
+    {
+        // A writer replaces a secret whatever it holds, so it is not descended into.
+        if (isSecretField(it.memberName()))
+        {
+            (*it).secretOrigin_ = origin;
+        }
+        else
+        {
+            markSecretMembers(*it, origin);
+        }
+    }
+}
+
+bool
+secretMembersHaveOrigin(Value const& value, SecretOrigin origin)
+{
+    if (!value.isObject() && !value.isArray())
+        return true;
+
+    for (auto it = value.begin(); it != value.end(); ++it)
+    {
+        if (isSecretField(it.memberName()))
+        {
+            if ((*it).secretOrigin() != origin)
+                return false;
+        }
+        else if (!secretMembersHaveOrigin(*it, origin))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace json

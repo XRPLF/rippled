@@ -1,0 +1,129 @@
+#pragma once
+
+#include <array>
+#include <string_view>
+
+namespace json {
+
+class Value;
+
+/**
+ * Names of the fields that carry a secret, in a request or in a reply.
+ *
+ * The names are literals, because jss.h is in a module above this one.
+ * jss.h checks each literal against its jss entry at compile time.
+ */
+inline constexpr auto kSecretFields = std::to_array<std::string_view>({
+    "admin_password",
+    "admin_user",
+    "master_key",
+    "master_seed",
+    "master_seed_hex",
+    "passphrase",
+    "password",
+    "secret",
+    "seed",
+    "seed_hex",
+    "url_password",
+    "url_username",
+    "username",
+    "validation_key",
+    "validation_private_key",
+    "validation_seed",
+});
+
+namespace detail {
+
+/**
+ * The bytes that a JSON writer puts into its output in place of a secret:
+ * kSecretMask in double quotes, which is a JSON string.
+ */
+inline constexpr std::string_view kQuotedSecretMask{R"("<masked>")"};
+
+}  // namespace detail
+
+/**
+ * The string value that a secret has in JSON output. A reader that parses
+ * the output gets this text as the value of each masked member.
+ */
+inline constexpr std::string_view kSecretMask =
+    detail::kQuotedSecretMask.substr(1, detail::kQuotedSecretMask.size() - 2);
+
+/**
+ * The message that a secret belongs to, which decides who can read it.
+ */
+enum class SecretOrigin : unsigned char {
+    /**
+     * The value is not a secret.
+     */
+    None,
+
+    /**
+     * The server made it for a reply. The client that receives the reply can
+     * read it.
+     */
+    Reply,
+
+    /**
+     * It arrived in a request. No reply and no log line shows it, also where
+     * a reply echoes the request.
+     */
+    Request,
+};
+
+/**
+ * Selects which secrets a writer reveals.
+ *
+ * A writer replaces a secret with the secret mask, whatever the type of the
+ * value, unless its policy reveals a secret of that origin. See
+ * Value::secretOrigin().
+ *
+ * to_string(), pretty(), FastWriter and StyledWriter take a policy. The
+ * stream writers (stream(), StyledStreamWriter, operator<<) take none and
+ * mask every secret.
+ */
+enum class SecretPolicy {
+    /**
+     * Masks every secret. Use it for a log line and for a stream.
+     */
+    Mask,
+
+    /**
+     * Reveals a secret of a reply (SecretOrigin::Reply). Use it for the
+     * reply that returns a generated key to the client that asked for it.
+     */
+    RevealReply,
+
+    /**
+     * Reveals every secret. Use it only when a client sends its own request.
+     */
+    RevealAll,
+};
+
+/**
+ * Gives @p origin to each member, at every depth, whose name is in
+ * kSecretFields, whatever its type. A marked member is not descended into.
+ *
+ * Call it one time, where the text is parsed. The recursion is as deep as
+ * the value, which json::Reader limits to kNestLimit.
+ *
+ * @param value The parsed value. Only an object or an array has members.
+ * @param origin The origin that each secret member gets.
+ */
+void
+markSecretMembers(Value& value, SecretOrigin origin);
+
+/**
+ * Reports whether each member of a value whose name is a secret field has
+ * the origin @p origin.
+ *
+ * @param value The value to inspect.
+ * @param origin The origin that each secret member must have.
+ * @return True if every member with a name of kSecretFields has exactly
+ *         @p origin. False if one has another origin or no mark. A member
+ *         inside a marked member is not inspected.
+ */
+[[nodiscard]] bool
+secretMembersHaveOrigin(Value const& value, SecretOrigin origin);
+
+}  // namespace json
