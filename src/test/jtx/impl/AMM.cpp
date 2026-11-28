@@ -2,6 +2,7 @@
 
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
+#include <test/jtx/RpcReply.h>
 #include <test/jtx/multisign.h>
 #include <test/jtx/seq.h>
 #include <test/jtx/ter.h>
@@ -233,12 +234,12 @@ AMM::ammRpcInfo(
         if (ammAccount)
             jv[jss::amm_account] = *ammAccount;
     }
-    auto jr =
+    auto const jr =
         (apiVersion == rpc::kApiInvalidVersion
              ? env_.rpc("json", "amm_info", to_string(jv))
              : env_.rpc(apiVersion, "json", "amm_info", to_string(jv)));
-    if (jr.isObject() && jr.isMember(jss::result) && jr[jss::result].isMember(jss::status))
-        return jr[jss::result];
+    if (auto payload = rpcPayload(jr); payload.isMember(jss::status))
+        return payload;
     return json::ValueType::Null;
 }
 
