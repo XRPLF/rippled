@@ -1,11 +1,14 @@
 #include <test/jtx/Env.h>
+#include <test/jtx/RpcReply.h>
 #include <test/jtx/WSClient.h>
 #include <test/jtx/amount.h>
 
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/protocol/jss.h>
 
 #include <chrono>
+#include <string>
 
 namespace xrpl::test {
 
@@ -65,10 +68,42 @@ public:
     }
 
     void
+    testInvokeReadsBothEnvelopes()
+    {
+        testcase("invoke gives a reply of each API version the legacy shape");
+
+        using namespace jtx;
+        Env env(*this);
+
+        json::Value params(json::ValueType::Object);
+        params[jss::account] = "rNotAnAccountAtAll";
+
+        for (auto const apiVersion : {1u, 3u})
+        {
+            auto wsc = makeWSClient(env.app().config(), false, 2, {}, apiVersion);
+            auto const reply = wsc->invoke("account_info", params);
+            auto const label = std::to_string(apiVersion);
+
+            // The error is under `result`, and the token is at the top level too.
+            auto const& result = memberOf(reply, jss::result);
+            BEAST_EXPECTS(memberOf(result, jss::error) == "actMalformed", label);
+            BEAST_EXPECTS(memberOf(result, jss::status) == jss::error, label);
+            BEAST_EXPECTS(memberOf(reply, jss::error) == "actMalformed", label);
+            BEAST_EXPECTS(memberOf(result, jss::error_message) == "Account malformed.", label);
+
+            // A success keeps the `id` at the top level.
+            auto const ok = wsc->invoke("server_info", json::Value(json::ValueType::Object));
+            BEAST_EXPECTS(!memberOf(ok, jss::id).isNull(), label);
+            BEAST_EXPECTS(memberOf(memberOf(ok, jss::result), jss::status) == jss::success, label);
+        }
+    }
+
+    void
     run() override
     {
         testSmoke();
         testGracefulDisconnect();
+        testInvokeReadsBothEnvelopes();
     }
 };
 

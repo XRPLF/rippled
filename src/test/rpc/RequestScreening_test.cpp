@@ -18,6 +18,7 @@
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/JsonRpc.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/resource/Fees.h>
 
@@ -27,6 +28,7 @@
 #include <cstddef>
 #include <format>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -918,6 +920,62 @@ class RequestScreening_test : public beast::unit_test::Suite
     }
 
     void
+    testWSSpecRejectionsAreCharged()
+    {
+        testcase("A WebSocket request that API version 3 rejects pays the malformed-request fee");
+
+        using namespace jtx;
+
+        auto const frame = [](std::optional<std::string_view> command, json::Value id) {
+            json::Value request;
+            if (command)
+                request[jss::command] = std::string{*command};
+            request[jss::api_version] = rpc::kApiMinimumSpecVersion.value;
+            request[jss::id] = std::move(id);
+            return request;
+        };
+        struct Case
+        {
+            std::string_view label;
+            json::Value frame;
+            json::Int code;
+            std::string_view reason;
+        };
+        std::vector<Case> const cases{
+            {
+                .label = "an id that is an object",
+                .frame = frame("ping", json::ValueType::Object),
+                .code = rpc::kJsonRpcInvalidRequest,
+                .reason = "id is not a string, a number or null",
+            },
+            {
+                .label = "no method",
+                .frame = frame(std::nullopt, 1),
+                .code = rpc::kJsonRpcInvalidRequest,
+                .reason = "Missing method",
+            },
+            {
+                .label = "a refused role",
+                .frame = frame("ledger_accept", 1),
+                .code = rpc::kJsonRpcForbidden,
+                .reason = "Forbidden",
+            },
+        };
+
+        std::string logs;
+        {
+            // The port gives no admin role, because a privileged connection is not charged.
+            auto env = capturingEnv(*this, logs, beast::Severity::Debug, envconfig(noAdmin));
+            for (auto const& c : cases)
+            {
+                auto const reply = exchangeWSAsRpc(*this, env, c.frame);
+                expectSpecError(*this, reply, c.code, c.reason, c.label);
+            }
+        }
+        BEAST_EXPECT(occurrences(logs, malformedCharge()) == cases.size());
+    }
+
+    void
     testBatchOverload()
     {
         testcase("Each entry of a batch from a sender at the drop threshold is refused");
@@ -1165,6 +1223,7 @@ public:
         testAnUnreadBodyNamesItsReason();
         testUnreadBodiesAreCharged();
         testWSUnparsableFrames();
+        testWSSpecRejectionsAreCharged();
         testBatchOverload();
         testABatchAtTheDropThresholdGetsOneDropVerdict();
         testBatchEntryLimit();

@@ -16,6 +16,7 @@
 #include <xrpl/json/Secret.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>  // IWYU pragma: keep
+#include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/resource/Fees.h>
@@ -39,7 +40,8 @@ namespace {
  *
  * The form of the Json returned is somewhat different between the two services.
  * The shapes below are those of API versions 1 and 2. From API version 3 the
- * HTTP transport answers with the JSON-RPC 2.0 envelope.
+ * two transports answer with the JSON-RPC 2.0 envelope, and a WebSocket reply
+ * also has `type`.
  *
  * HTML:
  *   Success:
@@ -120,7 +122,8 @@ namespace {
  *
  * The request names its command in `command`, in `method`, or in both when
  * the two agree. Only a string names a command. A member of another type
- * names no command, as a string that no handler has.
+ * names no command, as a string that no handler has. From
+ * kApiMinimumSpecVersion a member that is null is an absent member.
  *
  * @param context The request, its role and the server it runs on.
  * @param result Receives the handler when the request is accepted. It does
@@ -152,8 +155,9 @@ fillHandler(JsonContext& context, Handler const*& result)
     // The const `operator[]` gives null for an absent member.
     json::Value const& command = params[jss::command];
     json::Value const& method = params[jss::method];
-    bool const hasCommand = params.isMember(jss::command);
-    bool const hasMethod = params.isMember(jss::method);
+    bool const nullIsAbsent = isSpecVersion(context.apiVersion);
+    bool const hasCommand = nullIsAbsent ? !command.isNull() : params.isMember(jss::command);
+    bool const hasMethod = nullIsAbsent ? !method.isNull() : params.isMember(jss::method);
 
     if (!hasCommand && !hasMethod)
         return RpcCommandMissing;

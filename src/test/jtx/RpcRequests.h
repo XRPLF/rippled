@@ -387,4 +387,33 @@ exchangeWS(
     return exchangeWS(suite, ws, to_string(frame), location);
 }
 
+/**
+ * Sends @p frame on a new WebSocket connection and returns the reply in the
+ * form of a JSON-RPC (HTTP) reply, which has no `type`.
+ *
+ * @param suite The suite that records each check.
+ * @param env The environment that names the port.
+ * @param frame The request to send. It must hold no secret mark.
+ * @param location The caller, which a failed check reports.
+ * @return The reply without its `type`. A reply whose `type` is not
+ *         `response` is reported as a failure.
+ */
+inline json::Value
+exchangeWSAsRpc(
+    beast::unit_test::Suite& suite,
+    jtx::Env& env,
+    json::Value const& frame,
+    std::source_location const location = std::source_location::current())
+{
+    json::Value reply = exchangeWS(suite, env, frame, location);
+    suite.expect(
+        memberOf(reply, jss::type) == jss::response,
+        std::format("The type of the reply is not response: {}", to_string(reply)),
+        location.file_name(),
+        static_cast<int>(location.line()));
+    if (reply.isObject())
+        reply.removeMember(jss::type);
+    return reply;
+}
+
 }  // namespace xrpl::test

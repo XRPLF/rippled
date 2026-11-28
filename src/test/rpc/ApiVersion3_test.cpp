@@ -6,6 +6,7 @@
 
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/config/Constants.h>
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
@@ -210,6 +211,22 @@ class ApiVersion3_test : public beast::unit_test::Suite
         if (id)
             request[jss::id] = *id;
         return request;
+    }
+
+    /**
+     * Builds a WebSocket message.
+     *
+     * @param command The `command` of the message.
+     * @param apiVersion The `api_version` of the message.
+     * @return The message, to which a caller adds its arguments.
+     */
+    static json::Value
+    wsFrame(std::string_view command, unsigned apiVersion)
+    {
+        json::Value frame;
+        frame[jss::command] = std::string{command};
+        frame[jss::api_version] = apiVersion;
+        return frame;
     }
 
     /**
@@ -783,6 +800,28 @@ class ApiVersion3_test : public beast::unit_test::Suite
         BEAST_EXPECTS(memberOf(error, jss::code) == rpc::kJsonRpcServerError, posted.body);
         BEAST_EXPECTS(memberOf(data, jss::error) == "internal", posted.body);
         BEAST_EXPECTS(memberOf(data, jss::error_code) == RpcInternal, posted.body);
+
+        // A WebSocket request uses the journal of the `RPCHandler` partition. The sink throws at
+        // its first trace question.
+        ThrowingSinkState wsState;
+        Env wsEnv{
+            *this,
+            envconfig(),
+            std::make_unique<ThrowingLogs>(wsState, "RPCHandler"),
+            beast::Severity::Trace};
+
+        json::Value frame = wsFrame("ping", kSpecVersion);
+        frame[jss::id] = 1;
+        wsState.arm();
+        auto const reply = exchangeWSAsRpc(*this, wsEnv, frame);
+        auto const label = to_string(reply);
+        auto const& wsError = errorObject(reply);
+        auto const& wsData = memberOf(wsError, jss::data);
+        BEAST_EXPECTS(memberOf(reply, jss::id) == 1, label);
+        BEAST_EXPECTS(memberOf(wsError, jss::code) == rpc::kJsonRpcServerError, label);
+        BEAST_EXPECTS(memberOf(wsData, jss::error) == "internal", label);
+        BEAST_EXPECTS(memberOf(wsData, jss::error_code) == RpcInternal, label);
+        BEAST_EXPECTS(!reply.isMember(jss::request), label);
     }
 
     void
@@ -1074,16 +1113,31 @@ class ApiVersion3_test : public beast::unit_test::Suite
         using namespace jtx;
         Env env{*this, envconfig(noAdmin)};
 
-        // `ledger_accept` needs the admin role, which this port does not give.
+        // `ledger_accept` needs the admin role, which no port of this server gives. The body is a
+        // JSON-RPC request and a WebSocket message at the same time.
         json::Value const adminOnly = atVersion3(makeRequest("ledger_accept"), json::Value{4});
         using enum boost::beast::http::status;
 
-        // The role alone.
+        // Sends a request on the two transports. The two replies must be equal, and the reply of
+        // the JSON-RPC transport is returned.
+        auto const onBoth = [this, &env](json::Value const& request) {
+            auto posted = post(env, request);
+            auto const ws = exchangeWSAsRpc(*this, env, request);
+            BEAST_EXPECTS(ws == posted.json, std::format("{} / {}", posted.body, to_string(ws)));
+            return posted;
+        };
+
+        // The role alone. The role is that of the method, also beside a `command` that is null.
         {
-            auto const posted = post(env, adminOnly);
+            auto const posted = onBoth(adminOnly);
             BEAST_EXPECTS(posted.status == forbidden, posted.body);
             BEAST_EXPECTS(memberOf(posted.json, jss::id) == 4, posted.body);
             expectSpecError(*this, posted.json, rpc::kJsonRpcForbidden, "Forbidden");
+
+            json::Value message = adminOnly;
+            message[jss::command] = json::Value();
+            auto const ws = exchangeWSAsRpc(*this, env, message);
+            BEAST_EXPECTS(ws == posted.json, to_string(ws));
         }
 
         // The method is checked before the role.
@@ -1094,19 +1148,35 @@ class ApiVersion3_test : public beast::unit_test::Suite
             BEAST_EXPECTS(posted.status == bad_request, posted.body);
             expectSpecError(
                 *this, posted.json, rpc::kJsonRpcInvalidRequest, "command and method disagree");
+
+            // The second name of a WebSocket message is `command`.
+            json::Value message = adminOnly;
+            message[jss::command] = "ping";
+            auto const ws = exchangeWSAsRpc(*this, env, message);
+            BEAST_EXPECTS(ws == posted.json, to_string(ws));
+
+            // At version 2 a WebSocket message does not name a second method in its parameters,
+            // and the role is reported as an XRPL error with the message.
+            request[jss::api_version] = 2u;
+            auto const wsLegacy = exchangeWS(*this, env, request);
+            BEAST_EXPECTS(memberOf(wsLegacy, jss::error) == "forbidden", to_string(wsLegacy));
+            BEAST_EXPECTS(memberOf(wsLegacy, jss::status) == jss::error, to_string(wsLegacy));
+            BEAST_EXPECTS(
+                memberOf(memberOf(wsLegacy, jss::request), jss::method) == "ledger_accept",
+                to_string(wsLegacy));
         }
 
         // The `id` is checked before the method and before the role.
         {
             json::Value request = adminOnly;
             request[jss::id] = json::ValueType::Object;
-            auto const forbiddenMethod = post(env, request);
+            auto const forbiddenMethod = onBoth(request);
             BEAST_EXPECTS(forbiddenMethod.status == bad_request, forbiddenMethod.body);
             BEAST_EXPECTS(
                 to_string(forbiddenMethod.json) == kUnusableIdReply, forbiddenMethod.body);
 
             request[jss::method] = 1;
-            auto const badMethod = post(env, request);
+            auto const badMethod = onBoth(request);
             BEAST_EXPECTS(to_string(badMethod.json) == kUnusableIdReply, badMethod.body);
         }
 
@@ -1120,6 +1190,344 @@ class ApiVersion3_test : public beast::unit_test::Suite
             BEAST_EXPECTS(memberOf(posted.json, jss::id).isNull(), posted.body);
             expectSpecError(
                 *this, posted.json, rpc::kJsonRpcServerOverloaded, "Server is overloaded");
+        }
+    }
+
+    void
+    testWSSpecEnvelope()
+    {
+        testcase("API version 3 answers a WebSocket request with a JSON-RPC 2.0 response object");
+
+        using namespace jtx;
+        Env env{*this};
+
+        // A success has `type`, and the `id` of the message, or null.
+        for (auto const withId : {true, false})
+        {
+            json::Value request = wsFrame("ledger_closed", kSpecVersion);
+            if (withId)
+                request[jss::id] = "abc";
+            auto const reply = exchangeWSAsRpc(*this, env, request);
+            auto const label = to_string(reply);
+            auto const& result = memberOf(reply, jss::result);
+
+            BEAST_EXPECTS(memberOf(reply, jss::jsonrpc) == rpc::kJsonRpcVersion, label);
+            BEAST_EXPECTS(reply.isMember(jss::id), label);
+            BEAST_EXPECTS(
+                withId ? memberOf(reply, jss::id) == "abc" : memberOf(reply, jss::id).isNull(),
+                label);
+            BEAST_EXPECTS(result.isMember(jss::ledger_hash), label);
+            BEAST_EXPECTS(!result.isMember(jss::status), label);
+            // The three members of a JSON-RPC 2.0 response object.
+            BEAST_EXPECTS(reply.size() == 3, label);
+        }
+
+        // An error of a handler is the reply of the JSON-RPC transport.
+        {
+            json::Value params(json::ValueType::Object);
+            params[jss::account] = "bogus";
+            auto const posted =
+                post(env, atVersion3(makeRequest("account_info", params), json::Value{1}));
+
+            json::Value request = wsFrame("account_info", kSpecVersion);
+            request[jss::account] = "bogus";
+            request[jss::id] = 1;
+            auto const reply = exchangeWSAsRpc(*this, env, request);
+            auto const label = to_string(reply);
+            auto const& data = memberOf(errorObject(reply), jss::data);
+
+            BEAST_EXPECTS(memberOf(data, jss::error) == "actMalformed", label);
+            BEAST_EXPECTS(memberOf(data, jss::error_code) == RpcActMalformed, label);
+            BEAST_EXPECTS(reply == posted.json, std::format("{} / {}", label, posted.body));
+        }
+
+        // Versions 1 and 2 have the legacy shape.
+        for (auto const apiVersion : {1u, 2u})
+        {
+            auto const reply = exchangeWS(*this, env, wsFrame("ledger_closed", apiVersion));
+            auto const label = to_string(reply);
+            BEAST_EXPECTS(memberOf(reply, jss::status) == jss::success, label);
+            BEAST_EXPECTS(memberOf(reply, jss::type) == jss::response, label);
+            BEAST_EXPECTS(memberOf(reply, jss::api_version) == apiVersion, label);
+            BEAST_EXPECTS(!reply.isMember(jss::jsonrpc), label);
+        }
+
+        // A version that the server does not serve gets the legacy shape, also for a message with
+        // no method.
+        for (auto const withCommand : {true, false})
+        {
+            json::Value request = wsFrame("ping", 99u);
+            if (!withCommand)
+                request.removeMember(jss::command);
+            auto const reply = exchangeWS(*this, env, request);
+            auto const label = to_string(reply);
+            BEAST_EXPECTS(memberOf(reply, jss::error) == "invalid_API_version", label);
+            BEAST_EXPECTS(memberOf(reply, jss::status) == jss::error, label);
+            BEAST_EXPECTS(memberOf(reply, jss::request) == request, label);
+        }
+    }
+
+    void
+    testSpecMethodRejectionsOnBothTransports()
+    {
+        testcase("API version 3 gives one reason for a method problem on the two transports");
+
+        using namespace jtx;
+        Env env{*this};
+
+        // The two transports get the same body. At version 3 the two replies are equal. Below it
+        // the WebSocket transport answers a token.
+        struct Case
+        {
+            std::string_view label;
+            bool named;                    ///< Whether the body has a `method` member.
+            json::Value method;            ///< The value of the member.
+            std::string_view legacyToken;  ///< The WebSocket error below version 3.
+            std::string_view reason;
+        };
+        std::vector<Case> const cases{
+            {
+                .label = "no method",
+                .named = false,
+                .method = json::Value(),
+                .legacyToken = "missingCommand",
+                .reason = "Missing method",
+            },
+            {
+                .label = "null method",
+                .named = true,
+                .method = json::Value(),
+                .legacyToken = "missingCommand",
+                .reason = "Missing method",
+            },
+            {
+                .label = "method is a number",
+                .named = true,
+                .method = json::Value{7},
+                .legacyToken = "missingCommand",
+                .reason = "method is not a string",
+            },
+            {
+                .label = "empty method",
+                .named = true,
+                .method = json::Value{""},
+                .legacyToken = "unknownCmd",
+                .reason = "method is empty",
+            },
+        };
+        for (auto const& c : cases)
+        {
+            for (auto const apiVersion : {1u, 2u, kSpecVersion})
+            {
+                json::Value body;
+                body[jss::api_version] = apiVersion;
+                body[jss::id] = 1;
+                if (c.named)
+                    body[jss::method] = c.method;
+
+                if (!rpc::isSpecVersion(apiVersion))
+                {
+                    auto const ws = exchangeWS(*this, env, body);
+                    auto const label =
+                        std::format("{} v{}: {}", c.label, apiVersion, to_string(ws));
+                    BEAST_EXPECTS(memberOf(ws, jss::error) == std::string{c.legacyToken}, label);
+                    BEAST_EXPECTS(memberOf(ws, jss::status) == jss::error, label);
+                    BEAST_EXPECTS(memberOf(ws, jss::request) == body, label);
+                    continue;
+                }
+
+                auto const posted = post(env, body);
+                auto const ws = exchangeWSAsRpc(*this, env, body);
+                auto const label = std::format("{}: {} / {}", c.label, posted.body, to_string(ws));
+                expectSpecError(*this, ws, rpc::kJsonRpcInvalidRequest, c.reason, label);
+                BEAST_EXPECTS(memberOf(ws, jss::id) == 1, label);
+                BEAST_EXPECTS(ws == posted.json, label);
+            }
+        }
+    }
+
+    void
+    testWSSpecRejections()
+    {
+        testcase("API version 3 answers a rejected WebSocket request with an error object");
+
+        using namespace jtx;
+        Env env{*this};
+
+        // The names of a WebSocket message are `command` and `method`. Each message is sent at
+        // version 2, where the reply is the token `missingCommand`, and at version 3.
+        auto const named = [](json::Value command) {
+            json::Value request(json::ValueType::Object);
+            request[jss::id] = 1;
+            request[jss::command] = std::move(command);
+            return request;
+        };
+        auto const twoNames = [&named](json::Value command, json::Value method) {
+            json::Value request = named(std::move(command));
+            request[jss::method] = std::move(method);
+            return request;
+        };
+        struct Case
+        {
+            std::string_view label;
+            json::Value request;
+            std::string_view reason;
+        };
+        std::vector<Case> const cases{
+            {
+                .label = "command is a number",
+                .request = named(7),
+                .reason = "method is not a string",
+            },
+            {
+                .label = "command is null",
+                .request = named(json::Value()),
+                .reason = "Missing method",
+            },
+            {
+                .label = "method is a number beside command",
+                .request = twoNames("ping", 7),
+                .reason = "method is not a string",
+            },
+            {
+                .label = "command and method are null",
+                .request = twoNames(json::Value(), json::Value()),
+                .reason = "Missing method",
+            },
+            {
+                .label = "two names that differ",
+                .request = twoNames("ping", "server_info"),
+                .reason = "command and method disagree",
+            },
+        };
+        for (auto const& c : cases)
+        {
+            json::Value request = c.request;
+            request[jss::api_version] = 2u;
+            auto const legacy = exchangeWS(*this, env, request);
+            auto const legacyLabel = std::format("{}: {}", c.label, to_string(legacy));
+            BEAST_EXPECTS(memberOf(legacy, jss::error) == "missingCommand", legacyLabel);
+            BEAST_EXPECTS(memberOf(legacy, jss::status) == jss::error, legacyLabel);
+
+            request[jss::api_version] = kSpecVersion;
+            auto const reply = exchangeWSAsRpc(*this, env, request);
+            BEAST_EXPECTS(memberOf(reply, jss::id) == 1, std::string{c.label});
+            expectSpecError(*this, reply, rpc::kJsonRpcInvalidRequest, c.reason, c.label);
+        }
+
+        // Two names that agree are one method.
+        {
+            json::Value request = twoNames("ping", "ping");
+            request[jss::api_version] = kSpecVersion;
+            auto const reply = exchangeWSAsRpc(*this, env, request);
+            BEAST_EXPECTS(memberOf(reply, jss::result).isObject(), to_string(reply));
+        }
+
+        // A name that is null is an absent name, so the other name is the method. Version 2
+        // refuses the message.
+        for (auto const& message :
+             {twoNames(json::Value(), "ping"), twoNames("ping", json::Value())})
+        {
+            json::Value request = message;
+            request[jss::api_version] = 2u;
+            auto const legacy = exchangeWS(*this, env, request);
+            BEAST_EXPECTS(memberOf(legacy, jss::error) == "missingCommand", to_string(legacy));
+
+            request[jss::api_version] = kSpecVersion;
+            auto const reply = exchangeWSAsRpc(*this, env, request);
+            BEAST_EXPECTS(memberOf(reply, jss::result).isMember(jss::role), to_string(reply));
+        }
+
+        // The JSON-RPC transport has the same rule for a `method` in the parameters.
+        {
+            json::Value params(json::ValueType::Object);
+            params[jss::method] = json::Value();
+            auto const posted = post(env, atVersion3(makeRequest("ping", params)));
+            BEAST_EXPECTS(posted.status == kOk, posted.body);
+            BEAST_EXPECTS(memberOf(posted.json, jss::result).isMember(jss::role), posted.body);
+        }
+
+        // The reply to an `id` that the specification does not allow has a null `id`. Version 1
+        // serves the same message and echoes the `id`.
+        for (auto const& [label, id] : unusableIds())
+        {
+            json::Value request = named("ping");
+            request[jss::id] = id;
+
+            auto const served = exchangeWS(*this, env, request);
+            BEAST_EXPECTS(memberOf(served, jss::status) == jss::success, std::string{label});
+            BEAST_EXPECTS(memberOf(served, jss::id) == id, std::string{label});
+
+            request[jss::api_version] = kSpecVersion;
+            auto const refused = exchangeWSAsRpc(*this, env, request);
+            BEAST_EXPECTS(to_string(refused) == kUnusableIdReply, to_string(refused));
+        }
+    }
+
+    void
+    testWSSpecLoadNotice()
+    {
+        testcase("API version 3 keeps the warning of a command beside the load notice");
+
+        using namespace jtx;
+
+        // `wallet_propose` reports a `warning` for a weak passphrase, and it needs the admin
+        // role. On a port with an admin password the connection has a resource limit, and the
+        // message has the role. Each message has a server of its own, because a client gets one
+        // load notice in each second.
+        auto const inWarningBand = [this](json::Value request) {
+            Env env{*this, envconfig(withAdminCredentials, Sections::kPortWs)};
+            auto const usage = chargeEndpoint(env, 2 * resource::kWarningThreshold);
+            request[jss::admin_user] = kConfiguredUser;
+            request[jss::admin_password] = kConfiguredPassword;
+            return exchangeWS(*this, env, request);
+        };
+        auto const walletPropose = [](unsigned apiVersion) {
+            json::Value request = wsFrame("wallet_propose", apiVersion);
+            request[jss::passphrase] = "abc";
+            return request;
+        };
+        auto const isWeakKeyWarning = [](json::Value const& warning) {
+            return warning.isString() &&
+                warning.asString().starts_with("This wallet was generated using a user-supplied");
+        };
+
+        // Version 3: the two notices are at the top level, each in its own member.
+        {
+            auto const reply = inWarningBand(walletPropose(kSpecVersion));
+            auto const label = to_string(reply);
+            auto const& result = memberOf(reply, jss::result);
+            auto const& warnings = memberOf(reply, jss::warnings);
+            BEAST_EXPECTS(result.isMember(jss::master_seed), label);
+            BEAST_EXPECTS(isWeakKeyWarning(memberOf(reply, jss::warning)), label);
+            BEAST_EXPECTS(!result.isMember(jss::warning), label);
+            if (BEAST_EXPECTS(warnings.isArray() && warnings.size() == 1, label))
+                BEAST_EXPECTS(isLoadWarning(warnings[0u]), label);
+        }
+
+        // An error reply at version 3 has the load notice too.
+        {
+            auto const reply = inWarningBand(wsFrame("account_info", kSpecVersion));
+            auto const label = to_string(reply);
+            auto const& data = memberOf(errorObject(reply), jss::data);
+            auto const& warnings = memberOf(reply, jss::warnings);
+            BEAST_EXPECTS(memberOf(data, jss::error) == "invalidParams", label);
+            BEAST_EXPECTS(!reply.isMember(jss::warning), label);
+            BEAST_EXPECTS(!data.isMember(jss::warnings), label);
+            if (BEAST_EXPECTS(warnings.isArray() && warnings.size() == 1, label))
+                BEAST_EXPECTS(isLoadWarning(warnings[0u]), label);
+        }
+
+        // Versions 1 and 2: `warning: "load"` at the top level, and the warning of the command
+        // in the result.
+        for (auto const apiVersion : {1u, 2u})
+        {
+            auto const reply = inWarningBand(walletPropose(apiVersion));
+            auto const label = to_string(reply);
+            BEAST_EXPECTS(memberOf(reply, jss::warning) == jss::load, label);
+            BEAST_EXPECTS(
+                isWeakKeyWarning(memberOf(memberOf(reply, jss::result), jss::warning)), label);
+            BEAST_EXPECTS(!reply.isMember(jss::warnings), label);
         }
     }
 
@@ -1139,6 +1547,10 @@ public:
         testSpecRejectsALoneRequest();
         testSpecRejectsAnUnusableId();
         testSpecCheckOrder();
+        testWSSpecEnvelope();
+        testSpecMethodRejectionsOnBothTransports();
+        testWSSpecRejections();
+        testWSSpecLoadNotice();
     }
 };
 
