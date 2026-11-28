@@ -8,6 +8,7 @@
 #include <xrpld/core/Config.h>
 #include <xrpld/rpc/detail/Tuning.h>
 
+#include <xrpl/basics/FileUtilities.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
@@ -678,6 +679,90 @@ class RequestScreening_test : public beast::unit_test::Suite
     }
 
     void
+    testBatchEntryIsSignedAtItsVersion()
+    {
+        testcase("A method:batch entry is signed at the API version that it is served at");
+
+        using namespace jtx;
+
+        // A server with no peer has no current ledger. The sign commands report `noCurrent` at
+        // version 1 and `notSynced` at version 2.
+        TempDir const databases;
+        Env env{*this, networkedWithNoPeers(envconfig(), databases)};
+        if (!BEAST_EXPECT(!env.app().config().standalone()))
+            return;
+
+        auto const versionInParams = [](unsigned apiVersion) {
+            json::Value params(json::ValueType::Array);
+            params.append(json::ValueType::Object);
+            params[0u][jss::api_version] = apiVersion;
+            return params;
+        };
+        auto const flat = [&env](std::string_view method) {
+            json::Value entry(json::ValueType::Object);
+            entry[jss::method] = std::string{method};
+            entry[jss::secret] = kPassphrase;
+            entry[jss::tx_json][jss::TransactionType] = "AccountSet";
+            entry[jss::tx_json][jss::Account] = env.master.human();
+            return entry;
+        };
+
+        auto atTopLevel = flat("sign");
+        atTopLevel[jss::api_version] = 2;
+
+        auto inParams = flat("sign");
+        inParams[jss::params] = versionInParams(2);
+
+        // The version in `params` is the version of the entry.
+        auto inBoth = flat("sign");
+        inBoth[jss::api_version] = 1;
+        inBoth[jss::params] = versionInParams(2);
+
+        // Version 1 in `params` is the default, so the version at the top level is read.
+        auto defaultInParams = flat("sign");
+        defaultInParams[jss::api_version] = 2;
+        defaultInParams[jss::params] = versionInParams(1);
+
+        struct Case
+        {
+            std::string_view label;
+            json::Value entry;
+            std::string_view error;
+        };
+        std::vector<Case> const cases{
+            {.label = "no version", .entry = flat("sign"), .error = "noCurrent"},
+            {.label = "version 2 at the top level", .entry = atTopLevel, .error = "notSynced"},
+            {.label = "version 2 in params", .entry = inParams, .error = "notSynced"},
+            {
+                .label = "version 2 in params, version 1 at the top level",
+                .entry = inBoth,
+                .error = "notSynced",
+            },
+            {
+                .label = "version 1 in params, version 2 at the top level",
+                .entry = defaultInParams,
+                .error = "notSynced",
+            },
+        };
+
+        std::vector<json::Value> entries;
+        entries.reserve(cases.size());
+        for (auto const& row : cases)
+            entries.push_back(row.entry);
+
+        auto const posted = post(env, makeBatch(entries));
+        auto const& reply = expectEntries(*this, posted, cases.size());
+        for (auto i = 0u; i < cases.size(); ++i)
+        {
+            BEAST_EXPECTS(
+                memberOf(memberOf(reply[i], jss::result), jss::error) ==
+                    std::string{cases[i].error},
+                std::format("{}: {}", cases[i].label, to_string(reply[i])));
+        }
+        BEAST_EXPECT(!posted.body.contains(kPassphrase));
+    }
+
+    void
     testAnUnreadBodyNamesItsReason()
     {
         testcase("A body that the server does not read is answered with its reason");
@@ -808,6 +893,7 @@ public:
         testParamsByName();
         testABatchEntryIsItsOwnParameterObject();
         testBatchEntryCredentials();
+        testBatchEntryIsSignedAtItsVersion();
         testAnUnreadBodyNamesItsReason();
         testNonStringCommandNameIsUnknown();
         testStartupCommandWithNoUsableNameIsRefused();
