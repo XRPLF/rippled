@@ -53,7 +53,7 @@ std::string
 sequenceBytes(std::size_t size)
 {
     auto bytes = std::string(size, '\0');
-    std::ranges::generate(bytes, [next = '\0']() mutable { return ++next; });
+    std::ranges::generate(bytes, [next = '\0'] mutable { return ++next; });
     return bytes;
 }
 
@@ -76,7 +76,7 @@ std::array<std::byte, kTraceIdSize>
 localTraceId()
 {
     std::array<std::byte, kTraceIdSize> id{};
-    std::ranges::generate(id, [next = 0]() mutable { return static_cast<std::byte>(++next); });
+    std::ranges::generate(id, [next = 0] mutable { return static_cast<std::byte>(++next); });
     return id;
 }
 
@@ -171,7 +171,8 @@ constexpr std::array kFlagsForms{
         .name = "above max",
         .sent = kMaxTraceFlags + 1,
         .valid = false,
-        .kept = std::nullopt},
+        .kept = std::nullopt,
+    },
 };
 
 // Builds a context from the given forms, sanitizes it and checks the result.

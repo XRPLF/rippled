@@ -320,7 +320,7 @@ FilteringSpanProcessor::OnStart(
     trace_sdk::Recordable& span,
     trace_api::SpanContext const& parentContext) noexcept
 {
-    auto* const wrapper = dynamic_cast<UniqueAttributeRecordable*>(&span);
+    auto const* const wrapper = dynamic_cast<UniqueAttributeRecordable const*>(&span);
     delegate_->OnStart(wrapper != nullptr ? wrapper->inner() : span, parentContext);
 }
 
