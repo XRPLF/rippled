@@ -3037,7 +3037,10 @@ PeerImp::processGetObjectByHash(std::shared_ptr<protocol::TMGetObjectByHash> con
     // drop their arguments when telemetry is compiled out.
     recordGetObjectMetrics(
         GetObjectCounts{
-            .requested = requested, .attempted = attempted, .found = reply.objects_size()},
+            .requested = requested,
+            .attempted = attempted,
+            .found = reply.objects_size(),
+        },
         lookupElapsed,
         fee);
 

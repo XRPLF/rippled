@@ -112,8 +112,10 @@ import json
 import re
 import subprocess
 import sys
+from collections.abc import Iterator
+from itertools import pairwise
 from pathlib import Path
-from typing import Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import NamedTuple
 
 # ---------------------------------------------------------------------------
 # Repo location
@@ -220,7 +222,7 @@ def strip_comments(text: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def find_spanname_headers(root: Path) -> List[Path]:
+def find_spanname_headers(root: Path) -> list[Path]:
     return sorted(
         p
         for p in list((root / "src").rglob("*SpanNames.h"))
@@ -230,8 +232,8 @@ def find_spanname_headers(root: Path) -> List[Path]:
 
 
 def resolve_constants(
-    text: str, symbols: Optional[Dict[str, str]] = None
-) -> Dict[str, str]:
+    text: str, symbols: dict[str, str] | None = None
+) -> dict[str, str]:
     """Resolve `inline constexpr auto NAME = <makeStr/join expr>` to strings.
 
     Supports the small constexpr DSL used by SpanNames.h:
@@ -247,7 +249,7 @@ def resolve_constants(
     if symbols is None:
         symbols = {}
 
-    def resolve_expr(expr: str) -> Optional[str]:
+    def resolve_expr(expr: str) -> str | None:
         expr = expr.strip()
         m = MAKESTR.fullmatch(expr)
         if m:
@@ -271,12 +273,12 @@ def resolve_constants(
     return symbols
 
 
-def build_global_symbols(headers: List[Path]) -> Dict[str, str]:
+def build_global_symbols(headers: list[Path]) -> dict[str, str]:
     """Resolve constants across ALL headers so cross-file `seg::`/`join`
     references (e.g. `join(seg::rpc, ...)` in RpcSpanNames.h, where `seg::rpc`
     lives in the base SpanNames.h) resolve. Base SpanNames.h is processed
     first so its `seg::` segments seed the table."""
-    symbols: Dict[str, str] = {}
+    symbols: dict[str, str] = {}
     ordered = sorted(headers, key=lambda p: (p.name != "SpanNames.h", str(p)))
     # Two passes: the first seeds segments, the second resolves dependents.
     # Comments are stripped so a commented-out constant cannot seed the table.
@@ -286,7 +288,7 @@ def build_global_symbols(headers: List[Path]) -> Dict[str, str]:
     return symbols
 
 
-def split_top_level_args(s: str) -> List[str]:
+def split_top_level_args(s: str) -> list[str]:
     """Split a comma-separated arg list, respecting nested parentheses and
     ignoring parens/commas that appear inside a "string literal" (so a value
     like `setAttribute(k, ",")` does not get mis-split)."""
@@ -322,13 +324,13 @@ def split_top_level_args(s: str) -> List[str]:
     return args
 
 
-def attr_namespace_spans(text: str) -> List[str]:
+def attr_namespace_spans(text: str) -> list[str]:
     """Return the source text of each `namespace attr { ... }` block in `text`.
 
     Brace-matched over the whole (comment-stripped) text, so a definition that
     wraps across several physical lines is contained in one span. Nested braces
     inside the block are balanced correctly."""
-    spans: List[str] = []
+    spans: list[str] = []
     for opener in NS_OPEN.finditer(text):
         if opener.group(1).split("::")[-1] != "attr":
             continue
@@ -347,7 +349,7 @@ def attr_namespace_spans(text: str) -> List[str]:
     return spans
 
 
-def attr_keys_from_header(path: Path, symbols: Dict[str, str]) -> Set[str]:
+def attr_keys_from_header(path: Path, symbols: dict[str, str]) -> set[str]:
     """Return the set of attribute-key strings declared in a header's
     `namespace attr { ... }` block(s). `symbols` is the global cross-file
     table, used ONLY to seed `seg::`/segment references for `join(...)`
@@ -371,7 +373,7 @@ def attr_keys_from_header(path: Path, symbols: Dict[str, str]) -> Set[str]:
     # so a locally-defined attr resolves to ITS value, not another header's.
     local = dict(symbols)
     resolve_constants(text, local)
-    keys: Set[str] = set()
+    keys: set[str] = set()
     for block in attr_namespace_spans(text):
         for md in CONST_DEF.finditer(block):
             # Resolve a locally-defined constant against the LOCAL table; this
@@ -397,10 +399,10 @@ def attr_keys_from_header(path: Path, symbols: Dict[str, str]) -> Set[str]:
 
 class Report:
     def __init__(self) -> None:
-        self.violations: List[Tuple[str, str, str, str]] = []
-        self.warnings: List[Tuple[str, str, str, str]] = []
-        self.skips: List[str] = []
-        self.checked: List[str] = []
+        self.violations: list[tuple[str, str, str, str]] = []
+        self.warnings: list[tuple[str, str, str, str]] = []
+        self.skips: list[str] = []
+        self.checked: list[str] = []
 
     def violation(self, rule: str, loc: str, token: str, expected: str) -> None:
         self.violations.append((rule, loc, token, expected))
@@ -450,13 +452,13 @@ def main() -> None:
 
     # --- Build the L1 ground-truth key set (presence-gated) ----------------
     headers = find_spanname_headers(root)
-    l1_keys: Set[str] = set()
+    l1_keys: set[str] = set()
     if headers:
         symbols = build_global_symbols(headers)
         # Map each key to the header(s) that declare it, so Rule A can tell a
         # legitimate resource attr (declared in the base SpanNames.h) from a
         # stray dotted key declared in a domain header.
-        keys_by_header: Dict[Path, Set[str]] = {}
+        keys_by_header: dict[Path, set[str]] = {}
         for h in headers:
             hk = attr_keys_from_header(h, symbols)
             keys_by_header[h] = hk
@@ -529,8 +531,8 @@ def resource_create_block(text: str) -> str:
 
 
 def derive_dotted_resource_keys(
-    root: Path, symbols: Dict[str, str], report: Report
-) -> Set[str]:
+    root: Path, symbols: dict[str, str], report: Report
+) -> set[str]:
     """Legitimate dotted keys = ONLY the keys the code actually sets as RESOURCE
     attributes, i.e. the entries inside Telemetry.cpp's `Resource::Create({...})`
     call: the standard semconv keys (`service.*`) plus any `attr::<name>`
@@ -542,7 +544,7 @@ def derive_dotted_resource_keys(
     violation, never allowlisted. Deriving the allowlist from the actual
     resource call (not from "any dotted key in the base header") is what lets
     Rule A catch a stray dotted span attr such as `xrpl.ledger.hash`."""
-    allow: Set[str] = set()
+    allow: set[str] = set()
     tele = root / "src" / "libxrpl" / "telemetry" / "Telemetry.cpp"
     if not tele.is_file():
         report.skip("resource-derive", "Telemetry.cpp not present")
@@ -569,14 +571,14 @@ def derive_dotted_resource_keys(
     return allow
 
 
-def camel_to_dotsegments(s: str) -> List[str]:
+def camel_to_dotsegments(s: str) -> list[str]:
     """Split a CamelCase identifier into lowercase dot-segment parts, e.g.
     `ServiceInstanceId` -> ['service', 'instance', 'id']."""
     return [w.lower() for w in re.findall(r"[A-Z][a-z0-9]*", s)]
 
 
 def run_rule_a(
-    keys_by_header: Dict[Path, Set[str]], dotted_allow: Set[str], report: Report
+    keys_by_header: dict[Path, set[str]], dotted_allow: set[str], report: Report
 ) -> None:
     """Any dotted attribute key that is not an allowed resource key is a
     violation, reported against the header that declares it."""
@@ -595,7 +597,7 @@ def run_rule_a(
 SNAKE_SEGMENT = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
-def run_rule_g(keys_by_header: Dict[Path, Set[str]], report: Report) -> None:
+def run_rule_g(keys_by_header: dict[Path, set[str]], report: Report) -> None:
     """Every attribute key must be lower_snake_case. Bare/underscore keys must
     match ^[a-z][a-z0-9_]*$; dotted resource keys must be lowercase
     dot-separated segments (each segment lower_snake_case). Flags camelCase,
@@ -620,7 +622,7 @@ def run_rule_g(keys_by_header: Dict[Path, Set[str]], report: Report) -> None:
 #   span(category, prefix, name)    -> check args 1,2 (prefix + span-name leaf)
 #   rootSpan(category, prefix, name)-> check args 1,2 (same signature as span)
 #   childSpan(name[, parentCtx])    -> check arg 0 (span-name leaf)
-CONSTANT_ARG_POSITIONS: Dict[str, Set[int]] = {
+CONSTANT_ARG_POSITIONS: dict[str, set[int]] = {
     "setAttribute": {0},
     "addEvent": {0},
     "span": {1, 2},
@@ -643,18 +645,18 @@ def is_test_path(path: Path, root: Path) -> bool:
 IDENTIFIER_ARG = re.compile(r"^[\s&*]*([A-Za-z_][\w:]*)\s*$")
 
 
-def spanname_symbol_names(headers: List[Path]) -> Set[str]:
+def spanname_symbol_names(headers: list[Path]) -> set[str]:
     """Every `inline constexpr auto NAME = ...;` symbol defined across the
     *SpanNames.h headers, by bare name. Used by Rule H to tell whether a
     constant referenced at a call-site actually lives in a SpanNames header."""
-    names: Set[str] = set()
+    names: set[str] = set()
     for h in headers:
         for m in CONST_DEF.finditer(strip_comments(read_source(h))):
             names.add(m.group(1))
     return names
 
 
-def run_rule_f(root: Path, report: Report, header_symbols: Set[str]) -> None:
+def run_rule_f(root: Path, report: Report, header_symbols: set[str]) -> None:
     """Walk every telemetry call-site (non-test, non-*SpanNames.h) and check the
     constant-only argument positions of
     setAttribute/addEvent/span/rootSpan/childSpan:
@@ -722,7 +724,7 @@ def run_rule_f(root: Path, report: Report, header_symbols: Set[str]) -> None:
         report.ok("F: no string-literal keys/names at telemetry call-sites")
 
 
-def iter_calls(text: str):
+def iter_calls(text: str) -> Iterator[tuple[str, str, int]]:
     """Yield (call_name, raw_arglist, lineno) for each setAttribute/addEvent/
     span/rootSpan/childSpan invocation, spanning multiple physical lines if
     needed."""
@@ -776,8 +778,8 @@ RULE_M_TEST_ONLY = "referenced only by test code"
 
 
 def iter_sources(
-    root: Path, extensions: Tuple[str, ...] = ("*.h", "*.cpp")
-) -> List[Path]:
+    root: Path, extensions: tuple[str, ...] = ("*.h", "*.cpp")
+) -> list[Path]:
     """Every C++ source/header under src/ and include/. Rule M passes a wider
     `extensions` set; see REFERENCE_EXTENSIONS."""
     return [
@@ -789,14 +791,14 @@ def iter_sources(
     ]
 
 
-def constant_definitions(text: str) -> List[Tuple[str, str]]:
+def constant_definitions(text: str) -> list[tuple[str, str]]:
     """Every `inline constexpr auto NAME = ...;`, as `(name, qualified)` where
     `qualified` is `<innermost namespace>::NAME` — the form to grep for.
 
     String literals are blanked to same-length spacing before the brace scan, so
     a `{` inside a literal is not read as a scope and offsets stay valid."""
     masked = STRING_LITERAL.sub(lambda m: " " * len(m.group(0)), text)
-    events: List[Tuple[int, bool, Optional[str]]] = []
+    events: list[tuple[int, bool, str | None]] = []
     for m in NS_EVENT.finditer(masked):
         if m.group(1) is not None:
             # `namespace a::b {` opens one brace; the innermost name is the
@@ -806,8 +808,8 @@ def constant_definitions(text: str) -> List[Tuple[str, str]]:
             events.append((m.start(), True, None))
         else:
             events.append((m.start(), False, None))
-    out: List[Tuple[str, str]] = []
-    stack: List[Optional[str]] = []
+    out: list[tuple[str, str]] = []
+    stack: list[str | None] = []
     event_idx = 0
     for m in CONST_DEF.finditer(text):
         while event_idx < len(events) and events[event_idx][0] < m.start():
@@ -827,25 +829,25 @@ class References(NamedTuple):
     """Reference forms found in one body of code: `<outer>::<inner>` pairs, plus
     bare identifiers (needed only for a constant outside any namespace)."""
 
-    pairs: Set[str]
-    bare: Set[str]
+    pairs: set[str]
+    bare: set[str]
 
 
-def qualified_references(text: str) -> Set[str]:
+def qualified_references(text: str) -> set[str]:
     """Every adjacent `<outer>::<inner>` pair, so a constant is found however
     deeply its call site qualifies it.
 
     Whole chains are split rather than matched two segments at a time: a
     non-overlapping regex over `a::b::c` eats `a::b` and never sees `b::c`."""
-    pairs: Set[str] = set()
+    pairs: set[str] = set()
     for chain in QUALIFIED_CHAIN.finditer(text):
         segments = [s.strip() for s in chain.group(0).split("::")]
-        for outer, inner in zip(segments, segments[1:]):
+        for outer, inner in pairwise(segments):
             pairs.add(f"{outer}::{inner}")
     return pairs
 
 
-def referenced_constants(root: Path) -> Tuple[References, References]:
+def referenced_constants(root: Path) -> tuple[References, References]:
     """References made by production code and by test code, across `src/**` and
     `include/**`.
 
@@ -864,13 +866,13 @@ def referenced_constants(root: Path) -> Tuple[References, References]:
     return prod, tests
 
 
-def sibling_bare_tokens(text: str) -> Set[str]:
+def sibling_bare_tokens(text: str) -> set[str]:
     """Bare identifiers on the right-hand side of one header's definitions, so a
     sibling composed unqualified (`join(prefix, op::x)`) counts as used.
 
     String literals are removed first, so `makeStr("header")` cannot vouch for a
     constant named `header`."""
-    tokens: Set[str] = set()
+    tokens: set[str] = set()
     for m in CONST_DEF.finditer(text):
         tokens.update(IDENTIFIER_TOKEN.findall(STRING_LITERAL.sub("", m.group(2))))
     return tokens
@@ -884,7 +886,7 @@ def constant_is_referenced(name: str, qualified: str, refs: References) -> bool:
     return qualified == name and name in refs.bare
 
 
-def run_rule_m_unreferenced(root: Path, headers: List[Path], report: Report) -> None:
+def run_rule_m_unreferenced(root: Path, headers: list[Path], report: Report) -> None:
     """Rule M (WARN): a `*SpanNames.h` constant that no code references.
 
     The reverse of the other rules, which start from a consumer and look for its
@@ -923,7 +925,7 @@ def run_rule_m_unreferenced(root: Path, headers: List[Path], report: Report) -> 
     report.ok(note)
 
 
-def run_rule_b_collector(root: Path, l1_keys: Set[str], report: Report) -> None:
+def run_rule_b_collector(root: Path, l1_keys: set[str], report: Report) -> None:
     path = root / "docker" / "telemetry" / "otel-collector-config.yaml"
     if not path.is_file():
         report.skip("B", "collector config not present")
@@ -943,15 +945,15 @@ def run_rule_b_collector(root: Path, l1_keys: Set[str], report: Report) -> None:
         report.ok(f"B: {len(dims)} collector dimension(s) all in L1")
 
 
-def extract_spanmetrics_dimensions(text: str) -> List[str]:
+def extract_spanmetrics_dimensions(text: str) -> list[str]:
     """The `- name: <dim>` entries listed under each `dimensions:` key.
 
     Blank and comment lines are skipped, so a comment between entries never ends
     the list, even when it holds a colon. The list ends at the first other line
     indented no deeper than its `dimensions:` key. A `-` entry at the key's own
     indentation still belongs to the list, as YAML allows."""
-    dims: List[str] = []
-    key_col: Optional[int] = None
+    dims: list[str] = []
+    key_col: int | None = None
     for line in text.splitlines():
         content = line.strip()
         if not content or content.startswith("#"):
@@ -971,7 +973,7 @@ def extract_spanmetrics_dimensions(text: str) -> List[str]:
     return dims
 
 
-def run_rule_c_tempo(root: Path, l1_keys: Set[str], report: Report) -> None:
+def run_rule_c_tempo(root: Path, l1_keys: set[str], report: Report) -> None:
     # The trace-search filter tags live in the Grafana Tempo DATASOURCE
     # provisioning file (search.filters[].{tag,scope}); the Tempo server
     # tempo.yaml has no such tags. Prefer the datasource file; fall back to the
@@ -991,7 +993,7 @@ def run_rule_c_tempo(root: Path, l1_keys: Set[str], report: Report) -> None:
     # validate only span-scope tags — resource/intrinsic tags (service.*, name,
     # status, duration) are not span attributes. Strip a TraceQL span. prefix.
     lines = read_source(path).splitlines()
-    span_tags: List[str] = []
+    span_tags: list[str] = []
     for i, line in enumerate(lines):
         m = re.search(r"^\s*tag:\s*(\S+)", line)
         if not m:
@@ -1017,7 +1019,7 @@ def run_rule_c_tempo(root: Path, l1_keys: Set[str], report: Report) -> None:
         report.ok(f"C: {len(span_tags)} tempo span-filter tag(s) all in L1")
 
 
-def metric_label_names(root: Path) -> Set[str]:
+def metric_label_names(root: Path) -> set[str]:
     """L6: OTel native-metric label keys emitted by the telemetry code, e.g.
     `counter->Add(1, {{"job_type", value}})` in MetricsRegistry.cpp. These are
     a valid source of dashboard labels distinct from span attributes (L1).
@@ -1026,12 +1028,12 @@ def metric_label_names(root: Path) -> Set[str]:
     named constant (`constexpr char kHandlerLabel[] = "handler";`, then
     `{{kHandlerLabel, value}}`). Both forms are collected, and the constants
     may be declared in a header, so headers are scanned as well as sources."""
-    labels: Set[str] = set()
+    labels: set[str] = set()
     # Constant name -> label string, gathered across every scanned file so a
     # `{{kFooLabel, ...}}` call site resolves even when the definition lives in
     # a different file from the instrument call.
-    constants: Dict[str, str] = {}
-    used_constants: Set[str] = set()
+    constants: dict[str, str] = {}
+    used_constants: set[str] = set()
     for base in ("src", "include"):
         for pattern in ("*.cpp", "*.h"):
             for p in (root / base).rglob(pattern):
@@ -1106,7 +1108,7 @@ RULE_E_DOC_ROOTS = (
 RULE_E_REQUIRED_DOCS = (Path("docs") / "telemetry-runbook.md",)
 
 
-def rule_e_docs(root: Path) -> List[Path]:
+def rule_e_docs(root: Path) -> list[Path]:
     """Discover the Rule E doc set: every `*.md` under RULE_E_DOC_ROOTS.
 
     Returns repo-relative paths, sorted for stable reporting and de-duplicated
@@ -1114,7 +1116,7 @@ def rule_e_docs(root: Path) -> List[Path]:
     twice. A root absent from the tree is skipped rather than treated as an
     error, so presence gating applies to the roots as it does to every other
     layer."""
-    found: Set[Path] = set()
+    found: set[Path] = set()
     for rel_root in RULE_E_DOC_ROOTS:
         base = root / rel_root
         if not base.is_dir():
@@ -1147,7 +1149,7 @@ RULE_E_MARKER_KEY_SEP = re.compile(r"[,\s]+")
 RULE_E_DOTTED_TOKEN = re.compile(r"`(xrpl\.[a-z][a-z0-9_.]*)`")
 
 
-def rule_e_allowed_keys(line: str) -> Tuple[Set[str], int]:
+def rule_e_allowed_keys(line: str) -> tuple[set[str], int]:
     """Parse every Rule-E allow-dotted marker on one line.
 
     Returns `(keys named by the markers, number of markers seen)`. The count is
@@ -1161,7 +1163,7 @@ def rule_e_allowed_keys(line: str) -> Tuple[Set[str], int]:
         <!-- otel-naming:allow-dotted: xrpl.tx.hash, xrpl.peer.id -->
         <!-- otel-naming:allow-dotted: `xrpl.tx.hash` `xrpl.peer.id` -->
     """
-    keys: Set[str] = set()
+    keys: set[str] = set()
     count = 0
     for m in RULE_E_MARKER.finditer(line):
         count += 1
@@ -1192,7 +1194,7 @@ LOG_QUERY_DATASOURCES = {"loki"}
 QUERY_KEYS = ("expr", "query")
 
 
-def datasource_type(node: object) -> Optional[str]:
+def datasource_type(node: object) -> str | None:
     """Return the lowercased `datasource.type` of a dashboard node, if any.
 
     Grafana writes the datasource either as an object (`{"type": "loki",
@@ -1208,7 +1210,9 @@ def datasource_type(node: object) -> Optional[str]:
     return None
 
 
-def iter_dashboard_queries(node: object, inherited: Optional[str] = None):
+def iter_dashboard_queries(
+    node: object, inherited: str | None = None
+) -> Iterator[tuple[str, str | None]]:
     """Yield `(query_string, datasource_type)` for every query in a dashboard.
 
     `datasource_type` is the query's own datasource when it declares one, else
@@ -1229,7 +1233,7 @@ def iter_dashboard_queries(node: object, inherited: Optional[str] = None):
             yield from iter_dashboard_queries(value, inherited)
 
 
-def promoted_resource_labels(root: Path) -> Set[str]:
+def promoted_resource_labels(root: Path) -> set[str]:
     """Return resource attributes the collector promotes to metric labels.
 
     The spanmetrics connector's `resource_metrics_key_attributes` lists the
@@ -1249,7 +1253,7 @@ def promoted_resource_labels(root: Path) -> Set[str]:
         text = read_source(path)
     except OSError:
         return set()
-    labels: Set[str] = set()
+    labels: set[str] = set()
     in_block = False
     for line in text.splitlines():
         if re.search(r"\bresource_metrics_key_attributes\s*:", line):
@@ -1267,7 +1271,7 @@ def promoted_resource_labels(root: Path) -> Set[str]:
 
 
 def run_rule_d_dashboards(
-    root: Path, l1_keys: Set[str], metric_labels: Set[str], report: Report
+    root: Path, l1_keys: set[str], metric_labels: set[str], report: Report
 ) -> None:
     dash_dir = root / "docker" / "telemetry" / "grafana" / "dashboards"
     files = sorted(dash_dir.glob("*.json")) if dash_dir.is_dir() else []
@@ -1329,7 +1333,7 @@ def run_rule_d_dashboards(
             queries = list(iter_dashboard_queries(json.loads(text)))
         except ValueError:
             queries = [(text, None)]
-        labels: Set[str] = set()
+        labels: set[str] = set()
         for query, ds_type in queries:
             if ds_type in LOG_QUERY_DATASOURCES:
                 skipped_log_queries += 1
@@ -1364,7 +1368,7 @@ def run_rule_d_dashboards(
         report.ok(note + ")")
 
 
-def run_rule_e_docs(root: Path, l1_keys: Set[str], report: Report) -> None:
+def run_rule_e_docs(root: Path, l1_keys: set[str], report: Report) -> None:
     discovered = rule_e_docs(root)
     if not discovered:
         roots = ", ".join(str(rel) for rel in RULE_E_DOC_ROOTS)

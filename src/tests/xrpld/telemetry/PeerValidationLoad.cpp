@@ -80,7 +80,8 @@ TEST(PeerValidationLoad, ranks_top_three_and_share)
         {.peerId = 1, .perSecond = 5.0},
         {.peerId = 2, .perSecond = 50.0},
         {.peerId = 3, .perSecond = 20.0},
-        {.peerId = 4, .perSecond = 1.0}};
+        {.peerId = 4, .perSecond = 1.0},
+    };
 
     auto const load = rankValidationLoad(peers, 200.0);
 
@@ -109,7 +110,9 @@ TEST(PeerValidationLoad, zero_peers_gives_zeros)
 TEST(PeerValidationLoad, idle_peers_give_share_zero)
 {
     std::vector<PeerRate> const peers{
-        {.peerId = 1, .perSecond = 0.0}, {.peerId = 2, .perSecond = 0.0}};
+        {.peerId = 1, .perSecond = 0.0},
+        {.peerId = 2, .perSecond = 0.0},
+    };
 
     auto const load = rankValidationLoad(peers, 200.0);
 
@@ -163,7 +166,8 @@ TEST(PeerValidationLoad, only_rates_above_the_limit_count)
     double const limit = kValidationLoadPeerLimitPerSecond;
     std::vector<PeerRate> const peers{
         {.peerId = 1, .perSecond = limit},
-        {.peerId = 2, .perSecond = std::nextafter(limit, 2 * limit)}};
+        {.peerId = 2, .perSecond = std::nextafter(limit, 2 * limit)},
+    };
 
     EXPECT_EQ(rankValidationLoad(peers, limit).overLimit, 1u);
 }
@@ -179,7 +183,8 @@ TEST(PeerRateTracker, first_reading_gives_no_rate)
 {
     PeerRateTracker tracker;
     std::vector<PeerValidationReading> const readings{
-        {.peerId = 1, .trusted = 100, .untrusted = 100}};
+        {.peerId = 1, .trusted = 100, .untrusted = 100},
+    };
 
     EXPECT_TRUE(tracker.update(readings, kValidationLoadStart).empty());
 }
@@ -192,7 +197,8 @@ TEST(PeerRateTracker, second_reading_gives_rate_per_second)
     PeerRateTracker tracker;
     std::vector<PeerValidationReading> const first{{.peerId = 1, .trusted = 100, .untrusted = 100}};
     std::vector<PeerValidationReading> const second{
-        {.peerId = 1, .trusted = 1100, .untrusted = 600}};
+        {.peerId = 1, .trusted = 1100, .untrusted = 600},
+    };
     ASSERT_TRUE(tracker.update(first, kValidationLoadStart).empty());
 
     auto const rates = tracker.update(second, kValidationLoadStart + kValidationLoadPeriod);
@@ -211,12 +217,16 @@ TEST(PeerRateTracker, disconnected_peer_is_pruned)
 {
     PeerRateTracker tracker;
     std::vector<PeerValidationReading> const both{
-        {.peerId = 1, .trusted = 0, .untrusted = 0}, {.peerId = 2, .trusted = 0, .untrusted = 0}};
+        {.peerId = 1, .trusted = 0, .untrusted = 0},
+        {.peerId = 2, .trusted = 0, .untrusted = 0},
+    };
     std::vector<PeerValidationReading> const onlyFirst{
-        {.peerId = 1, .trusted = 10, .untrusted = 10}};
+        {.peerId = 1, .trusted = 10, .untrusted = 10},
+    };
     std::vector<PeerValidationReading> const backAgain{
         {.peerId = 1, .trusted = 20, .untrusted = 20},
-        {.peerId = 2, .trusted = 1000, .untrusted = 1000}};
+        {.peerId = 2, .trusted = 1000, .untrusted = 1000},
+    };
     ASSERT_TRUE(tracker.update(both, kValidationLoadStart).empty());
     ASSERT_EQ(tracker.update(onlyFirst, kValidationLoadStart + kValidationLoadPeriod).size(), 1u);
 
@@ -306,13 +316,17 @@ TEST(PeerValidationLoad, warns_once_for_the_busiest_untrusted_peer)
 {
     PeerValidationLoad load;
     std::vector<PeerValidationReading> const quiet{
-        {.peerId = 3, .trusted = 0, .untrusted = 0}, {.peerId = 5, .trusted = 0, .untrusted = 0}};
+        {.peerId = 3, .trusted = 0, .untrusted = 0},
+        {.peerId = 5, .trusted = 0, .untrusted = 0},
+    };
     std::vector<PeerValidationReading> const flooding{
         {.peerId = 3, .trusted = 0, .untrusted = 10},
-        {.peerId = 5, .trusted = 0, .untrusted = kValidationLoadFloodCount}};
+        {.peerId = 5, .trusted = 0, .untrusted = kValidationLoadFloodCount},
+    };
     std::vector<PeerValidationReading> const stillFlooding{
         {.peerId = 3, .trusted = 0, .untrusted = 20},
-        {.peerId = 5, .trusted = 0, .untrusted = 2 * kValidationLoadFloodCount}};
+        {.peerId = 5, .trusted = 0, .untrusted = 2 * kValidationLoadFloodCount},
+    };
     ASSERT_FALSE(load.sample(quiet, kValidationLoadStart).warning.has_value());
 
     auto const first = load.sample(flooding, kValidationLoadStart + kValidationLoadPeriod);
@@ -336,10 +350,13 @@ TEST(PeerValidationLoad, no_warning_at_the_limit_or_for_trusted_traffic)
     ASSERT_EQ(static_cast<double>(atLimit) / 10.0, kValidationLoadPeerLimitPerSecond)
         << "the limit must be a whole number of validations per second for this fixture";
     std::vector<PeerValidationReading> const quiet{
-        {.peerId = 1, .trusted = 0, .untrusted = 0}, {.peerId = 2, .trusted = 0, .untrusted = 0}};
+        {.peerId = 1, .trusted = 0, .untrusted = 0},
+        {.peerId = 2, .trusted = 0, .untrusted = 0},
+    };
     std::vector<PeerValidationReading> const busy{
         {.peerId = 1, .trusted = 0, .untrusted = atLimit},
-        {.peerId = 2, .trusted = kValidationLoadFloodCount, .untrusted = 0}};
+        {.peerId = 2, .trusted = kValidationLoadFloodCount, .untrusted = 0},
+    };
     ASSERT_FALSE(load.sample(quiet, kValidationLoadStart).warning.has_value());
 
     auto const sample = load.sample(busy, kValidationLoadStart + kValidationLoadPeriod);
@@ -361,12 +378,15 @@ TEST(PeerValidationLoad, warns_again_after_the_peer_drops_out)
     };
     std::vector<PeerValidationReading> const quiet{{.peerId = 5, .trusted = 0, .untrusted = 0}};
     std::vector<PeerValidationReading> const flooding{
-        {.peerId = 5, .trusted = 0, .untrusted = kValidationLoadFloodCount}};
+        {.peerId = 5, .trusted = 0, .untrusted = kValidationLoadFloodCount},
+    };
     std::vector<PeerValidationReading> const nobody;
     std::vector<PeerValidationReading> const backAgain{
-        {.peerId = 5, .trusted = 0, .untrusted = 2 * kValidationLoadFloodCount}};
+        {.peerId = 5, .trusted = 0, .untrusted = 2 * kValidationLoadFloodCount},
+    };
     std::vector<PeerValidationReading> const stillFlooding{
-        {.peerId = 5, .trusted = 0, .untrusted = 3 * kValidationLoadFloodCount}};
+        {.peerId = 5, .trusted = 0, .untrusted = 3 * kValidationLoadFloodCount},
+    };
     ASSERT_LT(4 * kValidationLoadPeriod, kValidationLoadLogInterval)
         << "the second warning must fall inside the throttle interval";
     ASSERT_FALSE(load.sample(quiet, at(0)).warning.has_value());
@@ -545,7 +565,8 @@ TEST(PeerValidationLoadGauge, exports_ten_points_with_rates)
     ValidationLoadFeed feed{
         .load = {},
         .readings = {{.peerId = 1}, {.peerId = 2}, {.peerId = 3}},
-        .now = kValidationLoadStart};
+        .now = kValidationLoadStart,
+    };
     auto const gauge = createValidationLoadGauge(*meter);
     gauge->AddCallback(observeValidationLoadFeed, &feed);
 
@@ -561,7 +582,8 @@ TEST(PeerValidationLoadGauge, exports_ten_points_with_rates)
         {{{"metric", "top2_rate"}, {"trust", "untrusted"}}, 0.0},
         {{{"metric", "top3_rate"}, {"trust", "untrusted"}}, 0.0},
         {{{"metric", "top_share"}, {"trust", "untrusted"}}, 0.0},
-        {{{"metric", "peers_over_limit"}, {"trust", "untrusted"}}, 0.0}};
+        {{{"metric", "peers_over_limit"}, {"trust", "untrusted"}}, 0.0},
+    };
     EXPECT_EQ(first.streams, 1u);
     EXPECT_EQ(first.values, zeros);
 
@@ -570,7 +592,8 @@ TEST(PeerValidationLoadGauge, exports_ten_points_with_rates)
     feed.readings = {
         {.peerId = 1, .trusted = 30, .untrusted = 1000},
         {.peerId = 2, .trusted = 70, .untrusted = 10},
-        {.peerId = 3, .trusted = kValidationLoadFloodCount, .untrusted = 0}};
+        {.peerId = 3, .trusted = kValidationLoadFloodCount, .untrusted = 0},
+    };
     feed.now = kValidationLoadStart + kValidationLoadPeriod;
 
     auto const second = collectValidationLoadPoints(*reader);
@@ -586,7 +609,8 @@ TEST(PeerValidationLoadGauge, exports_ten_points_with_rates)
         {{{"metric", "top2_rate"}, {"trust", "untrusted"}}, 1.0},
         {{{"metric", "top3_rate"}, {"trust", "untrusted"}}, 0.0},
         {{{"metric", "top_share"}, {"trust", "untrusted"}}, 100.0 / 101.0},
-        {{{"metric", "peers_over_limit"}, {"trust", "untrusted"}}, 0.0}};
+        {{{"metric", "peers_over_limit"}, {"trust", "untrusted"}}, 0.0},
+    };
     EXPECT_EQ(second.streams, 1u);
     EXPECT_EQ(second.values, rates);
 }

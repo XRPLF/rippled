@@ -72,11 +72,11 @@ import logging
 import os
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import aiohttp
-
 from prom_queries import build_query_plan, run_query_plan
 
 logger = logging.getLogger("capture_timings")
@@ -90,7 +90,7 @@ async def capture(
     window: str,
     profile: str,
     min_capture_ratio: float,
-) -> dict:
+) -> dict[str, Any]:
     """Build and execute the query plan, return the full report dict.
 
     ``min_capture_ratio`` is recorded in the report rather than only applied to
@@ -105,7 +105,7 @@ async def capture(
     metrics = dict(sorted(metrics.items()))
     return {
         "schema_version": SCHEMA_VERSION,
-        "captured_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "captured_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "window": window,
         "git_sha": _detect_git_sha(),
         "profile": profile,
@@ -114,7 +114,7 @@ async def capture(
     }
 
 
-def _capture_status(metrics: dict, min_ratio: float) -> dict:
+def _capture_status(metrics: dict[str, Any], min_ratio: float) -> dict[str, Any]:
     """Summarise how much of the declared surface this capture actually got.
 
     ``declared`` is every key the surface asked for; ``captured`` is how many

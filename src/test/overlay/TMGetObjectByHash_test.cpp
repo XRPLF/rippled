@@ -279,7 +279,7 @@ class TMGetObjectByHash_test : public beast::unit_test::Suite
         beast::ip::Endpoint const remote(boost::asio::ip::make_address("172.1.1.2"), 51235);
 
         PublicKey const key(std::get<0>(randomKeyPair(KeyType::Ed25519)));
-        auto consumer = overlay.resourceManager().newInboundEndpoint(remote);
+        auto const consumer = overlay.resourceManager().newInboundEndpoint(remote);
         auto [slot, _] = overlay.peerFinder().newInboundSlot(local, remote);
 
         auto peer = std::make_shared<PeerTest>(
@@ -366,7 +366,7 @@ class TMGetObjectByHash_test : public beast::unit_test::Suite
         Env env(*this);
         PeerTest::resetId();
 
-        auto peer = createPeer(env);
+        auto const peer = createPeer(env);
 
         auto const request = createRequest(numObjects, env);
         peer->runProcessGetObjectByHash(request);
@@ -435,7 +435,7 @@ class TMGetObjectByHash_test : public beast::unit_test::Suite
 
         Env env(*this);
         PeerTest::resetId();
-        auto peer = createPeer(env);
+        auto const peer = createPeer(env);
 
         // Successful-setup assertion: a fresh peer starts at the trivial
         // fee, so the post-condition below can only come from this call.
@@ -477,7 +477,7 @@ class TMGetObjectByHash_test : public beast::unit_test::Suite
 
         Env env(*this);
         PeerTest::resetId();
-        auto peer = createPeer(env);
+        auto const peer = createPeer(env);
 
         int const atLimit = static_cast<int>(tuning::kHardMaxReplyNodes);
         peer->onMessage(createUnstoredRequest(atLimit));
@@ -532,13 +532,13 @@ class TMGetObjectByHash_test : public beast::unit_test::Suite
 
         Env env(*this);
         PeerTest::resetId();
-        auto peer = createPeer(env);
+        auto const peer = createPeer(env);
 
         BEAST_EXPECT(peer->peekFeeCharge().cost() == resource::kFeeTrivialPeer.cost());
 
         // Small in-bounds object count, so this can only be the ledgerhash
         // gate: the oversize gate is checked afterwards and cannot fire.
-        auto request = createUnstoredRequest(1);
+        auto const request = createUnstoredRequest(1);
         request->set_ledgerhash(std::string(hashSize, 'x'));
         peer->onMessage(request);
 
@@ -564,9 +564,9 @@ class TMGetObjectByHash_test : public beast::unit_test::Suite
 
         Env env(*this);
         PeerTest::resetId();
-        auto peer = createPeer(env);
+        auto const peer = createPeer(env);
 
-        auto request = createUnstoredRequest(1);
+        auto const request = createUnstoredRequest(1);
         uint256 const ledgerHash(xrpl::sha512Half(0));
         BEAST_EXPECT(ledgerHash.size() == uint256::size());
         request->set_ledgerhash(ledgerHash.data(), ledgerHash.size());
@@ -739,10 +739,10 @@ class TMGetObjectByHash_test : public beast::unit_test::Suite
 
         Env env(*this);
         PeerTest::resetId();
-        auto peer = createPeer(env);
+        auto const peer = createPeer(env);
 
         std::set<uint256> storedHashes;
-        auto request = buildInterleavedRequest(env, numStored, numUnstored, storedHashes);
+        auto const request = buildInterleavedRequest(env, numStored, numUnstored, storedHashes);
 
         int const requested = numStored + numUnstored;
         peer->runProcessGetObjectByHash(request);
@@ -802,9 +802,9 @@ class TMGetObjectByHash_test : public beast::unit_test::Suite
 
         Env env(*this);
         PeerTest::resetId();
-        auto peer = createPeer(env);
+        auto const peer = createPeer(env);
 
-        auto request = buildMixedRequest(env, numStored, numUnstored, numMalformed);
+        auto const request = buildMixedRequest(env, numStored, numUnstored, numMalformed);
 
         // Setup assertion: nothing has been recorded yet, so the counts below
         // can only come from this call.
@@ -840,7 +840,7 @@ class TMGetObjectByHash_test : public beast::unit_test::Suite
 
         Env env(*this);
         PeerTest::resetId();
-        auto peer = createPeer(env);
+        auto const peer = createPeer(env);
 
         BEAST_EXPECT(!peer->getLastCounts().has_value());
 
@@ -934,73 +934,93 @@ class TMGetObjectByHash_test : public beast::unit_test::Suite
         return {
             // Wholly free: at or below the free allowance nothing is
             // billable, so only the small size band applies -- which is 0.
-            {.requested = k.free,
-             .found = k.free,
-             .derived = k.bandSmall,
-             .literal = 0,
-             .why = "at the free allowance"},
-            {.requested = 0,
-             .found = 0,
-             .derived = k.bandSmall,
-             .literal = 0,
-             .why = "empty request"},
-            {.requested = 1,
-             .found = 1,
-             .derived = k.bandSmall,
-             .literal = 0,
-             .why = "one object, one hit"},
+            {
+                .requested = k.free,
+                .found = k.free,
+                .derived = k.bandSmall,
+                .literal = 0,
+                .why = "at the free allowance",
+            },
+            {
+                .requested = 0,
+                .found = 0,
+                .derived = k.bandSmall,
+                .literal = 0,
+                .why = "empty request",
+            },
+            {
+                .requested = 1,
+                .found = 1,
+                .derived = k.bandSmall,
+                .literal = 0,
+                .why = "one object, one hit",
+            },
 
             // All hits, one object past the allowance: one billable hit.
-            {.requested = k.free + 1,
-             .found = k.free + 1,
-             .derived = k.hit + k.bandSmall,
-             .literal = 1,
-             .why = "one billable hit"},
+            {
+                .requested = k.free + 1,
+                .found = k.free + 1,
+                .derived = k.hit + k.bandSmall,
+                .literal = 1,
+                .why = "one billable hit",
+            },
 
             // All misses, one past the allowance: misses are billed first,
             // so the single billable object is priced as a miss, not a hit.
-            {.requested = k.free + 1,
-             .found = 0,
-             .derived = k.miss + k.bandSmall,
-             .literal = 8,
-             .why = "one billable miss"},
+            {
+                .requested = k.free + 1,
+                .found = 0,
+                .derived = k.miss + k.bandSmall,
+                .literal = 8,
+                .why = "one billable miss",
+            },
 
             // Mixed at the small-band edge: 64 requested, 32 found.
             // Billable is 64-16 = 48; misses are 32 and all billable,
             // leaving 16 billable hits.
-            {.requested = k.smallMax,
-             .found = 32,
-             .derived = (16 * k.hit) + (32 * k.miss) + k.bandSmall,
-             .literal = 272,
-             .why = "small-band edge, mixed"},
+            {
+                .requested = k.smallMax,
+                .found = 32,
+                .derived = (16 * k.hit) + (32 * k.miss) + k.bandSmall,
+                .literal = 272,
+                .why = "small-band edge, mixed",
+            },
 
             // One past the small band moves to the medium surcharge.
-            {.requested = k.smallMax + 1,
-             .found = k.smallMax + 1,
-             .derived = ((k.smallMax + 1 - k.free) * k.hit) + k.bandMedium,
-             .literal = 149,
-             .why = "first medium-band size"},
+            {
+                .requested = k.smallMax + 1,
+                .found = k.smallMax + 1,
+                .derived = ((k.smallMax + 1 - k.free) * k.hit) + k.bandMedium,
+                .literal = 149,
+                .why = "first medium-band size",
+            },
 
             // The medium band's last size, then one past it, which moves to
             // the large surcharge.
-            {.requested = k.mediumMax,
-             .found = k.mediumMax,
-             .derived = ((k.mediumMax - k.free) * k.hit) + k.bandMedium,
-             .literal = 1108,
-             .why = "last medium-band size"},
-            {.requested = k.mediumMax + 1,
-             .found = k.mediumMax + 1,
-             .derived = ((k.mediumMax + 1 - k.free) * k.hit) + k.bandLarge,
-             .literal = 2009,
-             .why = "first large-band size"},
+            {
+                .requested = k.mediumMax,
+                .found = k.mediumMax,
+                .derived = ((k.mediumMax - k.free) * k.hit) + k.bandMedium,
+                .literal = 1108,
+                .why = "last medium-band size",
+            },
+            {
+                .requested = k.mediumMax + 1,
+                .found = k.mediumMax + 1,
+                .derived = ((k.mediumMax + 1 - k.free) * k.hit) + k.bandLarge,
+                .literal = 2009,
+                .why = "first large-band size",
+            },
 
             // Clamp: found > requested cannot make the miss count negative,
             // so the fee is the same as the all-hit case (1).
-            {.requested = k.free + 1,
-             .found = k.free + 10,
-             .derived = k.hit + k.bandSmall,
-             .literal = 1,
-             .why = "found exceeds requested"},
+            {
+                .requested = k.free + 1,
+                .found = k.free + 10,
+                .derived = k.hit + k.bandSmall,
+                .literal = 1,
+                .why = "found exceeds requested",
+            },
         };
     }
 
@@ -1073,7 +1093,7 @@ class TMGetObjectByHash_test : public beast::unit_test::Suite
 
         Env env(*this);
         PeerTest::resetId();
-        auto peer = createPeer(env);
+        auto const peer = createPeer(env);
 
         int const requested = static_cast<int>(tuning::kHardMaxReplyNodes) + 1;
         int const capped = static_cast<int>(tuning::kHardMaxReplyNodes);

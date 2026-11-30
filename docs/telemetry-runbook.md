@@ -159,7 +159,7 @@ curl -s http://localhost:5015 -d '{"method":"server_info"}' |
 | `tls_client_cert`          | (empty)                           | Client cert (PEM) for mTLS; empty = one-way. See note                                                 |
 | `tls_client_key`           | (empty)                           | Private key (PEM) for `tls_client_cert`. See note                                                     |
 
-> **mTLS (mutual TLS) note**: `tls_client_cert` and `tls_client_key` are optional — leaving both empty gives one-way (server-only) TLS. **If either one is set**, `enabled=1` requires both of them, `use_tls=1`, **and** a `traces_endpoint` starting with `https://` — the exporter decides encryption from the URL scheme, so the certificate is only ever presented on an `https://` endpoint. The default `traces_endpoint` is plain HTTP, so mTLS means setting that key too. Breaking any of these makes the node exit at startup; see the Troubleshooting entry for `xrpld: startup failed: [telemetry] ...`. When `enabled=0` they are read but never validated.
+> **mTLS (mutual TLS) note**: `tls_client_cert` and `tls_client_key` are optional — leaving both empty gives one-way (server-only) TLS. **If either one is set**, `enabled=1` requires both of them, `use_tls=1`, **and** a `traces_endpoint` starting with `https://` — the exporter decides encryption from the URL scheme, so the certificate is only ever presented on an `https://` endpoint. The default `traces_endpoint` is plain HTTP, so mTLS means setting that key too. Breaking any of these makes the node exit at startup; see the Troubleshooting entry for `Application:FTL [telemetry] ...`. When `enabled=0` they are read but never validated.
 
 > **`consensus_trace_strategy` note**: only `deterministic` and `random` are accepted, and anything else makes the node exit at startup. Use `deterministic`: it seeds the round's trace ID from the previous ledger hash, so every validator of a round reports into one trace. `random` is experimental and not used — each node would invent its own trace ID, so a single round would arrive as one separate trace per node, joinable only by hand through `consensus_ledger_id`.
 
@@ -3570,13 +3570,15 @@ not a sign the cache is working.
 - Check firewall rules for ports 4317/4318
 - If using TLS, verify certificate path with `tls_ca_cert`
 
-### Node exits at startup with `xrpld: startup failed: [telemetry] ...`
+### Node exits at startup with `Application:FTL [telemetry] ...`
 
-- Symptom: the process exits immediately with status 1 — a clean exit, not a
-  crash — after printing that line on stderr. Any exception thrown while the
-  `Application` object is built or set up prints the same
-  `xrpld: startup failed:` prefix, so confirm the text after it begins with
-  `[telemetry]` before using this entry
+- Symptom: the process exits immediately with a non-zero status (255 on POSIX)
+  — a clean exit, not a crash — after it logs one fatal line on stderr, of the
+  form `<time> Application:FTL [telemetry] ...`. The `[telemetry]` section is
+  read before the `Application` object is built, so this line does not carry
+  the `xrpld: startup failed:` prefix that other startup errors print. Every
+  `[telemetry]` error is logged the same way, so confirm the text after `FTL`
+  begins with `[telemetry]` before using this entry
 - Cause: either the `[telemetry]` mTLS keys (`tls_client_cert` and
   `tls_client_key`) contradict each other, or one of the TLS certificate paths
   cannot be read. Only these three checks are gated on `enabled=1`; the rest of

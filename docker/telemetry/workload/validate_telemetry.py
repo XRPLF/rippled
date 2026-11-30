@@ -40,10 +40,10 @@ import logging
 import re
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import aiohttp
 
@@ -310,6 +310,43 @@ def _log_query_window() -> dict[str, str]:
     }
 
 
+# Query parameters as the checks send them: a mapping, or a list of pairs when
+# a key repeats (Prometheus series lookups send one match[] per selector).
+QueryParams = Mapping[str, str | int] | Sequence[tuple[str, str]]
+
+
+class HttpResponse(Protocol):
+    """The part of an aiohttp response the checks read.
+
+    A Protocol rather than aiohttp.ClientResponse, so the tests can answer with
+    a stub that has only these members.
+    """
+
+    status: int
+
+    async def json(self) -> Any: ...
+
+    async def text(self) -> str: ...
+
+
+class HttpSession(Protocol):
+    """The part of aiohttp.ClientSession the checks call: GET with query params.
+
+    aiohttp.ClientSession satisfies it as is. The tests pass a stub Tempo or
+    Prometheus that answers from a fixed corpus.
+    """
+
+    def get(
+        self, url: str, *, params: QueryParams | None = None
+    ) -> contextlib.AbstractAsyncContextManager[HttpResponse]: ...
+
+
+class ResultSink(Protocol):
+    """Where a check records its results. ValidationReport is the real one."""
+
+    def add(self, result: CheckResult) -> None: ...
+
+
 class TempoQueryError(RuntimeError):
     """Tempo answered a query with a failure, as distinct from "nothing found".
 
@@ -322,13 +359,45 @@ class TempoQueryError(RuntimeError):
     """
 
 
+class PrometheusQueryError(RuntimeError):
+    """Prometheus rejected a query. A bad query never becomes good, so this is
+    raised instead of retried, and the caller reports it as the check's own
+    failure."""
+
+
+# What one check's backend round trip can fail with: a network or HTTP error,
+# a timeout, a body that is not the JSON shape the check reads, or a backend
+# that answered with an error. Each handler turns these into a failed check so
+# the run goes on. A TypeError or AttributeError is a bug in this script, not a
+# backend failure, so it is not listed and crashes the run with a traceback.
+QUERY_ERRORS = (
+    aiohttp.ClientError,
+    TimeoutError,
+    OSError,
+    ValueError,
+    LookupError,
+    TempoQueryError,
+    PrometheusQueryError,
+)
+
+
+def _load_expected_metrics() -> dict[str, Any]:
+    """Read the metric contract, expected_metrics.json.
+
+    A small local file read once per phase, so a plain blocking read is fine.
+    """
+    with open(EXPECTED_METRICS_FILE) as f:
+        expected: dict[str, Any] = json.load(f)
+    return expected
+
+
 def _short_body(text: str, limit: int = 300) -> str:
     """Collapse a response body to one bounded line, for a log or a message."""
     return " ".join(text.split())[:limit] or "(empty body)"
 
 
 async def _tempo_search(
-    session: aiohttp.ClientSession,
+    session: HttpSession,
     tempo_url: str,
     query: str,
     limit: int = 20,
@@ -360,11 +429,12 @@ async def _tempo_search(
                 f"{_short_body(await resp.text())}"
             )
         data = await resp.json()
-        return data.get("traces", [])
+        traces: list[dict[str, Any]] = data.get("traces", [])
+        return traces
 
 
 async def _tempo_get_trace(
-    session: aiohttp.ClientSession,
+    session: HttpSession,
     tempo_url: str,
     trace_id: str,
 ) -> list[dict[str, Any]]:
@@ -545,9 +615,9 @@ def _load_expected_spans() -> dict[str, Any]:
 
 
 async def validate_spans(
-    session: aiohttp.ClientSession,
+    session: HttpSession,
     tempo_url: str,
-    report: ValidationReport,
+    report: ResultSink,
 ) -> None:
     """Validate that all expected spans appear in Tempo.
 
@@ -586,7 +656,7 @@ async def validate_spans(
                     ),
                 )
             )
-    except Exception as exc:
+    except QUERY_ERRORS as exc:
         report.add(
             CheckResult(
                 name="span.service_registration",
@@ -617,7 +687,7 @@ async def validate_spans(
             tag_values = ops_data.get("tagValues", [])
             emitted_span_names = [tv.get("value", "") for tv in tag_values]
             _log_name_list("Tempo span names", emitted_span_names)
-    except Exception as exc:
+    except QUERY_ERRORS as exc:
         logger.warning("Failed to fetch Tempo operations: %s", exc)
 
     # Concrete probe names for wildcard span entries. Exact-match TraceQL can't
@@ -697,7 +767,7 @@ async def validate_spans(
                 await _check_attributes_on_first_trace(
                     session, tempo_url, traces, span_def, report
                 )
-        except Exception as exc:
+        except QUERY_ERRORS as exc:
             report.add(
                 CheckResult(
                     name=check_name,
@@ -743,11 +813,11 @@ async def validate_spans(
 
 
 async def _check_attributes_on_first_trace(
-    session: aiohttp.ClientSession,
+    session: HttpSession,
     tempo_url: str,
     traces: list[dict[str, Any]],
     span_def: dict[str, Any],
-    report: ValidationReport,
+    report: ResultSink,
 ) -> None:
     """Fetch the first trace and check the span's required attributes.
 
@@ -791,7 +861,7 @@ async def _check_attributes_on_first_trace(
             return
         spans = await _tempo_get_trace(session, tempo_url, trace_id)
         await _validate_span_attributes_otlp(spans, span_def, report)
-    except Exception as exc:
+    except QUERY_ERRORS as exc:
         report.add(
             CheckResult(
                 name=f"span.attrs.{span_name}",
@@ -805,7 +875,7 @@ async def _check_attributes_on_first_trace(
 async def _validate_span_attributes_otlp(
     spans: list[dict[str, Any]],
     span_def: dict[str, Any],
-    report: ValidationReport,
+    report: ResultSink,
 ) -> None:
     """Check that the contract's own span carries its required attributes.
 
@@ -985,7 +1055,7 @@ def _hierarchy_message(
 
 
 async def _best_ancestry_verdict(
-    session: aiohttp.ClientSession,
+    session: HttpSession,
     tempo_url: str,
     traces: list[dict[str, Any]],
     parent_name: str,
@@ -1027,10 +1097,10 @@ async def _best_ancestry_verdict(
 
 
 async def _validate_parent_child(
-    session: aiohttp.ClientSession,
+    session: HttpSession,
     tempo_url: str,
     relationship: dict[str, Any],
-    report: ValidationReport,
+    report: ResultSink,
 ) -> None:
     """Validate a parent-child span relationship in Tempo traces.
 
@@ -1084,7 +1154,7 @@ async def _validate_parent_child(
                 message=_hierarchy_message(parent_name, child_name, verdict, detail),
             )
         )
-    except Exception as exc:
+    except QUERY_ERRORS as exc:
         report.add(
             CheckResult(
                 name=f"span.hierarchy.{parent_name}->{child_name}",
@@ -1143,10 +1213,10 @@ def _observed_parent_label(
 
 
 async def _validate_span_parents_for(
-    session: aiohttp.ClientSession,
+    session: HttpSession,
     tempo_url: str,
     span_def: dict[str, Any],
-    report: ValidationReport,
+    report: ResultSink,
 ) -> None:
     """Check that every emitted instance of one span has an allowed parent.
 
@@ -1252,9 +1322,9 @@ async def _validate_span_parents_for(
 
 
 async def validate_span_parents(
-    session: aiohttp.ClientSession,
+    session: HttpSession,
     tempo_url: str,
-    report: ValidationReport,
+    report: ResultSink,
 ) -> None:
     """Run the parent gate over every span in the inventory.
 
@@ -1277,9 +1347,9 @@ _ROUND_REQUIRED_CHILDREN = (
 
 
 async def validate_consensus_round_shape(
-    session: aiohttp.ClientSession,
+    session: HttpSession,
     tempo_url: str,
-    report: ValidationReport,
+    report: ResultSink,
 ) -> None:
     """Check a consensus round's child set, their order, and mode_change.
 
@@ -1448,7 +1518,7 @@ async def validate_consensus_round_shape(
 
 
 async def _log_prometheus_metric_names(
-    session: aiohttp.ClientSession, prometheus_url: str
+    session: HttpSession, prometheus_url: str
 ) -> list[str]:
     """Log every metric family name Prometheus knows, and return the list.
 
@@ -1488,7 +1558,7 @@ async def _log_prometheus_metric_names(
             all_metrics = sorted(label_data.get("data", []))
             _log_name_list("Prometheus metric families", all_metrics)
             return all_metrics
-    except Exception as exc:
+    except QUERY_ERRORS as exc:
         logger.warning("Failed to fetch Prometheus metric names: %s", exc)
         return []
 
@@ -1658,9 +1728,9 @@ def _metric_check_targets(
 
 
 async def validate_metrics(
-    session: aiohttp.ClientSession,
+    session: HttpSession,
     prometheus_url: str,
-    report: ValidationReport,
+    report: ResultSink,
 ) -> None:
     """Validate that expected metrics appear in Prometheus.
 
@@ -1679,8 +1749,7 @@ async def validate_metrics(
 
     emitted_metric_names = await _log_prometheus_metric_names(session, prometheus_url)
 
-    with open(EXPECTED_METRICS_FILE) as f:
-        expected = json.load(f)
+    expected = _load_expected_metrics()
 
     # Flatten the contract, then poll every target concurrently against ONE
     # shared deadline. Polling them serially made each metric own its own
@@ -1774,7 +1843,7 @@ def _selector_with_label(metric_selector: str, label: str) -> str:
 
 
 async def _poll_series_count(
-    session: aiohttp.ClientSession,
+    session: HttpSession,
     prometheus_url: str,
     selectors: list[str],
     deadline: float,
@@ -1809,12 +1878,12 @@ async def _poll_series_count(
     """
     params: list[tuple[str, str]] = [("match[]", s) for s in selectors]
     while True:
-        async with sem:
-            async with session.get(
-                f"{prometheus_url}/api/v1/series", params=params
-            ) as resp:
-                data = await resp.json()
-                series_count = len(data.get("data", []))
+        async with (
+            sem,
+            session.get(f"{prometheus_url}/api/v1/series", params=params) as resp,
+        ):
+            data = await resp.json()
+            series_count = len(data.get("data", []))
         if series_count > 0 or time.monotonic() >= deadline:
             return series_count
         # Never sleep past the shared deadline.
@@ -1822,7 +1891,7 @@ async def _poll_series_count(
 
 
 async def _check_prometheus_metric(
-    session: aiohttp.ClientSession,
+    session: HttpSession,
     prometheus_url: str,
     metric_name: str,
     category: str,
@@ -1858,7 +1927,7 @@ async def _check_prometheus_metric(
             ),
             details={"series_count": series_count},
         )
-    except Exception as exc:
+    except QUERY_ERRORS as exc:
         return CheckResult(
             name=f"metric.{category}.{metric_name}",
             category="metric",
@@ -1868,7 +1937,7 @@ async def _check_prometheus_metric(
 
 
 async def _check_metric_label(
-    session: aiohttp.ClientSession,
+    session: HttpSession,
     prometheus_url: str,
     category: str,
     label: str,
@@ -1937,7 +2006,7 @@ async def _check_metric_label(
             ),
             details={"series_count": series_count, "selectors": selectors},
         )
-    except Exception as exc:
+    except QUERY_ERRORS as exc:
         return CheckResult(
             name=check_name,
             category="metric",
@@ -1952,7 +2021,7 @@ async def _check_metric_label(
 
 
 async def _loki_json(
-    session: aiohttp.ClientSession,
+    session: HttpSession,
     loki_url: str,
     path: str,
     params: dict[str, str] | None = None,
@@ -1987,15 +2056,14 @@ async def _loki_json(
                     body[:500] or "(empty body)",
                 )
                 return None
-            return await resp.json()
+            body_json: dict[str, Any] = await resp.json()
+            return body_json
     except Exception as exc:  # noqa: BLE001 - diagnostic must never raise
         logger.warning("Loki diagnostic: GET %s failed: %s", path, exc)
         return None
 
 
-async def _loki_count(
-    session: aiohttp.ClientSession, loki_url: str, query: str
-) -> int | None:
+async def _loki_count(session: HttpSession, loki_url: str, query: str) -> int | None:
     """Sum an instant LogQL count over every stream it returns.
 
     Returns None rather than 0 when Loki could not be queried. "Loki holds
@@ -2022,7 +2090,7 @@ async def _loki_count(
         return None
 
 
-async def _log_loki_diagnostics(session: aiohttp.ClientSession, loki_url: str) -> None:
+async def _log_loki_diagnostics(session: HttpSession, loki_url: str) -> None:
     """Log what Loki holds for the stream the correlation checks select.
 
     Same role as _log_prometheus_metric_names on the metric side, and the same
@@ -2090,7 +2158,7 @@ async def _log_loki_diagnostics(session: aiohttp.ClientSession, loki_url: str) -
 
 
 async def _poll_tempo_for_logged_ids(
-    session: aiohttp.ClientSession,
+    session: HttpSession,
     tempo_url: str,
     unique_ids: list[str],
 ) -> tuple[str | None, int, int, str | None]:
@@ -2155,10 +2223,10 @@ async def _poll_tempo_for_logged_ids(
 
 
 async def validate_log_trace_correlation(
-    session: aiohttp.ClientSession,
+    session: HttpSession,
     loki_url: str,
     tempo_url: str,
-    report: ValidationReport,
+    report: ResultSink,
 ) -> None:
     """Validate that Loki logs contain trace_id/span_id for correlation.
 
@@ -2180,7 +2248,7 @@ async def validate_log_trace_correlation(
 
     # Check 1: Any logs with trace_id exist.
     try:
-        params = {
+        params: dict[str, str | int] = {
             "query": LOG_CORRELATION_QUERY,
             "limit": 5,
             "direction": "backward",
@@ -2205,7 +2273,7 @@ async def validate_log_trace_correlation(
                     details={"log_count": total_entries},
                 )
             )
-    except Exception as exc:
+    except QUERY_ERRORS as exc:
         report.add(
             CheckResult(
                 name="log.trace_id_present",
@@ -2224,7 +2292,7 @@ async def validate_log_trace_correlation(
     # Starting from a logged trace_id tests the invariant that matters: an id
     # written to a log must resolve to a trace that was actually exported.
     try:
-        loki_params = {
+        loki_params: dict[str, str | int] = {
             "query": LOG_CORRELATION_QUERY,
             "limit": 5,
             "direction": "backward",
@@ -2299,7 +2367,7 @@ async def validate_log_trace_correlation(
                     },
                 )
             )
-    except Exception as exc:
+    except QUERY_ERRORS as exc:
         report.add(
             CheckResult(
                 name="log.trace_id_cross_reference",
@@ -2342,9 +2410,9 @@ def _leaf_panel_count(dashboard: dict[str, Any]) -> int:
 
 
 async def validate_dashboards(
-    session: aiohttp.ClientSession,
+    session: HttpSession,
     grafana_url: str,
-    report: ValidationReport,
+    report: ResultSink,
 ) -> None:
     """Validate that all Grafana dashboards are accessible and return data.
 
@@ -2358,8 +2426,7 @@ async def validate_dashboards(
     """
     logger.info("--- Dashboard Validation (Grafana) ---")
 
-    with open(EXPECTED_METRICS_FILE) as f:
-        expected = json.load(f)
+    expected = _load_expected_metrics()
 
     dashboard_uids = expected.get("grafana_dashboards", {}).get("uids", [])
 
@@ -2392,7 +2459,7 @@ async def validate_dashboards(
                             message=f"{uid}: HTTP {resp.status}",
                         )
                     )
-        except Exception as exc:
+        except QUERY_ERRORS as exc:
             report.add(
                 CheckResult(
                     name=f"dashboard.{uid}",
@@ -2409,9 +2476,9 @@ async def validate_dashboards(
 
 
 async def validate_span_durations(
-    session: aiohttp.ClientSession,
+    session: HttpSession,
     tempo_url: str,
-    report: ValidationReport,
+    report: ResultSink,
 ) -> None:
     """Validate that span durations are within reasonable bounds.
 
@@ -2483,7 +2550,7 @@ async def validate_span_durations(
                 },
             )
         )
-    except Exception as exc:
+    except QUERY_ERRORS as exc:
         report.add(
             CheckResult(
                 name="span.duration_bounds",
@@ -2556,9 +2623,9 @@ PARITY_VALUE_SANITY: list[dict[str, Any]] = [
 
 
 async def validate_parity_span_attrs(
-    session: aiohttp.ClientSession,
+    session: HttpSession,
     tempo_url: str,
-    report: ValidationReport,
+    report: ResultSink,
 ) -> None:
     """Validate span attributes required by external dashboard panels.
 
@@ -2622,7 +2689,7 @@ async def validate_parity_span_attrs(
                     ),
                 )
             )
-        except Exception as exc:
+        except QUERY_ERRORS as exc:
             report.add(
                 CheckResult(
                     name=check_name,
@@ -2686,7 +2753,7 @@ def _bounds_description(lo: float, hi: float | None, exclusive_lo: bool) -> str:
 
 
 async def _poll_instant_query(
-    session: aiohttp.ClientSession,
+    session: HttpSession,
     prometheus_url: str,
     query: str,
     deadline: float,
@@ -2719,20 +2786,22 @@ async def _poll_instant_query(
         first.
     """
     while True:
-        async with sem if sem is not None else contextlib.nullcontext():
-            async with session.get(
+        async with (
+            sem if sem is not None else contextlib.nullcontext(),
+            session.get(
                 f"{prometheus_url}/api/v1/query", params={"query": query}
-            ) as resp:
-                data = await resp.json()
+            ) as resp,
+        ):
+            data = await resp.json()
         # An error is not "not yet": a bad query never becomes good, so
         # retrying it only burns the whole deadline. Raise instead, and let
         # the caller report it against the check's own name.
         if data.get("status") != "success":
-            raise RuntimeError(
+            raise PrometheusQueryError(
                 "Prometheus rejected the query: "
                 f"{data.get('error') or data.get('status')}"
             )
-        results = data.get("data", {}).get("result", [])
+        results: list[dict[str, Any]] = data.get("data", {}).get("result", [])
         remaining = deadline - time.monotonic()
         if done(results) or remaining <= 0:
             return results
@@ -2807,7 +2876,7 @@ def _bounds_check_result(
 
 
 async def _check_parity_value(
-    session: aiohttp.ClientSession,
+    session: HttpSession,
     prometheus_url: str,
     entry: dict[str, Any],
 ) -> CheckResult:
@@ -2836,7 +2905,7 @@ async def _check_parity_value(
         return _bounds_check_result(
             check_name, "parity", name, results, lo, hi, exclusive_lo
         )
-    except Exception as exc:
+    except QUERY_ERRORS as exc:
         return CheckResult(
             name=check_name,
             category="parity",
@@ -2846,9 +2915,9 @@ async def _check_parity_value(
 
 
 async def validate_parity_value_sanity(
-    session: aiohttp.ClientSession,
+    session: HttpSession,
     prometheus_url: str,
-    report: ValidationReport,
+    report: ResultSink,
 ) -> None:
     """Validate that external-parity metric values fall within sane bounds.
 
@@ -3034,7 +3103,7 @@ def _min_value_result(
 
 
 async def _check_min_value(
-    session: aiohttp.ClientSession,
+    session: HttpSession,
     prometheus_url: str,
     target: tuple[str, Any, list[str]],
     deadline: float,
@@ -3080,15 +3149,15 @@ async def _check_min_value(
             sem=sem,
             done=lambda r: _min_value_result(check_name, entry, query, r).passed,
         )
-    except Exception as exc:
+    except QUERY_ERRORS as exc:
         return failed(f"{query}: min_values check failed ({exc})")
     return _min_value_result(check_name, entry, query, results)
 
 
 async def validate_metric_minimums(
-    session: aiohttp.ClientSession,
+    session: HttpSession,
     prometheus_url: str,
-    report: ValidationReport,
+    report: ResultSink,
 ) -> None:
     """Check every "min_values" entry in expected_metrics.json.
 
@@ -3102,8 +3171,7 @@ async def validate_metric_minimums(
     """
     logger.info("--- Metric Minimum Values (Prometheus) ---")
 
-    with open(EXPECTED_METRICS_FILE) as f:
-        expected = json.load(f)
+    expected = _load_expected_metrics()
 
     deadline = time.monotonic() + METRIC_POLL_TIMEOUT_SEC
     sem = asyncio.Semaphore(METRIC_POLL_CONCURRENCY)
@@ -3251,7 +3319,7 @@ def main() -> None:
     )
 
     # Print summary.
-    print("")
+    print()
     print("=" * 60)
     print("  TELEMETRY VALIDATION REPORT")
     print("=" * 60)
@@ -3259,7 +3327,7 @@ def main() -> None:
     print(f"  Passed:       {report.passed}")
     print(f"  Failed:       {report.failed}")
     print("=" * 60)
-    print("")
+    print()
 
     # Print failures.
     if report.failed > 0:
@@ -3267,7 +3335,7 @@ def main() -> None:
         for check in report.checks:
             if not check.passed:
                 print(f"  [{check.category}] {check.name}: {check.message}")
-        print("")
+        print()
 
     # Write report file.
     report_dict = report.to_dict()
