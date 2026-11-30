@@ -56,7 +56,8 @@ TEST(TraceContextPropagator, round_trip)
         0x0d,
         0x0e,
         0x0f,
-        0x10};
+        0x10,
+    };
     std::uint8_t spanIdBuf[8] = {0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x11, 0x22};
 
     trace::TraceId const traceId(
@@ -65,7 +66,7 @@ TEST(TraceContextPropagator, round_trip)
     trace::TraceFlags const flags(trace::TraceFlags::kIsSampled);
     trace::SpanContext const spanCtx(traceId, spanId, flags, true);
 
-    auto ctx = opentelemetry::context::Context{}.SetValue(
+    auto const ctx = opentelemetry::context::Context{}.SetValue(
         trace::kSpanKey,
         opentelemetry::nostd::shared_ptr<trace::Span>(new trace::DefaultSpan(spanCtx)));
 
@@ -80,8 +81,8 @@ TEST(TraceContextPropagator, round_trip)
     EXPECT_EQ(std::memcmp(proto.trace_id().data(), traceIdBuf, 16), 0);
     EXPECT_EQ(std::memcmp(proto.span_id().data(), spanIdBuf, 8), 0);
 
-    auto extractedCtx = xrpl::telemetry::extractFromProtobuf(proto);
-    auto extractedSpan = trace::GetSpan(extractedCtx);
+    auto const extractedCtx = xrpl::telemetry::extractFromProtobuf(proto);
+    auto const extractedSpan = trace::GetSpan(extractedCtx);
     ASSERT_NE(extractedSpan, nullptr);
 
     auto const& extracted = extractedSpan->GetContext();
@@ -95,8 +96,8 @@ TEST(TraceContextPropagator, round_trip)
 TEST(TraceContextPropagator, extract_empty_protobuf)
 {
     protocol::TraceContext const proto;
-    auto ctx = xrpl::telemetry::extractFromProtobuf(proto);
-    auto span = trace::GetSpan(ctx);
+    auto const ctx = xrpl::telemetry::extractFromProtobuf(proto);
+    auto const span = trace::GetSpan(ctx);
     ASSERT_NE(span, nullptr);
     EXPECT_FALSE(span->GetContext().IsValid());
 }
@@ -107,8 +108,8 @@ TEST(TraceContextPropagator, extract_wrong_size_trace_id)
     proto.set_trace_id(std::string(8, '\x01'));
     proto.set_span_id(std::string(8, '\xaa'));
 
-    auto ctx = xrpl::telemetry::extractFromProtobuf(proto);
-    auto span = trace::GetSpan(ctx);
+    auto const ctx = xrpl::telemetry::extractFromProtobuf(proto);
+    auto const span = trace::GetSpan(ctx);
     ASSERT_NE(span, nullptr);
     EXPECT_FALSE(span->GetContext().IsValid());
 }
@@ -119,8 +120,8 @@ TEST(TraceContextPropagator, extract_wrong_size_span_id)
     proto.set_trace_id(std::string(16, '\x01'));
     proto.set_span_id(std::string(4, '\xaa'));
 
-    auto ctx = xrpl::telemetry::extractFromProtobuf(proto);
-    auto span = trace::GetSpan(ctx);
+    auto const ctx = xrpl::telemetry::extractFromProtobuf(proto);
+    auto const span = trace::GetSpan(ctx);
     ASSERT_NE(span, nullptr);
     EXPECT_FALSE(span->GetContext().IsValid());
 }
@@ -152,7 +153,7 @@ TEST(TraceContextPropagator, extract_flags_above_max)
 
 TEST(TraceContextPropagator, inject_invalid_span)
 {
-    auto ctx = opentelemetry::context::Context{};
+    auto const ctx = opentelemetry::context::Context{};
     protocol::TraceContext proto;
     xrpl::telemetry::injectToProtobuf(ctx, proto);
 
@@ -173,7 +174,7 @@ TEST(TraceContextPropagator, flags_preservation)
         flags,
         true);
 
-    auto ctx = opentelemetry::context::Context{}.SetValue(
+    auto const ctx = opentelemetry::context::Context{}.SetValue(
         trace::kSpanKey,
         opentelemetry::nostd::shared_ptr<trace::Span>(new trace::DefaultSpan(spanCtx)));
 
@@ -181,8 +182,8 @@ TEST(TraceContextPropagator, flags_preservation)
     xrpl::telemetry::injectToProtobuf(ctx, proto);
     EXPECT_EQ(proto.trace_flags(), 0u);
 
-    auto extracted = xrpl::telemetry::extractFromProtobuf(proto);
-    auto span = trace::GetSpan(extracted);
+    auto const extracted = xrpl::telemetry::extractFromProtobuf(proto);
+    auto const span = trace::GetSpan(extracted);
     ASSERT_NE(span, nullptr);
     EXPECT_FALSE(span->GetContext().trace_flags().IsSampled());
 }
