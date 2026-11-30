@@ -394,9 +394,14 @@ DirectIPaymentStep::maxFlow(ReadView const& sb, IOUAmount const&) const
 {
     auto const flow = maxPaymentFlow(sb);
 
-    // check() runs once per strand and admits a redeeming step to an unauthorized
-    // dst_; when that balance reaches zero this step would issue to the line.
-    // A pseudo-account is implicitly authorized, as in requireAuth.
+    // check() runs once, when the strand is built. It lets a step into an
+    // unauthorized line through when src_ holds dst_'s IOU, because sending that
+    // IOU back to dst_ needs no authorization. While the payment flows, that
+    // balance can run out, and the step would then start issuing src_'s own IOU
+    // to dst_. That would create the unauthorized holding check() refuses, so
+    // the step offers no liquidity in that direction and goes dry instead.
+    // Pseudo-accounts, such as an AMM account, are skipped, as in requireAuth:
+    // their trust lines never carry the issuer's auth flag.
     if (issues(flow.second) && sb.rules().enabled(fixCleanup3_6_0) &&
         !isTesSuccess(requireAuth(sb, Issue{currency_, src_}, dst_, AuthType::StrongAuth)) &&
         !isPseudoAccount(sb, dst_))
@@ -444,16 +449,22 @@ DirectIPaymentStep::check(StrandContext const& ctx, SLE::ConstRef sleSrc) const
         auto const authField = (src_ > dst_) ? lsfHighAuth : lsfLowAuth;
         bool const blockUnauthorizedReceive = ctx.view.rules().enabled(fixCleanup3_6_0);
 
-        // A pseudo-account is implicitly authorized, matching maxFlow and requireAuth.
+        // With fixCleanup3_6_0 a pseudo-account is treated as authorized, the same
+        // as in maxFlow and requireAuth.
         if (sleSrc->isFlag(lsfRequireAuth) && !sleLine->isFlag(authField) &&
             !(blockUnauthorizedReceive && isPseudoAccount(ctx.view, dst_)))
         {
-            // Returning dst_ its own IOU needs no authorization.
+            // When src_ holds dst_'s IOU, this step sends that IOU back to dst_.
+            // That only reduces what dst_ owes, so it needs no authorization.
             int const balanceSign = (*sleLine)[sfBalance].signum();
             bool const srcHoldsDstIou = src_ < dst_ ? balanceSign > 0 : balanceSign < 0;
 
-            // Only an empty unauthorized line used to be refused, so a funded one could
-            // keep growing (XRPLF/rippled issue #5450).
+            // Before fixCleanup3_6_0 only an empty line was refused. A line that
+            // already had a balance could keep receiving, so an unauthorized
+            // holder's balance could grow. Now every step that would credit src_'s
+            // IOU to an unauthorized line is refused. The error is the final
+            // tecNO_AUTH, so the payment reports the real reason instead of the
+            // tecPATH_DRY that a retriable terNO_AUTH turns into.
             if (blockUnauthorizedReceive && !srcHoldsDstIou)
             {
                 JLOG(j_.debug()) << "DirectStepI: unauthorized line may not receive."
@@ -461,7 +472,9 @@ DirectIPaymentStep::check(StrandContext const& ctx, SLE::ConstRef sleSrc) const
                 return tecNO_AUTH;
             }
 
-            // Reached with a zero balance only pre-amendment.
+            // The original check, still in force before fixCleanup3_6_0. With the
+            // amendment, an empty line is already refused above, so this branch is
+            // only reached pre-amendment.
             if (balanceSign == 0)
             {
                 JLOG(j_.debug()) << "DirectStepI: can't receive IOUs from issuer without auth."
