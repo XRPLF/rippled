@@ -202,7 +202,7 @@ ServerHandler::setup(Setup const& setup, beast::Journal journal)
     // fix auto ports
     for (auto& port : setup_.ports)
     {
-        if (auto it = endpoints_.find(port.name); it != endpoints_.end())
+        if (auto const it = endpoints_.find(port.name); it != endpoints_.end())
         {
             auto const endpointPort = it->second.port();
             if (port.port == 0u)
@@ -212,7 +212,7 @@ ServerHandler::setup(Setup const& setup, beast::Journal journal)
                 (port.protocol.contains("http") || port.protocol.contains("https")))
                 setup_.client.port = endpointPort;
 
-            if ((setup_.overlay.port() == 0u) && (port.protocol.contains("peer")))
+            if ((setup_.overlay.port() == 0u) && port.protocol.contains("peer"))
                 setup_.overlay.port(endpointPort);
         }
     }
@@ -237,7 +237,7 @@ ServerHandler::onAccept(Session& session, boost::asio::ip::tcp::endpoint endpoin
 {
     auto const& port = session.port();
 
-    auto const c = [this, &port]() {
+    auto const c = [this, &port] {
         std::scoped_lock const lock(mutex_);
         return ++count_[port];
     }();
@@ -261,7 +261,8 @@ ServerHandler::onHandoff(
     using namespace boost::beast;
     auto const& p{session.port().protocol};
     bool const isWs{
-        p.contains("ws") || p.contains("ws2") || p.contains("wss") || p.contains("wss2")};
+        p.contains("ws") || p.contains("ws2") || p.contains("wss") || p.contains("wss2"),
+    };
 
     if (websocket::is_upgrade(request))
     {
@@ -455,7 +456,7 @@ void
 logDuration(json::Value const& request, T const& duration, beast::Journal& journal)
 {
     using namespace std::chrono_literals;
-    auto const level = [&]() {
+    auto const level = [&] {
         if (duration >= 10s)
             return journal.error();
         if (duration >= 1s)
@@ -493,7 +494,7 @@ ServerHandler::processSession(
         span.setAttribute(rpc_span::attr::command, resolveWsCommandSpanName(jv, app_.config()));
     }
 
-    auto is = std::static_pointer_cast<WSInfoSub>(session->appDefined);
+    auto const is = std::static_pointer_cast<WSInfoSub>(session->appDefined);
     if (is->getConsumer().disconnect(journal_))
     {
         session->close({boost::beast::websocket::policy_error, "threshold exceeded"});
@@ -509,7 +510,7 @@ ServerHandler::processSession(
     resource::Charge loadType = resource::kFeeReferenceRpc;
     try
     {
-        auto apiVersion = rpc::getAPIVersionNumber(jv, app_.config().betaRpcApi);
+        auto const apiVersion = rpc::getAPIVersionNumber(jv, app_.config().betaRpcApi);
         if (apiVersion == rpc::kApiInvalidVersion ||
             (!jv.isMember(jss::command) && !jv.isMember(jss::method)) ||
             (jv.isMember(jss::command) && !jv[jss::command].isString()) ||
@@ -537,11 +538,11 @@ ServerHandler::processSession(
             return jr;
         }
 
-        auto required = rpc::roleRequired(
+        auto const required = rpc::roleRequired(
             apiVersion,
             app_.config().betaRpcApi,
             jv.isMember(jss::command) ? jv[jss::command].asString() : jv[jss::method].asString());
-        auto role = requestRole(
+        auto const role = requestRole(
             required,
             session->port(),
             jv,
@@ -555,22 +556,25 @@ ServerHandler::processSession(
         else
         {
             rpc::JsonContext context{
-                {.j = app_.getJournal("RPCHandler"),
-                 .app = app_,
-                 .loadType = loadType,
-                 .netOps = app_.getOPs(),
-                 .ledgerMaster = app_.getLedgerMaster(),
-                 .consumer = is->getConsumer(),
-                 .role = role,
-                 .coro = coro,
-                 .infoSub = is,
-                 .apiVersion = apiVersion},
+                {
+                    .j = app_.getJournal("RPCHandler"),
+                    .app = app_,
+                    .loadType = loadType,
+                    .netOps = app_.getOPs(),
+                    .ledgerMaster = app_.getLedgerMaster(),
+                    .consumer = is->getConsumer(),
+                    .role = role,
+                    .coro = coro,
+                    .infoSub = is,
+                    .apiVersion = apiVersion,
+                },
                 jv,
-                {.user = is->user(), .forwardedFor = is->forwardedFor()}};
+                {.user = is->user(), .forwardedFor = is->forwardedFor()},
+            };
 
-            auto start = std::chrono::system_clock::now();
+            auto const start = std::chrono::system_clock::now();
             rpc::doCommand(context, jr[jss::result]);
-            auto end = std::chrono::system_clock::now();
+            auto const end = std::chrono::system_clock::now();
             logDuration(jv, end - start, journal_);
         }
     }
@@ -716,7 +720,7 @@ ServerHandler::processRequest(
     // Internal, not Server: the inbound boundary is rpc.http_request above.
     auto span = ScopedSpanGuard(
         TraceCategory::Rpc, rpc_span::prefix::rpc, rpc_span::op::process, SpanRole::Internal);
-    auto rpcJ = app_.getJournal("RPC");
+    auto const rpcJ = app_.getJournal("RPC");
 
     // Tracks whether any failure occurred. Set on every error path (early
     // returns, the catch block, and per-request error replies) and used at the
@@ -962,7 +966,7 @@ ServerHandler::processRequest(
             params = jsonRPC;
         }
 
-        std::string ripplerpc = "1.0";
+        std::string ripplerpc{rpc::kRippleRpcVersion1};
         if (params.isMember(jss::ripplerpc))
         {
             if (!params[jss::ripplerpc].isString())
@@ -1001,21 +1005,24 @@ ServerHandler::processRequest(
         resource::Charge loadType = resource::kFeeReferenceRpc;
 
         rpc::JsonContext context{
-            {.j = journal_,
-             .app = app_,
-             .loadType = loadType,
-             .netOps = networkOPs_,
-             .ledgerMaster = app_.getLedgerMaster(),
-             .consumer = usage,
-             .role = role,
-             .coro = coro,
-             .infoSub = InfoSub::pointer(),
-             .apiVersion = apiVersion},
+            {
+                .j = journal_,
+                .app = app_,
+                .loadType = loadType,
+                .netOps = networkOPs_,
+                .ledgerMaster = app_.getLedgerMaster(),
+                .consumer = usage,
+                .role = role,
+                .coro = coro,
+                .infoSub = InfoSub::pointer(),
+                .apiVersion = apiVersion,
+            },
             params,
-            {.user = user, .forwardedFor = forwardedFor}};
+            {.user = user, .forwardedFor = forwardedFor},
+        };
         json::Value result;
 
-        auto start = std::chrono::system_clock::now();
+        auto const start = std::chrono::system_clock::now();
 
         try
         {
@@ -1034,7 +1041,7 @@ ServerHandler::processRequest(
             // LCOV_EXCL_STOP
         }
 
-        auto end = std::chrono::system_clock::now();
+        auto const end = std::chrono::system_clock::now();
 
         logDuration(params, end - start, journal_);
 
@@ -1043,7 +1050,7 @@ ServerHandler::processRequest(
             result[jss::warning] = jss::load;
 
         json::Value r(json::ValueType::Object);
-        if (ripplerpc >= "2.0")
+        if (ripplerpc >= rpc::kRippleRpcVersion2)
         {
             if (result.isMember(jss::error))
             {
@@ -1123,11 +1130,11 @@ ServerHandler::processRequest(
     }
 
     // If we're returning an error_code, use that to determine the HTTP status.
-    int const httpStatus = [&reply]() {
+    int const httpStatus = [&reply] {
         // This feature is enabled with ripplerpc version 3.0 and above.
         // Before ripplerpc version 3.0 always return 200.
         if (reply.isMember(jss::ripplerpc) && reply[jss::ripplerpc].isString() &&
-            reply[jss::ripplerpc].asString() >= "3.0")
+            reply[jss::ripplerpc].asString() >= rpc::kRippleRpcVersion3)
         {
             // If there's an error_code, use that to determine the HTTP Status.
             if (reply.isMember(jss::error) && reply[jss::error].isMember(jss::error_code) &&
@@ -1151,7 +1158,7 @@ ServerHandler::processRequest(
 
     response += '\n';
 
-    if (auto stream = journal_.debug())
+    if (auto const stream = journal_.debug())
     {
         static int const kMaxSize = 10000;
         if (response.size() <= kMaxSize)
