@@ -12,7 +12,6 @@
 #include <xrpl/beast/net/IPEndpoint.h>
 #include <xrpl/beast/unit_test/suite_info.h>
 #include <xrpl/beast/utility/Journal.h>
-#include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/config/Constants.h>
 #include <xrpl/core/StartUpType.h>
 #include <xrpl/git/Git.h>
@@ -271,7 +270,7 @@ runUnitTests(
     bool ipv6,
     std::size_t numJobs,
     int argc,
-    char** argv)
+    char* const* argv)
 {
     using namespace beast::unit_test;
     using namespace xrpl::test;
@@ -352,7 +351,7 @@ runUnitTests(
 //------------------------------------------------------------------------------
 
 int
-run(int argc, char** argv)
+run(int argc, char* const* argv)
 {
     using namespace std;
 
@@ -573,11 +572,19 @@ run(int argc, char** argv)
 
     auto config = std::make_unique<Config>();
 
-    auto configFile = vm.contains("conf") ? vm["conf"].as<std::string>() : std::string();
+    auto const configFile = vm.contains("conf") ? vm["conf"].as<std::string>() : std::string();
 
-    // config file, quiet flag.
-    config->setup(
-        configFile, vm.contains("quiet"), vm.contains("silent"), vm.contains("standalone"));
+    // Reading the config file throws for a value the server rejects.
+    try
+    {
+        config->setup(
+            configFile, vm.contains("quiet"), vm.contains("silent"), vm.contains("standalone"));
+    }
+    catch (std::exception const& e)
+    {
+        std::cerr << "xrpld: startup failed: " << e.what() << std::endl;
+        return 1;
+    }
 
     if (vm.contains("vacuum"))
     {
@@ -589,7 +596,7 @@ run(int argc, char** argv)
 
         try
         {
-            auto setup = setupDatabaseCon(*config);
+            auto const setup = setupDatabaseCon(*config);
             if (!doVacuumDB(setup, config->journal()))
                 return -1;
         }
@@ -606,7 +613,7 @@ run(int argc, char** argv)
     {
         try
         {
-            auto const r = [&vm]() -> std::vector<std::uint32_t> {
+            auto const r = [&vm] -> std::vector<std::uint32_t> {
                 std::vector<std::string> strVec;
                 boost::split(
                     strVec,
@@ -662,7 +669,7 @@ run(int argc, char** argv)
             if (vm.contains("trap_tx_hash"))
             {
                 UInt256 tmp = {};
-                auto hash = vm["trap_tx_hash"].as<std::string>();
+                auto const hash = vm["trap_tx_hash"].as<std::string>();
                 if (tmp.parseHex(hash))
                 {
                     config->trapTxHash = tmp;
@@ -805,39 +812,22 @@ run(int argc, char** argv)
         if (vm.contains("debug"))
             setDebugLogSink(logs->makeSink("Debug", beast::Severity::Trace));
 
-        // Application construction runs member initializers that validate
-        // config (for example the [telemetry] section) and can throw. A throw
-        // from a member-initializer list cannot be recovered inside the
-        // constructor, so catch it here. Left uncaught it reaches
-        // std::terminate, whose default handler prints a C++ terminate dump
-        // and raises SIGABRT, leaving a core file where the system allows one;
-        // the catch replaces that with two operator-readable lines on stderr
-        // and a non-zero exit status.
-        //
-        // Only the construction is covered. The [telemetry] section is parsed
-        // near the top of the member list, before the job queue and node store
-        // are built, so unwinding that throw destroys very little. setup() is
-        // left outside deliberately: it starts subsystems whose shutdown order
-        // is delicate, and only the normal stop sequence gets that order right.
+        // Building the application and setting it up both throw for a
+        // config section they reject, and for a store they cannot open.
         std::unique_ptr<Application> app;
         try
         {
             app =
                 makeApplication(std::move(config), std::move(logs), std::make_unique<TimeKeeper>());
+
+            if (!app->setup(vm))
+                return -1;
         }
         catch (std::exception const& e)
         {
-            std::cerr << "Unable to start " << systemName() << ": " << e.what() << std::endl;
-            std::cerr << "Fix the reported problem and start again." << std::endl;
-            return -1;
+            std::cerr << "xrpld: startup failed: " << e.what() << std::endl;
+            return 1;
         }
-
-        // Construction succeeded, so app holds an object: makeApplication never
-        // returns null and the catch above is the only other way out.
-        XRPL_ASSERT(app, "xrpl::run : non-null application");
-
-        if (!app->setup(vm))
-            return -1;
 
         // With our configuration parsed, ensure we have
         // enough file descriptors available:
@@ -863,7 +853,7 @@ run(int argc, char** argv)
 }  // namespace xrpl
 
 int
-main(int argc, char** argv)
+main(int argc, char** argv)  // NOLINT(misc-const-correctness) standard main signature
 {
 #if BOOST_OS_WINDOWS
     {
