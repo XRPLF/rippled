@@ -1489,7 +1489,7 @@ PeerImp::handleTransaction(
                     // Activate the tx.receive span so checkTransaction's log
                     // lines carry its trace_id. Non-owning: sp keeps the span
                     // open. This job body runs to completion on one worker.
-                    auto activation = telemetry::activateIfLive(sp);
+                    auto const activation = telemetry::activateIfLive(sp);
                     if (auto const peer = weak.lock())
                         peer->checkTransaction(flags, checkSignature, stx, batch);
                 });
@@ -2778,7 +2778,8 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
                     telemetry::consensus::span::attr::validationReceiveStatus,
                     queued ? std::string_view{telemetry::consensus::span::val::validationQueued}
                            : std::string_view{
-                                 telemetry::consensus::span::val::validationDroppedQueueStopping});
+                                 telemetry::consensus::span::val::validationDroppedQueueStopping,
+                             });
             }
         }
         else

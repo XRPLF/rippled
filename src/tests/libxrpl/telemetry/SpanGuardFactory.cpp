@@ -47,22 +47,22 @@ TEST(SpanGuardFactory, category_span_returns_null_when_telemetry_absent)
 
 TEST(SpanGuardFactory, child_span_null_when_no_parent)
 {
-    auto span = SpanGuard::span(TraceCategory::Rpc, "rpc", "parent");
-    auto child = span.childSpan("child.test");
+    auto const span = SpanGuard::span(TraceCategory::Rpc, "rpc", "parent");
+    auto const child = span.childSpan("child.test");
     EXPECT_FALSE(child);
 }
 
 TEST(SpanGuardFactory, linked_span_null_when_no_context)
 {
-    auto span = SpanGuard::span(TraceCategory::Rpc, "rpc", "source");
-    auto linked = span.linkedSpan("linked.test");
+    auto const span = SpanGuard::span(TraceCategory::Rpc, "rpc", "source");
+    auto const linked = span.linkedSpan("linked.test");
     EXPECT_FALSE(linked);
 }
 
 TEST(SpanGuardFactory, span_context_returns_invalid_on_null)
 {
-    auto span = SpanGuard::span(TraceCategory::Rpc, "rpc", "ctx");
-    auto ctx = span.spanContext();
+    auto const span = SpanGuard::span(TraceCategory::Rpc, "rpc", "ctx");
+    auto const ctx = span.spanContext();
     EXPECT_FALSE(ctx.isValid());
 }
 

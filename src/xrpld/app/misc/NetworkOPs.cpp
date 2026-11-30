@@ -1881,7 +1881,7 @@ NetworkOPsImp::apply(std::unique_lock<std::mutex>& batchLock)
             // Non-owning: the span is still owned/ended by e.span. Scoped to
             // one loop iteration, so each tx's span is ambient only for its
             // own processing. No yield in this loop.
-            auto txActivation = telemetry::activateIfLive(e.span);
+            auto const txActivation = telemetry::activateIfLive(e.span);
 
             if (e.span && *e.span)
             {
@@ -2038,8 +2038,9 @@ NetworkOPsImp::apply(std::unique_lock<std::mutex>& batchLock)
                     tx.set_deferred(e.result == terQUEUED);
                     // Inject the tx.process span's trace context so the
                     // receiving node can link its tx.receive span as a child.
-                    if (e.span && *e.span)
-                        telemetry::injectSpanContext(*e.span, tx);
+                    auto const& processSpan = e.span;
+                    if (processSpan && *processSpan)
+                        telemetry::injectSpanContext(*processSpan, tx);
                     // FIXME: This should be when we received it
                     registry_.get().getOverlay().relay(sttx, tx, *toSkip);
                     e.transaction->setBroadcast();

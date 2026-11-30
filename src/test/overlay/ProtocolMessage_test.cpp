@@ -180,7 +180,7 @@ class ProtocolMessage_test : public beast::unit_test::Suite
     sequenceBytes(std::size_t size)
     {
         auto bytes = std::string(size, '\0');
-        std::ranges::generate(bytes, [next = '\0']() mutable { return ++next; });
+        std::ranges::generate(bytes, [next = '\0'] mutable { return ++next; });
         return bytes;
     }
 
