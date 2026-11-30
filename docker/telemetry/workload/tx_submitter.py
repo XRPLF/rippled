@@ -33,11 +33,48 @@ import random
 import sys
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
 import websockets
+import websockets.exceptions
 
 logger = logging.getLogger("tx_submitter")
+
+
+class WsConnection(Protocol):
+    """The part of websockets.ClientConnection the RPC helpers use.
+
+    A Protocol rather than the concrete class, so the tests can drive the real
+    helpers through a stub that speaks the same two calls.
+    """
+
+    async def send(self, message: str, /) -> None: ...
+
+    async def recv(self) -> str | bytes: ...
+
+
+class RpcReplyError(TypeError):
+    """A reply decoded to JSON that is not an object, so it carries no result.
+
+    A TypeError subclass, so a caller that already catches TypeError still
+    does. Named so the handlers below can list it without also catching the
+    TypeError of a bug in this script.
+    """
+
+
+# What one RPC round trip can fail with: the connection drops or is refused,
+# no reply arrives in time, or the reply is not the JSON object it should be.
+# A submission that hits one is counted as failed and the run goes on. Any
+# other exception is a bug in this script and crashes the run with a traceback.
+RPC_ERRORS = (
+    OSError,
+    TimeoutError,
+    ValueError,
+    LookupError,
+    websockets.exceptions.WebSocketException,
+    RpcReplyError,
+)
+
 
 # Failure kinds already reported at WARNING, so a repeated failure is not
 # logged again at that level.
@@ -259,7 +296,7 @@ class TxStats:
 
 
 async def ws_request(
-    ws: websockets.ClientConnection,
+    ws: WsConnection,
     command: str,
     params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -281,7 +318,7 @@ async def ws_request(
     Raises:
         TimeoutError: If no reply carrying this request's ``id`` arrived within
                       RECV_TIMEOUT_S.
-        TypeError:    If a reply decodes to something other than a JSON object.
+        RpcReplyError: If a reply decodes to something other than a JSON object.
     """
     request_id = next(_request_ids)
     request: dict[str, Any] = {"command": command}
@@ -316,7 +353,7 @@ async def ws_request(
         # AttributeError that follows names neither the command nor what
         # arrived. Reject it here so the message carries both.
         if not isinstance(resp, dict):
-            raise TypeError(
+            raise RpcReplyError(
                 f"{command} (id {request_id}) got a JSON "
                 f"{type(resp).__name__} reply, expected an object"
             )
@@ -341,10 +378,11 @@ async def ws_request(
             resp.get("error", "unknown"),
             resp.get("error_message", ""),
         )
-    return resp.get("result", resp)
+    result: dict[str, Any] = resp.get("result", resp)
+    return result
 
 
-async def create_account(ws: websockets.ClientConnection, name: str) -> Account:
+async def create_account(ws: WsConnection, name: str) -> Account:
     """Create a new account via wallet_propose RPC.
 
     Args:
@@ -367,7 +405,7 @@ async def create_account(ws: websockets.ClientConnection, name: str) -> Account:
 
 
 async def fund_account(
-    ws: websockets.ClientConnection,
+    ws: WsConnection,
     dest: Account,
     genesis_seq: int,
     fee_drops: int,
@@ -423,7 +461,7 @@ async def fund_account(
     return success, genesis_seq
 
 
-async def get_account_sequence(ws: websockets.ClientConnection, account: str) -> int:
+async def get_account_sequence(ws: WsConnection, account: str) -> int:
     """Get the current sequence number for an account.
 
     Args:
@@ -442,10 +480,11 @@ async def get_account_sequence(ws: websockets.ClientConnection, account: str) ->
             json.dumps(resp, indent=None)[:500],
         )
         return 0
-    return resp["account_data"].get("Sequence", 0)
+    sequence: int = resp["account_data"].get("Sequence", 0)
+    return sequence
 
 
-async def get_open_ledger_fee(ws: websockets.ClientConnection) -> int:
+async def get_open_ledger_fee(ws: WsConnection) -> int:
     """Read the current open-ledger fee in drops.
 
     Returns FUNDING_FEE_FALLBACK_DROPS when the fee RPC reports no usable
@@ -461,7 +500,7 @@ async def get_open_ledger_fee(ws: websockets.ClientConnection) -> int:
     resp = await ws_request(ws, "fee")
     raw = resp.get("drops", {}).get("open_ledger_fee")
     try:
-        fee = int(raw)  # type: ignore[arg-type]
+        fee = int(raw)
     except (TypeError, ValueError):
         logger.warning(
             "fee RPC reported no usable open_ledger_fee (%r); using %d drops",
@@ -473,7 +512,7 @@ async def get_open_ledger_fee(ws: websockets.ClientConnection) -> int:
 
 
 async def wait_for_funding(
-    ws: websockets.ClientConnection,
+    ws: WsConnection,
     accounts: list[Account],
     timeout_sec: float = FUNDING_CONFIRM_TIMEOUT_SEC,
     poll_sec: float = FUNDING_POLL_INTERVAL_SEC,
@@ -808,7 +847,7 @@ TX_BUILDERS: dict[str, Any] = {
 
 
 async def setup_accounts(
-    ws: websockets.ClientConnection,
+    ws: WsConnection,
 ) -> list[Account]:
     """Create and fund test accounts from genesis.
 
@@ -879,7 +918,7 @@ async def setup_accounts(
 
 
 async def submit_transaction(
-    ws: websockets.ClientConnection,
+    ws: WsConnection,
     tx_type: str,
     accounts: list[Account],
     stats: TxStats,
@@ -931,21 +970,21 @@ async def submit_transaction(
             # failure at WARNING instead would bury the run in thousands of
             # identical lines.
             _log_first_failure(
-                "result:%s" % engine_result,
+                f"result:{engine_result}",
                 "%s result: %s (%s)",
                 tx_type,
                 engine_result,
                 resp.get("engine_result_message", ""),
             )
-    except Exception as exc:
+    except RPC_ERRORS as exc:
         stats.record(tx_type, False)
         # Same reasoning, keyed on the exception type: a connection that is
         # refused for the whole run says it once rather than per transaction.
-        _log_first_failure("exc:%s" % type(exc).__name__, "%s error: %s", tx_type, exc)
+        _log_first_failure(f"exc:{type(exc).__name__}", "%s error: %s", tx_type, exc)
 
 
 async def _track_sequence(
-    ws: websockets.ClientConnection,
+    ws: WsConnection,
     sender: Account,
     engine_result: str | None,
 ) -> None:
@@ -979,7 +1018,7 @@ async def _track_sequence(
     sender.stalled = 0
     try:
         seq = await get_account_sequence(ws, sender.account)
-    except Exception as exc:
+    except RPC_ERRORS as exc:
         logger.warning("Sequence re-fetch for %s failed: %s", sender.name, exc)
         return
     if seq > 0 and seq != sender.sequence:
@@ -994,7 +1033,7 @@ async def _track_sequence(
 
 
 async def _refresh_sequences(
-    ws: websockets.ClientConnection,
+    ws: WsConnection,
     accounts: list[Account],
 ) -> None:
     """Re-sync account sequences from the validated ledger.
@@ -1019,14 +1058,13 @@ async def _refresh_sequences(
     for acct in accounts:
         try:
             seq = await get_account_sequence(ws, acct.account)
-            if seq > acct.sequence:
-                acct.sequence = seq
-        except Exception:
+            acct.sequence = max(acct.sequence, seq)
+        except RPC_ERRORS:
             pass
 
 
 async def _submission_loop(
-    ws: websockets.ClientConnection,
+    ws: WsConnection,
     accounts: list[Account],
     weights: dict[str, int],
     duration: float,

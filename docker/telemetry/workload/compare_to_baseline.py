@@ -49,7 +49,7 @@ import argparse
 import json
 import logging
 import sys
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -87,19 +87,20 @@ class MetricDelta:
     note: str
 
 
-def load_json(path: Path) -> dict:
+def load_json(path: Path) -> dict[str, Any]:
     with open(path) as f:
-        return json.load(f)
+        data: dict[str, Any] = json.load(f)
+    return data
 
 
-def is_placeholder(baseline: dict) -> bool:
+def is_placeholder(baseline: dict[str, Any]) -> bool:
     """A baseline is a placeholder if explicitly marked OR metrics are empty."""
     if baseline.get("placeholder") is True:
         return True
     return not baseline.get("metrics")
 
 
-def capture_is_complete(timings: dict) -> bool:
+def capture_is_complete(timings: dict[str, Any]) -> bool:
     """True only if the timings file states that its capture was complete.
 
     The flag is written by ``capture_timings.py``, which computes it against
@@ -116,7 +117,7 @@ def capture_is_complete(timings: dict) -> bool:
     return capture.get("complete") is True
 
 
-def print_incomplete_capture(timings: dict) -> None:
+def print_incomplete_capture(timings: dict[str, Any]) -> None:
     """Explain why no paste-me block was printed, naming the shortfall.
 
     Deliberately writes to stderr only. The paste-me path's stdout is the
@@ -151,7 +152,7 @@ def print_incomplete_capture(timings: dict) -> None:
     print(banner, file=sys.stderr)
 
 
-def print_paste_me(timings: dict) -> None:
+def print_paste_me(timings: dict[str, Any]) -> None:
     """Print captured timings in the exact baseline-timings.json format.
 
     The output between the two banner lines is the file contents to paste,
@@ -181,7 +182,7 @@ def print_paste_me(timings: dict) -> None:
 
 def resolve_thresholds(
     key: str,
-    thresholds: dict,
+    thresholds: dict[str, Any],
 ) -> tuple[float | None, float | None]:
     """Return ``(pct_threshold, abs_threshold)`` for a metric key.
 
@@ -226,7 +227,7 @@ def _skip_delta(
     baseline: float | None,
     current: float | None,
     unit: str,
-    thresholds: dict,
+    thresholds: dict[str, Any],
     note: str,
 ) -> MetricDelta:
     """Build a MetricDelta for cases where comparison is not possible."""
@@ -269,9 +270,9 @@ def _delta_note(regressed: bool, delta: float, pct_change: float | None) -> str:
 # the gate unreachable and let a 0 -> 500 ms jump pass as "within bounds".
 def compute_delta(
     key: str,
-    baseline_entry: dict | None,
-    current_entry: dict | None,
-    thresholds: dict,
+    baseline_entry: dict[str, Any] | None,
+    current_entry: dict[str, Any] | None,
+    thresholds: dict[str, Any],
 ) -> MetricDelta:
     """Compute a MetricDelta for one metric key.
 
@@ -416,8 +417,8 @@ def _print_table(rows: list[MetricDelta]) -> None:
 def write_report(
     deltas: list[MetricDelta],
     report_path: Path,
-    baseline: dict,
-    timings: dict,
+    baseline: dict[str, Any],
+    timings: dict[str, Any],
 ) -> None:
     """Write regression-report.json — machine-readable artifact for CI."""
     regressions = [d for d in deltas if d.regressed]

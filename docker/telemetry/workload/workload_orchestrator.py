@@ -137,7 +137,7 @@ def load_profile(profile_name: str) -> dict[str, Any]:
         logger.error("Profile '%s' not found. Available: %s", profile_name, available)
         sys.exit(2)
 
-    profile = profiles[profile_name]
+    profile: dict[str, Any] = profiles[profile_name]
 
     # Validate profile schema — fail fast on bad config.
     phases = profile.get("phases", [])
@@ -173,16 +173,19 @@ def load_profile(profile_name: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-async def _accumulate(stream: asyncio.StreamReader, chunks: list[bytes]) -> None:
+async def _accumulate(stream: asyncio.StreamReader | None, chunks: list[bytes]) -> None:
     """Read a subprocess pipe to EOF, appending as it goes.
 
     Appending to a caller-owned list, rather than returning at EOF, means
     everything read so far survives even if this task never reaches EOF.
 
     Args:
-        stream: Pipe to read.
+        stream: Pipe to read. None, which asyncio uses for a pipe that was
+                not requested, has nothing to read.
         chunks: List the caller reads once the process has exited.
     """
+    if stream is None:
+        return
     while True:
         chunk = await stream.read(PIPE_READ_CHUNK_BYTES)
         if not chunk:
@@ -391,7 +394,7 @@ def _launch_phase_tasks(
     endpoints: list[str],
     report_dir: Path,
     prefix: str,
-) -> list[tuple[str, Path, asyncio.Task]]:
+) -> list[tuple[str, Path, asyncio.Task[tuple[int, str, str]]]]:
     """Start the generators this phase configures.
 
     Each generator is given the phase duration plus SUBPROCESS_GRACE_SEC, so a
@@ -419,7 +422,7 @@ def _launch_phase_tasks(
     name = phase["name"]
     duration = phase["duration_sec"]
     timeout = duration + SUBPROCESS_GRACE_SEC
-    tasks: list[tuple[str, Path, asyncio.Task]] = []
+    tasks: list[tuple[str, Path, asyncio.Task[tuple[int, str, str]]]] = []
 
     rpc_cfg = phase.get("rpc")
     if rpc_cfg:

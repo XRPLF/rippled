@@ -25,10 +25,11 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-import capture_timings as ct  # noqa: E402
+import capture_timings as ct
 
 
 def _surface(*values: float | None) -> dict[str, dict[str, Any]]:
@@ -107,20 +108,19 @@ def _run_main(monkey_report: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     under test is what main() does with a report, not how the report is
     obtained.
     """
-    original_capture, original_argv = ct.capture, sys.argv
 
     async def fake_capture(**_kwargs: Any) -> dict[str, Any]:
         return monkey_report
 
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "timings.json"
-        ct.capture = fake_capture
-        sys.argv = ["capture_timings.py", "--output", str(out)]
-        try:
+        argv = ["capture_timings.py", "--output", str(out)]
+        with (
+            mock.patch.object(ct, "capture", fake_capture),
+            mock.patch.object(sys, "argv", argv),
+        ):
             code = ct.main()
             written = json.loads(out.read_text())
-        finally:
-            ct.capture, sys.argv = original_capture, original_argv
     return code, written
 
 
@@ -190,13 +190,13 @@ def test_capture_records_a_status_block_carrying_the_requested_ratio() -> None:
     The production change that makes this fail: dropping the capture block from
     the returned report, or hardcoding the ratio instead of using the argument.
     """
-    original = ct.run_query_plan
 
-    async def fake_run_query_plan(_session: Any, _url: str, _plan: Any) -> dict:
+    async def fake_run_query_plan(
+        _session: Any, _url: str, _plan: Any
+    ) -> dict[str, Any]:
         return {"kept": {"value": 1.0}, "missing": {"value": None}}
 
-    ct.run_query_plan = fake_run_query_plan
-    try:
+    with mock.patch.object(ct, "run_query_plan", fake_run_query_plan):
         report = asyncio.run(
             ct.capture(
                 prom_url="http://prometheus.invalid",
@@ -206,8 +206,6 @@ def test_capture_records_a_status_block_carrying_the_requested_ratio() -> None:
                 min_capture_ratio=0.75,
             )
         )
-    finally:
-        ct.run_query_plan = original
 
     assert "capture" in report, sorted(report)
     status = report["capture"]
