@@ -69,12 +69,12 @@ class RPCHandler_test : public beast::unit_test::Suite
         // JtClient, the priority the overload check counts from.
         std::promise<void> gate;
         std::shared_future<void> const open = gate.get_future().share();
-        ScopeExit const openGate{[&gate]() { gate.set_value(); }};
+        ScopeExit const openGate{[&gate] { gate.set_value(); }};
 
         int queued = 0;
         for (int i = 0; i < kOverloadJobs; ++i)
         {
-            if (app.getJobQueue().addJob(JtSweep, "overload", [open]() { open.wait(); }))
+            if (app.getJobQueue().addJob(JtSweep, "overload", [open] { open.wait(); }))
                 ++queued;
         }
         BEAST_EXPECT(queued == kOverloadJobs);
@@ -83,18 +83,21 @@ class RPCHandler_test : public beast::unit_test::Suite
         resource::Charge loadType = resource::kFeeReferenceRpc;
         resource::Consumer consumer;
         rpc::JsonContext context{
-            {.j = env.journal,
-             .app = app,
-             .loadType = loadType,
-             .netOps = app.getOPs(),
-             .ledgerMaster = app.getLedgerMaster(),
-             .consumer = consumer,
-             .role = Role::USER,
-             .coro = {},
-             .infoSub = {},
-             .apiVersion = rpc::kApiVersionIfUnspecified},
+            {
+                .j = env.journal,
+                .app = app,
+                .loadType = loadType,
+                .netOps = app.getOPs(),
+                .ledgerMaster = app.getLedgerMaster(),
+                .consumer = consumer,
+                .role = Role::USER,
+                .coro = {},
+                .infoSub = {},
+                .apiVersion = rpc::kApiVersionIfUnspecified,
+            },
             params,
-            {}};
+            {},
+        };
 
         json::Value result;
         ::rpc::Status status;
