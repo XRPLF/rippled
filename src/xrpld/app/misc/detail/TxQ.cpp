@@ -1511,7 +1511,7 @@ TxQ::apply(
     // current_ledger_seq below ties a root to its ledger.
     // A lambda picks the factory. ScopedSpanGuard cannot move, so each branch
     // returns a prvalue that initializes span in place.
-    auto span = [&]() -> ScopedSpanGuard {
+    auto span = [&] -> ScopedSpanGuard {
         if (parentCtx && parentCtx->isValid())
             return ScopedSpanGuard::childSpan(txq_span::enqueue, *parentCtx);
         return ScopedSpanGuard(
@@ -1521,7 +1521,7 @@ TxQ::apply(
     // that a later exit overwrites. Returns that set no outcome report rejected.
     std::string_view outcome = txq_span::val::rejected;
     ScopeExit const writeOutcome(
-        [&span, &outcome]() noexcept { span.setAttribute(txq_span::attr::txqStatus, outcome); });
+        [&span, &outcome] noexcept { span.setAttribute(txq_span::attr::txqStatus, outcome); });
     // Guarded on the span being recorded: this runs for every transaction and
     // again for each local transaction doAccept replays into the new open
     // ledger, and the two hash strings each allocate. The compiled-out guard's
@@ -1580,8 +1580,10 @@ TxQApplyImpl::applyImplPrelock()
         }
         // transToken() builds a string, so it runs only for a live span.
         if (span_)
+        {
             span_.setAttribute(
                 telemetry::txq_span::attr::terCode, transToken(directApplied->ter).c_str());
+        }
         return directApplied;
     }
 
