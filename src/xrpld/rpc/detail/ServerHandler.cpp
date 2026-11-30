@@ -739,9 +739,10 @@ ServerHandler::processRequest(
     // (the span would otherwise end UNSET, invisible to {status.code=error}).
     // The span's error description is the reply text, unless spanDescription
     // is given.
-    auto httpReplyError = [&](int status,
-                              std::string const& message,
-                              std::optional<std::string_view> spanDescription = std::nullopt) {
+    auto const httpReplyError = [&](int status,
+                                    std::string const& message,
+                                    std::optional<std::string_view> spanDescription =
+                                        std::nullopt) {
         spanHadError = true;
         span.setAttribute(rpc_span::attr::rpcStatus, rpc_span::val::error);
         span.setError(spanDescription.value_or(message));
@@ -787,7 +788,7 @@ ServerHandler::processRequest(
     // span status can only learn about these failures through spanHadError.
     // Every per-item error path must go through here, or an entirely failed
     // batch would end its span as successful.
-    auto appendItemError = [&](json::Value&& item) {
+    auto const appendItemError = [&](json::Value&& item) {
         spanHadError = true;
         reply.append(std::move(item));
     };
