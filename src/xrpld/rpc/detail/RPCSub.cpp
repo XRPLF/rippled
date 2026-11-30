@@ -30,6 +30,23 @@ namespace xrpl {
 class RPCSubImp : public RPCSub
 {
 public:
+    /**
+     * Parses the url and stores its host, port and path. Without a port in the
+     * url, the port is 443 for `https` and 80 for `http`. Throws
+     * std::runtime_error when the url does not parse or when its scheme is not
+     * `http` or `https`.
+     *
+     * @param source The subscription source.
+     * @param ioContext The I/O context for the HTTP calls.
+     * @param jobQueue The job queue that runs the sending job.
+     * @param strUrl The url that gets the messages.
+     * @param strUsername The user name for the HTTP calls.
+     * @param strPassword The password for the HTTP calls.
+     * @param registry The service registry. It gives the journal and the logs.
+     *
+     * @note The constructor stores the url in `url_`, but no function reads
+     *       that member.
+     */
     RPCSubImp(
         InfoSub::Source& source,
         boost::asio::io_context& ioContext,
@@ -109,6 +126,12 @@ public:
         }
     }
 
+    /**
+     * Sets the user name for the HTTP calls that start after this call. Takes
+     * the lock of the subscriber.
+     *
+     * @param strUsername The user name.
+     */
     void
     setUsername(std::string const& strUsername) override
     {
@@ -117,6 +140,12 @@ public:
         username_ = strUsername;
     }
 
+    /**
+     * Sets the password for the HTTP calls that start after this call. Takes
+     * the lock of the subscriber.
+     *
+     * @param strPassword The password.
+     */
     void
     setPassword(std::string const& strPassword) override
     {
@@ -128,6 +157,19 @@ public:
 private:
     // XXX Could probably create a bunch of send jobs in a single get of the
     // lock.
+    /**
+     * Starts an HTTP call to the url for each queued message, one at a time,
+     * until the queue is empty. Runs as a job. Adds the sequence number of each
+     * message as `seq` and posts the message as the parameters of an `event`
+     * call, outside the lock. Logs an exception of the call and continues with
+     * the next message.
+     *
+     * @note A message whose call throws is lost. The function removes each
+     *       message from the queue before the call and does not send it again.
+     *
+     * @note The function reads the user name and the password with no lock,
+     *       although setUsername and setPassword write them under the lock.
+     */
     void
     sendThread()
     {

@@ -64,8 +64,23 @@ public:
 
     virtual ~InfoSubRequest() = default;
 
+    /**
+     * Closes the request. The `close` subcommand of `path_find` calls this
+     * function.
+     *
+     * @return The status of the request, for the result of the command.
+     */
     virtual json::Value
     doClose() = 0;
+
+    /**
+     * Reports the status of the request. The `status` subcommand of
+     * `path_find` and the `ripple_path_find` command call this function with
+     * the parameters of the command as the argument.
+     *
+     * @return The status of the request, for the result of the command.
+     * @note PathRequest, the one implementation, does not read the argument.
+     */
     virtual json::Value
     doStatus(json::Value const&) = 0;
 };
@@ -155,13 +170,17 @@ public:
         /**
          * subscribe an account's new transactions and retrieve the account's
          * historical transactions
-         * @return rpcSUCCESS if successful, otherwise an error code
+         * @param ispListener The subscriber.
+         * @param account The account to follow.
+         * @return RpcSuccess if successful, otherwise an error code
          */
         virtual ErrorCodeI
         subAccountHistory(Ref ispListener, AccountID const& account) = 0;
 
         /**
          * unsubscribe an account's transactions
+         * @param ispListener The subscriber.
+         * @param account The account of the subscription.
          * @param historyOnly if true, only stop historical transactions
          * @note once a client receives enough historical transactions,
          * it should unsubscribe with historyOnly == true to stop receiving
@@ -240,6 +259,7 @@ public:
          */
         virtual bool
         subLedger(Ref ispListener, json::Value& jvResult) = 0;
+
         /**
          * Removes a subscriber from the `ledger` stream.
          *
@@ -259,6 +279,7 @@ public:
          */
         virtual bool
         subBookChanges(Ref ispListener) = 0;
+
         /**
          * Removes a subscriber from the `book_changes` stream.
          *
@@ -278,6 +299,7 @@ public:
          */
         virtual bool
         subManifests(Ref ispListener) = 0;
+
         /**
          * Removes a subscriber from the `manifests` stream.
          *
@@ -287,6 +309,7 @@ public:
          */
         virtual bool
         unsubManifests(std::uint64_t uListener) = 0;
+
         /**
          * Sends a `manifestReceived` message to each subscriber of the
          * `manifests` stream.
@@ -308,6 +331,7 @@ public:
          */
         virtual bool
         subServer(Ref ispListener, json::Value& jvResult, bool admin) = 0;
+
         /**
          * Removes a subscriber from the `server` stream.
          *
@@ -374,6 +398,7 @@ public:
          */
         virtual bool
         subTransactions(Ref ispListener) = 0;
+
         /**
          * Removes a subscriber from the `transactions` stream.
          *
@@ -393,6 +418,7 @@ public:
          */
         virtual bool
         subRTTransactions(Ref ispListener) = 0;
+
         /**
          * Removes a subscriber from the `transactions_proposed` stream.
          *
@@ -412,6 +438,7 @@ public:
          */
         virtual bool
         subValidations(Ref ispListener) = 0;
+
         /**
          * Removes a subscriber from the `validations` stream.
          *
@@ -441,6 +468,7 @@ public:
          */
         virtual bool
         unsubPeerStatus(std::uint64_t uListener) = 0;
+
         /**
          * Sends a `peerStatusChange` message to each subscriber of the
          * `peer_status` stream.
@@ -460,6 +488,7 @@ public:
          */
         virtual bool
         subConsensus(Ref ispListener) = 0;
+
         /**
          * Removes a subscriber from the `consensus` stream.
          *
@@ -479,6 +508,7 @@ public:
          */
         virtual void
         subMPT(InfoSub::Ref ispListener, HashSet<MPTID> const& mptIDs) = 0;
+
         /**
          * Removes the subscription of @p ispListener to the transactions of
          * each MPT issuance in @p mptIDs, from the subscriber and from the
@@ -502,6 +532,7 @@ public:
          */
         virtual pointer
         findRpcSub(std::string const& strUrl) = 0;
+
         /**
          * Registers @p rspEntry as the subscriber for @p strUrl. A subscriber
          * that @p strUrl already has stays registered.
@@ -512,6 +543,7 @@ public:
          */
         virtual pointer
         addRpcSub(std::string const& strUrl, Ref rspEntry) = 0;
+
         /**
          * Removes the subscriber for @p strUrl when it has no subscription to
          * a stream.
@@ -527,18 +559,49 @@ public:
         /**
          * Journal used by InfoSub for diagnostics that occur after the
          * owning subsystem (e.g. application-level Logs) is the only
-         * surviving sink — primarily destructor-time cleanup failures.
+         * surviving sink, primarily destructor-time cleanup failures.
+         *
+         * @return The journal.
          */
         [[nodiscard]] virtual beast::Journal const&
         journal() const = 0;
     };
 
 public:
+    /**
+     * Constructs a subscriber with a default resource consumer, and gives it
+     * a sequence number.
+     *
+     * @param source The source of subscription data. It must outlive this
+     *        subscriber.
+     */
     InfoSub(Source& source);
+
+    /**
+     * Constructs a subscriber and gives it a sequence number.
+     *
+     * @param source The source of subscription data. It must outlive this
+     *        subscriber.
+     * @param consumer The resource consumer of the subscriber.
+     */
     InfoSub(Source& source, Consumer consumer);
 
+    /**
+     * Removes this subscriber from the subscription maps of the Source.
+     *
+     * The destructor removes the stream, MPT issuance and book entries
+     * before it returns. It gives the account sets to
+     * Source::scheduleAccountCleanup. An exception from one step goes to the
+     * log of Source::journal, and the subsequent steps run.
+     */
     virtual ~InfoSub();
 
+    /**
+     * Returns the resource consumer of this subscriber.
+     *
+     * @return The consumer that the constructor received, or the default
+     *         consumer when the constructor received none.
+     */
     Consumer&
     getConsumer();
 
@@ -553,6 +616,12 @@ public:
     virtual void
     send(json::Value const& jvObj, bool broadcast) = 0;
 
+    /**
+     * Returns the sequence number of this subscriber.
+     *
+     * @return The number that the constructor assigned. The Source uses it as
+     *         the key of this subscriber in its subscription maps.
+     */
     [[nodiscard]] std::uint64_t
     getSeq() const;
 
@@ -625,12 +694,36 @@ public:
     [[nodiscard]] bool
     hasAccountHistorySubscription(AccountID const& account) const;
 
+    /**
+     * Does nothing.
+     *
+     * @note No code in `src` or `include` calls this function.
+     */
     void
     onSendEmpty();
 
+    /**
+     * Records that this subscriber follows the transactions of @p account.
+     *
+     * @param account The account.
+     * @param rt True for the set of real-time subscriptions, false for the
+     *        set of normal subscriptions.
+     * @note The function does not test the subscription cap.
+     * @note Idempotent: an account that the set already has stays as it is.
+     * @note Thread-safe: takes `lock_`.
+     */
     void
     insertSubAccountInfo(AccountID const& account, bool rt);
 
+    /**
+     * Removes @p account from the accounts that this subscriber follows.
+     *
+     * @param account The account.
+     * @param rt True for the set of real-time subscriptions, false for the
+     *        set of normal subscriptions.
+     * @note No-op if the set does not have @p account.
+     * @note Thread-safe: takes `lock_`.
+     */
     void
     deleteSubAccountInfo(AccountID const& account, bool rt);
 
@@ -661,31 +754,94 @@ public:
     void
     deleteBookSubscription(Book const& book);
 
-    // return false if already subscribed to this account
+    /**
+     * Records that this subscriber follows the history of @p account.
+     *
+     * @param account The account.
+     * @return True if the account is new to the set. False if this subscriber
+     *         already had a subscription to the history of this account.
+     * @note The function does not test the subscription cap.
+     * @note Thread-safe: takes `lock_`.
+     */
     bool
     insertSubAccountHistory(AccountID const& account);
 
+    /**
+     * Removes @p account from the account-history set of this subscriber.
+     *
+     * @param account The account.
+     * @note No-op if the set does not have @p account.
+     * @note Thread-safe: takes `lock_`.
+     */
     void
     deleteSubAccountHistory(AccountID const& account);
 
+    /**
+     * Releases the `path_find` request that this subscriber holds, if it
+     * holds one.
+     *
+     * @note The function does not take `lock_`.
+     */
     void
     clearRequest();
 
+    /**
+     * Sets the `path_find` request of this subscriber. The subscriber
+     * releases the request that it held before.
+     *
+     * @param req The request to hold.
+     * @note The function does not take `lock_`.
+     */
     void
     setRequest(std::shared_ptr<InfoSubRequest> const& req);
 
+    /**
+     * Returns the `path_find` request of this subscriber.
+     *
+     * @return The request, or null when the subscriber holds none.
+     * @note The function does not take `lock_`.
+     */
     std::shared_ptr<InfoSubRequest> const&
     getRequest();
 
+    /**
+     * Sets the API version of this subscriber.
+     *
+     * @param apiVersion The version.
+     * @note The function does not take `lock_`.
+     */
     void
     setApiVersion(unsigned int apiVersion);
 
+    /**
+     * Returns the API version of this subscriber.
+     *
+     * @return The version that setApiVersion set.
+     * @note The function asserts that the version is above 0. The version is
+     *       0 until a call of setApiVersion.
+     * @note The function does not take `lock_`.
+     */
     [[nodiscard]] unsigned int
     getApiVersion() const noexcept;
 
+    /**
+     * Records that this subscriber follows the MPT issuance @p mptID.
+     *
+     * @param mptID The issuance.
+     * @note The function does not test the subscription cap.
+     * @note Idempotent: an issuance that the set already has stays as it is.
+     * @note Thread-safe: takes `lock_`.
+     */
     void
     insertSubMPTInfo(MPTID const& mptID);
 
+    /**
+     * Removes @p mptID from the MPT issuances that this subscriber follows.
+     *
+     * @param mptID The issuance.
+     * @note No-op if the set does not have @p mptID.
+     * @note Thread-safe: takes `lock_`.
+     */
     void
     deleteSubMPTInfo(MPTID const& mptID);
 
@@ -702,6 +858,8 @@ private:
      * The combined tally the per-connection cap is enforced against.
      *
      * @param lock Proof that `lock_` is held; unused otherwise.
+     * @return The sum of the sizes of the account, real-time account,
+     *         account-history and MPT issuance sets.
      */
     [[nodiscard]] std::size_t
     subscriptionCount(ScopedLock const& lock) const;
@@ -717,6 +875,14 @@ private:
     HashSet<MPTID> mptSubscriptions_;
     unsigned int apiVersion_ = 0;
 
+    /**
+     * Returns the next sequence number for a subscriber.
+     *
+     * @return The value of a counter of the process after an increment. The
+     *         first result is 1.
+     * @note The counter has 64 bits, but the return type is `int`.
+     * @note Thread-safe: the counter is atomic.
+     */
     static int
     assignId()
     {

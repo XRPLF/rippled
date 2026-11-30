@@ -58,9 +58,14 @@ parseFixed(
     json::StaticString const& fieldName,
     unsigned const apiVersion);
 
-// Helper function to return FunctionType for objects that have a fixed
-// location. That is, they don't take parameters to compute the index.
-// e.g. amendments, fees, negative UNL, etc.
+/**
+ * Makes the parse function of an entry that has a fixed location, for example
+ * the amendments, the fee settings or the negative UNL. Such an entry takes no
+ * parameters to calculate its index.
+ *
+ * @param keylet The location of the entry.
+ * @return A function that calls parseFixed with a copy of @p keylet.
+ */
 static FunctionType
 fixed(Keylet const& keylet)
 {

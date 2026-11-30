@@ -22,6 +22,15 @@ class WSInfoSub : public InfoSub
     std::string fwdfor_;
 
 public:
+    /**
+     * Makes the subscriber of a WebSocket session. When the remote address of
+     * the session is in the secure gateway networks of its port, the
+     * constructor stores the `X-User` header and the forwarded-for address of
+     * the upgrade request.
+     *
+     * @param source The subscription source.
+     * @param ws The session. The subscriber keeps a weak pointer to it.
+     */
     WSInfoSub(Source& source, std::shared_ptr<WSSession> const& ws) : InfoSub(source), ws_(ws)
     {
         auto const& h = ws->request();
@@ -37,12 +46,24 @@ public:
         }
     }
 
+    /**
+     * Returns the user that a secure gateway named.
+     *
+     * @return The value of the `X-User` header, or an empty string when the
+     *         remote address is not a secure gateway or the header is absent.
+     */
     [[nodiscard]] std::string_view
     user() const
     {
         return user_;
     }
 
+    /**
+     * Returns the client address that a secure gateway named.
+     *
+     * @return The result of xrpl::forwardedFor for the upgrade request, or an
+     *         empty string when the remote address is not a secure gateway.
+     */
     [[nodiscard]] std::string_view
     forwardedFor() const
     {
