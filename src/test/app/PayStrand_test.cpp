@@ -36,7 +36,6 @@
 #include <xrpl/tx/transactors/dex/AMMContext.h>
 
 #include <cassert>
-#include <cstddef>
 #include <cstdint>
 #include <initializer_list>
 #include <optional>
