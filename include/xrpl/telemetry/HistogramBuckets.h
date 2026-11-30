@@ -125,7 +125,8 @@ inline constexpr std::array kRotationPhaseSecondsBuckets{
     900.0,
     1'200.0,
     1'800.0,
-    3'600.0};
+    3'600.0,
+};
 
 /**
  * Bucket edges, in bytes, for `beast::insight` Events whose samples are

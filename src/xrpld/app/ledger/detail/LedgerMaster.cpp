@@ -544,7 +544,7 @@ LedgerMaster::storeLedger(std::shared_ptr<Ledger const> ledger)
     // Same ledger-hash join as ledger.validate: persisting a ledger is part of
     // that ledger's story, so a slow store shows up in the same trace as the
     // acquire that fetched it rather than as an unrelated one-span trace.
-    auto storeSpan =
+    auto const storeSpan =
         makeLedgerTraceSpan(kLedgerStoreSpan, ledger->header().hash, ledger->header().seq);
 
     bool const validated = ledger->header().validated;

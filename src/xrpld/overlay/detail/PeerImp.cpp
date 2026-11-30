@@ -3932,7 +3932,7 @@ PeerImp::processLedgerRequest(
     // one added later -- being able to forget.
     auto serveSpan = startServeSpan(itype);
     ScopeExit const finalizeServeSpan{
-        [&serveSpan, &ledgerData]() noexcept { PeerImp::finishServeSpan(serveSpan, ledgerData); }};
+        [&serveSpan, &ledgerData] noexcept { PeerImp::finishServeSpan(serveSpan, ledgerData); }};
 
     if (itype == protocol::liTS_CANDIDATE)
     {

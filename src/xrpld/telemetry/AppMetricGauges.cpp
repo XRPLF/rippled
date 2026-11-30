@@ -683,7 +683,7 @@ AppMetricGauges::registerRotationStateGauge()
                 if (rotating == nullptr)
                     return;
 
-                auto observe = [&](char const* field, int64_t value) {
+                auto const observe = [&](char const* field, int64_t value) {
                     opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                         opentelemetry::metrics::ObserverResultT<int64_t>>>(result)
                         ->Observe(value, {{label::metric, field}});
@@ -1785,7 +1785,7 @@ AppMetricGauges::registerJobQueueSaturationGauge()
 
             try
             {
-                auto observe = [&](char const* field, int64_t value) {
+                auto const observe = [&](char const* field, int64_t value) {
                     opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                         opentelemetry::metrics::ObserverResultT<int64_t>>>(result)
                         ->Observe(value, {{label::metric, field}});
@@ -1832,7 +1832,7 @@ AppMetricGauges::registerPeerLedgerSupplyGauge()
 
             try
             {
-                auto observe = [&](char const* field, int64_t value) {
+                auto const observe = [&](char const* field, int64_t value) {
                     opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                         opentelemetry::metrics::ObserverResultT<int64_t>>>(result)
                         ->Observe(value, {{label::metric, field}});
@@ -1888,7 +1888,7 @@ AppMetricGauges::registerSlotCensusGauge()
 
             try
             {
-                auto observe = [&](char const* field, int64_t value) {
+                auto const observe = [&](char const* field, int64_t value) {
                     opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                         opentelemetry::metrics::ObserverResultT<int64_t>>>(result)
                         ->Observe(value, {{label::metric, field}});
@@ -1942,7 +1942,7 @@ AppMetricGauges::registerAmendmentBlockGauge()
 
             try
             {
-                auto observe = [&](char const* field, int64_t value) {
+                auto const observe = [&](char const* field, int64_t value) {
                     opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                         opentelemetry::metrics::ObserverResultT<int64_t>>>(result)
                         ->Observe(value, {{label::metric, field}});
@@ -2001,7 +2001,7 @@ AppMetricGauges::registerLedgerQuorumPublishGauge()
 
             try
             {
-                auto observe = [&](char const* field, int64_t value) {
+                auto const observe = [&](char const* field, int64_t value) {
                     opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                         opentelemetry::metrics::ObserverResultT<int64_t>>>(result)
                         ->Observe(value, {{label::metric, field}});

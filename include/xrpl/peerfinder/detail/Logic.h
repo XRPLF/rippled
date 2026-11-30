@@ -204,7 +204,8 @@ public:
             .fixedConfigured = static_cast<std::int64_t>(fixed_.size()),
             .fixedActive = static_cast<std::int64_t>(counts_.fixedActive()),
             .bootcache = static_cast<std::int64_t>(bootcache.size()),
-            .livecache = static_cast<std::int64_t>(livecache.size())};
+            .livecache = static_cast<std::int64_t>(livecache.size()),
+        };
     }
 
     void
