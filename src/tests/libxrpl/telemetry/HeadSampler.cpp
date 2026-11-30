@@ -57,7 +57,8 @@ constexpr std::array<std::uint8_t const, otel_trace::TraceId::kSize> kHeadSample
     0x0e,
     0x0e,
     0x47,
-    0x36};
+    0x36,
+};
 
 /**
  * Span id of every parent. Non-zero, so a context that carries it is valid.

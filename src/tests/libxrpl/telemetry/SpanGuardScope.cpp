@@ -238,7 +238,7 @@ private:
 std::string
 nameOf(otel_sdk_trace::SpanData const& span)
 {
-    auto view = span.GetName();
+    auto const view = span.GetName();
     return std::string(view.data(), view.size());
 }
 
@@ -357,11 +357,11 @@ TEST_F(SpanGuardScopeTest, span_guard_fresh_root_is_true_root_ignoring_ambient)
         ASSERT_TRUE(static_cast<bool>(ambient));
 
         // freshRoot must NOT inherit the ambient span as its parent.
-        auto r = SpanGuard::freshRoot(TraceCategory::Peer, "peer", "validation.receive");
+        auto const r = SpanGuard::freshRoot(TraceCategory::Peer, "peer", "validation.receive");
         ASSERT_TRUE(static_cast<bool>(r));
     }  // r ends first, then ambient's scope pops and ambient span ends.
 
-    auto spans = spanData()->GetSpans();
+    auto const spans = spanData()->GetSpans();
     auto* ambient = findSpan(spans, "rpc.command");
     auto* root = findSpan(spans, "peer.validation.receive");
     ASSERT_NE(ambient, nullptr);
@@ -395,7 +395,7 @@ TEST_F(SpanGuardScopeTest, scoped_guard_fresh_root_is_true_root_and_ambient)
         }  // child ends first, then root pops its scope and ends.
     }
 
-    auto spans = spanData()->GetSpans();
+    auto const spans = spanData()->GetSpans();
     auto* ambient = findSpan(spans, "rpc.command");
     auto* root = findSpan(spans, "peer.proposal.receive");
     auto* child = findSpan(spans, "peer.proposal.check");
@@ -422,18 +422,18 @@ TEST_F(SpanGuardScopeTest, scoped_guard_is_ambient_on_construct)
         ASSERT_TRUE(static_cast<bool>(s));
 
         // While s is alive it is the active span on this thread's context.
-        auto active =
+        auto const active =
             opentelemetry::trace::GetSpan(opentelemetry::context::RuntimeContext::GetCurrent())
                 ->GetContext();
         ASSERT_TRUE(active.IsValid());
         activeId = active.span_id();
 
         // A child created here must parent to s's span, proving s is ambient.
-        auto child = s.childSpan("rpc.dispatch");
+        auto const child = s.childSpan("rpc.dispatch");
         ASSERT_TRUE(static_cast<bool>(child));
     }  // child ends first, then s pops its scope and ends.
 
-    auto spans = spanData()->GetSpans();
+    auto const spans = spanData()->GetSpans();
     auto* parent = findSpan(spans, "rpc.process");
     auto* child = findSpan(spans, "rpc.dispatch");
     ASSERT_NE(parent, nullptr);
@@ -462,7 +462,7 @@ TEST_F(SpanGuardScopeTest, scoped_guard_conversion_pops_scope_on_this_thread)
         ASSERT_TRUE(static_cast<bool>(bare));
 
         // The scope is gone: no span is active on this thread now.
-        auto active =
+        auto const active =
             opentelemetry::trace::GetSpan(opentelemetry::context::RuntimeContext::GetCurrent())
                 ->GetContext();
         EXPECT_FALSE(active.IsValid());
@@ -474,11 +474,11 @@ TEST_F(SpanGuardScopeTest, scoped_guard_conversion_pops_scope_on_this_thread)
         }
 
         // End the thread-free guard on a worker thread -- no crash.
-        std::thread worker([g = std::move(bare)]() mutable {});
+        std::thread worker([g = std::move(bare)] mutable {});
         worker.join();
     }
 
-    auto spans = spanData()->GetSpans();
+    auto const spans = spanData()->GetSpans();
     auto* build = findSpan(spans, "ledger.build");
     auto* after = findSpan(spans, "rpc.command");
     ASSERT_NE(build, nullptr);
@@ -510,7 +510,7 @@ TEST_F(SpanGuardScopeTest, scoped_guard_conversion_result_ends_span_once)
         // guard is destroyed too but must NOT end it a second time.
     }
 
-    auto spans = spanData()->GetSpans();
+    auto const spans = spanData()->GetSpans();
     // Exactly one export: not zero (the guard still owns the span) and not two
     // (the moved-from scoped guard does not re-end it).
     EXPECT_EQ(countSpans(spans, "ledger.build"), 1u);
@@ -544,7 +544,7 @@ TEST_F(SpanGuardScopeTest, scoped_guard_survives_localvalue_store_swap)
     // RAII or the thread pointer keeps owning a stack store that is about to die.
     // Declared after both stack stores, so it is destroyed before either of them.
     auto* saved = xrpl::detail::getLocalValues().release();
-    xrpl::ScopeExit const restoreStore{[saved]() {
+    xrpl::ScopeExit const restoreStore{[saved] {
         xrpl::detail::getLocalValues().release();
         xrpl::detail::getLocalValues().reset(saved);
     }};
@@ -554,27 +554,27 @@ TEST_F(SpanGuardScopeTest, scoped_guard_survives_localvalue_store_swap)
     {
         ScopedSpanGuard const span(TraceCategory::Rpc, "rpc", "process");
         ASSERT_TRUE(static_cast<bool>(span));
-        auto active = trc::GetSpan(ctx::RuntimeContext::GetCurrent())->GetContext();
+        auto const active = trc::GetSpan(ctx::RuntimeContext::GetCurrent())->GetContext();
         ASSERT_TRUE(active.IsValid());
         captured = active;
 
         // Yield: swap the coro store OUT, the worker's own store IN.
         xrpl::detail::getLocalValues().release();
         xrpl::detail::getLocalValues().reset(&workerStore);
-        auto offCoro = trc::GetSpan(ctx::RuntimeContext::GetCurrent())->GetContext();
+        auto const offCoro = trc::GetSpan(ctx::RuntimeContext::GetCurrent())->GetContext();
         EXPECT_FALSE(offCoro.IsValid());                   // no ambient span off-coro
         EXPECT_NE(offCoro.span_id(), captured.span_id());  // span NOT visible
 
         // Resume on another worker: swap the coro store back IN.
         xrpl::detail::getLocalValues().release();
         xrpl::detail::getLocalValues().reset(&coroStore);
-        auto resumed = trc::GetSpan(ctx::RuntimeContext::GetCurrent())->GetContext();
+        auto const resumed = trc::GetSpan(ctx::RuntimeContext::GetCurrent())->GetContext();
         EXPECT_TRUE(resumed.IsValid());                    // ambient again
         EXPECT_EQ(resumed.span_id(), captured.span_id());  // same span visible
     }  // ~ScopedSpanGuard pops from coroStore (its owner store active) -- no assert
 
     // The scope popped cleanly: the coro store's stack is empty again.
-    auto afterPop = trc::GetSpan(ctx::RuntimeContext::GetCurrent());
+    auto const afterPop = trc::GetSpan(ctx::RuntimeContext::GetCurrent());
     EXPECT_FALSE(afterPop->GetContext().IsValid());
 
     // restoreStore re-owns the fixture's store from here on: it runs on every
@@ -603,7 +603,15 @@ TEST_F(SpanGuardScopeTest, disabled_category_gets_null_guard_from_span_factories
 
     auto const h = makeTraceIdBytes();
     constexpr std::array<std::uint8_t, opentelemetry::trace::SpanId::kSize> parentSpanId{
-        1, 2, 3, 4, 5, 6, 7, 8};
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+    };
     constexpr auto sampled = opentelemetry::trace::TraceFlags::kIsSampled;
 
     for (auto const& [off, on] : cases)
@@ -753,8 +761,8 @@ TEST_F(SpanGuardScopeTest, activate_sets_ambient_without_owning)
 
     trc::SpanId activeId;
     {
-        auto activation = guard.activate();
-        auto active = trc::GetSpan(ctx::RuntimeContext::GetCurrent())->GetContext();
+        auto const activation = guard.activate();
+        auto const active = trc::GetSpan(ctx::RuntimeContext::GetCurrent())->GetContext();
         EXPECT_TRUE(active.IsValid());  // now ambient
         activeId = active.span_id();
     }  // ~ScopedActivation pops the scope; it does NOT end the span.
@@ -770,7 +778,7 @@ TEST_F(SpanGuardScopeTest, activate_sets_ambient_without_owning)
 
     // Ending the OWNING guard exports the span exactly once.
     guard = SpanGuard{};
-    auto spans = spanData()->GetSpans();
+    auto const spans = spanData()->GetSpans();
     EXPECT_EQ(countSpans(spans, "tx.process"), 1u);
 
     // The span made ambient during activation WAS the guard's own span.
@@ -786,8 +794,9 @@ TEST_F(SpanGuardScopeTest, deterministic_id_generator_forced_root_gets_pending_t
     auto const h = makeTraceIdBytes();
     {
         PendingTraceId const pending{h};
-        auto rootCtx = opentelemetry::context::Context{opentelemetry::trace::kIsRootSpanKey, true};
-        auto span =
+        auto const rootCtx =
+            opentelemetry::context::Context{opentelemetry::trace::kIsRootSpanKey, true};
+        auto const span =
             telemetry_->startSpan("tx.receive", rootCtx, opentelemetry::trace::SpanKind::kInternal);
         span->End();
     }  // ~PendingTraceId asserts the id was consumed.
@@ -806,8 +815,9 @@ TEST_F(SpanGuardScopeTest, deterministic_id_generator_no_pending_gives_random_ro
 {
     auto const h = makeTraceIdBytes();
     {
-        auto rootCtx = opentelemetry::context::Context{opentelemetry::trace::kIsRootSpanKey, true};
-        auto span =
+        auto const rootCtx =
+            opentelemetry::context::Context{opentelemetry::trace::kIsRootSpanKey, true};
+        auto const span =
             telemetry_->startSpan("tx.receive", rootCtx, opentelemetry::trace::SpanKind::kInternal);
         span->End();
     }
@@ -841,22 +851,22 @@ TEST_F(SpanGuardScopeTest, deterministic_id_generator_ambient_child_ignores_pend
         // The child has a valid parent, so the SDK inherits the parent's
         // trace_id and never calls GenerateTraceId(): the pending id is ignored.
         {
-            auto child = parent.childSpan("rpc.dispatch");
+            auto const child = parent.childSpan("rpc.dispatch");
             ASSERT_TRUE(static_cast<bool>(child));
         }
 
         // Consume the pinned id with a real forced-root span (its intended use),
         // so ~PendingTraceId sees the id as consumed. Its trace_id == h.
         {
-            auto rootCtx =
+            auto const rootCtx =
                 opentelemetry::context::Context{opentelemetry::trace::kIsRootSpanKey, true};
-            auto root = telemetry_->startSpan(
+            auto const root = telemetry_->startSpan(
                 "tx.receive", rootCtx, opentelemetry::trace::SpanKind::kInternal);
             root->End();
         }
     }  // ~PendingTraceId: consumed == true, assert holds; then parent ends.
 
-    auto spans = spanData()->GetSpans();
+    auto const spans = spanData()->GetSpans();
     auto* parent = findSpan(spans, "rpc.process");
     auto* child = findSpan(spans, "rpc.dispatch");
     auto* root = findSpan(spans, "tx.receive");

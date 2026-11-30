@@ -293,7 +293,7 @@ SpanGuard::freshRoot(
     if (!fullName)
         return {};
     // Force a fresh trace root: do NOT inherit this thread's active span.
-    auto rootCtx = opentelemetry::context::Context{otel_trace::kIsRootSpanKey, true};
+    auto const rootCtx = opentelemetry::context::Context{otel_trace::kIsRootSpanKey, true};
     return SpanGuard(
         std::make_unique<Impl>(tel->startSpan(*fullName, rootCtx, resolveSpanKind(cat, role))));
 }
@@ -308,7 +308,7 @@ SpanGuard::childSpan(std::string_view name) const noexcept
     auto* tel = Telemetry::getInstance();
     if ((tel == nullptr) || !tel->isEnabled())
         return {};
-    auto ctx = opentelemetry::context::RuntimeContext::GetCurrent();
+    auto const ctx = opentelemetry::context::RuntimeContext::GetCurrent();
     return SpanGuard(std::make_unique<Impl>(tel->startSpan(name, ctx)));
 }
 
@@ -332,7 +332,7 @@ SpanGuard::linkedSpan(std::string_view name) const noexcept
     if ((tel == nullptr) || !tel->isEnabled())
         return {};
 
-    auto tracer = tel->getTracer();
+    auto const tracer = tel->getTracer();
     auto spanCtx = impl_->span->GetContext();
 
     // Mark as root span so it starts a new trace sub-tree rather than
@@ -356,10 +356,10 @@ SpanGuard::linkedSpan(std::string_view name, SpanContext const& linkCtx) noexcep
     if ((tel == nullptr) || !tel->isEnabled())
         return {};
 
-    auto tracer = tel->getTracer();
+    auto const tracer = tel->getTracer();
 
     // Extract the span from the captured context to get its SpanContext.
-    auto linkSpan = otel_trace::GetSpan(linkCtx.impl_->ctx);
+    auto const linkSpan = otel_trace::GetSpan(linkCtx.impl_->ctx);
     if (!linkSpan || !linkSpan->GetContext().IsValid())
         return {};
 
@@ -401,11 +401,10 @@ SpanGuard::hashSpan(
     // pending id. The PendingTraceId guard scopes that id to this one startSpan.
     std::array<std::uint8_t, 16> tid{};
     std::memcpy(tid.data(), hashData, 16);
-    auto rootCtx = opentelemetry::context::Context{otel_trace::kIsRootSpanKey, true};
+    auto const rootCtx = opentelemetry::context::Context{otel_trace::kIsRootSpanKey, true};
     PendingTraceId const pending{tid};
     return SpanGuard(
-        std::make_unique<Impl>(
-            tel->startSpan(std::string(name), rootCtx, categoryToSpanKind(cat))));
+        std::make_unique<Impl>(tel->startSpan(name, rootCtx, categoryToSpanKind(cat))));
 }
 
 // Cross-node hash-derived span: a CHILD of the sender's real remote span
@@ -438,12 +437,12 @@ SpanGuard::hashSpan(
         otel_trace::TraceFlags(traceFlags),
         /* remote = */ true);
 
-    auto parentCtx = opentelemetry::context::Context{}.SetValue(
+    auto const parentCtx = opentelemetry::context::Context{}.SetValue(
         otel_trace::kSpanKey,
         opentelemetry::nostd::shared_ptr<otel_trace::Span>(
             new otel_trace::DefaultSpan(combinedCtx)));
 
-    return SpanGuard(std::make_unique<Impl>(tel->startSpan(std::string(name), parentCtx)));
+    return SpanGuard(std::make_unique<Impl>(tel->startSpan(name, parentCtx)));
 }
 
 // ===== Context capture =====================================================
@@ -570,8 +569,10 @@ SpanGuard::recordException(std::exception const& e) noexcept
     // conventions; the keys come from semconv constants rather than literals.
     impl_->span->AddEvent(
         "exception",
-        {{semconv_exc::kExceptionType, typeid(e).name()},
-         {semconv_exc::kExceptionMessage, std::string(e.what())}});
+        {
+            {semconv_exc::kExceptionType, typeid(e).name()},
+            {semconv_exc::kExceptionMessage, std::string(e.what())},
+        });
     impl_->span->SetStatus(otel_trace::StatusCode::kError, e.what());
 }
 
