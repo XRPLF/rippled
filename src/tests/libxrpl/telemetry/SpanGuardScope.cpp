@@ -1190,17 +1190,18 @@ TEST_F(SpanGuardScopeTest, ledger_join_same_hash_puts_every_stage_in_one_trace)
     {
         // Deliberately not nested and not in pipeline order: each stage is built
         // on its own, exactly as the three emitters do on three threads.
-        auto acquire =
+        auto const acquire =
             SpanGuard::hashSpan(TraceCategory::Ledger, "ledger.acquire", h.data(), h.size());
-        auto validate =
+        auto const validate =
             SpanGuard::hashSpan(TraceCategory::Ledger, "ledger.validate", h.data(), h.size());
-        auto store = SpanGuard::hashSpan(TraceCategory::Ledger, "ledger.store", h.data(), h.size());
+        auto const store =
+            SpanGuard::hashSpan(TraceCategory::Ledger, "ledger.store", h.data(), h.size());
         ASSERT_TRUE(static_cast<bool>(acquire));
         ASSERT_TRUE(static_cast<bool>(validate));
         ASSERT_TRUE(static_cast<bool>(store));
     }
 
-    auto spans = spanData()->GetSpans();
+    auto const spans = spanData()->GetSpans();
     ASSERT_EQ(spans.size(), 3u);
 
     auto* acquire = findSpan(spans, "ledger.acquire");
@@ -1232,15 +1233,15 @@ TEST_F(SpanGuardScopeTest, ledger_join_different_hashes_never_share_a_trace)
     auto const first = makeLedgerHashBytes(0x20);
     auto const second = makeLedgerHashBytes(0x60);
     {
-        auto a = SpanGuard::hashSpan(
+        auto const a = SpanGuard::hashSpan(
             TraceCategory::Ledger, "ledger.validate", first.data(), first.size());
-        auto b = SpanGuard::hashSpan(
+        auto const b = SpanGuard::hashSpan(
             TraceCategory::Ledger, "ledger.store", second.data(), second.size());
         ASSERT_TRUE(static_cast<bool>(a));
         ASSERT_TRUE(static_cast<bool>(b));
     }
 
-    auto spans = spanData()->GetSpans();
+    auto const spans = spanData()->GetSpans();
     ASSERT_EQ(spans.size(), 2u);
     auto* a = findSpan(spans, "ledger.validate");
     auto* b = findSpan(spans, "ledger.store");
@@ -1268,12 +1269,12 @@ TEST_F(SpanGuardScopeTest, ledger_join_ignores_an_ambient_parent)
         ScopedSpanGuard const ambient(TraceCategory::Rpc, "rpc", "command");
         ASSERT_TRUE(static_cast<bool>(ambient));
 
-        auto joined =
+        auto const joined =
             SpanGuard::hashSpan(TraceCategory::Ledger, "ledger.validate", h.data(), h.size());
         ASSERT_TRUE(static_cast<bool>(joined));
     }
 
-    auto spans = spanData()->GetSpans();
+    auto const spans = spanData()->GetSpans();
     auto* ambientSpan = findSpan(spans, "rpc.command");
     auto* joined = findSpan(spans, "ledger.validate");
     ASSERT_NE(ambientSpan, nullptr);
@@ -1296,22 +1297,22 @@ TEST_F(SpanGuardScopeTest, ledger_join_validation_accept_joins_the_validated_led
     auto const validated = makeLedgerHashBytes(0x41);
     auto const previous = makeLedgerHashBytes(0x81);
     {
-        auto validation = SpanGuard::hashSpan(
+        auto const validation = SpanGuard::hashSpan(
             TraceCategory::Ledger,
             "consensus.validation.accept",
             validated.data(),
             validated.size());
-        auto accept = SpanGuard::hashSpan(
+        auto const accept = SpanGuard::hashSpan(
             TraceCategory::Ledger, "ledger.validate", validated.data(), validated.size());
         // The round trace, seeded on the PREVIOUS ledger: a different trace.
-        auto round = SpanGuard::hashSpan(
+        auto const round = SpanGuard::hashSpan(
             TraceCategory::Consensus, "consensus.round", previous.data(), previous.size());
         ASSERT_TRUE(static_cast<bool>(validation));
         ASSERT_TRUE(static_cast<bool>(accept));
         ASSERT_TRUE(static_cast<bool>(round));
     }
 
-    auto spans = spanData()->GetSpans();
+    auto const spans = spanData()->GetSpans();
     auto* validation = findSpan(spans, "consensus.validation.accept");
     auto* accept = findSpan(spans, "ledger.validate");
     auto* round = findSpan(spans, "consensus.round");
@@ -1332,7 +1333,7 @@ TEST_F(SpanGuardScopeTest, ledger_join_validation_accept_joins_the_validated_led
 TEST_F(SpanGuardScopeTest, ledger_join_too_short_a_key_yields_no_span)
 {
     std::array<std::uint8_t, 8> const tooShort{1, 2, 3, 4, 5, 6, 7, 8};
-    auto span = SpanGuard::hashSpan(
+    auto const span = SpanGuard::hashSpan(
         TraceCategory::Ledger, "ledger.validate", tooShort.data(), tooShort.size());
     EXPECT_FALSE(static_cast<bool>(span));
 

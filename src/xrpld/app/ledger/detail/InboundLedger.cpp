@@ -328,7 +328,7 @@ InboundLedger::~InboundLedger()
         // Activate the still-open span so this abort line carries its trace_id,
         // which is what links the abandoned span to the reason it was dropped.
         // Non-owning and popped at the end of this block, before the span ends.
-        auto acquireActivation = telemetry::activateIfLive(acquireSpan_);
+        auto const acquireActivation = telemetry::activateIfLive(acquireSpan_);
 
         JLOG(journal_.debug()) << "Acquire " << hash_ << " abort "
                                << ((timeouts_ == 0) ? std::string()

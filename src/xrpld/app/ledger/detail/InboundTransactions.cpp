@@ -338,7 +338,7 @@ private:
     void
     abandonAllAcquires()
     {
-        for (auto& entry : map_)
+        for (auto const& entry : map_)
         {
             if (entry.second.acquire)
                 entry.second.acquire->abandonAcquireSpan();
