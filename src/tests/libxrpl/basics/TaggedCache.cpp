@@ -446,7 +446,7 @@ TEST(TaggedCacheLockHoldTest, lock_hold_peak_records_getkeys_and_sweep_then_rese
     EXPECT_EQ(c.getTrackSize(), 0);
 }
 
-TEST(TaggedCacheTest, for_each_key_partition_visits_every_key_exactly_once)
+TEST(TaggedCachePartitionTest, for_each_key_partition_visits_every_key_exactly_once)
 {
     using namespace std::chrono_literals;
     beast::Journal const journal{TestSink::instance()};
@@ -479,7 +479,7 @@ TEST(TaggedCacheTest, for_each_key_partition_visits_every_key_exactly_once)
     EXPECT_EQ(visited, expected);
 }
 
-TEST(TaggedCacheTest, for_each_key_partition_on_empty_cache_calls_back_with_empty_batches)
+TEST(TaggedCachePartitionTest, for_each_key_partition_on_empty_cache_calls_back_with_empty_batches)
 {
     using namespace std::chrono_literals;
     beast::Journal const journal{TestSink::instance()};
@@ -500,7 +500,7 @@ TEST(TaggedCacheTest, for_each_key_partition_on_empty_cache_calls_back_with_empt
     EXPECT_EQ(keysSeen, 0u);
 }
 
-TEST(TaggedCacheTest, for_each_key_partition_releases_the_mutex_while_the_callback_runs)
+TEST(TaggedCachePartitionTest, for_each_key_partition_releases_the_mutex_while_the_callback_runs)
 {
     using namespace std::chrono_literals;
     beast::Journal const journal{TestSink::instance()};
@@ -546,7 +546,7 @@ TEST(TaggedCacheTest, for_each_key_partition_releases_the_mutex_while_the_callba
     EXPECT_EQ(unlockedDuringCallback, calls);
 }
 
-TEST(TaggedCacheTest, for_each_key_partition_tolerates_inserts_from_another_thread)
+TEST(TaggedCachePartitionTest, for_each_key_partition_tolerates_inserts_from_another_thread)
 {
     using namespace std::chrono_literals;
     beast::Journal const journal{TestSink::instance()};
@@ -583,7 +583,7 @@ TEST(TaggedCacheTest, for_each_key_partition_tolerates_inserts_from_another_thre
     EXPECT_EQ(c.getTrackSize(), static_cast<int>(next));
 }
 
-TEST(TaggedCacheTest, for_each_key_partition_records_a_lock_hold_peak)
+TEST(TaggedCachePartitionTest, for_each_key_partition_records_a_lock_hold_peak)
 {
     using namespace std::chrono_literals;
     beast::Journal const journal{TestSink::instance()};
