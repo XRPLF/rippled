@@ -140,22 +140,6 @@ inline constexpr auto counterpartySponsor = makeStr("tx_counterparty_sponsor");
  * "tx_subject" — the subject of a credential (`Subject`).
  */
 inline constexpr auto subject = makeStr("tx_subject");
-/**
- * "tx_other_chain_source" — the source account on the other chain (`OtherChainSource`).
- */
-inline constexpr auto otherChainSource = makeStr("tx_other_chain_source");
-/**
- * "tx_other_chain_destination" — destination on the other chain (`OtherChainDestination`).
- */
-inline constexpr auto otherChainDestination = makeStr("tx_other_chain_destination");
-/**
- * "tx_attestation_signer_account" — the attestation signer (`AttestationSignerAccount`).
- */
-inline constexpr auto attestationSignerAccount = makeStr("tx_attestation_signer_account");
-/**
- * "tx_attestation_reward_account" — attestation reward account (`AttestationRewardAccount`).
- */
-inline constexpr auto attestationRewardAccount = makeStr("tx_attestation_reward_account");
 }  // namespace tx_account_span::attr
 
 /**
