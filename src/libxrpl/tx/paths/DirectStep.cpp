@@ -442,11 +442,11 @@ DirectIPaymentStep::check(StrandContext const& ctx, SLE::ConstRef sleSrc) const
         }
 
         auto const authField = (src_ > dst_) ? lsfHighAuth : lsfLowAuth;
-        bool const fix360Enabled = ctx.view.rules().enabled(fixCleanup3_6_0);
+        bool const blockUnauthorizedReceive = ctx.view.rules().enabled(fixCleanup3_6_0);
 
         // A pseudo-account is implicitly authorized, matching maxFlow and requireAuth.
         if (sleSrc->isFlag(lsfRequireAuth) && !sleLine->isFlag(authField) &&
-            !(fix360Enabled && isPseudoAccount(ctx.view, dst_)))
+            !(blockUnauthorizedReceive && isPseudoAccount(ctx.view, dst_)))
         {
             // Returning dst_ its own IOU needs no authorization.
             int const balanceSign = (*sleLine)[sfBalance].signum();
@@ -454,7 +454,7 @@ DirectIPaymentStep::check(StrandContext const& ctx, SLE::ConstRef sleSrc) const
 
             // Only an empty unauthorized line used to be refused, so a funded one could
             // keep growing (XRPLF/rippled issue #5450).
-            if (fix360Enabled && !srcHoldsDstIou)
+            if (blockUnauthorizedReceive && !srcHoldsDstIou)
             {
                 JLOG(j_.debug()) << "DirectStepI: unauthorized line may not receive."
                                  << " src: " << src_;

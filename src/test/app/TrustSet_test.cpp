@@ -361,37 +361,34 @@ public:
     }
 
     void
-    testAuthFlagTrustLines()
+    testAuthFlagTrustLines(FeatureBitset features)
     {
         testcase(
             "Ensure that authorised trust lines do not allow payments "
             "from unauthorised counter-parties");
 
         using namespace jtx;
+        Env env{*this, features};
 
-        for (bool const withCleanup : {true, false})
-        {
-            Env env = withCleanup ? Env{*this} : Env{*this, testableAmendments() - fixCleanup3_6_0};
+        auto const bob = Account{"bob"};
+        auto const alice = Account{"alice"};
+        env.fund(XRP(10000), bob, alice);
 
-            auto const bob = Account{"bob"};
-            auto const alice = Account{"alice"};
-            env.fund(XRP(10000), bob, alice);
+        // alice wants to ensure that all holders of her tokens are authorised
+        env(fset(alice, asfRequireAuth));
+        env.close();
 
-            // alice wants to ensure that all holders of her tokens are authorised
-            env(fset(alice, asfRequireAuth));
-            env.close();
+        // create a trust line from bob to alice. bob wants to hold at most
+        // 100 of alice's USD tokens. Note: alice hasn't authorised this
+        // trust line yet.
+        env(trust(bob, alice["USD"](100)));
+        env.close();
 
-            // create a trust line from bob to alice. bob wants to hold at most
-            // 100 of alice's USD tokens. Note: alice hasn't authorised this
-            // trust line yet.
-            env(trust(bob, alice["USD"](100)));
-            env.close();
-
-            // send a payment from alice to bob, validate that the payment fails.
-            env(pay(alice, bob, alice["USD"](10)),
-                Ter(withCleanup ? TER{tecNO_AUTH} : TER{tecPATH_DRY}));
-            env.close();
-        }
+        // send a payment from alice to bob, validate that the payment fails.
+        // Post-fixCleanup3_6_0 the refusal is a final tecNO_AUTH.
+        env(pay(alice, bob, alice["USD"](10)),
+            Ter(features[fixCleanup3_6_0] ? TER{tecNO_AUTH} : TER{tecPATH_DRY}));
+        env.close();
     }
 
     void
@@ -607,7 +604,7 @@ public:
         testTrustLineResetWithAuthFlag();
         testTrustLineDelete();
         testExceedTrustLineLimit();
-        testAuthFlagTrustLines();
+        testAuthFlagTrustLines(features);
         testTrustLineLimitsWithRippling();
     }
 
@@ -618,6 +615,7 @@ public:
         using namespace test::jtx;
         auto const sa = testableAmendments();
         testWithFeats(sa);
+        testAuthFlagTrustLines(sa - fixCleanup3_6_0);
     }
 };
 BEAST_DEFINE_TESTSUITE(TrustSet, app, xrpl);
