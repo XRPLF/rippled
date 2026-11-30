@@ -467,14 +467,16 @@ namespace {
  * bare number when first equals last.
  */
 constexpr std::array<std::pair<std::string_view, std::pair<std::uint32_t, std::uint32_t>>, 6>
-    kProducibleSegments{{
-        {"32570-50000", {32570, 50000}},
-        {"50005-75891421", {50005, 75891421}},
-        {"0-1", {0, 1}},
-        {"5000", {5000, 5000}},
-        {"0", {0, 0}},
-        {"1-1", {1, 1}},
-    }};
+    kProducibleSegments{
+        {
+            {"32570-50000", {32570, 50000}},
+            {"50005-75891421", {50005, 75891421}},
+            {"0-1", {0, 1}},
+            {"5000", {5000, 5000}},
+            {"0", {0, 0}},
+            {"1-1", {1, 1}},
+        },
+};
 
 /**
  * Segments no producer emits and the parser must refuse.
@@ -1266,13 +1268,16 @@ constexpr std::array kUnlabelledCounters{
     UnlabelledCounter{.name = "ledgers_closed_total", .record = recordLedgerClosed},
     UnlabelledCounter{
         .name = "validations_sent_total",
-        .record = [](MetricsRegistry& registry) { registry.incrementValidationsSent(); }},
+        .record = [](MetricsRegistry& registry) { registry.incrementValidationsSent(); },
+    },
     UnlabelledCounter{
         .name = "validations_checked_total",
-        .record = [](MetricsRegistry& registry) { registry.incrementValidationsChecked(); }},
+        .record = [](MetricsRegistry& registry) { registry.incrementValidationsChecked(); },
+    },
     UnlabelledCounter{
         .name = "txq_expired_total",
-        .record = [](MetricsRegistry& registry) { registry.incrementTxqExpired(); }},
+        .record = [](MetricsRegistry& registry) { registry.incrementTxqExpired(); },
+    },
 };
 
 /**
@@ -1282,11 +1287,13 @@ constexpr std::array kReasonCounters{
     ReasonCounter{
         .name = "ledger_hash_mismatch_total",
         .increment = &MetricsRegistry::incrementLedgerHistoryMismatch,
-        .reasons = xrpl::telemetry::ledger_mismatch_reason::all},
+        .reasons = xrpl::telemetry::ledger_mismatch_reason::all,
+    },
     ReasonCounter{
         .name = "txq_dropped_total",
         .increment = &MetricsRegistry::incrementTxqDropped,
-        .reasons = xrpl::telemetry::txq_drop_reason::all},
+        .reasons = xrpl::telemetry::txq_drop_reason::all,
+    },
 };
 
 /**

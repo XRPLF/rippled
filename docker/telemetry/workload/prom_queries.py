@@ -65,7 +65,7 @@ class QueryEntry:
 
 
 def _build_simple_entries(
-    cfg: dict,
+    cfg: dict[str, Any],
     prefix: str,
     window: str,
     excluded: frozenset[str] = frozenset(),
@@ -102,7 +102,7 @@ def _build_simple_entries(
 
 
 def _build_job_entries(
-    cfg: dict, window: str, excluded: frozenset[str] = frozenset()
+    cfg: dict[str, Any], window: str, excluded: frozenset[str] = frozenset()
 ) -> list[QueryEntry]:
     """Build QueryEntry list for the job_queue category (multi-phase).
 
@@ -275,4 +275,4 @@ def _format_quantile(q: float) -> str:
 
 def _quantile_label(q: float) -> str:
     """Format a quantile for the output key (``0.95`` → ``"95"``)."""
-    return str(int(round(q * 100)))
+    return str(round(q * 100))

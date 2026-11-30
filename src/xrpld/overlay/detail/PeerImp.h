@@ -455,7 +455,8 @@ public:
     {
         return {
             .trusted = validationsTrusted_.load(std::memory_order_relaxed),
-            .untrusted = validationsUntrusted_.load(std::memory_order_relaxed)};
+            .untrusted = validationsUntrusted_.load(std::memory_order_relaxed),
+        };
     }
 
     bool

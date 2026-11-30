@@ -1092,7 +1092,8 @@ public:
             "node_writes",
             "node_writes_duration_us",
             "node_written_bytes",
-            "write_load"};
+            "write_load",
+        };
         BEAST_EXPECT(fresh.names() == kFreshLabels);
         // No label published twice; a map-based sink would have hidden that.
         BEAST_EXPECT(fresh.emitted.size() == kFreshLabels.size());
@@ -1241,7 +1242,8 @@ public:
             "nudb_insert_max_us",
             "nudb_insert_mean_us",
             "nudb_writer_depth_x100",
-            "nudb_writers_in_flight"};
+            "nudb_writers_in_flight",
+        };
         BEAST_EXPECT(busy.names() == kBusyLabels);
         BEAST_EXPECT(busy.emitted.size() == kBusyLabels.size());
 
@@ -1278,7 +1280,8 @@ public:
             "acquire_ledger_deferrals",
             "acquire_ledger_timeouts",
             "acquire_sweep_evictions",
-            "acquire_timeouts"};
+            "acquire_timeouts",
+        };
 
         // A quiet node publishes all nine at zero. Unlike a mean, zero is the
         // meaningful "no such event yet" reading for a counter, so omitting
@@ -1353,7 +1356,11 @@ public:
         telemetry::AppMetricGauges::observeReadQueue(*db, sink.fn());
 
         std::vector<std::string> const kLabels{
-            "read_queue", "read_request_bundle", "read_threads_running", "read_threads_total"};
+            "read_queue",
+            "read_request_bundle",
+            "read_threads_running",
+            "read_threads_total",
+        };
         BEAST_EXPECT(sink.names() == kLabels);
         BEAST_EXPECT(sink.emitted.size() == kLabels.size());
 
