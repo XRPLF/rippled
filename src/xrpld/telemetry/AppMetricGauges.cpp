@@ -679,7 +679,8 @@ AppMetricGauges::registerRotationStateGauge()
                 // the cast fails and NO series is published -- deliberately, so
                 // that an absent series means "rotation is not configured"
                 // rather than a zero that would read as "rotation is free".
-                auto* rotating = dynamic_cast<node_store::DatabaseRotating*>(&app.getNodeStore());
+                auto const* rotating =
+                    dynamic_cast<node_store::DatabaseRotating const*>(&app.getNodeStore());
                 if (rotating == nullptr)
                     return;
 
@@ -1515,13 +1516,13 @@ AppMetricGauges::registerUnlQuorumGauge()
 
             try
             {
-                auto observe = [&](char const* name, int64_t value) {
+                auto const observe = [&](char const* name, int64_t value) {
                     opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                         opentelemetry::metrics::ObserverResultT<int64_t>>>(result)
                         ->Observe(value, {{label::metric, name}});
                 };
 
-                auto& validators = app.getValidators();
+                auto const& validators = app.getValidators();
 
                 // Trusted master keys currently in effect. Zero means no
                 // usable UNL: quorum can never be met.
@@ -1575,7 +1576,7 @@ AppMetricGauges::registerClockSkewGauge()
 
             try
             {
-                auto observe = [&](char const* name, int64_t value) {
+                auto const observe = [&](char const* name, int64_t value) {
                     opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                         opentelemetry::metrics::ObserverResultT<int64_t>>>(result)
                         ->Observe(value, {{label::metric, name}});
@@ -1611,7 +1612,7 @@ AppMetricGauges::registerSyncStateGauge()
 
             try
             {
-                auto observe = [&](char const* name, int64_t value) {
+                auto const observe = [&](char const* name, int64_t value) {
                     opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                         opentelemetry::metrics::ObserverResultT<int64_t>>>(result)
                         ->Observe(value, {{label::metric, name}});
@@ -1697,7 +1698,7 @@ AppMetricGauges::registerSyncAcquireGauge()
 
             try
             {
-                auto observe = [&](char const* name, int64_t value) {
+                auto const observe = [&](char const* name, int64_t value) {
                     opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                         opentelemetry::metrics::ObserverResultT<int64_t>>>(result)
                         ->Observe(value, {{label::metric, name}});
