@@ -104,173 +104,90 @@ public:
         }
     }
 
+    // Sign with pk/sk, then check that the signature verifies and that a
+    // wrong message, a wrong key, and a changed signature all fail.
     void
-    testKeypairGenerationAndSigning()
+    checkSigning(KeyType type, PublicKey const& pk, SecretKey const& sk)
     {
         std::string const message1 = "http://www.xrpl.org";
         std::string const message2 = "https://www.xrpl.org";
 
-        {
-            testcase("Node keypair generation & signing (secp256k1)");
+        auto sig = sign(pk, sk, makeSlice(message1));
+        BEAST_EXPECT(!sig.empty());
+        BEAST_EXPECT(verify(pk, makeSlice(message1), sig));
+        BEAST_EXPECT(!verify(pk, makeSlice(message2), sig));
 
-            auto const secretKey =
-                generateSecretKey(KeyType::Secp256k1, generateSeed("masterpassphrase"));
-            auto const publicKey = derivePublicKey(KeyType::Secp256k1, secretKey);
+        auto const otherPublicKey =
+            derivePublicKey(type, generateSecretKey(type, generateSeed("otherpassphrase")));
+        BEAST_EXPECT(!verify(otherPublicKey, makeSlice(message1), sig));
 
-            BEAST_EXPECT(
-                toBase58(TokenType::NodePublic, publicKey) ==
-                "n94a1u4jAz288pZLtw6yFWVbi89YamiC6JBXPVUj5zmExe5fTVg9");
-            BEAST_EXPECT(
-                toBase58(TokenType::NodePrivate, secretKey) ==
-                "pnen77YEeUd4fFKG7iycBWcwKpTaeFRkW2WFostaATy1DSupwXe");
-            BEAST_EXPECT(
-                to_string(calcNodeID(publicKey)) == "7E59C17D50F5959C7B158FEC95C8F815BF653DC8");
+        if (auto ptr = sig.data())
+            ptr[sig.size() / 2]++;
+        BEAST_EXPECT(!verify(pk, makeSlice(message1), sig));
+    }
 
-            auto sig = sign(publicKey, secretKey, makeSlice(message1));
-            BEAST_EXPECT(!sig.empty());
-            BEAST_EXPECT(verify(publicKey, makeSlice(message1), sig));
+    void
+    testNodeKeypair(
+        KeyType type,
+        std::string const& expectPublic,
+        std::string const& expectSecret,
+        std::string const& expectNodeID)
+    {
+        testcase(
+            std::string("Node keypair generation & signing (") +
+            (type == KeyType::Secp256k1 ? "secp256k1" : "ed25519") + ")");
 
-            // Correct public key but wrong message
-            BEAST_EXPECT(!verify(publicKey, makeSlice(message2), sig));
+        auto const sk = generateSecretKey(type, generateSeed("masterpassphrase"));
+        auto const pk = derivePublicKey(type, sk);
 
-            // Verify with incorrect public key
-            {
-                auto const otherPublicKey = derivePublicKey(
-                    KeyType::Secp256k1,
-                    generateSecretKey(KeyType::Secp256k1, generateSeed("otherpassphrase")));
+        BEAST_EXPECT(toBase58(TokenType::NodePublic, pk) == expectPublic);
+        BEAST_EXPECT(toBase58(TokenType::NodePrivate, sk) == expectSecret);
+        BEAST_EXPECT(to_string(calcNodeID(pk)) == expectNodeID);
+        checkSigning(type, pk, sk);
+    }
 
-                BEAST_EXPECT(!verify(otherPublicKey, makeSlice(message1), sig));
-            }
+    void
+    testAccountKeypair(
+        KeyType type,
+        std::string const& expectAccount,
+        std::string const& expectPublic,
+        std::string const& expectSecret)
+    {
+        testcase(
+            std::string("Account keypair generation & signing (") +
+            (type == KeyType::Secp256k1 ? "secp256k1" : "ed25519") + ")");
 
-            // Correct public key but wrong signature
-            {
-                // Slightly change the signature:
-                if (auto ptr = sig.data())
-                    ptr[sig.size() / 2]++;
+        auto const [pk, sk] = generateKeyPair(type, generateSeed("masterpassphrase"));
 
-                BEAST_EXPECT(!verify(publicKey, makeSlice(message1), sig));
-            }
-        }
+        BEAST_EXPECT(toBase58(calcAccountID(pk)) == expectAccount);
+        BEAST_EXPECT(toBase58(TokenType::AccountPublic, pk) == expectPublic);
+        BEAST_EXPECT(toBase58(TokenType::AccountSecret, sk) == expectSecret);
+        checkSigning(type, pk, sk);
+    }
 
-        {
-            testcase("Node keypair generation & signing (ed25519)");
-
-            auto const secretKey =
-                generateSecretKey(KeyType::Ed25519, generateSeed("masterpassphrase"));
-            auto const publicKey = derivePublicKey(KeyType::Ed25519, secretKey);
-
-            BEAST_EXPECT(
-                toBase58(TokenType::NodePublic, publicKey) ==
-                "nHUeeJCSY2dM71oxM8Cgjouf5ekTuev2mwDpc374aLMxzDLXNmjf");
-            BEAST_EXPECT(
-                toBase58(TokenType::NodePrivate, secretKey) ==
-                "paKv46LztLqK3GaKz1rG2nQGN6M4JLyRtxFBYFTw4wAVHtGys36");
-            BEAST_EXPECT(
-                to_string(calcNodeID(publicKey)) == "AA066C988C712815CC37AF71472B7CBBBD4E2A0A");
-
-            auto sig = sign(publicKey, secretKey, makeSlice(message1));
-            BEAST_EXPECT(!sig.empty());
-            BEAST_EXPECT(verify(publicKey, makeSlice(message1), sig));
-
-            // Correct public key but wrong message
-            BEAST_EXPECT(!verify(publicKey, makeSlice(message2), sig));
-
-            // Verify with incorrect public key
-            {
-                auto const otherPublicKey = derivePublicKey(
-                    KeyType::Ed25519,
-                    generateSecretKey(KeyType::Ed25519, generateSeed("otherpassphrase")));
-
-                BEAST_EXPECT(!verify(otherPublicKey, makeSlice(message1), sig));
-            }
-
-            // Correct public key but wrong signature
-            {
-                // Slightly change the signature:
-                if (auto ptr = sig.data())
-                    ptr[sig.size() / 2]++;
-
-                BEAST_EXPECT(!verify(publicKey, makeSlice(message1), sig));
-            }
-        }
-
-        {
-            testcase("Account keypair generation & signing (secp256k1)");
-
-            auto const [pk, sk] =
-                generateKeyPair(KeyType::Secp256k1, generateSeed("masterpassphrase"));
-
-            BEAST_EXPECT(toBase58(calcAccountID(pk)) == "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh");
-            BEAST_EXPECT(
-                toBase58(TokenType::AccountPublic, pk) ==
-                "aBQG8RQAzjs1eTKFEAQXr2gS4utcDiEC9wmi7pfUPTi27VCahwgw");
-            BEAST_EXPECT(
-                toBase58(TokenType::AccountSecret, sk) ==
-                "p9JfM6HHi64m6mvB6v5k7G2b1cXzGmYiCNJf6GHPKvFTWdeRVjh");
-
-            auto sig = sign(pk, sk, makeSlice(message1));
-            BEAST_EXPECT(!sig.empty());
-            BEAST_EXPECT(verify(pk, makeSlice(message1), sig));
-
-            // Correct public key but wrong message
-            BEAST_EXPECT(!verify(pk, makeSlice(message2), sig));
-
-            // Verify with incorrect public key
-            {
-                auto const otherKeyPair =
-                    generateKeyPair(KeyType::Secp256k1, generateSeed("otherpassphrase"));
-
-                BEAST_EXPECT(!verify(otherKeyPair.first, makeSlice(message1), sig));
-            }
-
-            // Correct public key but wrong signature
-            {
-                // Slightly change the signature:
-                if (auto ptr = sig.data())
-                    ptr[sig.size() / 2]++;
-
-                BEAST_EXPECT(!verify(pk, makeSlice(message1), sig));
-            }
-        }
-
-        {
-            testcase("Account keypair generation & signing (ed25519)");
-
-            auto const [pk, sk] =
-                generateKeyPair(KeyType::Ed25519, generateSeed("masterpassphrase"));
-
-            BEAST_EXPECT(to_string(calcAccountID(pk)) == "rGWrZyQqhTp9Xu7G5Pkayo7bXjH4k4QYpf");
-            BEAST_EXPECT(
-                toBase58(TokenType::AccountPublic, pk) ==
-                "aKGheSBjmCsKJVuLNKRAKpZXT6wpk2FCuEZAXJupXgdAxX5THCqR");
-            BEAST_EXPECT(
-                toBase58(TokenType::AccountSecret, sk) ==
-                "pwDQjwEhbUBmPuEjFpEG75bFhv2obkCB7NxQsfFxM7xGHBMVPu9");
-
-            auto sig = sign(pk, sk, makeSlice(message1));
-            BEAST_EXPECT(!sig.empty());
-            BEAST_EXPECT(verify(pk, makeSlice(message1), sig));
-
-            // Correct public key but wrong message
-            BEAST_EXPECT(!verify(pk, makeSlice(message2), sig));
-
-            // Verify with incorrect public key
-            {
-                auto const otherKeyPair =
-                    generateKeyPair(KeyType::Ed25519, generateSeed("otherpassphrase"));
-
-                BEAST_EXPECT(!verify(otherKeyPair.first, makeSlice(message1), sig));
-            }
-
-            // Correct public key but wrong signature
-            {
-                // Slightly change the signature:
-                if (auto ptr = sig.data())
-                    ptr[sig.size() / 2]++;
-
-                BEAST_EXPECT(!verify(pk, makeSlice(message1), sig));
-            }
-        }
+    void
+    testKeypairGenerationAndSigning()
+    {
+        testNodeKeypair(
+            KeyType::Secp256k1,
+            "n94a1u4jAz288pZLtw6yFWVbi89YamiC6JBXPVUj5zmExe5fTVg9",
+            "pnen77YEeUd4fFKG7iycBWcwKpTaeFRkW2WFostaATy1DSupwXe",
+            "7E59C17D50F5959C7B158FEC95C8F815BF653DC8");
+        testNodeKeypair(
+            KeyType::Ed25519,
+            "nHUeeJCSY2dM71oxM8Cgjouf5ekTuev2mwDpc374aLMxzDLXNmjf",
+            "paKv46LztLqK3GaKz1rG2nQGN6M4JLyRtxFBYFTw4wAVHtGys36",
+            "AA066C988C712815CC37AF71472B7CBBBD4E2A0A");
+        testAccountKeypair(
+            KeyType::Secp256k1,
+            "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+            "aBQG8RQAzjs1eTKFEAQXr2gS4utcDiEC9wmi7pfUPTi27VCahwgw",
+            "p9JfM6HHi64m6mvB6v5k7G2b1cXzGmYiCNJf6GHPKvFTWdeRVjh");
+        testAccountKeypair(
+            KeyType::Ed25519,
+            "rGWrZyQqhTp9Xu7G5Pkayo7bXjH4k4QYpf",
+            "aKGheSBjmCsKJVuLNKRAKpZXT6wpk2FCuEZAXJupXgdAxX5THCqR",
+            "pwDQjwEhbUBmPuEjFpEG75bFhv2obkCB7NxQsfFxM7xGHBMVPu9");
     }
 
     void

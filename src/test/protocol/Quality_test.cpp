@@ -14,7 +14,9 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <unordered_set>
 
@@ -56,210 +58,162 @@ public:
         return Amounts(amount(in), amount(out));
     }
 
-    template <class In1, class Out1, class Int, class In2, class Out2>
-    void
-    ceilIn(Quality const& q, In1 in, Out1 out, Int limit, In2 inExpected, Out2 outExpected)
+    // One row per call: quality (qIn/qOut), offer (in/out), limit, and the
+    // expected clamped offer.
+    struct CeilCase
     {
-        auto const expectResult(amounts(inExpected, outExpected));
-        auto const actualResult(q.ceilIn(amounts(in, out), amount(limit)));
+        int qIn, qOut, in, out, limit, expectIn, expectOut;
+    };
 
-        BEAST_EXPECT(actualResult == expectResult);
-    }
-
-    template <class In1, class Out1, class Int, class In2, class Out2>
+    template <class Fn>
     void
-    ceilOut(Quality const& q, In1 in, Out1 out, Int limit, In2 inExpected, Out2 outExpected)
+    runCeil(char const* name, Fn ceil, std::initializer_list<CeilCase> cases)
     {
-        auto const expectResult(amounts(inExpected, outExpected));
-        auto const actualResult(q.ceilOut(amounts(in, out), amount(limit)));
-
-        BEAST_EXPECT(actualResult == expectResult);
+        testcase(name);
+        for (auto const& c : cases)
+        {
+            Quality const q(amounts(c.qIn, c.qOut));
+            auto const actual = ceil(q, amounts(c.in, c.out), amount(c.limit));
+            BEAST_EXPECTS(
+                actual == amounts(c.expectIn, c.expectOut),
+                "q=" + std::to_string(c.qIn) + "/" + std::to_string(c.qOut) +
+                    " offer=" + std::to_string(c.in) + "/" + std::to_string(c.out) +
+                    " limit=" + std::to_string(c.limit));
+        }
     }
 
     void
     testCeilIn()
     {
-        testcase("ceil_in");
-
-        {
-            // 1 in, 1 out:
-            Quality const q(Amounts(amount(1), amount(1)));
-
-            ceilIn(
-                q,
-                1,
-                1,  // 1 in, 1 out
-                1,  // limit: 1
-                1,
-                1);  // 1 in, 1 out
-
-            ceilIn(
-                q,
-                10,
-                10,  // 10 in, 10 out
-                5,   // limit: 5
-                5,
-                5);  // 5 in, 5 out
-
-            ceilIn(
-                q,
-                5,
-                5,   // 5 in, 5 out
-                10,  // limit: 10
-                5,
-                5);  // 5 in, 5 out
-        }
-
-        {
-            // 1 in, 2 out:
-            Quality const q(Amounts(amount(1), amount(2)));
-
-            ceilIn(
-                q,
-                40,
-                80,  // 40 in, 80 out
-                40,  // limit: 40
-                40,
-                80);  // 40 in, 20 out
-
-            ceilIn(
-                q,
-                40,
-                80,  // 40 in, 80 out
-                20,  // limit: 20
-                20,
-                40);  // 20 in, 40 out
-
-            ceilIn(
-                q,
-                40,
-                80,  // 40 in, 80 out
-                60,  // limit: 60
-                40,
-                80);  // 40 in, 80 out
-        }
-
-        {
-            // 2 in, 1 out:
-            Quality const q(Amounts(amount(2), amount(1)));
-
-            ceilIn(
-                q,
-                40,
-                20,  // 40 in, 20 out
-                20,  // limit: 20
-                20,
-                10);  // 20 in, 10 out
-
-            ceilIn(
-                q,
-                40,
-                20,  // 40 in, 20 out
-                40,  // limit: 40
-                40,
-                20);  // 40 in, 20 out
-
-            ceilIn(
-                q,
-                40,
-                20,  // 40 in, 20 out
-                50,  // limit: 40
-                40,
-                20);  // 40 in, 20 out
-        }
+        runCeil(
+            "ceil_in",
+            [](Quality const& q, Amounts const& a, STAmount const& l) { return q.ceilIn(a, l); },
+            {
+                {.qIn = 1, .qOut = 1, .in = 1, .out = 1, .limit = 1, .expectIn = 1, .expectOut = 1},
+                {.qIn = 1,
+                 .qOut = 1,
+                 .in = 10,
+                 .out = 10,
+                 .limit = 5,
+                 .expectIn = 5,
+                 .expectOut = 5},
+                {.qIn = 1,
+                 .qOut = 1,
+                 .in = 5,
+                 .out = 5,
+                 .limit = 10,
+                 .expectIn = 5,
+                 .expectOut = 5},
+                {.qIn = 1,
+                 .qOut = 2,
+                 .in = 40,
+                 .out = 80,
+                 .limit = 40,
+                 .expectIn = 40,
+                 .expectOut = 80},
+                {.qIn = 1,
+                 .qOut = 2,
+                 .in = 40,
+                 .out = 80,
+                 .limit = 20,
+                 .expectIn = 20,
+                 .expectOut = 40},
+                {.qIn = 1,
+                 .qOut = 2,
+                 .in = 40,
+                 .out = 80,
+                 .limit = 60,
+                 .expectIn = 40,
+                 .expectOut = 80},
+                {.qIn = 2,
+                 .qOut = 1,
+                 .in = 40,
+                 .out = 20,
+                 .limit = 20,
+                 .expectIn = 20,
+                 .expectOut = 10},
+                {.qIn = 2,
+                 .qOut = 1,
+                 .in = 40,
+                 .out = 20,
+                 .limit = 40,
+                 .expectIn = 40,
+                 .expectOut = 20},
+                {.qIn = 2,
+                 .qOut = 1,
+                 .in = 40,
+                 .out = 20,
+                 .limit = 50,
+                 .expectIn = 40,
+                 .expectOut = 20},
+            });
     }
 
     void
     testCeilOut()
     {
-        testcase("ceil_out");
-
-        {
-            // 1 in, 1 out:
-            Quality const q(Amounts(amount(1), amount(1)));
-
-            ceilOut(
-                q,
-                1,
-                1,  // 1 in, 1 out
-                1,  // limit 1
-                1,
-                1);  // 1 in, 1 out
-
-            ceilOut(
-                q,
-                10,
-                10,  // 10 in, 10 out
-                5,   // limit 5
-                5,
-                5);  // 5 in, 5 out
-
-            ceilOut(
-                q,
-                10,
-                10,  // 10 in, 10 out
-                20,  // limit 20
-                10,
-                10);  // 10 in, 10 out
-        }
-
-        {
-            // 1 in, 2 out:
-            Quality const q(Amounts(amount(1), amount(2)));
-
-            ceilOut(
-                q,
-                40,
-                80,  // 40 in, 80 out
-                40,  // limit 40
-                20,
-                40);  // 20 in, 40 out
-
-            ceilOut(
-                q,
-                40,
-                80,  // 40 in, 80 out
-                80,  // limit 80
-                40,
-                80);  // 40 in, 80 out
-
-            ceilOut(
-                q,
-                40,
-                80,   // 40 in, 80 out
-                100,  // limit 100
-                40,
-                80);  // 40 in, 80 out
-        }
-
-        {
-            // 2 in, 1 out:
-            Quality const q(Amounts(amount(2), amount(1)));
-
-            ceilOut(
-                q,
-                40,
-                20,  // 40 in, 20 out
-                20,  // limit 20
-                40,
-                20);  // 40 in, 20 out
-
-            ceilOut(
-                q,
-                40,
-                20,  // 40 in, 20 out
-                40,  // limit 40
-                40,
-                20);  // 40 in, 20 out
-
-            ceilOut(
-                q,
-                40,
-                20,  // 40 in, 20 out
-                10,  // limit 10
-                20,
-                10);  // 20 in, 10 out
-        }
+        runCeil(
+            "ceil_out",
+            [](Quality const& q, Amounts const& a, STAmount const& l) { return q.ceilOut(a, l); },
+            {
+                {.qIn = 1, .qOut = 1, .in = 1, .out = 1, .limit = 1, .expectIn = 1, .expectOut = 1},
+                {.qIn = 1,
+                 .qOut = 1,
+                 .in = 10,
+                 .out = 10,
+                 .limit = 5,
+                 .expectIn = 5,
+                 .expectOut = 5},
+                {.qIn = 1,
+                 .qOut = 1,
+                 .in = 10,
+                 .out = 10,
+                 .limit = 20,
+                 .expectIn = 10,
+                 .expectOut = 10},
+                {.qIn = 1,
+                 .qOut = 2,
+                 .in = 40,
+                 .out = 80,
+                 .limit = 40,
+                 .expectIn = 20,
+                 .expectOut = 40},
+                {.qIn = 1,
+                 .qOut = 2,
+                 .in = 40,
+                 .out = 80,
+                 .limit = 80,
+                 .expectIn = 40,
+                 .expectOut = 80},
+                {.qIn = 1,
+                 .qOut = 2,
+                 .in = 40,
+                 .out = 80,
+                 .limit = 100,
+                 .expectIn = 40,
+                 .expectOut = 80},
+                {.qIn = 2,
+                 .qOut = 1,
+                 .in = 40,
+                 .out = 20,
+                 .limit = 20,
+                 .expectIn = 40,
+                 .expectOut = 20},
+                {.qIn = 2,
+                 .qOut = 1,
+                 .in = 40,
+                 .out = 20,
+                 .limit = 40,
+                 .expectIn = 40,
+                 .expectOut = 20},
+                {.qIn = 2,
+                 .qOut = 1,
+                 .in = 40,
+                 .out = 20,
+                 .limit = 10,
+                 .expectIn = 20,
+                 .expectOut = 10},
+            });
     }
 
     void

@@ -372,10 +372,36 @@ protected:
     }
 };
 
-TEST_F(SHAMapTraversal, forward_iteration_visits_every_key_in_order)
+// Runs a traversal test over both key layouts: a shallow fan-out, and a chain of single-child inner
+// nodes down to kLeafDepth.
+struct TraversalKeys
+{
+    char const* name;
+    std::vector<UInt256> (*keys)();
+};
+
+class SHAMapTraversalDepth : public SHAMapTraversal,
+                             public ::testing::WithParamInterface<TraversalKeys>
+{
+public:
+    static std::array<TraversalKeys, 2> const kLayouts;
+};
+
+std::array<TraversalKeys, 2> const SHAMapTraversalDepth::kLayouts = std::to_array<TraversalKeys>({
+    {.name = "shallow", .keys = &SHAMapTraversal::deepFanOutKeys},
+    {.name = "leaf_depth", .keys = &SHAMapTraversal::deepFanOutKeysAtLeafDepth},
+});
+
+INSTANTIATE_TEST_SUITE_P(
+    KeyLayout,
+    SHAMapTraversalDepth,
+    ::testing::ValuesIn(SHAMapTraversalDepth::kLayouts),
+    [](auto const& info) { return std::string{info.param.name}; });
+
+TEST_P(SHAMapTraversalDepth, forward_iteration_visits_every_key_in_order)
 {
     tests::TestNodeFamily f{j_};
-    auto keys = deepFanOutKeys();
+    auto keys = GetParam().keys();
     SHAMap map{SHAMapType::FREE, f};
     fillMap(map, keys);
 
@@ -387,10 +413,10 @@ TEST_F(SHAMapTraversal, forward_iteration_visits_every_key_in_order)
     EXPECT_EQ(visited, keys);
 }
 
-TEST_F(SHAMapTraversal, upper_bound_walks_the_whole_map)
+TEST_P(SHAMapTraversalDepth, upper_bound_walks_the_whole_map)
 {
     tests::TestNodeFamily f{j_};
-    auto keys = deepFanOutKeys();
+    auto keys = GetParam().keys();
     SHAMap map{SHAMapType::FREE, f};
     fillMap(map, keys);
     std::ranges::sort(keys);
@@ -406,10 +432,10 @@ TEST_F(SHAMapTraversal, upper_bound_walks_the_whole_map)
     EXPECT_EQ(map.upperBound(keys.back()), map.end());
 }
 
-TEST_F(SHAMapTraversal, lower_bound_walks_the_whole_map)
+TEST_P(SHAMapTraversalDepth, lower_bound_walks_the_whole_map)
 {
     tests::TestNodeFamily f{j_};
-    auto keys = deepFanOutKeys();
+    auto keys = GetParam().keys();
     SHAMap map{SHAMapType::FREE, f};
     fillMap(map, keys);
     std::ranges::sort(keys);
@@ -546,10 +572,10 @@ TEST_F(SHAMapTraversal, bounds_on_single_item_map_use_the_leaf_below_the_root)
     EXPECT_EQ(map.lowerBound(below), map.end());
 }
 
-TEST_F(SHAMapTraversal, iteration_survives_deletions)
+TEST_P(SHAMapTraversalDepth, iteration_survives_deletions)
 {
     tests::TestNodeFamily f{j_};
-    auto keys = deepFanOutKeys();
+    auto keys = GetParam().keys();
     SHAMap map{SHAMapType::FREE, f};
     fillMap(map, keys);
     std::ranges::sort(keys);
@@ -557,7 +583,8 @@ TEST_F(SHAMapTraversal, iteration_survives_deletions)
     // Deleting every other key drops the fan-out node's branch count from 16 to 8, never the 1
     // that would make delItem collapse it into a leaf. So this pins that iteration survives
     // deletions that reshape the map without collapsing any inner node; the case that does
-    // collapse one is iteration_survives_a_collapsed_inner_node below.
+    // collapse one is iteration_survives_a_collapsed_inner_node below. With the leaf-depth keys
+    // the fan-out node sits under a chain of single-child inner nodes down to kLeafDepth.
     for (std::size_t k = 0; k < keys.size(); k += 2)
     {
         ASSERT_TRUE(map.delItem(keys[k]));
@@ -625,64 +652,9 @@ TEST_F(SHAMapTraversal, iteration_survives_a_collapsed_inner_node)
     EXPECT_EQ(map.upperBound(fanOutKeys.back()), map.end());
 }
 
-// The tests below mirror the ones above but use deepFanOutKeysAtLeafDepth(), whose keys share all
-// 63 leading nibbles and fan out only at the last one. That puts the leaves at depth
-// SHAMap::kLeafDepth, so these traversals walk a chain of single-child inner nodes all the way down
-// and exercise the kLeafDepth guards that deepFanOutKeys() alone (fanning out at the 6th nibble)
-// never reaches.
-
-TEST_F(SHAMapTraversal, forward_iteration_visits_every_key_in_order_at_leaf_depth)
-{
-    tests::TestNodeFamily f{j_};
-    auto keys = deepFanOutKeysAtLeafDepth();
-    SHAMap map{SHAMapType::FREE, f};
-    fillMap(map, keys);
-
-    std::ranges::sort(keys);
-    std::vector<UInt256> visited;
-    for (auto const& item : map)
-        visited.push_back(item.key());
-
-    EXPECT_EQ(visited, keys);
-}
-
-TEST_F(SHAMapTraversal, upper_bound_walks_the_whole_map_at_leaf_depth)
-{
-    tests::TestNodeFamily f{j_};
-    auto keys = deepFanOutKeysAtLeafDepth();
-    SHAMap map{SHAMapType::FREE, f};
-    fillMap(map, keys);
-    std::ranges::sort(keys);
-
-    // upperBound from each key must land on its successor, driving belowHelper down to depth
-    // kLeafDepth for every subtree.
-    for (std::size_t k = 0; k + 1 < keys.size(); ++k)
-    {
-        auto const it = map.upperBound(keys[k]);
-        ASSERT_NE(it, map.end()) << "no successor for key " << k;
-        EXPECT_EQ(it->key(), keys[k + 1]) << "wrong successor for key " << k;
-    }
-    EXPECT_EQ(map.upperBound(keys.back()), map.end());
-}
-
-TEST_F(SHAMapTraversal, lower_bound_walks_the_whole_map_at_leaf_depth)
-{
-    tests::TestNodeFamily f{j_};
-    auto keys = deepFanOutKeysAtLeafDepth();
-    SHAMap map{SHAMapType::FREE, f};
-    fillMap(map, keys);
-    std::ranges::sort(keys);
-
-    // lowerBound is the reverse direction: belowHelper descends to depth kLeafDepth to find the
-    // greatest key below a subtree.
-    for (std::size_t k = 1; k < keys.size(); ++k)
-    {
-        auto const it = map.lowerBound(keys[k]);
-        ASSERT_NE(it, map.end()) << "no predecessor for key " << k;
-        EXPECT_EQ(it->key(), keys[k - 1]) << "wrong predecessor for key " << k;
-    }
-    EXPECT_EQ(map.lowerBound(keys.front()), map.end());
-}
+// This mirrors bounds_agree_with_iteration_for_absent_keys but uses deepFanOutKeysAtLeafDepth(),
+// whose keys share all 63 leading nibbles and fan out only at the last one. Its probes differ, so
+// it stays a separate test.
 
 TEST_F(SHAMapTraversal, bounds_agree_with_iteration_for_absent_keys_at_leaf_depth)
 {
@@ -732,40 +704,6 @@ TEST_F(SHAMapTraversal, bounds_agree_with_iteration_for_absent_keys_at_leaf_dept
                     << "divergeAt " << divergeAt << " nibble " << nibble;
             }
         }
-    }
-}
-
-TEST_F(SHAMapTraversal, iteration_survives_deletions_at_leaf_depth)
-{
-    tests::TestNodeFamily f{j_};
-    auto keys = deepFanOutKeysAtLeafDepth();
-    SHAMap map{SHAMapType::FREE, f};
-    fillMap(map, keys);
-    std::ranges::sort(keys);
-
-    // Deleting every other key drops the fan-out node's branch count from 16 to 8, the same
-    // non-collapsing case as iteration_survives_deletions above, but reached by descending through
-    // a chain of single-child inner nodes down to kLeafDepth instead of a shallow one.
-    for (std::size_t k = 0; k < keys.size(); k += 2)
-    {
-        ASSERT_TRUE(map.delItem(keys[k]));
-        map.invariants();
-    }
-
-    std::vector<UInt256> expected;
-    for (std::size_t k = 1; k < keys.size(); k += 2)
-        expected.push_back(keys[k]);
-
-    std::vector<UInt256> visited;
-    for (auto const& item : map)
-        visited.push_back(item.key());
-    EXPECT_EQ(visited, expected);
-
-    for (std::size_t k = 0; k + 1 < expected.size(); ++k)
-    {
-        auto const it = map.upperBound(expected[k]);
-        ASSERT_NE(it, map.end());
-        EXPECT_EQ(it->key(), expected[k + 1]);
     }
 }
 
