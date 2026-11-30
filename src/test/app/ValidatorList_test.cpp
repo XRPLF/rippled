@@ -2515,8 +2515,6 @@ private:
     void
     testQuorumDisabled()
     {
-        testcase("Test quorum disabled");
-
         std::string const siteUri = "testQuorumDisabled.test";
         jtx::Env env(*this);
         auto& app = env.app();
