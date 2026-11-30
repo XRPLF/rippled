@@ -2918,9 +2918,14 @@ private:
                 env.app().getOPs(),
                 env.app().getOverlay(),
                 env.app().getHashRouter());
-            BEAST_EXPECT(
-                trustedKeys->quorum() ==
-                (c.quorumBeforeExpiry ? std::ceil(keysTotal * 0.8f) : kQuorumDisabled));
+            if (c.quorumBeforeExpiry)
+            {
+                BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
+            }
+            else
+            {
+                BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
+            }
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
             HashSet<NodeID> added;
