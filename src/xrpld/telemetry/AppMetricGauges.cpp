@@ -361,7 +361,7 @@ AppMetricGauges::registerObjectCountGauge()
         "object_count", "Live instance counts for key internal object types");
     objectCountGauge_->AddCallback(
         [](opentelemetry::metrics::ObserverResult result, void* state) {
-            auto* const self = static_cast<AppMetricGauges*>(state);
+            auto const* const self = static_cast<AppMetricGauges const*>(state);
             if (self->callbacksDetached_.load(std::memory_order_acquire))
                 return;
             try
