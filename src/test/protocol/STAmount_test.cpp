@@ -753,7 +753,19 @@ public:
             BEAST_EXPECT(s == XRPAmount(drops));
         }
 
-        except<std::logic_error>([&] { (void)amountFromString(usd, "136500").xrp(); });
+        try
+        {
+            auto const t = amountFromString(usd, "136500");
+            fail(to_string(t.xrp()));
+        }
+        catch (std::logic_error const&)
+        {
+            pass();
+        }
+        catch (std::exception const&)
+        {
+            fail("wrong exception");
+        }
     }
 
     void
@@ -773,7 +785,19 @@ public:
             BEAST_EXPECT(s.exponent() == t.exponent());
         }
 
-        except<std::logic_error>([&] { (void)amountFromString(xrp, "136500").iou(); });
+        try
+        {
+            auto const t = amountFromString(xrp, "136500");
+            fail(to_string(t.iou()));
+        }
+        catch (std::logic_error const&)
+        {
+            pass();
+        }
+        catch (std::exception const&)
+        {
+            fail("wrong exception");
+        }
     }
 
     void

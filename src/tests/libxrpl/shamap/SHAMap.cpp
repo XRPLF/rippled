@@ -653,8 +653,8 @@ TEST_F(SHAMapTraversal, iteration_survives_a_collapsed_inner_node)
 }
 
 // This mirrors bounds_agree_with_iteration_for_absent_keys but uses deepFanOutKeysAtLeafDepth(),
-// whose keys share all 63 leading nibbles and fan out only at the last one. Its probes differ, so
-// it stays a separate test.
+// whose keys share all 63 leading nibbles and fan out only at the last one. It uses different
+// probes than the shallow version.
 
 TEST_F(SHAMapTraversal, bounds_agree_with_iteration_for_absent_keys_at_leaf_depth)
 {
