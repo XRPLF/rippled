@@ -21,6 +21,7 @@
 #include <xrpl/core/Job.h>
 #include <xrpl/core/JobQueue.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/ledger/entries/FeeSettingsEntry.h>
 #include <xrpl/nodestore/Database.h>
 #include <xrpl/nodestore/NodeObject.h>
 #include <xrpl/protocol/HashPrefix.h>
@@ -66,8 +67,6 @@
 
 namespace xrpl {
 
-using namespace std::chrono_literals;
-
 static constexpr auto kPeerCountStart = 5;           // Number of peers to start with
 static constexpr auto kPeerCountAdd = 3;             // Number of peers to add on a timeout
 static constexpr auto kLedgerTimeoutRetriesMax = 6;  // how many timeouts before we give up
@@ -77,20 +76,18 @@ static constexpr auto kMissingNodesFind = 256;  // Number of nodes to find initi
 static constexpr auto kReqNodesReply = 128;     // Number of nodes to request for a reply
 static constexpr auto kReqNodes = 12;           // Number of nodes to request blindly
 
-// millisecond for each ledger timeout
-constexpr auto kLedgerAcquireTimeout = 3000ms;
-
 InboundLedger::InboundLedger(
     Application& app,
     UInt256 const& hash,
     std::uint32_t seq,
     Reason reason,
     ClockType& clock,
-    std::unique_ptr<PeerSet> peerSet)
+    std::unique_ptr<PeerSet> peerSet,
+    std::chrono::milliseconds retryInterval)
     : TimeoutCounter(
           app,
           hash,
-          kLedgerAcquireTimeout,
+          retryInterval,
           {.jobType = JtLedgerData,
            .jobName = TimeoutCounter::kLedgerAcquireJobName,
            .jobLimit = 5},
@@ -153,11 +150,10 @@ InboundLedger::init(ScopedLockType& collectionLock)
     }
 
     tryDB(app_.getNodeFamily().db());
+    // done() is what wakes whatever is waiting and records the hash in recentFailures_.
     if (failed_)
     {
-        // tryDB proved the ledger can never be acquired. This exit never
-        // reaches done(), so finalize here or the span would carry no outcome.
-        finalizeAcquireSpan(/*mayReadPeerCount=*/true);
+        done();
         return;
     }
 
@@ -189,15 +185,29 @@ InboundLedger::init(ScopedLockType& collectionLock)
     JLOG(journal_.debug()) << "Acquiring ledger we already have in "
                            << " local store. " << hash_;
 
+    XRPL_ASSERT(
+        ledger_->header().seq < kXrpLedgerEarliestFees || FeeSettingsEntryR(*ledger_),
+        "xrpl::InboundLedger::init : valid ledger fees");
+    // tryDB() verified both maps before setting complete_ and mtx_ has been held since, so
+    // nothing can have invalidated them.
+    if (!ledger_->setImmutable())
+    {
+        // LCOV_EXCL_START
+        // Recorded before the UNREACHABLE, which is not guaranteed to stop here.
+        // Withdrawn as well as failed, to match done() and TransactionAcquire::done(),
+        // for a caller that checks complete_ before failed_.
+        complete_ = false;
+        failed_ = true;
+        done();
+        UNREACHABLE("xrpl::InboundLedger::init : map is invalid");
+        return;
+        // LCOV_EXCL_STOP
+    }
+
     // The local store already had everything, so the fetch is over here and
     // never goes through done(). Finalize now: the span's duration then covers
     // only the store read, not the storeLedger/checkAccept work below.
     finalizeAcquireSpan(/*mayReadPeerCount=*/true);
-
-    XRPL_ASSERT(
-        ledger_->header().seq < kXrpLedgerEarliestFees || ledger_->read(keylet::feeSettings()),
-        "xrpl::InboundLedger::init : valid ledger fees");
-    ledger_->setImmutable();
 
     // The local store satisfied the whole acquisition, so this is a genuine
     // completion. It is counted here rather than by calling done(), because
@@ -301,7 +311,7 @@ InboundLedger::~InboundLedger()
 {
     // Save any received AS data not processed. It could be useful
     // for populating a different ledger
-    for (auto& entry : receivedData_)
+    for (auto const& entry : receivedData_)
     {
         if (entry.second->type() == protocol::liAS_NODE)
             app_.getInboundLedgers().gotStaleData(entry.second);
@@ -327,11 +337,10 @@ InboundLedger::~InboundLedger()
 
     // Last exit. A fetch dropped here with no result (swept after a minute
     // idle, torn down at shutdown, or cleared by clearFailures() on an admin
-    // fetch_info clear) is stamped outcome=abandoned; one that failed in
-    // trigger() without reaching done() is stamped failed. The helper is
-    // idempotent. The peer count is not read here: this destructor can run
-    // under the InboundLedgers collection lock, and getPeerCount() would take
-    // the Overlay lock underneath it.
+    // fetch_info clear) is stamped outcome=abandoned. The helper is idempotent.
+    // The peer count is not read here: this destructor can run under the
+    // InboundLedgers collection lock, and getPeerCount() would take the Overlay
+    // lock underneath it.
     finalizeAcquireSpan(/*mayReadPeerCount=*/false);
 }
 
@@ -348,7 +357,7 @@ neededHashes(UInt256 const& root, SHAMap& map, int max, SHAMapSyncFilter const* 
         }
         else
         {
-            auto mn = map.getMissingNodes(max, filter);
+            auto const mn = map.getMissingNodes(max, filter);
             ret.reserve(mn.size());
             for (auto const& n : mn)
                 ret.push_back(n.second);
@@ -377,7 +386,7 @@ InboundLedger::tryDB(node_store::Database& srcDB)
 {
     if (!haveHeader_)
     {
-        auto makeLedger = [&, this](Blob const& data) {
+        auto const makeLedger = [&, this](Blob const& data) {
             JLOG(journal_.trace()) << "Ledger header found in fetch pack";
             Rules const rules{app_.config().features};
             ledger_ = std::make_shared<Ledger>(
@@ -389,11 +398,16 @@ InboundLedger::tryDB(node_store::Database& srcDB)
                     << "hash " << hash_ << " seq " << std::to_string(seq_) << " cannot be a ledger";
                 ledger_.reset();
                 failed_ = true;
+                return;
             }
+
+            // A zero account hash cannot be a ledger either. The helper sets failed_ and drops the
+            // ledger, so the callers below store and publish nothing for such a header.
+            failOnZeroAccountHash();
         };
 
         // Try to fetch the ledger header from the DB
-        if (auto nodeObject = srcDB.fetchNodeObject(hash_, seq_))
+        if (auto const nodeObject = srcDB.fetchNodeObject(hash_, seq_))
         {
             JLOG(journal_.trace()) << "Ledger header found in local store";
 
@@ -457,12 +471,6 @@ InboundLedger::tryDB(node_store::Database& srcDB)
 
     if (!haveState_)
     {
-        if (ledger_->header().accountHash.isZero())
-        {
-            JLOG(journal_.fatal()) << "We are acquiring a ledger with a zero account hash";
-            failed_ = true;
-            return;
-        }
         AccountStateSF filter(ledger_->stateMap().family().db(), app_.getLedgerMaster());
         if (ledger_->stateMap().fetchRoot(SHAMapHash{ledger_->header().accountHash}, &filter))
         {
@@ -480,12 +488,20 @@ InboundLedger::tryDB(node_store::Database& srcDB)
 
     if (haveTransactions_ && haveState_)
     {
+        XRPL_ASSERT(
+            ledger_->header().seq < kXrpLedgerEarliestFees || FeeSettingsEntryR(*ledger_),
+            "xrpl::InboundLedger::tryDB : valid ledger fees");
+        // Settled before complete_ is published, so a caller that reads the flag never sees a
+        // ledger this function has not finished with.
+        if (!ledger_->setImmutable())
+        {
+            JLOG(journal_.warn()) << "Ledger " << hash_ << " found locally is invalid";
+            failed_ = true;
+            return;
+        }
+
         JLOG(journal_.debug()) << "Had everything locally";
         complete_ = true;
-        XRPL_ASSERT(
-            ledger_->header().seq < kXrpLedgerEarliestFees || ledger_->read(keylet::feeSettings()),
-            "xrpl::InboundLedger::tryDB : valid ledger fees");
-        ledger_->setImmutable();
     }
 }
 
@@ -807,6 +823,40 @@ InboundLedger::done()
     // counts must stop being reported. See clearMissingNodeCounts().
     clearMissingNodeCounts();
 
+    // Settled before the outcome below is logged or acted on, so nothing reports a ledger this
+    // function has since refused.
+    if (complete_ && !failed_ && ledger_)
+    {
+        XRPL_ASSERT(
+            ledger_->header().seq < kXrpLedgerEarliestFees || FeeSettingsEntryR(*ledger_),
+            "xrpl::InboundLedger::done : valid ledger fees");
+        // Recovers rather than asserting: peer data produces this verdict, so a caller cannot know
+        // its map is still sound. Recovering rather than asserting is therefore the contract.
+        // Best-effort even so: setInvalid() outranks Immutable, so a walk that reaches the verdict
+        // after both maps have been settled leaves an immutable ledger with an invalid map. It
+        // narrows the window rather than closing it.
+        if (!ledger_->setImmutable())
+        {
+            JLOG(journal_.warn()) << "Acquired ledger " << hash_ << " is invalid";
+            // Withdrawn as well as failed, so a caller that already read complete_ - or that checks
+            // it before failed_ - cannot go on treating this ledger as delivered.
+            complete_ = false;
+            failed_ = true;
+        }
+        else
+        {
+            switch (reason_)
+            {
+                case Reason::HISTORY:
+                    app_.getInboundLedgers().onLedgerFetched();
+                    break;
+                default:
+                    app_.getLedgerMaster().storeLedger(ledger_);
+                    break;
+            }
+        }
+    }
+
     // done() is the funnel every peer-driven outcome passes through, but not
     // every outcome: init() can satisfy an acquisition from the local store
     // and return without reaching here. Both call the same idempotent helper
@@ -832,25 +882,8 @@ InboundLedger::done()
 
     XRPL_ASSERT(complete_ || failed_, "xrpl::InboundLedger::done : complete or failed");
 
-    if (complete_ && !failed_ && ledger_)
-    {
-        XRPL_ASSERT(
-            ledger_->header().seq < kXrpLedgerEarliestFees || ledger_->read(keylet::feeSettings()),
-            "xrpl::InboundLedger::done : valid ledger fees");
-        ledger_->setImmutable();
-        switch (reason_)
-        {
-            case Reason::HISTORY:
-                app_.getInboundLedgers().onLedgerFetched();
-                break;
-            default:
-                app_.getLedgerMaster().storeLedger(ledger_);
-                break;
-        }
-    }
-
-    // We hold the PeerSet lock, so must dispatch
-    app_.getJobQueue().addJob(JtLedgerData, "AcqDone", [self = shared_from_this()]() {
+    // mtx_ is held, so this may only post the work rather than do it.
+    app_.getJobQueue().addJob(JtLedgerData, "AcqDone", [self = shared_from_this()] {
         if (self->complete_ && !self->failed_)
         {
             self->app_.getLedgerMaster().checkAccept(self->getLedger());
@@ -878,7 +911,7 @@ InboundLedger::trigger(std::shared_ptr<Peer> const& peer, TriggerReason reason)
         return;
     }
 
-    if (auto stream = journal_.debug())
+    if (auto const stream = journal_.debug())
     {
         std::stringstream ss;
         ss << "Trigger acquiring ledger " << hash_;
@@ -909,6 +942,7 @@ InboundLedger::trigger(std::shared_ptr<Peer> const& peer, TriggerReason reason)
         if (failed_)
         {
             JLOG(journal_.warn()) << " failed local for " << hash_;
+            done();
             return;
         }
     }
@@ -923,7 +957,7 @@ InboundLedger::trigger(std::shared_ptr<Peer> const& peer, TriggerReason reason)
 
         if (!progress_ && !failed_ && byHash_ && (timeouts_ > kLedgerBecomeAggressiveThreshold))
         {
-            auto need = getNeededHashes();
+            auto const need = getNeededHashes();
 
             if (!need.empty())
             {
@@ -953,7 +987,7 @@ InboundLedger::trigger(std::shared_ptr<Peer> const& peer, TriggerReason reason)
                 auto packet = std::make_shared<Message>(tmBH, protocol::mtGET_OBJECTS);
                 auto const& peerIds = peerSet_->getPeerIds();
                 std::ranges::for_each(peerIds, [this, &packet](auto id) {
-                    if (auto p = app_.getOverlay().findPeerByShortID(id))
+                    if (auto const p = app_.getOverlay().findPeerByShortID(id))
                     {
                         byHash_ = false;
                         p->send(packet);
@@ -1066,7 +1100,7 @@ InboundLedger::trigger(std::shared_ptr<Peer> const& peer, TriggerReason reason)
                         tmGL.set_itype(protocol::liAS_NODE);
                         for (auto const& id : nodes)
                         {
-                            *(tmGL.add_nodeids()) = id.first.getRawString();
+                            *tmGL.add_nodeids() = id.first.getRawString();
                         }
 
                         JLOG(journal_.trace()) << "Sending AS node request (" << nodes.size()
@@ -1096,7 +1130,7 @@ InboundLedger::trigger(std::shared_ptr<Peer> const& peer, TriggerReason reason)
         {
             // we need the root node
             tmGL.set_itype(protocol::liTX_NODE);
-            *(tmGL.add_nodeids()) = SHAMapNodeID().getRawString();
+            *tmGL.add_nodeids() = SHAMapNodeID().getRawString();
             JLOG(journal_.trace())
                 << "Sending TX root request to " << (peer ? "selected peer" : "all peers");
             peerSet_->sendRequest(tmGL, peer);
@@ -1135,7 +1169,7 @@ InboundLedger::trigger(std::shared_ptr<Peer> const& peer, TriggerReason reason)
                     tmGL.set_itype(protocol::liTX_NODE);
                     for (auto const& n : nodes)
                     {
-                        *(tmGL.add_nodeids()) = n.first.getRawString();
+                        *tmGL.add_nodeids() = n.first.getRawString();
                     }
                     JLOG(journal_.trace()) << "Sending TX node request (" << nodes.size() << ") to "
                                            << (peer ? "selected peer" : "all peers");
@@ -1158,7 +1192,8 @@ InboundLedger::trigger(std::shared_ptr<Peer> const& peer, TriggerReason reason)
     {
         JLOG(journal_.debug()) << "Done:" << (complete_ ? " complete" : "")
                                << (failed_ ? " failed " : " ") << ledger_->header().seq;
-        sl.unlock();
+        // Called with mtx_ still held, so the flags done() writes are not written unlocked; mtx_
+        // is recursive, so a caller that already holds it further up is unaffected.
         done();
     }
 }
@@ -1170,7 +1205,7 @@ InboundLedger::filterNodes(
 {
     // Sort nodes so that the ones we haven't recently
     // requested come before the ones we have.
-    auto dup = std::ranges::stable_partition(
+    auto const dup = std::ranges::stable_partition(
         nodes, [this](auto const& item) { return recentNodes_.count(item.second) == 0; });
 
     // If everything is a duplicate we don't want to send
@@ -1202,15 +1237,31 @@ InboundLedger::filterNodes(
         recentNodes_.insert(n.second);
 }
 
+bool
+InboundLedger::failOnZeroAccountHash()
+{
+    bool const zero = ledger_->header().accountHash.isZero();
+    SOMETIMES(zero, "xrpl::InboundLedger::failOnZeroAccountHash : zero account hash");
+    if (!zero)
+        return false;
+
+    JLOG(journal_.warn()) << "We are acquiring a ledger with a zero account hash: " << hash_;
+    failed_ = true;
+    ledger_.reset();
+    return true;
+}
+
 /**
- * Take ledger header data
- * Call with a lock
+ * Build the ledger from a header a peer supplied. Call with mtx_ held.
+ *
+ * @param data The serialized header, without a hash prefix.
+ * @return False for a header other than the one asked for. True otherwise,
+ *         also when the header cannot name a ledger, and then failed_ is set,
+ *         ledger_ is null, haveHeader_ stays false, and the caller calls done().
  */
-// data must not have hash prefix
 bool
 InboundLedger::takeHeader(std::string_view data)
 {
-    // Return value: true=normal, false=bad data
     JLOG(journal_.trace()) << "got header acquiring ledger " << hash_;
 
     if (complete_ || failed_ || haveHeader_)
@@ -1226,6 +1277,12 @@ InboundLedger::takeHeader(std::string_view data)
         ledger_.reset();
         return false;
     }
+
+    // The header is the one asked for, so the peer is not charged and the caller reads failed_.
+    // The helper drops the ledger, and haveHeader_ stays false, as tryDB() leaves them.
+    if (failOnZeroAccountHash())
+        return true;
+
     if (seq_ == 0)
         seq_ = ledger_->header().seq;
     ledger_->stateMap().setLedgerSeq(seq_);
@@ -1239,9 +1296,6 @@ InboundLedger::takeHeader(std::string_view data)
 
     if (ledger_->header().txHash.isZero())
         haveTransactions_ = true;
-
-    if (ledger_->header().accountHash.isZero())
-        haveState_ = true;
 
     // An empty tree is complete on arrival of the header, with no sweep to
     // publish its count.
@@ -1291,7 +1345,7 @@ InboundLedger::receiveNode(
     }
 
     auto [map, rootHash, filter] =
-        [&]() -> std::tuple<SHAMap&, SHAMapHash, std::unique_ptr<SHAMapSyncFilter>> {
+        [&] -> std::tuple<SHAMap&, SHAMapHash, std::unique_ptr<SHAMapSyncFilter>> {
         if (packet.type() == protocol::liTX_NODE)
         {
             return {
@@ -1557,6 +1611,13 @@ InboundLedger::processData(std::shared_ptr<Peer> peer, protocol::TMLedgerData co
                     return -1;
                 }
 
+                // takeHeader() failed the acquisition. Nothing else signals that after isDone().
+                if (failed_)
+                {
+                    done();
+                    return 0;
+                }
+
                 san.incUseful();
             }
 
@@ -1677,7 +1738,7 @@ struct PeerDataCounts
         if (dataCount <= 0)
             return;
         maxCount = std::max(maxCount, dataCount);
-        auto i = counts.find(peer);
+        auto const i = counts.find(peer);
         if (i == counts.end())
         {
             counts.emplace(std::move(peer), dataCount);
@@ -1716,7 +1777,7 @@ struct PeerDataCounts
         if (counts.empty())
             return;
 
-        auto outFunc = [&f](auto&& v) { f(v.first); };
+        auto const outFunc = [&f](auto&& v) { f(v.first); };
         std::minstd_rand rng{std::random_device{}()};
 #if _MSC_VER
         std::vector<std::pair<std::shared_ptr<Peer>, int>> s;
@@ -1770,11 +1831,11 @@ InboundLedger::runData()
             receivedDataDepth_.store(receivedData_.size(), std::memory_order_relaxed);
         }
 
-        for (auto& entry : data)
+        for (auto const& entry : data)
         {
             if (auto peer = entry.first.lock())
             {
-                int const count = processData(peer, *(entry.second));
+                int const count = processData(peer, *entry.second);
                 dataCounts.update(std::move(peer), count);
             }
         }

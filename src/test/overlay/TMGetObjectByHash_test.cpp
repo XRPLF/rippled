@@ -368,7 +368,7 @@ class TMGetObjectByHash_test : public beast::unit_test::Suite
 
         auto peer = createPeer(env);
 
-        auto request = createRequest(numObjects, env);
+        auto const request = createRequest(numObjects, env);
         peer->runProcessGetObjectByHash(request);
 
         // Verify that a reply was sent
