@@ -349,7 +349,7 @@ public:
         auto processor = std::make_unique<FilteringSpanProcessor>(std::move(batchProcessor));
 
         // Configure resource attributes
-        auto resourceAttrs = makeTracerResource();
+        auto const resourceAttrs = makeTracerResource();
 
         // Head sampling is fixed at 1.0. Spans with no parent or a remote parent use the
         // trace-id ratio sampler, so a peer's sampled flag cannot turn our spans off or on.
@@ -480,7 +480,7 @@ public:
         auto reader = metrics_sdk::PeriodicExportingMetricReaderFactory::Create(
             std::move(metricExporter), readerOpts);
 
-        auto resourceAttrs = makeMetricsResource();
+        auto const resourceAttrs = makeMetricsResource();
 
         // Create MeterProvider with the shared resource, then attach reader.
         meterProvider_ = metrics_sdk::MeterProviderFactory::Create(

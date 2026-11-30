@@ -80,9 +80,11 @@ InboundLedger::InboundLedger(
           app,
           hash,
           retryInterval,
-          {.jobType = JtLedgerData,
-           .jobName = TimeoutCounter::kLedgerAcquireJobName,
-           .jobLimit = 5},
+          {
+              .jobType = JtLedgerData,
+              .jobName = TimeoutCounter::kLedgerAcquireJobName,
+              .jobLimit = 5,
+          },
           app.getJournal("InboundLedger"))
     , clock_(clock)
     , seq_(seq)
@@ -578,7 +580,7 @@ InboundLedger::done()
     // activation pops at the end of this block (restoring the prior context)
     // while acquireSpan_ is still alive, then reset() ends the span.
     {
-        auto acquireActivation = telemetry::activateIfLive(acquireSpan_);
+        auto const acquireActivation = telemetry::activateIfLive(acquireSpan_);
         if (acquireSpan_ && *acquireSpan_)
         {
             using namespace telemetry;

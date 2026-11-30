@@ -250,7 +250,7 @@ AppMetricGauges::registerCacheHitRateGauge()
             try
             {
                 // SLE cache hit rate (0.0 - 1.0).
-                auto sleRate = app.getCachedSLEs().rate();
+                auto const sleRate = app.getCachedSLEs().rate();
                 opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                     opentelemetry::metrics::ObserverResultT<double>>>(result)
                     ->Observe(sleRate, {{"metric", "SLE_hit_rate"}});
@@ -259,40 +259,40 @@ AppMetricGauges::registerCacheHitRateGauge()
                 // TaggedCache::getHitRate() returns 0-100; normalize to
                 // 0.0-1.0 so the Grafana panel using "percentunit" renders
                 // correctly.
-                auto ledgerRate = app.getLedgerMaster().getCacheHitRate() / 100.0;
+                auto const ledgerRate = app.getLedgerMaster().getCacheHitRate() / 100.0;
                 opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                     opentelemetry::metrics::ObserverResultT<double>>>(result)
                     ->Observe(ledgerRate, {{"metric", "ledger_hit_rate"}});
 
                 // AcceptedLedger cache hit rate (also 0-100 from
                 // TaggedCache; normalize to 0.0-1.0).
-                auto alRate = app.getAcceptedLedgerCache().getHitRate() / 100.0;
+                auto const alRate = app.getAcceptedLedgerCache().getHitRate() / 100.0;
                 opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                     opentelemetry::metrics::ObserverResultT<double>>>(result)
                     ->Observe(alRate, {{"metric", "AL_hit_rate"}});
 
                 // TreeNode cache size.
-                auto tnCacheSize = app.getNodeFamily().getTreeNodeCache()->getCacheSize();
+                auto const tnCacheSize = app.getNodeFamily().getTreeNodeCache()->getCacheSize();
                 opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                     opentelemetry::metrics::ObserverResultT<double>>>(result)
                     ->Observe(
                         static_cast<double>(tnCacheSize), {{"metric", "treenode_cache_size"}});
 
                 // TreeNode track size.
-                auto tnTrackSize = app.getNodeFamily().getTreeNodeCache()->getTrackSize();
+                auto const tnTrackSize = app.getNodeFamily().getTreeNodeCache()->getTrackSize();
                 opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                     opentelemetry::metrics::ObserverResultT<double>>>(result)
                     ->Observe(
                         static_cast<double>(tnTrackSize), {{"metric", "treenode_track_size"}});
 
                 // FullBelow cache size.
-                auto fbSize = app.getNodeFamily().getFullBelowCache()->size();
+                auto const fbSize = app.getNodeFamily().getFullBelowCache()->size();
                 opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                     opentelemetry::metrics::ObserverResultT<double>>>(result)
                     ->Observe(static_cast<double>(fbSize), {{"metric", "fullbelow_size"}});
 
                 // AcceptedLedger cache size (entry count).
-                auto alSize = app.getAcceptedLedgerCache().size();
+                auto const alSize = app.getAcceptedLedgerCache().size();
                 opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                     opentelemetry::metrics::ObserverResultT<double>>>(result)
                     ->Observe(static_cast<double>(alSize), {{"metric", "AL_size"}});
@@ -322,7 +322,7 @@ AppMetricGauges::registerTxqGauge()
             {
                 auto const metrics = app.getTxQ().getMetrics(*app.getOpenLedger().current());
 
-                auto observe = [&](char const* name, double value) {
+                auto const observe = [&](char const* name, double value) {
                     opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                         opentelemetry::metrics::ObserverResultT<double>>>(result)
                         ->Observe(value, {{"metric", name}});
@@ -361,7 +361,7 @@ AppMetricGauges::registerObjectCountGauge()
         "object_count", "Live instance counts for key internal object types");
     objectCountGauge_->AddCallback(
         [](opentelemetry::metrics::ObserverResult result, void* state) {
-            auto* self = static_cast<AppMetricGauges*>(state);
+            auto* const self = static_cast<AppMetricGauges*>(state);
             if (self->callbacksDetached_.load(std::memory_order_acquire))
                 return;
             try
@@ -369,7 +369,7 @@ AppMetricGauges::registerObjectCountGauge()
                 // Iterate through all CountedObject types via the linked
                 // list in CountedObjects.  We report all types with count
                 // > 0, filtering to the key types of interest.
-                auto counts = CountedObjects::getInstance().getCounts(0);
+                auto const counts = CountedObjects::getInstance().getCounts(0);
                 for (auto const& [name, count] : counts)
                 {
                     opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
@@ -400,10 +400,10 @@ AppMetricGauges::registerLoadFactorGauge()
 
             try
             {
-                auto& feeTrack = app.getFeeTrack();
+                auto const& feeTrack = app.getFeeTrack();
                 auto const loadBase = static_cast<double>(feeTrack.getLoadBase());
 
-                auto observe = [&](char const* name, double value) {
+                auto const observe = [&](char const* name, double value) {
                     opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                         opentelemetry::metrics::ObserverResultT<double>>>(result)
                         ->Observe(value, {{"metric", name}});
@@ -423,7 +423,7 @@ AppMetricGauges::registerLoadFactorGauge()
 
                 // Fee escalation factors from TxQ.
                 auto const metrics = app.getTxQ().getMetrics(*app.getOpenLedger().current());
-                auto refLevel = static_cast<double>(metrics.referenceFeeLevel.fee());
+                auto const refLevel = static_cast<double>(metrics.referenceFeeLevel.fee());
                 if (refLevel > 0)
                 {
                     observe(
@@ -615,7 +615,7 @@ AppMetricGauges::registerServerInfoGauge()
 
             try
             {
-                auto observe = [&](char const* name, int64_t value) {
+                auto const observe = [&](char const* name, int64_t value) {
                     opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                         opentelemetry::metrics::ObserverResultT<int64_t>>>(result)
                         ->Observe(value, {{"metric", name}});
@@ -778,7 +778,7 @@ AppMetricGauges::registerDbMetricsGauge()
 
             try
             {
-                auto observe = [&](char const* name, int64_t value) {
+                auto const observe = [&](char const* name, int64_t value) {
                     opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                         opentelemetry::metrics::ObserverResultT<int64_t>>>(result)
                         ->Observe(value, {{"metric", name}});
@@ -817,7 +817,7 @@ AppMetricGauges::registerValidatorHealthGauge()
 
             try
             {
-                auto observe = [&](char const* name, double value) {
+                auto const observe = [&](char const* name, double value) {
                     opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                         opentelemetry::metrics::ObserverResultT<double>>>(result)
                         ->Observe(value, {{"metric", name}});
@@ -867,7 +867,7 @@ AppMetricGauges::registerPeerQualityGauge()
 
             try
             {
-                auto observe = [&](char const* name, double value) {
+                auto const observe = [&](char const* name, double value) {
                     opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                         opentelemetry::metrics::ObserverResultT<double>>>(result)
                         ->Observe(value, {{"metric", name}});
@@ -975,10 +975,11 @@ AppMetricGauges::registerPeerValidationLoadGauge()
                 for (auto const& peer : peers)
                 {
                     auto const counts = peer->validationCounts();
-                    readings.push_back(
-                        {.peerId = peer->id(),
-                         .trusted = counts.trusted,
-                         .untrusted = counts.untrusted});
+                    readings.push_back({
+                        .peerId = peer->id(),
+                        .trusted = counts.trusted,
+                        .untrusted = counts.untrusted,
+                    });
                 }
 
                 auto const sample =
@@ -1038,7 +1039,7 @@ AppMetricGauges::registerReduceRelayGauge()
                 };
 
                 // Each field is a decimal string; emit when present and parseable.
-                auto observeField = [&](auto const& field, char const* name) {
+                auto const observeField = [&](auto const& field, char const* name) {
                     if (tm.isMember(field))
                     {
                         auto const s = tm[field].asString();
@@ -1076,7 +1077,7 @@ AppMetricGauges::registerLedgerEconomyGauge()
 
             try
             {
-                auto observe = [&](char const* name, double value) {
+                auto const observe = [&](char const* name, double value) {
                     opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                         opentelemetry::metrics::ObserverResultT<double>>>(result)
                         ->Observe(value, {{"metric", name}});
@@ -1142,7 +1143,7 @@ AppMetricGauges::registerStateTrackingGauge()
 
             try
             {
-                auto observe = [&](char const* name, double value) {
+                auto const observe = [&](char const* name, double value) {
                     opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                         opentelemetry::metrics::ObserverResultT<double>>>(result)
                         ->Observe(value, {{"metric", name}});
@@ -1200,7 +1201,7 @@ AppMetricGauges::registerStorageDetailGauge()
 
             try
             {
-                auto observe = [&](char const* name, int64_t value) {
+                auto const observe = [&](char const* name, int64_t value) {
                     opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                         opentelemetry::metrics::ObserverResultT<int64_t>>>(result)
                         ->Observe(value, {{"metric", name}, {"backend", self->nodeStoreBackend_}});
@@ -1279,7 +1280,7 @@ AppMetricGauges::registerValidationAgreementGauge()
                 if (!hasValidatorKey(self->app_))
                     return;
 
-                auto observe = [&](char const* name, double value) {
+                auto const observe = [&](char const* name, double value) {
                     opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                         opentelemetry::metrics::ObserverResultT<double>>>(result)
                         ->Observe(value, {{"metric", name}});

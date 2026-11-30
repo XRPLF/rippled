@@ -272,7 +272,7 @@ TEST(AcquireStatsTest, concurrent_recording_loses_nothing)
     threads.reserve(kThreads);
     for (int t = 0; t < kThreads; ++t)
     {
-        threads.emplace_back([&stats]() {
+        threads.emplace_back([&stats] {
             for (int i = 0; i < kPerThread; ++i)
             {
                 stats.recordDeferral();
