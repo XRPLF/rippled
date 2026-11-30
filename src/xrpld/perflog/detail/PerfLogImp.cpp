@@ -352,8 +352,13 @@ namespace {
  * @param app The application, which holds the metrics registry.
  * @param delta +1 when a request starts, -1 when it ends.
  */
+// app is not const. With telemetry on, the metric macro calls
+// getMetricsRegistry(), which is non-const. Only the telemetry-off build,
+// where the macro is empty, makes app look const.
 void
-addRpcInFlight(Application& app, std::int64_t const delta)
+addRpcInFlight(
+    Application& app,  // NOLINT(misc-const-correctness)
+    std::int64_t const delta)
 {
     XRPL_METRIC_UPDOWN_ADD(
         app, "rpc_in_flight_requests", "RPC requests currently executing", delta);

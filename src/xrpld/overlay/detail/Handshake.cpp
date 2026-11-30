@@ -258,8 +258,14 @@ namespace {
  *       macro carries that guard, so there is no `#ifdef` here.
  * @note Always throws; it never returns to its caller.
  */
+// app is not const. With telemetry on, the metric macro calls
+// getMetricsRegistry(), which is non-const. Only the telemetry-off build,
+// where the macro is empty, makes app look const.
 [[noreturn]] void
-throwNegotiationFailure(Application& app, char const* reason, std::string const& message)
+throwNegotiationFailure(
+    Application& app,  // NOLINT(misc-const-correctness)
+    char const* reason,
+    std::string const& message)
 {
     XRPL_METRIC_COUNTER_INC_LABELED(
         app,

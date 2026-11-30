@@ -2123,7 +2123,7 @@ TEST(MetricMacros, peer_ledger_supply_tally_separates_tip_from_gap)
 
     // NEGATIVE: nothing reported. Every count is 0 and the window is 0,
     // meaning unknown, never the unsigned-max starting value.
-    std::array const silent{PeerLedgerRange{}, PeerLedgerRange{}};
+    std::array const silent{PeerLedgerRange(), PeerLedgerRange()};
     auto const none = tallyPeerLedgerSupply(silent, 4000);
     EXPECT_EQ(none.peersReporting, 0);
     EXPECT_EQ(none.peersAhead, 0);
@@ -4598,11 +4598,12 @@ TEST(MetricMacros, recording_macros_land_on_preregistered_series)
                 label::to,
                 ops.strOperatingMode(OperatingMode::SYNCING, false))),
         1);
-    for (char const* name :
-         {metric::ledgerJumpTotal,
-          metric::syncAddnodeTotal,
-          metric::peerAcceptTotal,
-          metric::stateChangesTotal})
+    for (char const* name : {
+             metric::ledgerJumpTotal,
+             metric::syncAddnodeTotal,
+             metric::peerAcceptTotal,
+             metric::stateChangesTotal,
+         })
     {
         EXPECT_EQ(data.at(name).size(), expected.at(name).labelSets.size()) << name;
         EXPECT_EQ(collected.at(name).streams, 1u) << name;

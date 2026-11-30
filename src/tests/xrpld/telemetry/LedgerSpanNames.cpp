@@ -87,13 +87,14 @@ TEST(LedgerSpanNames, attribute_keys_are_bare_underscore_never_dotted)
     // The naming spec reserves dotted keys for resource attributes; a dotted
     // span-attribute key fails the CI naming check. Assert the property, not
     // just the spelling, so a future key added here is covered too.
-    for (std::string_view const key :
-         {std::string_view(ledger_span::attr::outcome),
-          std::string_view(ledger_span::attr::acquireReason),
-          std::string_view(ledger_span::attr::ledgerHash),
-          std::string_view(ledger_span::attr::ledgerSeq),
-          std::string_view(ledger_span::attr::timeouts),
-          std::string_view(ledger_span::attr::peerCount)})
+    for (std::string_view const key : {
+             std::string_view(ledger_span::attr::outcome),
+             std::string_view(ledger_span::attr::acquireReason),
+             std::string_view(ledger_span::attr::ledgerHash),
+             std::string_view(ledger_span::attr::ledgerSeq),
+             std::string_view(ledger_span::attr::timeouts),
+             std::string_view(ledger_span::attr::peerCount),
+         })
     {
         EXPECT_EQ(key.find('.'), std::string_view::npos) << "dotted span-attr key: " << key;
         EXPECT_FALSE(key.empty());
@@ -315,9 +316,10 @@ TEST(LedgerSpanNames, round_identity_event_attribute_keys_match_the_shared_const
     // CI naming check.
     EXPECT_EQ(std::string_view(ledger_span::attr::currentLedgerHash), "current_ledger_hash");
     EXPECT_EQ(std::string_view(ledger_span::attr::currentLedgerSeq), "current_ledger_seq");
-    for (std::string_view const key :
-         {std::string_view(ledger_span::attr::currentLedgerHash),
-          std::string_view(ledger_span::attr::currentLedgerSeq)})
+    for (std::string_view const key : {
+             std::string_view(ledger_span::attr::currentLedgerHash),
+             std::string_view(ledger_span::attr::currentLedgerSeq),
+         })
     {
         EXPECT_EQ(key.find('.'), std::string_view::npos) << "dotted span-attr key: " << key;
         EXPECT_FALSE(key.empty());
@@ -374,10 +376,11 @@ TEST(LedgerSpanNames, phase_child_span_names_are_children_of_the_acquire_name)
     // the panel's span_name=~"ledger.acquire..*" selector relies on to pick up
     // all three phases and no other span.
     auto const parent = std::string_view("ledger.acquire");
-    for (std::string_view const phase :
-         {std::string_view(ledger_span::acquireHeader),
-          std::string_view(ledger_span::acquireAsTree),
-          std::string_view(ledger_span::acquireTxTree)})
+    for (std::string_view const phase : {
+             std::string_view(ledger_span::acquireHeader),
+             std::string_view(ledger_span::acquireAsTree),
+             std::string_view(ledger_span::acquireTxTree),
+         })
     {
         EXPECT_TRUE(phase.starts_with(parent)) << "phase not under the parent name: " << phase;
         // A '.' immediately after the parent, and a non-empty leaf after that.
@@ -430,13 +433,14 @@ TEST(LedgerSpanNames, b2_attribute_keys_are_bare_underscore_never_dotted)
     // The naming spec reserves dotted keys for resource attributes; a dotted
     // span-attribute key fails the CI naming check. Assert the property so a
     // key added to this group later is covered too.
-    for (std::string_view const key :
-         {std::string_view(ledger_span::attr::timedOut),
-          std::string_view(ledger_span::attr::objectType),
-          std::string_view(ledger_span::attr::txSetHash),
-          std::string_view(ledger_span::attr::missingNodes),
-          std::string_view(ledger_span::attr::servedNodes),
-          std::string_view(ledger_span::attr::durationMs)})
+    for (std::string_view const key : {
+             std::string_view(ledger_span::attr::timedOut),
+             std::string_view(ledger_span::attr::objectType),
+             std::string_view(ledger_span::attr::txSetHash),
+             std::string_view(ledger_span::attr::missingNodes),
+             std::string_view(ledger_span::attr::servedNodes),
+             std::string_view(ledger_span::attr::durationMs),
+         })
     {
         EXPECT_EQ(key.find('.'), std::string_view::npos) << "dotted span-attr key: " << key;
         EXPECT_FALSE(key.empty());
@@ -667,10 +671,11 @@ TEST(LedgerSpanNames, peer_dial_attribute_keys_are_bare_underscore)
     EXPECT_EQ(std::string_view(peer_span::attr::remoteEndpoint), "remote_endpoint");
     EXPECT_EQ(std::string_view(peer_span::attr::durationMs), "duration_ms");
     EXPECT_EQ(std::string_view(peer_span::attr::outcome), "outcome");
-    for (std::string_view const key :
-         {std::string_view(peer_span::attr::remoteEndpoint),
-          std::string_view(peer_span::attr::durationMs),
-          std::string_view(peer_span::attr::outcome)})
+    for (std::string_view const key : {
+             std::string_view(peer_span::attr::remoteEndpoint),
+             std::string_view(peer_span::attr::durationMs),
+             std::string_view(peer_span::attr::outcome),
+         })
     {
         EXPECT_EQ(key.find('.'), std::string_view::npos) << "dotted span-attr key: " << key;
     }
