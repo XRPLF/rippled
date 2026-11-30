@@ -113,9 +113,10 @@ public:
     [[nodiscard]] opentelemetry::nostd::shared_ptr<opentelemetry::trace::Tracer>
     getTracer(std::string_view) override
     {
-        static auto noopTracer = opentelemetry::nostd::shared_ptr<opentelemetry::trace::Tracer>(
-            new opentelemetry::trace::NoopTracer());
-        return noopTracer;
+        static auto const kNoopTracer =
+            opentelemetry::nostd::shared_ptr<opentelemetry::trace::Tracer>(
+                new opentelemetry::trace::NoopTracer());
+        return kNoopTracer;
     }
 
     [[nodiscard]] opentelemetry::nostd::shared_ptr<opentelemetry::trace::Span>
