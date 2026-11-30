@@ -1078,7 +1078,7 @@ public:
                 env.fund(XRP(1000), Account("acct" + std::to_string(ledgerSeq)));
                 env.close();
 
-                auto ledger = env.rpc("ledger", "validated");
+                auto const ledger = env.rpc("ledger", "validated");
                 BEAST_EXPECT(goodLedger(env, ledger, std::to_string(ledgerSeq), true));
             }
 
