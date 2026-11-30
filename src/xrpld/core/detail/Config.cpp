@@ -11,6 +11,7 @@
 #include <xrpl/config/BasicConfig.h>
 #include <xrpl/config/Constants.h>
 #include <xrpl/net/HTTPClient.h>
+#include <xrpl/peerfinder/detail/Tuning.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Fees.h>
 #include <xrpl/protocol/SystemParameters.h>
@@ -158,8 +159,6 @@ static_assert(
 // TODO: Check permissions on config file before using it.
 //
 
-#define SECTION_DEFAULT_NAME ""
-
 IniFileSections
 parseIniFile(std::string const& strInput, bool const bTrim)
 {
@@ -176,7 +175,7 @@ parseIniFile(std::string const& strInput, bool const bTrim)
     boost::algorithm::split(vLines, strData, boost::algorithm::is_any_of("\n"));
 
     // Set the default Section name.
-    std::string strSection = SECTION_DEFAULT_NAME;  // NOLINT(readability-redundant-string-init)
+    std::string strSection;
 
     // Initialize the default Section.
     secResult[strSection] = IniFileSections::mapped_type();
@@ -200,8 +199,7 @@ parseIniFile(std::string const& strInput, bool const bTrim)
         else
         {
             // Another line for Section.
-            if (!strValue.empty())
-                secResult[strSection].push_back(strValue);
+            secResult[strSection].push_back(strValue);
         }
     }
 
@@ -305,12 +303,8 @@ getSingleSection(
 [[nodiscard]] static std::string
 getEnvVar(char const* name)
 {
-    std::string value;
-
-    if (auto const v = std::getenv(name); v != nullptr)
-        value = v;
-
-    return value;
+    auto const* const v = std::getenv(name);
+    return v != nullptr ? v : "";
 }
 
 Config::Config()
@@ -1153,27 +1147,26 @@ Config::loadFromString(std::string const& fileContents)
             {
                 return std::nullopt;
             }
-            if (listThreshold.values().size() == 1)
+            if (listThreshold.values().size() != 1)
             {
-                auto const strTemp = listThreshold.values()[0];
-                auto const listThreshold =
-                    parseSectionValue<std::size_t>(Sections::kValidatorListThreshold, strTemp);
-                if (listThreshold == 0)
-                {
-                    return std::nullopt;  // NOTE: Explicitly ask for computed
-                }
-                if (listThreshold > section(Sections::kValidatorListKeys).values().size())
-                {
-                    Throw<std::runtime_error>(std::format(
-                        "Value in config section [{}] exceeds the number of configured list keys",
-                        Sections::kValidatorListThreshold));
-                }
-                return listThreshold;
+                Throw<std::runtime_error>(std::format(
+                    "Config section [{}] should contain single value only",
+                    Sections::kValidatorListThreshold));
             }
 
-            Throw<std::runtime_error>(std::format(
-                "Config section [{}] should contain single value only",
-                Sections::kValidatorListThreshold));
+            auto const threshold = parseSectionValue<std::size_t>(
+                Sections::kValidatorListThreshold, listThreshold.values()[0]);
+            if (threshold == 0)
+            {
+                return std::nullopt;  // NOTE: Explicitly ask for computed
+            }
+            if (threshold > section(Sections::kValidatorListKeys).values().size())
+            {
+                Throw<std::runtime_error>(std::format(
+                    "Value in config section [{}] exceeds the number of configured list keys",
+                    Sections::kValidatorListThreshold));
+            }
+            return threshold;
         }();
 
         // Consolidate [validator_keys] and [validators]
@@ -1207,10 +1200,8 @@ Config::loadFromString(std::string const& fileContents)
     {
         auto pm = peersMax;
 
-        // FIXME this apparently magic value is actually defined as a constant
-        //       elsewhere (see defaultMaxPeers) but we handle this check here.
         if (pm == 0)
-            pm = 21;
+            pm = peer_finder::tuning::kDefaultMaxPeers;
 
         if (networkQuorum > pm)
         {
