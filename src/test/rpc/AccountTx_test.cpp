@@ -933,11 +933,26 @@ class AccountTx_test : public beast::unit_test::Suite
         checkAliceAcctTx(4, jss::MPTokenAuthorize);
         env.close();
 
-        // The ledger hash is fixed regardless of any change to account history.
-        BEAST_EXPECTS(
-            to_string(env.closed()->header().hash) ==
-                "4E437275B2DBB09CC44A400B2BA8756435215CD82115F0ED40D87411DCFD7F19",
-            to_string(env.closed()->header().hash));
+        // Querying account history must not change the ledger: the same
+        // transactions without the account_tx queries give the same hash. The
+        // hash itself differs between platforms, so it is not hard-coded.
+        {
+            auto refCfg = makeConfig();
+            refCfg->fees.referenceFee = 10;
+            Env refEnv(*this, std::move(refCfg));
+            MPTTester refMpt(refEnv, alice, {.holders = {bob, carol}});
+            refMpt.create({
+                .ownerCount = 1,
+                .holderCount = 0,
+                .flags = tfMPTCanClawback | tfMPTRequireAuth | tfMPTCanTransfer,
+            });
+            refMpt.authorize({.account = bob});
+            refEnv.close();
+            BEAST_EXPECTS(
+                env.closed()->header().hash == refEnv.closed()->header().hash,
+                to_string(env.closed()->header().hash) +
+                    " != " + to_string(refEnv.closed()->header().hash));
+        }
 
         // alice authorizes bob
         mptAlice.authorize({.account = alice, .holder = bob});
