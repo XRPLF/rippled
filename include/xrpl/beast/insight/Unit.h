@@ -39,7 +39,7 @@ enum class Unit : std::uint8_t {
     /**
      * A byte count, such as a serialized response size.
      */
-    Bytes
+    Bytes,
 };
 
 /**

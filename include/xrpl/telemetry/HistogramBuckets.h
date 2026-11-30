@@ -103,7 +103,8 @@ inline constexpr std::array kMillisecondBuckets{
     10'000.0,
     30'000.0,
     60'000.0,
-    120'000.0};
+    120'000.0,
+};
 
 /**
  * Bucket edges, in bytes, for `beast::insight` Events whose samples are
@@ -131,7 +132,8 @@ inline constexpr std::array kByteBuckets{
     32'768.0,
     65'536.0,
     262'144.0,
-    1'048'576.0};
+    1'048'576.0,
+};
 
 /**
  * Bucket edges, in microseconds, for the OTel-native duration instruments

@@ -776,7 +776,7 @@ OTelGaugeImpl::disarm()
 void
 OTelGaugeImpl::gaugeCallback(opentelemetry::metrics::ObserverResult result, void* state)
 {
-    auto* self = static_cast<OTelGaugeImpl*>(state);
+    auto const* const self = static_cast<OTelGaugeImpl const*>(state);
     self->collector_->callHooks();
     if (auto intResult = opentelemetry::nostd::get_if<
             opentelemetry::nostd::shared_ptr<opentelemetry::metrics::ObserverResultT<int64_t>>>(
@@ -901,7 +901,7 @@ OTelCollectorImp::~OTelCollectorImp()
 Hook
 OTelCollectorImp::makeHook(HookImpl::HandlerType const& handler)
 {
-    auto hook = std::make_shared<OTelHookImpl>(handler, shared_from_this());
+    auto const hook = std::make_shared<OTelHookImpl>(handler, shared_from_this());
     addHook(hook);
     return Hook(hook);
 }
@@ -927,7 +927,7 @@ OTelCollectorImp::makeEvent(std::string const& name, Unit unit)
 Gauge
 OTelCollectorImp::makeGauge(std::string const& name)
 {
-    auto gauge = std::make_shared<OTelGaugeImpl>(formatName(name), shared_from_this());
+    auto const gauge = std::make_shared<OTelGaugeImpl>(formatName(name), shared_from_this());
     addGauge(gauge);
     return Gauge(gauge);
 }
@@ -955,9 +955,9 @@ OTelCollectorImp::removeExpiredHooks()
 void
 OTelCollectorImp::callHooks()
 {
-    auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
-                   std::chrono::steady_clock::now().time_since_epoch())
-                   .count();
+    auto const now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                         std::chrono::steady_clock::now().time_since_epoch())
+                         .count();
     auto last = lastHookCallMs_.load(std::memory_order_acquire);
     if (now - last < kHookDebounceInterval.count())
         return;
@@ -1033,7 +1033,7 @@ OTelCollectorImp::onCollectionReady()
         }
         catch (std::exception const& e)
         {
-            if (auto stream = journal_.error())
+            if (auto const stream = journal_.error())
             {
                 stream << "OTelCollector: could not register an observable gauge, so that "
                           "metric will not be exported: "
@@ -1042,7 +1042,7 @@ OTelCollectorImp::onCollectionReady()
         }
     }
 
-    if (auto stream = journal_.info())
+    if (auto const stream = journal_.info())
     {
         stream << "OTelCollector: registered " << armed << " of " << live << " observable gauges";
     }
@@ -1071,7 +1071,7 @@ OTelCollectorImp::onCollectionStopping()
         }
     }
 
-    if (auto stream = journal_.info())
+    if (auto const stream = journal_.info())
         stream << "OTelCollector: stopped observing " << disarmed << " gauges";
 }
 
