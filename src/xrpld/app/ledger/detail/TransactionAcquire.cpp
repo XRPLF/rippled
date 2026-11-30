@@ -173,8 +173,10 @@ TransactionAcquire::addRoundRequestEvent(
         // as consensus_ledger_id.
         acquireSpan_->addEvent(
             telemetry::ledger_span::event::roundRequest,
-            {{telemetry::ledger_span::attr::currentLedgerHash, parentHashText},
-             {telemetry::ledger_span::attr::currentLedgerSeq, ledgerSeqText}});
+            {
+                {telemetry::ledger_span::attr::currentLedgerHash, parentHashText},
+                {telemetry::ledger_span::attr::currentLedgerSeq, ledgerSeqText},
+            });
     }
     catch (...)  // NOLINT(bugprone-empty-catch)
     {
@@ -219,7 +221,7 @@ TransactionAcquire::done()
     // acquireSpan_ still owns the span. It pops at the end of this block, while
     // the span is still alive, and only then is the span finalized and ended.
     {
-        auto acquireActivation = telemetry::activateIfLive(acquireSpan_);
+        auto const acquireActivation = telemetry::activateIfLive(acquireSpan_);
 
         if (failed_)
         {

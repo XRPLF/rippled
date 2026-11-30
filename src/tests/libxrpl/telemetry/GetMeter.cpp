@@ -57,7 +57,7 @@ TEST(GetMeter, disabled_path_returns_usable_noop_meter)
     ASSERT_NE(telemetry, nullptr);
 
     // getMeter() must return a concrete (non-null) meter, never a raw nullptr.
-    auto meter = telemetry->getMeter();
+    auto const meter = telemetry->getMeter();
     ASSERT_TRUE(static_cast<bool>(meter));
 
     // A synchronous UpDownCounter — one of the three instrument kinds the
@@ -86,7 +86,7 @@ TEST(GetMeter, global_provider_meter_accepts_updown_counter)
     // restore written as the last statement would be skipped.
     auto const previous = metrics_api::Provider::GetMeterProvider();
     xrpl::ScopeExit const restoreProvider(
-        [&previous]() { metrics_api::Provider::SetMeterProvider(previous); });
+        [&previous] { metrics_api::Provider::SetMeterProvider(previous); });
 
     // A views-less SDK MeterProvider with no reader is sufficient to prove the
     // API contract: it hands out a real (non-noop) Meter that creates working
@@ -98,7 +98,7 @@ TEST(GetMeter, global_provider_meter_accepts_updown_counter)
 
     // Fetch the meter exactly as the beast shim does: kMeterName + kMeterVersion
     // from the global provider.
-    auto meter = metrics_api::Provider::GetMeterProvider()->GetMeter(
+    auto const meter = metrics_api::Provider::GetMeterProvider()->GetMeter(
         std::string(kMeterName), std::string(kMeterVersion));
     ASSERT_TRUE(static_cast<bool>(meter));
 

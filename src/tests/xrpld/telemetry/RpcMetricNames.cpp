@@ -81,7 +81,8 @@ inline constexpr std::array kSdkDefaultBuckets{
     2'500.0,
     5'000.0,
     7'500.0,
-    10'000.0};
+    10'000.0,
+};
 
 /**
  * Smallest number of bytes one batch sub-request can occupy inside the

@@ -1030,13 +1030,13 @@ TEST(MetricMacros, unl_quorum_gauge_observes_exact_trusted_keys_and_quorum)
     // Keep the instrument alive for the whole test: destroying the handle
     // deregisters the callback (ObservableInstrument's destructor calls
     // CleanupCallback), which is why the real registry holds it in a member.
-    auto gauge = provider.meter()->CreateInt64ObservableGauge(
+    auto const gauge = provider.meter()->CreateInt64ObservableGauge(
         telemetry::metric::unlQuorum, "Trusted UNL key count vs required quorum");
     gauge->AddCallback(
         [](opentelemetry::metrics::ObserverResult result, void* state) {
             auto const* self = static_cast<Observed const*>(state);
             // Same Observe() form the production callback uses.
-            auto observe = [&](char const* name, std::int64_t value) {
+            auto const observe = [&](char const* name, std::int64_t value) {
                 opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                     opentelemetry::metrics::ObserverResultT<std::int64_t>>>(result)
                     ->Observe(value, {{telemetry::label::metric, name}});
@@ -1070,13 +1070,13 @@ TEST(MetricMacros, clock_skew_gauge_observes_exact_negative_offset)
     // -3 s: this node's clock runs 3 seconds ahead of network close time.
     std::int64_t offsetSeconds = -3;
 
-    auto gauge = provider.meter()->CreateInt64ObservableGauge(
+    auto const gauge = provider.meter()->CreateInt64ObservableGauge(
         telemetry::metric::clockCloseOffsetSeconds,
         "Network close time offset from the local clock, in seconds");
     gauge->AddCallback(
         [](opentelemetry::metrics::ObserverResult result, void* state) {
             auto const* value = static_cast<std::int64_t const*>(state);
-            auto observe = [&](char const* name, std::int64_t v) {
+            auto const observe = [&](char const* name, std::int64_t v) {
                 opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                     opentelemetry::metrics::ObserverResultT<std::int64_t>>>(result)
                     ->Observe(v, {{telemetry::label::metric, name}});
@@ -1315,17 +1315,18 @@ TEST(MetricMacros, sync_state_gauge_observes_exact_stuck_node_values)
         .initialFullDurationUs = 0,
         .networkLedgerGate = 1,
         .serverStallSeconds = 42,
-        .ledgersBehind = 150};
+        .ledgersBehind = 150,
+    };
 
     // Keep the instrument alive for the whole test: destroying the handle
     // deregisters the callback, which is why the real registry holds a member.
-    auto gauge = provider.meter()->CreateInt64ObservableGauge(
+    auto const gauge = provider.meter()->CreateInt64ObservableGauge(
         telemetry::metric::syncState, "Sync-pipeline health signals");
     gauge->AddCallback(
         [](opentelemetry::metrics::ObserverResult result, void* state) {
             auto const* self = static_cast<Observed const*>(state);
             // Same Observe() form the production callback uses.
-            auto observe = [&](char const* name, std::int64_t value) {
+            auto const observe = [&](char const* name, std::int64_t value) {
                 opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                     opentelemetry::metrics::ObserverResultT<std::int64_t>>>(result)
                     ->Observe(value, {{telemetry::label::metric, name}});
@@ -1368,7 +1369,8 @@ TEST(MetricMacros, sync_state_gauge_observes_exact_stuck_node_values)
         .initialFullDurationUs = 12'500'000,
         .networkLedgerGate = 0,
         .serverStallSeconds = 0,
-        .ledgersBehind = 0};
+        .ledgersBehind = 0,
+    };
     auto const healthy = provider.collect();
     EXPECT_EQ(
         gaugeValue(healthy, "sync_state", attrs("metric", "initial_full_duration_us")), 12'500'000);
@@ -1387,7 +1389,7 @@ TEST(MetricMacros, stall_events_counter_observes_exact_cumulative_count)
     // Three stall episodes reported so far by the load-monitor thread.
     std::int64_t stallEpisodes = 3;
 
-    auto counter = provider.meter()->CreateInt64ObservableCounter(
+    auto const counter = provider.meter()->CreateInt64ObservableCounter(
         telemetry::metric::serverStallEventsTotal, "Total server main-loop stall episodes");
     counter->AddCallback(
         [](opentelemetry::metrics::ObserverResult result, void* state) {
@@ -1634,18 +1636,22 @@ TEST(MetricMacros, sync_acquire_gauge_observes_exact_stuck_acquire_values)
     // A stuck acquire: 256 state nodes still outstanding (the sweep cap), the tx
     // tree already done, 4 packets stashed, 2 acquires running.
     Observed observed{
-        .maxMissingStateNodes = 256, .maxMissingTxNodes = 0, .receivedDataDepth = 4, .inFlight = 2};
+        .maxMissingStateNodes = 256,
+        .maxMissingTxNodes = 0,
+        .receivedDataDepth = 4,
+        .inFlight = 2,
+    };
 
     // Keep the instrument alive for the whole test: destroying the handle
     // deregisters the callback, which is why the real registry holds a member.
-    auto gauge = provider.meter()->CreateInt64ObservableGauge(
+    auto const gauge = provider.meter()->CreateInt64ObservableGauge(
         telemetry::metric::syncAcquire,
         "Aggregate ledger-acquire progress across in-flight acquires");
     gauge->AddCallback(
         [](opentelemetry::metrics::ObserverResult result, void* state) {
             auto const* self = static_cast<Observed const*>(state);
             // Same Observe() form the production callback uses.
-            auto observe = [&](char const* name, std::int64_t value) {
+            auto const observe = [&](char const* name, std::int64_t value) {
                 opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                     opentelemetry::metrics::ObserverResultT<std::int64_t>>>(result)
                     ->Observe(value, {{telemetry::label::metric, name}});
@@ -1683,7 +1689,11 @@ TEST(MetricMacros, sync_acquire_gauge_observes_exact_stuck_acquire_values)
     // reports all zeros with in_flight=0 -- distinguishable from a stuck node
     // only because in_flight is exported alongside.
     observed = Observed{
-        .maxMissingStateNodes = 128, .maxMissingTxNodes = 0, .receivedDataDepth = 1, .inFlight = 2};
+        .maxMissingStateNodes = 128,
+        .maxMissingTxNodes = 0,
+        .receivedDataDepth = 1,
+        .inFlight = 2,
+    };
     EXPECT_EQ(
         gaugeValue(provider.collect(), "sync_acquire", attrs("metric", "missing_state_nodes_max")),
         128);
@@ -1706,7 +1716,7 @@ TEST(MetricMacros, shamap_cache_hit_rate_gauge_normalizes_to_unit_fraction)
     // What TaggedCache::getHitRate() would return: 90 means 90%.
     float rawHitRatePercent = 90.0F;
 
-    auto gauge = provider.meter()->CreateDoubleObservableGauge(
+    auto const gauge = provider.meter()->CreateDoubleObservableGauge(
         telemetry::metric::shamapCacheHitRate,
         "SHAMap tree-node cache hit rate (0.0-1.0), by cache");
     gauge->AddCallback(
@@ -1824,13 +1834,13 @@ TEST(MetricMacros, jobq_saturation_gauge_observes_exact_pool_exhaustion_values)
     // workers busy, with 12 jobs queued behind them.
     JobQueue::WorkerSaturation observed{.runningTasks = 6, .workerThreads = 6, .totalWaiting = 12};
 
-    auto gauge = provider.meter()->CreateInt64ObservableGauge(
+    auto const gauge = provider.meter()->CreateInt64ObservableGauge(
         telemetry::metric::jobqSaturation,
         "Worker-pool saturation: tasks in flight, worker threads, jobs queued");
     gauge->AddCallback(
         [](opentelemetry::metrics::ObserverResult result, void* state) {
             auto const* self = static_cast<JobQueue::WorkerSaturation const*>(state);
-            auto observe = [&](char const* field, std::int64_t value) {
+            auto const observe = [&](char const* field, std::int64_t value) {
                 opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                     opentelemetry::metrics::ObserverResultT<std::int64_t>>>(result)
                     ->Observe(value, {{telemetry::label::metric, field}});
@@ -1918,19 +1928,20 @@ TEST(MetricMacros, peer_ledger_supply_gauge_names_a_gap_no_peer_can_fill)
     std::array const ranges{
         PeerLedgerRange{.minSeq = 4501, .maxSeq = 9000},
         PeerLedgerRange{.minSeq = 4600, .maxSeq = 9000},
-        PeerLedgerRange{.minSeq = 5000, .maxSeq = 8999}};
+        PeerLedgerRange{.minSeq = 5000, .maxSeq = 8999},
+    };
     PeerLedgerSupply observed = tallyPeerLedgerSupply(ranges, 4000);
 
     // Keep the instrument alive for the whole test: destroying the handle
     // deregisters the callback, which is why the real registry holds a member.
-    auto gauge = provider.meter()->CreateInt64ObservableGauge(
+    auto const gauge = provider.meter()->CreateInt64ObservableGauge(
         telemetry::metric::peerLedgerSupply,
         "Peer coverage of the ledger sequence this node needs");
     gauge->AddCallback(
         [](opentelemetry::metrics::ObserverResult result, void* state) {
             auto const* self = static_cast<PeerLedgerSupply const*>(state);
             // Same single-label Observe() form the production callback uses.
-            auto observe = [&](char const* field, std::int64_t value) {
+            auto const observe = [&](char const* field, std::int64_t value) {
                 opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                     opentelemetry::metrics::ObserverResultT<std::int64_t>>>(result)
                     ->Observe(value, {{telemetry::label::metric, field}});
@@ -1991,15 +2002,16 @@ TEST(MetricMacros, peer_ledger_supply_gauge_reads_zero_window_as_unknown)
         .peersServingValidated = 4,
         .peersServingNext = 4,
         .supplyMinSeq = 1000,
-        .supplyMaxSeq = 5000};
+        .supplyMaxSeq = 5000,
+    };
 
-    auto gauge = provider.meter()->CreateInt64ObservableGauge(
+    auto const gauge = provider.meter()->CreateInt64ObservableGauge(
         telemetry::metric::peerLedgerSupply,
         "Peer coverage of the ledger sequence this node needs");
     gauge->AddCallback(
         [](opentelemetry::metrics::ObserverResult result, void* state) {
             auto const* self = static_cast<PeerLedgerSupply const*>(state);
-            auto observe = [&](char const* field, std::int64_t value) {
+            auto const observe = [&](char const* field, std::int64_t value) {
                 opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                     opentelemetry::metrics::ObserverResultT<std::int64_t>>>(result)
                     ->Observe(value, {{telemetry::label::metric, field}});
@@ -2049,7 +2061,8 @@ TEST(MetricMacros, peer_ledger_supply_gauge_reads_zero_window_as_unknown)
         .peersServingValidated = 1,
         .peersServingNext = 0,
         .supplyMinSeq = 5000,
-        .supplyMaxSeq = 5000};
+        .supplyMaxSeq = 5000,
+    };
     auto const single = provider.collect();
     EXPECT_EQ(gaugeValue(single, "peer_ledger_supply", attrs("metric", "supply_min_seq")), 5000);
     EXPECT_EQ(gaugeValue(single, "peer_ledger_supply", attrs("metric", "supply_max_seq")), 5000);
@@ -2065,7 +2078,8 @@ TEST(MetricMacros, peer_ledger_supply_tally_separates_tip_from_gap)
     std::array const atTip{
         PeerLedgerRange{.minSeq = 1000, .maxSeq = 4000},
         PeerLedgerRange{.minSeq = 2000, .maxSeq = 4000},
-        PeerLedgerRange{}};
+        PeerLedgerRange{.minSeq = 0, .maxSeq = 0},
+    };
     auto const tip = tallyPeerLedgerSupply(atTip, 4000);
     EXPECT_EQ(tip.peersReporting, 2);
     EXPECT_EQ(tip.peersAhead, 0);
@@ -2086,7 +2100,8 @@ TEST(MetricMacros, peer_ledger_supply_tally_separates_tip_from_gap)
     std::array const edges{
         PeerLedgerRange{.minSeq = 1000, .maxSeq = 4000},
         PeerLedgerRange{.minSeq = 3001, .maxSeq = 4000},
-        PeerLedgerRange{.minSeq = 3000, .maxSeq = 4000}};
+        PeerLedgerRange{.minSeq = 3000, .maxSeq = 4000},
+    };
     auto const edge = tallyPeerLedgerSupply(edges, 3000);
     EXPECT_EQ(edge.peersServingNext, 3);
     EXPECT_EQ(edge.peersServingValidated, 2);
@@ -2098,7 +2113,8 @@ TEST(MetricMacros, peer_ledger_supply_tally_separates_tip_from_gap)
     std::array const fresh{
         PeerLedgerRange{.minSeq = 105000, .maxSeq = 106000},
         PeerLedgerRange{.minSeq = 105500, .maxSeq = 106001},
-        PeerLedgerRange{.minSeq = 105900, .maxSeq = 106001}};
+        PeerLedgerRange{.minSeq = 105900, .maxSeq = 106001},
+    };
     auto const start = tallyPeerLedgerSupply(fresh, 0);
     EXPECT_EQ(start.peersReporting, 3);
     EXPECT_EQ(start.peersAhead, 3);
@@ -2135,16 +2151,17 @@ TEST(MetricMacros, slot_census_gauge_names_each_bootstrap_fault_exactly)
         .fixedConfigured = 2,
         .fixedActive = 1,
         .bootcache = 40,
-        .livecache = 12};
+        .livecache = 12,
+    };
 
-    auto gauge = provider.meter()->CreateInt64ObservableGauge(
+    auto const gauge = provider.meter()->CreateInt64ObservableGauge(
         telemetry::metric::peerfinderSlotCensus,
         "PeerFinder slots, connection attempts and address caches");
     gauge->AddCallback(
         [](opentelemetry::metrics::ObserverResult result, void* state) {
             auto const* self = static_cast<peer_finder::SlotCensus const*>(state);
             // Same single-label Observe() form the production callback uses.
-            auto observe = [&](char const* field, std::int64_t value) {
+            auto const observe = [&](char const* field, std::int64_t value) {
                 opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                     opentelemetry::metrics::ObserverResultT<std::int64_t>>>(result)
                     ->Observe(value, {{telemetry::label::metric, field}});
@@ -2219,15 +2236,16 @@ TEST(MetricMacros, slot_census_gauge_reports_every_field_even_when_idle)
         .fixedConfigured = 0,
         .fixedActive = 0,
         .bootcache = 0,
-        .livecache = 0};
+        .livecache = 0,
+    };
 
-    auto gauge = provider.meter()->CreateInt64ObservableGauge(
+    auto const gauge = provider.meter()->CreateInt64ObservableGauge(
         telemetry::metric::peerfinderSlotCensus,
         "PeerFinder slots, connection attempts and address caches");
     gauge->AddCallback(
         [](opentelemetry::metrics::ObserverResult result, void* state) {
             auto const* self = static_cast<peer_finder::SlotCensus const*>(state);
-            auto observe = [&](char const* field, std::int64_t value) {
+            auto const observe = [&](char const* field, std::int64_t value) {
                 opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                     opentelemetry::metrics::ObserverResultT<std::int64_t>>>(result)
                     ->Observe(value, {{telemetry::label::metric, field}});
@@ -2268,7 +2286,8 @@ TEST(MetricMacros, slot_census_gauge_reports_every_field_even_when_idle)
         .fixedConfigured = 0,
         .fixedActive = 0,
         .bootcache = 55,
-        .livecache = 30};
+        .livecache = 30,
+    };
     auto const idle = provider.collect();
 
     ASSERT_EQ(idle.at("peerfinder_slot_census").size(), 9u);
@@ -2311,15 +2330,18 @@ TEST(MetricMacros, amendment_block_gauge_observes_exact_countdown_and_sentinel)
     };
     // State (a): nothing pending at all -- the healthy case.
     Observed observed{
-        .warned = false, .expectedEpochSeconds = {}, .nowEpochSeconds = kNowEpochSeconds};
+        .warned = false,
+        .expectedEpochSeconds = {},
+        .nowEpochSeconds = kNowEpochSeconds,
+    };
 
-    auto gauge = provider.meter()->CreateInt64ObservableGauge(
+    auto const gauge = provider.meter()->CreateInt64ObservableGauge(
         telemetry::metric::amendmentBlock,
         "Amendment-block warning and seconds until the node stops validating");
     gauge->AddCallback(
         [](opentelemetry::metrics::ObserverResult result, void* state) {
             auto const* self = static_cast<Observed const*>(state);
-            auto observe = [&](char const* field, std::int64_t value) {
+            auto const observe = [&](char const* field, std::int64_t value) {
                 opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                     opentelemetry::metrics::ObserverResultT<std::int64_t>>>(result)
                     ->Observe(value, {{telemetry::label::metric, field}});
@@ -2358,7 +2380,8 @@ TEST(MetricMacros, amendment_block_gauge_observes_exact_countdown_and_sentinel)
     observed = Observed{
         .warned = true,
         .expectedEpochSeconds = kNowEpochSeconds + kTwoHours,
-        .nowEpochSeconds = kNowEpochSeconds};
+        .nowEpochSeconds = kNowEpochSeconds,
+    };
     auto const pending = provider.collect();
     EXPECT_EQ(gaugeValue(pending, "amendment_block", attrs("metric", "warned")), 1);
     EXPECT_EQ(gaugeValue(pending, "amendment_block", attrs("metric", "seconds_to_block")), 7200);
@@ -2388,15 +2411,16 @@ TEST(MetricMacros, amendment_block_gauge_clamps_past_due_and_carries_no_amendmen
     Observed observed{
         .warned = true,
         .expectedEpochSeconds = kNowEpochSeconds - kOneHour,
-        .nowEpochSeconds = kNowEpochSeconds};
+        .nowEpochSeconds = kNowEpochSeconds,
+    };
 
-    auto gauge = provider.meter()->CreateInt64ObservableGauge(
+    auto const gauge = provider.meter()->CreateInt64ObservableGauge(
         telemetry::metric::amendmentBlock,
         "Amendment-block warning and seconds until the node stops validating");
     gauge->AddCallback(
         [](opentelemetry::metrics::ObserverResult result, void* state) {
             auto const* self = static_cast<Observed const*>(state);
-            auto observe = [&](char const* field, std::int64_t value) {
+            auto const observe = [&](char const* field, std::int64_t value) {
                 opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                     opentelemetry::metrics::ObserverResultT<std::int64_t>>>(result)
                     ->Observe(value, {{telemetry::label::metric, field}});
@@ -2427,7 +2451,8 @@ TEST(MetricMacros, amendment_block_gauge_clamps_past_due_and_carries_no_amendmen
     observed = Observed{
         .warned = true,
         .expectedEpochSeconds = kNowEpochSeconds,
-        .nowEpochSeconds = kNowEpochSeconds};
+        .nowEpochSeconds = kNowEpochSeconds,
+    };
     auto const boundary = provider.collect();
     EXPECT_EQ(gaugeValue(boundary, "amendment_block", attrs("metric", "seconds_to_block")), 0);
 
@@ -2988,7 +3013,8 @@ TEST(MetricMacros, nodestore_state_gauge_observes_exact_derived_means)
         .storeCount = 500,
         .storeDurationUs = 2'000'000,  // 2 s over 500 stores -> 4000 us
         .fetchCount = 1000,
-        .fetchDurationUs = 1'000'000};  // 1 s over 1000 fetches -> 1000 us
+        .fetchDurationUs = 1'000'000,
+    };  // 1 s over 1000 fetches -> 1000 us
 
     // The constant `backend` label the production callback adds to every
     // point. Static, so the captureless callback below reads it without a
@@ -3002,9 +3028,9 @@ TEST(MetricMacros, nodestore_state_gauge_observes_exact_derived_means)
 
     // Registers the production callback against one fresh provider and returns
     // its single collection, so every scenario is measured in isolation.
-    auto collectWith = [](NodeStoreTotals& state) {
+    auto const collectWith = [](NodeStoreTotals& state) {
         CollectingProvider const provider;
-        auto gauge = provider.meter()->CreateInt64ObservableGauge(
+        auto const gauge = provider.meter()->CreateInt64ObservableGauge(
             telemetry::metric::nodestoreState,
             "NodeStore I/O counters, latencies, write-queue depth and acquisition stalls");
         gauge->AddCallback(
@@ -3012,13 +3038,15 @@ TEST(MetricMacros, nodestore_state_gauge_observes_exact_derived_means)
                 auto const* self = static_cast<NodeStoreTotals const*>(state);
                 // The same two labels as the production lambda in
                 // AppMetricGauges::registerNodeStoreGauge.
-                auto observe = [&](char const* field, std::int64_t value) {
+                auto const observe = [&](char const* field, std::int64_t value) {
                     opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                         opentelemetry::metrics::ObserverResultT<std::int64_t>>>(result)
                         ->Observe(
                             value,
-                            {{telemetry::label::metric, field},
-                             {telemetry::label::backend, std::string{kBackend}}});
+                            {
+                                {telemetry::label::metric, field},
+                                {telemetry::label::backend, std::string{kBackend}},
+                            });
                 };
                 // The four cumulative totals, observed unconditionally: for a
                 // total, zero is the meaningful "nothing yet" reading.
@@ -3077,7 +3105,11 @@ TEST(MetricMacros, nodestore_state_gauge_observes_exact_derived_means)
     // that is what distinguishes "nothing written yet" from "writes are
     // instant". The read side is unaffected and still reports both.
     totals = NodeStoreTotals{
-        .storeCount = 0, .storeDurationUs = 0, .fetchCount = 4, .fetchDurationUs = 800};
+        .storeCount = 0,
+        .storeDurationUs = 0,
+        .fetchCount = 4,
+        .fetchDurationUs = 800,
+    };
     auto const idle = collectWith(totals);
 
     EXPECT_EQ(idle.at("nodestore_state").count(series("write_mean_us")), 0u);
@@ -3091,7 +3123,11 @@ TEST(MetricMacros, nodestore_state_gauge_observes_exact_derived_means)
     // over 100 us is 14.28 us, reported as 14 -- asserted so a future change
     // to floating point is a deliberate, visible decision.
     totals = NodeStoreTotals{
-        .storeCount = 7, .storeDurationUs = 100, .fetchCount = 0, .fetchDurationUs = 0};
+        .storeCount = 7,
+        .storeDurationUs = 100,
+        .fetchCount = 0,
+        .fetchDurationUs = 0,
+    };
     auto const truncating = collectWith(totals);
 
     EXPECT_EQ(gaugeValue(truncating, "nodestore_state", series("write_mean_us")), 14);
@@ -3108,7 +3144,11 @@ TEST(MetricMacros, nodestore_state_gauge_observes_exact_derived_means)
     // beside it proves they happened. Absence is reserved for "no samples at
     // all".
     totals = NodeStoreTotals{
-        .storeCount = 9000, .storeDurationUs = 0, .fetchCount = 10, .fetchDurationUs = 50};
+        .storeCount = 9000,
+        .storeDurationUs = 0,
+        .fetchCount = 10,
+        .fetchDurationUs = 50,
+    };
     auto const subMicrosecond = collectWith(totals);
 
     EXPECT_EQ(subMicrosecond.at("nodestore_state").count(series("write_mean_us")), 1u);
@@ -3409,9 +3449,9 @@ TEST(MetricMacros, rotation_state_gauge_observes_in_flight_window_and_copy_forwa
         bool hasRotatingStore;
     };
 
-    auto collectWith = [](RotationState& state) {
+    auto const collectWith = [](RotationState& state) {
         CollectingProvider const provider;
-        auto gauge = provider.meter()->CreateInt64ObservableGauge(
+        auto const gauge = provider.meter()->CreateInt64ObservableGauge(
             telemetry::metric::rotationState,
             "Online-delete rotation state and copy-forward write total");
         gauge->AddCallback(
@@ -3421,7 +3461,7 @@ TEST(MetricMacros, rotation_state_gauge_observes_in_flight_window_and_copy_forwa
                 // a non-rotating store and publishes nothing.
                 if (!self->hasRotatingStore)
                     return;
-                auto observe = [&](char const* field, std::int64_t value) {
+                auto const observe = [&](char const* field, std::int64_t value) {
                     opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<
                         opentelemetry::metrics::ObserverResultT<std::int64_t>>>(result)
                         ->Observe(value, {{telemetry::label::metric, field}});
@@ -3641,7 +3681,8 @@ siteFor(std::size_t index)
     return Site{
         .enabled = (index / (2 * kCallCounts)) != 0,
         .meter = ((index / kCallCounts) % 2) != 0 ? MeterKind::Noop : MeterKind::Real,
-        .calls = index % kCallCounts};
+        .calls = index % kCallCounts,
+    };
 }
 
 /**
@@ -4045,29 +4086,58 @@ expectedPeerCounters()
 {
     using namespace telemetry;
     return {
-        {metric::overlayConnectTotal,
-         {.description = overlayConnectTotalDesc,
-          .labelSets = labelSetsFor(label::outcome, lval::overlay_connect::all)}},
-        {metric::handshakeNegotiationFailTotal,
-         {.description = handshakeNegotiationFailTotalDesc,
-          .labelSets = labelSetsFor(label::reason, lval::handshake_fail::all)}},
-        {metric::dnsResolveTotal,
-         {.description = dnsResolveTotalDesc,
-          .labelSets = labelSetsFor(label::outcome, lval::dns_resolve::all)}},
-        {metric::peerAcceptTotal,
-         {.description = peerAcceptTotalDesc,
-          .labelSets = labelSetsFor(label::outcome, lval::peer_accept::all)}},
-        {metric::peerDisconnectTotal,
-         {.description = peerDisconnectTotalDesc,
-          .labelSets =
-              labelSetsForPairs(label::reason, label::direction, lval::disconnect::emittedPairs)}},
-        {metric::serveRefusedTotal,
-         {.description = serveRefusedTotalDesc,
-          .labelSets =
-              labelSetsForPairs(label::request, label::reason, lval::serve_refused::emittedPairs)}},
-        {metric::peerTxRejectedTotal,
-         {.description = peerTxRejectedTotalDesc,
-          .labelSets = labelSetsFor(label::reason, lval::tx_rejected::all)}}};
+        {
+            metric::overlayConnectTotal,
+            {
+                .description = overlayConnectTotalDesc,
+                .labelSets = labelSetsFor(label::outcome, lval::overlay_connect::all),
+            },
+        },
+        {
+            metric::handshakeNegotiationFailTotal,
+            {
+                .description = handshakeNegotiationFailTotalDesc,
+                .labelSets = labelSetsFor(label::reason, lval::handshake_fail::all),
+            },
+        },
+        {
+            metric::dnsResolveTotal,
+            {
+                .description = dnsResolveTotalDesc,
+                .labelSets = labelSetsFor(label::outcome, lval::dns_resolve::all),
+            },
+        },
+        {
+            metric::peerAcceptTotal,
+            {
+                .description = peerAcceptTotalDesc,
+                .labelSets = labelSetsFor(label::outcome, lval::peer_accept::all),
+            },
+        },
+        {
+            metric::peerDisconnectTotal,
+            {
+                .description = peerDisconnectTotalDesc,
+                .labelSets = labelSetsForPairs(
+                    label::reason, label::direction, lval::disconnect::emittedPairs),
+            },
+        },
+        {
+            metric::serveRefusedTotal,
+            {
+                .description = serveRefusedTotalDesc,
+                .labelSets = labelSetsForPairs(
+                    label::request, label::reason, lval::serve_refused::emittedPairs),
+            },
+        },
+        {
+            metric::peerTxRejectedTotal,
+            {
+                .description = peerTxRejectedTotalDesc,
+                .labelSets = labelSetsFor(label::reason, lval::tx_rejected::all),
+            },
+        },
+    };
 }
 
 /**
@@ -4083,46 +4153,80 @@ expectedLedgerCounters()
     // An unlabelled counter has one series, with no labels.
     std::vector<CounterLabelSet> const unlabelled{CounterLabelSet{}};
     PreRegisteredMap out{
-        {metric::syncAcquireSourceTotal,
-         {.description = syncAcquireSourceTotalDesc,
-          .labelSets = labelSetsFor(label::source, lval::acquire_source::all)}},
-        {metric::syncAcquireNoProgressTotal,
-         {.description = syncAcquireNoProgressTotalDesc, .labelSets = unlabelled}},
-        {metric::syncAddnodeTotal,
-         {.description = syncAddnodeTotalDesc,
-          .labelSets = labelSetsFor(label::outcome, lval::addnode::all)}},
-        {metric::ledgerReplayFallbackTotal,
-         {.description = ledgerReplayFallbackTotalDesc,
-          .labelSets = labelSetsFor(label::stage, lval::replay_fallback::all)}},
-        {metric::ledgerReplayOutcomeTotal,
-         {.description = ledgerReplayOutcomeTotalDesc,
-          .labelSets = labelSetsFor(label::outcome, lval::replay_outcome::all)}},
-        {metric::ledgerQuorumShortfallTotal,
-         {.description = ledgerQuorumShortfallTotalDesc,
-          .labelSets = labelSetsFor(label::stage, lval::quorum_shortfall::all)}},
+        {
+            metric::syncAcquireSourceTotal,
+            {
+                .description = syncAcquireSourceTotalDesc,
+                .labelSets = labelSetsFor(label::source, lval::acquire_source::all),
+            },
+        },
+        {
+            metric::syncAcquireNoProgressTotal,
+            {.description = syncAcquireNoProgressTotalDesc, .labelSets = unlabelled},
+        },
+        {
+            metric::syncAddnodeTotal,
+            {
+                .description = syncAddnodeTotalDesc,
+                .labelSets = labelSetsFor(label::outcome, lval::addnode::all),
+            },
+        },
+        {
+            metric::ledgerReplayFallbackTotal,
+            {
+                .description = ledgerReplayFallbackTotalDesc,
+                .labelSets = labelSetsFor(label::stage, lval::replay_fallback::all),
+            },
+        },
+        {
+            metric::ledgerReplayOutcomeTotal,
+            {
+                .description = ledgerReplayOutcomeTotalDesc,
+                .labelSets = labelSetsFor(label::outcome, lval::replay_outcome::all),
+            },
+        },
+        {
+            metric::ledgerQuorumShortfallTotal,
+            {
+                .description = ledgerQuorumShortfallTotalDesc,
+                .labelSets = labelSetsFor(label::stage, lval::quorum_shortfall::all),
+            },
+        },
         {metric::ledgerJumpTotal, {.description = ledgerJumpTotalDesc, .labelSets = unlabelled}},
-        {metric::rotationCopyNodeRestoreTotal,
-         {.description = rotationCopyNodeRestoreTotalDesc, .labelSets = unlabelled}},
+        {
+            metric::rotationCopyNodeRestoreTotal,
+            {.description = rotationCopyNodeRestoreTotalDesc, .labelSets = unlabelled},
+        },
         // Listed pair by pair, not built from the two `all` lists, so a value
         // added to or dropped from either list fails the series-count checks.
-        {metric::rotationFreshenKeysTotal,
-         {.description = rotationFreshenKeysTotalDesc,
-          .labelSets = labelSetsForPairs(
-              label::cache,
-              label::outcome,
-              std::array{
-                  std::pair{lval::freshen_cache::treenode, lval::freshen_outcome::fetched},
-                  std::pair{lval::freshen_cache::treenode, lval::freshen_outcome::copied},
-                  std::pair{lval::freshen_cache::masterTx, lval::freshen_outcome::fetched},
-                  std::pair{lval::freshen_cache::masterTx, lval::freshen_outcome::copied}})}}};
+        {
+            metric::rotationFreshenKeysTotal,
+            {
+                .description = rotationFreshenKeysTotalDesc,
+                .labelSets = labelSetsForPairs(
+                    label::cache,
+                    label::outcome,
+                    std::array{
+                        std::pair{lval::freshen_cache::treenode, lval::freshen_outcome::fetched},
+                        std::pair{lval::freshen_cache::treenode, lval::freshen_outcome::copied},
+                        std::pair{lval::freshen_cache::masterTx, lval::freshen_outcome::fetched},
+                        std::pair{lval::freshen_cache::masterTx, lval::freshen_outcome::copied},
+                    }),
+            },
+        },
+    };
 
     // The sweep publishes its trim counters only where the trim is measured.
     if constexpr (kMallocTrimSupported)
     {
         out[metric::sweepMallocTrimMinorFaultsTotal] = {
-            .description = sweepMallocTrimMinorFaultsTotalDesc, .labelSets = unlabelled};
+            .description = sweepMallocTrimMinorFaultsTotalDesc,
+            .labelSets = unlabelled,
+        };
         out[metric::sweepMallocTrimReclaimedKbTotal] = {
-            .description = sweepMallocTrimReclaimedKbTotalDesc, .labelSets = unlabelled};
+            .description = sweepMallocTrimReclaimedKbTotalDesc,
+            .labelSets = unlabelled,
+        };
     }
     return out;
 }
@@ -4148,10 +4252,15 @@ expectedModeCounters(FakeApp const& app)
                 continue;
             edges.push_back(
                 CounterLabelSet{
-                    {label::from,
-                     app.getOPs().strOperatingMode(static_cast<OperatingMode>(from), false)},
-                    {label::to,
-                     app.getOPs().strOperatingMode(static_cast<OperatingMode>(to), false)}});
+                    {
+                        label::from,
+                        app.getOPs().strOperatingMode(static_cast<OperatingMode>(from), false),
+                    },
+                    {
+                        label::to,
+                        app.getOPs().strOperatingMode(static_cast<OperatingMode>(to), false),
+                    },
+                });
         }
     }
 
@@ -4165,9 +4274,14 @@ expectedModeCounters(FakeApp const& app)
 
     return {
         {metric::stateChangesTotal, {.description = stateChangesTotalDesc, .labelSets = edges}},
-        {metric::consensusViewChangeTotal,
-         {.description = consensusViewChangeTotalDesc,
-          .labelSets = labelSetsFor(label::consensusMode, leftModes)}}};
+        {
+            metric::consensusViewChangeTotal,
+            {
+                .description = consensusViewChangeTotalDesc,
+                .labelSets = labelSetsFor(label::consensusMode, leftModes),
+            },
+        },
+    };
 }
 
 /**

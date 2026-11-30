@@ -116,7 +116,7 @@ addHistogramView(
     std::string const& name,
     std::vector<double> boundaries)
 {
-    auto config = std::make_shared<metric_sdk::HistogramAggregationConfig>();
+    auto const config = std::make_shared<metric_sdk::HistogramAggregationConfig>();
     config->boundaries_ = std::move(boundaries);
 
     auto selector = metric_sdk::InstrumentSelectorFactory::Create(
@@ -173,19 +173,21 @@ addRoundDurationHistogramView(metric_sdk::ViewRegistry& views, std::string const
     addHistogramView(
         views,
         name,
-        {500.0,
-         1'000.0,
-         2'000.0,
-         3'000.0,
-         4'000.0,
-         5'000.0,
-         7'500.0,
-         10'000.0,
-         15'000.0,
-         20'000.0,
-         30'000.0,
-         60'000.0,
-         120'000.0});
+        {
+            500.0,
+            1'000.0,
+            2'000.0,
+            3'000.0,
+            4'000.0,
+            5'000.0,
+            7'500.0,
+            10'000.0,
+            15'000.0,
+            20'000.0,
+            30'000.0,
+            60'000.0,
+            120'000.0,
+        });
 }
 
 /**
@@ -357,7 +359,7 @@ MetricsRegistry::initExporterAndProvider(Options const& options)
     // metrics and traces resolve to one node.
     if (!options.nodeId.empty())
         attrs[std::string(attr::nodeId)] = options.nodeId;
-    auto resourceAttrs = otel_resource::Resource::Create(attrs);
+    auto const resourceAttrs = otel_resource::Resource::Create(attrs);
 
     // Build a view registry with explicit buckets for the duration
     // histograms. Without this they use the SDK default buckets (max 10,000),
@@ -400,39 +402,43 @@ MetricsRegistry::initExporterAndProvider(Options const& options)
     addHistogramView(
         *views,
         metric::dnsResolveLatencyMs,
-        {1.0,
-         5.0,
-         10.0,
-         25.0,
-         50.0,
-         100.0,
-         250.0,
-         500.0,
-         1'000.0,
-         2'500.0,
-         5'000.0,
-         10'000.0,
-         15'000.0,
-         20'000.0,
-         30'000.0});
+        {
+            1.0,
+            5.0,
+            10.0,
+            25.0,
+            50.0,
+            100.0,
+            250.0,
+            500.0,
+            1'000.0,
+            2'500.0,
+            5'000.0,
+            10'000.0,
+            15'000.0,
+            20'000.0,
+            30'000.0,
+        });
     addHistogramView(
         *views,
         metric::overlayDialLatencyMs,
-        {1.0,
-         5.0,
-         10.0,
-         25.0,
-         50.0,
-         100.0,
-         250.0,
-         500.0,
-         1'000.0,
-         2'500.0,
-         5'000.0,
-         10'000.0,
-         15'000.0,
-         20'000.0,
-         30'000.0});
+        {
+            1.0,
+            5.0,
+            10.0,
+            25.0,
+            50.0,
+            100.0,
+            250.0,
+            500.0,
+            1'000.0,
+            2'500.0,
+            5'000.0,
+            10'000.0,
+            15'000.0,
+            20'000.0,
+            30'000.0,
+        });
 
     // The remaining two GetObject histograms are not durations, so the
     // microsecond ladder above does not fit them. Both still need explicit
@@ -694,8 +700,10 @@ MetricsRegistry::recordJobQueued(
         return;
     jobQueuedCounter_->Add(
         1,
-        {{label::jobType, std::string(jobType)},
-         {label::handler, std::string(sanitiseHandler(jobName))}});
+        {
+            {label::jobType, std::string(jobType)},
+            {label::handler, std::string(sanitiseHandler(jobName))},
+        });
 #endif
 }
 

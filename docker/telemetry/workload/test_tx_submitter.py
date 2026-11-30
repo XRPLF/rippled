@@ -28,7 +28,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-import tx_submitter as tx  # noqa: E402
+import tx_submitter as tx
 
 # The functions under test log per account per poll, and the deadline tests
 # poll until they time out. At INFO that buries the PASS/FAIL lines in hundreds

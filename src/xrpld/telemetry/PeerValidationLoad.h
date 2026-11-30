@@ -312,12 +312,13 @@ public:
             auto const before = previous_.find(reading.peerId);
             if (before != previous_.end())
             {
-                rates.push_back(
-                    {.peerId = reading.peerId,
-                     .trustedPerSecond =
-                         ratePerSecond(reading.trusted, before->second.trusted, elapsedSeconds),
-                     .untrustedPerSecond = ratePerSecond(
-                         reading.untrusted, before->second.untrusted, elapsedSeconds)});
+                rates.push_back({
+                    .peerId = reading.peerId,
+                    .trustedPerSecond =
+                        ratePerSecond(reading.trusted, before->second.trusted, elapsedSeconds),
+                    .untrustedPerSecond =
+                        ratePerSecond(reading.untrusted, before->second.untrusted, elapsedSeconds),
+                });
             }
             current.insert_or_assign(reading.peerId, reading);
         }
@@ -533,7 +534,8 @@ public:
         ValidationLoadSample result{
             .trusted = rankValidationLoad(trusted, kValidationLoadPeerLimitPerSecond),
             .untrusted = rankValidationLoad(untrusted, kValidationLoadPeerLimitPerSecond),
-            .warning = std::nullopt};
+            .warning = std::nullopt,
+        };
 
         std::vector<std::uint64_t> live;
         live.reserve(readings.size());
@@ -545,7 +547,9 @@ public:
             throttle_.shouldLog(*busiest.busiestPeer, now))
         {
             result.warning = ValidationLoadWarning{
-                .peerId = *busiest.busiestPeer, .untrustedPerSecond = busiest.busiestRate};
+                .peerId = *busiest.busiestPeer,
+                .untrustedPerSecond = busiest.busiestRate,
+            };
         }
         return result;
     }
@@ -601,7 +605,8 @@ observeValidationLoad(
             std::pair{kLoadTop2Rate, load.topRates[1]},
             std::pair{kLoadTop3Rate, load.topRates[2]},
             std::pair{kLoadTopShare, load.topShare},
-            std::pair{kLoadPeersOverLimit, static_cast<double>(load.overLimit)}};
+            std::pair{kLoadPeersOverLimit, static_cast<double>(load.overLimit)},
+        };
         for (auto const& [metric, value] : points)
             doubles.Observe(value, {{kLabelMetric, metric}, {kLabelTrust, trust}});
     };

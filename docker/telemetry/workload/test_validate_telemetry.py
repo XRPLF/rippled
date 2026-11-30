@@ -22,12 +22,14 @@ import sys
 import tempfile
 import time
 import types
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-import validate_telemetry as vt  # noqa: E402
+import validate_telemetry as vt
 
 # The node a corpus entry belongs to unless it says otherwise. Named rather than
 # repeated, because a test that writes it out for one span and relies on the
@@ -53,7 +55,7 @@ class FakeResponse:
         self._payload = payload
         self.status = status
 
-    async def __aenter__(self) -> "FakeResponse":
+    async def __aenter__(self) -> Self:
         return self
 
     async def __aexit__(self, *exc: object) -> bool:
@@ -64,6 +66,16 @@ class FakeResponse:
 
     async def text(self) -> str:
         return json.dumps(self._payload)
+
+
+def _query_params(params: vt.QueryParams | None) -> Mapping[str, str | int]:
+    """The query parameters a stub was sent. The checks the stubs answer only
+    ever send a mapping; a list of pairs is a request no stub models."""
+    if params is None:
+        return {}
+    if not isinstance(params, Mapping):
+        raise TypeError(f"unexpected query params: {params!r}")
+    return params
 
 
 class FakeTempo:
@@ -157,10 +169,11 @@ class FakeTempo:
             for instance, batch in grouped.items()
         ]
 
-    def get(self, url: str, params: dict[str, str] | None = None) -> FakeResponse:
-        params = params or {}
+    def get(self, url: str, *, params: vt.QueryParams | None = None) -> FakeResponse:
+        query_params = _query_params(params)
         if "/api/search" in url:
-            query, limit = params["q"], int(params.get("limit", 20))
+            query = str(query_params["q"])
+            limit = int(query_params.get("limit", 20))
             self.queries.append((query, limit))
             matched = [
                 tid
@@ -176,7 +189,8 @@ class FakeTempo:
 
 def _entry_name(entry: Any) -> str:
     """The span name of a corpus entry, whether bare or a tuple."""
-    return entry[0] if isinstance(entry, tuple) else entry
+    name: str = entry[0] if isinstance(entry, tuple) else entry
+    return name
 
 
 def _entry_instance(entry: Any) -> str:
@@ -1181,9 +1195,9 @@ class FakePrometheus:
         self.script = script
         self.queries: list[str] = []
 
-    def get(self, url: str, params: dict[str, str] | None = None) -> FakeResponse:
+    def get(self, url: str, *, params: vt.QueryParams | None = None) -> FakeResponse:
         assert url.endswith("/api/v1/query"), url
-        query = (params or {})["query"]
+        query = str(_query_params(params)["query"])
         self.queries.append(query)
         answers = self.script[query]
         answer = answers[min(self.queries.count(query), len(answers)) - 1]
@@ -1420,13 +1434,17 @@ def test_min_value_entry_error_names_each_malformed_shape() -> None:
         ),
         (
             {"metric": "x_total", "min": 1, "by": ""},
-            "entry needs by to be a non-empty string when set: "
-            "{'metric': 'x_total', 'min': 1, 'by': ''}",
+            (
+                "entry needs by to be a non-empty string when set: "
+                "{'metric': 'x_total', 'min': 1, 'by': ''}"
+            ),
         ),
         (
             {"metric": "x_total", "min": 1, "by": 5},
-            "entry needs by to be a non-empty string when set: "
-            "{'metric': 'x_total', 'min': 1, 'by': 5}",
+            (
+                "entry needs by to be a non-empty string when set: "
+                "{'metric': 'x_total', 'min': 1, 'by': 5}"
+            ),
         ),
         ({"metric": "y_total", "min": 1}, "y_total is not in this group's metrics"),
         ({"metric": "x_total", "min": 1}, None),
@@ -1445,8 +1463,10 @@ def test_malformed_min_value_entry_fails_without_a_query() -> None:
     for entry, error in [
         (
             {"metric": "x_total", "min": 1, "by": ""},
-            "entry needs by to be a non-empty string when set: "
-            "{'metric': 'x_total', 'min': 1, 'by': ''}",
+            (
+                "entry needs by to be a non-empty string when set: "
+                "{'metric': 'x_total', 'min': 1, 'by': ''}"
+            ),
         ),
         (
             {"metric": "x_total", "min": 0},
@@ -1542,8 +1562,10 @@ def test_malformed_contract_is_reported_not_raised() -> None:
         (
             "metric.c.min.c_total",
             False,
-            "c.min_values: entry needs a number min above 0: "
-            "{'metric': 'c_total', 'min': 0}",
+            (
+                "c.min_values: entry needs a number min above 0: "
+                "{'metric': 'c_total', 'min': 0}"
+            ),
         ),
     ], [(r.name, r.passed, r.message) for r in report.results]
     assert [(r.name, r.passed) for r in report.results[3:]] == [
@@ -1692,21 +1714,20 @@ def test_run_validation_awaits_every_validation_phase() -> None:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             pass
 
-        async def __aenter__(self) -> "FakeSession":
+        async def __aenter__(self) -> Self:
             return self
 
         async def __aexit__(self, *exc: object) -> bool:
             return False
 
     originals = {name: getattr(vt, name) for name in phases}
-    original_aiohttp = vt.aiohttp
+    fake_aiohttp = types.SimpleNamespace(ClientSession=FakeSession)
     try:
         for name in phases:
             setattr(vt, name, recorder(name))
-        vt.aiohttp = types.SimpleNamespace(ClientSession=FakeSession)
-        run(vt.run_validation("http://t", "http://p", "http://l", "http://g"))
+        with mock.patch.object(vt, "aiohttp", fake_aiohttp):
+            run(vt.run_validation("http://t", "http://p", "http://l", "http://g"))
     finally:
-        vt.aiohttp = original_aiohttp
         for name, function in originals.items():
             setattr(vt, name, function)
     assert sorted(calls) == phases, sorted(calls)

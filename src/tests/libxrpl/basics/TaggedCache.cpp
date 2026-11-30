@@ -414,7 +414,7 @@ TEST_F(TaggedCacheTest, fetch_and_modify)
     EXPECT_EQ(p3->counter, 52);
 }
 
-TEST(TaggedCacheTest, lock_hold_peak_records_getkeys_and_sweep_then_resets)
+TEST(TaggedCacheLockHoldTest, lock_hold_peak_records_getkeys_and_sweep_then_resets)
 {
     using namespace std::chrono_literals;
     beast::Journal const journal{TestSink::instance()};

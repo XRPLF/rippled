@@ -194,7 +194,8 @@ public:
         bool const wasReportable = previousSeconds >= reportThreshold.count();
         return StallState{
             .seconds = reportable ? static_cast<std::uint32_t>(stalled.count()) : 0U,
-            .newEpisode = reportable && !wasReportable};
+            .newEpisode = reportable && !wasReportable,
+        };
     }
 
 private:
