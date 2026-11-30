@@ -3841,7 +3841,8 @@ PeerImp::getTxSet(std::shared_ptr<protocol::TMGetLedger> const& m) const
     // serving a request is not in a round of its own that could have asked for
     // it. Nothing is recorded, because no fetch is started.
     std::shared_ptr<SHAMap> shaMap{
-        app_.getInboundTransactions().getSet(txSetHash, false, UInt256{}, 0)};
+        app_.getInboundTransactions().getSet(txSetHash, false, UInt256{}, 0),
+    };
     if (!shaMap)
     {
         if (m->has_querytype() && !m->has_requestcookie())
