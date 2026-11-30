@@ -137,7 +137,7 @@ TEST(StatsDCollector, untouched_gauge_publishes_initial_zero)
     LoopbackStatsDServer server;
     auto const address = ip::Endpoint::fromString("127.0.0.1:" + std::to_string(server.port()));
 
-    auto collector = StatsDCollector::make(address, "test", Journal(Journal::getNullSink()));
+    auto const collector = StatsDCollector::make(address, "test", Journal(Journal::getNullSink()));
     // Created and then left alone: no set(), no increment().
     auto const gauge = collector->makeGauge("untouched");
 
@@ -164,7 +164,7 @@ TEST(StatsDCollector, untouched_counter_publishes_nothing)
     LoopbackStatsDServer server;
     auto const address = ip::Endpoint::fromString("127.0.0.1:" + std::to_string(server.port()));
 
-    auto collector = StatsDCollector::make(address, "test", Journal(Journal::getNullSink()));
+    auto const collector = StatsDCollector::make(address, "test", Journal(Journal::getNullSink()));
     auto const counter = collector->makeCounter("untouched");
     auto const control = collector->makeGauge("control");
 

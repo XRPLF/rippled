@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Dashboard lint: cumulative metrics must be rate()-wrapped; tier filters present."""
 
-import json, re, sys
+import json
+import re
+import sys
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 # Prometheus gauges that hold a CUMULATIVE total -> must be rate()/increase()-wrapped.
 CUMULATIVE_PREFIXES = (
@@ -49,14 +53,13 @@ REQUIRED_FILTERS = (
 )
 
 
-def iter_panels(dash):
+def iter_panels(dash: dict[str, Any]) -> Iterator[dict[str, Any]]:
     for p in dash.get("panels", []):
         yield p
-        for sub in p.get("panels", []) or []:
-            yield sub
+        yield from p.get("panels", []) or []
 
 
-def expr_is_wrapped(expr):
+def expr_is_wrapped(expr: str) -> bool:
     return (
         "rate(" in expr
         or "increase(" in expr
@@ -65,11 +68,12 @@ def expr_is_wrapped(expr):
     )
 
 
-def check(path, forbid_5m):
-    errs = []
+def check(path: str, forbid_5m: bool) -> list[str]:
+    errs: list[str] = []
     try:
-        dash = json.load(open(path))
-    except Exception as e:
+        with open(path) as fh:
+            dash = json.load(fh)
+    except (OSError, ValueError) as e:
         return [f"{path}: INVALID JSON: {e}"]
     for p in iter_panels(dash):
         title = p.get("title", "<untitled>")
@@ -86,8 +90,8 @@ def check(path, forbid_5m):
             hits = [m for m in CUMULATIVE_PREFIXES if m in expr]
             nod = [m for m in NODESTORE_CUMULATIVE if f'"{m}"' in expr]
             statedur = STATE_DURATION.search(expr)
-            if (hits or nod or statedur) and not expr_is_wrapped(expr):
-                who = hits or nod or [statedur.group(0)]
+            who = hits or nod or ([statedur.group(0)] if statedur else [])
+            if who and not expr_is_wrapped(expr):
                 errs.append(
                     f"{path} [{title}]: cumulative metric {who} plotted RAW (needs rate/increase)"
                 )
@@ -95,15 +99,18 @@ def check(path, forbid_5m):
                 errs.append(
                     f"{path} [{title}]: uses deriv()/idelta() on a cumulative series"
                 )
-            if forbid_5m and ("[5m]" in expr or "[1h]" in expr):
-                # Only a fixed [5m]/[1h] inside a top-level rate()/increase()/irate() on a
-                # plain counter is a violation. Legitimate fixed-window exprs -- histogram
-                # buckets (rate(..._bucket[5m])), avg_over_time windows, and subqueries
-                # ([5m:]) -- are intentional and must not be flagged.
-                if not ("_bucket" in expr or "avg_over_time" in expr or ":]" in expr):
-                    errs.append(
-                        f"{path} [{title}]: hardcoded range window; use [$__rate_interval]"
-                    )
+            # Only a fixed [5m]/[1h] inside a top-level rate()/increase()/irate() on a
+            # plain counter is a violation. Legitimate fixed-window exprs -- histogram
+            # buckets (rate(..._bucket[5m])), avg_over_time windows, and subqueries
+            # ([5m:]) -- are intentional and must not be flagged.
+            if (
+                forbid_5m
+                and ("[5m]" in expr or "[1h]" in expr)
+                and not ("_bucket" in expr or "avg_over_time" in expr or ":]" in expr)
+            ):
+                errs.append(
+                    f"{path} [{title}]: hardcoded range window; use [$__rate_interval]"
+                )
         # unit check
         unit = p.get("fieldConfig", {}).get("defaults", {}).get("unit", "")
         if unit == "mps":
@@ -111,7 +118,7 @@ def check(path, forbid_5m):
     return errs
 
 
-def main():
+def main() -> None:
     """Validate the dashboards named on the command line, or all of them.
 
     Exit status: 0 every dashboard passed, 1 violations were found, 2 there was
@@ -129,7 +136,7 @@ def main():
     if not args:
         print("ERROR: no dashboard JSON files to validate", file=sys.stderr)
         sys.exit(2)
-    all_errs = []
+    all_errs: list[str] = []
     for path in args:
         all_errs += check(path, forbid_5m)
     if all_errs:
