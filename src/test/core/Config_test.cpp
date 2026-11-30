@@ -1793,6 +1793,97 @@ r.ripple.com:51235
     }
 
     void
+    testSectionParsing()
+    {
+        testcase("section parsing");
+
+        auto const load = [](Config& c, std::string const& toLoad) {
+            try
+            {
+                c.loadFromString(toLoad);
+            }
+            catch (std::runtime_error const& e)
+            {
+                return std::string(e.what());
+            }
+            return std::string();
+        };
+
+        // [relay_validations] and [relay_proposals] map a policy name to 1, 0
+        // or -1.
+        {
+            Config c;
+            BEAST_EXPECT(load(c, "[relay_validations]\nALL\n[relay_proposals]\ntrusted\n").empty());
+            BEAST_EXPECT(c.relayUntrustedValidations == 1);
+            BEAST_EXPECT(c.relayUntrustedProposals == 0);
+        }
+        {
+            Config c;
+            BEAST_EXPECT(
+                load(c, "[relay_validations]\ntrusted\n[relay_proposals]\ndrop_untrusted\n")
+                    .empty());
+            BEAST_EXPECT(c.relayUntrustedValidations == 0);
+            BEAST_EXPECT(c.relayUntrustedProposals == -1);
+        }
+        {
+            Config c;
+            BEAST_EXPECT(
+                load(c, "[relay_validations]\nnone\n") ==
+                "Invalid value specified in [relay_validations] section");
+        }
+        {
+            Config c;
+            BEAST_EXPECT(
+                load(c, "[relay_proposals]\nnone\n") ==
+                "Invalid value specified in [relay_proposals] section");
+        }
+
+        // Thread counts must be between 1 and 1024 inclusive.
+        for (auto const* name : {"workers", "io_workers", "prefetch_workers"})
+        {
+            Config c;
+            BEAST_EXPECT(load(c, std::format("[{}]\n1024\n", name)).empty());
+            BEAST_EXPECT(
+                load(c, std::format("[{}]\n0\n", name)) ==
+                std::format("Invalid {}: must be between 1 and 1024 inclusive.", name));
+            BEAST_EXPECT(
+                load(c, std::format("[{}]\n1025\n", name)) ==
+                std::format("Invalid {}: must be between 1 and 1024 inclusive.", name));
+        }
+        {
+            Config c;
+            BEAST_EXPECT(
+                load(c, "[workers]\n8\n[io_workers]\n9\n[prefetch_workers]\n10\n").empty());
+            BEAST_EXPECT(c.workers == 8);
+            BEAST_EXPECT(c.ioWorkers == 9);
+            BEAST_EXPECT(c.prefetchWorkers == 10);
+        }
+
+        // [reduce_relay] accepts the deprecated vp_enable in place of
+        // vp_base_squelch_enable, but not both.
+        {
+            Config c;
+            BEAST_EXPECT(load(c, "[reduce_relay]\nvp_enable=1\n").empty());
+            BEAST_EXPECT(c.vpReduceRelayBaseSquelchEnable);
+        }
+        {
+            Config c;
+            BEAST_EXPECT(load(c, "[reduce_relay]\nvp_base_squelch_enable=1\n").empty());
+            BEAST_EXPECT(c.vpReduceRelayBaseSquelchEnable);
+        }
+        {
+            Config c;
+            BEAST_EXPECT(load(c, "[reduce_relay]\nvp_base_squelch_enable=0\nvp_enable=1\n") != "");
+            BEAST_EXPECT(!c.vpReduceRelayBaseSquelchEnable);
+        }
+        {
+            Config c;
+            BEAST_EXPECT(load(c, "[reduce_relay]\n").empty());
+            BEAST_EXPECT(!c.vpReduceRelayBaseSquelchEnable);
+        }
+    }
+
+    void
     testToFees()
     {
         testcase("toFees");
@@ -1912,6 +2003,7 @@ r.ripple.com:51235
         testOverlay();
         testNetworkID();
         testSingleSection();
+        testSectionParsing();
         testToFees();
         testInvalidValue();
         testValidValue();
