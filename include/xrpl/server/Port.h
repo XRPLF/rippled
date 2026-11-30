@@ -55,10 +55,6 @@ struct Port
     // Websocket disconnects if send queue exceeds this limit
     std::uint16_t wsQueueLimit{};
 
-    // Returns `true` if any websocket protocols are specified
-    [[nodiscard]] bool
-    websockets() const;
-
     // Returns `true` if any secure protocols are specified
     [[nodiscard]] bool
     secure() const;

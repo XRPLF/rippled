@@ -166,8 +166,6 @@ private:
     recoverFromError(TokenType skipUntilToken);
     bool
     addErrorAndRecover(std::string const& message, Token& token, TokenType skipUntilToken);
-    void
-    skipUntilSpace();
     Value&
     currentValue();
     Char
