@@ -1873,7 +1873,8 @@ r.ripple.com:51235
         }
         {
             Config c;
-            BEAST_EXPECT(load(c, "[reduce_relay]\nvp_base_squelch_enable=0\nvp_enable=1\n") != "");
+            BEAST_EXPECT(
+                !load(c, "[reduce_relay]\nvp_base_squelch_enable=0\nvp_enable=1\n").empty());
             BEAST_EXPECT(!c.vpReduceRelayBaseSquelchEnable);
         }
         {
