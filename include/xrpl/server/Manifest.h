@@ -446,8 +446,8 @@ public:
     }
 
     /**
-     * Returns the number of cached master keys counted against the untrusted
-     * cap.
+     * @return The number of cached master keys counted against the untrusted
+     *   cap.
      *
      * @par Thread Safety
      *
@@ -461,11 +461,11 @@ public:
     }
 
     /**
-     * Returns the number of cached master keys exempt from the untrusted cap.
-     *
      * A key becomes exempt when it is listed (see `promoteToTrusted`) or when an
      * uncapped manifest arrives for it, and stays exempt afterwards. Every key
      * in `untrustedKeys_` is also in `map_`, so this never underflows.
+     *
+     * @return The number of cached master keys exempt from the untrusted cap.
      *
      * @par Thread Safety
      *
@@ -479,10 +479,9 @@ public:
     }
 
     /**
-     * Returns the cap on untrusted master keys this cache enforces.
-     *
-     * Equals `kMaxUntrustedCount` unless a smaller value was passed to the
-     * constructor (used in tests).
+     * @return The cap on untrusted master keys this cache enforces. This equals
+     *   `kMaxUntrustedCount` unless a smaller value was passed to the
+     *   constructor (used in tests).
      */
     [[nodiscard]] std::size_t
     maxUntrustedCount() const
