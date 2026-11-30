@@ -5,7 +5,6 @@
 #include <xrpld/core/Config.h>
 #include <xrpld/rpc/Context.h>
 #include <xrpld/rpc/Role.h>
-#include <xrpld/rpc/Status.h>
 #include <xrpld/rpc/detail/Handler.h>
 #include <xrpld/rpc/detail/RpcSpanNames.h>
 #include <xrpld/rpc/detail/Tuning.h>
@@ -20,12 +19,15 @@
 #include <xrpl/resource/Fees.h>
 #include <xrpl/telemetry/SpanGuard.h>
 
+#include <rpcspec/Errors.hpp>
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <exception>
 #include <string>
 #include <string_view>
+#include <variant>
 
 namespace xrpl {
 using namespace telemetry;
@@ -174,7 +176,7 @@ fillHandler(JsonContext& context, Handler const*& result)
  * @return The error token, or "error" where neither source carries one.
  */
 std::string_view
-errorDescription(Status const& status, json::Value const& result, bool replyHasError)
+errorDescription(::rpc::Status const& status, json::Value const& result, bool replyHasError)
 {
     if (replyHasError && result[jss::error].isString())
     {
@@ -185,16 +187,18 @@ errorDescription(Status const& status, json::Value const& result, bool replyHasE
             return token;
     }
 
-    // A TER or a bare integer code has no token in the error registry, so
-    // reading one would name an unrelated error. getErrorInfo() returns a
-    // reference into a static table, so its token outlives this call.
-    if (status.type() == Status::Type::ErrorCodeI)
-        return getErrorInfo(status.toErrorCode()).token.cStr();
+    // A default status holds RpcSuccess, and byRef() returns one even when the
+    // reply reports an error, so only a failing code names the reason here.
+    // getErrorInfo() returns a reference into a static table, so its token
+    // outlives this call.
+    if (auto const* const code = std::get_if<::rpc::XrpldError>(&status.code);
+        code != nullptr && *code != RpcSuccess)
+        return getErrorInfo(*code).token.cStr();
 
     return rpc_span::val::error;
 }
 
-Status
+::rpc::Status
 callMethod(JsonContext& context, Handler::Method method, std::string_view name, json::Value& result)
 {
     // Scoped so this command nests under rpc.process and becomes the ambient
@@ -216,12 +220,12 @@ callMethod(JsonContext& context, Handler::Method method, std::string_view name, 
     try
     {
         perfLog.rpcStart(name, curId);
-        auto v =
+        auto const v =
             context.app.getJobQueue().makeLoadEvent(JtGeneric, std::string{"cmd:"}.append(name));
 
-        auto start = std::chrono::system_clock::now();
+        auto const start = std::chrono::system_clock::now();
         auto ret = method(context, result);
-        auto end = std::chrono::system_clock::now();
+        auto const end = std::chrono::system_clock::now();
 
         JLOG(context.j.debug()) << "RPC call " << name << " completed in "
                                 << ((end - start).count() / 1000000000.0) << "seconds";
@@ -321,11 +325,11 @@ resolveCommandSpanName(JsonContext const& context)
 
 }  // namespace
 
-Status
+::rpc::Status
 doCommand(rpc::JsonContext& context, json::Value& result)
 {
     Handler const* handler = nullptr;
-    if (auto error = fillHandler(context, handler))
+    if (auto const error = fillHandler(context, handler))
     {
         // Every statement below only feeds the error span, and the span name
         // itself comes from resolveCommandSpanName(), so there is no span

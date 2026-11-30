@@ -30,6 +30,7 @@ set(test_modules
     basics
     beast
     consensus
+    core
     crypto
     json
     ledger
