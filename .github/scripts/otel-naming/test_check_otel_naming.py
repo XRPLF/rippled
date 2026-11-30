@@ -15,22 +15,19 @@ filenames, OTel-standard keys, and metric labels — is the subtlest.
 """
 
 import contextlib
-import importlib.util
 import io
 import json
 import shutil
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
-# Load the check module by path (it is not an importable package).
-_spec = importlib.util.spec_from_file_location(
-    "check_otel_naming", str(Path(__file__).with_name("check_otel_naming.py"))
-)
-chk = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(chk)
-
+# The check is a plain module next to this file, not a package. Python puts
+# this file's directory first on sys.path when it runs it, and mypy finds the
+# module the same way, so a plain import is typed end to end.
+import check_otel_naming as chk
 
 # A controlled L1 set used across tests: the two legitimate dotted resource
 # attrs plus a handful of underscore span-attribute keys.
@@ -46,12 +43,14 @@ L1 = {
 }
 
 
-def _run_rule_e(runbook_text: str):
+def _run_rule_e(runbook_text: str) -> list[str]:
     """Run Rule E against a synthetic runbook; return the flagged tokens."""
     return _run_rule_e_docs({"docs/telemetry-runbook.md": runbook_text})[0]
 
 
-def _run_rule_e_docs(docs, l1_keys=None):
+def _run_rule_e_docs(
+    docs: dict[str, str], l1_keys: Iterable[str] | None = None
+) -> tuple[list[str], chk.Report]:
     """Run Rule E against a synthetic doc set.
 
     `docs` maps a repo-relative path to that file's text; only the listed files
@@ -75,67 +74,67 @@ class RuleERunbook(unittest.TestCase):
     """Rule E: only dotted `xrpl.<domain>.<field>` attribute keys are flagged."""
 
     # ----- positive: genuine dotted attribute-key violations -----
-    def test_single_dotted_attr(self):
+    def test_single_dotted_attr(self) -> None:
         self.assertEqual(_run_rule_e("`xrpl.tx.hash`"), ["xrpl.tx.hash"])
 
-    def test_multiple_dotted_attrs(self):
+    def test_multiple_dotted_attrs(self) -> None:
         self.assertEqual(
             _run_rule_e("`xrpl.tx.hash` and `xrpl.consensus.mode`"),
             ["xrpl.consensus.mode", "xrpl.tx.hash"],
         )
 
-    def test_deep_dotted_three_segments(self):
+    def test_deep_dotted_three_segments(self) -> None:
         self.assertEqual(
             _run_rule_e("`xrpl.consensus.ledger.seq`"), ["xrpl.consensus.ledger.seq"]
         )
 
-    def test_dotted_attr_with_underscore_field(self):
+    def test_dotted_attr_with_underscore_field(self) -> None:
         self.assertEqual(
             _run_rule_e("`xrpl.consensus.round_id`"), ["xrpl.consensus.round_id"]
         )
 
-    def test_repeated_token_reported_each_occurrence(self):
+    def test_repeated_token_reported_each_occurrence(self) -> None:
         self.assertEqual(
             _run_rule_e("`xrpl.tx.hash` ... `xrpl.tx.hash`"),
             ["xrpl.tx.hash", "xrpl.tx.hash"],
         )
 
-    def test_resource_attr_not_in_l1_is_flagged(self):
+    def test_resource_attr_not_in_l1_is_flagged(self) -> None:
         self.assertEqual(
             _run_rule_e("`xrpl.network.unknown`"), ["xrpl.network.unknown"]
         )
 
     # ----- negative: legitimately-dotted tokens that must NOT be flagged -----
-    def test_span_name_single(self):
+    def test_span_name_single(self) -> None:
         self.assertEqual(_run_rule_e("`consensus.round`"), [])
 
-    def test_span_name_multi_segment(self):
+    def test_span_name_multi_segment(self) -> None:
         self.assertEqual(
             _run_rule_e("`consensus.phase.open` `rpc.command.server_info`"), []
         )
 
-    def test_filename_cfg(self):
+    def test_filename_cfg(self) -> None:
         self.assertEqual(_run_rule_e("`xrpld.cfg`"), [])
 
-    def test_filename_cpp(self):
+    def test_filename_cpp(self) -> None:
         self.assertEqual(_run_rule_e("`RCLConsensus.cpp`"), [])
 
-    def test_otel_standard_service_name(self):
+    def test_otel_standard_service_name(self) -> None:
         self.assertEqual(_run_rule_e("`service.name`"), [])
 
-    def test_otel_standard_http_method(self):
+    def test_otel_standard_http_method(self) -> None:
         self.assertEqual(_run_rule_e("`http.method`"), [])
 
-    def test_metric_label_underscore(self):
+    def test_metric_label_underscore(self) -> None:
         self.assertEqual(_run_rule_e("`xrpl_rpc_command`"), [])
 
-    def test_bare_underscore_attrs(self):
+    def test_bare_underscore_attrs(self) -> None:
         self.assertEqual(_run_rule_e("`tx_hash` `consensus_mode`"), [])
 
-    def test_legit_dotted_resource_attrs_in_l1(self):
+    def test_legit_dotted_resource_attrs_in_l1(self) -> None:
         self.assertEqual(_run_rule_e("`xrpl.network.id` `xrpl.network.type`"), [])
 
-    def test_external_infra_dotted_resource_attrs_not_flagged(self):
+    def test_external_infra_dotted_resource_attrs_not_flagged(self) -> None:
         # perf-iac stamps these as dotted resource attrs (alloy pipeline);
         # EXTERNAL_INFRA_LABELS (Rule D) holds their underscore metric-label
         # form -- Rule E must also exempt the dotted resource-attr form.
@@ -143,39 +142,39 @@ class RuleERunbook(unittest.TestCase):
             _run_rule_e("`xrpl.work.item` `xrpl.branch` `xrpl.node.role`"), []
         )
 
-    def test_prose_word(self):
+    def test_prose_word(self) -> None:
         self.assertEqual(_run_rule_e("the `command` attribute"), [])
 
-    def test_plain_prose_no_backticks(self):
+    def test_plain_prose_no_backticks(self) -> None:
         self.assertEqual(_run_rule_e("xrpl.tx.hash without backticks is prose"), [])
 
     # ----- boundary -----
-    def test_empty_runbook(self):
+    def test_empty_runbook(self) -> None:
         self.assertEqual(_run_rule_e(""), [])
 
-    def test_lookalike_prefix_xrpld(self):
+    def test_lookalike_prefix_xrpld(self) -> None:
         # `xrpld.` is NOT `xrpl.` — must not match.
         self.assertEqual(_run_rule_e("`xrpld.foo`"), [])
 
-    def test_lookalike_prefix_underscore(self):
+    def test_lookalike_prefix_underscore(self) -> None:
         # `xrpl_rpc.command` starts with `xrpl_`, not `xrpl.`.
         self.assertEqual(_run_rule_e("`xrpl_rpc.command`"), [])
 
-    def test_uppercase_segment_not_matched(self):
+    def test_uppercase_segment_not_matched(self) -> None:
         # The pattern requires a lowercase char after `xrpl.`; uppercase keys are
         # caught by Rule G at the L1 layer, not by the runbook text scan.
         self.assertEqual(_run_rule_e("`xrpl.TX.hash`"), [])
 
-    def test_token_touching_table_pipes(self):
+    def test_token_touching_table_pipes(self) -> None:
         self.assertEqual(_run_rule_e("| `xrpl.tx.hash` | desc |"), ["xrpl.tx.hash"])
 
-    def test_mixed_line_only_xrpl_dotted_flagged(self):
+    def test_mixed_line_only_xrpl_dotted_flagged(self) -> None:
         self.assertEqual(
             _run_rule_e("`consensus.round` uses `xrpl.tx.hash` and `service.name`"),
             ["xrpl.tx.hash"],
         )
 
-    def test_skips_when_runbook_absent(self):
+    def test_skips_when_runbook_absent(self) -> None:
         d = Path(tempfile.mkdtemp())
         try:
             report = chk.Report()
@@ -185,7 +184,7 @@ class RuleERunbook(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
-    def test_skips_when_l1_empty(self):
+    def test_skips_when_l1_empty(self) -> None:
         d = Path(tempfile.mkdtemp())
         try:
             (d / "docs").mkdir()
@@ -217,7 +216,7 @@ ALL_DOCS = (RUNBOOK_DOC, GLOSSARY_DOC, BUILD_GUIDE_DOC, TESTING_DOC)
 COMMITTABLE_ROOTS = (Path("docs"), Path("docker"))
 
 
-def _inside_any(rel: Path, roots) -> bool:
+def _inside_any(rel: Path, roots: Iterable[Path]) -> bool:
     """True if `rel` is one of `roots` or lives underneath one of them."""
     return any(root == rel or root in rel.parents for root in roots)
 
@@ -232,6 +231,7 @@ def _git_tracks(root: Path, rel: Path) -> bool:
         cwd=str(root),
         capture_output=True,
         text=True,
+        check=False,
     )
     return bool(out.stdout.strip())
 
@@ -247,7 +247,7 @@ class RuleEDocSet(unittest.TestCase):
     BUILD_GUIDE = BUILD_GUIDE_DOC
     TESTING = TESTING_DOC
 
-    def test_flags_dotted_attr_in_testing_guide(self):
+    def test_flags_dotted_attr_in_testing_guide(self) -> None:
         # TESTING.md publishes copy-paste TraceQL/PromQL, so a dotted key there
         # hands the reader a query that silently matches nothing.
         tokens, report = _run_rule_e_docs(
@@ -257,7 +257,7 @@ class RuleEDocSet(unittest.TestCase):
         self.assertEqual(report.violations[0][1], f"{self.TESTING}:1")
         self.assertEqual(report.violations[0][3], "underscore, not dotted")
 
-    def test_testing_guide_checked_when_every_other_doc_absent(self):
+    def test_testing_guide_checked_when_every_other_doc_absent(self) -> None:
         # Per-file presence gating: TESTING.md alone must not skip the rule.
         tokens, report = _run_rule_e_docs({self.TESTING: "`xrpl.peer.version`"})
         self.assertEqual(tokens, ["xrpl.peer.version"])
@@ -266,12 +266,12 @@ class RuleEDocSet(unittest.TestCase):
         # A violating run emits the violation, not an "ok" line.
         self.assertEqual(report.checked, [])
 
-    def test_testing_guide_alone_reports_one_clean_file(self):
+    def test_testing_guide_alone_reports_one_clean_file(self) -> None:
         tokens, report = _run_rule_e_docs({self.TESTING: "`tx_hash`"})
         self.assertEqual(tokens, [])
         self.assertTrue(any("E:" in c and "1 file(s)" in c for c in report.checked))
 
-    def test_clean_testing_guide_passes_with_bare_keys(self):
+    def test_clean_testing_guide_passes_with_bare_keys(self) -> None:
         # The real docker/telemetry/TESTING.md shape: bare/underscore attr keys
         # plus dotted SPAN names, which must not be flagged.
         tokens, report = _run_rule_e_docs(
@@ -280,32 +280,32 @@ class RuleEDocSet(unittest.TestCase):
         self.assertEqual(tokens, [])
         self.assertEqual(report.violations, [])
 
-    def test_exemptions_apply_in_testing_guide_too(self):
+    def test_exemptions_apply_in_testing_guide_too(self) -> None:
         tokens, _ = _run_rule_e_docs(
             {self.TESTING: "`xrpl.network.type` `xrpl.work.item`"}
         )
         self.assertEqual(tokens, [])
 
-    def test_flags_dotted_attr_in_glossary(self):
+    def test_flags_dotted_attr_in_glossary(self) -> None:
         tokens, report = _run_rule_e_docs({self.GLOSSARY: "| `xrpl.tx.hash` | h |"})
         self.assertEqual(tokens, ["xrpl.tx.hash"])
         self.assertEqual(report.violations[0][1], f"{self.GLOSSARY}:1")
 
-    def test_flags_dotted_attr_in_nested_build_guide(self):
+    def test_flags_dotted_attr_in_nested_build_guide(self) -> None:
         # One directory below the root: proves discovery recurses rather than
         # globbing only the root's own children.
         tokens, report = _run_rule_e_docs({self.BUILD_GUIDE: "`xrpl.consensus.mode`"})
         self.assertEqual(tokens, ["xrpl.consensus.mode"])
         self.assertEqual(report.violations[0][1], f"{self.BUILD_GUIDE}:1")
 
-    def test_location_carries_the_offending_line_number(self):
+    def test_location_carries_the_offending_line_number(self) -> None:
         tokens, report = _run_rule_e_docs(
             {self.GLOSSARY: "clean\nstill clean\n| `xrpl.tx.hash` |"}
         )
         self.assertEqual(tokens, ["xrpl.tx.hash"])
         self.assertEqual(report.violations[0][1], f"{self.GLOSSARY}:3")
 
-    def test_flags_across_all_four_docs(self):
+    def test_flags_across_all_four_docs(self) -> None:
         tokens, report = _run_rule_e_docs(
             {
                 self.RUNBOOK: "`xrpl.tx.hash`",
@@ -335,19 +335,19 @@ class RuleEDocSet(unittest.TestCase):
             ),
         )
 
-    def test_other_doc_checked_when_runbook_absent(self):
+    def test_other_doc_checked_when_runbook_absent(self) -> None:
         # Presence gating is per discovered file: a branch without the runbook
         # still gets the docs it does carry checked, instead of the rule skipping.
         tokens, report = _run_rule_e_docs({self.GLOSSARY: "`xrpl.tx.hash`"})
         self.assertEqual(tokens, ["xrpl.tx.hash"])
         self.assertEqual(report.skips, [])
 
-    def test_absent_doc_is_not_an_error(self):
+    def test_absent_doc_is_not_an_error(self) -> None:
         tokens, report = _run_rule_e_docs({self.RUNBOOK: "`tx_hash`"})
         self.assertEqual(tokens, [])
         self.assertTrue(any("1 file(s)" in c for c in report.checked))
 
-    def test_clean_doc_set_reports_file_count(self):
+    def test_clean_doc_set_reports_file_count(self) -> None:
         tokens, report = _run_rule_e_docs(
             {
                 self.RUNBOOK: "`tx_hash` `consensus.round`",
@@ -360,13 +360,13 @@ class RuleEDocSet(unittest.TestCase):
         self.assertEqual(report.violations, [])
         self.assertTrue(any("E:" in c and "4 file(s)" in c for c in report.checked))
 
-    def test_skips_when_no_doc_present(self):
+    def test_skips_when_no_doc_present(self) -> None:
         tokens, report = _run_rule_e_docs({})
         self.assertEqual(tokens, [])
         self.assertEqual(report.checked, [])
         self.assertTrue(any("SKIP: E" in s for s in report.skips))
 
-    def test_exemptions_apply_in_every_discovered_doc(self):
+    def test_exemptions_apply_in_every_discovered_doc(self) -> None:
         # The L1 resource attrs and perf-iac dotted identities must stay exempt
         # in every discovered doc, exactly as in the runbook.
         tokens, _ = _run_rule_e_docs(
@@ -384,7 +384,7 @@ def _marker(*keys: str) -> str:
     return f"<!-- otel-naming:allow-dotted{body} -->"
 
 
-def _marker_warnings(report):
+def _marker_warnings(report: chk.Report) -> list[tuple[str, ...]]:
     """The marker-related warnings only.
 
     A synthetic doc set that does not create the runbook leaves that required
@@ -399,26 +399,26 @@ class RuleEAllowDottedMarkerParsing(unittest.TestCase):
     exemption, so its parsing (and the marker COUNT, which distinguishes "no
     marker" from "a marker that names nothing") is asserted directly."""
 
-    def test_no_marker_yields_no_keys_and_no_marker_count(self):
+    def test_no_marker_yields_no_keys_and_no_marker_count(self) -> None:
         self.assertEqual(
             chk.rule_e_allowed_keys("plain `xrpl.tx.hash` line"), (set(), 0)
         )
 
-    def test_bare_marker_counts_but_names_no_key(self):
+    def test_bare_marker_counts_but_names_no_key(self) -> None:
         self.assertEqual(chk.rule_e_allowed_keys(_marker()), (set(), 1))
 
-    def test_single_key(self):
+    def test_single_key(self) -> None:
         self.assertEqual(
             chk.rule_e_allowed_keys(_marker("xrpl.tx.hash")), ({"xrpl.tx.hash"}, 1)
         )
 
-    def test_comma_separated_keys(self):
+    def test_comma_separated_keys(self) -> None:
         self.assertEqual(
             chk.rule_e_allowed_keys(_marker("xrpl.tx.hash", "xrpl.node.server_state")),
             ({"xrpl.tx.hash", "xrpl.node.server_state"}, 1),
         )
 
-    def test_space_separated_and_backticked_keys(self):
+    def test_space_separated_and_backticked_keys(self) -> None:
         self.assertEqual(
             chk.rule_e_allowed_keys(
                 "<!-- otel-naming:allow-dotted: `xrpl.tx.hash` `xrpl.peer.id` -->"
@@ -426,23 +426,23 @@ class RuleEAllowDottedMarkerParsing(unittest.TestCase):
             ({"xrpl.tx.hash", "xrpl.peer.id"}, 1),
         )
 
-    def test_no_surrounding_whitespace(self):
+    def test_no_surrounding_whitespace(self) -> None:
         self.assertEqual(
             chk.rule_e_allowed_keys("<!--otel-naming:allow-dotted:xrpl.tx.hash-->"),
             ({"xrpl.tx.hash"}, 1),
         )
 
-    def test_two_markers_on_one_line_union(self):
+    def test_two_markers_on_one_line_union(self) -> None:
         line = _marker("xrpl.tx.hash") + " text " + _marker("xrpl.peer.id")
         self.assertEqual(
             chk.rule_e_allowed_keys(line), ({"xrpl.tx.hash", "xrpl.peer.id"}, 2)
         )
 
-    def test_prose_around_marker_is_not_absorbed_as_a_key(self):
+    def test_prose_around_marker_is_not_absorbed_as_a_key(self) -> None:
         line = "use `tx_hash`, not `xrpl.tx.hash`. " + _marker("xrpl.tx.hash") + " ok"
         self.assertEqual(chk.rule_e_allowed_keys(line), ({"xrpl.tx.hash"}, 1))
 
-    def test_trailing_comma_does_not_yield_empty_key(self):
+    def test_trailing_comma_does_not_yield_empty_key(self) -> None:
         self.assertEqual(
             chk.rule_e_allowed_keys("<!-- otel-naming:allow-dotted: xrpl.tx.hash, -->"),
             ({"xrpl.tx.hash"}, 1),
@@ -456,7 +456,7 @@ class RuleEAllowDottedMarkerEnforcement(unittest.TestCase):
 
     REFERENCE = GLOSSARY_DOC
 
-    def test_named_key_is_exempt(self):
+    def test_named_key_is_exempt(self) -> None:
         tokens, report = _run_rule_e_docs(
             {
                 self.REFERENCE: "use `tx_hash`, not `xrpl.tx.hash`. "
@@ -467,7 +467,7 @@ class RuleEAllowDottedMarkerEnforcement(unittest.TestCase):
         self.assertEqual(report.violations, [])
         self.assertEqual(_marker_warnings(report), [])
 
-    def test_unlisted_key_on_marked_line_still_fails(self):
+    def test_unlisted_key_on_marked_line_still_fails(self) -> None:
         # The hole this closes: one marker must not cover a second dotted key
         # someone appends to the line later.
         tokens, report = _run_rule_e_docs(
@@ -481,7 +481,7 @@ class RuleEAllowDottedMarkerEnforcement(unittest.TestCase):
         self.assertEqual(report.violations[0][1], f"{self.REFERENCE}:1")
         self.assertEqual(report.violations[0][3], "underscore, not dotted")
 
-    def test_bare_marker_exempts_nothing_and_warns(self):
+    def test_bare_marker_exempts_nothing_and_warns(self) -> None:
         tokens, report = _run_rule_e_docs(
             {self.REFERENCE: "not `xrpl.tx.hash`. " + _marker()}
         )
@@ -493,7 +493,7 @@ class RuleEAllowDottedMarkerEnforcement(unittest.TestCase):
         )
         self.assertIn(chk.RULE_E_MARKER_SYNTAX, warnings[0][3])
 
-    def test_marker_does_not_leak_to_adjacent_lines(self):
+    def test_marker_does_not_leak_to_adjacent_lines(self) -> None:
         tokens, report = _run_rule_e_docs(
             {
                 self.REFERENCE: "| `xrpl.tx.hash` | before |\n"
@@ -508,7 +508,7 @@ class RuleEAllowDottedMarkerEnforcement(unittest.TestCase):
             [f"{self.REFERENCE}:1", f"{self.REFERENCE}:3"],
         )
 
-    def test_all_named_keys_exempt_on_a_table_row(self):
+    def test_all_named_keys_exempt_on_a_table_row(self) -> None:
         # The real-world shape: a "was -> is now" row naming two old
         # dotted keys, with both listed in the marker.
         tokens, _ = _run_rule_e_docs(
@@ -520,7 +520,7 @@ class RuleEAllowDottedMarkerEnforcement(unittest.TestCase):
         )
         self.assertEqual(tokens, [])
 
-    def test_partially_listed_table_row_fails_on_the_unlisted_key(self):
+    def test_partially_listed_table_row_fails_on_the_unlisted_key(self) -> None:
         tokens, report = _run_rule_e_docs(
             {
                 self.REFERENCE: "| `xrpl.validation.full`, `xrpl.peer.validation.full`"
@@ -530,14 +530,14 @@ class RuleEAllowDottedMarkerEnforcement(unittest.TestCase):
         self.assertEqual(tokens, ["xrpl.peer.validation.full"])
         self.assertEqual(report.violations[0][1], f"{self.REFERENCE}:1")
 
-    def test_key_prefix_does_not_exempt_a_longer_key(self):
+    def test_key_prefix_does_not_exempt_a_longer_key(self) -> None:
         # Exemption is an exact token match, not a prefix match.
         tokens, _ = _run_rule_e_docs(
             {self.REFERENCE: "`xrpl.tx.hash` " + _marker("xrpl.tx")}
         )
         self.assertEqual(tokens, ["xrpl.tx.hash"])
 
-    def test_dotted_prefix_token_can_be_listed_verbatim(self):
+    def test_dotted_prefix_token_can_be_listed_verbatim(self) -> None:
         # The docs grep for prefixes such as `xrpl.node.` (trailing dot); the
         # marker must accept that exact token.
         tokens, report = _run_rule_e_docs(
@@ -549,7 +549,7 @@ class RuleEAllowDottedMarkerEnforcement(unittest.TestCase):
         self.assertEqual(tokens, [])
         self.assertEqual(_marker_warnings(report), [])
 
-    def test_stale_key_warns_but_does_not_fail(self):
+    def test_stale_key_warns_but_does_not_fail(self) -> None:
         tokens, report = _run_rule_e_docs(
             {self.REFERENCE: "all clean now. " + _marker("xrpl.tx.hash")}
         )
@@ -567,7 +567,7 @@ class RuleEAllowDottedMarkerEnforcement(unittest.TestCase):
             ],
         )
 
-    def test_marker_naming_an_l1_key_is_not_reported_stale(self):
+    def test_marker_naming_an_l1_key_is_not_reported_stale(self) -> None:
         # `xrpl.network.id` is exempt via L1, so a marker naming it is redundant
         # but not stale — the key IS on the line.
         tokens, report = _run_rule_e_docs(
@@ -576,7 +576,7 @@ class RuleEAllowDottedMarkerEnforcement(unittest.TestCase):
         self.assertEqual(tokens, [])
         self.assertEqual(_marker_warnings(report), [])
 
-    def test_marker_works_in_every_doc_of_the_set(self):
+    def test_marker_works_in_every_doc_of_the_set(self) -> None:
         docs = {
             rel: "not `xrpl.tx.hash`. " + _marker("xrpl.tx.hash") for rel in ALL_DOCS
         }
@@ -592,20 +592,20 @@ class RuleEDocDiscovery(unittest.TestCase):
     checks a file twice, and every path it is configured with lies inside a tree
     that actually ships."""
 
-    def test_discovery_finds_more_than_one_doc_in_this_repo(self):
+    def test_discovery_finds_more_than_one_doc_in_this_repo(self) -> None:
         # The vacuous-pass guard, measured against the real tree: one file (or
         # none) would mean discovery had collapsed and Rule E was reporting green
         # over almost nothing.
         found = chk.rule_e_docs(chk.repo_root())
         self.assertGreater(len(found), 1, found)
 
-    def test_discovery_returns_no_duplicates(self):
+    def test_discovery_returns_no_duplicates(self) -> None:
         # Roots may overlap (a root and a subdirectory of it); a file must still
         # be checked once, so line numbers are not reported twice.
         found = chk.rule_e_docs(chk.repo_root())
         self.assertEqual(len(found), len(set(found)))
 
-    def test_discovery_finds_the_known_telemetry_docs(self):
+    def test_discovery_finds_the_known_telemetry_docs(self) -> None:
         # Named here as an expectation of DISCOVERY, not as the checker's config:
         # if any of these is renamed, discovery still covers it under its new
         # name and only this assertion needs updating.
@@ -613,7 +613,7 @@ class RuleEDocDiscovery(unittest.TestCase):
         for rel in (RUNBOOK_DOC, GLOSSARY_DOC, TESTING_DOC):
             self.assertIn(Path(rel), found)
 
-    def test_discovery_recurses_into_subdirectories(self):
+    def test_discovery_recurses_into_subdirectories(self) -> None:
         d = Path(tempfile.mkdtemp())
         try:
             nested = d / "docs" / "build" / "deep"
@@ -625,7 +625,7 @@ class RuleEDocDiscovery(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
-    def test_discovery_ignores_non_markdown(self):
+    def test_discovery_ignores_non_markdown(self) -> None:
         d = Path(tempfile.mkdtemp())
         try:
             (d / "docs").mkdir()
@@ -635,7 +635,7 @@ class RuleEDocDiscovery(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
-    def test_discovery_tolerates_an_absent_root(self):
+    def test_discovery_tolerates_an_absent_root(self) -> None:
         # Presence gating applies to the roots too: a tree carrying only one of
         # them must not raise, and must still discover that one.
         d = Path(tempfile.mkdtemp())
@@ -648,14 +648,14 @@ class RuleEDocDiscovery(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
-    def test_no_configured_path_lies_outside_the_committable_roots(self):
+    def test_no_configured_path_lies_outside_the_committable_roots(self) -> None:
         # The check may only be wired to trees that ship. A configured path
         # outside them would make Rule E warn about a doc that can never appear
         # and leave the matching CI path-trigger dead.
         for rel in chk.RULE_E_DOC_ROOTS + chk.RULE_E_REQUIRED_DOCS:
             self.assertTrue(_inside_any(rel, COMMITTABLE_ROOTS), rel)
 
-    def test_configured_paths_exist_and_are_version_controlled(self):
+    def test_configured_paths_exist_and_are_version_controlled(self) -> None:
         # "Committable" is not just a naming claim: git must actually track the
         # contents of every configured path in this repo.
         root = chk.repo_root()
@@ -666,7 +666,7 @@ class RuleEDocDiscovery(unittest.TestCase):
             self.assertTrue((root / rel).is_file(), rel)
             self.assertTrue(_git_tracks(root, rel), rel)
 
-    def test_every_required_doc_is_discoverable(self):
+    def test_every_required_doc_is_discoverable(self) -> None:
         # An anchor outside every root could never be found, so the tripwire
         # would fire on every run and stop meaning anything.
         for rel in chk.RULE_E_REQUIRED_DOCS:
@@ -682,7 +682,7 @@ class RuleERequiredDocPresence(unittest.TestCase):
 
     RUNBOOK = RUNBOOK_DOC
 
-    def test_every_required_doc_resolves_in_this_repo(self):
+    def test_every_required_doc_resolves_in_this_repo(self) -> None:
         # If the runbook is renamed and RULE_E_REQUIRED_DOCS is not updated, the
         # anchor warning would fire on every run; catch it here instead.
         root = chk.repo_root()
@@ -695,7 +695,7 @@ class RuleERequiredDocPresence(unittest.TestCase):
             [],
         )
 
-    def test_missing_anchor_is_warned_once(self):
+    def test_missing_anchor_is_warned_once(self) -> None:
         # Discovery finds the glossary, so the rule runs — but the anchor it is
         # required to find is gone, which must be said out loud.
         tokens, report = _run_rule_e_docs({GLOSSARY_DOC: "`tx_hash`"})
@@ -712,7 +712,7 @@ class RuleERequiredDocPresence(unittest.TestCase):
             ],
         )
 
-    def test_ok_line_names_the_absent_anchor_count(self):
+    def test_ok_line_names_the_absent_anchor_count(self) -> None:
         tokens, report = _run_rule_e_docs({GLOSSARY_DOC: "`tx_hash`"})
         self.assertEqual(tokens, [])
         self.assertTrue(
@@ -724,7 +724,7 @@ class RuleERequiredDocPresence(unittest.TestCase):
             report.checked,
         )
 
-    def test_full_doc_set_warns_nothing_and_reports_the_full_count(self):
+    def test_full_doc_set_warns_nothing_and_reports_the_full_count(self) -> None:
         docs = {rel: "`tx_hash`" for rel in ALL_DOCS}
         tokens, report = _run_rule_e_docs(docs)
         self.assertEqual(tokens, [])
@@ -737,7 +737,7 @@ class RuleERequiredDocPresence(unittest.TestCase):
             report.checked,
         )
 
-    def test_anchor_present_warns_nothing_even_with_other_docs_absent(self):
+    def test_anchor_present_warns_nothing_even_with_other_docs_absent(self) -> None:
         # Only the ANCHOR is required. A tree carrying just the runbook is a
         # legitimate partial branch, not a shrinking doc set.
         tokens, report = _run_rule_e_docs({self.RUNBOOK: "`tx_hash`"})
@@ -748,7 +748,7 @@ class RuleERequiredDocPresence(unittest.TestCase):
             report.checked,
         )
 
-    def test_absent_anchor_is_warned_even_when_l1_is_empty(self):
+    def test_absent_anchor_is_warned_even_when_l1_is_empty(self) -> None:
         # The anchor can be verified without an L1 key set, so the visibility
         # signal must not depend on the (separately gated) key comparison.
         tokens, report = _run_rule_e_docs({GLOSSARY_DOC: "`xrpl.tx.hash`"}, l1_keys=[])
@@ -756,7 +756,7 @@ class RuleERequiredDocPresence(unittest.TestCase):
         self.assertEqual(len(report.warnings), len(chk.RULE_E_REQUIRED_DOCS))
         self.assertTrue(any("SKIP: E" in s for s in report.skips))
 
-    def test_no_anchor_warning_when_discovery_finds_nothing(self):
+    def test_no_anchor_warning_when_discovery_finds_nothing(self) -> None:
         # Nothing to check at all is already reported by the SKIP line, which
         # names the roots it searched, so an anchor warning would be noise.
         tokens, report = _run_rule_e_docs({})
@@ -768,7 +768,7 @@ class RuleERequiredDocPresence(unittest.TestCase):
             [f"SKIP: E — no doc-layer file present (no *.md under {roots})"],
         )
 
-    def test_doc_outside_every_root_is_not_discovered(self):
+    def test_doc_outside_every_root_is_not_discovered(self) -> None:
         # The counterpart of the roots being committable: markdown parked outside
         # them is not part of the L5 layer, so a dotted key there cannot fail the
         # build — and equally cannot make the rule look like it checked something.
@@ -782,7 +782,7 @@ class DslParser(unittest.TestCase):
     """The makeStr/join/seg:: constexpr DSL resolver — the foundation of the
     L1 key set. Covers flat, nested, cross-file, alias, and multi-line forms."""
 
-    def test_flat_join(self):
+    def test_flat_join(self) -> None:
         syms = chk.resolve_constants(
             'inline constexpr auto a = makeStr("xrpl");\n'
             'inline constexpr auto b = makeStr("network");\n'
@@ -790,7 +790,7 @@ class DslParser(unittest.TestCase):
         )
         self.assertEqual(syms["c"], "xrpl.network")
 
-    def test_nested_join_three_segments(self):
+    def test_nested_join_three_segments(self) -> None:
         syms = chk.resolve_constants(
             'inline constexpr auto xrpl = makeStr("xrpl");\n'
             'inline constexpr auto network = makeStr("network");\n'
@@ -799,7 +799,7 @@ class DslParser(unittest.TestCase):
         )
         self.assertEqual(syms["networkId"], "xrpl.network.id")
 
-    def test_qualified_seg_reference(self):
+    def test_qualified_seg_reference(self) -> None:
         # `seg::rpc` resolves by its bare leaf `rpc`.
         syms = chk.resolve_constants('inline constexpr auto rpc = makeStr("rpc");\n')
         syms2 = chk.resolve_constants(
@@ -808,28 +808,28 @@ class DslParser(unittest.TestCase):
         )
         self.assertEqual(syms2["command"], "rpc.command")
 
-    def test_alias_reference(self):
+    def test_alias_reference(self) -> None:
         syms = chk.resolve_constants('inline constexpr auto rpc = makeStr("rpc");\n')
         chk.resolve_constants("inline constexpr auto alias = seg::rpc;\n", syms)
         self.assertEqual(syms["alias"], "rpc")
 
-    def test_unresolvable_expr_omitted(self):
+    def test_unresolvable_expr_omitted(self) -> None:
         syms = chk.resolve_constants("inline constexpr auto x = join(unknown, y);\n")
         self.assertNotIn("x", syms)
 
-    def test_split_top_level_args_respects_nesting(self):
+    def test_split_top_level_args_respects_nesting(self) -> None:
         self.assertEqual(
             chk.split_top_level_args("join(seg::a, b), c"),
             ["join(seg::a, b)", " c"],
         )
 
-    def test_split_top_level_args_ignores_comma_in_string(self):
+    def test_split_top_level_args_ignores_comma_in_string(self) -> None:
         self.assertEqual(
             chk.split_top_level_args('key, ","'),
             ["key", ' ","'],
         )
 
-    def test_strip_comments_removes_line_and_block(self):
+    def test_strip_comments_removes_line_and_block(self) -> None:
         self.assertEqual(
             chk.strip_comments("a // line\nb /* blk */ c").split(),
             ["a", "b", "c"],
@@ -857,7 +857,7 @@ def _header(ns_attr_body: str, prefix_seg: str = "") -> str:
 class AttrKeyExtraction(unittest.TestCase):
     """attr_keys_from_header: comment-stripping + multi-line + using re-export."""
 
-    def _l1(self, header_text):
+    def _l1(self, header_text: str) -> set[str]:
         d = Path(tempfile.mkdtemp())
         try:
             h = d / "src" / "DemoSpanNames.h"
@@ -867,17 +867,17 @@ class AttrKeyExtraction(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
-    def test_single_line_makestr(self):
+    def test_single_line_makestr(self) -> None:
         keys = self._l1(_header('inline constexpr auto k = makeStr("tx_hash");\n'))
         self.assertIn("tx_hash", keys)
 
-    def test_multiline_constexpr_captured(self):
+    def test_multiline_constexpr_captured(self) -> None:
         keys = self._l1(
             _header("inline constexpr auto k =\n" '    makeStr("round_time_ms");\n')
         )
         self.assertIn("round_time_ms", keys)
 
-    def test_commented_makestr_not_leaked(self):
+    def test_commented_makestr_not_leaked(self) -> None:
         keys = self._l1(
             _header(
                 'inline constexpr auto k = makeStr("good");\n'
@@ -887,7 +887,7 @@ class AttrKeyExtraction(unittest.TestCase):
         self.assertIn("good", keys)
         self.assertNotIn("old.dotted", keys)
 
-    def test_block_commented_makestr_not_leaked(self):
+    def test_block_commented_makestr_not_leaked(self) -> None:
         keys = self._l1(
             _header(
                 'inline constexpr auto k = makeStr("good");\n'
@@ -900,16 +900,16 @@ class AttrKeyExtraction(unittest.TestCase):
 class CamelToDotSegments(unittest.TestCase):
     """semconv CamelCase -> dotted OTel-standard key derivation."""
 
-    def test_service_instance_id(self):
+    def test_service_instance_id(self) -> None:
         self.assertEqual(
             chk.camel_to_dotsegments("ServiceInstanceId"),
             ["service", "instance", "id"],
         )
 
-    def test_service_name(self):
+    def test_service_name(self) -> None:
         self.assertEqual(chk.camel_to_dotsegments("ServiceName"), ["service", "name"])
 
-    def test_derive_keys_from_telemetry_cpp(self):
+    def test_derive_keys_from_telemetry_cpp(self) -> None:
         d = Path(tempfile.mkdtemp())
         try:
             tele = d / "src" / "libxrpl" / "telemetry" / "Telemetry.cpp"
@@ -935,16 +935,16 @@ class SymbolCollision(unittest.TestCase):
     clobber an earlier one and erased a dotted key from L1 (a Rule-A blind
     spot)."""
 
-    def _build(self, files):
+    def _build(self, files: dict[str, str]) -> tuple[Path, dict[str, Path]]:
         d = Path(tempfile.mkdtemp())
-        paths = {}
+        paths: dict[str, Path] = {}
         for rel, text in files.items():
             p = d / rel
             _write(p, text)
             paths[rel] = p
         return d, paths
 
-    def test_same_named_const_not_clobbered_across_headers(self):
+    def test_same_named_const_not_clobbered_across_headers(self) -> None:
         base = (
             "#pragma once\n"
             "namespace xrpl::telemetry {\n"
@@ -961,7 +961,7 @@ class SymbolCollision(unittest.TestCase):
             "namespace attr { inline constexpr auto ledgerHash = "
             'makeStr("ledger_hash"); }\n}\n'
         )
-        d, paths = self._build(
+        d, _paths = self._build(
             {
                 "include/xrpl/telemetry/SpanNames.h": base,
                 "src/xrpld/consensus/ConsensusSpanNames.h": cons,
@@ -977,7 +977,7 @@ class SymbolCollision(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
-    def test_using_reexport_still_resolves_globally(self):
+    def test_using_reexport_still_resolves_globally(self) -> None:
         # A `using`-re-export imports a constant defined elsewhere; it must
         # resolve against the global table, not the local header.
         base = (
@@ -1014,7 +1014,9 @@ class ResourceAllowlistScope(unittest.TestCase):
     dotted attr declared in a header but not set as a resource attr is a Rule-A
     violation."""
 
-    def _derive(self, tele_text, span_text):
+    def _derive(
+        self, tele_text: str, span_text: str
+    ) -> tuple[set[str], dict[str, str], list[Path], Path]:
         d = Path(tempfile.mkdtemp())
         try:
             _write(d / "src" / "libxrpl" / "telemetry" / "Telemetry.cpp", tele_text)
@@ -1027,7 +1029,7 @@ class ResourceAllowlistScope(unittest.TestCase):
             shutil.rmtree(d)
             raise
 
-    def test_dotted_span_attr_not_allowlisted_and_flagged(self):
+    def test_dotted_span_attr_not_allowlisted_and_flagged(self) -> None:
         span = (
             "#pragma once\n"
             "namespace xrpl::telemetry {\n"
@@ -1060,7 +1062,7 @@ class ResourceAllowlistScope(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
-    def test_resource_block_brace_matched(self):
+    def test_resource_block_brace_matched(self) -> None:
         # A nested {key,value} initializer must not truncate the block scan.
         tele = (
             "auto r = resource::Resource::Create({\n"
@@ -1084,49 +1086,49 @@ class ResourceAllowlistScope(unittest.TestCase):
             shutil.rmtree(d)
 
 
-def _run_rule_a(keys_by_header, allow):
+def _run_rule_a(keys_by_header: dict[Path, set[str]], allow: set[str]) -> list[str]:
     report = chk.Report()
     chk.run_rule_a(keys_by_header, allow, report)
     return sorted(v[2] for v in report.violations)
 
 
 class RuleADotted(unittest.TestCase):
-    def test_dotted_attr_not_in_allow_flagged(self):
+    def test_dotted_attr_not_in_allow_flagged(self) -> None:
         kbh = {Path("src/RpcSpanNames.h"): {"xrpl.tx.hash", "command"}}
         self.assertEqual(_run_rule_a(kbh, {"xrpl.network.id"}), ["xrpl.tx.hash"])
 
-    def test_resource_attr_in_allow_passes(self):
+    def test_resource_attr_in_allow_passes(self) -> None:
         kbh = {Path("src/SpanNames.h"): {"xrpl.network.id"}}
         self.assertEqual(_run_rule_a(kbh, {"xrpl.network.id"}), [])
 
-    def test_bare_key_never_flagged(self):
+    def test_bare_key_never_flagged(self) -> None:
         kbh = {Path("src/TxSpanNames.h"): {"tx_hash", "command"}}
         self.assertEqual(_run_rule_a(kbh, set()), [])
 
 
-def _run_rule_g(keys_by_header):
+def _run_rule_g(keys_by_header: dict[Path, set[str]]) -> list[str]:
     report = chk.Report()
     chk.run_rule_g(keys_by_header, report)
     return sorted(v[2] for v in report.violations)
 
 
 class RuleGSnakeCase(unittest.TestCase):
-    def test_camelcase_flagged(self):
+    def test_camelcase_flagged(self) -> None:
         self.assertEqual(_run_rule_g({Path("h"): {"txHash"}}), ["txHash"])
 
-    def test_uppercase_flagged(self):
+    def test_uppercase_flagged(self) -> None:
         self.assertEqual(_run_rule_g({Path("h"): {"TX_HASH"}}), ["TX_HASH"])
 
-    def test_space_flagged(self):
+    def test_space_flagged(self) -> None:
         self.assertEqual(_run_rule_g({Path("h"): {"bad key"}}), ["bad key"])
 
-    def test_snake_case_passes(self):
+    def test_snake_case_passes(self) -> None:
         self.assertEqual(_run_rule_g({Path("h"): {"tx_hash", "rpc_status"}}), [])
 
-    def test_dotted_resource_segments_pass(self):
+    def test_dotted_resource_segments_pass(self) -> None:
         self.assertEqual(_run_rule_g({Path("h"): {"xrpl.network.id"}}), [])
 
-    def test_dotted_with_bad_segment_flagged(self):
+    def test_dotted_with_bad_segment_flagged(self) -> None:
         self.assertEqual(
             _run_rule_g({Path("h"): {"xrpl.Network.id"}}), ["xrpl.Network.id"]
         )
@@ -1136,7 +1138,9 @@ class RuleFAndH(unittest.TestCase):
     """run_rule_f: literal keys/span-names flagged; values & tests exempt.
     Rule H: qualified constant not in any header warns (non-fatal)."""
 
-    def _run(self, rel_path, source, header_symbols=frozenset()):
+    def _run(
+        self, rel_path: str, source: str, header_symbols: Iterable[str] = frozenset()
+    ) -> tuple[list[str], list[str]]:
         d = Path(tempfile.mkdtemp())
         try:
             _write(d / rel_path, source)
@@ -1149,19 +1153,19 @@ class RuleFAndH(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
-    def test_literal_key_flagged(self):
+    def test_literal_key_flagged(self) -> None:
         v, _ = self._run("src/Foo.cpp", 'g.setAttribute("lit_key", v);\n')
         self.assertEqual(v, ['setAttribute arg0 "lit_key"'])
 
-    def test_literal_value_exempt(self):
+    def test_literal_value_exempt(self) -> None:
         v, _ = self._run("src/Foo.cpp", 'g.setAttribute(attr::command, "submit");\n')
         self.assertEqual(v, [])
 
-    def test_span_name_args_flagged(self):
+    def test_span_name_args_flagged(self) -> None:
         v, _ = self._run("src/Foo.cpp", 'SpanGuard::span(cat, "rpc", "command");\n')
         self.assertEqual(v, ['span arg1 "rpc"', 'span arg2 "command"'])
 
-    def test_rootspan_literal_flagged_by_rule_f(self):
+    def test_rootspan_literal_flagged_by_rule_f(self) -> None:
         # rootSpan(cat, prefix, name) shares span()'s signature, so a string
         # literal in the prefix/name position must FAIL rule F exactly as it
         # does for span() — otherwise a call switched to rootSpan silently
@@ -1174,7 +1178,7 @@ class RuleFAndH(unittest.TestCase):
             v, ['rootSpan arg1 "peer"', 'rootSpan arg2 "validation.receive"']
         )
 
-    def test_rootspan_constant_args_accepted(self):
+    def test_rootspan_constant_args_accepted(self) -> None:
         # Constant references in the prefix/name position are accepted (no
         # rule F), mirroring span()'s constant-arg handling.
         v, _ = self._run(
@@ -1184,29 +1188,29 @@ class RuleFAndH(unittest.TestCase):
         )
         self.assertEqual(v, [])
 
-    def test_test_path_exempt(self):
+    def test_test_path_exempt(self) -> None:
         v, _ = self._run("src/test/Foo.cpp", 'g.setAttribute("lit_key", v);\n')
         self.assertEqual(v, [])
 
-    def test_spannames_header_exempt(self):
+    def test_spannames_header_exempt(self) -> None:
         v, _ = self._run("src/DemoSpanNames.h", 'g.setAttribute("lit_key", v);\n')
         self.assertEqual(v, [])
 
-    def test_bare_span_call_not_matched(self):
+    def test_bare_span_call_not_matched(self) -> None:
         # No SpanGuard/./-> receiver -> not a telemetry call-site.
         v, _ = self._run("src/Foo.cpp", 'auto s = span("not", "telemetry");\n')
         self.assertEqual(v, [])
 
-    def test_multiline_call_reports_first_line(self):
+    def test_multiline_call_reports_first_line(self) -> None:
         v, _ = self._run("src/Foo.cpp", 'g.setAttribute(\n    "k",\n    v);\n')
         self.assertEqual(v, ['setAttribute arg0 "k"'])
 
-    def test_paren_in_string_value_does_not_break_parsing(self):
+    def test_paren_in_string_value_does_not_break_parsing(self) -> None:
         # The ")" inside the value must not end the call early; key still seen.
         v, _ = self._run("src/Foo.cpp", 'g.setAttribute("k", ")");\n')
         self.assertEqual(v, ['setAttribute arg0 "k"'])
 
-    def test_rule_h_qualified_constant_warns(self):
+    def test_rule_h_qualified_constant_warns(self) -> None:
         v, w = self._run(
             "src/Foo.cpp",
             "g.setAttribute(consensus::span::accept, v);\n",
@@ -1215,7 +1219,7 @@ class RuleFAndH(unittest.TestCase):
         self.assertEqual(v, [])
         self.assertEqual(w, ["setAttribute arg0 consensus::span::accept"])
 
-    def test_rule_h_known_constant_no_warning(self):
+    def test_rule_h_known_constant_no_warning(self) -> None:
         _, w = self._run(
             "src/Foo.cpp",
             "g.setAttribute(rpc_span::attr::command, v);\n",
@@ -1223,7 +1227,7 @@ class RuleFAndH(unittest.TestCase):
         )
         self.assertEqual(w, [])
 
-    def test_rule_h_bare_local_no_warning(self):
+    def test_rule_h_bare_local_no_warning(self) -> None:
         _, w = self._run(
             "src/Foo.cpp", "g.setAttribute(myLeaf, v);\n", header_symbols={"command"}
         )
@@ -1231,7 +1235,7 @@ class RuleFAndH(unittest.TestCase):
 
 
 class RuleBCollector(unittest.TestCase):
-    def _run(self, yaml_text, l1):
+    def _run(self, yaml_text: str, l1: Iterable[str]) -> tuple[list[str], list[str]]:
         d = Path(tempfile.mkdtemp())
         try:
             _write(d / "docker" / "telemetry" / "otel-collector-config.yaml", yaml_text)
@@ -1241,17 +1245,17 @@ class RuleBCollector(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
-    def test_dimension_not_in_l1_flagged(self):
+    def test_dimension_not_in_l1_flagged(self) -> None:
         y = "spanmetrics:\n  dimensions:\n    - name: bogus_dim\n    - name: command\n"
         v, _ = self._run(y, {"command"})
         self.assertEqual(v, ["bogus_dim"])
 
-    def test_all_dimensions_in_l1_pass(self):
+    def test_all_dimensions_in_l1_pass(self) -> None:
         y = "spanmetrics:\n  dimensions:\n    - name: command\n    - name: rpc_status\n"
         v, _ = self._run(y, {"command", "rpc_status"})
         self.assertEqual(v, [])
 
-    def test_comment_does_not_end_list_but_dedent_does(self):
+    def test_comment_does_not_end_list_but_dedent_does(self) -> None:
         # The entries sit at the key's own indentation, which YAML allows. A
         # comment holding a colon sits between them, so the entry after it must
         # still be read. The sibling key `other:` ends the list, so the
@@ -1269,7 +1273,7 @@ class RuleBCollector(unittest.TestCase):
         v, _ = self._run(y, {"command"})
         self.assertEqual(v, ["bogus_after_comment"])
 
-    def test_skip_when_no_spanmetrics_block(self):
+    def test_skip_when_no_spanmetrics_block(self) -> None:
         v, skips = self._run("receivers:\n  otlp:\n", {"command"})
         self.assertEqual(v, [])
         self.assertTrue(any("SKIP: B" in s for s in skips))
@@ -1281,7 +1285,7 @@ class RuleCTempo(unittest.TestCase):
 
     DS = "docker/telemetry/grafana/provisioning/datasources/tempo.yaml"
 
-    def _run(self, yaml_text, l1):
+    def _run(self, yaml_text: str, l1: Iterable[str]) -> tuple[list[str], list[str]]:
         d = Path(tempfile.mkdtemp())
         try:
             _write(d / self.DS, yaml_text)
@@ -1291,7 +1295,7 @@ class RuleCTempo(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
-    def _filter(self, fid, tag, scope):
+    def _filter(self, fid: str, tag: str, scope: str) -> str:
         return (
             f"          - id: {fid}\n"
             f"            tag: {tag}\n"
@@ -1300,12 +1304,12 @@ class RuleCTempo(unittest.TestCase):
             f"            type: static\n"
         )
 
-    def test_span_tag_not_in_l1_flagged(self):
+    def test_span_tag_not_in_l1_flagged(self) -> None:
         y = "search:\n        filters:\n" + self._filter("f1", "bogus_tag", "span")
         v, _ = self._run(y, {"command"})
         self.assertEqual(v, ["bogus_tag"])
 
-    def test_span_tags_in_l1_pass(self):
+    def test_span_tags_in_l1_pass(self) -> None:
         y = (
             "search:\n        filters:\n"
             + self._filter("f1", "command", "span")
@@ -1314,7 +1318,7 @@ class RuleCTempo(unittest.TestCase):
         v, _ = self._run(y, {"command", "tx_hash"})
         self.assertEqual(v, [])
 
-    def test_resource_and_intrinsic_tags_ignored(self):
+    def test_resource_and_intrinsic_tags_ignored(self) -> None:
         # service.* (resource) and name/status/duration (intrinsic) are not
         # span attributes — they must not be validated against L1.
         y = (
@@ -1327,7 +1331,7 @@ class RuleCTempo(unittest.TestCase):
         self.assertEqual(v, [])
         self.assertTrue(any("SKIP: C" in s for s in skips))
 
-    def test_skip_when_datasource_absent(self):
+    def test_skip_when_datasource_absent(self) -> None:
         d = Path(tempfile.mkdtemp())
         try:
             report = chk.Report()
@@ -1339,7 +1343,12 @@ class RuleCTempo(unittest.TestCase):
 
 
 class RuleDDashboards(unittest.TestCase):
-    def _run(self, json_text, l1, metric_labels=frozenset()):
+    def _run(
+        self,
+        json_text: str,
+        l1: Iterable[str],
+        metric_labels: Iterable[str] = frozenset(),
+    ) -> list[str]:
         d = Path(tempfile.mkdtemp())
         try:
             _write(
@@ -1352,7 +1361,7 @@ class RuleDDashboards(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
-    def test_unknown_promql_label_flagged(self):
+    def test_unknown_promql_label_flagged(self) -> None:
         self.assertEqual(
             self._run('"expr": "sum by (bogus_label) (x)"', {"command"}),
             ["bogus_label"],
@@ -1364,7 +1373,7 @@ class RuleDDashboards(unittest.TestCase):
     # halves at once — the accepted labels are absent from the result, and Rule D
     # demonstrably ran because it flagged the bad one.
 
-    def test_builtin_labels_not_flagged(self):
+    def test_builtin_labels_not_flagged(self) -> None:
         self.assertEqual(
             self._run(
                 '"expr": "sum by (le, span_name, exported_instance, bogus_label) (x)"',
@@ -1373,7 +1382,7 @@ class RuleDDashboards(unittest.TestCase):
             ["bogus_label"],
         )
 
-    def test_external_infra_labels_not_flagged(self):
+    def test_external_infra_labels_not_flagged(self) -> None:
         # EXTERNAL_INFRA_LABELS (perf-iac identity labels with no in-tree
         # source) must be recognized as valid, distinct from `builtins`. The
         # names are spelled out rather than joined from chk.EXTERNAL_INFRA_LABELS
@@ -1387,7 +1396,7 @@ class RuleDDashboards(unittest.TestCase):
             ["bogus_label"],
         )
 
-    def test_prometheus_name_label_not_flagged(self):
+    def test_prometheus_name_label_not_flagged(self) -> None:
         # `__name__` is the Prometheus reserved metric-name label; the renamed
         # system-*.json dashboards use `sum by (le, __name__)`.
         self.assertEqual(
@@ -1398,7 +1407,7 @@ class RuleDDashboards(unittest.TestCase):
             ["bogus_label"],
         )
 
-    def test_l1_label_passes(self):
+    def test_l1_label_passes(self) -> None:
         # `by (...)` form, not a `{command="x"}` selector: a dashboard stores the
         # query inside a JSON string, so its quotes are escaped on disk and the
         # selector branch extracts nothing from them here.
@@ -1407,7 +1416,7 @@ class RuleDDashboards(unittest.TestCase):
             ["bogus_label"],
         )
 
-    def test_traceql_span_prefix_stripped(self):
+    def test_traceql_span_prefix_stripped(self) -> None:
         # `span.establish_count` must validate against the bare L1 key.
         self.assertEqual(
             self._run(
@@ -1417,7 +1426,7 @@ class RuleDDashboards(unittest.TestCase):
             [],
         )
 
-    def test_traceql_resource_prefix_stripped(self):
+    def test_traceql_resource_prefix_stripped(self) -> None:
         # `resource.service_name` must validate against the bare builtin, same as
         # the `span.` case above.
         self.assertEqual(
@@ -1428,7 +1437,7 @@ class RuleDDashboards(unittest.TestCase):
             ["bogus_label"],
         )
 
-    def test_native_metric_label_passes(self):
+    def test_native_metric_label_passes(self) -> None:
         # `job_type` / `reason` are emitted by MetricsRegistry, not span attrs.
         self.assertEqual(
             self._run(
@@ -1439,7 +1448,7 @@ class RuleDDashboards(unittest.TestCase):
             [],
         )
 
-    def test_unknown_label_still_flagged_with_metric_labels(self):
+    def test_unknown_label_still_flagged_with_metric_labels(self) -> None:
         # A label that is neither L1, metric label, nor builtin still fails.
         self.assertEqual(
             self._run(
@@ -1450,7 +1459,7 @@ class RuleDDashboards(unittest.TestCase):
             ["bogus"],
         )
 
-    def test_span_prefixed_unknown_still_flagged(self):
+    def test_span_prefixed_unknown_still_flagged(self) -> None:
         # `span.not_a_key` whose bare form is unknown is still a violation.
         self.assertEqual(
             self._run('"expr": "x by (span.not_a_key)"', {"command"}),
@@ -1460,19 +1469,19 @@ class RuleDDashboards(unittest.TestCase):
     # ----- log-datasource (Loki/LogQL) exemption -----
 
     @staticmethod
-    def _dashboard(panels):
+    def _dashboard(panels: Sequence[Mapping[str, object]]) -> str:
         """Serialize a minimal well-formed dashboard around the given panels."""
         return json.dumps({"panels": panels})
 
     @staticmethod
-    def _panel(ds_type, expr):
+    def _panel(ds_type: str, expr: str) -> Mapping[str, object]:
         return {
             "type": "timeseries",
             "datasource": {"type": ds_type, "uid": "U1"},
             "targets": [{"datasource": {"type": ds_type, "uid": "U1"}, "expr": expr}],
         }
 
-    def test_loki_query_labels_exempt(self):
+    def test_loki_query_labels_exempt(self) -> None:
         # LogQL labels come from a collector regex_parser capture or an in-query
         # `| regexp` stage, so they have no L1/L6 source and must not be flagged.
         expr = 'sum by (partition, severity) ({service_name="xrpld"} | regexp `(?P<state>\\w+)`)'
@@ -1480,7 +1489,7 @@ class RuleDDashboards(unittest.TestCase):
             self._run(self._dashboard([self._panel("loki", expr)]), {"command"}), []
         )
 
-    def test_prometheus_query_still_checked_in_same_file(self):
+    def test_prometheus_query_still_checked_in_same_file(self) -> None:
         # The exemption is per query, not per file: a Prometheus panel beside a
         # Loki one is still validated.
         panels = [
@@ -1491,7 +1500,7 @@ class RuleDDashboards(unittest.TestCase):
             self._run(self._dashboard(panels), {"command"}), ["bogus_label"]
         )
 
-    def test_target_inherits_panel_datasource(self):
+    def test_target_inherits_panel_datasource(self) -> None:
         # A target with no datasource of its own inherits the panel's, so its
         # LogQL labels are still exempt.
         panel = {
@@ -1501,7 +1510,7 @@ class RuleDDashboards(unittest.TestCase):
         }
         self.assertEqual(self._run(self._dashboard([panel]), {"command"}), [])
 
-    def test_loki_exemption_does_not_leak_to_sibling_panel(self):
+    def test_loki_exemption_does_not_leak_to_sibling_panel(self) -> None:
         # A Loki panel must not make a later panel's datasource-less query
         # exempt -- inheritance flows down the tree, never sideways.
         panels = [
@@ -1512,7 +1521,7 @@ class RuleDDashboards(unittest.TestCase):
             self._run(self._dashboard(panels), {"command"}), ["leaked_label"]
         )
 
-    def test_nested_row_panel_is_walked(self):
+    def test_nested_row_panel_is_walked(self) -> None:
         # Panels nested inside a collapsed row must still be checked.
         row = {
             "type": "row",
@@ -1522,7 +1531,7 @@ class RuleDDashboards(unittest.TestCase):
             self._run(self._dashboard([row]), {"command"}), ["nested_bogus"]
         )
 
-    def test_traceql_intrinsics_not_flagged(self):
+    def test_traceql_intrinsics_not_flagged(self) -> None:
         # `name` is the span-name intrinsic and `resource.service.instance.id`
         # strips to a dotted service-identity key; neither is in *SpanNames.h.
         expr = '{name="consensus.accept" && resource.service.instance.id=~"$node"}'
@@ -1530,7 +1539,7 @@ class RuleDDashboards(unittest.TestCase):
             self._run(self._dashboard([self._panel("tempo", expr)]), {"command"}), []
         )
 
-    def test_malformed_json_falls_back_to_raw_scan(self):
+    def test_malformed_json_falls_back_to_raw_scan(self) -> None:
         # A fragment cannot be attributed to a datasource, so every query is
         # checked rather than silently skipped.
         self.assertEqual(
@@ -1538,7 +1547,7 @@ class RuleDDashboards(unittest.TestCase):
             ["fragment_bogus"],
         )
 
-    def test_not_equal_selector_label_flagged(self):
+    def test_not_equal_selector_label_flagged(self) -> None:
         # A label used only with `!=` must still be extracted and validated.
         # The operator class `[=!]~?` matched `=`, `=~` and `!~`, but not
         # `!=`, so a label that appears only in a `!=` selector slipped past
@@ -1558,7 +1567,7 @@ class RuleDDashboards(unittest.TestCase):
 class PromotedResourceLabels(unittest.TestCase):
     """L2: resource attrs the collector promotes onto metric datapoints."""
 
-    def _run(self, collector_text):
+    def _run(self, collector_text: str) -> set[str]:
         d = Path(tempfile.mkdtemp())
         try:
             _write(
@@ -1569,7 +1578,7 @@ class PromotedResourceLabels(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
-    def test_both_forms_returned(self):
+    def test_both_forms_returned(self) -> None:
         # The prometheus exporter rewrites dots to underscores, and TraceQL uses
         # the dotted form, so a listed key must validate either way.
         labels = self._run(
@@ -1582,7 +1591,7 @@ class PromotedResourceLabels(unittest.TestCase):
         self.assertIn("deployment.environment", labels)
         self.assertIn("xrpl_network_type", labels)
 
-    def test_block_ends_at_next_key(self):
+    def test_block_ends_at_next_key(self) -> None:
         # A sibling key ends the list; its values must not become labels.
         labels = self._run(
             "    resource_metrics_key_attributes:\n"
@@ -1594,7 +1603,7 @@ class PromotedResourceLabels(unittest.TestCase):
         self.assertNotIn("unit", labels)
         self.assertNotIn("ms", labels)
 
-    def test_absent_config_returns_empty(self):
+    def test_absent_config_returns_empty(self) -> None:
         # Presence-gated, like every other rule input.
         self.assertEqual(
             chk.promoted_resource_labels(Path(tempfile.gettempdir()) / "nope"), set()
@@ -1604,7 +1613,7 @@ class PromotedResourceLabels(unittest.TestCase):
 class MetricLabelExtraction(unittest.TestCase):
     """L6: native-metric label keys parsed from C++ instrument calls."""
 
-    def test_extracts_add_label(self):
+    def test_extracts_add_label(self) -> None:
         d = Path(tempfile.mkdtemp())
         try:
             _write(
@@ -1616,7 +1625,7 @@ class MetricLabelExtraction(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
-    def test_no_metrics_file_empty(self):
+    def test_no_metrics_file_empty(self) -> None:
         d = Path(tempfile.mkdtemp())
         try:
             (d / "src").mkdir()
@@ -1624,7 +1633,7 @@ class MetricLabelExtraction(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
-    def test_extracts_second_label_of_a_pair(self):
+    def test_extracts_second_label_of_a_pair(self) -> None:
         """A multi-label map opens the first pair with `{{` and later ones with
         a single `{`; every key must be collected, not just the first."""
         d = Path(tempfile.mkdtemp())
@@ -1637,7 +1646,7 @@ class MetricLabelExtraction(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
-    def test_resolves_label_key_constants(self):
+    def test_resolves_label_key_constants(self) -> None:
         """A key hoisted into a `constexpr char k...[]` constant resolves to its
         string, including when the constant is declared in a header."""
         d = Path(tempfile.mkdtemp())
@@ -1659,7 +1668,7 @@ class MetricLabelExtraction(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
-    def test_ignores_plain_brace_initializers(self):
+    def test_ignores_plain_brace_initializers(self) -> None:
         """Ordinary brace lists are not label maps: a bare `{"http", "https"}`
         array must not license a dashboard filter on `http`."""
         d = Path(tempfile.mkdtemp())
@@ -1675,7 +1684,7 @@ class MetricLabelExtraction(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
-    def test_ignores_test_code_literals(self):
+    def test_ignores_test_code_literals(self) -> None:
         """Test fixtures pass arbitrary literal pairs; they define no labels."""
         d = Path(tempfile.mkdtemp())
         try:
@@ -1690,7 +1699,7 @@ class MetricLabelExtraction(unittest.TestCase):
 
 class ReportExitContract(unittest.TestCase):
     @staticmethod
-    def _exit_code(report):
+    def _exit_code(report: chk.Report) -> str | int | None:
         """Call render_and_exit (which prints + raises SystemExit), swallowing
         its stdout, and return the exit code."""
         with contextlib.redirect_stdout(io.StringIO()):
@@ -1700,17 +1709,17 @@ class ReportExitContract(unittest.TestCase):
                 return e.code
         return None  # pragma: no cover - render_and_exit always exits
 
-    def test_violation_exits_nonzero(self):
+    def test_violation_exits_nonzero(self) -> None:
         r = chk.Report()
         r.violation("A", "f", "tok", "exp")
         self.assertEqual(self._exit_code(r), 1)
 
-    def test_clean_exits_zero(self):
+    def test_clean_exits_zero(self) -> None:
         r = chk.Report()
         r.ok("all good")
         self.assertEqual(self._exit_code(r), 0)
 
-    def test_warning_only_exits_zero(self):
+    def test_warning_only_exits_zero(self) -> None:
         r = chk.Report()
         r.warning("H", "f", "tok", "note")
         self.assertEqual(self._exit_code(r), 0)
@@ -1719,7 +1728,7 @@ class ReportExitContract(unittest.TestCase):
 class RuleEReportTuple(unittest.TestCase):
     """Assert Rule E records the full (rule, expected) tuple, not just token."""
 
-    def test_violation_tuple_fields(self):
+    def test_violation_tuple_fields(self) -> None:
         d = Path(tempfile.mkdtemp())
         try:
             (d / "docs").mkdir()
@@ -1734,7 +1743,7 @@ class RuleEReportTuple(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
-    def test_clean_runbook_records_ok(self):
+    def test_clean_runbook_records_ok(self) -> None:
         d = Path(tempfile.mkdtemp())
         try:
             (d / "docs").mkdir()

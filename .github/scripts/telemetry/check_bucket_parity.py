@@ -40,14 +40,14 @@ REPRESENTABLE_FLOOR_MS = 1.0
 UNIT_TO_MS = {"ms": 1.0, "s": 1000.0}
 
 
-def collector_edges_ms():
+def collector_edges_ms() -> list[float]:
     """Parse the spanmetrics bucket list, normalising each edge to milliseconds."""
     text = COLLECTOR.read_text()
-    match = re.search(r"buckets:\s*\[(.*?)\]", text, re.S)
+    match = re.search(r"buckets:\s*\[(.*?)\]", text, re.DOTALL)
     if not match:
         sys.exit(f"{COLLECTOR}: no 'buckets:' list found")
 
-    edges = []
+    edges: list[float] = []
     for raw in match.group(1).split(","):
         token = raw.strip()
         if not token:
@@ -59,10 +59,10 @@ def collector_edges_ms():
     return edges
 
 
-def cpp_edges_ms():
+def cpp_edges_ms() -> list[float]:
     """Parse kMillisecondBuckets out of the header that owns every ladder."""
     text = HEADER.read_text()
-    match = re.search(r"kMillisecondBuckets\{(.*?)\};", text, re.S)
+    match = re.search(r"kMillisecondBuckets\{(.*?)\};", text, re.DOTALL)
     if not match:
         sys.exit(f"{HEADER}: kMillisecondBuckets not found")
     return [
@@ -72,7 +72,7 @@ def cpp_edges_ms():
     ]
 
 
-def main():
+def main() -> int:
     collector = collector_edges_ms()
     cpp = cpp_edges_ms()
     required = [edge for edge in collector if edge >= REPRESENTABLE_FLOOR_MS]
