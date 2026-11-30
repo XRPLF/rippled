@@ -30,10 +30,6 @@ accountFieldAttributeKey(SField const& field)
         {sfCounterparty.getCode(), tx_account_span::attr::counterparty},
         {sfCounterpartySponsor.getCode(), tx_account_span::attr::counterpartySponsor},
         {sfSubject.getCode(), tx_account_span::attr::subject},
-        {sfOtherChainSource.getCode(), tx_account_span::attr::otherChainSource},
-        {sfOtherChainDestination.getCode(), tx_account_span::attr::otherChainDestination},
-        {sfAttestationSignerAccount.getCode(), tx_account_span::attr::attestationSignerAccount},
-        {sfAttestationRewardAccount.getCode(), tx_account_span::attr::attestationRewardAccount},
     };
 
     auto const it = kTable.find(field.getCode());
