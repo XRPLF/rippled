@@ -294,6 +294,38 @@ getSingleSection(
     return true;
 }
 
+// Maps "all", "trusted" and "drop_untrusted" to 1, 0 and -1.
+static int
+parseRelayPolicy(std::string const& strValue, std::string const& strSection)
+{
+    if (boost::iequals(strValue, "all"))
+        return 1;
+    if (boost::iequals(strValue, "trusted"))
+        return 0;
+    if (boost::iequals(strValue, "drop_untrusted"))
+        return -1;
+
+    Throw<std::runtime_error>(std::format("Invalid value specified in [{}] section", strSection));
+}
+
+// Returns a thread count, which must be between 1 and 1024 inclusive, or
+// nullopt if the section is absent.
+static std::optional<int>
+readWorkerCount(IniFileSections& secSource, std::string const& strSection, beast::Journal j)
+{
+    int count = 0;
+    if (!getSingleSection(secSource, strSection, count, j))
+        return std::nullopt;
+
+    if (count < 1 || count > 1024)
+    {
+        Throw<std::runtime_error>(
+            std::format("Invalid {}: must be between 1 and 1024 inclusive.", strSection));
+    }
+
+    return count;
+}
+
 //------------------------------------------------------------------------------
 //
 // Config
@@ -663,46 +695,10 @@ Config::loadFromString(std::string const& fileContents)
     getSingleSection(secConfig, Sections::kSslVerify, sslVerify, j_);
 
     if (getSingleSection(secConfig, Sections::kRelayValidations, strTemp, j_))
-    {
-        if (boost::iequals(strTemp, "all"))
-        {
-            relayUntrustedValidations = 1;
-        }
-        else if (boost::iequals(strTemp, "trusted"))
-        {
-            relayUntrustedValidations = 0;
-        }
-        else if (boost::iequals(strTemp, "drop_untrusted"))
-        {
-            relayUntrustedValidations = -1;
-        }
-        else
-        {
-            Throw<std::runtime_error>(std::format(
-                "Invalid value specified in [{}] section", Sections::kRelayValidations));
-        }
-    }
+        relayUntrustedValidations = parseRelayPolicy(strTemp, Sections::kRelayValidations);
 
     if (getSingleSection(secConfig, Sections::kRelayProposals, strTemp, j_))
-    {
-        if (boost::iequals(strTemp, "all"))
-        {
-            relayUntrustedProposals = 1;
-        }
-        else if (boost::iequals(strTemp, "trusted"))
-        {
-            relayUntrustedProposals = 0;
-        }
-        else if (boost::iequals(strTemp, "drop_untrusted"))
-        {
-            relayUntrustedProposals = -1;
-        }
-        else
-        {
-            Throw<std::runtime_error>(
-                std::format("Invalid value specified in [{}] section", Sections::kRelayProposals));
-        }
-    }
+        relayUntrustedProposals = parseRelayPolicy(strTemp, Sections::kRelayProposals);
 
     if (exists(Sections::kValidationSeed) && exists(Sections::kValidatorToken))
     {
@@ -785,32 +781,14 @@ Config::loadFromString(std::string const& fileContents)
         }
     }
 
-    if (getSingleSection(secConfig, Sections::kWorkers, workers, j_))
-    {
-        if (workers < 1 || workers > 1024)
-        {
-            Throw<std::runtime_error>(std::format(
-                "Invalid {}: must be between 1 and 1024 inclusive.", Sections::kWorkers));
-        }
-    }
+    if (auto const v = readWorkerCount(secConfig, Sections::kWorkers, j_))
+        workers = *v;
 
-    if (getSingleSection(secConfig, Sections::kIoWorkers, ioWorkers, j_))
-    {
-        if (ioWorkers < 1 || ioWorkers > 1024)
-        {
-            Throw<std::runtime_error>(std::format(
-                "Invalid {}: must be between 1 and 1024 inclusive.", Sections::kIoWorkers));
-        }
-    }
+    if (auto const v = readWorkerCount(secConfig, Sections::kIoWorkers, j_))
+        ioWorkers = *v;
 
-    if (getSingleSection(secConfig, Sections::kPrefetchWorkers, prefetchWorkers, j_))
-    {
-        if (prefetchWorkers < 1 || prefetchWorkers > 1024)
-        {
-            Throw<std::runtime_error>(std::format(
-                "Invalid {}: must be between 1 and 1024 inclusive.", Sections::kPrefetchWorkers));
-        }
-    }
+    if (auto const v = readWorkerCount(secConfig, Sections::kPrefetchWorkers, j_))
+        prefetchWorkers = *v;
 
     getSingleSection(secConfig, Sections::kCompression, compression, j_);
 
