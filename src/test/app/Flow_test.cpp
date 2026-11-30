@@ -1304,6 +1304,24 @@ struct Flow_test : public beast::unit_test::Suite
     }
 };
 
+struct Flow_manual_test : public Flow_test
+{
+    void
+    run() override
+    {
+        using namespace jtx;
+        auto const all = testableAmendments();
+        FeatureBitset const permDex{featurePermissionedDEX};
+
+        testWithFeats(all - permDex);
+        testWithFeats(all);
+
+        testEmptyStrand(all - permDex);
+        testEmptyStrand(all);
+    }
+};
+
 BEAST_DEFINE_TESTSUITE_PRIO(Flow, app, xrpl, 2);
+BEAST_DEFINE_TESTSUITE_MANUAL_PRIO(Flow_manual, app, xrpl, 4);
 
 }  // namespace xrpl::test
