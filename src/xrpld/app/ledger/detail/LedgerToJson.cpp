@@ -61,7 +61,8 @@ void
 copyFrom(json::Value& to, json::Value const& from)
 {
     if (!to)
-    {  // Short circuit this very common case.
+    {
+        // Short circuit this very common case.
         to = from;
     }
     else
