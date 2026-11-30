@@ -933,14 +933,11 @@ class AccountTx_test : public beast::unit_test::Suite
         checkAliceAcctTx(4, jss::MPTokenAuthorize);
         env.close();
 
-        // TODO: windows pipeline fails validation for the hardcoded ledger hash
-        // due to having different test config, it can be uncommented after
-        // figuring out what happened
-        //
-        // ledger hash should be fixed regardless any change to account history
-        // BEAST_EXPECT(
-        //     to_string(env.closed()->header().hash) ==
-        //     "0BD507BB87D3C0E73B462485E6E381798A8C82FC49BF17FE39C60E08A1AF035D");
+        // The ledger hash is fixed regardless of any change to account history.
+        BEAST_EXPECTS(
+            to_string(env.closed()->header().hash) ==
+                "4E437275B2DBB09CC44A400B2BA8756435215CD82115F0ED40D87411DCFD7F19",
+            to_string(env.closed()->header().hash));
 
         // alice authorizes bob
         mptAlice.authorize({.account = alice, .holder = bob});

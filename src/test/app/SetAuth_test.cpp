@@ -45,7 +45,7 @@ struct SetAuth_test : public beast::unit_test::Suite
         auto const gw = Account("gw");
         auto const usd = gw["USD"];
 
-        Env env(*this);
+        Env env(*this, features);
 
         env.fund(XRP(100000), "alice", "bob", gw);
         env(fset(gw, asfRequireAuth));

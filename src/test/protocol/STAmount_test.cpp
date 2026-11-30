@@ -540,13 +540,6 @@ public:
     //--------------------------------------------------------------------------
 
     void
-    testRounding()
-    {
-        // VFALCO TODO There are no actual tests here, just printed output?
-        //             Change this to actually do something.
-    }
-
-    void
     testParseJson()
     {
         static_assert(!std::is_convertible_v<STAmount*, Number*>);
@@ -1570,7 +1563,6 @@ public:
         testCustomCurrency();
         testArithmetic();
         testUnderflow();
-        testRounding();
         testParseJson();
         testConvertXRP();
         testConvertIOU();

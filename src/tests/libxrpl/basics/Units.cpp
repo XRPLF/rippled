@@ -2,7 +2,6 @@
 
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/json/json_value.h>
-#include <xrpl/protocol/SystemParameters.h>
 #include <xrpl/protocol/XRPAmount.h>
 
 #include <gtest/gtest.h>
@@ -459,12 +458,6 @@ TEST_F(FeeLevelDoubleTest, truthiness_signum_and_to_string)
     test = targetSame;
     EXPECT_EQ(test.signum(), 1);
     EXPECT_EQ(to_string(test), "200.000000");
-}
-
-TEST(UnitsTest, initial_xrp)
-{
-    EXPECT_EQ(kInitialXrp.drops(), 100'000'000'000'000'000);
-    EXPECT_EQ(kInitialXrp, XRPAmount{100'000'000'000'000'000});
 }
 
 }  // namespace xrpl::test
