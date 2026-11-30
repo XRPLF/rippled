@@ -131,7 +131,9 @@ struct TransactionAcquire_test : public beast::unit_test::Suite
         // queued before takeNodes() returns, so a few seconds is a generous deadline.
         std::shared_ptr<SHAMap> delivered;
         if (!waitFor(
-                [&] { return (delivered = inbound.getSet(setHash, false)) != nullptr; },
+                [&] {
+                    return (delivered = inbound.getSet(setHash, false, UInt256{}, 0)) != nullptr;
+                },
                 std::chrono::seconds{5}))
             return nullptr;
         return delivered;
@@ -155,8 +157,8 @@ struct TransactionAcquire_test : public beast::unit_test::Suite
         auto const* const peerSetPtr = peerSet.get();
 
         UInt256 const setHash = chain.rootHash.asUInt256();
-        auto const acquire =
-            std::make_shared<TransactionAcquire>(env.app(), setHash, std::move(peerSet));
+        auto const acquire = std::make_shared<TransactionAcquire>(
+            env.app(), setHash, std::move(peerSet), UInt256{}, 0);
         auto const peer = std::make_shared<ChargeRecordingPeer>();
 
         // The root alone leaves the set incomplete, so accepting it asks for the level below.
@@ -206,7 +208,7 @@ struct TransactionAcquire_test : public beast::unit_test::Suite
 
         // acquire=true registers the TransactionAcquire that gotData() looks up by hash.
         UInt256 const setHash = chain.rootHash.asUInt256();
-        BEAST_EXPECT(inbound.getSet(setHash, true) == nullptr);
+        BEAST_EXPECT(inbound.getSet(setHash, true, UInt256{}, 0) == nullptr);
 
         // The first peer answers with the root only.
         auto const peerA = std::make_shared<ChargeRecordingPeer>();
@@ -239,7 +241,7 @@ struct TransactionAcquire_test : public beast::unit_test::Suite
 
         // Acquire an unrelated hash, so the chain's root cannot match it.
         auto const acquire = std::make_shared<TestableTransactionAcquire>(
-            env.app(), UInt256{42}, std::make_unique<RequestCountingPeerSet>());
+            env.app(), UInt256{42}, std::make_unique<RequestCountingPeerSet>(), UInt256{}, 0);
         auto const peer = std::make_shared<ChargeRecordingPeer>();
 
         auto const result = acquire->takeNodes({{SHAMapNodeID{}, chain.nodeAt(0)}}, peer);
@@ -278,7 +280,7 @@ struct TransactionAcquire_test : public beast::unit_test::Suite
 
         // acquire=true registers the TransactionAcquire that gotData() looks up by hash.
         UInt256 const setHash = chain.rootHash.asUInt256();
-        BEAST_EXPECT(inbound.getSet(setHash, true) == nullptr);
+        BEAST_EXPECT(inbound.getSet(setHash, true, UInt256{}, 0) == nullptr);
 
         auto const rootPacket = packetFor(chain, {{SHAMapNodeID{}, chain.nodeAt(0)}});
 
@@ -311,7 +313,7 @@ struct TransactionAcquire_test : public beast::unit_test::Suite
         auto& inbound = env.app().getInboundTransactions();
 
         UInt256 const setHash = chain.rootHash.asUInt256();
-        BEAST_EXPECT(inbound.getSet(setHash, true) == nullptr);
+        BEAST_EXPECT(inbound.getSet(setHash, true, UInt256{}, 0) == nullptr);
 
         auto const rootPeer = std::make_shared<ChargeRecordingPeer>();
         inbound.gotData(setHash, rootPeer, packetFor(chain, {{SHAMapNodeID{}, chain.nodeAt(0)}}));
@@ -350,7 +352,7 @@ struct TransactionAcquire_test : public beast::unit_test::Suite
         auto& inbound = env.app().getInboundTransactions();
 
         UInt256 const setHash = chain.rootHash.asUInt256();
-        BEAST_EXPECT(inbound.getSet(setHash, true) == nullptr);
+        BEAST_EXPECT(inbound.getSet(setHash, true, UInt256{}, 0) == nullptr);
 
         // getTreeNode() rejects this before the acquisition is handed anything.
         auto const packet = std::make_shared<protocol::TMLedgerData>();
@@ -391,7 +393,7 @@ struct TransactionAcquire_test : public beast::unit_test::Suite
 
         // acquire=true registers the TransactionAcquire that gotData() looks up by hash.
         UInt256 const setHash = chain.rootHash.asUInt256();
-        BEAST_EXPECT(inbound.getSet(setHash, true) == nullptr);
+        BEAST_EXPECT(inbound.getSet(setHash, true, UInt256{}, 0) == nullptr);
 
         // The reply names the set we asked for, but carries the stranger's root.
         auto const packet = packetFor(
@@ -430,7 +432,7 @@ struct TransactionAcquire_test : public beast::unit_test::Suite
         auto const* const peerSetPtr = peerSet.get();
 
         auto const acquire = std::make_shared<TransactionAcquire>(
-            env.app(), chain.rootHash.asUInt256(), std::move(peerSet));
+            env.app(), chain.rootHash.asUInt256(), std::move(peerSet), UInt256{}, 0);
 
         static constexpr int kStartPeers = 2;
         acquire->init(kStartPeers);
@@ -471,7 +473,7 @@ struct TransactionAcquire_test : public beast::unit_test::Suite
 
         // An unrelated hash, so the probe below is always rejected.
         auto const acquire = std::make_shared<TransactionAcquire>(
-            env.app(), UInt256{42}, std::move(peerSet), kFastRetry);
+            env.app(), UInt256{42}, std::move(peerSet), UInt256{}, 0, kFastRetry);
 
         // No candidates, so nothing goes out until onTimer() decides to broadcast.
         acquire->init(1);
