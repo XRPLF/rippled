@@ -107,7 +107,7 @@ addHistogramView(
     std::string const& name,
     std::vector<double> boundaries)
 {
-    auto config = std::make_shared<metric_sdk::HistogramAggregationConfig>();
+    auto const config = std::make_shared<metric_sdk::HistogramAggregationConfig>();
     config->boundaries_ = std::move(boundaries);
 
     auto selector = metric_sdk::InstrumentSelectorFactory::Create(
@@ -270,7 +270,7 @@ MetricsRegistry::initExporterAndProvider(Options const& options)
     // metrics and traces resolve to one node.
     if (!options.nodeId.empty())
         attrs[std::string(attr::nodeId)] = options.nodeId;
-    auto resourceAttrs = otel_resource::Resource::Create(attrs);
+    auto const resourceAttrs = otel_resource::Resource::Create(attrs);
 
     // Build a view registry with explicit microsecond buckets for the
     // duration histograms. Without this they use the SDK default buckets
@@ -531,8 +531,10 @@ MetricsRegistry::recordJobQueued(
         return;
     jobQueuedCounter_->Add(
         1,
-        {{kJobTypeLabel, std::string(jobType)},
-         {kHandlerLabel, std::string(sanitiseHandler(jobName))}});
+        {
+            {kJobTypeLabel, std::string(jobType)},
+            {kHandlerLabel, std::string(sanitiseHandler(jobName))},
+        });
 #endif
 }
 

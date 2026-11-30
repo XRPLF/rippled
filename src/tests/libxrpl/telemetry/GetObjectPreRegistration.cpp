@@ -171,9 +171,12 @@ TEST(GetObjectPreRegistration, both_refusal_reasons_start_at_zero)
     using namespace xrpl::telemetry;
     xrpl::test::CollectedCounter const expected{
         .streams = 1,
-        .points = {
-            {xrpl::test::CounterLabels{{kLabelReason, kReasonOversize}}, 0},
-            {xrpl::test::CounterLabels{{kLabelReason, kReasonMalformedLedgerHash}}, 0}}};
+        .points =
+            {
+                {xrpl::test::CounterLabels{{kLabelReason, kReasonOversize}}, 0},
+                {xrpl::test::CounterLabels{{kLabelReason, kReasonMalformedLedgerHash}}, 0},
+            },
+    };
     auto const counters = pipeline.collect();
     ASSERT_EQ(counters.count(kGetObjectRejectedTotal), 1u);
     EXPECT_EQ(counters.at(kGetObjectRejectedTotal), expected);
@@ -197,9 +200,12 @@ TEST(GetObjectPreRegistration, a_refusal_lands_on_its_zero_series)
 
     xrpl::test::CollectedCounter const expected{
         .streams = 1,
-        .points = {
-            {xrpl::test::CounterLabels{{kLabelReason, kReasonOversize}}, 1},
-            {xrpl::test::CounterLabels{{kLabelReason, kReasonMalformedLedgerHash}}, 0}}};
+        .points =
+            {
+                {xrpl::test::CounterLabels{{kLabelReason, kReasonOversize}}, 1},
+                {xrpl::test::CounterLabels{{kLabelReason, kReasonMalformedLedgerHash}}, 0},
+            },
+    };
     auto const counters = pipeline.collect();
     ASSERT_EQ(counters.count(kGetObjectRejectedTotal), 1u);
     EXPECT_EQ(counters.at(kGetObjectRejectedTotal), expected);
