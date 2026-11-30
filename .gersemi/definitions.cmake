@@ -177,3 +177,6 @@ function(add_xrpl_crate name)
         ${ARGN}
     )
 endfunction()
+
+function(xrpl_find_otel_archive out name)
+endfunction()
