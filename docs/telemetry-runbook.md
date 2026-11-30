@@ -159,7 +159,7 @@ curl -s http://localhost:5015 -d '{"method":"server_info"}' |
 | `tls_client_cert`          | (empty)                           | Client cert (PEM) for mTLS; empty = one-way. See note                                                 |
 | `tls_client_key`           | (empty)                           | Private key (PEM) for `tls_client_cert`. See note                                                     |
 
-> **mTLS (mutual TLS) note**: `tls_client_cert` and `tls_client_key` are optional — leaving both empty gives one-way (server-only) TLS. **If either one is set**, `enabled=1` requires both of them, `use_tls=1`, **and** a `traces_endpoint` starting with `https://` — the exporter decides encryption from the URL scheme, so the certificate is only ever presented on an `https://` endpoint. The default `traces_endpoint` is plain HTTP, so mTLS means setting that key too. Breaking any of these makes the node exit at startup; see the Troubleshooting entry for `Unable to start ...: [telemetry] ...`. When `enabled=0` they are read but never validated.
+> **mTLS (mutual TLS) note**: `tls_client_cert` and `tls_client_key` are optional — leaving both empty gives one-way (server-only) TLS. **If either one is set**, `enabled=1` requires both of them, `use_tls=1`, **and** a `traces_endpoint` starting with `https://` — the exporter decides encryption from the URL scheme, so the certificate is only ever presented on an `https://` endpoint. The default `traces_endpoint` is plain HTTP, so mTLS means setting that key too. Breaking any of these makes the node exit at startup; see the Troubleshooting entry for `xrpld: startup failed: [telemetry] ...`. When `enabled=0` they are read but never validated.
 
 > **`consensus_trace_strategy` note**: only `deterministic` and `random` are accepted, and anything else makes the node exit at startup. Use `deterministic`: it seeds the round's trace ID from the previous ledger hash, so every validator of a round reports into one trace. `random` is experimental and not used — each node would invent its own trace ID, so a single round would arrive as one separate trace per node, joinable only by hand through `consensus_ledger_id`.
 
@@ -426,13 +426,13 @@ outcomes are chosen from `result_->state` in `Consensus::phaseEstablish()`
 
 `ledger.acquire` sets only `ledger_hash`, `ledger_seq` and `acquire_reason` when the span opens in `init()`. `outcome` has three values. Every exit writes it through one helper, `finalizeAcquireSpan()`, which picks the value from the acquire's own flags with `acquireOutcome()`. Only the first call stamps the outcome and ends the span; later calls do nothing.
 
-| `outcome`   | Written where                                                                               | Meaning                                                                                                                                                                                                                                                                                                                                                                 |
-| ----------- | ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `complete`  | `done()`, or `init()` when the local store already held the whole ledger                    | The ledger was fetched, or the local store already had all of it.                                                                                                                                                                                                                                                                                                       |
-| `failed`    | `done()`; `init()` or the destructor when `tryDB()` proves the ledger can never be acquired | The acquisition ended on its own without the ledger. Usually it gave up after `timeouts_ > kLedgerTimeoutRetriesMax` (= 6), but `trigger()` also fails immediately on an unusable state or transaction map, and `tryDB()` on a stored header that cannot be this ledger or a zero account hash, so a `failed` span can carry `timeouts=0`. Carries span status `Error`. |
-| `abandoned` | destructor                                                                                  | The acquisition was destroyed with no result: the sweep evicted it after a minute with no new request and no peer reply, or `ledgers_` was cleared wholesale by shutdown or by `clearFailures()`. Status is left `Unset`, because the shutdown case is benign.                                                                                                          |
+| `outcome`   | Written where                                                                                              | Meaning                                                                                                                                                                                                                                                                                                                                                                 |
+| ----------- | ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `complete`  | `done()`, or `init()` when the local store already held the whole ledger                                   | The ledger was fetched, or the local store already had all of it.                                                                                                                                                                                                                                                                                                       |
+| `failed`    | `done()`, also when `init()` or `trigger()` finds in the local store that the ledger can never be acquired | The acquisition ended on its own without the ledger. Usually it gave up after `timeouts_ > kLedgerTimeoutRetriesMax` (= 6), but `trigger()` also fails immediately on an unusable state or transaction map, and `tryDB()` on a stored header that cannot be this ledger or a zero account hash, so a `failed` span can carry `timeouts=0`. Carries span status `Error`. |
+| `abandoned` | destructor                                                                                                 | The acquisition was destroyed with no result: the sweep evicted it after a minute with no new request and no peer reply, or `ledgers_` was cleared wholesale by shutdown or by `clearFailures()`. Status is left `Unset`, because the shutdown case is benign.                                                                                                          |
 
-`peer_count` is written on every exit except the destructor, so it is absent on every span the destructor ends: all `abandoned` spans, and a `failed` span whose `tryDB()` failure was found in `trigger()`. The destructor can run while `InboundLedgers` holds its collection lock, and counting peers takes the `Overlay` lock once per peer. `timeouts` is written on every exit.
+`peer_count` is written on every exit except the destructor, so it is absent on every span the destructor ends, which is every `abandoned` span. The destructor can run while `InboundLedgers` holds its collection lock, and counting peers takes the `Overlay` lock once per peer. `timeouts` is written on every exit.
 
 No exit ends the span without going through the helper, so every `ledger.acquire` span carries an `outcome`.
 
@@ -3575,12 +3575,12 @@ not a sign the cache is working.
 - Check firewall rules for ports 4317/4318
 - If using TLS, verify certificate path with `tls_ca_cert`
 
-### Node exits at startup with `Unable to start ...: [telemetry] ...`
+### Node exits at startup with `xrpld: startup failed: [telemetry] ...`
 
-- Symptom: the process exits immediately with a non-zero status (255 on POSIX)
-  — a clean exit, not a crash — after printing that line on stderr. Any
-  exception thrown while the `Application` object is constructed prints the same
-  `Unable to start` prefix, so confirm the text after the colon begins with
+- Symptom: the process exits immediately with status 1 — a clean exit, not a
+  crash — after printing that line on stderr. Any exception thrown while the
+  `Application` object is built or set up prints the same
+  `xrpld: startup failed:` prefix, so confirm the text after it begins with
   `[telemetry]` before using this entry
 - Cause: either the `[telemetry]` mTLS keys (`tls_client_cert` and
   `tls_client_key`) contradict each other, or one of the TLS certificate paths

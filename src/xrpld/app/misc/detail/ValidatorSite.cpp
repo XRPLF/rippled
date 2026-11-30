@@ -186,6 +186,7 @@ ValidatorSite::load(
 void
 ValidatorSite::start()
 {
+    // NOLINTNEXTLINE(modernize-use-scoped-lock) setTimer() takes each lock separately
     std::scoped_lock const l0{sitesMutex_};
     std::scoped_lock const l1{stateMutex_};
     if (timer_.expiry() == ClockType::time_point{})
@@ -207,7 +208,7 @@ ValidatorSite::stop()
     // work::cancel() must be called before the
     // cv wait in order to kick any asio async operations
     // that might be pending.
-    if (auto sp = work_.lock())
+    if (auto const sp = work_.lock())
         sp->cancel();
     cv_.wait(lock, [&] { return !fetching_; });
 
@@ -230,7 +231,7 @@ ValidatorSite::setTimer(
     std::scoped_lock<std::mutex> const& siteLock,
     std::scoped_lock<std::mutex> const& stateLock)
 {
-    auto next = std::ranges::min_element(
+    auto const next = std::ranges::min_element(
         sites_, [](Site const& a, Site const& b) { return a.nextRefresh < b.nextRefresh; });
 
     if (next != sites_.end())
@@ -238,7 +239,7 @@ ValidatorSite::setTimer(
         pending_ = next->nextRefresh <= ClockType::now();
         cv_.notify_all();
         timer_.expires_at(next->nextRefresh);
-        auto idx = std::distance(sites_.begin(), next);
+        auto const idx = std::distance(sites_.begin(), next);
         timer_.async_wait(
             [this, idx](boost::system::error_code const& ec) { this->onTimer(idx, ec); });
     }
@@ -253,7 +254,7 @@ ValidatorSite::makeRequest(
     fetching_ = true;
     sites_[siteIdx].activeResource = resource;
     std::shared_ptr<detail::Work> sp;
-    auto timeoutCancel = [this]() {
+    auto const timeoutCancel = [this] {
         std::scoped_lock const lockState{stateMutex_};
         // docs indicate cancel_one() can throw, but this
         // should be reconsidered if it changes to noexcept
@@ -265,15 +266,15 @@ ValidatorSite::makeRequest(
         {
         }
     };
-    auto onFetch =
+    auto const onFetch =
         [this, siteIdx, timeoutCancel](
             ErrorCode const& err, EndpointType const& endpoint, detail::ResponseType const& resp) {
             timeoutCancel();
             onSiteFetch(err, endpoint, resp, siteIdx);
         };
 
-    auto onFetchFile = [this, siteIdx, timeoutCancel](
-                           ErrorCode const& err, std::string const& resp) {
+    auto const onFetchFile = [this, siteIdx, timeoutCancel](
+                                 ErrorCode const& err, std::string const& resp) {
         timeoutCancel();
         onTextFetch(err, resp, siteIdx);
     };
@@ -353,7 +354,7 @@ ValidatorSite::onRequestTimeout(std::size_t siteIdx, ErrorCode const& ec)
     }
 
     std::scoped_lock const lockState{stateMutex_};
-    if (auto sp = work_.lock())
+    if (auto const sp = work_.lock())
         sp->cancel();
 }
 
@@ -460,7 +461,7 @@ ValidatorSite::parseJsonResponse(
     std::size_t siteIdx,
     std::scoped_lock<std::mutex> const& sitesLock)
 {
-    json::Value const body = [&res, siteIdx, this]() {
+    json::Value const body = [&res, siteIdx, this] {
         json::Reader r;
         json::Value body;
         if (!r.parse(res, body))
@@ -472,7 +473,7 @@ ValidatorSite::parseJsonResponse(
         return body;
     }();
 
-    auto const [valid, version, blobs] = [&body]() {
+    auto const [valid, version, blobs] = [&body] {
         // Check the easy fields first
         bool valid = body.isObject() && body.isMember(jss::manifest) &&
             body[jss::manifest].isString() && body.isMember(jss::version) &&
@@ -516,7 +517,8 @@ ValidatorSite::parseJsonResponse(
         Site::Status{
             .refreshed = ClockType::now(),
             .disposition = applyResult.bestDisposition(),
-            .message = ""});
+            .message = "",
+        });
 
     for (auto const& [disp, count] : applyResult.dispositions)
     {
@@ -636,12 +638,13 @@ ValidatorSite::onSiteFetch(
             sites_[siteIdx].lastRequestEndpoint = endpoint;
         JLOG(j_.debug()) << "Got completion for " << sites_[siteIdx].activeResource->uri << " "
                          << endpoint;
-        auto onError = [&](std::string const& errMsg, bool retry, std::string_view outcome) {
+        auto const onError = [&](std::string const& errMsg, bool retry, std::string_view outcome) {
             sites_[siteIdx].lastRefreshStatus.emplace(
                 Site::Status{
                     .refreshed = ClockType::now(),
                     .disposition = ListDisposition::Invalid,
-                    .message = errMsg});
+                    .message = errMsg,
+                });
             if (retry)
                 sites_[siteIdx].nextRefresh = ClockType::now() + kErrorRetryInterval;
             reportFetchOutcome(siteIdx, outcome, lockSites);
@@ -671,7 +674,7 @@ ValidatorSite::onSiteFetch(
                     case status::permanent_redirect:
                     case status::found:
                     case status::temporary_redirect: {
-                        auto newLocation = processRedirect(res, siteIdx, lockSites);
+                        auto const newLocation = processRedirect(res, siteIdx, lockSites);
                         XRPL_ASSERT(
                             newLocation,
                             "xrpl::ValidatorSite::onSiteFetch : non-null "
@@ -741,7 +744,8 @@ ValidatorSite::onTextFetch(
                 Site::Status{
                     .refreshed = ClockType::now(),
                     .disposition = ListDisposition::Invalid,
-                    .message = ex.what()});
+                    .message = ex.what(),
+                });
             reportFetchOutcome(siteIdx, outcome, lockSites);
         }
         sites_[siteIdx].activeResource.reset();

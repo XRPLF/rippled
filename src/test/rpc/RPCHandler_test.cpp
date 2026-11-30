@@ -4,7 +4,6 @@
 #include <xrpld/rpc/Context.h>
 #include <xrpld/rpc/RPCHandler.h>
 #include <xrpld/rpc/Role.h>
-#include <xrpld/rpc/Status.h>
 #include <xrpld/rpc/detail/Tuning.h>
 
 #include <xrpl/basics/scope.h>
@@ -19,6 +18,8 @@
 #include <xrpl/resource/Charge.h>
 #include <xrpl/resource/Consumer.h>
 #include <xrpl/resource/Fees.h>
+
+#include <rpcspec/Errors.hpp>
 
 #include <exception>
 #include <future>
@@ -96,7 +97,7 @@ class RPCHandler_test : public beast::unit_test::Suite
             {}};
 
         json::Value result;
-        rpc::Status status;
+        ::rpc::Status status;
         std::string thrown;
         try
         {
@@ -109,8 +110,7 @@ class RPCHandler_test : public beast::unit_test::Suite
 
         if (BEAST_EXPECTS(thrown.empty(), "doCommand threw: " + thrown))
         {
-            BEAST_EXPECT(status.type() == rpc::Status::Type::ErrorCodeI);
-            BEAST_EXPECT(status.toErrorCode() == RpcTooBusy);
+            BEAST_EXPECT(status == RpcTooBusy);
             BEAST_EXPECT(result[jss::error].asString() == "tooBusy");
             BEAST_EXPECT(result[jss::error_code].asInt() == static_cast<int>(RpcTooBusy));
         }

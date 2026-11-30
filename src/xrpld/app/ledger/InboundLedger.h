@@ -35,27 +35,43 @@
 namespace xrpl {
 
 // A ledger we are trying to acquire
-class InboundLedger final : public TimeoutCounter,
-                            public std::enable_shared_from_this<InboundLedger>,
-                            public CountedObject<InboundLedger>
+class InboundLedger : public TimeoutCounter,
+                      public std::enable_shared_from_this<InboundLedger>,
+                      public CountedObject<InboundLedger>
 {
 public:
     using ClockType = beast::AbstractClock<std::chrono::steady_clock>;
 
     // These are the reasons we might acquire a ledger
     enum class Reason {
-        HISTORY,   // Acquiring past ledger
-        GENERIC,   // Generic other reasons
-        CONSENSUS  // We believe the consensus round requires this ledger
+        HISTORY,    // Acquiring past ledger
+        GENERIC,    // Generic other reasons
+        CONSENSUS,  // We believe the consensus round requires this ledger
     };
 
+    /**
+     * How long to wait between retries, and so how long one timeout takes.
+     */
+    static constexpr std::chrono::milliseconds kRetryInterval{3000};
+
+    /**
+     * @param app The application to run in.
+     * @param hash The ledger to acquire.
+     * @param seq Its sequence, or zero if not known yet.
+     * @param reason Why it is being acquired.
+     * @param clock The clock touch() records against.
+     * @param peerSet Which peers to ask, and how to reach them.
+     * @param retryInterval How long to wait between retries. TimeoutCounter
+     *        requires more than 10ms and less than 30s.
+     */
     InboundLedger(
         Application& app,
         UInt256 const& hash,
         std::uint32_t seq,
         Reason reason,
-        ClockType&,
-        std::unique_ptr<PeerSet> peerSet);
+        ClockType& clock,
+        std::unique_ptr<PeerSet> peerSet,
+        std::chrono::milliseconds retryInterval = kRetryInterval);
 
     ~InboundLedger() override;
 
@@ -81,10 +97,19 @@ public:
         return failed_;
     }
 
+    /**
+     * The acquired ledger.
+     *
+     * A failed acquisition may still hold a partially built ledger, which
+     * getJson() reports on, so ledger_ is kept while this answers nullptr.
+     *
+     * @return The ledger, or nullptr before a header is obtained and once the
+     *         acquisition has failed.
+     */
     std::shared_ptr<Ledger const>
     getLedger() const
     {
-        return ledger_;
+        return failed_ ? nullptr : ledger_;
     }
 
     std::uint32_t
@@ -182,14 +207,32 @@ public:
     [[nodiscard]] std::size_t
     getReceivedDataDepth() const noexcept;
 
-private:
+protected:
+    // Protected so a test subclass can drive an acquisition through trigger() and done().
+
+    // Why trigger() is being run, which decides how deep a request goes and whether an
+    // aggressive retry applies.
     enum class TriggerReason { Added, Reply, Timeout };
 
+    /**
+     * Ask for more nodes, or judge what has been collected.
+     *
+     * @param peer The peer to ask, or nullptr to ask everyone being tracked.
+     * @param reason Why the acquisition is being triggered.
+     */
+    void
+    trigger(std::shared_ptr<Peer> const& peer, TriggerReason reason);
+
+    /**
+     * Settle the acquisition and signal whatever is waiting on it. Runs at most
+     * once. Call under mtx_, which the flags written here require.
+     */
+    void
+    done();
+
+private:
     void
     filterNodes(std::vector<std::pair<SHAMapNodeID, UInt256>>& nodes, TriggerReason reason);
-
-    void
-    trigger(std::shared_ptr<Peer> const&, TriggerReason);
 
     std::vector<NeededHashT>
     getNeededHashes();
@@ -201,7 +244,7 @@ private:
     tryDB(node_store::Database& srcDB);
 
     void
-    done();
+    onTimer(bool progress, ScopedLockType& sl) override;
 
     /**
      * Count this acquisition as completed, at most once.
@@ -218,9 +261,6 @@ private:
     void
     recordCompletionOnce();
 
-    void
-    onTimer(bool progress, ScopedLockType& peerSetLock) override;
-
     std::size_t
     getPeerCount() const;
 
@@ -232,6 +272,17 @@ private:
 
     bool
     takeHeader(std::string_view data);
+
+    /**
+     * Fail the acquisition when the header's account hash is zero. No ledger
+     * has an empty state map, so such a header cannot name a ledger. Both
+     * tryDB() and takeHeader() judge the header here.
+     *
+     * @return Whether the acquisition was failed. Then failed_ is set and
+     *         ledger_ is null.
+     */
+    bool
+    failOnZeroAccountHash();
 
     void
     receiveNode(
@@ -295,13 +346,12 @@ private:
     /**
      * End the acquire span exactly once, stamping the outcome it reached.
      *
-     * An acquire can leave through four exits: done(), the local-store
-     * shortcut in init(), the "can never be acquired" exit in init(), and the
-     * destructor. The destructor ends an acquire that the sweep dropped after
-     * a minute idle, that shutdown or an admin fetch_info clear dropped, or
-     * that failed in trigger() without reaching done(). Every exit calls this,
-     * so the span always carries an `outcome`. A span the destructor ends
-     * lasts until destruction, so its duration is not a fetch time.
+     * An acquire can leave through three exits: done(), the local-store
+     * shortcut in init(), and the destructor. The destructor ends an acquire
+     * that the sweep dropped after a minute idle, or that shutdown or an admin
+     * fetch_info clear dropped. Every exit calls this, so the span always
+     * carries an `outcome`. A span the destructor ends lasts until destruction,
+     * so its duration is not a fetch time.
      *
      * A `failed` acquire also gets span status Error. Success and `abandoned`
      * stay Unset: instrumentation should not set Ok, and a clean shutdown
