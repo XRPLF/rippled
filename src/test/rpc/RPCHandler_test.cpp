@@ -96,6 +96,7 @@ class RPCHandler_test : public beast::unit_test::Suite
                 .apiVersion = rpc::kApiVersionIfUnspecified,
             },
             params,
+            // NOLINTNEXTLINE(readability-trailing-comma) fix-it drops comma after `{}`
             {},
         };
 
