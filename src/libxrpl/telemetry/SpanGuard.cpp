@@ -414,10 +414,10 @@ SpanGuard::hashSpan(
     // this span remains a true root under its deterministic trace_id.
     if (followsFrom != nullptr && followsFrom->isValid())
     {
-        auto linkSpan = otel_trace::GetSpan(followsFrom->impl_->ctx);
+        auto const linkSpan = otel_trace::GetSpan(followsFrom->impl_->ctx);
         if (linkSpan && linkSpan->GetContext().IsValid())
         {
-            auto tracer = tel->getTracer("xrpld");
+            auto const tracer = tel->getTracer("xrpld");
             otel_trace::StartSpanOptions opts;
             opts.parent = rootCtx;  // root marker → forces GenerateTraceId()
             opts.kind = categoryToSpanKind(cat);
@@ -538,7 +538,7 @@ SpanGuard::hasCurrentContext() noexcept
 void
 SpanGuard::injectCurrentContextToProtobuf(protocol::TraceContext& proto)
 {
-    auto ctx = opentelemetry::context::RuntimeContext::GetCurrent();
+    auto const ctx = opentelemetry::context::RuntimeContext::GetCurrent();
     injectToProtobuf(ctx, proto);
 }
 

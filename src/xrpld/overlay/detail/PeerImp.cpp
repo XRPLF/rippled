@@ -2728,7 +2728,8 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
                     telemetry::consensus::span::attr::validationReceiveStatus,
                     queued ? std::string_view{telemetry::consensus::span::val::validationQueued}
                            : std::string_view{
-                                 telemetry::consensus::span::val::validationDroppedQueueStopping});
+                                 telemetry::consensus::span::val::validationDroppedQueueStopping,
+                             });
             }
         }
         else

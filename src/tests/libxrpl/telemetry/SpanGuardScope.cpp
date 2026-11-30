@@ -842,7 +842,7 @@ TEST_F(SpanGuardScopeTest, span_guard_add_event_records_name_and_attribute_value
         guard.addEvent(kEventName, {{kTxIdKey, kTxId}, {kStateKey, kState}});
     }  // guard ends the span, exporting it.
 
-    auto spans = spanData()->GetSpans();
+    auto const spans = spanData()->GetSpans();
     auto* applySpan = findSpan(spans, cs::acceptApply);
     ASSERT_NE(applySpan, nullptr);
 
@@ -872,7 +872,7 @@ TEST_F(SpanGuardScopeTest, span_guard_add_event_without_attributes_records_bare_
         guard.addEvent(kEventName);
     }
 
-    auto spans = spanData()->GetSpans();
+    auto const spans = spanData()->GetSpans();
     auto* roundSpan = findSpan(spans, cs::round);
     ASSERT_NE(roundSpan, nullptr);
 
@@ -898,7 +898,7 @@ TEST_F(SpanGuardScopeTest, scoped_guard_add_event_records_name_and_attribute_val
         guard.addEvent(kEventName, {{kTxIdKey, kTxId}});
     }
 
-    auto spans = spanData()->GetSpans();
+    auto const spans = spanData()->GetSpans();
     auto* applySpan = findSpan(spans, cs::acceptApply);
     ASSERT_NE(applySpan, nullptr);
 
@@ -919,7 +919,7 @@ TEST_F(SpanGuardScopeTest, scoped_child_of_captured_context_is_ambient_for_later
     auto const h = makeTraceIdBytes();
     {
         // consensus.accept: unscoped, thread-free, context captured.
-        auto accept =
+        auto const accept =
             SpanGuard::freshRoot(TraceCategory::Consensus, seg::consensus, cs::op::accept);
         ASSERT_TRUE(static_cast<bool>(accept));
         auto const acceptCtx = accept.spanContext();
@@ -936,13 +936,13 @@ TEST_F(SpanGuardScopeTest, scoped_child_of_captured_context_is_ambient_for_later
 
         // ledger.store: hash-derived, so a deterministic root.
         {
-            auto store =
+            auto const store =
                 SpanGuard::hashSpan(TraceCategory::Ledger, "ledger.store", h.data(), h.size());
             ASSERT_TRUE(static_cast<bool>(store));
         }
     }
 
-    auto spans = spanData()->GetSpans();
+    auto const spans = spanData()->GetSpans();
     auto* accept = findSpan(spans, cs::accept);
     auto* apply = findSpan(spans, cs::acceptApply);
     auto* build = findSpan(spans, "ledger.build");
