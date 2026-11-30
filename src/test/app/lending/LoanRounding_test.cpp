@@ -588,7 +588,7 @@ private:
         testLoanCoverMinimumRoundingExploit(Number{1, -30});  // 1e-30 units
         testLoanCoverMinimumRoundingExploit(Number{1, -20});  // 1e-20 units
         testLoanCoverMinimumRoundingExploit(Number{1, -10});  // 1e-10 units
-        testLoanCoverMinimumRoundingExploit(Number{1, 1});    // 1e-10 units
+        testLoanCoverMinimumRoundingExploit(Number{1, 1});
     }
 #endif
 

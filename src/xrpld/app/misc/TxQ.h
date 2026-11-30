@@ -68,9 +68,6 @@ public:
      */
     struct Setup
     {
-        /**
-         * Default constructor
-         */
         explicit Setup() = default;
 
         /**
@@ -184,9 +181,6 @@ public:
      */
     struct Metrics
     {
-        /**
-         * Default constructor
-         */
         explicit Metrics() = default;
 
         /**
@@ -310,14 +304,8 @@ public:
         std::optional<TER> lastResult;
     };
 
-    /**
-     * Constructor
-     */
     TxQ(Setup const& setup, beast::Journal j);
 
-    /**
-     * Destructor
-     */
     virtual ~TxQ();
 
     /**
@@ -467,15 +455,9 @@ private:
          * when fee escalation kicks in.
          */
         FeeLevel64 escalationMultiplier_;
-        /**
-         * Journal
-         */
         beast::Journal const j_;
 
     public:
-        /**
-         * Constructor
-         */
         FeeMetrics(Setup const& setup, beast::Journal j)
             : minimumTxnCount_(
                   setup.standAlone ? setup.minimumTxnInLedgerSA : setup.minimumTxnInLedger)
@@ -686,9 +668,6 @@ private:
         static LedgerHash parentHashComp;
 
     public:
-        /**
-         * Constructor
-         */
         MaybeTx(
             std::shared_ptr<STTx const> const& txn,
             TxID const& txID,
@@ -739,9 +718,6 @@ private:
     class OrderCandidates
     {
     public:
-        /**
-         * Default constructor
-         */
         explicit OrderCandidates() = default;
 
         /**
@@ -886,9 +862,6 @@ private:
      * Setup parameters used to control the behavior of the queue
      */
     Setup const setup_;
-    /**
-     * Journal
-     */
     beast::Journal const j_;
 
     /**

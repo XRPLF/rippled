@@ -1240,8 +1240,7 @@ computeLatePayment(
         "no extra parts to this payment");
 
     // Create the late payment components by copying the regular periodic
-    // payment and adding the late penalties. We use a lambda to construct
-    // this to keep the logic clear. This preserves all the other fields without
+    // payment and adding the late penalties. This preserves all the other fields without
     // having to enumerate them.
 
     ExtendedPaymentComponents const late{
@@ -2234,11 +2233,6 @@ computeTheoreticalLoanState(
  * stored in a Loan ledger object. Unlike calculateTheoreticalLoanState(), which
  * computes theoretical unrounded values, this function works with values
  * that have already been rounded to the loan's scale.
- *
- * The key difference from calculateTheoreticalLoanState():
- * - calculateTheoreticalLoanState: Computes theoretical values at full
- * precision
- * - constructRoundedLoanState: Builds state from actual rounded ledger values
  *
  * The interestDue field is derived from the other three values rather than
  * stored directly, since it can be calculated as:

@@ -230,11 +230,6 @@ class InvariantsAMM_test : public InvariantsBase
         }
     }
 
-    // Test the invariant overwrite fix for both pre- and post-amendment
-    // behavior. With the fix enabled, |= accumulates violations across
-    // entries so a later valid entry cannot clear an earlier violation.
-    // Without the fix, = assignment means the last-visited entry wins.
-
     void
     run() override
     {

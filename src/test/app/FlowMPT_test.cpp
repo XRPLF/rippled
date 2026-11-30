@@ -585,7 +585,6 @@ struct FlowMPT_test : public beast::unit_test::Suite
                     Path(~usd, ~eur),
                     Sendmax(XRP(40)),
                     Txflags(tfPartialPayment));
-                // +1 for fset in helperIssueIOU
                 using TEur = std::decay_t<decltype(eur)>;
                 auto const fee = txFee(env, 3);
                 // bob pays 25% on 40USD (40 since sendmax is 40XRP)
@@ -1542,8 +1541,6 @@ struct FlowMPT_test : public beast::unit_test::Suite
         // amount of money to move.  Fortunately the new code's
         // re-execute check catches the problem and throws out the
         // transaction.
-        //
-        // The old payment code handles the payment correctly.
         using namespace jtx;
 
         auto const test = [&](auto&& issue1, auto&& issue2) {

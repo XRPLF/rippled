@@ -235,8 +235,6 @@ private:
      * This is a health check for online deletion that waits until xrpld is
      * stable before returning. It returns an indication of whether the server
      * is stopping, or if this attempt should be abandoned.
-     *
-     * @return Whether the server is stopping.
      */
     enum class HealthResult { Stopping, Expired, KeepGoing };
     [[nodiscard]] HealthResult

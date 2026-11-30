@@ -46,7 +46,6 @@ struct SharedIntrusiveAdoptNoIncrementTag
 };
 
 //------------------------------------------------------------------------------
-//
 
 template <class T>
 concept CAdoptTag = std::is_same_v<T, SharedIntrusiveAdoptIncrementStrongTag> ||
@@ -400,9 +399,6 @@ public:
     [[nodiscard]] std::size_t
     useCount() const;
 
-    /**
-     * Return true if there is a non-zero strong count.
-     */
     [[nodiscard]] bool
     expired() const;
 

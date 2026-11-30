@@ -388,7 +388,7 @@ public:
      * @param ticketIndex  ticketIndex is used to construct the ledger-entry ID of Ticket object.
      * @param j            the journal reference used to log messages.
      *
-     * @return the final TER after all invariant checks. `tefBAD_LEDGER` is returned if Ticket,
+     * @return `tefBAD_LEDGER` is returned if Ticket,
      * Owner AccountRoot is not found in the apply-view ledger.
      */
     static TER
@@ -463,7 +463,6 @@ protected:
      * @param baseFee The base fee of a candidate transaction
      * @see xrpl::calculateBaseFee
      * @param fees Fee settings from the current ledger
-     * @param flags Transaction processing fees
      */
     static XRPAmount
     minimumFee(ServiceRegistry& registry, XRPAmount baseFee, Fees const& fees, ApplyFlags flags);

@@ -62,17 +62,6 @@ countNew(HashSet<T> const& requested, HashSet<T> const& existing)
 
 }  // namespace
 
-// This is the primary interface into the "client" portion of the program.
-// Code that wants to do normal operations on the network such as
-// creating and monitoring accounts, creating transactions, and so on
-// should use this interface. The RPC code will primarily be a light wrapper
-// over this code.
-
-// Eventually, it will check the node's operating mode (synced, unsynced,
-// etcetera) and defer to the correct means of processing. The current
-// code assumes this node is synced (and will continue to do so until
-// there's a functional network.
-
 InfoSub::InfoSub(Source& source) : source_(source), seq_(assignId())
 {
 }

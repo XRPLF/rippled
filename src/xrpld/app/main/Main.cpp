@@ -370,7 +370,6 @@ run(int argc, char* const* argv)
     }
 
     // Set up option parsing.
-    //
     po::options_description gen("General Options");
     gen.add_options()("conf", po::value<std::string>(), "Specify the configuration file.")(
         "debug", "Enable normally suppressed debug logging")("help,h", "Display this message.")(
@@ -531,7 +530,6 @@ run(int argc, char* const* argv)
 #else
     // Run the unit tests if requested.
     // The unit tests will exit the application with an appropriate return code.
-    //
     if (vm.contains("unittest"))
     {
         std::string argument;

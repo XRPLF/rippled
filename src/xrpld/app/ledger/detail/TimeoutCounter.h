@@ -137,9 +137,6 @@ protected:
      * Whether forward progress has been made.
      */
     bool progress_{false};
-    /**
-     * The minimum time to wait between calls to execute().
-     */
     std::chrono::milliseconds timerInterval_;
 
     QueueJobParameter queueJobParameter_;

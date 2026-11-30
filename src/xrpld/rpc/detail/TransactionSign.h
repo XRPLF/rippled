@@ -14,7 +14,6 @@
 
 namespace xrpl {
 
-// Forward declarations
 class Application;
 class LoadFeeTrack;
 class Transaction;
@@ -54,10 +53,6 @@ getCurrentNetworkFee(
  *                 divider (1) is used. "fee_mult_max" and "fee_div_max"
  *                 are both used such that the maximum fee will be
  *                 `base * fee_mult_max / fee_div_max` as an integer.
- *
- * @param tx       The JSON corresponding to the transaction to fill in.
- * @param ledger   A ledger for retrieving the current fee schedule.
- * @param roll     Identifies if this is called by an administrative endpoint.
  *
  * @return         A JSON object containing the error results, if any
  */

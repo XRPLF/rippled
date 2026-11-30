@@ -498,7 +498,6 @@ public:
         MajorityAmendmentsT& majority)
     {
         // Do a round at the specified time
-        // Returns the amendments we voted for
 
         // Parameters:
         // table:      Our table of known and vetoed amendments

@@ -61,7 +61,6 @@ isUnlimited(Role const& role);
  * True if remoteIp is in any of adminIp
  *
  * @param remoteIp Remote address for which to search.
- * @param adminIp  List of IP's in which to search.
  * @return Whether remoteIp is in adminIp.
  */
 bool

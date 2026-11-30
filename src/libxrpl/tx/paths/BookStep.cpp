@@ -658,9 +658,6 @@ limitOfferIn(
     // rounding down the ceil_in() result.  By rounding down we guarantee
     // that the quality of an offer left in the ledger is as good or
     // better than the quality of the containing order book page.
-    //
-    // This adjustment changes transaction outcomes, so it must be made
-    // under an amendment.
     ofrAmt = offer.limitIn(ofrAmt, inLmt, /* roundUp */ false);
     stpAmt.out = ofrAmt.out;
     // Round up for MPT output so the offer owner pays the full
@@ -856,8 +853,7 @@ BookStep<TIn, TOut, TDerived>::forEachOffer(
                 stpAmt.out = mulRatio(ownerGives, QUALITY_ONE, ofrOutRate, /*roundUp*/ false);
 
                 // It turns out we can prevent order book blocking by (strictly)
-                // rounding down the ceil_out() result.  This adjustment changes
-                // transaction outcomes, so it must be made under an amendment.
+                // rounding down the ceil_out() result.
                 ofrAmt = offer.limitOut(ofrAmt, stpAmt.out, /*roundUp*/ false);
 
                 stpAmt.in = mulRatio(amtIn(ofrAmt.in), ofrInRate, QUALITY_ONE, /*roundUp*/ true);

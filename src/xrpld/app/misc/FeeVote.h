@@ -22,9 +22,6 @@ public:
 
     /**
      * Add local fee preference to validation.
-     *
-     * @param lastClosedLedger
-     * @param baseValidation
      */
     virtual void
     doValidation(Fees const& lastFees, Rules const& rules, STValidation& val) = 0;

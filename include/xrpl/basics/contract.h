@@ -15,9 +15,6 @@ namespace xrpl {
     preconditions, postconditions, and invariants.
 */
 
-/**
- * Generates and logs a call stack
- */
 void
 logThrow(std::string const& title);
 

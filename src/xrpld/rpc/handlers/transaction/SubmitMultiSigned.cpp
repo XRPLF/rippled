@@ -9,7 +9,6 @@
 namespace xrpl {
 
 // {
-//   SigningAccounts <array>,
 //   tx_json: <object>,
 // }
 json::Value

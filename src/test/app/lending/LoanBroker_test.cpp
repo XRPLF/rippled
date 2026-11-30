@@ -954,10 +954,8 @@ class LoanBroker_test : public beast::unit_test::Suite
         };
         auto const testZeroVaultID = [&](auto&& getTxJv) {
             auto jv = getTxJv();
-            // empty broker ID
             jv[sfVaultID] = "";
             env(jv, Ter(temINVALID));
-            // zero broker ID
             jv[sfVaultID] = to_string(UInt256{});
             // needs a flag to distinguish the parsed STTx from the prior
             // test
@@ -4228,9 +4226,6 @@ public:
         testLoanBrokerDeleteRequireAuthMPT(all_ - featureMPTokensV2 - fixCleanup3_4_0);
 
         testLoanBrokerDeleteCoverPayoutMPT();
-
-        // TODO: Write clawback failure tests with an issuer / MPT that doesn't
-        // have the right flags set.
     }
 };
 

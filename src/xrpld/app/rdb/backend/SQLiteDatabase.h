@@ -458,8 +458,6 @@ private:
     }
 
     /**
-     * @brief checkoutTransaction Checks out and returns node store ledger
-     *        database.
      * @return Session to the node store ledger database.
      */
     auto

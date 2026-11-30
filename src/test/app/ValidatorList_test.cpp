@@ -2117,7 +2117,6 @@ private:
         /*
          * Test NegativeUNL
          * == Combinations ==
-         * -- UNL size: 34, 35, 57
          * -- nUNL size: 0%, 20%, 30%, 50%
          *
          * == with UNL size 60
@@ -3920,7 +3919,7 @@ public:
         testBuildMessages();
         testQuorumDisabled();
     }
-};  // namespace test
+};
 
 BEAST_DEFINE_TESTSUITE(ValidatorList, app, xrpl);
 

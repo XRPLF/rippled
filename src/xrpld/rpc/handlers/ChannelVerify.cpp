@@ -24,7 +24,6 @@ namespace xrpl {
 // {
 //   public_key: <public_key>
 //   channel_id: 256-bit channel id
-//   drops: 64-bit uint (as string)
 //   signature: signature to verify
 // }
 json::Value

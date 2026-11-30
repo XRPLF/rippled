@@ -103,8 +103,6 @@ class Check_test : public beast::unit_test::Suite
         using namespace test::jtx;
         Account const alice{"alice"};
         {
-            // If the Checks amendment is enabled all check-related
-            // facilities should be available.
             Env env{*this, features};
 
             env.fund(XRP(1000), alice);
@@ -870,13 +868,6 @@ class Check_test : public beast::unit_test::Suite
             env(trust(gw, bob["USD"](1)), Txflags(tfSetfAuth));
             env.close();
 
-            // Two possible outcomes here depending on whether cashing a
-            // check can build a trust line:
-            //   o If it can't build a trust line, then since bob set his
-            //     limit low, he cashes the check with a DeliverMin and hits
-            //     his trust limit.
-            //  o If it can build a trust line, then the check is allowed to
-            //    exceed the trust limit and bob gets the full transfer.
             env(check::cash(bob, chkId, check::DeliverMin(usd(4))));
             STAmount const bobGot = usd(7);
             verifyDeliveredAmount(env, bobGot);
@@ -1859,7 +1850,6 @@ class Check_test : public beast::unit_test::Suite
     testTrustLineCreation(FeatureBitset features)
     {
         // Explore automatic trust line creation when a check is cashed.
-        //
 
         testcase("Trust Line Creation");
 

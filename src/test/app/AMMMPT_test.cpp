@@ -307,7 +307,6 @@ private:
         // AMM already exists XRP/MPT
         testAMM(
             [&](AMM& ammAlice, Env& env) {
-                // Account bob1("bob1");
                 env.fund(XRP(30'000), bob_);
                 env.close();
                 AMM const ammBob(env, bob_, XRP(1'000), MPT(ammAlice[1])(1'000), Ter(tecDUPLICATE));

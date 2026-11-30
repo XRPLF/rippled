@@ -155,9 +155,7 @@ static_assert(
     }(),
     "Mismatch between sized item enum & array indices");
 
-//
 // TODO: Check permissions on config file before using it.
-//
 
 #define SECTION_DEFAULT_NAME ""
 

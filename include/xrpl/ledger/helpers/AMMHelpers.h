@@ -86,7 +86,6 @@ lpTokensOut(
  * @param lptAMMBalance AMM LPT balance
  * @param lpTokens LP Tokens
  * @param tfee trading fee in basis points
- * @return
  */
 STAmount
 ammAssetIn(
@@ -395,7 +394,6 @@ changeSpotPriceQuality(
  * @param pool current AMM pool balances
  * @param assetIn amount to swap in
  * @param tfee trading fee in basis points
- * @return
  */
 template <typename TIn, typename TOut>
 TOut
@@ -454,7 +452,6 @@ swapAssetIn(TAmounts<TIn, TOut> const& pool, TIn const& assetIn, std::uint16_t t
  * @param pool current AMM pool balances
  * @param assetOut amount to swap out
  * @param tfee trading fee in basis points
- * @return
  */
 template <typename TIn, typename TOut>
 TIn
@@ -536,7 +533,6 @@ adjustLPTokens(STAmount const& lptAMMBalance, STAmount const& lpTokens, IsDeposi
  * @param lpTokens LP tokens to deposit or withdraw
  * @param tfee trading fee in basis points
  * @param isDeposit Yes if deposit, No if withdraw
- * @return
  */
 std::tuple<STAmount, std::optional<STAmount>, STAmount>
 adjustAmountsByLPTokens(

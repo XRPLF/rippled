@@ -219,8 +219,6 @@ public:
      * @param config The desired Config - ownership will be taken by moving
      * the pointer. See envconfig and related functions for common config
      * tweaks.
-     * @param args with_only_features() to explicitly enable or
-     * supported_features_except() to enable all and disable specific features.
      */
     // VFALCO Could wrap the suite::log in a Journal here
     Env(beast::unit_test::Suite& suite,
@@ -244,12 +242,9 @@ public:
      * features.
      *
      * This constructor will create an Env with the standard Env configuration
-     * (from envconfig()) and features explicitly specified. Use
-     * with_only_features(...) or supported_features_except(...) to create a
-     * collection of features appropriate for passing here.
+     * (from envconfig()) and features explicitly specified.
      *
      * @param suite the current unit_test::suite
-     * @param args collection of features
      *
      */
     Env(beast::unit_test::Suite& suite,
@@ -1049,7 +1044,6 @@ protected:
         (fN(*this, jt), ...);
     }
 
-    // Map of account IDs to Account
     std::unordered_map<AccountID, Account> map_;
 };
 

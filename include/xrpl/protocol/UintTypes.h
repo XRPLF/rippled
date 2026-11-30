@@ -83,9 +83,6 @@ isXRP(Currency const& c)
     return c == beast::kZero;
 }
 
-/**
- * Returns "", "XRP", or three letter ISO code.
- */
 std::string
 to_string(Currency const& c);
 

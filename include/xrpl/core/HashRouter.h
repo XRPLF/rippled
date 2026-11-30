@@ -109,9 +109,6 @@ public:
      */
     struct Setup
     {
-        /**
-         * Default constructor
-         */
         explicit Setup() = default;
 
         using Seconds = std::chrono::seconds;

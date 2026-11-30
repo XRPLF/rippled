@@ -55,8 +55,6 @@ struct Adjustment
 /**
  * Returns the account reserve, in drops.
  *
- * Actual owner count can be adjusted by delta in ownerCountAdj
- * Actual reserve count can be adjusted by delta in accountCountAdj
  * The reserve is calculated as:
  * (ownerCount + "sponsoring object count" - "sponsored object count" + additionalOwnerCount) *
  * increment + (1 if not sponsored account + sponsoringAccountCount) * "reserve base"
@@ -90,8 +88,6 @@ accountReserve(ReadView const& view, AccountID const& id, beast::Journal j, Adju
 /**
  * Check if an account has sufficient reserve.
  *
- * @param view The ledger view to read from
- * @param tx The transaction being processed
  * @param accSle The account's ledger entry
  * @param accBalance The account's balance
  * @param sponsorSle The sponsor's ledger entry (if applicable)

@@ -148,7 +148,6 @@ public:
      *
      * Provides direct access to the wrapped serialized ledger entry object
      * for cases where the type-safe accessors are insufficient.
-     * @return A constant reference to the underlying SLE object
      */
     [[nodiscard]]
     SLE::const_pointer

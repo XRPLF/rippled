@@ -165,8 +165,6 @@ public:
     operator=(Spinlock const&) = delete;
 
     /**
-     * Grabs the
-     *
      * @param lock The atomic integer to spin against.
      *
      * @note For performance reasons, you should strive to have `lock` be

@@ -1629,8 +1629,6 @@ class CheckMPT_test : public beast::unit_test::Suite
 
             // alice's automatically created trust line bumps her owner count.
             alice.verifyOwners(__LINE__);
-
-            // cmpTrustLines(gw1, alice, OF1, CK1);
         }
         //--------- No account root flags, check written by non-issuer ---------
         {
@@ -2011,8 +2009,6 @@ class CheckMPT_test : public beast::unit_test::Suite
             alice.verifyOwners(__LINE__);
             bob.verifyOwners(__LINE__);
 
-            // Because gw1 has set lsfGlobalFreeze, neither trust line
-            // is created.
             BEAST_EXPECT(env.le(keylet::mptoken(oF4, bob)) == nullptr);
             BEAST_EXPECT(env.le(keylet::mptoken(cK4, bob)) == nullptr);
 

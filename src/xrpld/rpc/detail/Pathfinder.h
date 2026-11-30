@@ -36,9 +36,6 @@ namespace xrpl {
 class Pathfinder : public CountedObject<Pathfinder>
 {
 public:
-    /**
-     * Construct a pathfinder without an issuer.
-     */
     Pathfinder(
         std::shared_ptr<AssetCache> const& cache,
         AccountID const& srcAccount,

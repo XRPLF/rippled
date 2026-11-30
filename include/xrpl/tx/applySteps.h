@@ -116,22 +116,10 @@ public:
      */
     TxConsequences(STTx const& tx, std::uint32_t sequencesConsumed);
 
-    /**
-     * Copy constructor
-     */
     TxConsequences(TxConsequences const&) = default;
-    /**
-     * Copy assignment operator
-     */
     TxConsequences&
     operator=(TxConsequences const&) = default;
-    /**
-     * Move constructor
-     */
     TxConsequences(TxConsequences&&) = default;
-    /**
-     * Move assignment operator
-     */
     TxConsequences&
     operator=(TxConsequences&&) = default;
 
@@ -230,9 +218,6 @@ public:
      */
     NotTEC const ter;
 
-    /**
-     * Constructor
-     */
     template <class Context>
     PreflightResult(Context const& ctx, std::pair<NotTEC, TxConsequences> const& result)
         : tx(ctx.tx)
@@ -246,9 +231,6 @@ public:
     }
 
     PreflightResult(PreflightResult const&) = default;
-    /**
-     * Deleted copy assignment operator
-     */
     PreflightResult&
     operator=(PreflightResult const&) = delete;
 };
@@ -295,9 +277,6 @@ public:
      */
     bool const likelyToClaimFee{};
 
-    /**
-     * Constructor
-     */
     template <class Context>
     PreclaimResult(Context const& ctx, TER ter)
         : view(ctx.view)
@@ -311,9 +290,6 @@ public:
     }
 
     PreclaimResult(PreclaimResult const&) = default;
-    /**
-     * Deleted copy assignment operator
-     */
     PreclaimResult&
     operator=(PreclaimResult const&) = delete;
 };
@@ -324,7 +300,6 @@ public:
  * The transaction is checked against all possible
  * validity constraints that do not require a ledger.
  *
- * @param app The current running `Application`.
  * @param rules The `Rules` in effect at the time of the check.
  * @param tx The transaction to be checked.
  * @param flags `ApplyFlags` describing processing options.
@@ -373,7 +348,6 @@ preflight(
  *
  * @param preflightResult The result of a previous
  *     call to `preflight` for the transaction.
- * @param app The current running `Application`.
  * @param view The open ledger that the transaction
  *     will attempt to be applied to.
  *

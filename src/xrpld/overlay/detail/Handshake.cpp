@@ -42,9 +42,6 @@
 #include <string>
 #include <string_view>
 
-// VFALCO Shouldn't we have to include the OpenSSL
-// headers or something for SSL_get_finished?
-
 namespace xrpl {
 
 std::optional<std::string>
@@ -126,7 +123,6 @@ makeFeaturesResponseHeader(
  *            message. This can be either:
  *            - `SSL_get_finished` or
  *            - `SSL_get_peer_finished`.
- * @return `true` if successful, `false` otherwise.
  *
  * @note This construct is non-standard. There are potential "standard"
  *       alternatives that should be considered. For a discussion, on
