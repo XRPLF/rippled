@@ -156,9 +156,9 @@ public:
     [[nodiscard]] opentelemetry::nostd::shared_ptr<trace_api::Tracer>
     getTracer(std::string_view) override
     {
-        static auto noopTracer =
+        static auto const kNoopTracer =
             opentelemetry::nostd::shared_ptr<trace_api::Tracer>(new trace_api::NoopTracer());
-        return noopTracer;
+        return kNoopTracer;
     }
 
     [[nodiscard]] opentelemetry::nostd::shared_ptr<trace_api::Span>
@@ -262,7 +262,7 @@ public:
         auto processor = std::make_unique<FilteringSpanProcessor>(std::move(batchProcessor));
 
         // Configure resource attributes
-        auto resourceAttrs = resource::Resource::Create({
+        auto const resourceAttrs = resource::Resource::Create({
             {opentelemetry::semconv::service::kServiceName, setup_.serviceName},
             {opentelemetry::semconv::service::kServiceVersion, setup_.serviceVersion},
             {opentelemetry::semconv::service::kServiceInstanceId, setup_.serviceInstanceId},
