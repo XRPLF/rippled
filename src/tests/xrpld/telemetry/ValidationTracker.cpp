@@ -502,7 +502,7 @@ TEST(ValidationTracker, a_repair_moves_a_lifetime_total_from_missed_to_agreed)
 
 TEST(ValidationTracker, an_empty_tracker_reports_zero_everywhere)
 {
-    auto t = makeTracker();
+    auto const t = makeTracker();
     EXPECT_EQ(t.agreements1h(), 0u);
     EXPECT_EQ(t.missed1h(), 0u);
     EXPECT_EQ(t.agreements24h(), 0u);
