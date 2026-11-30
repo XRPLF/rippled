@@ -11,7 +11,6 @@
 #include <xrpl/config/BasicConfig.h>
 #include <xrpl/config/Constants.h>
 #include <xrpl/net/HTTPClient.h>
-#include <xrpl/peerfinder/detail/Tuning.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Fees.h>
 #include <xrpl/protocol/SystemParameters.h>
@@ -1158,8 +1157,10 @@ Config::loadFromString(std::string const& fileContents)
     {
         auto pm = peersMax;
 
+        // This value duplicates peer_finder::tuning::kDefaultMaxPeers, which
+        // is not reachable from xrpld.core without a new module dependency.
         if (pm == 0)
-            pm = peer_finder::tuning::kDefaultMaxPeers;
+            pm = 21;
 
         if (networkQuorum > pm)
         {
