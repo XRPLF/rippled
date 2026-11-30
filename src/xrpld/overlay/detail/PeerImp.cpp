@@ -215,8 +215,8 @@ stringIsUInt256Sized(std::string const& pBuffStr)
 void
 PeerImp::run()
 {
-    dispatch(strand_, [self = shared_from_this()]() {
-        auto parseLedgerHash = [](std::string_view value) -> std::optional<UInt256> {
+    dispatch(strand_, [self = shared_from_this()] {
+        auto const parseLedgerHash = [](std::string_view value) -> std::optional<UInt256> {
             if (UInt256 ret; ret.parseHex(value))
                 return ret;
 
@@ -273,7 +273,7 @@ PeerImp::run()
 void
 PeerImp::stop()
 {
-    dispatch(strand_, [self = shared_from_this()]() {
+    dispatch(strand_, [self = shared_from_this()] {
         if (!self->socket_.is_open())
             return;
 
@@ -286,7 +286,7 @@ PeerImp::stop()
 void
 PeerImp::send(std::shared_ptr<Message> const& m)
 {
-    dispatch(strand_, [self = shared_from_this(), m]() {
+    dispatch(strand_, [self = shared_from_this(), m] {
         if (self->gracefulClose_)
             return;
         if (self->detaching_)
@@ -313,7 +313,7 @@ PeerImp::send(std::shared_ptr<Message> const& m)
             TrafficCount::Category::Total,
             static_cast<int>(m->getBuffer(self->compressionEnabled_).size()));
 
-        auto sendqSize = self->sendQueue_.size();
+        auto const sendqSize = self->sendQueue_.size();
 
         if (sendqSize < tuning::kTargetSendQueue)
         {
@@ -323,7 +323,7 @@ PeerImp::send(std::shared_ptr<Message> const& m)
             self->largeSendq_ = 0;
         }
         else if (
-            auto sink = self->journal_.debug();
+            auto const sink = self->journal_.debug();
             sink && (sendqSize % tuning::kSendQueueLogFreq) == 0)
         {
             std::string const n = self->name();
@@ -347,7 +347,7 @@ PeerImp::send(std::shared_ptr<Message> const& m)
 void
 PeerImp::sendTxQueue()
 {
-    dispatch(strand_, [self = shared_from_this()]() {
+    dispatch(strand_, [self = shared_from_this()] {
         if (!self->txQueue_.empty())
         {
             protocol::TMHaveTransactions ht;
@@ -363,7 +363,7 @@ PeerImp::sendTxQueue()
 void
 PeerImp::addTxQueue(UInt256 const& hash)
 {
-    dispatch(strand_, [self = shared_from_this(), hash]() {
+    dispatch(strand_, [self = shared_from_this(), hash] {
         if (self->txQueue_.size() == reduce_relay::kMaxTxQueueSize)
         {
             JLOG(self->pJournal_.warn()) << "addTxQueue exceeds the cap";
@@ -378,8 +378,8 @@ PeerImp::addTxQueue(UInt256 const& hash)
 void
 PeerImp::removeTxQueue(UInt256 const& hash)
 {
-    dispatch(strand_, [self = shared_from_this(), hash]() {
-        auto removed = self->txQueue_.erase(hash);
+    dispatch(strand_, [self = shared_from_this(), hash] {
+        auto const removed = self->txQueue_.erase(hash);
         JLOG(self->pJournal_.trace()) << "removeTxQueue " << removed;
     });
 }
@@ -387,7 +387,7 @@ PeerImp::removeTxQueue(UInt256 const& hash)
 void
 PeerImp::charge(resource::Charge const& fee, std::string const& context)
 {
-    dispatch(strand_, [self = shared_from_this(), fee, context]() {
+    dispatch(strand_, [self = shared_from_this(), fee, context] {
         if ((self->usage_.charge(fee, context) == resource::Disposition::Drop) &&
             self->usage_.disconnect(self->pJournal_))
         {
@@ -631,7 +631,7 @@ PeerImp::close()
 void
 PeerImp::fail(std::string const& reason)
 {
-    dispatch(strand_, [self = shared_from_this(), reason]() {
+    dispatch(strand_, [self = shared_from_this(), reason] {
         if (self->journal_.active(beast::Severity::Warning) && self->socket_.is_open())
         {
             std::string const n = self->name();
@@ -826,7 +826,7 @@ PeerImp::doAccept()
     // XXX Set timer: connection idle (idle may vary depending on connection
     // type.)
 
-    auto writeBuffer = std::make_shared<boost::beast::multi_buffer>();
+    auto const writeBuffer = std::make_shared<boost::beast::multi_buffer>();
 
     boost::beast::ostream(*writeBuffer) << makeResponse(
         !overlay_.peerFinder().config().peerPrivate,
@@ -916,7 +916,7 @@ PeerImp::doProtocolStart()
             });
     }
 
-    if (auto m = overlay_.getManifestsMessage())
+    if (auto const m = overlay_.getManifestsMessage())
         send(m);
 
     setTimer();
@@ -945,7 +945,7 @@ PeerImp::onReadMessage(ErrorCode ec, std::size_t bytesTransferred)
         return;
     }
 
-    if (auto stream = journal_.trace())
+    if (auto const stream = journal_.trace())
     {
         stream << "onReadMessage: "
                << (bytesTransferred > 0 ? to_string(bytesTransferred) + " bytes" : "");
@@ -963,7 +963,7 @@ PeerImp::onReadMessage(ErrorCode ec, std::size_t bytesTransferred)
 
         using namespace std::chrono_literals;
         std::tie(bytesConsumed, ec) = perf::measureDurationAndLog(
-            [&]() { return invokeProtocolMessage(readBuffer_.data(), *this, hint); },
+            [&] { return invokeProtocolMessage(readBuffer_.data(), *this, hint); },
             "invokeProtocolMessage",
             350ms,
             journal_);
@@ -1009,7 +1009,7 @@ PeerImp::onWriteMessage(ErrorCode ec, std::size_t bytesTransferred)
         fail("onWriteMessage", ec);
         return;
     }
-    if (auto stream = journal_.trace())
+    if (auto const stream = journal_.trace())
     {
         stream << "onWriteMessage: "
                << (bytesTransferred > 0 ? to_string(bytesTransferred) + " bytes" : "");
@@ -1118,7 +1118,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMManifests> const& m)
     // OverlayImpl::onManifests bounds the untrusted work and charges the fee
     // if the untrusted count exceeds the per-message cap; trusted manifests
     // are always processed and not counted against it.
-    app_.getJobQueue().addJob(JtManifest, "RcvManifests", [this, that = shared_from_this(), m]() {
+    app_.getJobQueue().addJob(JtManifest, "RcvManifests", [this, that = shared_from_this(), m] {
         overlay_.onManifests(m, that);
     });
 }
@@ -1321,7 +1321,7 @@ PeerImp::handleTransaction(
 
     try
     {
-        auto stx = std::make_shared<STTx const>(sit);
+        auto const stx = std::make_shared<STTx const>(sit);
         UInt256 const txID = stx->getTransactionID();
 
         // Charge strongly for attempting to relay a txn with tfInnerBatchTxn
@@ -1469,12 +1469,12 @@ PeerImp::handleTransaction(
                  checkSignature,
                  batch,
                  stx,
-                 sp = std::move(span)]() {
+                 sp = std::move(span)] {
                     // Activate the tx.receive span so checkTransaction's log
                     // lines carry its trace_id. Non-owning: sp keeps the span
                     // open. This job body runs to completion on one worker.
                     auto activation = telemetry::activateIfLive(sp);
-                    if (auto peer = weak.lock())
+                    if (auto const peer = weak.lock())
                         peer->checkTransaction(flags, checkSignature, stx, batch);
                 });
             if (statusSpan)
@@ -1500,7 +1500,7 @@ PeerImp::handleTransaction(
 void
 PeerImp::onMessage(std::shared_ptr<protocol::TMGetLedger> const& m)
 {
-    auto badData = [&](std::string const& msg) {
+    auto const badData = [&](std::string const& msg) {
         fee_.update(resource::kFeeInvalidData, "get_ledger " + msg);
         JLOG(pJournal_.warn()) << "TMGetLedger: " << msg;
     };
@@ -1513,7 +1513,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetLedger> const& m)
         return;
     }
 
-    auto const ltype = [&m]() -> std::optional<::protocol::TMLedgerType> {
+    auto const ltype = [&m] -> std::optional<::protocol::TMLedgerType> {
         if (m->has_ltype())
             return m->ltype();
         return std::nullopt;
@@ -1601,8 +1601,8 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetLedger> const& m)
 
     // Queue a job to process the request.
     std::weak_ptr<PeerImp> const weak = shared_from_this();
-    app_.getJobQueue().addJob(JtLedgerReq, "RcvGetLedger", [weak, m, itype]() {
-        auto peer = weak.lock();
+    app_.getJobQueue().addJob(JtLedgerReq, "RcvGetLedger", [weak, m, itype] {
+        auto const peer = weak.lock();
         if (!peer)
             return;
 
@@ -1665,10 +1665,10 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProofPathRequest> const& m)
 
     fee_.update(resource::kFeeModerateBurdenPeer, "received a proof path request");
     std::weak_ptr<PeerImp> const weak = shared_from_this();
-    app_.getJobQueue().addJob(JtReplayReq, "RcvProofPReq", [weak, m]() {
-        if (auto peer = weak.lock())
+    app_.getJobQueue().addJob(JtReplayReq, "RcvProofPReq", [weak, m] {
+        if (auto const peer = weak.lock())
         {
-            auto reply = peer->ledgerReplayMsgHandler_.processProofPathRequest(m);
+            auto const reply = peer->ledgerReplayMsgHandler_.processProofPathRequest(m);
             if (reply.has_error())
             {
                 if (reply.error() == protocol::TMReplyError::reBAD_REQUEST)
@@ -1722,10 +1722,10 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMReplayDeltaRequest> const& m)
 
     fee_.fee = resource::kFeeModerateBurdenPeer;
     std::weak_ptr<PeerImp> const weak = shared_from_this();
-    app_.getJobQueue().addJob(JtReplayReq, "RcvReplDReq", [weak, m]() {
-        if (auto peer = weak.lock())
+    app_.getJobQueue().addJob(JtReplayReq, "RcvReplDReq", [weak, m] {
+        if (auto const peer = weak.lock())
         {
-            auto reply = peer->ledgerReplayMsgHandler_.processReplayDeltaRequest(m);
+            auto const reply = peer->ledgerReplayMsgHandler_.processReplayDeltaRequest(m);
             if (reply.has_error())
             {
                 if (reply.error() == protocol::TMReplyError::reBAD_REQUEST)
@@ -1770,7 +1770,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMReplayDeltaResponse> const& m)
 void
 PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
 {
-    auto badData = [&](std::string const& msg) {
+    auto const badData = [&](std::string const& msg) {
         fee_.update(resource::kFeeInvalidData, msg);
         JLOG(pJournal_.warn()) << "TMLedgerData: " << msg;
     };
@@ -1831,7 +1831,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
     // If there is a request cookie, attempt to relay the message.
     if (m->has_requestcookie())
     {
-        if (auto peer = overlay_.findPeerByShortID(m->requestcookie()))
+        if (auto const peer = overlay_.findPeerByShortID(m->requestcookie()))
         {
             m->clear_requestcookie();
 
@@ -1905,7 +1905,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
                     }
                     case protocol::TMLedgerNode::kDepth: {
                         // We need to regenerate the node ID from the node data and depth.
-                        auto treeNode = getTreeNode(ledgerNode->nodedata());
+                        auto const treeNode = getTreeNode(ledgerNode->nodedata());
                         if (!treeNode)
                         {
                             badData(
@@ -1956,8 +1956,8 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
     if (m->type() == protocol::liTS_CANDIDATE)
     {
         std::weak_ptr<PeerImp> const weak{shared_from_this()};
-        app_.getJobQueue().addJob(JtTxnData, "RcvPeerData", [weak, ledgerHash, m]() {
-            if (auto peer = weak.lock())
+        app_.getJobQueue().addJob(JtTxnData, "RcvPeerData", [weak, ledgerHash, m] {
+            if (auto const peer = weak.lock())
             {
                 peer->app_.getInboundTransactions().gotData(ledgerHash, peer, m);
             }
@@ -2054,7 +2054,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
 
     JLOG(pJournal_.trace()) << "Proposal: " << (isTrusted ? "trusted" : "untrusted");
 
-    auto proposal = RCLCxPeerPos(
+    auto const proposal = RCLCxPeerPos(
         publicKey,
         sig,
         suppression,
@@ -2068,8 +2068,8 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
 
     std::weak_ptr<PeerImp> const weak = shared_from_this();
     app_.getJobQueue().addJob(
-        isTrusted ? JtProposalT : JtProposalUt, "checkPropose", [weak, isTrusted, m, proposal]() {
-            if (auto peer = weak.lock())
+        isTrusted ? JtProposalT : JtProposalUt, "checkPropose", [weak, isTrusted, m, proposal] {
+            if (auto const peer = weak.lock())
                 peer->checkPropose(isTrusted, m, proposal);
         });
 }
@@ -2173,7 +2173,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMStatusChange> const& m)
         checkTracking(m->ledgerseq(), app_.getLedgerMaster().getValidLedgerIndex());
     }
 
-    app_.getOPs().pubPeerStatus([m, this]() -> json::Value {
+    app_.getOPs().pubPeerStatus([m, this] -> json::Value {
         json::Value j = json::ValueType::Object;
 
         if (m->has_newstatus())
@@ -2558,7 +2558,9 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
                         return calcNodeID(app_.getValidatorManifests().getMasterKey(pk));
                     },
                     STValidation::DeserializeOptions{
-                        .checkSignature = false, .requireCanonicalOrder = true});
+                        .checkSignature = false,
+                        .requireCanonicalOrder = true,
+                    });
             }
             catch (std::exception const& e)
             {
@@ -2598,7 +2600,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
                 return;
         }
 
-        auto key = sha512Half(makeSlice(m->validation()));
+        auto const key = sha512Half(makeSlice(m->validation()));
 
         auto [added, relayed] = app_.getHashRouter().addSuppressionPeerWithStatus(key, id_);
 
@@ -2631,8 +2633,8 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
 
             std::weak_ptr<PeerImp> const weak = shared_from_this();
             app_.getJobQueue().addJob(
-                isTrusted ? JtValidationT : JtValidationUt, name, [weak, val, m, key]() {
-                    if (auto peer = weak.lock())
+                isTrusted ? JtValidationT : JtValidationUt, name, [weak, val, m, key] {
+                    if (auto const peer = weak.lock())
                         peer->checkValidation(val, key, m);
                 });
         }
@@ -2682,8 +2684,8 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetObjectByHash> const& m)
             }
 
             std::weak_ptr<PeerImp> const weak = shared_from_this();
-            app_.getJobQueue().addJob(JtRequestedTxn, "DoTxs", [weak, m]() {
-                if (auto peer = weak.lock())
+            app_.getJobQueue().addJob(JtRequestedTxn, "DoTxs", [weak, m] {
+                if (auto const peer = weak.lock())
                     peer->doTransactions(m);
             });
             return;
@@ -2714,8 +2716,8 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetObjectByHash> const& m)
         // I/O strand and onto the bounded job queue, mirroring the pattern
         // used by processLedgerRequest.
         std::weak_ptr<PeerImp> const weak = shared_from_this();
-        bool const queued = app_.getJobQueue().addJob(JtLedgerReq, "RcvGetObjByHash", [weak, m]() {
-            auto peer = weak.lock();
+        bool const queued = app_.getJobQueue().addJob(JtLedgerReq, "RcvGetObjByHash", [weak, m] {
+            auto const peer = weak.lock();
             if (!peer)
                 return;
             try
@@ -2752,7 +2754,6 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetObjectByHash> const& m)
         // this is a reply
         std::uint32_t pLSeq = 0;
         bool pLDo = true;
-        bool progress = false;
 
         for (int i = 0; i < packet.objects_size(); ++i)
         {
@@ -2775,10 +2776,6 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetObjectByHash> const& m)
                         {
                             JLOG(pJournal_.debug()) << "GetObj: Late fetch pack for " << pLSeq;
                         }
-                        else
-                        {
-                            progress = true;
-                        }
                     }
                 }
 
@@ -2797,7 +2794,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetObjectByHash> const& m)
             JLOG(pJournal_.debug()) << "GetObj: Partial fetch pack for " << pLSeq;
         }
         if (packet.type() == protocol::TMGetObjectByHash::otFETCH_PACK)
-            app_.getLedgerMaster().gotFetchPack(progress, pLSeq);
+            app_.getLedgerMaster().gotFetchPack();
     }
 }
 
@@ -2844,8 +2841,6 @@ PeerImp::processGetObjectByHash(std::shared_ptr<protocol::TMGetObjectByHash> con
         newObj.set_hash(hash.begin(), hash.size());
         auto const& data = nodeObject->getData();
         newObj.set_data(data.data(), data.size());
-        if (obj.has_nodeid())
-            newObj.set_index(obj.nodeid());
         if (obj.has_ledgerseq())
             newObj.set_ledgerseq(obj.ledgerseq());
     }
@@ -2875,8 +2870,8 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMHaveTransactions> const& m)
     }
 
     std::weak_ptr<PeerImp> const weak = shared_from_this();
-    app_.getJobQueue().addJob(JtMissingTxn, "HandleHaveTxs", [weak, m]() {
-        if (auto peer = weak.lock())
+    app_.getJobQueue().addJob(JtMissingTxn, "HandleHaveTxs", [weak, m] {
+        if (auto const peer = weak.lock())
             peer->handleHaveTransactions(m);
     });
 }
@@ -2901,7 +2896,7 @@ PeerImp::handleHaveTransactions(std::shared_ptr<protocol::TMHaveTransactions> co
 
         UInt256 hash = UInt256::fromRaw(m->hashes(i));
 
-        auto txn = app_.getMasterTransaction().fetchFromCache(hash);
+        auto const txn = app_.getMasterTransaction().fetchFromCache(hash);
 
         JLOG(pJournal_.trace()) << "checking transaction " << (bool)txn;
 
@@ -2961,13 +2956,13 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMTransactions> const& m)
 void
 PeerImp::onMessage(std::shared_ptr<protocol::TMSquelch> const& m)
 {
-    dispatch(strand_, [self = shared_from_this(), m]() {
+    dispatch(strand_, [self = shared_from_this(), m] {
         if (!m->has_validatorpubkey())
         {
             self->fee_.update(resource::kFeeInvalidData, "squelch no pubkey");
             return;
         }
-        auto validator = m->validatorpubkey();
+        auto const validator = m->validatorpubkey();
         auto const slice{makeSlice(validator)};
         if (!publicKeyType(slice))
         {
@@ -3040,9 +3035,9 @@ PeerImp::doFetchPack(std::shared_ptr<protocol::TMGetObjectByHash> const& packet)
     UInt256 const hash = UInt256::fromRaw(packet->ledgerhash());
 
     std::weak_ptr<PeerImp> const weak = shared_from_this();
-    auto elapsed = UptimeClock::now();
+    auto const elapsed = UptimeClock::now();
     auto const pap = &app_;
-    app_.getJobQueue().addJob(JtPack, "MakeFetchPack", [pap, weak, packet, hash, elapsed]() {
+    app_.getJobQueue().addJob(JtPack, "MakeFetchPack", [pap, weak, packet, hash, elapsed] {
         pap->getLedgerMaster().makeFetchPack(weak, packet, hash, elapsed);
     });
 }
@@ -3074,7 +3069,7 @@ PeerImp::doTransactions(std::shared_ptr<protocol::TMGetObjectByHash> const& pack
 
         UInt256 hash = UInt256::fromRaw(obj.hash());
 
-        auto txn = app_.getMasterTransaction().fetchFromCache(hash);
+        auto const txn = app_.getMasterTransaction().fetchFromCache(hash);
 
         if (!txn)
         {
@@ -3086,12 +3081,11 @@ PeerImp::doTransactions(std::shared_ptr<protocol::TMGetObjectByHash> const& pack
 
         Serializer s;
         auto tx = reply.add_transactions();
-        auto sttx = txn->getSTransaction();
+        auto const sttx = txn->getSTransaction();
         sttx->add(s);
         tx->set_rawtransaction(s.data(), s.size());
         tx->set_status(
             txn->getStatus() == TransStatus::INCLUDED ? protocol::tsCURRENT : protocol::tsNEW);
-        tx->set_receivetimestamp(app_.getTimeKeeper().now().time_since_epoch().count());
         tx->set_deferred(txn->getSubmitResult().queued);
     }
 
@@ -3335,7 +3329,7 @@ PeerImp::checkValidation(
 // the TX tree with the specified root hash.
 //
 static std::shared_ptr<PeerImp>
-getPeerWithTree(OverlayImpl& ov, UInt256 const& rootHash, PeerImp const* skip)
+getPeerWithTree(OverlayImpl const& ov, UInt256 const& rootHash, PeerImp const* skip)
 {
     std::shared_ptr<PeerImp> ret;
     int retScore = 0;
@@ -3343,7 +3337,7 @@ getPeerWithTree(OverlayImpl& ov, UInt256 const& rootHash, PeerImp const* skip)
     ov.forEach([&](std::shared_ptr<PeerImp>&& p) {
         if (p->hasTxSet(rootHash) && p.get() != skip)
         {
-            auto score = p->getScore(true);
+            auto const score = p->getScore(true);
             if (!ret || (score > retScore))
             {
                 ret = std::move(p);
@@ -3360,7 +3354,7 @@ getPeerWithTree(OverlayImpl& ov, UInt256 const& rootHash, PeerImp const* skip)
 //
 static std::shared_ptr<PeerImp>
 getPeerWithLedger(
-    OverlayImpl& ov,
+    OverlayImpl const& ov,
     UInt256 const& ledgerHash,
     LedgerIndex ledger,
     PeerImp const* skip)
@@ -3371,7 +3365,7 @@ getPeerWithLedger(
     ov.forEach([&](std::shared_ptr<PeerImp>&& p) {
         if (p->hasLedger(ledgerHash, ledger) && p.get() != skip)
         {
-            auto score = p->getScore(true);
+            auto const score = p->getScore(true);
             if (!ret || (score > retScore))
             {
                 ret = std::move(p);
@@ -3416,7 +3410,7 @@ PeerImp::sendLedgerBase(
         }
     }
 
-    auto message{std::make_shared<Message>(ledgerData, protocol::mtLEDGER_DATA)};
+    auto const message{std::make_shared<Message>(ledgerData, protocol::mtLEDGER_DATA)};
     send(message);
 }
 
@@ -3711,9 +3705,9 @@ PeerImp::processLedgerRequest(
             }
         }
 
-        JLOG(pJournal_.info()) << "processLedgerRequest: Got request for " << m->nodeids_size()
-                               << " node IDs at depth " << queryDepth << ", return "
-                               << ledgerData.nodes_size() << " nodes";
+        JLOG(pJournal_.debug()) << "processLedgerRequest: Got request for " << m->nodeids_size()
+                                << " node IDs at depth " << queryDepth << ", return "
+                                << ledgerData.nodes_size() << " nodes";
     }
 
     if (ledgerData.nodes_size() == 0)

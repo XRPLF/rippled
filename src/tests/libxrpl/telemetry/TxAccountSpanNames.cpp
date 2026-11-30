@@ -143,10 +143,6 @@ TEST(TxAccountSpanNames, exact_key_for_every_carried_field)
         {&sfCounterparty, "tx_counterparty"},
         {&sfCounterpartySponsor, "tx_counterparty_sponsor"},
         {&sfSubject, "tx_subject"},
-        {&sfOtherChainSource, "tx_other_chain_source"},
-        {&sfOtherChainDestination, "tx_other_chain_destination"},
-        {&sfAttestationSignerAccount, "tx_attestation_signer_account"},
-        {&sfAttestationRewardAccount, "tx_attestation_reward_account"},
     };
     // Setup: this list and the TxFormats walk must name the same fields, or a
     // row is missing here.
