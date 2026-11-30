@@ -1769,12 +1769,16 @@ Consensus<Adaptor>::updateOurPositions(std::unique_ptr<std::stringstream> const&
                     auto const naysStr = std::to_string(dispute.getNays());
                     span.addEvent(
                         consensus::span::event::disputeResolve,
-                        {{consensus::span::attr::txId, to_string(txId)},
-                         {consensus::span::attr::disputeOurVote,
-                          dispute.getOurVote() ? std::string_view{consensus::span::val::yes}
-                                               : std::string_view{consensus::span::val::no}},
-                         {consensus::span::attr::disputeYays, yaysStr},
-                         {consensus::span::attr::disputeNays, naysStr}});
+                        {
+                            {consensus::span::attr::txId, to_string(txId)},
+                            {
+                                consensus::span::attr::disputeOurVote,
+                                dispute.getOurVote() ? std::string_view{consensus::span::val::yes}
+                                                     : std::string_view{consensus::span::val::no},
+                            },
+                            {consensus::span::attr::disputeYays, yaysStr},
+                            {consensus::span::attr::disputeNays, naysStr},
+                        });
                 }
             }
         }
