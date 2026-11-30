@@ -606,7 +606,7 @@ RCLConsensus::Adaptor::doAccept(
     // Make the accept span ambient until accept.apply opens below. Non-owning:
     // acceptSpan still owns and ends the span. doAccept runs to completion on
     // one thread, so the scope pops on the thread that pushed it.
-    auto acceptActivation = telemetry::activateIfLive(acceptSpan);
+    auto const acceptActivation = telemetry::activateIfLive(acceptSpan);
 
     prevProposers_ = result.proposers;
     prevRoundTime_ = result.roundTime.read();
@@ -669,7 +669,7 @@ RCLConsensus::Adaptor::doAccept(
     if (doAcceptSpan)
     {
         auto const prevRes = prevLedger.closeTimeResolution();
-        auto const dir = [&]() -> std::string {
+        auto const dir = [&] -> std::string {
             if (closeResolution > prevRes)
             {
                 return "increased";
