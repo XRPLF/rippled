@@ -368,6 +368,23 @@ getAccountLines(Env& env, AccountID const& acctId, IOU... ious)
 checkArraySize(json::Value const& val, unsigned int size);
 
 /**
+ * Sends @p method with @p field set to each of a set of wrongly typed values
+ * (integer, real, bool, null, object, array) and expects invalidParams with
+ * "Invalid field '<field>'." for every one.
+ *
+ * @param env The environment to send the requests in.
+ * @param method The RPC method name.
+ * @param field The field to set to each bad value.
+ * @param base Other parameters to send with each request.
+ */
+void
+expectInvalidFieldTypes(
+    Env& env,
+    std::string const& method,
+    json::StaticString const& field,
+    json::Value const& base = json::Value{json::ValueType::Object});
+
+/**
  * Reports whether @p reply carries the version 2 envelope: `jsonrpc` equal to
  * rpc::kJsonRpcVersion and `ripplerpc` equal to rpc::kRippleRpcVersion2, both
  * present.

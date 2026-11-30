@@ -29,6 +29,7 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/Book.h>
+#include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/LedgerFormats.h>
@@ -48,6 +49,7 @@
 #include <xrpl/tx/paths/detail/Steps.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -81,6 +83,35 @@ bool
 checkArraySize(json::Value const& val, unsigned int size)
 {
     return val.isArray() && val.size() == size;
+}
+
+void
+expectInvalidFieldTypes(
+    Env& env,
+    std::string const& method,
+    json::StaticString const& field,
+    json::Value const& base)
+{
+    auto const badValues = std::to_array<json::Value>({
+        json::Value{1},
+        json::Value{1.1},
+        json::Value{true},
+        json::Value{json::ValueType::Null},
+        json::Value{json::ValueType::Object},
+        json::Value{json::ValueType::Array},
+    });
+    std::string const expectedMessage = std::string("Invalid field '") + field.cStr() + "'.";
+    for (auto const& value : badValues)
+    {
+        json::Value params = base;
+        params[field] = value;
+        auto const jrr = env.rpc("json", method, to_string(params))[jss::result];
+        std::string const where =
+            method + " " + field.cStr() + "=" + to_string(value) + ": " + to_string(jrr);
+        env.test.expect(jrr[jss::error] == "invalidParams", where);
+        env.test.expect(jrr[jss::error_code] == RpcInvalidParams, where);
+        env.test.expect(jrr[jss::error_message] == expectedMessage, where);
+    }
 }
 
 std::uint32_t

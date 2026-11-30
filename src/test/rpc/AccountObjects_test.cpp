@@ -144,21 +144,7 @@ public:
         }
         // test account non-string
         {
-            auto const testInvalidAccountParam = [&](auto const& param) {
-                json::Value params;
-                params[jss::account] = param;
-                auto jrr = env.rpc("json", "account_objects", to_string(params))[jss::result];
-                BEAST_EXPECT(jrr[jss::error] == "invalidParams");
-                BEAST_EXPECT(jrr[jss::error_code] == RpcInvalidParams);
-                BEAST_EXPECT(jrr[jss::error_message] == "Invalid field 'account'.");
-            };
-
-            testInvalidAccountParam(1);
-            testInvalidAccountParam(1.1);
-            testInvalidAccountParam(true);
-            testInvalidAccountParam(json::Value(json::ValueType::Null));
-            testInvalidAccountParam(json::Value(json::ValueType::Object));
-            testInvalidAccountParam(json::Value(json::ValueType::Array));
+            expectInvalidFieldTypes(env, "account_objects", jss::account);
         }
         // test error on  malformed account string.
         {
@@ -1133,21 +1119,7 @@ public:
 
         // test validation
         {
-            auto const testInvalidAccountParam = [&](auto const& param) {
-                json::Value params;
-                params[jss::account] = param;
-                auto jrr = env.rpc("json", "account_nfts", to_string(params))[jss::result];
-                BEAST_EXPECT(jrr[jss::error] == "invalidParams");
-                BEAST_EXPECT(jrr[jss::error_code] == RpcInvalidParams);
-                BEAST_EXPECT(jrr[jss::error_message] == "Invalid field 'account'.");
-            };
-
-            testInvalidAccountParam(1);
-            testInvalidAccountParam(1.1);
-            testInvalidAccountParam(true);
-            testInvalidAccountParam(json::Value(json::ValueType::Null));
-            testInvalidAccountParam(json::Value(json::ValueType::Object));
-            testInvalidAccountParam(json::Value(json::ValueType::Array));
+            expectInvalidFieldTypes(env, "account_nfts", jss::account);
         }
 
         Account const alice{"alice"};
