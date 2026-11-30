@@ -68,6 +68,7 @@ libxrpl.tx > xrpl.server
 libxrpl.tx > xrpl.telemetry
 libxrpl.tx > xrpl.tx
 test.app > test.jtx
+test.app > tests.libxrpl
 test.app > test.unit_test
 test.app > xrpl.basics
 test.app > xrpl.config
@@ -110,8 +111,6 @@ test.core > xrpl.json
 test.core > xrpl.protocol
 test.core > xrpl.rdb
 test.core > xrpl.server
-test.json > test.jtx
-test.json > xrpl.json
 test.jtx > test.unit_test
 test.jtx > xrpl.basics
 test.jtx > xrpl.config

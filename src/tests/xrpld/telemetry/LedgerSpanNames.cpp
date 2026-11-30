@@ -15,15 +15,13 @@
  *     no compile error, so the values are asserted literally.
  *
  *  2. `acquireOutcome()`, the rule behind "a ledger.acquire span always carries
- *     an outcome". InboundLedger has four exits -- done(), the local-store
- *     shortcut, the "can never be acquired" exit, and the destructor, which
- *     ends an acquire dropped by the sweep, shutdown or an admin fetch_info
- *     clear, or one that failed in trigger() without reaching done() -- and
- *     every one derives its value from this function. Asserting the function
- *     over its whole input domain therefore asserts the outcome of every exit
- *     path, including the destructor path -- the one exit with no explicit
- *     success or failure of its own, and so the one most easily left without
- *     an outcome.
+ *     an outcome". InboundLedger has three exits -- done(), the local-store
+ *     shortcut, and the destructor, which ends an acquire dropped by the sweep,
+ *     shutdown or an admin fetch_info clear -- and every one derives its value
+ *     from this function. Asserting the function over its whole input domain
+ *     therefore asserts the outcome of every exit path, including the
+ *     destructor path -- the one exit with no explicit success or failure of
+ *     its own, and so the one most easily left without an outcome.
  *     The rule is a pure constexpr function with no dependency on
  *     InboundLedger, so it is asserted directly here: no Application, no peer
  *     set, and no test-only hook added to production code to reach it.

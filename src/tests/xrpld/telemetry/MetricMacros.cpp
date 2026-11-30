@@ -1680,9 +1680,8 @@ TEST(MetricMacros, shamap_cache_hit_rate_gauge_normalizes_to_unit_fraction)
 
     auto const warm = provider.collect();
 
-    // Exactly one series: the full-below cache is deliberately not reported
-    // (its TaggedCache hit accounting writes members getHitRate() never reads,
-    // so it would be a hard-wired zero).
+    // Exactly one series: the full-below cache is not reported. Exporting it
+    // is a separate change.
     ASSERT_EQ(warm.at("shamap_cache_hit_rate").size(), 1u);
     EXPECT_EQ(warm.at("shamap_cache_hit_rate").count(attrs("metric", "full_below")), 0u);
 

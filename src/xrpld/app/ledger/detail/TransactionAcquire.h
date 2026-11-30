@@ -14,6 +14,7 @@
 #include <xrpl/telemetry/Recording.h>
 #include <xrpl/telemetry/SpanGuard.h>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -83,24 +84,35 @@ namespace xrpl {
  *       round -- done() only queues a job, and addPeers() / trigger() reach the
  *       Overlay, never InboundTransactions.
  */
-class TransactionAcquire final : public TimeoutCounter,
-                                 public std::enable_shared_from_this<TransactionAcquire>,
-                                 public CountedObject<TransactionAcquire>
+class TransactionAcquire : public TimeoutCounter,
+                           public std::enable_shared_from_this<TransactionAcquire>,
+                           public CountedObject<TransactionAcquire>
 {
 public:
     using pointer = std::shared_ptr<TransactionAcquire>;
 
     /**
+     * How long to wait between retries, and so how long one timeout takes.
+     */
+    static constexpr std::chrono::milliseconds kRetryInterval{250};
+
+    /**
+     * @param app The application to run in.
+     * @param hash The set to acquire.
+     * @param peerSet Which peers to ask, and how to reach them.
      * @param roundParentHash Parent-ledger hash of the consensus round starting
      *        this fetch; copied, see `roundParentHash_`.
      * @param roundLedgerSeq  Sequence of the ledger that round is building.
+     * @param retryInterval How long to wait between retries. TimeoutCounter
+     *        requires more than 10ms and less than 30s.
      */
     TransactionAcquire(
         Application& app,
         UInt256 const& hash,
         std::unique_ptr<PeerSet> peerSet,
         UInt256 const& roundParentHash,
-        std::uint32_t roundLedgerSeq);
+        std::uint32_t roundLedgerSeq,
+        std::chrono::milliseconds retryInterval = kRetryInterval);
     ~TransactionAcquire() override;
 
     SHAMapAddNode
@@ -140,15 +152,19 @@ public:
 
     /**
      * End the acquire span when the base cancels the task: `cancel()` sets
-     * `failed_` without reaching done(). No caller reaches it for a tx set
-     * today, but it is public and virtual on the base, so this is the "exit
-     * added later" the destructor's assertion exists to catch.
+     * `failed_` without reaching done(). No production caller reaches it for
+     * a tx set today, but it is public and virtual on the base, so this is
+     * the "exit added later" the destructor's assertion exists to catch.
      */
     void
     cancel() override;
 
-private:
+protected:
+    // Kept protected so a test subclass can read the map's state.
+    // Production callers reach a set through InboundTransactions.
     std::shared_ptr<SHAMap> map_;
+
+private:
     bool haveRoot_{false};
     std::unique_ptr<PeerSet> peerSet_;
 
@@ -202,8 +218,13 @@ private:
     std::optional<telemetry::SpanGuard> acquireSpan_;
 
     void
-    onTimer(bool progress, ScopedLockType& peerSetLock) override;
+    onTimer(bool progress, ScopedLockType& sl) override;
 
+    /**
+     * Settle the acquired set and hand it on, or report the failure. Call under
+     * mtx_. Runs once per outcome, and a stillNeed() revival gives one object a
+     * second outcome.
+     */
     void
     done();
 

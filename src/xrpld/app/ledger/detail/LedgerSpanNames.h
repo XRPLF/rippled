@@ -259,12 +259,11 @@ inline constexpr auto refused = makeStr("refused");
 /**
  * Pick the terminal `outcome` value for an acquire from its own state flags.
  *
- * This is the whole rule behind "every ledger.acquire span carries an
- * outcome". InboundLedger has four exit paths (done(), the local-store
- * shortcut, the "can never be acquired" exit, and the destructor when a fetch
- * is swept), and all of them derive the value here instead of naming one, so
- * no exit can label itself wrongly and no exit can be added without getting an
- * outcome.
+ * This is the whole rule behind "every ledger.acquire span carries an outcome".
+ * InboundLedger has three exit paths (done(), the local-store shortcut, and the
+ * destructor when a fetch is swept), and all of them derive the value here
+ * instead of naming one, so no exit can label itself wrongly and no exit can be
+ * added without getting an outcome.
  *
  * The "neither flag" case is the one that matters: an acquire destroyed while
  * still fetching reached no result, and reporting it as `abandoned` is what
