@@ -523,7 +523,7 @@ class JobQueue_test : public beast::unit_test::Suite
         bool release = false;
         int entered = 0;
 
-        auto blockingJob = [&]() {
+        auto blockingJob = [&] {
             std::unique_lock lock(mutex);
             ++entered;
             cv.notify_all();

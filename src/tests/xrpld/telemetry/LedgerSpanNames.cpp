@@ -705,7 +705,8 @@ TEST(LedgerSpanNames, peer_dial_outcome_values_are_mutually_distinct)
         peer_span::val::tlsFail,
         peer_span::val::selfConnection,
         peer_span::val::upgradeFail,
-        peer_span::val::timeout};
+        peer_span::val::timeout,
+    };
     for (std::size_t i = 0; i < values.size(); ++i)
     {
         EXPECT_FALSE(values[i].empty());
@@ -735,8 +736,10 @@ TEST(LedgerSpanNames, b2_inactive_guard_finalize_sequences_are_no_ops)
     // barrier.
     guard.addEvent(
         ledger_span::event::roundRequest,
-        {{ledger_span::attr::currentLedgerHash, "0123456789ABCDEF"},
-         {ledger_span::attr::currentLedgerSeq, "12345"}});
+        {
+            {ledger_span::attr::currentLedgerHash, "0123456789ABCDEF"},
+            {ledger_span::attr::currentLedgerSeq, "12345"},
+        });
 
     // TransactionAcquire::finalizeAcquireSpan()
     guard.setAttribute(ledger_span::attr::txSetHash, "0123456789ABCDEF");

@@ -63,8 +63,8 @@ storedIdentity(Config const& config, beast::Journal journal)
         DatabaseCon walletDb{
             setup,
             kWalletDbName,
-            std::array<std::string, 0>{},
-            std::array<char const*, 0>{},
+            std::array<std::string, 0>(),
+            std::array<char const*, 0>(),
             journal};
 
         auto db = walletDb.checkoutDb();

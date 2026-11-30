@@ -349,7 +349,7 @@ public:
         auto processor = std::make_unique<FilteringSpanProcessor>(std::move(batchProcessor));
 
         // Configure resource attributes
-        auto resourceAttrs = makeTracerResource();
+        auto const resourceAttrs = makeTracerResource();
 
         // Head sampling is fixed at 1.0. Spans with no parent or a remote parent use the
         // trace-id ratio sampler, so a peer's sampled flag cannot turn our spans off or on.
@@ -408,8 +408,12 @@ public:
             {opentelemetry::semconv::service::kServiceName, setup_.serviceName},
             {opentelemetry::semconv::service::kServiceVersion, setup_.serviceVersion},
             {opentelemetry::semconv::service::kServiceInstanceId, setup_.serviceInstanceId},
-            {std::string(attr::networkId),
-             static_cast<int64_t>(setup_.networkId)},              // LCOV_EXCL_LINE
+            // LCOV_EXCL_START
+            {
+                std::string(attr::networkId),
+                static_cast<int64_t>(setup_.networkId),
+            },
+            // LCOV_EXCL_STOP
             {std::string(attr::networkType), setup_.networkType},  // LCOV_EXCL_LINE
             {std::string(attr::nodeId), setup_.nodeId},            // LCOV_EXCL_LINE
         });
@@ -480,7 +484,7 @@ public:
         auto reader = metrics_sdk::PeriodicExportingMetricReaderFactory::Create(
             std::move(metricExporter), readerOpts);
 
-        auto resourceAttrs = makeMetricsResource();
+        auto const resourceAttrs = makeMetricsResource();
 
         // Create MeterProvider with the shared resource, then attach reader.
         meterProvider_ = metrics_sdk::MeterProviderFactory::Create(

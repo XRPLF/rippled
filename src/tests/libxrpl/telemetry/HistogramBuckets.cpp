@@ -188,7 +188,8 @@ TEST(HistogramBucketsRange, millisecond_ladder_contains_every_representable_coll
         4'000.0,
         5'000.0,
         10'000.0,
-        30'000.0};
+        30'000.0,
+    };
 
     for (double const edge : collectorEdges)
     {

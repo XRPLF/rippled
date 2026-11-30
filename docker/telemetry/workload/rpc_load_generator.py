@@ -311,9 +311,7 @@ def build_rpc_request(command: str) -> dict[str, Any]:
 
     if command in ("server_info", "fee"):
         pass  # No params needed.
-    elif command == "account_info":
-        req["account"] = GENESIS_ACCOUNT
-    elif command == "account_lines":
+    elif command == "account_info" or command == "account_lines":
         req["account"] = GENESIS_ACCOUNT
     elif command == "account_objects":
         req["account"] = GENESIS_ACCOUNT
@@ -408,7 +406,7 @@ async def _recv_matching_reply(
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise asyncio.TimeoutError(f"{command} (id {request_id}) got no reply")
+            raise TimeoutError(f"{command} (id {request_id}) got no reply")
         raw = await asyncio.wait_for(conn.ws.recv(), timeout=remaining)
         reply = json.loads(raw)
         # A reply that decodes to an array or a scalar has no .get(), and the
@@ -506,7 +504,9 @@ async def open_connections(endpoints: list[str]) -> list[Connection]:
             ws = await websockets.connect(ep, ping_interval=20, ping_timeout=10)
             connections.append(Connection(url=ep, ws=ws))
             logger.info("Connected to %s", ep)
-        except Exception as exc:
+        # Refused, unreachable, timed out, or the handshake failed. Anything
+        # else is a bug and is left to crash the run.
+        except (OSError, TimeoutError, websockets.exceptions.WebSocketException) as exc:
             logger.error("Failed to connect to %s: %s", ep, exc)
     return connections
 
@@ -829,26 +829,17 @@ def main() -> None:
     failures: list[str] = []
     if summary["error_rate_pct"] > MAX_ERROR_RATE_PCT:
         failures.append(
-            "error rate %.2f%% exceeds %.0f%% (%d of %d requests failed)"
-            % (
-                summary["error_rate_pct"],
-                MAX_ERROR_RATE_PCT,
-                summary["total_errors"],
-                summary["total_sent"],
-            )
+            f"error rate {summary['error_rate_pct']:.2f}% exceeds "
+            f"{MAX_ERROR_RATE_PCT:.0f}% ({summary['total_errors']:d} of "
+            f"{summary['total_sent']:d} requests failed)"
         )
     if summary["delivery_pct"] < MIN_DELIVERY_PCT:
         failures.append(
-            "delivered %.2f%% of dispatched requests, below %.0f%% "
-            "(%d sent, %d cancelled, of %d dispatched) — lower --rate or add "
+            f"delivered {summary['delivery_pct']:.2f}% of dispatched requests, "
+            f"below {MIN_DELIVERY_PCT:.0f}% ({summary['total_sent']:d} sent, "
+            f"{summary['total_cancelled']:d} cancelled, of "
+            f"{summary['total_dispatched']:d} dispatched) — lower --rate or add "
             "endpoints"
-            % (
-                summary["delivery_pct"],
-                MIN_DELIVERY_PCT,
-                summary["total_sent"],
-                summary["total_cancelled"],
-                summary["total_dispatched"],
-            )
         )
     for reason in failures:
         logger.error("%s", reason)

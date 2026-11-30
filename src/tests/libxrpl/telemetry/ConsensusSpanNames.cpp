@@ -183,7 +183,9 @@ TEST(ConsensusSpanNames, validation_accept_is_distinct_from_validation_receive)
 TEST(ConsensusSpanNames, validation_accept_attribute_keys_are_bare_underscore)
 {
     std::array<std::string_view, 2> const keys{
-        consensus::span::attr::validationStatus, consensus::span::attr::acceptGated};
+        consensus::span::attr::validationStatus,
+        consensus::span::attr::acceptGated,
+    };
     for (auto const key : keys)
     {
         EXPECT_EQ(key.find('.'), std::string_view::npos) << "dotted span attr key: " << key;
@@ -208,7 +210,8 @@ TEST(ConsensusSpanNames, validation_status_values_are_lower_snake_case)
         consensus::span::val::statusBadSeq,
         consensus::span::val::statusMultiple,
         consensus::span::val::statusConflicting,
-        consensus::span::val::statusUnknown};
+        consensus::span::val::statusUnknown,
+    };
     for (auto const value : values)
     {
         EXPECT_FALSE(value.empty());
@@ -228,7 +231,8 @@ TEST(ConsensusSpanNames, validation_status_values_are_mutually_distinct)
         consensus::span::val::statusBadSeq,
         consensus::span::val::statusMultiple,
         consensus::span::val::statusConflicting,
-        consensus::span::val::statusUnknown};
+        consensus::span::val::statusUnknown,
+    };
     for (std::size_t i = 0; i < values.size(); ++i)
     {
         for (std::size_t k = i + 1; k < values.size(); ++k)

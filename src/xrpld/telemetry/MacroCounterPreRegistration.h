@@ -93,7 +93,8 @@ modeTransitionLabelSets(App& app)
             labelSets.push_back(
                 CounterLabelSet{
                     {label::from, ops.strOperatingMode(static_cast<OperatingMode>(from), false)},
-                    {label::to, ops.strOperatingMode(static_cast<OperatingMode>(to), false)}});
+                    {label::to, ops.strOperatingMode(static_cast<OperatingMode>(to), false)},
+                });
         }
     }
     return labelSets;

@@ -222,7 +222,8 @@ labelSetsForPairs(std::string_view firstKey, std::string_view secondKey, Pairs c
         labelSets.push_back(
             CounterLabelSet{
                 {std::string(firstKey), std::string(first)},
-                {std::string(secondKey), std::string(second)}});
+                {std::string(secondKey), std::string(second)},
+            });
     }
     return labelSets;
 }
@@ -281,56 +282,56 @@ preRegisterCounter(
 
 }  // namespace xrpl::telemetry
 
-#define XRPL_METRIC_COUNTER_INC(app, name, description)                                     \
-    do                                                                                      \
-    {                                                                                       \
-        if (auto* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording()) \
-        {                                                                                   \
-            static auto const xrpl_counter_ =                                               \
-                xrpl_mr_->meter()->CreateUInt64Counter((name), (description));              \
-            xrpl_counter_->Add(1);                                                          \
-        }                                                                                   \
+#define XRPL_METRIC_COUNTER_INC(app, name, description)                                           \
+    do                                                                                            \
+    {                                                                                             \
+        if (auto const* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording()) \
+        {                                                                                         \
+            static auto const xrpl_counter_ =                                                     \
+                xrpl_mr_->meter()->CreateUInt64Counter((name), (description));                    \
+            xrpl_counter_->Add(1);                                                                \
+        }                                                                                         \
     } while (false)
 
 // The label set is passed as trailing variadic arguments so a
 // brace-enclosed initializer list (e.g. {{"reason", std::string("x")}}),
 // which contains a top-level comma, survives preprocessing as a single
 // logical argument. __VA_ARGS__ re-joins it verbatim into the Add() call.
-#define XRPL_METRIC_COUNTER_INC_LABELED(app, name, description, ...)                        \
-    do                                                                                      \
-    {                                                                                       \
-        if (auto* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording()) \
-        {                                                                                   \
-            static auto const xrpl_counter_ =                                               \
-                xrpl_mr_->meter()->CreateUInt64Counter((name), (description));              \
-            xrpl_counter_->Add(1, __VA_ARGS__);                                             \
-        }                                                                                   \
+#define XRPL_METRIC_COUNTER_INC_LABELED(app, name, description, ...)                              \
+    do                                                                                            \
+    {                                                                                             \
+        if (auto const* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording()) \
+        {                                                                                         \
+            static auto const xrpl_counter_ =                                                     \
+                xrpl_mr_->meter()->CreateUInt64Counter((name), (description));                    \
+            xrpl_counter_->Add(1, __VA_ARGS__);                                                   \
+        }                                                                                         \
     } while (false)
 
 // Same as XRPL_METRIC_COUNTER_INC, but increments by a caller-supplied amount
 // instead of a fixed 1 (e.g. bytes transferred, batch sizes).
-#define XRPL_METRIC_COUNTER_ADD(app, name, description, amount)                             \
-    do                                                                                      \
-    {                                                                                       \
-        if (auto* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording()) \
-        {                                                                                   \
-            static auto const xrpl_counter_ =                                               \
-                xrpl_mr_->meter()->CreateUInt64Counter((name), (description));              \
-            xrpl_counter_->Add(amount);                                                     \
-        }                                                                                   \
+#define XRPL_METRIC_COUNTER_ADD(app, name, description, amount)                                   \
+    do                                                                                            \
+    {                                                                                             \
+        if (auto const* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording()) \
+        {                                                                                         \
+            static auto const xrpl_counter_ =                                                     \
+                xrpl_mr_->meter()->CreateUInt64Counter((name), (description));                    \
+            xrpl_counter_->Add(amount);                                                           \
+        }                                                                                         \
     } while (false)
 
 // amount is fixed; the trailing variadic args carry the label set (see the
 // note on XRPL_METRIC_COUNTER_INC_LABELED for why labels are variadic).
-#define XRPL_METRIC_COUNTER_ADD_LABELED(app, name, description, amount, ...)                \
-    do                                                                                      \
-    {                                                                                       \
-        if (auto* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording()) \
-        {                                                                                   \
-            static auto const xrpl_counter_ =                                               \
-                xrpl_mr_->meter()->CreateUInt64Counter((name), (description));              \
-            xrpl_counter_->Add(amount, __VA_ARGS__);                                        \
-        }                                                                                   \
+#define XRPL_METRIC_COUNTER_ADD_LABELED(app, name, description, amount, ...)                      \
+    do                                                                                            \
+    {                                                                                             \
+        if (auto const* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording()) \
+        {                                                                                         \
+            static auto const xrpl_counter_ =                                                     \
+                xrpl_mr_->meter()->CreateUInt64Counter((name), (description));                    \
+            xrpl_counter_->Add(amount, __VA_ARGS__);                                              \
+        }                                                                                         \
     } while (false)
 
 // Startup pre-registration: create the counter now and record 0, so its series
@@ -339,26 +340,26 @@ preRegisterCounter(
 // static would keep the first registry's instrument, and each call must land
 // on the registry it is given. Calls with the same name, kind, unit and
 // description share one stream.
-#define XRPL_METRIC_COUNTER_PREREGISTER(app, name, description)                               \
-    do                                                                                        \
-    {                                                                                         \
-        if (auto* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording())   \
-        {                                                                                     \
-            ::xrpl::telemetry::preRegisterCounter(*xrpl_mr_->meter(), (name), (description)); \
-        }                                                                                     \
+#define XRPL_METRIC_COUNTER_PREREGISTER(app, name, description)                                   \
+    do                                                                                            \
+    {                                                                                             \
+        if (auto const* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording()) \
+        {                                                                                         \
+            ::xrpl::telemetry::preRegisterCounter(*xrpl_mr_->meter(), (name), (description));     \
+        }                                                                                         \
     } while (false)
 
 // labelSets holds every label set the recording site can write, as a
 // contiguous range of CounterLabelSet such as labelSetsFor() returns. It is
 // evaluated only while the registry records.
-#define XRPL_METRIC_COUNTER_PREREGISTER_LABELED(app, name, description, labelSets)          \
-    do                                                                                      \
-    {                                                                                       \
-        if (auto* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording()) \
-        {                                                                                   \
-            ::xrpl::telemetry::preRegisterCounter(                                          \
-                *xrpl_mr_->meter(), (name), (description), (labelSets));                    \
-        }                                                                                   \
+#define XRPL_METRIC_COUNTER_PREREGISTER_LABELED(app, name, description, labelSets)                \
+    do                                                                                            \
+    {                                                                                             \
+        if (auto const* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording()) \
+        {                                                                                         \
+            ::xrpl::telemetry::preRegisterCounter(                                                \
+                *xrpl_mr_->meter(), (name), (description), (labelSets));                          \
+        }                                                                                         \
     } while (false)
 
 // UpDownCounter: like COUNTER_ADD, but the underlying instrument permits a
@@ -368,53 +369,53 @@ preRegisterCounter(
 // A plain Counter's Add() must never see a negative value per the OTel
 // API contract; use this macro, not COUNTER_ADD, whenever the value can
 // decrease.
-#define XRPL_METRIC_UPDOWN_ADD(app, name, description, amount)                              \
-    do                                                                                      \
-    {                                                                                       \
-        if (auto* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording()) \
-        {                                                                                   \
-            static auto const xrpl_updown_ =                                                \
-                xrpl_mr_->meter()->CreateInt64UpDownCounter((name), (description));         \
-            xrpl_updown_->Add(amount);                                                      \
-        }                                                                                   \
+#define XRPL_METRIC_UPDOWN_ADD(app, name, description, amount)                                    \
+    do                                                                                            \
+    {                                                                                             \
+        if (auto const* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording()) \
+        {                                                                                         \
+            static auto const xrpl_updown_ =                                                      \
+                xrpl_mr_->meter()->CreateInt64UpDownCounter((name), (description));               \
+            xrpl_updown_->Add(amount);                                                            \
+        }                                                                                         \
     } while (false)
 
 // amount may be negative; the trailing variadic args carry the label set
 // (see the note on XRPL_METRIC_COUNTER_INC_LABELED for why labels are variadic).
-#define XRPL_METRIC_UPDOWN_ADD_LABELED(app, name, description, amount, ...)                 \
-    do                                                                                      \
-    {                                                                                       \
-        if (auto* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording()) \
-        {                                                                                   \
-            static auto const xrpl_updown_ =                                                \
-                xrpl_mr_->meter()->CreateInt64UpDownCounter((name), (description));         \
-            xrpl_updown_->Add(amount, __VA_ARGS__);                                         \
-        }                                                                                   \
+#define XRPL_METRIC_UPDOWN_ADD_LABELED(app, name, description, amount, ...)                       \
+    do                                                                                            \
+    {                                                                                             \
+        if (auto const* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording()) \
+        {                                                                                         \
+            static auto const xrpl_updown_ =                                                      \
+                xrpl_mr_->meter()->CreateInt64UpDownCounter((name), (description));               \
+            xrpl_updown_->Add(amount, __VA_ARGS__);                                               \
+        }                                                                                         \
     } while (false)
 
-#define XRPL_METRIC_HISTOGRAM_RECORD(app, name, description, value)                            \
-    do                                                                                         \
-    {                                                                                          \
-        if (auto* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording())    \
-        {                                                                                      \
-            static auto const xrpl_hist_ =                                                     \
-                xrpl_mr_->meter()->CreateDoubleHistogram((name), (description));               \
-            xrpl_hist_->Record(static_cast<double>(value), opentelemetry::context::Context{}); \
-        }                                                                                      \
+#define XRPL_METRIC_HISTOGRAM_RECORD(app, name, description, value)                               \
+    do                                                                                            \
+    {                                                                                             \
+        if (auto const* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording()) \
+        {                                                                                         \
+            static auto const xrpl_hist_ =                                                        \
+                xrpl_mr_->meter()->CreateDoubleHistogram((name), (description));                  \
+            xrpl_hist_->Record(static_cast<double>(value), opentelemetry::context::Context{});    \
+        }                                                                                         \
     } while (false)
 
 // value is fixed; the trailing variadic args carry the label set (see the
 // note on XRPL_METRIC_COUNTER_INC_LABELED for why labels are variadic).
-#define XRPL_METRIC_HISTOGRAM_RECORD_LABELED(app, name, description, value, ...)             \
-    do                                                                                       \
-    {                                                                                        \
-        if (auto* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording())  \
-        {                                                                                    \
-            static auto const xrpl_hist_ =                                                   \
-                xrpl_mr_->meter()->CreateDoubleHistogram((name), (description));             \
-            xrpl_hist_->Record(                                                              \
-                static_cast<double>(value), __VA_ARGS__, opentelemetry::context::Context{}); \
-        }                                                                                    \
+#define XRPL_METRIC_HISTOGRAM_RECORD_LABELED(app, name, description, value, ...)                  \
+    do                                                                                            \
+    {                                                                                             \
+        if (auto const* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording()) \
+        {                                                                                         \
+            static auto const xrpl_hist_ =                                                        \
+                xrpl_mr_->meter()->CreateDoubleHistogram((name), (description));                  \
+            xrpl_hist_->Record(                                                                   \
+                static_cast<double>(value), __VA_ARGS__, opentelemetry::context::Context{});      \
+        }                                                                                         \
     } while (false)
 
 // Synchronous Gauge: last-value snapshot, not a distribution (contrast
@@ -431,28 +432,28 @@ preRegisterCounter(
 // instrument kind (misusing Histogram or UpDownCounter as a gauge
 // substitute is explicitly discouraged -- see Design/taxonomy section).
 #if OPENTELEMETRY_ABI_VERSION_NO >= 2
-#define XRPL_METRIC_GAUGE_RECORD(app, name, description, value)                                 \
-    do                                                                                          \
-    {                                                                                           \
-        if (auto* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording())     \
-        {                                                                                       \
-            static auto const xrpl_gauge_ =                                                     \
-                xrpl_mr_->meter()->CreateDoubleGauge((name), (description));                    \
-            xrpl_gauge_->Record(static_cast<double>(value), opentelemetry::context::Context{}); \
-        }                                                                                       \
+#define XRPL_METRIC_GAUGE_RECORD(app, name, description, value)                                   \
+    do                                                                                            \
+    {                                                                                             \
+        if (auto const* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording()) \
+        {                                                                                         \
+            static auto const xrpl_gauge_ =                                                       \
+                xrpl_mr_->meter()->CreateDoubleGauge((name), (description));                      \
+            xrpl_gauge_->Record(static_cast<double>(value), opentelemetry::context::Context{});   \
+        }                                                                                         \
     } while (false)
 // value is fixed; the trailing variadic args carry the label set (see the
 // note on XRPL_METRIC_COUNTER_INC_LABELED for why labels are variadic).
-#define XRPL_METRIC_GAUGE_RECORD_LABELED(app, name, description, value, ...)                 \
-    do                                                                                       \
-    {                                                                                        \
-        if (auto* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording())  \
-        {                                                                                    \
-            static auto const xrpl_gauge_ =                                                  \
-                xrpl_mr_->meter()->CreateDoubleGauge((name), (description));                 \
-            xrpl_gauge_->Record(                                                             \
-                static_cast<double>(value), __VA_ARGS__, opentelemetry::context::Context{}); \
-        }                                                                                    \
+#define XRPL_METRIC_GAUGE_RECORD_LABELED(app, name, description, value, ...)                      \
+    do                                                                                            \
+    {                                                                                             \
+        if (auto const* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording()) \
+        {                                                                                         \
+            static auto const xrpl_gauge_ =                                                       \
+                xrpl_mr_->meter()->CreateDoubleGauge((name), (description));                      \
+            xrpl_gauge_->Record(                                                                  \
+                static_cast<double>(value), __VA_ARGS__, opentelemetry::context::Context{});      \
+        }                                                                                         \
     } while (false)
 #else
 #define XRPL_METRIC_GAUGE_RECORD(app, name, description, value)                            \
@@ -491,67 +492,67 @@ preRegisterCounter(
 // the registry itself) -- do not "fix" this with a smart pointer that
 // frees before the reader thread's last collection tick.
 // -----------------------------------------------------------------
-#define XRPL_METRIC_OBSERVABLE_GAUGE_REGISTER(app, name, description, valueFn)              \
-    do                                                                                      \
-    {                                                                                       \
-        if (auto* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording()) \
-        {                                                                                   \
-            auto xrpl_m_ = xrpl_mr_->meter();                                               \
-            auto* xrpl_fn_ = new std::function<int64_t()>(valueFn);                         \
-            auto xrpl_inst_ = xrpl_m_->CreateInt64ObservableGauge((name), (description));   \
-            xrpl_inst_->AddCallback(                                                        \
-                [](opentelemetry::metrics::ObserverResult result, void* state) {            \
-                    auto* fn = static_cast<std::function<int64_t()>*>(state);               \
-                    try                                                                     \
-                    {                                                                       \
-                        opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<         \
-                            opentelemetry::metrics::ObserverResultT<int64_t>>>(result)      \
-                            ->Observe((*fn)());                                             \
-                    }                                                                       \
-                    catch (...)                                                             \
-                    {                                                                       \
-                    }                                                                       \
-                },                                                                          \
-                xrpl_fn_);                                                                  \
-        }                                                                                   \
+#define XRPL_METRIC_OBSERVABLE_GAUGE_REGISTER(app, name, description, valueFn)                    \
+    do                                                                                            \
+    {                                                                                             \
+        if (auto const* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording()) \
+        {                                                                                         \
+            auto xrpl_m_ = xrpl_mr_->meter();                                                     \
+            auto* xrpl_fn_ = new std::function<int64_t()>(valueFn);                               \
+            auto xrpl_inst_ = xrpl_m_->CreateInt64ObservableGauge((name), (description));         \
+            xrpl_inst_->AddCallback(                                                              \
+                [](opentelemetry::metrics::ObserverResult result, void* state) {                  \
+                    auto const* fn == static_cast<std::function<int64_t()>*>(state);              \
+                    try                                                                           \
+                    {                                                                             \
+                        opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<               \
+                            opentelemetry::metrics::ObserverResultT<int64_t>>>(result)            \
+                            ->Observe((*fn)());                                                   \
+                    }                                                                             \
+                    catch (...)                                                                   \
+                    {                                                                             \
+                    }                                                                             \
+                },                                                                                \
+                xrpl_fn_);                                                                        \
+        }                                                                                         \
     } while (false)
 
-#define XRPL_METRIC_OBSERVABLE_COUNTER_REGISTER(app, name, description, valueFn)            \
-    do                                                                                      \
-    {                                                                                       \
-        if (auto* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording()) \
-        {                                                                                   \
-            auto xrpl_m_ = xrpl_mr_->meter();                                               \
-            auto* xrpl_fn_ = new std::function<int64_t()>(valueFn);                         \
-            auto xrpl_inst_ = xrpl_m_->CreateInt64ObservableCounter((name), (description)); \
-            xrpl_inst_->AddCallback(                                                        \
-                [](opentelemetry::metrics::ObserverResult result, void* state) {            \
-                    auto* fn = static_cast<std::function<int64_t()>*>(state);               \
-                    try                                                                     \
-                    {                                                                       \
-                        opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<         \
-                            opentelemetry::metrics::ObserverResultT<int64_t>>>(result)      \
-                            ->Observe((*fn)());                                             \
-                    }                                                                       \
-                    catch (...)                                                             \
-                    {                                                                       \
-                    }                                                                       \
-                },                                                                          \
-                xrpl_fn_);                                                                  \
-        }                                                                                   \
+#define XRPL_METRIC_OBSERVABLE_COUNTER_REGISTER(app, name, description, valueFn)                  \
+    do                                                                                            \
+    {                                                                                             \
+        if (auto const* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording()) \
+        {                                                                                         \
+            auto xrpl_m_ = xrpl_mr_->meter();                                                     \
+            auto* xrpl_fn_ = new std::function<int64_t()>(valueFn);                               \
+            auto xrpl_inst_ = xrpl_m_->CreateInt64ObservableCounter((name), (description));       \
+            xrpl_inst_->AddCallback(                                                              \
+                [](opentelemetry::metrics::ObserverResult result, void* state) {                  \
+                    auto const* fn == static_cast<std::function<int64_t()>*>(state);              \
+                    try                                                                           \
+                    {                                                                             \
+                        opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<               \
+                            opentelemetry::metrics::ObserverResultT<int64_t>>>(result)            \
+                            ->Observe((*fn)());                                                   \
+                    }                                                                             \
+                    catch (...)                                                                   \
+                    {                                                                             \
+                    }                                                                             \
+                },                                                                                \
+                xrpl_fn_);                                                                        \
+        }                                                                                         \
     } while (false)
 
 #define XRPL_METRIC_OBSERVABLE_UPDOWN_REGISTER(app, name, description, valueFn)                   \
     do                                                                                            \
     {                                                                                             \
-        if (auto* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording())       \
+        if (auto const* xrpl_mr_ = (app).getMetricsRegistry(); xrpl_mr_ && xrpl_mr_->recording()) \
         {                                                                                         \
             auto xrpl_m_ = xrpl_mr_->meter();                                                     \
             auto* xrpl_fn_ = new std::function<int64_t()>(valueFn);                               \
             auto xrpl_inst_ = xrpl_m_->CreateInt64ObservableUpDownCounter((name), (description)); \
             xrpl_inst_->AddCallback(                                                              \
                 [](opentelemetry::metrics::ObserverResult result, void* state) {                  \
-                    auto* fn = static_cast<std::function<int64_t()>*>(state);                     \
+                    auto const* fn == static_cast<std::function<int64_t()>*>(state);              \
                     try                                                                           \
                     {                                                                             \
                         opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<               \

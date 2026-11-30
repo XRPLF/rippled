@@ -88,9 +88,11 @@ InboundLedger::InboundLedger(
           app,
           hash,
           retryInterval,
-          {.jobType = JtLedgerData,
-           .jobName = TimeoutCounter::kLedgerAcquireJobName,
-           .jobLimit = 5},
+          {
+              .jobType = JtLedgerData,
+              .jobName = TimeoutCounter::kLedgerAcquireJobName,
+              .jobLimit = 5,
+          },
           app.getJournal("InboundLedger"))
     , clock_(clock)
     , seq_(seq)
@@ -869,7 +871,7 @@ InboundLedger::done()
     // acquireSpan_ still owns the span. It pops at the end of this block, while
     // the span is still alive, and only then is the span finalized and ended.
     {
-        auto acquireActivation = telemetry::activateIfLive(acquireSpan_);
+        auto const acquireActivation = telemetry::activateIfLive(acquireSpan_);
 
         JLOG(journal_.debug()) << "Acquire " << hash_ << (failed_ ? " fail " : " ")
                                << ((timeouts_ == 0) ? std::string()
