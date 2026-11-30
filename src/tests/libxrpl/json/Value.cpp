@@ -84,30 +84,46 @@ TEST(JsonValue, type_predicates)
         std::array<bool, 12> expect;
     };
     auto const kCases = std::to_array<Case>({
-        {.type = json::ValueType::Null,
-         .expect =
-             {true, false, false, false, false, false, false, false, false, true, false, true}},
-        {.type = json::ValueType::Int,
-         .expect =
-             {false, false, true, false, true, false, true, false, false, false, false, false}},
-        {.type = json::ValueType::UInt,
-         .expect =
-             {false, false, false, true, true, false, true, false, false, false, false, false}},
-        {.type = json::ValueType::Real,
-         .expect =
-             {false, false, false, false, false, true, true, false, false, false, false, false}},
-        {.type = json::ValueType::String,
-         .expect =
-             {false, false, false, false, false, false, false, true, false, false, false, false}},
-        {.type = json::ValueType::Boolean,
-         .expect =
-             {false, true, false, false, true, false, true, false, false, false, false, false}},
-        {.type = json::ValueType::Array,
-         .expect =
-             {false, false, false, false, false, false, false, false, true, true, false, false}},
-        {.type = json::ValueType::Object,
-         .expect =
-             {false, false, false, false, false, false, false, false, false, false, true, true}},
+        {
+            .type = json::ValueType::Null,
+            .expect =
+                {true, false, false, false, false, false, false, false, false, true, false, true},
+        },
+        {
+            .type = json::ValueType::Int,
+            .expect =
+                {false, false, true, false, true, false, true, false, false, false, false, false},
+        },
+        {
+            .type = json::ValueType::UInt,
+            .expect =
+                {false, false, false, true, true, false, true, false, false, false, false, false},
+        },
+        {
+            .type = json::ValueType::Real,
+            .expect =
+                {false, false, false, false, false, true, true, false, false, false, false, false},
+        },
+        {
+            .type = json::ValueType::String,
+            .expect =
+                {false, false, false, false, false, false, false, true, false, false, false, false},
+        },
+        {
+            .type = json::ValueType::Boolean,
+            .expect =
+                {false, true, false, false, true, false, true, false, false, false, false, false},
+        },
+        {
+            .type = json::ValueType::Array,
+            .expect =
+                {false, false, false, false, false, false, false, false, true, true, false, false},
+        },
+        {
+            .type = json::ValueType::Object,
+            .expect =
+                {false, false, false, false, false, false, false, false, false, false, true, true},
+        },
     });
 
     for (auto const& c : kCases)
