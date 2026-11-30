@@ -18,8 +18,10 @@ docker compose -f docker/telemetry/docker-compose.yml up -d
 
 This starts:
 
-- **OTel Collector** on ports 4317 (gRPC), 4318 (HTTP), and 13133 (health)
-- **Tempo** trace storage on http://localhost:3200
+- **OTel Collector** on ports 4317 (gRPC) and 4318 (HTTP), and 13133 (health)
+- **Tempo** on http://localhost:3200 (trace backend)
+- **Prometheus** on http://localhost:9090
+- **Loki** on http://localhost:3100 (log aggregation)
 - **Grafana** on http://localhost:3000 (Tempo pre-configured as datasource)
 
 ### 2. Enable telemetry in xrpld
@@ -70,7 +72,7 @@ Conan also writes a `conan-release` preset. From the repo root, `cmake --preset 
 | `tls_client_cert`          | (empty)                           | Client cert (PEM) for mTLS; empty = one-way. See note                                                 |
 | `tls_client_key`           | (empty)                           | Private key (PEM) for `tls_client_cert`. See note                                                     |
 
-> **mTLS (mutual TLS) note**: `tls_client_cert` and `tls_client_key` are optional — leaving both empty gives one-way (server-only) TLS. **If either one is set**, `enabled=1` requires both of them, `use_tls=1`, **and** a `traces_endpoint` starting with `https://` — the exporter decides encryption from the URL scheme, so the certificate is only ever presented on an `https://` endpoint. The default `traces_endpoint` is plain HTTP, so mTLS means setting that key too. Breaking any of these makes the node exit at startup; see the Troubleshooting entry for `xrpld: startup failed: [telemetry] ...`. When `enabled=0` they are read but never validated.
+> **mTLS (mutual TLS) note**: `tls_client_cert` and `tls_client_key` are optional — leaving both empty gives one-way (server-only) TLS. **If either one is set**, `enabled=1` requires both of them, `use_tls=1`, **and** a `traces_endpoint` starting with `https://` — the exporter decides encryption from the URL scheme, so the certificate is only ever presented on an `https://` endpoint. The default `traces_endpoint` is plain HTTP, so mTLS means setting that key too. Breaking any of these makes the node exit at startup; see the Troubleshooting entry for `Application:FTL [telemetry] ...`. When `enabled=0` they are read but never validated.
 
 > **`consensus_trace_strategy` note**: only `deterministic` and `random` are accepted, and anything else makes the node exit at startup. Use `deterministic`: it seeds the round's trace ID from the previous ledger hash, so every validator of a round reports into one trace. `random` is experimental and not used — each node would invent its own trace ID, so a single round would arrive as one separate trace per node, joinable only by hand through `consensus_ledger_id`.
 
@@ -854,6 +856,56 @@ Requires `trace_peer=1` in the `[telemetry]` config section.
 | `peer.proposal.receive`        | `{span_name="peer.proposal.receive"}`        | Peer Network (Rate, Trusted/Untrusted)        |
 | `peer.validation.receive`      | `{span_name="peer.validation.receive"}`      | Peer Network (Rate, Trusted/Untrusted)        |
 
+## Log-Trace Correlation
+
+When xrpld is built with telemetry (Conan `-o telemetry=True`), log lines emitted within an active, sampled OpenTelemetry span automatically include `trace_id` and `span_id` fields:
+
+```
+2024-Jan-15 10:30:45.123456789 UTC LedgerMaster:NFO trace_id=abc123def456789012345678abcdef01 span_id=0123456789abcdef Validated ledger 42
+```
+
+This enables bidirectional navigation between logs and traces in Grafana:
+
+- **Tempo -> Loki**: Click "Logs for this trace" on any trace in Grafana Tempo to see all log lines from that trace.
+- **Loki -> Tempo**: Click the `TraceID` derived field link on any log line containing `trace_id=` to jump to the full trace in Tempo.
+
+### Log Ingestion Pipeline
+
+Log files are ingested by the OTel Collector's `file_log` receiver, which tails `debug.log` files and parses them with a regex that extracts `timestamp`, `partition`, `severity`, `trace_id`, `span_id`, and `message` fields. Parsed entries are exported to Grafana Loki.
+
+The receiver tails `/var/log/xrpld/*/debug.log` inside the collector container. docker-compose bind-mounts the host log root there; the source defaults to the repo-relative `docker/telemetry/data/logs`, which the telemetry configs write to (`data/logs/<service_instance_id>/debug.log`). To tail logs from elsewhere, set `XRPLD_LOG_DIR` before `docker compose up` (the integration test does this to point at its own workdir). The single trailing `*` matches one per-node subdirectory.
+
+That subdirectory is load-bearing, not cosmetic. Docker creates a missing bind-mount source as root, and `Config::getDebugLogFile()` only warns when it cannot create the log directory, so a root-owned log root produces a healthy-looking node that writes no `debug.log` and an empty Loki with no error at any layer. The `xrpld-logdir-init` service creates the directory and hands it to `XRPLD_UID`/`XRPLD_GID` (default 1000) to prevent that. The receiver also lifts the subdirectory name onto the resource attribute `service.instance.id`, which Loki indexes as the label `service_instance_id`, so each emitter must name its log directory after its own `[telemetry] service_instance_id` or log lines carry a node name that no trace or metric shares.
+
+Each file is read from the beginning, because the receiver's own default (`end`) would skip anything a node wrote before the collector's first poll and would never read a log that has stopped being written to. Read offsets are held in memory by default, so a restarted collector re-reads the files it already ingested. The developer stack avoids that by layering `otel-collector-filestorage.yaml` as a second `--config`, which adds a `file_storage` extension that keeps the offsets on a named volume; a one-shot init service prepares that volume, because the collector runs as a non-root user and a fresh Docker volume is owned by root. Ephemeral stacks such as the workload validation harness create a fresh log directory per run, so they have nothing to resume from and deliberately omit the overlay.
+
+### LogQL Query Examples
+
+```logql
+# Find all logs for a specific trace
+{service_name="xrpld"} |= "trace_id=abc123def456789012345678abcdef01"
+
+# Error logs with trace context (log lines with ERR severity that have a trace_id)
+{service_name="xrpld"} |= "ERR" |= "trace_id="
+
+# All logs from a specific partition that were emitted during a span
+{service_name="xrpld"} |= "LedgerMaster" | regexp `trace_id=(?P<trace_id>[a-f0-9]+)` | trace_id != ""
+
+# Logs from the last hour containing trace context
+{service_name="xrpld"} |= "trace_id=" | regexp `(?P<partition>\S+):(?P<sev>\S+)\s+trace_id=(?P<tid>[a-f0-9]+)`
+
+# Count of traced vs untraced log lines
+count_over_time({service_name="xrpld"} |= "trace_id=" [5m])
+```
+
+### Verifying Log Correlation
+
+1. Start the observability stack and xrpld with telemetry enabled.
+2. Send an RPC request: `curl http://localhost:5005 -d '{"method":"server_info"}'`
+3. Check the debug.log for `trace_id=` entries: `grep trace_id= /path/to/debug.log`
+4. Open Grafana at http://localhost:3000 -> Explore -> Loki and search for `{service_name="xrpld"} |= "trace_id="`.
+5. Click the TraceID link to navigate to the corresponding trace in Tempo.
+
 ## Troubleshooting
 
 ### No traces appearing in Tempo
@@ -886,13 +938,15 @@ Requires `trace_peer=1` in the `[telemetry]` config section.
 - Check firewall rules for ports 4317/4318
 - If using TLS, verify certificate path with `tls_ca_cert`
 
-### Node exits at startup with `xrpld: startup failed: [telemetry] ...`
+### Node exits at startup with `Application:FTL [telemetry] ...`
 
-- Symptom: the process exits immediately with status 1 — a clean exit, not a
-  crash — after printing that line on stderr. Any exception thrown while the
-  `Application` object is built or set up prints the same
-  `xrpld: startup failed:` prefix, so confirm the text after it begins with
-  `[telemetry]` before using this entry
+- Symptom: the process exits immediately with a non-zero status (255 on POSIX)
+  — a clean exit, not a crash — after it logs one fatal line on stderr, of the
+  form `<time> Application:FTL [telemetry] ...`. The `[telemetry]` section is
+  read before the `Application` object is built, so this line does not carry
+  the `xrpld: startup failed:` prefix that other startup errors print. Every
+  `[telemetry]` error is logged the same way, so confirm the text after `FTL`
+  begins with `[telemetry]` before using this entry
 - Cause: either the `[telemetry]` mTLS keys (`tls_client_cert` and
   `tls_client_key`) contradict each other, or one of the TLS certificate paths
   cannot be read. Only these three checks are gated on `enabled=1`; the rest of
@@ -916,6 +970,20 @@ Requires `trace_peer=1` in the `[telemetry]` config section.
     store)
   - If you did not mean to enable telemetry at all, set `enabled=0` — that
     clears all three checks whichever one fired
+
+### No trace_id in log output
+
+- Verify xrpld was built with Conan `-o telemetry=True`, which defines the `XRPL_ENABLE_TELEMETRY` preprocessor flag
+- Verify `enabled=1` in the `[telemetry]` config section
+- Log lines only contain `trace_id`/`span_id` when emitted inside an active span — background logs outside of RPC/consensus/transaction processing will not have trace context
+- Check that the specific trace category is enabled (e.g., `trace_rpc=1`)
+
+### No logs in Loki
+
+- Verify the log file mount in docker-compose.yml points to the correct xrpld log directory (default source `docker/telemetry/data/logs`, or the `XRPLD_LOG_DIR` override) and that xrpld actually writes `debug.log` there
+- Check OTel Collector logs for file_log receiver errors: `docker compose logs otel-collector`
+- Verify Loki is running: `curl http://localhost:3100/ready`
+- Check the file_log receiver glob `/var/log/xrpld/*/debug.log` matches your log layout — the log file must sit one subdirectory below the mount root
 
 ## Performance Tuning
 

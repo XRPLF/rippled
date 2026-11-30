@@ -18,8 +18,11 @@
 #include <xrpl/git/Git.h>
 #include <xrpl/json/json_writer.h>
 #include <xrpl/protocol/BuildInfo.h>
+#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SystemParameters.h>
+#include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Vacuum.h>
+#include <xrpl/telemetry/Telemetry.h>
 
 #include <boost/algorithm/string/classification.hpp>
 #include <boost/algorithm/string/split.hpp>
@@ -30,6 +33,13 @@
 #include <boost/program_options/positional_options.hpp>
 #include <boost/program_options/value_semantic.hpp>
 #include <boost/program_options/variables_map.hpp>
+
+#ifdef XRPL_ENABLE_TELEMETRY
+#include <xrpl/telemetry/CoroAwareContextStorage.h>
+
+#include <opentelemetry/context/runtime_context.h>
+#include <opentelemetry/nostd/shared_ptr.h>
+#endif  // XRPL_ENABLE_TELEMETRY
 
 #include <algorithm>
 #include <atomic>
@@ -351,6 +361,39 @@ runUnitTests(
 
 #endif  // ENABLE_TESTS
 //------------------------------------------------------------------------------
+
+namespace {
+
+/**
+ * Parse the [telemetry] section, or log why it cannot be parsed.
+ *
+ * run() calls this before any thread starts, while it still owns the logs. A
+ * bad value then stops startup like any other config error.
+ *
+ * @param config The loaded server config.
+ * @param nodeKey The node public key, the default service instance id.
+ * @param j Journal the reason is written to.
+ * @return The parsed section, or std::nullopt after logging the reason.
+ */
+std::optional<telemetry::Telemetry::Setup>
+readTelemetrySetup(Config const& config, PublicKey const& nodeKey, beast::Journal j)
+{
+    try
+    {
+        return telemetry::makeTelemetrySetup(
+            config.section(Sections::kTelemetry),
+            toBase58(TokenType::NodePublic, nodeKey),
+            build_info::getVersionString(),
+            config.networkId);
+    }
+    catch (std::exception const& e)
+    {
+        JLOG(j.fatal()) << e.what();
+        return std::nullopt;
+    }
+}
+
+}  // namespace
 
 int
 run(int argc, char* const* argv)
@@ -828,6 +871,25 @@ run(int argc, char* const* argv)
             std::cerr << "Unable to start " << systemName() << ": " << e.what() << std::endl;
             return -1;
         }
+
+        auto const telemetrySetup =
+            readTelemetrySetup(*config, nodeIdentity->first, logs->journal("Application"));
+        if (!telemetrySetup)
+            return -1;
+
+#ifdef XRPL_ENABLE_TELEMETRY
+        // Install the coroutine-aware OTel context storage while the process is
+        // still single-threaded. SetRuntimeContextStorage() writes a
+        // process-global shared_ptr that every log line reads through
+        // RuntimeContext::GetCurrent(), and neither side is atomic; the io
+        // threads start inside makeApplication() below.
+        if (telemetrySetup->enabled)
+        {
+            opentelemetry::context::RuntimeContext::SetRuntimeContextStorage(
+                opentelemetry::nostd::shared_ptr<opentelemetry::context::RuntimeContextStorage>(
+                    new telemetry::CoroAwareContextStorage()));
+        }
+#endif  // XRPL_ENABLE_TELEMETRY
 
         // Building the application and setting it up both throw for a
         // config section they reject, and for a store they cannot open.
