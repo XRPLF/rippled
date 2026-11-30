@@ -593,7 +593,9 @@ TEST(FilteringSpanProcessor, array_values_are_copied_and_exported_intact)
     std::string first{"a"};
     std::string second{"b"};
     std::array<otel_nostd::string_view, 2> const names{
-        otel_nostd::string_view{first}, otel_nostd::string_view{second}};
+        otel_nostd::string_view{first},
+        otel_nostd::string_view{second},
+    };
 
     auto span = processor.MakeRecordable();
     ASSERT_NE(span, nullptr);
@@ -668,7 +670,8 @@ TEST(FilteringSpanProcessor, other_calls_are_forwarded_at_once_and_unchanged)
         "AddEvent ledger.closed at 150 {ledger_seq=int64:9}",
         "AddLink 0909090909090909 {}",
         "SetStatus 2 boom",
-        "SetDuration 250"};
+        "SetDuration 250",
+    };
 
     // Every call has reached the delegate's recordable before the span ends.
     ASSERT_EQ(log.made.size(), 1U);

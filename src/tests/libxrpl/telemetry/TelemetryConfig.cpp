@@ -375,7 +375,7 @@ TEST(TelemetryConfig, setup_defaults)
 TEST(TelemetryConfig, parse_empty_section)
 {
     Section const section;
-    auto setup = telemetry::makeTelemetrySetup(section, "nHUtest123", "2.0.0", 0);
+    auto const setup = telemetry::makeTelemetrySetup(section, "nHUtest123", "2.0.0", 0);
 
     EXPECT_FALSE(setup.enabled);
     EXPECT_EQ(setup.serviceName, "xrpld");
@@ -431,7 +431,7 @@ TEST(TelemetryConfig, parse_full_section)
     section.set("trace_peer", "1");
     section.set("trace_ledger", "0");
 
-    auto setup = telemetry::makeTelemetrySetup(section, "nHUtest123", "2.0.0", 1);
+    auto const setup = telemetry::makeTelemetrySetup(section, "nHUtest123", "2.0.0", 1);
 
     EXPECT_TRUE(setup.enabled);
     EXPECT_EQ(setup.serviceName, "my-rippled");
@@ -943,10 +943,11 @@ TEST(TelemetryConfig, batch_settings_accept_the_lower_bound_exactly)
 
 TEST(TelemetryConfig, batch_settings_accept_the_upper_bound_exactly)
 {
-    auto const setup = parseBatch(
-        {{key::batchSize, "4294967295"},
-         {key::batchDelayMs, "4294967295"},
-         {key::maxQueueSize, "4294967295"}});
+    auto const setup = parseBatch({
+        {key::batchSize, "4294967295"},
+        {key::batchDelayMs, "4294967295"},
+        {key::maxQueueSize, "4294967295"},
+    });
     EXPECT_EQ(setup.batchSize, 4294967295u);
     EXPECT_EQ(setup.batchDelay, std::chrono::milliseconds{4294967295});
     EXPECT_EQ(setup.maxQueueSize, 4294967295u);
