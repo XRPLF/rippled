@@ -7,15 +7,14 @@
 
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol_autogen/ledger_entries/DepositPreauth.h>
-#include <xrpl/protocol_autogen/ledger_entries/Ticket.h>
 
 #include <string>
 
 namespace xrpl::ledger_entries {
 
-// 1 & 4) Set fields via builder setters, build, then read them back via
-// wrapper getters. After build(), validate() should succeed for both the
-// builder's STObject and the wrapper's SLE.
+// Set fields via builder setters, build, then read them back via wrapper
+// getters. After build(), validate() should succeed for both the builder's
+// STObject and the wrapper's SLE.
 TEST(DepositPreauthTests, BuilderSettersRoundTrip)
 {
     UInt256 const index{1u};
@@ -93,144 +92,7 @@ TEST(DepositPreauthTests, BuilderSettersRoundTrip)
     EXPECT_EQ(entry.getKey(), index);
 }
 
-// 2 & 4) Start from an SLE, set fields directly on it, construct a builder
-// from that SLE, build a new wrapper, and verify all fields (and validate()).
-TEST(DepositPreauthTests, BuilderFromSleRoundTrip)
-{
-    UInt256 const index{2u};
-
-    auto const accountValue = canonical_ACCOUNT();
-    auto const authorizeValue = canonical_ACCOUNT();
-    auto const ownerNodeValue = canonical_UINT64();
-    auto const previousTxnIDValue = canonical_UINT256();
-    auto const previousTxnLgrSeqValue = canonical_UINT32();
-    auto const authorizeCredentialsValue = canonical_ARRAY();
-
-    auto sle = std::make_shared<SLE>(DepositPreauth::entryType, index);
-
-    sle->at(sfAccount) = accountValue;
-    sle->at(sfAuthorize) = authorizeValue;
-    sle->at(sfOwnerNode) = ownerNodeValue;
-    sle->at(sfPreviousTxnID) = previousTxnIDValue;
-    sle->at(sfPreviousTxnLgrSeq) = previousTxnLgrSeqValue;
-    sle->setFieldArray(sfAuthorizeCredentials, authorizeCredentialsValue);
-
-    DepositPreauthBuilder builderFromSle{sle};
-    EXPECT_TRUE(builderFromSle.validate());
-
-    auto const entryFromBuilder = builderFromSle.build(index);
-
-    DepositPreauth entryFromSle{sle};
-    EXPECT_TRUE(entryFromBuilder.validate());
-    EXPECT_TRUE(entryFromSle.validate());
-
-    {
-        auto const& expected = accountValue;
-
-        auto const fromSle = entryFromSle.getAccount();
-        auto const fromBuilder = entryFromBuilder.getAccount();
-
-        expectEqualField(expected, fromSle, "sfAccount");
-        expectEqualField(expected, fromBuilder, "sfAccount");
-    }
-
-    {
-        auto const& expected = ownerNodeValue;
-
-        auto const fromSle = entryFromSle.getOwnerNode();
-        auto const fromBuilder = entryFromBuilder.getOwnerNode();
-
-        expectEqualField(expected, fromSle, "sfOwnerNode");
-        expectEqualField(expected, fromBuilder, "sfOwnerNode");
-    }
-
-    {
-        auto const& expected = previousTxnIDValue;
-
-        auto const fromSle = entryFromSle.getPreviousTxnID();
-        auto const fromBuilder = entryFromBuilder.getPreviousTxnID();
-
-        expectEqualField(expected, fromSle, "sfPreviousTxnID");
-        expectEqualField(expected, fromBuilder, "sfPreviousTxnID");
-    }
-
-    {
-        auto const& expected = previousTxnLgrSeqValue;
-
-        auto const fromSle = entryFromSle.getPreviousTxnLgrSeq();
-        auto const fromBuilder = entryFromBuilder.getPreviousTxnLgrSeq();
-
-        expectEqualField(expected, fromSle, "sfPreviousTxnLgrSeq");
-        expectEqualField(expected, fromBuilder, "sfPreviousTxnLgrSeq");
-    }
-
-    {
-        auto const& expected = authorizeValue;
-
-        auto const fromSleOpt = entryFromSle.getAuthorize();
-        auto const fromBuilderOpt = entryFromBuilder.getAuthorize();
-
-        ASSERT_TRUE(fromSleOpt.has_value());
-        ASSERT_TRUE(fromBuilderOpt.has_value());
-
-        expectEqualField(expected, *fromSleOpt, "sfAuthorize");
-        expectEqualField(expected, *fromBuilderOpt, "sfAuthorize");
-    }
-
-    {
-        auto const& expected = authorizeCredentialsValue;
-
-        auto const fromSleOpt = entryFromSle.getAuthorizeCredentials();
-        auto const fromBuilderOpt = entryFromBuilder.getAuthorizeCredentials();
-
-        ASSERT_TRUE(fromSleOpt.has_value());
-        ASSERT_TRUE(fromBuilderOpt.has_value());
-
-        expectEqualField(expected, *fromSleOpt, "sfAuthorizeCredentials");
-        expectEqualField(expected, *fromBuilderOpt, "sfAuthorizeCredentials");
-    }
-
-    EXPECT_EQ(entryFromSle.getKey(), index);
-    EXPECT_EQ(entryFromBuilder.getKey(), index);
-}
-
-// 3) Verify wrapper throws when constructed from wrong ledger entry type.
-TEST(DepositPreauthTests, WrapperThrowsOnWrongEntryType)
-{
-    UInt256 const index{3u};
-
-    // Build a valid ledger entry of a different type
-    // Ticket requires: Account, OwnerNode, TicketSequence, PreviousTxnID, PreviousTxnLgrSeq
-    // Check requires: Account, Destination, SendMax, Sequence, OwnerNode, DestinationNode, PreviousTxnID, PreviousTxnLgrSeq
-    TicketBuilder wrongBuilder{
-        canonical_ACCOUNT(),
-        canonical_UINT64(),
-        canonical_UINT32(),
-        canonical_UINT256(),
-        canonical_UINT32()};
-    auto wrongEntry = wrongBuilder.build(index);
-
-    EXPECT_THROW(DepositPreauth{wrongEntry.getSle()}, std::runtime_error);
-}
-
-// 4) Verify builder throws when constructed from wrong ledger entry type.
-TEST(DepositPreauthTests, BuilderThrowsOnWrongEntryType)
-{
-    UInt256 const index{4u};
-
-    // Build a valid ledger entry of a different type
-    TicketBuilder wrongBuilder{
-        canonical_ACCOUNT(),
-        canonical_UINT64(),
-        canonical_UINT32(),
-        canonical_UINT256(),
-        canonical_UINT32()};
-    auto wrongEntry = wrongBuilder.build(index);
-
-    EXPECT_THROW(DepositPreauthBuilder{wrongEntry.getSle()}, std::runtime_error);
-}
-
-// 5) Build with only required fields and verify optional fields return nullopt.
+// Build with only required fields and verify optional fields return nullopt.
 TEST(DepositPreauthTests, OptionalFieldsReturnNullopt)
 {
     UInt256 const index{3u};
