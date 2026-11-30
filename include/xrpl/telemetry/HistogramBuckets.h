@@ -103,7 +103,8 @@ inline constexpr std::array kMillisecondBuckets{
     10'000.0,
     30'000.0,
     60'000.0,
-    120'000.0};
+    120'000.0,
+};
 
 /**
  * Bucket edges, in seconds, for `rotation_phase_duration_seconds`.
@@ -125,7 +126,8 @@ inline constexpr std::array kRotationPhaseSecondsBuckets{
     900.0,
     1'200.0,
     1'800.0,
-    3'600.0};
+    3'600.0,
+};
 
 /**
  * Bucket edges, in bytes, for `beast::insight` Events whose samples are
@@ -153,7 +155,8 @@ inline constexpr std::array kByteBuckets{
     32'768.0,
     65'536.0,
     262'144.0,
-    1'048'576.0};
+    1'048'576.0,
+};
 
 /**
  * Bucket edges, in microseconds, for the OTel-native duration instruments
@@ -175,25 +178,10 @@ inline constexpr std::array kByteBuckets{
  * instruments exceeds during catch-up.
  */
 inline constexpr std::array kMicrosecondBuckets{
-    1.0,
-    2.0,
-    5.0,
-    10.0,
-    25.0,
-    50.0,
-    100.0,
-    250.0,
-    500.0,
-    1'000.0,
-    5'000.0,
-    25'000.0,
-    100'000.0,
-    500'000.0,
-    1'000'000.0,
-    5'000'000.0,
-    10'000'000.0,
-    30'000'000.0,
-    60'000'000.0};
+    1.0,         2.0,         5.0,          10.0,         25.0,         50.0,      100.0,
+    250.0,       500.0,       1'000.0,      5'000.0,      25'000.0,     100'000.0, 500'000.0,
+    1'000'000.0, 5'000'000.0, 10'000'000.0, 30'000'000.0, 60'000'000.0,
+};
 
 /**
  * Bucket edges for the GetObject request object count.

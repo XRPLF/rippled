@@ -443,7 +443,10 @@ SHAMapStoreImp::run()
                 }
             };
             RotationOutcome outcome{
-                .span = rotateSpan, .rotating = rotating_, .exit = std::nullopt};
+                .span = rotateSpan,
+                .rotating = rotating_,
+                .exit = std::nullopt,
+            };
             rotating_ = true;
 
             auto const exitFor = [](HealthResult r) {

@@ -726,7 +726,7 @@ struct Peer
     getTelemetry()
     {
         static auto tel = telemetry::makeTelemetry(
-            telemetry::Telemetry::Setup{}, beast::Journal{beast::Journal::getNullSink()});
+            telemetry::Telemetry::Setup(), beast::Journal{beast::Journal::getNullSink()});
         return *tel;
     }
 #endif

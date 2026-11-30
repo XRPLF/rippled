@@ -467,14 +467,16 @@ namespace {
  * bare number when first equals last.
  */
 constexpr std::array<std::pair<std::string_view, std::pair<std::uint32_t, std::uint32_t>>, 6>
-    kProducibleSegments{{
-        {"32570-50000", {32570, 50000}},
-        {"50005-75891421", {50005, 75891421}},
-        {"0-1", {0, 1}},
-        {"5000", {5000, 5000}},
-        {"0", {0, 0}},
-        {"1-1", {1, 1}},
-    }};
+    kProducibleSegments{
+        {
+            {"32570-50000", {32570, 50000}},
+            {"50005-75891421", {50005, 75891421}},
+            {"0-1", {0, 1}},
+            {"5000", {5000, 5000}},
+            {"0", {0, 0}},
+            {"1-1", {1, 1}},
+        },
+};
 
 /**
  * Segments no producer emits and the parser must refuse.
@@ -1093,7 +1095,7 @@ TEST_F(MetricsRegistryTest, stop_twice_is_safe)
 // metric name.
 TEST_F(MetricsRegistryTest, state_changes_counter_has_no_registry_wrapper)
 {
-    auto hasIncrementStateChanges = []<typename T>(T* r) {
+    auto const hasIncrementStateChanges = []<typename T>(T* r) {
         return requires { r->incrementStateChanges(); };
     };
     EXPECT_FALSE(hasIncrementStateChanges(static_cast<MetricsRegistry*>(nullptr)));
@@ -1101,7 +1103,7 @@ TEST_F(MetricsRegistryTest, state_changes_counter_has_no_registry_wrapper)
     // Positive control: a sibling parity counter that is a registry wrapper is
     // still detectable, so the trait above is really probing for the method and
     // not vacuously false.
-    auto hasIncrementLedgersClosed = []<typename T>(T* r) {
+    auto const hasIncrementLedgersClosed = []<typename T>(T* r) {
         return requires { r->incrementLedgersClosed(); };
     };
     EXPECT_TRUE(hasIncrementLedgersClosed(static_cast<MetricsRegistry*>(nullptr)));
@@ -1114,12 +1116,12 @@ TEST_F(MetricsRegistryTest, state_changes_counter_has_no_registry_wrapper)
 // accessor escapes its #ifdef and drags the SDK into this build.
 TEST_F(MetricsRegistryTest, telemetry_off_build_exposes_no_meter_accessor)
 {
-    auto hasMeter = []<typename T>(T* r) { return requires { r->meter(); }; };
+    auto const hasMeter = []<typename T>(T* r) { return requires { r->meter(); }; };
     EXPECT_FALSE(hasMeter(static_cast<MetricsRegistry*>(nullptr)));
 
     // Positive control: recording() -- an accessor that exists in both builds
     // -- is detectable on the same trait shape.
-    auto hasRecording = []<typename T>(T* r) { return requires { r->recording(); }; };
+    auto const hasRecording = []<typename T>(T* r) { return requires { r->recording(); }; };
     EXPECT_TRUE(hasRecording(static_cast<MetricsRegistry*>(nullptr)));
 }
 
@@ -1266,13 +1268,16 @@ constexpr std::array kUnlabelledCounters{
     UnlabelledCounter{.name = "ledgers_closed_total", .record = recordLedgerClosed},
     UnlabelledCounter{
         .name = "validations_sent_total",
-        .record = [](MetricsRegistry& registry) { registry.incrementValidationsSent(); }},
+        .record = [](MetricsRegistry& registry) { registry.incrementValidationsSent(); },
+    },
     UnlabelledCounter{
         .name = "validations_checked_total",
-        .record = [](MetricsRegistry& registry) { registry.incrementValidationsChecked(); }},
+        .record = [](MetricsRegistry& registry) { registry.incrementValidationsChecked(); },
+    },
     UnlabelledCounter{
         .name = "txq_expired_total",
-        .record = [](MetricsRegistry& registry) { registry.incrementTxqExpired(); }},
+        .record = [](MetricsRegistry& registry) { registry.incrementTxqExpired(); },
+    },
 };
 
 /**
@@ -1282,11 +1287,13 @@ constexpr std::array kReasonCounters{
     ReasonCounter{
         .name = "ledger_hash_mismatch_total",
         .increment = &MetricsRegistry::incrementLedgerHistoryMismatch,
-        .reasons = xrpl::telemetry::ledger_mismatch_reason::all},
+        .reasons = xrpl::telemetry::ledger_mismatch_reason::all,
+    },
     ReasonCounter{
         .name = "txq_dropped_total",
         .increment = &MetricsRegistry::incrementTxqDropped,
-        .reasons = xrpl::telemetry::txq_drop_reason::all},
+        .reasons = xrpl::telemetry::txq_drop_reason::all,
+    },
 };
 
 /**

@@ -26,7 +26,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 CHECKER = SCRIPT_DIR / "check_regression_bounds.py"
@@ -44,7 +46,7 @@ INPUTS = (BASELINE, THRESHOLDS, METRICS, COLLECTOR, HEADER)
 class CheckerCase(unittest.TestCase):
     """Base class giving each test an isolated copy of the checker's inputs."""
 
-    def setUp(self):
+    def setUp(self) -> None:
         self.tree = Path(tempfile.mkdtemp())
         # Bound to THIS tree, not read off self.tree when the cleanup finally
         # runs. A test that calls setUp again for a fresh tree (see the
@@ -60,35 +62,37 @@ class CheckerCase(unittest.TestCase):
         script.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(CHECKER, script)
 
-    def _cleanup(self, tree):
+    def _cleanup(self, tree: Path) -> None:
         """Remove one scratch tree, restoring permissions rmtree needs first."""
         for path in tree.rglob("*"):
             if path.is_file():
                 path.chmod(stat.S_IRUSR | stat.S_IWUSR)
         shutil.rmtree(tree, ignore_errors=True)
 
-    def run_checker(self):
+    def run_checker(self) -> tuple[int, str]:
         """Run the checker in the scratch tree, returning (code, stdout+stderr)."""
         proc = subprocess.run(
             [sys.executable, ".github/scripts/telemetry/check_regression_bounds.py"],
             cwd=self.tree,
             capture_output=True,
             text=True,
+            check=False,
         )
         return proc.returncode, proc.stdout + proc.stderr
 
-    def edit_json(self, rel, mutate):
+    def edit_json(self, rel: str, mutate: Callable[[dict[str, Any]], object]) -> None:
         """Load a scratch input, hand it to mutate(), write it back."""
         path = self.tree / rel
-        data = json.loads(path.read_text())
+        data: dict[str, Any] = json.loads(path.read_text())
         mutate(data)
         path.write_text(json.dumps(data, indent=2))
 
-    def read_json(self, rel):
+    def read_json(self, rel: str) -> dict[str, Any]:
         """Read a scratch input without modifying it."""
-        return json.loads((self.tree / rel).read_text())
+        data: dict[str, Any] = json.loads((self.tree / rel).read_text())
+        return data
 
-    def gated(self, key):
+    def gated(self, key: str) -> tuple[float, float]:
         """Return ``(baseline_value, configured_bound)`` for one gated key.
 
         Read from the scratch copies of the real inputs rather than written as
@@ -106,37 +110,37 @@ class CheckerCase(unittest.TestCase):
 class TestInputHandling(CheckerCase):
     """A placeholder passes; a missing or broken input must not."""
 
-    def test_unmodified_tree_passes(self):
+    def test_unmodified_tree_passes(self) -> None:
         code, out = self.run_checker()
         self.assertEqual(code, 0, out)
         self.assertIn("gated key(s)", out)
 
-    def test_placeholder_flag_passes(self):
+    def test_placeholder_flag_passes(self) -> None:
         self.edit_json(BASELINE, lambda d: d.update(placeholder=True))
         code, out = self.run_checker()
         self.assertEqual(code, 0, out)
         self.assertIn("placeholder", out)
 
-    def test_empty_metrics_baseline_passes(self):
+    def test_empty_metrics_baseline_passes(self) -> None:
         self.edit_json(BASELINE, lambda d: d.update(metrics={}))
         code, out = self.run_checker()
         self.assertEqual(code, 0, out)
         self.assertIn("placeholder", out)
 
-    def test_missing_baseline_fails_naming_the_input(self):
+    def test_missing_baseline_fails_naming_the_input(self) -> None:
         (self.tree / BASELINE).unlink()
         code, out = self.run_checker()
         self.assertEqual(code, 1, out)
         self.assertIn("baseline-timings.json", out)
 
-    def test_missing_collector_config_fails_naming_the_input(self):
+    def test_missing_collector_config_fails_naming_the_input(self) -> None:
         (self.tree / COLLECTOR).unlink()
         code, out = self.run_checker()
         self.assertEqual(code, 1, out)
         self.assertIn("otel-collector-config.yaml", out)
 
     @unittest.skipIf(os.geteuid() == 0, "root ignores the read permission bit")
-    def test_unreadable_baseline_fails(self):
+    def test_unreadable_baseline_fails(self) -> None:
         (self.tree / BASELINE).chmod(0)
         code, out = self.run_checker()
         self.assertEqual(code, 1, out)
@@ -144,19 +148,19 @@ class TestInputHandling(CheckerCase):
         self.assertIn("could not be read", out)
         self.assertNotIn("Traceback", out)
 
-    def test_malformed_baseline_json_fails(self):
+    def test_malformed_baseline_json_fails(self) -> None:
         (self.tree / BASELINE).write_text("{ not json")
         code, out = self.run_checker()
         self.assertEqual(code, 1, out)
         self.assertIn("valid JSON", out)
 
-    def test_malformed_thresholds_json_fails(self):
+    def test_malformed_thresholds_json_fails(self) -> None:
         (self.tree / THRESHOLDS).write_text("]")
         code, out = self.run_checker()
         self.assertEqual(code, 1, out)
         self.assertIn("valid JSON", out)
 
-    def test_non_object_top_level_fails_naming_the_input(self):
+    def test_non_object_top_level_fails_naming_the_input(self) -> None:
         """Valid JSON of the wrong shape must be named, not raise a traceback.
 
         A top-level null, list or number parses, so it reaches the first .get
@@ -177,7 +181,7 @@ class TestInputHandling(CheckerCase):
                 self.assertIn("not an object", out)
                 self.assertNotIn("Traceback", out)
 
-    def test_non_object_metrics_map_fails_naming_the_input(self):
+    def test_non_object_metrics_map_fails_naming_the_input(self) -> None:
         """A string 'metrics' is truthy, so it slips past the placeholder test.
 
         Left unchecked it reports the string's own characters as gated keys,
@@ -199,7 +203,7 @@ class TestInputHandling(CheckerCase):
 class TestRules(CheckerCase):
     """One case per rule, so a rule that stops flagging is caught."""
 
-    def test_rule_a_flags_baseline_key_not_declared(self):
+    def test_rule_a_flags_baseline_key_not_declared(self) -> None:
         self.edit_json(
             BASELINE,
             lambda d: d["metrics"].update(
@@ -210,19 +214,19 @@ class TestRules(CheckerCase):
         self.assertEqual(code, 1, out)
         self.assertIn("(rule A)", out)
 
-    def test_rule_a_flags_declared_key_without_baseline(self):
+    def test_rule_a_flags_declared_key_without_baseline(self) -> None:
         self.edit_json(METRICS, lambda d: d["spans"]["names"].append("consensus.round"))
         code, out = self.run_checker()
         self.assertEqual(code, 1, out)
         self.assertIn("(rule A)", out)
 
-    def test_rule_b_flags_missing_override(self):
+    def test_rule_b_flags_missing_override(self) -> None:
         self.edit_json(THRESHOLDS, lambda d: d["overrides"].pop("span.ledger.build"))
         code, out = self.run_checker()
         self.assertEqual(code, 1, out)
         self.assertIn("(rule B)", out)
 
-    def test_rule_b_names_the_unit_suffixed_key(self):
+    def test_rule_b_names_the_unit_suffixed_key(self) -> None:
         """The key it tells the operator to add must be the key the code reads.
 
         The bound is stored as max_abs_increase_ms or _us. A message naming a
@@ -236,14 +240,18 @@ class TestRules(CheckerCase):
         ):
             with self.subTest(group=group):
                 self.setUp()
-                self.edit_json(THRESHOLDS, lambda d: d["overrides"].pop(group))
+
+                def drop_override(d: dict[str, Any], group: str = group) -> object:
+                    return d["overrides"].pop(group)
+
+                self.edit_json(THRESHOLDS, drop_override)
                 code, out = self.run_checker()
                 self.assertEqual(code, 1, out)
                 self.assertIn("(rule B)", out)
                 self.assertIn(suffix, out)
                 self.assertNotIn("max_abs_increase =", out)
 
-    def test_non_numeric_threshold_is_reported_not_crashed(self):
+    def test_non_numeric_threshold_is_reported_not_crashed(self) -> None:
         """A hand-edited bound that is a string must be named, not raise."""
         self.edit_json(
             THRESHOLDS,
@@ -256,7 +264,7 @@ class TestRules(CheckerCase):
         self.assertIn("not a number", out)
         self.assertNotIn("Traceback", out)
 
-    def test_rule_c_flags_rounded_bound(self):
+    def test_rule_c_flags_rounded_bound(self) -> None:
         """A bound rounded for readability is still not the derived bound."""
         _, exact = self.gated("span.tx.process.p99")
         rounded = round(exact, 4)
@@ -271,7 +279,7 @@ class TestRules(CheckerCase):
         self.assertEqual(code, 1, out)
         self.assertIn("(rule C)", out)
 
-    def test_rule_c_accepts_bound_within_relative_tolerance(self):
+    def test_rule_c_accepts_bound_within_relative_tolerance(self) -> None:
         """The tolerance is 1e-12 relative, not exact equality."""
         _, exact = self.gated("span.tx.process.p99")
         self.edit_json(
@@ -283,7 +291,7 @@ class TestRules(CheckerCase):
         code, out = self.run_checker()
         self.assertEqual(code, 0, out)
 
-    def test_rule_d_flags_percentage_bound_becoming_operative(self):
+    def test_rule_d_flags_percentage_bound_becoming_operative(self) -> None:
         """Rule D trips at exactly 100 x bound / baseline, its ``>=`` boundary."""
         baseline, bound = self.gated("span.tx.apply.p99")
         boundary = 100.0 * bound / baseline
@@ -297,7 +305,7 @@ class TestRules(CheckerCase):
         self.assertEqual(code, 1, out)
         self.assertIn("(rule D)", out)
 
-    def test_rule_d_accepts_percentage_bound_just_below_the_boundary(self):
+    def test_rule_d_accepts_percentage_bound_just_below_the_boundary(self) -> None:
         """The other side of rule D's boundary, so the test cannot pass vacuously."""
         baseline, bound = self.gated("span.tx.apply.p99")
         boundary = 100.0 * bound / baseline
@@ -310,7 +318,7 @@ class TestRules(CheckerCase):
         code, out = self.run_checker()
         self.assertEqual(code, 0, out)
 
-    def test_rule_a_ignores_an_excluded_key(self):
+    def test_rule_a_ignores_an_excluded_key(self) -> None:
         """An excluded key must not read as a baseline that was never captured.
 
         The unmodified tree already exercises this — span.ledger.validate p95
@@ -323,7 +331,7 @@ class TestRules(CheckerCase):
         self.assertIn("span.ledger.validate.p95", out)
         self.assertIn("deliberately not gated", out)
 
-    def test_rule_f_flags_exclusion_that_subtracts_nothing(self):
+    def test_rule_f_flags_exclusion_that_subtracts_nothing(self) -> None:
         """A misspelt or stale exclusion silently narrows nothing — catch it."""
         self.edit_json(
             METRICS,
@@ -334,7 +342,7 @@ class TestRules(CheckerCase):
         self.assertIn("(rule F)", out)
         self.assertIn("subtracts nothing", out)
 
-    def test_rule_f_flags_exclusion_without_a_reason(self):
+    def test_rule_f_flags_exclusion_without_a_reason(self) -> None:
         self.edit_json(
             METRICS,
             lambda d: d["excluded_keys"].update({"span.ledger.validate.p95": "   "}),
@@ -344,7 +352,7 @@ class TestRules(CheckerCase):
         self.assertIn("(rule F)", out)
         self.assertIn("no reason", out)
 
-    def test_rule_f_flags_override_left_behind(self):
+    def test_rule_f_flags_override_left_behind(self) -> None:
         """An excluded key still carrying a bound reads as gated."""
         self.edit_json(
             THRESHOLDS,
@@ -357,7 +365,7 @@ class TestRules(CheckerCase):
         self.assertIn("(rule F)", out)
         self.assertIn("still has a threshold override", out)
 
-    def test_rule_f_flags_baseline_value_left_behind(self):
+    def test_rule_f_flags_baseline_value_left_behind(self) -> None:
         """Excluded but still in the baseline: rule A passes, nothing gates."""
         self.edit_json(
             BASELINE,
@@ -376,7 +384,7 @@ class TestRules(CheckerCase):
     # pass for the wrong reason.
     DEGENERATE_KEY = "span.tx.process.p50"
 
-    def _seed_degenerate_baseline(self, value):
+    def _seed_degenerate_baseline(self, value: object) -> None:
         """Replace one gated key's baseline value with an unusable one.
 
         The threshold is deliberately left alone. The numeric guard runs before
@@ -395,7 +403,7 @@ class TestRules(CheckerCase):
             lambda d: d["metrics"].update({key: {"unit": "ms", "value": value}}),
         )
 
-    def test_degenerate_baseline_is_reported_not_crashed(self):
+    def test_degenerate_baseline_is_reported_not_crashed(self) -> None:
         """A zero, negative or non-numeric baseline must NAME the key, not raise.
 
         Rule D computes ``100 * bound / value``, so a 0.0 baseline used to exit
@@ -429,7 +437,7 @@ class TestRules(CheckerCase):
                 # percentage bound; the baseline is what is wrong.
                 self.assertNotIn("(rule D)", out)
 
-    def test_rule_e_flags_ladder_floor_signature(self):
+    def test_rule_e_flags_ladder_floor_signature(self) -> None:
         """ledger.store's quantiles were the ladder floor times the quantile."""
         store = {"p50": 0.005, "p95": 0.0095, "p99": 0.0099}
         self.edit_json(METRICS, lambda d: d["spans"]["names"].append("ledger.store"))

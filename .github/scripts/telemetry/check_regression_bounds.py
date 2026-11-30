@@ -74,6 +74,7 @@ import math
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 WORKLOAD = Path("docker/telemetry/workload")
 BASELINE = WORKLOAD / "baselines/baseline-timings.json"
@@ -87,12 +88,12 @@ UNIT_TO_MS = {"ms": 1.0, "s": 1000.0}
 REL_TOLERANCE = 1e-12
 
 
-def is_number(value):
+def is_number(value: object) -> bool:
     """True for a real JSON number. bool is an int subclass, so exclude it."""
     return not isinstance(value, bool) and isinstance(value, (int, float))
 
 
-def read_text_or_exit(path):
+def read_text_or_exit(path: Path) -> str:
     """Read a required text input, or exit 1 naming the input that failed."""
     try:
         return path.read_text()
@@ -100,7 +101,7 @@ def read_text_or_exit(path):
         sys.exit(f"{path}: required input could not be read -- {exc}")
 
 
-def read_json_or_exit(path):
+def read_json_or_exit(path: Path) -> dict[str, Any]:
     """Read and parse a required JSON object, or exit 1 naming what failed.
 
     All three JSON inputs are objects. A top-level null, list or number parses
@@ -119,12 +120,12 @@ def read_json_or_exit(path):
     return parsed
 
 
-def span_edges_ms():
+def span_edges_ms() -> list[float]:
     """Parse the spanmetrics bucket list, normalising each edge to milliseconds."""
-    match = re.search(r"buckets:\s*\[(.*?)\]", read_text_or_exit(COLLECTOR), re.S)
+    match = re.search(r"buckets:\s*\[(.*?)\]", read_text_or_exit(COLLECTOR), re.DOTALL)
     if not match:
         sys.exit(f"{COLLECTOR}: no 'buckets:' list found")
-    edges = []
+    edges: list[float] = []
     for raw in match.group(1).split(","):
         token = raw.strip()
         if not token:
@@ -136,9 +137,11 @@ def span_edges_ms():
     return edges
 
 
-def microsecond_edges():
+def microsecond_edges() -> list[float]:
     """Parse kMicrosecondBuckets out of the header that owns every ladder."""
-    match = re.search(r"kMicrosecondBuckets\{(.*?)\};", read_text_or_exit(HEADER), re.S)
+    match = re.search(
+        r"kMicrosecondBuckets\{(.*?)\};", read_text_or_exit(HEADER), re.DOTALL
+    )
     if not match:
         sys.exit(f"{HEADER}: kMicrosecondBuckets not found")
     return [
@@ -148,7 +151,7 @@ def microsecond_edges():
     ]
 
 
-def declared_keys(metrics_cfg):
+def declared_keys(metrics_cfg: dict[str, Any]) -> set[str]:
     """Rebuild the flat key set regression-metrics.json declares.
 
     Deliberately reimplemented rather than imported from ``prom_queries.py``,
@@ -159,7 +162,7 @@ def declared_keys(metrics_cfg):
     tell a real exclusion from a misspelt one. Callers that want the gated
     surface subtract it themselves.
     """
-    keys = set()
+    keys: set[str] = set()
     spans = metrics_cfg.get("spans", {})
     for name in spans.get("names", []):
         for quantile in spans.get("_quantiles", []):
@@ -172,12 +175,14 @@ def declared_keys(metrics_cfg):
     return keys
 
 
-def _quantile_label(quantile):
+def _quantile_label(quantile: float) -> str:
     """0.95 -> '95', 0.5 -> '50', matching capture_timings.py's key format."""
     return f"{quantile * 100:g}".replace(".", "")
 
 
-def brackets(value, edges):
+def brackets(
+    value: float, edges: list[float]
+) -> tuple[float, float, float | None] | tuple[None, None, None]:
     """Return ``(lo, hi, hi_next)`` for the bucket ``(lo, hi]`` holding value."""
     padded = [0.0] + list(edges)
     for i in range(1, len(padded)):
@@ -187,13 +192,18 @@ def brackets(value, edges):
     return None, None, None
 
 
-def resolve_override(key, thresholds):
+def resolve_override(key: str, thresholds: dict[str, Any]) -> object:
     """Return the override rule for a key, or None if it falls back to defaults."""
     group, quantile = key.rsplit(".", 1)
     return thresholds.get("overrides", {}).get(group, {}).get(quantile)
 
 
-def check_exclusions(metrics_cfg, thresholds, baseline_metrics, declared):
+def check_exclusions(
+    metrics_cfg: dict[str, Any],
+    thresholds: dict[str, Any],
+    baseline_metrics: dict[str, Any],
+    declared: set[str],
+) -> list[str]:
     """Apply rule F to every entry in ``excluded_keys``.
 
     An exclusion is the only edit to this config that makes the gate cover
@@ -216,7 +226,7 @@ def check_exclusions(metrics_cfg, thresholds, baseline_metrics, declared):
     Returns:
         A list of failure strings, empty when every entry is well formed.
     """
-    failures = []
+    failures: list[str] = []
     for key, reason in sorted(metrics_cfg.get("excluded_keys", {}).items()):
         if key not in declared:
             failures.append(
@@ -244,7 +254,7 @@ def check_exclusions(metrics_cfg, thresholds, baseline_metrics, declared):
     return failures
 
 
-def _unusable_baseline(key, value, unit):
+def _unusable_baseline(key: str, value: Any, unit: str) -> str | None:
     """Reject a baseline value no rule below could evaluate, or None if it is fine.
 
     Every rule downstream does arithmetic on this number, and two of them break
@@ -298,7 +308,12 @@ def _unusable_baseline(key, value, unit):
     return None
 
 
-def check_key(key, entry, thresholds, ladders):
+def check_key(
+    key: str,
+    entry: object,
+    thresholds: dict[str, Any],
+    ladders: dict[str, list[float]],
+) -> list[str]:
     """Apply rules B, C, D and E to one gated key. Returns a list of failures.
 
     The rules assume the baseline entry holds a strictly positive, finite
@@ -314,10 +329,12 @@ def check_key(key, entry, thresholds, ladders):
     """
     if not isinstance(entry, dict):
         return [
-            f"{key}: baseline entry {entry!r} is not an object carrying value and "
-            f"unit, so no bound can be derived from it. Recapture the baseline "
-            f"from a CI run rather than editing it by hand -- see "
-            f"baselines/README.md"
+            (
+                f"{key}: baseline entry {entry!r} is not an object carrying value and "
+                f"unit, so no bound can be derived from it. Recapture the baseline "
+                f"from a CI run rather than editing it by hand -- see "
+                f"baselines/README.md"
+            )
         ]
 
     value, unit = entry.get("value"), entry.get("unit", "")
@@ -329,7 +346,7 @@ def check_key(key, entry, thresholds, ladders):
     if unusable:
         return [unusable]
 
-    failures = []
+    failures: list[str] = []
     first_edge = edges[0]
     quantile = int(key.rsplit(".p", 1)[1]) / 100.0
     if abs(value - quantile * first_edge) <= 1e-9 * first_edge:
@@ -345,9 +362,11 @@ def check_key(key, entry, thresholds, ladders):
     _, _, hi_next = brackets(value, edges)
     if hi_next is None:
         return [
-            f"{key}: baseline {value!r}{unit} sits in or above the ladder's top "
-            f"bucket, so there is no hi_next to derive a bound from -- extend the "
-            f"ladder (rule C)"
+            (
+                f"{key}: baseline {value!r}{unit} sits in or above the ladder's top "
+                f"bucket, so there is no hi_next to derive a bound from -- extend the "
+                f"ladder (rule C)"
+            )
         ]
 
     rule = resolve_override(key, thresholds)
@@ -362,15 +381,19 @@ def check_key(key, entry, thresholds, ladders):
 
     if not isinstance(rule, dict):
         return [
-            f"{key}: threshold override {rule!r} is not an object carrying "
-            f"max_abs_increase_{unit} and max_pct_increase -- fix it in {THRESHOLDS}"
+            (
+                f"{key}: threshold override {rule!r} is not an object carrying "
+                f"max_abs_increase_{unit} and max_pct_increase -- fix it in {THRESHOLDS}"
+            )
         ]
 
     bound = rule.get("max_abs_increase_ms", rule.get("max_abs_increase_us"))
     if bound is not None and not is_number(bound):
         return [
-            f"{key}: max_abs_increase_{unit} is {bound!r}, not a number, so it "
-            f"cannot be compared with the derived bound -- fix it in {THRESHOLDS}"
+            (
+                f"{key}: max_abs_increase_{unit} is {bound!r}, not a number, so it "
+                f"cannot be compared with the derived bound -- fix it in {THRESHOLDS}"
+            )
         ]
     expected = hi_next - value
     if bound is None or abs(bound - expected) > REL_TOLERANCE * expected:
@@ -397,7 +420,7 @@ def check_key(key, entry, thresholds, ladders):
     return failures
 
 
-def main():
+def main() -> int:
     missing = [
         p for p in (BASELINE, THRESHOLDS, METRICS, COLLECTOR, HEADER) if not p.exists()
     ]
@@ -431,7 +454,7 @@ def main():
             f"{BASELINE}: 'metrics' is {type(gated).__name__}, not an object of "
             f"key -> {{value, unit}} -- recapture the baseline from a CI run"
         )
-    failures = []
+    failures: list[str] = []
 
     declared = declared_keys(metrics_cfg)
     failures.extend(check_exclusions(metrics_cfg, thresholds, gated, declared))

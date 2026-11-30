@@ -662,7 +662,8 @@ inline constexpr std::array all{
     badCookie,
     slotRefused,
     accepted,
-    handshakeError};
+    handshakeError,
+};
 }  // namespace peer_accept
 
 /**
@@ -714,7 +715,8 @@ inline constexpr std::array all{
     invalidLocalIp,
     localIpMismatch,
     invalidRemoteIp,
-    remoteIpMismatch};
+    remoteIpMismatch,
+};
 }  // namespace handshake_fail
 
 /**
@@ -1035,7 +1037,8 @@ inline constexpr std::array emittedPairs{
     std::pair{graceful, inbound},
     std::pair{graceful, outbound},
     std::pair{readError, inbound},
-    std::pair{readError, outbound}};
+    std::pair{readError, outbound},
+};
 }  // namespace disconnect
 
 /**
@@ -1102,7 +1105,8 @@ inline constexpr std::array emittedPairs{
     std::pair{serve_request::ledger, notFound},
     std::pair{serve_request::ledger, badType},
     std::pair{serve_request::ledger, noMap},
-    std::pair{serve_request::ledger, emptyReply}};
+    std::pair{serve_request::ledger, emptyReply},
+};
 }  // namespace serve_refused
 
 }  // namespace lval

@@ -310,14 +310,14 @@ Logs::format(
     // thread. Checks the thread-local context value directly to avoid the
     // heap allocation that GetSpan() performs on the no-span path.
     {
-        auto context = opentelemetry::context::RuntimeContext::GetCurrent();
+        auto const context = opentelemetry::context::RuntimeContext::GetCurrent();
         auto spanValue = context.GetValue(opentelemetry::trace::kSpanKey);
         if (opentelemetry::nostd::holds_alternative<
                 opentelemetry::nostd::shared_ptr<opentelemetry::trace::Span>>(spanValue))
         {
-            auto span = opentelemetry::nostd::get<
+            auto const span = opentelemetry::nostd::get<
                 opentelemetry::nostd::shared_ptr<opentelemetry::trace::Span>>(spanValue);
-            auto spanCtx = span->GetContext();
+            auto const spanCtx = span->GetContext();
             // Require the sampled flag as well as a valid context. A dropped
             // span still carries its parent's ids, so a valid context does
             // not imply the span reaches the backend. A span is dropped when

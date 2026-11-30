@@ -343,7 +343,7 @@ LedgerHistory::handleMismatch(
 
     // Records the classified mismatch reason as a labeled OTel counter so
     // fork diagnosis is a queryable time series, not just a log grep.
-    auto recordReason = [this](std::string_view reason) {
+    auto const recordReason = [this](std::string_view reason) {
         if (auto* mr = app_.getMetricsRegistry())
             mr->incrementLedgerHistoryMismatch(reason);
     };
