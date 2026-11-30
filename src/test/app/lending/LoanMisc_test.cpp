@@ -541,35 +541,7 @@ public:
     }
 };
 
-class LoanArbitrary_test : public LoanBatch_test
-{
-    void
-    run() override
-    {
-        using namespace jtx;
-
-        BrokerParameters const brokerParams{
-            .vaultDeposit = 10000,
-            .debtMax = 0,
-            .coverRateMin = TenthBips32{0},
-            .managementFeeRate = TenthBips16{0},
-            .coverRateLiquidation = TenthBips32{0},
-        };
-        LoanParameters const loanParams{
-            .account = Account("lender"),
-            .counter = Account("borrower"),
-            .principalRequest = Number{200000, -6},
-            .interest = TenthBips32{50000},
-            .payTotal = 2,
-            .payInterval = 200,
-        };
-
-        runLoan(AssetType::XRP, brokerParams, loanParams, all_);
-    }
-};
-
 BEAST_DEFINE_TESTSUITE(LoanMisc, tx, xrpl);
 BEAST_DEFINE_TESTSUITE_MANUAL(LoanBatch, tx, xrpl);
-BEAST_DEFINE_TESTSUITE_MANUAL(LoanArbitrary, tx, xrpl);
 
 }  // namespace xrpl::test

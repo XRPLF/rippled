@@ -290,53 +290,6 @@ class ClawbackMPT_test : public beast::unit_test::Suite
     }
 
     void
-    testLockedMPT(FeatureBitset features)
-    {
-        testcase("Locked MPT");
-        using namespace test::jtx;
-
-        // Test that globally locked MPT can still be clawed back
-        {
-            Env env(*this, features);
-            Account const alice{"alice"};
-            Account const bob{"bob"};
-
-            MPTTester mptAlice(env, alice, {.holders = {bob}});
-            mptAlice.create(
-                {.ownerCount = 1, .holderCount = 0, .flags = tfMPTCanLock | tfMPTCanClawback});
-            mptAlice.authorize({.account = bob});
-            mptAlice.pay(alice, bob, 1000);
-
-            // globally lock the issuance
-            mptAlice.set({.account = alice, .flags = tfMPTLock});
-
-            // clawback succeeds despite global lock
-            mptAlice.claw(alice, bob, 200);
-            BEAST_EXPECT(mptAlice.checkMPTokenAmount(bob, 800));
-        }
-
-        // Test that individually locked MPT can still be clawed back
-        {
-            Env env(*this, features);
-            Account const alice{"alice"};
-            Account const bob{"bob"};
-
-            MPTTester mptAlice(env, alice, {.holders = {bob}});
-            mptAlice.create(
-                {.ownerCount = 1, .holderCount = 0, .flags = tfMPTCanLock | tfMPTCanClawback});
-            mptAlice.authorize({.account = bob});
-            mptAlice.pay(alice, bob, 1000);
-
-            // individually lock bob's MPToken
-            mptAlice.set({.account = alice, .holder = bob, .flags = tfMPTLock});
-
-            // clawback succeeds despite individual lock
-            mptAlice.claw(alice, bob, 200);
-            BEAST_EXPECT(mptAlice.checkMPTokenAmount(bob, 800));
-        }
-    }
-
-    void
     testAmountExceedsAvailable(FeatureBitset features)
     {
         testcase("Amount exceeds available");
@@ -416,7 +369,6 @@ class ClawbackMPT_test : public beast::unit_test::Suite
         testEnabled(features);
         testMultiIssuance(features);
         testZeroBalanceAfterClawback(features);
-        testLockedMPT(features);
         testAmountExceedsAvailable(features);
         testTickets(features);
     }

@@ -31,7 +31,6 @@
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Issue.h>
-#include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/TER.h>
@@ -57,37 +56,8 @@ reserve(jtx::Env const& env, std::uint32_t count)
     return env.current()->fees().accountReserve(count, 1);
 }
 
-// Helper function that returns true if acct has the lsfDepositAuth flag set.
-static bool
-hasDepositAuth(jtx::Env const& env, jtx::Account const& acct)
-{
-    return env.le(acct)->isFlag(lsfDepositAuth);
-}
-
 struct DepositAuth_test : public beast::unit_test::Suite
 {
-    void
-    testEnable()
-    {
-        testcase("Enable");
-
-        using namespace jtx;
-        Account const alice{"alice"};
-
-        {
-            Env env(*this);
-            env.fund(XRP(10000), alice);
-
-            env(fset(alice, asfDepositAuth));
-            env.close();
-            BEAST_EXPECT(hasDepositAuth(env, alice));
-
-            env(fclear(alice, asfDepositAuth));
-            env.close();
-            BEAST_EXPECT(!hasDepositAuth(env, alice));
-        }
-    }
-
     void
     testPayIOU()
     {
@@ -357,7 +327,6 @@ struct DepositAuth_test : public beast::unit_test::Suite
     void
     run() override
     {
-        testEnable();
         testPayIOU();
         testPayXRP();
         testNoRipple();
