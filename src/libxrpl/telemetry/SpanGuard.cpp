@@ -401,11 +401,10 @@ SpanGuard::hashSpan(
     // pending id. The PendingTraceId guard scopes that id to this one startSpan.
     std::array<std::uint8_t, 16> tid{};
     std::memcpy(tid.data(), hashData, 16);
-    auto rootCtx = opentelemetry::context::Context{otel_trace::kIsRootSpanKey, true};
+    auto const rootCtx = opentelemetry::context::Context{otel_trace::kIsRootSpanKey, true};
     PendingTraceId const pending{tid};
     return SpanGuard(
-        std::make_unique<Impl>(
-            tel->startSpan(std::string(name), rootCtx, categoryToSpanKind(cat))));
+        std::make_unique<Impl>(tel->startSpan(name, rootCtx, categoryToSpanKind(cat))));
 }
 
 // Cross-node hash-derived span: a CHILD of the sender's real remote span
@@ -438,12 +437,12 @@ SpanGuard::hashSpan(
         otel_trace::TraceFlags(traceFlags),
         /* remote = */ true);
 
-    auto parentCtx = opentelemetry::context::Context{}.SetValue(
+    auto const parentCtx = opentelemetry::context::Context{}.SetValue(
         otel_trace::kSpanKey,
         opentelemetry::nostd::shared_ptr<otel_trace::Span>(
             new otel_trace::DefaultSpan(combinedCtx)));
 
-    return SpanGuard(std::make_unique<Impl>(tel->startSpan(std::string(name), parentCtx)));
+    return SpanGuard(std::make_unique<Impl>(tel->startSpan(name, parentCtx)));
 }
 
 // ===== Context capture =====================================================

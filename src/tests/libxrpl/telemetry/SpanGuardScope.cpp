@@ -603,7 +603,15 @@ TEST_F(SpanGuardScopeTest, disabled_category_gets_null_guard_from_span_factories
 
     auto const h = makeTraceIdBytes();
     constexpr std::array<std::uint8_t, opentelemetry::trace::SpanId::kSize> parentSpanId{
-        1, 2, 3, 4, 5, 6, 7, 8};
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+    };
     constexpr auto sampled = opentelemetry::trace::TraceFlags::kIsSampled;
 
     for (auto const& [off, on] : cases)
