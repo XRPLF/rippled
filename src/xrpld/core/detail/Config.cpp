@@ -814,18 +814,8 @@ Config::loadFromString(std::string const& fileContents)
                 Sections::kReduceRelay));
         }
 
-        if (sec.exists(Keys::kVpBaseSquelchEnable))
-        {
-            vpReduceRelayBaseSquelchEnable = sec.valueOr(Keys::kVpBaseSquelchEnable, false);
-        }
-        else if (sec.exists(Keys::kVpEnable))
-        {
-            vpReduceRelayBaseSquelchEnable = sec.valueOr(Keys::kVpEnable, false);
-        }
-        else
-        {
-            vpReduceRelayBaseSquelchEnable = false;
-        }
+        vpReduceRelayBaseSquelchEnable =
+            sec.valueOr(Keys::kVpBaseSquelchEnable, sec.valueOr(Keys::kVpEnable, false));
         /**
          * //////////////  !!END OF TEMPORARY CODE BLOCK!! /////////////////////
          */
@@ -1082,32 +1072,22 @@ Config::loadFromString(std::string const& fileContents)
 
             auto iniFile = parseIniFile(data, true);
 
-            auto entries = getIniFileSection(iniFile, Sections::kValidators);
+            // Appends the file's section to the matching config section.
+            // Returns whether the file has that section.
+            auto const append = [&](char const* name) {
+                auto const* const entries = getIniFileSection(iniFile, name);
+                if (entries != nullptr)
+                    section(name).append(*entries);
+                return entries != nullptr;
+            };
 
-            if (entries != nullptr)
-                section(Sections::kValidators).append(*entries);
+            bool const hasValidators = append(Sections::kValidators);
+            bool const hasValidatorKeys = append(Sections::kValidatorKeys);
+            append(Sections::kValidatorListSites);
+            bool const hasValidatorListKeys = append(Sections::kValidatorListKeys);
+            append(Sections::kValidatorListThreshold);
 
-            auto valKeyEntries = getIniFileSection(iniFile, Sections::kValidatorKeys);
-
-            if (valKeyEntries != nullptr)
-                section(Sections::kValidatorKeys).append(*valKeyEntries);
-
-            auto valSiteEntries = getIniFileSection(iniFile, Sections::kValidatorListSites);
-
-            if (valSiteEntries != nullptr)
-                section(Sections::kValidatorListSites).append(*valSiteEntries);
-
-            auto valListKeys = getIniFileSection(iniFile, Sections::kValidatorListKeys);
-
-            if (valListKeys != nullptr)
-                section(Sections::kValidatorListKeys).append(*valListKeys);
-
-            auto valListThreshold = getIniFileSection(iniFile, Sections::kValidatorListThreshold);
-
-            if (valListThreshold != nullptr)
-                section(Sections::kValidatorListThreshold).append(*valListThreshold);
-
-            if ((entries == nullptr) && (valKeyEntries == nullptr) && (valListKeys == nullptr))
+            if (!hasValidators && !hasValidatorKeys && !hasValidatorListKeys)
             {
                 Throw<std::runtime_error>(std::format(
                     "The file specified in [{}] does not contain a [{}], [{}] or [{}] section: {}",
