@@ -1,4 +1,5 @@
 #include <xrpld/app/main/Application.h>
+#include <xrpld/app/main/NodeIdentity.h>
 #include <xrpld/core/Config.h>
 #include <xrpld/core/TimeKeeper.h>
 #include <xrpld/rpc/RPCCall.h>
@@ -36,6 +37,7 @@
 #include <exception>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <string>
 #include <vector>
@@ -812,13 +814,28 @@ run(int argc, char* const* argv)
         if (vm.contains("debug"))
             setDebugLogSink(logs->makeSink("Debug", beast::Severity::Trace));
 
+        // Telemetry stamps the node public key into resources it builds during
+        // construction, so the identity is decided here, where a malformed
+        // [node_seed] can still be reported and the process can exit cleanly.
+        // setup() persists it; see getNodeIdentity().
+        std::optional<std::pair<PublicKey, SecretKey>> nodeIdentity;
+        try
+        {
+            nodeIdentity = resolveNodeIdentity(*config, vm, logs->journal("Application"));
+        }
+        catch (std::exception const& e)
+        {
+            std::cerr << "Unable to start " << systemName() << ": " << e.what() << std::endl;
+            return -1;
+        }
+
         // Building the application and setting it up both throw for a
         // config section they reject, and for a store they cannot open.
         std::unique_ptr<Application> app;
         try
         {
-            app =
-                makeApplication(std::move(config), std::move(logs), std::make_unique<TimeKeeper>());
+            app = makeApplication(
+                std::move(config), std::move(logs), std::make_unique<TimeKeeper>(), *nodeIdentity);
 
             if (!app->setup(vm))
                 return -1;
