@@ -506,7 +506,7 @@ preRegisterCounter(
             auto xrpl_inst_ = xrpl_m_->CreateInt64ObservableGauge((name), (description));         \
             xrpl_inst_->AddCallback(                                                              \
                 [](opentelemetry::metrics::ObserverResult result, void* state) {                  \
-                    auto const* fn == static_cast<std::function<int64_t()>*>(state);              \
+                    auto const* fn = static_cast<std::function<int64_t()> const*>(state);         \
                     try                                                                           \
                     {                                                                             \
                         opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<               \
@@ -531,7 +531,7 @@ preRegisterCounter(
             auto xrpl_inst_ = xrpl_m_->CreateInt64ObservableCounter((name), (description));       \
             xrpl_inst_->AddCallback(                                                              \
                 [](opentelemetry::metrics::ObserverResult result, void* state) {                  \
-                    auto const* fn == static_cast<std::function<int64_t()>*>(state);              \
+                    auto const* fn = static_cast<std::function<int64_t()> const*>(state);         \
                     try                                                                           \
                     {                                                                             \
                         opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<               \
@@ -556,7 +556,7 @@ preRegisterCounter(
             auto xrpl_inst_ = xrpl_m_->CreateInt64ObservableUpDownCounter((name), (description)); \
             xrpl_inst_->AddCallback(                                                              \
                 [](opentelemetry::metrics::ObserverResult result, void* state) {                  \
-                    auto const* fn == static_cast<std::function<int64_t()>*>(state);              \
+                    auto const* fn = static_cast<std::function<int64_t()> const*>(state);         \
                     try                                                                           \
                     {                                                                             \
                         opentelemetry::nostd::get<opentelemetry::nostd::shared_ptr<               \
