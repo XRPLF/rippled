@@ -35,6 +35,8 @@ class context;
 
 namespace xrpl {
 
+class STTx;
+
 /**
  * How much of what this node needs next its peer set can serve.
  *
@@ -358,6 +360,17 @@ public:
         UInt256 const& hash,
         std::optional<std::reference_wrapper<protocol::TMTransaction>> m,
         std::set<Peer::ID> const& toSkip) = 0;
+
+    /**
+     * Relay a transaction that the caller has already parsed, so that it is
+     * not parsed again. Otherwise the same as the overload above, with the
+     * hash taken from `tx`.
+     * @param tx the parsed form of `m`
+     * @param m transaction's protocol message to relay
+     * @param toSkip peers which have already seen this transaction
+     */
+    virtual void
+    relay(STTx const& tx, protocol::TMTransaction const& m, std::set<Peer::ID> const& toSkip) = 0;
 
     /**
      * Visit every active peer.

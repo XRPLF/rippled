@@ -760,12 +760,10 @@ private:
      * measures the in-memory tree-node cache that sits ABOVE it, so a request
      * missing here is what produces a node-store read there.
      *
-     * The full-below cache is deliberately NOT reported. It is a KeyCache, whose
-     * only lookup path is TaggedCache::touchIfExists(), and that method
-     * increments `stats_.hits`/`stats_.misses` while `getHitRate()` reads the
-     * separate `hits_`/`misses_` members. Its hit rate is therefore hard-wired
-     * to 0 regardless of behaviour, so exporting it would ship a permanently
-     * empty panel; fixing that accounting belongs in a libxrpl change of its own.
+     * The full-below cache is not reported here. It is a KeyCache, whose only
+     * lookup path is TaggedCache::touchIfExists(), and that method counts into
+     * the same `hits_`/`misses_` that `getHitRate()` reads. Exporting its hit
+     * rate is a separate change.
      *
      * @note Pulled on the OTel reader thread (~10 s tick). Takes the cache's
      * mutex for two integer reads and a divide; no hot-path cost.
