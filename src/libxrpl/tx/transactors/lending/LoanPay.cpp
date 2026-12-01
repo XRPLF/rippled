@@ -504,7 +504,8 @@ LoanPay::doApply()
         "xrpl::LoanPay::doApply",
         "valid interest paid");
     // principalPaid + interestPaid can be zero for a step that moves only the
-    // management fee, or nothing. The unchanged vault check below refuses it.
+    // management fee, or nothing. The unchanged vault check below decides
+    // whether to accept it.
     XRPL_ASSERT_PARTS(paymentParts->feePaid >= 0, "xrpl::LoanPay::doApply", "valid fee paid");
 
     if (paymentParts->principalPaid < 0 || paymentParts->interestPaid < 0 ||
@@ -629,8 +630,8 @@ LoanPay::doApply()
         // it through: AssetsDeployed (vault) and DebtTotal (broker) already
         // dropped by the exact remaining principal, and YieldUnrealized was already
         // reduced by this payment's scheduled interest, above. No cash moves for the sub-unit
-        // remainder; the Vault forgives it. A non-terminal zero-credit payment is still rejected:
-        // letting it through would change the Loan's schedule with no cash movement at all.
+        // remainder; the Vault forgives it. Any other zero-credit payment, except a fee-only
+        // instalment (below), is rejected: it would change the schedule without paying the Vault.
         if (fixedPrecision && loanSle->at(sfPaymentRemaining) == 0)
         {
             JLOG(j_.debug()) << "LoanPay: terminal payment closed the Loan with a zero cash "
@@ -647,6 +648,19 @@ LoanPay::doApply()
             {
                 return tesSUCCESS;
             }
+        }
+        else if (
+            view.rules().enabled(fixCleanup3_5_0) && totalPaidToVaultRaw == 0 &&
+            paymentParts->feePaid > 0)
+        {
+            // Fee-only instalment: the Vault is owed nothing. On FixedPrecision a fee redirected
+            // to CoverAvailable past the Open limit can floor to zero; forgive it rather than
+            // block the borrower on the broker owner's freeze or authorization.
+            JLOG(j_.debug()) << "LoanPay: fee-only instalment, no credit to the Vault";
+
+            // Owner-borrower pays itself: nothing moves; skip the transfer and its checks.
+            if (brokerPayee == accountID_)
+                return tesSUCCESS;
         }
         else
         {
