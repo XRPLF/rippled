@@ -194,8 +194,7 @@ doUnsubscribe(rpc::JsonContext& context)
             }
 
             // both_sides is deprecated.
-            if ((jv.isMember(jss::both) && jv[jss::both].asBool()) ||
-                (jv.isMember(jss::both_sides) && jv[jss::both_sides].asBool()))
+            if (jv.get(jss::both, false).asBool() || jv.get(jss::both_sides, false).asBool())
             {
                 if (!context.netOps.unsubBook(ispSub, reversed(book)))
                 {
