@@ -2,7 +2,8 @@
 """
 Tests for build_pkg.py: the version a sanitizer package gets, the sanitizer
 names it removes against those that cmake/XrplSanitizers.cmake defines, and the
-runtime options a sanitizer package ships against those that CI tests with.
+suppression files a sanitizer package ships against those that CI tests with
+and those that the build compiles in.
 
 Run directly (no test framework needed):
     ./package/test_build_pkg.py
@@ -54,43 +55,79 @@ def test_sanitizer_package_has_the_version_of_the_plain_package() -> None:
             ), (tag, variant)
 
 
-def test_sanitizer_package_ships_the_options_that_ci_tests_with() -> None:
-    # The build job passes each sanitizer its option file and its suppression
-    # file in one 'include=...:suppressions=...' value. The package has to name
-    # the same pairs, all of them, under the same variables.
-    pattern = r"(\w+)_OPTS?(?:IONS)?=\"?include=\$\{SUPP\}/([\w.-]+):suppressions=\$\{SUPP\}/([\w.-]+)"
+def test_sanitizer_package_ships_the_suppressions_that_ci_tests_with() -> None:
+    # The build job passes each sanitizer its suppression file in one
+    # 'include=...:suppressions=...' value. The package has to ship the same
+    # files, all of them, under the same variables.
+    pattern = r"(\w+)_OPTS?(?:IONS)?=\"?include=\$\{SUPP\}/[\w.-]+:suppressions=\$\{SUPP\}/([\w.-]+)"
     in_ci = {
-        (f"{sanitizer}_OPTIONS", options, suppressions)
-        for sanitizer, options, suppressions in re.findall(
-            pattern, BUILD_WORKFLOW.read_text()
-        )
+        (f"{sanitizer}_OPTIONS", suppressions)
+        for sanitizer, suppressions in re.findall(pattern, BUILD_WORKFLOW.read_text())
     }
-    shipped = {entry for entries in b.SANITIZER_OPTIONS.values() for entry in entries}
+    shipped = {
+        entry for files in b.SANITIZER_SUPPRESSIONS.values() for entry in files.items()
+    }
     assert in_ci and shipped == in_ci, (shipped, in_ci)
-    assert set(b.SANITIZER_OPTIONS) == set(REPORTED)
+    assert set(b.SANITIZER_SUPPRESSIONS) == set(REPORTED)
 
 
-def test_sanitizer_drop_in_names_the_files_that_are_staged() -> None:
+def test_sanitizer_package_ships_the_suppressions_that_the_build_names() -> None:
+    # cmake/XrplSanitizers.cmake compiles 'suppressions=<directory>/<name>.supp'
+    # into the binary for each hook, with the directory from this argument.
+    cmake = SANITIZERS_CMAKE.read_text()
+    variable = b.SANITIZER_DIR_ARG.removeprefix("-D").partition("=")[0]
+    assert f"set({variable}" in cmake
+    assert f"suppressions=${{{variable}}}/${{name}}.supp" in cmake
+    hooks = set(
+        re.findall(r"^\s*add_sanitizer_default_hook\((\w+) ", cmake, re.MULTILINE)
+    )
+    shipped = {
+        name.removesuffix(".supp")
+        for files in b.SANITIZER_SUPPRESSIONS.values()
+        for name in files.values()
+    }
+    assert hooks and shipped == hooks, (shipped, hooks)
+
+
+def test_sanitizer_files_are_staged_and_named_for_the_version_probe() -> None:
     for variant in b.SANITIZER_VARIANTS:
+        names = set(b.sanitizer_suppressions(variant).values())
         with tempfile.TemporaryDirectory() as directory:
-            dest = Path(directory)
-            b.stage_sanitizer_options(dest, variant)
-            staged = {path.name for path in (dest / "sanitizers").iterdir()}
-            drop_in = (dest / b.SANITIZER_DROP_IN).read_text()
+            b.stage_sanitizer_suppressions(Path(directory), variant)
+            staged = {path.name for path in (Path(directory) / "sanitizers").iterdir()}
+        assert staged == names, variant
 
-        assignments = re.findall(r"^Environment=(\w+)=(.+)$", drop_in, re.MULTILINE)
-        sanitizer = variant.rpartition("-")[2]
-        assert [variable for variable, _ in assignments] == [
-            variable for variable, _, _ in b.SANITIZER_OPTIONS[sanitizer]
-        ], variant
-        named = set()
-        for _, value in assignments:
-            for option in value.split(":"):
-                key, _, path = option.partition("=")
-                assert key in ("include", "suppressions"), (variant, option)
-                assert path.startswith(f"{b.SANITIZER_DIR}/"), (variant, option)
-                named.add(Path(path).name)
-        assert named == staged, variant
+        # The probe runs before the package is installed, so each variable names
+        # the file in the source tree.
+        for variable, value in b.sanitizer_environment(variant).items():
+            key, _, path = value.partition("=")
+            assert key == "suppressions", (variant, variable)
+            assert Path(path).is_file() and Path(path).name in names, (variant, path)
+
+
+def test_sanitizer_binary_must_read_the_installed_files() -> None:
+    variant = "clang-release-asan"
+    with tempfile.TemporaryDirectory() as directory:
+        binary = Path(directory) / "xrpld"
+        options = [
+            f"suppressions={b.SANITIZER_DIR}/{name}"
+            for name in b.sanitizer_suppressions(variant).values()
+        ]
+        binary.write_bytes(b"\0".join(option.encode() for option in options))
+        b.check_sanitizer_dir(binary, variant)
+
+        # A binary that was built for another directory, and one that names
+        # only one of its two files.
+        for content in (
+            "\0".join(options).replace(b.SANITIZER_DIR, "/src/sanitizers/suppressions"),
+            options[0],
+        ):
+            binary.write_bytes(content.encode())
+            try:
+                b.check_sanitizer_dir(binary, variant)
+            except AssertionError:
+                continue
+            raise AssertionError(content)
 
 
 def main() -> int:

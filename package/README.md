@@ -82,7 +82,7 @@ Release builds with one sanitizer each and asserts on. A sanitizer variant
 names the compiler, the build type and the sanitizer of its build, because a
 different compiler or build type reports different findings. There is no call
 for them on RHEL-based distributions, and `build_pkg.py` refuses a sanitizer
-variant as an RPM, because `xrpld.spec` does not install the runtime options
+variant as an RPM, because `xrpld.spec` does not install the suppression files
 described below. The ASan and UBSan packages are built wherever the plain
 packages are: in the merge queue, on a push, for a pull request labeled "Ready
 to merge" or "Merge CI", nightly, on a manual run of the Trigger workflow and
@@ -91,19 +91,31 @@ slowest CI job by far, is built only on the Trigger workflow's weekday schedule
 and on a manual run of it. The nightly run publishes it to the `develop`
 channel, so no release channel carries it.
 
-A sanitizer package ships the runtime options and the suppressions of its
-sanitizer, which are the files in
-[`sanitizers/suppressions`](../sanitizers/suppressions) that CI runs the tests
-with, under `/usr/share/xrpld/sanitizers`. It also ships the drop-in
-`/usr/lib/systemd/system/xrpld.service.d/10-sanitizer.conf`, which sets
-`ASAN_OPTIONS` and `LSAN_OPTIONS`, `UBSAN_OPTIONS` or `TSAN_OPTIONS` to those
-files, so the service runs with the options that CI tests with. A command run
-from a shell does not get them. To change an option, an operator adds a
-drop-in under `/etc/systemd/system/xrpld.service.d` with a name that sorts
-later. `SANITIZER_OPTIONS` in `build_pkg.py` lists the files per sanitizer, and
-`test_build_pkg.py` compares that list with what the build job passes. The
-install test starts the server of each sanitizer package with the environment
-of its drop-in.
+A sanitizer binary has the default options of its sanitizer compiled in, from
+the option files in [`sanitizers/suppressions`](../sanitizers/suppressions)
+that CI runs the tests with, so the service and a command from a shell run with
+them and need no environment variable. One of those options names the
+suppression file of the sanitizer, in a directory that is fixed when the build
+is configured (`-Dsanitizer_suppressions_dir`; see
+`cmake/XrplSanitizers.cmake`). A sanitizer stops the process at startup when it
+cannot read that file, so three things have to agree, and each has a check:
+
+- A packaged config passes
+  `-Dsanitizer_suppressions_dir=/usr/share/xrpld/sanitizers`, which the matrix
+  generator requires.
+- `build_pkg.py` refuses a binary that does not name that directory, and ships
+  the suppression files of the sanitizer there. `SANITIZER_SUPPRESSIONS` lists
+  them, and `test_build_pkg.py` compares that list with what the build job
+  passes and with what the build compiles in.
+- The install test runs `xrpld --version` and starts the server of each
+  sanitizer package with no sanitizer variable set. A command must print no
+  report, and the server must stop with status 0, or with 66 for TSan, whose
+  findings cannot fail a job yet.
+
+`build_pkg.py` itself runs the binary before the package is installed, so it
+names the suppression files of the source tree in the environment for that
+probe. An operator changes an option the same way: the environment variable of
+a sanitizer replaces the options that are compiled in.
 
 `docs/build/sanitizers.md` describes what the binaries report and how to read
 it. A TSan binary re-executes itself with ASLR disabled when the kernel's address
@@ -127,7 +139,7 @@ The alternative is an `xrpld-common` package owning the unit, the sysusers and
 tmpfiles snippets and the configuration, required by both flavours at an exact
 version: nothing is erased mid-swap, so no scriptlet has to detect one. It is
 not worth it for the variants there are — it moves files out of the production
-package, and a sanitizer flavour adds a drop-in of its own to the unit anyway.
+package.
 
 Adding a variant is the flavour in `VARIANTS` in `build_pkg.py`, which is the
 list `--variant` accepts, plus a config in `linux.json` with the CMake arguments
@@ -239,7 +251,10 @@ under its own name without anything else being asked for. A build with two
 sanitizers has no variant, so it gets no `package` target. A sanitizer variant
 drops the build metadata that the sanitizer adds to the version its binary
 reports, since its name already carries the sanitizer and the stable channel
-would reject the metadata. The metadata of a tag stays.
+would reject the metadata. The metadata of a tag stays. Configure a sanitizer
+build that is to be packaged with
+`-Dsanitizer_suppressions_dir=/usr/share/xrpld/sanitizers`, or `build_pkg.py`
+refuses its binary.
 
 ## Publishing packages
 

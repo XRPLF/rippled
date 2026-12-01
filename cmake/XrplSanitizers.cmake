@@ -9,10 +9,30 @@
    - SANITIZERS_LINKER_FLAGS:   Space-separated linker flags.
 
    The flags are applied to the 'common' interface library which is linked to all targets in the project.
+
+   The module also generates a source file with the default runtime options of each active sanitizer,
+   which add_sanitizer_defaults() adds to an executable. The options come from the files in
+   sanitizers/suppressions, and they name the suppression file in 'sanitizer_suppressions_dir'.
 #]===================================================================]
 
 include_guard(GLOBAL)
 include(CompilationEnv)
+
+#[=[
+Compile the default runtime options of the active sanitizers into an
+executable, so that it runs with them without an environment variable.
+Does nothing for a build without a sanitizer.
+
+    add_sanitizer_defaults(<target>)
+
+Arguments:
+    target: The executable to add the generated source file to.
+]=]
+function(add_sanitizer_defaults target)
+    if(SANITIZERS_ENABLED)
+        target_sources(${target} PRIVATE "${sanitizer_defaults_source}")
+    endif()
+endfunction()
 
 if(NOT SANITIZERS_ENABLED)
     return()
@@ -101,3 +121,87 @@ if(sanitizers_list)
     list(JOIN sanitizers_list "." sanitizers_str)
     target_compile_definitions(common INTERFACE SANITIZERS=${sanitizers_str})
 endif()
+
+# The directory that a sanitizer build reads its suppression files from at run
+# time. A build that is packaged sets it to the directory that the package
+# installs them in.
+set(sanitizer_suppressions_dir
+    "${CMAKE_SOURCE_DIR}/sanitizers/suppressions"
+    CACHE PATH
+    "Directory of the sanitizer suppression files at run time"
+)
+
+#[=[
+Append the hook that gives one sanitizer its default options to
+'sanitizer_default_hooks' in the caller's scope.
+
+    add_sanitizer_default_hook(<name> <description> [<option>...])
+
+Arguments:
+    name:        The name of the sanitizer in its hook, option file and
+                 suppression file: asan, lsan, tsan or ubsan.
+    description: The name of the sanitizer for the comment of the hook.
+    option:      Options to add after those of the option file.
+]=]
+function(add_sanitizer_default_hook name description)
+    set(options_file
+        "${CMAKE_SOURCE_DIR}/sanitizers/suppressions/runtime-${name}-options.txt"
+    )
+    set_property(
+        DIRECTORY
+        APPEND
+        PROPERTY CMAKE_CONFIGURE_DEPENDS "${options_file}"
+    )
+    file(STRINGS "${options_file}" options)
+    list(
+        APPEND options
+        ${ARGN}
+        "suppressions=${sanitizer_suppressions_dir}/${name}.supp"
+    )
+    list(JOIN options ":" options)
+    string(
+        APPEND sanitizer_default_hooks
+        "\n"
+        "/** Give ${description} its default options.\n"
+        " *\n"
+        " * @return The options, in the format of the environment variable.\n"
+        " */\n"
+        "// NOLINTNEXTLINE(bugprone-reserved-identifier, readability-identifier-naming)\n"
+        "[[gnu::used, gnu::visibility(\"default\")]] char const*\n"
+        "__${name}_default_options()\n"
+        "{\n"
+        "    return \"${options}\";\n"
+        "}\n"
+    )
+    set(sanitizer_default_hooks "${sanitizer_default_hooks}" PARENT_SCOPE)
+endfunction()
+
+# Only the active sanitizers get a hook: the clang runtimes of ASan and TSan
+# also read the hook of UBSan, and stop when its suppression file is missing.
+set(sanitizer_default_hooks "")
+if(enable_asan)
+    # GCC reports a mismatch between the allocation functions of its runtime.
+    set(asan_extra_options "")
+    if(is_gcc)
+        set(asan_extra_options "alloc_dealloc_mismatch=0")
+    endif()
+    add_sanitizer_default_hook(asan AddressSanitizer ${asan_extra_options})
+    # An ASan build runs LeakSanitizer as well.
+    add_sanitizer_default_hook(lsan LeakSanitizer)
+endif()
+if(enable_tsan)
+    add_sanitizer_default_hook(tsan ThreadSanitizer)
+endif()
+if(enable_ubsan)
+    add_sanitizer_default_hook(ubsan UndefinedBehaviorSanitizer)
+endif()
+
+set(sanitizer_defaults_source
+    "${CMAKE_BINARY_DIR}/generated/SanitizerDefaults.cpp"
+)
+configure_file(
+    "${CMAKE_CURRENT_LIST_DIR}/SanitizerDefaults.cpp.in"
+    "${sanitizer_defaults_source}"
+    @ONLY
+)
+message(STATUS "  Suppression files: ${sanitizer_suppressions_dir}")
