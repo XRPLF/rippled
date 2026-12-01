@@ -1362,14 +1362,20 @@ ValidVault::finalize(
                         bool const feeAdjustedWithdrawal = fix350Enabled && distinctDestination &&
                             !vaultAsset.native() && tx[sfAccount] != vaultAsset.getIssuer() &&
                             rate != kParityRate;
-                        auto expectedDestinationDelta = localPseudoDeltaAssets * -1;
-                        if (feeAdjustedWithdrawal)
-                        {
-                            expectedDestinationDelta =
-                                subtractTransferFee(
-                                    STAmount{vaultAsset, expectedDestinationDelta}, rate)
-                                    .value();
-                        }
+
+                        // Subtract the fee from the exact vault outflow, as VaultWithdraw does,
+                        // and only then round to the destination grid. The expected value must
+                        // sit on the same grid as the rounded destination delta; rounding before
+                        // taking off the fee leaves it off the grid, so the two can differ by
+                        // more than one unit.
+                        auto const expectedDestinationDelta = feeAdjustedWithdrawal
+                            ? roundToAsset(
+                                  vaultAsset,
+                                  subtractTransferFee(
+                                      STAmount{vaultAsset, -vaultDeltaAssets.delta}, rate)
+                                      .value(),
+                                  localMinScale)
+                            : -localPseudoDeltaAssets;
                         // For IOU assets near a precision boundary the destination's STAmount
                         // exponent can shift, making part of the sent value unrepresentable at
                         // the receiver's new scale — that portion is irreversibly absorbed by the

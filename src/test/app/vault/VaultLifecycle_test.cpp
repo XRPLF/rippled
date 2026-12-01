@@ -2193,6 +2193,59 @@ private:
             },
             feeArgs);
 
+        auto const testCoarserTrustLineWithdrawal = [&](FeatureBitset const& features) {
+            testCase(
+                [this, features](
+                    Env& env,
+                    Account const& owner,
+                    Account const& issuer,
+                    Account const& charlie,
+                    auto,
+                    Vault& vault,
+                    PrettyAsset const& asset,
+                    auto&&...) {
+                    bool const feeCharged = features[fixCleanup3_5_0];
+                    testcase(
+                        feeCharged
+                            ? "IOU transfer fee on third-party withdrawal to coarser trust line"
+                            : "IOU transfer fee waived on withdrawal to coarser trust line "
+                              "pre-fixCleanup3_5_0");
+
+                    // Charlie's balance uses all 16 mantissa digits, so the inflow lands on a
+                    // coarser grid than the vault's and the destination delta is quantized.
+                    auto const issue = asset.raw().get<Issue>();
+                    env.trust(asset(100'000'000'000'000'000), charlie);
+                    env(pay(issuer, charlie, asset(9'999'999'999'999'995)));
+                    env.close();
+                    auto const funded = createFundedVault(env, vault, owner, owner, asset(100));
+
+                    auto tx = vault.withdraw(
+                        {.depositor = owner, .id = funded.keylet.key, .amount = asset(51)});
+                    tx[sfDestination] = charlie.human();
+                    env(tx);
+                    env.close();
+
+                    // The vault gives up 63.75 gross to deliver 51 net. Before the amendment
+                    // the fee is waived, so it gives up only the 51.
+                    auto const expectedVaultBalance =
+                        feeCharged ? asset(Number{3625, -2}) : asset(49);
+                    auto const expectedShares =
+                        feeCharged ? funded.shares(36'250'000) : funded.shares(49'000'000);
+
+                    // Charlie receives 51 either way. 9999999999999995 + 51 = 10000000000000046
+                    // does not fit in 16 digits and is stored as 1000000000000005e1, so the
+                    // trust line moves by 55 rather than 51.
+                    BEAST_EXPECT(env.balance(charlie, issue) == asset(10'000'000'000'000'050));
+                    BEAST_EXPECT(env.balance(funded.account, issue) == expectedVaultBalance);
+                    BEAST_EXPECT(
+                        env.balance(owner, funded.shares.raw().get<MPTIssue>()) == expectedShares);
+                    BEAST_EXPECT(env.balance(owner, issue) == asset(100));
+                },
+                CaseArgs{.transferRate = 1.25, .features = features});
+        };
+        testCoarserTrustLineWithdrawal(testableAmendments() - fixCleanup3_5_0);
+        testCoarserTrustLineWithdrawal(testableAmendments());
+
         testCase(
             [this](
                 Env& env,

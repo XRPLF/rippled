@@ -5,6 +5,7 @@
 #include <test/jtx/amount.h>
 #include <test/jtx/fee.h>
 #include <test/jtx/pay.h>
+#include <test/jtx/rate.h>
 #include <test/jtx/sig.h>
 #include <test/jtx/trust.h>
 #include <test/jtx/vault.h>
@@ -20,6 +21,8 @@
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/DirectoryHelpers.h>
+#include <xrpl/ledger/helpers/TokenHelpers.h>
+#include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
@@ -4007,6 +4010,100 @@ class InvariantsVault_test : public InvariantsBase
             TxAccount::A1);
     }
 
+    // A third-party withdrawal of an IOU with a transfer fee must deliver the
+    // net amount. The sub-ULP exemption is switched off on that path, so the
+    // comparison of the expected and the actual destination delta is the only
+    // check that catches a wrong payout. Hand the destination the gross amount
+    // on a trust line coarser than the vault's and expect a rejection.
+    void
+    testVaultWithdrawRejectsGrossWithTransferFee()
+    {
+        testcase(
+            "vault withdrawal with transfer fee: gross payout to a coarser trust line is "
+            "rejected");
+        using namespace test::jtx;
+
+        Account const issuer{"issuer"};
+        Account const charlie{"charlie"};
+        PrettyAsset const asset = issuer["IOU"];
+        Keylet vaultKeylet = keylet::vault(uint256{});
+
+        auto const preclose = [&](Account const& owner, Account const&, Env& env) -> bool {
+            env.fund(XRP(1000), issuer, charlie);
+            env.close();
+
+            // Charlie's balance uses all 16 mantissa digits, so any inflow moves the
+            // trust line to a grid of 10 while the vault stays on a much finer one.
+            env.trust(asset(1'000), owner);
+            env.trust(asset(100'000'000'000'000'000), charlie);
+            env(pay(issuer, owner, asset(1'000)));
+            env(pay(issuer, charlie, asset(9'999'999'999'999'995)));
+            env.close();
+
+            // The issuer charges a 25% transfer fee, so 500 gross delivers 400 net.
+            env(rate(issuer, 1.25));
+            env.close();
+
+            Vault const vault{env};
+            auto [tx, keylet] = vault.create({.owner = owner, .asset = asset});
+            env(tx);
+            env(vault.deposit({.depositor = owner, .id = keylet.key, .amount = asset(1'000)}));
+            vaultKeylet = keylet;
+            return true;
+        };
+
+        doInvariantCheck(
+            {"withdrawal must change vault and destination balance by equal amount"},
+            [&](Account const& owner, Account const&, ApplyContext& ac) -> bool {
+                auto const sleVault = ac.view().peek(vaultKeylet);
+                if (!sleVault)
+                {
+                    return false;
+                }
+                AccountID const pseudoId = sleVault->at(sfAccount);
+
+                // The vault gives up 500 and the owner burns the matching shares
+                // (1:1 initial price at the default IOU share scale of 6).
+                STAmount const gross = asset(500);
+                STAmount const shares{MPTIssue{sleVault->at(sfShareMPTID)}, Number{500'000'000}};
+                if (!isTesSuccess(adjustVaultCash(sleVault, -gross, ac.journal)))
+                {
+                    return false;
+                }
+                ac.view().update(sleVault);
+                if (!isTesSuccess(accountSend(
+                        ac.view(),
+                        owner.id(),
+                        pseudoId,
+                        shares,
+                        ac.journal,
+                        {},
+                        WaiveTransferFee::Yes)))
+                {
+                    return false;
+                }
+
+                // Waiving the fee hands charlie the whole 500 instead of the 400 net.
+                // That is 10 units of charlie's grid away from the expected value,
+                // well outside the one-unit tolerance.
+                return isTesSuccess(accountSend(
+                    ac.view(),
+                    pseudoId,
+                    charlie.id(),
+                    gross,
+                    ac.journal,
+                    {},
+                    WaiveTransferFee::Yes));
+            },
+            XRPAmount{},
+            STTx{
+                ttVAULT_WITHDRAW,
+                [&](STObject& tx) { tx.setAccountID(sfDestination, charlie.id()); }},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            preclose,
+            TxAccount::A1);
+    }
+
     void
     run() override
     {
@@ -4017,6 +4114,7 @@ class InvariantsVault_test : public InvariantsBase
         testVaultAssetsDeployedInvariants();
         testVaultYieldUnrealizedInvariants();
         testVaultAvailableOffByOneSubUnit();
+        testVaultWithdrawRejectsGrossWithTransferFee();
     }
 };
 
