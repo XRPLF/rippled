@@ -8,11 +8,13 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/View.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
+#include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>  // IWYU pragma: keep
+#include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
@@ -506,8 +508,26 @@ checkDebitNotDust(
     return tesSUCCESS;
 }
 
+namespace {
+
+// The grid a fixCleanup3_5_0 conversion rounds its result to. FixedPrecision rounds straight to
+// the Vault's base scale; Legacy and CashBasis round to what the asset can represent.
+std::optional<int>
+conversionGrid(SLE::ConstRef vault)
+{
+    if (getVaultVersion(vault) == VaultVersion::FixedPrecision)
+        return getVaultBaseScale(vault);
+    return std::nullopt;
+}
+
+}  // namespace
+
 [[nodiscard]] std::optional<STAmount>
-assetsToSharesDeposit(SLE::ConstRef vault, SLE::ConstRef issuance, STAmount const& assets)
+assetsToSharesDeposit(
+    SLE::ConstRef vault,
+    SLE::ConstRef issuance,
+    STAmount const& assets,
+    Rules const& rules)
 {
     XRPL_ASSERT(!assets.negative(), "xrpl::assetsToSharesDeposit : non-negative assets");
     XRPL_ASSERT(
@@ -526,12 +546,22 @@ assetsToSharesDeposit(SLE::ConstRef vault, SLE::ConstRef issuance, STAmount cons
     }
 
     Number const shareTotal = issuance->at(sfOutstandingAmount);
+    // Exact, rounded once: shares to the depositor round down.
+    if (rules.enabled(fixCleanup3_5_0))
+    {
+        return mulDivRound(
+            shareTotal, assets, assetTotal, shares.asset(), Number::RoundingMode::Downward);
+    }
     shares = ((shareTotal * assets) / assetTotal).truncate();
     return shares;
 }
 
 [[nodiscard]] std::optional<STAmount>
-sharesToAssetsDeposit(SLE::ConstRef vault, SLE::ConstRef issuance, STAmount const& shares)
+sharesToAssetsDeposit(
+    SLE::ConstRef vault,
+    SLE::ConstRef issuance,
+    STAmount const& shares,
+    Rules const& rules)
 {
     XRPL_ASSERT(!shares.negative(), "xrpl::sharesToAssetsDeposit : non-negative shares");
     XRPL_ASSERT(
@@ -549,6 +579,17 @@ sharesToAssetsDeposit(SLE::ConstRef vault, SLE::ConstRef issuance, STAmount cons
     }
 
     Number const shareTotal = issuance->at(sfOutstandingAmount);
+    // Exact, rounded once: assets taken for shares round up.
+    if (rules.enabled(fixCleanup3_5_0))
+    {
+        return mulDivRound(
+            assetTotal,
+            shares,
+            shareTotal,
+            assets.asset(),
+            Number::RoundingMode::Upward,
+            conversionGrid(vault));
+    }
     assets = (assetTotal * shares) / shareTotal;
     return assets;
 }
@@ -675,6 +716,7 @@ assetsToSharesWithdraw(
     SLE::ConstRef vault,
     SLE::ConstRef issuance,
     STAmount const& assets,
+    Rules const& rules,
     TruncateShares truncate,
     WaiveUnrealizedLoss waive)
 {
@@ -690,6 +732,12 @@ assetsToSharesWithdraw(
     if (assetTotal == 0)
         return shares;
     Number const shareTotal = issuance->at(sfOutstandingAmount);
+    // Exact, rounded once and always down, so truncate is ignored.
+    if (rules.enabled(fixCleanup3_5_0))
+    {
+        return mulDivRound(
+            shareTotal, assets, assetTotal, shares.asset(), Number::RoundingMode::Downward);
+    }
     Number result = (shareTotal * assets) / assetTotal;
     if (truncate == TruncateShares::Yes)
         result = result.truncate();
@@ -702,6 +750,7 @@ sharesToAssetsWithdraw(
     SLE::ConstRef vault,
     SLE::ConstRef issuance,
     STAmount const& shares,
+    Rules const& rules,
     WaiveUnrealizedLoss waive)
 {
     XRPL_ASSERT(!shares.negative(), "xrpl::sharesToAssetsWithdraw : non-negative shares");
@@ -716,6 +765,17 @@ sharesToAssetsWithdraw(
     if (assetTotal == 0)
         return assets;
     Number const shareTotal = issuance->at(sfOutstandingAmount);
+    // Exact, rounded once: assets paid out round down.
+    if (rules.enabled(fixCleanup3_5_0))
+    {
+        return mulDivRound(
+            assetTotal,
+            shares,
+            shareTotal,
+            assets.asset(),
+            Number::RoundingMode::Downward,
+            conversionGrid(vault));
+    }
     assets = (assetTotal * shares) / shareTotal;
     return assets;
 }
@@ -738,6 +798,37 @@ isSoleShareholder(ReadView const& view, AccountID const& account, SLE::ConstRef 
         return false;  // LCOV_EXCL_LINE
 
     return sleToken->getFieldU64(sfMPTAmount) == outstanding;
+}
+
+[[nodiscard]] bool
+isDustExit(
+    ReadView const& view,
+    SLE::ConstRef vault,
+    SLE::ConstRef issuance,
+    AccountID const& holder,
+    STAmount const& shares,
+    beast::Journal j)
+{
+    if (!view.rules().enabled(fixCleanup3_5_0))
+        return false;
+
+    // Burning every outstanding share is a final withdrawal, not a dust exit.
+    if (shares == STAmount{shares.asset(), issuance->at(sfOutstandingAmount)})
+        return false;
+
+    // Nothing backs the shares: that zero payout is fixCleanup3_4_0's, not a dust exit.
+    if (assetsTotalForWithdrawal(vault, WaiveUnrealizedLoss::Yes) == beast::kZero)
+        return false;
+
+    MPTIssue const share{vault->at(sfShareMPTID)};
+    if (shares !=
+        accountHolds(
+            view, holder, share, FreezeHandling::IgnoreFreeze, AuthHandling::IgnoreAuth, j))
+        return false;
+
+    auto const assets =
+        sharesToAssetsWithdraw(vault, issuance, shares, view.rules(), WaiveUnrealizedLoss::Yes);
+    return assets && *assets == beast::kZero;
 }
 
 [[nodiscard]] VaultVersion
@@ -765,11 +856,11 @@ getVaultVersion(SLE::ConstRef vault)
 [[nodiscard]] VaultVersion
 getVaultDefaultVersion(Rules const& rules)
 {
-    // FixedPrecision requires featureLendingProtocolV1_1 (closed-ended Vaults and
-    // cash-basis accounting) and fixCleanup3_4_0, so a FixedPrecision Vault always
-    // sees both enabled. fixCleanup3_2_0 is already enabled on the network.
+    // FixedPrecision requires featureLendingProtocolV1_1 (closed-ended Vaults and cash-basis
+    // accounting), featureLendingProtocolV1_2, fixCleanup3_4_0 and fixCleanup3_5_0 (exact share
+    // conversions). fixCleanup3_2_0 is already enabled on the network.
     if (rules.enabled(featureLendingProtocolV1_1) && rules.enabled(featureLendingProtocolV1_2) &&
-        rules.enabled(fixCleanup3_4_0))
+        rules.enabled(fixCleanup3_4_0) && rules.enabled(fixCleanup3_5_0))
         return VaultVersion::FixedPrecision;
     if (rules.enabled(featureLendingProtocolV1_1))
         return VaultVersion::CashBasis;

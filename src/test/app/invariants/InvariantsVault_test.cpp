@@ -2695,6 +2695,50 @@ class InvariantsVault_test : public InvariantsBase
             precloseMpt,
             TxAccount::A2);
 
+        // fixCleanup3_5_0 dust exit: a holder may burn its whole share balance with no change to
+        // the vault only when that balance is worth less than one unit. A2's 10 shares of 30 are
+        // worth 10 units, so the burn must still fail.
+        testcase << "Vault dust exit";
+        doInvariantCheck(
+            {"withdrawal must change vault balance"},
+            [&](Account const& a1, Account const& a2, ApplyContext& ac) {
+                auto const keylet =
+                    keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq() - 2));
+                return kAdjust(ac.view(), keylet, kArgs(a2.id(), -10, [](Adjustments& sample) {
+                                   sample.assetsTotal.reset();
+                                   sample.assetsAvailable.reset();
+                                   sample.vaultAssets.reset();
+                                   sample.accountAssets.reset();
+                               }));
+            },
+            XRPAmount{},
+            STTx{ttVAULT_WITHDRAW, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            precloseMpt,
+            TxAccount::A2);
+
+        doInvariantCheck(
+            {"clawback must change vault balance"},
+            [&](Account const& a1, Account const& a2, ApplyContext& ac) {
+                auto const keylet =
+                    keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq() - 2));
+                return kAdjust(ac.view(), keylet, kArgs(a2.id(), -10, [](Adjustments& sample) {
+                                   sample.assetsTotal.reset();
+                                   sample.assetsAvailable.reset();
+                                   sample.vaultAssets.reset();
+                                   sample.accountAssets.reset();
+                               }));
+            },
+            XRPAmount{},
+            STTx{
+                ttVAULT_CLAWBACK,
+                [&](STObject& tx) {
+                    tx[sfAccount] = a3.id();
+                    tx[sfHolder] = Account{"A2"}.id();
+                }},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            precloseMpt);
+
         testcase << "Vault clawback";
         doInvariantCheck(
             {"clawback must change vault balance"},
@@ -3295,6 +3339,124 @@ class InvariantsVault_test : public InvariantsBase
         }
     }
 
+    // A withdrawal that burns shares without moving assets, from a fully impaired vault
+    // (AssetsTotal == LossUnrealized). fixCleanup3_4_0 accepts it, as nothing is left to back the
+    // shares. Under fixCleanup3_5_0 only an empty vault (AssetsTotal zero) qualifies: the impaired
+    // loan still backs the shares.
+    void
+    testVaultFullyImpairedZeroDeltaWithdrawal()
+    {
+        using namespace test::jtx;
+
+        // LendingProtocolV1_1 allows a broker only on a closed-ended vault, which refuses a
+        // withdrawal during the Investment phase. Leave it off to use an open-ended vault.
+        FeatureBitset const features = testableAmendments() - featureLendingProtocolV1_1;
+        for (bool const withFix : {false, true})
+        {
+            testcase << "Vault fully impaired zero-delta withdrawal"
+                     << (withFix ? ", with" : ", without") << " fixCleanup3_5_0";
+
+            Keylet vaultKeylet = keylet::vault(UInt256{});
+            Account const borrower{"borrower"};
+
+            // A2 deposits 100 XRP, all of it lent to the borrower in one zero-interest loan,
+            // which is then impaired.
+            auto const preclose = [&](Account const& a1, Account const& a2, Env& env) -> bool {
+                env.fund(XRP(1'000), borrower);
+                env.close();
+
+                Vault const vault{env};
+                auto [tx, keylet] = vault.create({.owner = a1, .asset = xrpIssue()});
+                env(tx);
+                vaultKeylet = keylet;
+                env(vault.deposit({.depositor = a2, .id = keylet.key, .amount = XRP(100)}));
+                env.close();
+
+                auto const brokerKeylet =
+                    keylet::loanBroker(a1.id(), SeqProxy::rawSequence(env.seq(a1)));
+                env(loan_broker::set(a1, keylet.key));
+                env.close();
+                auto const brokerSle = env.le(brokerKeylet);
+                if (!BEAST_EXPECT(brokerSle))
+                    return false;
+                auto const loanKeylet = keylet::loan(
+                    brokerKeylet.key, SeqProxy::rawSequence(brokerSle->at(sfLoanSequence)));
+                env(loan::set(borrower, brokerKeylet.key, XRP(100).value()),
+                    loan::kInterestRate(TenthBips32{0}),
+                    loan::kGracePeriod(60),
+                    loan::kPaymentInterval(120),
+                    loan::kPaymentTotal(1),
+                    Sig(sfCounterpartySignature, a1),
+                    Fee(env.current()->fees().base * 2));
+                env.close();
+
+                // Impair requires the payment to be late.
+                auto const loanSle = env.le(loanKeylet);
+                if (!BEAST_EXPECT(loanSle))
+                    return false;
+                std::uint32_t const dueDate = loanSle->at(sfNextPaymentDueDate);
+                env.close(
+                    NetClock::time_point{NetClock::duration{dueDate}} + std::chrono::seconds{1});
+                env(loan::manage(a1, loanKeylet.key, tfLoanImpair));
+
+                if (withFix)
+                    env.enableFeature(fixCleanup3_5_0);
+
+                auto const sleVault = env.le(vaultKeylet);
+                if (!BEAST_EXPECT(sleVault))
+                    return false;
+                Number const assetsTotal = sleVault->at(sfAssetsTotal);
+                return BEAST_EXPECT(assetsTotal != beast::kZero) &&
+                    BEAST_EXPECT(assetsTotal == Number(sleVault->at(sfLossUnrealized)));
+            };
+
+            // Burn 100 of A2's shares and move no assets. The vault is touched, unchanged, as
+            // VaultWithdraw does.
+            auto const burnShares = [&](Account const&, Account const& a2, ApplyContext& ac) {
+                auto const sleVault = ac.view().peek(vaultKeylet);
+                if (!sleVault)
+                    return false;
+                ac.view().update(sleVault);
+                auto const shareID = sleVault->at(sfShareMPTID);
+                auto const sleIssuance = ac.view().peek(keylet::mptokenIssuance(shareID));
+                auto const sleShares = ac.view().peek(keylet::mptoken(shareID, a2.id()));
+                if (!sleIssuance || !sleShares)
+                    return false;
+                (*sleIssuance)[sfOutstandingAmount] = (*sleIssuance)[sfOutstandingAmount] - 100;
+                (*sleShares)[sfMPTAmount] = (*sleShares)[sfMPTAmount] - 100;
+                ac.view().update(sleIssuance);
+                ac.view().update(sleShares);
+                return true;
+            };
+
+            STTx const tx{ttVAULT_WITHDRAW, [](STObject&) {}};
+            if (withFix)
+            {
+                doInvariantCheck(
+                    makeEnv(features - fixCleanup3_5_0),
+                    {"withdrawal must change vault balance"},
+                    burnShares,
+                    XRPAmount{},
+                    tx,
+                    {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+                    preclose,
+                    TxAccount::A2);
+            }
+            else
+            {
+                doInvariantCheck(
+                    makeEnv(features - fixCleanup3_5_0),
+                    {},
+                    burnShares,
+                    XRPAmount{},
+                    tx,
+                    {tesSUCCESS, tesSUCCESS},
+                    preclose,
+                    TxAccount::A2);
+            }
+        }
+    }
+
     void
     testVaultComputeCoarsestScale()
     {
@@ -3850,6 +4012,7 @@ class InvariantsVault_test : public InvariantsBase
     {
         testVault();
         testVaultLossExceedsGap();
+        testVaultFullyImpairedZeroDeltaWithdrawal();
         testVaultComputeCoarsestScale();
         testVaultAssetsDeployedInvariants();
         testVaultYieldUnrealizedInvariants();

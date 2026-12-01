@@ -37,6 +37,7 @@
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/UintTypes.h>
+#include <xrpl/protocol/Units.h>
 
 #include <chrono>
 #include <cstdint>
@@ -55,6 +56,21 @@ class VaultBugs_test : public VaultTestBase
     // (9e(15-Scale)) makes that value unreachable at any Scale, so these
     // scenarios cannot be reproduced under V1.2 by construction.
     FeatureBitset const cashBasisAll_{all_ - featureLendingProtocolV1_2};
+    // cashBasisAll_ without fixCleanup3_4_0 and fixCleanup3_5_0.
+    FeatureBitset const pre340_{cashBasisAll_ - fixCleanup3_4_0 - fixCleanup3_5_0};
+    // cashBasisAll_ without fixCleanup3_5_0: the old share conversions with fixCleanup3_4_0's
+    // guards, as on a network that has enabled fixCleanup3_4_0 but not fixCleanup3_5_0.
+    FeatureBitset const post340Pre350_{cashBasisAll_ - fixCleanup3_5_0};
+
+    // The fixCleanup3_4_0 and fixCleanup3_5_0 leg a test runs on, for its testcase name.
+    static std::string
+    amendmentSuffix(FeatureBitset const& features)
+    {
+        if (!features[fixCleanup3_4_0])
+            return " (pre-fixCleanup3_4_0)";
+        return features[fixCleanup3_5_0] ? " (post-fixCleanup3_4_0)"
+                                         : " (post-fixCleanup3_4_0, pre-fixCleanup3_5_0)";
+    }
 
 private:
     // Bug: the equality check (vault outflow == destination inflow) was
@@ -442,13 +458,19 @@ private:
             // Also remove fixCleanup3_4_0 so the VaultDeposit clamp
             // introduced by that amendment does not short-circuit this
             // pre-fixCleanup3_2_0 scenario with tecPRECISION_LOSS.
-            runScenario(cashBasisAll_ - fixCleanup3_2_0 - fixCleanup3_4_0, tecINVARIANT_FAILED);
+            runScenario(pre340_ - fixCleanup3_2_0, tecINVARIANT_FAILED);
         }
         {
             testcase(
                 "bug: VaultDeposit below Vault precision canonicalized to zero "
                 "(post-fixCleanup3_2_0)");
             runScenario(cashBasisAll_, tecPRECISION_LOSS);
+        }
+        {
+            testcase(
+                "bug: VaultDeposit below Vault precision canonicalized to zero "
+                "(post-fixCleanup3_2_0, pre-fixCleanup3_5_0)");
+            runScenario(post340Pre350_, tecPRECISION_LOSS);
         }
     }
 
@@ -587,24 +609,34 @@ private:
         // added by LP V1.1 is unrelated to the truncation bug asserted
         // here.
         auto const legacy = cashBasisAll_ - featureLendingProtocolV1_1;
+        auto const legacyPre340 = pre340_ - featureLendingProtocolV1_1;
+        auto const legacyPre350 = post340Pre350_ - featureLendingProtocolV1_1;
         {
             testcase(
                 "bug: VaultDeposit share truncation lets depositor debit "
-                "round away to zero (pre-fixCleanup3_4_0)");
-            runScenario(legacy - fixCleanup3_4_0, Line::Holding, tecINVARIANT_FAILED);
+                "round away to zero" +
+                amendmentSuffix(legacyPre340));
+            runScenario(legacyPre340, Line::Holding, tecINVARIANT_FAILED);
         }
         {
             testcase(
                 "bug: VaultDeposit share truncation lets depositor debit "
                 "round away to zero (pre-fixCleanup3_2_0 and pre-fixCleanup3_4_0)");
-            runScenario(
-                legacy - fixCleanup3_2_0 - fixCleanup3_4_0, Line::Holding, tecINVARIANT_FAILED);
+            runScenario(legacyPre340 - fixCleanup3_2_0, Line::Holding, tecINVARIANT_FAILED);
         }
         {
             testcase(
                 "bug: VaultDeposit share truncation rejected with "
-                "tecPRECISION_LOSS (post-fixCleanup3_4_0)");
+                "tecPRECISION_LOSS" +
+                amendmentSuffix(legacy));
             runScenario(legacy, Line::Holding, tecPRECISION_LOSS);
+        }
+        {
+            testcase(
+                "bug: VaultDeposit share truncation rejected with "
+                "tecPRECISION_LOSS" +
+                amendmentSuffix(legacyPre350));
+            runScenario(legacyPre350, Line::Holding, tecPRECISION_LOSS);
         }
         {
             testcase(
@@ -615,14 +647,23 @@ private:
         {
             testcase(
                 "bug: VaultDeposit share truncation against a debt balance "
-                "round away to zero (pre-fixCleanup3_4_0)");
-            runScenario(legacy - fixCleanup3_4_0, Line::InDebt, tecINVARIANT_FAILED);
+                "round away to zero" +
+                amendmentSuffix(legacyPre340));
+            runScenario(legacyPre340, Line::InDebt, tecINVARIANT_FAILED);
         }
         {
             testcase(
                 "bug: VaultDeposit share truncation against a debt balance rejected with "
-                "tecPRECISION_LOSS (post-fixCleanup3_4_0)");
+                "tecPRECISION_LOSS" +
+                amendmentSuffix(legacy));
             runScenario(legacy, Line::InDebt, tecPRECISION_LOSS);
+        }
+        {
+            testcase(
+                "bug: VaultDeposit share truncation against a debt balance rejected with "
+                "tecPRECISION_LOSS" +
+                amendmentSuffix(legacyPre350));
+            runScenario(legacyPre350, Line::InDebt, tecPRECISION_LOSS);
         }
     }
 
@@ -791,10 +832,14 @@ private:
                 env.close();
             };
 
-            testcase("bug: VaultClawback dust debit fires invariant (pre-fixCleanup3_4_0)");
-            runScenario(cashBasisAll_ - fixCleanup3_4_0, tecINVARIANT_FAILED);
-            testcase("bug: VaultClawback dust debit rejected cleanly (post-fixCleanup3_4_0)");
-            runScenario(cashBasisAll_, tecPRECISION_LOSS);
+            testcase("bug: VaultClawback dust debit fires invariant" + amendmentSuffix(pre340_));
+            runScenario(pre340_, tecINVARIANT_FAILED);
+            for (auto const& features : {cashBasisAll_, post340Pre350_})
+            {
+                testcase(
+                    "bug: VaultClawback dust debit rejected cleanly" + amendmentSuffix(features));
+                runScenario(features, tecPRECISION_LOSS);
+            }
         }
 
         {
@@ -815,10 +860,14 @@ private:
                 env.close();
             };
 
-            testcase("bug: VaultWithdraw dust debit fires invariant (pre-fixCleanup3_4_0)");
-            runScenario(cashBasisAll_ - fixCleanup3_4_0, tecINVARIANT_FAILED);
-            testcase("bug: VaultWithdraw dust debit rejected cleanly (post-fixCleanup3_4_0)");
-            runScenario(cashBasisAll_, tecPRECISION_LOSS);
+            testcase("bug: VaultWithdraw dust debit fires invariant" + amendmentSuffix(pre340_));
+            runScenario(pre340_, tecINVARIANT_FAILED);
+            for (auto const& features : {cashBasisAll_, post340Pre350_})
+            {
+                testcase(
+                    "bug: VaultWithdraw dust debit rejected cleanly" + amendmentSuffix(features));
+                runScenario(features, tecPRECISION_LOSS);
+            }
         }
     }
 
@@ -884,12 +933,15 @@ private:
         testcase(
             "bug: VaultDeposit overcredits across an IOU scale boundary "
             "(pre-fixCleanup3_4_0)");
-        runScenario(cashBasisAll_ - fixCleanup3_2_0 - fixCleanup3_4_0, true);
+        runScenario(pre340_ - fixCleanup3_2_0, true);
 
-        testcase(
-            "bug: VaultDeposit no longer overcredits across an IOU scale boundary "
-            "(post-fixCleanup3_4_0)");
-        runScenario(cashBasisAll_, false);
+        for (auto const& features : {cashBasisAll_, post340Pre350_})
+        {
+            testcase(
+                "bug: VaultDeposit no longer overcredits across an IOU scale boundary" +
+                amendmentSuffix(features));
+            runScenario(features, false);
+        }
     }
 
     // 1e17 IOU at scale 0. Withdraw all-but-one, then the last share:
@@ -935,13 +987,14 @@ private:
         };
 
         testcase(
-            "bug: VaultWithdraw permanently locks a large IOU vault "
-            "(pre-fixCleanup3_4_0)");
-        runScenario(cashBasisAll_ - fixCleanup3_4_0, tecINVARIANT_FAILED);
-        testcase(
-            "bug: VaultWithdraw no longer locks a large IOU vault "
-            "(post-fixCleanup3_4_0)");
-        runScenario(cashBasisAll_, tesSUCCESS);
+            "bug: VaultWithdraw permanently locks a large IOU vault" + amendmentSuffix(pre340_));
+        runScenario(pre340_, tecINVARIANT_FAILED);
+        for (auto const& features : {cashBasisAll_, post340Pre350_})
+        {
+            testcase(
+                "bug: VaultWithdraw no longer locks a large IOU vault" + amendmentSuffix(features));
+            runScenario(features, tesSUCCESS);
+        }
     }
 
     // VaultDeposit::preclaim uses accountHolds(..., SpendableHandling::
@@ -1287,17 +1340,17 @@ private:
             }
         };
 
-        {
-            testcase(
-                "bug: VaultClawback round-trip overshoot lets issuer recover "
-                "more than requested (pre-fixCleanup3_4_0)");
-            runScenario(cashBasisAll_ - fixCleanup3_4_0, false);
-        }
+        testcase(
+            "bug: VaultClawback round-trip overshoot lets issuer recover more than requested" +
+            amendmentSuffix(pre340_));
+        runScenario(pre340_, false);
+        for (auto const& features : {cashBasisAll_, post340Pre350_})
         {
             testcase(
                 "bug: VaultClawback round-trip overshoot is clamped so "
-                "assetsRecovered <= clawbackAmount (post-fixCleanup3_4_0)");
-            runScenario(cashBasisAll_, true);
+                "assetsRecovered <= clawbackAmount" +
+                amendmentSuffix(features));
+            runScenario(features, true);
         }
     }
 
@@ -1351,17 +1404,17 @@ private:
             }
         };
 
-        {
-            testcase(
-                "bug: VaultWithdraw round-trip overshoot delivers more than "
-                "requested (pre-fixCleanup3_4_0)");
-            runScenario(cashBasisAll_ - fixCleanup3_4_0, false);
-        }
+        testcase(
+            "bug: VaultWithdraw round-trip overshoot delivers more than requested" +
+            amendmentSuffix(pre340_));
+        runScenario(pre340_, false);
+        for (auto const& features : {cashBasisAll_, post340Pre350_})
         {
             testcase(
                 "bug: VaultWithdraw round-trip overshoot is clamped so "
-                "assetsWithdrawn <= requested (post-fixCleanup3_4_0)");
-            runScenario(cashBasisAll_, true);
+                "assetsWithdrawn <= requested" +
+                amendmentSuffix(features));
+            runScenario(features, true);
         }
     }
 
@@ -1504,10 +1557,7 @@ private:
         };
 
         auto const runSole = [this, &clawbackHolder](FeatureBitset features, TER expected) {
-            testcase(
-                features[fixCleanup3_4_0]
-                    ? "VaultClawback after impaired loan (post-fixCleanup3_4_0)"
-                    : "VaultClawback after impaired loan (pre-fixCleanup3_4_0)");
+            testcase("VaultClawback after impaired loan" + amendmentSuffix(features));
 
             Env env(*this, features);
             auto const maybeSetup = makeImpairedLoanVault(env, 0);
@@ -1535,6 +1585,7 @@ private:
                 vaultBefore,
                 issuanceBefore,
                 setup.usd(9'000).value(),
+                env.current()->rules(),
                 TruncateShares::Yes,
                 WaiveUnrealizedLoss::Yes);
             if (!BEAST_EXPECT(maybeSharesDestroyed))
@@ -1559,8 +1610,9 @@ private:
             BEAST_EXPECT(tokenAfter->getFieldU64(sfMPTAmount) == expectedSharesAfter);
         };
 
-        runSole(cashBasisAll_ - fixCleanup3_4_0, tecINVARIANT_FAILED);
+        runSole(pre340_, tecINVARIANT_FAILED);
         runSole(cashBasisAll_, tesSUCCESS);
+        runSole(post340Pre350_, tesSUCCESS);
 
         testcase("VaultClawback after impaired loan, non-sole holder");
         {
@@ -1623,7 +1675,7 @@ private:
                 std::string{"bug: MPT vault zero-value withdraw "} +
                 (removeAssetToken ? "without asset MPToken" : "with asset MPToken") +
                 (withdrawAllAliceShares ? ", Alice's last share" : ", Alice has leftover shares") +
-                (features[fixCleanup3_4_0] ? " (post-fixCleanup3_4_0)" : " (pre-fixCleanup3_4_0)"));
+                amendmentSuffix(features));
 
             Env env(*this, features);
 
@@ -1775,43 +1827,37 @@ private:
                 outstandingBefore - sharesToRedeem);
         };
 
+        // fixCleanup3_5_0 refuses the zero payout: the vault still holds the impaired loan.
+        for (bool const removeAssetToken : {false, true})
+        {
+            for (bool const withdrawAllAliceShares : {false, true})
+            {
+                runScenario(
+                    cashBasisAll_, removeAssetToken, withdrawAllAliceShares, tecPRECISION_LOSS);
+            }
+        }
+        for (bool const removeAssetToken : {false, true})
+        {
+            for (bool const withdrawAllAliceShares : {false, true})
+                runScenario(post340Pre350_, removeAssetToken, withdrawAllAliceShares, tesSUCCESS);
+        }
         runScenario(
-            cashBasisAll_,
-            false /* removeAssetToken */,
-            false /* withdrawAllAliceShares */,
-            tesSUCCESS);
-        runScenario(
-            cashBasisAll_,
-            false /* removeAssetToken */,
-            true /* withdrawAllAliceShares */,
-            tesSUCCESS);
-        runScenario(
-            cashBasisAll_,
-            true /* removeAssetToken */,
-            false /* withdrawAllAliceShares */,
-            tesSUCCESS);
-        runScenario(
-            cashBasisAll_,
-            true /* removeAssetToken */,
-            true /* withdrawAllAliceShares */,
-            tesSUCCESS);
-        runScenario(
-            cashBasisAll_ - fixCleanup3_4_0,
+            pre340_,
             false /* removeAssetToken */,
             false /* withdrawAllAliceShares */,
             tecINVARIANT_FAILED);
         runScenario(
-            cashBasisAll_ - fixCleanup3_4_0,
+            pre340_,
             false /* removeAssetToken */,
             true /* withdrawAllAliceShares */,
             tecINVARIANT_FAILED);
         runScenario(
-            cashBasisAll_ - fixCleanup3_4_0,
+            pre340_,
             true /* removeAssetToken */,
             false /* withdrawAllAliceShares */,
             tecINVARIANT_FAILED);
         runScenario(
-            cashBasisAll_ - fixCleanup3_4_0,
+            pre340_,
             true /* removeAssetToken */,
             true /* withdrawAllAliceShares */,
             tecINVARIANT_FAILED);
@@ -1822,16 +1868,21 @@ private:
     // scaled share balance after the vault is fully impaired. Bob's share
     // balance keeps this out of the sole-shareholder loss-waiver and
     // final-outstanding-share paths. A zero payout must not recreate Alice's
-    // unsolicited trust line.
+    // unsolicited trust line. fixCleanup3_5_0 refuses the zero payout: the
+    // vault still holds the impaired loan.
     void
-    testBugIouZeroWithdrawMissingTrustLine()
+    testBugIouZeroWithdrawMissingTrustLine(FeatureBitset features)
     {
         using namespace test::jtx;
         using namespace loan_broker;
         using namespace loan;
         using namespace std::chrono_literals;
 
-        Env env(*this, cashBasisAll_);
+        testcase(
+            std::string{"bug: IOU vault zero-value withdraw without trust line"} +
+            amendmentSuffix(features));
+        TER const expected = features[fixCleanup3_5_0] ? TER{tecPRECISION_LOSS} : TER{tesSUCCESS};
+        Env env(*this, features);
 
         Account const issuer{"issuer"};
         Account const owner{"owner"};
@@ -1926,12 +1977,14 @@ private:
         env.close(NetClock::time_point{NetClock::duration{redemptionDate}} + 1s);
 
         env(vault.withdraw({.depositor = alice, .id = vaultKeylet.key, .amount = redeemShares}),
-            Ter(tesSUCCESS));
+            Ter(expected));
         env.close();
 
         // A regression in the View guard would recreate this line even though
         // no asset value was paid.
         BEAST_EXPECT(!env.le(assetLine));
+        if (!isTesSuccess(expected))
+            return;
 
         auto const shareAfter = env.le(keylet::mptoken(shareId, alice.id()));
         if (!BEAST_EXPECT(shareAfter))
@@ -1966,7 +2019,7 @@ private:
         auto const runScenario = [this](FeatureBitset features, TER expected) {
             testcase(
                 std::string{"bug: XRP vault zero-value withdraw with sponsored fee"} +
-                (features[fixCleanup3_4_0] ? " (post-fixCleanup3_4_0)" : " (pre-fixCleanup3_4_0)"));
+                amendmentSuffix(features));
 
             Env env(*this, features);
 
@@ -2071,8 +2124,10 @@ private:
             BEAST_EXPECT(vaultAfter->at(sfAssetsAvailable) == asset(0).value());
         };
 
-        runScenario(cashBasisAll_, tesSUCCESS);
-        runScenario(cashBasisAll_ - fixCleanup3_4_0, tecINVARIANT_FAILED);
+        // fixCleanup3_5_0 refuses the zero payout: the vault still holds the impaired loan.
+        runScenario(cashBasisAll_, tecPRECISION_LOSS);
+        runScenario(post340Pre350_, tesSUCCESS);
+        runScenario(pre340_, tecINVARIANT_FAILED);
     }
 
     // addEmptyHolding() used to check isGlobalFrozen(issuer) and
@@ -2367,7 +2422,7 @@ private:
             "bug: VaultWithdraw to self fails with tecINTERNAL after issuer "
             "clears asfDefaultRipple even though the trust line exists "
             "(pre-fixCleanup3_4_0)");
-        runExistingLine(cashBasisAll_ - fixCleanup3_4_0, tecINTERNAL);
+        runExistingLine(pre340_, tecINTERNAL);
 
         testcase(
             "bug: VaultWithdraw to self succeeds after issuer clears "
@@ -2383,7 +2438,7 @@ private:
             "bug: VaultWithdraw to self fails with tecINTERNAL after issuer "
             "clears asfDefaultRipple and the trust line was deleted "
             "(pre-fixCleanup3_4_0)");
-        runDeletedLine(cashBasisAll_ - fixCleanup3_4_0, tecINTERNAL);
+        runDeletedLine(pre340_, tecINTERNAL);
 
         testcase(
             "bug: VaultWithdraw to self fails with terNO_RIPPLE after issuer "
@@ -2395,7 +2450,7 @@ private:
             "bug: LoanBrokerCoverWithdraw to self fails with tecINTERNAL after "
             "issuer clears asfDefaultRipple even though the trust line exists "
             "(pre-fixCleanup3_4_0)");
-        runCoverWithdraw(cashBasisAll_ - fixCleanup3_4_0, tecINTERNAL);
+        runCoverWithdraw(pre340_, tecINTERNAL);
 
         testcase(
             "bug: LoanBrokerCoverWithdraw to self succeeds after issuer clears "
@@ -2406,7 +2461,7 @@ private:
             "bug: LoanBrokerCoverWithdraw to self fails with tecINTERNAL after "
             "issuer clears asfDefaultRipple and the trust line was deleted "
             "(pre-fixCleanup3_4_0)");
-        runDeletedCoverWithdraw(cashBasisAll_ - fixCleanup3_4_0, tecINTERNAL);
+        runDeletedCoverWithdraw(pre340_, tecINTERNAL);
 
         testcase(
             "bug: LoanBrokerCoverWithdraw to self fails with terNO_RIPPLE after "
@@ -2418,7 +2473,7 @@ private:
             "bug: private VaultWithdraw to self fails with tecINTERNAL after "
             "issuer clears asfDefaultRipple even though the trust line exists "
             "(pre-fixCleanup3_4_0)");
-        runPrivateVault(cashBasisAll_ - fixCleanup3_4_0, tecINTERNAL);
+        runPrivateVault(pre340_, tecINTERNAL);
 
         testcase(
             "bug: private VaultWithdraw to self succeeds after issuer clears "
@@ -2515,7 +2570,7 @@ private:
             "bug: sponsored XRP withdrawal to a distinct destination misreads a "
             "touched-but-zero sender delta as a second recipient "
             "(pre-fixCleanup3_4_0)");
-        runScenario(cashBasisAll_ - fixCleanup3_4_0, tecINVARIANT_FAILED);
+        runScenario(pre340_, tecINVARIANT_FAILED);
 
         testcase(
             "bug: sponsored XRP withdrawal to a distinct destination succeeds "
@@ -2594,7 +2649,7 @@ private:
             "bug: co-signed sponsor named as withdrawal destination has its "
             "own fee debit misread as breaking the payout equality "
             "(pre-fixCleanup3_4_0)");
-        runScenario(cashBasisAll_ - fixCleanup3_4_0, tecINVARIANT_FAILED);
+        runScenario(pre340_, tecINVARIANT_FAILED);
 
         testcase(
             "bug: co-signed sponsor named as withdrawal destination succeeds "
@@ -2702,7 +2757,7 @@ private:
             "bug: pre-funded sponsor named as withdrawal destination misreads "
             "the sender's touched-but-zero delta as a second recipient "
             "(pre-fixCleanup3_4_0)");
-        runScenario(cashBasisAll_ - fixCleanup3_4_0, tecINVARIANT_FAILED, true);
+        runScenario(pre340_, tecINVARIANT_FAILED, true);
 
         testcase(
             "bug: pre-funded sponsor named as withdrawal destination receives "
@@ -2722,7 +2777,7 @@ private:
             "unsponsored XRP withdrawal to a distinct destination succeeds "
             "(pre-fixCleanup3_4_0)");
 
-        Env env{*this, cashBasisAll_ - fixCleanup3_4_0};
+        Env env{*this, pre340_};
         Account const owner{"owner"};
         Account const holder{"holder"};
         Account const destination{"destination"};
@@ -2760,6 +2815,206 @@ private:
         BEAST_EXPECT(env.balance(destination) == destinationBalanceBefore + XRP(100));
     }
 
+    // A deposit at a share price that is not a whole number of units. A defaulted 1,000 loan
+    // leaves a Legacy MPT vault with AssetsTotal 3,000 and 4,000 shares. A deposit of 5 mints
+    // floor(4,000 * 5 / 3,000) = 6 shares, worth 3,000 * 6 / 4,000 = 4.5 units. After
+    // fixCleanup3_5_0 the depositor pays that worth rounded up, 5. Before it the 19-digit result
+    // was rounded to nearest, which charged expectedCharge.
+    // LendingProtocolV1_1 is off because the test needs a Legacy open-ended vault. Under V1_1 a
+    // broker needs a closed-ended vault, which refuses deposits once a loan can exist.
+    void
+    testBugDepositUnderchargesAtFractionalSharePrice()
+    {
+        using namespace test::jtx;
+
+        auto const runScenario = [this](FeatureBitset features, std::int64_t expectedCharge) {
+            Env env(*this, features);
+            Account const issuer{"issuer"};
+            Account const owner{"owner"};
+            Account const depositor{"depositor"};
+            Account const borrower{"borrower"};
+            env.fund(XRP(100'000), issuer, owner, depositor, borrower);
+            env.close();
+
+            MPTTester mpt{env, issuer, kMptInitNoFund};
+            mpt.create({.flags = tfMPTCanTransfer});
+            PrettyAsset const asset = mpt.issuanceID();
+            mpt.authorize({.account = owner});
+            mpt.authorize({.account = depositor});
+            mpt.authorize({.account = borrower});
+            env(pay(issuer, depositor, asset(4'005)));
+            env.close();
+
+            Vault const vault{env};
+            auto const [createTx, vaultKeylet] = vault.create({.owner = owner, .asset = asset});
+            env(createTx);
+            env.close();
+            env(vault.deposit(
+                {.depositor = depositor, .id = vaultKeylet.key, .amount = asset(4'000)}));
+            env.close();
+
+            auto const brokerKeylet =
+                keylet::loanBroker(owner.id(), SeqProxy::rawSequence(env.seq(owner)));
+            env(loan_broker::set(owner, vaultKeylet.key));
+            env.close();
+            auto const brokerSle = env.le(brokerKeylet);
+            if (!BEAST_EXPECT(brokerSle))
+                return;
+            auto const loanKeylet = keylet::loan(
+                brokerKeylet.key, SeqProxy::rawSequence(brokerSle->at(sfLoanSequence)));
+            env(loan::set(borrower, brokerKeylet.key, asset(1'000).value()),
+                loan::kInterestRate(TenthBips32(0)),
+                loan::kGracePeriod(60),
+                loan::kPaymentInterval(120),
+                loan::kPaymentTotal(1),
+                Sig(sfCounterpartySignature, owner),
+                Fee(env.current()->fees().base * 2));
+            env.close();
+            env.close(std::chrono::seconds{120 + 60});
+            env(loan::manage(owner, loanKeylet.key, tfLoanDefault));
+            env.close();
+
+            auto const vaultBefore = env.le(vaultKeylet);
+            if (!BEAST_EXPECT(vaultBefore))
+                return;
+            MPTIssue const share{vaultBefore->at(sfShareMPTID)};
+            env.memoize(Account{"vault", vaultBefore->at(sfAccount)});
+            Number const totalBefore = vaultBefore->at(sfAssetsTotal);
+            BEAST_EXPECT(totalBefore == Number{3'000});
+            BEAST_EXPECT(env.balance(depositor, share).number() == Number{4'000});
+
+            env(vault.deposit({.depositor = depositor, .id = vaultKeylet.key, .amount = asset(5)}));
+            env.close();
+
+            auto const vaultAfter = env.le(vaultKeylet);
+            if (!BEAST_EXPECT(vaultAfter))
+                return;
+            Number const charged = Number{4'005 - 4'000} - env.balance(depositor, asset).number();
+            Number const credited = Number{vaultAfter->at(sfAssetsTotal)} - totalBefore;
+            Number const minted = env.balance(depositor, share).number() - Number{4'000};
+            BEAST_EXPECTS(minted == Number{6}, "minted " + to_string(minted) + " shares");
+            BEAST_EXPECTS(
+                charged == Number{expectedCharge},
+                "charged " + to_string(charged) + " for 6 shares worth 4.5");
+            BEAST_EXPECTS(
+                credited == Number{expectedCharge}, "AssetsTotal grew by " + to_string(credited));
+        };
+
+        auto const legacy = cashBasisAll_ - featureLendingProtocolV1_1;
+        testcase("bug: VaultDeposit at a fractional share price (pre-fixCleanup3_5_0)");
+        runScenario(legacy - fixCleanup3_5_0, 4);
+        testcase("VaultDeposit at a fractional share price charges the rounded-up worth");
+        runScenario(legacy, 5);
+    }
+
+    // A withdrawal or clawback below one unit at a share price under one unit. A defaulted 1,000
+    // loan leaves a Legacy MPT vault with AssetsTotal 3,000 and 4,000 shares, so a share is worth
+    // 0.75. Withdrawing or clawing back 1 unit takes floor(4,000 * 1 / 3,000) = 1 share, worth
+    // floor(0.75) = 0 after fixCleanup3_5_0. Burning that share for nothing would fail ValidVault,
+    // so both are refused with tecPRECISION_LOSS. Before the fix the worth was rounded to nearest,
+    // so 1 unit was paid out.
+    // LendingProtocolV1_1 is off because the test needs a Legacy open-ended vault.
+    void
+    testZeroPayoutBelowOneUnitSharePrice()
+    {
+        using namespace test::jtx;
+
+        enum class Debit { Withdraw, Clawback };
+        auto const runScenario = [this](FeatureBitset features, Debit debit, TER expected) {
+            Env env(*this, features);
+            Account const issuer{"issuer"};
+            Account const owner{"owner"};
+            Account const depositor{"depositor"};
+            Account const borrower{"borrower"};
+            env.fund(XRP(100'000), issuer, owner, depositor, borrower);
+            env.close();
+
+            MPTTester mpt{env, issuer, kMptInitNoFund};
+            mpt.create({.flags = tfMPTCanTransfer | tfMPTCanClawback});
+            PrettyAsset const asset = mpt.issuanceID();
+            mpt.authorize({.account = owner});
+            mpt.authorize({.account = depositor});
+            mpt.authorize({.account = borrower});
+            env(pay(issuer, depositor, asset(4'000)));
+            env.close();
+
+            Vault const vault{env};
+            auto const [createTx, vaultKeylet] = vault.create({.owner = owner, .asset = asset});
+            env(createTx);
+            env.close();
+            env(vault.deposit(
+                {.depositor = depositor, .id = vaultKeylet.key, .amount = asset(4'000)}));
+            env.close();
+
+            auto const brokerKeylet =
+                keylet::loanBroker(owner.id(), SeqProxy::rawSequence(env.seq(owner)));
+            env(loan_broker::set(owner, vaultKeylet.key));
+            env.close();
+            auto const brokerSle = env.le(brokerKeylet);
+            if (!BEAST_EXPECT(brokerSle))
+                return;
+            auto const loanKeylet = keylet::loan(
+                brokerKeylet.key, SeqProxy::rawSequence(brokerSle->at(sfLoanSequence)));
+            env(loan::set(borrower, brokerKeylet.key, asset(1'000).value()),
+                loan::kInterestRate(TenthBips32(0)),
+                loan::kGracePeriod(60),
+                loan::kPaymentInterval(120),
+                loan::kPaymentTotal(1),
+                Sig(sfCounterpartySignature, owner),
+                Fee(env.current()->fees().base * 2));
+            env.close();
+            env.close(std::chrono::seconds{120 + 60});
+            env(loan::manage(owner, loanKeylet.key, tfLoanDefault));
+            env.close();
+
+            auto const vaultBefore = env.le(vaultKeylet);
+            if (!BEAST_EXPECT(vaultBefore))
+                return;
+            MPTIssue const share{vaultBefore->at(sfShareMPTID)};
+            env.memoize(Account{"vault", vaultBefore->at(sfAccount)});
+            BEAST_EXPECT(vaultBefore->at(sfAssetsTotal) == Number{3'000});
+            BEAST_EXPECT(env.balance(depositor, share).number() == Number{4'000});
+
+            if (debit == Debit::Withdraw)
+            {
+                env(vault.withdraw(
+                        {.depositor = depositor, .id = vaultKeylet.key, .amount = asset(1)}),
+                    Ter(expected));
+            }
+            else
+            {
+                env(vault.clawback({
+                        .issuer = issuer,
+                        .id = vaultKeylet.key,
+                        .holder = depositor,
+                        .amount = asset(1).value(),
+                    }),
+                    Ter(expected));
+            }
+            env.close();
+
+            // A refused debit burns nothing; an applied one burns the 1 share for 1 unit.
+            Number const burned{isTesSuccess(expected) ? 1 : 0};
+            auto const vaultAfter = env.le(vaultKeylet);
+            if (!BEAST_EXPECT(vaultAfter))
+                return;
+            BEAST_EXPECT(env.balance(depositor, share).number() == Number{4'000} - burned);
+            BEAST_EXPECT(Number{vaultAfter->at(sfAssetsTotal)} == Number{3'000} - burned);
+        };
+
+        auto const legacy = cashBasisAll_ - featureLendingProtocolV1_1;
+        testcase(
+            "bug: VaultWithdraw below one unit at a share price under one (pre-fixCleanup3_5_0)");
+        runScenario(legacy - fixCleanup3_5_0, Debit::Withdraw, tesSUCCESS);
+        testcase("VaultWithdraw refuses to burn a share for a zero payout");
+        runScenario(legacy, Debit::Withdraw, tecPRECISION_LOSS);
+        testcase(
+            "bug: VaultClawback below one unit at a share price under one (pre-fixCleanup3_5_0)");
+        runScenario(legacy - fixCleanup3_5_0, Debit::Clawback, tesSUCCESS);
+        testcase("VaultClawback refuses to burn a share for a zero recovery");
+        runScenario(legacy, Debit::Clawback, tecPRECISION_LOSS);
+    }
+
 public:
     void
     run() override
@@ -2780,13 +3035,16 @@ public:
         testBugWithdrawRoundTripOvershoot();
         testBugClawbackAfterLoanImpair();
         testBugMptZeroWithdrawMissingHolding();
-        testBugIouZeroWithdrawMissingTrustLine();
+        testBugIouZeroWithdrawMissingTrustLine(cashBasisAll_);
+        testBugIouZeroWithdrawMissingTrustLine(post340Pre350_);
         testBugXrpZeroWithdrawSponsoredFee();
         testBugSelfWithdrawAfterIssuerClearsDefaultRipple();
         testBugSponsoredWithdrawZeroDeltaMisclassifiedAsSecondRecipient();
         testBugSponsorAsDestinationFeeMisappliedToPayout();
         testPrefundedFeeWithdraw();
         testUnsponsoredWithdrawToDistinctDestinationPreAmendment();
+        testBugDepositUnderchargesAtFractionalSharePrice();
+        testZeroPayoutBelowOneUnitSharePrice();
     }
 };
 

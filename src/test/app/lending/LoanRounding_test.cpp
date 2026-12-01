@@ -915,8 +915,10 @@ private:
     // XRP case: pool value is nonzero (2,000,000) but 1 share's worth (0.5
     // drops) truncates to zero drops -> real precision loss -> tecPRECISION_LOSS.
     // IOU case: loan drew 100% of the vault and is fully impaired, so
-    // AssetsTotal == LossUnrealized exactly -> pool value is genuinely zero
-    // -> legitimate zero-value withdrawal -> tesSUCCESS.
+    // AssetsTotal == LossUnrealized exactly -> pool value net of the loss is
+    // zero -> zero-value withdrawal -> tesSUCCESS under fixCleanup3_4_0.
+    // fixCleanup3_5_0 refuses it (tecPRECISION_LOSS): the vault still holds the
+    // loan, which backs the share if it recovers.
     void
     testBugVaultWithdrawFixedSharesRoundsToZero(FeatureBitset features)
     {
@@ -978,12 +980,14 @@ private:
         BEAST_EXPECT(vaultSle->at(sfLossUnrealized) > beast::kZero);
 
         // (AssetsTotal 4M - LossUnrealized 2M) * 1 share / 4M shares = 0.5,
-        // rounds down to zero drops.
+        // rounds down to zero drops. fixCleanup3_5_0 refuses a zero payout on
+        // either withdrawal branch, so it fails cleanly without fixCleanup3_4_0
+        // too.
         auto const shareAsset = vaultSle->at(sfShareMPTID);
         STAmount const oneShare{MPTIssue{shareAsset}, Number(1)};
 
         env(v.withdraw({.depositor = lender, .id = broker.vaultKeylet().key, .amount = oneShare}),
-            Ter(fixed ? tecPRECISION_LOSS : tecINVARIANT_FAILED));
+            Ter(fixed || features[fixCleanup3_5_0] ? tecPRECISION_LOSS : tecINVARIANT_FAILED));
         env.close();
 
         // Same bug, IOU asset. Needs a 2nd, minimal depositor: a sole
@@ -1067,15 +1071,24 @@ private:
             if (!BEAST_EXPECT(iouIssuanceBefore))
                 return;
             auto const iouSharesOutstandingBefore = iouIssuanceBefore->at(sfOutstandingAmount);
+            TER expected = fixed ? TER{tesSUCCESS} : TER{tecINVARIANT_FAILED};
+            if (features[fixCleanup3_5_0])
+                expected = tecPRECISION_LOSS;
             env(v.withdraw({
                     .depositor = iouLender,
                     .id = iouBroker.vaultKeylet().key,
                     .amount = oneIouShare,
                 }),
-                fixed ? Ter(tesSUCCESS) : Ter(tecINVARIANT_FAILED));
+                Ter(expected));
             env.close();
 
-            if (fixed)
+            // fixCleanup3_5_0 refuses the burn: the share still claims part of the loan should
+            // it recover.
+            if (features[fixCleanup3_5_0])
+            {
+                BEAST_EXPECT(lenderShares() == iouLenderSharesBefore);
+            }
+            else if (fixed)
             {
                 // Confirm this was a true zero-value transfer: balances
                 // unchanged even though a share was burned.
@@ -2515,6 +2528,7 @@ private:
             testYieldTheftRounding(flags);
         testBugOverpaymentPrincipalChange();
         testBugOverpayUnroundedAmount();
+        testBugVaultWithdrawFixedSharesRoundsToZero(all_ - fixCleanup3_4_0 - fixCleanup3_5_0);
         testBugVaultWithdrawFixedSharesRoundsToZero(all_ - fixCleanup3_4_0);
         testBugVaultWithdrawFixedSharesRoundsToZero(all_);
         testBugVaultWithdrawDustVsAssetsTotal(all_ - fixCleanup3_4_0);

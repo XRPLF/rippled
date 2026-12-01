@@ -188,8 +188,8 @@ VaultWithdraw::preclaim(PreclaimContext const& ctx)
         auto const waiveUnrealizedLoss = shouldWaiveWithdrawal(ctx.view, account, sleIssuance);
         try
         {
-            auto const maybeAssets =
-                sharesToAssetsWithdraw(vault, sleIssuance, amount, waiveUnrealizedLoss);
+            auto const maybeAssets = sharesToAssetsWithdraw(
+                vault, sleIssuance, amount, ctx.view.rules(), waiveUnrealizedLoss);
             if (!maybeAssets)
                 return tefINTERNAL;  // LCOV_EXCL_LINE
 
@@ -372,6 +372,7 @@ VaultWithdraw::doApply()
                     vault,
                     sleIssuance,
                     addTransferFee(amount, rate),
+                    view().rules(),
                     truncate,
                     waiveUnrealizedLoss);
                 if (!maybeShares)
@@ -385,8 +386,8 @@ VaultWithdraw::doApply()
                 return tecPRECISION_LOSS;
             // Convert shares back to assets so the payout matches the shares actually burned, not
             // the requested amount. The extra would otherwise be paid from the vault for free.
-            auto const maybeAssets =
-                sharesToAssetsWithdraw(vault, sleIssuance, sharesRedeemed, waiveUnrealizedLoss);
+            auto const maybeAssets = sharesToAssetsWithdraw(
+                vault, sleIssuance, sharesRedeemed, view().rules(), waiveUnrealizedLoss);
             if (!maybeAssets)
                 return tecINTERNAL;  // LCOV_EXCL_LINE
             assetsWithdrawn = *maybeAssets;
@@ -396,8 +397,8 @@ VaultWithdraw::doApply()
             // Fixed shares, variable assets. No round-trip: the share count is exactly what the
             // caller specified; only the payout amount is derived.
             sharesRedeemed = amount;
-            auto const maybeAssets =
-                sharesToAssetsWithdraw(vault, sleIssuance, sharesRedeemed, waiveUnrealizedLoss);
+            auto const maybeAssets = sharesToAssetsWithdraw(
+                vault, sleIssuance, sharesRedeemed, view().rules(), waiveUnrealizedLoss);
             if (!maybeAssets)
                 return tecINTERNAL;  // LCOV_EXCL_LINE
             assetsWithdrawn = *maybeAssets;
@@ -440,19 +441,36 @@ VaultWithdraw::doApply()
         return tecHAS_OBLIGATIONS;
     }
 
+    // A non-final zero payout burns shares without a debit, failing ValidVault; refuse it unless it
+    // is a dust exit. fixCleanup3_4_0 refuses it on the fixed-shares branch only (the fixed-assets
+    // payout rounds to nearest), and only while value is left after the unrealized loss. Under
+    // fixCleanup3_5_0 both conversions round down, so both branches can hit it, and it is refused
+    // whenever the vault holds anything, as VaultClawback does: shares that an impairment prices
+    // at zero still claim the vault's loans if they recover.
+    bool const fix350Enabled = view().rules().enabled(fixCleanup3_5_0);
+    bool const zeroPayout = [&] {
+        if (isFinalWithdrawal || assetsWithdrawn != beast::kZero)
+            return false;
+        if (fix350Enabled)
+            return getAssetsTotal(vault) != beast::kZero;
+        return fix340Enabled && amount.asset() == share &&
+            assetsTotalForWithdrawal(vault, waiveUnrealizedLoss) != beast::kZero;
+    }();
+
+    // Dust exit (see isDustExit): lets holders of worthless balances empty the vault. Only for a
+    // whole-balance share redemption to self.
+    bool const dustExit = zeroPayout && amount.asset() == share && dstAcct == accountID_ &&
+        isDustExit(view(), vault, sleIssuance, accountID_, sharesRedeemed, j_);
+
+    if (zeroPayout && !dustExit)
+    {
+        JLOG(j_.debug()) << "VaultWithdraw: withdrawal rounds to zero assets";
+        return tecPRECISION_LOSS;
+    }
+
     auto const assetsAvailable = vault->at(sfAssetsAvailable);
     if (fix340Enabled && !isFinalWithdrawal)
     {
-        // Fixed-shares path: a small share count can round to zero assets even though the vault has
-        // backing value. Reject rather than burn shares for a zero payout. The fixed-assets branch
-        // above has already rejected zero via the sharesRedeemed check.
-        if (amount.asset() == share && assetsWithdrawn == beast::kZero &&
-            assetsTotalForWithdrawal(vault, waiveUnrealizedLoss) != beast::kZero)
-        {
-            JLOG(j_.debug()) << "VaultWithdraw: fixed-share withdrawal rounds to zero assets";
-            return tecPRECISION_LOSS;
-        }
-
         // A non-zero payout can be too small to change the stored balance at
         // STAmount's precision. Shares would still be burned, reject it instead.
         if (auto const ter = checkDebitNotDust(vault, assetsWithdrawn, j_, "VaultWithdraw");
@@ -476,10 +494,11 @@ VaultWithdraw::doApply()
 
     // Post-fixCleanup3_4_0: round the payout to the sfAssetsTotal scale so all three rails
     // (trust line / MPT, sfAssetsAvailable, sfAssetsTotal) change by the same representable delta.
-    // Skip when assetsWithdrawn is already zero: the earlier fix340 guard above deliberately
-    // permits fixed-share zero-asset withdrawals in a fully-impaired vault (where
-    // assetsTotalForWithdrawal == 0), and clamping-then-rejecting would undo that. Also skip on
-    // the final-withdrawal path, which overwrites assetsWithdrawn with sfAssetsAvailable below.
+    // Skip when assetsWithdrawn is already zero: the zero-payout guard above deliberately permits
+    // a dust exit and a zero-asset withdrawal when nothing backs the shares (an empty vault, or
+    // pre-fixCleanup3_5_0 a fully impaired one), and clamping-then-rejecting would undo that.
+    // Also skip on the final-withdrawal path, which overwrites assetsWithdrawn with
+    // sfAssetsAvailable below.
     if (fix340Enabled && !isFinalWithdrawal && assetsWithdrawn > beast::kZero)
     {
         // Check availability against the unclamped amount first, so a withdrawal that is both
@@ -622,6 +641,10 @@ VaultWithdraw::doApply()
     }
 
     associateAsset(*vault, vaultAsset);
+
+    // A dust exit pays nothing: do not send a zero amount or create a holding for it.
+    if (dustExit)
+        return tesSUCCESS;
 
     return doWithdraw(
         applyViewContext,

@@ -256,11 +256,16 @@ vaultOpenZoneCapacity(SLE::ConstRef vault, Number const& roundedAmount);
  * @param vault The vault SLE.
  * @param issuance The MPTokenIssuance SLE for the vault's shares.
  * @param assets The amount of assets to convert.
+ * @param rules The ledger rules. fixCleanup3_5_0 selects the exact conversion.
  *
  * @return The number of shares, or nullopt on error.
  */
 [[nodiscard]] std::optional<STAmount>
-assetsToSharesDeposit(SLE::ConstRef vault, SLE::ConstRef issuance, STAmount const& assets);
+assetsToSharesDeposit(
+    SLE::ConstRef vault,
+    SLE::ConstRef issuance,
+    STAmount const& assets,
+    Rules const& rules);
 
 /**
  * From the perspective of a vault, return the number of assets to take from
@@ -270,11 +275,16 @@ assetsToSharesDeposit(SLE::ConstRef vault, SLE::ConstRef issuance, STAmount cons
  * @param vault The vault SLE.
  * @param issuance The MPTokenIssuance SLE for the vault's shares.
  * @param shares The amount of shares to convert.
+ * @param rules The ledger rules. fixCleanup3_5_0 selects the exact conversion.
  *
  * @return The number of assets, or nullopt on error.
  */
 [[nodiscard]] std::optional<STAmount>
-sharesToAssetsDeposit(SLE::ConstRef vault, SLE::ConstRef issuance, STAmount const& shares);
+sharesToAssetsDeposit(
+    SLE::ConstRef vault,
+    SLE::ConstRef issuance,
+    STAmount const& shares,
+    Rules const& rules);
 
 /**
  * Adjusts a requested asset change (delta) to match the decimal scale of the
@@ -365,7 +375,7 @@ isOnVaultBaseGrid(Asset const& asset, Number const& value, int baseScale);
 checkAssetsMaximum(SLE::ConstRef vault, Number const& amount);
 
 /**
- * Controls whether to truncate shares instead of rounding.
+ * Controls whether to truncate shares instead of rounding. Ignored under fixCleanup3_5_0.
  */
 enum class TruncateShares : bool { No = false, Yes = true };
 
@@ -419,6 +429,8 @@ checkDebitNotDust(
  * @param vault The vault SLE.
  * @param issuance The MPTokenIssuance SLE for the vault's shares.
  * @param assets The amount of assets to convert.
+ * @param rules The ledger rules. fixCleanup3_5_0 selects the exact conversion, which always
+ *              truncates and ignores truncate.
  * @param truncate Whether to truncate instead of rounding.
  * @param waive Whether to waive the unrealized-loss discount when computing
  *              the exchange rate.
@@ -430,6 +442,7 @@ assetsToSharesWithdraw(
     SLE::ConstRef vault,
     SLE::ConstRef issuance,
     STAmount const& assets,
+    Rules const& rules,
     TruncateShares truncate = TruncateShares::No,
     WaiveUnrealizedLoss waive = WaiveUnrealizedLoss::No);
 
@@ -441,6 +454,7 @@ assetsToSharesWithdraw(
  * @param vault The vault SLE.
  * @param issuance The MPTokenIssuance SLE for the vault's shares.
  * @param shares The amount of shares to convert.
+ * @param rules The ledger rules. fixCleanup3_5_0 selects the exact conversion.
  * @param waive Whether to waive (i.e. not subtract) the vault's unrealized
  *              loss when computing the exchange rate.
  *
@@ -451,6 +465,7 @@ sharesToAssetsWithdraw(
     SLE::ConstRef vault,
     SLE::ConstRef issuance,
     STAmount const& shares,
+    Rules const& rules,
     WaiveUnrealizedLoss waive = WaiveUnrealizedLoss::No);
 
 /**
@@ -465,6 +480,28 @@ sharesToAssetsWithdraw(
  */
 [[nodiscard]] bool
 isSoleShareholder(ReadView const& view, AccountID const& account, SLE::ConstRef issuance);
+
+/**
+ * fixCleanup3_5_0 dust exit: shares are the holder's whole balance but not every outstanding
+ * share, and convert to zero assets (priced without the unrealized loss) while the vault still
+ * has value. They burn for nothing; their value stays with the other holders. Callers check
+ * their own request shape; ValidVault re-checks independently. Always false without the fix.
+ *
+ * @param view The ledger view.
+ * @param vault The vault SLE.
+ * @param issuance The MPTokenIssuance SLE for the vault's shares.
+ * @param holder The account whose shares are burned.
+ * @param shares The shares burned.
+ * @param j Journal for reading the holder's balance.
+ */
+[[nodiscard]] bool
+isDustExit(
+    ReadView const& view,
+    SLE::ConstRef vault,
+    SLE::ConstRef issuance,
+    AccountID const& holder,
+    STAmount const& shares,
+    beast::Journal j);
 
 /**
  * Resolves a Vault's LEVersion.
@@ -504,7 +541,7 @@ decodeVaultVersion(std::optional<std::uint8_t> leVersion);
  * @param rules The active ledger rules.
  *
  * @return VaultVersion::FixedPrecision once featureLendingProtocolV1_1,
- * featureLendingProtocolV1_2 and fixCleanup3_4_0 are all enabled;
+ * featureLendingProtocolV1_2, fixCleanup3_4_0 and fixCleanup3_5_0 are all enabled;
  * VaultVersion::CashBasis
  * once featureLendingProtocolV1_1 is enabled; VaultVersion::Legacy otherwise.
  */

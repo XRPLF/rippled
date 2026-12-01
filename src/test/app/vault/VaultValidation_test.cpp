@@ -1202,13 +1202,12 @@ private:
         Vault const vault{env};
 
         // Without the fix, rounding an out-of-range AssetsMaximum to the vault
-        // asset throws. FixedPrecision Vaults check AssetsMaximum against the
-        // base grid in preclaim first, which rejects it without throwing.
-        bool const fixedPrecision = features[featureLendingProtocolV1_1] &&
-            features[featureLendingProtocolV1_2] && features[fixCleanup3_4_0];
-        TER const preFixErr = fixedPrecision ? TER{tecPRECISION_LOSS} : TER{tefEXCEPTION};
-        TER const createErr = withFix ? TER{temMALFORMED} : preFixErr;
-        TER const setErr = withFix ? TER{tecPRECISION_LOSS} : preFixErr;
+        // asset throws. VaultSet checks AssetsMaximum against the base grid in
+        // preclaim first, which rejects it without throwing. VaultCreate does
+        // that only for a FixedPrecision Vault, which also needs the fix.
+        bool const gridChecked = features[featureLendingProtocolV1_2];
+        TER const createErr = withFix ? TER{temMALFORMED} : TER{tefEXCEPTION};
+        TER const setErr = withFix || gridChecked ? TER{tecPRECISION_LOSS} : TER{tefEXCEPTION};
 
         auto const test = [&](Asset const& asset, Number const& maxValid, Number const& overMax) {
             {

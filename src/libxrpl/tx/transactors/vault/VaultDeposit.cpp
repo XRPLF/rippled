@@ -298,7 +298,8 @@ VaultDeposit::doApply()
     {
         // Compute exchange before transferring any amounts.
         {
-            auto const maybeShares = assetsToSharesDeposit(vault, sleIssuance, amount);
+            auto const maybeShares =
+                assetsToSharesDeposit(vault, sleIssuance, amount, view().rules());
             if (!maybeShares)
                 return tecINTERNAL;  // LCOV_EXCL_LINE
             sharesCreated = *maybeShares;
@@ -310,13 +311,14 @@ VaultDeposit::doApply()
         // Convert shares back to assets so the depositor is debited for the amount actually minted.
         // The truncated share count is worth <= amount; without this the difference would be
         // credited to the vault for free.
-        auto const maybeAssets = sharesToAssetsDeposit(vault, sleIssuance, sharesCreated);
+        auto const maybeAssets =
+            sharesToAssetsDeposit(vault, sleIssuance, sharesCreated, view().rules());
         if (!maybeAssets)
         {
             return tecINTERNAL;  // LCOV_EXCL_LINE
         }
-        // The round-trip must never return more than the original amount. If it does, a conversion
-        // helper is broken. Reject rather than overcharge the depositor.
+        // Never charge more than offered. Before fixCleanup3_5_0 the 19-digit maths can round past
+        // amount; after it this is defensive.
         if (*maybeAssets > amount)
         {
             // LCOV_EXCL_START

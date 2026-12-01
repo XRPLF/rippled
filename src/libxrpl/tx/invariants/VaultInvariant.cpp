@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -68,6 +69,7 @@ ValidVault::Vault::make(SLE const& from)
     self.assetsDeployed = from[~sfAssetsDeployed].value_or(Number{0});
     self.yieldUnrealized = from[~sfYieldUnrealized].value_or(Number{0});
     self.version = decodeVaultVersion(from[~sfLEVersion]);
+    self.baseScale = vaultBaseScale(self.asset, from[~sfScale].value_or(0));
     self.vaultKind = from[~sfVaultKind];
     self.subscriptionDate = from[~sfSubscriptionDate];
     self.redemptionDate = from[~sfRedemptionDate];
@@ -309,6 +311,55 @@ ValidVault::deltaShares(AccountID const& id) const
     }();
 
     return it != deltas_.end() ? std::optional<DeltaInfo>(it->second) : std::nullopt;
+}
+
+bool
+ValidVault::isDustExit(ReadView const& view, AccountID const& holder, Shares const& beforeShares)
+    const
+{
+    auto const& beforeVault = beforeVault_[0];
+
+    auto const holderDelta = deltaShares(holder);
+    if (!holderDelta || holderDelta->delta >= kZero)
+        return false;
+    Number const burned = -holderDelta->delta;
+    Number const sharesTotal{static_cast<std::int64_t>(beforeShares.sharesTotal)};
+    // Burning every outstanding share is a final withdrawal, not a dust exit.
+    if (burned >= sharesTotal)
+        return false;
+    // The whole balance: the holder's share MPToken is gone, or empty.
+    if (auto const token = view.read(keylet::mptoken(beforeVault.shareMPTID, holder));
+        token && token->getFieldU64(sfMPTAmount) != 0)
+        return false;
+
+    // Price the shares as assetsTotalForWithdrawal and sharesToAssetsWithdraw do, without the
+    // unrealized loss.
+    bool const isFixedPrecision = beforeVault.version == VaultVersion::FixedPrecision;
+    Number assetsTotal = beforeVault.assetsTotal;
+    if (isFixedPrecision)
+    {
+        NumberRoundModeGuard const rg(Number::RoundingMode::Downward);
+        assetsTotal = beforeVault.assetsAvailable + beforeVault.assetsDeployed;
+    }
+    // Nothing backs the shares: that zero payout is fixCleanup3_4_0's, not a dust exit.
+    if (assetsTotal <= kZero)
+        return false;
+
+    try
+    {
+        return mulDivRound(
+                   assetsTotal,
+                   burned,
+                   sharesTotal,
+                   beforeVault.asset,
+                   Number::RoundingMode::Downward,
+                   isFixedPrecision ? std::optional<int>{beforeVault.baseScale} : std::nullopt) ==
+            beast::kZero;
+    }
+    catch (std::overflow_error const&)
+    {
+        return false;  // LCOV_EXCL_LINE
+    }
 }
 
 bool
@@ -1180,8 +1231,17 @@ ValidVault::finalize(
                 // value merely rounds down to zero, so a missing delta while
                 // the pool still held positive effective value indicates a
                 // real accounting bug, not this exception.
-                bool const zeroDeltaIsLegitimate = fix340Enabled && !maybeVaultDeltaAssets &&
-                    beforeVault.assetsTotal == beforeVault.lossUnrealized;
+                //
+                // Post-fixCleanup3_5_0: only a vault that holds nothing qualifies. A fully
+                // impaired vault still holds its loans, which back the shares if they recover.
+                // The stored AssetsTotal is zero exactly when AssetsAvailable + AssetsDeployed is.
+                bool const nothingBacksShares = fix350Enabled
+                    ? beforeVault.assetsTotal == kZero
+                    : beforeVault.assetsTotal == beforeVault.lossUnrealized;
+                bool const zeroDeltaIsLegitimate = !maybeVaultDeltaAssets &&
+                    ((fix340Enabled && nothingBacksShares) ||
+                     (fix350Enabled && beforeShares &&
+                      isDustExit(view, tx[sfAccount], *beforeShares)));
 
                 if (!maybeVaultDeltaAssets && !zeroDeltaIsLegitimate)
                 {
@@ -1442,7 +1502,10 @@ ValidVault::finalize(
                             j))
                         result = false;
                 }
-                else if (!isVaultEmpty(beforeVault))
+                else if (
+                    !isVaultEmpty(beforeVault) &&
+                    !(fix350Enabled && beforeShares &&
+                      isDustExit(view, tx[sfHolder], *beforeShares)))
                 {
                     JLOG(j.fatal()) <<  //
                         "Invariant failed: clawback must change vault balance";
