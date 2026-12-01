@@ -27,19 +27,34 @@
 #include <chrono>
 #include <cstdint>
 #include <optional>
-#include <vector>
 
 namespace xrpl::test {
 
 // LoanPay with IOU amounts that round away on the payer's trust line. Each payment is accepted
-// and books what release builds book; the Debug checks in LoanPay::doApply and
-// makeRegularPayment must agree with that.
+// and books what release builds book; the Debug checks in LoanPay::doApply, makeRegularPayment,
+// tryOverpayment, computeLatePayment and computeFullPayment must agree with that.
 class LoanPayRounding_test : public beast::unit_test::Suite
 {
     jtx::Account const issuer_{"issuer"};
     jtx::Account const lender_{"lender"};
     jtx::Account const depositor_{"depositor"};
     jtx::Account const borrower_{"borrower"};
+
+    // LoanSet refuses fees this large under fixCleanup3_5_0 and in a FixedPrecision vault, so
+    // these loans are created on a CashBasis vault before the fix, as on the network.
+    static FeatureBitset
+    preFix()
+    {
+        return jtx::testableAmendments() - featureLendingProtocolV1_2 - fixCleanup3_5_0;
+    }
+
+    // Enables fixCleanup3_5_0 on a loan created without it.
+    static void
+    enableFix(jtx::Env& env)
+    {
+        env.enableFeature(fixCleanup3_5_0);
+        env.close();
+    }
 
     struct LoanArgs
     {
@@ -55,6 +70,7 @@ class LoanPayRounding_test : public beast::unit_test::Suite
         std::uint32_t loanFlags = 0;
         Number latePaymentFee{0};
         TenthBips32 lateInterestRate{0};
+        Number closePaymentFee{0};
         std::uint32_t paymentInterval = 3600;
     };
 
@@ -119,6 +135,7 @@ class LoanPayRounding_test : public beast::unit_test::Suite
         env(loan::set(borrower_, brokerKeylet.key, args.principal, args.loanFlags),
             loan::kLatePaymentFee(args.latePaymentFee),
             loan::kLateInterestRate(args.lateInterestRate),
+            loan::kClosePaymentFee(args.closePaymentFee),
             loan::kInterestRate(args.interestRate),
             loan::kLoanServiceFee(args.serviceFee),
             loan::kPaymentInterval(args.paymentInterval),
@@ -179,7 +196,7 @@ class LoanPayRounding_test : public beast::unit_test::Suite
     {
         testcase("Third-party broker: the total debit rounds");
         using namespace jtx;
-        Env env{*this, testableAmendments()};
+        Env env{*this, preFix()};
         PrettyAsset const usd = issuer_["USD"];
         Number const principal{5'000'000'000'000'002LL};
         LoanArgs const args{
@@ -194,7 +211,8 @@ class LoanPayRounding_test : public beast::unit_test::Suite
         env(pay(borrower_, issuer_, usd(2)));
         env.close();
         BEAST_EXPECT(env.balance(borrower_, usd) == usd(Number{5, 15}));
-        BEAST_EXPECT(getVaultVersion(env.le(keys.vault)) == VaultVersion::FixedPrecision);
+        BEAST_EXPECT(getVaultVersion(env.le(keys.vault)) == VaultVersion::CashBasis);
+        enableFix(env);
 
         env(loan::pay(borrower_, keys.loan.key, usd(Number{10'000'000'000'000'010LL}).value()));
         env.close();
@@ -211,7 +229,8 @@ class LoanPayRounding_test : public beast::unit_test::Suite
     {
         testcase("Fees of several instalments need 17 digits");
         using namespace jtx;
-        Env env{*this, testableAmendments()};
+        // Paid without the fix: with it, LoanPay stops after the first instalment.
+        Env env{*this, preFix()};
         PrettyAsset const usd = issuer_["USD"];
         LoanArgs const args{
             .borrowerBalance = Number{150'000'000'000LL},
@@ -239,7 +258,7 @@ class LoanPayRounding_test : public beast::unit_test::Suite
     {
         testcase("Service and management fee need 17 digits");
         using namespace jtx;
-        Env env{*this, testableAmendments()};
+        Env env{*this, preFix()};
         PrettyAsset const usd = issuer_["USD"];
         LoanArgs const args{
             .borrowerBalance = Number{200'000'000'000LL},
@@ -256,6 +275,7 @@ class LoanPayRounding_test : public beast::unit_test::Suite
             return;
         BEAST_EXPECT(loan->at(sfManagementFeeOutstanding) > beast::kZero);
         BEAST_EXPECT(loan->at(sfManagementFeeOutstanding) < Number{1});
+        enableFix(env);
 
         env(loan::pay(borrower_, keys.loan.key, usd(Number{100'000'002'000LL}).value()));
         env.close();
@@ -264,74 +284,53 @@ class LoanPayRounding_test : public beast::unit_test::Suite
 
     // A service fee far above the loan's value: an installment plus the fee needs more digits than
     // a Number holds, so summed with the fee the parts of a payment can differ from its total in
-    // the last digit. A CashBasis vault aborted a Debug build on the check that the parts add up;
-    // a FixedPrecision one at Scale 6 is covered too. The 60 s interval keeps every installment
-    // small; the payments are made well before the first due date.
+    // the last digit. A CashBasis vault aborted a Debug build on the check that the parts add up.
+    // A FixedPrecision vault refuses such a fee at LoanSet. Paid without the fix: with it, LoanPay
+    // stops after the first installment. The 60 s interval keeps every installment small; the
+    // payments are made well before the first due date.
     void
     testServiceFeeBeyondNumberDigits()
     {
+        testcase("Service fee beyond a Number's digits");
         using namespace jtx;
         PrettyAsset const usd = issuer_["USD"];
-        struct Case
-        {
-            char const* name;
-            FeatureBitset features;
-            Number serviceFee;
-            std::optional<std::uint8_t> scale;
+        Number const serviceFee{10'000'000};
+        Env env{*this, preFix()};
+        LoanArgs const args{
+            .issuerIsLender = true,
+            .borrowerBalance = serviceFee * Number{100},
+            .deposit = Number{10'989, -5},
+            .principal = Number{693, -6},
+            .serviceFee = serviceFee,
+            .paymentTotal = 12,
+            .scale = std::nullopt,
+            .interestRate = TenthBips32{99'999},
+            .managementFeeRate = TenthBips16{10'000},
+            .paymentInterval = 60,
         };
-        std::vector<Case> const cases{
-            {
-                .name = "CashBasis",
-                .features = testableAmendments() - featureLendingProtocolV1_2 - fixCleanup3_5_0,
-                .serviceFee = Number{10'000'000},
-                .scale = std::nullopt,
-            },
-            {
-                .name = "FixedPrecision",
-                .features = testableAmendments(),
-                .serviceFee = Number{1, 13},
-                .scale = 6,
-            },
-        };
-        for (auto const& c : cases)
-        {
-            testcase << "Service fee beyond a Number's digits: " << c.name;
-            Env env{*this, c.features};
-            LoanArgs const args{
-                .issuerIsLender = true,
-                .borrowerBalance = c.serviceFee * Number{100},
-                .deposit = Number{10'989, -5},
-                .principal = Number{693, -6},
-                .serviceFee = c.serviceFee,
-                .paymentTotal = 12,
-                .scale = c.scale,
-                .interestRate = TenthBips32{99'999},
-                .managementFeeRate = TenthBips16{10'000},
-                .paymentInterval = 60,
-            };
-            auto const keys = createLoan(env, args);
-            if (!BEAST_EXPECT(env.le(keys.loan)))
-                continue;
+        auto const keys = createLoan(env, args);
+        if (!BEAST_EXPECT(env.le(keys.loan)))
+            return;
 
-            // Two, then three, then seven installments in one payment.
-            std::uint32_t remaining = 12;
-            for (std::uint32_t const installments : {2, 3, 7})
-            {
-                env(loan::pay(
-                        borrower_,
-                        keys.loan.key,
-                        usd((c.serviceFee + Number{1}) * Number{installments}).value()),
-                    Fee(env.current()->fees().base * 40));
-                env.close();
-                remaining -= installments;
-                BEAST_EXPECT(env.le(keys.loan)->at(sfPaymentRemaining) == remaining);
-            }
+        // Two, then three, then seven installments in one payment.
+        std::uint32_t remaining = 12;
+        for (std::uint32_t const installments : {2, 3, 7})
+        {
+            env(loan::pay(
+                    borrower_,
+                    keys.loan.key,
+                    usd((serviceFee + Number{1}) * Number{installments}).value()),
+                Fee(env.current()->fees().base * 40));
+            env.close();
+            remaining -= installments;
+            BEAST_EXPECT(env.le(keys.loan)->at(sfPaymentRemaining) == remaining);
         }
     }
 
-    // The same fees on an overpayment and on a late payment.
+    // The same fees on a late payment and a full payment, and on an overpayment, which the fix
+    // no longer applies.
     void
-    testOverpaymentAndLateFeesNeedSeventeenDigits()
+    testOverpaymentLateAndFullFeesNeedSeventeenDigits()
     {
         using namespace jtx;
         PrettyAsset const usd = issuer_["USD"];
@@ -347,26 +346,43 @@ class LoanPayRounding_test : public beast::unit_test::Suite
             .loanFlags = tfLoanOverpayment,
             .latePaymentFee = Number{100'000'000'000LL},
             .lateInterestRate = TenthBips32{10'000},
+            .closePaymentFee = Number{100'000'000'000LL},
         };
         {
-            testcase("Overpayment fees need 17 digits");
-            Env env{*this, testableAmendments()};
+            // The overpayment would take the payment past the size limit, so only the
+            // installment is paid.
+            testcase("Overpayment past the size limit is not applied");
+            Env env{*this, preFix()};
             auto const keys = createLoan(env, args);
-            Number const before = env.le(keys.loan)->at(sfPrincipalOutstanding);
+            enableFix(env);
+            Number const periodicBefore = env.le(keys.loan)->at(sfPeriodicPayment);
             env(loan::pay(borrower_, keys.loan.key, usd(Number{100'000'000'500LL}).value()),
                 Txflags(tfLoanOverpayment));
             env.close();
-            BEAST_EXPECT(env.le(keys.loan)->at(sfPrincipalOutstanding) < before);
+            // An overpayment would re-amortize the loan.
+            BEAST_EXPECT(env.le(keys.loan)->at(sfPaymentRemaining) == 2);
+            BEAST_EXPECT(env.le(keys.loan)->at(sfPeriodicPayment) == periodicBefore);
         }
         {
             testcase("Late payment fees need 17 digits");
-            Env env{*this, testableAmendments()};
+            Env env{*this, preFix()};
             auto const keys = createLoan(env, args);
+            enableFix(env);
             env.close(std::chrono::seconds{3600 + 30});
             env(loan::pay(borrower_, keys.loan.key, usd(Number{200'000'001'000LL}).value()),
                 Txflags(tfLoanLatePayment));
             env.close();
             BEAST_EXPECT(env.le(keys.loan)->at(sfPaymentRemaining) == 2);
+        }
+        {
+            testcase("Full payment fees need 17 digits");
+            Env env{*this, preFix()};
+            auto const keys = createLoan(env, args);
+            enableFix(env);
+            env(loan::pay(borrower_, keys.loan.key, usd(Number{200'000'000'000LL}).value()),
+                Txflags(tfLoanFullPayment));
+            env.close();
+            BEAST_EXPECT(env.le(keys.loan)->at(sfPaymentRemaining) == 0);
         }
     }
 
@@ -378,7 +394,7 @@ public:
         testRoundedTotalDebit();
         testFeeSumNeedsSeventeenDigits();
         testServiceAndManagementFeeNeedSeventeenDigits();
-        testOverpaymentAndLateFeesNeedSeventeenDigits();
+        testOverpaymentLateAndFullFeesNeedSeventeenDigits();
         testServiceFeeBeyondNumberDigits();
     }
 };
