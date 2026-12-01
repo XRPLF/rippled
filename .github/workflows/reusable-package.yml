@@ -8,10 +8,11 @@
 #     distros and run the binaries there, so a package that cannot be installed
 #     never reaches Nexus
 #   - 'publish' uploads with the image's publish_pkg.py, doing a --dry-run
-#     unless 'publish: true'
+#     unless 'publish: true' and the packaging matrix says that this event
+#     publishes the package
 #   - 'docker' builds an Ubuntu image from the tested DEB, and one with the
 #     voidstar binary for Antithesis, pushing them to Docker Hub and to the
-#     Antithesis registry only with 'publish: true'
+#     Antithesis registry only on a push with 'publish: true'
 #
 # Only linux/amd64 is supported; the runner is hardcoded in the jobs below.
 name: Package
@@ -147,7 +148,7 @@ jobs:
       # Before the upload, so the artifact, the tested package and the published
       # package are the same bytes.
       - name: Sign RPM
-        if: ${{ inputs.publish && matrix.package_type == 'rpm' }}
+        if: ${{ inputs.publish && matrix.publish && matrix.package_type == 'rpm' }}
         env:
           PKG_SIGNING_KEY: ${{ secrets.signing_key }}
         run: ./package/sign_rpm.py --package-dir "${BUILD_DIR}"
@@ -220,7 +221,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.generate-matrix.outputs.matrix) }}
-    name: "publish ${{ matrix.xrpld_artifact_name }}${{ !inputs.publish && ' (dry run)' || '' }}"
+    name: "publish ${{ matrix.xrpld_artifact_name }}${{ !(inputs.publish && matrix.publish) && ' (dry run)' || '' }}"
     permissions:
       contents: read
     runs-on: ["self-hosted", "Linux", "X64", "heavy"]
@@ -251,10 +252,10 @@ jobs:
       - name: Publish package
         env:
           CHANNEL: ${{ steps.release_info.outputs.channel }}
-          DRY_RUN_OPTION: ${{ !inputs.publish && '--dry-run' || '' }}
+          DRY_RUN_OPTION: ${{ !(inputs.publish && matrix.publish) && '--dry-run' || '' }}
           NEXUS_URL: ${{ inputs.nexus_url }}
-          NEXUS_USERNAME: ${{ inputs.publish && secrets.remote_username || '' }}
-          NEXUS_PASSWORD: ${{ inputs.publish && secrets.remote_password || '' }}
+          NEXUS_USERNAME: ${{ inputs.publish && matrix.publish && secrets.remote_username || '' }}
+          NEXUS_PASSWORD: ${{ inputs.publish && matrix.publish && secrets.remote_password || '' }}
         run: |
           publish_pkg.py \
               --channel "${CHANNEL}" \
@@ -288,9 +289,11 @@ jobs:
       # Docker Hub is public, so it only gets builds whose packages are public:
       # those of a public codebase, and stable releases.
       # The Antithesis registry is private, so it gets every build.
+      # Only a push publishes an image: the nightly run publishes one package
+      # and builds the commit that a push already published.
       - name: Decide whether to push
         env:
-          PUSH: ${{ inputs.publish && (matrix.target == 'voidstar' || github.event.repository.visibility == 'public' || steps.release_info.outputs.channel == 'stable') }}
+          PUSH: ${{ inputs.publish && github.event_name == 'push' && (matrix.target == 'voidstar' || github.event.repository.visibility == 'public' || steps.release_info.outputs.channel == 'stable') }}
         run: echo "PUSH=${PUSH}" | tee -a "${GITHUB_ENV}"
 
       - name: Download package artifacts

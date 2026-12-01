@@ -325,6 +325,7 @@ class PackagingEntry:
     package_type: str  # One of PACKAGE_TYPES; drives the format-specific steps.
     package_variant: str  # Passed to build_pkg.py --variant; empty for xrpld.
     package_name: str  # The name it builds under, which the artifact globs use.
+    publish: bool  # If false, the publish job of this run is a dry run.
 
 
 # ---------------------------------------------------------------------------
@@ -384,6 +385,18 @@ def expand_linux_matrix(linux: LinuxFile, event: Event) -> list[MatrixEntry]:
     return entries
 
 
+def publishes(cfg: LinuxConfig, event: Event) -> bool:
+    """Tell whether 'event' publishes the package of a packaged config.
+
+    A push and a tag publish what they package. The nightly run publishes only
+    the packages that no push builds, so that each package has one event that
+    publishes it to the develop channel. No other event publishes anything.
+    """
+    if event == Event.SCHEDULE:
+        return Event.PUSH not in cfg.events
+    return event in (Event.PUSH, Event.TAG)
+
+
 def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntry]:
     """Generate the packaging matrix from the configs that carry a 'package' map
     and list 'event'.
@@ -421,6 +434,7 @@ def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntr
                         package_type=cfg.package.type,
                         package_variant=variant,
                         package_name=f"{BASE_NAME}-{variant}" if variant else BASE_NAME,
+                        publish=publishes(cfg, event),
                     )
                 )
 
