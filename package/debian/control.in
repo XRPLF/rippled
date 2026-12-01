@@ -13,9 +13,11 @@ Vcs-Browser: https://github.com/XRPLF/rippled
 
 Package: @PKG@
 Architecture: any
-# The default config fetches validator lists over verified HTTPS.
+# The default config fetches validator lists over verified HTTPS. A sanitizer
+# variant also needs its debug symbols and a symbolizer (see build_pkg.py).
 Depends:
  ca-certificates,
+@SANITIZER_DEPENDS@
  ${shlibs:Depends},
  ${misc:Depends}
 Description: XRP Ledger daemon
