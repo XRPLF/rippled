@@ -8,8 +8,10 @@ or under pytest:
     pytest .github/scripts/strategy-matrix/test_generate.py
 """
 
+import importlib.util
 import re
 import sys
+from types import ModuleType
 from typing import Any
 
 import generate as g
@@ -22,6 +24,7 @@ CONFIGS = [c for cfgs in LINUX.configs.values() for c in cfgs] + [
     c for pf in PLATFORMS for c in pf.configs
 ]
 PACKAGE_WORKFLOW = g.THIS_DIR.parents[1] / "workflows" / "reusable-package.yml"
+BUILD_PKG = g.THIS_DIR.parents[2] / "package" / "build_pkg.py"
 
 
 def downloaded_by_name() -> set[str]:
@@ -33,6 +36,15 @@ def downloaded_by_name() -> set[str]:
     names = set(re.findall(pattern, PACKAGE_WORKFLOW.read_text(), re.MULTILINE))
     assert names
     return names
+
+
+def load_build_pkg() -> ModuleType:
+    """Load build_pkg.py, the script that the package job passes each variant to."""
+    spec = importlib.util.spec_from_file_location("build_pkg", BUILD_PKG)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def build_names(event: g.Event) -> list[str]:
@@ -122,6 +134,11 @@ def test_package_map_is_checked() -> None:
     assert rejected(
         package={**package, "type": "msi"}, events=[g.Event.TAG], **WITH_VALIDATOR_KEYS
     )
+    unpublished = {**package, "publish": False}
+    assert not rejected(
+        package=unpublished, events=[g.Event.PUSH], **WITH_VALIDATOR_KEYS
+    )
+    assert rejected(package=unpublished, events=[g.Event.TAG], **WITH_VALIDATOR_KEYS)
 
 
 def test_packaged_config_builds_validator_keys() -> None:
@@ -159,6 +176,20 @@ def test_sanitizer_build_packages_as_its_own_variant() -> None:
         "xrpld-clang-release-asan",
         "xrpld-clang-release-tsan",
     ]
+
+
+def test_build_pkg_accepts_every_generated_variant() -> None:
+    build_pkg = load_build_pkg()
+    assert g.BASE_NAME == build_pkg.BASE_NAME
+    assert {
+        g.sanitizer_variant(compiler, build_type, sanitizer)
+        for compiler in ("gcc", "clang")
+        for build_type in ("Debug", "Release")
+        for sanitizer in ("address", "undefinedbehavior", "thread")
+    } == set(build_pkg.SANITIZER_VARIANTS)
+    for event in EVENTS:
+        for entry in g.expand_linux_packaging(LINUX, event):
+            assert entry.package_variant in build_pkg.VARIANTS, (event, entry)
 
 
 def test_disabled_config_is_built_by_no_event() -> None:
@@ -226,10 +257,9 @@ def test_merge_events_build_the_same_matrix() -> None:
 
 
 def test_tag_builds_only_what_it_publishes() -> None:
-    packaged = {
-        e.xrpld_artifact_name.removeprefix("xrpld-")
-        for e in g.expand_linux_packaging(LINUX, g.Event.TAG)
-    }
+    entries = g.expand_linux_packaging(LINUX, g.Event.TAG)
+    assert all(e.publish for e in entries)
+    packaged = {e.xrpld_artifact_name.removeprefix("xrpld-") for e in entries}
     assert set(build_names(g.Event.TAG)) == packaged | downloaded_by_name()
 
 

@@ -39,7 +39,9 @@ builds in `type`, which CI passes to `build_pkg.py` as `--package-type`; the two
 have to stay in step. An optional `variant` names a flavour of the package (see
 [Package variants](#package-variants)), and CI passes it as `--variant`. A
 config with a sanitizer has no `variant`: the generator names it after the
-compiler, the build type and the sanitizer of the build.
+compiler, the build type and the sanitizer of the build. An optional
+`"publish": false` keeps a package out of the repositories: its publish job is
+a dry run on every event, and its config cannot list `tag`.
 
 | Package type | Image (`configs.<distro>[].package.image` in `linux.json`) | Tools required                                                 |
 | ------------ | ---------------------------------------------------------- | -------------------------------------------------------------- |
@@ -83,11 +85,18 @@ names the compiler, the build type and the sanitizer of its build, because a
 different compiler or build type reports different findings. There is no call
 for them on RHEL-based distributions, but the RPM side works the same way if
 one is added. The ASan and UBSan packages are built wherever the plain packages
-are: in the merge queue, on a push, for a pull request labeled "Ready to merge"
-or "Merge CI", nightly, on a manual run of the Trigger workflow and on a tag.
-The TSan package, the slowest CI job by far, is built only on the Trigger
-workflow's weekday schedule and on a manual run of it, so it is never
-published: a tag releases only what a push builds.
+are, except on a tag: in the merge queue, on a push, for a pull request labeled
+"Ready to merge" or "Merge CI", nightly and on a manual run of the Trigger
+workflow. The TSan package, the slowest CI job by far, is built only on the
+Trigger workflow's weekday schedule and on a manual run of it.
+
+No sanitizer package is published yet. Each sets `"publish": false`, so CI
+builds it, installs it on every Debian and Ubuntu image and lists the upload it
+would make. A sanitizer package does not ship the runtime options and the
+suppressions that CI runs its tests with, so an installed service would run
+with the sanitizer's defaults. The packages are to be published once they
+carry those options.
+
 `docs/build/sanitizers.md` describes what the binaries report and how to read
 it. A TSan binary re-executes itself with ASLR disabled when the kernel's address
 layout does not suit TSan, so a sandbox that blocks `personality()`, such as
@@ -270,7 +279,9 @@ Publishing is its own job, gated behind the install tests, uploading from the sa
 image that built the packages with the `publish_pkg.py` shipped in it — the
 same copy other repositories run. Without `publish: true` the job is a
 `--dry-run`, listing the uploads it would make without needing credentials, so
-any run that builds packages also exercises the upload routing. `on-trigger.yml`
+any run that builds packages also exercises the upload routing. It is a dry run
+on every event for a config whose `package` map sets `"publish": false`.
+`on-trigger.yml`
 passes `publish: true` for develop pushes in `XRPLF/rippled` and `on-tag.yml`
 for tags in any `XRPLF` repository, both authenticating with the
 `NEXUS_REMOTE_USERNAME` / `NEXUS_REMOTE_PASSWORD` secrets already used for the

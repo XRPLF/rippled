@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-Tests for build_pkg.py: the version a sanitizer package gets.
+Tests for build_pkg.py: the version a sanitizer package gets, and the sanitizer
+names it removes against those that cmake/XrplSanitizers.cmake defines.
 
 Run directly (no test framework needed):
     ./package/test_build_pkg.py
@@ -8,9 +9,22 @@ or under pytest:
     pytest package/test_build_pkg.py
 """
 
+import re
 import sys
 
 import build_pkg as b
+
+# What the binary of each sanitizer build appends to its version. Stated here
+# and not read from build_pkg.py, so that a wrong name there fails a test.
+REPORTED = {"asan": "ASAN", "ubsan": "UBSAN", "tsan": "TSAN"}
+SANITIZERS_CMAKE = b.SRC_DIR / "cmake" / "XrplSanitizers.cmake"
+
+
+def test_sanitizer_names_are_those_the_build_defines() -> None:
+    pattern = r'list\(APPEND sanitizers_list "(\w+)"\)'
+    defined = set(re.findall(pattern, SANITIZERS_CMAKE.read_text()))
+    assert defined == set(REPORTED.values())
+    assert b.SANITIZER_METADATA == REPORTED
 
 
 def test_sanitizer_package_has_the_version_of_the_plain_package() -> None:
@@ -27,7 +41,7 @@ def test_sanitizer_package_has_the_version_of_the_plain_package() -> None:
         (f"{b.DEV_VERSION}+0123456", "develop"),
     ):
         for variant in b.SANITIZER_VARIANTS:
-            name = b.SANITIZER_METADATA[variant.rpartition("-")[2]]
+            name = REPORTED[variant.rpartition("-")[2]]
             reported = tag + ("." if "+" in tag else "+") + name
             version = b.without_sanitizer_metadata(reported, variant)
             assert version == tag, (tag, variant)
