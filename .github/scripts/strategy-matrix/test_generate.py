@@ -28,7 +28,10 @@ PACKAGE_WORKFLOW = g.THIS_DIR.parents[1] / "workflows" / "reusable-package.yml"
 INSTALL_WORKFLOW = (
     g.THIS_DIR.parents[1] / "workflows" / "reusable-package-test-install.yml"
 )
-BUILD_PKG = g.THIS_DIR.parents[2] / "package" / "build_pkg.py"
+SRC_DIR = g.THIS_DIR.parents[2]
+BUILD_PKG = SRC_DIR / "package" / "build_pkg.py"
+SUPPRESSIONS_DIR = SRC_DIR / "sanitizers" / "suppressions"
+MAIN_SOURCE = SRC_DIR / "src" / "xrpld" / "app" / "main" / "Main.cpp"
 
 
 def downloaded_by_name() -> set[str]:
@@ -238,6 +241,79 @@ def test_install_test_finds_the_debug_symbols_of_a_sanitizer_package() -> None:
             assert matched == [entry], (event, entry)
             checked.add(sanitizer)
     assert checked == recognized == {"asan", "ubsan", "tsan"}
+
+
+def suppression_matches(template: str, text: str) -> bool:
+    """Tell if a sanitizer applies a suppression template to a text.
+
+    The template matches a part of the text. A '*' stands for any characters,
+    a '^' at the start for the start of the text and a '$' at the end for its
+    end.
+    """
+    pattern = ".*".join(re.escape(part) for part in template.strip("^$").split("*"))
+    if template.startswith("^"):
+        pattern = "^" + pattern
+    if template.endswith("$"):
+        pattern += "$"
+    return re.search(pattern, text) is not None
+
+
+def macros_around(source: str, wanted: str) -> list[str] | None:
+    """List the macros of the '#ifdef' blocks that enclose a line of a source
+    text, outermost first, or return None when the text does not have the line.
+    """
+    macros: list[str] = []
+    for line in source.splitlines():
+        if line == wanted:
+            return macros
+        if line.startswith("#ifdef "):
+            macros.append(line.split()[1])
+        elif line.startswith("#endif"):
+            macros.pop()
+    return None
+
+
+def test_install_test_names_the_self_test_of_a_sanitizer_build() -> None:
+    # The install test runs 'xrpld --sanitizer' and looks for one function and
+    # one source file in the report. Both must be those of the source tree,
+    # under the macro of the sanitizer, and no suppression that the build
+    # compiles in may hide them.
+    install = INSTALL_WORKFLOW.read_text()
+    assert "xrpld --sanitizer " in install
+    assert re.search(r'\(\s*"sanitizer",', MAIN_SOURCE.read_text())
+    path = re.search(r"^\s*source_file=(\S+)$", install, re.MULTILINE)
+    assert path
+    assert (SRC_DIR / path.group(1)).is_file(), path.group(1)
+    source = (SRC_DIR / path.group(1)).read_text()
+    build_pkg = load_build_pkg()
+    assert f'"{build_pkg.SANITIZER_DIR}/${{packaged}}"' in install
+
+    cases = re.findall(
+        r"^\s*(\w+)\)\s+function=(\w+) type=[\w-]+ variable=(\w+) packaged=(\S+)",
+        install,
+        re.MULTILINE,
+    )
+    assert {case[0] for case in cases} == set(build_pkg.SANITIZER_SUPPRESSIONS)
+    names = [path.group(1), "runSanitizerSelfTest"]
+    for sanitizer, function, variable, packaged in cases:
+        # The package installs that file for that variable.
+        shipped = build_pkg.SANITIZER_SUPPRESSIONS[sanitizer]
+        assert shipped.get(variable) == packaged, (sanitizer, variable, packaged)
+        macros = macros_around(source, f"{function}()")
+        assert macros == ["SANITIZERS", f"XRPL_{sanitizer.upper()}"], function
+        names.append(function)
+
+    for file in sorted(SUPPRESSIONS_DIR.glob("*.supp")):
+        for line in file.read_text().splitlines():
+            if not line.strip() or line.startswith("#"):
+                continue
+            template = line.partition(":")[2].strip()
+            for name in names:
+                assert not suppression_matches(template, name), (file.name, line)
+    ignorelist = (SUPPRESSIONS_DIR / "sanitizer-ignorelist.txt").read_text()
+    for template in re.findall(r"^\w+:(\S+)", ignorelist, re.MULTILINE):
+        for name in names:
+            assert not suppression_matches(f"^{template}$", name), template
 
 
 def test_disabled_config_is_built_by_no_event() -> None:

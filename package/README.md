@@ -131,19 +131,25 @@ packages, which `build_pkg.py` renders into `@SANITIZER_DEPENDS@` of
   and ASan and LSan only use it with `allow_addr2line=1`.
 
 The install test installs the `-dbgsym` package from the `<config>-pkg-debug`
-artifact together with the package, and then checks the symbols, because no
-command of `xrpld` makes a report on request:
+artifact together with the package, and then checks the symbols with
+`xrpld --sanitizer`. Only a sanitizer build has that option. It causes one
+finding of the sanitizer in a known function of
+`src/xrpld/app/main/SanitizerSelfTest.cpp`: a leak for ASan, a data race for
+TSan and a signed integer overflow for UBSan (see
+[the sanitizer documentation](../docs/build/sanitizers.md#self-test-of-a-sanitizer-build)).
+For each sanitizer package:
 
-- It sends `SIGSEGV` to the server. Each sanitizer then prints the stack of
-  the thread that got the signal, and a frame of it must name a function and a
-  source file.
-- For ASan, it runs `xrpld --version` with the roots of LeakSanitizer off
-  (`use_globals=0` and so on), which reports each block that is still
-  allocated at exit. It makes one suppression from the function and one from
-  the source file of a frame of that report, and each must match.
-- For TSan, it runs the server with `print_suppressions=1` and prints the
-  suppressions that matched a race. ThreadSanitizer only reports a race that
-  happens, so a run without one gives a warning and does not fail.
+- The report must have a frame with that function, that source file and a
+  line. The test repeats a run without that frame twice at most, because
+  ThreadSanitizer did not report the race in 2 of about 30000 runs when the test
+  was written.
+- With a suppression that names the function there must be no report, and
+  with one that names the source file. The test adds the suppression to a copy
+  of the packaged suppression file, because a file in the environment variable
+  replaces the one that is compiled in.
+
+`test_generate.py` checks that the names in the install test are those of the
+source file, and that no suppression file and no ignorelist entry matches them.
 
 `build_pkg.py` itself runs the binary before the package is installed, so it
 names the suppression files of the source tree in the environment for that

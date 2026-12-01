@@ -210,89 +210,68 @@ jobs:
 
       # A sanitizer can only match a suppression that names a function or a
       # source file when it can name them itself. For that, the package depends
-      # on its debug symbols and on LLVM, which installs llvm-symbolizer. No
-      # command of xrpld makes a report on request, so this makes reports in
-      # other ways:
-      # - A SIGSEGV makes each sanitizer print the stack of the thread that
-      #   got it. A frame must name a function and a source file. Only the
-      #   debug symbols of this package can give both.
-      # - LeakSanitizer reports each block that is allocated at exit when it
-      #   may not look for pointers to it in the globals, the stacks, the
-      #   registers and the thread-local storage. A suppression with the
-      #   function of a frame of that report must match, and one with its
-      #   source file.
-      # - ThreadSanitizer only reports a race that happens, so nothing can
-      #   make it report. It prints the suppressions that matched a race
-      #   during a run of the server, and a run without one gives a warning.
+      # on its debug symbols and on LLVM, which installs llvm-symbolizer. The
+      # binary of a sanitizer build has the option --sanitizer, which causes
+      # one finding of its sanitizer in a known function of
+      # src/xrpld/app/main/SanitizerSelfTest.cpp, and this uses it:
+      # - The report must have a frame with that function, that file and a
+      #   line. Only the debug symbols of this package can give all three.
+      # - With a suppression that names the function there must be no report,
+      #   and with one that names the file.
+      # A suppression file in the variable of a sanitizer replaces the one
+      # that is compiled in, so the suppression is added to a copy of the
+      # packaged file.
       - name: Check the symbols of a sanitizer package
         if: ${{ steps.sanitizer.outputs.name != '' }}
         env:
           SANITIZER: ${{ steps.sanitizer.outputs.name }}
         run: |
+          source_file=src/xrpld/app/main/SanitizerSelfTest.cpp
+          # The function of the finding, the type of its suppression, and the
+          # variable and the packaged file that hold the suppressions.
+          show_stack=()
+          case "${SANITIZER}" in
+              asan) function=sanitizerSelfTestLeak type=leak variable=LSAN_OPTIONS packaged=lsan.supp ;;
+              tsan) function=sanitizerSelfTestRace type=race variable=TSAN_OPTIONS packaged=tsan.supp ;;
+              ubsan)
+                  function=sanitizerSelfTestOverflow type=signed-integer-overflow variable=UBSAN_OPTIONS packaged=ubsan.supp
+                  # UBSan only prints the stack of a finding with this option.
+                  show_stack=(UBSAN_OPTIONS=print_stacktrace=1)
+                  ;;
+          esac
           work="$(mktemp -d)"
-          # A frame with a function and a source file, as "#1 0x1 in f() /a.cpp:1"
-          # (ASan, UBSan) or as "#1 f() /a.cpp:1 (xrpld+0x1)" (TSan).
-          frame='^ +#[0-9]+ (0x[0-9a-f]+ in )?[A-Za-z_].* /[^ :]+:[0-9]+'
 
-          # Start the server with its output in the file "$1", and wait until
-          # it answers.
-          start_server() {
-              xrpld --standalone --silent --conf /etc/xrpld/xrpld.cfg >"$1" 2>&1 &
-              server=$!
-              SECONDS=0
-              while ((SECONDS < 240)) && kill -0 "${server}" 2>/dev/null; do
-                  output="$(xrpld --conf /etc/xrpld/xrpld.cfg server_info 2>/dev/null || true)"
-                  if [[ "${output}" == *'"status" : "success"'* ]]; then
-                      return 0
-                  fi
-                  sleep 2
-              done
-              cat "$1"
-              echo "The server did not answer." >&2
-              exit 1
-          }
-
-          start_server "${work}/signal.log"
-          kill -SEGV "${server}"
-          wait "${server}" || true
-          if ! grep -E "${frame}" "${work}/signal.log"; then
-              cat "${work}/signal.log"
-              echo "The report of the signal names no function with its source file." >&2
-              exit 1
-          fi
-
-          if [[ "${SANITIZER}" == asan ]]; then
-              roots="use_globals=0:use_stacks=0:use_registers=0:use_tls=0"
-              : >"${work}/lsan.supp"
-              LSAN_OPTIONS="${roots}:suppressions=${work}/lsan.supp" xrpld --version >"${work}/leak.log" 2>&1 || true
-              line="$(grep -m 1 -E "${frame}" "${work}/leak.log")" || {
-                  cat "${work}/leak.log"
-                  echo "The leak report names no function with its source file." >&2
-                  exit 1
-              }
-              [[ "${line}" =~ \#[0-9]+\ (0x[0-9a-f]+\ in\ )?([A-Za-z_][A-Za-z0-9_:]*).*\ (/[^\ :]+):[0-9]+ ]]
-              for template in "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"; do
-                  echo "leak:${template}" >"${work}/lsan.supp"
-                  LSAN_OPTIONS="${roots}:suppressions=${work}/lsan.supp" xrpld --version >"${work}/leak.log" 2>&1 || true
-                  # A line of "Suppressions used": count, bytes and template.
-                  if ! awk -v template="${template}" '$1 ~ /^[0-9]+$/ && $3 == template { found = 1 } END { exit !found }' "${work}/leak.log"; then
-                      cat "${work}/leak.log"
-                      echo "The suppression leak:${template} did not match." >&2
-                      exit 1
-                  fi
-                  echo "The suppression leak:${template} matched."
-              done
-          fi
-
-          if [[ "${SANITIZER}" == tsan ]]; then
-              TSAN_OPTIONS=print_suppressions=1 start_server "${work}/race.log"
-              kill "${server}"
-              wait "${server}" || true
-              # The matched suppressions follow this line, one per line.
-              if ! grep -A 100 'ThreadSanitizer: Matched [0-9]* suppressions' "${work}/race.log"; then
-                  echo "::warning::No suppression matched a race, so this run does not show that one can."
+          # A frame with the function and the source file, as
+          # "#1 0x1 in f() /a.cpp:1" (ASan, UBSan) or "#1 f() /a.cpp:1 (xrpld+0x1)" (TSan).
+          frame="^ +#[0-9]+ .*${function}.* /[^ ]*${source_file}:[0-9]+"
+          # ThreadSanitizer missed the race in 2 of about 30000 runs when this was
+          # written, so a run without the frame is repeated twice at most.
+          found=false
+          for attempt in 1 2 3; do
+              env "${show_stack[@]}" xrpld --sanitizer >"${work}/report.log" 2>&1 || true
+              if grep -E "${frame}" "${work}/report.log"; then
+                  found=true
+                  break
               fi
+              cat "${work}/report.log"
+              echo "Run ${attempt}: no frame of the report names ${function} with ${source_file}." >&2
+          done
+          if [[ "${found}" == false ]]; then
+              exit 1
           fi
+
+          for template in "${function}" "${source_file}"; do
+              cp "/usr/share/xrpld/sanitizers/${packaged}" "${work}/test.supp"
+              printf '\n%s:%s\n' "${type}" "${template}" >>"${work}/test.supp"
+              status=0
+              env "${variable}=suppressions=${work}/test.supp" xrpld --sanitizer >"${work}/suppressed.log" 2>&1 || status=$?
+              if ((status != 0)) || grep -E 'SUMMARY: [A-Za-z]+Sanitizer|runtime error:' "${work}/suppressed.log"; then
+                  cat "${work}/suppressed.log"
+                  echo "The suppression ${type}:${template} did not match (status ${status})." >&2
+                  exit 1
+              fi
+              echo "The suppression ${type}:${template} matched."
+          done
 
       - name: Run validator-keys
         run: validator-keys --version

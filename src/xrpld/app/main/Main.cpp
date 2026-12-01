@@ -46,6 +46,10 @@
 #include <xrpl/beast/unit_test/match.h>
 #endif  // ENABLE_TESTS
 
+#ifdef SANITIZERS
+#include <xrpld/app/main/SanitizerSelfTest.h>
+#endif  // SANITIZERS
+
 #include <google/protobuf/stubs/common.h>
 
 #include <cstdlib>
@@ -350,6 +354,13 @@ runUnitTests(
 #endif  // ENABLE_TESTS
 //------------------------------------------------------------------------------
 
+/**
+ * Parse the command line and do what it asks for.
+ *
+ * @param argc The number of command-line arguments.
+ * @param argv The command-line arguments.
+ * @return The exit status of the process.
+ */
 int
 run(int argc, char* const* argv)
 {
@@ -456,6 +467,10 @@ run(int argc, char* const* argv)
         ("unittest", "Disabled in this build.")("unittest-child", "Disabled in this build.")
 #endif  // ENABLE_TESTS
             ("fg", "Deprecated: server always in foreground mode.");
+#ifdef SANITIZERS
+    hidden.add_options()(
+        "sanitizer", "Cause one finding for each sanitizer of this build and exit.");
+#endif  // SANITIZERS
 
     // Interpret positional arguments as --parameters.
     po::positional_options_description p;
@@ -520,6 +535,14 @@ run(int argc, char* const* argv)
         return 0;
         // LCOV_EXCL_STOP
     }
+
+#ifdef SANITIZERS
+    if (vm.contains("sanitizer"))
+    {
+        runSanitizerSelfTest();
+        return 0;
+    }
+#endif  // SANITIZERS
 
 #ifndef ENABLE_TESTS
     if (vm.count("unittest") || vm.count("unittest-child"))
