@@ -17,6 +17,7 @@
 #include <xrpl/ledger/helpers/LendingHelpers.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/Asset.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/Keylet.h>
@@ -31,6 +32,7 @@
 #include <xrpl/protocol/Units.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <optional>
@@ -743,8 +745,8 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
         Number const coverAvailableBefore = brokerSle0->at(sfCoverAvailable);
 
         // Mirror LoanManage::defaultLoanFixedPrecision's rawCover formula so the
-        // test can independently predict the credited amount and detect whether
-        // the grid floors below actually trimmed it.
+        // test can independently predict the credited amount and place
+        // AssetsAvailable right below the power-of-ten crossing.
         Number const rawCoverUncapped = [&] {
             NumberRoundModeGuard const mg(Number::RoundingMode::Upward);
             Number const minimumCover =
@@ -778,11 +780,12 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
         auto const before = snapshotVault(env, vaultKeylet, asset);
         BEAST_EXPECT(before.available < powerOfTen);
 
-        // Independently predict the credited cover using the same two-stage
-        // grid rounding defaultLoanFixedPrecision applies: round at the
-        // broker's posterior cover grid, then floor the sum at AssetsAvailable's
-        // own posterior grid. If either stage actually trims a digit, the
-        // predicted credit is strictly below rawCoverCapped.
+        // Independently predict the credited cover with two-stage grid
+        // rounding: round at the broker's posterior cover grid, then floor the
+        // sum at AssetsAvailable's own posterior grid. Production rounds the
+        // sum up when CoverAvailable can pay for it and floors otherwise; here
+        // the cover is already on the grid, so the round-up adds nothing and
+        // both agree with this floored prediction.
         auto const vaultSleBeforeDefault = env.le(vaultKeylet);
         auto const brokerSleBeforeDefault = env.le(coarsened.fixture.brokerKeylet);
         if (!BEAST_EXPECT(vaultSleBeforeDefault) || !BEAST_EXPECT(brokerSleBeforeDefault))
@@ -811,8 +814,9 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
         Number const coverMoved = after.available - before.available;
 
         // AssetsDeployed drops by the full principal; the cover credited back is
-        // the grid-floored amount computed above, not the raw rate-based figure,
-        // and is large enough to cross powerOfTen upward.
+        // the on-grid amount computed above (round-up adds nothing to an
+        // on-grid cover), not the raw rate-based figure, and is large enough
+        // to cross powerOfTen upward.
         BEAST_EXPECT(before.assetsDeployed - after.assetsDeployed == principalBefore);
         BEAST_EXPECT(coverMoved == Number(expectedCoverAmount));
         BEAST_EXPECT(coverMoved <= rawCoverCapped);
@@ -879,7 +883,7 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
             Sig(sfCounterpartySignature, owner),
             Fee(env.current()->fees().base * 2));
         env.close();
-        Number const principalB{1234567891, -6};
+        Number const principalB{1234567801, -6};
         auto const loanBKeylet = openLoan(env, fixture, principalB, 1);
 
         // Deep freeze the owner so the service fee is redirected into cover.
@@ -916,19 +920,584 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
         Number const coverAfter = brokerSleAfter->at(sfCoverAvailable);
 
         // DebtTotal is principalB alone (loan A is paid off): cover is
-        // 5% of 1234.567891 = 61.72839455, floored on the 1e-6 grid.
-        Number const expectedCover{61728394, -6};
+        // 5% of 1234.567801 = 61.72839005, rounded up on the 1e-6 grid. A principal whose cover
+        // ends in 5 at 1e-6 would make CoverAvailable - cover a tie on the 1e-5 grid.
+        Number const expectedCover{61728391, -6};
         BEAST_EXPECT(after.available - before.available == expectedCover);
         // CoverAvailable - cover needs a 1e-6 digit its 1e-5 grid cannot hold,
         // so the broker absorbs the rounding.
         BEAST_EXPECT(coverBefore - coverAfter != expectedCover);
         BEAST_EXPECT(abs((coverBefore - coverAfter) - expectedCover) <= Number(5, -6));
+        BEAST_EXPECT(coverAfter == Number(STAmount{asset, coverBefore - expectedCover}));
         // The broker pseudo-account's trust line rounds the same way.
         Account const brokerPseudo{"brokerPseudo", brokerSleAfter->at(sfAccount)};
         BEAST_EXPECT(Number(env.balance(brokerPseudo, asset).value()) == coverAfter);
 
         checkVaultLoanSums(
             env, fixture, {loanBKeylet}, "testDefaultCoverRoundsOnCoarsenedBrokerGrid");
+    }
+
+    // Default cover on a coarsened IOU vault at Scale 1 (base unit 0.1). Loan A, which the income
+    // broker lends, is paid 800 days late and takes AssetsAvailable past 10^15, so the vault
+    // coarsens. A second broker lends loan B and holds its First-Loss Capital. Loan C lets the
+    // test move AssetsAvailable to an exact value.
+    struct DefaultCoverVault
+    {
+        LendingFixture fixture;
+        Keylet coverBroker;
+        Keylet loanA;
+        Keylet loanB;
+        Keylet loanC;
+    };
+
+    struct DefaultOutcome
+    {
+        Number coverPaid{0};
+        Number vaultCredit{0};
+        Number availableAfter{0};
+        // AssetsAvailable + AssetsDeployed before and after.
+        Number exactTotalBefore{0};
+        Number exactTotalAfter{0};
+        Number coverAvailableAfter{0};
+    };
+
+    static constexpr std::uint32_t kDefaultCoverGrace = 60;
+    static constexpr std::uint32_t kLoanCInstallments = 20;
+
+    // 999,999,999,999,999.9: the last base unit below 10^15.
+    static Number
+    defaultCoverTarget()
+    {
+        return Number{9'999'999'999'999'999LL, -1};
+    }
+
+    static AssetAccounts
+    setupDefaultCoverIou(test::jtx::Env& env)
+    {
+        return setupIou(
+            env,
+            {
+                .depositorTrust = Number{30'000'000'000'000'000LL},
+                .depositorFunds = Number{10'000'000'000'000'000LL},
+                .ownerFunds = Number{100},
+            });
+    }
+
+    static void
+    createZeroInterestLoan(
+        test::jtx::Env& env,
+        LendingFixture const& fixture,
+        Keylet const& broker,
+        Number const& principal,
+        std::uint32_t paymentTotal,
+        std::uint32_t paymentInterval,
+        TenthBips32 lateInterestRate,
+        std::uint32_t flags = 0)
+    {
+        using namespace test::jtx;
+        using namespace loan;
+
+        env(set(fixture.depositor, broker.key, principal, flags),
+            kInterestRate(TenthBips32(0)),
+            kLateInterestRate(lateInterestRate),
+            kGracePeriod(kDefaultCoverGrace),
+            kPaymentInterval(paymentInterval),
+            kPaymentTotal(paymentTotal),
+            Sig(sfCounterpartySignature, fixture.owner),
+            Fee(env.current()->fees().base * 2));
+        env.close();
+    }
+
+    // The cover broker's CoverRateLiquidation is 100%, so the cover is the loan's principal scaled
+    // by coverRateMinimum.
+    DefaultCoverVault
+    setupDefaultCoverVault(
+        test::jtx::Env& env,
+        AssetAccounts const& accounts,
+        TenthBips32 coverRateMinimum,
+        Number const& coverDeposit,
+        Number const& principalB,
+        std::uint32_t paymentTotalB)
+    {
+        using namespace test::jtx;
+        using namespace std::chrono_literals;
+
+        auto const& asset = accounts.asset;
+        auto const fixture = setupLendingVault(
+            env,
+            accounts.owner,
+            accounts.depositor,
+            asset,
+            Number{899'999'000'000'000LL},
+            15 * 365 * 24h,
+            std::uint8_t{1});
+
+        auto const coverBroker =
+            keylet::loanBroker(accounts.owner.id(), SeqProxy::rawSequence(env.seq(accounts.owner)));
+        env(loan_broker::set(accounts.owner, fixture.vaultKeylet.key),
+            loan_broker::kCoverRateMinimum(coverRateMinimum),
+            loan_broker::kCoverRateLiquidation(percentageToTenthBips(100)));
+        env.close();
+        env(loan_broker::coverDeposit(
+            accounts.owner, coverBroker.key, asset(coverDeposit).value()));
+        env.close();
+
+        // Each broker numbers its loans from 1.
+        Keylet const loanA = keylet::loan(fixture.brokerKeylet.key, SeqProxy::rawSequence(1));
+        DefaultCoverVault setup{
+            .fixture = fixture,
+            .coverBroker = coverBroker,
+            .loanA = loanA,
+            .loanB = keylet::loan(coverBroker.key, SeqProxy::rawSequence(1)),
+            .loanC = keylet::loan(fixture.brokerKeylet.key, SeqProxy::rawSequence(2)),
+        };
+        std::uint32_t const oneDay = 24 * 60 * 60;
+        createZeroInterestLoan(
+            env,
+            fixture,
+            fixture.brokerKeylet,
+            Number{700'000'000'000'000LL},
+            5,
+            oneDay,
+            lending::kMaxLateInterestRate);
+        createZeroInterestLoan(
+            env, fixture, coverBroker, principalB, paymentTotalB, oneDay, TenthBips32(0));
+        createZeroInterestLoan(
+            env,
+            fixture,
+            fixture.brokerKeylet,
+            Number{2},
+            kLoanCInstallments,
+            oneDay,
+            TenthBips32(0));
+
+        // Loan A's late payment coarsens the vault.
+        auto const loanASle = env.le(loanA);
+        if (!BEAST_EXPECT(loanASle))
+            return setup;
+        std::uint32_t const dueDate = loanASle->at(sfNextPaymentDueDate);
+        env.close(
+            NetClock::time_point{NetClock::duration{dueDate + kDefaultCoverGrace}} + 800 * 24h);
+        env(loan::pay(
+            accounts.depositor,
+            loanA.key,
+            asset(Number{7'000'000'000'000'000LL}).value(),
+            tfLoanLatePayment));
+        env.close();
+        expectCoarsened(env, fixture.vaultKeylet);
+        return setup;
+    }
+
+    // Moves AssetsAvailable to exactly 999,999,999,999,999.9: a withdrawal lands it just under 1
+    // below the target, then loan C's installments of 0.1 make up the rest. A share is worth too
+    // much to reach the target by withdrawing alone.
+    void
+    moveAvailableToTarget(
+        test::jtx::Env& env,
+        DefaultCoverVault const& setup,
+        AssetAccounts const& accounts)
+    {
+        using namespace std::chrono_literals;
+
+        auto const& asset = accounts.asset;
+        auto const& vaultKeylet = setup.fixture.vaultKeylet;
+        env.close(setup.fixture.redemptionDate + 1s);
+        Number const withdrawal =
+            snapshotVault(env, vaultKeylet, asset).available - defaultCoverTarget() + Number{1};
+        env(setup.fixture.vault.withdraw(
+            {.depositor = accounts.depositor, .id = vaultKeylet.key, .amount = asset(withdrawal)}));
+        env.close();
+
+        // Loan C is late by now, and its LateInterestRate is 0.
+        for (int i = 0; i < kLoanCInstallments &&
+             snapshotVault(env, vaultKeylet, asset).available < defaultCoverTarget();
+             ++i)
+        {
+            env(test::jtx::loan::pay(
+                accounts.depositor,
+                setup.loanC.key,
+                asset(Number(1, -1)).value(),
+                tfLoanLatePayment));
+            env.close();
+        }
+        BEAST_EXPECT(snapshotVault(env, vaultKeylet, asset).available == defaultCoverTarget());
+    }
+
+    DefaultOutcome
+    defaultLoanB(test::jtx::Env& env, DefaultCoverVault const& setup, AssetAccounts const& accounts)
+    {
+        auto const& vaultKeylet = setup.fixture.vaultKeylet;
+        auto const vaultBefore = env.le(vaultKeylet);
+        auto const brokerBefore = env.le(setup.coverBroker);
+        if (!BEAST_EXPECT(vaultBefore) || !BEAST_EXPECT(brokerBefore))
+            return {};
+        Number const availableBefore = vaultBefore->at(sfAssetsAvailable);
+        Number const coverBefore = brokerBefore->at(sfCoverAvailable);
+        Number const totalBefore = getAssetsTotal(vaultBefore);
+
+        env(test::jtx::loan::manage(accounts.owner, setup.loanB.key, tfLoanDefault),
+            test::jtx::Ter(tesSUCCESS));
+        env.close();
+
+        auto const vaultAfter = env.le(vaultKeylet);
+        auto const brokerAfter = env.le(setup.coverBroker);
+        auto const loanAfter = env.le(setup.loanB);
+        if (!BEAST_EXPECT(vaultAfter) || !BEAST_EXPECT(brokerAfter) || !BEAST_EXPECT(loanAfter))
+            return {};
+        BEAST_EXPECT(loanAfter->isFlag(lsfLoanDefault));
+        Number const availableAfter = vaultAfter->at(sfAssetsAvailable);
+        Number const coverAfter = brokerAfter->at(sfCoverAvailable);
+        checkVaultLoanSums(
+            env, setup.fixture, {setup.loanA, setup.loanB, setup.loanC}, "default cover round-up");
+        return {
+            .coverPaid = coverBefore - coverAfter,
+            .vaultCredit = availableAfter - availableBefore,
+            .availableAfter = availableAfter,
+            .exactTotalBefore = totalBefore,
+            .exactTotalAfter = getAssetsTotal(vaultAfter),
+            .coverAvailableAfter = coverAfter,
+        };
+    }
+
+    // AssetsAvailable + 1 crosses 10^15, where the grid becomes 1. Flooring the cover would pay
+    // only 0.1 of a principal of 1. Rounding up pays 1.1, so the vault loses nothing.
+    void
+    testDefaultCoverRoundsUpAcrossPowerOfTen()
+    {
+        testcase("Lending: a default's cover rounds up when AssetsAvailable + cover crosses 10^15");
+
+        using namespace test::jtx;
+        Env env(*this, features());
+        auto const accounts = setupDefaultCoverIou(env);
+        auto const setup = setupDefaultCoverVault(
+            env, accounts, percentageToTenthBips(100), Number{5}, Number{1}, 1);
+        moveAvailableToTarget(env, setup, accounts);
+
+        auto const out = defaultLoanB(env, setup, accounts);
+        // 999,999,999,999,999.9 + 1 is 1,000,000,000,000,000.9, rounded up to the grid of 1.
+        Number const expectedCover = Number{1, 15} + Number{1} - defaultCoverTarget();
+        BEAST_EXPECT(expectedCover == Number(11, -1));
+        BEAST_EXPECT(out.coverPaid == expectedCover);
+        BEAST_EXPECT(out.vaultCredit == out.coverPaid);
+        // The vault is made whole: it gets at least the principal, less than one grid unit more.
+        BEAST_EXPECT(out.coverPaid >= Number{1});
+        BEAST_EXPECT(out.coverPaid - Number{1} < Number{1});
+        BEAST_EXPECT(out.exactTotalAfter - out.exactTotalBefore == Number(1, -1));
+        BEAST_EXPECT(out.coverAvailableAfter == Number(39, -1));
+    }
+
+    // A cover of 0.5 is below one unit of the grid of 1. Flooring it would pay nothing and the
+    // vault would write off the whole principal. Rounding up pays 1.
+    void
+    testDefaultCoverRoundsUpBelowOneGridUnit()
+    {
+        testcase("Lending: a default's cover below one grid unit rounds up, not to zero");
+
+        using namespace test::jtx;
+        Env env(*this, features());
+        auto const accounts = setupDefaultCoverIou(env);
+        auto const setup = setupDefaultCoverVault(
+            env, accounts, percentageToTenthBips(100), Number{5}, Number{5, -1}, 5);
+
+        auto const out = defaultLoanB(env, setup, accounts);
+        BEAST_EXPECT(out.coverPaid == Number{1});
+        BEAST_EXPECT(out.vaultCredit == out.coverPaid);
+        // The cover is at least the principal of 0.5 and less than one grid unit above it.
+        BEAST_EXPECT(out.coverPaid >= Number(5, -1));
+        BEAST_EXPECT(out.coverPaid - Number(5, -1) < Number{1});
+        BEAST_EXPECT(out.exactTotalAfter - out.exactTotalBefore == Number(5, -1));
+        BEAST_EXPECT(out.coverAvailableAfter == Number{4});
+    }
+
+    // The broker holds only 9.999% cover: CoverAvailable is 0.1 and the cover is 0.09999. The cover
+    // rounds up to the whole 0.1. The vault still loses 0.9 of the principal of 1, because the
+    // broker only holds 9.999% cover. Rounding up also lifts AssetsAvailable to exactly 10^15,
+    // which is on the coarser grid; the default succeeds.
+    void
+    testDefaultCoverRoundsUpToCoverAvailable()
+    {
+        testcase(
+            "Lending: a default's cover under one unit pays its whole CoverAvailable; the vault "
+            "still loses what the cover rate does not hold");
+
+        using namespace test::jtx;
+        Env env(*this, features());
+        auto const accounts = setupDefaultCoverIou(env);
+        auto const setup =
+            setupDefaultCoverVault(env, accounts, TenthBips32(9'999), Number{1, -1}, Number{1}, 1);
+        moveAvailableToTarget(env, setup, accounts);
+        auto const vaultBefore = env.le(setup.fixture.vaultKeylet);
+        if (!BEAST_EXPECT(vaultBefore))
+            return;
+        BEAST_EXPECT(scale(Number{vaultBefore->at(sfAssetsAvailable)}, accounts.asset) == -1);
+
+        auto const out = defaultLoanB(env, setup, accounts);
+        BEAST_EXPECT(out.coverPaid == Number(1, -1));
+        BEAST_EXPECT(out.vaultCredit == out.coverPaid);
+        BEAST_EXPECT(out.coverAvailableAfter == Number{0});
+        // The principal of 1 is written off and only 0.1 comes back: the vault loses 0.9.
+        BEAST_EXPECT(out.exactTotalAfter - out.exactTotalBefore == Number(-9, -1));
+        // 999,999,999,999,999.9 + 0.09999 rounds up to 10^15, which is on the coarser grid.
+        BEAST_EXPECT(out.availableAfter == Number(1, 15));
+        auto const vaultAfter = env.le(setup.fixture.vaultKeylet);
+        if (!BEAST_EXPECT(vaultAfter))
+            return;
+        BEAST_EXPECT(
+            scale(Number{vaultAfter->at(sfAssetsAvailable)}, accounts.asset) >
+            getVaultBaseScale(vaultAfter));
+    }
+
+    // CoverAvailable equals the formula's cover, so it cannot pay the rounded-up amount. The
+    // default falls back to the floor, as before the change.
+    void
+    testDefaultCoverFallsBackToFloor()
+    {
+        testcase("Lending: a default's cover falls back to the floor when CoverAvailable is short");
+
+        using namespace test::jtx;
+        Env env(*this, features());
+        auto const accounts = setupDefaultCoverIou(env);
+        auto const setup = setupDefaultCoverVault(
+            env, accounts, percentageToTenthBips(100), Number{1}, Number{1}, 1);
+        moveAvailableToTarget(env, setup, accounts);
+
+        auto const out = defaultLoanB(env, setup, accounts);
+        // The rounded-up cover would be 1.1, more than the 1 held, so the floor pays 0.1.
+        BEAST_EXPECT(out.coverPaid == Number(1, -1));
+        BEAST_EXPECT(out.vaultCredit == out.coverPaid);
+        BEAST_EXPECT(out.exactTotalAfter - out.exactTotalBefore == Number(-9, -1));
+        BEAST_EXPECT(out.coverAvailableAfter == Number(9, -1));
+    }
+
+    // A cover below the grid of AssetsAvailable that CoverAvailable cannot round up: the cover is
+    // 0.09999 and CoverAvailable is 0.1, but AssetsAvailable is on a grid of 1, so the rounded-up
+    // cover would be 1. The cover is floored to nothing, and the credit is not negative.
+    void
+    testDefaultCoverFloorsWhenCoverAvailableIsShort()
+    {
+        testcase(
+            "Lending: a default's cover below one grid unit is floored when CoverAvailable cannot "
+            "pay the round-up");
+
+        using namespace test::jtx;
+        Env env(*this, features());
+        auto const accounts = setupDefaultCoverIou(env);
+        auto const setup =
+            setupDefaultCoverVault(env, accounts, TenthBips32(9'999), Number(1, -1), Number{1}, 1);
+
+        auto const out = defaultLoanB(env, setup, accounts);
+        BEAST_EXPECT(out.coverPaid == Number{0});
+        BEAST_EXPECT(out.vaultCredit == Number{0});
+        BEAST_EXPECT(out.coverAvailableAfter == Number(1, -1));
+        BEAST_EXPECT(out.exactTotalAfter - out.exactTotalBefore == Number{-1});
+    }
+
+    // A cover of 0.5 (1% minimum and 50% liquidation of a DebtTotal of 100) on an integral asset
+    // rounds up to one whole unit, which CoverAvailable can pay.
+    void
+    checkDefaultCoverRoundsUpOnIntegral(
+        test::jtx::Env& env,
+        test::jtx::Account const& owner,
+        test::jtx::Account const& depositor,
+        PrettyAsset const& asset,
+        std::string const& label)
+    {
+        using namespace test::jtx;
+        using namespace loan;
+        using namespace loan_broker;
+
+        auto const fixture = setupLendingVault(
+            env,
+            owner,
+            depositor,
+            asset,
+            Number{1'000},
+            std::chrono::seconds{1'000'000},
+            std::nullopt,
+            percentageToTenthBips(1),
+            percentageToTenthBips(50));
+        env(coverDeposit(owner, fixture.brokerKeylet.key, asset(1).value()));
+        env.close();
+
+        auto const loanKeylet = openLoan(env, fixture, Number{100}, 1);
+        auto const brokerBefore = env.le(fixture.brokerKeylet);
+        if (!BEAST_EXPECT(brokerBefore))
+            return;
+        BEAST_EXPECT(brokerBefore->at(sfDebtTotal) == Number{100});
+        BEAST_EXPECT(brokerBefore->at(sfCoverAvailable) == Number{1});
+        closePastGrace(env, loanKeylet);
+
+        auto const before = snapshotVault(env, fixture.vaultKeylet, asset);
+        env(manage(owner, loanKeylet.key, tfLoanDefault), Ter(tesSUCCESS));
+        env.close();
+
+        auto const after = snapshotVault(env, fixture.vaultKeylet, asset);
+        auto const brokerAfter = env.le(fixture.brokerKeylet);
+        if (!BEAST_EXPECT(brokerAfter))
+            return;
+        Number const coverPaid{1};
+        BEAST_EXPECT(brokerAfter->at(sfCoverAvailable) == Number{1} - coverPaid);
+        BEAST_EXPECT(after.available - before.available == coverPaid);
+        checkVaultLoanSums(env, fixture, {loanKeylet}, label + " default cover round-up");
+    }
+
+    void
+    testDefaultCoverRoundsUpOnIntegral()
+    {
+        using namespace test::jtx;
+
+        {
+            testcase("Lending: an XRP default's cover below one drop rounds up to one drop");
+
+            Account const owner{"owner"};
+            Account const depositor{"depositor"};
+            PrettyAsset const asset = xrpIssue();
+
+            Env env(*this, features());
+            env.fund(XRP(1'000'000), owner, depositor);
+            env.close();
+
+            checkDefaultCoverRoundsUpOnIntegral(env, owner, depositor, asset, "XRP");
+        }
+
+        {
+            testcase("Lending: an MPT default's cover below one unit rounds up to one unit");
+
+            Env env(*this, features());
+            auto const [issuer, owner, depositor, asset] =
+                setupMpt(env, {.maxAmt = 100'000, .withDepositor = true, .holderFunds = 1'000});
+            env(pay(issuer, owner, asset(1)));
+            env.close();
+
+            checkDefaultCoverRoundsUpOnIntegral(env, owner, depositor, asset, "MPT");
+        }
+    }
+
+    // Runs a default with a cover of 0.33333 (100% minimum, 33.333% liquidation, principal 1) on a
+    // Legacy or CashBasis vault and returns how much First-Loss Capital it took.
+    Number
+    defaultCoverOnNonFixedVault(FeatureBitset const& features, VaultVersion version)
+    {
+        using namespace test::jtx;
+        using namespace loan;
+        using namespace loan_broker;
+
+        Env env(*this, features);
+        auto const accounts = setupIou(
+            env, {.depositorTrust = 30'000'000, .depositorFunds = 10'000'000, .ownerFunds = 100});
+        auto const& asset = accounts.asset;
+        TenthBips32 const coverRateLiquidation{33'333};
+
+        // CashBasis needs a closed-ended Vault under a LoanBroker; Legacy has none.
+        Keylet brokerKeylet =
+            keylet::loanBroker(accounts.owner.id(), SeqProxy::rawSequence(env.seq(accounts.owner)));
+        Keylet vaultKeylet = brokerKeylet;  // Set below.
+        Keylet loanKeylet = keylet::loan(brokerKeylet.key, SeqProxy::rawSequence(1));
+        if (version == VaultVersion::CashBasis)
+        {
+            auto const fixture = setupLendingVault(
+                env,
+                accounts.owner,
+                accounts.depositor,
+                asset,
+                Number{1'000},
+                std::chrono::seconds{1'000'000},
+                std::nullopt,
+                percentageToTenthBips(100),
+                coverRateLiquidation);
+            vaultKeylet = fixture.vaultKeylet;
+            brokerKeylet = fixture.brokerKeylet;
+            env(coverDeposit(accounts.owner, brokerKeylet.key, asset(5).value()));
+            env.close();
+            loanKeylet = openLoan(env, fixture, Number{1}, 1);
+        }
+        else
+        {
+            Vault const vault{env};
+            auto const [vaultTx, legacyVaultKeylet] = vault.create({
+                .owner = accounts.owner,
+                .asset = asset,
+            });
+            vaultKeylet = legacyVaultKeylet;
+            env(vaultTx);
+            env.close();
+            env(vault.deposit({
+                .depositor = accounts.depositor,
+                .id = vaultKeylet.key,
+                .amount = asset(1'000),
+            }));
+            env.close();
+            brokerKeylet = keylet::loanBroker(
+                accounts.owner.id(), SeqProxy::rawSequence(env.seq(accounts.owner)));
+            loanKeylet = keylet::loan(brokerKeylet.key, SeqProxy::rawSequence(1));
+            env(set(accounts.owner, vaultKeylet.key),
+                kCoverRateMinimum(percentageToTenthBips(100)),
+                kCoverRateLiquidation(coverRateLiquidation));
+            env.close();
+            env(coverDeposit(accounts.owner, brokerKeylet.key, asset(5).value()));
+            env.close();
+            env(loan::set(accounts.depositor, brokerKeylet.key, Number{1}),
+                kInterestRate(TenthBips32(0)),
+                kGracePeriod(kDefaultCoverGrace),
+                kPaymentInterval(120),
+                kPaymentTotal(1),
+                Sig(sfCounterpartySignature, accounts.owner),
+                Fee(env.current()->fees().base * 2));
+            env.close();
+        }
+        auto const vaultSle = env.le(vaultKeylet);
+        if (!BEAST_EXPECT(vaultSle))
+            return Number{0};
+        BEAST_EXPECT(getVaultVersion(vaultSle) == version);
+        closePastGrace(env, loanKeylet);
+
+        auto const brokerBefore = env.le(brokerKeylet);
+        if (!BEAST_EXPECT(brokerBefore))
+            return Number{0};
+        Number const coverBefore = brokerBefore->at(sfCoverAvailable);
+        env(manage(accounts.owner, loanKeylet.key, tfLoanDefault), Ter(tesSUCCESS));
+        env.close();
+        auto const brokerAfter = env.le(brokerKeylet);
+        if (!BEAST_EXPECT(brokerAfter))
+            return Number{0};
+        return coverBefore - Number(brokerAfter->at(sfCoverAvailable));
+    }
+
+    // Legacy and CashBasis vaults do not round the cover up: the cover is the formula's 0.33333,
+    // which a round-up to a grid would change.
+    void
+    testDefaultCoverUnchangedOnLegacyAndCashBasis()
+    {
+        using namespace test::jtx;
+
+        auto const base = testableAmendments();
+        struct Case
+        {
+            char const* name = "";
+            FeatureBitset features;
+            VaultVersion version = VaultVersion::Legacy;
+        };
+        std::array<Case, 2> const cases{
+            Case{
+                .name = "Legacy",
+                .features = base - featureLendingProtocolV1_1 - featureLendingProtocolV1_2,
+                .version = VaultVersion::Legacy,
+            },
+            Case{
+                .name = "CashBasis",
+                // Keeps the Vault CashBasis once FixedPrecision moves to fixCleanup3_5_0.
+                .features = base - featureLendingProtocolV1_2 - fixCleanup3_5_0,
+                .version = VaultVersion::CashBasis,
+            },
+        };
+        for (auto const& c : cases)
+        {
+            testcase(
+                std::string("Lending: a default's cover is the formula's on a ") + c.name +
+                " vault");
+
+            BEAST_EXPECT(defaultCoverOnNonFixedVault(c.features, c.version) == Number(33'333, -5));
+        }
     }
 
     // Like VaultFixedPrecisionBase::setupMpt, but the issuance also allows
@@ -1170,7 +1739,7 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
 
         testcase(
             "Lending: a default's cover just under one ulp on an all-nines "
-            "AssetsAvailable is forgiven, not credited negative");
+            "AssetsAvailable pays one base unit, not a negative credit");
 
         // An issuer with trust line clawback enabled, a depositor holding
         // 10,000,000 USD, and a broker owner holding 100 USD for cover.
@@ -1291,8 +1860,7 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
 
         closePastGrace(env, loanBKeylet);
 
-        // The cover rounds away on the vault's grid, so the default forgives it:
-        // nothing is credited to the vault or taken from the broker.
+        // The cover rounds up on the vault's grid, so it pays one base unit (1e-10).
         env(manage(owner, loanBKeylet.key, tfLoanDefault), Ter(tesSUCCESS));
         env.close();
 
@@ -1301,13 +1869,15 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
             return;
         BEAST_EXPECT(loanBAfter->isFlag(lsfLoanDefault));
         auto const after = snapshotVault(env, vaultKeylet, asset);
-        BEAST_EXPECT(after.available == before.available);
-        BEAST_EXPECT(after.vaultBalance == before.vaultBalance);
+        Number const oneUnit{1, -10};
+        BEAST_EXPECT(after.available - before.available == oneUnit);
+        BEAST_EXPECT(after.vaultBalance - before.vaultBalance == oneUnit);
         auto const brokerAfter = env.le(brokerKeylet);
         if (!BEAST_EXPECT(brokerAfter))
             return;
-        BEAST_EXPECT(brokerAfter->at(sfCoverAvailable) == coverBefore);
-        BEAST_EXPECT(env.balance(brokerAccount, asset).value() == brokerBalanceBefore);
+        BEAST_EXPECT(coverBefore - Number(brokerAfter->at(sfCoverAvailable)) == oneUnit);
+        BEAST_EXPECT(
+            Number(env.balance(brokerAccount, asset).value()) == brokerBalanceBefore - oneUnit);
     }
 
 public:
@@ -1325,6 +1895,13 @@ public:
         testCoarsenedVaultSmallAssetsDeployedFullClawbackRejected();
         testCoarsenedVaultDefaultCoverCrossesPowerOfTenUpward();
         testDefaultCoverRoundsOnCoarsenedBrokerGrid();
+        testDefaultCoverRoundsUpAcrossPowerOfTen();
+        testDefaultCoverRoundsUpBelowOneGridUnit();
+        testDefaultCoverRoundsUpToCoverAvailable();
+        testDefaultCoverFallsBackToFloor();
+        testDefaultCoverFloorsWhenCoverAvailableIsShort();
+        testDefaultCoverRoundsUpOnIntegral();
+        testDefaultCoverUnchangedOnLegacyAndCashBasis();
         testSoleHolderClawbackBelowOneShareIsPrecisionLoss();
         testSoleHolderClawbackClampsToWholeShares();
         testSoleHolderFullClawbackClampsWithLiquidAndIlliquidSplit();

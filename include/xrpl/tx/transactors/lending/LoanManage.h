@@ -5,6 +5,7 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/Asset.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
@@ -50,8 +51,14 @@ public:
 
     /**
      * @brief Compute the First-Loss Capital cover amount for a defaulted Loan on a FixedPrecision
-     * Vault, capped at the LoanBroker's CoverAvailable and floored so that AssetsAvailable + cover
-     * is exactly on its posterior grid.
+     * Vault, capped at the LoanBroker's CoverAvailable.
+     *
+     * With fixCleanup3_5_0 the cover is rounded up so AssetsAvailable + cover lands on its
+     * posterior grid, if CoverAvailable can pay it; otherwise, and without the amendment, it is
+     * floored. Rounding up stops a floor from removing a cover below one posterior unit or across a
+     * power of ten. The cover can then exceed the formula (and PrincipalOutstanding) by under one
+     * posterior unit, or under two when AssetsAvailable is off the grid, so a default can raise the
+     * Vault's total. Integral assets round to a whole unit and never exceed PrincipalOutstanding.
      *
      * The LoanBroker absorbs the rounding. When CoverAvailable - cover needs finer digits than the
      * broker's posterior grid, it rounds to nearest, as the broker's trust line does, so
@@ -64,10 +71,15 @@ public:
      * @param loanSle The Loan being defaulted.
      * @param brokerSle The Loan's LoanBroker.
      * @param vaultSle The LoanBroker's Vault.
+     * @param rules The rules of the ledger the default is applied to.
      * @return The cover amount, in the Vault's Asset.
      */
     static STAmount
-    calculateDefaultCover(SLE::Ref loanSle, SLE::Ref brokerSle, SLE::Ref vaultSle);
+    calculateDefaultCover(
+        SLE::Ref loanSle,
+        SLE::Ref brokerSle,
+        SLE::Ref vaultSle,
+        Rules const& rules);
 
     /**
      * Helper function that might be needed by other transactors

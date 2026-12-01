@@ -546,6 +546,21 @@ TEST_F(VaultBalance, credit_to_posterior_scale_ignores_ambient_rounding_mode)
     EXPECT_EQ(Number(credit), exactDownwardCredit);
 }
 
+TEST_F(VaultBalance, credit_to_posterior_scale_upward_credit_for_raw_far_below_one_unit)
+{
+    // reference is on a grid of 10 (scale 1) and raw is 1e-20, far below one unit. The Upward
+    // credit is one whole unit. The credit minus raw is just under one unit, but needs more than
+    // 19 digits, so it must not be rounded up to a whole unit when it is checked against the unit.
+    Number const reference{9'999'999'999'999'999LL, 1};
+    Number const raw{1, -20};
+    int const baseScale = -10;
+
+    NumberRoundModeGuard const ambient(Number::RoundingMode::ToNearest);
+    STAmount const credit = detail::creditToPosteriorScale(
+        iou_, reference, baseScale, raw, Number::RoundingMode::Upward);
+    EXPECT_EQ(Number(credit), Number(1, 1));
+}
+
 TEST_F(VaultBalance, credit_to_posterior_scale_just_under_power_of_ten_is_not_negative)
 {
     // reference is all nines on the scale -10 grid and raw is just under one

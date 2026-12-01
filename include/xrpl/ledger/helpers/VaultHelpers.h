@@ -164,14 +164,15 @@ posteriorAssetScale(
 
 /**
  * Shared core of creditToPosteriorAvailableScale and
- * creditToPosteriorBrokerCoverScale: floors reference + raw at the sum's
- * own live scale (never finer than baseScale) and returns the difference
- * from reference, so the delta applied is exactly what moves reference onto
- * the floored sum. See creditToPosteriorAvailableScale's doc for why the
- * sum, not raw alone, must be floored. raw is the exact amount; it is not
+ * creditToPosteriorBrokerCoverScale: rounds reference + raw in roundingMode
+ * at the sum's own live scale (never finer than baseScale) and returns the
+ * difference from reference, so the delta applied is exactly what moves
+ * reference onto the rounded sum. See creditToPosteriorAvailableScale's doc
+ * for why the sum, not raw alone, must be rounded. raw is the exact amount; it is not
  * rounded on its own before being added to reference. The sum and its scale
- * are computed once, in roundingMode, so a Downward credit is always
- * between zero and raw.
+ * are computed once, in roundingMode. A Downward credit is in [0, raw]. An Upward credit is
+ * >= raw and lands reference + credit within one unit above the grid point (under two units
+ * above raw when reference has digits finer than the grid).
  */
 [[nodiscard]] STAmount
 creditToPosteriorScale(
@@ -186,8 +187,8 @@ creditToPosteriorScale(
 /**
  * Round a FixedPrecision cash inflow (LoanPay's credit, LoanManage's
  * default cover credit) into AssetsAvailable, never AssetsTotal, which is
- * a derived cache, by flooring the sum rather than the delta:
- * credit equals floor16(AssetsAvailable + raw) minus AssetsAvailable, never
+ * a derived cache, by rounding the sum rather than the delta in roundingMode:
+ * credit equals round16(AssetsAvailable + raw) minus AssetsAvailable, never
  * finer than the Vault's base exponent (-Scale).
  *
  * Flooring only the delta at its own posterior grid is not enough: the sum
@@ -201,7 +202,7 @@ creditToPosteriorScale(
  * 16-digit canonical form of the sum is what gets subtracted from.
  *
  * raw is taken as an exact Number: rounding it to 16 digits before adding
- * it to AssetsAvailable could drop a tail that moves the floored sum.
+ * it to AssetsAvailable could drop a tail that moves the rounded sum.
  */
 [[nodiscard]] STAmount
 creditToPosteriorAvailableScale(

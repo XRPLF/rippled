@@ -199,15 +199,16 @@ creditToPosteriorScale(
     Number const& raw,
     Number::RoundingMode roundingMode)
 {
-    // Floor the SUM (reference + raw), not just raw. See
+    // Round the SUM (reference + raw), not just raw. See
     // creditToPosteriorAvailableScale's doc: a delta floored on its own grid
     // can still leave a 17-digit sum once the reference has crossed a power
     // of ten.
     //
-    // Both reference + raw and flooredSum - reference can carry more digits
+    // Both reference + raw and roundedSum - reference can carry more digits
     // than Number holds (the sum is on the posterior grid, the reference on
     // the finer one). Compute both under roundingMode, not the caller's
-    // ambient mode, so the credit this returns never exceeds raw.
+    // ambient mode, so a Downward credit never exceeds raw and an Upward
+    // credit is never below it.
     //
     // Take the grid from this same sum. A sum just under a power of ten that
     // rounds up to it in another mode would pick the coarser grid, and
@@ -215,13 +216,23 @@ creditToPosteriorScale(
     NumberRoundModeGuard const rg(roundingMode);
     Number const sum = reference + raw;
     int const atScale = liveScale(sum, asset, baseScale);
-    Number const flooredSum = roundToAsset(asset, sum, atScale, roundingMode);
-    STAmount const credit{asset, flooredSum - reference};
+    Number const roundedSum = roundToAsset(asset, sum, atScale, roundingMode);
+    STAmount const credit{asset, roundedSum - reference};
     XRPL_ASSERT_PARTS(
         roundingMode != Number::RoundingMode::Downward ||
             (credit >= beast::kZero && Number(credit) <= raw),
         "xrpl::detail::creditToPosteriorScale",
-        "credit is between zero and raw");
+        "Downward credit is between zero and raw");
+    // Add Downward so the check does not depend on how the sum rounds up.
+    XRPL_ASSERT_PARTS(
+        roundingMode != Number::RoundingMode::Upward ||
+            [&] {
+                NumberRoundModeGuard const checkMode(Number::RoundingMode::Downward);
+                Number const posterior = reference + Number(credit);
+                return roundedSum <= posterior && posterior < roundedSum + Number(1, atScale);
+            }(),
+        "xrpl::detail::creditToPosteriorScale",
+        "Upward credit lands within one unit above the grid point");
     return credit;
 }
 

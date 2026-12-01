@@ -134,10 +134,12 @@ LoanManage::preclaim(PreclaimContext const& ctx)
 }
 
 STAmount
-LoanManage::calculateDefaultCover(SLE::Ref loanSle, SLE::Ref brokerSle, SLE::Ref vaultSle)
+LoanManage::calculateDefaultCover(
+    SLE::Ref loanSle,
+    SLE::Ref brokerSle,
+    SLE::Ref vaultSle,
+    Rules const& rules)
 {
-    auto const vaultAsset = vaultSle->at(sfAsset);
-
     Number const principalOutstanding = loanSle->at(sfPrincipalOutstanding);
 
     TenthBips32 const coverRateMinimum{brokerSle->at(sfCoverRateMinimum)};
@@ -154,35 +156,34 @@ LoanManage::calculateDefaultCover(SLE::Ref loanSle, SLE::Ref brokerSle, SLE::Ref
     }();
 
     // rawCover is a product of multiplication and can carry more digits than STAmount's. Keep the
-    // cap as an exact Number: rounding it to 16 digits first could drop digits that change
-    // floor16(AssetsAvailable + cover).
+    // cap as an exact Number: rounding it to 16 digits first could drop digits that change where
+    // AssetsAvailable + cover lands on its grid, whether rounded up or floored.
     Number const cappedCover = std::min(rawCover, *brokerSle->at(sfCoverAvailable));
 
-    if (Asset{vaultAsset}.integral())
+    // fixCleanup3_5_0: round up when CoverAvailable can pay it (see the header); else floor below.
+    if (rules.enabled(fixCleanup3_5_0))
     {
-        // Fix the mode so the STAmount conversion truncates the fractional part.
-        NumberRoundModeGuard const mg(Number::RoundingMode::TowardsZero);
-        return STAmount{vaultAsset, cappedCover};
+        STAmount const roundedUp =
+            creditToPosteriorAvailableScale(vaultSle, rawCover, Number::RoundingMode::Upward);
+        if (Number(roundedUp) <= *brokerSle->at(sfCoverAvailable))
+            return roundedUp;
     }
 
     // Floor AssetsAvailable + cover at its posterior grid so the Vault side is exact, unless
     // AssetsAvailable has digits finer than the 16-digit cover can carry. The LoanBroker absorbs
     // the rounding: CoverAvailable - cover may need finer digits than its posterior grid and
-    // rounds to nearest, as the broker's trust line does. Downward also keeps the 19-digit
-    // AssetsAvailable + cover sum from rounding up past cappedCover.
-    NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
+    // rounds to nearest, as the broker's trust line does.
     return creditToPosteriorAvailableScale(vaultSle, cappedCover, Number::RoundingMode::Downward);
 }
 
 namespace {
 
-// Defaults a Loan on a FixedPrecision Vault. Cover is the raw XLS-66
-// First-Loss Capital amount, capped at the LoanBroker's CoverAvailable and
-// floored so AssetsAvailable + cover lands exactly on its posterior grid (a
-// no-op for integral assets). AssetsAvailable rises by cover through the cash writer;
-// AssetsDeployed drops by the Loan's full PrincipalOutstanding exactly, and
-// AssetsTotal is re-derived from AssetsAvailable + AssetsDeployed by the
-// writer's sync -- this function never touches sfAssetsTotal directly.
+// Defaults a Loan on a FixedPrecision Vault. Cover is the raw XLS-66 First-Loss Capital amount,
+// capped at the LoanBroker's CoverAvailable and put on AssetsAvailable's posterior grid by
+// calculateDefaultCover. AssetsAvailable rises by cover through the cash writer; AssetsDeployed
+// drops by the Loan's full PrincipalOutstanding exactly, and AssetsTotal is re-derived from
+// AssetsAvailable + AssetsDeployed by the writer's sync -- this function never touches
+// sfAssetsTotal directly.
 [[nodiscard]] TER
 defaultLoanFixedPrecision(
     ApplyView& view,
@@ -195,7 +196,8 @@ defaultLoanFixedPrecision(
     Number const scheduledInterest = loanSle->at(sfTotalValueOutstanding) - principalOutstanding -
         loanSle->at(sfManagementFeeOutstanding);
 
-    STAmount const coverAmount = LoanManage::calculateDefaultCover(loanSle, brokerSle, vaultSle);
+    STAmount const coverAmount =
+        LoanManage::calculateDefaultCover(loanSle, brokerSle, vaultSle, view.rules());
 
     // The broker's CoverAvailable decrease and the broker-to-vault transfer
     // both use this amount. AssetsAvailable + cover is exact unless
