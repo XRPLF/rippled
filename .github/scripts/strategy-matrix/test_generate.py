@@ -25,6 +25,9 @@ CONFIGS = [c for cfgs in LINUX.configs.values() for c in cfgs] + [
     c for pf in PLATFORMS for c in pf.configs
 ]
 PACKAGE_WORKFLOW = g.THIS_DIR.parents[1] / "workflows" / "reusable-package.yml"
+INSTALL_WORKFLOW = (
+    g.THIS_DIR.parents[1] / "workflows" / "reusable-package-test-install.yml"
+)
 BUILD_PKG = g.THIS_DIR.parents[2] / "package" / "build_pkg.py"
 
 
@@ -201,6 +204,40 @@ def test_build_pkg_accepts_every_generated_variant() -> None:
     for event in EVENTS:
         for entry in g.expand_linux_packaging(LINUX, event):
             assert entry.package_variant in build_pkg.VARIANTS, (event, entry)
+
+
+def test_install_test_finds_the_debug_symbols_of_a_sanitizer_package() -> None:
+    # A sanitizer package depends on its debug symbols, which the package job
+    # uploads in '<artifact>-pkg-debug'. The install test knows the name of the
+    # package only, so it downloads '*-<sanitizer>-pkg-debug', with the last
+    # part of the package name. Exactly the artifact of that package must match.
+    assert (
+        "name: ${{ matrix.xrpld_artifact_name }}-pkg-debug"
+        in PACKAGE_WORKFLOW.read_text()
+    )
+    install = INSTALL_WORKFLOW.read_text()
+    assert 'pattern: "*-${{ steps.sanitizer.outputs.name }}-pkg-debug"' in install
+    # The 'case' pattern that tells the install test which package is a
+    # sanitizer package, such as '*-asan | *-ubsan) echo "name=...'.
+    case = re.search(
+        r"^\s*(\*-\w+(?: \| \*-\w+)*)\) echo \"name=", install, re.MULTILINE
+    )
+    assert case
+    recognized = {name.removeprefix("*-") for name in case.group(1).split(" | ")}
+    sanitizer_variants = load_build_pkg().SANITIZER_VARIANTS
+    checked = set()
+    for event in EVENTS:
+        entries = g.expand_linux_packaging(LINUX, event)
+        for entry in entries:
+            if entry.package_variant not in sanitizer_variants:
+                continue
+            sanitizer = entry.package_name.rpartition("-")[2]
+            matched = [
+                e for e in entries if e.xrpld_artifact_name.endswith(f"-{sanitizer}")
+            ]
+            assert matched == [entry], (event, entry)
+            checked.add(sanitizer)
+    assert checked == recognized == {"asan", "ubsan", "tsan"}
 
 
 def test_disabled_config_is_built_by_no_event() -> None:

@@ -80,7 +80,7 @@ repos:
         name: test the strategy matrix generator
         entry: ./.github/scripts/strategy-matrix/test_generate.py
         language: python
-        files: ^(\.github/(scripts/strategy-matrix/|workflows/reusable-package\.yml$)|package/build_pkg\.py$)
+        files: ^(\.github/(scripts/strategy-matrix/|workflows/reusable-package(-test-install)?\.yml$)|package/build_pkg\.py$)
         pass_filenames: false
       - id: test-build-pkg
         name: test build_pkg.py

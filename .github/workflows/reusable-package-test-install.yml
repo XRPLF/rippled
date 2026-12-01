@@ -42,7 +42,8 @@ jobs:
       # TSan re-executes itself with ASLR disabled when the kernel's address
       # layout does not suit it, which Docker's default seccomp profile blocks.
       options: ${{ endsWith(matrix.package_name, '-tsan') && '--security-opt seccomp=unconfined' || '' }}
-    timeout-minutes: 10
+    # A sanitizer package also installs its debug symbols and LLVM.
+    timeout-minutes: ${{ (endsWith(matrix.package_name, '-asan') || endsWith(matrix.package_name, '-ubsan') || endsWith(matrix.package_name, '-tsan')) && 20 || 10 }}
 
     steps:
       # Every package lands in one directory; the step below picks its own,
@@ -54,11 +55,33 @@ jobs:
           merge-multiple: true
           path: ${{ env.PACKAGE_DIR }}
 
+      # A sanitizer package depends on its debug symbols, at its own version.
+      # They are in no repository here, so they are installed from the file.
+      # The artifact of a sanitizer config ends with the name of its sanitizer,
+      # as the name of its package does.
+      - name: Find the sanitizer of the package
+        id: sanitizer
+        env:
+          PACKAGE_NAME: ${{ matrix.package_name }}
+        run: |
+          case "${PACKAGE_NAME}" in
+              *-asan | *-ubsan | *-tsan) echo "name=${PACKAGE_NAME##*-}" >>"${GITHUB_OUTPUT}" ;;
+          esac
+
+      - name: Download the debug symbols of a sanitizer package
+        if: ${{ steps.sanitizer.outputs.name != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "*-${{ steps.sanitizer.outputs.name }}-pkg-debug"
+          merge-multiple: true
+          path: ${{ env.PACKAGE_DIR }}
+
       - name: Find the package
         id: find
         env:
           PACKAGE_NAME: ${{ matrix.package_name }}
           PACKAGE_TYPE: ${{ inputs.package_type }}
+          SANITIZER: ${{ steps.sanitizer.outputs.name }}
         run: |
           # The version follows the name, separated by '_' in a DEB and '-' in an
           # RPM. Requiring a digit after it is what keeps 'xrpld' from picking up
@@ -70,6 +93,16 @@ jobs:
               exit 1
           }
           echo "package=${package}" >>"${GITHUB_OUTPUT}"
+
+          if [[ -n "${SANITIZER}" ]]; then
+              pattern="${PACKAGE_NAME}-dbgsym_[0-9]*.*deb"
+              debug_package="$(find "${PACKAGE_DIR}" -type f -name "${pattern}" -print -quit)"
+              test -n "${debug_package}" || {
+                  echo "no ${pattern} found in ${PACKAGE_DIR}" >&2
+                  exit 1
+              }
+              echo "debug_package=${debug_package}" >>"${GITHUB_OUTPUT}"
+          fi
 
       - name: Make apt retry failed downloads
         if: ${{ inputs.package_type == 'deb' }}
@@ -90,25 +123,32 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
           IMAGE: ${{ matrix.image }}
           PACKAGE: ${{ steps.find.outputs.package }}
+          DEBUG_PACKAGE: ${{ steps.find.outputs.debug_package }}
         run: |
+          # The debug symbols of a sanitizer package are installed with it.
+          packages=("./${PACKAGE}")
+          if [[ -n "${DEBUG_PACKAGE}" ]]; then
+              packages+=("./${DEBUG_PACKAGE}")
+          fi
+
           fetch_deps() {
               # Fail on fetch errors here, not later with "unmet dependencies".
               apt-get update -qq --error-on=any
-              apt-get install -y -qq --download-only "./${PACKAGE}"
+              apt-get install -y -qq --download-only "$@"
           }
           export -f fetch_deps
 
           # Canonical's mirrors sometimes hang; fall back to Azure's on Ubuntu.
           # Only downloads are time-limited, so dpkg is never interrupted.
           if [[ "${IMAGE}" != ubuntu:* ]]; then
-              fetch_deps
-          elif ! timeout 60 bash -e -c fetch_deps; then
+              fetch_deps "${packages[@]}"
+          elif ! timeout 60 bash -e -c 'fetch_deps "$@"' bash "${packages[@]}"; then
               echo "::warning::Fetch failed or timed out; retrying from azure.archive.ubuntu.com"
               grep -rlE '(archive|security)\.ubuntu\.com' /etc/apt/sources.list /etc/apt/sources.list.d |
                   xargs sed -i -E 's#http://(archive|security)\.ubuntu\.com/#http://azure.archive.ubuntu.com/#'
-              fetch_deps
+              fetch_deps "${packages[@]}"
           fi
-          apt-get install -y "./${PACKAGE}"
+          apt-get install -y "${packages[@]}"
 
       # Rocky Linux and AlmaLinux pick a mirror from a mirrorlist, and now and
       # then get one that serves the repository metadata at a few hundred kB/s,
@@ -167,6 +207,92 @@ jobs:
           done
           echo "The server did not answer." >&2
           exit 1
+
+      # A sanitizer can only match a suppression that names a function or a
+      # source file when it can name them itself. For that, the package depends
+      # on its debug symbols and on LLVM, which installs llvm-symbolizer. No
+      # command of xrpld makes a report on request, so this makes reports in
+      # other ways:
+      # - A SIGSEGV makes each sanitizer print the stack of the thread that
+      #   got it. A frame must name a function and a source file. Only the
+      #   debug symbols of this package can give both.
+      # - LeakSanitizer reports each block that is allocated at exit when it
+      #   may not look for pointers to it in the globals, the stacks, the
+      #   registers and the thread-local storage. A suppression with the
+      #   function of a frame of that report must match, and one with its
+      #   source file.
+      # - ThreadSanitizer only reports a race that happens, so nothing can
+      #   make it report. It prints the suppressions that matched a race
+      #   during a run of the server, and a run without one gives a warning.
+      - name: Check the symbols of a sanitizer package
+        if: ${{ steps.sanitizer.outputs.name != '' }}
+        env:
+          SANITIZER: ${{ steps.sanitizer.outputs.name }}
+        run: |
+          work="$(mktemp -d)"
+          # A frame with a function and a source file, as "#1 0x1 in f() /a.cpp:1"
+          # (ASan, UBSan) or as "#1 f() /a.cpp:1 (xrpld+0x1)" (TSan).
+          frame='^ +#[0-9]+ (0x[0-9a-f]+ in )?[A-Za-z_].* /[^ :]+:[0-9]+'
+
+          # Start the server with its output in the file "$1", and wait until
+          # it answers.
+          start_server() {
+              xrpld --standalone --silent --conf /etc/xrpld/xrpld.cfg >"$1" 2>&1 &
+              server=$!
+              SECONDS=0
+              while ((SECONDS < 240)) && kill -0 "${server}" 2>/dev/null; do
+                  output="$(xrpld --conf /etc/xrpld/xrpld.cfg server_info 2>/dev/null || true)"
+                  if [[ "${output}" == *'"status" : "success"'* ]]; then
+                      return 0
+                  fi
+                  sleep 2
+              done
+              cat "$1"
+              echo "The server did not answer." >&2
+              exit 1
+          }
+
+          start_server "${work}/signal.log"
+          kill -SEGV "${server}"
+          wait "${server}" || true
+          if ! grep -E "${frame}" "${work}/signal.log"; then
+              cat "${work}/signal.log"
+              echo "The report of the signal names no function with its source file." >&2
+              exit 1
+          fi
+
+          if [[ "${SANITIZER}" == asan ]]; then
+              roots="use_globals=0:use_stacks=0:use_registers=0:use_tls=0"
+              : >"${work}/lsan.supp"
+              LSAN_OPTIONS="${roots}:suppressions=${work}/lsan.supp" xrpld --version >"${work}/leak.log" 2>&1 || true
+              line="$(grep -m 1 -E "${frame}" "${work}/leak.log")" || {
+                  cat "${work}/leak.log"
+                  echo "The leak report names no function with its source file." >&2
+                  exit 1
+              }
+              [[ "${line}" =~ \#[0-9]+\ (0x[0-9a-f]+\ in\ )?([A-Za-z_][A-Za-z0-9_:]*).*\ (/[^\ :]+):[0-9]+ ]]
+              for template in "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"; do
+                  echo "leak:${template}" >"${work}/lsan.supp"
+                  LSAN_OPTIONS="${roots}:suppressions=${work}/lsan.supp" xrpld --version >"${work}/leak.log" 2>&1 || true
+                  # A line of "Suppressions used": count, bytes and template.
+                  if ! awk -v template="${template}" '$1 ~ /^[0-9]+$/ && $3 == template { found = 1 } END { exit !found }' "${work}/leak.log"; then
+                      cat "${work}/leak.log"
+                      echo "The suppression leak:${template} did not match." >&2
+                      exit 1
+                  fi
+                  echo "The suppression leak:${template} matched."
+              done
+          fi
+
+          if [[ "${SANITIZER}" == tsan ]]; then
+              TSAN_OPTIONS=print_suppressions=1 start_server "${work}/race.log"
+              kill "${server}"
+              wait "${server}" || true
+              # The matched suppressions follow this line, one per line.
+              if ! grep -A 100 'ThreadSanitizer: Matched [0-9]* suppressions' "${work}/race.log"; then
+                  echo "::warning::No suppression matched a race, so this run does not show that one can."
+              fi
+          fi
 
       - name: Run validator-keys
         run: validator-keys --version
