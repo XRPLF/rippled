@@ -18,6 +18,7 @@
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
+#include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
@@ -29,6 +30,7 @@
 #include <xrpl/protocol/Units.h>
 
 #include <cstdint>
+#include <optional>
 
 namespace xrpl::test {
 
@@ -704,6 +706,337 @@ private:
         }
     }
 
+    struct FrozenPayeeLoan
+    {
+        BrokerInfo brokerInfo;
+        Keylet loanKeylet;
+        jtx::Account pseudo;
+    };
+
+    // Creates a 12-payment loan whose broker owner can't take the fee, so the broker
+    // pseudo-account is the payee, then deep freezes (IOU) or locks (MPT) that pseudo-account.
+    // With withFee, the management fee is the only fee on the loan, and it is charged on interest.
+    std::optional<FrozenPayeeLoan>
+    createLoanWithFrozenBrokerPseudoAccount(
+        jtx::Env& env,
+        jtx::Account const& issuer,
+        jtx::Account const& broker,
+        jtx::Account const& borrower,
+        bool isMpt,
+        bool withFee)
+    {
+        using namespace jtx;
+        using namespace loan;
+
+        env.fund(XRP(20'000), issuer, broker, borrower);
+        env.close();
+
+        std::optional<MPTTester> mptt;
+        PrettyAsset const asset = [&] -> PrettyAsset {
+            if (isMpt)
+            {
+                mptt.emplace(env, issuer, kMptInitNoFund);
+                mptt->create({.flags = tfMPTCanTransfer | tfMPTCanLock});
+                mptt->authorize({.account = broker});
+                mptt->authorize({.account = borrower});
+                return mptt->issuanceID();
+            }
+            auto const iou = issuer["IOU"];
+            env(trust(broker, iou(20'000'000)));
+            env(trust(borrower, iou(20'000'000)));
+            return iou;
+        }();
+        env.close();
+        env(pay(issuer, broker, asset(10'000'000)));
+        env(pay(issuer, borrower, asset(1'000)));
+        env.close();
+
+        auto const brokerInfo = createVaultAndBroker(
+            env,
+            asset,
+            broker,
+            {
+                .coverDeposit = 5'000,
+                .managementFeeRate = withFee ? TenthBips16{10'000} : TenthBips16{0},
+            });
+        auto const loanKeylet = keylet::loan(brokerInfo.brokerID, SeqProxy::rawSequence(1));
+        env(set(borrower, brokerInfo.brokerID, 10'000),
+            Sig(sfCounterpartySignature, broker),
+            kInterestRate(TenthBips32{10'000}),
+            kPaymentTotal(12),
+            kPaymentInterval(2'592'000),
+            Fee(XRP(100)));
+        env.close();
+
+        auto const brokerSle = env.le(brokerInfo.brokerKeylet());
+        if (!BEAST_EXPECT(brokerSle))
+            return std::nullopt;
+        Account const pseudo("pseudo-account", brokerSle->at(sfAccount));
+
+        // Keep the fee away from the owner, then freeze the pseudo-account.
+        if (mptt)
+        {
+            env(pay(broker, issuer, env.balance(broker, asset)));
+            mptt->authorize({.account = broker, .flags = tfMPTUnauthorize});
+            mptt->set({.holder = pseudo, .flags = tfMPTLock});
+        }
+        else
+        {
+            env(trust(issuer, broker["IOU"](0), tfSetFreeze | tfSetDeepFreeze));
+            env(trust(issuer, pseudo["IOU"](0), tfSetFreeze | tfSetDeepFreeze));
+        }
+        env.close();
+
+        return FrozenPayeeLoan{
+            .brokerInfo = brokerInfo,
+            .loanKeylet = loanKeylet,
+            .pseudo = pseudo,
+        };
+    }
+
+    // When the broker owner can't take the fee, the broker pseudo-account is the payee. A deep
+    // frozen (IOU) or locked (MPT) pseudo-account must block the payment only if a fee would
+    // actually reach it; before fixCleanup3_5_0 it blocked every payment.
+    void
+    testLoanPayFrozenBrokerPseudoAccount(FeatureBitset features)
+    {
+        using namespace jtx;
+        using namespace loan;
+
+        Account const issuer("issuer");
+        Account const borrower("borrower");
+        Account const broker("broker");
+
+        for (bool const isMpt : {false, true})
+        {
+            for (bool const withFee : {false, true})
+            {
+                testcase << "LoanPay frozen broker pseudo-account " << (isMpt ? "MPT" : "IOU")
+                         << (withFee ? " with fee" : " without fee");
+
+                Env env{*this, features};
+                auto const setup = createLoanWithFrozenBrokerPseudoAccount(
+                    env, issuer, broker, borrower, isMpt, withFee);
+                if (!setup)
+                    continue;
+                auto const& [brokerInfo, loanKeylet, pseudo] = *setup;
+                auto const& asset = brokerInfo.asset;
+
+                auto const paymentRemaining = [&] {
+                    return getCurrentState(env, brokerInfo, loanKeylet).paymentRemaining;
+                };
+                auto const coverAvailable = [&] {
+                    auto const sle = env.le(brokerInfo.brokerKeylet());
+                    return BEAST_EXPECT(sle) ? Number{sle->at(sfCoverAvailable)} : Number{};
+                };
+                auto const assetsAvailable = [&] {
+                    auto const sle = env.le(brokerInfo.vaultKeylet());
+                    return BEAST_EXPECT(sle) ? Number{sle->at(sfAssetsAvailable)} : Number{};
+                };
+
+                auto const paymentRemainingBefore = paymentRemaining();
+                auto const coverAvailableBefore = coverAvailable();
+                auto const assetsAvailableBefore = assetsAvailable();
+                auto const pseudoBalanceBefore = env.balance(pseudo, asset);
+                auto const ownerBalanceBefore = env.balance(broker, asset);
+
+                bool const blocked = withFee || !features[fixCleanup3_5_0];
+                TER const frozen = isMpt ? TER{tecLOCKED} : TER{tecFROZEN};
+                env(pay(borrower, loanKeylet.key, asset(1'000)),
+                    Fee(XRP(100)),
+                    Ter(blocked ? frozen : TER{tesSUCCESS}));
+                env.close();
+
+                BEAST_EXPECT(paymentRemaining() == paymentRemainingBefore - (blocked ? 0 : 1));
+                BEAST_EXPECT(
+                    blocked ? assetsAvailable() == assetsAvailableBefore
+                            : assetsAvailable() > assetsAvailableBefore);
+                BEAST_EXPECT(coverAvailable() == coverAvailableBefore);
+                BEAST_EXPECT(env.balance(pseudo, asset) == pseudoBalanceBefore);
+                BEAST_EXPECT(env.balance(broker, asset) == ownerBalanceBefore);
+                BEAST_EXPECT(isDeepFrozen(*env.current(), pseudo.id(), asset));
+            }
+        }
+    }
+
+    // An overdue payment without tfLoanLatePayment fails in the payment computation with
+    // tecEXPIRED. Before fixCleanup3_5_0 the frozen pseudo-account payee is checked first and the
+    // payment fails with tecFROZEN (IOU) or tecLOCKED (MPT); afterwards the payee is checked only
+    // once a nonzero fee is known, so the payment fails with tecEXPIRED. The late payment that
+    // follows carries a fee, so it fails on the frozen payee either way.
+    void
+    testLoanPayOverdueFrozenBrokerPseudoAccount(FeatureBitset features)
+    {
+        using namespace jtx;
+        using namespace loan;
+
+        Account const issuer("issuer");
+        Account const borrower("borrower");
+        Account const broker("broker");
+
+        for (bool const isMpt : {false, true})
+        {
+            testcase << "LoanPay overdue frozen broker pseudo-account " << (isMpt ? "MPT" : "IOU");
+
+            Env env{*this, features};
+            auto const setup =
+                createLoanWithFrozenBrokerPseudoAccount(env, issuer, broker, borrower, isMpt, true);
+            if (!setup)
+                continue;
+            auto const& [brokerInfo, loanKeylet, pseudo] = *setup;
+            auto const& asset = brokerInfo.asset;
+
+            using Tp = NetClock::time_point;
+            using D = NetClock::duration;
+
+            // Move past the due date so the payment is overdue.
+            if (auto const loan = env.le(loanKeylet); BEAST_EXPECT(loan))
+                env.close(Tp{D{loan->at(sfNextPaymentDueDate) + 1}});
+
+            auto const loanBefore = env.le(loanKeylet);
+            auto const vaultBefore = env.le(brokerInfo.vaultKeylet());
+            auto const brokerBefore = env.le(brokerInfo.brokerKeylet());
+            if (!BEAST_EXPECT(loanBefore && vaultBefore && brokerBefore))
+                continue;
+            auto const pseudoBalanceBefore = env.balance(pseudo, asset);
+            auto const ownerBalanceBefore = env.balance(broker, asset);
+
+            auto const expectUnchanged = [&] {
+                auto const loanAfter = env.le(loanKeylet);
+                auto const vaultAfter = env.le(brokerInfo.vaultKeylet());
+                auto const brokerAfter = env.le(brokerInfo.brokerKeylet());
+                BEAST_EXPECT(loanAfter && *loanAfter == *loanBefore);
+                BEAST_EXPECT(vaultAfter && *vaultAfter == *vaultBefore);
+                BEAST_EXPECT(brokerAfter && *brokerAfter == *brokerBefore);
+                BEAST_EXPECT(env.balance(pseudo, asset) == pseudoBalanceBefore);
+                BEAST_EXPECT(env.balance(broker, asset) == ownerBalanceBefore);
+            };
+
+            TER const frozen = isMpt ? TER{tecLOCKED} : TER{tecFROZEN};
+            env(pay(borrower, loanKeylet.key, asset(1'000)),
+                Fee(XRP(100)),
+                Ter(features[fixCleanup3_5_0] ? TER{tecEXPIRED} : frozen));
+            env.close();
+            expectUnchanged();
+
+            env(pay(borrower, loanKeylet.key, asset(1'000), tfLoanLatePayment),
+                Fee(XRP(100)),
+                Ter(frozen));
+            env.close();
+            expectUnchanged();
+        }
+    }
+
+    // On a FixedPrecision vault the fee paid to the pseudo-account is floored to the cover scale.
+    // LoanBrokerCoverDeposit keeps CoverAvailable within the Open limit (9e9 at the default base
+    // scale of -6), but fees are not capped, so a large fee can push it to 1e10, where the cover
+    // grid is 1e-5. A 1e-6 service fee then rounds to zero, and a deep frozen pseudo-account must
+    // not block the payment. The scenario relies on LoanPay fee credits taking CoverAvailable past
+    // the deposit-time Open limit; if that inflow is ever capped, the big-fee payment will fail and
+    // this test should be removed, since the state would no longer be reachable.
+    void
+    testLoanPayFrozenBrokerPseudoAccountFeeRoundsToZero(FeatureBitset features)
+    {
+        testcase << "LoanPay frozen broker pseudo-account, fee rounds to zero at cover scale";
+
+        using namespace jtx;
+        using namespace loan;
+
+        Account const issuer("issuer");
+        Account const borrower("borrower");
+        Account const broker("broker");
+
+        Env env{*this, features};
+        env.fund(XRP(20'000), issuer, broker, borrower);
+        env.close();
+
+        auto const iou = issuer["IOU"];
+        env(trust(broker, iou(20'000'000'000)));
+        env(trust(borrower, iou(20'000'000'000)));
+        env.close();
+        env(pay(issuer, broker, iou(10'000'000'000)));
+        env(pay(issuer, borrower, iou(2'000'000'000)));
+        env.close();
+
+        auto const brokerInfo = createVaultAndBroker(
+            env,
+            iou,
+            broker,
+            {
+                .coverDeposit = 0,
+                .managementFeeRate = TenthBips16{0},
+                .vaultScale = 6,
+            });
+        env(loan_broker::coverDeposit(broker, brokerInfo.brokerID, iou(9'000'000'000)));
+        env.close();
+
+        auto const createLoan = [&](STAmount const& serviceFee) {
+            env(set(borrower, brokerInfo.brokerID, 10'000),
+                Sig(sfCounterpartySignature, broker),
+                kLoanServiceFee(serviceFee),
+                kInterestRate(TenthBips32{10'000}),
+                kPaymentTotal(12),
+                kPaymentInterval(2'592'000),
+                Fee(XRP(100)));
+        };
+        auto const bigFeeLoan = keylet::loan(brokerInfo.brokerID, SeqProxy::rawSequence(1));
+        createLoan(iou(1'000'000'000).value());
+        auto const smallFeeLoan = keylet::loan(brokerInfo.brokerID, SeqProxy::rawSequence(2));
+        createLoan(iou(0.000001).value());
+        env.close();
+
+        // The fee is nonzero at loan scale; only the cover scale rounds it away.
+        if (auto const loanSle = env.le(smallFeeLoan); BEAST_EXPECT(loanSle))
+            BEAST_EXPECT(Number{loanSle->at(sfLoanServiceFee)} == iou(0.000001).number());
+
+        auto const brokerSle = env.le(brokerInfo.brokerKeylet());
+        if (!BEAST_EXPECT(brokerSle))
+            return;
+        Account const pseudo("pseudo-account", brokerSle->at(sfAccount));
+
+        auto const coverAvailable = [&] {
+            auto const sle = env.le(brokerInfo.brokerKeylet());
+            return BEAST_EXPECT(sle) ? Number{sle->at(sfCoverAvailable)} : Number{};
+        };
+        auto const assetsAvailable = [&] {
+            auto const sle = env.le(brokerInfo.vaultKeylet());
+            return BEAST_EXPECT(sle) ? Number{sle->at(sfAssetsAvailable)} : Number{};
+        };
+
+        // Keep the fees away from the owner. The big fee moves CoverAvailable to the 1e-5 grid.
+        env(trust(issuer, broker["IOU"](0), tfSetFreeze | tfSetDeepFreeze));
+        env.close();
+        env(pay(borrower, bigFeeLoan.key, iou(1'000'001'000)), Fee(XRP(100)));
+        env.close();
+        BEAST_EXPECT(coverAvailable() == Number{10'000'000'000});
+
+        env(trust(issuer, pseudo["IOU"](0), tfSetFreeze | tfSetDeepFreeze));
+        env.close();
+
+        auto const paymentRemainingBefore =
+            getCurrentState(env, brokerInfo, smallFeeLoan).paymentRemaining;
+        auto const coverAvailableBefore = coverAvailable();
+        auto const assetsAvailableBefore = assetsAvailable();
+        auto const pseudoBalanceBefore = env.balance(pseudo, iou);
+        auto const ownerBalanceBefore = env.balance(broker, iou);
+
+        bool const blocked = !features[fixCleanup3_5_0];
+        env(pay(borrower, smallFeeLoan.key, iou(1'000)),
+            Fee(XRP(100)),
+            Ter(blocked ? TER{tecFROZEN} : TER{tesSUCCESS}));
+        env.close();
+
+        BEAST_EXPECT(
+            getCurrentState(env, brokerInfo, smallFeeLoan).paymentRemaining ==
+            paymentRemainingBefore - (blocked ? 0 : 1));
+        BEAST_EXPECT(
+            blocked ? assetsAvailable() == assetsAvailableBefore
+                    : assetsAvailable() > assetsAvailableBefore);
+        BEAST_EXPECT(coverAvailable() == coverAvailableBefore);
+        BEAST_EXPECT(env.balance(pseudo, iou) == pseudoBalanceBefore);
+        BEAST_EXPECT(env.balance(broker, iou) == ownerBalanceBefore);
+    }
+
     void
     testLoanPayBrokerOwnerNoPermissionedDomainMPT(FeatureBitset features)
     {
@@ -907,6 +1240,21 @@ public:
         for (auto const& features : jtx::amendmentCombinations(
                  {fixCleanup3_1_3, fixCleanup3_2_0, featureMPTokensV2}, all_))
             runAmendmentSensitive(features);
+        // Legacy vaults with and without the fixCleanup3_4_0 payee auth changes, and
+        // FixedPrecision vaults, where the broker fee is rounded to the cover scale before the
+        // zero check. testLoanPayFrozenBrokerPseudoAccountFeeRoundsToZero has a nonzero fee that
+        // rounds to zero there.
+        auto const fixedPrecision = all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_2;
+        for (auto const& base : {all_, all_ - fixCleanup3_4_0, fixedPrecision})
+        {
+            for (auto const& features : {base, base - fixCleanup3_5_0})
+            {
+                testLoanPayFrozenBrokerPseudoAccount(features);
+                testLoanPayOverdueFrozenBrokerPseudoAccount(features);
+            }
+        }
+        for (auto const& features : {fixedPrecision, fixedPrecision - fixCleanup3_5_0})
+            testLoanPayFrozenBrokerPseudoAccountFeeRoundsToZero(features);
     }
 };
 

@@ -394,8 +394,9 @@ LoanPay::doApply()
     // block the payment, add it to the cover balance (send it to the broker
     // pseudo account).
     //
-    // Normally freeze status is checked in preclaim, but we do it here to
-    // avoid duplicating the check. It'll claim a fee either way.
+    // The owner's freeze status is checked here rather than in preclaim
+    // because it only decides where the fee goes, not whether the payment
+    // can proceed.
     bool const sendBrokerFeeToOwner = [&] {
         // In the fixCleanup3_2_0 path, vault-related values (for example,
         // DebtTotal) use vaultScale. The legacy path below intentionally retains
@@ -419,16 +420,23 @@ LoanPay::doApply()
 
     auto const brokerPayee = sendBrokerFeeToOwner ? brokerOwner : brokerPseudoAccount;
     auto const brokerPayeeSle = view.peek(keylet::account(brokerPayee));
-    if (!sendBrokerFeeToOwner)
-    {
-        // If we can't send the fee to the owner, and the pseudo-account is
-        // frozen, then we have to fail the payment.
-        if (auto const ret = checkDeepFrozen(view, brokerPayee, asset))
+    auto const checkPayeeDeepFrozen = [&] {
+        auto const ret = checkDeepFrozen(view, brokerPayee, asset);
+        if (ret)
         {
             JLOG(j_.warn()) << "Both Loan Broker and Loan Broker pseudo-account "
                                "can not receive funds (deep frozen).";
-            return ret;
         }
+        return ret;
+    };
+    // Before fixCleanup3_5_0 a deep frozen pseudo-account payee fails the
+    // payment even when no fee would reach it. Afterwards the check is done
+    // below, only once a nonzero fee is known.
+    bool const fix350Enabled = view.rules().enabled(fixCleanup3_5_0);
+    if (!sendBrokerFeeToOwner && !fix350Enabled)
+    {
+        if (auto const ret = checkPayeeDeepFrozen())
+            return ret;
     }
 
     //------------------------------------------------------
@@ -709,6 +717,14 @@ LoanPay::doApply()
 
     if (totalPaidToBroker != beast::kZero)
     {
+        // The owner is chosen only when it isn't deep frozen, so only the
+        // pseudo-account needs the check. Before fixCleanup3_5_0 it was checked
+        // above.
+        if (fix350Enabled && !sendBrokerFeeToOwner)
+        {
+            if (auto const ret = checkPayeeDeepFrozen())
+                return ret;
+        }
         if (brokerPayee == accountID_)
         {
             // The broker may have deleted their holding. Recreate it if needed
