@@ -404,7 +404,7 @@ packaging fails because RPM forbids `-` in `Version`, and Debian uses `-` as
 the upstream/revision separator.
 
 > [!NOTE]
-> Debug and sanitizer builds are not packaged yet.
+> Debug builds are not packaged yet.
 
 `pkg_version` is the normalized package metadata version derived inside
 `build_pkg.py` from the binary-reported `xrpld` version (`-` pre-release
