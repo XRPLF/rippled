@@ -230,6 +230,18 @@ VaultWithdraw::preclaim(PreclaimContext const& ctx)
     if (auto const ter = requireAuth(ctx.view, vaultAsset, dstAcct, authType); !isTesSuccess(ter))
         return ter;
 
+    // A payout to another account transfers the submitter's asset, so the
+    // submitter must be authorized to hold it, as a Payment checks its sender.
+    // Legacy refuses an unauthorized MPToken and a missing one. A payout to the
+    // issuer only returns the asset, so it is not checked.
+    if (ctx.view.rules().enabled(fixCleanup3_5_0) && account != dstAcct &&
+        dstAcct != vaultAsset.getIssuer())
+    {
+        if (auto const ter = requireAuth(ctx.view, vaultAsset, account, AuthType::Legacy);
+            !isTesSuccess(ter))
+            return ter;
+    }
+
     // Fail early when self-destination would have to create a holding.
     // Skip when a holding already exists: canAddHolding does not look at that,
     // and would block a no-op create (the DefaultRipple-cleared self-withdraw).

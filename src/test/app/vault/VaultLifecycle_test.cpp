@@ -1488,13 +1488,15 @@ private:
                     {.depositor = depositor, .id = keylet.key, .amount = asset(100)});
                 env(tx, Ter(tecNO_AUTH));
 
-                // Withdrawal to other (authorized) accounts works
+                // Withdrawal to the issuer works
                 tx[sfDestination] = issuer.human();
                 env(tx);
                 env.close();
 
+                // Post-fixCleanup3_5_0, a withdrawal to another account checks
+                // the submitter's authorization, as a Payment does
                 tx[sfDestination] = owner.human();
-                env(tx);
+                env(tx, Ter(tecNO_AUTH));
                 env.close();
             }
 
@@ -1513,7 +1515,7 @@ private:
             }
             // Clawback works
             tx = vault.clawback(
-                {.issuer = issuer, .id = keylet.key, .holder = depositor, .amount = asset(800)});
+                {.issuer = issuer, .id = keylet.key, .holder = depositor, .amount = asset(900)});
             env(tx);
             env.close();
 
