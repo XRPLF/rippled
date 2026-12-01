@@ -8,6 +8,7 @@ vanilla distro image that matches it.
 from __future__ import annotations
 
 import argparse
+import mmap
 import os
 import re
 import shutil
@@ -51,24 +52,22 @@ SANITIZER_VARIANTS = tuple(
 
 VARIANTS = ("", "assert", *SANITIZER_VARIANTS)
 
-# The runtime options of each sanitizer, keyed like SANITIZER_METADATA: the
-# environment variable that carries them, and the option file and suppression
-# file in sanitizers/suppressions that it names. These are the files that CI
-# runs the tests with (reusable-build-test-config.yml). An ASan build runs
+# The suppression file of each sanitizer in sanitizers/suppressions, keyed like
+# SANITIZER_METADATA, under the environment variable of that sanitizer. These
+# are the files that CI runs the tests with (reusable-build-test-config.yml). A
+# sanitizer build has its default options compiled in, and they name the
+# suppression file (cmake/XrplSanitizers.cmake). An ASan build runs
 # LeakSanitizer too.
-SANITIZER_OPTIONS = {
-    "asan": (
-        ("ASAN_OPTIONS", "runtime-asan-options.txt", "asan.supp"),
-        ("LSAN_OPTIONS", "runtime-lsan-options.txt", "lsan.supp"),
-    ),
-    "ubsan": (("UBSAN_OPTIONS", "runtime-ubsan-options.txt", "ubsan.supp"),),
-    "tsan": (("TSAN_OPTIONS", "runtime-tsan-options.txt", "tsan.supp"),),
+SANITIZER_SUPPRESSIONS = {
+    "asan": {"ASAN_OPTIONS": "asan.supp", "LSAN_OPTIONS": "lsan.supp"},
+    "ubsan": {"UBSAN_OPTIONS": "ubsan.supp"},
+    "tsan": {"TSAN_OPTIONS": "tsan.supp"},
 }
 
-# Where a sanitizer package installs those files, and the drop-in that makes
-# xrpld.service read them. debian/rules installs both under the same names.
+# Where a sanitizer package installs those files, and the CMake argument that
+# makes its binary read them from there. debian/rules installs to this path.
 SANITIZER_DIR = f"/usr/share/{BASE_NAME}/sanitizers"
-SANITIZER_DROP_IN = "10-sanitizer.conf"
+SANITIZER_DIR_ARG = f"-Dsanitizer_suppressions_dir={SANITIZER_DIR}"
 
 # Files both packaging systems consume, staged under the same names.
 STAGED_FROM_BUILD = ("xrpld", "validator-keys", "validator-keys-LICENSE")
@@ -100,12 +99,19 @@ def run(*command: object, cwd: Path | None = None) -> None:
     subprocess.run(argv, check=True, cwd=cwd)
 
 
-def capture(*command: object) -> str:
-    """Run a command and return its stdout, stripped."""
+def capture(*command: object, env: dict[str, str] | None = None) -> str:
+    """Run a command and return its stdout, stripped.
+
+    'env' adds variables to the environment of the command.
+    """
     argv = [str(part) for part in command]
     # stderr is left alone so a failing command explains itself.
     return subprocess.run(
-        argv, stdout=subprocess.PIPE, text=True, check=True
+        argv,
+        stdout=subprocess.PIPE,
+        text=True,
+        check=True,
+        env={**os.environ, **(env or {})},
     ).stdout.strip()
 
 
@@ -177,9 +183,10 @@ def package_name(variant: str) -> str:
     return f"{BASE_NAME}-{variant}" if variant else BASE_NAME
 
 
-def read_version(xrpld: Path) -> str:
+def read_version(xrpld: Path, variant: str) -> str:
     """Read the version from the binary that is about to be packaged."""
-    fields = capture(xrpld, "--version").partition("\n")[0].split()
+    env = sanitizer_environment(variant) if variant in SANITIZER_VARIANTS else {}
+    fields = capture(xrpld, "--version", env=env).partition("\n")[0].split()
     assert len(fields) >= 3, f"cannot read a version from {xrpld} --version"
     return fields[2]
 
@@ -197,43 +204,50 @@ def without_sanitizer_metadata(reported: str, variant: str) -> str:
     return reported.removesuffix(f"+{name}")
 
 
-def sanitizer_drop_in(variant: str) -> str:
-    """Render the systemd drop-in of a sanitizer variant.
+def sanitizer_suppressions(variant: str) -> dict[str, str]:
+    """The suppression files of a sanitizer variant, by environment variable."""
+    return SANITIZER_SUPPRESSIONS[variant.rpartition("-")[2]]
 
-    It sets each environment variable of the variant's sanitizer to the option
-    file and the suppression file that the package installs, so the service
-    runs with the options that CI tests with.
+
+def sanitizer_environment(variant: str) -> dict[str, str]:
+    """The environment that lets the binary of a sanitizer variant run here.
+
+    The binary reads its suppression files from SANITIZER_DIR, where they are
+    only once the package is installed. Each variable names the same file in
+    the source tree, which replaces the compiled-in path.
     """
-    lines = [
-        "# The runtime options of this sanitizer build. To change one, set the",
-        "# same variable in a drop-in of your own under",
-        f"# /etc/systemd/system/{BASE_NAME}.service.d, with a name that sorts later.",
-        "[Service]",
-    ]
-    for variable, options, suppressions in SANITIZER_OPTIONS[
-        variant.rpartition("-")[2]
-    ]:
-        value = (
-            f"include={SANITIZER_DIR}/{options}:"
-            f"suppressions={SANITIZER_DIR}/{suppressions}"
-        )
-        lines.append(f"Environment={variable}={value}")
-    return "\n".join(lines) + "\n"
+    source = SRC_DIR / "sanitizers" / "suppressions"
+    return {
+        variable: f"suppressions={source / name}"
+        for variable, name in sanitizer_suppressions(variant).items()
+    }
 
 
-def stage_sanitizer_options(dest: Path, variant: str) -> None:
-    """Stage what makes the service of a sanitizer variant run with its options.
+def check_sanitizer_dir(xrpld: Path, variant: str) -> None:
+    """Fail unless the binary reads its suppression files from SANITIZER_DIR.
 
-    The option and suppression files of the variant's sanitizer go into
-    dest/sanitizers, and the drop-in that names them is written beside it.
+    A binary built with another directory would not start once its package is
+    installed, because the sanitizer stops when it cannot read the file.
     """
+    with (
+        xrpld.open("rb") as binary,
+        mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as content,
+    ):
+        for name in sanitizer_suppressions(variant).values():
+            option = f"suppressions={SANITIZER_DIR}/{name}"
+            assert content.find(option.encode()) != -1, (
+                f"{xrpld} does not read {SANITIZER_DIR}/{name}: "
+                f"configure the build with {SANITIZER_DIR_ARG}."
+            )
+
+
+def stage_sanitizer_suppressions(dest: Path, variant: str) -> None:
+    """Stage the suppression files of the variant's sanitizer in dest/sanitizers."""
     staged = dest / "sanitizers"
     staged.mkdir(parents=True, exist_ok=True)
     source = SRC_DIR / "sanitizers" / "suppressions"
-    for _, options, suppressions in SANITIZER_OPTIONS[variant.rpartition("-")[2]]:
-        for name in (options, suppressions):
-            shutil.copy2(source / name, staged / name)
-    (dest / SANITIZER_DROP_IN).write_text(sanitizer_drop_in(variant))
+    for name in sanitizer_suppressions(variant).values():
+        shutil.copy2(source / name, staged / name)
 
 
 def check_binaries(build_dir: Path) -> None:
@@ -365,7 +379,7 @@ def build_deb(
     stage_common(build_dir, staging)
     stage_debian(staging / "debian", name)
     if variant in SANITIZER_VARIANTS:
-        stage_sanitizer_options(staging, variant)
+        stage_sanitizer_suppressions(staging, variant)
 
     # Prefixed whether it is a variant's name or not: debian/rules names them
     # explicitly either way.
@@ -430,15 +444,17 @@ def main() -> None:
         "packaging, or point --build-dir at the directory holding them."
     )
 
-    # The spec does not install the runtime options of a sanitizer, and no
+    # The spec does not install the suppression files of a sanitizer, and no
     # sanitizer build is packaged as an RPM.
     assert package_type == "deb" or variant not in SANITIZER_VARIANTS, (
         f"the {variant} variant can only be packaged as a DEB: "
-        "xrpld.spec does not install the runtime options of a sanitizer."
+        "xrpld.spec does not install the suppression files of a sanitizer."
     )
 
     check_binaries(build_dir)
-    reported = read_version(build_dir / "xrpld")
+    if variant in SANITIZER_VARIANTS:
+        check_sanitizer_dir(build_dir / "xrpld", variant)
+    reported = read_version(build_dir / "xrpld", variant)
     # Only the package version drops the sanitizer's metadata: the changelog
     # still records the version the binary reports.
     version = package_version(

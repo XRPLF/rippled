@@ -123,22 +123,26 @@ jobs:
       - name: Run xrpld
         run: xrpld --version
 
-      # A sanitizer package ships the runtime options of its sanitizer, and a
-      # drop-in that passes them to the service. No systemd runs here, so read
-      # the drop-in as systemd does and start the server with that environment.
-      # A wrong path in the drop-in stops the sanitizer at startup, and so does
-      # a finding that ends the process.
-      - name: Run the server with the packaged sanitizer options
+      # A sanitizer binary has the default options of its sanitizer compiled
+      # in, and they name the suppression files that its package installs. So
+      # with no sanitizer variable in the environment, a command must print no
+      # report, and the server must start and stop without one. A sanitizer
+      # that cannot read its suppression file stops the process at startup.
+      # A ThreadSanitizer finding cannot fail a job yet, and that sanitizer
+      # exits with 66 when it reported one.
+      - name: Run the server of a sanitizer package
         if: ${{ endsWith(matrix.package_name, '-asan') || endsWith(matrix.package_name, '-ubsan') || endsWith(matrix.package_name, '-tsan') }}
+        env:
+          PACKAGE_NAME: ${{ matrix.package_name }}
         run: |
-          drop_in=/usr/lib/systemd/system/xrpld.service.d/10-sanitizer.conf
-          while read -r assignment; do
-              export "${assignment}"
-              for path in $(grep -o '/[^:]*' <<<"${assignment#*=}"); do
-                  test -f "${path}"
-              done
-          done < <(sed -n 's/^Environment=//p' "${drop_in}")
-          env | grep -E '^[A-Z]+SAN_OPTIONS='
+          if env | grep -E '^[A-Z]+SAN_OPTIONS='; then
+              echo "A sanitizer variable is set, so this does not test the package." >&2
+              exit 1
+          fi
+          if xrpld --version 2>&1 | grep -E 'SUMMARY: [A-Za-z]+Sanitizer'; then
+              echo "xrpld --version printed a sanitizer report." >&2
+              exit 1
+          fi
 
           xrpld --standalone --silent --conf /etc/xrpld/xrpld.cfg &
           server=$!
@@ -146,7 +150,17 @@ jobs:
               output="$(xrpld --conf /etc/xrpld/xrpld.cfg server_info 2>/dev/null || true)"
               if [[ "${output}" == *'"status" : "success"'* ]]; then
                   kill "${server}"
-                  wait "${server}" || echo "The server stopped with status $?."
+                  status=0
+                  wait "${server}" || status=$?
+                  allowed=0
+                  if [[ "${PACKAGE_NAME}" == *-tsan ]]; then
+                      allowed=66
+                  fi
+                  if ((status != 0 && status != allowed)); then
+                      echo "The server stopped with status ${status}." >&2
+                      exit 1
+                  fi
+                  echo "The server stopped with status ${status}."
                   exit 0
               fi
               sleep 2

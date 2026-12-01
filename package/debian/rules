@@ -21,11 +21,10 @@ BASE_NAME = xrpld
 BINARIES = $(BASE_NAME) validator-keys
 CONFIGS = $(BASE_NAME).cfg validators.txt
 
-# What build_pkg.py stages for a sanitizer variant only: the runtime options and
-# suppressions of its sanitizer, and the drop-in that makes the service read
-# them. The paths are the ones build_pkg.py writes into that drop-in.
+# What build_pkg.py stages for a sanitizer variant only: the suppression files of
+# its sanitizer. They are installed where the binary reads them, which is
+# SANITIZER_DIR in build_pkg.py.
 SANITIZER_FILES = sanitizers
-SANITIZER_DROP_IN = 10-sanitizer.conf
 
 %:
 	dh $@
@@ -63,8 +62,6 @@ override_dh_install:
 	if [ -d "$(SANITIZER_FILES)" ]; then \
 		install -d "$(PKG_DIR)/usr/share/$(BASE_NAME)/sanitizers"; \
 		install -m 0644 "$(SANITIZER_FILES)"/* "$(PKG_DIR)/usr/share/$(BASE_NAME)/sanitizers/"; \
-		install -D -m 0644 "$(SANITIZER_DROP_IN)" \
-			"$(PKG_DIR)/usr/lib/systemd/system/$(BASE_NAME).service.d/$(SANITIZER_DROP_IN)"; \
 	fi
 
 override_dh_shlibdeps:

@@ -162,7 +162,7 @@
           "workflow_dispatch"
         ],
         "sanitizers": ["address"],
-        "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON",
+        "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON -Dsanitizer_suppressions_dir=/usr/share/xrpld/sanitizers",
         "package": {
           "type": "deb",
           "image": "ghcr.io/xrplf/xrpld/packaging-debian:sha-d3a71b2"
@@ -181,7 +181,7 @@
           "workflow_dispatch"
         ],
         "sanitizers": ["undefinedbehavior"],
-        "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON",
+        "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON -Dsanitizer_suppressions_dir=/usr/share/xrpld/sanitizers",
         "package": {
           "type": "deb",
           "image": "ghcr.io/xrplf/xrpld/packaging-debian:sha-d3a71b2"
@@ -193,7 +193,7 @@
         "arch": ["amd64"],
         "events": ["schedule", "workflow_dispatch"],
         "sanitizers": ["thread"],
-        "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON",
+        "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON -Dsanitizer_suppressions_dir=/usr/share/xrpld/sanitizers",
         "package": {
           "type": "deb",
           "image": "ghcr.io/xrplf/xrpld/packaging-debian:sha-d3a71b2"
