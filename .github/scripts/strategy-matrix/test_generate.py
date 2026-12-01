@@ -8,8 +8,11 @@ or under pytest:
     pytest .github/scripts/strategy-matrix/test_generate.py
 """
 
+import dataclasses
+import importlib.util
 import re
 import sys
+from types import ModuleType
 from typing import Any
 
 import generate as g
@@ -22,6 +25,7 @@ CONFIGS = [c for cfgs in LINUX.configs.values() for c in cfgs] + [
     c for pf in PLATFORMS for c in pf.configs
 ]
 PACKAGE_WORKFLOW = g.THIS_DIR.parents[1] / "workflows" / "reusable-package.yml"
+BUILD_PKG = g.THIS_DIR.parents[2] / "package" / "build_pkg.py"
 
 
 def downloaded_by_name() -> set[str]:
@@ -33,6 +37,15 @@ def downloaded_by_name() -> set[str]:
     names = set(re.findall(pattern, PACKAGE_WORKFLOW.read_text(), re.MULTILINE))
     assert names
     return names
+
+
+def load_build_pkg() -> ModuleType:
+    """Load build_pkg.py, the script that the package job passes each variant to."""
+    spec = importlib.util.spec_from_file_location("build_pkg", BUILD_PKG)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def build_names(event: g.Event) -> list[str]:
@@ -161,6 +174,20 @@ def test_sanitizer_build_packages_as_its_own_variant() -> None:
     ]
 
 
+def test_build_pkg_accepts_every_generated_variant() -> None:
+    build_pkg = load_build_pkg()
+    assert g.BASE_NAME == build_pkg.BASE_NAME
+    assert {
+        g.sanitizer_variant(compiler, build_type, sanitizer)
+        for compiler in ("gcc", "clang")
+        for build_type in ("Debug", "Release")
+        for sanitizer in ("address", "undefinedbehavior", "thread")
+    } == set(build_pkg.SANITIZER_VARIANTS)
+    for event in EVENTS:
+        for entry in g.expand_linux_packaging(LINUX, event):
+            assert entry.package_variant in build_pkg.VARIANTS, (event, entry)
+
+
 def test_disabled_config_is_built_by_no_event() -> None:
     disabled = linux_config(events=list(g.Event), disabled="a reason")
     linux = g.LinuxFile(image_tag="tag", configs={"ubuntu": [disabled]})
@@ -218,18 +245,39 @@ def test_pull_request_builds_part_of_what_the_merge_events_build() -> None:
 
 
 def test_merge_events_build_the_same_matrix() -> None:
+    def packages(event: g.Event) -> list[g.PackagingEntry]:
+        # Only a push publishes, so that field is left out of the comparison.
+        entries = g.expand_linux_packaging(LINUX, event)
+        return [dataclasses.replace(e, publish=False) for e in entries]
+
     for event in MERGE_EVENTS:
         assert set(build_names(event)) == set(build_names(g.Event.MERGE_GROUP)), event
-        assert g.expand_linux_packaging(LINUX, event) == g.expand_linux_packaging(
-            LINUX, g.Event.MERGE_GROUP
-        ), event
+        assert packages(event) == packages(g.Event.MERGE_GROUP), event
+
+
+def test_each_package_is_published_by_a_push_or_by_the_nightly_run() -> None:
+    def published(event: g.Event) -> set[str]:
+        entries = g.expand_linux_packaging(LINUX, event)
+        return {e.package_name for e in entries if e.publish}
+
+    def packaged(event: g.Event) -> set[str]:
+        return {e.package_name for e in g.expand_linux_packaging(LINUX, event)}
+
+    # A push publishes all that it packages, and the nightly run the rest.
+    assert published(g.Event.PUSH) == packaged(g.Event.PUSH)
+    assert published(g.Event.SCHEDULE) == packaged(g.Event.SCHEDULE) - packaged(
+        g.Event.PUSH
+    )
+    for event in EVENTS:
+        assert packaged(event) <= packaged(g.Event.SCHEDULE), event
+        if event not in (g.Event.PUSH, g.Event.TAG, g.Event.SCHEDULE):
+            assert not published(event), event
 
 
 def test_tag_builds_only_what_it_publishes() -> None:
-    packaged = {
-        e.xrpld_artifact_name.removeprefix("xrpld-")
-        for e in g.expand_linux_packaging(LINUX, g.Event.TAG)
-    }
+    entries = g.expand_linux_packaging(LINUX, g.Event.TAG)
+    assert all(e.publish for e in entries)
+    packaged = {e.xrpld_artifact_name.removeprefix("xrpld-") for e in entries}
     assert set(build_names(g.Event.TAG)) == packaged | downloaded_by_name()
 
 
