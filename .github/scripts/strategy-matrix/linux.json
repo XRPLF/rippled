@@ -158,14 +158,14 @@
           "merge_group",
           "push",
           "schedule",
+          "tag",
           "workflow_dispatch"
         ],
         "sanitizers": ["address"],
         "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON",
         "package": {
           "type": "deb",
-          "image": "ghcr.io/xrplf/xrpld/packaging-debian:sha-d3a71b2",
-          "publish": false
+          "image": "ghcr.io/xrplf/xrpld/packaging-debian:sha-d3a71b2"
         }
       },
       {
@@ -177,14 +177,14 @@
           "merge_group",
           "push",
           "schedule",
+          "tag",
           "workflow_dispatch"
         ],
         "sanitizers": ["undefinedbehavior"],
         "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON",
         "package": {
           "type": "deb",
-          "image": "ghcr.io/xrplf/xrpld/packaging-debian:sha-d3a71b2",
-          "publish": false
+          "image": "ghcr.io/xrplf/xrpld/packaging-debian:sha-d3a71b2"
         }
       },
       {
@@ -196,8 +196,7 @@
         "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON",
         "package": {
           "type": "deb",
-          "image": "ghcr.io/xrplf/xrpld/packaging-debian:sha-d3a71b2",
-          "publish": false
+          "image": "ghcr.io/xrplf/xrpld/packaging-debian:sha-d3a71b2"
         }
       }
     ],

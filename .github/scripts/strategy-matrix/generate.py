@@ -178,10 +178,6 @@ class PackageConfig:
     # because the compiler, the build type and the sanitizer of an entry name
     # its variant.
     variant: str = ""
-    # If false, the publish job only lists the uploads it would make, on every
-    # event. Such a config cannot list 'tag', which builds only what it
-    # publishes.
-    publish: bool = True
 
     def __post_init__(self) -> None:
         assert self.type in PACKAGE_TYPES, (
@@ -228,9 +224,6 @@ class LinuxConfig:
             f"got {self.extra_cmake_args!r}."
         )
         self.events = _read_events(self.events)
-        assert (
-            self.package is None or self.package.publish or Event.TAG not in self.events
-        ), "a config whose package is not published cannot list 'tag'."
 
 
 @dataclasses.dataclass
@@ -329,7 +322,7 @@ class PackagingEntry:
     package_type: str  # One of PACKAGE_TYPES; drives the format-specific steps.
     package_variant: str  # Passed to build_pkg.py --variant; empty for xrpld.
     package_name: str  # The name it builds under, which the artifact globs use.
-    publish: bool  # If false, the publish job is a dry run on every event.
+    publish: bool  # If false, the publish job of this run is a dry run.
 
 
 # ---------------------------------------------------------------------------
@@ -389,6 +382,18 @@ def expand_linux_matrix(linux: LinuxFile, event: Event) -> list[MatrixEntry]:
     return entries
 
 
+def publishes(cfg: LinuxConfig, event: Event) -> bool:
+    """Tell whether 'event' publishes the package of a packaged config.
+
+    A push and a tag publish what they package. The nightly run publishes only
+    the packages that no push builds, so that each package has one event that
+    publishes it to the develop channel. No other event publishes anything.
+    """
+    if event == Event.SCHEDULE:
+        return Event.PUSH not in cfg.events
+    return event in (Event.PUSH, Event.TAG)
+
+
 def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntry]:
     """Generate the packaging matrix from the configs that carry a 'package' map
     and list 'event'.
@@ -426,7 +431,7 @@ def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntr
                         package_type=cfg.package.type,
                         package_variant=variant,
                         package_name=f"{BASE_NAME}-{variant}" if variant else BASE_NAME,
-                        publish=cfg.package.publish,
+                        publish=publishes(cfg, event),
                     )
                 )
 

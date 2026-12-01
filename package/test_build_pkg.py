@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-Tests for build_pkg.py: the version a sanitizer package gets, and the sanitizer
-names it removes against those that cmake/XrplSanitizers.cmake defines.
+Tests for build_pkg.py: the version a sanitizer package gets, the sanitizer
+names it removes against those that cmake/XrplSanitizers.cmake defines, and the
+runtime options a sanitizer package ships against those that CI tests with.
 
 Run directly (no test framework needed):
     ./package/test_build_pkg.py
@@ -11,6 +12,8 @@ or under pytest:
 
 import re
 import sys
+import tempfile
+from pathlib import Path
 
 import build_pkg as b
 
@@ -18,6 +21,7 @@ import build_pkg as b
 # and not read from build_pkg.py, so that a wrong name there fails a test.
 REPORTED = {"asan": "ASAN", "ubsan": "UBSAN", "tsan": "TSAN"}
 SANITIZERS_CMAKE = b.SRC_DIR / "cmake" / "XrplSanitizers.cmake"
+BUILD_WORKFLOW = b.SRC_DIR / ".github" / "workflows" / "reusable-build-test-config.yml"
 
 
 def test_sanitizer_names_are_those_the_build_defines() -> None:
@@ -48,6 +52,45 @@ def test_sanitizer_package_has_the_version_of_the_plain_package() -> None:
             assert b.package_version(version, channel) == b.package_version(
                 tag, channel
             ), (tag, variant)
+
+
+def test_sanitizer_package_ships_the_options_that_ci_tests_with() -> None:
+    # The build job passes each sanitizer its option file and its suppression
+    # file in one 'include=...:suppressions=...' value. The package has to name
+    # the same pairs, all of them, under the same variables.
+    pattern = r"(\w+)_OPTS?(?:IONS)?=\"?include=\$\{SUPP\}/([\w.-]+):suppressions=\$\{SUPP\}/([\w.-]+)"
+    in_ci = {
+        (f"{sanitizer}_OPTIONS", options, suppressions)
+        for sanitizer, options, suppressions in re.findall(
+            pattern, BUILD_WORKFLOW.read_text()
+        )
+    }
+    shipped = {entry for entries in b.SANITIZER_OPTIONS.values() for entry in entries}
+    assert in_ci and shipped == in_ci, (shipped, in_ci)
+    assert set(b.SANITIZER_OPTIONS) == set(REPORTED)
+
+
+def test_sanitizer_drop_in_names_the_files_that_are_staged() -> None:
+    for variant in b.SANITIZER_VARIANTS:
+        with tempfile.TemporaryDirectory() as directory:
+            dest = Path(directory)
+            b.stage_sanitizer_options(dest, variant)
+            staged = {path.name for path in (dest / "sanitizers").iterdir()}
+            drop_in = (dest / b.SANITIZER_DROP_IN).read_text()
+
+        assignments = re.findall(r"^Environment=(\w+)=(.+)$", drop_in, re.MULTILINE)
+        sanitizer = variant.rpartition("-")[2]
+        assert [variable for variable, _ in assignments] == [
+            variable for variable, _, _ in b.SANITIZER_OPTIONS[sanitizer]
+        ], variant
+        named = set()
+        for _, value in assignments:
+            for option in value.split(":"):
+                key, _, path = option.partition("=")
+                assert key in ("include", "suppressions"), (variant, option)
+                assert path.startswith(f"{b.SANITIZER_DIR}/"), (variant, option)
+                named.add(Path(path).name)
+        assert named == staged, variant
 
 
 def main() -> int:

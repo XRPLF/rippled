@@ -42,7 +42,7 @@ jobs:
       # TSan re-executes itself with ASLR disabled when the kernel's address
       # layout does not suit it, which Docker's default seccomp profile blocks.
       options: ${{ endsWith(matrix.package_name, '-tsan') && '--security-opt seccomp=unconfined' || '' }}
-    timeout-minutes: 5
+    timeout-minutes: 10
 
     steps:
       # Every package lands in one directory; the step below picks its own,
@@ -122,6 +122,37 @@ jobs:
 
       - name: Run xrpld
         run: xrpld --version
+
+      # A sanitizer package ships the runtime options of its sanitizer, and a
+      # drop-in that passes them to the service. No systemd runs here, so read
+      # the drop-in as systemd does and start the server with that environment.
+      # A wrong path in the drop-in stops the sanitizer at startup, and so does
+      # a finding that ends the process.
+      - name: Run the server with the packaged sanitizer options
+        if: ${{ endsWith(matrix.package_name, '-asan') || endsWith(matrix.package_name, '-ubsan') || endsWith(matrix.package_name, '-tsan') }}
+        run: |
+          drop_in=/usr/lib/systemd/system/xrpld.service.d/10-sanitizer.conf
+          while read -r assignment; do
+              export "${assignment}"
+              for path in $(grep -o '/[^:]*' <<<"${assignment#*=}"); do
+                  test -f "${path}"
+              done
+          done < <(sed -n 's/^Environment=//p' "${drop_in}")
+          env | grep -E '^[A-Z]+SAN_OPTIONS='
+
+          xrpld --standalone --silent --conf /etc/xrpld/xrpld.cfg &
+          server=$!
+          while ((SECONDS < 240)) && kill -0 "${server}" 2>/dev/null; do
+              output="$(xrpld --conf /etc/xrpld/xrpld.cfg server_info 2>/dev/null || true)"
+              if [[ "${output}" == *'"status" : "success"'* ]]; then
+                  kill "${server}"
+                  wait "${server}" || echo "The server stopped with status $?."
+                  exit 0
+              fi
+              sleep 2
+          done
+          echo "The server did not answer." >&2
+          exit 1
 
       - name: Run validator-keys
         run: validator-keys --version

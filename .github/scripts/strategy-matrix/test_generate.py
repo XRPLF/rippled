@@ -8,6 +8,7 @@ or under pytest:
     pytest .github/scripts/strategy-matrix/test_generate.py
 """
 
+import dataclasses
 import importlib.util
 import re
 import sys
@@ -134,11 +135,6 @@ def test_package_map_is_checked() -> None:
     assert rejected(
         package={**package, "type": "msi"}, events=[g.Event.TAG], **WITH_VALIDATOR_KEYS
     )
-    unpublished = {**package, "publish": False}
-    assert not rejected(
-        package=unpublished, events=[g.Event.PUSH], **WITH_VALIDATOR_KEYS
-    )
-    assert rejected(package=unpublished, events=[g.Event.TAG], **WITH_VALIDATOR_KEYS)
 
 
 def test_packaged_config_builds_validator_keys() -> None:
@@ -249,11 +245,33 @@ def test_pull_request_builds_part_of_what_the_merge_events_build() -> None:
 
 
 def test_merge_events_build_the_same_matrix() -> None:
+    def packages(event: g.Event) -> list[g.PackagingEntry]:
+        # Only a push publishes, so that field is left out of the comparison.
+        entries = g.expand_linux_packaging(LINUX, event)
+        return [dataclasses.replace(e, publish=False) for e in entries]
+
     for event in MERGE_EVENTS:
         assert set(build_names(event)) == set(build_names(g.Event.MERGE_GROUP)), event
-        assert g.expand_linux_packaging(LINUX, event) == g.expand_linux_packaging(
-            LINUX, g.Event.MERGE_GROUP
-        ), event
+        assert packages(event) == packages(g.Event.MERGE_GROUP), event
+
+
+def test_each_package_is_published_by_a_push_or_by_the_nightly_run() -> None:
+    def published(event: g.Event) -> set[str]:
+        entries = g.expand_linux_packaging(LINUX, event)
+        return {e.package_name for e in entries if e.publish}
+
+    def packaged(event: g.Event) -> set[str]:
+        return {e.package_name for e in g.expand_linux_packaging(LINUX, event)}
+
+    # A push publishes all that it packages, and the nightly run the rest.
+    assert published(g.Event.PUSH) == packaged(g.Event.PUSH)
+    assert published(g.Event.SCHEDULE) == packaged(g.Event.SCHEDULE) - packaged(
+        g.Event.PUSH
+    )
+    for event in EVENTS:
+        assert packaged(event) <= packaged(g.Event.SCHEDULE), event
+        if event not in (g.Event.PUSH, g.Event.TAG, g.Event.SCHEDULE):
+            assert not published(event), event
 
 
 def test_tag_builds_only_what_it_publishes() -> None:
