@@ -32,6 +32,7 @@
 #include <bit>
 #include <cstdint>
 #include <expected>
+#include <initializer_list>
 #include <vector>
 
 namespace xrpl {
@@ -840,20 +841,26 @@ LoanPay::doApply()
 
     // Each trust line rounds its own change to 16 digits, so a side can move by up to one unit
     // of its balance less or more than was sent. Integral assets move exactly.
-    auto const roundingUnit = [&](STAmount const& before, STAmount const& after) {
+    auto const roundingUnit = [&](std::initializer_list<STAmount> amounts) {
         Number unit{0};
         if (asset.integral())
             return unit;
-        for (auto const& balance : {before, after})
+        for (auto const& amount : amounts)
         {
-            if (balance != beast::kZero)
-                unit = std::max(unit, Number{1, balance.exponent()});
+            if (amount != beast::kZero)
+                unit = std::max(unit, Number{1, amount.exponent()});
         }
         return unit;
     };
-    Number const accountUnit = roundingUnit(accountBalanceBefore, accountBalanceAfter);
-    Number const vaultUnit = roundingUnit(vaultBalanceBefore, vaultBalanceAfter);
-    Number const brokerUnit = roundingUnit(brokerBalanceBefore, brokerBalanceAfter);
+    // A fee the owner-borrower pays to itself does not leave its balance.
+    Number const feeDebit = brokerPayee == accountID_ ? Number{0} : totalPaidToBroker;
+    Number const payerUnit = roundingUnit({accountBalanceBefore, accountBalanceAfter});
+    // The payer is debited the sum of what it routes through the issuer, rounded to 16 digits,
+    // so the debit can miss the credits by a unit of that sum, which can exceed the payer's unit.
+    Number const accountUnit = std::max(
+        payerUnit, roundingUnit({STAmount{asset, Number(totalPaidToVaultRounded) + feeDebit}}));
+    Number const vaultUnit = roundingUnit({vaultBalanceBefore, vaultBalanceAfter});
+    Number const brokerUnit = roundingUnit({brokerBalanceBefore, brokerBalanceAfter});
 
     bool const goodRounding = totalBalanceBeforeRounded == totalBalanceAfterRounded ||
         totalBalanceChangeRounded == beast::kZero ||
@@ -878,13 +885,13 @@ LoanPay::doApply()
         goodRounding, "xrpl::LoanPay::doApply", "funds are conserved (with rounding)");
 
     XRPL_ASSERT_PARTS(
-        // A payment below one unit of the payer's balance can round away on its trust line. A fee
-        // the owner-borrower pays to itself does not leave its balance.
+        // A debit below one unit of the payer's balance can round away on its trust line. A fee
+        // paid to the issuer is debited apart from the vault payment, so each can round away.
         accountBalanceAfter < accountBalanceBefore || accountID_ == asset.getIssuer() ||
             (accountBalanceAfter == accountBalanceBefore &&
-             totalPaidToVaultRounded +
-                     (brokerPayee == accountID_ ? Number{0} : totalPaidToBroker) <=
-                 accountUnit),
+             (brokerPayee == asset.getIssuer()
+                  ? Number(totalPaidToVaultRounded) <= payerUnit && feeDebit <= payerUnit
+                  : Number(totalPaidToVaultRounded) + feeDebit <= payerUnit)),
         "xrpl::LoanPay::doApply",
         "account balance decreased");
     XRPL_ASSERT_PARTS(

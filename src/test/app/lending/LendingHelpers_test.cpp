@@ -11,11 +11,15 @@
 
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/chrono.h>
+#include <xrpl/beast/utility/Journal.h>
+#include <xrpl/beast/utility/Zero.h>
 #include <xrpl/ledger/helpers/LendingHelpers.h>
+#include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
@@ -26,9 +30,15 @@
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/Units.h>
 
+#include <algorithm>
+#include <bit>
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <ostream>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -136,7 +146,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 .principalOutstanding = Number{1'000},
                 .periodicRate = loanPeriodicRate(TenthBips32(100'000), 30 * 24 * 60 * 60),
                 .paymentsRemaining = 3,
-                .expectedPeriodicPayment = Number{389569066396123265, -15},  // from calc
+                .expectedPeriodicPayment = Number{3895690663961232646, -16},  // from calc
             },
         };
 
@@ -194,7 +204,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
             },
             {
                 .name = "Standard case",
-                .periodicPayment = Number{389569066396123265, -15},  // from calc
+                .periodicPayment = Number{3895690663961232646, -16},  // from calc
                 .periodicRate = loanPeriodicRate(TenthBips32(100'000), 30 * 24 * 60 * 60),
                 .paymentsRemaining = 3,
                 .expectedPrincipalOutstanding = Number{1'000},
@@ -505,6 +515,366 @@ class LendingHelpers_test : public beast::unit_test::Suite
         // The buggy factor must diverge from the reference by a measurable
         // amount — empirically ~1e-10 in this regime.
         BEAST_EXPECT(abs(buggyFactor - reference) > Number(1, -12));
+    }
+
+    // Under fixCleanup3_5_0 computePaymentFactor uses the exact function.
+    // Without it the factor is what the hybrid evaluator gives.
+    void
+    testComputePaymentFactorGating()
+    {
+        testcase("computePaymentFactor: fixCleanup3_5_0 selects the exact factor");
+        using namespace jtx;
+        using namespace xrpl::detail;
+
+        // A 16-digit loan, a payment a minute: the closed form keeps about 10 digits.
+        Number const r = loanPeriodicRate(TenthBips32{60}, 60);
+        std::uint32_t const n = 30;
+
+        Env const envOld{*this, testableAmendments() - fixCleanup3_5_0};
+        Env const envNew{*this};
+        auto const& rulesOld = envOld.current()->rules();
+        auto const& rulesNew = envNew.current()->rules();
+
+        auto const factorOf = [&r](Number const& powerMinusOne) {
+            return (r * (1 + powerMinusOne)) / powerMinusOne;
+        };
+        BEAST_EXPECT(
+            computePaymentFactor(rulesOld, r, n) == factorOf(computePowerMinusOneHybrid(r, n)));
+        BEAST_EXPECT(
+            computePaymentFactor(rulesNew, r, n) == factorOf(computePowerMinusOneExact(r, n)));
+        // The two differ for this loan: the old factor lost digits.
+        BEAST_EXPECT(computePowerMinusOneHybrid(r, n) != computePowerMinusOneExact(r, n));
+        // Round trip of the loan used by the loanPeriodicPayment tests.
+        {
+            Number const rate = loanPeriodicRate(TenthBips32(100'000), 30 * 24 * 60 * 60);
+            Number const payment = loanPeriodicPayment(rulesNew, 1'000, rate, 3);
+            BEAST_EXPECT((payment == Number{3895690663961232646, -16}));
+            Number const principal = loanPrincipalFromPeriodicPayment(rulesNew, payment, rate, 3);
+            BEAST_EXPECT(principal == 1'000);
+            BEAST_EXPECT(
+                loanPrincipalFromPeriodicPayment(
+                    rulesNew, Number{3895690663961232646, -16}, rate, 3) == 1'000);
+        }
+        // The old factor is also unchanged for a loan without cancellation.
+        Number const r2 = loanPeriodicRate(TenthBips32{5'000}, 30 * 24 * 3600);
+        BEAST_EXPECT(
+            computePaymentFactor(rulesOld, r2, 12) ==
+            (r2 * (1 + computePowerMinusOneHybrid(r2, 12))) / computePowerMinusOneHybrid(r2, 12));
+    }
+
+    // The principal part of a payment may not exceed the value part minus the
+    // fee part, so the interest part is never negative. The cap is in
+    // computeScheduledPaymentComponents (fixCleanup3_5_0). A loan whose
+    // principal is ahead of its schedule by more than the interest of one
+    // period has a target principal step larger than the instalment.
+    void
+    testComputePaymentComponentsPrincipalCap()
+    {
+        testcase("computePaymentComponents: principal part is capped by the instalment");
+        using namespace jtx;
+        using namespace xrpl::detail;
+
+        Env const env{*this};
+        auto const& rules = env.current()->rules();
+        Account const issuer{"issuer"};
+        PrettyAsset const asset = issuer["USD"];
+
+        // 100,000 at 5% a year, 12 payments 30 days apart: about 400 of
+        // interest in the first instalment.
+        TenthBips16 const noFee{0};
+        std::uint32_t const total = 12;
+        Number const rate = loanPeriodicRate(TenthBips32{5'000}, 30 * 24 * 60 * 60);
+        auto const props =
+            computeLoanProperties(rules, asset.raw(), Number{100'000}, rate, total, noFee, 0);
+        Number const instalment =
+            roundPeriodicPayment(asset.raw(), props.periodicPayment, props.loanScale);
+
+        auto const split = [&](Number const& behind) {
+            return computePaymentComponents(
+                rules,
+                asset.raw(),
+                props.loanScale,
+                props.loanState.valueOutstanding + behind,
+                props.loanState.principalOutstanding + behind,
+                props.loanState.managementFeeDue,
+                props.periodicPayment,
+                rate,
+                total,
+                noFee);
+        };
+
+        // On schedule the principal part is below the instalment: the cap
+        // does not apply and the interest part is positive.
+        auto const onSchedule = split(Number{});
+        BEAST_EXPECT(onSchedule.trackedValueDelta == instalment);
+        BEAST_EXPECT(onSchedule.trackedPrincipalDelta > 0);
+        BEAST_EXPECT(onSchedule.trackedPrincipalDelta < instalment);
+        BEAST_EXPECT(onSchedule.trackedInterestPart() > 0);
+
+        // Ahead of the schedule by 1,000: the principal step to the target is
+        // the instalment plus 1,000 minus the interest, which exceeds the
+        // instalment, so the part is capped. The payment takes exactly the
+        // instalment off the total value and no part is negative.
+        Number const behind{1'000};
+        auto const capped = split(behind);
+        BEAST_EXPECT(capped.trackedValueDelta == instalment);
+        BEAST_EXPECT(capped.trackedPrincipalDelta == instalment - capped.trackedManagementFeeDelta);
+        BEAST_EXPECT(capped.trackedInterestPart() == 0);
+        BEAST_EXPECT(capped.trackedManagementFeeDelta >= 0);
+    }
+
+    // Without fixCleanup3_2_0 the factor is the original one, whatever
+    // fixCleanup3_5_0 says.
+    void
+    testComputePaymentFactorWithoutCleanup320()
+    {
+        testcase("computePaymentFactor: fixCleanup3_5_0 does not change the pre-3_2_0 factor");
+        using namespace jtx;
+        using namespace xrpl::detail;
+
+        Env const env{*this, testableAmendments() - fixCleanup3_2_0};
+        auto const& rules = env.current()->rules();
+        BEAST_EXPECT(!rules.enabled(fixCleanup3_2_0));
+        BEAST_EXPECT(rules.enabled(fixCleanup3_5_0));
+        for (auto const& [rate, total] : {
+                 std::pair{loanPeriodicRate(TenthBips32{60}, 60), 30U},
+                 std::pair{loanPeriodicRate(TenthBips32{5'000}, 30 * 24 * 3600), 12U},
+                 std::pair{loanPeriodicRate(TenthBips32{1}, 86'400), 3'650U},
+             })
+        {
+            Number const raised = power(1 + rate, total);
+            BEAST_EXPECT(
+                computePaymentFactor(rules, rate, total) == (rate * raised) / (raised - 1));
+        }
+        BEAST_EXPECT((computePaymentFactor(rules, Number{}, 4) == Number{25, -2}));
+        BEAST_EXPECT(computePaymentFactor(rules, Number{5, -2}, 0) == 0);
+    }
+
+    // ---- schedule sweep under the exact factor ----
+
+    // splitmix64, so the loans of the sweep are the same on every platform.
+    struct SweepRandom
+    {
+        std::uint64_t state = 20'260'911;
+
+        std::uint64_t
+        below(std::uint64_t n)
+        {
+            state += 0x9E37'79B9'7F4A'7C15ULL;
+            std::uint64_t z = state;
+            z = (z ^ (z >> 30)) * 0xBF58'476D'1CE4'E5B9ULL;
+            z = (z ^ (z >> 27)) * 0x94D0'49BB'1331'11EBULL;
+            return (z ^ (z >> 31)) % n;
+        }
+
+        // An integer in [lo, hi] with a uniform bit length.
+        std::uint64_t
+        logUniform(std::uint64_t lo, std::uint64_t hi)
+        {
+            auto const bits = static_cast<std::uint64_t>(std::bit_width(hi) - std::bit_width(lo));
+            std::uint64_t const base = lo << below(bits + 1);
+            return std::min(hi, base + below(base));
+        }
+    };
+
+    struct SweepLoan
+    {
+        Number principal;
+        TenthBips32 interestRate;
+        std::uint32_t paymentInterval = 0;
+        std::uint32_t paymentTotal = 0;
+        TenthBips16 managementFeeRate{0};
+        std::int32_t minimumScale = 0;
+    };
+
+    // Creates the loan under createRules and runs it to its end with
+    // computePaymentComponents under payRules. Every payment has non-negative
+    // parts that fit the loan and the rounded PeriodicPayment, and the loan
+    // takes exactly PaymentTotal payments. Returns false if LoanSet would not
+    // accept the loan.
+    bool
+    runSweepLoan(
+        SweepLoan const& l,
+        Rules const& createRules,
+        Rules const& payRules,
+        Asset const& asset,
+        beast::Journal j)
+    {
+        using namespace xrpl::detail;
+
+        Number const rate = loanPeriodicRate(l.interestRate, l.paymentInterval);
+        auto const props = computeLoanProperties(
+            createRules,
+            asset,
+            l.principal,
+            rate,
+            l.paymentTotal,
+            l.managementFeeRate,
+            l.minimumScale);
+        if (props.periodicPayment <= beast::kZero ||
+            checkLoanGuards(asset, l.principal, true, l.paymentTotal, props, j) != tesSUCCESS)
+            return false;
+
+        std::ostringstream label;
+        label << "principal " << l.principal << " rate " << l.interestRate.value() << " interval "
+              << l.paymentInterval << " total " << l.paymentTotal << " fee "
+              << l.managementFeeRate.value() << " scale " << props.loanScale;
+
+        Number const rounded = roundPeriodicPayment(asset, props.periodicPayment, props.loanScale);
+        Number value = props.loanState.valueOutstanding;
+        Number principal = props.loanState.principalOutstanding;
+        Number fee = props.loanState.managementFeeDue;
+        for (std::uint32_t k = 0; k < l.paymentTotal; ++k)
+        {
+            std::uint32_t const remaining = l.paymentTotal - k;
+            auto const c = computePaymentComponents(
+                payRules,
+                asset,
+                props.loanScale,
+                value,
+                principal,
+                fee,
+                props.periodicPayment,
+                rate,
+                remaining,
+                l.managementFeeRate);
+
+            bool const ok = c.trackedPrincipalDelta >= beast::kZero &&
+                c.trackedPrincipalDelta <= principal &&
+                c.trackedManagementFeeDelta >= beast::kZero && c.trackedManagementFeeDelta <= fee &&
+                c.trackedInterestPart() >= beast::kZero && c.trackedValueDelta > beast::kZero &&
+                c.trackedValueDelta <= value &&
+                (remaining == 1 || c.trackedValueDelta <= rounded) &&
+                (remaining == 1) == (c.specialCase == PaymentSpecialCase::Final);
+            if (!ok)
+            {
+                log << label.str() << ": payment " << k + 1 << " value " << c.trackedValueDelta
+                    << " principal " << c.trackedPrincipalDelta << " fee "
+                    << c.trackedManagementFeeDelta << " interest " << c.trackedInterestPart()
+                    << " of value " << value << " principal " << principal << " fee " << fee
+                    << std::endl;
+                fail(label.str());
+                return true;
+            }
+
+            value -= c.trackedValueDelta;
+            principal -= c.trackedPrincipalDelta;
+            fee -= c.trackedManagementFeeDelta;
+            // Not paid off before the last payment.
+            if (remaining > 1 && value <= beast::kZero)
+            {
+                log << label.str() << ": paid off after " << k + 1 << std::endl;
+                fail(label.str());
+                return true;
+            }
+        }
+        if (value != beast::kZero || principal != beast::kZero || fee != beast::kZero)
+        {
+            log << label.str() << ": left " << value << " " << principal << " " << fee << std::endl;
+            fail(label.str());
+        }
+        pass();
+        return true;
+    }
+
+    // Random loans, and the 16-digit loans below, run to the end under
+    // fixCleanup3_5_0: created under it, and created without it (stored
+    // PeriodicPayment and value from the old factor) and paid under it.
+    void
+    testScheduleSweep()
+    {
+        testcase("Schedule sweep: every payment under the exact factor is valid");
+        using namespace jtx;
+
+        Env const envOld{*this, testableAmendments() - fixCleanup3_5_0};
+        Env const envNew{*this};
+        Rules const& rulesOld = envOld.current()->rules();
+        Rules const& rulesNew = envNew.current()->rules();
+        Account const issuer{"issuer"};
+        PrettyAsset const asset = issuer["USD"];
+
+        std::vector<SweepLoan> loans{
+            // 16 digits, 30 payments a minute apart.
+            {
+                .principal = Number{519'846'137'986LL, -2},
+                .interestRate = TenthBips32{60},
+                .paymentInterval = 60,
+                .paymentTotal = 30,
+                .managementFeeRate = TenthBips16{0},
+                .minimumScale = -2,
+            },
+            {
+                .principal = Number{519'846'137'986LL, -2},
+                .interestRate = TenthBips32{6},
+                .paymentInterval = 60,
+                .paymentTotal = 30,
+                .managementFeeRate = TenthBips16{1'000},
+                .minimumScale = -2,
+            },
+            // The yield theft loan.
+            {
+                .principal = Number{1'000'000},
+                .interestRate = TenthBips32{1},
+                .paymentInterval = 86'400,
+                .paymentTotal = 3'650,
+                .managementFeeRate = TenthBips16{100},
+                .minimumScale = 0,
+            },
+            // Fastest accrual, a short loan.
+            {
+                .principal = Number{1'000'000},
+                .interestRate = TenthBips32{100'000},
+                .paymentInterval = 60,
+                .paymentTotal = 500,
+                .managementFeeRate = TenthBips16{10'000},
+                .minimumScale = -4,
+            },
+        };
+        SweepRandom rnd;
+        constexpr std::size_t kRandomLoans = 120;
+        constexpr std::uint32_t kMaxPayments = 1'500;
+        while (loans.size() < kRandomLoans + 4)
+        {
+            // principal = digits * 10^exp with 1 to 16 digits, up to 1e13.
+            int const digits = 1 + static_cast<int>(rnd.below(16));
+            std::uint64_t limit = 1;
+            for (int i = 0; i < digits; ++i)
+                limit *= 10;
+            auto const mantissa = static_cast<std::int64_t>(1 + rnd.below(limit));
+            int const exp = static_cast<int>(rnd.below(15)) - digits;
+            auto const total = static_cast<std::uint32_t>(rnd.logUniform(2, kMaxPayments));
+            auto const interval = static_cast<std::uint32_t>(rnd.logUniform(60, 400 * 86'400));
+            if (std::uint64_t{interval} * total > 4'000'000'000ULL)
+                continue;
+            loans.push_back({
+                .principal = Number{mantissa, exp},
+                .interestRate = TenthBips32{static_cast<std::uint32_t>(rnd.logUniform(1, 100'000))},
+                .paymentInterval = interval,
+                .paymentTotal = total,
+                .managementFeeRate = TenthBips16{static_cast<std::uint16_t>(rnd.below(4) * 1'000)},
+                .minimumScale = -static_cast<std::int32_t>(rnd.below(10)),
+            });
+        }
+
+        auto const start = std::chrono::steady_clock::now();
+        std::size_t accepted = 0;
+        std::size_t payments = 0;
+        for (auto const& l : loans)
+        {
+            if (runSweepLoan(l, rulesNew, rulesNew, asset.raw(), envNew.journal))
+            {
+                ++accepted;
+                payments += l.paymentTotal;
+            }
+            if (runSweepLoan(l, rulesOld, rulesNew, asset.raw(), envOld.journal))
+                payments += l.paymentTotal;
+        }
+        auto const elapsed = std::chrono::steady_clock::now() - start;
+        log << accepted << " of " << loans.size() << " loans accepted, " << payments
+            << " payments, "
+            << std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() << " ms"
+            << std::endl;
+        BEAST_EXPECT(accepted > loans.size() / 2);
     }
 
     void
@@ -1440,14 +1810,27 @@ class LendingHelpers_test : public beast::unit_test::Suite
             };
         };
 
-        auto const fixedOpt = run(testableAmendments());
-        auto const legacyOpt = run(testableAmendments() - fixCleanup3_2_0);
-        if (!fixedOpt || !legacyOpt)
+        // fixCleanup3_5_0 sets the new value to the scheduled value; it is
+        // checked separately below.
+        auto const fixedOpt = run(testableAmendments() - fixCleanup3_5_0);
+        auto const legacyOpt = run(testableAmendments() - fixCleanup3_2_0 - fixCleanup3_5_0);
+        auto const scheduledOpt = run(testableAmendments());
+        if (!fixedOpt || !legacyOpt || !scheduledOpt)
         {
             BEAST_EXPECT(fixedOpt.has_value());
             BEAST_EXPECT(legacyOpt.has_value());
+            BEAST_EXPECT(scheduledOpt.has_value());
             return;
         }
+        Outcome const& scheduled = *scheduledOpt;
+        // Under fixCleanup3_5_0 the new value is the scheduled value of the
+        // new periodic payment, and the management fee is rounded down from the
+        // new interest.
+        BEAST_EXPECT((scheduled.newState.valueOutstanding == Number{100'393'005, -5}));
+        BEAST_EXPECT((scheduled.newState.principalOutstanding == Number{960}));
+        BEAST_EXPECT((scheduled.newState.managementFeeDue == Number{4'393, -3}));
+        BEAST_EXPECT(
+            (scheduled.parts.valueChange == Number{-164'738, -5} + scheduled.parts.interestPaid));
         Outcome const& fixed = *fixedOpt;
         Outcome const& legacy = *legacyOpt;
 
@@ -1475,6 +1858,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
         };
         checkCommon(fixed, "fixed");
         checkCommon(legacy, "legacy");
+        checkCommon(scheduled, "scheduled");
 
         // With fixCleanup3_2_0 the management fee is re-derived from the exact
         // principal; without it, from the one-scale-unit-high round-trip
@@ -2043,8 +2427,127 @@ public:
     }
 
     void
+    testScheduledValue()
+    {
+        testcase("scheduledValue");
+
+        using namespace jtx;
+
+        Env const env{*this};
+        Account const issuer{"issuer"};
+        Asset const iou = PrettyAsset{issuer["USD"]}.raw();
+        Asset const mpt = MPTIssue{makeMptID(1, issuer.id())};
+        Asset const xrp = xrpIssue();
+        Number const rate{1, -3};
+        Number const zeroRate{0};
+
+        // No payments left: the scheduled value is 0.
+        for (auto const& asset : {iou, mpt, xrp})
+        {
+            BEAST_EXPECT(
+                (scheduledValue(asset, Number{1'234'567, -6}, rate, 0, 0) == beast::kZero));
+            BEAST_EXPECT(
+                (scheduledValue(asset, Number{1'234'567, -6}, zeroRate, 0, 0) == beast::kZero));
+        }
+
+        // One unit.
+        BEAST_EXPECT((scheduledValue(iou, Number{1, -2}, rate, 1, -2) == Number{1, -2}));
+        BEAST_EXPECT((scheduledValue(mpt, Number{1}, rate, 1, 0) == Number{1}));
+        BEAST_EXPECT((scheduledValue(xrp, Number{1}, rate, 1, 0) == Number{1}));
+
+        // With interest the value is rounded up to the next unit.
+        BEAST_EXPECT(
+            (scheduledValue(iou, Number{1'234'567'891, -9}, rate, 1, -2) == Number{124, -2}));
+        BEAST_EXPECT(
+            (scheduledValue(iou, Number{1'234'567'891, -9}, rate, 3, -2) == Number{371, -2}));
+        BEAST_EXPECT((scheduledValue(mpt, Number{101, -1}, rate, 3, 0) == Number{31}));
+        BEAST_EXPECT((scheduledValue(xrp, Number{101, -1}, rate, 3, 0) == Number{31}));
+        // An exact multiple of a unit is not rounded up.
+        BEAST_EXPECT((scheduledValue(iou, Number{25, -1}, rate, 2, 0) == Number{5}));
+
+        // Without interest the value is rounded to nearest, with ties to even.
+        BEAST_EXPECT((scheduledValue(iou, Number{101, -1}, zeroRate, 3, 0) == Number{30}));
+        BEAST_EXPECT((scheduledValue(mpt, Number{101, -1}, zeroRate, 3, 0) == Number{30}));
+        BEAST_EXPECT((scheduledValue(iou, Number{25, -1}, zeroRate, 1, 0) == Number{2}));
+        BEAST_EXPECT((scheduledValue(iou, Number{25, -1}, zeroRate, 3, 0) == Number{8}));
+        BEAST_EXPECT((scheduledValue(mpt, Number{25, -1}, zeroRate, 1, 0) == Number{2}));
+        BEAST_EXPECT((scheduledValue(mpt, Number{25, -1}, zeroRate, 3, 0) == Number{8}));
+
+        // The largest MPT amount: 1,317,624,576,693,539,401 x 7 = 2^63 - 1.
+        BEAST_EXPECT(
+            (scheduledValue(mpt, Number{1'317'624'576'693'539'401}, rate, 7, 0) ==
+             Number{kMaxMpTokenAmount}));
+        BEAST_EXPECT(
+            (scheduledValue(mpt, Number{1'317'624'576'693'539'401}, zeroRate, 7, 0) ==
+             Number{kMaxMpTokenAmount}));
+
+        // An IOU total just below and at 10^(16 + LoanScale).
+        BEAST_EXPECT(
+            (scheduledValue(iou, Number{9'999'999'999'999'999, -3}, rate, 1, -2) == Number{1, 13}));
+        BEAST_EXPECT(
+            (scheduledValue(iou, Number{9'999'999'999'999'990, -3}, rate, 1, -2) ==
+             Number{999'999'999'999'999, -2}));
+        BEAST_EXPECT((
+            scheduledValue(iou, Number{1'000'000'000'000'000, -3}, rate, 10, -2) == Number{1, 13}));
+
+        // LoanSet stores exactly the scheduled value with every payment left.
+        struct LoanCase
+        {
+            Asset asset;
+            Number principal;
+            TenthBips32 interestRate;
+            std::uint32_t paymentsRemaining;
+            std::int32_t minimumScale;
+        };
+        std::vector<LoanCase> const loans{
+            {
+                .asset = iou,
+                .principal = Number{190'623, -3},
+                .interestRate = TenthBips32{12'000},
+                .paymentsRemaining = 36,
+                .minimumScale = -8,
+            },
+            {
+                .asset = iou,
+                .principal = Number{1'001},
+                .interestRate = TenthBips32{0},
+                .paymentsRemaining = 10,
+                .minimumScale = 0,
+            },
+            {
+                .asset = mpt,
+                .principal = Number{3'000'000'000'000'000'003},
+                .interestRate = TenthBips32{10'000},
+                .paymentsRemaining = 12,
+                .minimumScale = 0,
+            },
+        };
+        for (auto const& loan : loans)
+        {
+            std::uint32_t const paymentInterval = 30 * 24 * 60 * 60;
+            auto const properties = computeLoanProperties(
+                env.current()->rules(),
+                loan.asset,
+                loan.principal,
+                loan.interestRate,
+                paymentInterval,
+                loan.paymentsRemaining,
+                TenthBips32{0},
+                loan.minimumScale);
+            BEAST_EXPECT(
+                scheduledValue(
+                    loan.asset,
+                    properties.periodicPayment,
+                    loanPeriodicRate(loan.interestRate, paymentInterval),
+                    loan.paymentsRemaining,
+                    properties.loanScale) == properties.loanState.valueOutstanding);
+        }
+    }
+
+    void
     run() override
     {
+        testScheduledValue();
         testTryOverpaymentNoInterestNoFee();
         testTryOverpaymentNoInterestOverpaymentFee();
         testTryOverpaymentLoanInterestNoOverpaymentFees();
@@ -2063,6 +2566,10 @@ public:
         testComputePowerMinusOneHybrid();
         testComputeTheoreticalLoanStateNearZeroRate();
         testComputePaymentFactorNearZeroRate();
+        testComputePaymentFactorGating();
+        testComputePaymentComponentsPrincipalCap();
+        testComputePaymentFactorWithoutCleanup320();
+        testScheduleSweep();
         testComputeOverpaymentComponents();
         testComputeInterestAndFeeParts();
         testCanApplyToBrokerCover();

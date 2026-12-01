@@ -15,6 +15,7 @@
 #include <xrpl/basics/chrono.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Zero.h>
+#include <xrpl/json/json_value.h>
 #include <xrpl/ledger/helpers/LendingHelpers.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/Asset.h>
@@ -29,9 +30,13 @@
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/Units.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <ostream>
+#include <sstream>
 #include <string>
+#include <tuple>
 #include <utility>
 
 namespace xrpl {
@@ -1595,6 +1600,384 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         BEAST_EXPECT(env.balance(owner, asset).value() - ownerBefore == Number(2, -9));
     }
 
+    // ---- fixCleanup3_5_0 amortization factor ----
+    //
+    // The loans below lend 5,198,461,379.86 at
+    // Scale 2, 30 installments 60 seconds apart. At these rates (1 + r)^n - 1
+    // needs more digits than the old factor kept.
+    static constexpr std::uint8_t kFactorScale = 2;
+    static constexpr std::uint32_t kFactorTotal = 30;
+    static constexpr std::uint32_t kFactorInterval = 60;
+    static constexpr std::uint32_t kFactorGrace = 60;
+
+    static Number
+    factorPrincipal()
+    {
+        return Number{519'846'137'986LL, -2};
+    }
+
+    static TER
+    submitAndClose(test::jtx::Env& env, json::Value const& tx)
+    {
+        env(tx, test::jtx::Ter(std::ignore));
+        TER const ter = env.ter();
+        env.close();
+        return ter;
+    }
+
+    // TotalValueOutstanding - PrincipalOutstanding - ManagementFeeOutstanding.
+    static Number
+    interestDue(test::jtx::Env& env, Keylet const& loanKeylet)
+    {
+        auto const loan = env.le(loanKeylet);
+        if (!loan)
+            return Number{};
+        return Number{loan->at(sfTotalValueOutstanding)} -
+            Number{loan->at(sfPrincipalOutstanding)} - Number{loan->at(sfManagementFeeOutstanding)};
+    }
+
+    // PrincipalOutstanding after k payments on the exact schedule:
+    // P * (f(n) - f(k)) / f(n), f(m) = (1 + r)^m - 1.
+    static Number
+    exactPrincipal(Number const& principal, Number const& rate, std::uint32_t k)
+    {
+        using xrpl::detail::computePowerMinusOneExact;
+        Number const total = computePowerMinusOneExact(rate, kFactorTotal);
+        return principal * (total - computePowerMinusOneExact(rate, k)) / total;
+    }
+
+    // Pays the 30 installments, one per ledger, and checks every payment
+    // succeeds and that PrincipalOutstanding and each instalment's principal
+    // part stay within one base unit of the exact schedule.
+    void
+    runInstalmentsOnSchedule(
+        test::jtx::Env& env,
+        LendingFixture const& fixture,
+        PrettyAsset const& asset,
+        Keylet const& loanKeylet,
+        Number const& rate)
+    {
+        using namespace test::jtx;
+
+        auto const created = env.le(loanKeylet);
+        if (!BEAST_EXPECT(created))
+            return;
+        Number const principal{created->at(sfPrincipalOutstanding)};
+        // More than one rounded instalment and less than two.
+        Number const amount = Number{created->at(sfPeriodicPayment)} + Number{1};
+        Number const unit{1, -static_cast<int>(kFactorScale)};
+
+        Number largestDrift;
+        Number largestSplitError;
+        for (std::uint32_t k = 1; k <= kFactorTotal; ++k)
+        {
+            Number const principalBefore{env.le(loanKeylet)->at(sfPrincipalOutstanding)};
+            TER const ter = submitAndClose(
+                env, loan::pay(fixture.depositor, loanKeylet.key, asset(amount).value()));
+            if (!BEAST_EXPECTS(
+                    ter == tesSUCCESS, "payment " + std::to_string(k) + " " + transToken(ter)))
+                return;
+            auto const after = env.le(loanKeylet);
+            if (!BEAST_EXPECT(after))
+                return;
+            Number const principalAfter{after->at(sfPrincipalOutstanding)};
+            Number const drift = abs(principalAfter - exactPrincipal(principal, rate, k));
+            Number const splitError =
+                abs((principalBefore - principalAfter) -
+                    (exactPrincipal(principal, rate, k - 1) - exactPrincipal(principal, rate, k)));
+            largestDrift = std::max(largestDrift, drift);
+            largestSplitError = std::max(largestSplitError, splitError);
+            log << "payment " << k << ": principal paid " << (principalBefore - principalAfter)
+                << " drift " << drift << " split error " << splitError << std::endl;
+        }
+        log << "largest drift " << largestDrift << ", largest split error " << largestSplitError
+            << std::endl;
+        BEAST_EXPECT(largestDrift <= unit);
+        BEAST_EXPECT(largestSplitError <= unit);
+        auto const done = env.le(loanKeylet);
+        if (BEAST_EXPECT(done))
+            BEAST_EXPECT(done->at(sfPaymentRemaining) == 0);
+    }
+
+    // The split no longer drifts from the exact schedule.
+    void
+    testFactorSplitStaysExact()
+    {
+        testcase("Factor: installments stay on the exact schedule");
+        using namespace test::jtx;
+
+        Env env{*this, features()};
+        auto const accounts = setupIou(
+            env,
+            {
+                .depositorTrust = Number{10'000'000'000'000LL},
+                .depositorFunds = Number{2'000'000'000'000LL},
+                .ownerFunds = Number{100},
+            });
+        auto const fixture = setupLendingVault(
+            env,
+            accounts.owner,
+            accounts.depositor,
+            accounts.asset,
+            Number{1'000'000'000'000LL},
+            std::chrono::seconds{1'000'000},
+            kFactorScale);
+        Keylet const loanKeylet = openLoan(
+            env,
+            fixture,
+            factorPrincipal(),
+            kFactorTotal,
+            TenthBips32(60),
+            0,
+            kFactorInterval,
+            kFactorGrace);
+        runInstalmentsOnSchedule(
+            env,
+            fixture,
+            accounts.asset,
+            loanKeylet,
+            loanPeriodicRate(TenthBips32(60), kFactorInterval));
+    }
+
+    // The third regular instalment and a late instalment succeed.
+    void
+    testFactorRegularAndLateSucceed()
+    {
+        testcase("Factor: regular and late installments succeed");
+        using namespace test::jtx;
+
+        Env env{*this, features()};
+        auto const accounts = setupIou(
+            env,
+            {
+                .depositorTrust = Number{10'000'000'000'000LL},
+                .depositorFunds = Number{2'000'000'000'000LL},
+                .ownerFunds = Number{100},
+            });
+        auto const& asset = accounts.asset;
+        auto const fixture = setupLendingVault(
+            env,
+            accounts.owner,
+            accounts.depositor,
+            asset,
+            Number{1'000'000'000'000LL},
+            std::chrono::seconds{1'000'000},
+            kFactorScale);
+        Keylet const loanKeylet = openLoan(
+            env,
+            fixture,
+            factorPrincipal(),
+            kFactorTotal,
+            TenthBips32(6),
+            0,
+            kFactorInterval,
+            kFactorGrace);
+        Number const amount{173'282'047};
+
+        for (int i = 1; i <= 3; ++i)
+        {
+            TER const ter = submitAndClose(
+                env, loan::pay(fixture.depositor, loanKeylet.key, asset(amount).value()));
+            BEAST_EXPECTS(
+                ter == tesSUCCESS, "regular payment " + std::to_string(i) + " " + transToken(ter));
+        }
+
+        auto const loanSle = env.le(loanKeylet);
+        if (!BEAST_EXPECT(loanSle))
+            return;
+        std::uint32_t const dueDate = loanSle->at(sfNextPaymentDueDate);
+        env.close(NetClock::time_point{NetClock::duration{dueDate + kFactorGrace + 1}});
+        TER const lateTer = submitAndClose(
+            env,
+            loan::pay(fixture.depositor, loanKeylet.key, asset(amount).value(), tfLoanLatePayment));
+        BEAST_EXPECTS(lateTer == tesSUCCESS, "late payment " + transToken(lateTer));
+
+        // The whole schedule of the loan stays on the exact schedule.
+        Env env2{*this, features()};
+        auto const accounts2 = setupIou(
+            env2,
+            {
+                .depositorTrust = Number{10'000'000'000'000LL},
+                .depositorFunds = Number{2'000'000'000'000LL},
+                .ownerFunds = Number{100},
+            });
+        auto const fixture2 = setupLendingVault(
+            env2,
+            accounts2.owner,
+            accounts2.depositor,
+            accounts2.asset,
+            Number{1'000'000'000'000LL},
+            std::chrono::seconds{1'000'000},
+            kFactorScale);
+        Keylet const loan2 = openLoan(
+            env2,
+            fixture2,
+            factorPrincipal(),
+            kFactorTotal,
+            TenthBips32(6),
+            0,
+            kFactorInterval,
+            kFactorGrace);
+        runInstalmentsOnSchedule(
+            env2,
+            fixture2,
+            accounts2.asset,
+            loan2,
+            loanPeriodicRate(TenthBips32(6), kFactorInterval));
+    }
+
+    enum class ExtraInterest { Late, Overpayment };
+
+    // A late or overpaid third instalment must not raise the interest due.
+    void
+    testFactorInterestDueNotRaised(ExtraInterest extra)
+    {
+        bool const overpayment = extra == ExtraInterest::Overpayment;
+        testcase(
+            overpayment ? "Factor: overpayment does not raise interest due"
+                        : "Factor: late payment does not raise interest due");
+        using namespace test::jtx;
+
+        Env env{*this, features()};
+        auto const accounts = setupIou(
+            env,
+            {
+                .depositorTrust = Number{10'000'000'000'000LL},
+                .depositorFunds = Number{2'000'000'000'000LL},
+                .ownerFunds = Number{100},
+            });
+        auto const& asset = accounts.asset;
+        auto const fixture = setupLendingVault(
+            env,
+            accounts.owner,
+            accounts.depositor,
+            asset,
+            Number{1'000'000'000'000LL},
+            std::chrono::seconds{1'000'000},
+            kFactorScale);
+
+        auto const brokerSle = env.le(fixture.brokerKeylet);
+        auto const loanKeylet = keylet::loan(
+            fixture.brokerKeylet.key, SeqProxy::rawSequence(brokerSle->at(sfLoanSequence)));
+        env(loan::set(
+                fixture.depositor,
+                fixture.brokerKeylet.key,
+                factorPrincipal(),
+                overpayment ? tfLoanOverpayment : 0),
+            loan::kInterestRate(TenthBips32(6)),
+            loan::kLateInterestRate(overpayment ? TenthBips32(0) : percentageToTenthBips(100)),
+            loan::kOverpaymentInterestRate(
+                overpayment ? percentageToTenthBips(50) : TenthBips32(0)),
+            loan::kGracePeriod(kFactorGrace),
+            loan::kPaymentInterval(kFactorInterval),
+            loan::kPaymentTotal(kFactorTotal),
+            Sig(sfCounterpartySignature, fixture.owner),
+            Fee(env.current()->fees().base * 2));
+        env.close();
+
+        Number const amount{173'282'047};
+        for (int i = 1; i <= 2; ++i)
+        {
+            TER const ter = submitAndClose(
+                env, loan::pay(fixture.depositor, loanKeylet.key, asset(amount).value()));
+            BEAST_EXPECTS(
+                ter == tesSUCCESS, "regular payment " + std::to_string(i) + " " + transToken(ter));
+        }
+
+        auto const loanSle = env.le(loanKeylet);
+        if (!BEAST_EXPECT(loanSle))
+            return;
+        if (!overpayment)
+        {
+            std::uint32_t const dueDate = loanSle->at(sfNextPaymentDueDate);
+            env.close(NetClock::time_point{NetClock::duration{dueDate + 20}});
+        }
+        Number const interestBefore = interestDue(env, loanKeylet);
+        TER const ter = submitAndClose(
+            env,
+            overpayment ? loan::pay(
+                              fixture.depositor,
+                              loanKeylet.key,
+                              asset(amount + Number{10}).value(),
+                              tfLoanOverpayment)
+                        : loan::pay(
+                              fixture.depositor,
+                              loanKeylet.key,
+                              asset(Number{180'000'000}).value(),
+                              tfLoanLatePayment));
+        BEAST_EXPECTS(ter == tesSUCCESS, "third payment " + transToken(ter));
+        Number const interestAfter = interestDue(env, loanKeylet);
+        std::stringstream msg;
+        msg << "interest due went from " << interestBefore << " to " << interestAfter;
+        BEAST_EXPECTS(interestAfter <= interestBefore, msg.str());
+    }
+
+    // Without fixCleanup3_5_0 the factor, and so PeriodicPayment, is the old one.
+    // On a CashBasis vault the loan keeps the old PeriodicPayment.
+    void
+    testFactorUnchangedWithoutFix()
+    {
+        testcase("Factor: without fixCleanup3_5_0 PeriodicPayment is the old one");
+        using namespace test::jtx;
+
+        auto const run = [&](FeatureBitset const& amendments) {
+            Env env{*this, amendments};
+            auto const accounts = setupIou(
+                env,
+                {
+                    .depositorTrust = Number{10'000'000'000'000LL},
+                    .depositorFunds = Number{2'000'000'000'000LL},
+                    .ownerFunds = Number{100},
+                });
+            auto const fixture = setupLendingVault(
+                env,
+                accounts.owner,
+                accounts.depositor,
+                accounts.asset,
+                Number{1'000'000'000'000LL},
+                std::chrono::seconds{1'000'000},
+                kFactorScale);
+            Keylet const loanKeylet = openLoan(
+                env,
+                fixture,
+                factorPrincipal(),
+                kFactorTotal,
+                TenthBips32(60),
+                0,
+                kFactorInterval,
+                kFactorGrace);
+            auto const loanSle = env.le(loanKeylet);
+            struct Result
+            {
+                Number periodicPayment;
+                Number expectedOld;
+                Number expectedNew;
+            };
+            Number const rate = loanPeriodicRate(TenthBips32(60), kFactorInterval);
+            auto const& rules = env.current()->rules();
+            return Result{
+                .periodicPayment = loanSle ? Number{loanSle->at(sfPeriodicPayment)} : Number{},
+                .expectedOld = factorPrincipal() *
+                    (rate * (1 + xrpl::detail::computePowerMinusOneHybrid(rate, kFactorTotal))) /
+                    xrpl::detail::computePowerMinusOneHybrid(rate, kFactorTotal),
+                .expectedNew =
+                    xrpl::detail::loanPeriodicPayment(rules, factorPrincipal(), rate, kFactorTotal),
+            };
+        };
+
+        // CashBasis vault: V1_1 without V1_2, and without the fix.
+        auto const oldResult =
+            run((testableAmendments() | featureLendingProtocolV1_1) - featureLendingProtocolV1_2 -
+                fixCleanup3_5_0);
+        BEAST_EXPECT(oldResult.periodicPayment == oldResult.expectedOld);
+        log << "old PeriodicPayment " << oldResult.periodicPayment << std::endl;
+
+        auto const newResult = run(features());
+        BEAST_EXPECT(newResult.periodicPayment == newResult.expectedNew);
+        BEAST_EXPECT(newResult.periodicPayment != oldResult.periodicPayment);
+        log << "new PeriodicPayment " << newResult.periodicPayment << std::endl;
+    }
+
 public:
     void
     run() override
@@ -1618,6 +2001,11 @@ public:
         testMinCoverBrokerLoanPayment();
         testVaultDeleteAllowedAfterLoanPayoff();
         testOriginationRejectedOnAlreadyCoarsenedVault();
+        testFactorSplitStaysExact();
+        testFactorRegularAndLateSucceed();
+        testFactorInterestDueNotRaised(ExtraInterest::Late);
+        testFactorInterestDueNotRaised(ExtraInterest::Overpayment);
+        testFactorUnchangedWithoutFix();
     }
 };
 

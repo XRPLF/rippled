@@ -636,11 +636,30 @@ tryOverpayment(
     TenthBips16 const managementFeeRate,
     beast::Journal j);
 
+/**
+ * (1 + r)^n - 1 by binomial expansion; avoids cancellation near r = 0.
+ * @deprecated Used only by computePowerMinusOneHybrid; remove with it.
+ */
 [[nodiscard]] Number
 computePowerMinusOne(Number const& periodicRate, std::uint32_t paymentsRemaining);
 
+/**
+ * (1 + r)^n - 1 with the pre-fixCleanup3_5_0 evaluator.
+ * @deprecated Replays pre-amendment state; remove once fixCleanup3_5_0 is canonical.
+ */
 [[nodiscard]] Number
 computePowerMinusOneHybrid(Number const& periodicRate, std::uint32_t paymentsRemaining);
+
+/**
+ * (1 + r)^n - 1 in exact integer arithmetic, independent of the caller's rounding mode.
+ * Relative error is below 2^-80 before conversion, so on the Large mantissa scale the result is
+ * the nearest Number except within 2^-80 of a rounding boundary; the Small scale rounds twice.
+ * Cost grows with r * n (intermediates have about 1.44 * r * n bits).
+ * @return 0 if r <= 0 or n == 0.
+ * @throws std::overflow_error if r * n exceeds 75,000.
+ */
+[[nodiscard]] Number
+computePowerMinusOneExact(Number const& r, std::uint32_t n);
 
 [[nodiscard]] Number
 computePaymentFactor(
@@ -718,6 +737,18 @@ operator-(LoanState const& lhs, detail::LoanStateDeltas const& rhs);
 
 LoanState
 operator+(LoanState const& lhs, detail::LoanStateDeltas const& rhs);
+
+/**
+ * Scheduled TotalValueOutstanding: periodicPayment * paymentsRemaining on loanScale,
+ * rounded as LoanSet does (upward with interest, to nearest when periodicRate == 0).
+ */
+Number
+scheduledValue(
+    Asset const& asset,
+    Number const& periodicPayment,
+    Number const& periodicRate,
+    std::uint32_t paymentsRemaining,
+    std::int32_t loanScale);
 
 LoanProperties
 computeLoanProperties(

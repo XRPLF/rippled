@@ -3,6 +3,7 @@
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/chrono.h>
+#include <xrpl/basics/contract.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
@@ -25,11 +26,15 @@
 #include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/Units.h>
 
+#include <boost/multiprecision/cpp_int.hpp>
+
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <optional>
+#include <stdexcept>
 #include <string_view>
 #include <utility>
 
@@ -544,6 +549,189 @@ computePowerMinusOneHybrid(Number const& periodicRate, std::uint32_t paymentsRem
     return computePowerMinusOne(periodicRate, paymentsRemaining);
 }
 
+namespace {
+
+/* value / 2^fractionBits rounded to nearest, independent of the caller's rounding mode. */
+Number
+fixedPointToNumber(boost::multiprecision::cpp_int const& value, int fractionBits)
+{
+    namespace mp = boost::multiprecision;
+    using Int = mp::cpp_int;
+
+    XRPL_ASSERT_PARTS(
+        value >= 0 && fractionBits >= 0,
+        "xrpl::detail::fixedPointToNumber",
+        "valid fixed-point value");
+    if (value == 0)
+        return kNumZero;
+
+    NumberRoundModeGuard const guard{Number::RoundingMode::ToNearest};
+
+    // Decimal exponent guess from log10(2) ~ 0.30103; off by at most one, fixed below.
+    // 64-bit product: the exponent reaches about 10^5.
+    std::int64_t const binaryExp = static_cast<std::int64_t>(mp::msb(value)) - fractionBits;
+    auto exp10 = static_cast<int>(binaryExp * 30103 / 100000);
+    if (binaryExp < 0 && (binaryExp * 30103) % 100000 != 0)
+        --exp10;
+
+    constexpr std::uint64_t kDigits18 = 1'000'000'000'000'000'000ULL;
+    constexpr std::uint64_t kDigits19 = 10'000'000'000'000'000'000ULL;
+
+    // q = floor(value / 2^fractionBits / 10^x), rem / den its fractional part.
+    // Leading digit at 10^exp10, so a 19-digit q has x = exp10 - 18.
+    int x = exp10 - 18;
+    Int num = value;
+    Int den = Int{1} << fractionBits;
+    if (x >= 0)
+    {
+        den *= mp::pow(Int{10}, x);
+    }
+    else
+    {
+        num *= mp::pow(Int{10}, -x);
+    }
+    Int q;
+    Int rem;
+    mp::divide_qr(num, den, q, rem);
+
+    // Fix the guess one decimal digit at a time, keeping
+    // value / 2^fractionBits = (q + rem / den) * 10^x.
+    auto const dropDigit = [&] {
+        rem += (q % 10) * den;
+        q /= 10;
+        den *= 10;
+        ++x;
+    };
+    while (q >= kDigits19)
+        dropDigit();
+    while (q < kDigits18)
+    {
+        Int digit;
+        mp::divide_qr(rem * 10, den, digit, rem);
+        q = q * 10 + digit;
+        --x;
+    }
+
+    if (q >= Number::kMaxRep)
+    {
+        // Above kMaxRep a Number mantissa is a multiple of 10, so the
+        // neighbors of a value below kMaxRepUp are kMaxRep and kMaxRepUp.
+        // Choose the nearer one; the midpoint is kMaxRep + 1.5.
+        if (q < Number::kMaxRepUp)
+        {
+            Int const twiceAbove = ((q - Number::kMaxRep) * den + rem) * 2;
+            if (twiceAbove < den * 3)
+                return Number{static_cast<std::int64_t>(Number::kMaxRep), x};
+            return Number{static_cast<std::int64_t>(Number::kMaxRepUp / 10), x + 1};
+        }
+        // At kMaxRepUp or above, round to 18 digits.
+        dropDigit();
+    }
+
+    XRPL_ASSERT_PARTS(
+        q >= kDigits18 / 10 && q < Number::kMaxRep,
+        "xrpl::detail::fixedPointToNumber",
+        "q fits a Number");
+
+    // Round to nearest, ties to even. q + 1 still fits: q < kMaxRep here, and
+    // an 18-digit q + 1 is at most 10^18.
+    Int const twiceRem = rem * 2;
+    if (twiceRem > den || (twiceRem == den && mp::bit_test(q, 0)))
+        ++q;
+    return Number{q.convert_to<std::int64_t>(), x};
+}
+
+}  // namespace
+
+/* Computes (1 + r)^n - 1 in exact fixed-point integers.
+ *
+ * With f(m) = (1 + r)^m - 1 the identities
+ *   f(2m)  = f(m) * (f(m) + 2)
+ *   f(m+1) = f(m) + r + f(m) * r
+ * need neither 1 + r nor a subtraction, so no digits cancel. n is read from
+ * its most significant bit: double for every bit, multiply by 1 + r for a set
+ * bit. Values are integers scaled by 2^B. Each product is exact and is then
+ * shifted right by B, which drops bits, so every result is slightly low.
+ *
+ * B keeps about 125 significant bits of r, plus one bit for every bit that
+ * r * n has above 2^8. The relative error of f is below 2^-80: it doubles at
+ * most 32 times through the doublings, and the error of r is magnified at most
+ * by about r * n, which the extra bits of B make up for. B is never below 125,
+ * so a rate of 1 or more, where f >= 1, keeps the same relative error.
+ *
+ * A tiny r * n (estimated below 2^-81) skips the fixed point: n * r is within the bound.
+ * This keeps B under about 240 bits.
+ *
+ * r * n is capped at kMaxRTimesN so f < e^(r * n) fits a Number; below that f has under
+ * about 108,000 bits.
+ */
+Number
+computePowerMinusOneExact(Number const& r, std::uint32_t n)
+{
+    namespace mp = boost::multiprecision;
+    using Int = mp::cpp_int;
+
+    XRPL_ASSERT_PARTS(
+        r >= beast::kZero, "xrpl::detail::computePowerMinusOneExact", "r is non-negative");
+
+    // Unreachable (rates are unsigned); guards the mantissa read if the assert is compiled out.
+    if (n == 0 || r <= beast::kZero)
+        return kNumZero;
+
+    // rTimesN must not depend on the caller's rounding mode either.
+    NumberRoundModeGuard const guard{Number::RoundingMode::ToNearest};
+
+    // f < e^(r * n) must stay below 10^kMaxExponent.
+    constexpr std::int64_t kMaxRTimesN = 75'000;
+    static_assert(kMaxRTimesN * 434'295 / 1'000'000 < Number::kMaxExponent);
+    Number const rTimesN = r * n;
+    if (rTimesN > Number{kMaxRTimesN})
+        Throw<std::overflow_error>("computePowerMinusOneExact: result is out of range");
+    if (n == 1)
+        return r;
+
+    // r = m * 10^e
+    auto const m = static_cast<std::uint64_t>(r.mantissa());
+    int const e = r.exponent();
+
+    // log2 estimate: at most 2 above, less than 1 below the true value.
+    auto const log2Of = [](Number const& x) {
+        return std::bit_width(static_cast<std::uint64_t>(x.mantissa())) +
+            static_cast<int>(std::int64_t{x.exponent()} * 332193 / 100000);
+    };
+
+    // r * n < 2^-81: n * r is within the error bound (see above). The +1 after * 1000 keeps
+    // the result above n * r, so a tie rounds up.
+    if (log2Of(rTimesN) < -82)
+    {
+        Int const scaled = Int{n} * m * 1000 + 1;
+        Number const nearest = fixedPointToNumber(scaled, 0);
+        return Number{nearest.mantissa(), nearest.exponent() + e - 3};
+    }
+
+    // B as described above; never below kRateBits so f >= 1 keeps the same bound.
+    constexpr int kRateBits = 125;
+    constexpr int kBaseRTimesNBits = 8;
+    int const extraBits = std::max(0, log2Of(rTimesN) + 1 - kBaseRTimesNBits);
+    int const fractionBits = std::max(kRateBits, kRateBits + extraBits - log2Of(r));
+
+    static Int const kTen{10};
+    Int const rate = e >= 0 ? (Int{m} * mp::pow(kTen, e)) << fractionBits
+                            : (Int{m} << fractionBits) / mp::pow(kTen, -e);
+    Int const two = Int{2} << fractionBits;
+
+    // The leading bit of n is set and gives f(1) = r.
+    Int f = rate;
+    for (int bit = std::bit_width(n) - 2; bit >= 0; --bit)
+    {
+        f = (f * (f + two)) >> fractionBits;
+        if (((n >> bit) & 1U) != 0)
+            f += rate + ((f * rate) >> fractionBits);
+    }
+
+    return fixedPointToNumber(f, fractionBits);
+}
+
 /* Computes the payment factor used in standard amortization formulas.
  * This factor converts principal to periodic payment amount.
  *
@@ -564,8 +752,9 @@ computePaymentFactor(
 
     if (rules.enabled(fixCleanup3_2_0))
     {
-        Number const raisedRateMinusOne =
-            computePowerMinusOneHybrid(periodicRate, paymentsRemaining);
+        Number const raisedRateMinusOne = rules.enabled(fixCleanup3_5_0)
+            ? computePowerMinusOneExact(periodicRate, paymentsRemaining)
+            : computePowerMinusOneHybrid(periodicRate, paymentsRemaining);
         Number const raisedRate = 1 + raisedRateMinusOne;
 
         return (periodicRate * raisedRate) / raisedRateMinusOne;
@@ -850,8 +1039,10 @@ doPayment(ExtendedPaymentComponents const& payment, SLE::Ref loan)
  * in a "sandbox" using temporary variables, allowing the caller to validate
  * the result before committing changes to the actual ledger.
  *
- * The function preserves accumulated rounding errors across the re-amortization
- * to ensure the loan state remains consistent with its payment history.
+ * Without fixCleanup3_5_0 the function preserves accumulated rounding errors
+ * across the re-amortization. With it, TotalValueOutstanding is reset to the
+ * scheduled value of the new PeriodicPayment (the principal for a
+ * zero-interest loan), never above the old value nor below the principal.
  */
 std::expected<std::pair<LoanPaymentParts, LoanProperties>, TER>
 tryOverpayment(
@@ -870,10 +1061,8 @@ tryOverpayment(
     auto const theoreticalState = computeTheoreticalLoanState(
         rules, periodicPayment, periodicRate, paymentRemaining, managementFeeRate);
 
-    // Calculate the accumulated rounding errors. These need to be preserved
-    // across the re-amortization to maintain consistency with the loan's
-    // payment history. Without preserving these errors, the loan could end
-    // up with a different total value than what the borrower has actually paid.
+    // Rounding errors accumulated so far. Without fixCleanup3_5_0 they carry into the new value
+    // and fee.
     auto const errors = roundedOldState - theoreticalState;
 
     // Compute the new principal by applying the overpayment to the theoretical
@@ -898,8 +1087,7 @@ tryOverpayment(
                     << ", new total value: " << newLoanProperties.loanState.valueOutstanding
                     << ", first payment principal: " << newLoanProperties.firstPaymentPrincipal;
 
-    // Calculate what the new loan state should be with the new periodic payment,
-    // including the preserved rounding errors.
+    // Calculate what the new loan state should be with the new periodic payment.
 
     auto const newTheoreticalState = [&] {
         auto const state = computeTheoreticalLoanState(
@@ -931,9 +1119,7 @@ tryOverpayment(
                     << ", principal: " << newTheoreticalState.principalOutstanding
                     << ", interest gross: " << newTheoreticalState.interestOutstanding();
 
-    // Update the loan state variables with the new values that include the
-    // preserved rounding errors. This ensures the loan's tracked state remains
-    // consistent with its payment history.
+    // Round the new state onto the loan scale.
     auto const principalOutstanding = std::clamp(
         roundToAsset(
             asset,
@@ -942,18 +1128,55 @@ tryOverpayment(
             Number::RoundingMode::Upward),
         kNumZero,
         roundedOldState.principalOutstanding);
-    auto const totalValueOutstanding = std::clamp(
-        roundToAsset(
-            asset,
-            principalOutstanding + newTheoreticalState.interestOutstanding(),
-            loanScale,
-            Number::RoundingMode::Upward),
-        kNumZero,
-        roundedOldState.valueOutstanding);
-    auto const managementFeeOutstanding = std::clamp(
-        roundToAsset(asset, newTheoreticalState.managementFeeDue, loanScale),
-        kNumZero,
-        roundedOldState.managementFeeDue);
+    bool const scheduledValueEnabled = rules.enabled(fixCleanup3_5_0);
+    auto const [totalValueOutstanding, managementFeeOutstanding] = [&] {
+        if (!scheduledValueEnabled)
+        {
+            auto const value = std::clamp(
+                roundToAsset(
+                    asset,
+                    principalOutstanding + newTheoreticalState.interestOutstanding(),
+                    loanScale,
+                    Number::RoundingMode::Upward),
+                kNumZero,
+                roundedOldState.valueOutstanding);
+            auto const managementFee = std::clamp(
+                roundToAsset(asset, newTheoreticalState.managementFeeDue, loanScale),
+                kNumZero,
+                roundedOldState.managementFeeDue);
+            return std::make_pair(value, managementFee);
+        }
+
+        // A zero-interest loan is worth exactly its principal.
+        if (periodicRate == 0)
+            return std::make_pair(principalOutstanding, kNumZero);
+
+        // Cap at the old value; floor at the principal so interest stays non-negative.
+        auto const value = std::max(
+            std::min(
+                scheduledValue(
+                    asset,
+                    newLoanProperties.periodicPayment,
+                    periodicRate,
+                    paymentRemaining,
+                    loanScale),
+                roundedOldState.valueOutstanding),
+            principalOutstanding);
+        // Floor at the old fee less the drop in gross interest, so the vault's net interest never
+        // rises; cap at the old fee and at the gross interest.
+        auto const managementFee = std::clamp(
+            std::max(
+                computeManagementFee(
+                    asset, value - principalOutstanding, managementFeeRate, loanScale),
+                value - principalOutstanding - roundedOldState.interestDue),
+            kNumZero,
+            std::min(roundedOldState.managementFeeDue, value - principalOutstanding));
+        XRPL_ASSERT_PARTS(
+            value >= principalOutstanding + managementFee,
+            "xrpl::detail::tryOverpayment",
+            "value covers principal and fee");
+        return std::make_pair(value, managementFee);
+    }();
 
     auto const roundedNewState =
         constructLoanState(totalValueOutstanding, principalOutstanding, managementFeeOutstanding);
@@ -979,8 +1202,9 @@ tryOverpayment(
             newLoanProperties,
             j))
     {
-        JLOG(j.warn()) << "Principal overpayment would cause the loan to be in "
-                          "an invalid state. Ignore the overpayment";
+        JLOG((scheduledValueEnabled ? j.debug() : j.warn()))
+            << "Principal overpayment would cause the loan to be in "
+               "an invalid state. Ignore the overpayment";
 
         return std::unexpected(tesSUCCESS);
     }
@@ -1022,10 +1246,18 @@ tryOverpayment(
     auto const valueChange = -deltas.interest;
     if (valueChange > 0)
     {
-        JLOG(j.warn()) << "Principal overpayment would increase the value of "
-                          "the loan. Ignore the overpayment";
+        JLOG((scheduledValueEnabled ? j.debug() : j.warn()))
+            << "Principal overpayment would increase the value of "
+               "the loan. Ignore the overpayment";
         return std::unexpected(tesSUCCESS);
     }
+
+    // Check each fee part: their sum can need more than 16 digits.
+    XRPL_ASSERT_PARTS(
+        isRounded(asset, overpaymentComponents.untrackedManagementFee, loanScale) &&
+            isRounded(asset, overpaymentComponents.trackedManagementFeeDelta, loanScale),
+        "xrpl::detail::tryOverpayment",
+        "overpayment fee paid is valid");
 
     return std::make_pair(
         LoanPaymentParts{
@@ -1259,10 +1491,13 @@ computeLatePayment(
         // to the late payment.
         periodic.untrackedInterest + roundedLateInterest};
 
+    // Check each late part; their sum can exceed 16 digits.
     XRPL_ASSERT_PARTS(
-        isRounded(asset, late.totalDue, loanScale),
+        isRounded(asset, loan->at(sfLatePaymentFee), loanScale) &&
+            isRounded(asset, roundedLateManagementFee, loanScale) &&
+            isRounded(asset, roundedLateInterest, loanScale),
         "xrpl::detail::computeLatePayment",
-        "total due is rounded");
+        "late parts are rounded");
 
     // Check that the borrower provided enough funds to cover the late payment.
     // The late payment is more expensive than a regular payment due to the
@@ -1408,12 +1643,97 @@ PaymentComponents::trackedInterestPart() const
     return trackedValueDelta - (trackedPrincipalDelta + trackedManagementFeeDelta);
 }
 
+namespace {
+
+/* Splits a regular, non-final payment under fixCleanup3_5_0.
+ *
+ * The value part brings TotalValueOutstanding down to the scheduled value with
+ * one payment fewer, but never by more than the rounded periodic payment. The
+ * principal part comes from the theoretical state rounded up, the management
+ * fee part from the theoretical state rounded down, and interest is the rest.
+ */
+PaymentComponents
+computeScheduledPaymentComponents(
+    Rules const& rules,
+    Asset const& asset,
+    std::int32_t scale,
+    LoanState const& current,
+    Number const& periodicPayment,
+    Number const& roundedPeriodicPayment,
+    Number const& periodicRate,
+    std::uint32_t paymentRemaining,
+    TenthBips16 managementFeeRate)
+{
+    XRPL_ASSERT_PARTS(
+        paymentRemaining > 1,
+        "xrpl::detail::computeScheduledPaymentComponents",
+        "not the final payment");
+
+    Number const valueAfter =
+        scheduledValue(asset, periodicPayment, periodicRate, paymentRemaining - 1, scale);
+    Number const scheduledPart =
+        std::min(current.valueOutstanding - valueAfter, roundedPeriodicPayment);
+    XRPL_ASSERT_PARTS(
+        scheduledPart > beast::kZero,
+        "xrpl::detail::computeScheduledPaymentComponents",
+        "positive value part");
+    // Defensive: Guard 4 keeps scheduledPart positive.
+    Number const value = scheduledPart > beast::kZero
+        ? scheduledPart
+        : std::min(roundedPeriodicPayment, current.valueOutstanding);
+
+    // LoanSet Guard 4 after this payment. A pre-amendment loan may exceed the upper bound;
+    // the payment never grows that excess.
+    XRPL_ASSERT_PARTS(
+        (current.valueOutstanding - value > roundedPeriodicPayment * (paymentRemaining - 2) &&
+         current.valueOutstanding - value - roundedPeriodicPayment * (paymentRemaining - 1) <=
+             std::max(
+                 kNumZero, current.valueOutstanding - roundedPeriodicPayment * paymentRemaining)),
+        "xrpl::detail::computeScheduledPaymentComponents",
+        "value within payment bounds");
+
+    LoanState const target = computeTheoreticalLoanState(
+        rules, periodicPayment, periodicRate, paymentRemaining - 1, managementFeeRate);
+    Number const targetPrincipal =
+        roundToAsset(asset, target.principalOutstanding, scale, Number::RoundingMode::Upward);
+    Number const targetManagementFee =
+        roundToAsset(asset, target.managementFeeDue, scale, Number::RoundingMode::Downward);
+
+    Number const managementFee = std::max(
+        kNumZero,
+        std::min(
+            {current.managementFeeDue - targetManagementFee, current.managementFeeDue, value}));
+    // Floor keeps interest outstanding non-negative; cap (value - fee) keeps the interest part
+    // non-negative. The cap wins.
+    Number const principalFloor = current.principalOutstanding +
+        (current.managementFeeDue - managementFee) - (current.valueOutstanding - value);
+    Number const principal = std::min({
+        std::max({kNumZero, principalFloor, current.principalOutstanding - targetPrincipal}),
+        current.principalOutstanding,
+        value - managementFee,
+    });
+
+    XRPL_ASSERT_PARTS(
+        value - principal - managementFee <= current.interestDue,
+        "xrpl::detail::computeScheduledPaymentComponents",
+        "interest part not greater than outstanding");
+
+    return PaymentComponents{
+        .trackedValueDelta = value,
+        .trackedPrincipalDelta = principal,
+        .trackedManagementFeeDelta = managementFee,
+    };
+}
+
+}  // namespace
+
 /* Computes the breakdown of a regular periodic payment into principal,
  * interest, and management fee components.
  *
  * This function determines how a single scheduled payment should be split among
  * the three tracked loan components. The calculation accounts for accumulated
- * rounding errors.
+ * rounding errors. With fixCleanup3_5_0, regular payments use
+ * computeScheduledPaymentComponents instead.
  *
  * The algorithm:
  * 1. Calculate what the loan state SHOULD be after this payment (target)
@@ -1462,6 +1782,21 @@ computePaymentComponents(
             .trackedManagementFeeDelta = managementFeeOutstanding,
             .specialCase = PaymentSpecialCase::Final,
         };
+    }
+
+    if (rules.enabled(fixCleanup3_5_0))
+    {
+        return computeScheduledPaymentComponents(
+            rules,
+            asset,
+            scale,
+            constructLoanState(
+                totalValueOutstanding, principalOutstanding, managementFeeOutstanding),
+            periodicPayment,
+            roundedPeriodicPayment,
+            periodicRate,
+            paymentRemaining,
+            managementFeeRate);
     }
 
     // Calculate what the loan state SHOULD be after this payment (the target).
@@ -1853,6 +2188,13 @@ makeRegularPayment(
     // Keep a running total of the actual parts paid
     LoanPaymentParts totalParts;
     Number totalPaid = kNumZero;
+    // Tracked parts, summed apart from the service fee, which can push a sum past 16 digits.
+    // Used only by the Debug check against the Loan below.
+    Number trackedPaid = kNumZero;
+    Number trackedFeePaid = kNumZero;
+    [[maybe_unused]] Number const valueBefore = loan->at(sfTotalValueOutstanding);
+    [[maybe_unused]] Number const principalBefore = loan->at(sfPrincipalOutstanding);
+    [[maybe_unused]] Number const managementFeeBefore = loan->at(sfManagementFeeOutstanding);
     std::size_t numPayments = 0;
 
     // Cached here (rather than re-looking up loan->at(sfPaymentRemaining) at each use) since it's
@@ -1870,6 +2212,14 @@ makeRegularPayment(
             "payment pays non-negative principal");
 
         totalPaid += periodic.totalDue;
+        trackedPaid += periodic.trackedValueDelta;
+        trackedFeePaid += periodic.trackedManagementFeeDelta;
+        // Check each fee part; their sum can exceed 16 digits (see trackedPaid).
+        XRPL_ASSERT_PARTS(
+            isRounded(asset, periodic.trackedManagementFeeDelta, loanScale) &&
+                isRounded(asset, periodic.untrackedManagementFee, loanScale),
+            "xrpl::detail::makeRegularPayment",
+            "periodic fee paid is valid");
         totalParts += doPayment(periodic, loan);
         ++numPayments;
 
@@ -1894,10 +2244,14 @@ makeRegularPayment(
         return std::unexpected(tecINSUFFICIENT_PAYMENT);
     }
 
+    // Tracked balances dropped by exactly the tracked parts paid (no untracked interest here).
     XRPL_ASSERT_PARTS(
-        totalParts.principalPaid + totalParts.interestPaid + totalParts.feePaid == totalPaid,
+        valueBefore - loan->at(sfTotalValueOutstanding) == trackedPaid &&
+            principalBefore - loan->at(sfPrincipalOutstanding) == totalParts.principalPaid &&
+            managementFeeBefore - loan->at(sfManagementFeeOutstanding) == trackedFeePaid &&
+            totalParts.principalPaid + totalParts.interestPaid + trackedFeePaid == trackedPaid,
         "xrpl::detail::makeRegularPayment",
-        "payment parts add up");
+        "payment parts match the Loan");
     XRPL_ASSERT_PARTS(
         totalParts.valueChange == 0, "xrpl::detail::makeRegularPayment", "no value change");
 
@@ -1997,8 +2351,7 @@ makeRegularPayment(
         isRounded(asset, totalParts.valueChange, loanScale),
         "xrpl::detail::makeRegularPayment : loan value change is valid");
     XRPL_ASSERT(
-        isRounded(asset, totalParts.feePaid, loanScale) && totalParts.feePaid >= beast::kZero,
-        "xrpl::detail::makeRegularPayment : fee paid is valid");
+        totalParts.feePaid >= beast::kZero, "xrpl::detail::makeRegularPayment : fee paid is valid");
     return totalParts;
 }
 
@@ -2291,6 +2644,47 @@ computeManagementFee(
         asset, tenthBipsOfValue(value, managementFeeRate), scale, Number::RoundingMode::Downward);
 }
 
+namespace {
+
+// Only round up if there should be interest.
+Number::RoundingMode
+scheduledValueRounding(Number const& periodicRate)
+{
+    return periodicRate == 0 ? Number::RoundingMode::ToNearest : Number::RoundingMode::Upward;
+}
+
+// The scheduled value before rounding to the loan scale. Converting to
+// STAmount already rounds an IOU to 16 significant digits and an XRP or MPT
+// amount to a whole unit.
+STAmount
+unroundedScheduledValue(
+    Asset const& asset,
+    Number const& periodicPayment,
+    Number const& periodicRate,
+    std::uint32_t paymentsRemaining)
+{
+    NumberRoundModeGuard const mg(scheduledValueRounding(periodicRate));
+    // Equation (30) from XLS-66 spec, Section A-2 Equation Glossary
+    return STAmount{asset, periodicPayment * paymentsRemaining};
+}
+
+}  // namespace
+
+Number
+scheduledValue(
+    Asset const& asset,
+    Number const& periodicPayment,
+    Number const& periodicRate,
+    std::uint32_t paymentsRemaining,
+    std::int32_t loanScale)
+{
+    return roundToAsset(
+        asset,
+        unroundedScheduledValue(asset, periodicPayment, periodicRate, paymentsRemaining),
+        loanScale,
+        scheduledValueRounding(periodicRate));
+}
+
 /*
  * Given the loan parameters, compute the derived properties of the loan.
  *
@@ -2343,16 +2737,12 @@ computeLoanProperties(
     auto const periodicPayment =
         detail::loanPeriodicPayment(rules, principalOutstanding, periodicRate, paymentsRemaining);
 
-    auto const [totalValueOutstanding, loanScale] = [&] {
-        // only round up if there should be interest
-        NumberRoundModeGuard const mg(
-            periodicRate == 0 ? Number::RoundingMode::ToNearest : Number::RoundingMode::Upward);
+    auto const loanScale = [&] {
         // Use STAmount's internal rounding instead of roundToAsset, because
         // we're going to use this result to determine the scale for all the
         // other rounding.
-
-        // Equation (30) from XLS-66 spec, Section A-2 Equation Glossary
-        STAmount amount{asset, periodicPayment * paymentsRemaining};
+        STAmount const amount =
+            unroundedScheduledValue(asset, periodicPayment, periodicRate, paymentsRemaining);
 
         // Base the loan scale on the total value, since that's going to be
         // the biggest number involved (barring unusual parameters for late,
@@ -2363,13 +2753,12 @@ computeLoanProperties(
                 (!amount.integral() && loanScale >= static_cast<Number>(amount).exponent()),
             "xrpl::computeLoanProperties",
             "loanScale value fits expectations");
-
-        // We may need to truncate the total value because of the minimum
-        // scale
-        amount = roundToAsset(asset, amount, loanScale);
-
-        return std::make_pair(amount, loanScale);
+        return loanScale;
     }();
+
+    // We may need to truncate the total value because of the minimum scale
+    auto const totalValueOutstanding =
+        scheduledValue(asset, periodicPayment, periodicRate, paymentsRemaining, loanScale);
 
     // Since we just figured out the loan scale, we haven't been able to
     // validate that the principal fits in it, so to allow this function to

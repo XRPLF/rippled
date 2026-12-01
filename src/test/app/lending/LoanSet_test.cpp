@@ -1181,6 +1181,120 @@ private:
         BEAST_EXPECT(env.ownerCount(borrower) == ownerCount);
     }
 
+    // A LoanSet at a tiny InterestRate with a short PaymentInterval, where
+    // r * n is just above the threshold at which computePowerMinusOneHybrid
+    // leaves the series expansion for the closed form power(1 + r, n) - 1.
+    // Rounding 1 + r to a Number keeps only about eight digits of r, so the
+    // pre-fixCleanup3_5_0 payment factor is far off: the interest is about
+    // twelve times too high at InterestRate 2 and negative at InterestRate 3, where
+    // the LoanSet fails with tecPRECISION_LOSS. With the amendment the factor
+    // is exact and the interest is the true value rounded up to the loan
+    // scale.
+    void
+    testLoanSetTinyInterestRateShortInterval(FeatureBitset features)
+    {
+        using namespace jtx;
+        using namespace loan;
+
+        bool const withFix = features[fixCleanup3_5_0];
+        testcase(
+            std::string("LoanSet tiny interest rate with a short interval (") +
+            (withFix ? "post" : "pre") + "-fixCleanup3_5_0)");
+
+        Number const principal{1'000};
+        std::uint32_t const paymentTotal = 50;
+        std::uint32_t const paymentInterval = 60;
+
+        struct Case
+        {
+            TenthBips32 interestRate;
+            TER expectedTer;
+            // TotalValueOutstanding - PrincipalOutstanding, if the loan is
+            // created.
+            Number expectedInterest;
+        };
+        // The 100,000 vault deposit sets this loan scale, which every expected
+        // interest below is expressed in.
+        std::int32_t const loanScale = -10;
+        // True interest: 0.00000097031963500... at InterestRate 2 and
+        // 0.00000145547945273... at InterestRate 3. The fixed values are
+        // those rounded up to the loan scale.
+        std::array<Case, 2> const cases = withFix
+            ? std::array{
+                  Case{
+                      .interestRate = TenthBips32{2},
+                      .expectedTer = tesSUCCESS,
+                      .expectedInterest = Number{9'704, loanScale},
+                  },
+                  Case{
+                      .interestRate = TenthBips32{3},
+                      .expectedTer = tesSUCCESS,
+                      .expectedInterest = Number{14'555, loanScale},
+                  },
+              }
+            : std::array{
+                  Case{
+                      .interestRate = TenthBips32{2},
+                      .expectedTer = tesSUCCESS,
+                      .expectedInterest = Number{113'770, loanScale},
+                  },
+                  Case{
+                      .interestRate = TenthBips32{3},
+                      .expectedTer = tecPRECISION_LOSS,
+                      .expectedInterest = Number{},
+                  },
+              };
+
+        for (auto const& c : cases)
+        {
+            Env env(*this, features);
+
+            Account const issuer{"issuer"};
+            Account const lender{"lender"};
+            Account const borrower{"borrower"};
+            PrettyAsset const iou = createFundedRippleIouAsset(env, issuer, lender, borrower);
+            auto const broker = createVaultAndBroker(
+                env,
+                iou,
+                lender,
+                {.vaultDeposit = 100'000, .debtMax = 0, .managementFeeRate = TenthBips16{0}});
+
+            auto const brokerSle = env.le(broker.brokerKeylet());
+            if (!BEAST_EXPECT(brokerSle))
+                return;
+            auto const loanKeylet =
+                keylet::loan(broker.brokerID, SeqProxy::rawSequence(brokerSle->at(sfLoanSequence)));
+
+            env(set(borrower, broker.brokerID, principal),
+                Sig(sfCounterpartySignature, lender),
+                kInterestRate(c.interestRate),
+                kPaymentTotal(paymentTotal),
+                kPaymentInterval(paymentInterval),
+                Fee(env.current()->fees().base * 2),
+                Ter(c.expectedTer));
+            env.close();
+
+            auto const loanSle = env.le(loanKeylet);
+            if (!isTesSuccess(c.expectedTer))
+            {
+                BEAST_EXPECT(!loanSle);
+                continue;
+            }
+            if (!BEAST_EXPECT(loanSle))
+                continue;
+
+            BEAST_EXPECT(loanSle->at(sfLoanScale) == loanScale);
+            Number const totalValue = loanSle->at(sfTotalValueOutstanding);
+            Number const interest = totalValue - Number{loanSle->at(sfPrincipalOutstanding)};
+            BEAST_EXPECTS(
+                interest == c.expectedInterest,
+                "InterestRate " + std::to_string(c.interestRate.value()) + ": interest is " +
+                    to_string(interest));
+            // The scheduled payments always cover the principal.
+            BEAST_EXPECT(Number{loanSle->at(sfPeriodicPayment)} * paymentTotal > principal);
+        }
+    }
+
 public:
     void
     run() override
@@ -1198,6 +1312,9 @@ public:
 
         testPrincipalRequestedOutOfRange(all_);
         testPrincipalRequestedOutOfRange(all_ - fixCleanup3_5_0);
+
+        testLoanSetTinyInterestRateShortInterval(all_);
+        testLoanSetTinyInterestRateShortInterval(all_ - fixCleanup3_5_0);
     }
 };
 
