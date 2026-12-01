@@ -864,7 +864,11 @@ public:
         return true;
     }
 
-    bool
+    /**
+     * Imports the node database named in the `import_db` section into the
+     * node store, when the configuration asks for an import.
+     */
+    void
     initNodeStore() const
     {
         if (config_->doImport)
@@ -891,8 +895,6 @@ public:
             JLOG(j.warn()) << "Node import from '" << source->getName() << "' took "
                            << elapsed.count() << " seconds.";
         }
-
-        return true;
     }
 
     //--------------------------------------------------------------------------
@@ -1218,8 +1220,10 @@ ApplicationImp::setup(boost::program_options::variables_map const& cmdline)
     // Optionally turn off logging to console.
     logs_->silent(config_->silent());
 
-    if (!initRelationalDatabase() || !initNodeStore())
+    if (!initRelationalDatabase())
         return false;
+
+    initNodeStore();
 
     if (!peerReservations_->load(getWalletDB()))
     {
