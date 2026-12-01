@@ -111,6 +111,22 @@ write(Writer writer, json::Value const& value, SecretPolicy policy)
 }
 
 /**
+ * Builds a request whose member `secret` is a secret.
+ *
+ * @param origin The origin that the secret gets.
+ * @param secret The value of the member `secret`.
+ * @return The request, with its secret members marked.
+ */
+[[nodiscard]] json::Value
+markedRequest(SecretOrigin origin, json::Value const& secret = kSensitive)
+{
+    json::Value request(json::ValueType::Object);
+    request[jss::secret] = secret;
+    json::markSecretMembers(request, origin);
+    return request;
+}
+
+/**
  * Returns a copy of @p value that is a secret.
  *
  * @param value The value to mark.
@@ -120,10 +136,7 @@ write(Writer writer, json::Value const& value, SecretPolicy policy)
 [[nodiscard]] json::Value
 marked(json::Value const& value, SecretOrigin origin)
 {
-    json::Value holder(json::ValueType::Object);
-    holder[jss::secret] = value;
-    json::markSecretMembers(holder, origin);
-    return holder[jss::secret];
+    return markedRequest(origin, value)[jss::secret];
 }
 
 /**
@@ -148,6 +161,22 @@ void
 moveInto(json::Value& target, json::Value& source)
 {
     target = std::move(source);
+}
+
+/**
+ * Builds a `sign` request in the form of the JSON-RPC transport.
+ *
+ * @param param The first element of `params`.
+ * @return The request.
+ */
+[[nodiscard]] json::Value
+signRequest(json::Value const& param)
+{
+    json::Value request(json::ValueType::Object);
+    request[jss::method] = "sign";
+    request[jss::params] = json::ValueType::Array;
+    request[jss::params][0u] = param;
+    return request;
 }
 
 /**
@@ -179,13 +208,8 @@ documentWith(Place place, json::Value const& value)
             return array;
         }
 
-        case Place::Deep: {
-            json::Value document(json::ValueType::Object);
-            document[jss::method] = "sign";
-            document[jss::params] = json::ValueType::Array;
-            document[jss::params][0u] = documentWith(Place::Member, value);
-            return document;
-        }
+        case Place::Deep:
+            return signRequest(documentWith(Place::Member, value));
     }
     return {};
 }
@@ -218,21 +242,6 @@ valueOfEachType()
 }
 
 /**
- * Returns the values of valueOfEachType() that are not a container.
- *
- * @return The values.
- */
-[[nodiscard]] std::vector<Named<json::Value>>
-valueOfEachScalarType()
-{
-    auto values = valueOfEachType();
-    std::erase_if(values, [](Named<json::Value> const& named) {
-        return named.value.isObject() || named.value.isArray();
-    });
-    return values;
-}
-
-/**
  * A case of the writer matrix: a writer, the origin and the content of a
  * secret, the policy of the writer and the place of the secret.
  */
@@ -243,11 +252,11 @@ using WriterCase = std::tuple<
     Named<SecretPolicy>,
     Named<Place>>;
 
-}  // namespace
-
 struct SecretWriterTest : ::testing::TestWithParam<WriterCase>
 {
 };
+
+}  // namespace
 
 TEST_P(SecretWriterTest, masks_a_secret_by_its_policy)
 {
@@ -288,15 +297,22 @@ INSTANTIATE_TEST_SUITE_P(
         ::testing::ValuesIn(kPlaces)),
     test::CaseName());
 
+namespace {
+
 struct SecretOriginTest : ::testing::TestWithParam<Named<SecretOrigin>>
 {
+    /**
+     * The origin of the case.
+     */
+    SecretOrigin const origin = GetParam().value;
 };
+
+}  // namespace
 
 INSTANTIATE_TEST_SUITE_P(Secret, SecretOriginTest, ::testing::ValuesIn(kOrigins), test::CaseName());
 
 TEST_P(SecretOriginTest, writers_without_a_policy_mask)
 {
-    auto const origin = GetParam().value;
     auto const document = documentWith(Place::Deep, marked(json::Value{kSensitive}, origin));
     auto const compact = write(Writer::Fast, document, SecretPolicy::Mask);
     auto const styled = write(Writer::Styled, document, SecretPolicy::Mask);
@@ -325,6 +341,46 @@ TEST_P(SecretOriginTest, writers_without_a_policy_mask)
     EXPECT_EQ(write(Writer::Stream, document, SecretPolicy::Mask), std::format("{}\n", compact));
 }
 
+TEST(Secret, origin_that_is_no_enumerator_is_masked_under_every_policy)
+{
+    // The mark of a value has room for one origin more than SecretOrigin names.
+    auto const origin = static_cast<SecretOrigin>(3);
+    auto const secret = marked(json::Value{kSensitive}, origin);
+    ASSERT_EQ(secret.secretOrigin(), origin);
+
+    json::Value const mask{kMasked};
+    for (auto const& policy : kPolicies)
+    {
+        EXPECT_TRUE(json::detail::isMasked(secret, policy.value)) << policy.name;
+        for (auto const& place : kPlaces)
+        {
+            auto const document = documentWith(place.value, secret);
+            auto const expected = documentWith(place.value, mask);
+            for (auto const& writer : kPolicyWriters)
+            {
+                EXPECT_EQ(
+                    write(writer.value, document, policy.value),
+                    write(writer.value, expected, SecretPolicy::Mask))
+                    << writer.name << ' ' << policy.name << ' ' << place.name;
+            }
+        }
+    }
+
+    // A writer that always masks reads no policy.
+    for (auto const& place : kPlaces)
+    {
+        auto const document = documentWith(place.value, secret);
+        auto const expected = documentWith(place.value, mask);
+        for (auto const& writer : kMaskingWriters)
+        {
+            EXPECT_EQ(
+                write(writer.value, document, SecretPolicy::Mask),
+                write(writer.value, expected, SecretPolicy::Mask))
+                << writer.name << ' ' << place.name;
+        }
+    }
+}
+
 TEST(Secret, quoted_secret_mask_is_the_mask_as_a_json_string)
 {
     EXPECT_EQ(json::detail::kQuotedSecretMask, json::valueToQuotedString(kMasked));
@@ -333,11 +389,7 @@ TEST(Secret, quoted_secret_mask_is_the_mask_as_a_json_string)
 
 TEST(Secret, masked_request_has_the_bytes_of_a_request_with_the_mask_in_place)
 {
-    json::Value request(json::ValueType::Object);
-    request[jss::method] = "sign";
-    request[jss::params] = json::ValueType::Array;
-    request[jss::params][0u][jss::account] = "rSomeAccount";
-    request[jss::params][0u][jss::secret] = kSensitive;
+    auto request = signRequest(documentWith(Place::Member, kSensitive));
     request[jss::params][0u][jss::tx_json][jss::Account] = "rSomeAccount";
     request[jss::params][0u][jss::tx_json][jss::seed] = json::ValueType::Array;
     request[jss::params][0u][jss::tx_json][jss::seed].append(1);
@@ -358,7 +410,6 @@ TEST(Secret, masked_request_has_the_bytes_of_a_request_with_the_mask_in_place)
 
 TEST_P(SecretOriginTest, copy_has_the_origin_of_its_source)
 {
-    auto const origin = GetParam().value;
     auto const source = marked(json::Value{kSensitive}, origin);
     ASSERT_TRUE(source.isSecret());
     ASSERT_EQ(source.secretOrigin(), origin);
@@ -378,7 +429,6 @@ TEST_P(SecretOriginTest, copy_has_the_origin_of_its_source)
 
 TEST_P(SecretOriginTest, move_takes_the_origin_and_clears_it_in_the_source)
 {
-    auto const origin = GetParam().value;
     auto source = marked(json::Value{kSensitive}, origin);
 
     auto const moved = moveFrom(source);
@@ -412,37 +462,33 @@ TEST(Secret, swap_exchanges_the_origins)
     EXPECT_EQ(plain.secretOrigin(), SecretOrigin::Reply);
 }
 
-TEST(Secret, plain_value_assigned_to_a_secret_member_is_not_a_secret)
+TEST_P(SecretOriginTest, plain_value_assigned_to_a_secret_member_is_not_a_secret)
 {
-    json::Value request(json::ValueType::Object);
-    request[jss::secret] = kSensitive;
-    json::markSecretMembers(request, SecretOrigin::Request);
-    ASSERT_EQ(request[jss::secret].secretOrigin(), SecretOrigin::Request);
+    auto request = markedRequest(origin);
+    ASSERT_EQ(request[jss::secret].secretOrigin(), origin);
 
     request[jss::secret] = "replacement";
     EXPECT_FALSE(request[jss::secret].isSecret());
     EXPECT_TRUE(to_string(request).contains("replacement"));
 }
 
-TEST(Secret, secret_assigned_to_a_plain_member_keeps_its_origin)
+TEST_P(SecretOriginTest, secret_assigned_to_a_plain_member_keeps_its_origin)
 {
-    json::Value request(json::ValueType::Object);
-    request[jss::secret] = kSensitive;
+    auto request = markedRequest(origin);
     request[jss::account] = "rSomeAccount";
-    json::markSecretMembers(request, SecretOrigin::Request);
 
     // A member with another name, an array element and a removed member all hold the value.
     json::Value echo(json::ValueType::Object);
     echo[jss::id] = request[jss::secret];
     echo[jss::request] = request;
     echo[jss::params].append(request[jss::secret]);
-    EXPECT_EQ(echo[jss::id].secretOrigin(), SecretOrigin::Request);
-    EXPECT_EQ(echo[jss::request][jss::secret].secretOrigin(), SecretOrigin::Request);
-    EXPECT_EQ(echo[jss::params][0u].secretOrigin(), SecretOrigin::Request);
+    EXPECT_EQ(echo[jss::id].secretOrigin(), origin);
+    EXPECT_EQ(echo[jss::request][jss::secret].secretOrigin(), origin);
+    EXPECT_EQ(echo[jss::params][0u].secretOrigin(), origin);
     EXPECT_FALSE(to_string(echo).contains(kSensitive));
 
     auto const removed = request.removeMember(jss::secret);
-    EXPECT_EQ(removed.secretOrigin(), SecretOrigin::Request);
+    EXPECT_EQ(removed.secretOrigin(), origin);
     EXPECT_EQ(removed, kSensitive);
     EXPECT_EQ(to_string(removed), json::detail::kQuotedSecretMask);
 
@@ -451,9 +497,13 @@ TEST(Secret, secret_assigned_to_a_plain_member_keeps_its_origin)
     EXPECT_FALSE(rebuilt.isSecret());
 }
 
+namespace {
+
 struct SecretValueTest : ::testing::TestWithParam<Named<json::Value>>
 {
 };
+
+}  // namespace
 
 TEST_P(SecretValueTest, comparison_ignores_the_origin)
 {
@@ -478,14 +528,13 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::ValuesIn(valueOfEachType()),
     test::CaseName());
 
-TEST(Secret, comparison_with_text_ignores_the_origin)
+TEST_P(SecretOriginTest, comparison_with_text_ignores_the_origin)
 {
-    EXPECT_TRUE(marked(json::Value{kSensitive}, SecretOrigin::Request) == kSensitive);
+    EXPECT_TRUE(marked(json::Value{kSensitive}, origin) == kSensitive);
 }
 
 TEST_P(SecretOriginTest, every_secret_field_is_marked)
 {
-    auto const origin = GetParam().value;
     json::Value request(json::ValueType::Object);
     for (auto const field : json::kSecretFields)
         request[std::string{field}] = kSensitive;
@@ -531,11 +580,7 @@ TEST(Secret, names_are_matched_exactly)
 TEST(Secret, nested_secret_is_marked_at_any_depth)
 {
     // Where the JSON-RPC transport carries a secret: inside `params`.
-    json::Value request(json::ValueType::Object);
-    request[jss::method] = "sign";
-    request[jss::params] = json::ValueType::Array;
-    request[jss::params][0u][jss::secret] = kSensitive;
-    request[jss::params][0u][jss::account] = "rSomeAccount";
+    auto request = signRequest(documentWith(Place::Member, kSensitive));
 
     EXPECT_FALSE(json::secretMembersHaveOrigin(request, SecretOrigin::Request));
     json::markSecretMembers(request, SecretOrigin::Request);
@@ -594,11 +639,7 @@ TEST(Secret, secret_holding_a_container_is_replaced_whole)
     EXPECT_EQ(pretty(request), "{\n   \"secret\" : \"<masked>\",\n   \"seed\" : \"<masked>\"\n}\n");
 }
 
-struct SecretScalarTest : ::testing::TestWithParam<Named<json::Value>>
-{
-};
-
-TEST_P(SecretScalarTest, value_without_members_is_left_alone)
+TEST_P(SecretValueTest, value_without_secret_members_is_left_alone)
 {
     auto const& value = GetParam().value;
     auto copy = value;
@@ -607,12 +648,6 @@ TEST_P(SecretScalarTest, value_without_members_is_left_alone)
     EXPECT_EQ(to_string(copy), to_string(value));
     EXPECT_TRUE(json::secretMembersHaveOrigin(value, SecretOrigin::Request));
 }
-
-INSTANTIATE_TEST_SUITE_P(
-    Secret,
-    SecretScalarTest,
-    ::testing::ValuesIn(valueOfEachScalarType()),
-    test::CaseName());
 
 TEST(Secret, container_without_members_is_left_alone)
 {
@@ -647,14 +682,11 @@ TEST(Secret, generated_secret_is_revealed_to_the_client_only)
         R"({"account_id":"rSomeAccount","master_seed":"sensitive"})");
 
     // The copy of a request inside the same reply keeps its secret masked.
-    json::Value request(json::ValueType::Object);
-    request[jss::passphrase] = "typed";
-    json::markSecretMembers(request, SecretOrigin::Request);
-    reply[jss::request] = request;
+    reply[jss::request] = markedRequest(SecretOrigin::Request);
     EXPECT_EQ(
         to_string(reply, SecretPolicy::RevealReply),
         R"({"account_id":"rSomeAccount","master_seed":"sensitive",)"
-        R"("request":{"passphrase":"<masked>"}})");
+        R"("request":{"secret":"<masked>"}})");
 }
 
 }  // namespace xrpl

@@ -23,28 +23,8 @@ namespace json {
 
 Value const Value::kNull;
 
-namespace {
-
-// The members of a Value without the secret mark.
-struct UnmarkedValue
-{
-    union
-    {
-        Int intVal;
-        UInt uintVal;
-        double realVal;
-        bool boolVal;
-        char* stringVal;
-        Value::ObjectValues* mapVal;
-    } value;
-    ValueType type : 8;
-    int allocated : 1;
-};
-
-// The mark fits in the padding after the bit-field, so it adds nothing to the size of a Value.
-static_assert(sizeof(Value) == sizeof(UnmarkedValue), "the mark must not make a Value larger");
-
-}  // namespace
+// The type tags and the secret mark share the padding after the payload.
+static_assert(sizeof(Value) == 16);
 
 class DefaultValueAllocator : public ValueAllocator
 {

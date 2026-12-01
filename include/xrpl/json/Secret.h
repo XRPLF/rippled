@@ -10,6 +10,14 @@ class Value;
 /**
  * Names of the fields that carry a secret, in a request or in a reply.
  *
+ * markSecretMembers() marks a member by its name alone, so it also marks a
+ * member that has one of these names and is not a secret. `master_key` is a
+ * seed in the `wallet_propose` reply and a public key in the `manifest` and
+ * `validator_info` replies and in the `manifests` and `validations`
+ * streams. `username` is a credential of a `subscribe` request and the name
+ * of the caller in the `ping` reply. A name cannot tell them apart, and to
+ * mask a public value costs less than to show a secret.
+ *
  * The names are literals, because jss.h is in a module above this one.
  * jss.h checks each literal against its jss entry at compile time.
  */

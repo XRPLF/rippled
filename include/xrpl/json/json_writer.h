@@ -23,14 +23,23 @@ namespace detail {
  *
  * @param value The value to write.
  * @param policy The policy of the writer.
- * @return True if the writer replaces @p value with the mask.
+ * @return True if the writer replaces @p value with the mask. A value whose
+ *         origin is not an enumerator of SecretOrigin is masked under every
+ *         policy.
  */
 [[nodiscard]] inline bool
 isMasked(Value const& value, SecretPolicy policy) noexcept
 {
-    if (value.secretOrigin() == SecretOrigin::Request)
-        return policy != SecretPolicy::RevealAll;
-    return value.secretOrigin() == SecretOrigin::Reply && policy == SecretPolicy::Mask;
+    switch (value.secretOrigin())
+    {
+        case SecretOrigin::None:
+            return false;
+        case SecretOrigin::Reply:
+            return policy == SecretPolicy::Mask;
+        case SecretOrigin::Request:
+            return policy != SecretPolicy::RevealAll;
+    }
+    return true;
 }
 
 }  // namespace detail

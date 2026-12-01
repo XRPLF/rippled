@@ -421,11 +421,12 @@ StyledWriter::isMultilineArray(Value const& value)
 
     for (int index = 0; index < size && !isMultiLine; ++index)
     {
-        // A masked child is written as one string, whatever it holds.
         Value const& childValue = value[index];
-        isMultiLine = isMultiLine ||
-            (!detail::isMasked(childValue, policy_) &&
-             (childValue.isArray() || childValue.isObject()) && childValue.size() > 0);
+        // A masked child is written as one string, whatever it holds.
+        bool const isMaskedChild = detail::isMasked(childValue, policy_);
+        bool const isContainer = childValue.isArray() || childValue.isObject();
+        bool const hasChildren = isContainer && childValue.size() > 0;
+        isMultiLine = !isMaskedChild && hasChildren;
     }
 
     if (!isMultiLine)  // check if line length > max line length
@@ -664,11 +665,12 @@ StyledStreamWriter::isMultilineArray(Value const& value)
 
     for (int index = 0; index < size && !isMultiLine; ++index)
     {
-        // A masked child is written as one string, whatever it holds.
         Value const& childValue = value[index];
-        isMultiLine = isMultiLine ||
-            (!detail::isMasked(childValue, SecretPolicy::Mask) &&
-             (childValue.isArray() || childValue.isObject()) && childValue.size() > 0);
+        // A masked child is written as one string, whatever it holds.
+        bool const isMaskedChild = detail::isMasked(childValue, SecretPolicy::Mask);
+        bool const isContainer = childValue.isArray() || childValue.isObject();
+        bool const hasChildren = isContainer && childValue.size() > 0;
+        isMultiLine = !isMaskedChild && hasChildren;
     }
 
     if (!isMultiLine)  // check if line length > max line length
