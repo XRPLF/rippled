@@ -446,8 +446,7 @@ public:
     }
 
     /**
-     * @return The number of cached master keys counted against the untrusted
-     *   cap.
+     * @return The number of cached master keys counted against the untrusted cap.
      *
      * @par Thread Safety
      *
