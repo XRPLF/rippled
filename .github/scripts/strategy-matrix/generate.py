@@ -36,6 +36,11 @@ _BASE_CMAKE_ARGS = [
 
 VALIDATOR_KEYS_ARG = "-Dvalidator_keys=ON"
 
+# A sanitizer build reads its suppression files from a directory that is fixed
+# at build time. A packaged one has to read them from where its package
+# installs them, as build_pkg.py's SANITIZER_DIR_ARG spells it.
+SANITIZER_DIR_ARG = "-Dsanitizer_suppressions_dir=/usr/share/xrpld/sanitizers"
+
 # The package formats a config can be packaged as, each with its own
 # install-test job in reusable-package.yml.
 PACKAGE_DEB = "deb"
@@ -222,6 +227,14 @@ class LinuxConfig:
         ), (
             f"a config with a 'package' map must pass {VALIDATOR_KEYS_ARG}; "
             f"got {self.extra_cmake_args!r}."
+        )
+        assert (
+            self.package is None
+            or not self.sanitizers
+            or SANITIZER_DIR_ARG in self.extra_cmake_args.split()
+        ), (
+            f"a config with a 'package' map and a sanitizer must pass "
+            f"{SANITIZER_DIR_ARG}; got {self.extra_cmake_args!r}."
         )
         self.events = _read_events(self.events)
 

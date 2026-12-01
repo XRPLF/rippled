@@ -148,6 +148,20 @@ def test_packaged_config_builds_validator_keys() -> None:
     assert not rejected(package=package, events=[g.Event.TAG], **WITH_VALIDATOR_KEYS)
 
 
+def test_packaged_sanitizer_config_builds_for_the_installed_files() -> None:
+    # A sanitizer binary reads its suppression files from a directory that is
+    # fixed at build time, so a packaged one is built for the install path.
+    package = {"type": g.PACKAGE_DEB, "image": "debian:trixie"}
+    sanitized = {"events": [g.Event.PUSH], "sanitizers": ["address"]}
+    assert rejected(package=package, **sanitized, **WITH_VALIDATOR_KEYS)
+    assert not rejected(
+        package=package,
+        **sanitized,
+        extra_cmake_args=f"{g.VALIDATOR_KEYS_ARG} {g.SANITIZER_DIR_ARG}",
+    )
+    assert not rejected(**sanitized)
+
+
 def test_sanitizer_build_packages_as_its_own_variant() -> None:
     package = {"type": g.PACKAGE_DEB, "image": "debian:trixie"}
     sanitized = {
@@ -155,7 +169,7 @@ def test_sanitizer_build_packages_as_its_own_variant() -> None:
         "build_type": ["Debug", "Release"],
         "events": [g.Event.TAG],
         "sanitizers": ["address", "thread"],
-        **WITH_VALIDATOR_KEYS,
+        "extra_cmake_args": f"{g.VALIDATOR_KEYS_ARG} {g.SANITIZER_DIR_ARG}",
     }
     assert rejected(package={**package, "variant": "asan"}, **sanitized)
     linux = g.LinuxFile(
@@ -177,6 +191,7 @@ def test_sanitizer_build_packages_as_its_own_variant() -> None:
 def test_build_pkg_accepts_every_generated_variant() -> None:
     build_pkg = load_build_pkg()
     assert g.BASE_NAME == build_pkg.BASE_NAME
+    assert g.SANITIZER_DIR_ARG == build_pkg.SANITIZER_DIR_ARG
     assert {
         g.sanitizer_variant(compiler, build_type, sanitizer)
         for compiler in ("gcc", "clang")

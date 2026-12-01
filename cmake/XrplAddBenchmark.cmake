@@ -21,6 +21,7 @@ function(xrpl_add_benchmark name)
         "${CMAKE_CURRENT_SOURCE_DIR}/${name}.cpp"
     )
     add_executable(${target} ${ARGN} ${sources})
+    add_sanitizer_defaults(${target})
 
     # Benchmark sources register cases through Google Benchmark's static
     # registrars (anonymous-namespace lambdas). Merging several such files into
