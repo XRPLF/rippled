@@ -181,6 +181,20 @@ class NetworkOPsImp final : public NetworkOPs
         bool applied = false;
         TER result;
 
+        /**
+         * Makes the status of a transaction that waits in the batch.
+         *
+         * @param t The transaction.
+         * @param a True when the transaction gets the flag TapUnlimited:
+         *        a privileged client connection submitted it, or a peer
+         *        in the cluster of this server sent it and did not mark
+         *        it as deferred.
+         * @param l True when a client of this server submitted the transaction.
+         * @param f The fail_hard setting of the submission.
+         *
+         * @note The constructor asserts that @p f is FailHard::No when @p l is
+         *       false.
+         */
         TransactionStatus(std::shared_ptr<Transaction> t, bool a, bool l, FailHard f)
             : transaction(std::move(t)), admin(a), local(l), failType(f)
         {
@@ -220,6 +234,9 @@ class NetworkOPsImp final : public NetworkOPs
     {
         struct Counters
         {
+            /**
+             * Makes counters with no transition and a duration of zero.
+             */
             explicit Counters() = default;
 
             std::uint64_t transitions = 0;
@@ -235,6 +252,10 @@ class NetworkOPsImp final : public NetworkOPs
         static std::array<json::StaticString const, 5> const kStates;
 
     public:
+        /**
+         * Starts the accounting in OperatingMode::DISCONNECTED and counts one
+         * transition to that mode.
+         */
         explicit StateAccounting()
         {
             counters_[static_cast<std::size_t>(OperatingMode::DISCONNECTED)].transitions = 1;
@@ -252,7 +273,7 @@ class NetworkOPsImp final : public NetworkOPs
         /**
          * Output state counters in JSON format.
          *
-         * @obj Json object to which to add state accounting data.
+         * @param obj Json object to which to add state accounting data.
          */
         void
         json(json::Value& obj) const;
@@ -265,6 +286,16 @@ class NetworkOPsImp final : public NetworkOPs
             decltype(initialSyncUs_) initialSyncUs{};
         };
 
+        /**
+         * Returns a copy of the counters, the mode, the start time of the
+         * mode and the duration of the initial sync.
+         *
+         * @return The copy, which the function makes while it holds the mutex
+         *         of this object.
+         *
+         * @note The duration of the mode in effect does not include the time
+         *       after its start. The caller adds that time.
+         */
         CounterData
         getCounterData() const
         {
@@ -283,15 +314,45 @@ class NetworkOPsImp final : public NetworkOPs
      */
     struct ServerFeeSummary
     {
+        /**
+         * Makes a summary with a load factor of 256, a load base of 256, a
+         * base fee of 10 drops and no escalation metrics.
+         */
         ServerFeeSummary() = default;
 
+        /**
+         * Makes a summary from the fee values of the server.
+         *
+         * @param fee The base fee.
+         * @param escalationMetrics The metrics of the transaction queue.
+         * @param loadFeeTrack Gives the load factor and the load base.
+         */
         ServerFeeSummary(
             XRPAmount fee,
             TxQ::Metrics escalationMetrics,  // trivially copyable
             LoadFeeTrack const& loadFeeTrack);
+
+        /**
+         * Compares two summaries.
+         *
+         * @param b The summary to compare with.
+         * @return True if the load factor, the load base, the base fee or the
+         *         presence of the escalation metrics differs, or if the two
+         *         summaries have metrics and a compared fee level differs.
+         *
+         * @note Of the escalation metrics, the function compares only
+         *       minProcessingFeeLevel, openLedgerFeeLevel and
+         *       referenceFeeLevel.
+         */
         bool
         operator!=(ServerFeeSummary const& b) const;
 
+        /**
+         * Compares two summaries with the rules of operator!=.
+         *
+         * @param b The summary to compare with.
+         * @return True if operator!= returns false.
+         */
         bool
         operator==(ServerFeeSummary const& b) const
         {
@@ -305,6 +366,28 @@ class NetworkOPsImp final : public NetworkOPs
     };
 
 public:
+    /**
+     * Makes the object. The constructor starts no timer.
+     *
+     * @param registry Gives access to the other services of the server.
+     * @param clock Not read.
+     * @param standalone True when the server runs in standalone mode.
+     * @param minPeerCount The number of peers below which the heartbeat sets
+     *        the mode to OperatingMode::DISCONNECTED. Not used when
+     *        @p startValid is true.
+     * @param startValid If true, the operating mode starts as
+     *        OperatingMode::FULL and the minimum number of peers is 0. If
+     *        false, the mode starts as OperatingMode::DISCONNECTED.
+     * @param jobQueue The queue that runs the jobs of this object.
+     * @param ledgerMaster The ledger master of the server.
+     * @param validatorKeys The validator keys of the server, if it has them.
+     * @param ioCtx The I/O context of the three timers.
+     * @param journal The journal for the log messages.
+     * @param collector Makes the hook and the gauges of the state accounting
+     *        metrics.
+     *
+     * @note The constructor does not read @p clock.
+     */
     NetworkOPsImp(
         ServiceRegistry& registry,
         NetworkOPs::ClockType& clock,
@@ -348,6 +431,12 @@ public:
     {
     }
 
+    /**
+     * Destroys the RPC subscriptions before the other members, because
+     * the destructor of a subscription calls functions of this object.
+     *
+     * @note The destructor clears rpcSubMap_ and does not lock streamLock_.
+     */
     ~NetworkOPsImp() override
     {
         // This clear() is necessary to ensure the shared_ptrs in this map get
@@ -401,8 +490,11 @@ public:
      * currently being applied.
      *
      * @param transaction Transaction object
-     * @param bUnlimited Whether a privileged client connection submitted it.
-     * @param failType fail_hard setting from transaction submission.
+     * @param bUnlimited Whether the transaction gets the flag
+     *        TapUnlimited. processTransaction passes true only for a
+     *        transaction that a peer in the cluster of this server sent
+     *        and did not mark as deferred.
+     * @param failtype fail_hard setting from transaction submission.
      */
     void
     doTransactionAsync(
@@ -411,9 +503,45 @@ public:
         FailHard failtype);
 
 private:
+    /**
+     * Checks a transaction before it goes into a batch, and puts it into
+     * the transaction cache.
+     *
+     * @param transaction The transaction. If the cache already holds this
+     *        transaction, the function can change the pointer to the cached
+     *        object.
+     * @return True if the transaction can go into a batch. False if the hash
+     *         router has the transaction as bad, if the transaction has the
+     *         flag tfInnerBatchTxn, or if its signature is bad. In each of
+     *         these cases the transaction gets the status INVALID.
+     *
+     * @note A transaction that the hash router has as bad gets the result
+     *       temBAD_SIGNATURE, whatever the cause of the bad flag was.
+     * @note Of the results of checkValidity, the function refuses only
+     *       a bad signature. A transaction whose signature is good and
+     *       whose local checks fail returns true.
+     * @note The function sets the bad flag in the hash router for a
+     *       transaction with tfInnerBatchTxn, and for a bad signature unless
+     *       the transaction has a sponsor or counterparty signature and
+     *       fixCleanup3_4_0 is not enabled.
+     */
     bool
     preProcessTransaction(std::shared_ptr<Transaction>& transaction);
 
+    /**
+     * Applies the queued transactions on the thread of the caller, or
+     * waits while a different thread applies a batch, until
+     * @p retryCallback returns false. If transactions stay in the queue
+     * after a batch, the function adds a job that calls transactionBatch.
+     *
+     * @param lock The lock of mutex_. The function releases it while it
+     *        applies a batch and while it waits. The lock is held again when
+     *        the function returns.
+     * @param retryCallback Called with @p lock after each pass. The function
+     *        makes one more pass while the result is true.
+     *
+     * @note The caller must hold mutex_ through @p lock.
+     */
     void
     doTransactionSyncBatch(
         std::unique_lock<std::mutex>& lock,
@@ -429,7 +557,12 @@ public:
     /**
      * Attempt to apply transactions and post-process based on the results.
      *
-     * @param Lock that protects the transaction batching
+     * @param batchLock Lock that protects the transaction batching. The
+     *        caller holds it. The function releases it while it applies
+     *        the transactions and holds it again when it returns.
+     *
+     * @note The function asserts that the queue has a transaction and that
+     *       no batch is in the Running state.
      */
     void
     apply(std::unique_lock<std::mutex>& batchLock);
@@ -467,10 +600,51 @@ public:
 
     // Network state machine.
 
-    // Used for the "jump" case.
 private:
+    /**
+     * Makes @p newLCL the last closed ledger of the server. This is the
+     * "jump" case, in which the server is not on the ledger that the network
+     * prefers. The function makes a new open ledger on @p newLCL through
+     * OpenLedger::accept, with the local transactions as retries and with
+     * the transactions of the queue, and sends the status change
+     * neSWITCHED_LEDGER to each peer.
+     *
+     * @param newLCL The ledger to switch to.
+     *
+     * @note The function does not lock the master mutex of the application.
+     *       A comment in the body says that the caller must hold it. The
+     *       one call path, from endConsensus in the AcceptLedger job, does
+     *       not hold it.
+     * @note The function clears the flag that setNeedNetworkLedger sets.
+     */
     void
     switchLastClosedLedger(std::shared_ptr<Ledger const> const& newLCL);
+
+    /**
+     * Finds the last closed ledger that the network prefers, from the
+     * validations and the closed ledgers of the peers, and starts the switch
+     * to it when it is not the last closed ledger of the server.
+     *
+     * @param peerList The peers whose closed ledgers the function counts.
+     * @param networkClosed Receives the hash of the preferred ledger. It
+     *        receives the hash of the last closed ledger of the server when
+     *        the preferred ledger is the parent of that ledger, or when the
+     *        server has the preferred ledger, or gets it immediately, and
+     *        canBeCurrent or isCompatible of the ledger master refuses it.
+     * @return True if the preferred ledger is not the last closed ledger of
+     *         the server and the function did not refuse it. False in each
+     *         other case.
+     *
+     * @note If the server has no closed ledger, the function returns false
+     *       and does not write @p networkClosed.
+     * @note A result of true does not show that the switch is done. If the
+     *       server does not have the preferred ledger, and the acquisition
+     *       that the function starts does not give the ledger immediately,
+     *       the function does not call switchLastClosedLedger.
+     * @note For a result of true, the function calls setMode with
+     *       OperatingMode::CONNECTED if the mode is OperatingMode::TRACKING
+     *       or OperatingMode::FULL.
+     */
     bool
     checkLastClosedLedger(Overlay::PeerSequence const&, UInt256& networkClosed);
 
@@ -535,6 +709,13 @@ public:
     acceptLedger(std::optional<std::chrono::milliseconds> consensusDelay) override;
     void
     reportFeeChange() override;
+
+    /**
+     * Adds a job that calls pubConsensus, which sends the phase to each
+     * subscriber of the `consensus` stream.
+     *
+     * @param phase The phase that the consensus round entered.
+     */
     void
     reportConsensusStateChange(ConsensusPhase phase);
 
@@ -722,21 +903,92 @@ public:
     stateAccounting(json::Value& obj) override;
 
 private:
+    /**
+     * Starts a timer. waitHandlerCounter_ counts the handler of the timer,
+     * so that stop can wait for the handler.
+     *
+     * @param timer The timer to start.
+     * @param expiryTime The time from this call to the expiry.
+     * @param onExpire Called when the timer expires with no error and the
+     *        job queue is not stopped.
+     * @param onError Called when the wait ends with an error other than
+     *        operation_aborted.
+     *
+     * @note The function does nothing after waitHandlerCounter_ is joined,
+     *       which stop does.
+     * @note A wait that ends with operation_aborted calls neither
+     *       @p onExpire nor @p onError.
+     * @note A call for a timer that has a pending wait cancels that wait,
+     *       which ends with operation_aborted.
+     */
     void
     setTimer(
         boost::asio::steady_timer& timer,
         std::chrono::milliseconds const& expiryTime,
         std::function<void()> onExpire,
         std::function<void()> onError);
+
+    /**
+     * Starts the heartbeat timer with the ledger granularity of the
+     * consensus parameters. When the timer expires, a job calls
+     * processHeartbeatTimer. After a timer error, the function runs again.
+     */
     void
     setHeartbeatTimer();
+
+    /**
+     * Starts the cluster timer with 10 seconds. When the timer expires, a
+     * job calls processClusterTimer. After a timer error, the function runs
+     * again.
+     */
     void
     setClusterTimer();
+
+    /**
+     * Does the work of one heartbeat: sets the operating mode from the
+     * number of peers, runs the timer entry of consensus, sends a change of
+     * the consensus phase to reportConsensusStateChange and starts the
+     * heartbeat timer again.
+     *
+     * @note If the server has fewer peers than the minimum, the function sets
+     *       the mode to OperatingMode::DISCONNECTED and does not run the
+     *       timer entry of consensus.
+     * @note The function holds the master mutex of the application while it
+     *       sets the mode, and releases it before it runs the timer entry of
+     *       consensus.
+     */
     void
     processHeartbeatTimer();
+
+    /**
+     * Updates the cluster entry of this server, sends the status of the
+     * cluster nodes and the load sources of the resource manager to each
+     * peer in the cluster, and starts the cluster timer again.
+     *
+     * @note The function reports a load fee of 0 when the validated ledger
+     *       is older than 4 minutes.
+     * @note If no cluster is configured, the function returns and does not
+     *       start the timer again. If the cluster refuses the update of the
+     *       entry, the function sends nothing and starts the timer again.
+     */
     void
     processClusterTimer();
 
+    /**
+     * Builds the `transaction` stream message of a transaction for each
+     * API version.
+     *
+     * @param transaction The transaction.
+     * @param result The result of the transaction.
+     * @param validated If true, the message has the status `closed` and the
+     *        index and the close time of @p ledger. If false, the message
+     *        has the status `proposed`.
+     * @param ledger The ledger that holds the transaction, or the open ledger
+     *        that the transaction was applied to.
+     * @param meta The metadata of the transaction, if there is one.
+     * @return The message for each API version. From version 2 the
+     *         transaction is in `tx_json` and its hash is at the top level.
+     */
     MultiApiJson
     transJson(
         std::shared_ptr<STTx const> const& transaction,
@@ -745,12 +997,34 @@ private:
         std::shared_ptr<ReadView const> const& ledger,
         std::optional<std::reference_wrapper<TxMeta const>> meta);
 
+    /**
+     * Sends a validated transaction to each subscriber of the `transactions`
+     * and `transactions_proposed` streams, and to the subscribers of each
+     * account and MPT issuance that the transaction affects. A successful
+     * transaction also goes to the subscribers of each order book that it
+     * affects.
+     *
+     * @param ledger The ledger that holds the transaction.
+     * @param transaction The transaction with its metadata.
+     * @param last True for the last transaction of the ledger.
+     */
     void
     pubValidatedTransaction(
         std::shared_ptr<ReadView const> const& ledger,
         AcceptedLedgerTx const& transaction,
         bool last);
 
+    /**
+     * Sends a validated transaction to each subscriber of an account that the
+     * transaction affects. Each account history subscriber of such an account,
+     * whose stream of new transactions started before @p ledger, gets the
+     * transaction with its index in that subscription.
+     *
+     * @param ledger The ledger that holds the transaction.
+     * @param transaction The transaction with its metadata.
+     * @param last True for the last transaction of the ledger, which marks the
+     *        message of an account history subscriber.
+     */
     void
     pubAccountTransaction(
         std::shared_ptr<ReadView const> const& ledger,
@@ -783,6 +1057,14 @@ private:
     void
     pubBookTransaction(AcceptedLedgerTx const& transaction, MultiApiJson const& jvObj);
 
+    /**
+     * Sends a transaction that is not validated to each `accounts_proposed`
+     * subscriber of an account that the transaction names.
+     *
+     * @param ledger The open ledger that the transaction was applied to.
+     * @param transaction The transaction.
+     * @param result The preliminary result of the transaction.
+     */
     void
     pubProposedAccountTransaction(
         std::shared_ptr<ReadView const> const& ledger,
@@ -792,6 +1074,10 @@ private:
     /**
      * Send the ledgerClosed and book-changes stream updates for a ledger.
      * Takes streamLock_ only.
+     *
+     * @param lpAccepted The accepted ledger.
+     * @param alpAccepted The same ledger with its transactions, which gives
+     *        the transaction count of the ledgerClosed message.
      */
     void
     publishLedgerStreams(
@@ -802,17 +1088,54 @@ private:
      * On the first published ledger only, start the delayed account-history
      * streaming for any subscriptions that were registered before a validated
      * ledger existed. Takes accountLock_ only.
+     *
+     * @param alpAccepted The published ledger, where the streams of those
+     *        subscriptions start.
      */
     void
     kickoffAccountHistory(std::shared_ptr<AcceptedLedger const> const& alpAccepted);
 
+    /**
+     * Sends a `serverStatus` message with the load and the fee values of the
+     * server to each subscriber of the `server` stream.
+     */
     void
     pubServer();
+
+    /**
+     * Sends a `consensusPhase` message to each subscriber of the `consensus`
+     * stream.
+     *
+     * @param phase The phase that the consensus round entered.
+     */
     void
     pubConsensus(ConsensusPhase phase);
+
+    /**
+     * Sends a validated transaction to each subscriber of an MPT issuance
+     * that the metadata of the transaction names. A subscriber of more
+     * than one such issuance gets the message one time.
+     *
+     * @param transaction The transaction with its metadata.
+     * @param jvObj The message for each API version.
+     *
+     * @note The function holds mptLock_ while it collects the subscribers,
+     *       and sends the message after it releases the lock.
+     */
     void
     pubMPTTransaction(AcceptedLedgerTx const& transaction, MultiApiJson const& jvObj);
 
+    /**
+     * Returns the identifier of the server for the `hostid` field.
+     *
+     * @param forAdmin If true, the result is the host name of the machine. If
+     *        false, the result is one RFC 1751 word made from the node public
+     *        key.
+     * @return The identifier.
+     *
+     * @note The function computes each of the two values one time for the
+     *       process.
+     */
     std::string
     getHostId(bool forAdmin);
 
@@ -843,6 +1166,11 @@ private:
         bool haveHistorical{false};
         std::atomic<bool> stopHistorical{false};
 
+        /**
+         * Makes the indexes of a subscription that sent no transaction.
+         *
+         * @param accountId The account of the subscription.
+         */
         SubAccountHistoryIndex(AccountID const& accountId) : accountId(accountId)
         {
         }
@@ -861,16 +1189,51 @@ private:
         HashMap<AccountID, HashMap<std::uint64_t, SubAccountHistoryInfoWeak>>;
 
     /**
+     * Sets the ledger that separates the history from the new transactions
+     * of an account history subscription, and starts the history job if
+     * the account can have transactions.
+     *
+     * @param ledger The ledger that separates the two. Its sequence is
+     *        also where the history job starts.
+     * @param subInfo The subscription, whose index the function writes.
+     *
      * @note called while holding accountLock_ (it only touches
      * subAccountHistory_ and posts a JobQueue task; it never reacquires
      * a subscription lock nor touches the stream maps).
+     * @note The function starts no job when @p ledger does not have the
+     *       account, and when the account is the genesis account with a
+     *       sequence of 1.
+     * @note The function reaches UNREACHABLE when the account is the genesis
+     *       account and the read of its ledger entry fails.
      */
     void
     subAccountHistoryStart(
         std::shared_ptr<ReadView const> const& ledger,
         SubAccountHistoryInfoWeak& subInfo);
+
+    /**
+     * Starts the job that sends the earlier transactions of an account to an
+     * `account_history_tx_stream` subscriber, newest first. The job ends at the
+     * first transaction of the account, when the subscriber stops the history,
+     * or when the subscriber is gone.
+     *
+     * @param subInfo The subscription, which has the subscriber and its
+     *        position in the history of the account.
+     */
     void
     addAccountHistoryJob(SubAccountHistoryInfoWeak subInfo);
+
+    /**
+     * Starts the timer that calls addAccountHistoryJob for @p subInfo
+     * after 4 seconds. After a timer error, the function runs again.
+     *
+     * @param subInfo The subscription whose history job must start again.
+     *
+     * @note All subscriptions use the one timer accountHistoryTxTimer_. A
+     *       call while the wait of a different subscription is pending
+     *       cancels that wait (see setTimer). No other code starts the
+     *       history job of that subscription again.
+     */
     void
     setAccountHistoryJobTimer(SubAccountHistoryInfoWeak subInfo);
 
@@ -921,6 +1284,10 @@ private:
      * map, so this need not know about the real-time/normal distinction. Keyed
      * on seq, so it only removes the disconnecting connection's entries.
      * See kAccountCleanupChunk.
+     *
+     * @param seq The disconnecting connection's subscription id.
+     * @param accounts The accounts this connection was subscribed to.
+     * @param subMap The subscription map to erase from.
      */
     void
     cleanupAccountSubscriptions(
@@ -931,6 +1298,12 @@ private:
     /**
      * Erase one connection's entries from subAccountHistory_ in
      * accountLock_-bounded chunks. Keyed on seq. See kAccountCleanupChunk.
+     *
+     * @param seq The disconnecting connection's subscription id.
+     * @param accounts The accounts this connection was subscribed to.
+     *
+     * @note The function sets the stopHistorical flag of each erased entry,
+     *       which stops the history job of that subscription.
      */
     void
     cleanupAccountHistorySubscriptions(std::uint64_t seq, HashSet<AccountID> const& accounts);
@@ -1042,6 +1415,14 @@ private:
 private:
     struct Stats
     {
+        /**
+         * Makes the hook and the gauges of the state accounting metrics.
+         *
+         * @tparam Handler A callable with no parameter.
+         * @param handler The function that the hook calls.
+         * @param collector Makes the hook and the ten gauges of the group
+         *        `State_Accounting`.
+         */
         template <class Handler>
         Stats(Handler const& handler, beast::insight::Collector::Ptr const& collector)
             : hook(collector->makeHook(handler))
@@ -1079,6 +1460,12 @@ private:
     Stats stats_;
 
 private:
+    /**
+     * Writes the duration and the number of transitions of each operating
+     * mode to the gauges of stats_, while it holds statsMutex_. The duration
+     * of the mode in effect includes the time until this call. The hook of
+     * stats_ calls this function.
+     */
     void
     collectMetrics();
 };
@@ -2469,7 +2856,16 @@ NetworkOPsImp::ServerFeeSummary::operator!=(NetworkOPsImp::ServerFeeSummary cons
     return false;
 }
 
-// Need to cap to uint64 to uint32 due to JSON limitations
+/**
+ * Limits a value to the range of std::uint32_t, because of JSON
+ * limitations.
+ *
+ * @param v The value.
+ * @return @p v, or the maximum of std::uint32_t if @p v is larger.
+ *
+ * @note The function saturates. It does not truncate, although the name
+ *       says so.
+ */
 static std::uint32_t
 trunc32(std::uint64_t v)
 {
@@ -3493,8 +3889,8 @@ NetworkOPsImp::getBookSubscribersCount()
     return total;
 }
 
-// This routine should only be used to publish accepted or validated
-// transactions.
+// The callers use this routine to publish proposed transactions (validated
+// is false) and validated transactions (validated is true).
 MultiApiJson
 NetworkOPsImp::transJson(
     std::shared_ptr<STTx const> const& transaction,
@@ -4922,10 +5318,24 @@ NetworkOPsImp::tryRemoveRpcSub(std::string const& strUrl)
 
 #ifndef USE_NEW_BOOK_PAGE
 
-// Same as std::min(takerPays, multiply(funded, rate, asset)), but compares
-// before building the amount, so an unrepresentable product is never built.
-// multiply() uses this same Number product (the rate is a quality, never
-// native or MPT), so the result is unchanged.
+/**
+ * Returns the smaller of @p takerPays and the product of
+ * @p takerGetsFunded and @p rate. The function compares before it builds
+ * the amount, so it does not build an amount from a product that is not
+ * less than @p takerPays.
+ *
+ * @param takerPays The amount that the taker pays for the full offer.
+ * @param takerGetsFunded The part of the offer that the owner can fund.
+ * @param rate The quality of the offer.
+ * @return @p takerPays if the product is not less than it. If not, the
+ *         product as an amount of the asset of @p takerPays.
+ *
+ * @note When multiply() does not throw, the result is the same as that of
+ *       std::min(takerPays, multiply(takerGetsFunded, rate, asset)).
+ *       multiply() computes the same Number product for a rate that is
+ *       not a native amount and not an MPT amount, and a quality is
+ *       neither.
+ */
 static STAmount
 takerPaysFunded(STAmount const& takerPays, STAmount const& takerGetsFunded, STAmount const& rate)
 {

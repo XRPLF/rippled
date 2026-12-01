@@ -106,6 +106,12 @@ public:
     operator()(RPCParser& parser, json::Value const& jvParams) const;
 
 private:
+    /**
+     * Makes a Parse that calls a member function. The constructor is private,
+     * thus of() is the only source of a Parse.
+     *
+     * @param fn The member function to call.
+     */
     constexpr explicit Parse(Function fn) noexcept : fn_(fn)
     {
     }
@@ -139,6 +145,15 @@ struct Command
 // and to be compatible with other JSON-RPC implementations.
 //
 
+/**
+ * Builds an HTTP 1.0 POST request with a JSON body.
+ *
+ * @param strHost The value of the `Host` header.
+ * @param strPath The path. An empty path becomes `/`.
+ * @param strMsg The body.
+ * @param mapRequestHeaders More headers. They follow the fixed headers.
+ * @return The text of the request.
+ */
 std::string
 createHTTPPost(
     std::string const& strHost,
@@ -175,6 +190,20 @@ private:
 
     // TODO New routine for parsing ledger parameters, other routines should
     // standardize on this.
+    /**
+     * Adds a ledger selector to a request. `current`, `closed` and `validated`
+     * become `ledger_index`. A text of 64 characters becomes `ledger_hash`.
+     * Each other text becomes `ledger_index` as a number, which is 0 when the
+     * text is not a number that fits an unsigned integer of 32 bits.
+     *
+     * @param jvRequest The request to change.
+     * @param strLedger The text of the selector.
+     * @return True.
+     *
+     * @note The result is always true. Thus the error branch of each caller
+     *       that tests the result (parseLedgerEntry, parseAccountRaw1,
+     *       parseAccountRaw2 and others) cannot run.
+     */
     static bool
     jvParseLedger(json::Value& jvRequest, std::string const& strLedger)
     {
@@ -195,7 +224,16 @@ private:
         return true;
     }
 
-    // Build a object { "currency" : "XYZ", "issuer" : "rXYX" }
+    /**
+     * Builds the object `{"currency": "XYZ", "issuer": "rXYX"}` from the text
+     * `XYZ` or `XYZ/rXYX`. The currency is three characters of the ISO currency
+     * character set. The function does not check the issuer.
+     *
+     * @param strCurrencyIssuer The text.
+     * @return The object, with `issuer` only when the text has an issuer, or
+     *         the error object of rpc::makeParamError when the text does not
+     *         match.
+     */
     static json::Value
     jvParseCurrencyIssuer(std::string const& strCurrencyIssuer)
     {
@@ -229,6 +267,14 @@ private:
             std::string("Invalid currency/issuer '") + strCurrencyIssuer + "'");
     }
 
+    /**
+     * Tells if a text is a public key.
+     *
+     * @param strPk The text.
+     * @param type The token type of the base58 form.
+     * @return True when the text parses as base58 of `type`, or is the hex form
+     *         of a key whose type publicKeyType finds. False otherwise.
+     */
     static bool
     validPublicKey(std::string const& strPk, TokenType type = TokenType::AccountPublic)
     {
@@ -248,6 +294,13 @@ private:
 private:
     using ParseFuncPtr = json::Value (RPCParser::*)(json::Value const& jvParams);
 
+    /**
+     * Passes the arguments on with no change.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return An object with the arguments as the array `params`, or an empty
+     *         object when there are no arguments.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseAsIs(json::Value const& jvParams)
@@ -260,6 +313,13 @@ private:
         return v;
     }
 
+    /**
+     * Builds the request of `internal <command> [<argument> ...]`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return An object with the first argument as `internal_command` and the
+     *         other arguments as the array `params`.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseInternal(json::Value const& jvParams)
@@ -277,6 +337,15 @@ private:
         return v;
     }
 
+    /**
+     * Builds the request of `manifest <public_key>`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request with `public_key`. The error is RpcPublicMalformed
+     *         when the key is not a node public key in base58 or a public key
+     *         in hex, and RpcInvalidParams when the count of the arguments is
+     *         not 1.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseManifest(json::Value const& jvParams)
@@ -297,7 +366,16 @@ private:
         return rpcError(RpcInvalidParams);
     }
 
-    // fetch_info [clear]
+    /**
+     * Builds the request of `fetch_info [clear]`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request. The first argument, when present, becomes the name
+     *         of a member with the value true.
+     *
+     * @note The function does not check that the argument is `clear`. Any
+     *       word becomes a member of the request.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseFetchInfo(json::Value const& jvParams)
@@ -311,8 +389,23 @@ private:
         return jvRequest;
     }
 
-    // account_tx accountID [ledger_min [ledger_max [limit [offset]]]] [binary]
-    // [count] [descending]
+    /**
+     * Builds the request of `account_tx accountID [ledger_min [ledger_max
+     * [limit [offset]]]] [binary] [count] [descending]`. The three words at the
+     * end can be in any sequence. When exactly one argument follows the
+     * account, it is a ledger selector (see jvParseLedger).
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request, or an error object. The error is RpcActMalformed
+     *         when the account does not parse. When `ledger_max` is not -1 and
+     *         is less than `ledger_min`, the error is RpcLgrIdxsInvalid for API
+     *         version 1 and RpcNotSynced for each other version.
+     * @throws beast::BadLexicalCast if `ledger_min`, `ledger_max`, the limit or
+     *         the offset is not an integer.
+     *
+     * @note A ledger range that is not valid gives RpcNotSynced when the API
+     *       version is not 1, although the cause is the parameters.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-make-member-function-const)
     parseAccountTransactions(json::Value const& jvParams)
@@ -385,10 +478,20 @@ private:
         return jvRequest;
     }
 
-    // book_offers <taker_pays> <taker_gets> [<taker> [<ledger> [<limit>
-    // [<proof> [<marker>]]]]] limit: 0 = no limit proof: 0 or 1
-    //
-    // Mnemonic: taker pays --> offer --> taker gets
+    /**
+     * Builds the request of `book_offers <taker_pays> <taker_gets> [<taker>
+     * [<ledger> [<limit> [<proof> [<marker>]]]]]`. Each of the two assets is
+     * `currency` or `currency/issuer`. The taker pays the first asset to the
+     * offer and gets the second asset from it. A limit of 0 means no limit, and
+     * the proof is 0 or 1.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request, or an error object when an asset does not match, or
+     *         when the limit or the proof is not an integer.
+     *
+     * @note The usage names the third argument `<taker>`, but the request
+     *       stores it as `issuer`. The `book_offers` handler reads `taker`.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseBookOffers(json::Value const& jvParams)
@@ -455,7 +558,17 @@ private:
         return jvRequest;
     }
 
-    // can_delete [<ledgerid>|<ledgerhash>|now|always|never]
+    /**
+     * Builds the request of `can_delete
+     * [<ledgerid>|<ledgerhash>|now|always|never]`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request. `can_delete` is a number when the argument has only
+     *         digits, and the text of the argument otherwise. Without an
+     *         argument the request is empty.
+     * @throws beast::BadLexicalCast if the argument is empty, or has only
+     *         digits and does not fit an unsigned integer of 32 bits.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseCanDelete(json::Value const& jvParams)
@@ -478,7 +591,16 @@ private:
         return jvRequest;
     }
 
-    // connect <ip[:port]> [port]
+    /**
+     * Builds the request of `connect <ip[:port]> [port]`. When the command has
+     * one argument with exactly one colon, the text after the colon is the
+     * port.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request with `ip`, and with `port` when the command gives
+     *         one.
+     * @throws beast::BadLexicalCast if the port is not an unsigned integer.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseConnect(json::Value const& jvParams)
@@ -506,8 +628,15 @@ private:
         return jvRequest;
     }
 
-    // deposit_authorized <source_account> <destination_account>
-    // [<ledger> [<credentials>, ...]]
+    /**
+     * Builds the request of `deposit_authorized <source_account>
+     * <destination_account> [<ledger> [<credentials>, ...]]`. The request gets
+     * `credentials` only when the command has 4 to 11 arguments, which is 1 to
+     * 8 credentials.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseDepositAuthorized(json::Value const& jvParams)
@@ -530,7 +659,16 @@ private:
         return jvRequest;
     }
 
-    // Return an error for attempting to subscribe/unsubscribe via RPC.
+    /**
+     * Refuses a command that subscribes to events or cancels a subscription,
+     * because the command line has no connection for the events: `path_find`,
+     * `subscribe` and `unsubscribe`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The error RpcNoEvents.
+     *
+     * @note The function does not read @p jvParams.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseEvented(json::Value const& jvParams)
@@ -538,7 +676,15 @@ private:
         return rpcError(RpcNoEvents);
     }
 
-    // feature [<feature>] [accept|reject]
+    /**
+     * Builds the request of `feature [<feature>] [accept|reject]`. `reject`
+     * sets `vetoed` to true and `accept` sets it to false, in upper case or
+     * lower case.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request, or the error RpcInvalidParams when the second
+     *         argument is a different word.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseFeature(json::Value const& jvParams)
@@ -572,7 +718,14 @@ private:
         return jvRequest;
     }
 
-    // get_counts [<min_count>]
+    /**
+     * Builds the request of `get_counts [<min_count>]`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request, with `min_count` as a number when the command gives
+     *         one.
+     * @throws beast::BadLexicalCast if the count is not an unsigned integer.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseGetCounts(json::Value const& jvParams)
@@ -585,8 +738,15 @@ private:
         return jvRequest;
     }
 
-    // sign_for <account> <secret> <json> offline
-    // sign_for <account> <secret> <json>
+    /**
+     * Builds the request of `sign_for <account> <secret> <json> [offline]`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request with `account`, `secret` and `tx_json`, and with
+     *         `offline` as true when the command has the word. The error is
+     *         RpcInvalidParams when the JSON does not parse or the fourth
+     *         argument is a different word.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseSignFor(json::Value const& jvParams)
@@ -615,7 +775,14 @@ private:
         return rpcError(RpcInvalidParams);
     }
 
-    // json <command> <json>
+    /**
+     * Builds the request of `json <command> <json>`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The object that the JSON gives, with the command as `method`. The
+     *         error is RpcInvalidParams when the JSON does not parse, or when
+     *         it is not an object and not null.
+     */
     json::Value
     parseJson(json::Value const& jvParams)
     {
@@ -674,6 +841,16 @@ private:
         return false;
     }
 
+    /**
+     * Builds the request of `json2 <json>`. The JSON is one JSON-RPC request
+     * object or an array of them, and each must pass isValidJson2.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return For an object: an object with the members of its `params` and its
+     *         `jsonrpc`, `ripplerpc`, `id` and `method`. For an array: an array
+     *         of such objects. Otherwise the error RpcInvalidParams, with the
+     *         `jsonrpc`, `ripplerpc` and `id` of the input when it has them.
+     */
     json::Value
     parseJson2(json::Value const& jvParams)
     {
@@ -724,7 +901,15 @@ private:
         return jvError;
     }
 
-    // ledger [id|index|current|closed|validated] [full|tx]
+    /**
+     * Builds the request of `ledger [id|index|current|closed|validated]
+     * [full|tx]`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request with the ledger selector (see jvParseLedger). `full`
+     *         sets `full` to true, and `tx` sets `transactions` and `expand` to
+     *         true. Without an argument the request is empty.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseLedger(json::Value const& jvParams)
@@ -754,7 +939,18 @@ private:
         return jvRequest;
     }
 
-    // ledger_header <id>|<index>
+    /**
+     * Builds the request of a command that takes one ledger, `ledger_header
+     * <id>|<index>`. `ledger_request` and `book_changes` also use this parser.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request. A text of 64 characters becomes `ledger_hash`, and
+     *         each other text becomes `ledger_index` as a number.
+     *
+     * @note The parser does not know `current`, `closed` and `validated`. A
+     *       text that is not a number, these words included, becomes the
+     *       `ledger_index` 0.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseLedgerId(json::Value const& jvParams)
@@ -775,7 +971,13 @@ private:
         return jvRequest;
     }
 
-    // ledger_entry [id] [<index>]
+    /**
+     * Builds the request of `ledger_entry <index> [<ledger>]`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request with `index`, and with the ledger selector (see
+     *         jvParseLedger) when the command has two arguments.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseLedgerEntry(json::Value const& jvParams)
@@ -790,10 +992,16 @@ private:
         return jvRequest;
     }
 
-    // log_level:                           Get log levels
-    // log_level <severity>:                Set master log level to the
-    // specified severity log_level <partition> <severity>:    Set specified
-    // partition to specified severity
+    /**
+     * Builds the request of `log_level`, which gets the log levels, of
+     * `log_level <severity>`, which sets the base severity, and of `log_level
+     * <partition> <severity>`, which sets the severity of one partition.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request with `severity`, and with `partition` when the
+     *         command has two arguments. Without an argument the request is
+     *         empty.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseLogLevel(json::Value const& jvParams)
@@ -813,36 +1021,72 @@ private:
         return jvRequest;
     }
 
-    // owner_info <account>
-    // account_info <account> [<ledger>]
-    // account_offers <account> [<ledger>]
+    /**
+     * Builds the request of a command that takes `<account> [<ledger>]`:
+     * `account_info`, `account_nfts`, `account_objects`, `account_offers` and
+     * `owner_info`. See parseAccountRaw1.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request, or an error object.
+     */
     json::Value
     parseAccountItems(json::Value const& jvParams)
     {
         return parseAccountRaw1(jvParams);
     }
 
+    /**
+     * Builds the request of `account_currencies <account> [<ledger>]`. See
+     * parseAccountRaw1.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request, or an error object.
+     */
     json::Value
     parseAccountCurrencies(json::Value const& jvParams)
     {
         return parseAccountRaw1(jvParams);
     }
 
-    // account_lines <account> <account>|"" [<ledger>]
+    /**
+     * Builds the request of `account_lines <account> [<account>|""
+     * [<ledger>]]`. The second account becomes `peer`. See parseAccountRaw2.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request, or an error object.
+     */
     json::Value
     parseAccountLines(json::Value const& jvParams)
     {
         return parseAccountRaw2(jvParams, jss::peer);
     }
 
-    // account_channels <account> <account>|"" [<ledger>]
+    /**
+     * Builds the request of `account_channels <account> [<account>|""
+     * [<ledger>]]`. The second account becomes `destination_account`. See
+     * parseAccountRaw2.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request, or an error object.
+     */
     json::Value
     parseAccountChannels(json::Value const& jvParams)
     {
         return parseAccountRaw2(jvParams, jss::destination_account);
     }
 
-    // channel_authorize: <private_key> [<key_type>] <channel_id> <drops>
+    /**
+     * Builds the request of `channel_authorize <private_key> [<key_type>]
+     * <channel_id> <drops>`. With four arguments the key becomes `passphrase`
+     * and the second argument becomes `key_type`. With three arguments the key
+     * becomes `secret`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request, or an error object. The error is RpcBadKeyType,
+     *         RpcChannelMalformed when the channel is not the hex of 256 bits,
+     *         or RpcChannelAmtMalformed when the amount is not an unsigned
+     *         integer.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseChannelAuthorize(json::Value const& jvParams)
@@ -886,7 +1130,16 @@ private:
         return jvRequest;
     }
 
-    // channel_verify <public_key> <channel_id> <drops> <signature>
+    /**
+     * Builds the request of `channel_verify <public_key> <channel_id> <drops>
+     * <signature>`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request, or an error object. The error is RpcPublicMalformed,
+     *         RpcChannelMalformed when the channel is not the hex of 256 bits,
+     *         or RpcChannelAmtMalformed when the amount is not an unsigned
+     *         integer.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseChannelVerify(json::Value const& jvParams)
@@ -916,6 +1169,17 @@ private:
         return jvRequest;
     }
 
+    /**
+     * Builds a request from `<account> [<account>|"" [<ledger>]]`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @param acc2Field The name of the member that gets the second account.
+     * @return The request with `account`, with the second account when it is
+     *         not empty, and with the ledger selector (see jvParseLedger). The
+     *         error is RpcActMalformed when an account does not parse.
+     *
+     * @note The function does not read the arguments after the ledger.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseAccountRaw2(json::Value const& jvParams, char const* const acc2Field)
@@ -958,6 +1222,18 @@ private:
     }
 
     // TODO: Get index from an alternate syntax: rXYZ:<index>
+    /**
+     * Builds a request from `<account> [<ledger>]`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request with `account`, and with the ledger selector (see
+     *         jvParseLedger) when the command has exactly two arguments. The
+     *         error is RpcActMalformed when the account does not parse.
+     *
+     * @note With more than two arguments, which the command table permits for
+     *       each command that uses this parser, the function reads only the
+     *       account. The request then has no ledger selector.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseAccountRaw1(json::Value const& jvParams)
@@ -979,6 +1255,14 @@ private:
         return jvRequest;
     }
 
+    /**
+     * Builds the request of `vault_info <vault_id> [<ledger>]`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request with `vault_id`, and with the ledger selector (see
+     *         jvParseLedger) when the command has two arguments, or the error
+     *         RpcInvalidParams when the ID is not the hex of 256 bits.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseVault(json::Value const& jvParams)
@@ -997,7 +1281,13 @@ private:
         return jvRequest;
     }
 
-    // peer_reservations_add <public_key> [<name>]
+    /**
+     * Builds the request of `peer_reservations_add <public_key> [<name>]`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request with `public_key`, and with the name as `description`
+     *         when the command gives one.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parsePeerReservationsAdd(json::Value const& jvParams)
@@ -1011,7 +1301,12 @@ private:
         return jvRequest;
     }
 
-    // peer_reservations_del <public_key>
+    /**
+     * Builds the request of `peer_reservations_del <public_key>`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request with `public_key`.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parsePeerReservationsDel(json::Value const& jvParams)
@@ -1021,7 +1316,16 @@ private:
         return jvRequest;
     }
 
-    // ripple_path_find <json> [<ledger>]
+    /**
+     * Builds the request of `ripple_path_find <json> [<ledger>]`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The value that the JSON gives, with the ledger selector (see
+     *         jvParseLedger) when the command has two arguments, or the error
+     *         RpcInvalidParams when the JSON does not parse.
+     *
+     * @note The function does not check that the JSON is an object.
+     */
     json::Value
     parseRipplePathFind(json::Value const& jvParams)
     {
@@ -1044,10 +1348,16 @@ private:
         return rpcError(RpcInvalidParams);
     }
 
-    // simulate any transaction on the network
-    //
-    // simulate <tx_blob> [binary]
-    // simulate <tx_json> [binary]
+    /**
+     * Builds the request of `simulate <tx_blob> [binary]` and of `simulate
+     * <tx_json> [binary]`, which simulate a transaction. A first argument that
+     * parses as JSON becomes `tx_json`. Each other first argument becomes
+     * `tx_blob`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request, or the error RpcInvalidParams when the second
+     *         argument is not the word `binary`.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseSimulate(json::Value const& jvParams)
@@ -1075,11 +1385,18 @@ private:
         return jvRequest;
     }
 
-    // sign/submit any transaction to the network
-    //
-    // sign <private_key> <json> offline
-    // submit <private_key> <json>
-    // submit <tx_blob>
+    /**
+     * Builds the request of `sign <private_key> <json> [offline]`, of `submit
+     * <private_key> <json>` and of `submit <tx_blob>`, which sign a transaction
+     * or submit it to the network. One more argument after these becomes
+     * `signature_target`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return With one argument, the request with `tx_blob`. Otherwise the
+     *         request with `secret` and `tx_json`, and with `offline` as true
+     *         when the third argument is that word. The error is
+     *         RpcInvalidParams when the JSON does not parse.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseSignSubmit(json::Value const& jvParams)
@@ -1127,9 +1444,14 @@ private:
         return rpcError(RpcInvalidParams);
     }
 
-    // submit any multisigned transaction to the network
-    //
-    // submit_multisigned <json>
+    /**
+     * Builds the request of `submit_multisigned <json>`, which submits a
+     * multi-signed transaction to the network.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request with `tx_json`, or the error RpcInvalidParams when
+     *         the JSON does not parse or the count of the arguments is not 1.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseSubmitMultiSigned(json::Value const& jvParams)
@@ -1149,7 +1471,17 @@ private:
         return rpcError(RpcInvalidParams);
     }
 
-    // transaction_entry <tx_hash> <ledger_hash/ledger_index>
+    /**
+     * Builds the request of `transaction_entry <tx_hash>
+     * <ledger_hash/ledger_index>`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request with `tx_hash` and the ledger selector (see
+     *         jvParseLedger), or the error RpcInvalidParams when the hash does
+     *         not have 64 characters or the ledger index is 0.
+     *
+     * @note The function asserts that the command has two arguments.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseTransactionEntry(json::Value const& jvParams)
@@ -1175,7 +1507,16 @@ private:
         return jvRequest;
     }
 
-    // tx <transaction_id>
+    /**
+     * Builds the request of `tx <transaction_id> [binary] [<min_ledger>
+     * <max_ledger>]`. An ID of 16 characters becomes `ctid`, and each other ID
+     * becomes `transaction`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request. With two or four arguments, the word `binary` as the
+     *         second argument sets `binary` to true. With three or four
+     *         arguments, the last two become `min_ledger` and `max_ledger`.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseTx(json::Value const& jvParams)
@@ -1208,7 +1549,13 @@ private:
         return jvRequest;
     }
 
-    // tx_history <index>
+    /**
+     * Builds the request of `tx_history <index>`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request with the index as the number `start`.
+     * @throws beast::BadLexicalCast if the index is not an unsigned integer.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseTxHistory(json::Value const& jvParams)
@@ -1220,12 +1567,16 @@ private:
         return jvRequest;
     }
 
-    // validation_create [<pass_phrase>|<seed>|<seed_key>]
-    //
-    // NOTE: It is poor security to specify secret information on the command
-    // line.  This information might be saved in the command shell history file
-    // (e.g. .bash_history) and it may be leaked via the process status command
-    // (i.e. ps).
+    /**
+     * Builds the request of `validation_create
+     * [<pass_phrase>|<seed>|<seed_key>]`. A secret on the command line is poor
+     * security: the history file of the command shell can keep it, and the
+     * process status command (`ps`) can show it.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request, with the argument as `secret` when the command gives
+     *         one.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseValidationCreate(json::Value const& jvParams)
@@ -1238,9 +1589,14 @@ private:
         return jvRequest;
     }
 
-    // wallet_propose [<passphrase>]
-    // <passphrase> is only for testing. Master seeds should only be generated
-    // randomly.
+    /**
+     * Builds the request of `wallet_propose [<passphrase>]`. The passphrase is
+     * only for tests: make a master seed only randomly.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request, with the argument as `passphrase` when the command
+     *         gives one.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseWalletPropose(json::Value const& jvParams)
@@ -1253,10 +1609,17 @@ private:
         return jvRequest;
     }
 
-    // parse gateway balances
-    // gateway_balances [<ledger>] <issuer_account> [ <hotwallet> [ <hotwallet>
-    // ]]
-
+    /**
+     * Builds the request of `gateway_balances [<ledger>] <issuer_account>
+     * [<hotwallet> ...]`. A first argument that does not start with
+     * `r` is the ledger: a text of 64 characters becomes `ledger_hash`, and
+     * each other text becomes `ledger_index` as text. Each argument after the
+     * account goes into the array `hotwallet`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request, or the error object of rpc::makeParamError when the
+     *         first argument is empty or no account follows the ledger.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseGatewayBalances(json::Value const& jvParams)
@@ -1299,7 +1662,12 @@ private:
         return jvRequest;
     }
 
-    // server_definitions [hash]
+    /**
+     * Builds the request of `server_definitions [hash]`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request, with `hash` when the command has one argument.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseServerDefinitions(json::Value const& jvParams)
@@ -1314,7 +1682,14 @@ private:
         return jvRequest;
     }
 
-    // server_info [counters]
+    /**
+     * Builds the request of `server_info [counters]` and of `server_state
+     * [counters]`.
+     *
+     * @param jvParams The arguments of the command, by position.
+     * @return The request, with `counters` as true when the one argument is
+     *         that word.
+     */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     parseServerInfo(json::Value const& jvParams)
@@ -1712,6 +2087,8 @@ private:
 public:
     /**
      * Names of every method the command line accepts.
+     *
+     * @return The names. They are sorted and each name occurs one time.
      */
     static std::span<std::string_view const>
     methodNames()
@@ -1750,14 +2127,30 @@ public:
 
     //--------------------------------------------------------------------------
 
+    /**
+     * Makes a parser.
+     *
+     * @param apiVersion The API version. It selects an error code of
+     *        parseAccountTransactions.
+     * @param j The journal for the trace lines and the debug line of the
+     *        parser.
+     */
     explicit RPCParser(unsigned apiVersion, beast::Journal j) : apiVersion_(apiVersion), j_(j)
     {
     }
 
     //--------------------------------------------------------------------------
 
-    // Convert a rpc method and params to a request.
-    // <-- { method: xyz, params: [... ] } or { error: ..., ... }
+    /**
+     * Converts a command and its arguments to a request.
+     *
+     * @param strMethod The name of the command.
+     * @param jvParams The arguments of the command, by position.
+     * @param allowAnyCommand Whether a command that the table does not have is
+     *        sent with its arguments as they are.
+     * @return The request, or an error object when the command is unknown or
+     *         its arguments are not valid.
+     */
     json::Value
     parseCommand(std::string_view strMethod, json::Value const& jvParams, bool allowAnyCommand)
     {
@@ -1820,6 +2213,15 @@ static_assert(
 // 1.2 spec: http://groups.google.com/group/json-rpc/web/json-rpc-over-http
 //
 
+/**
+ * Builds the text of a JSON-RPC request.
+ *
+ * @param strMethod The method.
+ * @param params The value of `params`.
+ * @param id The value of `id`.
+ * @return The JSON of an object with `method`, `params` and `id`, and a newline
+ *         at the end.
+ */
 std::string
 jsonrpcRequest(std::string const& strMethod, json::Value const& params, json::Value const& id)
 {
@@ -1840,16 +2242,44 @@ class RequestNotParsable : public std::runtime_error
 
 struct RPCCallImp
 {
+    /**
+     * Makes the object. The struct has only static functions.
+     */
     explicit RPCCallImp() = default;
 
-    // VFALCO NOTE Is this a to-do comment or a doc comment?
-    // Place the async result somewhere useful.
+    /**
+     * Copies the result of an asynchronous call to the object that the caller
+     * gives.
+     *
+     * @param jvOutput The object that gets the result. It must not be null.
+     * @param jvInput The result.
+     */
     static void
     callRPCHandler(json::Value* jvOutput, json::Value const& jvInput)
     {
         (*jvOutput) = jvInput;
     }
 
+    /**
+     * Parses the reply of the server and gives it to the callback.
+     *
+     * Throws std::runtime_error when the reply is empty, is not JSON, or is
+     * null, an empty object or an empty array. Throws RequestNotParsable when
+     * the reply starts with `Unable to parse request` or with the text of
+     * jss::invalid_API_version.
+     *
+     * @param callbackFuncP The function that gets an object with the reply as
+     *        `result`. When it is empty, the function does not read the reply.
+     * @param ecResult The error code of the HTTP call.
+     * @param iStatus The HTTP status of the reply.
+     * @param strData The body of the reply.
+     * @param j The journal for the debug line.
+     * @return False.
+     *
+     * @note The function does not read @p ecResult and @p iStatus.
+     *
+     * @note The result is always false.
+     */
     static bool
     onResponse(
         std::function<void(json::Value const& jvInput)> callbackFuncP,
@@ -1895,7 +2325,18 @@ struct RPCCallImp
         return false;
     }
 
-    // Build the request.
+    /**
+     * Writes the HTTP POST of a JSON-RPC request to a buffer. The `id` of the
+     * request is 1. See createHTTPPost and jsonrpcRequest.
+     *
+     * @param strMethod The method.
+     * @param jvParams The value of `params`.
+     * @param headers More HTTP headers.
+     * @param strPath The path of the HTTP request.
+     * @param sb The buffer that gets the request.
+     * @param strHost The value of the `Host` header.
+     * @param j The journal for the debug line.
+     */
     static void
     onRequest(
         std::string const& strMethod,
