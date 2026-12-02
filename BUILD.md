@@ -279,7 +279,7 @@ conan install .. --output-folder . --profile:all sanitizers --build missing --se
 
 You can then build and test as usual, with the generated `xrpld` binary containing the sanitizer instrumentation. When you run it, it will report any sanitizer errors it detects in the console output.
 
-See [Sanitizers docs](./docs/build/sanitizers.md) for more details.
+MemorySanitizer is also available as an optional, experimental mode for uninitialized-value checks. It needs a separate `SANITIZERS=memory` build with Linux Clang and an instrumented C++ standard library. See the [MSan prerequisites, example and known limitation](./docs/build/sanitizers.md#memorysanitizer-msan) and the [full sanitizer guide](./docs/build/sanitizers.md).
 
 ## Options
 

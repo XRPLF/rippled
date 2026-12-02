@@ -14,7 +14,7 @@ include(default)
     {{ "Sanitizers are not supported on Windows/MSVC. Please unset the SANITIZERS environment variable." }}
 {% endif %}
 
-{% set known_sanitizers = ["address", "thread", "undefinedbehavior"] %}
+{% set known_sanitizers = ["address", "thread", "undefinedbehavior", "memory"] %}
 {% set provided_sanitizers = [] %}
 {% for san in sanitizers.split(",") %}
     {% set san = san.strip() %}
@@ -27,7 +27,14 @@ include(default)
 {% set enable_asan = "address" in provided_sanitizers %}
 {% set enable_tsan = "thread" in provided_sanitizers %}
 {% set enable_ubsan = "undefinedbehavior" in provided_sanitizers %}
+{% set enable_msan = "memory" in provided_sanitizers %}
 
+{% if enable_msan and (compiler != "clang" or detect_api.detect_os() != "Linux") %}
+    {{ "MemorySanitizer requires Clang on Linux." }}
+{% endif %}
+{% if enable_msan and provided_sanitizers | length != 1 %}
+    {{ "MemorySanitizer must be built on its own: set SANITIZERS to memory only." }}
+{% endif %}
 {% if enable_asan and enable_tsan %}
     {{ "AddressSanitizer and ThreadSanitizer are incompatible and cannot be enabled simultaneously." }}
 {% endif %}
@@ -43,6 +50,8 @@ include(default)
     {% set _ = sanitizer_types.append("thread") %}
     {% set _ = defines.append("BOOST_USE_TSAN") %}
     {% set _ = defines.append("BOOST_USE_UCONTEXT") %}
+{% elif enable_msan %}
+    {% set _ = sanitizer_types.append("memory") %}
 {% endif %}
 
 {% if enable_ubsan %}
@@ -56,6 +65,10 @@ include(default)
 
 {# Frame pointer required for meaningful stack traces; -O1 for reasonable performance #}
 {% set sanitizer_compiler_flags = ["-fno-omit-frame-pointer", "-O1"] %}
+{% if enable_msan %}
+    {# Record where the uninitialized value came from, not just where it was used. #}
+    {% set _ = sanitizer_compiler_flags.append("-fsanitize-memory-track-origins=2") %}
+{% endif %}
 
 {% if compiler == "gcc" %}
     {# Suppress false positive warnings with GCC #}

@@ -57,8 +57,10 @@ target_link_options(common INTERFACE ${sanitizers_linker_flags})
 
 # This module appends -fsanitize-ignorelist=<path> for Clang builds.
 # The ignorelist path contains CMAKE_SOURCE_DIR, so it must be set here, rather than in the Conan profile.
-# GCC does not support -fsanitize-ignorelist.
-if(is_any_clang)
+# GCC does not support -fsanitize-ignorelist. MSan builds do not use the list either:
+# an entry above its first section applies to every sanitizer, and under MSan it would
+# hide uninitialized reads in the files it names.
+if(is_any_clang AND NOT SANITIZERS MATCHES "memory")
     set(ignorelist_path
         "${CMAKE_SOURCE_DIR}/sanitizers/suppressions/sanitizer-ignorelist.txt"
     )
@@ -77,9 +79,8 @@ if(is_any_clang)
     message(STATUS "  Ignorelist: ${ignorelist_path}")
 endif()
 
-# Define the SANITIZERS macro for BuildInfo.cpp, plus one of XRPL_ASAN,
-# XRPL_TSAN and XRPL_UBSAN per active sanitizer, so that code can test for a
-# specific one with #ifdef instead of parsing the dot-joined SANITIZERS string.
+# Define the version suffix for BuildInfo.cpp and a macro for each active sanitizer
+# so code can test for it without parsing the dot-joined SANITIZERS string.
 set(sanitizers_list)
 if(SANITIZERS MATCHES "address")
     set(enable_asan ON)
@@ -95,6 +96,10 @@ if(SANITIZERS MATCHES "undefinedbehavior")
     set(enable_ubsan ON)
     list(APPEND sanitizers_list "UBSAN")
     target_compile_definitions(common INTERFACE XRPL_UBSAN)
+endif()
+if(SANITIZERS MATCHES "memory")
+    list(APPEND sanitizers_list "MSAN")
+    target_compile_definitions(common INTERFACE XRPL_MSAN)
 endif()
 
 if(sanitizers_list)

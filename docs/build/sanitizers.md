@@ -1,11 +1,13 @@
 # Sanitizer Configuration for Xrpld
 
-This document explains how to properly configure and run sanitizers (`AddressSanitizer`, `UndefinedBehaviorSanitizer`, `ThreadSanitizer`) with the xrpld project.
+The Conan `sanitizers` profile supports AddressSanitizer (`address`), UndefinedBehaviorSanitizer (`undefinedbehavior`), ThreadSanitizer (`thread`), and MemorySanitizer (`memory`). LeakSanitizer runs with AddressSanitizer on supported platforms.
 Corresponding suppression files are located in the `sanitizers/suppressions` directory.
 
 > [!CAUTION]
-> Do not mix Address and Thread sanitizers - they are incompatible.
-> Also, we don't yet support MSVC sanitizers, so this is only for Clang/GCC builds.
+> Use separate build directories for `address,undefinedbehavior`, `thread`, and `memory`. Do not mix AddressSanitizer with ThreadSanitizer. MemorySanitizer is a standalone mode for Clang on Linux and requires an instrumented C++ standard library. MSVC sanitizers are not supported.
+
+> [!NOTE]
+> Every sanitizer mode is opt-in: nothing is instrumented unless `SANITIZERS` is set. MemorySanitizer is optional and experimental, and CI does not run it.
 
 - [Sanitizer Configuration for Xrpld](#sanitizer-configuration-for-xrpld)
   - [Building with Sanitizers](#building-with-sanitizers)
@@ -17,6 +19,7 @@ Corresponding suppression files are located in the `sanitizers/suppressions` dir
     - [ThreadSanitizer (TSan)](#threadsanitizer-tsan)
     - [LeakSanitizer (LSan)](#leaksanitizer-lsan)
     - [UndefinedBehaviorSanitizer (UBSan)](#undefinedbehaviorsanitizer-ubsan)
+    - [MemorySanitizer (MSan)](#memorysanitizer-msan)
   - [Suppression Files](#suppression-files)
     - [`asan.supp`](#asansupp)
     - [`lsan.supp`](#lsansupp)
@@ -42,7 +45,7 @@ Follow the same instructions as mentioned in [BUILD.md](../../BUILD.md) but with
    > [!NOTE]
    > Building with sanitizer-instrumented dependencies is slower but produces fewer false positives.
 
-4. Set `ASAN_OPTIONS`, `LSAN_OPTIONS`, `UBSAN_OPTIONS` and `TSAN_OPTIONS` environment variables to configure sanitizer behavior when running executables. [More details below](#running-tests-with-sanitizers).
+4. Configure the runtime for the chosen mode using `ASAN_OPTIONS`, `LSAN_OPTIONS`, `UBSAN_OPTIONS`, `TSAN_OPTIONS`, or `MSAN_OPTIONS`. [More details below](#running-tests-with-sanitizers).
 
 ---
 
@@ -50,9 +53,8 @@ Follow the same instructions as mentioned in [BUILD.md](../../BUILD.md) but with
 
 ```bash
 cd /path/to/rippled
-rm -rf .build
-mkdir .build
-cd .build
+mkdir -p .build/address-undefinedbehavior
+cd .build/address-undefinedbehavior
 ```
 
 #### Install dependencies
@@ -60,10 +62,10 @@ cd .build
 The `SANITIZERS` environment variable is used during `conan install` command.
 
 ```bash
-SANITIZERS=address,undefinedbehavior conan install .. --output-folder . --build missing --settings build_type=Debug --profile:all sanitizers
+SANITIZERS=address,undefinedbehavior conan install ../.. --output-folder . --build missing --settings build_type=Debug --profile:all sanitizers
 ```
 
-Proceed with the rest of the build instructions as mentioned in [BUILD.md](../../BUILD.md).
+Continue with [BUILD.md](../../BUILD.md#build-and-test), using `../..` as the CMake source directory when configuring from `.build/address-undefinedbehavior`.
 
 ## Running Tests with Sanitizers
 
@@ -118,10 +120,10 @@ More details [here](https://github.com/google/sanitizers/wiki/ThreadSanitizerCpp
 > though it does report races.
 
 > [!TIP]
-> The build defines `XRPL_ASAN`, `XRPL_TSAN` or `XRPL_UBSAN` per active
-> sanitizer (`address`, `thread` or `undefinedbehavior`). Test them with
-> `#ifdef` inside a test body to skip a check that only applies under one
-> sanitizer, so every build still compiles the test.
+> The build defines `XRPL_ASAN`, `XRPL_TSAN`, `XRPL_UBSAN` or `XRPL_MSAN` per
+> active sanitizer (`address`, `thread`, `undefinedbehavior` or `memory`). Test
+> them with `#ifdef` inside a test body to skip a check that only applies under
+> one sanitizer, so every build still compiles the test.
 
 ### LeakSanitizer (LSan)
 
@@ -143,6 +145,39 @@ export UBSAN_OPTIONS="include=sanitizers/suppressions/runtime-ubsan-options.txt:
 ```
 
 More details [here](https://clang.llvm.org/docs/undefinedbehaviorSanitizer.html).
+
+### MemorySanitizer (MSan)
+
+MSan support is optional and experimental: it is not part of CI, and most unit-test suites do not pass under it yet (see the known limitation at the end of this section).
+
+MSan detects uses of uninitialized values. Use native Linux Clang with its matching compiler-rt **and an MSan-instrumented C++ standard library and ABI runtime** (typically libc++ and libc++abi). Clang's MSan runtime alone is not enough: the stock Linux Nix Clang shell uses ordinary libstdc++. Configure the host toolchain to find the instrumented headers and libraries at compile, link, and run time. If using libc++, the Conan host setting must also be `compiler.libcxx=libc++`.
+
+Select the matching Clang toolchain. Put the instrumented standard library's paths in a Conan **host** profile so `protoc` and other build-time tools keep their ordinary standard library. For example, a local `msan-libcxx` profile for a shared library installed under `/opt/msan` could contain the following (adjust the paths to the actual install layout):
+
+```ini
+[settings]
+compiler.libcxx=libc++
+[conf]
+tools.build:cxxflags+=["-nostdinc++", "-isystem", "/opt/msan/include/c++/v1"]
+tools.build:exelinkflags+=["-L/opt/msan/lib", "-Wl,-rpath,/opt/msan/lib"]
+tools.build:sharedlinkflags+=["-L/opt/msan/lib", "-Wl,-rpath,/opt/msan/lib"]
+```
+
+From the repository root, configure a separate build with the same Clang on `PATH` for each step:
+
+```bash
+CC=clang CXX=clang++ SANITIZERS=memory conan install . --output-folder .build/msan --build missing \
+    --profile:all ./conan/profiles/sanitizers --profile:host msan-libcxx -s:h build_type=Debug \
+    -o '&:xrpld=True' -o '&:tests=True' -o '&:static=False'
+cmake -S . -B .build/msan -DCMAKE_BUILD_TYPE=Debug \
+    -DCMAKE_TOOLCHAIN_FILE:FILEPATH="$PWD/.build/msan/build/generators/conan_toolchain.cmake"
+cmake --build .build/msan --target xrpld --parallel 2
+MSAN_OPTIONS=halt_on_error=1:exitcode=66 .build/msan/xrpld --unittest=xrpl.protocol.STAmount --unittest-jobs=1
+```
+
+The profile instruments host C and C++ dependencies, tracks the origins of uninitialized values, and leaves build-context tools uninstrumented. Confirm the selected targets and libraries were actually built with `-fsanitize=memory`; a `.MSAN` version suffix does not prove dependency coverage. Assembly, stack switches and uninstrumented libraries can give misleading results. Report those gaps rather than suppressing them. See the [Clang MSan documentation](https://clang.llvm.org/docs/MemorySanitizer.html#handling-external-code).
+
+**Known limitation:** OpenSSL is built with its hand-written assembly, which MSan cannot observe, so values produced by those routines look uninitialized. The first report comes from OpenSSL's random-number generator (`drbg_ctr.c`) and stops most suites, including `xrpl.protocol.STTx`. Until this is resolved, use MSan to investigate individual suites such as the one above.
 
 ## Suppression Files
 
@@ -181,12 +216,15 @@ More details [here](https://clang.llvm.org/docs/undefinedbehaviorSanitizer.html)
 
 ### [`sanitizer-ignorelist.txt`](../../sanitizers/suppressions/sanitizer-ignorelist.txt)
 
-- **Purpose**: Compile-time ignorelist for all sanitizers
+- **Purpose**: Compile-time ignorelist for every sanitizer mode except MemorySanitizer
 - **Usage**: Passed via `-fsanitize-ignorelist=absolute/path/to/sanitizer-ignorelist.txt`
 - **Format**: `<entity>:<glob>` (e.g. `src:*Workers.cpp`)
 - **Note**: An entry above the first section applies to every sanitizer. An
   entry below a section header, such as `[address]`, applies to that sanitizer
   only.
+- **Note**: `memory` builds do not pass the list. An entry above the first
+  section would also apply to MSan, where it hides uninitialized reads in the
+  files it names.
 - **Note**: Not a suppressions file. Clang looks up only the entities `src`,
   `fun`, `global`, `type` and `mainfile`, so a `race:` or `deadlock:` entry
   parses but does nothing. Those belong in `tsan.supp`.
@@ -210,10 +248,10 @@ If you see undefined symbols like `___tsan_atomic_load` when building with ASAN:
 
 **Problem**: Dependencies were built with a different sanitizer than the main project.
 
-**Solution**: Rebuild everything with the same sanitizer:
+**Solution**: Rebuild everything with the same sanitizer. Remove only the build directory of the affected mode, so that the other modes keep their builds:
 
 ```bash
-rm -rf .build
+rm -rf .build/address-undefinedbehavior
 # Then follow the build instructions above
 ```
 
