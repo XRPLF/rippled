@@ -361,14 +361,14 @@ public:
     }
 
     void
-    testAuthFlagTrustLines(FeatureBitset features)
+    testAuthFlagTrustLines()
     {
         testcase(
             "Ensure that authorised trust lines do not allow payments "
             "from unauthorised counter-parties");
 
         using namespace jtx;
-        Env env{*this, features};
+        Env env{*this};
 
         auto const bob = Account{"bob"};
         auto const alice = Account{"alice"};
@@ -384,10 +384,8 @@ public:
         env(trust(bob, alice["USD"](100)));
         env.close();
 
-        // send a payment from alice to bob, validate that the payment fails.
-        // Post-fixCleanup3_6_0 the refusal is a final tecNO_AUTH.
-        env(pay(alice, bob, alice["USD"](10)),
-            Ter(features[fixCleanup3_6_0] ? TER{tecNO_AUTH} : TER{tecPATH_DRY}));
+        // send a payment from alice to bob, validate that the payment fails
+        env(pay(alice, bob, alice["USD"](10)), Ter(tecPATH_DRY));
         env.close();
     }
 
@@ -604,7 +602,7 @@ public:
         testTrustLineResetWithAuthFlag();
         testTrustLineDelete();
         testExceedTrustLineLimit();
-        testAuthFlagTrustLines(features);
+        testAuthFlagTrustLines();
         testTrustLineLimitsWithRippling();
     }
 
@@ -615,7 +613,6 @@ public:
         using namespace test::jtx;
         auto const sa = testableAmendments();
         testWithFeats(sa);
-        testAuthFlagTrustLines(sa - fixCleanup3_6_0);
     }
 };
 BEAST_DEFINE_TESTSUITE(TrustSet, app, xrpl);

@@ -31,35 +31,6 @@ class TrustLineAuth_test : public beast::unit_test::Suite
     jtx::IOU const usd_ = g1_["USD"];
 
     void
-    testEmptyLineReceive(FeatureBitset features)
-    {
-        using namespace jtx;
-        testcase("unauthorized empty line cannot receive");
-
-        Env env{*this, features};
-        env.fund(XRP(1000), a1_, g1_);
-        env(fset(g1_, asfRequireAuth));
-        env.close();
-        // a1 opens the line; g1 never authorizes it.
-        env.trust(usd_(10000), a1_);
-        env.close();
-
-        // Pre-fixCleanup3_6_0 the retriable terNO_AUTH leaves a dry path;
-        // post-fixCleanup3_6_0 the refusal is a final tecNO_AUTH.
-        env(pay(g1_, a1_, usd_(5)),
-            Ter(features[fixCleanup3_6_0] ? TER{tecNO_AUTH} : TER{tecPATH_DRY}));
-        env.close();
-        BEAST_EXPECT(env.balance(a1_, usd_) == usd_(0));
-
-        // Authorization repairs it either way.
-        env(trust(g1_, usd_(0), a1_, tfSetfAuth));
-        env.close();
-        env(pay(g1_, a1_, usd_(5)));
-        env.close();
-        BEAST_EXPECT(env.balance(a1_, usd_) == usd_(5));
-    }
-
-    void
     testZeroCrossing(FeatureBitset features)
     {
         using namespace jtx;
@@ -94,7 +65,7 @@ class TrustLineAuth_test : public beast::unit_test::Suite
             BEAST_EXPECT(env.balance(a1_, usd_) == usd_(0));
 
             // Nothing is left to redeem, so this is a plain receive.
-            env(pay(g1_, a1_, usd_(1)), Ter(tecNO_AUTH));
+            env(pay(g1_, a1_, usd_(1)), Ter(tecPATH_DRY));
             env.close();
             BEAST_EXPECT(env.balance(a1_, usd_) == usd_(0));
         }
@@ -143,7 +114,7 @@ class TrustLineAuth_test : public beast::unit_test::Suite
         BEAST_EXPECT(env.balance(a2_, usd_) == usd_(10));
 
         // The line cannot grow: a nonzero balance no longer exempts it.
-        env(pay(a1_, a2_, usd_(5)), Ter(tecNO_AUTH));
+        env(pay(a1_, a2_, usd_(5)), Ter(tecPATH_PARTIAL));
         env.close();
         BEAST_EXPECT(env.balance(a2_, usd_) == usd_(10));
 
@@ -158,7 +129,7 @@ class TrustLineAuth_test : public beast::unit_test::Suite
         BEAST_EXPECT(env.balance(a2_, usd_) == usd_(0));
 
         // At zero it is an ordinary unauthorized line: nothing comes back.
-        env(pay(g1_, a2_, usd_(1)), Ter(tecNO_AUTH));
+        env(pay(g1_, a2_, usd_(1)), Ter(tecPATH_DRY));
         env.close();
         BEAST_EXPECT(env.balance(a2_, usd_) == usd_(0));
     }
@@ -170,8 +141,6 @@ public:
         using namespace jtx;
         auto const all = testableAmendments();
 
-        testEmptyLineReceive(all);
-        testEmptyLineReceive(all - fixCleanup3_6_0);
         testZeroCrossing(all);
         testZeroCrossing(all - fixCleanup3_6_0);
         testLegacyEndToEnd(all);

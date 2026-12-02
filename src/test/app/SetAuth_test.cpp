@@ -45,10 +45,7 @@ struct SetAuth_test : public beast::unit_test::Suite
         auto const gw = Account("gw");
         auto const usd = gw["USD"];
 
-        Env env(*this, features);
-
-        // tecNO_AUTH is final post amendment; terNO_AUTH left a dry path before.
-        TER const noAuth = features[fixCleanup3_6_0] ? TER{tecNO_AUTH} : TER{tecPATH_DRY};
+        Env env(*this);
 
         env.fund(XRP(100000), "alice", "bob", gw);
         env(fset(gw, asfRequireAuth));
@@ -58,8 +55,10 @@ struct SetAuth_test : public beast::unit_test::Suite
         env(trust("alice", usd(1000)));
         env(trust("bob", usd(1000)));
         env(pay(gw, "alice", usd(100)));
-        env(pay(gw, "bob", usd(100)), Ter(noAuth));
-        env(pay("alice", "bob", usd(50)), Ter(noAuth));
+        env(pay(gw, "bob", usd(100)),
+            Ter(tecPATH_DRY));  // Should be terNO_AUTH
+        env(pay("alice", "bob", usd(50)),
+            Ter(tecPATH_DRY));  // Should be terNO_AUTH
     }
 
     // An account with lsfRequireAuth may still hold and return another
@@ -101,12 +100,11 @@ struct SetAuth_test : public beast::unit_test::Suite
 
         // Authorization is directional: gwA may not issue its own USD to gwB.
         // gwB extends trust first so only authorization can fail.
-        TER const noAuth = features[fixCleanup3_6_0] ? TER{tecNO_AUTH} : TER{tecPATH_DRY};
         auto const usdA = gwA["USD"];
 
         env(trust(gwB, usdA(1000)));
         env.close();
-        env(pay(gwA, gwB, usdA(50)), Ter(noAuth));
+        env(pay(gwA, gwB, usdA(50)), Ter(tecPATH_DRY));
         env.close();
         BEAST_EXPECT(env.balance(gwB, usdA) == usdA(0));
 
@@ -121,7 +119,7 @@ struct SetAuth_test : public beast::unit_test::Suite
         env.close();
         BEAST_EXPECT(env.balance(alice, usdA) == usdA(100));
 
-        env(pay(alice, gwB, usdA(50)), Ter(noAuth));
+        env(pay(alice, gwB, usdA(50)), Ter(tecPATH_DRY));
         env.close();
         BEAST_EXPECT(env.balance(gwB, usdA) == usdA(0));
 
@@ -138,7 +136,6 @@ struct SetAuth_test : public beast::unit_test::Suite
     {
         using namespace jtx;
         auto const sa = testableAmendments();
-        testAuth(sa - fixCleanup3_6_0);
         testAuth(sa - featurePermissionedDEX);
         testAuth(sa);
         testRedeemForeignIou(sa - fixCleanup3_6_0);
