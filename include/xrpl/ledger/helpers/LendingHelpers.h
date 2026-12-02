@@ -395,13 +395,17 @@ constructLoanState(SLE::ConstRef loan);
 
 Number
 computeManagementFee(
+    Rules const& rules,
     Asset const& asset,
     Number const& interest,
     TenthBips32 managementFeeRate,
     std::int32_t scale);
 
+// With fixCleanup3_5_0 enabled in rules, the interest is evaluated rounding
+// down, so the result is never above the exact value.
 Number
 computeFullPaymentInterest(
+    Rules const& rules,
     Number const& theoreticalPrincipalOutstanding,
     Number const& periodicRate,
     NetClock::time_point parentCloseTime,
@@ -669,6 +673,7 @@ computePaymentFactor(
 
 std::pair<Number, Number>
 computeInterestAndFeeParts(
+    Rules const& rules,
     Asset const& asset,
     Number const& interest,
     TenthBips16 managementFeeRate,

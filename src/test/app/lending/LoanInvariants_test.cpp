@@ -694,6 +694,13 @@ private:
                                                                 : Number{1330651855688458000, -15};
                 Number const clawbackAmount =
                     Number{c.brokerParams.coverDeposit} - expectedCoverAfter;
+                // Before fixCleanup3_2_0 the requested amount is just above the
+                // allowed maximum and is clipped to it. With fixCleanup3_5_0 the
+                // clipped amount rounds down, so the cover lands one unit
+                // higher, still below the rounded minimum.
+                Number const expectedCoverAfterClawback =
+                    !withAmendment && features[fixCleanup3_5_0] ? Number{1330651855688459000, -15}
+                                                                : expectedCoverAfter;
 
                 env(coverClawback(c.issuer),
                     kLoanBrokerId(c.broker.brokerID),
@@ -702,7 +709,7 @@ private:
 
                 auto const brokerSle = env.le(keylet::loanBroker(c.broker.brokerID));
                 if (!BEAST_EXPECT(brokerSle) ||
-                    !BEAST_EXPECT(brokerSle->at(sfCoverAvailable) == expectedCoverAfter))
+                    !BEAST_EXPECT(brokerSle->at(sfCoverAvailable) == expectedCoverAfterClawback))
                     return std::nullopt;
 
                 return LoanKeylets{.tiny = tinyLoanKeylet, .big = bigLoanKeylet};

@@ -180,6 +180,7 @@ private:
         // Accrued + prepayment-penalty interest based on current periodic
         // schedule
         auto const fullPaymentInterest = computeFullPaymentInterest(
+            env.current()->rules(),
             xrpl::detail::loanPrincipalFromPeriodicPayment(
                 env.current()->rules(),
                 after.periodicPayment,
@@ -193,10 +194,14 @@ private:
             closeInterestRate);
 
         // Round to asset scale and split interest/fee parts
-        auto const roundedInterest =
-            roundToAsset(asset.raw(), fullPaymentInterest, after.loanScale);
-        Number const roundedFullMgmtFee =
-            computeManagementFee(asset.raw(), roundedInterest, managementFeeRate, after.loanScale);
+        auto const roundedInterest = roundToAsset(
+            asset.raw(), fullPaymentInterest, after.loanScale, Number::RoundingMode::Downward);
+        Number const roundedFullMgmtFee = computeManagementFee(
+            env.current()->rules(),
+            asset.raw(),
+            roundedInterest,
+            managementFeeRate,
+            after.loanScale);
         Number const roundedFullInterest = roundedInterest - roundedFullMgmtFee;
 
         // Show both signed and unsigned deltas to highlight the underflow.
@@ -216,6 +221,7 @@ private:
         // window by clamping prevPaymentDate to 'now' for the full-pay path.
         auto const prevClamped = std::min(after.previousPaymentDate, nowSecs);
         auto const fullPaymentInterestClamped = computeFullPaymentInterest(
+            env.current()->rules(),
             xrpl::detail::loanPrincipalFromPeriodicPayment(
                 env.current()->rules(),
                 after.periodicPayment,
@@ -227,10 +233,17 @@ private:
             prevClamped,
             startSecs,
             closeInterestRate);
-        auto const roundedInterestClamped =
-            roundToAsset(asset.raw(), fullPaymentInterestClamped, after.loanScale);
+        auto const roundedInterestClamped = roundToAsset(
+            asset.raw(),
+            fullPaymentInterestClamped,
+            after.loanScale,
+            Number::RoundingMode::Downward);
         Number const roundedFullMgmtFeeClamped = computeManagementFee(
-            asset.raw(), roundedInterestClamped, managementFeeRate, after.loanScale);
+            env.current()->rules(),
+            asset.raw(),
+            roundedInterestClamped,
+            managementFeeRate,
+            after.loanScale);
         Number const roundedFullInterestClamped =
             roundedInterestClamped - roundedFullMgmtFeeClamped;
         STAmount const fullDueClamped{

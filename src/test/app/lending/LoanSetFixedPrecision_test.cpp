@@ -783,6 +783,67 @@ class LoanSetFixedPrecision_test : public LoanFixedPrecisionBase
         BEAST_EXPECT(env.le(fixture.vaultKeylet));
     }
 
+    // LoanSet's ManagementFeeOutstanding is the broker's share of the interest,
+    // rounded down. The exact share here needs 19 digits before the rounding.
+    //
+    // A closed-ended IOU vault at Scale 6 takes a deposit of 620,000,000. Its
+    // broker has a ManagementFeeRate of 9.999%. The loan lends 615,000,000.00667
+    // at an InterestRate of 100% in one payment due fifteen years later.
+    void
+    testManagementFeeRoundsDown()
+    {
+        using namespace test::jtx;
+
+        constexpr std::uint8_t scale = 6;
+        constexpr std::uint16_t managementFeeRate = 9'999;
+        constexpr std::uint32_t fifteenYears = 15 * 365 * 24 * 60 * 60;
+
+        // 9.999% of the interest 9,225,000,000.10005 is 922,407,750.0100039995,
+        // rounded down at the loan scale to ...003. Without fixCleanup3_5_0 the
+        // 19-digit product was first rounded up, and the fee was ...004.
+        testcase("LoanSet management fee is rounded down");
+
+        Env env{*this, features()};
+        Number const expectedFee{922'407'750'010'003LL, -6};
+        auto const accounts = setupIou(
+            env,
+            {
+                .depositorTrust = Number{1'000'000'000'000LL},
+                .depositorFunds = Number{620'000'000},
+            });
+        auto const fixture = setupLendingVault(
+            env,
+            accounts.owner,
+            accounts.depositor,
+            accounts.asset,
+            Number{620'000'000},
+            std::chrono::seconds{900'000'000},
+            scale,
+            TenthBips32(0),
+            TenthBips32(0),
+            TenthBips16(managementFeeRate));
+
+        Keylet const loanKeylet = openLoan(
+            env,
+            fixture,
+            Number{61'500'000'000'667LL, -5},
+            1,
+            TenthBips32(100'000),
+            0,
+            fifteenYears,
+            60);
+        auto const loanSle = env.le(loanKeylet);
+        if (!BEAST_EXPECT(loanSle))
+            return;
+
+        Number const interest = Number{loanSle->at(sfTotalValueOutstanding)} -
+            Number{loanSle->at(sfPrincipalOutstanding)};
+        BEAST_EXPECT(interest == Number(922'500'000'010'005LL, -5));
+        Number const fee = loanSle->at(sfManagementFeeOutstanding);
+        BEAST_EXPECTS(
+            fee == expectedFee, "expected " + to_string(expectedFee) + ", got " + to_string(fee));
+    }
+
 public:
     void
     run() override
@@ -797,6 +858,7 @@ public:
         testLoanSetTransferLegShapes();
         testAssetsMaximumBelowDerivedTotalRefused();
         testVaultDeleteRefusedWhileDebtOutstanding();
+        testManagementFeeRoundsDown();
     }
 };
 

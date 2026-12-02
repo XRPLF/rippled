@@ -191,6 +191,11 @@ determineClawAmount(
     // circumstances. The amount may be an IOU indicating the pseudo-account's
     // asset, which is correct, but not what is needed here.
     STAmount requested = [&] {
+        // Converting maxClawAmount to an IOU amount rounds it to nearest, which can round it up
+        // and leave CoverAvailable below the minimum. Post-fixCleanup3_5_0, round it down.
+        std::optional<NumberRoundModeGuard> guard;
+        if (rules.enabled(fixCleanup3_5_0))
+            guard.emplace(Number::RoundingMode::Downward);
         if (!amount || *amount == beast::kZero)
             return STAmount{vaultAsset, maxClawAmount};
         Number const magnitude{*amount};

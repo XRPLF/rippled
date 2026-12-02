@@ -27,6 +27,7 @@
 #include <chrono>
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 namespace xrpl::test {
 
@@ -386,6 +387,53 @@ class LoanPayRounding_test : public beast::unit_test::Suite
         }
     }
 
+    // A full payment's total is the principal, the full payment interest and its management fee,
+    // and the close payment fee. Each part is on the loan scale, but their sum needs 17 digits.
+    void
+    testFullPaymentFeesNeedSeventeenDigits()
+    {
+        using namespace jtx;
+        PrettyAsset const usd = issuer_["USD"];
+        struct Case
+        {
+            char const* name;
+            FeatureBitset features;
+            VaultVersion version;
+        };
+        std::vector<Case> const cases{
+            {
+                .name = "CashBasis",
+                .features = testableAmendments() - featureLendingProtocolV1_2 - fixCleanup3_5_0,
+                .version = VaultVersion::CashBasis,
+            },
+            // No FixedPrecision case: LoanSet refuses this close fee in a FixedPrecision vault.
+        };
+        for (auto const& c : cases)
+        {
+            testcase << "Full payment fees need 17 digits: " << c.name;
+            Env env{*this, c.features};
+            LoanArgs const args{
+                .borrowerBalance = Number{500'000'000'000LL},
+                .deposit = Number{1'000},
+                .principal = Number{1'000},
+                .serviceFee = Number{0},
+                .paymentTotal = 3,
+                .scale = std::nullopt,
+                .interestRate = TenthBips32{10'000},
+                .managementFeeRate = TenthBips16{10'000},
+                .closePaymentFee = Number{100'000'000'000LL},
+            };
+            auto const keys = createLoan(env, args);
+            BEAST_EXPECT(getVaultVersion(env.le(keys.vault)) == c.version);
+            // Ten minutes of interest is about 0.0019, far below one unit of the 1e11 fee.
+            env.close(std::chrono::seconds{600});
+            env(loan::pay(borrower_, keys.loan.key, usd(Number{100'000'002'000LL}).value()),
+                Txflags(tfLoanFullPayment));
+            env.close();
+            BEAST_EXPECT(env.le(keys.loan)->at(sfPaymentRemaining) == 0);
+        }
+    }
+
 public:
     void
     run() override
@@ -396,6 +444,7 @@ public:
         testServiceAndManagementFeeNeedSeventeenDigits();
         testOverpaymentLateAndFullFeesNeedSeventeenDigits();
         testServiceFeeBeyondNumberDigits();
+        testFullPaymentFeesNeedSeventeenDigits();
     }
 };
 

@@ -780,6 +780,7 @@ protected:
         BEAST_EXPECT(
             state.managementFeeOutstanding ==
             computeManagementFee(
+                env.current()->rules(),
                 broker.asset,
                 state.totalValue - state.principalOutstanding,
                 broker.params.managementFeeRate,

@@ -908,6 +908,99 @@ private:
         env.close();
     }
 
+    // An overpayment re-amortizes the loan from a theoretical state that is not on the loan scale
+    // grid. tryOverpayment read its interest through LoanState::interestOutstanding, whose
+    // assertion that the parts add up does not hold off the grid, so Debug builds aborted.
+    // Without fixCleanup3_2_0 a 4% overpayment hit it; with it, a 60% one did.
+    void
+    testBugOverpayTheoreticalInterest(FeatureBitset features, int overpaymentPercent)
+    {
+        testcase << "bug: tryOverpayment asserts 'other values add up correctly', "
+                 << overpaymentPercent << "% overpayment, fixCleanup3_2_0 "
+                 << (features[fixCleanup3_2_0] ? "on" : "off") << ", fixCleanup3_5_0 "
+                 << (features[fixCleanup3_5_0] ? "on" : "off");
+
+        using namespace jtx;
+        using namespace loan;
+        Env env(*this, features);
+
+        Account const issuer{"issuer"};
+        Account const lender{"vaultOwner"};
+        Account const borrower{"borrower"};
+
+        PrettyAsset const iouAsset = createFundedRippleIouAsset(env, issuer, lender, borrower);
+
+        auto const broker = createVaultAndBroker(
+            env,
+            iouAsset,
+            lender,
+            {
+                .vaultDeposit = 2002,
+                .debtMax = 0,
+                .coverRateMin = TenthBips32{0},
+                .coverDeposit = 0,
+                .managementFeeRate = TenthBips16{10'000},
+                .coverRateLiquidation = TenthBips32{0},
+                .vaultScale = 6,
+            });
+
+        auto const sleBroker = env.le(broker.brokerKeylet());
+        if (!BEAST_EXPECT(sleBroker))
+            return;
+        auto const loanKeylet =
+            keylet::loan(broker.brokerID, SeqProxy::rawSequence(sleBroker->at(sfLoanSequence)));
+
+        env(set(borrower, broker.brokerID, Number{1001}, tfLoanOverpayment),
+            Sig(sfCounterpartySignature, lender),
+            kLoanServiceFee(Number{1}),
+            kInterestRate(TenthBips32{45'500}),
+            kPaymentTotal(36),
+            kPaymentInterval(31'536'000),
+            kGracePeriod(60),
+            Fee(env.current()->fees().base * 2),
+            Ter(tesSUCCESS));
+        env.close();
+
+        auto const instalment = [&](Number const& extra) {
+            auto const loan = env.le(loanKeylet);
+            if (!BEAST_EXPECT(loan))
+                return STAmount{};
+            Number const periodic = roundPeriodicPayment(
+                iouAsset.raw(), loan->at(sfPeriodicPayment), loan->at(sfLoanScale));
+            return STAmount{iouAsset.raw(), periodic + loan->at(sfLoanServiceFee) + extra};
+        };
+
+        for (int i = 0; i < 2; ++i)
+        {
+            env(pay(borrower, loanKeylet.key, instalment(Number{})), Ter(tesSUCCESS));
+            env.close();
+        }
+
+        auto const loan = env.le(loanKeylet);
+        if (!BEAST_EXPECT(loan))
+            return;
+        Number const principalBefore = loan->at(sfPrincipalOutstanding);
+        Number const periodicBefore = loan->at(sfPeriodicPayment);
+        Number const overpayment = roundToAsset(
+            iouAsset.raw(),
+            principalBefore * overpaymentPercent / 100,
+            loan->at(sfLoanScale),
+            Number::RoundingMode::Downward);
+
+        env(pay(borrower, loanKeylet.key, instalment(overpayment)),
+            Txflags(tfLoanOverpayment),
+            Ter(tesSUCCESS));
+        env.close();
+
+        auto const after = env.le(loanKeylet);
+        if (!BEAST_EXPECT(after))
+            return;
+        BEAST_EXPECT(after->at(sfPrincipalOutstanding) < principalBefore);
+        // sfPeriodicPayment is only rewritten when the overpayment is applied,
+        // so this fails if a guard rejected it.
+        BEAST_EXPECT(after->at(sfPeriodicPayment) < periodicBefore);
+    }
+
     // Pre-fixCleanup3_4_0 bug: VaultWithdraw for a fixed *share* amount that
     // rounds to zero assets trips tecINVARIANT_FAILED instead of failing
     // cleanly or succeeding, depending on why it's zero. The fixed-shares
@@ -1294,11 +1387,14 @@ private:
         std::optional<std::uint8_t> vaultScale = std::nullopt;
         TenthBips16 managementFeeRate{0};
         std::optional<TenthBips32> lateInterestRate = std::nullopt;
+        std::optional<TenthBips32> closeInterest = std::nullopt;
         std::uint32_t mptAssetScale = 10'000;
         // Default to twice the principal in the vault and ten times the
         // principal for the borrower.
         std::optional<Number> vaultDeposit = std::nullopt;
         std::optional<Number> borrowerFunds = std::nullopt;
+        // Defaults to the interval times the payments plus two.
+        std::optional<std::uint32_t> redemptionOffset = std::nullopt;
     };
 
     struct LoanContext
@@ -1338,7 +1434,8 @@ private:
         brokerParams.coverRateLiquidation = TenthBips32{0};
         brokerParams.managementFeeRate = row.managementFeeRate;
         brokerParams.vaultScale = row.vaultScale;
-        brokerParams.redemptionOffset = row.paymentInterval * (row.paymentTotal + 2);
+        brokerParams.redemptionOffset =
+            row.redemptionOffset.value_or(row.paymentInterval * (row.paymentTotal + 2));
 
         LoanParameters const loanParams{
             .account = lender,
@@ -1347,6 +1444,7 @@ private:
             .serviceFee = 1,
             .interest = row.interestRate,
             .lateInterest = row.lateInterestRate,
+            .closeInterest = row.closeInterest,
             .payTotal = row.paymentTotal,
             .payInterval = row.paymentInterval,
             .gracePd = 60,
@@ -2620,6 +2718,216 @@ private:
         }
     }
 
+    // A loan whose management fee needs a 19-digit product, so that rounding
+    // the product to nearest rounds it up before the fee is rounded down. The
+    // rate is 100% a year, the vault scale is 6 and the broker fee is 9.999%.
+    struct FeeRow
+    {
+        char const* name;
+        Number principal;
+        std::uint32_t paymentTotal;
+        // The management fee stored by LoanSet without and with fixCleanup3_5_0.
+        Number feeBefore;
+        Number feeAfter;
+    };
+
+    static std::vector<FeeRow>
+    managementFeeRows()
+    {
+        return {
+            {
+                .name = "one payment",
+                .principal = Number{61'500'000'000'667LL, -5},
+                .paymentTotal = 1,
+                .feeBefore = Number{922'407'750'010'004LL, -6},
+                .feeAfter = Number{922'407'750'010'003LL, -6},
+            },
+            {
+                .name = "three payments",
+                .principal = Number{61'500'000'012'124LL, -5},
+                .paymentTotal = 3,
+                .feeBefore = Number{865'204'168'775'216LL, -6},
+                .feeAfter = Number{865'204'168'775'215LL, -6},
+            },
+            {
+                // The fee stored at creation is the same with and without the
+                // fix; the loan is paid off either way.
+                .name = "two payments",
+                .principal = Number{61'500'000'043'294LL, -5},
+                .paymentTotal = 2,
+                .feeBefore = Number{873'859'974'299'379LL, -6},
+                .feeAfter = Number{873'859'974'299'379LL, -6},
+            },
+        };
+    }
+
+    static LoanRow
+    managementFeeLoanRow(FeeRow const& row)
+    {
+        return {
+            .name = row.name,
+            .principal = row.principal,
+            .interestRate = TenthBips32{100'000},
+            .paymentTotal = row.paymentTotal,
+            .paymentInterval = 15 * 365 * 24 * 60 * 60 / row.paymentTotal,
+            .vaultScale = 6,
+            .managementFeeRate = TenthBips16{9'999},
+            .vaultDeposit = Number{620'000'000},
+            .borrowerFunds = Number{12'000'000'000LL},
+            .redemptionOffset = 900'000'000,
+        };
+    }
+
+    // LoanSet rounds the management fee down exactly with fixCleanup3_5_0.
+    // Without it the fee can be one unit high.
+    void
+    testManagementFeeRoundsDown()
+    {
+        for (auto const& version : versionCases())
+        {
+            for (bool const fix : {false, true})
+            {
+                if (!fix && version.features[fixCleanup3_5_0])
+                    continue;
+                for (auto const& row : managementFeeRows())
+                {
+                    testcase << "Management fee of " << row.name << ": " << version.name
+                             << (fix ? " with" : " without") << " fixCleanup3_5_0";
+                    withLoan(
+                        version.features,
+                        fix,
+                        managementFeeLoanRow(row),
+                        0,
+                        [&](jtx::Env& env, LoanContext const& c) {
+                            auto const loan = env.le(c.loanKeylet);
+                            if (!BEAST_EXPECT(loan))
+                                return;
+                            Number const expected = fix ? row.feeAfter : row.feeBefore;
+                            Number const fee = loan->at(sfManagementFeeOutstanding);
+                            BEAST_EXPECTS(
+                                fee == expected,
+                                "expected " + to_string(expected) + ", got " + to_string(fee));
+                        });
+                }
+            }
+        }
+    }
+
+    // A loan created without fixCleanup3_5_0 can store a management fee one
+    // unit above the exact one. After the amendment the fee recomputed on an
+    // overpayment is rounded down exactly. The loan must still pay off to zero,
+    // with and without an overpayment.
+    void
+    testUpgradeManagementFee()
+    {
+        for (auto const& version : versionCases())
+        {
+            if (version.features[fixCleanup3_5_0])
+                continue;
+            for (auto const& row : managementFeeRows())
+            {
+                for (bool const overpay : {false, true})
+                {
+                    if (overpay && row.paymentTotal == 1)
+                        continue;
+                    testcase << "Management fee of loan created before fixCleanup3_5_0: "
+                             << row.name << ", " << version.name
+                             << (overpay ? ", with an overpayment" : "");
+                    withLoan(
+                        version.features,
+                        false,
+                        managementFeeLoanRow(row),
+                        tfLoanOverpayment,
+                        [&](jtx::Env& env, LoanContext const& c) {
+                            auto const loan = env.le(c.loanKeylet);
+                            if (!BEAST_EXPECT(loan))
+                                return;
+                            BEAST_EXPECT(loan->at(sfManagementFeeOutstanding) == row.feeBefore);
+
+                            env.enableFeature(fixCleanup3_5_0);
+                            env.close();
+
+                            for (std::uint32_t n = 0; n < row.paymentTotal; ++n)
+                            {
+                                auto const remaining = env.le(c.loanKeylet)->at(sfPaymentRemaining);
+                                if (remaining == 0)
+                                    break;
+                                TER const ter = (overpay && n == 0)
+                                    ? payInstalment(env, c, Number{10'000'000}, tfLoanOverpayment)
+                                    : payInstalment(env, c);
+                                BEAST_EXPECT(ter == tesSUCCESS);
+                            }
+                            expectPaidOff(env, c.loanKeylet);
+                        });
+                }
+            }
+        }
+    }
+
+    // Full payment interest ten seconds after loan creation (principal 1000000000249161,
+    // scale 0, 12 payments left; the recomputed theoretical principal matches it to 19
+    // digits). The exact value lies just below 10000038054242, within one 19-digit step:
+    // ToNearest gives 10000038054242, rounding down gives 10000038054241. The margin is
+    // small; if amortization changes break it, search for a new principal.
+    Number
+    fullPaymentInterestCharged(FeatureBitset features, bool enableFix)
+    {
+        using namespace jtx;
+
+        LoanRow const row{
+            .name = "full payment interest",
+            .principal = Number{1'000'000'000'249'161LL, 0},
+            .interestRate = TenthBips32{12'000},
+            .paymentTotal = 12,
+            .vaultScale = 0,
+            .closeInterest = TenthBips32{1'000},
+        };
+        Number charged;
+        withLoan(features, enableFix, row, 0, [&](Env& env, LoanContext const& c) {
+            auto const loan = env.le(c.loanKeylet);
+            if (!BEAST_EXPECT(loan))
+                return;
+            BEAST_EXPECT(
+                env.current()->parentCloseTime().time_since_epoch().count() -
+                    loan->at(sfStartDate) ==
+                10);
+
+            auto const before = env.balance(c.borrower, c.broker.asset);
+            env(loan::pay(
+                    c.borrower,
+                    c.loanKeylet.key,
+                    c.broker.asset(Number{5'000'000'000'000'000LL, 0}),
+                    tfLoanFullPayment),
+                Ter(tesSUCCESS));
+            env.close();
+            auto const after = env.balance(c.borrower, c.broker.asset);
+            charged = Number{before - after} - loan->at(sfPrincipalOutstanding) -
+                loan->at(sfClosePaymentFee);
+            expectPaidOff(env, c.loanKeylet);
+        });
+        return charged;
+    }
+
+    // The full payment interest is rounded down at every step with
+    // fixCleanup3_5_0. Without it the borrower pays one unit more on this
+    // loan. The management fee rate is zero, so the charge is the interest.
+    void
+    testFullPaymentInterest()
+    {
+        Number const roundedDown{10'000'038'054'241LL, 0};
+        for (auto const& version : versionCases())
+        {
+            testcase << "Full payment interest rounds down: " << version.name;
+            bool const fixed = version.features[fixCleanup3_5_0];
+            Number const withFix = fullPaymentInterestCharged(version.features, true);
+            BEAST_EXPECT(withFix == roundedDown);
+            if (fixed)
+                continue;
+            Number const withoutFix = fullPaymentInterestCharged(version.features, false);
+            BEAST_EXPECT(withoutFix == roundedDown + 1);
+        }
+    }
+
     void
     runAmendmentIndependent()
     {
@@ -2633,6 +2941,11 @@ private:
         testBugVaultWithdrawDustVsAssetsTotal(all_ - fixCleanup3_4_0);
         testBugVaultWithdrawDustVsAssetsTotal(all_);
         testBugInterestDueDeltaCrash();
+        testBugOverpayTheoreticalInterest(all_ - fixCleanup3_2_0, 4);
+        testBugOverpayTheoreticalInterest(all_, 60);
+        // Without fixCleanup3_5_0 the off-grid interest also sets the new value.
+        testBugOverpayTheoreticalInterest(all_ - fixCleanup3_2_0 - fixCleanup3_5_0, 4);
+        testBugOverpayTheoreticalInterest(all_ - fixCleanup3_5_0, 60);
         // all_ excludes V1.1; amendmentCombinations never pairs it with the
         // sticking schedule. Run that combination explicitly.
         testIntegerScalePrincipalSticks(all_ | featureLendingProtocolV1_1);
@@ -2647,6 +2960,9 @@ private:
         testFactorUpgrade();
         testFactorUpgradeUnderchargedOverpayment();
         testSmallOverpaymentFeeRounding();
+        testManagementFeeRoundsDown();
+        testUpgradeManagementFee();
+        testFullPaymentInterest();
     }
 
     // Tests run under each entry in amendmentCombinations().

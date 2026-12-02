@@ -261,6 +261,7 @@ private:
             static_cast<std::uint32_t>(state.startDate.time_since_epoch().count());
 
         Number const fullPaymentInterest = computeFullPaymentInterest(
+            env.current()->rules(),
             rawLoanState.principalOutstanding,
             periodicRate,
             parentCloseTime,
@@ -269,10 +270,14 @@ private:
             startDateSeconds,
             closeInterestRateValue);
 
-        Number const roundedFullInterestAmount =
-            roundToAsset(broker.asset, fullPaymentInterest, state.loanScale);
+        Number const roundedFullInterestAmount = roundToAsset(
+            broker.asset, fullPaymentInterest, state.loanScale, Number::RoundingMode::Downward);
         Number const roundedFullManagementFee = computeManagementFee(
-            broker.asset, roundedFullInterestAmount, managementFeeRate, state.loanScale);
+            env.current()->rules(),
+            broker.asset,
+            roundedFullInterestAmount,
+            managementFeeRate,
+            state.loanScale);
         Number const roundedFullInterest = roundedFullInterestAmount - roundedFullManagementFee;
 
         Number const trackedValueDelta =
@@ -294,7 +299,11 @@ private:
         Number const lateInterestRounded =
             roundToAsset(broker.asset, lateInterestRaw, state.loanScale);
         Number const lateManagementFeeRounded = computeManagementFee(
-            broker.asset, lateInterestRounded, managementFeeRate, state.loanScale);
+            env.current()->rules(),
+            broker.asset,
+            lateInterestRounded,
+            managementFeeRate,
+            state.loanScale);
         Number const penaltyDue =
             lateInterestRounded + lateManagementFeeRounded + latePaymentFeeRounded;
         BEAST_EXPECT(penaltyDue > Number{});

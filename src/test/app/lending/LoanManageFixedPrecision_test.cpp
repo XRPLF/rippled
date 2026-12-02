@@ -38,6 +38,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace xrpl {
 
@@ -1911,6 +1912,128 @@ public:
         testSoleHolderClawbackClampsToWholeShares();
         testSoleHolderFullClawbackClampsWithLiquidAndIlliquidSplit();
         testDefaultCoverUnderOneUnitOnAllNinesAvailable();
+        testCoverClawbackKeepsMinimumCover();
+    }
+
+    // A clawback of all cover above the minimum built the clawed amount
+    // rounding to nearest, so it could round up and leave CoverAvailable below
+    // the minimum. With fixCleanup3_5_0 it rounds down. CashBasis has the same
+    // bug without FixedPrecision's cover grid. Legacy vaults take the CashBasis
+    // path but cannot be closed-ended, which this broker setup needs.
+    void
+    testCoverClawbackKeepsMinimumCover()
+    {
+        using namespace test::jtx;
+
+        struct VersionCase
+        {
+            char const* name;
+            FeatureBitset features;
+            VaultVersion version;
+        };
+        // No FixedPrecision case: LoanSet refuses loan B's fee there, as it needs 17 digits, so
+        // the cover can not reach 10^16 base units.
+        std::vector<VersionCase> const versions{
+            {
+                .name = "CashBasis",
+                .features = features() - featureLendingProtocolV1_2,
+                .version = VaultVersion::CashBasis,
+            },
+        };
+        for (auto const& v : versions)
+        {
+            for (bool const fix : {true, false})
+            {
+                testcase << "Cover clawback keeps the minimum cover: " << v.name
+                         << (fix ? "" : " without fixCleanup3_5_0");
+
+                // A CashBasis vault is created before the fix and meets it
+                // afterwards, as an existing vault does on the network: with the
+                // fix enabled at creation it may be FixedPrecision.
+                bool const fixAfterCreate = fix && v.version != VaultVersion::FixedPrecision;
+                Env env(*this, fix && !fixAfterCreate ? v.features : v.features - fixCleanup3_5_0);
+                auto const [issuer, owner, depositor, asset] = setupIou(
+                    env,
+                    {
+                        .clawback = true,
+                        .depositorTrust = Number{3'000'000},
+                        .ownerTrust = Number{20'000},
+                        .ownerFunds = Number{10'001},
+                    });
+
+                // A vault at Scale 10 with 800,000, and a broker with a minimum cover
+                // rate of 10% and 10,001 of cover.
+                auto const fixture = setupLendingVault(
+                    env,
+                    owner,
+                    depositor,
+                    asset,
+                    Number{800'000},
+                    std::chrono::seconds{1'000'000},
+                    10,
+                    percentageToTenthBips(10),
+                    percentageToTenthBips(100));
+                Keylet const& broker = fixture.brokerKeylet;
+                if (getVaultVersion(env.le(fixture.vaultKeylet)) != v.version)
+                {
+                    // Without the fix a FixedPrecision vault cannot be created once
+                    // FixedPrecision requires fixCleanup3_5_0.
+                    BEAST_EXPECT(!fix && v.version == VaultVersion::FixedPrecision);
+                    continue;
+                }
+                env(loan_broker::coverDeposit(owner, broker.key, asset(10'001).value()));
+                env.close();
+
+                // Loan A: 90,000 due in 60 s. Loan B: 10,000 in 2 daily installments
+                // with a service fee of 2,000,000.
+                Keylet const loanA =
+                    openLoan(env, fixture, Number{90'000}, 1, TenthBips32{0}, 0, 60);
+                Keylet const loanB = keylet::loan(broker.key, SeqProxy::rawSequence(2));
+                env(loan::set(depositor, broker.key, Number{10'000}),
+                    loan::kLoanServiceFee(Number{2'000'000}),
+                    loan::kPaymentTotal(2),
+                    loan::kPaymentInterval(24 * 60 * 60),
+                    Sig(sfCounterpartySignature, owner),
+                    Fee(env.current()->fees().base * 2));
+                env.close();
+                // LoanSet refuses B's fee under the fix, so B is created before it.
+                if (fixAfterCreate)
+                {
+                    env.enableFeature(fixCleanup3_5_0);
+                    env.close();
+                }
+
+                // Defaulting A takes 10,000 from the cover, leaving 1.
+                defaultAfterGrace(env, owner, loanA);
+                BEAST_EXPECT(env.le(broker)->at(sfCoverAvailable) == Number{1});
+
+                // B's first instalment. The cover is below its minimum, so the fee
+                // goes to the cover, which passes 10^16 base units.
+                env(loan::pay(depositor, loanB.key, asset(2'005'000).value()));
+                env.close();
+                BEAST_EXPECT(env.le(broker)->at(sfCoverAvailable) == Number{2'000'001});
+
+                // Loan C makes the minimum cover 500.1000000001.
+                openLoan(env, fixture, Number{10'000'000'001LL, -10}, 1, TenthBips32{0}, 0, 60);
+                Number const minimum = minimumBrokerCover(
+                    env.le(broker)->at(sfDebtTotal),
+                    percentageToTenthBips(10),
+                    env.le(fixture.vaultKeylet));
+                BEAST_EXPECT(minimum == (Number{5'001'000'000'001LL, -10}));
+
+                // The issuer claws back all cover above the minimum.
+                env(loan_broker::coverClawback(issuer), loan_broker::kLoanBrokerId(broker.key));
+                env.close();
+                // The clawed amount 1,999,500.8999999999 has 17 digits. The fix
+                // rounds it down to 1,999,500.899999999; without it, it rounds up
+                // to 1,999,500.9.
+                Number const coverAvailable = env.le(broker)->at(sfCoverAvailable);
+                Number const expected = fix ? Number{500'100'000'001LL, -9} : Number{5'001, -1};
+                BEAST_EXPECTS(
+                    coverAvailable == expected, "CoverAvailable is " + to_string(coverAvailable));
+                BEAST_EXPECT((coverAvailable >= minimum) == fix);
+            }
+        }
     }
 };
 

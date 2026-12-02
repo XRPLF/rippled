@@ -942,6 +942,8 @@ class LendingHelpers_test : public beast::unit_test::Suite
             Number expectedFeePart;
         };
 
+        Env const env{*this};
+        auto const& rules = env.current()->rules();
         Account const issuer{"issuer"};
         PrettyAsset const iou = issuer["IOU"];
         std::int32_t const loanScale = 1;
@@ -974,8 +976,8 @@ class LendingHelpers_test : public beast::unit_test::Suite
         {
             testcase("computeInterestAndFeeParts: " + tc.name);
 
-            auto const [computedInterestPart, computedFeePart] =
-                computeInterestAndFeeParts(iou, tc.interest, tc.managementFeeRate, loanScale);
+            auto const [computedInterestPart, computedFeePart] = computeInterestAndFeeParts(
+                rules, iou, tc.interest, tc.managementFeeRate, loanScale);
             BEAST_EXPECTS(
                 computedInterestPart == tc.expectedInterestPart,
                 "Interest part mismatch: expected " + to_string(tc.expectedInterestPart) +
@@ -984,6 +986,111 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 computedFeePart == tc.expectedFeePart,
                 "Fee part mismatch: expected " + to_string(tc.expectedFeePart) + ", got " +
                     to_string(computedFeePart));
+        }
+    }
+
+    void
+    testComputeManagementFee()
+    {
+        using namespace jtx;
+
+        struct TestCase
+        {
+            std::string name;
+            bool fixEnabled;
+            Number value;
+            TenthBips32 rate;
+            std::int32_t scale;
+            Number expected;
+        };
+
+        Account const issuer{"issuer"};
+        PrettyAsset const iou = issuer["IOU"];
+
+        // 9225000000.10005 * 9999 / 100000 = 9224077500.100039995 / 10
+        //   = 922407750.0100039995. The exact product has 19 digits, one more
+        // than Number holds. Without the amendment it is rounded up to ...004
+        // before the fee is rounded down.
+        Number const interest{922'500'000'010'005LL, -5};
+        auto const testCases = std::vector<TestCase>{
+            {
+                .name = "19-digit product, fix on",
+                .fixEnabled = true,
+                .value = interest,
+                .rate = TenthBips32{9'999},
+                .scale = -6,
+                .expected = Number{922'407'750'010'003LL, -6},
+            },
+            {
+                .name = "19-digit product, fix off",
+                .fixEnabled = false,
+                .value = interest,
+                .rate = TenthBips32{9'999},
+                .scale = -6,
+                .expected = Number{922'407'750'010'004LL, -6},
+            },
+            {
+                .name = "zero value, fix on",
+                .fixEnabled = true,
+                .value = Number{0},
+                .rate = TenthBips32{9'999},
+                .scale = -6,
+                .expected = Number{0},
+            },
+            {
+                .name = "zero value, fix off",
+                .fixEnabled = false,
+                .value = Number{0},
+                .rate = TenthBips32{9'999},
+                .scale = -6,
+                .expected = Number{0},
+            },
+            {
+                .name = "scale coarser than value, fix on",
+                .fixEnabled = true,
+                .value = Number{199},
+                .rate = TenthBips32{10'000},
+                .scale = 1,
+                .expected = Number{10},
+            },
+            {
+                .name = "scale coarser than value, fix off",
+                .fixEnabled = false,
+                .value = Number{199},
+                .rate = TenthBips32{10'000},
+                .scale = 1,
+                .expected = Number{10},
+            },
+            {
+                .name = "fee below one unit, fix on",
+                .fixEnabled = true,
+                .value = Number{9},
+                .rate = TenthBips32{10'000},
+                .scale = 0,
+                .expected = Number{0},
+            },
+            {
+                .name = "fee below one unit, fix off",
+                .fixEnabled = false,
+                .value = Number{9},
+                .rate = TenthBips32{10'000},
+                .scale = 0,
+                .expected = Number{0},
+            },
+        };
+
+        for (auto const& tc : testCases)
+        {
+            testcase("computeManagementFee: " + tc.name);
+
+            Env const env{
+                *this,
+                tc.fixEnabled ? testableAmendments() : testableAmendments() - fixCleanup3_5_0};
+            auto const fee =
+                computeManagementFee(env.current()->rules(), iou, tc.value, tc.rate, tc.scale);
+            BEAST_EXPECTS(
+                fee == tc.expected,
+                "expected " + to_string(tc.expected) + ", got " + to_string(fee));
         }
     }
 
@@ -1168,6 +1275,8 @@ class LendingHelpers_test : public beast::unit_test::Suite
             std::uint32_t startDate;
             TenthBips32 closeInterestRate;
             Number expectedFullPaymentInterest;
+            // With fixCleanup3_5_0 every step rounds down.
+            Number expectedFullPaymentInterestFixed;
         };
 
         auto const testCases = std::vector<TestCase>{
@@ -1181,6 +1290,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 .startDate = 1'000,
                 .closeInterestRate = TenthBips32{10'000},
                 .expectedFullPaymentInterest = Number{0},
+                .expectedFullPaymentInterestFixed = Number{0},
             },
             {
                 .name = "Zero close interest rate",
@@ -1192,6 +1302,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 .startDate = 1'000,
                 .closeInterestRate = TenthBips32{0},
                 .expectedFullPaymentInterest = Number{1929012345679012346, -20},  // from calc
+                .expectedFullPaymentInterestFixed = Number{1929012345679012345, -20},
             },
             {
                 .name = "Standard case",
@@ -1203,27 +1314,167 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 .startDate = 1'000,
                 .closeInterestRate = TenthBips32{10'000},
                 .expectedFullPaymentInterest = Number{1000192901234567901, -16},  // from calc
+                .expectedFullPaymentInterestFixed = Number{1000192901234567901, -16},
             },
         };
 
         for (auto const& tc : testCases)
         {
-            testcase("computeFullPaymentInterest: " + tc.name);
+            for (bool const fixEnabled : {false, true})
+            {
+                testcase << "computeFullPaymentInterest: " << tc.name << ", fix "
+                         << (fixEnabled ? "on" : "off");
 
-            auto const computedFullPaymentInterest = computeFullPaymentInterest(
-                tc.rawPrincipalOutstanding,
-                tc.periodicRate,
-                tc.parentCloseTime,
-                tc.paymentInterval,
-                tc.prevPaymentDate,
-                tc.startDate,
-                tc.closeInterestRate);
-            BEAST_EXPECTS(
-                computedFullPaymentInterest == tc.expectedFullPaymentInterest,
-                "Full payment interest mismatch: expected " +
-                    to_string(tc.expectedFullPaymentInterest) + ", got " +
-                    to_string(computedFullPaymentInterest));
+                Env const env{
+                    *this,
+                    fixEnabled ? testableAmendments() : testableAmendments() - fixCleanup3_5_0};
+                auto const expected = fixEnabled ? tc.expectedFullPaymentInterestFixed
+                                                 : tc.expectedFullPaymentInterest;
+                auto const computedFullPaymentInterest = computeFullPaymentInterest(
+                    env.current()->rules(),
+                    tc.rawPrincipalOutstanding,
+                    tc.periodicRate,
+                    tc.parentCloseTime,
+                    tc.paymentInterval,
+                    tc.prevPaymentDate,
+                    tc.startDate,
+                    tc.closeInterestRate);
+                BEAST_EXPECTS(
+                    computedFullPaymentInterest == expected,
+                    "Full payment interest mismatch: expected " + to_string(expected) + ", got " +
+                        to_string(computedFullPaymentInterest));
+            }
         }
+    }
+
+    // The full payment interest is rounded down to the loan scale. Each case
+    // has an exact value just below a whole unit, so that ToNearest at 19
+    // digits lands on the unit and the round down keeps it. The expected
+    // result is floor(exact) with fixCleanup3_5_0 and floor(exact) + 1 without.
+    void
+    testComputeFullPaymentInterestRoundsDown()
+    {
+        using namespace jtx;
+
+        struct TestCase
+        {
+            std::string name;
+            Number principal;
+            Number periodicRate;
+            std::uint32_t now;
+            std::uint32_t lastPaymentDate;
+            std::uint32_t paymentInterval;
+            TenthBips32 closeRate;
+            Number floorOfExact;
+        };
+
+        // Prepayment penalty only (zero periodic rate):
+        //   P = 1428571428571428571, rate = 77 tenth bips
+        //   P * 77 = 109999999999999999967 (21 digits)
+        //   P * 77 / 100000 = 1099999999999999.99967
+        // ToNearest rounds the product to 1.1e20, so the penalty becomes
+        // 1100000000000000. Rounding down gives 1099999999999999.999.
+        //
+        // Accrued interest only (zero close rate):
+        //   P = 1428571428571428571, periodic rate = 1, 77 seconds of 100000
+        //   P * 1 * 77 / 100000 = 1099999999999999.99967, as above.
+        //
+        // Sum of two exact terms (periodic rate = 1, 1 second of 1, close
+        // rate = 1 tenth bip):
+        //   P = 1000000000099996
+        //   accrued = P = 1000000000099996
+        //   penalty = P / 100000 = 10000000000.99996
+        //   sum = 1000010000099996.99996 (21 digits)
+        // ToNearest rounds the sum to 1000010000099997.000, rounding down gives
+        // 1000010000099996.999.
+        auto const testCases = std::vector<TestCase>{
+            {
+                .name = "penalty",
+                .principal = Number{1'428'571'428'571'428'571LL, 0},
+                .periodicRate = Number{},
+                .now = 3'000,
+                .lastPaymentDate = 2'000,
+                .paymentInterval = 30 * 24 * 60 * 60,
+                .closeRate = TenthBips32{77},
+                .floorOfExact = Number{1'099'999'999'999'999LL, 0},
+            },
+            {
+                .name = "accrued interest",
+                .principal = Number{1'428'571'428'571'428'571LL, 0},
+                .periodicRate = Number{1},
+                .now = 1'077,
+                .lastPaymentDate = 1'000,
+                .paymentInterval = 100'000,
+                .closeRate = TenthBips32{0},
+                .floorOfExact = Number{1'099'999'999'999'999LL, 0},
+            },
+            {
+                .name = "sum of accrued interest and penalty",
+                .principal = Number{1'000'000'000'099'996LL, 0},
+                .periodicRate = Number{1},
+                .now = 1'001,
+                .lastPaymentDate = 1'000,
+                .paymentInterval = 1,
+                .closeRate = TenthBips32{1},
+                .floorOfExact = Number{1'000'010'000'099'996LL, 0},
+            },
+        };
+
+        Account const issuer{"issuer"};
+        PrettyAsset const iou = issuer["IOU"];
+
+        for (auto const& tc : testCases)
+        {
+            for (bool const fixEnabled : {false, true})
+            {
+                testcase << "computeFullPaymentInterest rounds down: " << tc.name << ", fix "
+                         << (fixEnabled ? "on" : "off");
+
+                Env const env{
+                    *this,
+                    fixEnabled ? testableAmendments() : testableAmendments() - fixCleanup3_5_0};
+                auto const interest = computeFullPaymentInterest(
+                    env.current()->rules(),
+                    tc.principal,
+                    tc.periodicRate,
+                    NetClock::time_point{NetClock::duration{tc.now}},
+                    tc.paymentInterval,
+                    tc.lastPaymentDate,
+                    0,
+                    tc.closeRate);
+                auto const rounded =
+                    roundToAsset(iou.raw(), interest, 0, Number::RoundingMode::Downward);
+                auto const expected = fixEnabled ? tc.floorOfExact : tc.floorOfExact + 1;
+                BEAST_EXPECTS(
+                    rounded == expected,
+                    "expected " + to_string(expected) + ", got " + to_string(rounded));
+            }
+        }
+    }
+
+    // tenthBipsOfValue multiplies by the rate and divides by 100000. Under
+    // Downward each step rounds down, so the result is the exact value cut at
+    // 19 digits. The staged division by 100000 loses nothing, which the cases
+    // with products of 19 digits or fewer check.
+    void
+    testTenthBipsOfValueDownward()
+    {
+        testcase("tenthBipsOfValue: Downward");
+
+        NumberRoundModeGuard const guard{Number::RoundingMode::Downward};
+
+        // 1428571428571428571 * 77 / 100000 = 1099999999999999.99967, cut at
+        // 19 digits.
+        Number const cut =
+            tenthBipsOfValue(Number{1'428'571'428'571'428'571LL, 0}, TenthBips32{77});
+        BEAST_EXPECT(cut == Number(1'099'999'999'999'999'999LL, -3));
+
+        // A product of 19 digits or fewer is exact.
+        Number const small =
+            tenthBipsOfValue(Number{1'234'567'890'123'456'789LL, 0}, TenthBips32{1});
+        BEAST_EXPECT(small == Number(1'234'567'890'123'456'789LL, -5));
+        Number const unit = tenthBipsOfValue(Number{123, 0}, TenthBips32{100'000});
+        BEAST_EXPECT(unit == Number(123, 0));
     }
 
     void
@@ -2586,6 +2837,8 @@ public:
         testTryOverpaymentLoanInterestFeeOverpaymentInterestFee();
 
         testComputeFullPaymentInterest();
+        testComputeFullPaymentInterestRoundsDown();
+        testTenthBipsOfValueDownward();
         testLoanAccruedInterest();
         testLoanLatePaymentInterest();
         testLoanPeriodicPayment();
@@ -2602,6 +2855,7 @@ public:
         testScheduleSweep();
         testComputeOverpaymentComponents();
         testComputeInterestAndFeeParts();
+        testComputeManagementFee();
         testCanApplyToBrokerCover();
 
         testInstantRecognitionLoanOriginationDeltas();
