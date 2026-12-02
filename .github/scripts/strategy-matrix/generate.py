@@ -51,12 +51,21 @@ PACKAGE_TYPES = (PACKAGE_DEB, PACKAGE_RPM)
 # the two have to agree, or the artifact globs miss what was built.
 BASE_NAME = "xrpld"
 
+# The compiler a clang-only sanitizer builds with.
+CLANG = "clang"
+
 # Maps sanitizer names (as used in cmake) to short config-name suffixes.
 _SANITIZER_SUFFIX: dict[str, str] = {
     "address": "asan",
     "undefinedbehavior": "ubsan",
     "thread": "tsan",
+    "memory": "msan",
 }
+
+# The sanitizers that gcc does not implement, so that a config listing one
+# builds with clang alone. conan/profiles/sanitizers rejects any other compiler
+# for them as well.
+CLANG_ONLY_SANITIZERS = ("memory",)
 
 
 def config_name(
@@ -230,6 +239,11 @@ class LinuxConfig:
         ), (
             f"a config with a 'package' map must pass {VALIDATOR_KEYS_ARG}; "
             f"got {self.extra_cmake_args!r}."
+        )
+        clang_only = [s for s in self.sanitizers if s in CLANG_ONLY_SANITIZERS]
+        assert not clang_only or self.compiler == [CLANG], (
+            f"a config with the sanitizers {clang_only} must list only the "
+            f"'{CLANG}' compiler; got {self.compiler}."
         )
         assert (
             self.package is None

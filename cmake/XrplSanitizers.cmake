@@ -98,8 +98,9 @@ if(is_any_clang)
 endif()
 
 # Define the SANITIZERS macro for BuildInfo.cpp, plus one of XRPL_ASAN,
-# XRPL_TSAN and XRPL_UBSAN per active sanitizer, so that code can test for a
-# specific one with #ifdef instead of parsing the dot-joined SANITIZERS string.
+# XRPL_TSAN, XRPL_UBSAN and XRPL_MSAN per active sanitizer, so that code can
+# test for a specific one with #ifdef instead of parsing the dot-joined
+# SANITIZERS string.
 set(sanitizers_list)
 if(SANITIZERS MATCHES "address")
     set(enable_asan ON)
@@ -115,6 +116,10 @@ if(SANITIZERS MATCHES "undefinedbehavior")
     set(enable_ubsan ON)
     list(APPEND sanitizers_list "UBSAN")
     target_compile_definitions(common INTERFACE XRPL_UBSAN)
+endif()
+if(SANITIZERS MATCHES "memory")
+    list(APPEND sanitizers_list "MSAN")
+    target_compile_definitions(common INTERFACE XRPL_MSAN)
 endif()
 
 if(sanitizers_list)

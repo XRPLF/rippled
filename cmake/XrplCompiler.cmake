@@ -166,28 +166,35 @@ else()
         )
     endif()
 
-    # Keep -stdlib=libstdc++ off the compile commands, but preserve it for linking.
+    # Keep -stdlib=libstdc++ or -stdlib=libc++ off the compile commands, but preserve it
+    # for linking.
     #
-    # Conan turns `compiler.libcxx=libstdc++` into `-stdlib=libstdc++` and puts it in
-    # CMAKE_CXX_FLAGS, which CMake passes to BOTH compile and link steps. On a normal Clang
-    # the compile step consumes it while choosing the C++ stdlib include paths. The Nixpkgs
-    # Clang wrapper supplies those paths itself (via -nostdinc++), so at compile time the
-    # flag is unused -> Clang errors under our -Werror. At link time the flag IS consumed
-    # (it selects the C++ runtime), so we move it there instead of dropping it entirely.
+    # Conan turns `compiler.libcxx` into that flag and puts it in CMAKE_CXX_FLAGS, which
+    # CMake passes to BOTH compile and link steps. On a normal Clang the compile step
+    # consumes it while choosing the C++ stdlib include paths. The Nixpkgs Clang wrapper
+    # supplies those paths itself, and a MemorySanitizer build passes -nostdinc++ to use
+    # its own libc++ headers. Either way, at compile time the flag is unused -> Clang
+    # errors under our -Werror. At link time the flag IS consumed (it selects the C++
+    # runtime), so we move it there instead of dropping it entirely.
+    string(
+        REGEX MATCH "-stdlib=(libstdc\\+\\+|libc\\+\\+)"
+        cxx_stdlib_flag
+        "${CMAKE_CXX_FLAGS}"
+    )
     if(
-        is_nix_compiler
-        AND is_linux
+        is_linux
         AND is_any_clang
-        AND CMAKE_CXX_FLAGS MATCHES "stdlib=libstdc"
+        AND cxx_stdlib_flag
+        AND (is_nix_compiler OR CMAKE_CXX_FLAGS MATCHES "-nostdinc\\+\\+")
     )
         string(
-            REPLACE "-stdlib=libstdc++"
+            REPLACE "${cxx_stdlib_flag}"
             ""
             CMAKE_CXX_FLAGS
             "${CMAKE_CXX_FLAGS}"
         )
         string(STRIP "${CMAKE_CXX_FLAGS}" CMAKE_CXX_FLAGS)
-        add_link_options($<$<LINK_LANGUAGE:CXX>:-stdlib=libstdc++>)
+        add_link_options($<$<LINK_LANGUAGE:CXX>:${cxx_stdlib_flag}>)
     endif()
 endif()
 

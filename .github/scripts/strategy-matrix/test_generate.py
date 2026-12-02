@@ -194,6 +194,16 @@ def test_sanitizer_build_packages_as_its_own_variant() -> None:
     ]
 
 
+def test_clang_only_sanitizer_is_checked() -> None:
+    for sanitizer in g.CLANG_ONLY_SANITIZERS:
+        assert rejected(sanitizers=[sanitizer])
+        assert rejected(sanitizers=[sanitizer], compiler=["gcc", g.CLANG])
+        assert not rejected(sanitizers=[sanitizer], compiler=[g.CLANG])
+        # A disabled config is checked too, so it still passes the checks once
+        # its 'disabled' line is deleted.
+        assert rejected(sanitizers=[sanitizer], disabled="a reason")
+
+
 def test_build_pkg_accepts_every_generated_variant() -> None:
     build_pkg = load_build_pkg()
     assert g.BASE_NAME == build_pkg.BASE_NAME
@@ -379,6 +389,27 @@ def test_pull_request_builds_part_of_what_the_merge_events_build() -> None:
     assert set(build_names(g.Event.PULL_REQUEST)) <= set(
         build_names(g.Event.MERGE_GROUP)
     )
+
+
+def sanitizer_config(sanitizer: str, distro: str = "ubuntu") -> g.LinuxConfig:
+    """Find the one config of 'distro' that lists 'sanitizer'."""
+    found = [c for c in LINUX.configs[distro] if sanitizer in c.sanitizers]
+    assert len(found) == 1, (sanitizer, distro, found)
+    return found[0]
+
+
+def test_msan_config_names() -> None:
+    assert g.entry_names("ubuntu", sanitizer_config("memory")) == [
+        "ubuntu-clang-debug-amd64-msan",
+        "ubuntu-clang-release-amd64-msan",
+    ]
+
+
+def test_msan_builds_where_the_clang_asan_package_builds_but_the_tag() -> None:
+    # A tag builds only the packaged configs, and the MSan configs are not
+    # packaged, so they list every event of the clang ASan package but that one.
+    asan = sanitizer_config("address", "debian")
+    assert set(sanitizer_config("memory").events) == set(asan.events) - {g.Event.TAG}
 
 
 def test_merge_events_build_the_same_matrix() -> None:
