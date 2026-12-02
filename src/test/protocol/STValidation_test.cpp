@@ -1,4 +1,6 @@
 
+#include <test/jtx/ReorderFields.h>
+
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/random.h>
@@ -7,17 +9,14 @@
 #include <xrpl/json/to_string.h>  // IWYU pragma: keep
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
-#include <xrpl/protocol/STBase.h>
 #include <xrpl/protocol/STValidation.h>
 #include <xrpl/protocol/Serializer.h>
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <exception>
 #include <memory>
-#include <ranges>
 #include <string>
 #include <vector>
 
@@ -154,33 +153,6 @@ class STValidation_test : public beast::unit_test::Suite
         0xCA, 0x88, 0xA1, 0x2A, 0x20, 0xCF, 0x3C, 0xF9, 0xCE, 0xCF,
     };
 
-    // Re-serialize the fields of a validation in reverse (non-canonical) order.
-    // The signature is unaffected: it is computed over the canonically sorted
-    // fields, so the reordered encoding is still a "valid" validation that only
-    // differs from the canonical one in wire field order.
-    static Blob
-    reorderFields(STValidation const& val)
-    {
-        std::vector<STBase const*> fields;
-        for (std::size_t i = 0; i < val.getCount(); ++i)
-        {
-            STBase const& f = val.peekAtIndex(i);
-            if (f.getSType() != STI_NOTPRESENT && f.getFName().shouldInclude(true))
-                fields.push_back(&f);
-        }
-        std::ranges::sort(fields, [](STBase const* a, STBase const* b) {
-            return a->getFName().fieldCodeMem < b->getFName().fieldCodeMem;
-        });
-
-        Serializer s;
-        for (STBase const* f : std::views::reverse(fields))
-        {
-            f->addFieldID(s);
-            f->add(s);
-        }
-        return s.peekData();
-    }
-
 public:
     void
     testCanonicalOrder()
@@ -199,7 +171,7 @@ public:
                 .checkSignature = false,
                 .requireCanonicalOrder = false,
             });
-        Blob const reordered = reorderFields(*canonical);
+        Blob const reordered = test::jtx::reverseFieldOrder(*canonical);
 
         // Sanity: the reordered encoding is genuinely different bytes.
         BEAST_EXPECT(makeSlice(reordered) != makeSlice(canonical->getSerialized()));

@@ -1,4 +1,5 @@
 #include <test/jtx/Env.h>
+#include <test/jtx/ReorderFields.h>
 
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Buffer.h>
@@ -15,7 +16,6 @@
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/Serializer.h>
 
-#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -23,7 +23,6 @@
 #include <memory>
 #include <optional>
 #include <ostream>
-#include <ranges>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -527,26 +526,7 @@ public:
         Blob const canonical = cs.peekData();
 
         // The same fields emitted in reverse (i.e. non-canonical) order.
-        Blob const reordered = [&] {
-            std::vector<STBase const*> fields;
-            for (std::size_t i = 0; i < obj.getCount(); ++i)
-            {
-                STBase const& f = obj.peekAtIndex(i);
-                if (f.getSType() != STI_NOTPRESENT && f.getFName().shouldInclude(true))
-                    fields.push_back(&f);
-            }
-            std::ranges::sort(fields, [](STBase const* a, STBase const* b) {
-                return a->getFName().fieldCodeMem < b->getFName().fieldCodeMem;
-            });
-
-            Serializer s;
-            for (STBase const* f : std::views::reverse(fields))
-            {
-                f->addFieldID(s);
-                f->add(s);
-            }
-            return s.peekData();
-        }();
+        Blob const reordered = test::jtx::reverseFieldOrder(obj);
 
         // Sanity: the two encodings are genuinely different bytes.
         BEAST_EXPECT(canonical != reordered);
@@ -563,7 +543,7 @@ public:
         }
 
         // A non-canonical encoding is accepted when canonical order is not
-        // required (the default, permissive behaviour).
+        // required (the default, permissive behavior).
         {
             SerialIter sit(makeSlice(reordered));
             STObject const parsed(sot, sit, sfGeneric, false);
