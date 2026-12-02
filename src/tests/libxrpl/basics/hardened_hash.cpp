@@ -134,6 +134,7 @@ public:
 
     template <class Hasher>
     friend void
+    // NOLINTNEXTLINE(readability-identifier-naming)
     hash_append(Hasher& h, UnsignedInteger const& a) noexcept
     {
         using beast::hash_append;

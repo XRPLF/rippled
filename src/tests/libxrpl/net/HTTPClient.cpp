@@ -200,13 +200,13 @@ struct HTTPClientTest : public ::testing::Test
 {
 public:
     // Shared journal for SSL context initialization and HTTP requests.
-    beast::Journal j_{TestSink::instance()};
+    beast::Journal j{TestSink::instance()};
 
     // Initialize the global SSL context used by HTTPClient.
     HTTPClientTest()
     {
         HTTPClient::initializeSSLContext(
-            "" /* sslVerifyDir*/, "" /*sslVerifyFile */, false /* sslVerify */, j_ /* journal */);
+            "" /* sslVerifyDir*/, "" /*sslVerifyFile */, false /* sslVerify */, j /* journal */);
     }
 
     // Release the global SSL context to prevent memory leaks.
@@ -225,7 +225,7 @@ public:
         bool& completed,
         int& resultStatus,
         std::string& resultData,
-        boost::system::error_code& resultError)
+        boost::system::error_code& resultError) const
     {
         HTTPClient::get(
             false,  // no SSL
@@ -242,7 +242,7 @@ public:
                 completed = true;
                 return false;  // don't retry
             },
-            j_);
+            j);
 
         // Run the IO context until completion
         auto const start = std::chrono::steady_clock::now();

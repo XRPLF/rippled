@@ -55,8 +55,8 @@ struct BalanceSnapshot
 struct VaultBalance : public ::testing::Test
 {
 public:
-    test::Account const issuer_{"issuer"};
-    Issue const iou_{toCurrency("USD"), issuer_.id()};
+    test::Account const issuer{"issuer"};
+    Issue const iou{toCurrency("USD"), issuer.id()};
 
     // FixedPrecision IOU vault; stored is the (derived, hence possibly
     // stale) sfAssetsTotal cache.
@@ -68,7 +68,7 @@ public:
         std::uint8_t scale = 6) const
     {
         return makeVault(
-            iou_, stored, VaultVersion::FixedPrecision, scale, assetsDeployed, available);
+            iou, stored, VaultVersion::FixedPrecision, scale, assetsDeployed, available);
     }
 
     // AssetsDeployed 500, available 100.
@@ -81,7 +81,7 @@ public:
     [[nodiscard]] STAmount
     iouAmount(Number const& n) const
     {
-        return STAmount{iou_, n};
+        return STAmount{iou, n};
     }
 
     // Zero cash change: syncs the cached sfAssetsTotal.
@@ -100,7 +100,7 @@ public:
         Number const exact = getAssetsTotal(vault);
         Number const cached = vault->at(sfAssetsTotal);
         EXPECT_LE(cached, exact);
-        int const liveExponent = scale(cached, iou_);
+        int const liveExponent = scale(cached, iou);
         EXPECT_LE(exact - cached, (Number{1, liveExponent}));
     }
 
@@ -150,7 +150,7 @@ TEST_F(VaultBalance, get_assets_total_stored_for_non_fixed_precision)
     {
         SCOPED_TRACE(row.name);
         auto const vault =
-            makeVault(iou_, Number{row.stored}, row.version, 6, Number{0}, Number{row.available});
+            makeVault(iou, Number{row.stored}, row.version, 6, Number{0}, Number{row.available});
         EXPECT_EQ(getAssetsTotal(vault), Number{row.stored});
         EXPECT_FALSE(vault->isFieldPresent(sfAssetsDeployed));
     }
@@ -241,18 +241,18 @@ TEST_F(VaultBalance, live_scale_downward_keeps_lower_exponent_at_carry_boundary)
 
     int const downwardExponent = [&] {
         NumberRoundModeGuard const rg(Number::RoundingMode::Downward);
-        return scale(getAssetsTotal(vault), iou_);
+        return scale(getAssetsTotal(vault), iou);
     }();
     int const toNearestExponent = [&] {
         NumberRoundModeGuard const rg(Number::RoundingMode::ToNearest);
-        return scale(getAssetsTotal(vault), iou_);
+        return scale(getAssetsTotal(vault), iou);
     }();
     EXPECT_LT(downwardExponent, toNearestExponent);
     EXPECT_EQ(getVaultScale(vault), downwardExponent);
 
     syncTotal(vault);
-    EXPECT_EQ(scale(vault->at(sfAssetsTotal), iou_), downwardExponent);
-    EXPECT_EQ(getVaultScale(vault), scale(vault->at(sfAssetsTotal), iou_));
+    EXPECT_EQ(scale(vault->at(sfAssetsTotal), iou), downwardExponent);
+    EXPECT_EQ(getVaultScale(vault), scale(vault->at(sfAssetsTotal), iou));
 }
 
 TEST_F(VaultBalance, scale_and_open_include_assets_deployed)
@@ -353,9 +353,9 @@ TEST_F(VaultBalance, trust_line_arithmetic_mirror)
     for (auto const& row : rows)
     {
         SCOPED_TRACE(row.name);
-        STAmount const balance{iou_, row.balance};
-        STAmount const delta{iou_, row.delta};
-        STAmount const expected{iou_, Number(balance) + Number(delta)};
+        STAmount const balance{iou, row.balance};
+        STAmount const delta{iou, row.delta};
+        STAmount const expected{iou, Number(balance) + Number(delta)};
 
         auto const vault = iouVault(Number{0}, row.balance, Number{0}, 9);
         ASSERT_EQ(adjustVaultBalances(vault, {.cash = delta}, kNullJournal), tesSUCCESS);
@@ -495,7 +495,7 @@ TEST_F(VaultBalance, assets_total_equals_floor16_of_available_plus_assets_deploy
 
     Number const expected = [&] {
         NumberRoundModeGuard const rg(Number::RoundingMode::Downward);
-        return Number(STAmount{iou_, Number(vault->at(sfAssetsAvailable)) + assetsDeployed});
+        return Number(STAmount{iou, Number(vault->at(sfAssetsAvailable)) + assetsDeployed});
     }();
     EXPECT_EQ(Number(vault->at(sfAssetsTotal)), expected);
 }
@@ -511,7 +511,7 @@ TEST_F(VaultBalance, xrp_control)
 
 TEST_F(VaultBalance, mpt_control)
 {
-    checkIntegralControl(MPTIssue{makeMptID(1, issuer_.id())});
+    checkIntegralControl(MPTIssue{makeMptID(1, issuer.id())});
 }
 
 TEST_F(VaultBalance, credit_to_posterior_scale_ignores_ambient_rounding_mode)
@@ -522,7 +522,7 @@ TEST_F(VaultBalance, credit_to_posterior_scale_ignores_ambient_rounding_mode)
     // difference under its own roundingMode (Downward here), not whatever
     // rounding mode happens to be ambient when it is called.
     Number const reference{4'218'667'505'995'833LL, -10};
-    STAmount const raw{iou_, std::int64_t{4'004'426'170'440'612LL}, -8};
+    STAmount const raw{iou, std::int64_t{4'004'426'170'440'612LL}, -8};
     int const atScale = -7;
 
     // The exact (pre-STAmount) Downward credit, computed independently, floors
@@ -531,8 +531,8 @@ TEST_F(VaultBalance, credit_to_posterior_scale_ignores_ambient_rounding_mode)
     Number const exactDownwardCredit = [&] {
         NumberRoundModeGuard const rg(Number::RoundingMode::Downward);
         Number const flooredSum =
-            roundToAsset(iou_, reference + Number(raw), atScale, Number::RoundingMode::Downward);
-        return Number(STAmount{iou_, flooredSum - reference});
+            roundToAsset(iou, reference + Number(raw), atScale, Number::RoundingMode::Downward);
+        return Number(STAmount{iou, flooredSum - reference});
     }();
     EXPECT_LT(exactDownwardCredit, Number(raw));
 
@@ -541,7 +541,7 @@ TEST_F(VaultBalance, credit_to_posterior_scale_ignores_ambient_rounding_mode)
     // result, not a value rounded under the ambient mode.
     NumberRoundModeGuard const ambient(Number::RoundingMode::ToNearest);
     STAmount const credit = detail::creditToPosteriorScale(
-        iou_, reference, atScale, raw, Number::RoundingMode::Downward);
+        iou, reference, atScale, raw, Number::RoundingMode::Downward);
     EXPECT_LT(Number(credit), Number(raw));
     EXPECT_EQ(Number(credit), exactDownwardCredit);
 }
@@ -558,8 +558,8 @@ TEST_F(VaultBalance, credit_to_posterior_scale_just_under_power_of_ten_is_not_ne
 
     NumberRoundModeGuard const ambient(Number::RoundingMode::ToNearest);
     STAmount const credit = detail::creditToPosteriorScale(
-        iou_, reference, baseScale, raw, Number::RoundingMode::Downward);
-    EXPECT_EQ(credit, STAmount(iou_, 0));
+        iou, reference, baseScale, raw, Number::RoundingMode::Downward);
+    EXPECT_EQ(credit, STAmount(iou, 0));
 }
 
 // creditToPosteriorAvailableScale returns
@@ -593,7 +593,7 @@ TEST_F(VaultBalance, credit_to_posterior_available_scale_floors_the_sum_across_p
         creditToPosteriorAvailableScale(vault, Number{11, -6}, Number::RoundingMode::Downward);
     EXPECT_EQ(credit, iouAmount(Number{11, -6}));
     EXPECT_EQ(
-        STAmount(iou_, Number{9'999'999'999'999'999, -6} + Number(credit)),
+        STAmount(iou, Number{9'999'999'999'999'999, -6} + Number(credit)),
         iouAmount(Number{1'000'000'000'000'001, -5}));
 }
 

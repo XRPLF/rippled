@@ -92,8 +92,8 @@ tallyIs(SHAMapAddNode const& san, int good, int bad, int duplicate)
 struct SHAMapSyncTest : public ::testing::Test
 {
 public:
-    beast::Journal const j_{TestSink::instance()};
-    beast::XorShiftEngine eng_;
+    beast::Journal const j{TestSink::instance()};
+    beast::XorShiftEngine eng;
 
     boost::intrusive_ptr<SHAMapItem>
     makeRandomAS()
@@ -103,7 +103,7 @@ public:
         Serializer s;
 
         for (auto word = 0uz; word < kWordsPerState; ++word)
-            s.add32(randInt<std::uint32_t>(eng_));
+            s.add32(randInt<std::uint32_t>(eng));
         return makeShamapitem(s.getSHA512Half(), s.slice());
     }
 
@@ -295,7 +295,7 @@ public:
 // map invalid.
 TEST_F(SHAMapSyncTest, inner_node_at_leaf_depth)
 {
-    TestNodeFamily f{j_};
+    TestNodeFamily f{j};
     DeepChain const chain;
 
     SHAMap map{SHAMapType::FREE, f};
@@ -318,7 +318,7 @@ TEST_F(SHAMapSyncTest, inner_node_at_leaf_depth)
 // there through addKnownNode() is accepted and can be read back.
 TEST_F(SHAMapSyncTest, add_known_node_accepts_leaf_at_leaf_depth)
 {
-    TestNodeFamily f{j_};
+    TestNodeFamily f{j};
     auto const chain = DeepChain::toLeaf(SHAMap::kLeafDepth);
 
     SHAMap map{SHAMapType::FREE, f};
@@ -345,7 +345,7 @@ TEST_F(SHAMapSyncTest, add_known_node_accepts_leaf_at_leaf_depth)
 // the root leaves empty, and a hash the root does not name.
 TEST_F(SHAMapSyncTest, node_that_cannot_be_hooked_is_bad_data)
 {
-    TestNodeFamily f{j_};
+    TestNodeFamily f{j};
     DeepChain const chain;
 
     SHAMap map{SHAMapType::FREE, f};
@@ -383,7 +383,7 @@ TEST_F(SHAMapSyncTest, node_that_cannot_be_hooked_is_bad_data)
 // hold is the duplicate it is.
 TEST_F(SHAMapSyncTest, add_root_node_judges_the_hash_asked_for)
 {
-    TestNodeFamily f{j_};
+    TestNodeFamily f{j};
     DeepChain const chain;
 
     SHAMap map{SHAMapType::FREE, f};
@@ -427,7 +427,7 @@ TEST_F(SHAMapSyncTest, add_root_node_judges_the_hash_asked_for)
 // verdict back into a duplicate.
 TEST_F(SHAMapSyncTest, map_invalidating_node_is_judged_before_the_cache_is_read)
 {
-    TestNodeFamily f{j_};
+    TestNodeFamily f{j};
     DeepChain const chain;
 
     SHAMap map{SHAMapType::FREE, f};
@@ -454,7 +454,7 @@ TEST_F(SHAMapSyncTest, map_invalidating_node_is_judged_before_the_cache_is_read)
 // immutable ledger is treated as persistable.
 TEST_F(SHAMapSyncTest, invalid_tx_map_blocks_immutable_ledger)
 {
-    TestNodeFamily f{j_};
+    TestNodeFamily f{j};
     DeepChain const chain;
 
     Ledger ledger{1, NetClock::time_point{}, noAmendments(), Fees{}, f};
@@ -481,7 +481,7 @@ TEST_F(SHAMapSyncTest, invalid_tx_map_blocks_immutable_ledger)
 // Ledger::setImmutable() tests both maps in.
 TEST_F(SHAMapSyncTest, invalid_state_map_blocks_immutable_ledger)
 {
-    TestNodeFamily f{j_};
+    TestNodeFamily f{j};
     DeepChain const chain;
 
     Ledger ledger{1, NetClock::time_point{}, noAmendments(), Fees{}, f};
@@ -510,7 +510,7 @@ TEST_F(SHAMapSyncTest, invalid_state_map_blocks_immutable_ledger)
 // the rule, which is why the header is written only once that one has passed too.
 TEST_F(SHAMapSyncTest, refused_settle_leaves_the_header_alone)
 {
-    TestNodeFamily f{j_};
+    TestNodeFamily f{j};
     DeepChain const chain;
 
     // Not the header constructor: this one derives its map hashes, which is what must not happen.
@@ -545,7 +545,7 @@ TEST_F(SHAMapSyncTest, refused_settle_leaves_the_header_alone)
 // map today and says so with an UNREACHABLE.
 TEST_F(SHAMapSyncTest, invalid_state_is_terminal)
 {
-    TestNodeFamily f{j_};
+    TestNodeFamily f{j};
     DeepChain const chain;
 
     SHAMap map{SHAMapType::FREE, f};
@@ -579,7 +579,7 @@ TEST_F(SHAMapSyncTest, invalid_state_is_terminal)
 // settled rather than reopening it for modification.
 TEST_F(SHAMapSyncTest, clear_synching_leaves_an_immutable_map_immutable)
 {
-    TestNodeFamily f{j_};
+    TestNodeFamily f{j};
 
     SHAMap map{SHAMapType::FREE, f};
     map.setSynching();
@@ -595,7 +595,7 @@ TEST_F(SHAMapSyncTest, clear_synching_leaves_an_immutable_map_immutable)
 // A snapshot shares the source map's root, so Invalid carries over to it.
 TEST_F(SHAMapSyncTest, snapshot_of_invalid_map_stays_invalid)
 {
-    TestNodeFamily f{j_};
+    TestNodeFamily f{j};
     DeepChain const chain;
 
     SHAMap map{SHAMapType::FREE, f};
@@ -652,7 +652,7 @@ TEST_F(SHAMapSyncTest, get_missing_nodes_refuses_invalid_map)
         }
     };
 
-    TestNodeFamily f{j_};
+    TestNodeFamily f{j};
     DeepChain const chain;
 
     SHAMap map{SHAMapType::FREE, f};
@@ -679,7 +679,7 @@ TEST_F(SHAMapSyncTest, get_missing_nodes_refuses_invalid_map)
 // hash and the walk resolves every level locally. The walk is what reaches the verdict here.
 TEST_F(SHAMapSyncTest, get_missing_nodes_rejects_inner_node_at_leaf_depth)
 {
-    TestNodeFamily f{j_};
+    TestNodeFamily f{j};
     DeepChain const chain;
 
     SHAMap map{SHAMapType::FREE, f};
@@ -712,7 +712,7 @@ TEST_F(SHAMapSyncTest, get_missing_nodes_rejects_inner_node_at_leaf_depth)
 // InboundLedger's map is.
 TEST_F(SHAMapSyncTest, get_missing_nodes_rejects_inner_node_at_leaf_depth_before_the_cache_is_read)
 {
-    TestNodeFamily f{j_};
+    TestNodeFamily f{j};
     DeepChain const chain;
 
     // Backed, unlike the cases above, so the full-below cache is consulted at all.
@@ -741,7 +741,7 @@ TEST_F(SHAMapSyncTest, get_missing_nodes_rejects_inner_node_at_leaf_depth_before
 // exercises the drain.
 TEST_F(SHAMapSyncTest, get_missing_nodes_drains_posted_reads_when_invalidated)
 {
-    TestNodeFamily f{j_};
+    TestNodeFamily f{j};
     auto const chain = DeepChain::withDecoys();
 
     // The decoy is the point of the shape: every inner node has a second child, so the case
@@ -775,7 +775,7 @@ TEST_F(SHAMapSyncTest, get_missing_nodes_drains_posted_reads_when_invalidated)
 // the map stays valid.
 TEST_F(SHAMapSyncTest, get_missing_nodes_accepts_inner_node_above_leaf_depth)
 {
-    TestNodeFamily f{j_};
+    TestNodeFamily f{j};
     DeepChain const chain;
 
     SHAMap map{SHAMapType::FREE, f};
@@ -800,7 +800,7 @@ TEST_F(SHAMapSyncTest, get_missing_nodes_accepts_inner_node_above_leaf_depth)
 // walk that resolves one through the filter completes the map and leaves it valid.
 TEST_F(SHAMapSyncTest, get_missing_nodes_accepts_leaf_at_leaf_depth)
 {
-    TestNodeFamily f{j_};
+    TestNodeFamily f{j};
     auto const chain = DeepChain::toLeaf(SHAMap::kLeafDepth);
 
     SHAMap map{SHAMapType::FREE, f};
@@ -823,7 +823,7 @@ TEST_F(SHAMapSyncTest, get_missing_nodes_accepts_leaf_at_leaf_depth)
 // and the flag stands.
 TEST_F(SHAMapSyncTest, add_root_node_leaves_invalid_map_invalid)
 {
-    TestNodeFamily f{j_};
+    TestNodeFamily f{j};
     DeepChain const chain;
 
     SHAMap map{SHAMapType::FREE, f};
@@ -861,7 +861,7 @@ TEST_F(SHAMapSyncTest, invalid_state_survives_concurrent_set_immutable)
 
     for (auto round = 0uz; round < kRounds; ++round)
     {
-        TestNodeFamily f{j_};
+        TestNodeFamily f{j};
         DeepChain const chain;
 
         SHAMap map{SHAMapType::FREE, f};
@@ -913,7 +913,7 @@ TEST_F(SHAMapSyncTest, full_flag_is_withdrawn_once_by_concurrent_readers)
 
     for (auto round = 0uz; round < kRounds; ++round)
     {
-        TestNodeFamily f{j_, kReadThreads};
+        TestNodeFamily f{j, kReadThreads};
         WideRoot const root;
 
         // Backed, so descendAsync() posts real asynchronous reads rather than resolving inline.
@@ -941,7 +941,7 @@ TEST_F(SHAMapSyncTest, sync_filter_is_told_the_ledger_sequence)
 {
     static constexpr std::uint32_t kLedgerSeq = 7;
 
-    TestNodeFamily f{j_};
+    TestNodeFamily f{j};
 
     // A three-level chain, built bottom-up so each hash covers the one below it. Every node keeps
     // its one child on branch 0. The deepest points at a child the fixture withholds, so the walk
@@ -994,7 +994,7 @@ TEST_F(SHAMapSyncTest, ledger_set_full_publishes_the_ledger_sequence)
 {
     static constexpr std::uint32_t kLedgerSeq = 7;
 
-    TestNodeFamily f{j_};
+    TestNodeFamily f{j};
 
     LedgerHeader header;
     header.seq = kLedgerSeq;
@@ -1045,7 +1045,7 @@ TEST_F(SHAMapSyncTest, ledger_set_full_publishes_the_sequence_before_the_flag)
 
     // One family shared by every round: it owns the nodestore and its reader thread, which cost far
     // more to set up and tear down than a Ledger does.
-    TestNodeFamily f{j_};
+    TestNodeFamily f{j};
 
     for (auto round = 0uz; round < kRounds; ++round)
     {
@@ -1096,7 +1096,7 @@ TEST_F(SHAMapSyncTest, ledger_set_full_publishes_the_sequence_before_the_flag)
 
 TEST_F(SHAMapSyncTest, sync)
 {
-    TestNodeFamily f{j_}, f2{j_};
+    TestNodeFamily f{j}, f2{j};
     SHAMap source{SHAMapType::FREE, f};
     SHAMap destination{SHAMapType::FREE, f2};
 
@@ -1130,7 +1130,7 @@ TEST_F(SHAMapSyncTest, sync)
     {
         std::vector<SHAMapNodeData> a;
 
-        ASSERT_TRUE(source.getNodeFat(SHAMapNodeID(), a, randBool(eng_), randInt(eng_, 2)));
+        ASSERT_TRUE(source.getNodeFat(SHAMapNodeID(), a, randBool(eng), randInt(eng, 2)));
 
         ASSERT_FALSE(a.empty()) << "NodeSize";
 
@@ -1158,7 +1158,7 @@ TEST_F(SHAMapSyncTest, sync)
             // Keep failures fatal here because this loop is data-dependent.
             // non-deterministic number of times and the number of tests run
             // should be deterministic
-            if (!source.getNodeFat(it.first, b, randBool(eng_), randInt(eng_, 2)))
+            if (!source.getNodeFat(it.first, b, randBool(eng), randInt(eng, 2)))
                 FAIL() << "Unable to fetch node";
         }
 
@@ -1199,7 +1199,7 @@ TEST_F(SHAMapSyncTest, sync)
 // held" would be wrong for it.
 TEST_F(SHAMapSyncTest, add_known_node_reports_duplicate_once_a_map_stops_synching)
 {
-    TestNodeFamily f{j_};
+    TestNodeFamily f{j};
 
     // A well-formed inner node with one child. Its contents do not matter: both verdicts below
     // are reached without the map reading them.

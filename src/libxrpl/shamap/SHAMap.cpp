@@ -684,7 +684,7 @@ SHAMap::delItem(UInt256 const& id)
             selectBranch(nodeID, id), std::move(prevNode));  // NOLINT(bugprone-use-after-move)
 
         XRPL_ASSERT(
-            !prevNode,  // NOLINT(bugprone-use-after-move)
+            not prevNode,  // NOLINT(bugprone-use-after-move)
             "xrpl::SHAMap::delItem : prevNode should be nullptr after std::move");
 
         if (!nodeID.isRoot())

@@ -2156,9 +2156,7 @@ computeFullPaymentInterest(
         : tenthBipsOfValue(theoreticalPrincipalOutstanding, closeInterestRate);
 
     XRPL_ASSERT(
-        prepaymentPenalty >= 0,
-        "xrpl::computeFullPaymentInterest : valid prepayment "
-        "interest");
+        prepaymentPenalty >= 0, "xrpl::computeFullPaymentInterest : valid prepayment interest");
 
     // Part of equation (27) from XLS-66 spec, Section A-2 Equation Glossary
     return accruedInterest + prepaymentPenalty;

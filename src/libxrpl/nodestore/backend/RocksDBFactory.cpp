@@ -80,9 +80,7 @@ public:
     StartThread(void (*f)(void*), void* a) override
     {
         auto p = std::make_unique<ThreadParams>(f, a);
-        EnvWrapper::StartThread(&RocksDBEnv::threadEntry, p.get());
-        // The thread now owns the parameters; threadEntry deletes them.
-        p.release();
+        EnvWrapper::StartThread(&RocksDBEnv::threadEntry, p.release());
     }
 };
 

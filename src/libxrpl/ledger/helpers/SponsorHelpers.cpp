@@ -318,8 +318,8 @@ getLedgerEntryOwnerCount(SLE const& sle)
         case ltACCOUNT_ROOT:
             // LCOV_EXCL_START
             UNREACHABLE(
-                "xrpl::getLedgerEntryOwnerCount : AccountRoots are not supported by object "
-                "sponsorship.");
+                "xrpl::getLedgerEntryOwnerCount : "
+                "AccountRoots are not supported by object sponsorship.");
             return 0;
             // LCOV_EXCL_STOP
         case ltESCROW:
