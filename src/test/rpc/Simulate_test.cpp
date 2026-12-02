@@ -360,6 +360,26 @@ class Simulate_test : public beast::unit_test::Suite
             BEAST_EXPECT(resp[jss::result][jss::error_message] == "Invalid field 'tx.Account'.");
         }
         {
+            // A `tx_json` with a member `error` is a transaction with an unknown field. The reply
+            // is the error of the server, not the object of the client.
+            json::Value params;
+            json::Value txJson = json::ValueType::Object;
+            txJson[jss::TransactionType] = jss::AccountSet;
+            txJson[jss::Account] = env.master.human();
+            txJson[jss::error] = "fromTheClient";
+            txJson[jss::error_code] = 7;
+            params[jss::tx_json] = txJson;
+
+            auto const resp = env.rpc("json", "simulate", to_string(params));
+            auto const& result = resp[jss::result];
+            BEAST_EXPECTS(result[jss::error] == "invalidParams", to_string(result));
+            BEAST_EXPECTS(result[jss::error_code] == RpcInvalidParams, to_string(result));
+            BEAST_EXPECTS(
+                result[jss::error_message] == "Field 'tx_json.error' is unknown.",
+                to_string(result));
+            BEAST_EXPECT(!result.isMember(jss::TransactionType));
+        }
+        {
             // Account doesn't exist for Sequence autofill
             json::Value params;
             json::Value txJson = json::ValueType::Object;

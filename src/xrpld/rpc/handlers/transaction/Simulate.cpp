@@ -182,7 +182,14 @@ autofillTx(json::Value& txJson, rpc::JsonContext& context)
     return std::nullopt;
 }
 
-static json::Value
+/**
+ * Reads the transaction of a request as JSON.
+ *
+ * @param params The parameters of the request, with `tx_blob` or `tx_json`.
+ * @return The transaction, which has `TransactionType` and `Account`, or the
+ *         error to report.
+ */
+static std::expected<json::Value, json::Value>
 getTxJsonFromParams(json::Value const& params)
 {
     json::Value txJson;
@@ -191,18 +198,19 @@ getTxJsonFromParams(json::Value const& params)
     {
         if (params.isMember(jss::tx_json))
         {
-            return rpc::makeParamError("Can only include one of `tx_blob` and `tx_json`.");
+            return std::unexpected(
+                rpc::makeParamError("Can only include one of `tx_blob` and `tx_json`."));
         }
 
         auto const txBlob = params[jss::tx_blob];
         if (!txBlob.isString())
         {
-            return rpc::invalidFieldError(jss::tx_blob);
+            return std::unexpected(rpc::invalidFieldError(jss::tx_blob));
         }
 
         auto unHexed = strUnHex(txBlob.asString());
         if (!unHexed || unHexed->empty())
-            return rpc::invalidFieldError(jss::tx_blob);
+            return std::unexpected(rpc::invalidFieldError(jss::tx_blob));
 
         try
         {
@@ -211,7 +219,7 @@ getTxJsonFromParams(json::Value const& params)
         }
         catch (std::runtime_error const&)
         {
-            return rpc::invalidFieldError(jss::tx_blob);
+            return std::unexpected(rpc::invalidFieldError(jss::tx_blob));
         }
     }
     else if (params.isMember(jss::tx_json))
@@ -219,23 +227,23 @@ getTxJsonFromParams(json::Value const& params)
         txJson = params[jss::tx_json];
         if (!txJson.isObject())
         {
-            return rpc::objectFieldError(jss::tx_json);
+            return std::unexpected(rpc::objectFieldError(jss::tx_json));
         }
     }
     else
     {
-        return rpc::makeParamError("Neither `tx_blob` nor `tx_json` included.");
+        return std::unexpected(rpc::makeParamError("Neither `tx_blob` nor `tx_json` included."));
     }
 
     // basic sanity checks for transaction shape
     if (!txJson.isMember(jss::TransactionType))
     {
-        return rpc::missingFieldError("tx.TransactionType");
+        return std::unexpected(rpc::missingFieldError("tx.TransactionType"));
     }
 
     if (!txJson.isMember(jss::Account))
     {
-        return rpc::missingFieldError("tx.Account");
+        return std::unexpected(rpc::missingFieldError("tx.Account"));
     }
 
     return txJson;
@@ -334,9 +342,10 @@ doSimulate(rpc::JsonContext& context)
     }
 
     // get JSON equivalent of transaction
-    txJson = getTxJsonFromParams(context.params);
-    if (txJson.isMember(jss::error))
-        return txJson;
+    auto fromParams = getTxJsonFromParams(context.params);
+    if (!fromParams)
+        return std::move(fromParams.error());
+    txJson = std::move(*fromParams);
 
     // autofill fields if they're not included (e.g. `Fee`, `Sequence`)
     if (auto error = autofillTx(txJson, context))
