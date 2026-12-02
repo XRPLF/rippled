@@ -241,12 +241,6 @@ public:
 
     Value(Value&& other) noexcept;
 
-    /**
-     * Swap values.
-     */
-    void
-    swap(Value& other) noexcept;
-
     [[nodiscard]] ValueType
     type() const;
 
@@ -521,6 +515,14 @@ private:
      */
     void
     makeContainer(ValueType type);
+
+    /**
+     * Exchanges the content and the secret mark of two values.
+     *
+     * @param other The value to exchange with.
+     */
+    void
+    swap(Value& other) noexcept;
 
 private:
     union ValueHolder

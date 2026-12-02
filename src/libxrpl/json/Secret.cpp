@@ -37,7 +37,8 @@ markSecretMembers(Value& value, SecretOrigin origin)
         // A writer replaces a secret whatever it holds, so it is not descended into.
         if (isSecretField(it.memberName()))
         {
-            (*it).secretOrigin_ = origin;
+            // A member that has a higher origin keeps it, so a second call never reveals it.
+            (*it).secretOrigin_ = std::max((*it).secretOrigin_, origin);
         }
         else
         {

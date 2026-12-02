@@ -449,19 +449,19 @@ TEST_P(SecretOriginTest, move_takes_the_origin_and_clears_it_in_the_source)
     EXPECT_EQ(second.secretOrigin(), SecretOrigin::None);
 }
 
-TEST(Secret, swap_exchanges_the_origins)
+TEST(Secret, std_swap_exchanges_the_origins)
 {
     auto fromRequest = marked(json::Value{kSensitive}, SecretOrigin::Request);
     json::Value plain{"plain"};
 
-    fromRequest.swap(plain);
+    std::swap(fromRequest, plain);
     EXPECT_EQ(fromRequest.secretOrigin(), SecretOrigin::None);
     EXPECT_EQ(fromRequest, "plain");
     EXPECT_EQ(plain.secretOrigin(), SecretOrigin::Request);
     EXPECT_EQ(plain, kSensitive);
 
     auto fromReply = marked(json::Value{kSensitive}, SecretOrigin::Reply);
-    fromReply.swap(plain);
+    std::swap(fromReply, plain);
     EXPECT_EQ(fromReply.secretOrigin(), SecretOrigin::Request);
     EXPECT_EQ(plain.secretOrigin(), SecretOrigin::Reply);
 }
@@ -586,6 +586,22 @@ TEST_P(SecretOriginTest, every_secret_field_is_marked)
         to_string(request, SecretPolicy::RevealReply).contains(kSensitive),
         origin == SecretOrigin::Reply);
     EXPECT_TRUE(to_string(request, SecretPolicy::RevealAll).contains(kSensitive));
+}
+
+TEST(Secret, second_mark_keeps_the_higher_origin)
+{
+    json::Value lowered(json::ValueType::Object);
+    lowered["secret"] = kSensitive;
+    json::markSecretMembers(lowered, SecretOrigin::Request);
+    json::markSecretMembers(lowered, SecretOrigin::Reply);
+    EXPECT_EQ(lowered["secret"].secretOrigin(), SecretOrigin::Request);
+    EXPECT_FALSE(to_string(lowered, json::SecretPolicy::RevealReply).contains(kSensitive));
+
+    json::Value raised(json::ValueType::Object);
+    raised["secret"] = kSensitive;
+    json::markSecretMembers(raised, SecretOrigin::Reply);
+    json::markSecretMembers(raised, SecretOrigin::Request);
+    EXPECT_EQ(raised["secret"].secretOrigin(), SecretOrigin::Request);
 }
 
 TEST(Secret, names_are_matched_exactly)

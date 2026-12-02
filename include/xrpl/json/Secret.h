@@ -172,6 +172,7 @@ enum class SecretPolicy {
 /**
  * Gives @p origin to each member, at every depth, whose name is in
  * kSecretFields, whatever its type. A marked member is not descended into.
+ * A member that has a higher origin keeps it.
  *
  * Call it one time, where the text is parsed. The recursion is as deep as
  * the value, which json::Reader limits to kNestLimit.
