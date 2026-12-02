@@ -176,9 +176,12 @@ Header includes must be [levelized](../../.github/scripts/levelization).
   explaining it in a comment.
 - Describe the code as it is. Don't mention the PR, the issue, the old
   behavior or the diff; a reader of the merged code has none of them.
-- Don't restate facts that go stale: lists of enumerators, counts, callers,
-  constant values or spec section numbers. When you change behavior, update
-  the comments that describe it.
+- Don't restate facts that go stale: lists of enumerators, counts, callers or
+  constant values. When you change behavior, update the comments that describe
+  it.
+- When code implements part of a spec, name the spec and the section title, so
+  that reviewers can compare them. Don't use section numbers; they change when
+  the spec is edited.
 - Keep comments short.
 - Write comments as full sentences: start with a capital letter and end with a
   period.
