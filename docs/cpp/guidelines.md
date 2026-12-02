@@ -103,9 +103,9 @@ Header includes must be [levelized](../../.github/scripts/levelization).
 
 - Prefer `std::ranges` algorithms to loops that reimplement them (`find_if`,
   `any_of`, `transform`, ...).
-- Use `std::ranges::contains` rather than comparing the result of `find` with
-  `end()` on a sequence. For associative containers, use their member
-  `contains()`, which doesn't scan linearly.
+- Unless you need the iterator, use `std::ranges::contains` rather than
+  comparing the result of `find` with `end()` on a sequence. For associative
+  containers, use their member `contains()`, which doesn't scan linearly.
 - Use the C++23 range member functions (`insert_range`, `append_range`) rather
   than inserting an iterator pair.
 - Use `std::to_array` to declare a `std::array` without spelling out its size.
