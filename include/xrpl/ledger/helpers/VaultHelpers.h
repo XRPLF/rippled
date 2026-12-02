@@ -591,17 +591,48 @@ getVaultKind(STTx const& tx);
 isValidVaultKind(STTx const& tx);
 
 /**
- * Returns true iff the (SubscriptionDate, RedemptionDate) gap of a
- * closed-ended vault satisfies
- * kMinInvestmentPeriod <= (red - sub) < kMaxInvestmentPeriod. The arithmetic
- * is performed in std::int64_t so that @p sub near UINT32_MAX does not
- * overflow. Shared by VaultCreate::preflight and the ValidVault invariant.
+ * Returns true iff the gap of a closed-ended vault satisfies
+ * kMinInvestmentPeriod <= (red - sub) < kMaxInvestmentPeriod. Before
+ * fixCleanup3_5_0 the lower bound is kLegacyMinInvestmentPeriod.
  *
+ * The arithmetic is performed in std::int64_t so that @p sub near UINT32_MAX
+ * does not overflow. Shared by VaultCreate::preflight and the ValidVault
+ * invariant.
+ *
+ * @param rules The rules that select the lower bound.
  * @param sub The value of sfSubscriptionDate.
  * @param red The value of sfRedemptionDate.
  */
 [[nodiscard]] bool
-isValidClosedEndedGap(std::uint32_t sub, std::uint32_t red);
+isValidClosedEndedGap(Rules const& rules, std::uint32_t sub, std::uint32_t red);
+
+/**
+ * Returns true iff a closed-ended vault with the given RedemptionDate may fund
+ * a loan with the given schedule. Shared by LoanSet::preclaim and the
+ * ValidLoan invariant.
+ *
+ * With fixCleanup3_5_0 the final grace period must end kLoanRedemptionBuffer
+ * seconds before RedemptionDate: startDate + paymentInterval * paymentTotal +
+ * gracePeriod + kLoanRedemptionBuffer <= redemptionDate.
+ *
+ * Before the fix the grace period is ignored and the final due date must
+ * precede RedemptionDate by kLegacyLoanRedemptionBuffer seconds.
+ *
+ * @param rules The rules that select the bound.
+ * @param startDate The value of sfStartDate.
+ * @param paymentInterval The value of sfPaymentInterval.
+ * @param paymentTotal The number of scheduled payments.
+ * @param gracePeriod The value of sfGracePeriod.
+ * @param redemptionDate The value of sfRedemptionDate.
+ */
+[[nodiscard]] bool
+isValidClosedEndedLoanSchedule(
+    Rules const& rules,
+    std::uint32_t startDate,
+    std::uint32_t paymentInterval,
+    std::uint32_t paymentTotal,
+    std::uint32_t gracePeriod,
+    std::uint32_t redemptionDate);
 
 /**
  * Returns the current lifecycle phase of a vault. Open-ended

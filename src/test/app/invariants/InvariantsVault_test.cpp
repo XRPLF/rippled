@@ -54,6 +54,7 @@
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -3086,80 +3087,138 @@ class InvariantsVault_test : public InvariantsBase
             {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
             precloseClosedEnded(/*advanceBySub=*/-1, /*doDeposit=*/false));
 
-        testcase << "Vault loan set - closed-ended final payment past "
-                    "RedemptionDate";
+        testcase << "Vault loan set - closed-ended schedule bound with and without "
+                    "fixCleanup3_5_0";
 
-        // A newly-created loan against a closed-ended vault must satisfy StartDate +
-        // PaymentInterval * PaymentRemaining + kLoanRedemptionBuffer <= RedemptionDate.
-        // LoanSet::preclaim enforces the same bound; this test synthesises a loan whose
-        // final payment is still before RedemptionDate (so the old unbuffered check would
-        // pass) but inside the buffer zone.
-        Keylet closedEndedBrokerKeylet = keylet::amendments();
-        std::uint32_t closedEndedRed = 0;
-        doInvariantCheck(
+        // Each case puts a new loan one second inside the bound that applies to it, or exactly
+        // on it. The grace period is longer than both buffers, and the loan has several payments
+        // and an interval that differs from the grace period, so a check that drops or mixes up
+        // a term flips at least one case. The last case sets every schedule field to its
+        // maximum, where a check that sums the terms wraps past 64 bits.
+        {
+            constexpr std::uint32_t kInterval = 60;
+            constexpr std::uint32_t kPayments = 3;
+            constexpr std::uint32_t kGrace = 600;
+            constexpr std::uint32_t kMaxField = std::numeric_limits<std::uint32_t>::max();
+            std::string const scheduleLog =
+                "closed-ended loan schedule ends too close to RedemptionDate";
+
+            struct Schedule
             {
-                "closed-ended loan final payment must precede RedemptionDate by at least "
-                "kLoanRedemptionBuffer",
-            },
-            [&](Account const& a1, Account const&, ApplyContext& ac) {
-                // Touch the vault so ValidVault::finalizeLoanSet sees an
-                // entry in afterVault_; the vault is in Investment, so
-                // finalizeLoanSet itself passes.
-                auto const sleVault = ac.view().peek(closedEndedKeylet);
-                if (!sleVault)
-                    return false;
-                ac.view().update(sleVault);
+                std::uint32_t startDate;
+                std::uint32_t interval;
+                std::uint32_t payments;
+                std::uint32_t grace;
+            };
+            // Builds a schedule whose final due date is dueToRedemption seconds before the
+            // vault's RedemptionDate.
+            auto const makeScheduleDueBefore = [](std::uint32_t dueToRedemption) {
+                return [dueToRedemption](std::uint32_t redemptionDate) {
+                    return Schedule{
+                        .startDate = redemptionDate - dueToRedemption - (kInterval * kPayments),
+                        .interval = kInterval,
+                        .payments = kPayments,
+                        .grace = kGrace,
+                    };
+                };
+            };
 
-                // Read the broker's next loan sequence to build the loan
-                // keylet the same way LoanSet::doApply would.
-                auto const sleBroker = ac.view().peek(closedEndedBrokerKeylet);
-                if (!sleBroker)
-                    return false;
-                std::uint32_t const loanSeq = sleBroker->at(sfLoanSequence);
-
-                // Final payment at RedemptionDate - (kLoanRedemptionBuffer - 1): still
-                // strictly before RedemptionDate, but inside the buffer.
-                auto const sleLoan = makeLoanSle(closedEndedBrokerKeylet.key, loanSeq, a1.id());
-                sleLoan->at(sfLoanBrokerID) = closedEndedBrokerKeylet.key;
-                sleLoan->at(sfLoanSequence) = loanSeq;
-                sleLoan->at(sfBorrower) = a1.id();
-                sleLoan->at(sfStartDate) = closedEndedRed - kLoanRedemptionBuffer;
-                sleLoan->at(sfPaymentInterval) = 1;
-                sleLoan->at(sfPaymentRemaining) = 1;
-                sleLoan->at(sfTotalValueOutstanding) = Number(100);
-                sleLoan->at(sfPeriodicPayment) = Number(1);
-                ac.view().insert(sleLoan);
-                return true;
-            },
-            XRPAmount{},
-            STTx{ttLOAN_SET, [](STObject&) {}},
-            {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
-            [&](Account const& a1, Account const&, Env& env) -> bool {
-                auto const sub = env.now().time_since_epoch().count() + 60;
-                auto const red = sub + kMinInvestmentPeriod + 1'000'000;
-                closedEndedRed = red;
-
-                Vault const vault{env};
-                auto [tx, keylet] = vault.create({
-                    .owner = a1,
-                    .asset = xrpIssue(),
-                    .vaultKind = closedEnded,
-                    .subscriptionDate = sub,
-                    .redemptionDate = red,
-                });
-                env(tx);
-                closedEndedKeylet = keylet;
-
-                // Create the loan broker; LoanBrokerSet has no phase gate.
-                closedEndedBrokerKeylet =
-                    keylet::loanBroker(a1.id(), SeqProxy::rawSequence(env.seq(a1)));
-                env(loan_broker::set(a1, keylet.key));
-
-                // Advance parent close time into Investment so
-                // ValidVault::finalizeLoanSet is satisfied.
-                env.close(Tp{D{sub + 1}});
-                return true;
+            struct Case
+            {
+                std::string name;
+                FeatureBitset features;
+                // Builds the loan's schedule from the vault's RedemptionDate.
+                std::function<Schedule(std::uint32_t)> makeSchedule;
+                bool expectFailure;
+            };
+            auto const cases = std::to_array<Case>({
+                {
+                    .name = "grace period ends inside the buffer",
+                    .features = all_,
+                    .makeSchedule = makeScheduleDueBefore(kGrace + kLoanRedemptionBuffer - 1),
+                    .expectFailure = true,
+                },
+                {
+                    .name = "grace period ends exactly at the buffer",
+                    .features = all_,
+                    .makeSchedule = makeScheduleDueBefore(kGrace + kLoanRedemptionBuffer),
+                    .expectFailure = false,
+                },
+                {
+                    .name = "legacy: final due date inside the buffer",
+                    .features = all_ - fixCleanup3_5_0,
+                    .makeSchedule = makeScheduleDueBefore(kLegacyLoanRedemptionBuffer - 1),
+                    .expectFailure = true,
+                },
+                {
+                    .name = "legacy: grace period is ignored",
+                    .features = all_ - fixCleanup3_5_0,
+                    .makeSchedule = makeScheduleDueBefore(kLegacyLoanRedemptionBuffer),
+                    .expectFailure = false,
+                },
+                {
+                    .name = "schedule too long for 64 bits",
+                    .features = all_,
+                    .makeSchedule =
+                        [](std::uint32_t) {
+                            return Schedule{
+                                .startDate = kMaxField,
+                                .interval = kMaxField,
+                                .payments = kMaxField,
+                                .grace = kMaxField,
+                            };
+                        },
+                    .expectFailure = true,
+                },
             });
+
+            for (auto const& c : cases)
+            {
+                Env env{*this, c.features};
+                Account const a1{"A1"};
+                env.fund(XRP(1000), a1);
+                auto const keys = createClosedXrpBroker(a1, env);
+                if (!BEAST_EXPECT(keys))
+                    continue;
+                // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+                auto const& [vaultKeylet, brokerKeylet] = *keys;
+
+                OpenView ov{*env.current()};
+                STTx const tx{ttLOAN_SET, [](STObject&) {}};
+                test::StreamSink sink{beast::Severity::Warning};
+                beast::Journal const jlog{sink};
+                ApplyContext ac{
+                    env.app(), ov, tx, tesSUCCESS, env.current()->fees().base, TapNone, jlog};
+                CurrentTransactionRulesGuard const rulesGuard(ov.rules());
+
+                // ValidVault::finalizeLoanSet needs the vault among the modified entries.
+                auto const sleVault = ac.view().peek(vaultKeylet);
+                if (!BEAST_EXPECT(sleVault))
+                    continue;
+                ac.view().update(sleVault);
+                auto const schedule = c.makeSchedule(sleVault->at(sfRedemptionDate));
+
+                auto const sleLoan = makeLoanSle(brokerKeylet.key, 1, a1.id());
+                sleLoan->at(sfStartDate) = schedule.startDate;
+                sleLoan->at(sfPaymentInterval) = schedule.interval;
+                sleLoan->at(sfPaymentRemaining) = schedule.payments;
+                sleLoan->at(sfGracePeriod) = schedule.grace;
+                sleLoan->at(sfTotalValueOutstanding) = Number(100);
+                ac.view().insert(sleLoan);
+
+                auto transactor = makeTransactor(ac);
+                if (!BEAST_EXPECT(transactor))
+                    continue;
+
+                TER const result = transactor->checkInvariants(
+                    tesSUCCESS, XRPAmount{}, Transactor::InvariantScope::Full);
+
+                TER const expected = c.expectFailure ? TER{tecINVARIANT_FAILED} : TER{tesSUCCESS};
+                BEAST_EXPECTS(result == expected, c.name);
+                BEAST_EXPECTS(
+                    sink.messages().str().contains(scheduleLog) == c.expectFailure, c.name);
+            }
+        }
     }
 
     // Minimal impaired-loan setup for testVaultLossExceedsGap.  Kept

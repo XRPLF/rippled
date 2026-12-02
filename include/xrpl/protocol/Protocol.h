@@ -206,6 +206,22 @@ constexpr TenthBips32 kMaxOverpaymentInterestRate = percentageToTenthBips(100);
 static_assert(kMaxOverpaymentInterestRate == TenthBips32(100'000u));
 
 /**
+ * The shortest PaymentInterval a loan may have, in seconds.
+ *
+ * The shortest Investment phase of a closed-ended vault is calculated from
+ * this value, so it should not be changed without an amendment.
+ */
+constexpr std::uint32_t kMinLoanPaymentInterval = 60;
+
+/**
+ * The shortest GracePeriod a loan may have, in seconds.
+ *
+ * The shortest Investment phase of a closed-ended vault is calculated from
+ * this value, so it should not be changed without an amendment.
+ */
+constexpr std::uint32_t kMinLoanGracePeriod = 60;
+
+/**
  * LoanPay transaction cost will be one base fee per X combined payments
  *
  * The number of payments is estimated based on the Amount paid and the Loan's
@@ -377,23 +393,56 @@ enum class VaultPhase : std::uint8_t {
 
 /**
  * Minimum gap between a closed-ended loan's final scheduled payment and the
- * vault's RedemptionDate. LoanSet rejects a schedule whose final payment is
- * fewer than this many seconds before RedemptionDate.
+ * vault's RedemptionDate before fixCleanup3_5_0. It ignores GracePeriod and
+ * is shorter than the coarsest ledger close time resolution.
+ *
+ * The schedule is checked only when a loan is created, so a loan created
+ * before the fix keeps this gap after the fix activates.
  */
-constexpr std::uint32_t kLoanRedemptionBuffer = std::chrono::seconds{60}.count();
+constexpr std::uint32_t kLegacyLoanRedemptionBuffer = std::chrono::seconds{60}.count();
 
 /**
- * Bounds on the length of a closed-ended vault's Investment phase
- * (RedemptionDate - SubscriptionDate). At vault creation the gap must satisfy
- * kMinInvestmentPeriod <= gap < kMaxInvestmentPeriod.
+ * Minimum gap between the end of a closed-ended loan's final grace period and
+ * the vault's RedemptionDate. The exact bound is at
+ * isValidClosedEndedLoanSchedule.
  *
- * 180s is enough to originate a loan that uses the minimum payment interval
- * and kLoanRedemptionBuffer after StartDate, which is strictly after
- * SubscriptionDate. The interval and buffer need not be equal; only their
- * sum plus one second must fit in this floor.
+ * It is one second longer than the coarsest ledger close time resolution, as
+ * a static_assert in VaultHelpers.cpp checks. While ledgers close no more than
+ * 120 seconds apart, a ledger exists that allows default but not withdrawal.
+ *
+ * This is not a guarantee. Close times follow the wall clock, so a network
+ * stall can carry the clock past the whole gap, and default and withdrawal
+ * then become possible in the same ledger. No fixed buffer can rule that out.
  */
-constexpr std::uint32_t kMinInvestmentPeriod = std::chrono::seconds{180}.count();
-// This is 946708560 seconds which 30 x 365.2425 days (the average length of a Gregorian year).
+constexpr std::uint32_t kLoanRedemptionBuffer = std::chrono::seconds{121}.count();
+
+/**
+ * Lower bound on the length of a closed-ended vault's Investment phase before
+ * fixCleanup3_5_0. It is kept only for rules without the fix, where it can be
+ * too short to fund any loan. kMinInvestmentPeriod replaces it.
+ */
+constexpr std::uint32_t kLegacyMinInvestmentPeriod = std::chrono::seconds{180}.count();
+
+/**
+ * Lower bound on the length of a closed-ended vault's Investment phase
+ * (RedemptionDate - SubscriptionDate). It is the shortest period in which the
+ * vault can still fund the shortest loan.
+ *
+ * It is the sum of the latest StartDate offset (240s),
+ * lending::kMinLoanPaymentInterval (60s), lending::kMinLoanGracePeriod (60s)
+ * and kLoanRedemptionBuffer (121s), as VaultHelpers.cpp checks.
+ *
+ * StartDate can be two close time resolutions after SubscriptionDate. The
+ * parent close time must first pass SubscriptionDate, and StartDate is one
+ * more resolution after the parent close time.
+ */
+constexpr std::uint32_t kMinInvestmentPeriod = std::chrono::seconds{481}.count();
+
+/**
+ * Upper bound on the length of a closed-ended vault's Investment phase. This
+ * is 946708560 seconds, which is 30 x 365.2425 days (the average length of a
+ * Gregorian year).
+ */
 constexpr std::uint32_t kMaxInvestmentPeriod = std::chrono::seconds{std::chrono::years{30}}.count();
 
 /**
