@@ -26,7 +26,7 @@ logicError(std::string const& s) noexcept
     // register an error; this is also why the "message" parameter is passed
     // here.
     // For the above reasons, we want this contract to stand out.
-    UNREACHABLE("LogicError", {{"message", s}});
+    UNREACHABLE("xrpl::logicError : logic error", {{"message", s}});
     std::abort();
     // LCOV_EXCL_STOP
 }

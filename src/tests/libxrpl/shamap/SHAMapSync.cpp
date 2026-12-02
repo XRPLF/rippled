@@ -47,6 +47,8 @@ namespace xrpl::tests {
 // The cap on how many nodes a walk reports, above what any test here expects.
 static constexpr int kMaxNodesPerRequest = 2048;
 
+namespace {
+
 /**
  * Rules with no amendments enabled.
  *
@@ -55,7 +57,7 @@ static constexpr int kMaxNodesPerRequest = 2048;
  *
  * @return The rules.
  */
-[[nodiscard]] static Rules
+[[nodiscard]] Rules
 noAmendments()
 {
     static std::unordered_set<UInt256, beast::Uhash<>> const kNoPresets;
@@ -75,7 +77,7 @@ noAmendments()
  * @param duplicate How many it should have already held.
  * @return Whether the verdict matches, naming the actual tally if it does not.
  */
-[[nodiscard]] static ::testing::AssertionResult
+[[nodiscard]] ::testing::AssertionResult
 tallyIs(SHAMapAddNode const& san, int good, int bad, int duplicate)
 {
     if (san.getGood() == good && san.getBad() == bad && san.getDuplicate() == duplicate)
@@ -85,9 +87,11 @@ tallyIs(SHAMapAddNode const& san, int good, int bad, int duplicate)
                                          << " bad:" << bad << " dupe:" << duplicate;
 }
 
-class SHAMapSyncTest : public ::testing::Test
+}  // namespace
+
+struct SHAMapSyncTest : public ::testing::Test
 {
-protected:
+public:
     beast::Journal const j_{TestSink::instance()};
     beast::XorShiftEngine eng_;
 

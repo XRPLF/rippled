@@ -70,7 +70,7 @@ public:
 
     ~TestHTTPServer()
     {
-        XRPL_ASSERT(finished(), "xrpl::TestHTTPServer::~TestHTTPServer : accept future ready");
+        XRPL_ASSERT(finished(), "TestHTTPServer::~TestHTTPServer : accept future ready");
     }
 
     boost::asio::io_context&
@@ -193,26 +193,24 @@ private:
 }  // anonymous namespace
 
 // Test fixture that manages the SSL context lifecycle via RAII.
-// SetUp() initializes the context before each test and TearDown()
+// The constructor initializes the context before each test, and the destructor
 // cleans it up afterwards, so individual tests don't need to worry
 // about resource management.
-class HTTPClientTest : public ::testing::Test
+struct HTTPClientTest : public ::testing::Test
 {
-protected:
+public:
     // Shared journal for SSL context initialization and HTTP requests.
     beast::Journal j_{TestSink::instance()};
 
     // Initialize the global SSL context used by HTTPClient.
-    void
-    SetUp() override
+    HTTPClientTest()
     {
         HTTPClient::initializeSSLContext(
             "" /* sslVerifyDir*/, "" /*sslVerifyFile */, false /* sslVerify */, j_ /* journal */);
     }
 
     // Release the global SSL context to prevent memory leaks.
-    void
-    TearDown() override
+    ~HTTPClientTest() override
     {
         HTTPClient::cleanupSSLContext();
     }

@@ -26,6 +26,8 @@
 
 namespace xrpl::test {
 
+namespace {
+
 // a non-hashing Hasher that just copies the bytes.
 // Used to test hash_append in base_uint
 template <std::size_t Bits>
@@ -51,6 +53,8 @@ struct Nonhash
         return kWidth;
     }
 };
+
+}  // namespace
 
 struct BaseUintTest : public ::testing::Test
 {

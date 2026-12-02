@@ -480,7 +480,7 @@ public:
     {
         XRPL_ASSERT(
             app().getNumberOfThreads() == 1,
-            "syncClose() is only useful on an application with a single thread");
+            "xrpl::test::jtx::Env::syncClose : only useful on an application with a single thread");
         auto const result = close();
         return result && drainServerIo(timeout);
     }
@@ -515,7 +515,7 @@ public:
     {
         XRPL_ASSERT(
             app().getNumberOfThreads() == 1,
-            "disconnectClient() is only useful on an application with a single "
+            "xrpl::test::jtx::Env::disconnectClient : only useful on an application with a single "
             "thread");
 
         bundle_.client->disconnect();

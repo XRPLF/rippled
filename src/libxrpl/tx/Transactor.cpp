@@ -1434,7 +1434,8 @@ Transactor::getFeePayer(ReadView const& view, STTx const& tx)
         // Checked in Transactor::checkSponsor
         XRPL_ASSERT(
             tx.isFieldPresent(sfSponsorSignature),
-            "xrpl::getFeePayer has sponsor signature without a sponsorship object");
+            "xrpl::Transactor::getFeePayer : xrpl::getFeePayer has sponsor signature without a "
+            "sponsorship object");
 
         // co-signed
         return FeePayer{

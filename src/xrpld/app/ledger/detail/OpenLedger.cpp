@@ -134,7 +134,7 @@ OpenLedger::accept(
         {
             XRPL_ASSERT(
                 txpair.second && txpair.second->isFieldPresent(sfParentBatchID),
-                "Inner Batch transaction missing sfParentBatchID");
+                "xrpl::OpenLedger::accept : inner Batch transaction missing sfParentBatchID");
             continue;
         }
         // LCOV_EXCL_STOP

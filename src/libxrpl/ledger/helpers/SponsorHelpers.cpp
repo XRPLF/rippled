@@ -172,7 +172,7 @@ addSponsorToLedgerEntry(SLE::Ref sle, SLE::ConstRef sponsorSle, SF_ACCOUNT const
     XRPL_ASSERT(
         (sle->getType() == ltRIPPLE_STATE && (field == sfHighSponsor || field == sfLowSponsor)) ||
             (sle->getType() != ltRIPPLE_STATE && field == sfSponsor),
-        "addSponsorToLedgerEntry : Invalid field to the LedgerEntry");
+        "xrpl::addSponsorToLedgerEntry : Invalid field to the LedgerEntry");
     if (sponsorSle)
     {
         XRPL_ASSERT(
@@ -205,7 +205,7 @@ removeSponsorFromLedgerEntry(SLE::Ref sle, SF_ACCOUNT const& field)
     XRPL_ASSERT(
         (sle->getType() == ltRIPPLE_STATE && (field == sfHighSponsor || field == sfLowSponsor)) ||
             (sle->getType() != ltRIPPLE_STATE && field == sfSponsor),
-        "removeSponsorFromLedgerEntry : Invalid field to the LedgerEntry");
+        "xrpl::removeSponsorFromLedgerEntry : Invalid field to the LedgerEntry");
     if (sle->isFieldPresent(field))
     {
         XRPL_ASSERT(
@@ -317,7 +317,9 @@ getLedgerEntryOwnerCount(SLE const& sle)
             return proposal::proposalOwnerCount(sle.getFieldObject(sfProposedTransaction));
         case ltACCOUNT_ROOT:
             // LCOV_EXCL_START
-            UNREACHABLE("AccountRoots are not supported by object sponsorship.");
+            UNREACHABLE(
+                "xrpl::getLedgerEntryOwnerCount : AccountRoots are not supported by object "
+                "sponsorship.");
             return 0;
             // LCOV_EXCL_STOP
         case ltESCROW:

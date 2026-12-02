@@ -67,11 +67,10 @@ importBackends()
 
 // Shared setup for the parameterized Database tests: builds the node params,
 // journal and a predictable batch per test, mirroring Backend.cpp's fixture.
-class NodeStoreDatabaseTestBase : public ::testing::TestWithParam<std::string>
+struct NodeStoreDatabaseTestBase : public ::testing::TestWithParam<std::string>
 {
-protected:
-    void
-    SetUp() override
+public:
+    NodeStoreDatabaseTestBase()
     {
         nodeParams_.set("type", GetParam());
         nodeParams_.set("path", nodeDb_.path());
@@ -93,11 +92,11 @@ protected:
     Batch batch_;
 };
 
-class NodeStoreDatabaseTest : public NodeStoreDatabaseTestBase
+struct NodeStoreDatabaseTest : public NodeStoreDatabaseTestBase
 {
 };
 
-class NodeStoreDatabasePersistenceTest : public NodeStoreDatabaseTestBase
+struct NodeStoreDatabasePersistenceTest : public NodeStoreDatabaseTestBase
 {
 };
 
@@ -299,7 +298,7 @@ TEST(NodeStoreDatabase, stop_completes_every_read_once)
     EXPECT_EQ(late.calls, 1);
 }
 
-class DatabaseImportTest : public ::testing::TestWithParam<std::string>
+struct DatabaseImportTest : public ::testing::TestWithParam<std::string>
 {
 };
 

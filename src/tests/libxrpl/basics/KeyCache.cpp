@@ -1,6 +1,6 @@
 #include <xrpl/basics/TaggedCache.h>
-#include <xrpl/basics/TaggedCache.ipp>  // IWYU pragma: keep
 #include <xrpl/basics/chrono.h>
+#include <xrpl/basics/detail/TaggedCache.ipp>  // IWYU pragma: keep
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/protocol/Protocol.h>
 
@@ -12,14 +12,14 @@
 
 namespace xrpl {
 
-class KeyCacheTest : public ::testing::Test
+struct KeyCacheTest : public ::testing::Test
 {
 public:
     using Cache = TaggedCache<std::string, int, true>;
 
     static constexpr std::chrono::seconds kExpiration{2};
 
-protected:
+public:
     beast::Journal const j_{TestSink::instance()};
     TestStopwatch clock_;  ///< ManualClock starts at zero
 };

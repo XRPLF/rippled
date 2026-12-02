@@ -32,9 +32,9 @@
 namespace xrpl::peer_finder {
 namespace {
 
-class LivecacheTest : public ::testing::Test
+struct LivecacheTest : public ::testing::Test
 {
-protected:
+public:
     static beast::Journal
     journal()
     {

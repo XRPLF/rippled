@@ -17,9 +17,9 @@ namespace xrpl::test {
  * unqualified `Ledger` in those sources, such as the return type of
  * TxTest::getClosedLedger(). Class-scope aliases cannot leak.
  */
-class LedgerTrieTest : public ::testing::Test
+struct LedgerTrieTest : public ::testing::Test
 {
-protected:
+public:
     using Ledger = csf::Ledger;
     using LedgerHistoryHelper = csf::LedgerHistoryHelper;
     using Seq = Ledger::Seq;

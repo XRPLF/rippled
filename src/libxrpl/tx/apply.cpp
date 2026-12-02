@@ -207,7 +207,7 @@ applyBatchTransactions(
 {
     XRPL_ASSERT(
         batchTxn.getTxnType() == ttBATCH && !batchTxn.getFieldArray(sfRawTransactions).empty(),
-        "Batch transaction missing sfRawTransactions");
+        "xrpl::applyBatchTransactions : Batch transaction missing sfRawTransactions");
 
     auto const parentBatchId = batchTxn.getTransactionID();
     auto const mode = batchTxn.getFlags();
@@ -218,7 +218,7 @@ applyBatchTransactions(
         auto const ret = apply(registry, perTxBatchView, parentBatchId, tx, TapBatch, j);
         XRPL_ASSERT(
             ret.applied == (isTesSuccess(ret.ter) || isTecClaim(ret.ter)),
-            "Inner transaction should not be applied");
+            "xrpl::applyBatchTransactions : Inner transaction should not be applied");
 
         JLOG(j.debug()) << "BatchTrace[" << parentBatchId << "]: " << tx.getTransactionID() << " "
                         << (ret.applied ? "applied" : "failure") << ": " << transToken(ret.ter);
@@ -241,7 +241,8 @@ applyBatchTransactions(
         auto const result = applyOneTransaction(*stx);
         XRPL_ASSERT(
             result.applied == (isTesSuccess(result.ter) || isTecClaim(result.ter)),
-            "Outer Batch failure, inner transaction should not be applied");
+            "xrpl::applyBatchTransactions : Outer Batch failure, inner transaction should not be "
+            "applied");
 
         if (result.applied)
             ++applied;

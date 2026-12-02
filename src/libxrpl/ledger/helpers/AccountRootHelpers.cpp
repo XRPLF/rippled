@@ -207,7 +207,7 @@ adjustOwnerCountSigned(
         XRPL_ASSERT(
             accountSle->getType() == ltACCOUNT_ROOT,
             "xrpl::adjustOwnerCountSigned : valid account sle type");
-        XRPL_ASSERT(adjustment, "xrpl::adjustOwnerCount : nonzero adjustment input");
+        XRPL_ASSERT(adjustment, "xrpl::adjustOwnerCountSigned : nonzero adjustment input");
         std::uint32_t const current{accountSle->getFieldU32(sfOwnerCount)};
         AccountID const id = (*accountSle)[sfAccount];
         std::uint32_t const adjusted = confineOwnerCount(current, adjustment, id, j);

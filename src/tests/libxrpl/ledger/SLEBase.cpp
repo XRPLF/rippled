@@ -161,9 +161,9 @@ namespace test {
  * (for the entries that need to resolve to nothing), and the TxTest ledger
  * they live in.
  */
-class SLEBaseTests : public ::testing::Test
+struct SLEBaseTests : public ::testing::Test
 {
-protected:
+public:
     TxTest env_;
     Account const alice_{"alice"};
     Account const bob_{"bob"};

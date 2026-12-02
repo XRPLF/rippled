@@ -98,7 +98,8 @@ Batch::calculateBaseFeeImpl(ReadView const& view, STTx const& tx)
         // LCOV_EXCL_START
         if (txnFees > maxAmount - *fee)
         {
-            UNREACHABLE("XRPAmount overflow in txnFees calculation");
+            UNREACHABLE(
+                "xrpl::Batch::calculateBaseFeeImpl : XRPAmount overflow in txnFees calculation");
             JLOG(debugLog().error()) << "BatchTrace: XRPAmount overflow in txnFees calculation.";
             return std::nullopt;
         }

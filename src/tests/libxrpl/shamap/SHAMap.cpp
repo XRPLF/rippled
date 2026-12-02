@@ -87,7 +87,9 @@ static_assert(!std::is_move_constructible<SHAMapLeafNode>{});
 static_assert(!std::is_move_assignable<SHAMapLeafNode>{});
 #endif
 
-inline bool
+namespace {
+
+bool
 operator!=(SHAMapItem const& a, SHAMapItem const& b)
 {
     return a.key() != b.key();
@@ -108,9 +110,11 @@ shamapBackingModeName(::testing::TestParamInfo<SHAMapBackingMode> const& info)
     return std::string{info.param.testName};
 }
 
-class SHAMapTest : public ::testing::TestWithParam<SHAMapBackingMode>
+}  // namespace
+
+struct SHAMapTest : public ::testing::TestWithParam<SHAMapBackingMode>
 {
-protected:
+public:
     beast::Journal const j_{TestSink::instance()};
 
     [[nodiscard]] static Buffer
@@ -320,9 +324,9 @@ INSTANTIATE_TEST_SUITE_P(
 // Exercises the traversal stacks built by belowHelper. Each stack entry pairs a node with the ID
 // naming its position, and SHAMap asserts that pairing on every push, so these traversals fail
 // loudly in a Debug build if a node ID is ever derived from the wrong branch.
-class SHAMapTraversal : public ::testing::Test
+struct SHAMapTraversal : public ::testing::Test
 {
-protected:
+public:
     beast::Journal const j_{TestSink::instance()};
 
     // Keys that share a long prefix and then fan out across distinct branches, so the deeper inner
@@ -769,9 +773,9 @@ TEST_F(SHAMapTraversal, iteration_survives_deletions_at_leaf_depth)
     }
 }
 
-class SHAMapPathProof : public ::testing::Test
+struct SHAMapPathProof : public ::testing::Test
 {
-protected:
+public:
     beast::Journal const j_{TestSink::instance()};
 };
 
@@ -915,6 +919,8 @@ TEST_F(SHAMapPathProof, all_inner_path_at_leaf_depth_is_rejected)
     EXPECT_FALSE(SHAMap::verifyProofPath(childHash.asUInt256(), kTestKey, path));
 }
 
+namespace {
+
 /**
  * Wrap a leaf blob in a forged root inner node whose branch for `key` carries that leaf's hash.
  *
@@ -926,7 +932,7 @@ TEST_F(SHAMapPathProof, all_inner_path_at_leaf_depth_is_rejected)
  * @return the path (deepest element first) and the forged root hash, or an empty path if the leaf
  *         blob does not parse.
  */
-[[nodiscard]] static std::pair<std::vector<Blob>, UInt256>
+[[nodiscard]] std::pair<std::vector<Blob>, UInt256>
 forgeRootOverLeaf(Blob const& leafBlob, UInt256 const& key)
 {
     auto const leaf = SHAMapTreeNode::makeFromWire(makeSlice(leafBlob));
@@ -947,6 +953,8 @@ forgeRootOverLeaf(Blob const& leafBlob, UInt256 const& key)
 
     return {std::vector<Blob>{leafBlob, s.getData()}, root->getHash().asUInt256()};
 }
+
+}  // namespace
 
 // The hash chain above a leaf proves nothing about which key that leaf holds, so a peer can graft a
 // genuine leaf from elsewhere in the map onto a path forged for another key. Comparing the terminal

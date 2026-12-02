@@ -178,7 +178,7 @@ private:
     std::string name_{"default"};
 };
 
-class PeerFinderTest : public ::testing::Test
+struct PeerFinderTest : public ::testing::Test
 {
 public:
     PeerFinderTest()
@@ -186,7 +186,7 @@ public:
         allowEmptyStore(store_);
     }
 
-protected:
+public:
     void
     configure(std::size_t ipLimit = 2)
     {

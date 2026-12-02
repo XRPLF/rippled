@@ -52,9 +52,9 @@ struct BalanceSnapshot
     operator==(BalanceSnapshot const&) const = default;
 };
 
-class VaultBalance : public ::testing::Test
+struct VaultBalance : public ::testing::Test
 {
-protected:
+public:
     test::Account const issuer_{"issuer"};
     Issue const iou_{toCurrency("USD"), issuer_.id()};
 

@@ -304,7 +304,7 @@ STTx::checkBatchSign() const
         if (getTxnType() != ttBATCH)
         {
             // LCOV_EXCL_START
-            UNREACHABLE("STTx::checkBatchSign : not a batch transaction");
+            UNREACHABLE("xrpl::STTx::checkBatchSign : not a batch transaction");
             return std::unexpected("Not a batch transaction.");
             // LCOV_EXCL_STOP
         }
@@ -323,7 +323,7 @@ STTx::checkBatchSign() const
         if (!batchTxns_)
         {
             // LCOV_EXCL_START
-            UNREACHABLE("STTx::checkBatchSign : batch transactions not built");
+            UNREACHABLE("xrpl::STTx::checkBatchSign : batch transactions not built");
             return std::unexpected("Missing inner transactions.");
             // LCOV_EXCL_STOP
         }
@@ -469,7 +469,7 @@ STTx::checkSingleSign(STObject const& sigObject, HashPrefix prefix) const
 std::expected<void, std::string>
 STTx::checkBatchSingleSign(STObject const& batchSigner, std::vector<UInt256> const& txIds) const
 {
-    XRPL_ASSERT(getTxnType() == ttBATCH, "STTx::checkBatchSingleSign : batch transaction");
+    XRPL_ASSERT(getTxnType() == ttBATCH, "xrpl::STTx::checkBatchSingleSign : batch transaction");
     Serializer msg;
     serializeBatch(msg, getAccountID(sfAccount), getSeqProxy().value(), getFlags(), txIds);
     finishMultiSigningData(batchSigner.getAccountID(sfAccount), msg);
@@ -555,7 +555,7 @@ multiSignHelper(
 std::expected<void, std::string>
 STTx::checkBatchMultiSign(STObject const& batchSigner, std::vector<UInt256> const& txIds) const
 {
-    XRPL_ASSERT(getTxnType() == ttBATCH, "STTx::checkBatchMultiSign : batch transaction");
+    XRPL_ASSERT(getTxnType() == ttBATCH, "xrpl::STTx::checkBatchMultiSign : batch transaction");
     // We can ease the computational load inside the loop a bit by
     // pre-constructing part of the data that we hash.  Fill a Serializer
     // with the stuff that stays constant from signature to signature.
@@ -600,7 +600,7 @@ STTx::buildBatchTxns()
     // (including sfRawTransactions) are canonical before the inner txns are
     // hashed. The constructors call this immediately after applying the
     // template; isFree() being false confirms a template is set.
-    XRPL_ASSERT(!isFree(), "STTx::buildBatchTxns : template applied");
+    XRPL_ASSERT(!isFree(), "xrpl::STTx::buildBatchTxns : template applied");
     if (getTxnType() != ttBATCH)
         return;
     // A Batch always seats its inner transactions here, so every downstream
@@ -610,7 +610,7 @@ STTx::buildBatchTxns()
     if (!isFieldPresent(sfRawTransactions))
     {
         // LCOV_EXCL_START
-        UNREACHABLE("STTx::buildBatchTxns : missing RawTransactions");
+        UNREACHABLE("xrpl::STTx::buildBatchTxns : missing RawTransactions");
         Throw<std::runtime_error>("Batch has no RawTransactions.");
         // LCOV_EXCL_STOP
     }
@@ -647,11 +647,12 @@ STTx::getBatchTransactionIDs() const
 std::vector<std::shared_ptr<STTx const>> const&
 STTx::getBatchTransactions() const
 {
-    XRPL_ASSERT(getTxnType() == ttBATCH, "STTx::getBatchTransactions : batch transaction");
-    XRPL_ASSERT(batchTxns_.has_value(), "STTx::getBatchTransactions : batch transactions built");
+    XRPL_ASSERT(getTxnType() == ttBATCH, "xrpl::STTx::getBatchTransactions : batch transaction");
+    XRPL_ASSERT(
+        batchTxns_.has_value(), "xrpl::STTx::getBatchTransactions : batch transactions built");
     XRPL_ASSERT(
         batchTxns_->size() == getFieldArray(sfRawTransactions).size(),
-        "STTx::getBatchTransactions : batch transactions size mismatch");
+        "xrpl::STTx::getBatchTransactions : batch transactions size mismatch");
     return *batchTxns_;
 }
 

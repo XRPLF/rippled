@@ -27,9 +27,9 @@ namespace xrpl::test {
  * A funded alice over an open ledger, plus a signed transaction to build an
  * ApplyContext around.
  */
-class ApplyContextTests : public ::testing::Test
+struct ApplyContextTests : public ::testing::Test
 {
-protected:
+public:
     TxTest env_;
     Account const alice_{"alice"};
     XRPAmount const fee_{10};

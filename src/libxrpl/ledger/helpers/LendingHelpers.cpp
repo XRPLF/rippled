@@ -2147,7 +2147,7 @@ computeFullPaymentInterest(
         paymentInterval);
     XRPL_ASSERT(
         accruedInterest >= 0,
-        "xrpl::detail::computeFullPaymentInterest : valid accrued "
+        "xrpl::computeFullPaymentInterest : valid accrued "
         "interest");
 
     // Equation (28) from XLS-66 spec, Section A-2 Equation Glossary
@@ -2157,7 +2157,7 @@ computeFullPaymentInterest(
 
     XRPL_ASSERT(
         prepaymentPenalty >= 0,
-        "xrpl::detail::computeFullPaymentInterest : valid prepayment "
+        "xrpl::computeFullPaymentInterest : valid prepayment "
         "interest");
 
     // Part of equation (27) from XLS-66 spec, Section A-2 Equation Glossary

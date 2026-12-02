@@ -26,9 +26,9 @@
 
 namespace xrpl::resource {
 
-class ResourceManagerTest : public ::testing::Test
+struct ResourceManagerTest : public ::testing::Test
 {
-protected:
+public:
     beast::Journal const j_{TestSink::instance()};
 
     class TestLogic : private boost::base_from_member<TestStopwatch>, public Logic

@@ -62,11 +62,10 @@ parallelFor(std::size_t n, std::size_t numThreads, Work work)
 
 }  // namespace
 
-class BackendTypeTest : public ::testing::TestWithParam<std::string>
+struct BackendTypeTest : public ::testing::TestWithParam<std::string>
 {
-protected:
-    void
-    SetUp() override
+public:
+    BackendTypeTest()
     {
         params_.set("type", GetParam());
         params_.set("path", tempDir_.path());
