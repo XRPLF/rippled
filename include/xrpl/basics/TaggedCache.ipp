@@ -707,16 +707,15 @@ TaggedCache<Key, T, IsKeyCache, SharedWeakUnionPointer, SharedPointerType, Hash,
     getKeys() const -> std::vector<key_type>
 {
     using Vector = std::vector<key_type>;
-    std::unique_lock lock(mutex_);
-    Vector v = allocateUnlocked<Vector>(cache_, lock, journal_);
+    Vector result;
 
-    XRPL_ASSERT(lock.owns_lock(), "xrpl::TaggedCache::getKeys(): owns lock");
-    XRPL_ASSERT(v.capacity() >= cache_.size(), "xrpl::TaggedCache::getKeys(): sufficient capacity");
+    if (!forEachKeyPartition([&](Vector const& keys) {
+            result.insert_range(result.end(), keys);
+            return true;
+        }))
+        return {};
 
-    for (auto const& _ : cache_)
-        v.push_back(_.first);
-
-    return v;
+    return result;
 }
 
 template <
