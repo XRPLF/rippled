@@ -1,7 +1,10 @@
 #pragma once
 
 #include <array>
+#include <limits>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 
 namespace json {
 
@@ -79,6 +82,64 @@ enum class SecretOrigin : unsigned char {
     Request,
 };
 
+namespace detail {
+
+/**
+ * The number of bits that a Value has for its origin.
+ */
+inline constexpr unsigned kSecretOriginBits = 2;
+
+/**
+ * The highest origin that the bits of a Value hold. It is no enumerator of
+ * SecretOrigin, so a writer masks it under every policy.
+ */
+inline constexpr SecretOrigin kUnlistedSecretOrigin{(1u << kSecretOriginBits) - 1};
+
+/**
+ * Reports whether @p origin is an enumerator of SecretOrigin.
+ *
+ * @param origin The origin to look up.
+ * @return True if SecretOrigin names @p origin.
+ */
+[[nodiscard]] constexpr bool
+isListedSecretOrigin(SecretOrigin origin) noexcept
+{
+    // The build refuses a switch that misses an enumerator, so this names each one.
+    switch (origin)
+    {
+        case SecretOrigin::None:
+        case SecretOrigin::Reply:
+        case SecretOrigin::Request:
+            return true;
+    }
+    return false;
+}
+
+/**
+ * Reports whether the bits of a Value hold each enumerator of SecretOrigin
+ * and leave kUnlistedSecretOrigin free.
+ *
+ * @return True if each enumerator is below kUnlistedSecretOrigin.
+ */
+[[nodiscard]] consteval bool
+secretOriginsFitTheMark() noexcept
+{
+    for (unsigned raw = std::to_underlying(kUnlistedSecretOrigin);
+         raw <= std::numeric_limits<std::underlying_type_t<SecretOrigin>>::max();
+         ++raw)
+    {
+        if (isListedSecretOrigin(static_cast<SecretOrigin>(raw)))
+            return false;
+    }
+    return true;
+}
+
+}  // namespace detail
+
+static_assert(
+    detail::secretOriginsFitTheMark(),
+    "An enumerator of SecretOrigin needs more bits than kSecretOriginBits");
+
 /**
  * Selects which secrets a writer reveals.
  *
@@ -116,7 +177,9 @@ enum class SecretPolicy {
  * the value, which json::Reader limits to kNestLimit.
  *
  * @param value The parsed value. Only an object or an array has members.
- * @param origin The origin that each secret member gets.
+ * @param origin The origin that each secret member gets. A value that is no
+ *        enumerator is stored as detail::kUnlistedSecretOrigin, which
+ *        every writer masks.
  */
 void
 markSecretMembers(Value& value, SecretOrigin origin);

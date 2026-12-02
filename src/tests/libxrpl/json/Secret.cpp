@@ -343,40 +343,44 @@ TEST_P(SecretOriginTest, writers_without_a_policy_mask)
 
 TEST(Secret, origin_that_is_no_enumerator_is_masked_under_every_policy)
 {
-    // The mark of a value has room for one origin more than SecretOrigin names.
-    auto const origin = static_cast<SecretOrigin>(3);
-    auto const secret = marked(json::Value{kSensitive}, origin);
-    ASSERT_EQ(secret.secretOrigin(), origin);
-
-    json::Value const mask{kMasked};
-    for (auto const& policy : kPolicies)
+    // The mark of a value has room for one origin more than SecretOrigin names. Its bits alone
+    // would keep 4 as None, 5 as Reply and 6 as Request.
+    for (unsigned char const raw : {3, 4, 5, 6, 255})
     {
-        EXPECT_TRUE(json::detail::isMasked(secret, policy.value)) << policy.name;
+        SCOPED_TRACE(int{raw});
+        auto const secret = marked(json::Value{kSensitive}, static_cast<SecretOrigin>(raw));
+        ASSERT_EQ(secret.secretOrigin(), json::detail::kUnlistedSecretOrigin);
+
+        json::Value const mask{kMasked};
+        for (auto const& policy : kPolicies)
+        {
+            EXPECT_TRUE(json::detail::isMasked(secret, policy.value)) << policy.name;
+            for (auto const& place : kPlaces)
+            {
+                auto const document = documentWith(place.value, secret);
+                auto const expected = documentWith(place.value, mask);
+                for (auto const& writer : kPolicyWriters)
+                {
+                    EXPECT_EQ(
+                        write(writer.value, document, policy.value),
+                        write(writer.value, expected, SecretPolicy::Mask))
+                        << writer.name << ' ' << policy.name << ' ' << place.name;
+                }
+            }
+        }
+
+        // A writer that always masks reads no policy.
         for (auto const& place : kPlaces)
         {
             auto const document = documentWith(place.value, secret);
             auto const expected = documentWith(place.value, mask);
-            for (auto const& writer : kPolicyWriters)
+            for (auto const& writer : kMaskingWriters)
             {
                 EXPECT_EQ(
-                    write(writer.value, document, policy.value),
+                    write(writer.value, document, SecretPolicy::Mask),
                     write(writer.value, expected, SecretPolicy::Mask))
-                    << writer.name << ' ' << policy.name << ' ' << place.name;
+                    << writer.name << ' ' << place.name;
             }
-        }
-    }
-
-    // A writer that always masks reads no policy.
-    for (auto const& place : kPlaces)
-    {
-        auto const document = documentWith(place.value, secret);
-        auto const expected = documentWith(place.value, mask);
-        for (auto const& writer : kMaskingWriters)
-        {
-            EXPECT_EQ(
-                write(writer.value, document, SecretPolicy::Mask),
-                write(writer.value, expected, SecretPolicy::Mask))
-                << writer.name << ' ' << place.name;
         }
     }
 }
@@ -470,6 +474,29 @@ TEST_P(SecretOriginTest, plain_value_assigned_to_a_secret_member_is_not_a_secret
     request[jss::secret] = "replacement";
     EXPECT_FALSE(request[jss::secret].isSecret());
     EXPECT_TRUE(to_string(request).contains("replacement"));
+}
+
+TEST_P(SecretOriginTest, null_secret_that_becomes_a_container_keeps_its_origin)
+{
+    json::Value const null{json::ValueType::Null};
+
+    auto withObject = markedRequest(origin, null);
+    withObject[jss::secret][jss::account] = kSensitive;
+    EXPECT_TRUE(withObject[jss::secret].isObject());
+    EXPECT_EQ(withObject[jss::secret].secretOrigin(), origin);
+    EXPECT_FALSE(to_string(withObject).contains(kSensitive));
+
+    auto withArray = markedRequest(origin, null);
+    withArray[jss::secret][0u] = kSensitive;
+    EXPECT_TRUE(withArray[jss::secret].isArray());
+    EXPECT_EQ(withArray[jss::secret].secretOrigin(), origin);
+    EXPECT_FALSE(to_string(withArray).contains(kSensitive));
+
+    auto appended = markedRequest(origin, null);
+    appended[jss::secret].append(kSensitive);
+    EXPECT_TRUE(appended[jss::secret].isArray());
+    EXPECT_EQ(appended[jss::secret].secretOrigin(), origin);
+    EXPECT_FALSE(to_string(appended).contains(kSensitive));
 }
 
 TEST_P(SecretOriginTest, secret_assigned_to_a_plain_member_keeps_its_origin)

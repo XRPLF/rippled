@@ -119,7 +119,8 @@ operator==(StaticString x, std::string const& y)
  * the getMemberNames() method.
  *
  * A value can carry a secret mark (see secretOrigin()). A copy, a move and an
- * assignment carry the mark. The comparison operators ignore it.
+ * assignment carry the mark. A null value that becomes an array or an object
+ * on its first access keeps its mark. The comparison operators ignore it.
  */
 class Value
 {
@@ -512,6 +513,15 @@ private:
     Value&
     resolveReference(char const* key, bool isStatic);
 
+    /**
+     * Turns this null value into an empty container. The value keeps its
+     * secret mark.
+     *
+     * @param type ValueType::Array or ValueType::Object.
+     */
+    void
+    makeContainer(ValueType type);
+
 private:
     union ValueHolder
     {
@@ -524,7 +534,7 @@ private:
     } value_;
     ValueType type_ : 8;
     int allocated_ : 1 {};  // Notes: if declared as bool, bitfield is useless.
-    SecretOrigin secretOrigin_ : 2 {};
+    SecretOrigin secretOrigin_ : detail::kSecretOriginBits{};
 };
 
 inline Value

@@ -381,6 +381,16 @@ Value::swap(Value& other) noexcept
     other.secretOrigin_ = origin;
 }
 
+void
+Value::makeContainer(ValueType type)
+{
+    XRPL_ASSERT(type_ == ValueType::Null, "json::Value::makeContainer : null value");
+
+    SecretOrigin const origin = secretOrigin_;
+    *this = Value(type);
+    secretOrigin_ = origin;
+}
+
 Value
 Value::secret(std::string_view text)
 {
@@ -904,7 +914,7 @@ Value::operator[](UInt index)
         "json::Value::operator[](UInt) : valid type");
 
     if (type_ == ValueType::Null)
-        *this = Value(ValueType::Array);
+        makeContainer(ValueType::Array);
 
     CZString const key(index);
     auto it = value_.mapVal->lower_bound(key);
@@ -950,7 +960,7 @@ Value::resolveReference(char const* key, bool isStatic)
         "json::Value::resolveReference : valid type");
 
     if (type_ == ValueType::Null)
-        *this = Value(ValueType::Object);
+        makeContainer(ValueType::Object);
 
     CZString const actualKey(
         key,

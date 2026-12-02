@@ -29,6 +29,9 @@ markSecretMembers(Value& value, SecretOrigin origin)
     if (!value.isObject() && !value.isArray())
         return;
 
+    // The bits of a Value would cut a higher origin to a lower one, which a writer can reveal.
+    origin = std::min(origin, detail::kUnlistedSecretOrigin);
+
     for (auto it = value.begin(); it != value.end(); ++it)
     {
         // A writer replaces a secret whatever it holds, so it is not descended into.
