@@ -110,10 +110,10 @@ static_assert(
  *
  * However, it does not have sufficient precision to represent the full integer
  * range of int64_t values (-2^63 to 2^63-1), which are needed for XRP and MPT
- * values. The implementation of SingleAssetVault, and LendingProtocol need to
- * represent those integer values accurately and precisely, both for the
- * STNumber field type, and for internal calculations. That necessitated the
- * "large" scale.
+ * values. The implementation of SingleAssetVault, LendingProtocol, and
+ * MPTokensV2 need to represent those integer values accurately and precisely,
+ * both for the STNumber field type, and for internal calculations. That
+ * necessitated the "large" scale.
  *
  * The "Large" scales are intended to represent all values that can be represented
  * by an STAmount - IOUs, XRP, and MPTs. It has a min value of 10^18, and a max
@@ -134,8 +134,8 @@ struct MantissaRange final
     // NOLINTBEGIN(readability-enum-initial-value)
     // The values don't matter, except for Large
     enum class MantissaScale {
-        // Small can be removed when either featureSingleAssetVault or featureLendingProtocol are
-        // retired
+        // Small can be removed when any of featureSingleAssetVault, featureLendingProtocol, or
+        // featureMPTokensV2 are retired
         Small,
         // LargeLegacy can be removed when fixCleanup3_2_0 is retired
         LargeLegacy,
@@ -280,6 +280,8 @@ concept Integral64 = std::is_same_v<T, std::int64_t> || std::is_same_v<T, std::u
  *   2. The max of the "large" range, 10^19-1, is the largest 10^X-1 value that
  *      fits in an unsigned 64-bit number. (10^19-1 < 2^64-1 and
  *      10^20-1 > 2^64-1). This avoids under- and overflows.
+ *   3. A Number must not outlive a change of the active MantissaRange. See
+ *      "Usage With Different Ranges" below.
  *
  * ---- External Interface ----
  *
@@ -311,10 +313,10 @@ concept Integral64 = std::is_same_v<T, std::int64_t> || std::is_same_v<T, std::u
  *
  * The mantissa range may be changed at runtime via setMantissaScale(). The
  * default mantissa range is "large". The range is updated whenever transaction
- * processing begins, based on whether SingleAssetVault or LendingProtocol are
- * enabled. If either is enabled, the mantissa range is set to "large". If not,
- * it is set to "small", preserving backward compatibility and correct
- * "amendment-gating".
+ * processing begins, based on whether SingleAssetVault, LendingProtocol, or
+ * MPTokensV2 are enabled. If any is enabled, the mantissa range is set to
+ * "large". If not, it is set to "small", preserving backward compatibility and
+ * correct "amendment-gating".
  *
  * It is extremely unlikely that any more calls to setMantissaScale() will be
  * needed outside of unit tests.
@@ -322,7 +324,20 @@ concept Integral64 = std::is_same_v<T, std::int64_t> || std::is_same_v<T, std::u
  * ---- Usage With Different Ranges ----
  *
  * Outside of unit tests, and existing checks, code that uses Number should not
- * know or care which mantissa range is active.
+ * know or care which mantissa range is active, provided no Number lives across
+ * a range switch. That is why a non-zero Number must not be stored in a
+ * static, inline, or global variable. A Number is normalized to the
+ * MantissaRange that is active when it is built. If the range changes later,
+ * operator< and operator== give wrong results when the two operands were built
+ * under different ranges, and operator+= can fail an assert in debug builds or
+ * align exponents incorrectly. Multiplication is not affected, because it
+ * computes an exact 128-bit product and normalizes it once. Division by a
+ * stored Number can lose precision: under the Small range, operator/= runs
+ * only the first division stage, so a 19-digit divisor leaves a quotient of
+ * about 14 or 15 digits. Zero does not depend on the range, so a stored zero
+ * is safe. Store the mantissa and exponent instead, and build the Number where
+ * you use it. Changing a runtime Number into a stored constant changes
+ * transaction results, so gate that change behind an amendment.
  *
  * The results of computations using Numbers with a small mantissa may differ
  * from computations using Numbers with a large mantissa, specifically as it
@@ -344,17 +359,17 @@ concept Integral64 = std::is_same_v<T, std::int64_t> || std::is_same_v<T, std::u
  * set/getMantissaScale() functions may be most appropriate. However, if the
  * test has anything to do with transaction processing, it should enable or
  * disable the amendments that control the mantissa range choice
- * (SingleAssetVault and LendingProtocol), and/or check if either of those
- * amendments are enabled to determine which result to expect.
+ * (SingleAssetVault, LendingProtocol, and MPTokensV2), and/or check if any of
+ * those amendments are enabled to determine which result to expect.
  */
 class Number final
 {
     using rep = std::int64_t;
     using InternalRep = MantissaRange::rep;
 
-    bool negative_{false};
     InternalRep mantissa_{0};
     int exponent_{std::numeric_limits<int>::lowest()};
+    bool negative_{false};
 
 public:
     // The range for the exponent when normalized
@@ -650,8 +665,12 @@ private:
     shiftExponent(int exponentDelta) const;
 };
 
+// The number class currently has 3 tail padding bytes. If you are adding new
+// members, try to fit them there before expanding the size of the class.
+static_assert(sizeof(Number) == 16);
+
 constexpr Number::Number(bool negative, InternalRep mantissa, int exponent, Unchecked) noexcept
-    : negative_(negative), mantissa_{mantissa}, exponent_{exponent}
+    : mantissa_{mantissa}, exponent_{exponent}, negative_(negative)
 {
 }
 

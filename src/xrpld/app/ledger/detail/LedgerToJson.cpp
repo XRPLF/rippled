@@ -56,6 +56,26 @@ isBinary(LedgerFill const& fill)
     return (fill.options & static_cast<int>(LedgerFill::Options::Binary)) != 0;
 }
 
+// Copies all the keys and values from one object into another.
+void
+copyFrom(json::Value& to, json::Value const& from)
+{
+    if (!to)
+    {
+        // Short circuit this very common case.
+        to = from;
+    }
+    else
+    {
+        // TODO: figure out if there is a way to remove this clause
+        // or check that it does/needs to do a deep copy
+        XRPL_ASSERT(from.isObjectOrNull(), "copyFrom : invalid input type");
+        auto const members = from.getMemberNames();
+        for (auto const& m : members)
+            to[m] = from[m];
+    }
+}
+
 void
 fillJson(json::Value& json, bool closed, LedgerHeader const& info, bool bFull, unsigned apiVersion)
 {
@@ -228,7 +248,7 @@ fillJsonTx(json::Value& json, LedgerFill const& fill)
 
     try
     {
-        auto appendAll = [&](auto const& txs) {
+        auto const appendAll = [&](auto const& txs) {
             for (auto& i : txs)
             {
                 txns.append(fillJsonTx(fill, bBinary, bExpanded, i.first, i.second));
@@ -252,8 +272,8 @@ fillJsonState(json::Value& json, LedgerFill const& fill)
 {
     auto& ledger = fill.ledger;
     auto& array = json[jss::accountState] = json::ValueType::Array;
-    auto expanded = isExpanded(fill);
-    auto binary = isBinary(fill);
+    auto const expanded = isExpanded(fill);
+    auto const binary = isBinary(fill);
 
     for (auto const& sle : ledger.sles)
     {
@@ -278,8 +298,8 @@ void
 fillJsonQueue(json::Value& json, LedgerFill const& fill)
 {
     auto& queueData = json[jss::queue_data] = json::ValueType::Array;
-    auto bBinary = isBinary(fill);
-    auto bExpanded = isExpanded(fill);
+    auto const bBinary = isBinary(fill);
+    auto const bExpanded = isExpanded(fill);
 
     for (auto const& tx : fill.txQueue)
     {
@@ -327,7 +347,7 @@ fillJson(json::Value& json, LedgerFill const& fill)
 {
     // TODO: what happens if bBinary and bExtracted are both set?
     // Is there a way to report this back?
-    auto bFull = isFull(fill);
+    auto const bFull = isFull(fill);
     if (isBinary(fill))
     {
         fillJsonBinary(json, !fill.ledger.open(), fill.ledger.header());
@@ -371,24 +391,6 @@ getJson(LedgerFill const& fill)
     json::Value json;
     fillJson(json, fill);
     return json;
-}
-
-void
-copyFrom(json::Value& to, json::Value const& from)
-{
-    if (!to)
-    {  // Short circuit this very common case.
-        to = from;
-    }
-    else
-    {
-        // TODO: figure out if there is a way to remove this clause
-        // or check that it does/needs to do a deep copy
-        XRPL_ASSERT(from.isObjectOrNull(), "copyFrom : invalid input type");
-        auto const members = from.getMemberNames();
-        for (auto const& m : members)
-            to[m] = from[m];
-    }
 }
 
 }  // namespace xrpl
