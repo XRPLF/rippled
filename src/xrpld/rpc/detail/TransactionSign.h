@@ -22,6 +22,14 @@ class TxQ;
 
 namespace rpc {
 
+/**
+ * The `deprecated` field of the `sign` and `sign_for` responses.
+ */
+inline constexpr char const* kSigningDeprecatedMessage =
+    "This command has been deprecated and will be "
+    "removed in a future version of the server. Please "
+    "migrate to a standalone signing tool.";
+
 json::Value
 getCurrentNetworkFee(
     Role const role,
