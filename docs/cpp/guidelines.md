@@ -32,8 +32,9 @@ Header includes must be [levelized](../../.github/scripts/levelization).
 
 - Don't rely on empty value. Prefer `std::optional` instead.
 - Before writing a helper, check whether one already exists, e.g. call
-  `getFlags()` rather than `getFieldU32(sfFlags)`. When two places must stay
-  consistent, make both call one helper instead of keeping two copies in sync.
+  `getFlags()` or `isFlag()` rather than `getFieldU32(sfFlags)`. When two places
+  must stay consistent, make both call one helper instead of keeping two copies
+  in sync.
 - Delete dead code rather than disabling it with `#if 0` or commenting it out.
 - Don't add functions, overloads or parameters that nothing uses yet.
 - Give magic numbers a named constant, or reuse the existing one.
