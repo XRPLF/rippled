@@ -422,23 +422,18 @@ public:
     void
     addJunkData(T* victim)
     {
-        // 2047 - 2099 are field numbers that none of the TM* messages
-        // define. They are valid wire field numbers and avoid protobuf's
-        // reserved 19000-19999 range. Attach both a small varint field and a
-        // large (1000 byte) length-delimited field, so the test also covers a
-        // bulky unknown payload rather than only a trivial one.
-        // These values could be constexpr, but add a little spice by having some repetition.
-        static int field = 2047;
-        int const unknownVarintField = field;
-        int const unknownBlobField = ++field;
+        // No TM* message defines these field numbers. They are valid wire field
+        // numbers outside protobuf's reserved 19000-19999 range. Attach both a
+        // small varint field and a large (1000 byte) length-delimited field, so
+        // the test also covers a bulky unknown payload.
+        constexpr int kUnknownVarintField = 2047;
+        constexpr int kUnknownBlobField = 2048;
 
-        victim->mutable_unknown_fields()->AddVarint(unknownVarintField, 0xBADC0DE);
+        victim->mutable_unknown_fields()->AddVarint(kUnknownVarintField, 0xBADC0DE);
         victim->mutable_unknown_fields()->AddLengthDelimited(
-            unknownBlobField, std::string(1000, 'x'));
+            kUnknownBlobField, std::string(1000, 'x'));
 
         BEAST_EXPECT(victim->unknown_fields().field_count() == 2);
-
-        field = ((field + 1) % 53) + 2047;  // wrap around to 2047-2099 range
     }
 
     // Round-trip a message that carries protobuf "unknown fields" (fields
@@ -483,6 +478,15 @@ public:
         auto const header = xrpl::detail::parseMessageHeader(ec, buffers.data(), buffer.size());
         if (!BEAST_EXPECT(header))
             return;
+
+        // getBuffer falls back to an uncompressed buffer when compression does
+        // not help. Check the algorithm, so that each case tests the parse path
+        // its name says.
+        // clang-tidy doesn't seem to understand that BEAST_EXPECT is a check
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+        BEAST_EXPECT(
+            header->algorithm ==
+            (tryCompressed == Compressed::On ? Algorithm::LZ4 : Algorithm::None));
 
         // clang-tidy doesn't seem to understand that BEAST_EXPECT is a check
         // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
