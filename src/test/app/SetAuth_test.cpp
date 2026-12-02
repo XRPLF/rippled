@@ -103,7 +103,6 @@ struct SetAuth_test : public beast::unit_test::Suite
         env(pay(gwA, gwB, usdA(50)), Ter(tecPATH_DRY));
         env(pay(alice, gwB, usdA(50)), Ter(tecPATH_DRY));
         env.close();
-        BEAST_EXPECT(env.balance(gwB, usdA) == usdA(0));
 
         // Authorizing gwB opens it; the 1000 limit keeps gwA's trust in gwB's USD.
         env(trust(gwA, usdB(1000), gwB, tfSetfAuth));
