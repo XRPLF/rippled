@@ -1500,19 +1500,19 @@ class Simulate_test : public beast::unit_test::Suite
         env.fund(XRP(1000000), alice, bob);
         env.close();
 
-        // Fill the open ledger to trigger fee escalation
+        // Fill the open ledger to trigger fee escalation.
         auto const metrics = env.app().getTxQ().getMetrics(*env.current());
         for (int i = metrics.txInLedger; i <= metrics.txPerLedger; ++i)
             env(noop(alice));
 
-        // Verify escalation is active: a low-fee tx gets queued
+        // Verify escalation is active: a low-fee tx gets queued.
         auto const baseFee = env.current()->fees().base.drops();
         env(noop(bob), Fee(baseFee * 2), Ter(terQUEUED));
 
         auto const queueSizeBefore = env.app().getTxQ().getMetrics(*env.current()).txCount;
         BEAST_EXPECT(queueSizeBefore == 1);
 
-        // Call simulate with a fee above base but below escalated
+        // Call simulate with a fee above base but below escalated.
         {
             json::Value tx;
             tx[jss::Account] = alice.human();
