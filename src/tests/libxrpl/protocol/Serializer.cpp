@@ -1,20 +1,24 @@
 #include <xrpl/protocol/Serializer.h>
 
 #include <xrpl/basics/Blob.h>
+#include <xrpl/basics/Slice.h>
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STVector256.h>
 
 #include <gtest/gtest.h>
+#include <helpers/ThrowsOverflow.h>
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <exception>
 #include <limits>
-#include <stdexcept>
+#include <string>
 #include <string_view>
+#include <vector>
 
 using namespace xrpl;
+using xrpl::test::throwsOverflow;
 
 TEST(Serializer, add32_roundtrip)
 {
@@ -58,8 +62,17 @@ TEST(Serializer, add64_roundtrip)
 
 namespace {
 
-// The decoder takes header bytes, while the constants describing their ranges
-// are ints. Narrow one for a call.
+constexpr std::string_view kDecode3ByteTooLarge =
+    "decodeVLLength 3 byte: length is too large to re-encode";
+constexpr std::string_view kEncodeTooLarge = "addEncoded: length is too large to encode";
+
+/**
+ * Narrow an int to a header byte. The decoder takes header bytes, while the
+ * constants that describe their ranges are ints.
+ *
+ * @param value The byte value, in the range 0 to 255.
+ * @return The value as a `std::byte`.
+ */
 constexpr std::byte
 asByte(int value)
 {
@@ -69,9 +82,15 @@ asByte(int value)
 // Largest value a single header byte can hold.
 constexpr int kMaxValueOfOneByte = Serializer::kNumberOfValuesInOneByte - 1;
 
-// Build the three bytes a 3 byte header uses to state the given length. This is
-// the inverse of the decoder's arithmetic, so the tests check it against a
-// length the encoder accepts before relying on it for one the encoder rejects.
+/**
+ * Build the three bytes of a 3 byte header for a length. This is the inverse of
+ * the decoder's arithmetic, so the tests check it against a length the encoder
+ * accepts before they use it for one the encoder rejects.
+ *
+ * @param length The length the header states. It can be above the largest
+ *     length the encoder writes.
+ * @return The three header bytes.
+ */
 std::array<std::byte, Serializer::kMaxNumberOfBytesInHeader>
 makeVLHeader3(int length)
 {
@@ -86,6 +105,12 @@ makeVLHeader3(int length)
     };
 }
 
+/**
+ * Copy header bytes into a `Blob`, so a `SerialIter` can read them.
+ *
+ * @param header The header bytes.
+ * @return The same bytes as a `Blob`.
+ */
 Blob
 toBlob(std::array<std::byte, Serializer::kMaxNumberOfBytesInHeader> const& header)
 {
@@ -95,40 +120,18 @@ toBlob(std::array<std::byte, Serializer::kMaxNumberOfBytesInHeader> const& heade
     return bytes;
 }
 
-// Read a length header, supplied as raw bytes, the way the deserializer does.
+/**
+ * Read a length header, supplied as raw bytes, the way the deserializer does.
+ *
+ * @param header The header bytes.
+ * @return The length the header states. Throws if the decoder rejects it.
+ */
 int
 readVLHeader(std::array<std::byte, Serializer::kMaxNumberOfBytesInHeader> const& header)
 {
     Blob const bytes = toBlob(header);
     SerialIter sit(bytes.data(), bytes.size());
     return sit.getVLDataLength();
-}
-
-// Check that a call fails with exactly this message. Every check in the
-// serializer throws the same exception type, so the type alone does not say
-// which check rejected the input.
-template <class Callable>
-testing::AssertionResult
-throwsOverflow(Callable&& call, std::string_view expectedMessage)
-{
-    try
-    {
-        call();
-    }
-    catch (std::overflow_error const& error)
-    {
-        if (expectedMessage == error.what())
-            return testing::AssertionSuccess();
-
-        return testing::AssertionFailure()
-            << "threw \"" << error.what() << "\", expected \"" << expectedMessage << '"';
-    }
-    catch (std::exception const& error)
-    {
-        return testing::AssertionFailure() << "threw the wrong type: " << error.what();
-    }
-
-    return testing::AssertionFailure() << "did not throw";
 }
 
 }  // namespace
@@ -177,7 +180,7 @@ TEST(Serializer, decode_vl_length_rejects_lengths_the_encoder_cannot_write)
         [&firstBad] {
             static_cast<void>(Serializer::decodeVLLength(firstBad[0], firstBad[1], firstBad[2]));
         },
-        "decodeVLLength 3 byte: length is too large to re-encode"));
+        kDecode3ByteTooLarge));
 
     // Largest length the 3 byte arithmetic can express at all, which is
     // kMaxRepresentableLength.
@@ -188,30 +191,32 @@ TEST(Serializer, decode_vl_length_rejects_lengths_the_encoder_cannot_write)
                 asByte(kMaxValueOfOneByte),
                 asByte(kMaxValueOfOneByte)));
         },
-        "decodeVLLength 3 byte: length is too large to re-encode"));
+        kDecode3ByteTooLarge));
 }
 
 // A first byte that means a longer header is not a 1 byte length, whichever
 // longer header it means.
-TEST(Serializer, decode_vl_length_rejects_a_first_byte_that_is_not_a_1byte_length)
+struct DecodeVLLengthOneByteTest : ::testing::TestWithParam<int>
 {
-    static constexpr std::string_view kExpected =
-        "decodeVLLength 1 byte: first byte is not a length";
+};
 
-    for (int const firstByte : {
-             Serializer::kMinValueOfFirstByteFor2ByteHeader,
-             Serializer::kMaxValueOfFirstByteFor2ByteHeader,
-             Serializer::kMinValueOfFirstByteFor3ByteHeader,
-             Serializer::kMaxValueOfFirstByteFor3ByteHeader,
-             kMaxValueOfOneByte,
-         })
-    {
-        EXPECT_TRUE(throwsOverflow(
-            [firstByte] { static_cast<void>(Serializer::decodeVLLength(asByte(firstByte))); },
-            kExpected))
-            << "first byte " << firstByte;
-    }
+TEST_P(DecodeVLLengthOneByteTest, rejects_a_first_byte_that_is_not_a_1byte_length)
+{
+    int const firstByte = GetParam();
+    EXPECT_TRUE(throwsOverflow(
+        [firstByte] { static_cast<void>(Serializer::decodeVLLength(asByte(firstByte))); },
+        "decodeVLLength 1 byte: first byte is not a length"));
 }
+
+INSTANTIATE_TEST_SUITE_P(
+    Serializer,
+    DecodeVLLengthOneByteTest,
+    ::testing::Values(
+        Serializer::kMinValueOfFirstByteFor2ByteHeader,
+        Serializer::kMaxValueOfFirstByteFor2ByteHeader,
+        Serializer::kMinValueOfFirstByteFor3ByteHeader,
+        Serializer::kMaxValueOfFirstByteFor3ByteHeader,
+        kMaxValueOfOneByte));
 
 // decodeLengthLength picks which overload above to call, so every first byte
 // must map to a width, except the single value no header begins with.
@@ -282,7 +287,8 @@ TEST(Serializer, get_vl_data_length_rejects_lengths_the_encoder_cannot_write)
     EXPECT_EQ(readVLHeader(lastGood), Serializer::kMaxValueOfLengthFor3ByteHeader);
 
     auto const firstBad = makeVLHeader3(Serializer::kMaxValueOfLengthFor3ByteHeader + 1);
-    EXPECT_THROW(readVLHeader(firstBad), std::overflow_error);
+    EXPECT_TRUE(throwsOverflow(
+        [&firstBad] { static_cast<void>(readVLHeader(firstBad)); }, kDecode3ByteTooLarge));
 }
 
 // A field type reading its own length must be refused too, before it asks for
@@ -295,46 +301,123 @@ TEST(Serializer, field_decode_rejects_lengths_the_encoder_cannot_write)
     Blob const bytes = toBlob(firstBad);
 
     // Only the header is supplied. The length is checked before the payload is
-    // read, so overflow_error means the length was refused; a runtime_error
-    // would mean it was accepted and the read ran off the end instead.
+    // read, so this message means that the length was refused. A runtime_error
+    // would mean that it was accepted and the read ran off the end instead.
     SerialIter sit(bytes.data(), bytes.size());
-    EXPECT_THROW({ STVector256 const oversized(sit, sfAmendments); }, std::overflow_error);
+    EXPECT_TRUE(throwsOverflow(
+        [&sit] { STVector256 const oversized(sit, sfAmendments); }, kDecode3ByteTooLarge));
 }
 
-// Every header size still round-trips through the public encode/decode pair.
-TEST(Serializer, add_vl_roundtrip_at_header_size_boundaries)
+struct VLRoundTripCase
 {
-    static constexpr auto kLengths = std::to_array<int>({
-        0,
-        1,
-        Serializer::kMaxValueOfLengthFor1ByteHeader,
-        Serializer::kMinValueOfLengthFor2ByteHeader,
-        Serializer::kMaxValueOfLengthFor2ByteHeader,
-        Serializer::kMinValueOfLengthFor3ByteHeader,
-        Serializer::kMaxValueOfLengthFor3ByteHeader,
+    std::string_view name;
+    int length;
+    // The header addVL must write, as literal bytes. Only the first
+    // headerWidth bytes are used.
+    std::size_t headerWidth;
+    std::array<std::uint8_t, Serializer::kMaxNumberOfBytesInHeader> header;
+};
+
+// The header bytes are literals, not values computed from the Serializer
+// constants, so a change to a constant that changes the wire format fails here.
+constexpr auto kVLRoundTripCases = std::to_array<VLRoundTripCase>({
+    {.name = "empty", .length = 0, .headerWidth = 1, .header = {0, 0, 0}},
+    {.name = "one", .length = 1, .headerWidth = 1, .header = {1, 0, 0}},
+    {.name = "max_1_byte", .length = 192, .headerWidth = 1, .header = {192, 0, 0}},
+    {.name = "min_2_byte", .length = 193, .headerWidth = 2, .header = {193, 0, 0}},
+    {.name = "max_2_byte", .length = 12'480, .headerWidth = 2, .header = {240, 255, 0}},
+    {.name = "min_3_byte", .length = 12'481, .headerWidth = 3, .header = {241, 0, 0}},
+    {.name = "mid_3_byte", .length = 20'000, .headerWidth = 3, .header = {241, 29, 95}},
+    {.name = "max_3_byte", .length = 918'744, .headerWidth = 3, .header = {254, 212, 23}},
+});
+
+struct AddVLRoundTripTest : ::testing::TestWithParam<VLRoundTripCase>
+{
+};
+
+// Every header size round-trips through the public encode/decode pair, and the
+// encoder writes exactly the expected header followed by the payload.
+TEST_P(AddVLRoundTripTest, writes_the_header_and_reads_back_the_payload)
+{
+    auto const& testCase = GetParam();
+    auto const headerWidth = static_cast<std::ptrdiff_t>(testCase.headerWidth);
+
+    Blob payload(static_cast<std::size_t>(testCase.length));
+    for (std::size_t i = 0; i < payload.size(); ++i)
+        payload[i] = static_cast<std::uint8_t>(i);
+
+    Serializer s;
+    s.addVL(payload);
+
+    ASSERT_EQ(s.size(), testCase.headerWidth + payload.size());
+    Blob const& written = s.peekData();
+    EXPECT_EQ(
+        Blob(written.begin(), written.begin() + headerWidth),
+        Blob(testCase.header.begin(), testCase.header.begin() + headerWidth));
+
+    SerialIter sit(s.slice());
+    EXPECT_EQ(sit.getVL(), payload);
+    EXPECT_TRUE(sit.empty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Serializer,
+    AddVLRoundTripTest,
+    ::testing::ValuesIn(kVLRoundTripCases),
+    [](::testing::TestParamInfo<VLRoundTripCase> const& info) {
+        return std::string{info.param.name};
     });
 
-    for (int const length : kLengths)
-    {
-        Blob const payload(static_cast<std::size_t>(length), 0xAB);
-
-        Serializer s;
-        s.addVL(payload);
-
-        SerialIter sit(s.slice());
-        EXPECT_EQ(sit.getVLDataLength(), length) << "length " << length;
-    }
-}
-
 // A length the encoder cannot write must be refused at the point of writing,
-// not silently truncated.
+// not silently truncated. Each addVL overload is checked, because each passes
+// the length to the encoder in its own way.
 TEST(Serializer, add_vl_rejects_lengths_above_the_largest_header)
 {
     Blob const payload(
         static_cast<std::size_t>(Serializer::kMaxValueOfLengthFor3ByteHeader) + 1, 0xAB);
 
-    Serializer s;
-    EXPECT_THROW(s.addVL(payload), std::overflow_error);
+    {
+        Serializer s;
+        EXPECT_TRUE(throwsOverflow([&s, &payload] { s.addVL(payload); }, kEncodeTooLarge));
+        // Refused before anything was written, so no partial header is left.
+        EXPECT_EQ(s.size(), 0);
+    }
+
+    {
+        // addVL(Slice) narrows the size_t size to an int.
+        Serializer s;
+        EXPECT_TRUE(
+            throwsOverflow([&s, &payload] { s.addVL(makeSlice(payload)); }, kEncodeTooLarge));
+        EXPECT_EQ(s.size(), 0);
+    }
+
+    {
+        Serializer s;
+        EXPECT_TRUE(throwsOverflow(
+            [&s, &payload] { s.addVL(payload.data(), static_cast<int>(payload.size())); },
+            kEncodeTooLarge));
+        EXPECT_EQ(s.size(), 0);
+    }
+
+    {
+        // STVector256::add uses the iterator overload. Use one entry more than
+        // fits in the largest length.
+        std::size_t const numEntries =
+            (static_cast<std::size_t>(Serializer::kMaxValueOfLengthFor3ByteHeader) /
+             UInt256::size()) +
+            1;
+        std::vector<UInt256> const entries(numEntries, UInt256{1});
+        Serializer s;
+        EXPECT_TRUE(throwsOverflow(
+            [&s, &entries] {
+                s.addVL(
+                    entries.begin(),
+                    entries.end(),
+                    static_cast<int>(entries.size() * UInt256::size()));
+            },
+            kEncodeTooLarge));
+        EXPECT_EQ(s.size(), 0);
+    }
 }
 
 // addVL takes the length as a separate int, so a caller can pass a negative one.

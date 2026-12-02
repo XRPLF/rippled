@@ -10,27 +10,36 @@
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STVector256.h>
 #include <xrpl/protocol/SecretKey.h>
+#include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/Serializer.h>
 
 #include <gtest/gtest.h>
+#include <helpers/ThrowsOverflow.h>
 
 #include <cstddef>
 #include <functional>
 #include <memory>
-#include <stdexcept>
 #include <utility>
 #include <vector>
 
 using namespace xrpl;
+using xrpl::test::throwsOverflow;
 
 namespace {
 
-// Sign a validation with a throwaway key, then read it back without checking the
-// signature, so isValid() has not run yet and runs on the first call.
+/**
+ * Sign a validation, then read it back without checking the signature, so
+ * isValid() has not run yet and runs on the first call. The key comes from a
+ * fixed seed, so a failure that depends on the key or signature bytes can be
+ * reproduced.
+ *
+ * @return The deserialized validation.
+ */
 std::shared_ptr<STValidation>
 makeRoundTrippedValidation()
 {
-    auto const [publicKey, secretKey] = randomKeyPair(KeyType::Secp256k1);
+    auto const [publicKey, secretKey] =
+        generateKeyPair(KeyType::Secp256k1, generateSeed("STValidation test"));
 
     STValidation const original(
         NetClock::time_point{NetClock::duration{1000}},
@@ -38,7 +47,7 @@ makeRoundTrippedValidation()
         secretKey,
         calcNodeID(publicKey),
         [](STValidation& val) {
-            val.setFieldH256(sfLedgerHash, uint256{1});
+            val.setFieldH256(sfLedgerHash, UInt256{1});
             val.setFieldU32(sfLedgerSequence, 42);
         });
 
@@ -73,19 +82,21 @@ TEST(STValidation, is_valid_absorbs_a_serialization_failure_without_remembering_
     // One entry past the largest field length the serializer can write a header
     // for. Every entry is 32 bytes, so round up to a whole entry.
     std::size_t const numEntries =
-        (static_cast<std::size_t>(Serializer::kMaxValueOfLengthFor3ByteHeader) / uint256::size()) +
+        (static_cast<std::size_t>(Serializer::kMaxValueOfLengthFor3ByteHeader) / UInt256::size()) +
         1;
     ASSERT_GT(
-        numEntries * uint256::size(),
+        numEntries * UInt256::size(),
         static_cast<std::size_t>(Serializer::kMaxValueOfLengthFor3ByteHeader));
 
-    std::vector<uint256> entries(numEntries, uint256{1});
+    std::vector<UInt256> entries(numEntries, UInt256{1});
     val->setFieldV256(sfAmendments, STVector256{std::move(entries)});
 
-    // Serializing really does fail, so the test below exercises the catch and
-    // not some other path. Only the throw matters here, so the hash is
-    // discarded explicitly.
-    EXPECT_THROW(static_cast<void>(val->getSigningHash()), std::overflow_error);
+    // Serializing really does fail on the length check, so the test below
+    // exercises the catch and not some other path. Only the throw matters
+    // here, so the hash is discarded explicitly.
+    EXPECT_TRUE(throwsOverflow(
+        [&val] { static_cast<void>(val->getSigningHash()); },
+        "addEncoded: length is too large to encode"));
 
     EXPECT_FALSE(val->isValid());
 
