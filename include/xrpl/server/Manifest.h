@@ -478,9 +478,9 @@ public:
     }
 
     /**
-     * @return The cap on untrusted master keys this cache enforces. This equals
-     *   `kMaxUntrustedCount` unless a smaller value was passed to the
-     *   constructor (used in tests).
+     * @return The cap on untrusted master keys this cache enforces: the value
+     *   passed to the constructor, which is the configured cap in production
+     *   and defaults to `kMaxUntrustedCount`.
      */
     [[nodiscard]] std::size_t
     maxUntrustedCount() const
