@@ -55,7 +55,7 @@ multiplyRound(STAmount const& amount, Rate const& rate, bool roundUp)
 STAmount
 multiplyRound(STAmount const& amount, Rate const& rate, Asset const& asset, bool roundUp)
 {
-    XRPL_ASSERT(rate.value, "xrpl::multiplyRound : nonzero rate input");
+    XRPL_ASSERT(rate.value, "xrpl::multiplyRound(Asset) : nonzero rate input");
 
     if (rate == kParityRate)
     {
@@ -90,7 +90,7 @@ divideRound(STAmount const& amount, Rate const& rate, bool roundUp)
 STAmount
 divideRound(STAmount const& amount, Rate const& rate, Asset const& asset, bool roundUp)
 {
-    XRPL_ASSERT(rate.value, "xrpl::divideRound : nonzero rate input");
+    XRPL_ASSERT(rate.value, "xrpl::divideRound(Asset) : nonzero rate input");
 
     if (rate == kParityRate)
         return amount;

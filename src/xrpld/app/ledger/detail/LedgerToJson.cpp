@@ -69,7 +69,7 @@ copyFrom(json::Value& to, json::Value const& from)
     {
         // TODO: figure out if there is a way to remove this clause
         // or check that it does/needs to do a deep copy
-        XRPL_ASSERT(from.isObjectOrNull(), "xrpl::copyFrom : invalid input type");
+        XRPL_ASSERT(from.isObjectOrNull(), "xrpl::copyFrom : valid input type");
         auto const members = from.getMemberNames();
         for (auto const& m : members)
             to[m] = from[m];

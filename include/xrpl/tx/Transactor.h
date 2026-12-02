@@ -65,7 +65,8 @@ public:
         XRPL_ASSERT_IF(
             (flags & TapProposal) != TapNone,
             (flags & TapDryRun) != TapNone,
-            "xrpl::PreflightContext : proposal preflight implies dry run");
+            "xrpl::PreflightContext::PreflightContext(UInt256) : proposal preflight implies dry "
+            "run");
     }
 
     PreflightContext(

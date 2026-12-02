@@ -104,7 +104,7 @@ getTxReserveSponsor(ReadView const& view, STTx const& tx)
     {
         XRPL_ASSERT(
             view.rules().enabled(featureSponsor),
-            "xrpl::getTxReserveSponsor : sponsor exists + Sponsor enabled");
+            "xrpl::getTxReserveSponsor(ReadView) : sponsor exists + Sponsor enabled");
         auto sle = view.read(keylet::account(*sponsorID));
 
         // already checked in Transactor::checkSponsor
@@ -130,7 +130,7 @@ getEffectiveTxReserveSponsor(ApplyViewContext ctx, SLE::ConstRef accountSle)
         XRPL_ASSERT(
             accountSle &&
                 ((accountSle->getType() == ltACCOUNT_ROOT) || (accountSle->getType() == ltESCROW)),
-            "xrpl::getEffectiveTxReserveSponsor : accountSle exists and is account type");
+            "xrpl::getEffectiveTxReserveSponsor : accountSle exists and is account or escrow type");
     }
 
     if (isPseudoAccount(accountSle) || accountSle->getAccountID(sfAccount) != ctx.tx[sfAccount])
@@ -172,7 +172,7 @@ addSponsorToLedgerEntry(SLE::Ref sle, SLE::ConstRef sponsorSle, SF_ACCOUNT const
     XRPL_ASSERT(
         (sle->getType() == ltRIPPLE_STATE && (field == sfHighSponsor || field == sfLowSponsor)) ||
             (sle->getType() != ltRIPPLE_STATE && field == sfSponsor),
-        "xrpl::addSponsorToLedgerEntry : Invalid field to the LedgerEntry");
+        "xrpl::addSponsorToLedgerEntry : valid sponsor field for entry type");
     if (sponsorSle)
     {
         XRPL_ASSERT(
@@ -194,7 +194,7 @@ addSponsorToLedgerEntry(ApplyViewContext ctx, SLE::Ref sle, SF_ACCOUNT const& fi
     {
         XRPL_ASSERT(
             ctx.view.rules().enabled(featureSponsor),
-            "xrpl::addSponsorToLedgerEntry : sponsor exists + Sponsor enabled");
+            "xrpl::addSponsorToLedgerEntry(ApplyViewContext) : sponsor exists + Sponsor enabled");
         addSponsorToLedgerEntry(sle, *sponsorSle, field);
     }
 }
@@ -205,7 +205,7 @@ removeSponsorFromLedgerEntry(SLE::Ref sle, SF_ACCOUNT const& field)
     XRPL_ASSERT(
         (sle->getType() == ltRIPPLE_STATE && (field == sfHighSponsor || field == sfLowSponsor)) ||
             (sle->getType() != ltRIPPLE_STATE && field == sfSponsor),
-        "xrpl::removeSponsorFromLedgerEntry : Invalid field to the LedgerEntry");
+        "xrpl::removeSponsorFromLedgerEntry : valid sponsor field for entry type");
     if (sle->isFieldPresent(field))
     {
         XRPL_ASSERT(

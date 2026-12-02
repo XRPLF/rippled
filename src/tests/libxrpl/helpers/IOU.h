@@ -53,7 +53,8 @@ public:
     IOU(Currency currency, Account const& issuer) : currency_(currency), issuer_(issuer.id())
     {
         XRPL_ASSERT(
-            !isXRP(currency_), "xrpl::test::IOU::IOU : currency code must not resolve to XRP");
+            !isXRP(currency_),
+            "xrpl::test::IOU::IOU(Currency) : currency code must not resolve to XRP");
     }
 
     /**

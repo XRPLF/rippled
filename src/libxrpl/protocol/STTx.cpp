@@ -652,7 +652,7 @@ STTx::getBatchTransactions() const
         batchTxns_.has_value(), "xrpl::STTx::getBatchTransactions : batch transactions built");
     XRPL_ASSERT(
         batchTxns_->size() == getFieldArray(sfRawTransactions).size(),
-        "xrpl::STTx::getBatchTransactions : batch transactions size mismatch");
+        "xrpl::STTx::getBatchTransactions : batch transactions size matches");
     return *batchTxns_;
 }
 

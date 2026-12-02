@@ -46,7 +46,8 @@ CachedViewImpl::read(Keylet const& k) const
         return base_.read(k);
     });
     // If the sle is null, then a failure must have occurred in base_.read()
-    XRPL_ASSERT(sle || baseRead, "xrpl::detail::CachedViewImpl::read : null SLE result from base");
+    XRPL_ASSERT(
+        sle || baseRead, "xrpl::detail::CachedViewImpl::read : SLE present unless read from base");
     if (cacheHit && baseRead)
     {
         kHitsExpired.increment();

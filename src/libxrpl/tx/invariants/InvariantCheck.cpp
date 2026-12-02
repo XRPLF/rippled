@@ -161,7 +161,7 @@ XRPNotCreated::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef aft
                 {
                     XRPL_ASSERT(
                         isXRP((*before)[sfFeeAmount]),
-                        "xrpl::XRPNotCreated::visitEntry : Sponsorship.FeeAmount is XRP");
+                        "xrpl::XRPNotCreated::visitEntry : prior Sponsorship.FeeAmount is XRP");
                     drops_ -= (*before)[sfFeeAmount].xrp().drops();
                 }
                 break;
