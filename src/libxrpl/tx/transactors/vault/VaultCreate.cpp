@@ -237,7 +237,12 @@ VaultCreate::doApply()
 
     std::uint32_t mptFlags = 0;
     if (!tx.isFlag(tfVaultShareNonTransferable))
-        mptFlags |= (lsfMPTCanEscrow | lsfMPTCanTrade | lsfMPTCanTransfer);
+    {
+        mptFlags |= (lsfMPTCanTrade | lsfMPTCanTransfer);
+        // Escrowed shares are out of VaultClawback's reach.
+        if (!view().rules().enabled(fixCleanup3_5_0))
+            mptFlags |= lsfMPTCanEscrow;
+    }
     if (tx.isFlag(tfVaultPrivate))
         mptFlags |= lsfMPTRequireAuth;
 

@@ -144,6 +144,24 @@ escrowLockPreclaimHelper<MPTIssue>(
     if (!sleIssuance)
         return tecOBJECT_NOT_FOUND;
 
+    // Escrowed vault shares are out of VaultClawback's reach, so shares cannot be escrowed. Checks
+    // the issuer, not lsfMPTCanEscrow, because share issuances created before fixCleanup3_5_0 have
+    // that flag.
+    if (view.rules().enabled(fixCleanup3_5_0))
+    {
+        auto const sleIssuer = view.read(keylet::account(issuer));
+        if (!sleIssuer)
+        {
+            // LCOV_EXCL_START
+            UNREACHABLE(
+                "xrpl::escrowLockPreclaimHelper<MPTIssue> : issuer of existing MPT missing");
+            return tefINTERNAL;
+            // LCOV_EXCL_STOP
+        }
+        if (sleIssuer->isFieldPresent(sfVaultID))
+            return tecNO_PERMISSION;
+    }
+
     // If the lsfMPTCanEscrow is not enabled, return tecNO_PERMISSION
     if (!sleIssuance->isFlag(lsfMPTCanEscrow))
         return tecNO_PERMISSION;

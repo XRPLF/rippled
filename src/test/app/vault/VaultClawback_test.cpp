@@ -1,3 +1,4 @@
+#include <test/app/vault/VaultFixAfterCreate.h>
 #include <test/app/vault/VaultTestBase.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
@@ -16,8 +17,6 @@
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
-#include <xrpl/json/json_forwards.h>
-#include <xrpl/json/json_value.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
@@ -29,9 +28,9 @@
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
+#include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/Units.h>
 #include <xrpl/protocol/XRPAmount.h>
-#include <xrpl/protocol/jss.h>
 
 #include <chrono>
 #include <string>
@@ -1005,163 +1004,127 @@ private:
             env.close();
         }
 
+        // Share escrows exist only on a vault created before fixCleanup3_5_0. Each case runs on
+        // legacy rules throughout, and with the fix enabled after the escrow.
+        Account const owner{"owner"};
+        Account const depositor{"depositor"};
+        Account const issuer{"issuer"};
+        Account const bob{"bob"};
+
+        struct EscrowedVault
         {
-            testcase("Vault withdraw respects escrowed shares");
+            Keylet keylet;
+            PrettyAsset asset;
+            PrettyAsset shares;
+        };
 
-            Env env{*this, testableAmendments()};
-            auto const baseFee = env.current()->fees().base;
-            Account const owner{"owner"};
-            Account const depositor{"depositor"};
-            Account const issuer{"issuer"};
-            Account const bob{"bob"};
+        auto const escrowedShares =
+            [&](FeatureBitset const& features, std::string const& name, auto&& check) {
+                testcase(name + (features[fixCleanup3_5_0] ? ", fix enabled after escrow" : ""));
 
-            env.fund(XRP(10000), issuer, owner, depositor, bob);
-            env.close();
+                Env env{*this, withoutFixedPrecision(features)};
+                auto const baseFee = env.current()->fees().base;
 
-            MPTTester mptt{env, issuer, kMptInitNoFund};
-            mptt.create(
-                {.flags = tfMPTCanClawback | tfMPTCanTransfer | tfMPTCanLock | tfMPTCanEscrow});
-            mptt.authorize({.account = owner});
-            mptt.authorize({.account = depositor});
-            PrettyAsset const asset = mptt.issuanceID();
-            env(pay(issuer, depositor, asset(100)));
-            env.close();
-
-            Vault const vault{env};
-            auto [tx, vaultKeylet] = vault.create({.owner = owner, .asset = asset});
-            env(tx, Ter(tesSUCCESS));
-            env.close();
-
-            // Deposit 100 → get shares
-            env(vault.deposit(
-                    {.depositor = depositor, .id = vaultKeylet.key, .amount = asset(100)}),
-                Ter(tesSUCCESS));
-            env.close();
-
-            auto const vaultSle = env.le(vaultKeylet);
-            if (!BEAST_EXPECT(vaultSle))
-                return;
-            env.memoize(Account("vault", vaultSle->at(sfAccount)));
-            PrettyAsset const shares = MPTIssue(vaultSle->at(sfShareMPTID));
-
-            // Authorize bob for share MPT so he can receive escrowed shares
-            auto const shareMPTID = vaultSle->at(sfShareMPTID);
-            {
-                json::Value jv;
-                jv[jss::Account] = bob.human();
-                jv[sfMPTokenIssuanceID] = to_string(shareMPTID);
-                jv[jss::TransactionType] = jss::MPTokenAuthorize;
-                env(jv, Ter(tesSUCCESS));
+                env.fund(XRP(10000), issuer, owner, depositor, bob);
                 env.close();
-            }
 
-            // Escrow 60% of shares
-            auto const escrowAmount = shares(Number{6, vaultSle->at(sfScale) + 1});
-            env(escrow::create(depositor, bob, escrowAmount),
-                escrow::kCondition(escrow::kCb1),
-                escrow::kFinishTime(env.now() + 1s),
-                Fee(baseFee * 150),
-                Ter(tesSUCCESS));
-            env.close();
+                MPTTester mptt{env, issuer, kMptInitNoFund};
+                mptt.create(
+                    {.flags = tfMPTCanClawback | tfMPTCanTransfer | tfMPTCanLock | tfMPTCanEscrow});
+                mptt.authorize({.account = owner});
+                mptt.authorize({.account = depositor});
+                PrettyAsset const asset = mptt.issuanceID();
+                env(pay(issuer, depositor, asset(100)));
+                env.close();
 
-            // Withdraw all 100 should fail — only 40% of shares are unlocked
-            env(vault.withdraw(
-                    {.depositor = depositor, .id = vaultKeylet.key, .amount = asset(100)}),
-                Ter(tecINSUFFICIENT_FUNDS));
-            env.close();
+                Vault const vault{env};
+                auto [tx, vaultKeylet] = vault.create({.owner = owner, .asset = asset});
+                env(tx, Ter(tesSUCCESS));
+                env.close();
 
-            // Withdraw 40 (matching unlocked shares) should succeed
-            env(vault.withdraw(
-                    {.depositor = depositor, .id = vaultKeylet.key, .amount = asset(40)}),
-                Ter(tesSUCCESS));
-            env.close();
+                // Deposit 100 → get shares
+                env(vault.deposit(
+                        {.depositor = depositor, .id = vaultKeylet.key, .amount = asset(100)}),
+                    Ter(tesSUCCESS));
+                env.close();
 
-            {
-                auto const sle = env.le(vaultKeylet);
-                BEAST_EXPECT(sle->at(sfAssetsTotal) == asset(60).value());
-            }
-        }
+                auto const vaultSle = env.le(vaultKeylet);
+                if (!BEAST_EXPECT(vaultSle))
+                    return;
+                env.memoize(Account("vault", vaultSle->at(sfAccount)));
+                MPTID const shareMPTID = vaultSle->at(sfShareMPTID);
+                PrettyAsset const shares = MPTIssue(shareMPTID);
 
+                // Authorize bob for share MPT so he can receive escrowed shares
+                env(MPTTester::authorizeJV({.account = bob, .id = shareMPTID}), Ter(tesSUCCESS));
+                env.close();
+
+                // Escrow 60% of shares
+                auto const escrowAmount = shares(Number{6, vaultSle->at(sfScale) + 1});
+                env(escrow::create(depositor, bob, escrowAmount),
+                    escrow::kCondition(escrow::kCb1),
+                    escrow::kFinishTime(env.now() + 1s),
+                    Fee(baseFee * 150),
+                    Ter(tesSUCCESS));
+                env.close();
+
+                enableFixAfterCreate(env, features, vaultKeylet);
+
+                check(env, EscrowedVault{.keylet = vaultKeylet, .asset = asset, .shares = shares});
+            };
+
+        for (auto const& features :
+             {testableAmendments() - fixCleanup3_5_0, FeatureBitset{testableAmendments()}})
         {
-            testcase("Vault clawback only recovers unlocked shares");
+            escrowedShares(
+                features,
+                "Vault withdraw respects escrowed shares",
+                [&](Env& env, EscrowedVault const& v) {
+                    Vault const vault{env};
 
-            Env env{*this, testableAmendments() | fixCleanup3_1_3};
-            auto const baseFee = env.current()->fees().base;
-            Account const owner{"owner"};
-            Account const depositor{"depositor"};
-            Account const issuer{"issuer"};
-            Account const bob{"bob"};
+                    // Withdraw all 100 should fail — only 40% of shares are unlocked
+                    env(vault.withdraw(
+                            {.depositor = depositor, .id = v.keylet.key, .amount = v.asset(100)}),
+                        Ter(tecINSUFFICIENT_FUNDS));
+                    env.close();
 
-            env.fund(XRP(10000), issuer, owner, depositor, bob);
-            env.close();
+                    // Withdraw 40 (matching unlocked shares) should succeed
+                    env(vault.withdraw(
+                            {.depositor = depositor, .id = v.keylet.key, .amount = v.asset(40)}),
+                        Ter(tesSUCCESS));
+                    env.close();
 
-            MPTTester mptt{env, issuer, kMptInitNoFund};
-            mptt.create(
-                {.flags = tfMPTCanClawback | tfMPTCanTransfer | tfMPTCanLock | tfMPTCanEscrow});
-            mptt.authorize({.account = owner});
-            mptt.authorize({.account = depositor});
-            PrettyAsset const asset = mptt.issuanceID();
-            env(pay(issuer, depositor, asset(100)));
-            env.close();
+                    auto const sle = env.le(v.keylet);
+                    if (BEAST_EXPECT(sle))
+                        BEAST_EXPECT(sle->at(sfAssetsTotal) == v.asset(60).value());
+                });
 
-            Vault const vault{env};
-            auto [tx, vaultKeylet] = vault.create({.owner = owner, .asset = asset});
-            env(tx, Ter(tesSUCCESS));
-            env.close();
+            escrowedShares(
+                features,
+                "Vault clawback only recovers unlocked shares",
+                [&](Env& env, EscrowedVault const& v) {
+                    Vault const vault{env};
 
-            // Deposit 100 → get shares
-            env(vault.deposit(
-                    {.depositor = depositor, .id = vaultKeylet.key, .amount = asset(100)}),
-                Ter(tesSUCCESS));
-            env.close();
+                    // Zero-amount clawback ("all") — should only recover assets
+                    // corresponding to unlocked shares (40%)
+                    env(vault.clawback({
+                            .issuer = issuer,
+                            .id = v.keylet.key,
+                            .holder = depositor,
+                        }),
+                        Ter(tesSUCCESS));
+                    env.close();
 
-            auto const vaultSle = env.le(vaultKeylet);
-            if (!BEAST_EXPECT(vaultSle))
-                return;
-            env.memoize(Account("vault", vaultSle->at(sfAccount)));
-            PrettyAsset const shares = MPTIssue(vaultSle->at(sfShareMPTID));
+                    auto const sle = env.le(v.keylet);
+                    if (!BEAST_EXPECT(sle))
+                        return;
+                    // Only 40 of 100 assets recovered (matching 40% unlocked shares)
+                    BEAST_EXPECT(sle->at(sfAssetsTotal) == v.asset(60).value());
+                    BEAST_EXPECT(sle->at(sfAssetsAvailable) == v.asset(60).value());
 
-            // Authorize bob for share MPT so he can receive escrowed shares
-            auto const shareMPTID = vaultSle->at(sfShareMPTID);
-            {
-                json::Value jv;
-                jv[jss::Account] = bob.human();
-                jv[sfMPTokenIssuanceID] = to_string(shareMPTID);
-                jv[jss::TransactionType] = jss::MPTokenAuthorize;
-                env(jv, Ter(tesSUCCESS));
-                env.close();
-            }
-
-            // Escrow 60% of shares
-            auto const escrowAmount = shares(Number{6, vaultSle->at(sfScale) + 1});
-            env(escrow::create(depositor, bob, escrowAmount),
-                escrow::kCondition(escrow::kCb1),
-                escrow::kFinishTime(env.now() + 1s),
-                Fee(baseFee * 150),
-                Ter(tesSUCCESS));
-            env.close();
-
-            // Zero-amount clawback ("all") — should only recover assets
-            // corresponding to unlocked shares (40%)
-            env(vault.clawback({
-                    .issuer = issuer,
-                    .id = vaultKeylet.key,
-                    .holder = depositor,
-                }),
-                Ter(tesSUCCESS));
-            env.close();
-
-            {
-                auto const sle = env.le(vaultKeylet);
-                BEAST_EXPECT(sle != nullptr);
-                // Only 40 of 100 assets recovered (matching 40% unlocked shares)
-                BEAST_EXPECT(sle->at(sfAssetsTotal) == asset(60).value());
-                BEAST_EXPECT(sle->at(sfAssetsAvailable) == asset(60).value());
-
-                // Depositor's unlocked shares are now 0
-                auto const sharesAfter = env.balance(depositor, shares);
-                BEAST_EXPECT(sharesAfter == shares(0));
-            }
+                    // Depositor's unlocked shares are now 0
+                    BEAST_EXPECT(env.balance(depositor, v.shares) == v.shares(0));
+                });
         }
     }
 

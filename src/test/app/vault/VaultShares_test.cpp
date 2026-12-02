@@ -1,3 +1,4 @@
+#include <test/app/vault/VaultFixAfterCreate.h>
 #include <test/app/vault/VaultTestBase.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
@@ -36,6 +37,7 @@
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/Keylet.h>
+#include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
@@ -43,9 +45,11 @@
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
+#include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/jss.h>
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -56,6 +60,15 @@ namespace xrpl {
 class VaultShares_test : public VaultTestBase
 {
 private:
+    struct ShareVault
+    {
+        test::jtx::Account issuer;
+        test::jtx::Account depositor;
+        test::jtx::Account bob;
+        Keylet vaultKeylet;
+        MPTID shareID;
+    };
+
     void
     testNonTransferableShares()
     {
@@ -182,6 +195,187 @@ private:
         env(tx, Ter{terADDRESS_COLLISION});
     }
 
+    // Reads a field of an MPToken or MPTokenIssuance, as zero when the object or field is absent.
+    static std::uint64_t
+    mptField(test::jtx::Env& env, Keylet const& keylet, SF_UINT64 const& field)
+    {
+        auto const sle = env.le(keylet);
+        return sle ? (*sle)[~field].value_or(0) : 0;
+    }
+
+    // Creates a vault for an escrowable, clawable MPT, has the depositor deposit 1000 into it and
+    // authorizes bob to hold its shares.
+    std::optional<ShareVault>
+    createShareVault(test::jtx::Env& env)
+    {
+        using namespace test::jtx;
+
+        Account const issuer{"issuer"};
+        Account const owner{"owner"};
+        Account const depositor{"depositor"};
+        Account const bob{"bob"};
+
+        env.fund(XRP(100000), issuer, owner, depositor, bob);
+        env.close();
+
+        MPTTester mptt{env, issuer, kMptInitNoFund};
+        mptt.create({.flags = tfMPTCanTransfer | tfMPTCanLock | tfMPTCanEscrow | tfMPTCanClawback});
+        PrettyAsset const asset = mptt.issuanceID();
+        mptt.authorize({.account = owner});
+        mptt.authorize({.account = depositor});
+        env(pay(issuer, depositor, asset(1000)));
+        env.close();
+
+        Vault const vault{env};
+        auto [tx, keylet] = vault.create({.owner = owner, .asset = asset});
+        env(tx);
+        env.close();
+        env(vault.deposit({.depositor = depositor, .id = keylet.key, .amount = asset(1000)}));
+        env.close();
+
+        auto const vaultSle = env.le(keylet);
+        if (!BEAST_EXPECT(vaultSle))
+            return std::nullopt;
+        MPTID const shareID = vaultSle->at(sfShareMPTID);
+
+        env(MPTTester::authorizeJV({.account = bob, .id = shareID}));
+        env.close();
+        return ShareVault{
+            .issuer = issuer,
+            .depositor = depositor,
+            .bob = bob,
+            .vaultKeylet = keylet,
+            .shareID = shareID,
+        };
+    }
+
+    void
+    testSharesNotEscrowable()
+    {
+        using namespace test::jtx;
+        using namespace std::literals;
+
+        testcase("vault shares escrow: vault created with fixCleanup3_5_0");
+        Env env{*this, testableAmendments()};
+        auto const baseFee = env.current()->fees().base;
+
+        auto const sv = createShareVault(env);
+        if (!sv)
+            return;
+        auto const& depositor = sv->depositor;
+        auto const& bob = sv->bob;
+        auto const issuanceKeylet = keylet::mptokenIssuance(sv->shareID);
+        auto const holdingKeylet = keylet::mptoken(sv->shareID, depositor);
+
+        auto const sleIssuance = env.le(issuanceKeylet);
+        if (!BEAST_EXPECT(sleIssuance))
+            return;
+        BEAST_EXPECT(!sleIssuance->isFlag(lsfMPTCanEscrow));
+        BEAST_EXPECT(sleIssuance->isFlag(lsfMPTCanTrade));
+        BEAST_EXPECT(sleIssuance->isFlag(lsfMPTCanTransfer));
+
+        auto const held = mptField(env, holdingKeylet, sfMPTAmount);
+        BEAST_EXPECT(held > 0);
+        env(escrow::create(depositor, bob, STAmount{MPTIssue{sv->shareID}, held / 2}),
+            escrow::kCondition(escrow::kCb1),
+            escrow::kFinishTime(env.now() + 1s),
+            Fee(baseFee * 150),
+            Ter(tecNO_PERMISSION));
+        env.close();
+
+        BEAST_EXPECT(mptField(env, holdingKeylet, sfMPTAmount) == held);
+        BEAST_EXPECT(mptField(env, holdingKeylet, sfLockedAmount) == 0);
+    }
+
+    // A vault created before fixCleanup3_5_0 keeps lsfMPTCanEscrow on its shares. Its shares can be
+    // escrowed only before the fix; escrows made then can still be finished or cancelled after it,
+    // and VaultClawback then reaches all the shares again.
+    void
+    testSharesEscrowedBeforeFix()
+    {
+        using namespace test::jtx;
+        using namespace std::literals;
+
+        testcase("vault shares escrow: vault created before fixCleanup3_5_0");
+        Env env{*this, testableAmendments() - fixCleanup3_5_0};
+        auto const baseFee = env.current()->fees().base;
+
+        auto const sv = createShareVault(env);
+        if (!sv)
+            return;
+        auto const& [issuer, depositor, bob, vaultKeylet, shareID] = *sv;
+        MPTIssue const shareIssue{shareID};
+        auto const issuanceKeylet = keylet::mptokenIssuance(shareID);
+        auto const holdingKeylet = keylet::mptoken(shareID, depositor);
+        auto const bobKeylet = keylet::mptoken(shareID, bob);
+
+        if (auto const sleIssuance = env.le(issuanceKeylet); BEAST_EXPECT(sleIssuance))
+            BEAST_EXPECT(sleIssuance->isFlag(lsfMPTCanEscrow));
+
+        auto const held = mptField(env, holdingKeylet, sfMPTAmount);
+        auto const outstanding = mptField(env, issuanceKeylet, sfOutstandingAmount);
+        std::uint64_t const finished = 300;
+        std::uint64_t const cancelled = 200;
+
+        auto const finishSeq = env.seq(depositor);
+        env(escrow::create(depositor, bob, STAmount{shareIssue, finished}),
+            escrow::kCondition(escrow::kCb1),
+            escrow::kFinishTime(env.now() + 1s),
+            Fee(baseFee * 150));
+        auto const cancelSeq = env.seq(depositor);
+        env(escrow::create(depositor, bob, STAmount{shareIssue, cancelled}),
+            escrow::kCondition(escrow::kCb1),
+            escrow::kCancelTime(env.now() + 1s),
+            Fee(baseFee * 150));
+        env.close();
+
+        auto const locked = finished + cancelled;
+        BEAST_EXPECT(mptField(env, holdingKeylet, sfMPTAmount) == held - locked);
+        BEAST_EXPECT(mptField(env, holdingKeylet, sfLockedAmount) == locked);
+        BEAST_EXPECT(mptField(env, issuanceKeylet, sfLockedAmount) == locked);
+
+        env.enableFeature(fixCleanup3_5_0);
+        env.close();
+
+        // The issuance keeps lsfMPTCanEscrow, but its issuer is a vault pseudo-account.
+        if (auto const sleIssuance = env.le(issuanceKeylet); BEAST_EXPECT(sleIssuance))
+            BEAST_EXPECT(sleIssuance->isFlag(lsfMPTCanEscrow));
+        env(escrow::create(depositor, bob, STAmount{shareIssue, 100}),
+            escrow::kCondition(escrow::kCb1),
+            escrow::kFinishTime(env.now() + 1s),
+            Fee(baseFee * 150),
+            Ter(tecNO_PERMISSION));
+        env.close();
+        BEAST_EXPECT(mptField(env, holdingKeylet, sfLockedAmount) == locked);
+
+        env(escrow::finish(bob, depositor, finishSeq),
+            escrow::kCondition(escrow::kCb1),
+            escrow::kFulfillment(escrow::kFb1),
+            Fee(baseFee * 150));
+        env(escrow::cancel(bob, depositor, cancelSeq));
+        env.close();
+
+        BEAST_EXPECT(!env.le(keylet::escrow(depositor.id(), SeqProxy::rawSequence(finishSeq))));
+        BEAST_EXPECT(!env.le(keylet::escrow(depositor.id(), SeqProxy::rawSequence(cancelSeq))));
+        BEAST_EXPECT(mptField(env, holdingKeylet, sfMPTAmount) == held - finished);
+        BEAST_EXPECT(mptField(env, holdingKeylet, sfLockedAmount) == 0);
+        BEAST_EXPECT(mptField(env, bobKeylet, sfMPTAmount) == finished);
+        BEAST_EXPECT(mptField(env, issuanceKeylet, sfLockedAmount) == 0);
+        BEAST_EXPECT(mptField(env, issuanceKeylet, sfOutstandingAmount) == outstanding);
+
+        // Nothing is locked any more, so the asset issuer can claw back every share.
+        Vault const vault{env};
+        for (auto const& holder : {depositor, bob})
+            env(vault.clawback({.issuer = issuer, .id = vaultKeylet.key, .holder = holder}));
+        env.close();
+
+        BEAST_EXPECT(mptField(env, holdingKeylet, sfMPTAmount) == 0);
+        BEAST_EXPECT(mptField(env, bobKeylet, sfMPTAmount) == 0);
+        BEAST_EXPECT(mptField(env, issuanceKeylet, sfOutstandingAmount) == 0);
+        if (auto const sleVault = env.le(vaultKeylet); BEAST_EXPECT(sleVault))
+            BEAST_EXPECT(sleVault->at(sfAssetsTotal) == 0);
+    }
+
     void
     testRemoveEmptyHoldingLockedAmount()
     {
@@ -189,9 +383,11 @@ private:
         using namespace test::jtx;
         using namespace std::literals;
 
+        // Shares can be escrowed only on a vault created before fixCleanup3_5_0. When f has the
+        // fix, it is enabled after the escrow.
         auto const amendments = testableAmendments();
         auto const runTest = [&](FeatureBitset f) {
-            Env env{*this, f};
+            Env env{*this, withoutFixedPrecision(f)};
             auto const baseFee = env.current()->fees().base;
 
             Account const issuer{"issuer"};
@@ -250,6 +446,8 @@ private:
                 BEAST_EXPECT(sleMpt->at(sfMPTAmount) == 500);
             }
 
+            enableFixAfterCreate(env, f, keylet);
+
             // Withdraw remaining spendable shares — triggers removeEmptyHolding
             env(vault.withdraw({.depositor = depositor, .id = keylet.key, .amount = asset(500)}),
                 Ter(tesSUCCESS));
@@ -276,7 +474,8 @@ private:
             }
         };
 
-        runTest(amendments - fixCleanup3_1_3);
+        runTest(amendments - fixCleanup3_1_3 - fixCleanup3_5_0);
+        runTest(amendments - fixCleanup3_5_0);
         runTest(amendments);
     }
 
@@ -729,6 +928,8 @@ public:
     {
         testNonTransferableShares();
         testFailedPseudoAccount();
+        testSharesNotEscrowable();
+        testSharesEscrowedBeforeFix();
         testRemoveEmptyHoldingLockedAmount();
         testRemoveEmptyHoldingConfidentialBalances();
         testReferenceHolding();
