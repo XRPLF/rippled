@@ -1,6 +1,5 @@
 #include <xrpl/nodestore/Backend.h>
 
-#include <xrpl/basics/base_uint.h>
 #include <xrpl/nodestore/NodeObject.h>
 #include <xrpl/nodestore/Types.h>
 
@@ -23,42 +22,22 @@ namespace {
 constexpr auto kPoolSizes = std::to_array<std::size_t>({1000, 10000, 100000});
 constexpr auto kThreadCounts = std::to_array<std::size_t>({1, 4, 8});
 constexpr std::size_t kBatchSize = 256;
-constexpr std::size_t kMissRatio = 5;
 
 constexpr std::string_view kNamePrefix = "BM_Backend_";
 constexpr std::string_view kNameSeparator = "/";
 
-struct RunState
-{
-    std::unique_ptr<BackendHarness> harness;  ///< backend under test, rebuilt per run
-    Batch present;                            ///< prefix-1 objects, eligible to be stored
-    Batch recent;                             ///< prefix-1 objects in the "future" key space
-    std::vector<UInt256> missing;             ///< prefix-2 keys that are never stored
-    std::vector<std::size_t> shuffle;         ///< [0, poolSize) permutation for random-like access
-    std::size_t avgPayload = 0;               ///< mean getData().size() over `present`
-
-    void
-    release()
-    {
-        harness.reset();
-        present = Batch{};
-        recent = Batch{};
-        missing = std::vector<UInt256>{};
-        shuffle = std::vector<std::size_t>{};
-        avgPayload = 0;
-    }
-};
+using BackendRunState = RunState<BackendHarness>;
 
 struct SetupContext
 {
-    RunState& rs;
+    BackendRunState& rs;
     Backend& backend;
     std::size_t poolSize;
 };
 
 struct IterateContext
 {
-    RunState& rs;
+    BackendRunState& rs;
     Backend& backend;
     std::size_t index;
     std::size_t poolSize;
@@ -191,13 +170,13 @@ Workload const kWork{
 };
 
 auto
-makeRunner(Workload w, std::string cfg, std::shared_ptr<RunState> rs)
+makeRunner(Workload w, std::string cfg, std::shared_ptr<BackendRunState> rs)
 {
     return [w = std::move(w), cfg = std::move(cfg), rs = std::move(rs)](benchmark::State& state) {
         auto const poolSize = static_cast<std::size_t>(state.range(0));
         if (state.thread_index() == 0)
         {
-            rs->harness = std::make_unique<BackendHarness>(cfg);
+            rs->harness.emplace(cfg);
             w.setup(
                 SetupContext{.rs = *rs, .backend = *rs->harness->backend, .poolSize = poolSize});
         }
@@ -240,7 +219,7 @@ registerWorkload(BackendConfig const& bc, Workload const& w)
 
     if (!w.pinToPool)
     {
-        auto const rs = std::make_shared<RunState>();
+        auto const rs = std::make_shared<BackendRunState>();
         benchmark::RegisterBenchmark(name, makeRunner(w, cfg, rs))
             ->RangeMultiplier(10)
             ->Range(kPoolSizes.front(), kPoolSizes.back())
@@ -259,7 +238,7 @@ registerWorkload(BackendConfig const& bc, Workload const& w)
             if (poolSize % threads != 0)
                 continue;
 
-            auto const rs = std::make_shared<RunState>();
+            auto const rs = std::make_shared<BackendRunState>();
             benchmark::RegisterBenchmark(name, makeRunner(w, cfg, rs))
                 ->Arg(poolSize)
                 ->Iterations(poolSize / threads)
@@ -288,12 +267,12 @@ registerStoreBatch(BackendConfig const& bc)
         if (numBatches == 0)
             continue;
 
-        auto const rs = std::make_shared<RunState>();
+        auto const rs = std::make_shared<BackendRunState>();
         benchmark::RegisterBenchmark(
             name,
             [rs, cfg](benchmark::State& state) {
                 auto const poolSize = static_cast<std::size_t>(state.range(0));
-                rs->harness = std::make_unique<BackendHarness>(cfg);
+                rs->harness.emplace(cfg);
                 rs->present = makePool(1, poolSize);
                 rs->avgPayload = averagePayload(rs->present);
                 std::vector<Batch> const batches = sliceFixedBatches(rs->present, kBatchSize);
