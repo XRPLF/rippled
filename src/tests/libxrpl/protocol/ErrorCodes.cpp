@@ -1,9 +1,14 @@
 #include <xrpl/protocol/ErrorCodes.h>
 
+#include <xrpl/json/json_value.h>
+#include <xrpl/protocol/jss.h>
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
+#include <string>
+#include <tuple>
 #include <type_traits>
 
 namespace xrpl {
@@ -22,6 +27,37 @@ constexpr auto kGaps = std::to_array<int>({
     5,  8,  20, 24, 25, 26, 27, 28, 34, 38, 39, 54, 55, 56,
     59, 60, 61, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91,
 });
+
+/**
+ * The code, the number, the token, the message and the HTTP status of each
+ * handler error. The values are literals, so that a wrong row of the error
+ * table fails.
+ */
+using HandlerError = std::tuple<ErrorCodeI, int, char const*, char const*, int>;
+constexpr auto kHandlerErrors = std::to_array<HandlerError>({
+    {RpcInvalidTransaction, 100, "invalidTransaction", "Transaction is invalid.", 400},
+    {RpcInternalSubmit, 101, "internalSubmit", "Internal error during submit.", 500},
+    {RpcInternalJson, 102, "internalJson", "Internal error during JSON handling.", 500},
+    {RpcInternalSimulate, 103, "internalSimulate", "Internal error during simulate.", 500},
+    {RpcFieldNotFoundTransaction, 104, "fieldNotFoundTransaction", "Missing required field.", 400},
+    {RpcNotYetImplemented, 105, "notYetImplemented", "Not yet implemented.", 400},
+    {RpcTransactionNotFound, 106, "transactionNotFound", "Transaction not found.", 404},
+    {RpcMalformedRequest, 107, "malformedRequest", "Request is malformed.", 400},
+    {RpcNotStandAlone, 108, "notStandAlone", "Server is not running stand-alone.", 501},
+});
+
+/**
+ * Names a handler error by the token of its row.
+ *
+ * @param info The row.
+ * @return The token.
+ */
+[[nodiscard]] std::string
+handlerErrorName(::testing::TestParamInfo<HandlerError> const& info)
+{
+    auto const& [code, number, token, message, status] = info.param;
+    return token;
+}
 
 }  // namespace
 
@@ -65,5 +101,48 @@ TEST(ErrorCodes, every_code_names_an_http_status)
         }
     }
 }
+
+namespace {
+
+struct HandlerErrorTest : ::testing::TestWithParam<HandlerError>
+{
+};
+
+}  // namespace
+
+TEST_P(HandlerErrorTest, handler_error_has_a_fixed_code_token_message_and_status)
+{
+    auto const& [code, number, token, message, status] = GetParam();
+    EXPECT_EQ(static_cast<int>(code), number);
+    auto const& info = rpc::getErrorInfo(code);
+    EXPECT_STREQ(info.token.cStr(), token);
+    EXPECT_STREQ(info.message.cStr(), message);
+    EXPECT_EQ(rpc::errorCodeHttpStatus(code), status);
+}
+
+TEST_P(HandlerErrorTest, handler_error_is_its_token_alone_below_api_version_3)
+{
+    auto const& [code, number, token, message, status] = GetParam();
+    for (auto const apiVersion : {1u, 2u})
+    {
+        json::Value reply{json::ValueType::Object};
+        rpc::injectVersionedError(code, apiVersion, reply);
+        EXPECT_EQ(reply.size(), 1u) << "API version " << apiVersion;
+        EXPECT_EQ(reply[jss::error].asString(), token) << "API version " << apiVersion;
+    }
+
+    json::Value reply{json::ValueType::Object};
+    rpc::injectVersionedError(code, 3u, reply);
+    EXPECT_EQ(reply.size(), 3u);
+    EXPECT_EQ(reply[jss::error].asString(), token);
+    EXPECT_EQ(reply[jss::error_code].asInt(), number);
+    EXPECT_EQ(reply[jss::error_message].asString(), message);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ErrorCodes,
+    HandlerErrorTest,
+    ::testing::ValuesIn(kHandlerErrors),
+    handlerErrorName);
 
 }  // namespace xrpl

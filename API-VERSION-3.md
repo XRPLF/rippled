@@ -6,6 +6,10 @@ For info about how [API versioning](https://xrpl.org/request-formatting.html#api
 
 ## Breaking Changes
 
+### Modifications to `transaction_entry`
+
+`transaction_entry` does not read the open ledger. A request that selects it, by `"ledger_index": "current"` or with no ledger field, gets `invalidParams` (code 31) with the message `Command 'transaction_entry' needs a closed ledger.`. API versions 1 and 2 answer `notYetImplemented`. ([#8491](https://github.com/XRPLF/rippled/pull/8491))
+
 ### Modifications to `amm_info`
 
 The order of error checks has been changed to provide more specific error messages. ([#4924](https://github.com/XRPLF/rippled/pull/4924))
@@ -25,3 +29,18 @@ In API version 3, the following string values can be used with the `"index"` par
 - `"index": "hashes"` - Returns the "short" `LedgerHashes` ledger entry (recent ledger hashes)
 
 These shortcuts are only available in API version 3 and later. In API versions 1 and 2, these string values would result in an error.
+
+### Errors of `submit`, `simulate`, `transaction_entry` and `ledger_accept` have a code and a message
+
+In API version 3, each error in this table has an `error_code` and a message beside the `error` token. API versions 1 and 2 report the `error` token with no `error_code` and no message. `submit` and `simulate` also report the detail in `error_exception`, at every version. ([#8491](https://github.com/XRPLF/rippled/pull/8491))
+
+| Token                      | `error_code` | Message                                | Reported by          |
+| -------------------------- | ------------ | -------------------------------------- | -------------------- |
+| `invalidTransaction`       | 100          | `Transaction is invalid.`              | `submit`, `simulate` |
+| `internalSubmit`           | 101          | `Internal error during submit.`        | `submit`             |
+| `internalJson`             | 102          | `Internal error during JSON handling.` | `submit`             |
+| `internalSimulate`         | 103          | `Internal error during simulate.`      | `simulate`           |
+| `fieldNotFoundTransaction` | 104          | `Missing field 'tx_hash'.`             | `transaction_entry`  |
+| `transactionNotFound`      | 106          | `Transaction not found.`               | `transaction_entry`  |
+| `malformedRequest`         | 107          | `Request is malformed.`                | `transaction_entry`  |
+| `notStandAlone`            | 108          | `Server is not running stand-alone.`   | `ledger_accept`      |

@@ -154,12 +154,112 @@ class ErrorReplies_test : public beast::unit_test::Suite
         BEAST_EXPECTS(errorObject(reply.json)[jss::error_code] == RpcInternal, reply.body);
     }
 
+    void
+    testHandlerErrorsBelowApiVersion3()
+    {
+        testcase("A handler error is its token alone at API versions 1 and 2");
+
+        using namespace jtx;
+        Env env{*this};
+
+        // One request is sufficient for the envelopes. `TransactionEntry_test` has each token.
+        static constexpr std::string_view kToken = "transactionNotFound";
+        json::Value params(json::ValueType::Object);
+        params[jss::ledger_index] = "closed";
+        params[jss::tx_hash] = "E2FE8D4AF3FCC3944DDF6CD8CDDC5E3F0AD50863EF8919AFEF10CB6408CD4D05";
+
+        for (auto const apiVersion : {1u, 2u})
+        {
+            auto const label = std::format("{} at version {}", kToken, apiVersion);
+            params[jss::api_version] = apiVersion;
+
+            // The 2.0 and the 3.0 envelope answer 200, because the error has no code. The `code`
+            // and the `message` of the envelope are null.
+            for (auto const ripplerpc : {rpc::kRippleRpcVersion2, rpc::kRippleRpcVersion3})
+            {
+                auto const reply = postAtRippleRpc(env, "transaction_entry", ripplerpc, params);
+                BEAST_EXPECTS(reply.status == kOk, label);
+                auto const& error = errorObject(reply.json);
+                BEAST_EXPECTS(error[jss::error] == std::string{kToken}, label);
+                BEAST_EXPECTS(error[jss::error_code].isNull(), label);
+                BEAST_EXPECTS(error[jss::code].isNull(), label);
+                BEAST_EXPECTS(error[jss::message].isNull(), label);
+            }
+
+            // The 1.0 envelope reports the token with no code and no message.
+            {
+                auto const reply =
+                    postAtRippleRpc(env, "transaction_entry", rpc::kRippleRpcVersion1, params);
+                BEAST_EXPECTS(reply.status == kOk, label);
+                auto const& result = memberOf(reply.json, jss::result);
+                BEAST_EXPECTS(result[jss::error] == std::string{kToken}, label);
+                BEAST_EXPECTS(!result.isMember(jss::error_code), label);
+                BEAST_EXPECTS(result[jss::error_message].isNull(), label);
+            }
+        }
+    }
+
+    void
+    testInvalidTransactionReportsItsDetail()
+    {
+        testcase("An invalid transaction reports its detail");
+
+        using namespace jtx;
+        Env env{*this};
+
+        // `submit` reports a blob that is not a transaction. `simulate` reports a `tx_json` from
+        // which no transaction can be built, here for a field that `AccountSet` does not allow.
+        json::Value blob(json::ValueType::Object);
+        blob[jss::tx_blob] = "DEADBEEF";
+
+        json::Value disallowedField(json::ValueType::Object);
+        disallowedField[jss::tx_json][jss::TransactionType] = "AccountSet";
+        disallowedField[jss::tx_json][jss::Account] = env.master.human();
+        disallowedField[jss::tx_json][jss::Destination] = env.master.human();
+
+        struct Case
+        {
+            std::string_view method;
+            json::Value params;
+        };
+        for (auto const& [method, params] : {
+                 Case{.method = "submit", .params = blob},
+                 Case{.method = "simulate", .params = disallowedField},
+             })
+        {
+            for (auto const apiVersion : {1u, 2u})
+            {
+                auto versioned = params;
+                versioned[jss::api_version] = apiVersion;
+                for (auto const ripplerpc : {rpc::kRippleRpcVersion3, rpc::kRippleRpcVersion2})
+                {
+                    auto const label = std::format(
+                        "{} with ripplerpc {} at version {}", method, ripplerpc, apiVersion);
+                    auto const reply = postAtRippleRpc(env, method, ripplerpc, versioned);
+                    // The error has no code, so each envelope answers 200.
+                    BEAST_EXPECTS(reply.status == kOk, label);
+                    auto const& error = errorObject(reply.json);
+                    BEAST_EXPECTS(error[jss::error] == "invalidTransaction", label);
+                    BEAST_EXPECTS(error[jss::error_code].isNull(), label);
+                    BEAST_EXPECTS(error[jss::code].isNull(), label);
+                    BEAST_EXPECTS(error[jss::message].isNull(), label);
+                    BEAST_EXPECTS(
+                        error[jss::error_exception].isString() &&
+                            !error[jss::error_exception].asString().empty(),
+                        label);
+                }
+            }
+        }
+    }
+
 public:
     void
     run() override
     {
         testTheReplyStatusOfTheRipplerpc3Envelope();
         testAnInternalErrorAnswers500();
+        testHandlerErrorsBelowApiVersion3();
+        testInvalidTransactionReportsItsDetail();
     }
 };
 

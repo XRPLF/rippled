@@ -4,6 +4,7 @@
 
 #include <xrpld/core/Config.h>
 
+#include <xrpl/basics/FileUtilities.h>
 #include <xrpl/config/Constants.h>
 
 #include <atomic>
@@ -118,6 +119,21 @@ withAdminCredentials(std::unique_ptr<Config> cfg, std::string const& section)
 {
     (*cfg)[section].set(Keys::kAdminUser, kConfiguredUser);
     (*cfg)[section].set(Keys::kAdminPassword, kConfiguredPassword);
+    return cfg;
+}
+
+std::unique_ptr<Config>
+networkedWithNoPeers(std::unique_ptr<Config> cfg, TempDir const& databases)
+{
+    cfg->setupControl(true, true, false);
+    // The other tests run with this node size, which a stand-alone server has.
+    cfg->nodeSize = 0;
+    // A server that is not stand-alone keeps its databases on disk.
+    cfg->legacy(Sections::kDatabasePath, databases.path());
+    // A private server connects only to its fixed peers. The numeric address stands in for the
+    // public hubs, and nothing connects to it.
+    cfg->peerPrivate = true;
+    cfg->ips = {"127.0.0.1 51235"};
     return cfg;
 }
 

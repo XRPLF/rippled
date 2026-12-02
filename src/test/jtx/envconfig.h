@@ -2,6 +2,7 @@
 
 #include <xrpld/core/Config.h>
 
+#include <xrpl/basics/FileUtilities.h>
 #include <xrpl/config/Constants.h>
 
 #include <atomic>
@@ -122,6 +123,18 @@ inline constexpr auto kConfiguredPassword = "correct-horse-battery-staple";
  */
 std::unique_ptr<Config>
 withAdminCredentials(std::unique_ptr<Config> cfg, std::string const& section = Sections::kPortRpc);
+
+/**
+ * Makes the server not stand-alone, with no peer to connect to and its
+ * databases in @p databases.
+ *
+ * @param cfg The configuration to change.
+ * @param databases The directory of the databases. It must outlive the
+ *        server.
+ * @return The changed configuration.
+ */
+std::unique_ptr<Config>
+networkedWithNoPeers(std::unique_ptr<Config> cfg, TempDir const& databases);
 
 /**
  * @brief adjust configuration with params needed to be a validator

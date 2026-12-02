@@ -1,5 +1,6 @@
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
+#include <test/jtx/RpcReply.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/envconfig.h>
 #include <test/jtx/offer.h>
@@ -17,9 +18,11 @@
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/jss.h>
 
+#include <format>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace xrpl {
 
@@ -180,6 +183,89 @@ class TransactionEntry_test : public beast::unit_test::Suite
             BEAST_EXPECT(result[jss::result][jss::error] == "transactionNotFound");
             BEAST_EXPECT(!result[jss::result].isMember(jss::error_code));
             BEAST_EXPECT(result[jss::result][jss::error_message].isNull());
+        }
+    }
+
+    void
+    testAnErrorByApiVersion()
+    {
+        testcase("An error is its token alone below API version 3");
+        using namespace test::jtx;
+        Env env{*this};
+
+        auto const request = [](std::string_view ledger, std::string_view hash) {
+            json::Value params{json::ValueType::Object};
+            params[jss::ledger_index] = std::string{ledger};
+            params[jss::tx_hash] = std::string{hash};
+            return params;
+        };
+        static constexpr std::string_view kNoSuchTransaction =
+            "E2FE8D4AF3FCC3944DDF6CD8CDDC5E3F0AD50863EF8919AFEF10CB6408CD4D05";
+
+        struct Case
+        {
+            json::Value params;
+            std::string_view token;
+            ErrorCodeI code;
+            std::string_view message;
+        };
+        for (auto const& [params, token, code, message] : {
+                 Case{
+                     .params = json::Value{json::ValueType::Object},
+                     .token = "fieldNotFoundTransaction",
+                     .code = RpcFieldNotFoundTransaction,
+                     .message = "Missing field 'tx_hash'.",
+                 },
+                 Case{
+                     .params = request("current", kNoSuchTransaction),
+                     .token = "notYetImplemented",
+                     .code = RpcNotYetImplemented,
+                     .message = "Not yet implemented.",
+                 },
+                 Case{
+                     .params = request("closed", "DEADBEEF"),
+                     .token = "malformedRequest",
+                     .code = RpcMalformedRequest,
+                     .message = "Request is malformed.",
+                 },
+                 Case{
+                     .params = request("closed", kNoSuchTransaction),
+                     .token = "transactionNotFound",
+                     .code = RpcTransactionNotFound,
+                     .message = "Transaction not found.",
+                 },
+             })
+        {
+            for (auto const apiVersion : {1u, 2u, 3u})
+            {
+                auto versioned = params;
+                versioned[jss::api_version] = apiVersion;
+                auto const reply = env.client().invoke("transaction_entry", versioned);
+                auto const& result = test::memberOf(reply, jss::result);
+                auto const label = std::format("{} at version {}", token, apiVersion);
+                if (apiVersion < 3u)
+                {
+                    BEAST_EXPECTS(result[jss::status] == "error", label);
+                    BEAST_EXPECTS(result[jss::error] == std::string{token}, label);
+                    BEAST_EXPECTS(!result.isMember(jss::error_code), label);
+                    BEAST_EXPECTS(result[jss::error_message].isNull(), label);
+                }
+                else if (code == RpcNotYetImplemented)
+                {
+                    // API version 3 refuses a request on the open ledger.
+                    test::checkErrorValue(
+                        *this,
+                        result,
+                        "invalidParams",
+                        RpcInvalidParams,
+                        "Command 'transaction_entry' needs a closed ledger.");
+                }
+                else
+                {
+                    test::checkErrorValue(
+                        *this, result, std::string{token}, code, std::string{message});
+                }
+            }
         }
     }
 
@@ -408,6 +494,7 @@ public:
     run() override
     {
         testBadInput();
+        testAnErrorByApiVersion();
         forAllApiVersions([this](unsigned apiVersion) { testRequest(apiVersion); });
     }
 };

@@ -38,8 +38,15 @@ json::Value
 doGetCounts(rpc::JsonContext&);
 json::Value
 doGetAggregatePrice(rpc::JsonContext&);
+/**
+ * Closes the open ledger on a stand-alone server.
+ *
+ * @param context The request. Its `params` are not read.
+ * @return `ledger_current_index` of the ledger the close opens, or
+ *         `notStandAlone` when the server is on a network.
+ */
 json::Value
-doLedgerAccept(rpc::JsonContext&);
+doLedgerAccept(rpc::JsonContext& context);
 json::Value
 doLedgerCleaner(rpc::JsonContext&);
 json::Value
@@ -96,12 +103,35 @@ json::Value
 doSign(rpc::JsonContext&);
 json::Value
 doSignFor(rpc::JsonContext&);
+/**
+ * Applies a transaction to a copy of the open ledger and does not submit it.
+ *
+ * The server gives a value to `Sequence`, `Fee`, `SigningPubKey` and
+ * `TxnSignature` when the transaction has none, and to `NetworkID` when the
+ * transaction has none and the network ID of the server is above 1024.
+ *
+ * @param context The request. `params` has `tx_blob` or `tx_json`, and
+ *        optionally `binary`. A signing secret is refused.
+ * @return The result of the dry run, or an error object with
+ *         `error_exception`: `invalidTransaction` when the transaction does
+ *         not build, `internalSimulate` when the dry run throws.
+ */
 json::Value
-doSimulate(rpc::JsonContext&);
+doSimulate(rpc::JsonContext& context);
 json::Value
 doStop(rpc::JsonContext&);
+/**
+ * Submits a transaction to the network.
+ *
+ * @param context The request. `params` has `tx_blob` (signed), or `tx_json`
+ *        with a signing secret (deprecated), and optionally `fail_hard`.
+ * @return The engine result and the transaction, or an error object:
+ *         `invalidTransaction` when the blob does not decode or fails the
+ *         local checks, `internalSubmit` when processing throws,
+ *         `internalJson` when building the reply throws.
+ */
 json::Value
-doSubmit(rpc::JsonContext&);
+doSubmit(rpc::JsonContext& context);
 json::Value
 doSubmitMultiSigned(rpc::JsonContext&);
 json::Value

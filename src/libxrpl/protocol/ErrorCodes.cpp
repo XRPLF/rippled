@@ -103,6 +103,15 @@ static constexpr ErrorInfo kUnorderedErrorInfos[]{
     {RpcDomainMalformed,                          "domainMalformed",                          "Domain is malformed.",                                                400},
     {RpcEntryNotFound,                            "entryNotFound",                            "Entry not found.",                                                    400},
     {RpcUnexpectedLedgerType,                     "unexpectedLedgerType",                     "Unexpected ledger type.",                                             400},
+    {RpcInvalidTransaction,                       "invalidTransaction",                       "Transaction is invalid.",                                             400},
+    {RpcInternalSubmit,                           "internalSubmit",                           "Internal error during submit.",                                       500},
+    {RpcInternalJson,                             "internalJson",                             "Internal error during JSON handling.",                                500},
+    {RpcInternalSimulate,                         "internalSimulate",                         "Internal error during simulate.",                                     500},
+    {RpcFieldNotFoundTransaction,                 "fieldNotFoundTransaction",                 "Missing required field.",                                             400},
+    {RpcNotYetImplemented,                        "notYetImplemented",                        "Not yet implemented.",                                                400},
+    {RpcTransactionNotFound,                      "transactionNotFound",                      "Transaction not found.",                                              404},
+    {RpcMalformedRequest,                         "malformedRequest",                         "Request is malformed.",                                               400},
+    {RpcNotStandAlone,                            "notStandAlone",                            "Server is not running stand-alone.",                                  501},
 };
 // clang-format on
 
@@ -177,6 +186,19 @@ injectError(ErrorCodeI code, std::string const& message, json::Value& json)
     json[jss::error] = info.token;
     json[jss::error_code] = info.code;
     json[jss::error_message] = message;
+}
+
+void
+injectVersionedError(ErrorCodeI code, unsigned apiVersion, json::Value& json)
+{
+    if (apiVersion < 3u)
+    {
+        json[jss::error] = getErrorInfo(code).token;
+    }
+    else
+    {
+        injectError(code, json);
+    }
 }
 
 ErrorInfo const&
