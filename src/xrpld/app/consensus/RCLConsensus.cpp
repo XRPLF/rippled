@@ -700,8 +700,10 @@ RCLConsensus::Adaptor::doAccept(
             closeCount += v;
         }
 
-        // Median is robust to a bounded fraction of outliers, so a peer
-        // reporting an extreme close time cannot drag the local clock offset.
+        // Under an honest majority of the reported weight, the median ignores
+        // a minority of extreme close times. Without one, for example with
+        // only self and one peer reporting, a single outlier can set the
+        // offset (see medianCloseOffset).
         auto const offset = medianCloseOffset(rawCloseTimes);
         JLOG(j_.info()) << "Our close offset is estimated at " << offset.count() << " ("
                         << closeCount << ")";
