@@ -30,8 +30,7 @@ Header includes must be [levelized](../../.github/scripts/levelization).
 
 ## General
 
-- Don't rely on empty value.
-  Prefer `std::optional` instead.
+- Don't use an empty value to mean "no value"; use `std::optional`.
 - Before writing a helper, check whether one already exists,
   e.g. call `getFlags()` or `isFlag()` rather than `getFieldU32(sfFlags)`.
   When two places must stay consistent,
@@ -57,7 +56,9 @@ Header includes must be [levelized](../../.github/scripts/levelization).
   (deducing `this`) instead.
   The object is passed as a named first parameter,
   and its type is deduced from the call,
-  so the base class doesn't need to be a template or to cast `this`:
+  so the base class doesn't need to be a template or to cast `this`.
+  This works only when the call is made on the derived type,
+  not through a reference or pointer to the base:
 
   ```cpp
   struct Shape
