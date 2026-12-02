@@ -134,6 +134,7 @@ class CalculateBaseFeeCrash_test : public LoanTestBase
         testcase("calculateBaseFee throwing on a JobQueue thread does not crash");
 
         using namespace jtx;
+        using namespace loan;
 
         Env env(*this, all_ - fixCleanup3_1_3);
         auto const loan = createLoan(env);
@@ -163,6 +164,7 @@ class CalculateBaseFeeCrash_test : public LoanTestBase
                 fixEnabled ? "enabled" : "disabled"));
 
         using namespace jtx;
+        using namespace loan;
 
         // fixCleanup3_1_3 caps the positive-overpayment overflow. Without
         // fixCleanup3_4_0, LoanPay::calculateBaseFee still runs the legacy
