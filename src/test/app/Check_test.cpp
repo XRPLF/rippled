@@ -44,6 +44,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <string>
 #include <vector>
 
@@ -2495,11 +2496,14 @@ class Check_test : public beast::unit_test::Suite
     {
         bool const withFix = features[fixCleanup3_4_0];
         testcase(
-            std::string("Cash IOU check to issuer") +
-            (withFix ? " (fixCleanup3_4_0)" : " (pre-fix)"));
+            std::format(
+                "Cash IOU check to issuer{}", withFix ? " (fixCleanup3_4_0)" : " (pre-fix)"));
         using namespace test::jtx;
         Account const a1{"a1"};
         Account const a2{"a2"};
+        // Without the fix, the limit waiver goes to the high side of the trust
+        // line. Make the issuer the high account so that the waiver lifts the
+        // issuer's own limit and lets the payment overdraw alice.
         Account const& gw = (a1.id() > a2.id()) ? a1 : a2;
         Account const& alice = (gw.id() == a1.id()) ? a2 : a1;
         auto const usd{gw["USD"]};
@@ -2509,7 +2513,7 @@ class Check_test : public beast::unit_test::Suite
         env(trust(alice, usd(1'000)));
         env(pay(gw, alice, usd(1)));
         env.close();
-        uint256 const chkId{getCheckIndex(alice, env.seq(alice))};
+        UInt256 const chkId{getCheckIndex(alice, env.seq(alice))};
         env(check::create(alice, gw, usd(1'000)));
         env(check::cash(gw, chkId, check::DeliverMin(usd(0.5))));
         env.close();
