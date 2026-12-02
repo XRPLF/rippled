@@ -212,6 +212,7 @@ forEachItemAfter(
 
 /**
  * Returns `true` if the directory is empty
+ * @param k The keylet of the directory
  */
 [[nodiscard]] bool
 dirIsEmpty(ReadView const& view, Keylet const& k);

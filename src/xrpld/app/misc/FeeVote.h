@@ -22,6 +22,10 @@ public:
 
     /**
      * Add local fee preference to validation.
+     *
+     * @param lastFees The fees of the ledger being validated.
+     * @param rules The rules of the ledger being validated.
+     * @param val The validation to add the fee vote to.
      */
     virtual void
     doValidation(Fees const& lastFees, Rules const& rules, STValidation& val) = 0;

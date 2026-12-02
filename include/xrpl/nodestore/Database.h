@@ -137,6 +137,8 @@ public:
 
     /**
      * Fetch an object without waiting.
+     * The read is queued, and `callback` is called with the object, or with
+     * `nullptr` if the object is not found.
      *
      * @note This can be called concurrently.
      * @note The callback must not throw. It runs on a read thread, or on the
@@ -161,6 +163,8 @@ public:
 
     /**
      * Gather statistics pertaining to read and write activities.
+     *
+     * @return The number of objects stored.
      */
     std::uint64_t
     getStoreCount() const

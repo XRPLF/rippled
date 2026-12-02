@@ -95,6 +95,8 @@ public:
     /**
      * Retrieve the packed message data. If compressed message is requested but
      * the message is not compressible then the uncompressed buffer is returned.
+     * @param tryCompressed Request compressed (Compressed::On) or
+     *     uncompressed (Compressed::Off) payload buffer
      * @return Payload buffer
      */
     std::vector<uint8_t> const&

@@ -54,6 +54,7 @@ public:
 
     /**
      * Set the account that is sending the transaction.
+     * @param value Account ID
      * @return Reference to the derived builder for method chaining.
      */
     Derived&
@@ -65,6 +66,7 @@ public:
 
     /**
      * Set the transaction fee.
+     * @param value Fee in drops
      * @return Reference to the derived builder for method chaining.
      */
     Derived&
@@ -138,6 +140,7 @@ public:
 
     /**
      * Set the account transaction ID.
+     * @param value Account transaction ID
      * @return Reference to the derived builder for method chaining.
      */
     Derived&

@@ -105,6 +105,9 @@ public:
         return id_;
     }
 
+    /**
+     * Returns the base58 account address.
+     */
     [[nodiscard]] std::string const&
     human() const
     {

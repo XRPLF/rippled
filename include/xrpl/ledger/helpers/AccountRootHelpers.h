@@ -88,6 +88,7 @@ accountReserve(ReadView const& view, AccountID const& id, beast::Journal j, Adju
 /**
  * Check if an account has sufficient reserve.
  *
+ * @param ctx The ledger view and the transaction being processed
  * @param accSle The account's ledger entry
  * @param accBalance The account's balance
  * @param sponsorSle The sponsor's ledger entry (if applicable)

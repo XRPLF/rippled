@@ -219,6 +219,9 @@ public:
      * @param config The desired Config - ownership will be taken by moving
      * the pointer. See envconfig and related functions for common config
      * tweaks.
+     * @param features The features to enable.
+     * @param logs Optional logs to use.
+     * @param thresh The log severity threshold.
      */
     // VFALCO Could wrap the suite::log in a Journal here
     Env(beast::unit_test::Suite& suite,
@@ -245,7 +248,8 @@ public:
      * (from envconfig()) and features explicitly specified.
      *
      * @param suite the current unit_test::suite
-     *
+     * @param features The features to enable.
+     * @param logs Optional logs to use.
      */
     Env(beast::unit_test::Suite& suite,
         FeatureBitset features,

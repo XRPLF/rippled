@@ -123,6 +123,8 @@ makeFeaturesResponseHeader(
  *            message. This can be either:
  *            - `SSL_get_finished` or
  *            - `SSL_get_peer_finished`.
+ * @return The SHA-512 hash of the message, or `std::nullopt` if the message
+ *         is too short.
  *
  * @note This construct is non-standard. There are potential "standard"
  *       alternatives that should be considered. For a discussion, on

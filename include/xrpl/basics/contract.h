@@ -15,6 +15,9 @@ namespace xrpl {
     preconditions, postconditions, and invariants.
 */
 
+/**
+ * Logs the title of an exception that is about to be thrown.
+ */
 void
 logThrow(std::string const& title);
 

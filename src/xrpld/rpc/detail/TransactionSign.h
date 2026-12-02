@@ -62,6 +62,15 @@ getCurrentNetworkFee(
  *                 are both used such that the maximum fee will be
  *                 `base * fee_mult_max / fee_div_max` as an integer.
  *
+ * @param request    The JSON request. Its "tx_json" field is the
+ *                   transaction to fill in.
+ * @param role       Identifies if this is called by an administrative endpoint.
+ * @param doAutoFill If false, a missing fee is an error.
+ * @param config     The server configuration.
+ * @param feeTrack   The load-based fee tracker.
+ * @param txQ        The transaction queue.
+ * @param app        The application.
+ *
  * @return         A JSON object containing the error results, if any
  */
 json::Value

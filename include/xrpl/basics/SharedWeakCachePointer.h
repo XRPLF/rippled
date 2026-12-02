@@ -83,6 +83,9 @@ public:
     [[nodiscard]] std::size_t
     useCount() const;
 
+    /**
+     * Return true if the strong count is zero.
+     */
     [[nodiscard]] bool
     expired() const;
 

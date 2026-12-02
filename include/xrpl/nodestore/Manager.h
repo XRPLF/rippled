@@ -75,6 +75,7 @@ public:
      * @param readThreads The number of async read threads to create
      * @param backendParameters The parameter string for the persistent
      * backend.
+     * @param journal Destination for logging output.
      *
      * @return The opened database.
      */

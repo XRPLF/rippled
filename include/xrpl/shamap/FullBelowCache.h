@@ -38,6 +38,7 @@ public:
      * @param name A label for diagnostics and stats reporting.
      * @param collector The collector to use for reporting stats.
      * @param targetSize The cache target size.
+     * @param expiration The expiration time for items.
      */
     BasicFullBelowCache(
         std::string const& name,

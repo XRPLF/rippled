@@ -425,6 +425,9 @@ class RCLConsensus
     };
 
 public:
+    /**
+     * Constructor
+     */
     RCLConsensus(
         Application& app,
         std::unique_ptr<FeeVote>&& feeVote,
