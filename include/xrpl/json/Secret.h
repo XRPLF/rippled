@@ -18,8 +18,10 @@ class Value;
  * seed in the `wallet_propose` reply and a public key in the `manifest` and
  * `validator_info` replies and in the `manifests` and `validations`
  * streams. `username` is a credential of a `subscribe` request and the name
- * of the caller in the `ping` reply. A name cannot tell them apart, and to
- * mask a public value costs less than to show a secret.
+ * of the caller in the `ping` reply. `url` is the address of a `subscribe`
+ * request, which can hold a login, as in
+ * `scheme://username:password@hostname/`. A name cannot tell them apart,
+ * and to mask a public value costs less than to show a secret.
  *
  * The names are literals, because jss.h is in a module above this one.
  * jss.h checks each literal against its jss entry at compile time.
@@ -35,6 +37,7 @@ inline constexpr auto kSecretFields = std::to_array<std::string_view>({
     "secret",
     "seed",
     "seed_hex",
+    "url",
     "url_password",
     "url_username",
     "username",

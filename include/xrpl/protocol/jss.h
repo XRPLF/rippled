@@ -748,6 +748,7 @@ static_assert(
             secret.cStr(),
             seed.cStr(),
             seed_hex.cStr(),
+            url.cStr(),
             url_password.cStr(),
             url_username.cStr(),
             username.cStr(),
