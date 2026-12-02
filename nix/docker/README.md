@@ -45,7 +45,8 @@ work without `ca-certificates` being installed in the base image.
      expected tool is present and runnable.
    - compiles the C++ test programs in
      [`test_files/cpp/sources/`](./test_files/cpp/sources) with both `g++` and
-     `clang++`, and sanitizers, and
+     `clang++`, and sanitizers,
+   - runs [`test_files/cpp/check-msan-libcxx.sh`](./test_files/cpp/check-msan-libcxx.sh) to check the [MSan-instrumented libc++](#memorysanitizer-instrumented-libc), and
    - compiles the Rust test programs in
      [`test_files/rust/sources/`](./test_files/rust/sources) with `rustc`, and
      builds the [`test_files/rust/proc_macro/`](./test_files/rust/proc_macro)
@@ -90,12 +91,29 @@ plus panic and overflow-check variants), plus the `test_files/rust/proc_macro/`
 workspace — a crate whose compilation additionally loads a proc-macro dylib, and
 whose resulting binary is patched and run like the others.
 
+## MemorySanitizer-instrumented libc++
+
+MemorySanitizer (MSan) reports a read of memory that uninstrumented code wrote. So an MSan build needs an instrumented C++ standard library. The toolchain's libstdc++ is not instrumented.
+
+- The images ship libc++ and libc++abi built with `-DLLVM_USE_SANITIZER=MemoryWithOrigins`.
+- `MSAN_LIBCXX_DIR` holds its install prefix, `/nix/ci-env/lib/libcxx-msan`. The prefix has `include/c++/v1` and `lib/libc++.a`.
+- libc++abi is merged into `libc++.a`, so a static link (`-static-libstdc++`) needs no other library.
+- It is built from the nixpkgs libc++ of the same LLVM release as `clang`, with the custom-glibc `clang` (see `msanLibcxx` in [`nix/linux.nix`](../linux.nix)).
+- It is for `SANITIZERS=memory` builds. Nothing reads `MSAN_LIBCXX_DIR` yet. MemorySanitizer support in the `sanitizers` Conan profile will read it.
+
+During the build, [`check-msan-libcxx.sh`](./test_files/cpp/check-msan-libcxx.sh) checks that:
+
+1. the headers and `libc++.a` exist,
+2. `libc++.a` references the MSan runtime (`__msan_*` symbols),
+3. `libc++.a` defines `__cxa_throw`, so libc++abi is merged in, and
+4. `clang++ -fsanitize=memory` builds [`msan-libcxx.cpp`](./test_files/cpp/sources/msan-libcxx.cpp) against the prefix and the binary runs clean.
+
 ## Files
 
 | File                                                                      | Purpose                                                                              |
 | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | [`./Dockerfile`](./Dockerfile)                                            | Multi-stage build described above.                                                   |
-| [`./test_files/cpp/`](./test_files/cpp)                                   | C++ sanitizer smoke test: sources + compile/run scripts.                             |
+| [`./test_files/cpp/`](./test_files/cpp)                                   | C++ sanitizer smoke test: sources + compile/run scripts, and the MSan libc++ check.  |
 | [`./test_files/rust/`](./test_files/rust)                                 | Rust smoke test: rustc sources + a cargo proc-macro workspace + compile/run scripts. |
 | [`/bin/check-tools.sh`](../../bin/check-tools.sh)                         | Verify every expected tools are present and runnable.                                |
 | [`/bin/nix/default-loader-path.sh`](../../bin/nix/default-loader-path.sh) | Print the dynamic-linker (`PT_INTERP`) path for the current architecture.            |
