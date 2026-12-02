@@ -1525,14 +1525,13 @@ class Simulate_test : public beast::unit_test::Suite
             auto const resp = env.rpc("json", "simulate", to_string(params));
             auto const result = resp[jss::result];
 
-            // Fixed: simulate should return telCAN_NOT_QUEUE, not terQUEUED
+            // A dry run cannot be queued, so simulate reports telCAN_NOT_QUEUE
+            // instead of terQUEUED.
             BEAST_EXPECT(result[jss::engine_result] == "telCAN_NOT_QUEUE");
         }
 
-        // Verify the queue did not grow - the dry-run tx was not added
+        // The simulated transaction was not added to the queue.
         auto const queueSizeAfter = env.app().getTxQ().getMetrics(*env.current()).txCount;
-
-        // Correct behavior: queue size should remain at 1
         BEAST_EXPECT(queueSizeAfter == queueSizeBefore);
     }
 
