@@ -1,3 +1,4 @@
+#include <test/app/vault/VaultFixAfterCreate.h>
 #include <test/app/vault/VaultFixedPrecisionBase.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
@@ -68,8 +69,8 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
 
         {
             testcase(
-                "VaultCreate without V1.1: V1.2 alone creates neither FixedPrecision nor "
-                "closed-ended Vaults");
+                "VaultCreate without V1.1 creates neither FixedPrecision nor closed-ended "
+                "Vaults");
             Env env(*this, features() - featureLendingProtocolV1_1);
             env.fund(XRP(1'000'000), issuer, owner);
             env.close();
@@ -97,7 +98,7 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
             BEAST_EXPECT(getVaultVersion(sle) == VaultVersion::Legacy);
         }
 
-        // Without fixCleanup3_4_0, V1_2 alone leaves a vault on the CashBasis rules,
+        // Without fixCleanup3_4_0 or fixCleanup3_5_0 a vault stays on the CashBasis rules,
         // including the legacy Scale maximum.
         struct Row
         {
@@ -127,13 +128,13 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
             },
             {
                 .name = "CashBasis Vault retains legacy Scale maximum",
-                .amendments = features() - featureLendingProtocolV1_2,
+                .amendments = features() - fixCleanup3_5_0,
                 .scale = kLegacyVaultMaximumIouScale,
                 .ter = tesSUCCESS,
                 .version = cashVersion,
             },
             {
-                .name = "VaultCreate: V1_2 on, fixCleanup3_4_0 off falls back to the legacy Scale "
+                .name = "VaultCreate: fixCleanup3_4_0 off falls back to the legacy Scale "
                         "maximum",
                 .amendments = features() - fixCleanup3_4_0,
                 .scale = kLegacyVaultMaximumIouScale,
@@ -141,7 +142,7 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
                 .version = cashVersion,
             },
             {
-                .name = "VaultCreate: V1_2 on, fixCleanup3_4_0 off accepts Scale above the fixed "
+                .name = "VaultCreate: fixCleanup3_4_0 off accepts Scale above the fixed "
                         "maximum",
                 .amendments = features() - fixCleanup3_4_0,
                 .scale = aboveFixed,
@@ -213,14 +214,14 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
     {
         using namespace test::jtx;
 
-        testcase("V1.2 does not migrate an existing CashBasis Vault");
+        testcase("fixCleanup3_5_0 does not migrate an existing CashBasis Vault");
 
         Account const issuer{"issuer"};
         Account const owner{"owner"};
         PrettyAsset const asset{issuer["USD"]};
         Number const deposit{9'999'999'999'999'999LL};
 
-        Env env(*this, features() - featureLendingProtocolV1_2);
+        Env env(*this, features() - fixCleanup3_5_0);
         env.fund(XRP(1'000'000), issuer, owner);
         env.close();
         env(trust(owner, STAmount{asset.raw(), 2, 16}));
@@ -239,7 +240,7 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
             return;
         BEAST_EXPECT(before->at(sfLEVersion) == std::to_underlying(VaultVersion::CashBasis));
 
-        env.enableFeature(featureLendingProtocolV1_2);
+        env.enableFeature(fixCleanup3_5_0);
         env.close();
         env(vault.deposit({.depositor = owner, .id = keylet.key, .amount = asset(deposit)}));
         env.close();
@@ -536,7 +537,7 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
         testcase(
             "CashBasis vault: AssetsTotal tracks AssetsAvailable directly, AssetsDeployed absent");
 
-        Env env(*this, features() - featureLendingProtocolV1_2);
+        Env env(*this, withoutFixedPrecision(features()));
         auto const [issuer, owner, depositor, asset] = setupIou(env, {.ownerOnly = true});
 
         Vault const vault{env};
@@ -544,6 +545,7 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
         create[sfScale] = 0;
         env(create);
         env.close();
+        enableFixAfterCreate(env, features(), keylet);
 
         auto const expectCashBasis = [&](Number const& expected) {
             auto const sle = env.le(keylet);
@@ -631,7 +633,7 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
         // Same Scale: off grid (extra digit at 10^-3).
         tryCreate(Number{1, -3}, std::uint8_t{2}, tecPRECISION_LOSS);
 
-        // V1_2 without V1_1 creates a Legacy Vault, which keeps the existing
+        // Without V1_1 VaultCreate makes a Legacy Vault, which keeps the existing
         // behavior: no base-grid check on AssetsMaximum.
         {
             Env legacyEnv(*this, features() - featureLendingProtocolV1_1);
@@ -767,11 +769,11 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
         }
     }
 
-    // Control: pre-V1.2 (CashBasis) vaults have no FixedPrecision grid
-    // check, so an off-grid AssetsMaximum is accepted on both VaultCreate and
-    // VaultSet, as before this change.
+    // Control: without featureLendingProtocolV1_2 a CashBasis vault has no
+    // AssetsMaximum grid check, so an off-grid cap is accepted on both
+    // VaultCreate and VaultSet, also after fixCleanup3_5_0.
     void
-    testAssetsMaximumOffGridAcceptedPreV12()
+    testAssetsMaximumOffGridAcceptedOnCashBasis()
     {
         using namespace test::jtx;
 
@@ -783,7 +785,7 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
         Account const owner{"owner"};
         PrettyAsset const asset{issuer["USD"]};
 
-        Env env(*this, features() - featureLendingProtocolV1_2);
+        Env env(*this, withoutFixedPrecision(features()));
         env.fund(XRP(1'000'000), issuer, owner);
         env.close();
 
@@ -796,12 +798,14 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
         create[sfAssetsMaximum] = offGrid;
         env(create, Ter(tesSUCCESS));
         env.close();
+        enableFixAfterCreate(env, features(), keylet);
 
         auto const sle = env.le(keylet);
         if (BEAST_EXPECT(sle))
             BEAST_EXPECT(Number(sle->at(sfAssetsMaximum)) == offGrid);
 
-        // VaultSet with a different off-grid value on the same pre-V1.2 vault.
+        // VaultSet with a different off-grid value on the same CashBasis vault, with
+        // fixCleanup3_5_0 on and featureLendingProtocolV1_2 off.
         Number const offGrid2{10000003, -7};
         auto tx = vault.set({.owner = owner, .id = keylet.key});
         tx[sfAssetsMaximum] = offGrid2;
@@ -814,7 +818,7 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
 
     // With featureLendingProtocolV1_2 enabled, VaultSet rejects an
     // AssetsMaximum that is not representable at the Vault's scale on an
-    // existing pre-V1.2 (CashBasis) Vault too. A Legacy/CashBasis Vault's scale
+    // existing CashBasis Vault too. A Legacy/CashBasis Vault's scale
     // follows its AssetsTotal, so this uses a cap with more digits than an
     // STAmount holds.
     void
@@ -828,7 +832,7 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
         Account const owner{"owner"};
         PrettyAsset const asset{issuer["USD"]};
 
-        Env env(*this, features() - featureLendingProtocolV1_2);
+        Env env(*this, withoutFixedPrecision(features()));
         env.fund(XRP(1'000'000), issuer, owner);
         env.close();
 
@@ -836,6 +840,7 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
         auto [create, keylet] = vault.create({.owner = owner, .asset = asset});
         env(create, Ter(tesSUCCESS));
         env.close();
+        enableFixAfterCreate(env, features(), keylet);
 
         env.enableFeature(featureLendingProtocolV1_2);
         env.close();
@@ -871,7 +876,7 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
         Account const owner{"owner"};
         PrettyAsset const asset{issuer["USD"]};
 
-        Env env(*this, features() - featureLendingProtocolV1_2);
+        Env env(*this, withoutFixedPrecision(features()));
         env.fund(XRP(1'000'000), issuer, owner);
         env.close();
         env.trust(asset(1'000), owner);
@@ -888,6 +893,7 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
         create[sfAssetsMaximum] = offGrid;
         env(create, Ter(tesSUCCESS));
         env.close();
+        enableFixAfterCreate(env, features(), keylet);
 
         env(vault.deposit({.depositor = owner, .id = keylet.key, .amount = asset(1)}));
         env.close();
@@ -1161,7 +1167,7 @@ public:
         testAssetsMaximumNotRepresentableOnCreate();
         testAssetsMaximumNotRepresentableOnSet();
         testAssetsMaximumIntegralAssets();
-        testAssetsMaximumOffGridAcceptedPreV12();
+        testAssetsMaximumOffGridAcceptedOnCashBasis();
         testAssetsMaximumRejectedOnExistingVaultAfterV12();
         testOffGridAssetsMaximumReplacedAfterV12();
         testDepositCoarseningRefusedInsteadOfAssociateAssetRounding();

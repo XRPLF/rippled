@@ -316,14 +316,14 @@ constexpr std::uint8_t kVaultStrategyFirstComeFirstServe = 1;
 constexpr std::uint8_t kVaultDefaultIouScale = 6;
 
 /**
- * Maximum Scale for a Vault created before featureLendingProtocolV1_2.
+ * Maximum Scale for a Legacy or CashBasis Vault.
  * Chosen so 1 IOU can always convert to shares:
  * 10^19 > maxMPTokenAmount (2^64-1) > 10^18.
  */
 constexpr std::uint8_t kLegacyVaultMaximumIouScale = 18;
 
 /**
- * Maximum Scale for a Vault created under featureLendingProtocolV1_2.
+ * Maximum Scale for a FixedPrecision Vault.
  */
 constexpr std::uint8_t kFixedPrecisionVaultMaximumIouScale = 10;
 
@@ -340,7 +340,8 @@ constexpr std::uint8_t kFixedPrecisionVaultMaximumIouScale = 10;
  * Absent sfLEVersion is implicit Legacy (version 0): instant interest
  * recognition and a dynamic AssetsTotal scale. CashBasis (V1.1) uses
  * cash-basis recognition on the same dynamic scale. FixedPrecision
- * (V1.2) keeps cash-basis recognition and adds the lifetime base grid.
+ * (fixCleanup3_5_0) keeps cash-basis recognition and adds the lifetime base
+ * grid.
  */
 enum class VaultVersion : uint8_t {
     Legacy = 0,

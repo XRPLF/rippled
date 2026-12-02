@@ -30,7 +30,7 @@
 namespace xrpl {
 
 // On a coarsened vault a small loan's instalment rounds to no credit; only the closing payment
-// may forgive it.
+// may forgive it. With fixCleanup3_5_0 a late payment's credit is rounded up to one unit instead.
 //
 // AA = AssetsAvailable, AD = AssetsDeployed, PO = PrincipalOutstanding.
 //
@@ -45,10 +45,10 @@ namespace xrpl {
 // 5. Paying all five installments at once (0.5), or a full payment, closes loan B. The credit is
 //    still 0, but LoanPay lets the payment that closes a loan through, so the borrower pays
 //    nothing and AD drops by PO = 0.5.
-// 6. After the due date only a late payment is allowed, and it covers one instalment. The late
-//    0.1 fails like step 4, and a regular or full payment returns tecEXPIRED.
-//
-// With no LateInterestRate, a late loan B can't be repaid, and only a default remains.
+// 6. After the due date only a late payment is allowed, and it covers one instalment. Its
+//    credit also rounds to zero, but a late loan has no other way to be cured, so the credit is
+//    rounded up to one unit: the borrower pays 1, AA rises by 1 and AD drops by 0.1. An Amount of
+//    0.1 is refused. A regular or full payment returns tecEXPIRED.
 //
 // At LateInterestRate 100%, loan B paid two years late owes 0.1 + 0.5 * 2 = 1.1; the vault gets 1.
 // The instalment is below one vault unit, so only late interest (here 0.1) is ever forgiven.
@@ -282,23 +282,31 @@ class LoanPayCoarsenedInstalment_test : public LoanFixedPrecisionBase
         // 6. Every way to pay after the due date.
         env.close(nextDueDate(env, setup.loanB) + NetClock::duration{1});
 
-        // There is no late interest, so the late payment is still 0.1 and is rejected.
-        TER const lateTer = payLoanB(env, setup, instalment(), tfLoanLatePayment);
-        BEAST_EXPECTS(
-            lateTer == tecPRECISION_LOSS,
-            "paying the instalment of 0.1 late returned " + transToken(lateTer));
-
-        // A late payment covers one instalment, however much is sent.
-        BEAST_EXPECT(
-            payLoanB(env, setup, instalment() * kLoanBInstallments, tfLoanLatePayment) ==
-            tecPRECISION_LOSS);
+        // A regular or full payment is refused once the loan is late.
         BEAST_EXPECT(payLoanB(env, setup, instalment() * kLoanBInstallments, 0) == tecEXPIRED);
         BEAST_EXPECT(
             payLoanB(env, setup, instalment() * kLoanBInstallments, tfLoanFullPayment) ==
             tecEXPIRED);
 
+        // There is no late interest, so the late payment is 0.1 and floors to no credit. It is
+        // rounded up to one unit, which the Amount must cover.
+        BEAST_EXPECT(
+            payLoanB(env, setup, instalment(), tfLoanLatePayment) == tecINSUFFICIENT_PAYMENT);
+
+        auto const before = snapshotVault(env, setup.fixture.vaultKeylet, setup.accounts.asset);
+        Number const borrowerBefore = env.balance(setup.borrower, setup.accounts.asset).value();
+        Number const unit{1};
+        TER const lateTer = payLoanB(env, setup, unit, tfLoanLatePayment);
+        BEAST_EXPECTS(
+            lateTer == tesSUCCESS, "paying one unit late returned " + transToken(lateTer));
+
         auto const loanAfter = env.le(setup.loanB);
-        BEAST_EXPECT(loanAfter && loanAfter->at(sfPaymentRemaining) == kLoanBInstallments);
+        BEAST_EXPECT(loanAfter && loanAfter->at(sfPaymentRemaining) == kLoanBInstallments - 1);
+        auto const after = snapshotVault(env, setup.fixture.vaultKeylet, setup.accounts.asset);
+        BEAST_EXPECT(after.available - before.available == unit);
+        BEAST_EXPECT(before.assetsDeployed - after.assetsDeployed == instalment());
+        BEAST_EXPECT(
+            borrowerBefore - env.balance(setup.borrower, setup.accounts.asset).value() == unit);
     }
 
     void

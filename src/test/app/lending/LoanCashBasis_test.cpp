@@ -1,4 +1,5 @@
 #include <test/app/lending/LoanTestBase.h>
+#include <test/app/vault/VaultFixAfterCreate.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
@@ -44,6 +45,29 @@ namespace xrpl::test {
 class LoanCashBasis_test : public LoanTestBase
 {
 private:
+    // These tests are about CashBasis Vaults and their Legacy counterparts, so each Env starts with
+    // withoutFixedPrecision(features) (VaultFixAfterCreate.h) and this enables fixCleanup3_5_0 once
+    // the Vault exists.
+    BrokerInfo
+    createVaultAndBrokerBeforeFix(
+        jtx::Env& env,
+        FeatureBitset const& features,
+        jtx::PrettyAsset const& asset,
+        jtx::Account const& lender,
+        BrokerParameters const& params)
+    {
+        BrokerInfo broker{createVaultAndBroker(env, asset, lender, params)};
+        if (auto const vault = env.le(broker.vaultKeylet()); BEAST_EXPECT(vault))
+        {
+            BEAST_EXPECT(
+                getVaultVersion(vault) ==
+                (features[featureLendingProtocolV1_1] ? VaultVersion::CashBasis
+                                                      : VaultVersion::Legacy));
+        }
+        enableFixAfterCreate(*this, env, features, broker.vaultKeylet());
+        return broker;
+    }
+
     // 1. LoanSet origination: Vault.AssetsTotal/LoanBroker.DebtTotal deltas,
     // and the AssetsMaximum/DebtMaximum guards. Instant-recognition AssetsMaximum still
     // requires headroom for interestDue; cash-basis AssetsMaximum does not,
@@ -76,14 +100,15 @@ private:
         // LoanBroker.DebtTotal deltas plus the loan's own computed
         // interestDue and principalOutstanding.
         auto const runOrigination = [&](FeatureBitset features) {
-            Env env(*this, features);
+            Env env(*this, withoutFixedPrecision(features));
 
             Account const lender{"lender"};
             Account const borrower{"borrower"};
             env.fund(XRP(1'000'000), lender, borrower);
             env.close();
 
-            BrokerInfo const broker{createVaultAndBroker(env, xrpAsset, lender, brokerParams)};
+            BrokerInfo const broker =
+                createVaultAndBrokerBeforeFix(env, features, xrpAsset, lender, brokerParams);
 
             auto const vaultBefore = env.le(broker.vaultKeylet());
             auto const brokerBefore = env.le(broker.brokerKeylet());
@@ -159,14 +184,15 @@ private:
         // AssetsMaximum guard checks interestDue headroom only under
         // instant interest recognition; DebtMaximum guard also varies by model.
         auto const runVaultGuard = [&](FeatureBitset features, Number const& slack, TER expected) {
-            Env env(*this, features);
+            Env env(*this, withoutFixedPrecision(features));
 
             Account const lender{"lender"};
             Account const borrower{"borrower"};
             env.fund(XRP(1'000'000), lender, borrower);
             env.close();
 
-            BrokerInfo const broker{createVaultAndBroker(env, xrpAsset, lender, brokerParams)};
+            BrokerInfo const broker =
+                createVaultAndBrokerBeforeFix(env, features, xrpAsset, lender, brokerParams);
 
             auto const vaultSle = env.le(broker.vaultKeylet());
             BEAST_EXPECT(vaultSle);
@@ -191,14 +217,15 @@ private:
 
         auto const runBrokerGuard =
             [&](FeatureBitset features, Number const& debtMaximum, TER expected) {
-                Env env(*this, features);
+                Env env(*this, withoutFixedPrecision(features));
 
                 Account const lender{"lender"};
                 Account const borrower{"borrower"};
                 env.fund(XRP(1'000'000), lender, borrower);
                 env.close();
 
-                BrokerInfo const broker{createVaultAndBroker(env, xrpAsset, lender, brokerParams)};
+                BrokerInfo const broker =
+                    createVaultAndBrokerBeforeFix(env, features, xrpAsset, lender, brokerParams);
 
                 env(loan_broker::set(lender, broker.vaultID),
                     loan_broker::kLoanBrokerId(broker.brokerID),
@@ -301,14 +328,15 @@ private:
                 std::uint32_t payFlags,
                 std::function<void(Env&, Tp const&)> const& advanceTime,
                 std::function<STAmount(LoanState const&)> const& paymentAmount) {
-                Env env(*this, features);
+                Env env(*this, withoutFixedPrecision(features));
 
                 Account const lender{"lender"};
                 Account const borrower{"borrower"};
                 env.fund(XRP(10'000'000), lender, borrower);
                 env.close();
 
-                BrokerInfo const broker{createVaultAndBroker(env, xrpAsset, lender, brokerParams)};
+                BrokerInfo const broker =
+                    createVaultAndBrokerBeforeFix(env, features, xrpAsset, lender, brokerParams);
 
                 LoanParameters const loanParams{
                     .account = borrower,
@@ -536,7 +564,7 @@ private:
                 Account const issuer{"issuer"};
                 Account const lender{"lender"};
                 Account const borrower{"borrower"};
-                Env env(*this, features);
+                Env env(*this, withoutFixedPrecision(features));
 
                 BrokerParameters params = brokerParams;
                 if (vaultPrivate)
@@ -553,7 +581,8 @@ private:
                     vaultAsset = createFundedIouAsset(env, issuer, lender, borrower);
                 }
 
-                BrokerInfo const broker{createVaultAndBroker(env, vaultAsset, lender, params)};
+                BrokerInfo const broker =
+                    createVaultAndBrokerBeforeFix(env, features, vaultAsset, lender, params);
                 auto const vaultBefore = env.le(broker.vaultKeylet());
                 BEAST_EXPECT(vaultBefore);
                 // One unit at the vault's asset scale so the stored cap is
@@ -679,11 +708,13 @@ private:
 
         Account const lender{"lender"};
         Account const borrower{"borrower"};
-        Env env(*this, all_ | featureLendingProtocolV1_1);
+        FeatureBitset const features{all_ | featureLendingProtocolV1_1};
+        Env env(*this, withoutFixedPrecision(features));
         env.fund(XRP(10'000'000), lender, borrower);
         env.close();
 
-        BrokerInfo const broker{createVaultAndBroker(env, xrpAsset, lender, brokerParams)};
+        BrokerInfo const broker =
+            createVaultAndBrokerBeforeFix(env, features, xrpAsset, lender, brokerParams);
         auto const vaultBefore = env.le(broker.vaultKeylet());
         BEAST_EXPECT(vaultBefore);
         Number const assetsMaximum = Number(vaultBefore->at(sfAssetsTotal));
@@ -777,13 +808,14 @@ private:
         std::uint32_t const paymentInterval = 600;
         std::uint32_t const gracePeriod = 60;
 
-        auto setupLoan = [&](Env& env) {
+        auto setupLoan = [&](Env& env, FeatureBitset const& features) {
             Account const lender{"lender"};
             Account const borrower{"borrower"};
             env.fund(XRP(10'000'000), lender, borrower);
             env.close();
 
-            BrokerInfo const broker{createVaultAndBroker(env, xrpAsset, lender, brokerParams)};
+            BrokerInfo const broker =
+                createVaultAndBrokerBeforeFix(env, features, xrpAsset, lender, brokerParams);
 
             LoanParameters const loanParams{
                 .account = borrower,
@@ -809,8 +841,8 @@ private:
 
         // ---- impair / unimpair ----
         auto const runImpairUnimpair = [&](FeatureBitset features) {
-            Env env(*this, features);
-            auto const [broker, loanKeylet, lender, borrower] = setupLoan(env);
+            Env env(*this, withoutFixedPrecision(features));
+            auto const [broker, loanKeylet, lender, borrower] = setupLoan(env, features);
 
             auto const loanBefore = env.le(loanKeylet);
             BEAST_EXPECT(loanBefore);
@@ -863,8 +895,8 @@ private:
 
         // ---- impair, then default ----
         auto const runDefault = [&](FeatureBitset features) {
-            Env env(*this, features);
-            auto const [broker, loanKeylet, lender, borrower] = setupLoan(env);
+            Env env(*this, withoutFixedPrecision(features));
+            auto const [broker, loanKeylet, lender, borrower] = setupLoan(env, features);
 
             auto const loanBeforeImpair = env.le(loanKeylet);
             BEAST_EXPECT(loanBeforeImpair);
@@ -1162,14 +1194,16 @@ private:
             .managementFeeRate = TenthBips16{0},
         };
 
-        Env env(*this, all_ | featureLendingProtocolV1_1);
+        FeatureBitset const features{all_ | featureLendingProtocolV1_1};
+        Env env(*this, withoutFixedPrecision(features));
 
         Account const lender{"lender"};
         Account const borrower{"borrower"};
         env.fund(XRP(10'000'000), lender, borrower);
         env.close();
 
-        BrokerInfo const broker{createVaultAndBroker(env, xrpAsset, lender, brokerParams)};
+        BrokerInfo const broker =
+            createVaultAndBrokerBeforeFix(env, features, xrpAsset, lender, brokerParams);
 
         // Hand computation (all values in XRP, drops == 1e-6 XRP):
         //   Vault:  AssetsTotal starts at 100'000 (the deposit).

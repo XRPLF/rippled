@@ -1,3 +1,4 @@
+#include <test/app/vault/VaultFixAfterCreate.h>
 #include <test/app/vault/VaultTestBase.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/CaptureLogs.h>
@@ -46,6 +47,7 @@
 #include <string>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 namespace xrpl {
 
@@ -54,7 +56,9 @@ class VaultBugs_test : public VaultTestBase
     // The IOU precision-boundary bugs in this suite probe the STAmount
     // 16-digit mantissa cliff (~1e16). FixedPrecision's Open-zone cap
     // (9e(15-Scale)) makes that value unreachable at any Scale, so these
-    // scenarios cannot be reproduced under V1.2 by construction.
+    // scenarios cannot be reproduced on a FixedPrecision Vault by construction.
+    // The Vaults are created before fixCleanup3_5_0 (withoutFixedPrecision) and
+    // the fix is enabled afterwards, so they stay CashBasis.
     FeatureBitset const cashBasisAll_{all_ - featureLendingProtocolV1_2};
     // cashBasisAll_ without fixCleanup3_4_0 and fixCleanup3_5_0.
     FeatureBitset const pre340_{cashBasisAll_ - fixCleanup3_4_0 - fixCleanup3_5_0};
@@ -101,7 +105,8 @@ private:
 
         auto const runScenario = [this](FeatureBitset features, TER expected) {
             std::string logs;
-            Env env(*this, features, std::make_unique<test::CaptureLogs>(&logs));
+            Env env(
+                *this, withoutFixedPrecision(features), std::make_unique<test::CaptureLogs>(&logs));
 
             Account const issuer{"issuer"};
             Account const alice{"alice"};
@@ -133,6 +138,7 @@ private:
             vaultTx[sfScale] = 0;
             env(vaultTx);
             env.close();
+            enableFixAfterCreate(env, features, vaultKeylet);
 
             env(vault.deposit({.depositor = alice, .id = vaultKeylet.key, .amount = usd(1'000)}));
             env.close();
@@ -175,7 +181,8 @@ private:
 
         auto const runScenario = [this](FeatureBitset features, TER expected) {
             std::string logs;
-            Env env(*this, features, std::make_unique<test::CaptureLogs>(&logs));
+            Env env(
+                *this, withoutFixedPrecision(features), std::make_unique<test::CaptureLogs>(&logs));
 
             Account const issuer{"issuer"};
             Account const owner{"owner"};
@@ -199,6 +206,7 @@ private:
             vaultTx[sfScale] = 0;
             env(vaultTx);
             env.close();
+            enableFixAfterCreate(env, features, vaultKeylet);
             env(vault.deposit({.depositor = owner, .id = vaultKeylet.key, .amount = ownerFund}));
             env.close();
 
@@ -248,7 +256,8 @@ private:
 
         auto const runScenario = [this](FeatureBitset features, TER expected) {
             std::string logs;
-            Env env(*this, features, std::make_unique<test::CaptureLogs>(&logs));
+            Env env(
+                *this, withoutFixedPrecision(features), std::make_unique<test::CaptureLogs>(&logs));
 
             Account const issuer{"issuer"};
             Account const alice{"alice"};
@@ -277,6 +286,7 @@ private:
             vaultTx[sfScale] = 0;
             env(vaultTx);
             env.close();
+            enableFixAfterCreate(env, features, vaultKeylet);
 
             // sfAssetsTotal = sfAssetsAvailable = atEdge (exponent 0, ULP = 1)
             env(vault.deposit({.depositor = alice, .id = vaultKeylet.key, .amount = atEdge}));
@@ -323,7 +333,8 @@ private:
 
         auto const runScenario = [this](FeatureBitset features, TER expected) {
             std::string logs;
-            Env env(*this, features, std::make_unique<test::CaptureLogs>(&logs));
+            Env env(
+                *this, withoutFixedPrecision(features), std::make_unique<test::CaptureLogs>(&logs));
 
             Account const issuer{"issuer"};
             Account const alice{"alice"};
@@ -348,6 +359,7 @@ private:
             vaultTx[sfScale] = 0;
             env(vaultTx);
             env.close();
+            enableFixAfterCreate(env, features, vaultKeylet);
 
             // sfAssetsTotal = sfAssetsAvailable = 1e16 (exponent 1, ULP = 10).
             env(vault.deposit(
@@ -402,7 +414,8 @@ private:
         using namespace test::jtx;
         auto const runScenario = [this](FeatureBitset features, TER expected) {
             std::string logs;
-            Env env(*this, features, std::make_unique<test::CaptureLogs>(&logs));
+            Env env(
+                *this, withoutFixedPrecision(features), std::make_unique<test::CaptureLogs>(&logs));
 
             Account const issuer{"issuer"};
             Account const alice{"alice"};
@@ -434,6 +447,7 @@ private:
             vaultTx[sfScale] = 0;
             env(vaultTx);
             env.close();
+            enableFixAfterCreate(env, features, vaultKeylet);
 
             // Alice's deposit canonicalizes to zero at her own trustline scale
             env(vault.deposit({.depositor = alice, .id = vaultKeylet.key, .amount = usd(1)}),
@@ -506,7 +520,8 @@ private:
 
         auto const runScenario = [this](FeatureBitset features, Line line, TER expected) {
             std::string logs;
-            Env env(*this, features, std::make_unique<test::CaptureLogs>(&logs));
+            Env env(
+                *this, withoutFixedPrecision(features), std::make_unique<test::CaptureLogs>(&logs));
 
             Account const issuer{"issuer"};
             Account const alice{"alice"};
@@ -553,6 +568,7 @@ private:
             vaultTx[sfScale] = 0;
             env(vaultTx);
             env.close();
+            enableFixAfterCreate(env, features, vaultKeylet);
 
             // Alice deposits 1000 USD, minting 1000 shares 1:1.
             env(vault.deposit({.depositor = alice, .id = vaultKeylet.key, .amount = usd(1'000)}));
@@ -689,7 +705,8 @@ private:
 
         auto const runScenario = [this](FeatureBitset features, DestKind destKind, TER expected) {
             std::string logs;
-            Env env(*this, features, std::make_unique<test::CaptureLogs>(&logs));
+            Env env(
+                *this, withoutFixedPrecision(features), std::make_unique<test::CaptureLogs>(&logs));
 
             Account const issuer{"issuer"};
             Account const alice{"alice"};
@@ -720,6 +737,7 @@ private:
             vaultTx[sfScale] = 0;
             env(vaultTx);
             env.close();
+            enableFixAfterCreate(env, features, vaultKeylet);
 
             env(vault.deposit({.depositor = alice, .id = vaultKeylet.key, .amount = usd(1'000)}));
             env.close();
@@ -814,9 +832,10 @@ private:
 
         {
             auto const runScenario = [&](FeatureBitset features, TER expected) {
-                Env env(*this, features);
+                Env env(*this, withoutFixedPrecision(features));
                 Number const total{2, 12};
                 auto const keylet = seedVault(env, total);
+                enableFixAfterCreate(env, features, keylet);
 
                 Account const issuer{"issuer"};
                 PrettyAsset const usd{issuer["USD"]};
@@ -844,9 +863,10 @@ private:
 
         {
             auto const runScenario = [&](FeatureBitset features, TER expected) {
-                Env env(*this, features);
+                Env env(*this, withoutFixedPrecision(features));
                 Number const total{2, 12};
                 auto const keylet = seedVault(env, total);
+                enableFixAfterCreate(env, features, keylet);
 
                 MPTIssue const share{env.le(keylet)->at(sfShareMPTID)};
 
@@ -879,7 +899,7 @@ private:
         using namespace test::jtx;
 
         auto const runScenario = [this](FeatureBitset features, bool expectOvercredit) {
-            Env env(*this, features);
+            Env env(*this, withoutFixedPrecision(features));
             Account const owner{"owner"};
             Account const issuer{"issuer"};
             Account const depositor{"depositor"};
@@ -900,6 +920,7 @@ private:
             tx[sfScale] = 15;
             env(tx);
             env.close();
+            enableFixAfterCreate(env, features, keylet);
             env(vault.deposit({.depositor = issuer, .id = keylet.key, .amount = usd(seed)}));
             env.close();
 
@@ -952,7 +973,7 @@ private:
         using namespace test::jtx;
 
         auto const runScenario = [this](FeatureBitset features, TER expected) {
-            Env env(*this, features);
+            Env env(*this, withoutFixedPrecision(features));
             Account const owner{"owner"};
             Account const issuer{"issuer"};
             Account const holder{"holder"};
@@ -970,6 +991,7 @@ private:
             tx[sfScale] = 0;
             env(tx);
             env.close();
+            enableFixAfterCreate(env, features, keylet);
             env(vault.deposit(
                 {.depositor = holder, .id = keylet.key, .amount = usd(Number{1, 17})}));
             env.close();
@@ -1014,7 +1036,7 @@ private:
             using namespace test::jtx;
             using namespace std::literals;
 
-            Env env{*this, f};
+            Env env{*this, withoutFixedPrecision(f)};
             Account const gw{"gateway"};
             Account const owner{"owner"};
             Account const depositor{"depositor"};
@@ -1045,6 +1067,7 @@ private:
             auto [vaultTx, keylet] = vault.create({.owner = owner, .asset = usd});
             env(vaultTx);
             env.close();
+            enableFixAfterCreate(env, f, keylet);
 
             // Submit a deposit of 500 USD:
             //   - raw balance:                100 USD
@@ -1090,7 +1113,7 @@ private:
         {
             bool const withFix = features[fixCleanup3_1_3];
 
-            Env env{*this, features};
+            Env env{*this, withoutFixedPrecision(features)};
             Account const owner{"owner"};
             Account const issuer{"issuer"};
             Account const depositor{"depositor"};
@@ -1115,6 +1138,7 @@ private:
             auto const [tx, keylet] = vault.create({.owner = owner, .asset = asset});
             env(tx);
             env.close();
+            enableFixAfterCreate(env, features, keylet);
 
             auto const depositTx =
                 vault.deposit({.depositor = depositor, .id = keylet.key, .amount = asset(100)});
@@ -1559,7 +1583,7 @@ private:
         auto const runSole = [this, &clawbackHolder](FeatureBitset features, TER expected) {
             testcase("VaultClawback after impaired loan" + amendmentSuffix(features));
 
-            Env env(*this, features);
+            Env env(*this, withoutFixedPrecision(features));
             auto const maybeSetup = makeImpairedLoanVault(env, 0);
             if (!maybeSetup)
             {
@@ -1567,6 +1591,7 @@ private:
                 return;
             }
             ImpairedLoanVault const& setup = *maybeSetup;
+            enableFixAfterCreate(env, features, setup.vaultKeylet);
 
             auto const tokenBefore = env.le(keylet::mptoken(setup.shareId, setup.holder.id()));
             auto const vaultBefore = env.le(setup.vaultKeylet);
@@ -1616,7 +1641,7 @@ private:
 
         testcase("VaultClawback after impaired loan, non-sole holder");
         {
-            Env env(*this, cashBasisAll_);
+            Env env(*this, withoutFixedPrecision(cashBasisAll_));
             auto const maybeSetup = makeImpairedLoanVault(env, 1'000);
             if (!maybeSetup)
             {
@@ -1624,6 +1649,7 @@ private:
                 return;
             }
             ImpairedLoanVault const& setup = *maybeSetup;
+            enableFixAfterCreate(env, cashBasisAll_, setup.vaultKeylet);
             // The waiver does not apply, so the holder's 9,000 shares are
             // still priced at the discounted rate and cannot cover 9,000.
             env(clawbackHolder(setup, setup.usd(9'000).value()), Ter(tecINSUFFICIENT_FUNDS));
@@ -1677,7 +1703,7 @@ private:
                 (withdrawAllAliceShares ? ", Alice's last share" : ", Alice has leftover shares") +
                 amendmentSuffix(features));
 
-            Env env(*this, features);
+            Env env(*this, withoutFixedPrecision(features));
 
             Account const issuer{"issuer"};
             Account const owner{"owner"};
@@ -1706,6 +1732,7 @@ private:
                 {.owner = owner, .asset = asset, .subscriptionOffset = 60s});
             env(createTx);
             env.close();
+            enableFixAfterCreate(env, features, vaultKeylet);
 
             env(vault.deposit({.depositor = alice, .id = vaultKeylet.key, .amount = asset(2)}));
             env(vault.deposit({.depositor = bob, .id = vaultKeylet.key, .amount = asset(8)}));
@@ -1882,7 +1909,7 @@ private:
             std::string{"bug: IOU vault zero-value withdraw without trust line"} +
             amendmentSuffix(features));
         TER const expected = features[fixCleanup3_5_0] ? TER{tecPRECISION_LOSS} : TER{tesSUCCESS};
-        Env env(*this, features);
+        Env env(*this, withoutFixedPrecision(features));
 
         Account const issuer{"issuer"};
         Account const owner{"owner"};
@@ -1911,6 +1938,7 @@ private:
             vault.createClosedEnded({.owner = owner, .asset = asset, .subscriptionOffset = 60s});
         env(createTx);
         env.close();
+        enableFixAfterCreate(env, features, vaultKeylet);
 
         env(vault.deposit({.depositor = alice, .id = vaultKeylet.key, .amount = asset(2)}));
         env(vault.deposit({.depositor = bob, .id = vaultKeylet.key, .amount = asset(8)}));
@@ -2021,7 +2049,7 @@ private:
                 std::string{"bug: XRP vault zero-value withdraw with sponsored fee"} +
                 amendmentSuffix(features));
 
-            Env env(*this, features);
+            Env env(*this, withoutFixedPrecision(features));
 
             Account const owner{"owner"};
             Account const alice{"alice"};
@@ -2038,6 +2066,7 @@ private:
                 {.owner = owner, .asset = asset, .subscriptionOffset = 60s});
             env(createTx);
             env.close();
+            enableFixAfterCreate(env, features, vaultKeylet);
 
             env(vault.deposit({.depositor = alice, .id = vaultKeylet.key, .amount = asset(2)}));
             env(vault.deposit({.depositor = bob, .id = vaultKeylet.key, .amount = asset(8)}));
@@ -2147,7 +2176,7 @@ private:
                                          FeatureBitset features,
                                          TER selfExpected,
                                          bool issuerGlobalFreeze = false) {
-            Env env(*this, features);
+            Env env(*this, withoutFixedPrecision(features));
             Account const issuer{"issuer"};
             Account const alice{"alice"};
             Account const bob{"bob"};
@@ -2169,6 +2198,7 @@ private:
             auto [vaultTx, vaultKeylet] = vault.create({.owner = alice, .asset = usd});
             env(vaultTx);
             env.close();
+            enableFixAfterCreate(env, features, vaultKeylet);
 
             env(vault.deposit({.depositor = alice, .id = vaultKeylet.key, .amount = usd(500)}));
             env.close();
@@ -2226,7 +2256,7 @@ private:
         };
 
         auto const runDeletedLine = [this](FeatureBitset features, TER selfExpected) {
-            Env env(*this, features);
+            Env env(*this, withoutFixedPrecision(features));
             Account const issuer{"issuer"};
             Account const alice{"alice"};
 
@@ -2246,6 +2276,7 @@ private:
             auto [vaultTx, vaultKeylet] = vault.create({.owner = alice, .asset = usd});
             env(vaultTx);
             env.close();
+            enableFixAfterCreate(env, features, vaultKeylet);
 
             env(vault.deposit({.depositor = alice, .id = vaultKeylet.key, .amount = usd(500)}));
             env.close();
@@ -2264,7 +2295,7 @@ private:
         auto const runCoverWithdraw = [this](FeatureBitset features, TER selfExpected) {
             using namespace loan_broker;
 
-            Env env(*this, features);
+            Env env(*this, withoutFixedPrecision(features));
             Account const issuer{"issuer"};
             Account const alice{"alice"};
 
@@ -2286,6 +2317,7 @@ private:
             (void)subscriptionDate;
             env(createTx);
             env.close();
+            enableFixAfterCreate(env, features, vaultKeylet);
 
             env(vault.deposit({.depositor = alice, .id = vaultKeylet.key, .amount = usd(500)}));
             env.close();
@@ -2325,7 +2357,7 @@ private:
         auto const runDeletedCoverWithdraw = [this](FeatureBitset features, TER selfExpected) {
             using namespace loan_broker;
 
-            Env env(*this, features);
+            Env env(*this, withoutFixedPrecision(features));
             Account const issuer{"issuer"};
             Account const alice{"alice"};
 
@@ -2347,6 +2379,7 @@ private:
             (void)subscriptionDate;
             env(createTx);
             env.close();
+            enableFixAfterCreate(env, features, vaultKeylet);
 
             env(vault.deposit({.depositor = alice, .id = vaultKeylet.key, .amount = usd(500)}));
             env.close();
@@ -2369,7 +2402,7 @@ private:
         };
 
         auto const runPrivateVault = [this](FeatureBitset features, TER selfExpected) {
-            Env env(*this, features);
+            Env env(*this, withoutFixedPrecision(features));
             Account const issuer{"issuer"};
             Account const alice{"alice"};
             Account const pdOwner{"pdOwner"};
@@ -2392,6 +2425,7 @@ private:
                 vault.create({.owner = alice, .asset = usd, .flags = tfVaultPrivate});
             env(vaultTx);
             env.close();
+            enableFixAfterCreate(env, features, vaultKeylet);
 
             pdomain::Credentials const credentials{{.issuer = credIssuer, .credType = credType}};
             env(pdomain::setTx(pdOwner, credentials));
@@ -2499,7 +2533,7 @@ private:
         using namespace test::jtx;
 
         auto const runScenario = [this](FeatureBitset features, TER expected) {
-            Env env{*this, features};
+            Env env{*this, withoutFixedPrecision(features)};
             Account const owner{"owner"};
             Account const holder{"holder"};
             Account const destination{"destination"};
@@ -2510,6 +2544,7 @@ private:
             constexpr std::uint32_t investmentPeriod = 14u * 24u * 60u * 60u;
             auto const [vault, vaultKeylet, subscriptionDate, redemptionDate] =
                 makeClosedEndedVault(env, owner, xrpIssue(), 120u, investmentPeriod);
+            enableFixAfterCreate(env, features, vaultKeylet);
             BEAST_EXPECT(redemptionDate - subscriptionDate == investmentPeriod);
 
             env(vault.deposit(
@@ -2593,7 +2628,7 @@ private:
         using namespace test::jtx;
 
         auto const runScenario = [this](FeatureBitset features, TER expected) {
-            Env env{*this, features};
+            Env env{*this, withoutFixedPrecision(features)};
             Account const owner{"owner"};
             Account const holder{"holder"};
             Account const sponsor{"sponsor"};
@@ -2604,6 +2639,7 @@ private:
             auto [vaultTx, vaultKeylet] = vault.create({.owner = owner, .asset = xrpIssue()});
             env(vaultTx);
             env.close();
+            enableFixAfterCreate(env, features, vaultKeylet);
 
             env(vault.deposit(
                 {.depositor = holder, .id = vaultKeylet.key, .amount = XRP(100).value()}));
@@ -2677,7 +2713,7 @@ private:
                                      FeatureBitset features,
                                      TER expected,
                                      bool const sponsorIsDestination) {
-            Env env{*this, features};
+            Env env{*this, withoutFixedPrecision(features)};
             Account const owner{"owner"};
             Account const holder{"holder"};
             Account const destination{"destination"};
@@ -2689,6 +2725,7 @@ private:
             auto [vaultTx, vaultKeylet] = vault.create({.owner = owner, .asset = xrpIssue()});
             env(vaultTx);
             env.close();
+            enableFixAfterCreate(env, features, vaultKeylet);
 
             env(vault.deposit(
                 {.depositor = holder, .id = vaultKeylet.key, .amount = XRP(100).value()}));
@@ -2777,7 +2814,7 @@ private:
             "unsponsored XRP withdrawal to a distinct destination succeeds "
             "(pre-fixCleanup3_4_0)");
 
-        Env env{*this, pre340_};
+        Env env{*this, withoutFixedPrecision(pre340_)};
         Account const owner{"owner"};
         Account const holder{"holder"};
         Account const destination{"destination"};
@@ -2788,6 +2825,7 @@ private:
         auto [vaultTx, vaultKeylet] = vault.create({.owner = owner, .asset = xrpIssue()});
         env(vaultTx);
         env.close();
+        enableFixAfterCreate(env, pre340_, vaultKeylet);
 
         env(vault.deposit(
             {.depositor = holder, .id = vaultKeylet.key, .amount = XRP(100).value()}));
@@ -2828,7 +2866,7 @@ private:
         using namespace test::jtx;
 
         auto const runScenario = [this](FeatureBitset features, std::int64_t expectedCharge) {
-            Env env(*this, features);
+            Env env(*this, withoutFixedPrecision(features));
             Account const issuer{"issuer"};
             Account const owner{"owner"};
             Account const depositor{"depositor"};
@@ -2849,6 +2887,7 @@ private:
             auto const [createTx, vaultKeylet] = vault.create({.owner = owner, .asset = asset});
             env(createTx);
             env.close();
+            enableFixAfterCreate(env, features, vaultKeylet);
             env(vault.deposit(
                 {.depositor = depositor, .id = vaultKeylet.key, .amount = asset(4'000)}));
             env.close();
@@ -2921,7 +2960,7 @@ private:
 
         enum class Debit { Withdraw, Clawback };
         auto const runScenario = [this](FeatureBitset features, Debit debit, TER expected) {
-            Env env(*this, features);
+            Env env(*this, withoutFixedPrecision(features));
             Account const issuer{"issuer"};
             Account const owner{"owner"};
             Account const depositor{"depositor"};
@@ -2942,6 +2981,7 @@ private:
             auto const [createTx, vaultKeylet] = vault.create({.owner = owner, .asset = asset});
             env(createTx);
             env.close();
+            enableFixAfterCreate(env, features, vaultKeylet);
             env(vault.deposit(
                 {.depositor = depositor, .id = vaultKeylet.key, .amount = asset(4'000)}));
             env.close();
@@ -3015,6 +3055,164 @@ private:
         runScenario(legacy, Debit::Clawback, tecPRECISION_LOSS);
     }
 
+    // A deposit just over half a unit of the last digit of a balance on a power of ten takes that
+    // balance onto a finer grid: 1,000,000,000 - 0.000000545 is stored as 999,999,999.9999995.
+    // The balance moves, so VaultDeposit let the deposit through, but ValidVault rounds the
+    // change on the coarser of the two grids (1e-6) to nearest even, gets zero, and fails with
+    // "deposit must decrease depositor balance". With fixCleanup3_5_0 VaultDeposit makes the same
+    // comparison and refuses the deposit with tecPRECISION_LOSS.
+    void
+    testBugDepositDustFromPowerOfTenBalance()
+    {
+        using namespace test::jtx;
+
+        struct Case
+        {
+            Number balance;
+            std::uint8_t scale;
+            Number amount;
+            TER withFix = tesSUCCESS;
+            TER withoutFix = tesSUCCESS;
+        };
+
+        // The amendments a vault of this version is created under, with fixCleanup3_5_0.
+        auto const featuresFor = [this](VaultVersion version) {
+            return version == VaultVersion::Legacy ? cashBasisAll_ - featureLendingProtocolV1_1
+                                                   : cashBasisAll_;
+        };
+
+        // Runs the deposit under features. A Legacy or CashBasis vault is created before
+        // fixCleanup3_5_0, which is then enabled if features has it. Without an expected result
+        // the deposit must be applied or refused with tecPRECISION_LOSS, and it is applied exactly
+        // when it moves the balance.
+        auto const runScenario = [this](
+                                     VaultVersion version,
+                                     FeatureBitset const& features,
+                                     Case const& c,
+                                     std::optional<TER> const& expected) {
+            bool const fixedPrecision = version == VaultVersion::FixedPrecision;
+            Env env(*this, fixedPrecision ? features : withoutFixedPrecision(features));
+
+            Account const issuer{"issuer"};
+            Account const owner{"owner"};
+            Account const depositor{"depositor"};
+            env.fund(XRP(100'000), issuer, owner, depositor);
+            env.close();
+            PrettyAsset const usd{issuer["USD"]};
+            env(trust(owner, usd(1'000)));
+            env(trust(depositor, usd(c.balance * 10)));
+            env.close();
+            env(pay(issuer, owner, usd(1'000)));
+            env(pay(issuer, depositor, usd(c.balance)));
+            env.close();
+
+            Vault const vault{env};
+            auto [createTx, vaultKeylet] = vault.create({.owner = owner, .asset = usd});
+            createTx[sfScale] = c.scale;
+            env(createTx);
+            env.close();
+            if (!fixedPrecision)
+                enableFixAfterCreate(env, features, vaultKeylet);
+            if (auto const vaultSle = env.le(vaultKeylet); BEAST_EXPECT(vaultSle))
+            {
+                BEAST_EXPECT(getVaultVersion(vaultSle) == version);
+            }
+            env(vault.deposit({.depositor = owner, .id = vaultKeylet.key, .amount = usd(1'000)}));
+            env.close();
+
+            env(vault.deposit(
+                    {.depositor = depositor, .id = vaultKeylet.key, .amount = usd(c.amount)}),
+                Ter(std::ignore));
+            TER const result = env.ter();
+            env.close();
+            if (expected)
+            {
+                BEAST_EXPECTS(result == *expected, transToken(result));
+            }
+            else
+            {
+                BEAST_EXPECTS(
+                    isTesSuccess(result) || result == tecPRECISION_LOSS, transToken(result));
+            }
+            BEAST_EXPECT(
+                (env.balance(depositor, usd).value() == c.balance) != isTesSuccess(result));
+        };
+
+        std::vector<Case> const cases{
+            // In the window: the change rounds to zero on the balance's own grid.
+            {
+                .balance = Number{1, 9},
+                .scale = 9,
+                .amount = Number{545, -9},
+                .withFix = tecPRECISION_LOSS,
+                .withoutFix = tecINVARIANT_FAILED,
+            },
+            {
+                .balance = Number{1, 12},
+                .scale = 6,
+                .amount = Number{545, -6},
+                .withFix = tecPRECISION_LOSS,
+                .withoutFix = tecINVARIANT_FAILED,
+            },
+            // Controls around half a unit of the last digit of 10,000,000,000.
+            {
+                .balance = Number{1, 10},
+                .scale = 6,
+                .amount = Number{4, -6},
+                .withFix = tecPRECISION_LOSS,
+                .withoutFix = tecPRECISION_LOSS,
+            },
+            {
+                .balance = Number{1, 10},
+                .scale = 6,
+                .amount = Number{5, -6},
+                .withFix = tecPRECISION_LOSS,
+                .withoutFix = tecPRECISION_LOSS,
+            },
+            {
+                .balance = Number{1, 10},
+                .scale = 6,
+                .amount = Number{6, -6},
+                .withFix = tesSUCCESS,
+                .withoutFix = tesSUCCESS,
+            },
+        };
+        for (auto const& c : cases)
+        {
+            std::string const name = "VaultDeposit of " + to_string(c.amount) +
+                " from a balance of " + to_string(c.balance) + " at Scale " +
+                std::to_string(c.scale);
+            testcase("FixedPrecision " + name);
+            runScenario(
+                VaultVersion::FixedPrecision,
+                featuresFor(VaultVersion::FixedPrecision),
+                c,
+                c.withFix);
+            for (auto const version : {VaultVersion::CashBasis, VaultVersion::Legacy})
+            {
+                std::string const label = versionName(version) + " " + name;
+                testcase(label);
+                runScenario(version, featuresFor(version), c, c.withFix);
+                testcase(
+                    (c.withoutFix == tecINVARIANT_FAILED ? "bug: " : "") + label +
+                    " (pre-fixCleanup3_5_0)");
+                runScenario(version, featuresFor(version) - fixCleanup3_5_0, c, c.withoutFix);
+            }
+        }
+
+        // Across the window on 1,000,000,000, in steps of 0.000000005: VaultDeposit and
+        // ValidVault agree on every amount, so none ends in tecINVARIANT_FAILED.
+        testcase("FixedPrecision VaultDeposit across half a unit of a balance of 1000000000");
+        for (std::int64_t billionths = 490; billionths <= 560; billionths += 5)
+        {
+            runScenario(
+                VaultVersion::FixedPrecision,
+                featuresFor(VaultVersion::FixedPrecision),
+                {.balance = Number{1, 9}, .scale = 9, .amount = Number{billionths, -9}},
+                std::nullopt);
+        }
+    }
+
 public:
     void
     run() override
@@ -3045,6 +3243,7 @@ public:
         testUnsponsoredWithdrawToDistinctDestinationPreAmendment();
         testBugDepositUnderchargesAtFractionalSharePrice();
         testZeroPayoutBelowOneUnitSharePrice();
+        testBugDepositDustFromPowerOfTenBalance();
     }
 };
 

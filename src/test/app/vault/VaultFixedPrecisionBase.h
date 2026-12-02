@@ -37,11 +37,13 @@ namespace xrpl {
 class VaultFixedPrecisionBase : public VaultTestBase
 {
 protected:
+    // FixedPrecision needs featureLendingProtocolV1_1, fixCleanup3_4_0 and
+    // fixCleanup3_5_0. featureLendingProtocolV1_2 is left off to show it is not
+    // needed.
     static FeatureBitset
     features()
     {
-        return test::jtx::testableAmendments() | featureLendingProtocolV1_1 |
-            featureLendingProtocolV1_2;
+        return test::jtx::testableAmendments() - featureLendingProtocolV1_2;
     }
 
     // Creates an open-ended vault at the given fixed Scale and closes the ledger.

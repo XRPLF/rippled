@@ -1,4 +1,5 @@
 #include <test/app/lending/LoanFixedPrecisionBase.h>
+#include <test/app/vault/VaultFixAfterCreate.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
@@ -298,7 +299,7 @@ class LoanSetFixedPrecision_test : public LoanFixedPrecisionBase
                 .name =
                     "CashBasis: full-value VaultWithdraw while a Loan is open hits the ordinary "
                     "insufficient-funds guard",
-                .amendments = features() - featureLendingProtocolV1_2,
+                .amendments = features(),
                 .ter = tecINSUFFICIENT_FUNDS,
                 .fixedPrecision = false,
             },
@@ -312,13 +313,16 @@ class LoanSetFixedPrecision_test : public LoanFixedPrecisionBase
         {
             testcase(row.name);
 
-            Env env(*this, row.amendments);
+            // The CashBasis Vault is created before fixCleanup3_5_0, then the fix is enabled.
+            Env env(
+                *this, row.fixedPrecision ? row.amendments : withoutFixedPrecision(row.amendments));
             auto const [issuer, owner, depositor, asset] = setupIou(env);
 
             auto const fixture =
                 setupLendingVault(env, owner, depositor, asset, vaultDeposit, investmentWindow);
             if (!row.fixedPrecision)
             {
+                enableFixAfterCreate(env, row.amendments, fixture.vaultKeylet);
                 auto const sleBefore = env.le(fixture.vaultKeylet);
                 if (!BEAST_EXPECT(sleBefore))
                     return;
@@ -433,10 +437,11 @@ class LoanSetFixedPrecision_test : public LoanFixedPrecisionBase
         // Two equal repayments that together retire the whole principal.
         Number const repaymentInstallment = principal / 2;
 
-        Env env(*this, features() - featureLendingProtocolV1_2);
+        Env env(*this, withoutFixedPrecision(features()));
         auto const [issuer, owner, depositor, asset] = setupIou(env);
 
         auto const fixture = setupLendingVault(env, owner, depositor, asset, vaultDeposit);
+        enableFixAfterCreate(env, features(), fixture.vaultKeylet);
 
         auto const sleAtCreate = env.le(fixture.vaultKeylet);
         if (!BEAST_EXPECT(sleAtCreate))

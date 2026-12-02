@@ -1,5 +1,6 @@
 #include <test/app/lending/LoanPayFixedPrecisionBase.h>
 #include <test/app/lending/LoanTestBase.h>
+#include <test/app/vault/VaultFixAfterCreate.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
@@ -1162,11 +1163,10 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
 
         testcase("FixedPrecision LoanBroker cover: minCoverBroker loan payment");
 
-        FeatureBitset const v12{all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_2};
         Account const issuer{"issuer"};
         Account const alice{"alice"};
         Account const borrower{"borrower"};
-        Env env{*this, v12};
+        Env env{*this, features()};
         env.fund(XRP(100'000), issuer, alice, borrower);
         env.close();
         env(fset(issuer, asfAllowTrustLineClawback));
@@ -1537,7 +1537,7 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
             "Lending: a CashBasis fee that rounds differently on the borrower's and the owner's "
             "trust lines");
 
-        Env env(*this, features() - featureLendingProtocolV1_2);
+        Env env(*this, withoutFixedPrecision(features()));
         auto const accounts = setupCoarsenIou(env);
         auto const& [issuer, owner, depositor, asset] = accounts;
         Account const borrower{"dustBorrower"};
@@ -1549,6 +1549,7 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         std::chrono::seconds const window{15 * 365 * 24 * 60 * 60};
         auto const fixture =
             setupLendingVault(env, owner, depositor, asset, Number{999'000}, window);
+        enableFixAfterCreate(env, features(), fixture.vaultKeylet);
         auto const brokerSle = env.le(fixture.brokerKeylet);
         if (!BEAST_EXPECT(brokerSle))
             return;
@@ -1606,6 +1607,355 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
             return;
         BEAST_EXPECT(loanAfter->at(sfPaymentRemaining) == 0);
         BEAST_EXPECT(env.balance(owner, asset).value() - ownerBefore == Number(2, -9));
+    }
+
+    enum class Penalty { Late, Close };
+
+    // Late and close interest are not part of the schedule, so the amount due in one LoanPay can
+    // need more digits than the vault's Open limit: at Scale 6 sixteen digits end at
+    // 9,999,999,999.999999, at Scale 10 at 999,999.9999999999. computeLatePayment and
+    // computeFullPayment asserted that this amount fits an STAmount at the loan's scale, which
+    // aborted a debug build. It is a sum of parts on the loan's grid, and the payment is correct.
+    void
+    testPaymentDuePastSixteenDigits(
+        Penalty penalty,
+        std::uint8_t scale,
+        Number const& deposit,
+        Number const& principal)
+    {
+        using namespace test::jtx;
+        using namespace loan;
+
+        bool const late = penalty == Penalty::Late;
+        testcase(
+            std::string{"Lending: Scale "} + std::to_string(scale) + (late ? " late" : " full") +
+            " payment whose amount due needs a 17th digit");
+
+        Env env(*this, features());
+        auto const [issuer, owner, depositor, asset] =
+            setupIou(env, {.depositorTrust = deposit * 100, .depositorFunds = deposit * 10});
+
+        std::uint32_t const day = 24 * 60 * 60;
+        auto const fixture = setupLendingVault(
+            env, owner, depositor, asset, deposit, std::chrono::seconds{3 * 365 * day}, scale);
+        auto const loanKeylet = nextLoanKeylet(env, fixture);
+        std::uint32_t const gracePeriod = 60;
+        env(set(depositor, fixture.brokerKeylet.key, principal),
+            kInterestRate(percentageToTenthBips(10)),
+            kLateInterestRate(lending::kMaxLateInterestRate),
+            kCloseInterestRate(lending::kMaxCloseInterestRate),
+            kGracePeriod(gracePeriod),
+            kPaymentInterval(30 * day),
+            kPaymentTotal(3),
+            Sig(sfCounterpartySignature, owner),
+            Fee(env.current()->fees().base * 2));
+        env.close();
+        auto const loanSle = env.le(loanKeylet);
+        if (!BEAST_EXPECT(loanSle))
+            return;
+
+        // Late: two years past the grace period, so late interest alone is twice the principal.
+        // Close: five days in, so the 100% close interest about doubles what is owed.
+        std::uint32_t const payAt = late
+            ? loanSle->at(sfNextPaymentDueDate) + gracePeriod + (730 * day)
+            : loanSle->at(sfStartDate) + (5 * day);
+        env.close(NetClock::time_point{NetClock::duration{payAt}});
+
+        Number const balanceBefore = env.balance(depositor, asset).value();
+        env(
+            pay(depositor,
+                loanKeylet.key,
+                asset(principal * 3).value(),
+                late ? tfLoanLatePayment : tfLoanFullPayment));
+        env.close();
+
+        // What the borrower paid needs a 17th digit at the vault's Scale.
+        BEAST_EXPECT(
+            (balanceBefore - env.balance(depositor, asset).value() > Number{1, 16 - scale}));
+        auto const loanAfter = env.le(loanKeylet);
+        if (!BEAST_EXPECT(loanAfter))
+            return;
+        BEAST_EXPECT(loanAfter->at(sfPaymentRemaining) == (late ? 2 : 0));
+        checkVaultLoanSums(env, fixture, {loanKeylet}, "testPaymentDuePastSixteenDigits");
+    }
+
+    struct ScaleZeroCoarsened
+    {
+        AssetAccounts accounts;
+        // Borrows the coarsening loan.
+        test::jtx::Account borrower{"borrower"};
+        // Borrows the small loans; a small balance so a unit-sized debit registers.
+        test::jtx::Account small{"small"};
+        CoarsenedVault coarsened;
+
+        [[nodiscard]] Keylet const&
+        coarseningLoan() const
+        {
+            return coarsened.loanKeylets.front();
+        }
+
+        [[nodiscard]] std::vector<Keylet>
+        smallLoans() const
+        {
+            return std::vector<Keylet>(
+                coarsened.loanKeylets.begin() + 1, coarsened.loanKeylets.end());
+        }
+    };
+
+    // An IOU vault at Scale 0 (Open limit 9e15) with a 10% management fee. A zero-interest loan
+    // for most of the deposit with 100% close interest is paid in full five days in, so the close
+    // interest lifts AssetsTotal to 16,199,999,999,999,890: past the Open limit, onto the posterior
+    // grid of 10. smallLoans, borrowed by small with a 10-day interval, are originated first,
+    // because a coarsened vault refuses LoanSet.
+    std::optional<ScaleZeroCoarsened>
+    coarsenScaleZeroVault(test::jtx::Env& env, std::vector<ExtraLoan> smallLoans)
+    {
+        auto const accounts = setupIou(
+            env,
+            {
+                .depositorTrust = Number{1, 17},
+                .ownerTrust = Number{1, 17},
+                .depositorFunds = Number{9, 15},
+            });
+        test::jtx::Account const borrower{"borrower"};
+        fundIouHolder(env, borrower, accounts, Number{1, 17}, Number{2, 16});
+        test::jtx::Account const small{"small"};
+        fundIouHolder(env, small, accounts, Number{1'000}, Number{100});
+
+        std::uint32_t const day = 24 * 60 * 60;
+        for (auto& loan : smallLoans)
+        {
+            loan.paymentInterval = 10 * day;
+            loan.borrower = small;
+        }
+        auto coarsened = coarsenVault(
+            env,
+            accounts.owner,
+            accounts.depositor,
+            accounts.asset,
+            {
+                .scale = 0,
+                .depositAmount = Number{8'999'999'999'999'900LL},
+                .loanPrincipal = Number{7'999'999'999'999'999LL},
+                .extraLoans = smallLoans,
+                .managementFeeRate = TenthBips16(10'000),
+                .coarsening = Coarsening::FullPayment,
+                .borrower = borrower,
+                .paymentInterval = 30 * day,
+                .paymentTotal = 2,
+                .payment = Number{16, 15},
+            });
+
+        for (auto const& loan : coarsened.loanKeylets)
+        {
+            if (!BEAST_EXPECT(env.le(loan)))
+                return std::nullopt;
+        }
+        auto const vaultSle = env.le(coarsened.fixture.vaultKeylet);
+        if (!BEAST_EXPECT(vaultSle) || !BEAST_EXPECT(getVaultBaseScale(vaultSle) == 0) ||
+            !BEAST_EXPECT(getVaultScale(vaultSle) == 1))
+            return std::nullopt;
+        return ScaleZeroCoarsened{
+            .accounts = accounts,
+            .borrower = borrower,
+            .small = small,
+            .coarsened = std::move(coarsened),
+        };
+    }
+
+    // At Scale 0 the full payment's vault credit needs 17 digits. It used to abort a debug
+    // build. It is credited on the posterior grid of 10, leaves the vault past its Open limit
+    // with nothing deployed, and the vault then refuses new loans.
+    void
+    testScaleZeroFullPaymentPastOpenLimit()
+    {
+        using namespace test::jtx;
+        using namespace loan;
+
+        testcase(
+            "Lending: Scale 0 full payment whose close interest lifts the vault past its Open "
+            "limit");
+
+        Env env(*this, features());
+        auto const coarsened = coarsenScaleZeroVault(env, {});
+        if (!coarsened)
+            return;
+        auto const& fixture = coarsened->coarsened.fixture;
+
+        Number const expected{16'199'999'999'999'890LL};
+        auto const after = snapshotVault(env, fixture.vaultKeylet, coarsened->accounts.asset);
+        BEAST_EXPECT(after.available == expected);
+        BEAST_EXPECT(after.total == expected);
+        BEAST_EXPECT(after.vaultBalance == expected);
+        BEAST_EXPECT(after.assetsDeployed == beast::kZero);
+        checkVaultLoanSums(env, coarsened->coarsened, "Scale 0 full payment");
+
+        env(set(coarsened->small, fixture.brokerKeylet.key, Number{1}),
+            kPaymentInterval(100 * 24 * 60 * 60),
+            kPaymentTotal(1),
+            Sig(sfCounterpartySignature, fixture.owner),
+            Fee(env.current()->fees().base * 2),
+            Ter(tecLIMIT_EXCEEDED));
+        env.close();
+    }
+
+    // A loan on a vault coarsened past its Open limit has a late installment whose vault part
+    // floors to zero. Under fixCleanup3_5_0 the vault part rounds up to one grid step: Amount must
+    // cover it, the Loan advances and the late fee still goes to the broker. Credits of a step or
+    // more floor as usual. FixedPrecision vaults need fixCleanup3_5_0, so there is no pre-fix case.
+    void
+    testCoarsenedVaultLateInstallmentBelowGrid()
+    {
+        using namespace test::jtx;
+        using namespace loan;
+
+        testcase(
+            "Lending: on a coarsened vault, a late installment below the grid pays one grid step");
+
+        Env env(*this, features());
+        Number const lateFee{3};
+        auto const coarsened = coarsenScaleZeroVault(
+            env,
+            {
+                // Two installments of 1, below the grid of 10.
+                ExtraLoan{.principal = Number{2}, .paymentTotal = 2},
+                // The same, with a late fee the broker owner still collects.
+                ExtraLoan{.principal = Number{2}, .paymentTotal = 2, .latePaymentFee = lateFee},
+                // Two installments of 15: each credits one grid step.
+                ExtraLoan{.principal = Number{30}, .paymentTotal = 2},
+            });
+        if (!coarsened)
+            return;
+        auto const& fixture = coarsened->coarsened.fixture;
+        auto const& asset = coarsened->accounts.asset;
+        auto const& owner = fixture.owner;
+        auto const& small = coarsened->small;
+        auto const loans = coarsened->smallLoans();
+        Number const gridStep{10};
+
+        struct PaymentEffect
+        {
+            Number available;
+            Number deployed;
+            Number vaultBalance;
+            Number borrowerCharged;
+            Number ownerReceived;
+            // Unset when the Loan is missing.
+            std::optional<std::uint32_t> paymentRemaining;
+        };
+        auto const payLate = [&](Keylet const& loan, Number const& amount) {
+            auto const before = snapshotVault(env, fixture.vaultKeylet, asset);
+            Number const smallBefore = env.balance(small, asset).value();
+            Number const ownerBefore = env.balance(owner, asset).value();
+            env(pay(small, loan.key, asset(amount).value(), tfLoanLatePayment), Ter(tesSUCCESS));
+            env.close();
+            auto const after = snapshotVault(env, fixture.vaultKeylet, asset);
+            auto const loanSle = env.le(loan);
+            return PaymentEffect{
+                .available = after.available - before.available,
+                .deployed = after.assetsDeployed - before.assetsDeployed,
+                .vaultBalance = after.vaultBalance - before.vaultBalance,
+                .borrowerCharged = smallBefore - env.balance(small, asset).value(),
+                .ownerReceived = env.balance(owner, asset).value() - ownerBefore,
+                .paymentRemaining = loanSle
+                    ? std::optional<std::uint32_t>{loanSle->at(sfPaymentRemaining)}
+                    : std::nullopt,
+            };
+        };
+        // Past every small loan's next due date, its grace period (coarsenVault's 60 s) and a
+        // day more.
+        auto const pastDue = [&] {
+            std::uint32_t const gracePeriod = 60;
+            std::uint32_t const margin = 24 * 60 * 60;
+            std::uint32_t due = 0;
+            for (auto const& loan : loans)
+            {
+                if (auto const sle = env.le(loan))
+                    due = std::max<std::uint32_t>(due, sle->at(sfNextPaymentDueDate));
+            }
+            env.close(NetClock::time_point{NetClock::duration{due + gracePeriod + margin}});
+        };
+
+        // On time, the same installment still credits nothing and is refused: the borrower can
+        // pay more installments at once.
+        env(pay(small, loans[0].key, asset(Number{1}).value()), Ter(tecPRECISION_LOSS));
+        env.close();
+
+        // The first installments are late.
+        pastDue();
+
+        // An Amount that covers the installment but not the grid step is refused.
+        env(pay(small, loans[0].key, asset(Number{1}).value(), tfLoanLatePayment),
+            Ter(tecINSUFFICIENT_PAYMENT));
+        env(pay(small, loans[1].key, asset(Number{1} + lateFee).value(), tfLoanLatePayment),
+            Ter(tecINSUFFICIENT_PAYMENT));
+        env.close();
+
+        auto const roundedUp = payLate(loans[0], gridStep);
+        BEAST_EXPECT(roundedUp.paymentRemaining == 1);
+        BEAST_EXPECT(roundedUp.available == gridStep);
+        BEAST_EXPECT(roundedUp.vaultBalance == gridStep);
+        BEAST_EXPECT(roundedUp.deployed == Number{-1});
+        BEAST_EXPECT(roundedUp.borrowerCharged == gridStep);
+        BEAST_EXPECT(roundedUp.ownerReceived == beast::kZero);
+        if (auto const sle = env.le(loans[0]); BEAST_EXPECT(sle))
+            BEAST_EXPECT(sle->at(sfPrincipalOutstanding) == Number{1});
+
+        auto const withFee = payLate(loans[1], gridStep + lateFee);
+        BEAST_EXPECT(withFee.paymentRemaining == 1);
+        BEAST_EXPECT(withFee.available == gridStep);
+        BEAST_EXPECT(withFee.vaultBalance == gridStep);
+        BEAST_EXPECT(withFee.deployed == Number{-1});
+        BEAST_EXPECT(withFee.borrowerCharged == gridStep + lateFee);
+        BEAST_EXPECT(withFee.ownerReceived == lateFee);
+
+        auto const credited = payLate(loans[2], Number{15});
+        BEAST_EXPECT(credited.paymentRemaining == 1);
+        BEAST_EXPECT(credited.available == gridStep);
+        BEAST_EXPECT(credited.vaultBalance == gridStep);
+        BEAST_EXPECT(credited.deployed == Number{-15});
+        BEAST_EXPECT(credited.borrowerCharged == gridStep);
+
+        checkVaultLoanSums(env, coarsened->coarsened, "first late installments");
+
+        // The final installments are late too; each closes its Loan.
+        pastDue();
+
+        auto const lastRoundedUp = payLate(loans[0], gridStep);
+        BEAST_EXPECT(lastRoundedUp.paymentRemaining == 0);
+        BEAST_EXPECT(lastRoundedUp.available == gridStep);
+        BEAST_EXPECT(lastRoundedUp.deployed == Number{-1});
+        BEAST_EXPECT(lastRoundedUp.borrowerCharged == gridStep);
+
+        auto const lastWithFee = payLate(loans[1], gridStep + lateFee);
+        BEAST_EXPECT(lastWithFee.paymentRemaining == 0);
+        BEAST_EXPECT(lastWithFee.available == gridStep);
+        BEAST_EXPECT(lastWithFee.deployed == Number{-1});
+        BEAST_EXPECT(lastWithFee.borrowerCharged == gridStep + lateFee);
+        BEAST_EXPECT(lastWithFee.ownerReceived == lateFee);
+
+        auto const lastCredited = payLate(loans[2], Number{15});
+        BEAST_EXPECT(lastCredited.paymentRemaining == 0);
+        BEAST_EXPECT(lastCredited.available == gridStep);
+        BEAST_EXPECT(lastCredited.deployed == Number{-15});
+        BEAST_EXPECT(lastCredited.borrowerCharged == gridStep);
+
+        checkVaultLoanSums(env, coarsened->coarsened, "final late installments");
+
+        // Every Loan is paid off: delete them and the vault is back to cash only.
+        env(del(coarsened->borrower, coarsened->coarseningLoan().key));
+        for (auto const& loan : loans)
+            env(del(small, loan.key));
+        env.close();
+        auto const end = snapshotVault(env, fixture.vaultKeylet, asset);
+        BEAST_EXPECT(end.assetsDeployed == beast::kZero);
+        BEAST_EXPECT(end.total == end.available);
+        BEAST_EXPECT(end.vaultBalance == end.available);
+        if (auto const broker = env.le(fixture.brokerKeylet); BEAST_EXPECT(broker))
+        {
+            BEAST_EXPECT(broker->at(sfDebtTotal) == beast::kZero);
+            BEAST_EXPECT(broker->at(sfOwnerCount) == 0);
+        }
     }
 
     // ---- fixCleanup3_5_0 amortization factor ----
@@ -2026,7 +2376,7 @@ public:
 
     // A vault of kind with a deposit and a broker. Legacy uses an open-ended vault, which a broker
     // can only be set on before LendingProtocolV1_1.
-    static std::pair<Keylet, Keylet>
+    std::pair<Keylet, Keylet>
     vaultAndBroker(
         test::jtx::Env& env,
         VKind kind,
@@ -2056,6 +2406,14 @@ public:
             env.close();
             return {keylet, brokerKeylet};
         }
+        // With fixed-precision-on-fixCleanup3_5_0 a vault created under fixCleanup3_5_0 is
+        // FixedPrecision, so a CashBasis vault is created before the fix, which is enabled after.
+        bool const fixAfterVault = kind == VKind::CashBasis && env.enabled(fixCleanup3_5_0);
+        if (fixAfterVault)
+        {
+            env.disableFeature(fixCleanup3_5_0);
+            env.close();
+        }
         auto const fixture = setupLendingVault(
             env,
             owner,
@@ -2067,6 +2425,15 @@ public:
             TenthBips32(0),
             TenthBips32(0),
             managementFeeRate);
+        if (fixAfterVault)
+        {
+            env.enableFeature(fixCleanup3_5_0);
+            env.close();
+        }
+        if (kind == VKind::CashBasis)
+        {
+            BEAST_EXPECT(getVaultVersion(env.le(fixture.vaultKeylet)) == VaultVersion::CashBasis);
+        }
         return {fixture.vaultKeylet, fixture.brokerKeylet};
     }
 
@@ -2430,6 +2797,9 @@ public:
         {
             for (bool const fix : {true, false})
             {
+                // A FixedPrecision vault needs fixCleanup3_5_0, so it has no leg without the fix.
+                if (fixed && !fix)
+                    continue;
                 bool const bounded = fix || fixed;
                 testcase(
                     "LoanSet size bound, " + kindName(kind) + (mpt ? " MPT: " : " IOU: ") + b.name +
@@ -2647,7 +3017,9 @@ public:
             {
                 testInstallmentLoopStop(kind, overpayment, true);
                 testInstallmentLoopStop(kind, overpayment, true, true);
-                testInstallmentLoopStop(kind, overpayment, false);
+                // A FixedPrecision vault needs fixCleanup3_5_0, so it has no leg without the fix.
+                if (kind != VKind::Fixed)
+                    testInstallmentLoopStop(kind, overpayment, false);
             }
             testOverpaymentWithinLimit(kind);
             testMptMaxPaymentStops(kind);
@@ -3228,6 +3600,13 @@ public:
         testMinCoverBrokerLoanPayment();
         testVaultDeleteAllowedAfterLoanPayoff();
         testOriginationRejectedOnAlreadyCoarsenedVault();
+        testScaleZeroFullPaymentPastOpenLimit();
+        testCoarsenedVaultLateInstallmentBelowGrid();
+        testPaymentDuePastSixteenDigits(
+            Penalty::Close, 6, Number{8'000'000'000LL}, Number{6'000'000'000LL});
+        testPaymentDuePastSixteenDigits(
+            Penalty::Late, 6, Number{8'000'000'000LL}, Number{6'000'000'000LL});
+        testPaymentDuePastSixteenDigits(Penalty::Late, 10, Number{800'000}, Number{600'000});
         testLoanSetSizeBounds();
         testInstallmentLoopStops();
         testPreFixLoanRepayable(VKind::Legacy);

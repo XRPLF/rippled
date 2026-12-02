@@ -75,10 +75,11 @@ class LoanBroker_test : public beast::unit_test::Suite
     // Ensure that all the features needed for Lending Protocol are included,
     // even if they are set to unsupported.
     //
-    // V1.1 and V1.2 are excluded from the default set: they add the
-    // closed-ended Vault gate and fixed-precision behavior, while this suite
-    // primarily exercises legacy LoanBroker mechanics on open-ended Vaults.
-    // Tests for the new behavior opt both amendments back in explicitly.
+    // V1.1 and V1.2 are excluded from the default set: V1.1 adds the
+    // closed-ended Vault gate (and, with fixCleanup3_5_0, FixedPrecision
+    // Vaults) and V1.2 adds LoanBroker domains, while this suite primarily
+    // exercises legacy LoanBroker mechanics on open-ended Vaults. Tests for
+    // the new behavior opt the amendments back in explicitly.
     FeatureBitset const all_{
         jtx::testableAmendments() - featureLendingProtocolV1_1 - featureLendingProtocolV1_2,
     };
@@ -3417,10 +3418,10 @@ class LoanBroker_test : public beast::unit_test::Suite
 
         testcase("FixedPrecision LoanBroker cover and DebtMaximum grid");
 
-        FeatureBitset const v12{all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_2};
+        FeatureBitset const fixedPrecision{all_ | featureLendingProtocolV1_1};
         Account const issuer{"issuer"};
         Account const alice{"alice"};
-        Env env{*this, v12};
+        Env env{*this, fixedPrecision};
         env.fund(XRP(100'000), issuer, alice);
         env.close();
         env(fset(issuer, asfAllowTrustLineClawback));
@@ -3588,7 +3589,7 @@ class LoanBroker_test : public beast::unit_test::Suite
 
         testcase("FixedPrecision LoanBroker cover: exact round trip at grid boundaries");
 
-        FeatureBitset const v12{all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_2};
+        FeatureBitset const fixedPrecision{all_ | featureLendingProtocolV1_1};
 
         struct Case
         {
@@ -3607,7 +3608,7 @@ class LoanBroker_test : public beast::unit_test::Suite
         {
             Account const issuer{"issuer"};
             Account const alice{"alice"};
-            Env env{*this, v12};
+            Env env{*this, fixedPrecision};
             env.fund(XRP(100'000), issuer, alice);
             env.close();
 

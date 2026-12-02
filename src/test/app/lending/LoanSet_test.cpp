@@ -1037,9 +1037,7 @@ private:
 
         testcase("FixedPrecision LoanSet");
 
-        FeatureBitset const features{
-            all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_2,
-        };
+        FeatureBitset const features{all_ | featureLendingProtocolV1_1};
         Account const issuer{"issuer"};
         Account const lender{"lender"};
         Account const borrower{"borrower"};

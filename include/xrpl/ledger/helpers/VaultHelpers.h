@@ -198,8 +198,13 @@ creditToPosteriorScale(
  * floors to 0.00001 on its own (finer) grid, but 9999999999.999999 plus
  * 0.00001 equals 10000000000.000009, which still needs 17 digits. Flooring
  * the sum instead, floor16(9999999999.999999 + 0.000011) minus
- * 9999999999.999999, is exact by construction, since STAmount's own
- * 16-digit canonical form of the sum is what gets subtracted from.
+ * 9999999999.999999, lands AssetsAvailable on the floored sum, since
+ * STAmount's own 16-digit canonical form of the sum is what gets subtracted
+ * from.
+ *
+ * Exact only while the credit fits 16 digits: a 17-digit credit (e.g. Scale
+ * 0, above 10^16) is rounded again in roundingMode when stored. Downward,
+ * that credits up to one grid step less, and the credit never exceeds raw.
  *
  * raw is taken as an exact Number: rounding it to 16 digits before adding
  * it to AssetsAvailable could drop a tail that moves the rounded sum.
@@ -214,6 +219,12 @@ creditToPosteriorAvailableScale(
  * Open-zone capacity ceiling: 9 * 10^(15 + baseScale).
  *
  * Defined only for FixedPrecision Vaults, where this is 9 * 10^(15 - P).
+ *
+ * Caps only optional inflows (VaultDeposit, LoanSet, LoanBrokerCoverDeposit).
+ * Mandatory interest, penalty and redirected-fee inflows can push a Vault or
+ * its cover past it onto a coarser grid, where credits floor to that grid (a
+ * late payment's zero credit rounds up to one step instead) and new LoanSets
+ * and deposits are refused until it shrinks.
  */
 [[nodiscard]] Number
 getVaultOpenLimit(SLE::ConstRef vault);
@@ -541,8 +552,7 @@ decodeVaultVersion(std::optional<std::uint8_t> leVersion);
  * @param rules The active ledger rules.
  *
  * @return VaultVersion::FixedPrecision once featureLendingProtocolV1_1,
- * featureLendingProtocolV1_2, fixCleanup3_4_0 and fixCleanup3_5_0 are all enabled;
- * VaultVersion::CashBasis
+ * fixCleanup3_4_0 and fixCleanup3_5_0 are all enabled; VaultVersion::CashBasis
  * once featureLendingProtocolV1_1 is enabled; VaultVersion::Legacy otherwise.
  */
 [[nodiscard]] VaultVersion

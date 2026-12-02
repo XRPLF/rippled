@@ -267,6 +267,19 @@ class InvariantsVault_test : public InvariantsBase
             return true;
         };
 
+        // Like precloseXrp, but enables fixCleanup3_5_0 once the Vault exists, so
+        // the Vault stays CashBasis while the fix is on. The extra closes move the
+        // ledger sequence, so the Vault's keylet is recorded here for the precheck.
+        std::optional<Keylet> cashBasisVaultKeylet;
+        auto const precloseXrpThenFix = [&](Account const& a1, Account const& a2, Env& env) {
+            cashBasisVaultKeylet = keylet::vault(a1.id(), SeqProxy::rawSequence(env.seq(a1)));
+            bool const ok = precloseXrp(a1, a2, env);
+            env.close();
+            env.enableFeature(fixCleanup3_5_0);
+            env.close();
+            return ok;
+        };
+
         auto const createClosedXrpBroker =
             [&](Account const& owner, Env& env) -> std::optional<std::pair<Keylet, Keylet>> {
             PrettyAsset const xrpAsset{xrpIssue(), 1'000'000};
@@ -1017,10 +1030,8 @@ class InvariantsVault_test : public InvariantsBase
         // ttLOAN_SET pre-featureLendingProtocolV1_1: finalizeLoanSet short-
         // circuits and returns success without inspecting the loan or the
         // vault. The same state that trips the principal-outstanding check
-        // under V1_1 must be silently accepted here.
-        //
-        // V1_2 is disabled too: it alone makes VaultCreate pick FixedPrecision,
-        // whose AssetsTotal-sync invariant would fire on this scenario.
+        // under V1_1 must be silently accepted here. Without V1_1 the Vault is
+        // Legacy, not FixedPrecision, whose AssetsTotal-sync invariant would fire.
         doInvariantCheck(
             makeEnv(all_ - featureLendingProtocolV1_1 - featureLendingProtocolV1_2),
             {},
@@ -1454,7 +1465,10 @@ class InvariantsVault_test : public InvariantsBase
         // AssetsAvailable plus the vault's AssetsDeployed, which the FixedPrecision
         // sync invariant rejects.
         {
-            Env env{*this, (all_ | featureLendingProtocolV1_1) - featureLendingProtocolV1_2};
+            // The Vault is created before fixCleanup3_5_0, so it stays CashBasis.
+            Env env{
+                *this,
+                (all_ | featureLendingProtocolV1_1) - featureLendingProtocolV1_2 - fixCleanup3_5_0};
             Account const issuer{"issuer"};
             Account const owner{"owner"};
             Account const borrower{"borrower"};
@@ -1467,6 +1481,10 @@ class InvariantsVault_test : public InvariantsBase
             if (!BEAST_EXPECT(sleBrokerBase))
                 return;
             auto const vaultKeylet = keylet::vault(sleBrokerBase->at(sfVaultID));
+            env.close();
+            if (auto const sleVault = env.le(vaultKeylet); BEAST_EXPECT(sleVault))
+                BEAST_EXPECT(getVaultVersion(sleVault) == VaultVersion::CashBasis);
+            env.enableFeature(fixCleanup3_5_0);
             env.close();
 
             Number const assetsTotalBefore{1, 1};
@@ -2403,14 +2421,16 @@ class InvariantsVault_test : public InvariantsBase
         // AssetsTotal alone is wrong. FixedPrecision does not compare it per
         // transaction, so this exercises the Legacy/CashBasis path.
         doInvariantCheck(
-            makeEnv(all_ - featureLendingProtocolV1_2),
+            makeEnv(all_ - featureLendingProtocolV1_2 - fixCleanup3_5_0),
             {"deposit and assets outstanding must add up"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
                 auto const sleA3 = ac.view().peek(keylet::account(a3.id()));
                 (*sleA3)[sfBalance] = *(*sleA3)[sfBalance] - 2000;
                 ac.view().update(sleA3);
 
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                if (!BEAST_EXPECT(cashBasisVaultKeylet))
+                    return false;
+                auto const keylet = *cashBasisVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), 10, [&](Adjustments& sample) {
                                    sample.assetsTotal = 11;
                                }));
@@ -2424,7 +2444,7 @@ class InvariantsVault_test : public InvariantsBase
                     tx[sfFee] = XRPAmount(2000);
                 }},
             {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
-            precloseXrp,
+            precloseXrpThenFix,
             TxAccount::A2);
 
         doInvariantCheck(
@@ -2609,14 +2629,16 @@ class InvariantsVault_test : public InvariantsBase
         // AssetsTotal alone is wrong. FixedPrecision does not compare it per
         // transaction, so this exercises the Legacy/CashBasis path.
         doInvariantCheck(
-            makeEnv(all_ - featureLendingProtocolV1_2),
+            makeEnv(all_ - featureLendingProtocolV1_2 - fixCleanup3_5_0),
             {"withdrawal and assets outstanding must add up"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
                 auto const sleA3 = ac.view().peek(keylet::account(a3.id()));
                 (*sleA3)[sfBalance] = *(*sleA3)[sfBalance] - 2000;
                 ac.view().update(sleA3);
 
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                if (!BEAST_EXPECT(cashBasisVaultKeylet))
+                    return false;
+                auto const keylet = *cashBasisVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), -10, [&](Adjustments& sample) {
                                    sample.assetsTotal = -7;
                                }));
@@ -2630,7 +2652,7 @@ class InvariantsVault_test : public InvariantsBase
                     tx[sfFee] = XRPAmount(2000);
                 }},
             {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
-            precloseXrp,
+            precloseXrpThenFix,
             TxAccount::A2);
 
         auto const precloseMpt = [&](Account const& a1, Account const& a2, Env& env) -> bool {

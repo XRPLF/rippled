@@ -54,21 +54,6 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
     enum class AssetType { XRP, MPT, IOU };
 
     static std::string
-    name(VaultVersion version)
-    {
-        switch (version)
-        {
-            case VaultVersion::FixedPrecision:
-                return "FixedPrecision";
-            case VaultVersion::CashBasis:
-                return "CashBasis";
-            case VaultVersion::Legacy:
-                return "Legacy";
-        }
-        return "?";
-    }
-
-    static std::string
     name(AssetType assetType)
     {
         switch (assetType)
@@ -474,7 +459,7 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
     testTwoDustHoldersExit(Scenario const& s)
     {
         testcase(
-            "Two dust holders leave a " + name(s.version) + " " + name(s.assetType) +
+            "Two dust holders leave a " + versionName(s.version) + " " + name(s.assetType) +
             " vault, which is deleted");
         test::jtx::Env env{*this, featuresFor(s.version)};
         World const w = setup(env, s);
@@ -691,8 +676,8 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
     testWithdrawalNotDustWhenOnlyTheLossMakesItDust(VaultVersion version)
     {
         testcase(
-            "Withdrawal is not a dust exit when only the loss makes it dust, " + name(version) +
-            " MPT vault");
+            "Withdrawal is not a dust exit when only the loss makes it dust, " +
+            versionName(version) + " MPT vault");
         using namespace test::jtx;
         Env env{*this, featuresFor(version)};
         Scenario s = integralScenario(version, AssetType::MPT);
@@ -786,7 +771,7 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
     void
     testWithoutFix(VaultVersion version)
     {
-        testcase("No dust exit without fixCleanup3_5_0, " + name(version) + " MPT vault");
+        testcase("No dust exit without fixCleanup3_5_0, " + versionName(version) + " MPT vault");
         test::jtx::Env env{*this, featuresFor(version)};
         Scenario s = integralScenario(version, AssetType::MPT);
         s.fix = false;
@@ -847,8 +832,8 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
     testFullyImpairedRedemption(VaultVersion version, AssetType assetType, bool fix)
     {
         testcase(
-            "Redemption from a fully impaired " + name(version) + " " + name(assetType) + " vault" +
-            (fix ? "" : " without fixCleanup3_5_0"));
+            "Redemption from a fully impaired " + versionName(version) + " " + name(assetType) +
+            " vault" + (fix ? "" : " without fixCleanup3_5_0"));
         using namespace test::jtx;
         Env env{*this, featuresFor(version)};
         World const w = setupFullyImpaired(env, version, assetType, fix);
@@ -907,7 +892,7 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
     testFullyImpairedDefault(VaultVersion version, AssetType assetType, bool fix)
     {
         testcase(
-            "Exit after a fully impaired " + name(version) + " " + name(assetType) +
+            "Exit after a fully impaired " + versionName(version) + " " + name(assetType) +
             " vault defaults" + (fix ? "" : " without fixCleanup3_5_0"));
         using namespace test::jtx;
         Env env{*this, featuresFor(version)};

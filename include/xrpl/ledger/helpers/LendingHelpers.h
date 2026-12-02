@@ -125,9 +125,9 @@ creditToPosteriorBrokerCoverScale(
  *
  * LoanPay's fee redirect into cover is a mandatory inflow and does not call
  * this check, so it can push CoverAvailable past the Open zone limit this
- * check enforces. Once that happens, every subsequent LoanBrokerCoverDeposit
- * returns tecLIMIT_EXCEEDED until the owner withdraws cover back under the
- * limit; LoanBrokerCoverWithdraw and LoanBrokerCoverClawback are unaffected.
+ * check enforces (see getVaultOpenLimit for the other uncapped inflows). Once that happens, every
+ * subsequent LoanBrokerCoverDeposit returns tecLIMIT_EXCEEDED until the owner withdraws cover back
+ * under the limit; LoanBrokerCoverWithdraw and LoanBrokerCoverClawback are unaffected.
  */
 [[nodiscard]] TER
 checkOptionalBrokerCoverInflow(SLE::ConstRef vault, SLE::ConstRef broker, STAmount const& amount);

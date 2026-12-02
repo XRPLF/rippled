@@ -82,7 +82,8 @@ private:
     FeatureBitset
     fixedPrecisionFeatures() const
     {
-        return all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_2;
+        // featureLendingProtocolV1_2 is not needed for FixedPrecision.
+        return (all_ | featureLendingProtocolV1_1) - featureLendingProtocolV1_2;
     }
 
     // Scale-6 vault and no management fee; tests override what they need.
@@ -1853,12 +1854,18 @@ private:
             Number const trustLimit{1, 11};
             Number const lenderAmount{5, 10};
             Number const borrowerAmount{2, 9};
-            FixedPrecisionIOU f{*this, row.features, trustLimit, lenderAmount, borrowerAmount};
+            // The Vault is created before fixCleanup3_5_0, so it is not FixedPrecision.
+            FixedPrecisionIOU f{
+                *this, row.features - fixCleanup3_5_0, trustLimit, lenderAmount, borrowerAmount};
             auto& [env, issuer, lender, borrower, asset] = f;
 
             BrokerParameters brokerParams;
             brokerParams.coverDeposit = 0;
             auto const broker = createVaultAndBroker(env, asset, lender, brokerParams);
+            if (auto const vault = env.le(broker.vaultKeylet()); BEAST_EXPECT(vault))
+                BEAST_EXPECT(getVaultVersion(vault) != VaultVersion::FixedPrecision);
+            env.enableFeature(fixCleanup3_5_0);
+            env.close();
 
             // 16 significant digits, so any smaller fee overflows the mantissa.
             Number const coverDepositAmount{1'234'567'890'123'456, -5};
@@ -2516,8 +2523,7 @@ private:
         testFixedPrecisionIntegralPayments();
         testFixedPrecisionYieldAcrossLoans();
         testFixedPrecisionYieldAfterOverpaymentAndLatePayment();
-        testOverpaymentManagementFee(
-            all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_2);
+        testOverpaymentManagementFee(fixedPrecisionFeatures());
     }
 
     // Tests run under each entry in amendmentCombinations().

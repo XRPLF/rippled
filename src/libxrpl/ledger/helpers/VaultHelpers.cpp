@@ -857,10 +857,10 @@ getVaultVersion(SLE::ConstRef vault)
 getVaultDefaultVersion(Rules const& rules)
 {
     // FixedPrecision requires featureLendingProtocolV1_1 (closed-ended Vaults and cash-basis
-    // accounting), featureLendingProtocolV1_2, fixCleanup3_4_0 and fixCleanup3_5_0 (exact share
-    // conversions). fixCleanup3_2_0 is already enabled on the network.
-    if (rules.enabled(featureLendingProtocolV1_1) && rules.enabled(featureLendingProtocolV1_2) &&
-        rules.enabled(fixCleanup3_4_0) && rules.enabled(fixCleanup3_5_0))
+    // accounting), fixCleanup3_4_0 and fixCleanup3_5_0 (exact share conversions).
+    // fixCleanup3_2_0 is already enabled on the network.
+    if (rules.enabled(featureLendingProtocolV1_1) && rules.enabled(fixCleanup3_4_0) &&
+        rules.enabled(fixCleanup3_5_0))
         return VaultVersion::FixedPrecision;
     if (rules.enabled(featureLendingProtocolV1_1))
         return VaultVersion::CashBasis;

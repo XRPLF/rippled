@@ -1,5 +1,6 @@
 #pragma once
 
+#include <test/app/vault/VaultFixAfterCreate.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/amount.h>
@@ -112,6 +113,31 @@ protected:
         env(tx);
         env.close();
         return {.vault = vault, .keylet = keylet, .sub = sub, .red = red};
+    }
+
+    // See VaultFixAfterCreate.h.
+    void
+    enableFixAfterCreate(
+        test::jtx::Env& env,
+        FeatureBitset const& features,
+        Keylet const& vaultKeylet)
+    {
+        xrpl::enableFixAfterCreate(*this, env, features, vaultKeylet);
+    }
+
+    static std::string
+    versionName(VaultVersion version)
+    {
+        switch (version)
+        {
+            case VaultVersion::FixedPrecision:
+                return "FixedPrecision";
+            case VaultVersion::CashBasis:
+                return "CashBasis";
+            case VaultVersion::Legacy:
+                return "Legacy";
+        }
+        return "?";
     }
 
     FeatureBitset const all_{test::jtx::testableAmendments()};

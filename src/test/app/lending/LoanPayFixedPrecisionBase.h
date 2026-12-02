@@ -49,10 +49,11 @@ protected:
     using LoanFixedPrecisionBase::checkVaultLoanSums;
     using VaultFixedPrecisionBase::expectCoarsened;
 
-    // Coarsens a FixedPrecision vault through paid late interest, which the
-    // LoanSet Open-zone guard does not bound. Deposits near the Open-zone ceiling,
-    // originates a zero-interest loan for most of it, lets the first payment go
-    // very late at the maximum LateInterestRate, and pays it late.
+    // Coarsens a FixedPrecision vault through paid penalty interest, which the
+    // LoanSet Open-zone guard does not bound. Deposits near the Open-zone ceiling
+    // and originates a zero-interest loan for most of it. By default its first
+    // payment goes very late at the maximum LateInterestRate and is paid late;
+    // see Coarsening for the other way.
     //
     // extraLoans are originated before the coarsening loan goes late, because a
     // coarsened vault refuses further LoanSet. loanKeylets[0] is the coarsening
@@ -80,6 +81,17 @@ protected:
         // A flat per-payment service fee to the broker owner, giving a terminal
         // payment a zero vault-credit leg but a non-zero fee leg.
         Number serviceFee{0};
+        // A flat fee to the broker owner on each late payment.
+        Number latePaymentFee{0};
+    };
+
+    enum class Coarsening {
+        // The coarsening loan has the maximum LateInterestRate; its first
+        // payment goes overdueDays late and is paid late.
+        LatePayment,
+        // The coarsening loan has the maximum CloseInterestRate and is paid in
+        // full five days in.
+        FullPayment,
     };
 
     void
@@ -107,6 +119,15 @@ protected:
         // flows floor at a coarser grid. 200 days coarsens only getVaultScale()
         // (AA + AssetsDeployed), leaving AA's own grid at the base grid.
         int overdueDays = 800;
+        TenthBips16 managementFeeRate = TenthBips16(0);
+        Coarsening coarsening = Coarsening::LatePayment;
+        // The coarsening loan's borrower, schedule and the payment that coarsens
+        // the vault. The borrower defaults to the depositor, the payment to ten
+        // times loanPrincipal.
+        std::optional<test::jtx::Account> borrower = std::nullopt;
+        std::uint32_t paymentInterval = 24 * 60 * 60;
+        std::uint32_t paymentTotal = 5;
+        std::optional<Number> payment = std::nullopt;
     };
 
     void
@@ -194,7 +215,8 @@ protected:
             investmentWindow,
             params.scale,
             params.coverRateMinimum,
-            params.coverRateLiquidation);
+            params.coverRateLiquidation,
+            params.managementFeeRate);
 
         if (params.coverDeposit != beast::kZero)
         {
@@ -205,7 +227,15 @@ protected:
         std::uint32_t const gracePeriod = 60;
 
         std::vector<Keylet> loanKeylets;
-        std::vector<ExtraLoan> allLoans{ExtraLoan{.principal = params.loanPrincipal}};
+        bool const late = params.coarsening == Coarsening::LatePayment;
+        std::vector<ExtraLoan> allLoans{
+            ExtraLoan{
+                .principal = params.loanPrincipal,
+                .paymentTotal = params.paymentTotal,
+                .paymentInterval = params.paymentInterval,
+                .borrower = params.borrower,
+            },
+        };
         allLoans.insert(allLoans.end(), params.extraLoans.begin(), params.extraLoans.end());
         for (std::size_t i = 0; i < allLoans.size(); ++i)
         {
@@ -219,6 +249,7 @@ protected:
                         loan.flags),
                     kInterestRate(TenthBips32(0)),
                     kLoanServiceFee(loan.serviceFee),
+                    kLatePaymentFee(loan.latePaymentFee),
                     kGracePeriod(gracePeriod),
                     kPaymentInterval(loan.paymentInterval),
                     kPaymentTotal(loan.paymentTotal),
@@ -226,10 +257,14 @@ protected:
                     Fee(env.current()->fees().base * 2),
                     extra...);
             };
-            if (i == 0)
+            if (i == 0 && late)
             {
-                // Only the coarsening loan needs a non-zero LateInterestRate.
+                // Only the coarsening loan needs penalty interest.
                 submit(kLateInterestRate(kMaxLateInterestRate));
+            }
+            else if (i == 0)
+            {
+                submit(kCloseInterestRate(kMaxCloseInterestRate));
             }
             else
             {
@@ -241,20 +276,30 @@ protected:
 
         auto const loanSle = env.le(loanKeylets[0]);
         BEAST_EXPECT(loanSle);
-        std::uint32_t const dueDate = loanSle ? loanSle->at(sfNextPaymentDueDate) : 0;
-
-        // Leave the first payment overdue long enough that penalty interest pushes
-        // AssetsAvailable itself, not just AA + AssetsDeployed, past its 16-digit budget at
-        // the base scale; only then do cash credits floor.
-        env.close(
-            NetClock::time_point{NetClock::duration{dueDate + gracePeriod}} +
-            std::chrono::seconds{params.overdueDays * 24 * 60 * 60});
-
-        // Generously covers the coarsening loan's principal plus accrued late
+        // Generously covers the coarsening loan's principal plus accrued penalty
         // interest.
-        Number const latePaymentAmount = params.loanPrincipal * 10;
-        env(pay(
-            depositor, loanKeylets[0].key, asset(latePaymentAmount).value(), tfLoanLatePayment));
+        Number const payment = params.payment.value_or(params.loanPrincipal * 10);
+        auto const& borrower = allLoans[0].borrower.value_or(depositor);
+        if (late)
+        {
+            std::uint32_t const dueDate = loanSle ? loanSle->at(sfNextPaymentDueDate) : 0;
+
+            // Leave the first payment overdue long enough that penalty interest pushes
+            // AssetsAvailable itself, not just AA + AssetsDeployed, past its 16-digit budget
+            // at the base scale; only then do cash credits floor.
+            env.close(
+                NetClock::time_point{NetClock::duration{dueDate + gracePeriod}} +
+                std::chrono::seconds{params.overdueDays * 24 * 60 * 60});
+            env(pay(borrower, loanKeylets[0].key, asset(payment).value(), tfLoanLatePayment));
+        }
+        else
+        {
+            std::uint32_t const startDate = loanSle ? loanSle->at(sfStartDate) : 0;
+            env.close(
+                NetClock::time_point{NetClock::duration{startDate}} +
+                std::chrono::seconds{5 * 24 * 60 * 60});
+            env(pay(borrower, loanKeylets[0].key, asset(payment).value(), tfLoanFullPayment));
+        }
         env.close();
 
         return {.fixture = fixture, .loanKeylets = loanKeylets};

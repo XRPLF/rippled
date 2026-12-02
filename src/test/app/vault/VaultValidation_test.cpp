@@ -372,7 +372,7 @@ private:
                     BEAST_EXPECT((*sleVault)[sfScale] == 6);
                 }
             },
-            {.features = testableAmendments() - featureLendingProtocolV1_2});
+            {.features = testableAmendments() - featureLendingProtocolV1_2 - fixCleanup3_5_0});
 
         testCase(
             [&](Env& env, Account const&, Account const& owner, Asset const& asset, Vault& vault) {
@@ -1027,7 +1027,7 @@ private:
             testcase(
                 "VaultCreate LEVersion: featureLendingProtocolV1_1 enabled, LEVersion == "
                 "VaultVersion::CashBasis");
-            Env env{*this, testableAmendments() - featureLendingProtocolV1_2};
+            Env env{*this, testableAmendments() - featureLendingProtocolV1_2 - fixCleanup3_5_0};
             env.fund(XRP(1'000'000), owner);
             env.close();
 

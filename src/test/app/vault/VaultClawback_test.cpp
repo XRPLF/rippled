@@ -830,8 +830,8 @@ private:
 
         // Test pre-fixCleanup3_1_3 legacy path: zero-amount clawback
         // returns early without clamping to assetsAvailable. This needs a
-        // Legacy/CashBasis Vault, so it runs against its own Env with
-        // featureLendingProtocolV1_2 disabled. The FixedPrecision version of
+        // Legacy/CashBasis Vault, so it runs against its own Env that creates the
+        // Vault before fixCleanup3_5_0. The FixedPrecision version of
         // this scenario is LoanSetFixedPrecision_test's
         // testLendingFullClawbackClampsInsteadOfHasObligations.
         {
@@ -842,6 +842,7 @@ private:
             Env legacyEnv(*this, all_);
             legacyEnv.disableFeature(fixCleanup3_1_3);
             legacyEnv.disableFeature(featureLendingProtocolV1_2);
+            legacyEnv.disableFeature(fixCleanup3_5_0);
             legacyEnv.fund(XRP(10000), issuer, owner, depositor);
             legacyEnv.close();
 
@@ -858,6 +859,7 @@ private:
                 {.owner = owner, .asset = iou, .subscriptionOffset = std::chrono::seconds{60}});
             legacyEnv(tx, Ter(tesSUCCESS));
             legacyEnv.close();
+            enableFixAfterCreate(legacyEnv, all_, vaultKeylet);
 
             auto const vaultSleCreate = legacyEnv.le(vaultKeylet);
             BEAST_EXPECT(vaultSleCreate != nullptr);

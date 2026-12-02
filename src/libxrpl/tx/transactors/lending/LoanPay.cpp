@@ -531,7 +531,7 @@ LoanPay::doApply()
     // Legacy/CashBasis below.
     Number const assetsTotalDelta = fixedPrecision ? kNumZero : deltas.assetsTotalDelta;
     Number const debtTotalDelta = deltas.debtTotalDelta;
-    STAmount const totalPaidToVaultRounded = fixedPrecision
+    STAmount const flooredCredit = fixedPrecision
         // Pass the exact Number sum: rounding it to 16 digits first could drop
         // a tail that moves floor16(AssetsAvailable + sum).
         ? creditToPosteriorAvailableScale(
@@ -539,6 +539,17 @@ LoanPay::doApply()
         : STAmount{
               asset,
               roundToAsset(asset, totalPaidToVaultRaw, vaultScale, Number::RoundingMode::Downward)};
+    // fixCleanup3_5_0: on a vault coarsened past its Open limit, a late installment's vault credit
+    // can floor to zero. A late Loan accepts only late payments of one installment each, so round
+    // it up to one unit; the excess (under one unit) is the Vault's gain. This includes a late
+    // final payment. Credits of one unit or more floor as usual.
+    bool const lateCreditRoundedUp = fixedPrecision && view.rules().enabled(fixCleanup3_5_0) &&
+        paymentType == LoanPaymentType::Late && flooredCredit == beast::kZero &&
+        totalPaidToVaultRaw > beast::kZero;
+    STAmount const totalPaidToVaultRounded = lateCreditRoundedUp
+        ? creditToPosteriorAvailableScale(
+              vaultSle, totalPaidToVaultRaw, Number::RoundingMode::Upward)
+        : flooredCredit;
     XRPL_ASSERT_PARTS(
         !asset.integral() || totalPaidToVaultRaw == Number(totalPaidToVaultRounded),
         "xrpl::LoanPay::doApply",
@@ -553,6 +564,15 @@ LoanPay::doApply()
         ? Number(creditToPosteriorBrokerCoverScale(
               vaultSle, brokerSle, totalPaidToBrokerRaw, Number::RoundingMode::Downward))
         : totalPaidToBrokerRaw;
+
+    // The vault part rounded up can be more than Amount covers.
+    if (lateCreditRoundedUp && Number(totalPaidToVaultRounded) + totalPaidToBroker > Number(amount))
+    {
+        JLOG(j_.warn()) << "LoanPay: Amount does not cover the rounded payment. Amount: " << amount
+                        << ", Vault: " << totalPaidToVaultRounded
+                        << ", Broker: " << totalPaidToBroker;
+        return tecINSUFFICIENT_PAYMENT;
+    }
 
     JLOG(j_.debug()) << "Loan Pay: principal paid: " << paymentParts->principalPaid
                      << ", interest paid: " << paymentParts->interestPaid
@@ -625,21 +645,21 @@ LoanPay::doApply()
 
     if (assetsAvailableAfter == assetsAvailableBefore)
     {
-        // Credit rounded to zero. On FixedPrecision, if this payment also
-        // closes the Loan (XLS-66 section 3.2.8's terminal exception), let
-        // it through: AssetsDeployed (vault) and DebtTotal (broker) already
-        // dropped by the exact remaining principal, and YieldUnrealized was already
-        // reduced by this payment's scheduled interest, above. No cash moves for the sub-unit
-        // remainder; the Vault forgives it. Any other zero-credit payment, except a fee-only
-        // instalment (below), is rejected: it would change the schedule without paying the Vault.
-        if (fixedPrecision && loanSle->at(sfPaymentRemaining) == 0)
+        // Credit rounded to zero. On FixedPrecision a payment that closes the Loan (XLS-66 3.2.8)
+        // goes through and the Vault forgives the sub-unit remainder; Vault totals were updated
+        // above and a broker fee is still paid below. With fixCleanup3_5_0 a fee-only installment
+        // also goes through (below). Any other zero-credit payment is rejected, as it would
+        // advance the schedule without paying the Vault (the borrower can pay more installments
+        // at once). Under fixCleanup3_5_0 a late payment never gets here.
+        bool const terminal = loanSle->at(sfPaymentRemaining) == 0;
+        if (fixedPrecision && terminal)
         {
-            JLOG(j_.debug()) << "LoanPay: terminal payment closed the Loan with a zero cash "
-                                "credit; the sub-unit remainder is forgiven. Principal: "
+            JLOG(j_.debug()) << "LoanPay: terminal payment with a zero cash credit; the sub-unit "
+                                "remainder is forgiven. Principal: "
                              << paymentParts->principalPaid
                              << ", Interest: " << paymentParts->interestPaid;
 
-            // Nothing moves for this terminal close when the sub-unit remainder is forgiven and
+            // Nothing moves for this payment when the sub-unit remainder is forgiven and
             // either no fee is owed or the fee goes to the broker owner who is also the borrower,
             // i.e. the owner would pay itself. Return before the transfer and its conservation
             // checks, since they assume some transfer happens.

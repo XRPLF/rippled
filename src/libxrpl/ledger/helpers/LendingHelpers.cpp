@@ -332,6 +332,33 @@ isRounded(Asset const& asset, Number const& value, std::int32_t scale)
         roundToAsset(asset, value, scale, Number::RoundingMode::Upward);
 }
 
+namespace {
+
+// True if an IOU value has no digits below 10^scale. Unlike isRounded, this does not first fit the
+// value into an STAmount's 16 digits, so it also holds for a sum of rounded parts that needs a
+// 17th digit, such as a late or full payment's amount due on a loan near the Open limit.
+[[maybe_unused]] bool
+isOnScaleGrid(Asset const& asset, Number const& value, std::int32_t scale)
+{
+    if (asset.integral())
+        return isRounded(asset, value, scale);
+    if (value == beast::kZero || value.exponent() >= scale)
+        return true;
+    // value is mantissa * 10^exponent; the digits below 10^scale are the low
+    // (scale - exponent) digits of the mantissa, which has at most 19.
+    auto const lowDigits = scale - value.exponent();
+    if (lowDigits > 19)
+        return false;
+    std::uint64_t divisor = 1;
+    for (int i = 0; i < lowDigits; ++i)
+        divisor *= 10;
+    auto const mantissa = value.mantissa();
+    auto const magnitude = static_cast<std::uint64_t>(mantissa < 0 ? -mantissa : mantissa);
+    return magnitude % divisor == 0;
+}
+
+}  // namespace
+
 bool
 fitsAtLoanScale(Asset const& asset, Number const& total, std::int32_t loanScale)
 {
@@ -347,17 +374,6 @@ isPaymentSizeBounded(Rules const& rules, SLE::ConstRef vault)
 {
     return rules.enabled(fixCleanup3_5_0) || getVaultVersion(vault) == VaultVersion::FixedPrecision;
 }
-
-namespace detail {
-// A whole number of the loan's units. Unlike isRounded this works on the Number itself, so it
-// also holds for a total too large to show at 16 digits. Multiplying by a power of ten only moves
-// the exponent, so this is exact.
-[[nodiscard]] bool
-isOnLoanGrid(Number const& value, std::int32_t loanScale)
-{
-    return value == (value * Number{1, -loanScale}).truncate() * Number{1, loanScale};
-}
-}  // namespace detail
 
 [[nodiscard]] bool
 isPaymentLate(ReadView const& view, SLE::ConstRef loanSle)
@@ -1522,9 +1538,9 @@ computeLatePayment(
 
     // Check each late part; their sum can exceed 16 digits.
     XRPL_ASSERT_PARTS(
-        isRounded(asset, loan->at(sfLatePaymentFee), loanScale) &&
-            isRounded(asset, roundedLateManagementFee, loanScale) &&
-            isRounded(asset, roundedLateInterest, loanScale),
+        isOnScaleGrid(asset, loan->at(sfLatePaymentFee), loanScale) &&
+            isOnScaleGrid(asset, roundedLateManagementFee, loanScale) &&
+            isOnScaleGrid(asset, roundedLateInterest, loanScale),
         "xrpl::detail::computeLatePayment",
         "late parts are rounded");
 
@@ -1644,7 +1660,7 @@ computeFullPayment(
     };
 
     XRPL_ASSERT_PARTS(
-        detail::isOnLoanGrid(full.totalDue, loanScale),
+        isOnScaleGrid(asset, full.totalDue, loanScale),
         "xrpl::detail::computeFullPayment",
         "total due is on the loan grid");
 
