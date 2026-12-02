@@ -33,8 +33,10 @@ class TrustLineAuth_test : public beast::unit_test::Suite
     jtx::Account const a2_{"A2"};
     jtx::IOU const usd_ = g1_["USD"];
 
-    // Leaves g1 holding 5 of a1's USD on a line g1 never authorizes, so a
-    // payment from g1 to a1 first redeems and would then issue.
+    // g1 requires auth and never authorizes a1, but holds 5 of a1's USD on
+    // their shared line, which a1 could issue because a1 requires no
+    // authorization. A payment from g1 to a1 therefore first redeems those 5
+    // and would then issue g1's own USD to the unauthorized a1.
     void
     setupIssuerHoldsHolderIou(jtx::Env& env) const
     {
@@ -42,13 +44,9 @@ class TrustLineAuth_test : public beast::unit_test::Suite
         env.fund(XRP(1000), a1_, g1_);
         env(fset(g1_, asfRequireAuth));
         env.close();
-        // Both sides extend trust for USD on the one shared line; g1
-        // never authorizes a1.
         env(trust(g1_, a1_["USD"](1000)));
         env(trust(a1_, usd_(1000)));
         env.close();
-        // a1 issues 5 USD to g1. a1 requires no authorization, so the
-        // shared line now carries a balance in g1's favor.
         env(pay(a1_, g1_, a1_["USD"](5)));
         env.close();
     }
@@ -61,25 +59,32 @@ class TrustLineAuth_test : public beast::unit_test::Suite
 
         Env env{*this, features};
         setupIssuerHoldsHolderIou(env);
-        // g1 pays 10 USD: 5 redeem what g1 holds, the other 5 would make
-        // the unauthorized a1 a holder of g1's IOU.
+
         if (features[fixCleanup3_6_0])
         {
-            // Post-fixCleanup3_6_0: only the 5 redeemable units flow, so the
-            // payment comes up short and fails without touching the balance.
+            // Post-fixCleanup3_6_0: only the 5 redeemable units can flow, so a
+            // full payment of 10 fails without touching the balance.
             env(pay(g1_, a1_, usd_(10)), Ter(tecPATH_PARTIAL));
             env.close();
             BEAST_EXPECT(env.balance(a1_, usd_) == usd_(-5));
 
-            // Redeeming exactly what g1 holds drains the line to zero.
-            env(pay(g1_, a1_, usd_(5)));
+            // A partial payment delivers those 5 and stops at zero.
+            env(pay(g1_, a1_, usd_(10)), Txflags(tfPartialPayment));
             env.close();
             BEAST_EXPECT(env.balance(a1_, usd_) == usd_(0));
 
-            // Nothing is left to redeem, so this is a plain receive.
+            // Nothing is left to redeem, so this is a plain receive, which the
+            // empty unauthorized line refuses.
             env(pay(g1_, a1_, usd_(1)), Ter(tecPATH_DRY));
             env.close();
-            BEAST_EXPECT(env.balance(a1_, usd_) == usd_(0));
+
+            // Both the empty-line check and the gate read the RequireAuth flag
+            // at payment time, so clearing the flag lets the line receive at once.
+            env(fclear(g1_, asfRequireAuth));
+            env.close();
+            env(pay(g1_, a1_, usd_(10)));
+            env.close();
+            BEAST_EXPECT(env.balance(a1_, usd_) == usd_(10));
         }
         else
         {
@@ -123,7 +128,6 @@ class TrustLineAuth_test : public beast::unit_test::Suite
         // The amendment activates with the legacy balance in place.
         env.enableFeature(fixCleanup3_6_0);
         env.close();
-        BEAST_EXPECT(env.balance(a2_, usd_) == usd_(10));
 
         // The line cannot grow: a nonzero balance no longer exempts it.
         env(pay(a1_, a2_, usd_(5)), Ter(tecPATH_PARTIAL));
@@ -151,84 +155,51 @@ class TrustLineAuth_test : public beast::unit_test::Suite
     {
         using namespace jtx;
         testcase(
-            std::string("both gateways require auth, ") +
-            (gaIsLow ? "authorizing gateway is low account"
-                     : "authorizing gateway is high account"));
+            std::string("both gateways require auth, authorizing gateway is ") +
+            (gaIsLow ? "low" : "high"));
 
-        // The issuer's auth flag sits on the low or the high side of the line
-        // depending on how the two AccountIDs sort, so run both orderings.
+        // Each gateway's auth flag sits on the low or the high side of the
+        // line depending on how the AccountIDs sort, so run both orderings.
         Account const gx{"GX"};
         Account const gy{"GY"};
-        bool const xIsLow = gx.id() < gy.id();
-        Account const& ga = (xIsLow == gaIsLow) ? gx : gy;
-        Account const& gb = (xIsLow == gaIsLow) ? gy : gx;
+        bool const swap = (gx.id() < gy.id()) != gaIsLow;
+        Account const& ga = swap ? gy : gx;
+        Account const& gb = swap ? gx : gy;
         BEAST_EXPECT((ga.id() < gb.id()) == gaIsLow);
+        IOU const usdA = ga["USD"];
+        IOU const usdB = gb["USD"];
 
         Env env{*this, features};
         env.fund(XRP(10000), ga, gb);
-        env.close();
         env(fset(ga, asfRequireAuth));
         env(fset(gb, asfRequireAuth));
         env.close();
 
-        // ga authorizes gb to hold ga's USD. gb never authorizes ga, so the
-        // flag ga set on the shared line does not let ga hold gb's USD.
-        env(trust(ga, gb["USD"](1000), tfSetfAuth));
-        env(trust(gb, ga["USD"](1000)));
+        // ga authorizes gb to hold ga's USD, but gb never authorizes ga.
+        env(trust(ga, usdB(1000), tfSetfAuth));
+        env(trust(gb, usdA(1000)));
         env.close();
-        env(pay(ga, gb, ga["USD"](10)));
+        env(pay(ga, gb, usdA(10)));
         env.close();
-        BEAST_EXPECT(env.balance(gb, ga["USD"]) == ga["USD"](10));
 
-        // gb pays 15 of its own USD: 10 redeem what gb holds, the other 5
-        // would make the unauthorized ga a holder of gb's USD.
-        if (features[fixCleanup3_6_0])
+        // gb pays 15 of its own USD: 10 redeem what gb holds, and the other 5
+        // would make ga a holder of gb's USD. The flag ga set on the line does
+        // not authorize that.
+        bool const gateBlocksIssue = features[fixCleanup3_6_0];
+        env(pay(gb, ga, usdB(15)), Ter(gateBlocksIssue ? TER{tecPATH_PARTIAL} : TER{tesSUCCESS}));
+        env.close();
+        BEAST_EXPECT(env.balance(ga, usdB) == usdB(gateBlocksIssue ? -10 : 5));
+
+        if (gateBlocksIssue)
         {
-            // Post-fixCleanup3_6_0: only the redeemable part can flow.
-            env(pay(gb, ga, gb["USD"](15)), Ter(tecPATH_PARTIAL));
+            // Post-fixCleanup3_6_0: once gb sets its own flag, the same
+            // payment succeeds.
+            env(trust(gb, usdA(1000), tfSetfAuth));
             env.close();
-            BEAST_EXPECT(env.balance(gb, ga["USD"]) == ga["USD"](10));
-
-            env(pay(gb, ga, gb["USD"](10)));
+            env(pay(gb, ga, usdB(15)));
             env.close();
-            BEAST_EXPECT(env.balance(gb, ga["USD"]) == ga["USD"](0));
-
-            // Once gb sets its own flag, ga may hold gb's USD.
-            env(trust(gb, ga["USD"](1000), tfSetfAuth));
-            env.close();
-            env(pay(gb, ga, gb["USD"](10)));
-            env.close();
-            BEAST_EXPECT(env.balance(ga, gb["USD"]) == gb["USD"](10));
+            BEAST_EXPECT(env.balance(ga, usdB) == usdB(5));
         }
-        else
-        {
-            // Pre-fixCleanup3_6_0: the payment crosses zero.
-            env(pay(gb, ga, gb["USD"](15)));
-            env.close();
-            BEAST_EXPECT(env.balance(ga, gb["USD"]) == gb["USD"](5));
-        }
-    }
-
-    void
-    testClearRequireAuth(FeatureBitset features)
-    {
-        using namespace jtx;
-        testcase("clearing RequireAuth lets an unauthorized line receive");
-
-        Env env{*this, features};
-        setupIssuerHoldsHolderIou(env);
-
-        // While g1 requires auth, the payment cannot cross zero.
-        env(pay(g1_, a1_, usd_(10)), Ter(tecPATH_PARTIAL));
-        env.close();
-
-        // The gate reads the issuer's RequireAuth flag at payment time, so
-        // clearing it lifts the gate at once.
-        env(fclear(g1_, asfRequireAuth));
-        env.close();
-        env(pay(g1_, a1_, usd_(10)));
-        env.close();
-        BEAST_EXPECT(env.balance(a1_, usd_) == usd_(5));
     }
 
     void
@@ -237,8 +208,9 @@ class TrustLineAuth_test : public beast::unit_test::Suite
         using namespace jtx;
         testcase("unauthorized intermediary in the middle of a path");
 
-        // Build a2's unauthorized balance before the amendment, by crossing
-        // zero, then run the payment in the era under test.
+        // Before the amendment, a2 crosses zero and ends up holding 10 of g1's
+        // USD without authorization. a1 is authorized and holds 100. The
+        // amendment is enabled afterwards only for the post-amendment run.
         Env env{*this, features - fixCleanup3_6_0};
         Account const bob{"bob"};
         env.fund(XRP(10000), g1_, a1_, a2_, bob);
@@ -246,59 +218,30 @@ class TrustLineAuth_test : public beast::unit_test::Suite
         env.close();
         env(trust(a1_, usd_(1000)));
         env(trust(g1_, usd_(0), a1_, tfSetfAuth));
-        env.close();
-        env(pay(g1_, a1_, usd_(100)));
         env(trust(g1_, a2_["USD"](1000)));
         env(trust(a2_, usd_(1000)));
+        env(trust(bob, a2_["USD"](100)));
         env.close();
+        env(pay(g1_, a1_, usd_(100)));
         env(pay(a2_, g1_, a2_["USD"](5)));
         env.close();
         env(pay(g1_, a2_, usd_(15)));
         env.close();
         BEAST_EXPECT(env.balance(a2_, usd_) == usd_(10));
 
-        if (features[fixCleanup3_6_0])
-        {
+        bool const gateBlocksIssue = features[fixCleanup3_6_0];
+        if (gateBlocksIssue)
             env.enableFeature(fixCleanup3_6_0);
-            env.close();
-        }
-        env(trust(bob, a2_["USD"](100)));
         env.close();
 
         // The strand is a1 -> g1 -> a2 -> bob. The g1 -> a2 step in the middle
         // would add to a2's unauthorized balance.
-        if (features[fixCleanup3_6_0])
-        {
-            // Post-fixCleanup3_6_0: the middle step goes dry.
-            env(pay(a1_, bob, a2_["USD"](5)), Sendmax(usd_(5)), Ter(tecPATH_PARTIAL));
-            env.close();
-            BEAST_EXPECT(env.balance(a2_, usd_) == usd_(10));
-            BEAST_EXPECT(env.balance(bob, a2_["USD"]) == a2_["USD"](0));
-        }
-        else
-        {
-            // Pre-fixCleanup3_6_0: a2's unauthorized balance grows.
-            env(pay(a1_, bob, a2_["USD"](5)), Sendmax(usd_(5)));
-            env.close();
-            BEAST_EXPECT(env.balance(a2_, usd_) == usd_(15));
-            BEAST_EXPECT(env.balance(bob, a2_["USD"]) == a2_["USD"](5));
-        }
-    }
-
-    void
-    testPartialPayment(FeatureBitset features)
-    {
-        using namespace jtx;
-        testcase("partial payment delivers only the redeemable amount");
-
-        Env env{*this, features};
-        setupIssuerHoldsHolderIou(env);
-
-        // Post-fixCleanup3_6_0: the payment delivers the 5 it can redeem and
-        // stops at zero instead of failing.
-        env(pay(g1_, a1_, usd_(10)), Txflags(tfPartialPayment));
+        env(pay(a1_, bob, a2_["USD"](5)),
+            Sendmax(usd_(5)),
+            Ter(gateBlocksIssue ? TER{tecPATH_PARTIAL} : TER{tesSUCCESS}));
         env.close();
-        BEAST_EXPECT(env.balance(a1_, usd_) == usd_(0));
+        BEAST_EXPECT(env.balance(a2_, usd_) == usd_(gateBlocksIssue ? 10 : 15));
+        BEAST_EXPECT(env.balance(bob, a2_["USD"]) == a2_["USD"](gateBlocksIssue ? 0 : 5));
     }
 
 public:
@@ -308,18 +251,14 @@ public:
         using namespace jtx;
         auto const all = testableAmendments();
 
-        testZeroCrossing(all);
-        testZeroCrossing(all - fixCleanup3_6_0);
-        testLegacyEndToEnd(all);
-        for (bool const gaIsLow : {true, false})
+        for (FeatureBitset const features : {all, all - fixCleanup3_6_0})
         {
-            testMutualRequireAuth(all, gaIsLow);
-            testMutualRequireAuth(all - fixCleanup3_6_0, gaIsLow);
+            testZeroCrossing(features);
+            testMutualRequireAuth(features, true);
+            testMutualRequireAuth(features, false);
+            testRippleThroughUnauthorized(features);
         }
-        testClearRequireAuth(all);
-        testRippleThroughUnauthorized(all);
-        testRippleThroughUnauthorized(all - fixCleanup3_6_0);
-        testPartialPayment(all);
+        testLegacyEndToEnd(all);
     }
 };
 

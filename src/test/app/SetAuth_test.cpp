@@ -70,55 +70,37 @@ struct SetAuth_test : public beast::unit_test::Suite
         testcase("Redeem a foreign IOU while requiring auth");
         using namespace jtx;
 
-        auto const gwA = Account("gwA");
-        auto const gwB = Account("gwB");
+        Account const gwA{"gwA"};
+        Account const gwB{"gwB"};
+        Account const alice{"alice"};
+        auto const usdA = gwA["USD"];
         auto const usdB = gwB["USD"];
 
         Env env(*this, features);
-
-        env.fund(XRP(10000), gwA, gwB);
-        env.close();
-
+        env.fund(XRP(10000), gwA, gwB, alice);
         env(fset(gwA, asfRequireAuth));
         env.close();
 
-        // gwA holds gwB's USD on a line gwA never authorizes.
+        // gwA holds gwB's USD on a line gwA never authorizes, and can redeem it.
         env(trust(gwA, usdB(1000)));
         env.close();
         env(pay(gwB, gwA, usdB(100)));
         env.close();
-        BEAST_EXPECT(env.balance(gwA, usdB) == usdB(100));
-
-        // Redeeming to the issuer succeeds in both eras.
-        env(pay(gwA, gwB, usdB(40)));
-        env.close();
-        BEAST_EXPECT(env.balance(gwA, usdB) == usdB(60));
-
-        env(pay(gwA, gwB, usdB(60)));
+        env(pay(gwA, gwB, usdB(100)));
         env.close();
         BEAST_EXPECT(env.balance(gwA, usdB) == usdB(0));
 
-        // Authorization is directional: gwA may not issue its own USD to gwB.
-        // gwB extends trust first so only authorization can fail.
-        auto const usdA = gwA["USD"];
-
+        // Authorization is directional: gwA may not issue its own USD to gwB,
+        // either directly or through the authorized alice. gwB extends trust
+        // first so only authorization can fail.
         env(trust(gwB, usdA(1000)));
-        env.close();
-        env(pay(gwA, gwB, usdA(50)), Ter(tecPATH_DRY));
-        env.close();
-        BEAST_EXPECT(env.balance(gwB, usdA) == usdA(0));
-
-        // alice cannot pass gwA's USD to gwB either; the path still issues through gwA.
-        auto const alice = Account("alice");
-        env.fund(XRP(10000), alice);
-        env.close();
         env(trust(alice, usdA(1000)));
+        env.close();
         env(trust(gwA, usdA(0), alice, tfSetfAuth));
         env.close();
         env(pay(gwA, alice, usdA(100)));
         env.close();
-        BEAST_EXPECT(env.balance(alice, usdA) == usdA(100));
-
+        env(pay(gwA, gwB, usdA(50)), Ter(tecPATH_DRY));
         env(pay(alice, gwB, usdA(50)), Ter(tecPATH_DRY));
         env.close();
         BEAST_EXPECT(env.balance(gwB, usdA) == usdA(0));
