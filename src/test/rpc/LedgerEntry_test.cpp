@@ -2,6 +2,7 @@
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/Oracle.h>
+#include <test/jtx/RpcReply.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/credentials.h>
@@ -148,6 +149,15 @@ getTypeName(FieldType typeID)
 
 class LedgerEntry_test : public beast::unit_test::Suite
 {
+    /**
+     * Checks that a reply is an error with a token, a code and a message.
+     *
+     * @param jv The result object of the reply.
+     * @param err The `error` token expected.
+     * @param code The `error_code` expected.
+     * @param msg The `error_message` expected, or empty for no message.
+     * @param location The caller, which a failed check reports.
+     */
     void
     checkErrorValue(
         json::Value const& jv,
@@ -156,38 +166,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
         std::string const& msg,
         std::source_location const location = std::source_location::current())
     {
-        if (BEAST_EXPECT(jv.isMember(jss::status)))
-            BEAST_EXPECTS(jv[jss::status] == "error", std::to_string(location.line()));
-        if (BEAST_EXPECT(jv.isMember(jss::error)))
-        {
-            BEAST_EXPECTS(
-                jv[jss::error] == err,
-                "Expected error " + err + ", received " + jv[jss::error].asString() + ", at line " +
-                    std::to_string(location.line()) + ", " + jv.toStyledString());
-        }
-        if (BEAST_EXPECT(jv.isMember(jss::error_code)))
-        {
-            BEAST_EXPECTS(
-                jv[jss::error_code] == code,
-                "Expected error code " + std::to_string(code) + ", received " +
-                    jv[jss::error_code].asString() + ", at line " +
-                    std::to_string(location.line()) + ", " + jv.toStyledString());
-        }
-        if (msg.empty())
-        {
-            BEAST_EXPECTS(
-                jv[jss::error_message] == json::ValueType::Null || jv[jss::error_message] == "",
-                "Expected no error message, received \"" + jv[jss::error_message].asString() +
-                    "\", at line " + std::to_string(location.line()) + ", " + jv.toStyledString());
-        }
-        else if (BEAST_EXPECT(jv.isMember(jss::error_message)))
-        {
-            BEAST_EXPECTS(
-                jv[jss::error_message] == msg,
-                "Expected error message \"" + msg + "\", received \"" +
-                    jv[jss::error_message].asString() + "\", at line " +
-                    std::to_string(location.line()) + ", " + jv.toStyledString());
-        }
+        test::checkErrorValue(*this, jv, err, code, msg, location);
     }
 
     static std::vector<json::Value>
