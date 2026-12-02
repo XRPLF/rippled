@@ -49,9 +49,35 @@ Header includes must be [levelized](../../.github/scripts/levelization).
   checking the range when it doesn't.
 - Fix the code rather than silence clang-tidy. When a `NOLINT` is unavoidable,
   name the check and say why it's needed.
-- Don't use CRTP to call into the derived class; use an explicit object
-  parameter (deducing `this`) instead. CRTP for per-type state, as in
-  `CountedObject<T>`, is fine.
+- Don't use CRTP to call into the derived class; use a C++23
+  [explicit object parameter](https://en.cppreference.com/cpp/language/member_functions#Explicit_object_member_functions)
+  (deducing `this`) instead. The object is passed as a named first parameter,
+  and its type is deduced from the call, so the base class doesn't need to be a
+  template or to cast `this`:
+
+  ```cpp
+  struct Shape
+  {
+      void
+      print(this auto const& self)
+      {
+          std::cout << self.name();  // Calls Circle::name().
+      }
+  };
+
+  struct Circle : Shape
+  {
+      std::string_view
+      name() const
+      {
+          return "circle";
+      }
+  };
+
+  Circle{}.print();
+  ```
+
+  CRTP for per-type state, as in `CountedObject<T>`, is fine.
 
 ## Function parameters
 
