@@ -10,6 +10,7 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STObject.h>
@@ -598,9 +599,13 @@ describeManifestSigningData(Blob const& bytes, std::ostream& err)
     if (prefix != static_cast<std::uint32_t>(HashPrefix::Manifest))
         return;
 
-    // PublicKey aborts on a slice of no key type, so the type is checked first
+    // A uov key form is named by the validator reference libxrpl makes of it, as
+    // keyText prints it. PublicKey aborts on a slice of no key type, so the type is
+    // checked first
     auto const keyOf = [](STObject const& st, SField const& field) {
         auto const vl = st.getFieldVL(field);
+        if (pq::isInlineKey(makeSlice(vl)))
+            return keyText(PublicKey(makeSlice(pq::makeValidatorReference(makeSlice(vl)))));
         if (!publicKeyType(makeSlice(vl)))
             throw std::runtime_error("not a public key");
         return toBase58(TokenType::NodePublic, PublicKey(makeSlice(vl)));
