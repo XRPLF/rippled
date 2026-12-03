@@ -115,6 +115,9 @@ find_package(SQLite3 REQUIRED)
 find_package(xxHash REQUIRED)
 find_package(xrpl-rpc-spec REQUIRED)
 
+# After find_package(OpenSSL): pqov takes SHAKE256 and randombytes() from it.
+include(deps/pqov)
+
 target_link_libraries(
     xrpl_libs
     INTERFACE
