@@ -638,6 +638,104 @@ class InvariantsPermissioned_test : public InvariantsBase
         }
     }
 
+    // A domain OfferCreate removes a hybrid offer on pd1 from the domain book.
+    // Pre-fixCleanup3_6_0: the regular offer left behind fails the invariant.
+    // Post-fixCleanup3_6_0: it passes when the offer moved to its open book
+    // with unchanged amounts, and it counts toward pd1.
+    void
+    testPermissionedDEXHybridRemovedFromDomainBook(FeatureBitset features)
+    {
+        using namespace test::jtx;
+
+        bool const fixEnabled = features[fixCleanup3_6_0];
+
+        testcase << "PermissionedDEX hybrid offer removed from domain book" +
+                std::string(fixEnabled ? " fix" : "");
+
+        Env env(*this, features);
+
+        Account const a1{"A1"};
+        Account const a2{"A2"};
+        env.fund(XRP(1000), a1, a2);
+        env.close();
+
+        [[maybe_unused]] auto [seq1, pd1] = createPermissionedDomainEnv(env, a1, a2);
+        [[maybe_unused]] auto [seq2, pd2] = createPermissionedDomainEnv(env, a1, a2);
+        env.close();
+
+        UInt256 const domainDir{1};
+        UInt256 const openDir{2};
+
+        auto const before =
+            std::make_shared<SLE>(keylet::offer(a2.id(), SeqProxy::rawSequence(10)));
+        before->setAccountID(sfAccount, a2);
+        before->setFieldAmount(sfTakerPays, a1["USD"](10));
+        before->setFieldAmount(sfTakerGets, XRP(1));
+        before->setFieldH256(sfBookDirectory, domainDir);
+        before->setFieldU64(sfBookNode, 0);
+        before->setFieldH256(sfDomainID, pd1);
+        before->setFlag(lsfHybrid);
+        STObject openBook = STObject::makeInnerObject(sfBook);
+        openBook.setFieldH256(sfBookDirectory, openDir);
+        openBook.setFieldU64(sfBookNode, 0);
+        STArray openBooks(sfAdditionalBooks, 1);
+        openBooks.pushBack(std::move(openBook));
+        before->setFieldArray(sfAdditionalBooks, openBooks);
+
+        // The regular offer a correct removal leaves in the open book.
+        auto const regularOffer = [&before, &openDir] {
+            auto after = std::make_shared<SLE>(*before);
+            after->setFieldH256(sfBookDirectory, openDir);
+            after->makeFieldAbsent(sfAdditionalBooks);
+            after->makeFieldAbsent(sfDomainID);
+            after->clearFlag(lsfHybrid);
+            return after;
+        };
+
+        auto const check = [&](std::shared_ptr<SLE const> const& after,
+                               UInt256 const& txDomain,
+                               std::string const& failure) {
+            CurrentTransactionRulesGuard const rulesGuard(env.current()->rules());
+
+            ValidPermissionedDEX invariant;
+            invariant.visitEntry(false, before, after);
+
+            STTx const tx{ttOFFER_CREATE, [&txDomain, &a1](STObject& tx) {
+                              tx.setFieldH256(sfDomainID, txDomain);
+                              tx.setFieldAmount(sfTakerPays, a1["USD"](10));
+                              tx.setFieldAmount(sfTakerGets, XRP(1));
+                          }};
+
+            test::StreamSink sink{beast::Severity::Warning};
+            beast::Journal const jlog{sink};
+            bool const passed =
+                invariant.finalize(tx, tesSUCCESS, XRPAmount{}, *env.current(), jlog);
+            BEAST_EXPECT(passed == failure.empty());
+            if (failure.empty())
+            {
+                BEAST_EXPECT(sink.messages().str().empty());
+            }
+            else
+            {
+                BEAST_EXPECT(sink.messages().str().contains(failure));
+            }
+        };
+
+        std::string const regularOffers = "domain transaction affected regular offers";
+        std::string const wrongDomains = "transaction consumed wrong domains";
+
+        check(regularOffer(), pd1, fixEnabled ? "" : regularOffers);
+        check(regularOffer(), pd2, fixEnabled ? wrongDomains : regularOffers);
+
+        auto const otherDirectory = regularOffer();
+        otherDirectory->setFieldH256(sfBookDirectory, UInt256{3});
+        check(otherDirectory, pd1, regularOffers);
+
+        auto const otherAmount = regularOffer();
+        otherAmount->setFieldAmount(sfTakerPays, a1["USD"](5));
+        check(otherAmount, pd1, regularOffers);
+    }
+
     void
     testPermissionedDEXDeletedOfferFallback()
     {
@@ -951,6 +1049,8 @@ class InvariantsPermissioned_test : public InvariantsBase
         testPermissionedDEX(all_);
         testPermissionedDEX(all_ - fixCleanup3_1_3);
         testPermissionedDEXDeletedOfferFallback();
+        testPermissionedDEXHybridRemovedFromDomainBook(all_);
+        testPermissionedDEXHybridRemovedFromDomainBook(all_ - fixCleanup3_6_0);
         testBookDirectoryExchangeRate();
     }
 };

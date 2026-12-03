@@ -10,6 +10,7 @@
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STArray.h>  // IWYU pragma: keep
 #include <xrpl/protocol/STLedgerEntry.h>
+#include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/TER.h>
 
 namespace xrpl {
@@ -58,6 +59,36 @@ offerDelete(ApplyView& view, SLE::Ref sle, beast::Journal j)
     decreaseOwnerCountForObject(view, owner, sle, 1, j);
 
     view.erase(sle);
+
+    return tesSUCCESS;
+}
+
+TER
+offerRemoveFromDomainBook(ApplyView& view, SLE::Ref sle)
+{
+    if (!sle || !sle->isFlag(lsfHybrid) || !sle->isFieldPresent(sfDomainID) ||
+        !sle->isFieldPresent(sfAdditionalBooks) ||
+        sle->getFieldArray(sfAdditionalBooks).size() != 1)
+    {
+        return tefINTERNAL;  // LCOV_EXCL_LINE
+    }
+
+    if (!view.dirRemove(
+            keylet::page(sle->getFieldH256(sfBookDirectory)),
+            sle->getFieldU64(sfBookNode),
+            sle->key(),
+            false))
+    {
+        return tefBAD_LEDGER;  // LCOV_EXCL_LINE
+    }
+
+    STObject const openBook = sle->getFieldArray(sfAdditionalBooks)[0];
+    sle->setFieldH256(sfBookDirectory, openBook.getFieldH256(sfBookDirectory));
+    sle->setFieldU64(sfBookNode, openBook.getFieldU64(sfBookNode));
+    sle->makeFieldAbsent(sfAdditionalBooks);
+    sle->makeFieldAbsent(sfDomainID);
+    sle->clearFlag(lsfHybrid);
+    view.update(sle);
 
     return tesSUCCESS;
 }

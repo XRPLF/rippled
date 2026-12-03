@@ -24,4 +24,23 @@ namespace xrpl {
 TER
 offerDelete(ApplyView& view, SLE::Ref sle, beast::Journal j);
 
+/**
+ * Remove a hybrid offer from its domain book and keep it in the open book as
+ * a regular offer.
+ *
+ * The offer loses sfDomainID, sfAdditionalBooks and lsfHybrid, and its
+ * sfBookDirectory and sfBookNode point at the open book entry. The owner
+ * directory and the owner count are unchanged.
+ *
+ * Requirements:
+ *     The offer must be a hybrid offer with one entry in sfAdditionalBooks.
+ *
+ * @param view The ApplyView to modify.
+ * @param sle The hybrid offer.
+ *
+ * @return tesSUCCESS on success, otherwise an error code.
+ */
+[[nodiscard]] TER
+offerRemoveFromDomainBook(ApplyView& view, SLE::Ref sle);
+
 }  // namespace xrpl

@@ -18,8 +18,29 @@
 
 namespace xrpl {
 
+namespace {
+
+// A hybrid offer removed from its domain book: it is a regular offer in the
+// open book it was linked to, with the same amounts.
+bool
+isRemovedFromDomainBook(SLE::ConstRef before, STLedgerEntry const& after)
+{
+    if (!before || before->getType() != ltOFFER || !before->isFlag(lsfHybrid) ||
+        !before->isFieldPresent(sfDomainID) || !before->isFieldPresent(sfAdditionalBooks))
+        return false;
+
+    auto const& openBooks = before->getFieldArray(sfAdditionalBooks);
+    return openBooks.size() == 1 && !after.isFlag(lsfHybrid) && !after.isFieldPresent(sfDomainID) &&
+        !after.isFieldPresent(sfAdditionalBooks) &&
+        after.getFieldH256(sfBookDirectory) == openBooks[0].getFieldH256(sfBookDirectory) &&
+        after.getFieldAmount(sfTakerPays) == before->getFieldAmount(sfTakerPays) &&
+        after.getFieldAmount(sfTakerGets) == before->getFieldAmount(sfTakerGets);
+}
+
+}  // namespace
+
 void
-ValidPermissionedDEX::visitEntry(bool isDelete, SLE::ConstRef, SLE::ConstRef after)
+ValidPermissionedDEX::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
 {
     // Post-fixCleanup3_4_0: skip when after is null (defensive).
     // Pre-amendment: original after-only path via the `if (after && ...)` checks below.
@@ -40,9 +61,21 @@ ValidPermissionedDEX::visitEntry(bool isDelete, SLE::ConstRef, SLE::ConstRef aft
 
     if (after && after->getType() == ltOFFER)
     {
+        // A domain book walk can remove a hybrid offer from the domain book
+        // when its owner left the domain.
+        // Pre-fixCleanup3_6_0: the walk deletes the offer instead.
+        // Post-fixCleanup3_6_0: the remaining regular offer counts toward its
+        // former domain.
+        bool const removedFromDomainBook = isFeatureEnabled(fixCleanup3_6_0) && !isDelete &&
+            isRemovedFromDomainBook(before, *after);
+
         if (after->isFieldPresent(sfDomainID))
         {
             trackDomain(after->getFieldH256(sfDomainID));
+        }
+        else if (removedFromDomainBook)
+        {
+            trackDomain(before->getFieldH256(sfDomainID));
         }
         else
         {

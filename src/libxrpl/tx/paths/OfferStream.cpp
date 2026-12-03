@@ -21,6 +21,7 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/IOUAmount.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/MPTAmount.h>
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Quality.h>
@@ -289,6 +290,22 @@ TOfferStreamBase<TIn, TOut>::step()
             !permissioned_dex::offerInDomain(
                 view_, entry->key(), entry->getFieldH256(sfDomainID), j_))
         {
+            // A hybrid offer stays in the open book after its owner leaves
+            // the domain.
+            // Pre-fixCleanup3_6_0: a domain book walk removes the offer from
+            // both books.
+            // Post-fixCleanup3_6_0: a domain book walk removes it from the
+            // domain book only.
+            bool const removeHybridFromDomainBookOnly = view_.rules().enabled(fixCleanup3_6_0) &&
+                book_.domain.has_value() && entry->isFlag(lsfHybrid);
+            if (removeHybridFromDomainBookOnly && isTesSuccess(tip_.removeFromDomainBook()))
+            {
+                JLOG(j_.trace()) << "Moving offer no longer in domain to the open book "
+                                 << entry->key();
+                offer_ = TOffer<TIn, TOut>{};
+                continue;
+            }
+
             JLOG(j_.trace()) << "Removing offer no longer in domain " << entry->key();
             permRmOffer(entry->key());
             offer_ = TOffer<TIn, TOut>{};
