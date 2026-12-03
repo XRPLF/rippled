@@ -268,17 +268,18 @@ TEST_F(ListSigningTest, unsigned_list_edges)
     ASSERT_EQ(l.validators.size(), 1u);
     EXPECT_EQ(l.validators[0], key);
 
-    // A manifest of exactly the most base64 characters is read, one more is not
+    // A manifest of exactly the most base64 characters a list's bound allows is read,
+    // one more is not
+    auto const maxBase64 = base64::encodedSize(kMaxListedValidatorManifestBytes);
     auto const entryWith = [&](std::string const& manifest) {
         return head + R"(, "validators": [{"validation_public_key": ")" + strHex(key) +
             R"(", "manifest": ")" + manifest + "\"}]}";
     };
     auto const& real = validators_[0].manifest;
-    ASSERT_LT(real.size(), kMaxManifestBase64);
+    ASSERT_LT(real.size(), maxBase64);
+    EXPECT_EQ(errorOfParse(entryWith(real + std::string(maxBase64 - real.size(), '='))), "");
     EXPECT_EQ(
-        errorOfParse(entryWith(real + std::string(kMaxManifestBase64 - real.size(), '='))), "");
-    EXPECT_EQ(
-        errorOfParse(entryWith(real + std::string(kMaxManifestBase64 + 1 - real.size(), '='))),
+        errorOfParse(entryWith(real + std::string(maxBase64 + 1 - real.size(), '='))),
         "\"manifest\" does not verify for " + strHex(key));
 }
 
