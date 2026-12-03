@@ -1,6 +1,7 @@
 
 #include <test/jtx/Env.h>
 #include <test/jtx/envconfig.h>
+#include <test/unit_test/FileDirGuard.h>
 
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/overlay/Compression.h>
@@ -41,6 +42,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <limits>
 #include <map>
@@ -4013,6 +4016,72 @@ private:
     }
 
     void
+    testCacheFileName()
+    {
+        testcase("Publisher cache file names");
+        using namespace std::chrono_literals;
+
+        jtx::Env env(*this);
+        detail::DirGuard const dir(*this, "test_cache_name");
+        std::vector<std::string> const noKeys;
+
+        auto const makeValidatorList = [&](ManifestCache& manifests) {
+            return std::make_unique<ValidatorList>(
+                manifests,
+                manifests,
+                env.app().getTimeKeeper(),
+                dir.subdir().string(),
+                env.journal);
+        };
+        // the sites a fresh ValidatorList finds in the cache directory for `publisher`
+        auto const cachedSites = [&](PublicKey const& publisher) {
+            ManifestCache manifests;
+            auto const trustedKeys = makeValidatorList(manifests);
+            BEAST_EXPECT(trustedKeys->load({}, noKeys, {strHex(publisher)}));
+            return trustedKeys->loadLists();
+        };
+
+        {
+            // a cache file written under the name a 33-byte key had before Dilithium still loads
+            auto const publisher = randomKeyPair(KeyType::Ed25519).first;
+            auto const name = std::string("cache.") + strHex(publisher);
+            std::ofstream(dir.subdir() / name) << "{}";
+            auto const sites = cachedSites(publisher);
+            BEAST_EXPECTS(sites.size() == 1 && sites[0].ends_with(name), name);
+            std::filesystem::remove(dir.subdir() / name);
+        }
+        {
+            // a Dilithium key is too long for a file name, so its cache file is named by its hash
+            auto const publisherSecret = randomSecretKey(KeyType::Dilithium);
+            auto const publisher = derivePublicKey(KeyType::Dilithium, publisherSecret);
+            auto const signingKeys = randomKeyPair(KeyType::Dilithium);
+            auto const manifest = base64Encode(makeManifestString(
+                publisher, publisherSecret, signingKeys.first, signingKeys.second, 1));
+
+            ManifestCache manifests;
+            auto const trustedKeys = makeValidatorList(manifests);
+            BEAST_EXPECT(trustedKeys->load({}, noKeys, {strHex(publisher)}));
+            auto const expiration = (env.timeKeeper().now() + 3600s).time_since_epoch().count();
+            auto const blob = makeList({randomValidator()}, 1, expiration);
+            auto const result = trustedKeys->applyLists(
+                env.current()->rules(),
+                manifest,
+                1,
+                {{.blob = blob, .signature = signList(blob, signingKeys), .manifest = {}}},
+                "cache.test");
+            BEAST_EXPECT(result.bestDisposition() == ListDisposition::Accepted);
+
+            Sha256Hasher h;
+            h(publisher.data(), publisher.size());
+            auto const name = std::string("cache.") + strHex(Sha256Hasher::result_type(h));
+            BEAST_EXPECT(std::filesystem::exists(dir.subdir() / name));
+            auto const sites = cachedSites(publisher);
+            BEAST_EXPECTS(sites.size() == 1 && sites[0].ends_with(name), name);
+            std::filesystem::remove(dir.subdir() / name);
+        }
+    }
+
+    void
     testMalformedLists()
     {
         testcase("Lists with malformed signatures, JSON and entries");
@@ -4082,6 +4151,7 @@ public:
             testQuorumDisabled();
         }
         testQuantumGate();
+        testCacheFileName();
         testMalformedLists();
     }
 };  // namespace test

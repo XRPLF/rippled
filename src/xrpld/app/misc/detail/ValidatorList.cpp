@@ -301,9 +301,14 @@ ValidatorList::load(
 std::filesystem::path
 ValidatorList::getCacheFileName(ValidatorList::ScopedLock const&, PublicKey const& pubKey) const
 {
-    // Hash the public key to avoid filename length issues with large keys
-    // (a 1312-byte Dilithium key is 2624 hex characters, past filesystem
-    // limits); every key type is hashed so the cache layout is uniform
+    // A 33-byte key (secp256k1, ed25519) keeps the hex name it had before Dilithium, so an
+    // existing cache still loads after an upgrade and after a downgrade.
+    constexpr std::size_t kLegacyKeySize = 33;
+    if (pubKey.size() <= kLegacyKeySize)
+        return dataPath_ / (kFilePrefix + strHex(pubKey));
+
+    // A longer key is hashed: a 1312-byte Dilithium key is 2624 hex characters, past
+    // filesystem name limits.
     Sha256Hasher h;
     h(pubKey.data(), pubKey.size());
     auto const hash = Sha256Hasher::result_type(h);
