@@ -237,9 +237,9 @@ private:
 
         BEAST_EXPECT(trustedKeys.load({}, emptyCfgKeys, cfgPublishers));
 
-        // Normally, tests will only need a fraction of the timeout, but
-        // sometimes DNS resolution takes an inordinate amount of time, so the
-        // test will just wait.
+        // Normally, tests will only need a fraction of the default timeout,
+        // but sometimes DNS resolution takes an inordinate amount of time, so
+        // the test will just wait.
         // A Dilithium list takes about 13 times as long to fetch; its pass waits 13 times as long.
         auto const timeout =
             validatorKeyType_ == KeyType::Dilithium ? 13 * requestTimeout : requestTimeout;
@@ -618,8 +618,9 @@ public:
                             .failApply = true,
                         },
                     });
-                // timeout: the server answers 1s after the request times out. The request
-                // timer does not depend on the key type, so only the first pass runs it.
+                // timeout: the server answers 1s after the request times out; the Dilithium
+                // pass scales the timeout 13 times, which outlasts the 2 second sleep, so only
+                // the default pass runs it
                 if (!validatorKeyType_)
                 {
                     testFetchList(
