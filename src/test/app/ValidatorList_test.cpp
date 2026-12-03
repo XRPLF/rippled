@@ -4224,6 +4224,64 @@ public:
     }
 
     void
+    testUovRetrustedKeyRetained()
+    {
+        testcase("A validator trusted again keeps its uov key expanded");
+
+        // A uov master listed in [validators] by its reference, with a uov signing key. It
+        // leaves trust while QuantumUOV is off and comes back when it is on, with no new list.
+        jtx::Env env(*this);
+        auto const master = jtx::randomUOVValidatorKey();
+        auto const signing = jtx::randomUOVValidatorKey();
+        ManifestCache validatorManifests;
+        ManifestCache publisherManifests;
+        ValidatorList trustedKeys(
+            validatorManifests,
+            publisherManifests,
+            env.app().getTimeKeeper(),
+            env.app().config().legacy(Sections::kDatabasePath),
+            env.journal);
+        BEAST_EXPECT(trustedKeys.load({}, {strHex(master.reference)}, {}));
+        auto m = deserializeManifest(jtx::uovMasterManifest(master, signing, 1));
+        BEAST_EXPECT(m);
+        if (!m)
+            return;
+        BEAST_EXPECT(
+            validatorManifests.applyManifest(std::move(*m), ManifestRateLimitCapPolicy::Uncapped) ==
+            ManifestDisposition::Accepted);
+
+        auto const updateTrusted = [&](bool uov) {
+            return trustedKeys.updateTrusted(
+                {},
+                env.timeKeeper().now(),
+                env.app().getOPs(),
+                env.app().getOverlay(),
+                env.app().getHashRouter(),
+                uov);
+        };
+        auto const form = makeSlice(signing.keyForm);
+
+        updateTrusted(true);
+        BEAST_EXPECT(trustedKeys.trusted(master.reference));
+        BEAST_EXPECT(pq::isExpansionCached(form));
+
+        updateTrusted(false);
+        BEAST_EXPECT(!trustedKeys.trusted(master.reference));
+        BEAST_EXPECT(!pq::isExpansionCached(form));
+
+        updateTrusted(true);
+        BEAST_EXPECT(trustedKeys.trusted(master.reference));
+        BEAST_EXPECT(pq::isExpansionCached(form));
+
+        // A check by the key expands nothing.
+        UInt256 const digest{9};
+        auto const sig = jtx::uovSign(signing, Slice(digest.data(), digest.size()));
+        auto const before = pq::expansionCount();
+        BEAST_EXPECT(pq::verify(form, Slice(digest.data(), digest.size()), makeSlice(sig)));
+        BEAST_EXPECT(pq::expansionCount() == before);
+    }
+
+    void
     testUovListingGate()
     {
         testcase("A uov validator listed by config is trusted only with QuantumUOV");
@@ -4717,6 +4775,7 @@ public:
         testUovValidatorManifestInList();
         testUovValidatorMaster();
         testUovListingGate();
+        testUovRetrustedKeyRetained();
         testUovDelistedKeyReleased();
         testUovPublisherKeyForms();
         testUovPublisher();
