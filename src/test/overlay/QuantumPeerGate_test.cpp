@@ -116,13 +116,18 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
         auto const secp = randomKeyPair(KeyType::Secp256k1).first;
         auto const dil = randomKeyPair(KeyType::Dilithium).first;
         auto const ed = randomKeyPair(KeyType::Ed25519).first;
-        std::string const s64(64, 'x'), s72(72, 'x'), s73(73, 'x'), s2420(2420, 'x');
+        std::string const s64(64, 'x'), s72(72, 'x'), s73(73, 'x'), s2419(2419, 'x'),
+            s2420(2420, 'x');
 
         BEAST_EXPECT(xrpl::detail::proposalKeyAndSignatureValid(secp.slice(), makeSlice(s64), off));
         BEAST_EXPECT(xrpl::detail::proposalKeyAndSignatureValid(secp.slice(), makeSlice(s72), off));
         BEAST_EXPECT(
             !xrpl::detail::proposalKeyAndSignatureValid(secp.slice(), makeSlice(s73), off));
         BEAST_EXPECT(xrpl::detail::proposalKeyAndSignatureValid(dil.slice(), makeSlice(s2420), on));
+        // An ML-DSA-44 signature is exactly 2420 bytes, so every shorter one is dropped.
+        BEAST_EXPECT(
+            !xrpl::detail::proposalKeyAndSignatureValid(dil.slice(), makeSlice(s2419), on));
+        BEAST_EXPECT(!xrpl::detail::proposalKeyAndSignatureValid(dil.slice(), makeSlice(s64), on));
         BEAST_EXPECT(
             !xrpl::detail::proposalKeyAndSignatureValid(dil.slice(), makeSlice(s2420), off));
         BEAST_EXPECT(!xrpl::detail::proposalKeyAndSignatureValid(ed.slice(), makeSlice(s64), on));
