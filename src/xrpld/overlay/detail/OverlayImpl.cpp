@@ -513,7 +513,6 @@ OverlayImpl::remove(std::shared_ptr<peer_finder::Slot> const& slot)
 // Well-known high-capacity servers to bootstrap from when [ips] and [ips_fixed] are empty.
 static constexpr auto kDefaultBootstrapIps = std::to_array<std::string_view>({
     "r.ripple.com 51235",          // Ripple Labs Inc. - https://ripple.com
-    "sahyadri.isrdc.in 51235",     // ISRDC - https://isrdc.in
     "hubs.xrpkuwait.com 51235",    // @Xrpkuwait - https://xrpkuwait.com
     "hub.xrpl-commons.org 51235",  // XRPL Commons - https://xrpl-commons.org
 });
@@ -1330,14 +1329,14 @@ OverlayImpl::relay(
     std::optional<std::reference_wrapper<protocol::TMTransaction>> tx,
     std::set<Peer::ID> const& toSkip)
 {
-    bool relay = tx.has_value();
-    if (relay)
+    if (tx)
     {
         auto const& txn = tx->get();
         SerialIter sit(makeSlice(txn.rawtransaction()));
         try
         {
-            relay = !isPseudoTx(STTx{sit});
+            if (isPseudoTx(STTx{sit}))
+                tx.reset();
         }
         catch (std::exception const&)
         {
@@ -1346,6 +1345,33 @@ OverlayImpl::relay(
             return;
         }
     }
+
+    relayChecked(hash, tx, toSkip);
+}
+
+void
+OverlayImpl::relay(
+    STTx const& tx,
+    protocol::TMTransaction const& m,
+    std::set<Peer::ID> const& toSkip)
+{
+    if (isPseudoTx(tx))
+    {
+        relayChecked(tx.getTransactionID(), std::nullopt, toSkip);
+    }
+    else
+    {
+        relayChecked(tx.getTransactionID(), m, toSkip);
+    }
+}
+
+void
+OverlayImpl::relayChecked(
+    UInt256 const& hash,
+    std::optional<std::reference_wrapper<protocol::TMTransaction const>> tx,
+    std::set<Peer::ID> const& toSkip)
+{
+    bool const relay = tx.has_value();
 
     Overlay::PeerSequence peers = {};
     std::size_t total = 0;

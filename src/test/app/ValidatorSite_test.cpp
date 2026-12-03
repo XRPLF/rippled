@@ -138,8 +138,21 @@ private:
         std::chrono::seconds effectiveOverlap = detail::kDefaultEffectiveOverlap;
         int expectedRefreshMin = 0;
     };
+
+    /**
+     * Serve each configured list from its own publisher server, fetch them all
+     * through one ValidatorSite and check what it reports for each site.
+     *
+     * @param good Directory the cache files are written to.
+     * @param paths One server per entry, with what to serve and what to expect.
+     * @param requestTimeout How long the ValidatorSite waits for a response
+     * before it reports that the request took too long.
+     */
     void
-    testFetchList(detail::DirGuard const& good, std::vector<FetchListConfig> const& paths)
+    testFetchList(
+        detail::DirGuard const& good,
+        std::vector<FetchListConfig> const& paths,
+        std::chrono::seconds requestTimeout = std::chrono::seconds{12})
     {
         testcase << "Fetch list"
                  << (validatorKeyType_ ? std::string(" (") + to_string(*validatorKeyType_) + ")"
@@ -223,11 +236,12 @@ private:
 
         BEAST_EXPECT(trustedKeys.load({}, emptyCfgKeys, cfgPublishers));
 
-        // Normally, tests will only need a fraction of this time,
-        // but sometimes DNS resolution takes an inordinate amount
-        // of time, so the test will just wait.
+        // Normally, tests will only need a fraction of the default timeout,
+        // but sometimes DNS resolution takes an inordinate amount of time, so
+        // the test will just wait.
         // A Dilithium list takes about 13 times as long to fetch; its pass waits 13 times as long.
-        auto const timeout = validatorKeyType_ == KeyType::Dilithium ? 13 * 12s : 12s;
+        auto const timeout =
+            validatorKeyType_ == KeyType::Dilithium ? 13 * requestTimeout : requestTimeout;
         auto sites = std::make_unique<ValidatorSite>(env.app(), journal, timeout);
 
         std::vector<std::string> uris;
@@ -603,21 +617,23 @@ public:
                             .failApply = true,
                         },
                     });
-                // timeout; the request timer does not depend on the key type, and the Dilithium
-                // pass's timeout outlasts the 13 second sleep
+                // timeout: the server answers 1s after the request times out; the Dilithium
+                // pass scales the timeout 13 times, which outlasts the 2 second sleep, so only
+                // the default pass runs it
                 if (!validatorKeyType_)
                 {
                     testFetchList(
                         good,
                         {
                             {
-                                .path = "/sleep/13",
+                                .path = "/sleep/2",
                                 .msg = "took too long",
                                 .ssl = ssl,
                                 .failFetch = true,
                                 .failApply = true,
                             },
-                        });
+                        },
+                        std::chrono::seconds{1});
                 }
                 // bad manifest format using known versions
                 // * Retrieves a v1 formatted list claiming version 2
