@@ -2370,6 +2370,7 @@ PeerImp::onValidatorListMessage(
 
         break;
         case ListDisposition::Stale:
+        case ListDisposition::Kept:
         case ListDisposition::Untrusted:
         case ListDisposition::Invalid:
         case ListDisposition::UnsupportedVersion:
@@ -2401,6 +2402,9 @@ PeerImp::onValidatorListMessage(
             // There are very few good reasons for a peer to send an
             // old list, particularly more than once.
             fee_.update(resource::kFeeInvalidData, "expired");
+            break;
+        case ListDisposition::Kept:
+            // A list a uov publisher signed, which a peer relays honestly before QuantumUOV.
             break;
         case ListDisposition::Untrusted:
             // Charging this fee here won't hurt the peer in the normal
@@ -2452,6 +2456,10 @@ PeerImp::onValidatorListMessage(
                 break;
             case ListDisposition::Stale:
                 JLOG(pJournal_.warn()) << "Ignored " << count << "stale " << messageType;
+                break;
+            case ListDisposition::Kept:
+                JLOG(pJournal_.info()) << "Kept " << count << " " << messageType
+                                       << "(s) of a uov publisher until QuantumUOV is enabled";
                 break;
             case ListDisposition::Untrusted:
                 JLOG(pJournal_.warn()) << "Ignored " << count << " untrusted " << messageType;

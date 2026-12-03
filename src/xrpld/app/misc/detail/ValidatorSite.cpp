@@ -473,6 +473,11 @@ ValidatorSite::parseJsonResponse(
             case ListDisposition::Stale:
                 JLOG(j_.warn()) << "Ignored " << count << "stale validator list(s) from " << uri;
                 break;
+            case ListDisposition::Kept:
+                JLOG(j_.info()) << "Kept " << count
+                                << " uov publisher list(s) until QuantumUOV is enabled from "
+                                << uri;
+                break;
             case ListDisposition::Untrusted:
                 JLOG(j_.warn()) << "Ignored " << count << " untrusted validator list(s) from "
                                 << uri;
