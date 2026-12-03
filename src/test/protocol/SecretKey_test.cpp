@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -457,6 +458,73 @@ public:
     }
 
     void
+    testCopyAndMoveAcrossSizes()
+    {
+        testcase("Copy, assignment and move across key sizes");
+
+        static_assert(std::is_nothrow_move_constructible_v<SecretKey>);
+        static_assert(std::is_nothrow_move_assignable_v<SecretKey>);
+        static_assert(sizeof(SecretKey) <= 48);
+
+        auto const dil = randomSecretKey(KeyType::Dilithium);
+        auto const small = randomSecretKey(KeyType::Secp256k1);
+        auto const dilHex = dil.toString();
+        auto const smallHex = small.toString();
+
+        auto const isMovedFrom = [](SecretKey const& key) {
+            return key.size() == SecretKey::kSize &&
+                std::ranges::all_of(key, [](std::uint8_t b) { return b == 0; });
+        };
+
+        // A copy of either size has its own bytes with the same value.
+        for (SecretKey const* key : {&dil, &small})
+        {
+            SecretKey const copy{*key};
+            BEAST_EXPECT(test::equal(copy, *key));
+            BEAST_EXPECT(copy.data() != key->data());
+            BEAST_EXPECT(copy.toString() == key->toString());
+        }
+
+        // A 32-byte key assigned over a Dilithium key, and back.
+        SecretKey key{dil};
+        key = small;
+        BEAST_EXPECTS(key.size() == SecretKey::kSize, std::to_string(key.size()));
+        BEAST_EXPECT(key.toString() == smallHex);
+        key = dil;
+        BEAST_EXPECTS(key.size() == SecretKey::kDilithiumSize, std::to_string(key.size()));
+        BEAST_EXPECT(key.toString() == dilHex);
+        BEAST_EXPECT(key.data() != dil.data());
+
+        // A move takes the value and leaves the source as 32 zero bytes.
+        for (SecretKey const* original : {&dil, &small})
+        {
+            SecretKey source{*original};
+            SecretKey const target{std::move(source)};
+            BEAST_EXPECT(test::equal(target, *original));
+            // NOLINTNEXTLINE(bugprone-use-after-move) the test checks the moved-from state
+            BEAST_EXPECT(isMovedFrom(source));
+        }
+
+        // A move assignment across sizes, both ways.
+        for (auto const& [from, to] :
+             {std::pair{&dil, &small}, std::pair{&small, &dil}, std::pair{&dil, &dil}})
+        {
+            SecretKey source{*from};
+            SecretKey target{*to};
+            target = std::move(source);
+            BEAST_EXPECT(test::equal(target, *from));
+            // NOLINTNEXTLINE(bugprone-use-after-move) the test checks the moved-from state
+            BEAST_EXPECT(isMovedFrom(source));
+        }
+
+        // A move assignment of a key to itself leaves it unchanged.
+        SecretKey self{dil};
+        SecretKey& alias = self;
+        self = std::move(alias);
+        BEAST_EXPECT(self.toString() == dilHex);
+    }
+
+    void
     testVerifyDigestKeyTypes()
     {
         testcase("verifyDigest by key type");
@@ -498,6 +566,7 @@ public:
 
         testArrayConstructors();
         testParseBase58Sizes();
+        testCopyAndMoveAcrossSizes();
         testVerifyDigestKeyTypes();
     }
 
