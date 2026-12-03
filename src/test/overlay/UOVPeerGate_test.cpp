@@ -548,6 +548,40 @@ class UOVPeerGate_test : public beast::unit_test::Suite
     }
 
     void
+    testUovMasterKeyCached()
+    {
+        testcase("A uov master key is expanded once for its manifests");
+        auto const listed = jtx::randomUOVValidatorKey();
+        auto const unlisted = jtx::randomUOVValidatorKey();
+        auto const listedText = strHex(listed.reference);
+        jtx::Env env{*this, jtx::envconfig([&listedText](std::unique_ptr<Config> cfg) {
+                         cfg->section(Sections::kValidators).append(listedText);
+                         return cfg;
+                     })};
+        auto const peer = createPeer(env);
+        auto& overlay = dynamic_cast<OverlayImpl&>(env.app().getOverlay());
+        auto const& manifests = env.app().getValidatorManifests();
+        auto const send = [&](std::string const& manifest) {
+            auto const m = std::make_shared<protocol::TMManifests>();
+            m->add_list()->set_stobject(manifest);
+            overlay.onManifests(m, peer);
+        };
+
+        // A listed master's key stays expanded, an unlisted one's is cached: the next
+        // manifest of each master expands only its new signing key.
+        for (auto const* master : {&listed, &unlisted})
+        {
+            send(jtx::uovMasterManifest(*master, jtx::randomUOVValidatorKey(), 1));
+            auto const next = jtx::randomUOVValidatorKey();
+            auto const before = pq::expansionCount();
+            send(jtx::uovMasterManifest(*master, next, 2));
+            BEAST_EXPECT(manifests.getSigningKey(master->reference) == next.reference);
+            BEAST_EXPECTS(
+                pq::expansionCount() - before == 1, std::to_string(pq::expansionCount() - before));
+        }
+    }
+
+    void
     testClusterUovProposal()
     {
         testcase("A cluster peer's proposal by a uov key is signature-checked");
@@ -667,6 +701,7 @@ public:
         testManifestsReceiveBound();
         testUovManifestCost();
         testClusterUovProposal();
+        testUovMasterKeyCached();
     }
 };
 
