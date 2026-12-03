@@ -855,8 +855,7 @@ public:
             auto sig = tampered.getFieldVL(sfSignature);
             sig.front() ^= 0x01;
             tampered[sfSignature] = makeSlice(sig);
-            auto const m =
-                deserializeManifest(serialize(tampered), journal, kMaxPublisherManifestBytes);
+            auto const m = deserializeManifest(serialize(tampered), journal, kMaxManifestBytes);
             BEAST_EXPECT(m && !m->verify());
         }
 
@@ -871,10 +870,11 @@ public:
         uovSign(pub, signingSeed, sfSignature);
         uovSign(pub, masterSeed, sfMasterSignature);
         auto const publisher = serialize(pub);
-        BEAST_EXPECT(publisher.size() <= kMaxPublisherManifestBytes);
-        BEAST_EXPECT(!deserializeManifest(publisher));
+        BEAST_EXPECT(publisher.size() <= kMaxManifestBytes);
+        BEAST_EXPECT(deserializeManifest(publisher));
+        BEAST_EXPECT(!deserializeManifest(publisher, journal, kMaxClassicalManifestBytes));
         {
-            auto const m = deserializeManifest(publisher, journal, kMaxPublisherManifestBytes);
+            auto const m = deserializeManifest(publisher, journal, kMaxManifestBytes);
             BEAST_EXPECT(m && m->verify());
             BEAST_EXPECT(m && m->masterKey == referenceOf(masterForm));
             BEAST_EXPECT(m && m->masterKeyForm && *m->masterKeyForm == masterForm);
@@ -885,8 +885,7 @@ public:
         {
             STObject wrongMaster = pub;
             uovSign(wrongMaster, signingSeed, sfMasterSignature);
-            auto const m =
-                deserializeManifest(serialize(wrongMaster), journal, kMaxPublisherManifestBytes);
+            auto const m = deserializeManifest(serialize(wrongMaster), journal, kMaxManifestBytes);
             BEAST_EXPECT(m && !m->verify());
         }
 
@@ -896,8 +895,7 @@ public:
             revocation[sfSequence] = std::numeric_limits<std::uint32_t>::max();
             revocation[sfPublicKey] = makeSlice(masterForm);
             uovSign(revocation, masterSeed, sfMasterSignature);
-            auto const m =
-                deserializeManifest(serialize(revocation), journal, kMaxPublisherManifestBytes);
+            auto const m = deserializeManifest(serialize(revocation), journal, kMaxManifestBytes);
             BEAST_EXPECT(m && m->revoked() && m->verify());
         }
     }
@@ -927,25 +925,37 @@ public:
             BEAST_EXPECT(!keysEnabled(masterType, off));
         }
 
-        // A uov master is not a validator's master key.
+        // A uov master, named by its reference, needs QuantumUOV and a uov signing key: a
+        // classical signing key under it gains nothing from it. A revocation needs QuantumUOV.
         {
             auto const master = jtx::randomUOVValidatorKey();
-            auto const secp = randomKeyPair(KeyType::Secp256k1);
-            STObject st(sfGeneric);
-            st[sfSequence] = 1;
-            st[sfPublicKey] = makeSlice(master.keyForm);
-            st[sfSigningPubKey] = secp.first;
-            sign(st, HashPrefix::Manifest, KeyType::Secp256k1, secp.second);
+            auto const uovSigned = deserializeManifest(jtx::uovMasterManifest(master, signing, 1));
+            BEAST_EXPECT(uovSigned && uovSigned->masterKey == master.reference);
+            BEAST_EXPECT(uovSigned && validatorKeysEnabled(*uovSigned, uov));
+            BEAST_EXPECT(uovSigned && !validatorKeysEnabled(*uovSigned, off));
+
+            for (auto const signingType : {KeyType::Secp256k1, KeyType::Ed25519})
+            {
+                auto const m = deserializeManifest(
+                    jtx::uovMasterManifest(master, randomKeyPair(signingType), 1));
+                BEAST_EXPECT(m && m->masterKeyForm && m->verify());
+                BEAST_EXPECT(m && !validatorKeysEnabled(*m, uov));
+            }
+
+            STObject revocation(sfGeneric);
+            revocation[sfSequence] = std::numeric_limits<std::uint32_t>::max();
+            revocation[sfPublicKey] = makeSlice(master.keyForm);
             Serializer data;
             data.add32(HashPrefix::Manifest);
-            st.addWithoutSigningFields(data);
-            st[sfMasterSignature] = makeSlice(jtx::uovSign(master, data.slice()));
-            Serializer s;
-            st.add(s);
-            auto const m =
-                deserializeManifest(std::string(static_cast<char const*>(s.data()), s.size()));
-            BEAST_EXPECT(m && m->masterKeyForm && m->verify());
-            BEAST_EXPECT(m && !validatorKeysEnabled(*m, uov));
+            revocation.addWithoutSigningFields(data);
+            revocation[sfMasterSignature] = makeSlice(jtx::uovSign(master, data.slice()));
+            Serializer serialized;
+            revocation.add(serialized);
+            auto const revoked = deserializeManifest(
+                std::string(static_cast<char const*>(serialized.data()), serialized.size()));
+            BEAST_EXPECT(revoked && revoked->revoked() && revoked->verify());
+            BEAST_EXPECT(revoked && validatorKeysEnabled(*revoked, uov));
+            BEAST_EXPECT(revoked && !validatorKeysEnabled(*revoked, off));
         }
 
         // Classical keys need neither amendment.
@@ -956,6 +966,47 @@ public:
                 makeManifestString(master.first, master.second, secp.first, secp.second, 1)));
             BEAST_EXPECT(m && validatorKeysEnabled(*m, Rules{none}));
         }
+    }
+
+    void
+    testUovManifestBound()
+    {
+        testcase("Manifest bound: uov keys with QuantumUOV");
+        // Rules keeps a reference to its presets, so they outlive it.
+        using Amendments = std::unordered_set<uint256, beast::Uhash<>>;
+        Amendments const none;
+        Amendments const uovSet{featureQuantumUOV};
+        Rules const uov{uovSet};
+        Rules const off{none};
+
+        BEAST_EXPECT(maxManifestBytes(uov) == kMaxManifestBytes);
+        BEAST_EXPECT(maxManifestBytes(off) == kMaxClassicalManifestBytes);
+
+        // A uov master and a uov signing key with a 128 byte domain: the largest manifest. It
+        // has no sfVersion: only version 0 is read, and a default field is not serialized.
+        auto const master = jtx::randomUOVValidatorKey();
+        auto const signing = jtx::randomUOVValidatorKey();
+        STObject st(sfGeneric);
+        st[sfSequence] = 1;
+        st[sfPublicKey] = makeSlice(master.keyForm);
+        st[sfSigningPubKey] = makeSlice(signing.keyForm);
+        std::string const domain = std::string(63, 'a') + "." + std::string(60, 'b') + ".com";
+        BEAST_EXPECT(domain.size() == 128);
+        st[sfDomain] = makeSlice(domain);
+        Serializer data;
+        data.add32(HashPrefix::Manifest);
+        st.addWithoutSigningFields(data);
+        st[sfSignature] = makeSlice(jtx::uovSign(signing, data.slice()));
+        st[sfMasterSignature] = makeSlice(jtx::uovSign(master, data.slice()));
+        Serializer s;
+        st.add(s);
+        BEAST_EXPECTS(s.size() == 93604, std::to_string(s.size()));
+        BEAST_EXPECT(s.size() <= kMaxManifestBytes);
+
+        BEAST_EXPECT(deserializeManifest(
+            s.slice(), beast::Journal{beast::Journal::getNullSink()}, maxManifestBytes(uov)));
+        BEAST_EXPECT(!deserializeManifest(
+            s.slice(), beast::Journal{beast::Journal::getNullSink()}, maxManifestBytes(off)));
     }
 
     void
@@ -1250,6 +1301,7 @@ public:
         testManifestVersioning();
         testUovKeyForms();
         testUovValidatorKeysEnabled();
+        testUovManifestBound();
         testUovSigningKeyForm();
         testUnlistedUovKeyCache();
     }

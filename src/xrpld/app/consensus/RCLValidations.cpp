@@ -21,7 +21,6 @@
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/RippleLedgerHash.h>
 #include <xrpl/protocol/SField.h>
-#include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Manifest.h>
 
 #include <algorithm>
@@ -233,7 +232,7 @@ handleNewValidation(
             auto ret = toNodePublicText(signingKey);
 
             if (masterKey && masterKey != signingKey)
-                ret += ":" + toBase58(TokenType::NodePublic, *masterKey);
+                ret += ":" + toNodePublicText(*masterKey);
 
             return ret;
         }();

@@ -191,36 +191,13 @@ std::string
 to_string(Manifest const& m);
 
 /**
- * Largest manifest a peer sends or a validator configures, in decoded bytes.
+ * Largest manifest with no uov key, in decoded bytes.
  *
  *   A manifest has a fixed set of fields. Each is serialized as a field header
  *   (1-2 bytes), an optional length prefix (1 byte up to 192 bytes of body,
- *   2 bytes up to 12480, 3 bytes above), and the field body. The largest
- *   validator manifest has a secp256k1 or Ed25519 master key with a uov
- *   signing key:
- *
- *       Field                    header + length + body = bytes
- *       sfVersion   (U16)           2          0      2      4
- *       sfSequence  (U32)           1          0      4      5
- *       sfPublicKey (33)            1          1     33     35
- *       sfSigningPubKey (46593)     1          3  46593  46597
- *       sfSignature (135)           1          1    135    137
- *       sfMasterSignature (72)      2          1     72     75
- *       sfDomain    (128)           1          1    128    130
- *                                                        -----
- *                                                        46983
- *
- *   This bound leaves room above that; anything larger is refused before it
- *   is parsed.
- */
-constexpr std::size_t kMaxManifestBytes = 51200;
-
-/**
- * Largest validator manifest a validator list carries, in decoded bytes.
- *
- *   A list carries no uov validator manifest: the validator's peers relay
- *   it. Taking every field of a secp256k1 or Ed25519 manifest at its
- *   largest gives the maximum below.
+ *   2 bytes up to 12480, 3 bytes above), and the field body. Taking every
+ *   field of a secp256k1 or Ed25519 manifest at its largest gives the maximum
+ *   below.
  *
  *       Field                 header + length + body = bytes
  *       sfVersion   (U16)        2          0     2     4
@@ -233,7 +210,44 @@ constexpr std::size_t kMaxManifestBytes = 51200;
  *                                                    -----
  *                                                      358
  */
-constexpr std::size_t kMaxListedValidatorManifestBytes = 358;
+constexpr std::size_t kMaxClassicalManifestBytes = 358;
+
+/**
+ * The encoded form of @ref kMaxClassicalManifestBytes, in base64 characters.
+ */
+constexpr std::size_t kMaxClassicalManifestBase64 = base64::encodedSize(kMaxClassicalManifestBytes);
+
+/**
+ * Largest manifest, in decoded bytes.
+ *
+ *   The largest manifest has a uov master key and a uov signing key, each a
+ *   46,593 byte key form with a 3 byte length prefix, and two 135 byte
+ *   signatures:
+ *
+ *       Field                    header + length + body = bytes
+ *       sfVersion   (U16)           2          0      2      4
+ *       sfSequence  (U32)           1          0      4      5
+ *       sfPublicKey (46593)         1          3  46593  46597
+ *       sfSigningPubKey (46593)     1          3  46593  46597
+ *       sfSignature (135)           1          1    135    137
+ *       sfMasterSignature (135)     2          1    135    138
+ *       sfDomain    (128)           1          1    128    130
+ *                                                        -----
+ *                                                        93608
+ *
+ *   This bound leaves room above that; anything larger is refused before it
+ *   is parsed. A peer's manifest is held to it only while QuantumUOV is
+ *   enabled, and to @ref kMaxClassicalManifestBytes before: see
+ *   maxManifestBytes.
+ */
+constexpr std::size_t kMaxManifestBytes = 96000;
+
+/**
+ * Largest validator manifest a validator list carries, in decoded bytes.
+ *
+ *   A list carries no manifest with a uov key: a validator's peers relay it.
+ */
+constexpr std::size_t kMaxListedValidatorManifestBytes = kMaxClassicalManifestBytes;
 
 /**
  * Largest a valid manifest can be, in base64 characters.
@@ -244,27 +258,6 @@ constexpr std::size_t kMaxListedValidatorManifestBytes = 358;
  *   memory for an oversized input.
  */
 constexpr std::size_t kMaxManifestBase64 = base64::encodedSize(kMaxManifestBytes);
-
-/**
- * Largest manifest a validator-list publisher can sign, in bytes.
- *
- *   A publisher's master and signing key may each be a uov key: a 46,593
- *   byte key form with a 3 byte length prefix, and a 135 byte signature.
- *   With the other fields as in @ref kMaxManifestBytes, two uov keys give
- *   93,608 bytes; this bound leaves room above that. Two uov keys are larger
- *   than @ref kMaxManifestBytes, so only a caller that passes this bound to
- *   deserializeManifest reads a manifest that holds two.
- */
-constexpr std::size_t kMaxPublisherManifestBytes = 96000;
-
-/**
- * Largest manifest a validator-list publisher can sign, in base64 characters.
- *
- *   The encoded form of @ref kMaxPublisherManifestBytes. A validator list
- *   carries its publisher's manifest in base64, and a longer one is refused
- *   before it is decoded.
- */
-constexpr std::size_t kMaxPublisherManifestBase64 = base64::encodedSize(kMaxPublisherManifestBytes);
 
 /**
  * Default number of untrusted manifests to store in cache and allowed
@@ -337,7 +330,7 @@ trustedManifestCount(std::optional<std::size_t> const& configured)
  * @param s Serialized manifest string
  * @param journal Where a parse error is logged
  * @param maxBytes Largest manifest accepted: @ref kMaxManifestBytes, or
- *        @ref kMaxPublisherManifestBytes for a publisher's manifest
+ *        a smaller bound such as maxManifestBytes gives
  *
  * @return `std::nullopt` if string is invalid
  *
@@ -392,8 +385,10 @@ class Rules;
 /**
  * Whether the rules accept the keys of a validator's manifest.
  *
- * The master key is a secp256k1 or Ed25519 key. The signing key is one of
- * those too, or a uov key while QuantumUOV is enabled.
+ * Without QuantumUOV both keys are secp256k1 or Ed25519 keys. With it, a
+ * secp256k1 or Ed25519 master may sign for a uov signing key, and a uov
+ * master signs only for a uov signing key: it gives a classical signing key
+ * nothing.
  *
  * @param m The manifest.
  * @param rules The rules in force for manifests.
@@ -401,6 +396,25 @@ class Rules;
  */
 [[nodiscard]] bool
 validatorKeysEnabled(Manifest const& m, Rules const& rules);
+
+/**
+ * Whether the keys of a manifest are accepted, as validatorKeysEnabled.
+ *
+ * @param m The manifest.
+ * @param uovEnabled Whether QuantumUOV is enabled.
+ * @return false when a key is of a type that is not accepted.
+ */
+[[nodiscard]] bool
+manifestKeysEnabled(Manifest const& m, bool uovEnabled);
+
+/**
+ * Largest manifest a peer may send under the rules, in decoded bytes.
+ *
+ * @param rules The rules of the last validated ledger.
+ * @return The bound.
+ */
+[[nodiscard]] std::size_t
+maxManifestBytes(Rules const& rules);
 
 inline bool
 operator==(Manifest const& lhs, Manifest const& rhs)
