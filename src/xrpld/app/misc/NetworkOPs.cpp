@@ -2450,7 +2450,8 @@ NetworkOPsImp::beginConsensus(
         *this,
         registry_.get().getOverlay(),
         registry_.get().getHashRouter(),
-        pq::isEnabled(prevLedger->rules()));
+        // List trust follows QuantumUOV in the last validated ledger, as list fetches do.
+        pq::isEnabled(ledgerMaster_.getValidatedRules()));
 
     if (!changes.added.empty() || !changes.removed.empty())
     {
