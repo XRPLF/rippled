@@ -43,7 +43,6 @@
 #undef D
 
 extern "C" {
-#include <api.h>
 #include <fips202.h>
 #include <packing.h>
 #include <params.h>
