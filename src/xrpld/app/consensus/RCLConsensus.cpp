@@ -45,6 +45,7 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/View.h>
 #include <xrpl/protocol/BuildInfo.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/RippleLedgerHash.h>
@@ -974,6 +975,22 @@ RCLConsensus::Adaptor::preStartRound(RCLCxLedger const& prevLgr, HashSet<NodeID>
     // and are not amendment blocked.
     validating_ = validatorKeys_.keys && prevLgr.seq() >= app_.getMaxDisallowedLedger() &&
         !app_.getOPs().isBlocked();
+
+    // A uov validator key signs no validation or proposal until QuantumUOV is enabled: peers
+    // refuse them before then.
+    auto const& keys = validatorKeys_.keys;
+    if (validating_ && keys && !pq::isEnabled(prevLgr.ledger->rules()) &&
+        (pq::isValidatorReference(keys->publicKey) ||
+         pq::isValidatorReference(keys->masterPublicKey)))
+    {
+        if (!uovKeyWaitLogged_)
+        {
+            JLOG(j_.warn()) << "Not validating: the uov validator key "
+                            << toNodePublicText(keys->publicKey) << " waits for QuantumUOV";
+            uovKeyWaitLogged_ = true;
+        }
+        validating_ = false;
+    }
 
     // If we are not running in standalone mode and there's a configured UNL,
     // check to make sure that it's not expired.
