@@ -1078,22 +1078,35 @@ ValidatorList::applyList(
     // memory for an input that cannot be a valid manifest. deserializeManifest
     // also enforces the decoded-byte limit, but checking here avoids the
     // base64 decode entirely.
-    if (manifest.size() > kMaxManifestBase64)
+    //
+    // Without QuantumUOV a manifest is held to the bound of one with no uov key. A longer one
+    // is decoded and parsed only while a publisher is configured by a 0xF2 reference: it can be
+    // that publisher's, whose list is kept unapplied until QuantumUOV is enabled.
+    bool const classicalBound = !uov && manifest.size() <= kMaxClassicalManifestBase64;
+    if (manifest.size() > kMaxManifestBase64 ||
+        (!uov && !classicalBound && std::ranges::none_of(publisherLists_, [](auto const& entry) {
+            return pq::isValidatorReference(entry.first.slice());
+        })))
     {
         JLOG(j_.warn()) << "UNL manifest exceeds maximum size";
         return PublisherListStats{ListDisposition::Invalid};
     }
-    auto m = deserializeManifest(base64Decode(manifest), j_, kMaxManifestBytes);
+    auto m = deserializeManifest(
+        base64Decode(manifest),
+        j_,
+        classicalBound ? kMaxClassicalManifestBytes : kMaxManifestBytes);
     if (!m)
     {
         JLOG(j_.warn()) << "UNL manifest cannot be deserialized";
         return PublisherListStats{ListDisposition::Invalid};
     }
-    // Without QuantumUOV a manifest is held to the bound of one with no uov key,
-    // except a publisher's whose master key is a uov key: its list is kept unapplied
-    // until QuantumUOV is enabled.
-    if (!uov && m->masterKeyForm)
+    if (!uov && !classicalBound)
     {
+        if (!m->masterKeyForm)
+        {
+            JLOG(j_.warn()) << "UNL manifest exceeds maximum size";
+            return PublisherListStats{ListDisposition::Invalid};
+        }
         return keepUovList(
             *m,
             KeptList{
@@ -1106,11 +1119,6 @@ ValidatorList::applyList(
                 .hash = hash,
             },
             lock);
-    }
-    if (!uov && base64Decode(manifest).size() > kMaxClassicalManifestBytes)
-    {
-        JLOG(j_.warn()) << "UNL manifest exceeds maximum size";
-        return PublisherListStats{ListDisposition::Invalid};
     }
     if (!manifestKeysEnabled(*m, uov))
     {

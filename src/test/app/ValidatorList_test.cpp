@@ -4462,6 +4462,19 @@ public:
         };
 
         {
+            // Without QuantumUOV, a manifest longer than one with no uov key is refused
+            // before it is decoded, unless a publisher is configured by a 0xF2 reference.
+            ManifestCache manifests;
+            auto const classical = randomKeyPair(KeyType::Ed25519);
+            auto const trustedKeys = makeValidatorList(manifests, classical.first);
+            auto const publisher = makeUovPublisher();
+            auto const blob = makeList({randomValidator()}, 1, expiration);
+            BEAST_EXPECT(publisher.manifest.size() > kMaxClassicalManifestBase64);
+            BEAST_EXPECT(
+                apply(*trustedKeys, publisher.manifest, blob, publisher.sign(blob)) ==
+                ListDisposition::Invalid);
+        }
+        {
             // A list from a uov publisher is kept and changes nothing until QuantumUOV is
             // enabled; then it is applied with no new list from the publisher.
             ManifestCache manifests;
