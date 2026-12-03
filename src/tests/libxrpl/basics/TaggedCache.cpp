@@ -2,6 +2,7 @@
 
 #include <xrpl/basics/IntrusivePointer.h>
 #include <xrpl/basics/IntrusiveRefCounts.h>
+#include <xrpl/basics/Mutex.hpp>
 #include <xrpl/basics/TaggedCache.ipp>  // IWYU pragma: keep
 #include <xrpl/basics/chrono.h>
 #include <xrpl/beast/utility/Journal.h>
@@ -12,6 +13,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <memory>
 #include <string>
@@ -464,8 +466,8 @@ TEST_F(TaggedCacheTest, for_each_key_partition_releases_the_mutex_while_the_call
     // A recursive mutex lets the calling thread re-lock it, so the probe has to
     // run on another thread. Because we can't directly access the mutex, call
     // size(), which does. Of course, that will cause the thread to block if
-    // the mutex is not available, so we have to resort to a time-limited spin
-    // check to see if the probe thread acquired the lock.
+    // the mutex is not available, so use a second mutex / condition variable to
+    // control the flow.
     // With no partitions the callback never runs and every assertion below is
     // vacuously true, which would hide the one thing this test exists to prove.
     ASSERT_GT(concurrency, 0u);
@@ -478,9 +480,36 @@ TEST_F(TaggedCacheTest, for_each_key_partition_releases_the_mutex_while_the_call
     EXPECT_TRUE(cache.forEachKeyPartition([&](std::vector<LedgerIndex> const&) {
         ++calls;
         auto size = std::make_shared<std::size_t>(0);
-        probes.emplace_back([size, this] { *size = cache.size(); });
-        for (int limit = 20; *size == 0 && limit > 0; --limit)
-            std::this_thread::sleep_for(1ms);
+        auto cv = std::make_shared<std::condition_variable>();
+        auto step = std::make_shared<Mutex<int>>(0);
+        probes.emplace_back([size, step, cv, this] {
+            {
+                // Don't start the thread until the caller signals.
+                auto lockedstep = step->lock<std::unique_lock>();
+                cv->wait(lockedstep, [&lockedstep] { return *lockedstep > 0; });
+            }
+            // Do an operation that requires the cache's mutex.
+            *size = cache.size();
+            // Notify the caller that the operation is done.
+            {
+                // Don't start the thread until the caller signals.
+                auto lockedstep = step->lock<std::unique_lock>();
+                ++*lockedstep;
+            }
+            cv->notify_one();
+        });
+
+        {
+            auto lockedstep = step->lock<std::unique_lock>();
+            // Tell the thread to start
+            ++*lockedstep;
+            cv->notify_one();
+            // Give it one second to do the operation and finish. If there
+            // is no contention for the cache's mutex, this will finish almost
+            // instantly.
+            EXPECT_TRUE(cv->wait_for(lockedstep, 1s, [&lockedstep] { return *lockedstep > 1; }));
+        }
+
         if (*size > 0)
             ++unlockedDuringCallback;
         return true;
