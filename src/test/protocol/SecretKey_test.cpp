@@ -511,6 +511,22 @@ public:
     }
 
     void
+    testDilithiumSecretWrongSize()
+    {
+        testcase("Dilithium signing refuses a secret key of the wrong size");
+
+        auto const pk = randomKeyPair(KeyType::Dilithium).first;
+        auto const sk = randomSecretKey();
+        BEAST_EXPECT(sk.size() == SecretKey::kSize);
+        BEAST_EXPECT(
+            throwsInvalidArgument([&] { std::ignore = derivePublicKey(KeyType::Dilithium, sk); }));
+        BEAST_EXPECT(throwsInvalidArgument(
+            [&] { std::ignore = sign(pk, sk, makeSlice(std::string("message"))); }));
+        BEAST_EXPECT(throwsInvalidArgument(
+            [&] { std::ignore = signDigest(pk, sk, sha512Half(Slice{"message", 7})); }));
+    }
+
+    void
     run() override
     {
         testBase58();
@@ -535,6 +551,7 @@ public:
         testParseBase58Sizes();
         testVerifyDigestKeyTypes();
         testDilithiumSecretTrMismatch();
+        testDilithiumSecretWrongSize();
     }
 
 private:

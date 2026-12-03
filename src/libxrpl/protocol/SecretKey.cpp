@@ -274,17 +274,22 @@ signDigest(PublicKey const& pk, SecretKey const& sk, UInt256 const& digest)
 {
     if (publicKeyType(pk.slice()) == KeyType::Dilithium)
     {
+        if (sk.size() != SecretKey::kDilithiumSize)
+            Throw<std::invalid_argument>(
+                "signDigest: a Dilithium key needs a 2560-byte secret key");
+
         uint8_t sig[CRYPTO_BYTES];
         size_t len = 0;
         // Sign the digest data directly, with an empty context string
-        crypto_sign_signature(
-            sig,
-            &len,
-            reinterpret_cast<unsigned char const*>(digest.data()),
-            digest.size(),
-            nullptr,
-            0,
-            sk.data());
+        if (crypto_sign_signature(
+                sig,
+                &len,
+                reinterpret_cast<unsigned char const*>(digest.data()),
+                digest.size(),
+                nullptr,
+                0,
+                sk.data()) != 0)
+            logicError("signDigest: crypto_sign_signature failed");
         return Buffer{sig, len};
     }
 
@@ -347,9 +352,13 @@ sign(PublicKey const& pk, SecretKey const& sk, Slice const& m)
             return Buffer{sig, len};
         }
         case KeyType::Dilithium: {
+            if (sk.size() != SecretKey::kDilithiumSize)
+                Throw<std::invalid_argument>("sign: a Dilithium key needs a 2560-byte secret key");
+
             uint8_t sig[CRYPTO_BYTES];
             size_t len = 0;
-            crypto_sign_signature(sig, &len, m.data(), m.size(), nullptr, 0, sk.data());
+            if (crypto_sign_signature(sig, &len, m.data(), m.size(), nullptr, 0, sk.data()) != 0)
+                logicError("sign: crypto_sign_signature failed");
             return Buffer{sig, len};
         }
         default:
@@ -529,6 +538,12 @@ derivePublicKey(KeyType type, SecretKey const& sk)
             return PublicKey(Slice{buf, sizeof(buf)});
         }
         case KeyType::Dilithium: {
+            if (sk.size() != SecretKey::kDilithiumSize)
+            {
+                Throw<std::invalid_argument>(
+                    "derivePublicKey: a Dilithium key needs a 2560-byte secret key");
+            }
+
             uint8_t pkData[CRYPTO_PUBLICKEYBYTES];
             if (!detail::dilithiumPublicKeyFromSecret(pkData, sk.data()))
                 Throw<std::invalid_argument>(

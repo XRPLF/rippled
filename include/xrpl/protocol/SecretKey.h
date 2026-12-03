@@ -142,7 +142,8 @@ generateSecretKey(KeyType type, Seed const& seed);
 /**
  * Derive the public key from a secret key.
  *
- * @throws std::invalid_argument for a Dilithium secret key whose tr is not H(pk, 64).
+ * @throws std::invalid_argument for a Dilithium secret key that is not 2560 bytes, or whose tr
+ *     is not H(pk, 64).
  */
 PublicKey
 derivePublicKey(KeyType type, SecretKey const& sk);
@@ -170,6 +171,8 @@ randomKeyPair(KeyType type);
  * This can only be used with secp256k1 since Ed25519's
  * security properties come, in part, from how the message
  * is hashed.
+ *
+ * @throws std::invalid_argument for a Dilithium key with a secret key that is not 2560 bytes.
  */
 /** @{ */
 Buffer
@@ -186,6 +189,8 @@ signDigest(KeyType type, SecretKey const& sk, UInt256 const& digest)
  * Generate a signature for a message.
  * With secp256k1 signatures, the data is first hashed with
  * SHA512-Half, and the resulting digest is signed.
+ *
+ * @throws std::invalid_argument for a Dilithium key with a secret key that is not 2560 bytes.
  */
 /** @{ */
 Buffer
