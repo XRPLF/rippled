@@ -761,12 +761,18 @@ isOnlyLiquidityProvider(ReadView const& view, Issue const& ammIssue, AccountID c
  * Due to rounding, the LPTokenBalance of the last LP might
  * not match the LP's trustline balance. If it's within the tolerance,
  * update LPTokenBalance to match the LP's trustline balance.
+ *
+ * @param ammSle The AMM ledger entry. Reads and writes go through its view.
+ * @param lpTokens The LP token balance of account.
+ * @param account The liquidity provider account.
+ * @return true on success. Otherwise the error from isOnlyLiquidityProvider,
+ *         or tecAMM_INVALID_TOKENS if account is the only liquidity provider
+ *         and lpTokens is not within the tolerance of LPTokenBalance.
  */
 std::expected<bool, TER>
 verifyAndAdjustLPTokenBalance(
-    Sandbox const& sb,
-    STAmount const& lpTokens,
     AMMEntryW& ammSle,
+    STAmount const& lpTokens,
     AccountID const& account);
 
 }  // namespace xrpl
