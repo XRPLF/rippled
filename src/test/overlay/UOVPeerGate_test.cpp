@@ -5,17 +5,22 @@
 
 #include <xrpld/app/consensus/RCLCxPeerPos.h>
 #include <xrpld/app/main/Application.h>
+#include <xrpld/app/misc/ValidatorList.h>
+#include <xrpld/core/Config.h>
 #include <xrpld/overlay/Slot.h>
 #include <xrpld/overlay/detail/OverlayImpl.h>
 #include <xrpld/overlay/detail/PeerImp.h>
 #include <xrpld/overlay/detail/ProtocolVersion.h>
 
 #include <xrpl/basics/Slice.h>
+#include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/contract.h>
+#include <xrpl/basics/strHex.h>
 #include <xrpl/beast/hash/uhash.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/config/Constants.h>
 #include <xrpl/core/HashRouter.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyType.h>
@@ -34,6 +39,7 @@
 #include <xrpl.pb.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -422,6 +428,42 @@ class UOVPeerGate_test : public beast::unit_test::Suite
     }
 
     void
+    testUovListKeptUncharged()
+    {
+        testcase("A kept uov publisher list does not charge the peer that relays it");
+        using namespace std::chrono_literals;
+
+        auto const master = jtx::randomUOVValidatorKey();
+        auto const signing = jtx::randomUOVValidatorKey();
+        auto const reference = strHex(master.reference);
+        jtx::Env env{
+            *this,
+            jtx::envconfig([&reference](std::unique_ptr<Config> cfg) {
+                cfg->section(Sections::kValidatorListKeys).append(reference);
+                return cfg;
+            }),
+            jtx::testableAmendments() - featureQuantumUOV};
+
+        auto const validator = randomKeyPair(KeyType::Secp256k1).first;
+        auto const expiration = (env.timeKeeper().now() + 3600s).time_since_epoch().count();
+        auto const blob = base64Encode(
+            R"({"sequence":1,"expiration":)" + std::to_string(expiration) +
+            R"(,"validators":[{"validation_public_key":")" + strHex(validator) + R"("}]})");
+
+        auto const m = std::make_shared<protocol::TMValidatorListCollection>();
+        m->set_manifest(base64Encode(jtx::uovMasterManifest(master, signing, 1)));
+        m->set_version(2);
+        auto& entry = *m->add_blobs();
+        entry.set_blob(blob);
+        entry.set_signature(strHex(jtx::uovSign(signing, makeSlice(base64Decode(blob)))));
+
+        auto const peer = createPeer(env);
+        peer->onMessage(m);
+        BEAST_EXPECTS(peer->feeCharge() == resource::kFeeTrivialPeer, peer->feeCharge().label());
+        BEAST_EXPECT(!env.app().getValidators().listed(validator));
+    }
+
+    void
     testManifestsSplit()
     {
         testcase("TMManifests split at the byte budget");
@@ -474,6 +516,7 @@ public:
         testUOVProposal();
         testUOVSquelch();
         testManifestsSplit();
+        testUovListKeptUncharged();
     }
 };
 
