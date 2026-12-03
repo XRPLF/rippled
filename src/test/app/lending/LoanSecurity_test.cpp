@@ -572,7 +572,6 @@ private:
     // Verify that with fixCleanup3_4_0:
     // 1. A loan cannot be impaired before its payment is late.
     // 2. Impairing a late loan does not change sfNextPaymentDueDate.
-    // 3. The unimpair operation does not change sfNextPaymentDueDate.
     void
     testImpairmentPaymentDateUnchanged()
     {
@@ -654,17 +653,6 @@ private:
             BEAST_EXPECT(loan->isFlag(lsfLoanImpaired));
             BEAST_EXPECT(loan->at(sfNextPaymentDueDate) == originalNextDueDate);
         }
-
-        // 3. Unimpair also does not change sfNextPaymentDueDate
-        env(manage(lender, loanKeylet.key, tfLoanUnimpair), Ter(tesSUCCESS));
-
-        {
-            auto const loan = env.le(loanKeylet);
-            if (!BEAST_EXPECT(loan))
-                return;
-            BEAST_EXPECT(!loan->isFlag(lsfLoanImpaired));
-            BEAST_EXPECT(loan->at(sfNextPaymentDueDate) == originalNextDueDate);
-        }
     }
 
     // Verify that without fixCleanup3_4_0, the pre-amendment
@@ -684,7 +672,9 @@ private:
 
         testcase("Pre-amendment impair/unimpair date restoration");
 
-        Env env(*this, all_ - fixCleanup3_4_0);
+        // fixCleanup3_5_0 does not let the broker unimpair a late loan and is only meant to run
+        // on top of fixCleanup3_4_0, so it is removed as well.
+        Env env(*this, all_ - fixCleanup3_4_0 - fixCleanup3_5_0);
         BEAST_EXPECT(!env.enabled(fixCleanup3_4_0));
 
         Account const lender{"lender"};

@@ -82,8 +82,10 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
         auto const [issuer, owner, depositor, asset] = setupIou(env);
 
         auto const fixture = setupLendingVault(env, owner, depositor, asset, Number{1'000});
-        auto const defaulted = openLoan(env, fixture, Number{300}, 3, percentageToTenthBips(10));
-        auto const kept = openLoan(env, fixture, Number{200}, 3, percentageToTenthBips(10));
+        auto const defaulted =
+            openLoan(env, fixture, Number{300}, 3, {.interestRate = percentageToTenthBips(10)});
+        auto const kept =
+            openLoan(env, fixture, Number{200}, 3, {.interestRate = percentageToTenthBips(10)});
 
         auto const scheduledInterest = [&](Keylet const& k) {
             auto const loanSle = env.le(k);
@@ -227,6 +229,9 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
 
     // Impair, unimpair, impair again, then default, checking
     // checkVaultLoanSums after every step. Runs on any asset.
+    //
+    // The broker can not unimpair a late loan, so the borrower pays the late instalment, which
+    // brings the loan up to date and unimpairs it.
     void
     checkImpairUnimpairDefault(
         test::jtx::Env& env,
@@ -240,8 +245,14 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
         using namespace test::jtx;
         using namespace loan;
 
+        // The loan bears no interest, so every instalment is an equal share of the principal.
+        std::uint32_t const paymentTotal = 3;
+        Number const instalment = principal / paymentTotal;
+
         auto const fixture = setupLendingVault(env, owner, depositor, asset, depositAmount);
-        auto const loanKeylet = openLoan(env, fixture, principal, 3);
+        // Only a FixedPrecision vault tracks AssetsDeployed.
+        expectFixedPrecisionVault(env, fixture);
+        auto const loanKeylet = openLoan(env, fixture, principal, paymentTotal);
 
         auto const expectLossAndAssetsDeployed = [&](Number const& loss,
                                                      Number const& assetsDeployed) {
@@ -256,14 +267,13 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
         expectLossAndAssetsDeployed(principal, principal);
         checkVaultLoanSums(env, fixture, {loanKeylet}, label + " after impair");
 
-        // Unimpair reverses the paper loss; AssetsDeployed is unaffected.
-        env(manage(owner, loanKeylet.key, tfLoanUnimpair));
+        // Unimpair reverses the paper loss; AssetsDeployed drops by the principal repaid.
+        env(pay(depositor, loanKeylet.key, STAmount{asset.raw(), instalment}, tfLoanLatePayment));
         env.close();
-        expectLossAndAssetsDeployed(0, principal);
+        expectLossAndAssetsDeployed(0, principal - instalment);
         checkVaultLoanSums(env, fixture, {loanKeylet}, label + " after unimpair");
 
-        env(manage(owner, loanKeylet.key, tfLoanImpair));
-        env.close();
+        impairWhenLate(env, owner, loanKeylet);
         checkVaultLoanSums(env, fixture, {loanKeylet}, label + " after second impair");
 
         defaultAfterGrace(env, owner, loanKeylet);
@@ -301,6 +311,72 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
             checkImpairUnimpairDefault(
                 env, owner, depositor, asset, Number{1'000}, Number{300}, "MPT");
         }
+    }
+
+    // With fixCleanup3_5_0 the broker can not unimpair a loan while a payment is overdue. The
+    // loan stays impaired and the vault keeps its paper loss of the 300 lent.
+    void
+    testUnimpairLateLoanRejected(AssetKind kind)
+    {
+        using namespace test::jtx;
+        using namespace loan;
+
+        testcase("Lending: a late loan can not be unimpaired, " + getAssetKindName(kind));
+
+        Env env(*this, features());
+        auto const [issuer, owner, depositor, asset] = setupAssetAccounts(env, kind);
+        auto const fixture = setupLendingVault(env, owner, depositor, asset, Number{1'000});
+        auto const loanKeylet = openLoan(env, fixture, Number{300}, 3);
+        impairWhenLate(env, owner, loanKeylet);
+
+        env(manage(owner, loanKeylet.key, tfLoanUnimpair), Ter(tecNO_PERMISSION));
+        env.close();
+
+        auto const loanSle = env.le(loanKeylet);
+        auto const vaultSle = env.le(fixture.vaultKeylet);
+        if (!BEAST_EXPECT(loanSle && vaultSle))
+            return;
+        BEAST_EXPECT(getVaultVersion(vaultSle) == VaultVersion::FixedPrecision);
+        BEAST_EXPECT(loanSle->isFlag(lsfLoanImpaired));
+        BEAST_EXPECT(Number(vaultSle->at(sfLossUnrealized)) == Number{300});
+        BEAST_EXPECT(Number(vaultSle->at(sfAssetsDeployed)) == Number{300});
+        checkVaultLoanSums(env, fixture, {loanKeylet});
+    }
+
+    // Without fixCleanup3_5_0 the broker can still unimpair a late loan, which clears the paper
+    // loss and leaves the due date alone. The vault is created with the amendment on, which makes
+    // it FixedPrecision, and the amendment is switched off before the broker unimpairs the loan.
+    void
+    testUnimpairLateLoanWithoutFix(AssetKind kind)
+    {
+        using namespace test::jtx;
+        using namespace loan;
+
+        testcase(
+            "Lending: a late loan can be unimpaired without fixCleanup3_5_0, " +
+            getAssetKindName(kind));
+
+        Env env(*this, features());
+        auto const [issuer, owner, depositor, asset] = setupAssetAccounts(env, kind);
+        auto const fixture = setupLendingVault(env, owner, depositor, asset, Number{1'000});
+        auto const loanKeylet = openLoan(env, fixture, Number{300}, 3);
+        impairWhenLate(env, owner, loanKeylet);
+        env.disableFeature(fixCleanup3_5_0);
+        env.close();
+        std::uint32_t const dueDateBefore = env.le(loanKeylet)->at(sfNextPaymentDueDate);
+
+        env(manage(owner, loanKeylet.key, tfLoanUnimpair));
+        env.close();
+
+        auto const loanSle = env.le(loanKeylet);
+        auto const vaultSle = env.le(fixture.vaultKeylet);
+        if (!BEAST_EXPECT(loanSle && vaultSle))
+            return;
+        BEAST_EXPECT(getVaultVersion(vaultSle) == VaultVersion::FixedPrecision);
+        BEAST_EXPECT(!loanSle->isFlag(lsfLoanImpaired));
+        BEAST_EXPECT(loanSle->at(sfNextPaymentDueDate) == dueDateBefore);
+        BEAST_EXPECT(vaultSle->at(sfLossUnrealized) == beast::kZero);
+        checkVaultLoanSums(env, fixture, {loanKeylet});
     }
 
     void
@@ -1895,6 +1971,11 @@ public:
         testLendingDefaultWithPartialCover();
         testLendingDefaultOfImpairedLoan();
         testLendingImpairUnimpairDefault();
+        for (AssetKind const kind : kAssetKinds)
+        {
+            testUnimpairLateLoanRejected(kind);
+            testUnimpairLateLoanWithoutFix(kind);
+        }
         testCoarsenedVaultDefaultWithPartialCover();
         testCoarsenedVaultMultipleDefaultsAndImpair();
         testCoarsenedVaultSmallAssetsDeployedFinalWithdrawalRejected();
@@ -1987,7 +2068,7 @@ public:
                 // Loan A: 90,000 due in 60 s. Loan B: 10,000 in 2 daily installments
                 // with a service fee of 2,000,000.
                 Keylet const loanA =
-                    openLoan(env, fixture, Number{90'000}, 1, TenthBips32{0}, 0, 60);
+                    openLoan(env, fixture, Number{90'000}, 1, {.paymentInterval = 60});
                 Keylet const loanB = keylet::loan(broker.key, SeqProxy::rawSequence(2));
                 env(loan::set(depositor, broker.key, Number{10'000}),
                     loan::kLoanServiceFee(Number{2'000'000}),
@@ -2014,7 +2095,7 @@ public:
                 BEAST_EXPECT(env.le(broker)->at(sfCoverAvailable) == Number{2'000'001});
 
                 // Loan C makes the minimum cover 500.1000000001.
-                openLoan(env, fixture, Number{10'000'000'001LL, -10}, 1, TenthBips32{0}, 0, 60);
+                openLoan(env, fixture, Number{10'000'000'001LL, -10}, 1, {.paymentInterval = 60});
                 Number const minimum = minimumBrokerCover(
                     env.le(broker)->at(sfDebtTotal),
                     percentageToTenthBips(10),

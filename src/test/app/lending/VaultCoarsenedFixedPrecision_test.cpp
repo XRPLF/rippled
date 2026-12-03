@@ -236,8 +236,12 @@ class VaultCoarsenedFixedPrecision_test : public LoanPayFixedPrecisionBase
         // Scale 6: 1,000 USD mints 1,000,000,000 shares and the base grid is 10^-6.
         auto const fixture = setupLendingVault(
             env, owner, depositor, asset, Number{1'000}, std::chrono::seconds{1'000'000}, 6);
-        auto const loanKeylet =
-            openLoan(env, fixture, Number{1'000}, 1, percentageToTenthBips(10), 0, 60 * 60);
+        auto const loanKeylet = openLoan(
+            env,
+            fixture,
+            Number{1'000},
+            1,
+            {.interestRate = percentageToTenthBips(10), .paymentInterval = 60 * 60});
         env(loan::pay(depositor, loanKeylet.key, asset(1'001).value()));
         env.close();
         env.close(fixture.redemptionDate + std::chrono::seconds{1});
@@ -311,8 +315,8 @@ class VaultCoarsenedFixedPrecision_test : public LoanPayFixedPrecisionBase
         };
         for (auto const& row : rows)
         {
-            Number const delta =
-                debitAvailable(env, coarsened, row.kind, issuer, depositor, asset, row.amount);
+            Number const delta = debitAvailable(
+                env, coarsened.fixture, row.kind, issuer, depositor, asset, row.amount);
             // The share round-trip can trim the delta, but it must keep AA's finer grid
             // precision, not collapse to the AssetsTotal grid (-9).
             BEAST_EXPECT(delta > beast::kZero);
@@ -371,8 +375,8 @@ class VaultCoarsenedFixedPrecision_test : public LoanPayFixedPrecisionBase
                 roundToAsset(asset, row.amount, -9, Number::RoundingMode::Downward) ==
                 beast::kZero);
 
-            Number const delta =
-                debitAvailable(env, coarsened, row.kind, issuer, depositor, asset, row.amount);
+            Number const delta = debitAvailable(
+                env, coarsened.fixture, row.kind, issuer, depositor, asset, row.amount);
             // The delta may be trimmed by the share round-trip. It must stay strictly
             // positive and sub-(AT-grid); the bug rejected it outright.
             BEAST_EXPECT(delta > beast::kZero);
@@ -435,7 +439,7 @@ class VaultCoarsenedFixedPrecision_test : public LoanPayFixedPrecisionBase
             BEAST_EXPECT(amount > beast::kZero);
             BEAST_EXPECT(amount < availableBefore);
 
-            debitAvailable(env, coarsened, row.kind, issuer, depositor, asset, amount);
+            debitAvailable(env, coarsened.fixture, row.kind, issuer, depositor, asset, amount);
 
             BEAST_EXPECT(expectAvailableAtSixteenDigits(env, vaultKeylet, asset) < powerOfTen);
 
@@ -493,7 +497,7 @@ class VaultCoarsenedFixedPrecision_test : public LoanPayFixedPrecisionBase
             // across its own boundary in the same transaction.
             debitAvailable(
                 env,
-                coarsened,
+                coarsened.fixture,
                 row.kind,
                 issuer,
                 depositor,

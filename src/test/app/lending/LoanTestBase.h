@@ -74,6 +74,8 @@ namespace xrpl::test {
 //    exactly equals the sum of the given brokers' DebtTotal;
 //  - YieldUnrealized exactly equals the sum of the given loans'
 //    TotalValueOutstanding - PrincipalOutstanding - ManagementFeeOutstanding;
+//  - LossUnrealized exactly equals the sum of PrincipalOutstanding over the
+//    given loans that are impaired;
 //  - stored AssetsTotal <= derived getAssetsTotal, with the gap under one
 //    live unit (equal below coarsening), since the stored field is a
 //    Downward-rounded cache;
@@ -109,6 +111,7 @@ checkFixedPrecisionVaultAssetsDeployed(
 
     Number principalSum{0};
     Number scheduledInterestSum{0};
+    Number impairedPrincipalSum{0};
     for (auto const& loanKeylet : loanKeylets)
     {
         if (auto const loanSle = env.le(loanKeylet))
@@ -116,6 +119,8 @@ checkFixedPrecisionVaultAssetsDeployed(
             principalSum += loanSle->at(sfPrincipalOutstanding);
             scheduledInterestSum += loanSle->at(sfTotalValueOutstanding) -
                 loanSle->at(sfPrincipalOutstanding) - loanSle->at(sfManagementFeeOutstanding);
+            if (loanSle->isFlag(lsfLoanImpaired))
+                impairedPrincipalSum += loanSle->at(sfPrincipalOutstanding);
         }
     }
     suite.expect(
@@ -126,6 +131,10 @@ checkFixedPrecisionVaultAssetsDeployed(
         Number(vaultSle->at(sfYieldUnrealized)) == scheduledInterestSum,
         (label.empty() ? "" : label + ": ") +
             std::string{"YieldUnrealized vs scheduled interest sum mismatch"});
+    suite.expect(
+        Number(vaultSle->at(sfLossUnrealized)) == impairedPrincipalSum,
+        (label.empty() ? "" : label + ": ") +
+            std::string{"LossUnrealized vs impaired PrincipalOutstanding sum mismatch"});
 
     if (!brokerKeylets.empty())
     {

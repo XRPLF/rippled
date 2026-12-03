@@ -293,6 +293,81 @@ class InvariantsVault_test : public InvariantsBase
             return std::pair{vaultKeylet, brokerKeylet};
         };
 
+        // What the invariants returned for a hand-made change to a loan, and what they logged.
+        struct LoanChangeOutcome
+        {
+            TER result;
+            std::string logs;
+        };
+        // Edits a loan. The number is the close time of the parent ledger.
+        using EditLoan = std::function<void(SLE&, std::uint32_t)>;
+
+        // Puts a loan of 100 with one payment left under a new closed XRP broker, lets tx change
+        // it and runs every invariant. seedLoan completes the loan before tx, and changeLoan is
+        // what tx does to it. The vault is created with every amendment, so it is FixedPrecision.
+        auto const runLoanChange = [&](STTx const& tx,
+                                       EditLoan const& seedLoan,
+                                       EditLoan const& changeLoan,
+                                       std::optional<UInt256> const& disabledAfterSetup =
+                                           std::nullopt) -> std::optional<LoanChangeOutcome> {
+            Env env{*this, all_};
+            Account const a1{"A1"};
+            Account const a2{"A2"};
+            env.fund(XRP(1000), a1, a2);
+            auto const keys = createClosedXrpBroker(a1, env);
+            if (!keys)
+                return std::nullopt;
+            auto const& brokerKeylet = keys->second;
+            auto const sleVault = env.le(keys->first);
+            if (!BEAST_EXPECT(
+                    sleVault && getVaultVersion(sleVault) == VaultVersion::FixedPrecision))
+                return std::nullopt;
+            if (disabledAfterSetup)
+            {
+                env.disableFeature(*disabledAfterSetup);
+                env.close();
+            }
+
+            OpenView ov{*env.current()};
+            std::uint32_t const now = ov.parentCloseTime().time_since_epoch().count();
+            auto const loanKeylet = keylet::loan(brokerKeylet.key, SeqProxy::rawSequence(1));
+            {
+                auto const sleLoan = makeLoanSle(brokerKeylet.key, 1, a1.id());
+                sleLoan->at(sfPrincipalOutstanding) = Number(100);
+                sleLoan->at(sfTotalValueOutstanding) = Number(150);
+                sleLoan->setFieldU32(sfPaymentRemaining, 1);
+                seedLoan(*sleLoan, now);
+                ov.rawInsert(sleLoan);
+            }
+
+            test::StreamSink sink{beast::Severity::Warning};
+            beast::Journal const jlog{sink};
+            ApplyContext ac{
+                env.app(), ov, tx, tesSUCCESS, env.current()->fees().base, TapNone, jlog};
+            CurrentTransactionRulesGuard const rulesGuard(ov.rules());
+
+            auto const sleLoan = ac.view().peek(loanKeylet);
+            auto transactor = makeTransactor(ac);
+            if (!BEAST_EXPECT(sleLoan && transactor))
+                return std::nullopt;
+            changeLoan(*sleLoan, now);
+            ac.view().update(sleLoan);
+
+            // ValidVault requires a payment to write the vault. The vault is empty and the loan
+            // is not booked in it, so a write that changes nothing is the valid one.
+            if (tx.getTxnType() == ttLOAN_PAY)
+            {
+                auto const sleWrittenVault = ac.view().peek(keys->first);
+                if (!BEAST_EXPECT(sleWrittenVault))
+                    return std::nullopt;
+                ac.view().update(sleWrittenVault);
+            }
+
+            TER const result = transactor->checkInvariants(
+                tesSUCCESS, XRPAmount{}, Transactor::InvariantScope::Full);
+            return LoanChangeOutcome{.result = result, .logs = sink.messages().str()};
+        };
+
         testcase << "Vault general checks";
         doInvariantCheck(
             {"vault deletion succeeded without deleting a vault"},
@@ -1122,46 +1197,143 @@ class InvariantsVault_test : public InvariantsBase
 
             for (auto const& c : cases)
             {
-                Env env{*this, all_};
-                Account const a1{"A1"};
-                Account const a2{"A2"};
-                env.fund(XRP(1000), a1, a2);
-                auto const keys = createClosedXrpBroker(a1, env);
-                if (!keys)
+                auto const outcome = runLoanChange(
+                    STTx{ttACCOUNT_SET, [](STObject&) {}},
+                    [&c](SLE& sle, std::uint32_t) { sle.setFieldU32(sfFlags, c.before); },
+                    [&c](SLE& sle, std::uint32_t) { sle.setFieldU32(sfFlags, c.after); });
+                if (!outcome)
                     continue;
-                auto const& brokerKeylet = keys->second;
+                BEAST_EXPECT(outcome->result == tecINVARIANT_FAILED);
+                BEAST_EXPECT(outcome->logs.contains(c.expected));
+            }
+        }
 
-                OpenView ov{*env.current()};
-                auto const loanKeylet = keylet::loan(brokerKeylet.key, SeqProxy::rawSequence(1));
+        // Neither a payment nor LoanManage may clear lsfLoanImpaired on a loan that has payments
+        // remaining and is late. Every other way of clearing the flag must be let through.
+        {
+            // The state of the loan once lsfLoanImpaired has been cleared.
+            enum class AfterImage {
+                // The next payment is overdue.
+                Late,
+                // The next payment is not due yet.
+                UpToDate,
+                // No payments are left. The balances and the due date are zero,
+                // and a due date of zero reads as overdue.
+                PaidOff,
+            };
+            struct Case
+            {
+                bool fixEnabled;
+                TxType txType;
+                AfterImage afterImage;
+                bool expectFailure;
+            };
+            auto const cases = std::to_array<Case>({
                 {
-                    auto const sleLoan = makeLoanSle(brokerKeylet.key, 1, a1.id());
-                    sleLoan->at(sfPrincipalOutstanding) = Number(100);
-                    sleLoan->at(sfTotalValueOutstanding) = Number(150);
-                    sleLoan->setFieldU32(sfPaymentRemaining, 1);
-                    sleLoan->setFieldU32(sfFlags, c.before);
-                    ov.rawInsert(sleLoan);
-                }
+                    .fixEnabled = true,
+                    .txType = ttLOAN_PAY,
+                    .afterImage = AfterImage::Late,
+                    .expectFailure = true,
+                },
+                {
+                    .fixEnabled = true,
+                    .txType = ttLOAN_PAY,
+                    .afterImage = AfterImage::UpToDate,
+                    .expectFailure = false,
+                },
+                {
+                    .fixEnabled = true,
+                    .txType = ttLOAN_PAY,
+                    .afterImage = AfterImage::PaidOff,
+                    .expectFailure = false,
+                },
+                // The same change as the failing case, without the amendment.
+                {
+                    .fixEnabled = false,
+                    .txType = ttLOAN_PAY,
+                    .afterImage = AfterImage::Late,
+                    .expectFailure = false,
+                },
+                // The failing change made by the broker, with and without the amendment.
+                {
+                    .fixEnabled = true,
+                    .txType = ttLOAN_MANAGE,
+                    .afterImage = AfterImage::Late,
+                    .expectFailure = true,
+                },
+                {
+                    .fixEnabled = false,
+                    .txType = ttLOAN_MANAGE,
+                    .afterImage = AfterImage::Late,
+                    .expectFailure = false,
+                },
+            });
 
-                STTx const tx{ttACCOUNT_SET, [](STObject&) {}};
-                test::StreamSink sink{beast::Severity::Warning};
-                beast::Journal const jlog{sink};
-                ApplyContext ac{
-                    env.app(), ov, tx, tesSUCCESS, env.current()->fees().base, TapNone, jlog};
-                CurrentTransactionRulesGuard const rulesGuard(ov.rules());
+            for (auto const& c : cases)
+            {
+                auto const fillTx = [&c](STObject& obj) {
+                    if (c.txType == ttLOAN_MANAGE)
+                    {
+                        obj.setFieldU32(sfFlags, tfLoanUnimpair);
+                    }
+                    else
+                    {
+                        obj.setFieldAmount(sfAmount, XRPAmount(50));
+                    }
+                };
+                // Writes what is left of the loan. Each payment is worth 30 of principal and 50 in
+                // total.
+                auto const setSchedule =
+                    [](SLE& sle, std::uint32_t remaining, std::uint32_t dueDate) {
+                        sle.setFieldU32(sfPaymentRemaining, remaining);
+                        sle.at(sfPrincipalOutstanding) = Number(30 * remaining);
+                        sle.at(sfTotalValueOutstanding) = Number(50 * remaining);
+                        sle.setFieldU32(sfNextPaymentDueDate, dueDate);
+                    };
+                // Three payments are left and the next one is a period and a half overdue.
+                auto const seedLateImpairedLoan = [&setSchedule](SLE& sle, std::uint32_t now) {
+                    sle.at(sfPaymentInterval) = 10u;
+                    setSchedule(sle, 3, now - 15);
+                    sle.setFieldU32(sfFlags, lsfLoanImpaired);
+                };
+                auto const clearImpairment = [&c, &setSchedule](SLE& sle, std::uint32_t now) {
+                    sle.setFieldU32(sfFlags, 0);
+                    // The broker changes the flag only. A payment also pays the loan down and
+                    // moves the due date by one period for each payment made.
+                    if (c.txType != ttLOAN_PAY)
+                        return;
+                    switch (c.afterImage)
+                    {
+                        case AfterImage::Late:
+                            setSchedule(sle, 2, now - 5);
+                            break;
+                        case AfterImage::UpToDate:
+                            setSchedule(sle, 1, now + 5);
+                            break;
+                        case AfterImage::PaidOff:
+                            setSchedule(sle, 0, 0);
+                            break;
+                    }
+                };
 
-                auto const sleLoan = ac.view().peek(loanKeylet);
-                if (!BEAST_EXPECT(sleLoan))
+                // The cases without fixCleanup3_5_0 switch it off once the vault exists, so the
+                // vault is FixedPrecision in every case.
+                auto const outcome = runLoanChange(
+                    STTx{c.txType, fillTx},
+                    seedLateImpairedLoan,
+                    clearImpairment,
+                    c.fixEnabled ? std::nullopt : std::optional{fixCleanup3_5_0});
+                if (!outcome)
                     continue;
-                sleLoan->setFieldU32(sfFlags, c.after);
-                ac.view().update(sleLoan);
 
-                auto transactor = makeTransactor(ac);
-                if (!BEAST_EXPECT(transactor))
-                    continue;
-                TER const result = transactor->checkInvariants(
-                    tesSUCCESS, XRPAmount{}, Transactor::InvariantScope::Full);
-                BEAST_EXPECT(result == tecINVARIANT_FAILED);
-                BEAST_EXPECT(sink.messages().str().contains(c.expected));
+                // Every other invariant accepts these changes, so the result depends on this check
+                // alone.
+                TER const expectedResult =
+                    c.expectFailure ? TER{tecINVARIANT_FAILED} : TER{tesSUCCESS};
+                BEAST_EXPECT(outcome->result == expectedResult);
+                BEAST_EXPECT(
+                    outcome->logs.contains("lsfLoanImpaired cleared while the loan is late") ==
+                    c.expectFailure);
             }
         }
 

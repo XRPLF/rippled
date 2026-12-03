@@ -14,6 +14,7 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Keylet.h>
+#include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TER.h>
@@ -26,6 +27,7 @@
 #include <ostream>
 #include <string>
 #include <tuple>
+#include <utility>
 
 namespace xrpl {
 
@@ -45,6 +47,8 @@ namespace xrpl {
 // 4. The same instalment paid late with LateInterestRate 0, and with an MPT, behaves the same.
 // 5. The fee goes into CoverAvailable when the broker owner cannot receive it, and nothing moves
 //    when the borrower is the broker owner, who would pay the fee to itself.
+// 6. Paid late on an impaired loan it takes nothing off the vault's paper loss. The loss is only
+//    cleared, in full, when the payment brings the loan up to date.
 class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
 {
     static constexpr std::uint8_t kScale = 0;
@@ -192,13 +196,15 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
         }
     }
 
-    static LendingFixture
+    // A vault of 10^12 under a broker with a ManagementFeeRate of 10%. The vault must be
+    // FixedPrecision.
+    LendingFixture
     setupFixture(
         test::jtx::Env& env,
         AssetAccounts const& accounts,
         std::optional<std::uint8_t> scale = kScale)
     {
-        return setupLendingVault(
+        auto const fixture = setupLendingVault(
             env,
             accounts.owner,
             accounts.depositor,
@@ -209,44 +215,62 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
             TenthBips32(0),
             TenthBips32(0),
             TenthBips16(10'000));
+        expectFixedPrecisionVault(env, fixture);
+        return fixture;
     }
 
+    // Loan A, borrowed by the depositor unless another borrower is given.
     static Keylet
-    openLoanA(test::jtx::Env& env, LendingFixture const& fixture)
+    openLoanA(
+        test::jtx::Env& env,
+        LendingFixture const& fixture,
+        std::optional<test::jtx::Account> const& borrower = std::nullopt)
     {
         return openLoan(
             env,
             fixture,
             Number{2},
             kPaymentTotal,
-            TenthBips32(45'500),
-            0,
-            kPaymentInterval,
-            kGracePeriod);
-    }
-
-    static AssetAccounts
-    setupIouAccounts(test::jtx::Env& env)
-    {
-        return setupIou(
-            env,
             {
-                .depositorTrust = Number{10'000'000'000'000LL},
-                .depositorFunds = Number{2'000'000'000'000LL},
-                .ownerFunds = Number{100},
+                .interestRate = TenthBips32(45'500),
+                .paymentInterval = kPaymentInterval,
+                .gracePeriod = kGracePeriod,
+                .borrower = borrower,
             });
     }
 
-    static AssetAccounts
-    setupMptAccounts(test::jtx::Env& env)
+    // Opens loan A for the broker owner or the depositor, lets missedDueDates due dates pass
+    // without a payment, and impairs the loan. Returns the borrower with the loan's keylet.
+    static std::pair<test::jtx::Account, Keylet>
+    setupImpairedLoanA(
+        test::jtx::Env& env,
+        LendingFixture const& fixture,
+        bool ownerBorrows,
+        std::uint32_t missedDueDates)
     {
-        return setupMpt(
+        test::jtx::Account const borrower = ownerBorrows ? fixture.owner : fixture.depositor;
+        Keylet const loanKeylet = openLoanA(env, fixture, borrower);
+        impairAfterMissedDueDates(env, fixture, {loanKeylet}, missedDueDates);
+        return {borrower, loanKeylet};
+    }
+
+    // Funds the accounts for a vault of the given kind, which takes a deposit of 10^12. For XRP
+    // that is 10^12 drops, so each account gets 3,000,000 XRP.
+    static AssetAccounts
+    setupAccounts(test::jtx::Env& env, AssetKind kind)
+    {
+        return setupAssetAccounts(
+            env, kind, {.depositorFunds = 2'000'000'000'000ULL, .xrpFunds = 3'000'000});
+    }
+
+    // Only an IOU vault takes a Scale.
+    LendingFixture
+    setupFixture(test::jtx::Env& env, AssetAccounts const& accounts, AssetKind kind)
+    {
+        return setupFixture(
             env,
-            {
-                .maxAmt = 1'000'000'000'000'000ULL,
-                .withDepositor = true,
-                .holderFunds = 2'000'000'000'000ULL,
-            });
+            accounts,
+            kind == AssetKind::Iou ? std::optional<std::uint8_t>{kScale} : std::nullopt);
     }
 
     void
@@ -256,7 +280,7 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
 
         using namespace test::jtx;
         Env env{*this, all_ | featureLendingProtocolV1_1};
-        auto const accounts = setupIouAccounts(env);
+        auto const accounts = setupAccounts(env, AssetKind::Iou);
         auto const& asset = accounts.asset;
 
         // 1. The vault and its broker. The Investment phase outlasts the loan.
@@ -303,7 +327,7 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
 
         using namespace test::jtx;
         Env env{*this, all_ | featureLendingProtocolV1_1};
-        auto const accounts = setupIouAccounts(env);
+        auto const accounts = setupAccounts(env, AssetKind::Iou);
         auto const fixture = setupFixture(env, accounts);
         Keylet const loanA = openLoanA(env, fixture);
 
@@ -326,7 +350,7 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
 
         using namespace test::jtx;
         Env env{*this, all_ | featureLendingProtocolV1_1};
-        auto const accounts = setupMptAccounts(env);
+        auto const accounts = setupAccounts(env, AssetKind::Mpt);
         // An MPT vault takes no Scale.
         auto const fixture = setupFixture(env, accounts, std::nullopt);
         Keylet const loanA = openLoanA(env, fixture);
@@ -345,7 +369,7 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
 
         using namespace test::jtx;
         Env env{*this, all_ | featureLendingProtocolV1_1};
-        auto const accounts = setupIouAccounts(env);
+        auto const accounts = setupAccounts(env, AssetKind::Iou);
         auto const fixture = setupFixture(env, accounts);
         Keylet const loanA = openLoanA(env, fixture);
 
@@ -460,22 +484,10 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
         using namespace test::jtx;
         using namespace loan;
         Env env{*this, all_ | featureLendingProtocolV1_1};
-        auto const accounts = setupIouAccounts(env);
+        auto const accounts = setupAccounts(env, AssetKind::Iou);
         auto const fixture = setupFixture(env, accounts);
 
-        auto const brokerSle = env.le(fixture.brokerKeylet);
-        if (!BEAST_EXPECT(brokerSle))
-            return;
-        Keylet const loanKeylet = keylet::loan(
-            fixture.brokerKeylet.key, SeqProxy::rawSequence(brokerSle->at(sfLoanSequence)));
-        env(set(fixture.owner, fixture.brokerKeylet.key, Number{2}),
-            kInterestRate(TenthBips32(45'500)),
-            loan::kGracePeriod(kGracePeriod),
-            loan::kPaymentInterval(kPaymentInterval),
-            loan::kPaymentTotal(kPaymentTotal),
-            Sig(sfCounterpartySignature, fixture.owner),
-            Fee(env.current()->fees().base * 2));
-        env.close();
+        Keylet const loanKeylet = openLoanA(env, fixture, fixture.owner);
         if (!BEAST_EXPECT(env.le(loanKeylet)))
             return;
 
@@ -492,6 +504,70 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
             FeeTo::Self);
     }
 
+    // Loan A is impaired two instalments behind. Its first instalment is all management fee,
+    // so paying it late gives the vault nothing and leaves the second instalment overdue. The
+    // loan stays impaired and the paper loss stays at the whole principal of 2.
+    void
+    testFeeOnlyLateInstalmentKeepsLoanImpaired(AssetKind kind, bool ownerBorrows)
+    {
+        testcase(
+            std::string{"A late instalment that is all management fee keeps a late loan "
+                        "impaired, borrowed by the "} +
+            (ownerBorrows ? "broker owner" : "depositor") + ", " + getAssetKindName(kind));
+
+        using namespace test::jtx;
+        using namespace loan;
+        Env env{*this, all_ | featureLendingProtocolV1_1};
+        auto const accounts = setupAccounts(env, kind);
+        auto const fixture = setupFixture(env, accounts, kind);
+        auto const [borrower, loanKeylet] = setupImpairedLoanA(env, fixture, ownerBorrows, 2);
+
+        env(pay(borrower, loanKeylet.key, accounts.asset(Number{1}).value(), tfLoanLatePayment));
+        env.close();
+
+        auto const loanSle = env.le(loanKeylet);
+        auto const vaultSle = env.le(fixture.vaultKeylet);
+        if (!BEAST_EXPECT(loanSle && vaultSle))
+            return;
+        BEAST_EXPECT(loanSle->isFlag(lsfLoanImpaired));
+        BEAST_EXPECT(loanSle->at(sfPaymentRemaining) == kPaymentTotal - 1);
+        BEAST_EXPECT(Number{loanSle->at(sfPrincipalOutstanding)} == Number{2});
+        BEAST_EXPECT(Number{vaultSle->at(sfLossUnrealized)} == Number{2});
+        checkVaultLoanSums(env, fixture, {loanKeylet});
+    }
+
+    // Loan A is impaired one instalment behind. Paying its first instalment late gives the
+    // vault nothing, because it is all management fee, but it brings the loan up to date. The
+    // loan is unimpaired and the whole paper loss is cleared.
+    void
+    testFeeOnlyLateInstalmentUnimpairsLoan(AssetKind kind, bool ownerBorrows)
+    {
+        testcase(
+            std::string{"A late instalment that is all management fee unimpairs a loan it "
+                        "brings up to date, borrowed by the "} +
+            (ownerBorrows ? "broker owner" : "depositor") + ", " + getAssetKindName(kind));
+
+        using namespace test::jtx;
+        using namespace loan;
+        Env env{*this, all_ | featureLendingProtocolV1_1};
+        auto const accounts = setupAccounts(env, kind);
+        auto const fixture = setupFixture(env, accounts, kind);
+        auto const [borrower, loanKeylet] = setupImpairedLoanA(env, fixture, ownerBorrows, 1);
+
+        env(pay(borrower, loanKeylet.key, accounts.asset(Number{1}).value(), tfLoanLatePayment));
+        env.close();
+
+        auto const loanSle = env.le(loanKeylet);
+        auto const vaultSle = env.le(fixture.vaultKeylet);
+        if (!BEAST_EXPECT(loanSle && vaultSle))
+            return;
+        BEAST_EXPECT(!loanSle->isFlag(lsfLoanImpaired));
+        BEAST_EXPECT(loanSle->at(sfPaymentRemaining) == kPaymentTotal - 1);
+        BEAST_EXPECT(Number{loanSle->at(sfPrincipalOutstanding)} == Number{2});
+        BEAST_EXPECT(Number{vaultSle->at(sfLossUnrealized)} == Number{0});
+        checkVaultLoanSums(env, fixture, {loanKeylet});
+    }
+
 public:
     void
     run() override
@@ -501,6 +577,14 @@ public:
         testFeeOnlyInstalmentMpt();
         testFeeOnlyInstalmentIntoCover();
         testFeeOnlyInstalmentOwnerBorrower();
+        for (AssetKind const kind : kAssetKinds)
+        {
+            for (bool const ownerBorrows : {false, true})
+            {
+                testFeeOnlyLateInstalmentKeepsLoanImpaired(kind, ownerBorrows);
+                testFeeOnlyLateInstalmentUnimpairsLoan(kind, ownerBorrows);
+            }
+        }
         auto const fixedPrecision = all_ | featureLendingProtocolV1_1;
         testFeeOnlyInstalmentIntoCoarsenedCover(fixedPrecision);
     }

@@ -414,9 +414,9 @@ computeFullPaymentInterest(
     std::uint32_t startDate,
     TenthBips32 closeInterestRate);
 
-// Returns true if the loan's next payment is late per protocol rules. The
-// boundary is amendment-gated: with fixCleanup3_4_0 the due date must be
-// strictly in the past, otherwise the exact due-date instant counts as late.
+// Returns true if the loan has a payment left and that payment is late. With
+// fixCleanup3_4_0 the due date must be strictly in the past, otherwise the
+// exact due-date instant counts as late.
 [[nodiscard]] bool
 isPaymentLate(ReadView const& view, SLE::ConstRef loanSle);
 

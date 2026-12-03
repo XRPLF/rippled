@@ -2,7 +2,6 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
-#include <test/jtx/fee.h>
 #include <test/jtx/ter.h>
 
 #include <xrpl/basics/Number.h>
@@ -11,10 +10,8 @@
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/Feature.h>
-#include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/SField.h>
-#include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/Units.h>
@@ -65,27 +62,6 @@ class LoanPayZeroValueInstalment_test : public LoanFixedPrecisionBase
         TER const result = env.ter();
         env.close();
         return result;
-    }
-
-    // Loan A, with a LateInterestRate, which openLoan does not set.
-    static Keylet
-    openLoanWithLateInterest(test::jtx::Env& env, LendingFixture const& fixture)
-    {
-        using namespace test::jtx;
-
-        auto const brokerSle = env.le(fixture.brokerKeylet);
-        Keylet const loanKeylet = keylet::loan(
-            fixture.brokerKeylet.key, SeqProxy::rawSequence(brokerSle->at(sfLoanSequence)));
-        env(loan::set(fixture.depositor, fixture.brokerKeylet.key, Number{6}, 0),
-            loan::kInterestRate(TenthBips32(14'500)),
-            loan::kLateInterestRate(TenthBips32(100'000)),
-            loan::kGracePeriod(kGracePeriod),
-            loan::kPaymentInterval(kPaymentInterval),
-            loan::kPaymentTotal(kPaymentTotal),
-            Sig(sfCounterpartySignature, fixture.owner),
-            Fee(env.current()->fees().base * 2));
-        env.close();
-        return loanKeylet;
     }
 
     static TER
@@ -168,7 +144,17 @@ class LoanPayZeroValueInstalment_test : public LoanFixedPrecisionBase
             TenthBips16(10'000));
 
         // 2. Loan A.
-        Keylet const loanA = openLoanWithLateInterest(env, fixture);
+        Keylet const loanA = openLoan(
+            env,
+            fixture,
+            Number{6},
+            kPaymentTotal,
+            {
+                .interestRate = TenthBips32(14'500),
+                .paymentInterval = kPaymentInterval,
+                .gracePeriod = kGracePeriod,
+                .lateInterestRate = TenthBips32(100'000),
+            });
         logLoan(env, loanA, fixture.vaultKeylet, "loan A created");
 
         auto const valueOutstanding = [&] -> Number {

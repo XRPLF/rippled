@@ -378,6 +378,10 @@ isPaymentSizeBounded(Rules const& rules, SLE::ConstRef vault)
 [[nodiscard]] bool
 isPaymentLate(ReadView const& view, SLE::ConstRef loanSle)
 {
+    // A paid-off loan has a zero due date, which would read as expired.
+    if (loanSle->at(sfPaymentRemaining) == 0)
+        return false;
+
     return hasExpired(
         view,
         loanSle->at(sfNextPaymentDueDate),

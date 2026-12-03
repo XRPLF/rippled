@@ -24,6 +24,7 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Keylet.h>
+#include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
@@ -34,6 +35,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <ostream>
@@ -134,9 +136,10 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
             fixture,
             loanPrincipal,
             paymentTotal,
-            percentageToTenthBips(interestRatePercent),
-            0,
-            paymentInterval);
+            {
+                .interestRate = percentageToTenthBips(interestRatePercent),
+                .paymentInterval = paymentInterval,
+            });
 
         auto const loanSle0 = env.le(loanKeylet);
         if (!BEAST_EXPECT(loanSle0))
@@ -216,7 +219,7 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         auto const fixture = setupLendingVault(env, owner, depositor, asset, vaultDeposit);
         // tfLoanOverpayment marks the loan as accepting overpayments.
         auto const loanKeylet =
-            openLoan(env, fixture, loanPrincipal, paymentTotal, TenthBips32(0), tfLoanOverpayment);
+            openLoan(env, fixture, loanPrincipal, paymentTotal, {.flags = tfLoanOverpayment});
 
         auto const loanSleBefore = env.le(loanKeylet);
         if (!BEAST_EXPECT(loanSleBefore))
@@ -324,9 +327,10 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
             fixture,
             loanPrincipal,
             paymentTotal,
-            percentageToTenthBips(interestRatePercent),
-            0,
-            paymentInterval);
+            {
+                .interestRate = percentageToTenthBips(interestRatePercent),
+                .paymentInterval = paymentInterval,
+            });
 
         auto const loanSle0 = env.le(loanKeylet);
         if (!BEAST_EXPECT(loanSle0))
@@ -1609,6 +1613,1002 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         BEAST_EXPECT(env.balance(owner, asset).value() - ownerBefore == Number(2, -9));
     }
 
+    // The loans of the late payment tests have a payment due every 120 seconds.
+    static constexpr std::uint32_t kLatePaymentInterval = 120;
+
+    struct ImpairedLoanParams
+    {
+        AssetKind kind = AssetKind::Iou;
+        // Due dates that pass without a payment before the loans are impaired.
+        std::uint32_t missedDueDates = 1;
+        // Opens a second loan of this amount, which is impaired as well and is never paid.
+        std::optional<Number> unpaidLoanPrincipal = std::nullopt;
+        std::uint32_t paymentTotal = 5;
+        std::uint32_t paymentInterval = kLatePaymentInterval;
+        // What the borrower offers for one instalment. LoanPay takes only what is due.
+        Number instalment{200};
+        TenthBips32 interestRate = TenthBips32(0);
+        // The yearly penalty rate on overdue principal, which the vault receives.
+        std::optional<TenthBips32> lateInterestRate = std::nullopt;
+        // A flat fee to the broker owner on each late payment.
+        std::optional<Number> latePaymentFee = std::nullopt;
+        TenthBips16 managementFeeRate = TenthBips16(0);
+        std::uint32_t loanFlags = 0;
+        // Lets the issuer claw the asset back from the vault.
+        bool clawback = false;
+        // First-Loss Capital: the broker's cover rates and what its owner deposits as cover.
+        TenthBips32 coverRateMinimum = TenthBips32(0);
+        TenthBips32 coverRateLiquidation = TenthBips32(0);
+        Number coverDeposit{0};
+    };
+
+    struct ImpairedLoan
+    {
+        AssetAccounts accounts;
+        LendingFixture fixture;
+        // The loan that the tests pay late.
+        Keylet loanKeylet;
+        STAmount instalment;
+        // Loans in the same vault that are impaired with it and are never paid.
+        std::vector<Keylet> unpaidLoanKeylets;
+    };
+
+    // What the late payment tests check once the borrower has paid.
+    struct LoanLossState
+    {
+        bool loanImpaired = false;
+        bool loanDefaulted = false;
+        std::uint32_t paymentRemaining = 0;
+        std::uint32_t nextPaymentDueDate = 0;
+        Number loanPrincipal{0};
+        Number vaultLoss{0};
+        Number vaultAssetsDeployed{0};
+        Number vaultAssetsTotal{0};
+        VaultVersion vaultVersion = VaultVersion::Legacy;
+        Number brokerCover{0};
+    };
+
+    // Opens a loan of 1,000 on a new vault of 10,000. By default the loan is at 0% in five
+    // payments of 200, one every 120 seconds. It lets missedDueDates due dates pass without a
+    // payment, and then impairs every loan it opened. The vault must be FixedPrecision.
+    ImpairedLoan
+    setupImpairedLoan(test::jtx::Env& env, ImpairedLoanParams const& params)
+    {
+        static constexpr std::uint32_t kGraceSeconds = 60;
+
+        auto const accounts = setupAssetAccounts(env, params.kind, {.clawback = params.clawback});
+        auto const fixture = setupLendingVault(
+            env,
+            accounts.owner,
+            accounts.depositor,
+            accounts.asset,
+            Number{10'000},
+            std::chrono::seconds{1'000'000},
+            std::nullopt,
+            params.coverRateMinimum,
+            params.coverRateLiquidation,
+            params.managementFeeRate);
+        expectFixedPrecisionVault(env, fixture);
+
+        if (params.coverDeposit != beast::kZero)
+        {
+            // The depositor holds all of an IOU or an MPT, so it hands the cover to the owner.
+            STAmount const cover{accounts.asset.raw(), params.coverDeposit};
+            env(test::jtx::pay(accounts.depositor, accounts.owner, cover));
+            env.close();
+            env(test::jtx::loan_broker::coverDeposit(
+                accounts.owner, fixture.brokerKeylet.key, cover));
+            env.close();
+        }
+
+        std::vector<Keylet> loanKeylets{
+            openLoan(
+                env,
+                fixture,
+                Number{1'000},
+                params.paymentTotal,
+                {
+                    .interestRate = params.interestRate,
+                    .flags = params.loanFlags,
+                    .paymentInterval = params.paymentInterval,
+                    .gracePeriod = kGraceSeconds,
+                    .lateInterestRate = params.lateInterestRate,
+                    .latePaymentFee = params.latePaymentFee,
+                }),
+        };
+        if (params.unpaidLoanPrincipal)
+        {
+            loanKeylets.push_back(openLoan(
+                env,
+                fixture,
+                *params.unpaidLoanPrincipal,
+                5,
+                {.paymentInterval = kLatePaymentInterval, .gracePeriod = kGraceSeconds}));
+        }
+
+        impairAfterMissedDueDates(env, fixture, loanKeylets, params.missedDueDates);
+
+        return ImpairedLoan{
+            .accounts = accounts,
+            .fixture = fixture,
+            .loanKeylet = loanKeylets.front(),
+            .instalment = STAmount{accounts.asset.raw(), params.instalment},
+            .unpaidLoanKeylets = std::vector<Keylet>(loanKeylets.begin() + 1, loanKeylets.end()),
+        };
+    }
+
+    // Pays count instalments of the loan late, each in its own ledger.
+    static void
+    payLateInstalments(test::jtx::Env& env, ImpairedLoan const& impaired, std::uint32_t count = 1)
+    {
+        using namespace test::jtx;
+        using namespace loan;
+
+        for (std::uint32_t paid = 0; paid < count; ++paid)
+        {
+            env(
+                pay(impaired.fixture.depositor,
+                    impaired.loanKeylet.key,
+                    impaired.instalment,
+                    tfLoanLatePayment));
+            env.close();
+        }
+    }
+
+    // Reads the paid loan, the paper loss of its vault and the cover of its broker. Fails the
+    // test if one of these ledger entries is missing.
+    LoanLossState
+    readLoanLossState(test::jtx::Env& env, ImpairedLoan const& impaired)
+    {
+        auto const loanSle = env.le(impaired.loanKeylet);
+        auto const vaultSle = env.le(impaired.fixture.vaultKeylet);
+        auto const brokerSle = env.le(impaired.fixture.brokerKeylet);
+        if (!BEAST_EXPECT(loanSle && vaultSle && brokerSle))
+            return {};
+        return {
+            .loanImpaired = loanSle->isFlag(lsfLoanImpaired),
+            .loanDefaulted = loanSle->isFlag(lsfLoanDefault),
+            .paymentRemaining = loanSle->at(sfPaymentRemaining),
+            .nextPaymentDueDate = loanSle->at(sfNextPaymentDueDate),
+            .loanPrincipal = loanSle->at(sfPrincipalOutstanding),
+            .vaultLoss = vaultSle->at(sfLossUnrealized),
+            .vaultAssetsDeployed = vaultSle->at(sfAssetsDeployed),
+            .vaultAssetsTotal = getAssetsTotal(vaultSle),
+            .vaultVersion = getVaultVersion(vaultSle),
+            .brokerCover = brokerSle->at(sfCoverAvailable),
+        };
+    }
+
+    // What expectLoanLossSteps expects of the loan and its vault after one step of a test.
+    struct LoanLossStep
+    {
+        bool loanImpaired = false;
+        std::uint32_t paymentRemaining = 0;
+        Number vaultLoss{0};
+    };
+
+    // Checks the impairment, the payments left and the paper loss after each step of a test.
+    void
+    expectLoanLossSteps(
+        std::vector<LoanLossState> const& states,
+        std::vector<LoanLossStep> const& expected)
+    {
+        if (!BEAST_EXPECT(states.size() == expected.size()))
+            return;
+        for (std::size_t step = 0; step < expected.size(); ++step)
+        {
+            std::string const label = "step " + std::to_string(step + 1);
+            BEAST_EXPECTS(states[step].loanImpaired == expected[step].loanImpaired, label);
+            BEAST_EXPECTS(states[step].paymentRemaining == expected[step].paymentRemaining, label);
+            BEAST_EXPECTS(states[step].vaultLoss == expected[step].vaultLoss, label);
+        }
+    }
+
+    // A borrower three instalments behind pays one instalment. Two instalments are
+    // still overdue, so the loan stays impaired and the vault keeps a paper loss for the
+    // principal that is still owed.
+    void
+    testLatePaymentKeepsLateLoanImpaired(AssetKind kind)
+    {
+        using namespace test::jtx;
+
+        testcase(
+            "Lending: a late payment keeps a loan impaired while it is still late, " +
+            getAssetKindName(kind));
+
+        Env env(*this, features());
+        auto const impaired = setupImpairedLoan(env, {.kind = kind, .missedDueDates = 3});
+
+        payLateInstalments(env, impaired);
+
+        auto const state = readLoanLossState(env, impaired);
+        BEAST_EXPECT(state.loanImpaired);
+        BEAST_EXPECT(state.paymentRemaining == 4);
+        BEAST_EXPECT(state.vaultLoss == Number{800});
+        checkVaultLoanSums(env, impaired.fixture, {impaired.loanKeylet});
+    }
+
+    // A borrower one instalment behind pays that instalment. The loan is up to date again,
+    // so the payment clears the impairment and the paper loss.
+    void
+    testLatePaymentUnimpairsLoanBroughtUpToDate(AssetKind kind)
+    {
+        using namespace test::jtx;
+
+        testcase(
+            "Lending: a late payment unimpairs a loan it brings up to date, " +
+            getAssetKindName(kind));
+
+        Env env(*this, features());
+        auto const impaired = setupImpairedLoan(env, {.kind = kind, .missedDueDates = 1});
+
+        payLateInstalments(env, impaired);
+
+        auto const state = readLoanLossState(env, impaired);
+        BEAST_EXPECT(!state.loanImpaired);
+        BEAST_EXPECT(state.paymentRemaining == 4);
+        BEAST_EXPECT(state.vaultLoss == Number{0});
+        checkVaultLoanSums(env, impaired.fixture, {impaired.loanKeylet});
+    }
+
+    // Without fixCleanup3_5_0 a late payment clears the impairment and the whole paper loss
+    // even though the loan is still late. The vault is created with the amendment on, which
+    // makes it FixedPrecision, and the amendment is switched off before the payment.
+    void
+    testLatePaymentUnimpairsLateLoanWithoutFix(AssetKind kind)
+    {
+        using namespace test::jtx;
+
+        testcase(
+            "Lending: a late payment unimpairs a late loan without fixCleanup3_5_0, " +
+            getAssetKindName(kind));
+
+        Env env(*this, features());
+        auto const impaired = setupImpairedLoan(env, {.kind = kind, .missedDueDates = 3});
+        env.disableFeature(fixCleanup3_5_0);
+        env.close();
+
+        payLateInstalments(env, impaired);
+
+        auto const state = readLoanLossState(env, impaired);
+        BEAST_EXPECT(state.vaultVersion == VaultVersion::FixedPrecision);
+        BEAST_EXPECT(!state.loanImpaired);
+        BEAST_EXPECT(state.paymentRemaining == 4);
+        BEAST_EXPECT(state.vaultLoss == Number{0});
+        BEAST_EXPECT(state.vaultAssetsDeployed == Number{800});
+        checkVaultLoanSums(env, impaired.fixture, {impaired.loanKeylet});
+    }
+
+    // A borrower three instalments behind pays one, so the loan stays impaired with a paper loss
+    // of 800. The grace period of the next instalment has ended, so the broker defaults the loan.
+    // The 800 comes off the paper loss, off AssetsDeployed and off the vault's total of 10,000.
+    void
+    testDefaultClearsLossKeptByLatePayment(AssetKind kind)
+    {
+        using namespace test::jtx;
+        using namespace loan;
+
+        testcase(
+            "Lending: a default clears the paper loss that a late payment kept, " +
+            getAssetKindName(kind));
+
+        Env env(*this, features());
+        auto const impaired = setupImpairedLoan(env, {.kind = kind, .missedDueDates = 3});
+        payLateInstalments(env, impaired);
+
+        env(manage(impaired.fixture.owner, impaired.loanKeylet.key, tfLoanDefault));
+        env.close();
+
+        auto const state = readLoanLossState(env, impaired);
+        BEAST_EXPECT(state.loanDefaulted);
+        BEAST_EXPECT(state.vaultLoss == Number{0});
+        BEAST_EXPECT(state.vaultAssetsDeployed == Number{0});
+        BEAST_EXPECT(state.vaultAssetsTotal == Number{9'200});
+        checkVaultLoanSums(env, impaired.fixture, {impaired.loanKeylet});
+    }
+
+    // The broker holds a cover of 100 at a minimum rate of 10%, and a default may use half of
+    // the minimum. A borrower three instalments behind pays one and is defaulted with 800 owed.
+    //
+    // The minimum cover for 800 is 80, so the cover pays 40. The vault writes off the other 760
+    // of its 10,000, and no paper loss is left.
+    void
+    testDefaultWithCoverClearsLossKeptByLatePayment(AssetKind kind)
+    {
+        using namespace test::jtx;
+        using namespace loan;
+
+        testcase(
+            "Lending: a default with cover clears the paper loss that a late payment kept, " +
+            getAssetKindName(kind));
+
+        Env env(*this, features());
+        auto const impaired = setupImpairedLoan(
+            env,
+            {
+                .kind = kind,
+                .missedDueDates = 3,
+                .coverRateMinimum = percentageToTenthBips(10),
+                .coverRateLiquidation = percentageToTenthBips(50),
+                .coverDeposit = Number{100},
+            });
+        payLateInstalments(env, impaired);
+
+        env(manage(impaired.fixture.owner, impaired.loanKeylet.key, tfLoanDefault));
+        env.close();
+
+        auto const state = readLoanLossState(env, impaired);
+        BEAST_EXPECT(state.loanDefaulted);
+        BEAST_EXPECT(state.vaultLoss == Number{0});
+        BEAST_EXPECT(state.vaultAssetsDeployed == Number{0});
+        BEAST_EXPECT(state.vaultAssetsTotal == Number{9'240});
+        BEAST_EXPECT(state.brokerCover == Number{60});
+        checkVaultLoanSums(env, impaired.fixture, {impaired.loanKeylet});
+    }
+
+    // Two impaired loans of 1,000 and 500 are both three instalments behind, and one instalment
+    // of the first is paid. Both stay impaired, and the paper loss drops by the 200 paid to 1,300.
+    void
+    testLatePaymentKeepsLossOfTwoLateLoans(AssetKind kind)
+    {
+        using namespace test::jtx;
+
+        testcase(
+            "Lending: a late payment keeps the paper loss of two loans that are still late, " +
+            getAssetKindName(kind));
+
+        Env env(*this, features());
+        auto const impaired = setupImpairedLoan(
+            env, {.kind = kind, .missedDueDates = 3, .unpaidLoanPrincipal = Number{500}});
+        Keylet const unpaidLoanKeylet = impaired.unpaidLoanKeylets.front();
+
+        payLateInstalments(env, impaired);
+
+        auto const state = readLoanLossState(env, impaired);
+        auto const unpaidLoanSle = env.le(unpaidLoanKeylet);
+        BEAST_EXPECT(state.loanImpaired);
+        BEAST_EXPECT(unpaidLoanSle && unpaidLoanSle->isFlag(lsfLoanImpaired));
+        BEAST_EXPECT(state.vaultLoss == Number{1'300});
+        checkVaultLoanSums(env, impaired.fixture, {impaired.loanKeylet, unpaidLoanKeylet});
+    }
+
+    // Two impaired loans of 1,000 and 500 are each one instalment behind. Paying the late
+    // instalment of the first unimpairs only that loan, and the vault keeps the 500 paper loss.
+    void
+    testLatePaymentKeepsLossOfOtherImpairedLoan(AssetKind kind)
+    {
+        using namespace test::jtx;
+
+        testcase(
+            "Lending: a late payment keeps the paper loss of another impaired loan, " +
+            getAssetKindName(kind));
+
+        Env env(*this, features());
+        auto const impaired = setupImpairedLoan(
+            env, {.kind = kind, .missedDueDates = 1, .unpaidLoanPrincipal = Number{500}});
+        Keylet const unpaidLoanKeylet = impaired.unpaidLoanKeylets.front();
+
+        payLateInstalments(env, impaired);
+
+        auto const state = readLoanLossState(env, impaired);
+        auto const unpaidLoanSle = env.le(unpaidLoanKeylet);
+        BEAST_EXPECT(!state.loanImpaired);
+        BEAST_EXPECT(unpaidLoanSle && unpaidLoanSle->isFlag(lsfLoanImpaired));
+        BEAST_EXPECT(state.vaultLoss == Number{500});
+        checkVaultLoanSums(env, impaired.fixture, {impaired.loanKeylet, unpaidLoanKeylet});
+    }
+
+    // A loan with a single instalment is impaired and then paid late. That payment is also the
+    // last one, so it unimpairs the loan and clears the paper loss.
+    void
+    testLatePaymentUnimpairsSingleInstalmentLoan(AssetKind kind)
+    {
+        using namespace test::jtx;
+
+        testcase(
+            "Lending: a late payment unimpairs a loan with a single instalment, " +
+            getAssetKindName(kind));
+
+        Env env(*this, features());
+        auto const impaired = setupImpairedLoan(
+            env,
+            {.kind = kind, .missedDueDates = 1, .paymentTotal = 1, .instalment = Number{1'000}});
+
+        payLateInstalments(env, impaired);
+
+        auto const state = readLoanLossState(env, impaired);
+        BEAST_EXPECT(!state.loanImpaired);
+        BEAST_EXPECT(state.paymentRemaining == 0);
+        BEAST_EXPECT(state.vaultLoss == Number{0});
+        BEAST_EXPECT(state.vaultAssetsDeployed == Number{0});
+        checkVaultLoanSums(env, impaired.fixture, {impaired.loanKeylet});
+    }
+
+    // A borrower who missed every due date pays the five instalments late, one at a time. Each
+    // payment takes the 200 it repays off the paper loss, and the loan stays impaired until the
+    // last one pays it off. The vault then has its 10,000 back and nothing out on loan.
+    void
+    testLatePaymentsPayOffOneByOne(AssetKind kind)
+    {
+        using namespace test::jtx;
+
+        testcase("Lending: late payments pay a loan off one at a time, " + getAssetKindName(kind));
+
+        Env env(*this, features());
+        auto const impaired = setupImpairedLoan(env, {.kind = kind, .missedDueDates = 5});
+        std::vector<LoanLossState> states;
+
+        for (std::uint32_t paid = 0; paid < 5; ++paid)
+        {
+            payLateInstalments(env, impaired);
+            states.push_back(readLoanLossState(env, impaired));
+        }
+
+        expectLoanLossSteps(
+            states,
+            {
+                {.loanImpaired = true, .paymentRemaining = 4, .vaultLoss = Number{800}},
+                {.loanImpaired = true, .paymentRemaining = 3, .vaultLoss = Number{600}},
+                {.loanImpaired = true, .paymentRemaining = 2, .vaultLoss = Number{400}},
+                {.loanImpaired = true, .paymentRemaining = 1, .vaultLoss = Number{200}},
+                {.loanImpaired = false, .paymentRemaining = 0, .vaultLoss = Number{0}},
+            });
+        BEAST_EXPECT(states.back().vaultAssetsDeployed == Number{0});
+        BEAST_EXPECT(states.back().vaultAssetsTotal == Number{10'000});
+        checkVaultLoanSums(env, impaired.fixture, {impaired.loanKeylet});
+    }
+
+    // A borrower three instalments behind pays them late, one at a time. The first two leave the
+    // loan late and impaired. The third brings it up to date with two payments left, which
+    // unimpairs it and clears the paper loss.
+    void
+    testLatePaymentsCatchUpOneByOne(AssetKind kind)
+    {
+        using namespace test::jtx;
+
+        testcase("Lending: late payments catch a loan up one at a time, " + getAssetKindName(kind));
+
+        Env env(*this, features());
+        auto const impaired = setupImpairedLoan(env, {.kind = kind, .missedDueDates = 3});
+        std::vector<LoanLossState> states;
+
+        for (std::uint32_t paid = 0; paid < 3; ++paid)
+        {
+            payLateInstalments(env, impaired);
+            states.push_back(readLoanLossState(env, impaired));
+        }
+
+        expectLoanLossSteps(
+            states,
+            {
+                {.loanImpaired = true, .paymentRemaining = 4, .vaultLoss = Number{800}},
+                {.loanImpaired = true, .paymentRemaining = 3, .vaultLoss = Number{600}},
+                {.loanImpaired = false, .paymentRemaining = 2, .vaultLoss = Number{0}},
+            });
+        checkVaultLoanSums(env, impaired.fixture, {impaired.loanKeylet});
+    }
+
+    // Closes a ledger secondsPastDue after the due date that follows the loan's next one.
+    // Returns the time at which the next transaction is applied.
+    std::uint32_t
+    closeLedgerPastSecondDueDate(
+        test::jtx::Env& env,
+        ImpairedLoan const& impaired,
+        std::uint32_t secondsPastDue)
+    {
+        std::uint32_t const secondDueDate =
+            env.le(impaired.loanKeylet)->at(sfNextPaymentDueDate) + kLatePaymentInterval;
+        closeToTime(env, Tp{D{secondDueDate + secondsPastDue}});
+        return env.current()->parentCloseTime().time_since_epoch().count();
+    }
+
+    // A borrower one instalment behind pays it at the very second the next instalment falls
+    // due. A payment is only late after its due date, so the loan is up to date and unimpaired.
+    void
+    testLatePaymentUnimpairsLoanDueNow(AssetKind kind)
+    {
+        using namespace test::jtx;
+
+        testcase(
+            "Lending: a late payment unimpairs a loan whose next payment is due now, " +
+            getAssetKindName(kind));
+
+        Env env(*this, features());
+        auto const impaired = setupImpairedLoan(env, {.kind = kind, .missedDueDates = 1});
+        std::uint32_t const paymentTime = closeLedgerPastSecondDueDate(env, impaired, 0);
+
+        payLateInstalments(env, impaired);
+
+        auto const state = readLoanLossState(env, impaired);
+        BEAST_EXPECT(state.nextPaymentDueDate == paymentTime);
+        BEAST_EXPECT(!state.loanImpaired);
+        BEAST_EXPECT(state.vaultLoss == Number{0});
+        checkVaultLoanSums(env, impaired.fixture, {impaired.loanKeylet});
+    }
+
+    // The same payment made 10 seconds later, which is one step of the close time grid. The
+    // next instalment is now overdue, so the loan stays impaired with a paper loss of 800.
+    void
+    testLatePaymentKeepsLoanImpairedJustPastDue(AssetKind kind)
+    {
+        using namespace test::jtx;
+
+        testcase(
+            "Lending: a late payment keeps a loan impaired just past its next due date, " +
+            getAssetKindName(kind));
+
+        Env env(*this, features());
+        auto const impaired = setupImpairedLoan(env, {.kind = kind, .missedDueDates = 1});
+        std::uint32_t const paymentTime = closeLedgerPastSecondDueDate(env, impaired, 10);
+
+        payLateInstalments(env, impaired);
+
+        auto const state = readLoanLossState(env, impaired);
+        BEAST_EXPECT(state.nextPaymentDueDate + 10 == paymentTime);
+        BEAST_EXPECT(state.loanImpaired);
+        BEAST_EXPECT(state.vaultLoss == Number{800});
+        checkVaultLoanSums(env, impaired.fixture, {impaired.loanKeylet});
+    }
+
+    // A borrower three instalments behind pays one, so the loan is still late and impaired with
+    // four payments left. It rejects each transaction below, and the rejected transaction
+    // leaves the loan and the vault as they were.
+    void
+    testStillLateLoanRejects(AssetKind kind)
+    {
+        using namespace test::jtx;
+        using namespace loan;
+
+        enum class TxKind { Manage, Pay, Delete };
+        struct Case
+        {
+            char const* name = nullptr;
+            TxKind txKind = TxKind::Manage;
+            std::uint32_t flags = 0;
+            // What a LoanPay offers.
+            Number payment{0};
+            TER expected = tesSUCCESS;
+            std::uint32_t loanFlags = 0;
+            // The borrower is one instalment behind instead, and pays it 10 seconds after the
+            // next one fell due. That next instalment is inside its grace period of 60 seconds.
+            bool inGracePeriod = false;
+        };
+        Case const cases[] = {
+            // The broker can neither impair the loan again nor unimpair it.
+            {
+                .name = "LoanManage with tfLoanImpair",
+                .txKind = TxKind::Manage,
+                .flags = tfLoanImpair,
+                .expected = tecNO_PERMISSION,
+            },
+            {
+                .name = "LoanManage with tfLoanUnimpair",
+                .txKind = TxKind::Manage,
+                .flags = tfLoanUnimpair,
+                .expected = tecNO_PERMISSION,
+            },
+            // The loan allows overpayments, but any payment without tfLoanLatePayment is
+            // rejected, even one of 900 that covers all that is owed.
+            {
+                .name = "LoanPay with no flag",
+                .txKind = TxKind::Pay,
+                .flags = 0,
+                .payment = Number{900},
+                .expected = tecEXPIRED,
+                .loanFlags = tfLoanOverpayment,
+            },
+            {
+                .name = "LoanPay with tfLoanFullPayment",
+                .txKind = TxKind::Pay,
+                .flags = tfLoanFullPayment,
+                .payment = Number{900},
+                .expected = tecEXPIRED,
+                .loanFlags = tfLoanOverpayment,
+            },
+            {
+                .name = "LoanPay with tfLoanOverpayment",
+                .txKind = TxKind::Pay,
+                .flags = tfLoanOverpayment,
+                .payment = Number{900},
+                .expected = tecEXPIRED,
+                .loanFlags = tfLoanOverpayment,
+            },
+            // A second late payment offers 199, which is under the 200 that is due.
+            {
+                .name = "a late payment that is too small",
+                .txKind = TxKind::Pay,
+                .flags = tfLoanLatePayment,
+                .payment = Number{199},
+                .expected = tecINSUFFICIENT_PAYMENT,
+            },
+            // The broker can not default the loan before the grace period ends.
+            {
+                .name = "a default inside the grace period",
+                .txKind = TxKind::Manage,
+                .flags = tfLoanDefault,
+                .expected = tecTOO_SOON,
+                .inGracePeriod = true,
+            },
+            // The broker can not delete a loan that has payments left.
+            {
+                .name = "LoanDelete",
+                .txKind = TxKind::Delete,
+                .expected = tecHAS_OBLIGATIONS,
+            },
+        };
+        for (Case const& c : cases)
+        {
+            testcase(
+                std::string{"Lending: a loan that is still late rejects "} + c.name + ", " +
+                getAssetKindName(kind));
+
+            Env env(*this, features());
+            std::uint32_t const missedDueDates = c.inGracePeriod ? 1 : 3;
+            auto const impaired = setupImpairedLoan(
+                env, {.kind = kind, .missedDueDates = missedDueDates, .loanFlags = c.loanFlags});
+            if (c.inGracePeriod)
+                closeLedgerPastSecondDueDate(env, impaired, 10);
+            payLateInstalments(env, impaired);
+            json::Value tx;
+            switch (c.txKind)
+            {
+                case TxKind::Manage:
+                    tx = manage(impaired.fixture.owner, impaired.loanKeylet.key, c.flags);
+                    break;
+                case TxKind::Pay:
+                    tx =
+                        pay(impaired.fixture.depositor,
+                            impaired.loanKeylet.key,
+                            STAmount{impaired.accounts.asset.raw(), c.payment},
+                            c.flags);
+                    break;
+                case TxKind::Delete:
+                    tx = loan::del(impaired.fixture.owner, impaired.loanKeylet.key);
+                    break;
+            }
+
+            env(tx, Ter(c.expected));
+            env.close();
+
+            auto const state = readLoanLossState(env, impaired);
+            BEAST_EXPECT(state.loanImpaired);
+            BEAST_EXPECT(!state.loanDefaulted);
+            BEAST_EXPECT(state.paymentRemaining == 4);
+            BEAST_EXPECT(state.vaultLoss == Number{800});
+            BEAST_EXPECT(state.vaultAssetsDeployed == Number{800});
+            BEAST_EXPECT(state.vaultAssetsTotal == Number{10'000});
+            checkVaultLoanSums(env, impaired.fixture, {impaired.loanKeylet});
+        }
+    }
+
+    enum class LoanEnding { PaidOff, Defaulted };
+
+    // An impaired loan is paid off late, or is defaulted with 800 owed after one of three late
+    // instalments is paid. Neither leaves a paper loss behind, so the loan, the broker and, once
+    // the depositor has withdrawn what the vault holds, the vault can all be deleted.
+    void
+    testVaultDeletedAfterLateLoanEnds(AssetKind kind, LoanEnding ending)
+    {
+        using namespace test::jtx;
+        using namespace loan;
+
+        bool const defaulted = ending == LoanEnding::Defaulted;
+        testcase(
+            std::string{"Lending: a vault can be deleted after a late loan is "} +
+            (defaulted ? "defaulted, " : "paid off, ") + getAssetKindName(kind));
+
+        Env env(*this, features());
+        std::uint32_t const missedDueDates = defaulted ? 3 : 5;
+        auto const impaired =
+            setupImpairedLoan(env, {.kind = kind, .missedDueDates = missedDueDates});
+        auto const& fixture = impaired.fixture;
+        payLateInstalments(env, impaired, defaulted ? 1 : 5);
+        if (defaulted)
+        {
+            env(manage(fixture.owner, impaired.loanKeylet.key, tfLoanDefault));
+            env.close();
+        }
+        // The default writes the 800 off, which leaves 9,200 of the 10,000 deposited.
+        STAmount const vaultAssets{
+            impaired.accounts.asset.raw(), Number{defaulted ? 9'200 : 10'000}};
+
+        env(loan::del(fixture.owner, impaired.loanKeylet.key));
+        env.close();
+        env(loan_broker::del(fixture.owner, fixture.brokerKeylet.key));
+        env.close();
+        env.close(fixture.redemptionDate + std::chrono::seconds{1});
+        env(fixture.vault.withdraw({
+            .depositor = fixture.depositor,
+            .id = fixture.vaultKeylet.key,
+            .amount = vaultAssets,
+        }));
+        env.close();
+        env(fixture.vault.del({.owner = fixture.owner, .id = fixture.vaultKeylet.key}));
+        env.close();
+
+        BEAST_EXPECT(!env.le(impaired.loanKeylet));
+        BEAST_EXPECT(!env.le(fixture.brokerKeylet));
+        BEAST_EXPECT(!env.le(fixture.vaultKeylet));
+    }
+
+    // A loan goes late and is impaired three times over its life. A late payment that leaves it
+    // late keeps the impairment, one that catches up clears it, and each new impairment books
+    // the principal that is still owed at that time.
+    void
+    testLoanImpairedAndCaughtUpRepeatedly(AssetKind kind)
+    {
+        using namespace test::jtx;
+        using namespace loan;
+
+        testcase(
+            "Lending: a loan is impaired and catches up several times, " + getAssetKindName(kind));
+
+        Env env(*this, features());
+        auto const impaired = setupImpairedLoan(env, {.kind = kind, .missedDueDates = 2});
+        std::vector<LoanLossState> states;
+
+        // Two instalments behind: the first late payment leaves the loan late.
+        payLateInstalments(env, impaired);
+        states.push_back(readLoanLossState(env, impaired));
+        // The second late payment brings the loan up to date.
+        payLateInstalments(env, impaired);
+        states.push_back(readLoanLossState(env, impaired));
+        // The third instalment is paid on time. The fourth goes late and the loan is impaired.
+        env(pay(impaired.fixture.depositor, impaired.loanKeylet.key, impaired.instalment));
+        env.close();
+        impairAfterMissedDueDates(env, impaired.fixture, {impaired.loanKeylet}, 1);
+        states.push_back(readLoanLossState(env, impaired));
+        // The fourth instalment is paid late, which brings the loan up to date again.
+        payLateInstalments(env, impaired);
+        states.push_back(readLoanLossState(env, impaired));
+        // The last instalment goes late and the loan is impaired a third time.
+        impairAfterMissedDueDates(env, impaired.fixture, {impaired.loanKeylet}, 1);
+        states.push_back(readLoanLossState(env, impaired));
+        // The last instalment is paid late, which pays the loan off.
+        payLateInstalments(env, impaired);
+        states.push_back(readLoanLossState(env, impaired));
+
+        expectLoanLossSteps(
+            states,
+            {
+                {.loanImpaired = true, .paymentRemaining = 4, .vaultLoss = Number{800}},
+                {.loanImpaired = false, .paymentRemaining = 3, .vaultLoss = Number{0}},
+                {.loanImpaired = true, .paymentRemaining = 2, .vaultLoss = Number{400}},
+                {.loanImpaired = false, .paymentRemaining = 1, .vaultLoss = Number{0}},
+                {.loanImpaired = true, .paymentRemaining = 1, .vaultLoss = Number{200}},
+                {.loanImpaired = false, .paymentRemaining = 0, .vaultLoss = Number{0}},
+            });
+        checkVaultLoanSums(env, impaired.fixture, {impaired.loanKeylet});
+    }
+
+    static std::string
+    getVaultOperationName(Debit operation)
+    {
+        return operation == Debit::Withdraw ? "VaultWithdraw" : "VaultClawback";
+    }
+
+    // A borrower three instalments behind pays one, so the vault keeps a paper loss of 800. The
+    // vault then passes its redemption date, which is when VaultWithdraw becomes possible.
+    ImpairedLoan
+    setupStillLateLoanInRedemption(test::jtx::Env& env, AssetKind kind)
+    {
+        auto const impaired =
+            setupImpairedLoan(env, {.kind = kind, .missedDueDates = 3, .clawback = true});
+        payLateInstalments(env, impaired);
+        env.close(impaired.fixture.redemptionDate + std::chrono::seconds{1});
+        return impaired;
+    }
+
+    // The depositor withdraws 1,000 from the loan's vault, or the issuer claws 500 back from it.
+    void
+    submitVaultOperation(test::jtx::Env& env, ImpairedLoan const& impaired, Debit operation)
+    {
+        debitAvailable(
+            env,
+            impaired.fixture,
+            operation,
+            impaired.accounts.issuer,
+            impaired.fixture.depositor,
+            impaired.accounts.asset,
+            Number{operation == Debit::Withdraw ? 1'000 : 500});
+    }
+
+    // A vault keeps a paper loss of 800 for a loan that is still late. A withdrawal or a
+    // clawback takes assets out of the vault and leaves the loan and that paper loss alone.
+    void
+    testVaultOperationKeepsLossOfStillLateLoan(AssetKind kind, Debit operation)
+    {
+        using namespace test::jtx;
+
+        testcase(
+            "Lending: " + getVaultOperationName(operation) +
+            " keeps the paper loss of a loan that is still late, " + getAssetKindName(kind));
+
+        Env env(*this, features());
+        auto const impaired = setupStillLateLoanInRedemption(env, kind);
+
+        submitVaultOperation(env, impaired, operation);
+
+        auto const state = readLoanLossState(env, impaired);
+        BEAST_EXPECT(state.loanImpaired);
+        BEAST_EXPECT(state.vaultLoss == Number{800});
+        BEAST_EXPECT(state.vaultAssetsDeployed == Number{800});
+        checkVaultLoanSums(env, impaired.fixture, {impaired.loanKeylet});
+    }
+
+    // After a withdrawal or a clawback on a vault that keeps a paper loss of 800, the borrower
+    // pays the four instalments that are left. The last one unimpairs the loan and clears the
+    // paper loss.
+    void
+    testLateLoanPaidOffAfterVaultOperation(AssetKind kind, Debit operation)
+    {
+        using namespace test::jtx;
+
+        testcase(
+            "Lending: a loan that is still late is paid off after " +
+            getVaultOperationName(operation) + ", " + getAssetKindName(kind));
+
+        Env env(*this, features());
+        auto const impaired = setupStillLateLoanInRedemption(env, kind);
+        submitVaultOperation(env, impaired, operation);
+
+        payLateInstalments(env, impaired, 4);
+
+        auto const state = readLoanLossState(env, impaired);
+        BEAST_EXPECT(!state.loanImpaired);
+        BEAST_EXPECT(state.paymentRemaining == 0);
+        BEAST_EXPECT(state.vaultLoss == Number{0});
+        BEAST_EXPECT(state.vaultAssetsDeployed == Number{0});
+        checkVaultLoanSums(env, impaired.fixture, {impaired.loanKeylet});
+    }
+
+    // Impairs a loan of 1,000 at 50% interest that has an instalment every 100,000 seconds. The
+    // borrower offers 202 for each instalment, which is a little more than is due.
+    ImpairedLoan
+    setupImpairedInterestLoan(
+        test::jtx::Env& env,
+        AssetKind kind,
+        std::uint32_t missedDueDates,
+        TenthBips16 managementFeeRate = TenthBips16(0))
+    {
+        return setupImpairedLoan(
+            env,
+            {
+                .kind = kind,
+                .missedDueDates = missedDueDates,
+                .paymentInterval = 100'000,
+                .instalment = Number{202},
+                .interestRate = TenthBips32(50'000),
+                .managementFeeRate = managementFeeRate,
+            });
+    }
+
+    // The principal the interest loan owes after its first instalment. Part of the instalment is
+    // interest, so it repays under 200: 199.366808 of an IOU, 199 of an MPT or XRP.
+    static Number
+    getInterestLoanPrincipalAfterOneInstalment(AssetKind kind)
+    {
+        return kind == AssetKind::Iou ? Number(800'633'192, -6) : Number{801};
+    }
+
+    // A loan at 50% interest is three instalments behind and the borrower pays one. The loan
+    // stays impaired, and the paper loss and AssetsDeployed equal the principal owed.
+    void
+    testLatePaymentKeepsLossOfInterestLoan(AssetKind kind, TenthBips16 managementFeeRate)
+    {
+        using namespace test::jtx;
+
+        testcase(
+            "Lending: a late payment keeps the principal of a loan with interest as paper "
+            "loss, management fee " +
+            std::to_string(managementFeeRate.value()) + ", " + getAssetKindName(kind));
+
+        Env env(*this, features());
+        auto const impaired = setupImpairedInterestLoan(env, kind, 3, managementFeeRate);
+
+        payLateInstalments(env, impaired);
+
+        auto const state = readLoanLossState(env, impaired);
+        BEAST_EXPECT(state.loanImpaired);
+        BEAST_EXPECT(state.paymentRemaining == 4);
+        BEAST_EXPECT(state.loanPrincipal == getInterestLoanPrincipalAfterOneInstalment(kind));
+        BEAST_EXPECT(state.vaultLoss == state.loanPrincipal);
+        BEAST_EXPECT(state.vaultAssetsDeployed == state.loanPrincipal);
+        checkVaultLoanSums(env, impaired.fixture, {impaired.loanKeylet});
+    }
+
+    // A loan at 50% interest is one instalment behind and the borrower pays it, which brings the
+    // loan up to date. The loan is unimpaired and no paper loss is left, while AssetsDeployed
+    // still equals the principal owed.
+    void
+    testLatePaymentUnimpairsInterestLoanBroughtUpToDate(AssetKind kind)
+    {
+        using namespace test::jtx;
+
+        testcase(
+            "Lending: a late payment unimpairs a loan with interest it brings up to date, " +
+            getAssetKindName(kind));
+
+        Env env(*this, features());
+        auto const impaired = setupImpairedInterestLoan(env, kind, 1);
+
+        payLateInstalments(env, impaired);
+
+        auto const state = readLoanLossState(env, impaired);
+        BEAST_EXPECT(!state.loanImpaired);
+        BEAST_EXPECT(state.paymentRemaining == 4);
+        BEAST_EXPECT(state.loanPrincipal == getInterestLoanPrincipalAfterOneInstalment(kind));
+        BEAST_EXPECT(state.vaultLoss == Number{0});
+        BEAST_EXPECT(state.vaultAssetsDeployed == state.loanPrincipal);
+        checkVaultLoanSums(env, impaired.fixture, {impaired.loanKeylet});
+    }
+
+    // A loan at 50% interest misses every due date and the borrower pays the five instalments
+    // late, one at a time. The last one pays the loan off, so the loan is unimpaired and the
+    // vault has no paper loss and nothing out on loan.
+    void
+    testLastLateInstalmentUnimpairsInterestLoan(AssetKind kind)
+    {
+        using namespace test::jtx;
+
+        testcase(
+            "Lending: the last instalment paid late unimpairs a loan with interest, " +
+            getAssetKindName(kind));
+
+        Env env(*this, features());
+        auto const impaired = setupImpairedInterestLoan(env, kind, 5);
+
+        payLateInstalments(env, impaired, 5);
+
+        auto const state = readLoanLossState(env, impaired);
+        BEAST_EXPECT(!state.loanImpaired);
+        BEAST_EXPECT(state.paymentRemaining == 0);
+        BEAST_EXPECT(state.loanPrincipal == Number{0});
+        BEAST_EXPECT(state.vaultLoss == Number{0});
+        BEAST_EXPECT(state.vaultAssetsDeployed == Number{0});
+        checkVaultLoanSums(env, impaired.fixture, {impaired.loanKeylet});
+    }
+
+    // A loan with a LateInterestRate of 100% and a LatePaymentFee of 3 is three instalments
+    // behind and the borrower pays one. On top of the 200 of principal the vault receives the
+    // late interest: 7.928082 of an IOU, 8 of an MPT or XRP. The fee is the broker owner's.
+    //
+    // Only the principal repaid comes off the paper loss, so it drops from 1,000 to 800.
+    void
+    testLatePenaltyKeepsLossOfStillLateLoan(AssetKind kind)
+    {
+        using namespace test::jtx;
+
+        testcase(
+            "Lending: a late payment with a penalty lowers the paper loss by the principal "
+            "it repays, " +
+            getAssetKindName(kind));
+
+        Env env(*this, features());
+        auto const impaired = setupImpairedLoan(
+            env,
+            {
+                .kind = kind,
+                .missedDueDates = 3,
+                .paymentInterval = 100'000,
+                .instalment = Number{211},
+                .lateInterestRate = lending::kMaxLateInterestRate,
+                .latePaymentFee = Number{3},
+            });
+        Number const lateInterest = kind == AssetKind::Iou ? Number(7'928'082, -6) : Number{8};
+
+        payLateInstalments(env, impaired);
+
+        auto const state = readLoanLossState(env, impaired);
+        BEAST_EXPECT(state.loanImpaired);
+        BEAST_EXPECT(state.paymentRemaining == 4);
+        BEAST_EXPECT(state.loanPrincipal == Number{800});
+        BEAST_EXPECT(state.vaultLoss == Number{800});
+        BEAST_EXPECT(state.vaultAssetsDeployed == Number{800});
+        BEAST_EXPECT(state.vaultAssetsTotal == Number{10'000} + lateInterest);
+        checkVaultLoanSums(env, impaired.fixture, {impaired.loanKeylet});
+    }
+
     enum class Penalty { Late, Close };
 
     // Late and close interest are not part of the schedule, so the amount due in one LoanPay can
@@ -1803,6 +2803,9 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
     // floors to zero. Under fixCleanup3_5_0 the vault part rounds up to one grid step: Amount must
     // cover it, the Loan advances and the late fee still goes to the broker. Credits of a step or
     // more floor as usual. FixedPrecision vaults need fixCleanup3_5_0, so there is no pre-fix case.
+    //
+    // The first loan is impaired each time it is late. A refused payment leaves the impairment
+    // and the paper loss alone, and a payment that succeeds clears both.
     void
     testCoarsenedVaultLateInstallmentBelowGrid()
     {
@@ -1837,11 +2840,13 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         {
             Number available;
             Number deployed;
+            Number loss;
             Number vaultBalance;
             Number borrowerCharged;
             Number ownerReceived;
             // Unset when the Loan is missing.
             std::optional<std::uint32_t> paymentRemaining;
+            bool impaired = false;
         };
         auto const payLate = [&](Keylet const& loan, Number const& amount) {
             auto const before = snapshotVault(env, fixture.vaultKeylet, asset);
@@ -1854,12 +2859,14 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
             return PaymentEffect{
                 .available = after.available - before.available,
                 .deployed = after.assetsDeployed - before.assetsDeployed,
+                .loss = after.lossUnrealized - before.lossUnrealized,
                 .vaultBalance = after.vaultBalance - before.vaultBalance,
                 .borrowerCharged = smallBefore - env.balance(small, asset).value(),
                 .ownerReceived = env.balance(owner, asset).value() - ownerBefore,
                 .paymentRemaining = loanSle
                     ? std::optional<std::uint32_t>{loanSle->at(sfPaymentRemaining)}
                     : std::nullopt,
+                .impaired = loanSle && loanSle->isFlag(lsfLoanImpaired),
             };
         };
         // Past every small loan's next due date, its grace period (coarsenVault's 60 s) and a
@@ -1881,8 +2888,11 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         env(pay(small, loans[0].key, asset(Number{1}).value()), Ter(tecPRECISION_LOSS));
         env.close();
 
-        // The first installments are late.
+        // The first installments are late. Impairing the first loan books its principal of 2 as
+        // a paper loss.
         pastDue();
+        env(manage(owner, loans[0].key, tfLoanImpair));
+        env.close();
 
         // An Amount that covers the installment but not the grid step is refused.
         env(pay(small, loans[0].key, asset(Number{1}).value(), tfLoanLatePayment),
@@ -1891,8 +2901,17 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
             Ter(tecINSUFFICIENT_PAYMENT));
         env.close();
 
+        // The refused payment would have brought the first loan up to date. The loan is still
+        // impaired and the vault still has its paper loss.
+        if (auto const sle = env.le(loans[0]); BEAST_EXPECT(sle))
+            BEAST_EXPECT(sle->isFlag(lsfLoanImpaired));
+        BEAST_EXPECT(snapshotVault(env, fixture.vaultKeylet, asset).lossUnrealized == Number{2});
+
+        // The payment brings the first loan up to date, so it gives back the whole paper loss.
         auto const roundedUp = payLate(loans[0], gridStep);
         BEAST_EXPECT(roundedUp.paymentRemaining == 1);
+        BEAST_EXPECT(!roundedUp.impaired);
+        BEAST_EXPECT(roundedUp.loss == Number{-2});
         BEAST_EXPECT(roundedUp.available == gridStep);
         BEAST_EXPECT(roundedUp.vaultBalance == gridStep);
         BEAST_EXPECT(roundedUp.deployed == Number{-1});
@@ -1918,11 +2937,16 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
 
         checkVaultLoanSums(env, coarsened->coarsened, "first late installments");
 
-        // The final installments are late too; each closes its Loan.
+        // The final installments are late too; each closes its Loan. The first loan is impaired
+        // again, for the principal of 1 it still owes.
         pastDue();
+        env(manage(owner, loans[0].key, tfLoanImpair));
+        env.close();
 
         auto const lastRoundedUp = payLate(loans[0], gridStep);
         BEAST_EXPECT(lastRoundedUp.paymentRemaining == 0);
+        BEAST_EXPECT(!lastRoundedUp.impaired);
+        BEAST_EXPECT(lastRoundedUp.loss == Number{-1});
         BEAST_EXPECT(lastRoundedUp.available == gridStep);
         BEAST_EXPECT(lastRoundedUp.deployed == Number{-1});
         BEAST_EXPECT(lastRoundedUp.borrowerCharged == gridStep);
@@ -2085,10 +3109,11 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
             fixture,
             factorPrincipal(),
             kFactorTotal,
-            TenthBips32(60),
-            0,
-            kFactorInterval,
-            kFactorGrace);
+            {
+                .interestRate = TenthBips32(60),
+                .paymentInterval = kFactorInterval,
+                .gracePeriod = kFactorGrace,
+            });
         runInstalmentsOnSchedule(
             env,
             fixture,
@@ -2126,10 +3151,11 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
             fixture,
             factorPrincipal(),
             kFactorTotal,
-            TenthBips32(6),
-            0,
-            kFactorInterval,
-            kFactorGrace);
+            {
+                .interestRate = TenthBips32(6),
+                .paymentInterval = kFactorInterval,
+                .gracePeriod = kFactorGrace,
+            });
         Number const amount{173'282'047};
 
         for (int i = 1; i <= 3; ++i)
@@ -2172,10 +3198,11 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
             fixture2,
             factorPrincipal(),
             kFactorTotal,
-            TenthBips32(6),
-            0,
-            kFactorInterval,
-            kFactorGrace);
+            {
+                .interestRate = TenthBips32(6),
+                .paymentInterval = kFactorInterval,
+                .gracePeriod = kFactorGrace,
+            });
         runInstalmentsOnSchedule(
             env2,
             fixture2,
@@ -2300,10 +3327,11 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
                 fixture,
                 factorPrincipal(),
                 kFactorTotal,
-                TenthBips32(60),
-                0,
-                kFactorInterval,
-                kFactorGrace);
+                {
+                    .interestRate = TenthBips32(60),
+                    .paymentInterval = kFactorInterval,
+                    .gracePeriod = kFactorGrace,
+                });
             auto const loanSle = env.le(loanKeylet);
             struct Result
             {
@@ -3600,6 +4628,41 @@ public:
         testMinCoverBrokerLoanPayment();
         testVaultDeleteAllowedAfterLoanPayoff();
         testOriginationRejectedOnAlreadyCoarsenedVault();
+        for (AssetKind const kind : kAssetKinds)
+        {
+            testLatePaymentKeepsLateLoanImpaired(kind);
+            testLatePaymentUnimpairsLoanBroughtUpToDate(kind);
+            testLatePaymentUnimpairsLateLoanWithoutFix(kind);
+            testDefaultClearsLossKeptByLatePayment(kind);
+            testDefaultWithCoverClearsLossKeptByLatePayment(kind);
+            testLatePaymentsCatchUpOneByOne(kind);
+            testLatePaymentKeepsLossOfTwoLateLoans(kind);
+            testLatePaymentKeepsLossOfOtherImpairedLoan(kind);
+            testLatePaymentUnimpairsSingleInstalmentLoan(kind);
+            testLatePaymentsPayOffOneByOne(kind);
+            testLatePaymentUnimpairsLoanDueNow(kind);
+            testLatePaymentKeepsLoanImpairedJustPastDue(kind);
+            testStillLateLoanRejects(kind);
+            testVaultDeletedAfterLateLoanEnds(kind, LoanEnding::PaidOff);
+            testVaultDeletedAfterLateLoanEnds(kind, LoanEnding::Defaulted);
+            testLoanImpairedAndCaughtUpRepeatedly(kind);
+            testVaultOperationKeepsLossOfStillLateLoan(kind, Debit::Withdraw);
+            testLateLoanPaidOffAfterVaultOperation(kind, Debit::Withdraw);
+        }
+        // XRP has no issuer, so it can not be clawed back.
+        for (AssetKind const kind : {AssetKind::Iou, AssetKind::Mpt})
+        {
+            testVaultOperationKeepsLossOfStillLateLoan(kind, Debit::Clawback);
+            testLateLoanPaidOffAfterVaultOperation(kind, Debit::Clawback);
+        }
+        for (AssetKind const kind : kAssetKinds)
+        {
+            testLatePaymentKeepsLossOfInterestLoan(kind, TenthBips16(0));
+            testLatePaymentKeepsLossOfInterestLoan(kind, TenthBips16(10'000));
+            testLatePaymentUnimpairsInterestLoanBroughtUpToDate(kind);
+            testLastLateInstalmentUnimpairsInterestLoan(kind);
+            testLatePenaltyKeepsLossOfStillLateLoan(kind);
+        }
         testScaleZeroFullPaymentPastOpenLimit();
         testCoarsenedVaultLateInstallmentBelowGrid();
         testPaymentDuePastSixteenDigits(

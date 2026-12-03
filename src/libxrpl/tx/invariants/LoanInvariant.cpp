@@ -5,6 +5,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/helpers/LendingHelpers.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
@@ -185,6 +186,15 @@ ValidLoan::finalize(
                 {
                     JLOG(j.fatal()) << "Invariant failed: lsfLoanDefault changed "
                                        "outside LoanManage";
+                    return false;
+                }
+                // The impairment of a late loan must not be cleared, neither by the broker nor
+                // by a payment.
+                if (wasImpaired && !isImpaired && view.rules().enabled(fixCleanup3_5_0) &&
+                    isPaymentLate(view, after))
+                {
+                    JLOG(j.fatal()) << "Invariant failed: lsfLoanImpaired cleared "
+                                       "while the loan is late";
                     return false;
                 }
             }

@@ -152,15 +152,15 @@ protected:
     Number
     debitAvailable(
         test::jtx::Env& env,
-        CoarsenedVault const& coarsened,
+        LendingFixture const& fixture,
         Debit kind,
         test::jtx::Account const& issuer,
         test::jtx::Account const& depositor,
         PrettyAsset const& asset,
         Number const& amount)
     {
-        auto const& vault = coarsened.fixture.vault;
-        auto const& vaultKeylet = coarsened.fixture.vaultKeylet;
+        auto const& vault = fixture.vault;
+        auto const& vaultKeylet = fixture.vaultKeylet;
         auto const before = snapshotVault(env, vaultKeylet, asset);
         if (kind == Debit::Withdraw)
         {
@@ -358,9 +358,7 @@ protected:
                 fixture,
                 principal,
                 /* paymentTotal */ 1,
-                percentageToTenthBips(100),
-                /* flags */ 0,
-                oneYearInterval);
+                {.interestRate = percentageToTenthBips(100), .paymentInterval = oneYearInterval});
 
             auto const loanSle = env.le(loanKeylet);
             if (!BEAST_EXPECT(loanSle))

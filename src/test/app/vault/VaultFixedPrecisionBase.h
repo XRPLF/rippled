@@ -132,6 +132,8 @@ protected:
         // (otherwise the owner does).
         bool withDepositor = false;
         std::uint64_t holderFunds = 0;
+        // Lets the issuer claw the MPT back.
+        bool clawback = false;
     };
 
     // MPT counterpart of setupIou; asset is the created issuance.
@@ -152,7 +154,10 @@ protected:
         env.close();
 
         MPTTester mpt{env, a.issuer, kMptInitNoFund};
-        mpt.create({.maxAmt = params.maxAmt, .flags = tfMPTCanTransfer});
+        mpt.create({
+            .maxAmt = params.maxAmt,
+            .flags = tfMPTCanTransfer | (params.clawback ? tfMPTCanClawback : 0u),
+        });
         a.asset = mpt.issuanceID();
         mpt.authorize({.account = a.owner});
         if (params.withDepositor)
@@ -163,13 +168,14 @@ protected:
         return a;
     }
 
-    // A vault's AssetsAvailable, AssetsDeployed, stored AssetsTotal and the
+    // A vault's AssetsAvailable, AssetsDeployed, stored AssetsTotal, LossUnrealized and the
     // pseudo-account's balance of the asset at one point in time.
     struct VaultSnapshot
     {
         Number available{0};
         Number assetsDeployed{0};
         Number total{0};
+        Number lossUnrealized{0};
         Number vaultBalance{0};
     };
 
@@ -185,6 +191,7 @@ protected:
             .available = sle->at(sfAssetsAvailable),
             .assetsDeployed = sle->at(sfAssetsDeployed),
             .total = sle->at(sfAssetsTotal),
+            .lossUnrealized = sle->at(sfLossUnrealized),
             .vaultBalance = env.balance(vaultAccount, asset).value(),
         };
     }

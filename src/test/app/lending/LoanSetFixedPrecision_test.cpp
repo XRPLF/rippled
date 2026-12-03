@@ -17,7 +17,6 @@
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
-#include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
@@ -110,7 +109,6 @@ class LoanSetFixedPrecision_test : public LoanFixedPrecisionBase
     {
         using namespace test::jtx;
 
-        enum class AssetKind { Iou, Xrp, Mpt };
         struct Row
         {
             char const* name = nullptr;
@@ -151,23 +149,7 @@ class LoanSetFixedPrecision_test : public LoanFixedPrecisionBase
             TenthBips16 const managementFeeRate{10'000};
 
             Env env(*this, features());
-            AssetAccounts accounts;
-            switch (row.kind)
-            {
-                case AssetKind::Iou:
-                    accounts = setupIou(env);
-                    break;
-                case AssetKind::Xrp:
-                    env.fund(XRP(1'000'000), accounts.owner, accounts.depositor);
-                    env.close();
-                    accounts.asset = xrpIssue();
-                    break;
-                case AssetKind::Mpt:
-                    accounts = setupMpt(
-                        env,
-                        {.maxAmt = 100'000'000, .withDepositor = true, .holderFunds = 10'000'000});
-                    break;
-            }
+            auto const accounts = setupAssetAccounts(env, row.kind, {.depositorFunds = 10'000'000});
 
             auto const fixture = setupLendingVault(
                 env,
@@ -182,7 +164,11 @@ class LoanSetFixedPrecision_test : public LoanFixedPrecisionBase
                 managementFeeRate);
 
             auto const loanKeylet = openLoan(
-                env, fixture, row.principal, paymentTotal, interestRate, 0, paymentInterval);
+                env,
+                fixture,
+                row.principal,
+                paymentTotal,
+                {.interestRate = interestRate, .paymentInterval = paymentInterval});
 
             auto const loanSle = env.le(loanKeylet);
             auto const vaultSle = env.le(fixture.vaultKeylet);
@@ -828,10 +814,11 @@ class LoanSetFixedPrecision_test : public LoanFixedPrecisionBase
             fixture,
             Number{61'500'000'000'667LL, -5},
             1,
-            TenthBips32(100'000),
-            0,
-            fifteenYears,
-            60);
+            {
+                .interestRate = TenthBips32(100'000),
+                .paymentInterval = fifteenYears,
+                .gracePeriod = 60,
+            });
         auto const loanSle = env.le(loanKeylet);
         if (!BEAST_EXPECT(loanSle))
             return;

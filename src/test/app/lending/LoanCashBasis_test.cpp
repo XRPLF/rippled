@@ -784,7 +784,7 @@ private:
         BEAST_EXPECT(secondLoan->at(sfPrincipalOutstanding) == secondPrincipal);
     }
 
-    // 3. LoanManage: impair, unimpair, and default.
+    // 3. LoanManage: impair and default.
     void
     testCashBasisLoanManage()
     {
@@ -838,60 +838,6 @@ private:
 
             return std::make_tuple(broker, loanKeylet, lender, borrower);
         };
-
-        // ---- impair / unimpair ----
-        auto const runImpairUnimpair = [&](FeatureBitset features) {
-            Env env(*this, withoutFixedPrecision(features));
-            auto const [broker, loanKeylet, lender, borrower] = setupLoan(env, features);
-
-            auto const loanBefore = env.le(loanKeylet);
-            BEAST_EXPECT(loanBefore);
-            Number const principalOutstanding = loanBefore->at(sfPrincipalOutstanding);
-            Number const totalValueOutstanding = loanBefore->at(sfTotalValueOutstanding);
-            Number const managementFeeOutstanding = loanBefore->at(sfManagementFeeOutstanding);
-
-            Number const expectedExposure =
-                env.current()->rules().enabled(featureLendingProtocolV1_1)
-                ? principalOutstanding
-                : totalValueOutstanding - managementFeeOutstanding;
-
-            auto const vaultBeforeImpair = env.le(broker.vaultKeylet());
-            BEAST_EXPECT(vaultBeforeImpair);
-            Number const lossBefore = vaultBeforeImpair->at(sfLossUnrealized);
-
-            advancePastDueDate(env, loanKeylet);
-            env(manage(lender, loanKeylet.key, tfLoanImpair), Ter(tesSUCCESS));
-            env.close();
-
-            auto const vaultAfterImpair = env.le(broker.vaultKeylet());
-            BEAST_EXPECT(vaultAfterImpair);
-            Number const impairDelta = Number(vaultAfterImpair->at(sfLossUnrealized)) - lossBefore;
-
-            env(manage(lender, loanKeylet.key, tfLoanUnimpair), Ter(tesSUCCESS));
-            env.close();
-
-            auto const vaultAfterUnimpair = env.le(broker.vaultKeylet());
-            BEAST_EXPECT(vaultAfterUnimpair);
-            Number const netDelta = Number(vaultAfterUnimpair->at(sfLossUnrealized)) - lossBefore;
-
-            return std::make_tuple(expectedExposure, impairDelta, netDelta);
-        };
-
-        for (auto const features : {all_ | featureLendingProtocolV1_1, all_})
-        {
-            testcase(
-                std::string("cash-basis: LoanManage impair/unimpair (") +
-                (features[featureLendingProtocolV1_1] ? "enabled)" : "disabled)"));
-            auto const [expectedExposure, impairDelta, netDelta] = runImpairUnimpair(features);
-
-            BEAST_EXPECTS(
-                impairDelta == expectedExposure,
-                "impair must add loanVaultExposure to LossUnrealized; delta=" +
-                    to_string(impairDelta) + " expected=" + to_string(expectedExposure));
-            BEAST_EXPECTS(
-                netDelta == beast::kZero,
-                "unimpair must be an exact reversal of impair; net=" + to_string(netDelta));
-        }
 
         // ---- impair, then default ----
         auto const runDefault = [&](FeatureBitset features) {

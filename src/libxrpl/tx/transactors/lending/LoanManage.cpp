@@ -79,9 +79,8 @@ LoanManage::preclaim(PreclaimContext const& ctx)
     }
     // Impairment only allows certain transitions.
     // 1. Once it's in default, it can't be changed.
-    // 2. It can get worse: unimpaired -> impaired -> default
-    //      or unimpaired -> default
-    // 3. It can get better: impaired -> unimpaired
+    // 2. It can get worse: unimpaired -> impaired -> default, or unimpaired -> default.
+    // 3. It can get better: impaired -> unimpaired. fixCleanup3_5_0 rejects this for a late loan.
     // 4. If it's in a state, it can't be put in that state again.
     if (loanSle->isFlag(lsfLoanDefault))
     {
@@ -103,6 +102,14 @@ LoanManage::preclaim(PreclaimContext const& ctx)
     {
         JLOG(ctx.j.warn()) << "Loan is fully paid. A loan can not be modified "
                               "after it is fully paid.";
+        return tecNO_PERMISSION;
+    }
+    // A late loan stays impaired until a payment brings it up to date. The broker can not clear
+    // the impairment, and the paper loss that comes with it, while a payment is overdue.
+    if (tx.isFlag(tfLoanUnimpair) && ctx.view.rules().enabled(fixCleanup3_5_0) &&
+        isPaymentLate(ctx.view, loanSle))
+    {
+        JLOG(ctx.j.warn()) << "Loan is late. A late loan can not be unimpaired.";
         return tecNO_PERMISSION;
     }
     if (tx.isFlag(tfLoanDefault) &&

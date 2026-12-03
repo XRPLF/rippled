@@ -442,10 +442,14 @@ LoanPay::doApply()
     //------------------------------------------------------
     // Loan object state changes
 
-    // Unimpair the loan if it was impaired. Do this before the payment is
-    // attempted, so the original values can be used. If the payment fails, this
-    // change will be discarded.
-    if (loanSle->isFlag(lsfLoanImpaired))
+    // fixCleanup3_5_0 keeps an impaired loan on a FixedPrecision vault impaired through the
+    // payment, and lowers the paper loss once the payment is known. See lossReleased below.
+    bool const wasImpaired = loanSle->isFlag(lsfLoanImpaired);
+    bool const impairedDuringPayment = wasImpaired && fix350Enabled && fixedPrecision;
+
+    // Otherwise unimpair the loan before the payment is attempted, so the original values can
+    // be used. If the payment fails, this change will be discarded.
+    if (wasImpaired && !impairedDuringPayment)
     {
         if (auto const ret = LoanManage::unimpairLoan(view, loanSle, vaultSle, asset, j_))
         {
@@ -485,6 +489,20 @@ LoanPay::doApply()
         XRPL_ASSERT_PARTS(
             paymentParts.error(), "xrpl::LoanPay::doApply", "payment error is an error");
         return paymentParts.error();
+    }
+
+    // The payment gives back the paper loss on the principal it repaid. A loan that is still late
+    // stays impaired. Otherwise unimpairLoan gives back the loss on the principal still owed.
+    Number const lossReleased = impairedDuringPayment ? paymentParts->principalPaid : kNumZero;
+    if (impairedDuringPayment && !isPaymentLate(view, loanSle))
+    {
+        if (auto const ret = LoanManage::unimpairLoan(view, loanSle, vaultSle, asset, j_))
+        {
+            // LCOV_EXCL_START
+            JLOG(j_.fatal()) << "Failed to unimpair loan after payment.";
+            return ret;
+            // LCOV_EXCL_STOP
+        }
     }
 
     // If the payment computation completed without error, the loanSle object has been modified.
@@ -599,15 +617,15 @@ LoanPay::doApply()
 
     if (fixedPrecision)
     {
-        // AssetsDeployed drops by exactly the principal paid this payment,
-        // taken from the Loan's own payment split rather than the
-        // broker-side debtTotalDelta.
+        // AssetsDeployed drops by the principal paid in the Loan's own split, not debtTotalDelta.
+        // The paper loss drops in the same call, so it is checked against the new AssetsDeployed.
         if (auto const ter = adjustVaultBalances(
                 vaultSle,
                 {
                     .cash = totalPaidToVaultRounded,
                     .deployed = -paymentParts->principalPaid,
                     .yield = scheduledInterestDelta,
+                    .loss = -lossReleased,
                 },
                 j_);
             !isTesSuccess(ter))
