@@ -49,11 +49,11 @@ namespace xrpl::tools::test {
 
 namespace {
 
-constexpr std::array<KeyType, 3> kKeyTypes{{
+constexpr std::array<KeyType, 3> kKeyTypes{
     KeyType::Ed25519,
     KeyType::Secp256k1,
     KeyType::Dilithium,
-}};
+};
 constexpr std::uint32_t kMaxSequence = std::numeric_limits<std::uint32_t>::max();
 
 // The order n of the secp256k1 group, big-endian.
