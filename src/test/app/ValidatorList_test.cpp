@@ -4056,7 +4056,8 @@ private:
             return Publisher{
                 .masterPublic = master,
                 .signingKeys = std::move(signingKeys),
-                .manifest = std::move(manifest)};
+                .manifest = std::move(manifest),
+            };
         };
 
         auto const makeValidatorList = [&](ManifestCache& manifests, Publisher const& publisher) {
@@ -4076,9 +4077,13 @@ private:
                         rules,
                         publisher.manifest,
                         1,
-                        {{.blob = blob,
-                          .signature = signList(blob, publisher.signingKeys),
-                          .manifest = {}}},
+                        {
+                            {
+                                .blob = blob,
+                                .signature = signList(blob, publisher.signingKeys),
+                                .manifest = {},
+                            },
+                        },
                         "activation.test")
                     .bestDisposition();
             };
