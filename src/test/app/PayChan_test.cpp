@@ -2297,7 +2297,17 @@ struct PayChan_test : public beast::unit_test::Suite
                  "F24F4AB92DC0CFD20EFA6E75655861C6CAF9F7DFAF444ACC7E18308A112AE1D4F4",
              })
         {
-            auto const rs = env.rpc("channel_verify", pk, chan, "1000", sig)[jss::result];
+            // The command line parser refuses it, and so does the handler.
+            auto const parsed = env.rpc("channel_verify", pk, chan, "1000", sig);
+            BEAST_EXPECTS(parsed[jss::error] == "publicMalformed", to_string(parsed));
+
+            json::Value request{json::ValueType::Object};
+            request[jss::public_key] = pk;
+            request[jss::channel_id] = chan;
+            request[jss::amount] = "1000";
+            request[jss::signature] = sig;
+            auto const rs =
+                env.rpc("json", "channel_verify", request.toStyledString())[jss::result];
             BEAST_EXPECTS(rs[jss::error] == "publicMalformed", to_string(rs));
         }
     }

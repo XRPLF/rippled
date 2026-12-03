@@ -197,7 +197,8 @@ ValidatorList::load(
 
         auto const ret = strUnHex(key);
 
-        if (!ret || !publicKeyType(makeSlice(*ret)))
+        // A publisher key is classical or, for a uov master, its 0xF2 reference.
+        if (!ret || !validatorMasterKeyEnabled(makeSlice(*ret), true))
         {
             JLOG(j_.error()) << "Invalid validator list publisher key: " << key;
             return false;
@@ -1860,7 +1861,8 @@ ValidatorList::getAvailable(
 
     auto const keyBlob = strUnHex(pubKey);
 
-    if (!keyBlob || !publicKeyType(makeSlice(*keyBlob)))
+    // The key of a configured publisher: classical or a 0xF2 reference.
+    if (!keyBlob || !validatorMasterKeyEnabled(makeSlice(*keyBlob), true))
     {
         JLOG(j_.warn()) << "Invalid requested validator list publisher key: " << pubKey;
         return {};
