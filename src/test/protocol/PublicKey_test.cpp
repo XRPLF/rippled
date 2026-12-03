@@ -359,8 +359,9 @@ public:
         std::vector<PublicKey> keys;
         keys.reserve(32);
 
-        for (auto& key : keys)
-            key = derivePublicKey(keyType, randomSecretKey(keyType));
+        for (std::size_t i = 0; i < 32; ++i)
+            keys.emplace_back(derivePublicKey(keyType, randomSecretKey(keyType)));
+        BEAST_EXPECT(keys.size() == 32);
 
         for (std::size_t i = 0; i != keys.size(); ++i)
         {
