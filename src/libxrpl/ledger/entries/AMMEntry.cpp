@@ -94,14 +94,14 @@ STAmount
 AMMEntry<ViewT>::lpHolds(AccountID const& lpAccount) const
 {
     // This function looks similar to `accountHolds`. However, it only checks if
-    // a LPToken holder has enough balance. On the other hand, `accountHolds`
+    // an LPToken holder has enough balance. On the other hand, `accountHolds`
     // checks if the underlying assets of LPToken are frozen with the
-    // fixFrozenLPTokenTransfer amendment
+    // fixFrozenLPTokenTransfer amendment.
 
     auto const& view = this->readView();
     auto const j = this->journal();
-    AccountID const ammAccount = this->sleRef()[sfAccount];
-    auto const currency = ammLPTCurrency(this->sleRef()[sfAsset], this->sleRef()[sfAsset2]);
+    AccountID const ammAccount = this->sleRef().at(sfAccount);
+    auto const currency = ammLPTCurrency(this->sleRef().at(sfAsset), this->sleRef().at(sfAsset2));
     STAmount amount;
 
     auto const sle = view.read(keylet::trustLine(lpAccount, ammAccount, currency));

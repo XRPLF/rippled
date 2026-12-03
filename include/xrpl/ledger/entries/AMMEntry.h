@@ -66,7 +66,13 @@ public:
         FreezeHandling freezeHandling,
         AuthHandling authHandling) const;
 
-    // Get the LP token balance that lpAccount holds in this AMM.
+    /**
+     * Get the LP token balance that lpAccount holds in this AMM.
+     *
+     * @param lpAccount The liquidity provider account.
+     * @return The LP token balance of lpAccount. Zero if there is no trust
+     *         line or the trust line is frozen.
+     */
     [[nodiscard]] STAmount
     lpHolds(AccountID const& lpAccount) const;
 };
