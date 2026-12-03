@@ -4607,6 +4607,22 @@ public:
                 ListDisposition::Invalid);
         }
         {
+            // While a publisher is configured by a 0xF2 reference, a manifest of another uov
+            // master is still refused before it is parsed: its key form names no configured
+            // publisher.
+            ManifestCache manifests;
+            auto const configured = makeUovPublisher();
+            auto const trustedKeys = makeValidatorList(manifests, configured.master.reference);
+            auto const other = makeUovPublisher();
+            auto const validator = randomValidator();
+            auto const blob = makeList({validator}, 1, expiration);
+            BEAST_EXPECT(
+                apply(*trustedKeys, other.manifest, blob, other.sign(blob)) ==
+                ListDisposition::Invalid);
+            updateTrusted(*trustedKeys, true);
+            BEAST_EXPECT(!trustedKeys->listed(validator.masterPublic));
+        }
+        {
             // A list from a uov publisher is kept and changes nothing until QuantumUOV is
             // enabled; then it is applied with no new list from the publisher.
             ManifestCache manifests;
@@ -4739,21 +4755,6 @@ public:
             auto const signature = strHex(jtx::uovSign(signing, makeSlice(base64Decode(blob))));
             BEAST_EXPECT(
                 apply(*trustedKeys, manifest, blob, signature) == ListDisposition::Invalid);
-            updateTrusted(*trustedKeys, true);
-            BEAST_EXPECT(!trustedKeys->listed(validator.masterPublic));
-        }
-        {
-            // A list from a uov publisher that is not configured is untrusted and not kept.
-            ManifestCache manifests;
-            auto const configured = makeUovPublisher();
-            auto const other = makeUovPublisher();
-            auto const trustedKeys = makeValidatorList(manifests, configured.master.reference);
-            auto const validator = randomValidator();
-            auto const blob = makeList({validator}, 1, expiration);
-
-            BEAST_EXPECT(
-                apply(*trustedKeys, other.manifest, blob, other.sign(blob)) ==
-                ListDisposition::Untrusted);
             updateTrusted(*trustedKeys, true);
             BEAST_EXPECT(!trustedKeys->listed(validator.masterPublic));
         }
