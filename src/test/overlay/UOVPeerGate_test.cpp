@@ -35,6 +35,7 @@
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/digest.h>
+#include <xrpl/protocol/tokens.h>
 #include <xrpl/resource/Fees.h>
 #include <xrpl/server/Manifest.h>
 
@@ -547,6 +548,69 @@ class UOVPeerGate_test : public beast::unit_test::Suite
     }
 
     void
+    testClusterUovProposal()
+    {
+        testcase("A cluster peer's proposal by a uov key is signature-checked");
+        auto const nodeKey = randomKeyPair(KeyType::Secp256k1).first;
+        auto const master = randomKeyPair(KeyType::Secp256k1);
+        auto const signing = jtx::randomUOVValidatorKey();
+        auto const classical = randomKeyPair(KeyType::Secp256k1);
+        jtx::Env env{
+            *this,
+            jtx::envconfig([&](std::unique_ptr<Config> cfg) {
+                cfg->section(Sections::kClusterNodes)
+                    .append(toBase58(TokenType::NodePublic, nodeKey));
+                cfg->section(Sections::kValidators)
+                    .append(toBase58(TokenType::NodePublic, master.first));
+                cfg->section(Sections::kValidators)
+                    .append(toBase58(TokenType::NodePublic, classical.first));
+                return cfg;
+            }),
+            uovFeatures(true)};
+        applyUOVManifest(env, master, signing, 1);
+        env.close();
+        BEAST_EXPECT(env.app().getValidators().trusted(signing.reference));
+
+        auto const peer = makeCapturePeer(env, nodeKey);
+        BEAST_EXPECT(peer->cluster());
+
+        // A forged signature in the name of a trusted uov validator: refused and charged.
+        {
+            auto const [m, key] = uovProposal(env, signing);
+            auto sig = m->signature();
+            sig[0] = static_cast<char>(sig[0] ^ 0xFF);
+            m->set_signature(sig);
+            peer->onMessage(m);
+            env.app().getJobQueue().rendezvous();
+            BEAST_EXPECT(std::ranges::any_of(peer->charges(), [](auto const& c) {
+                return c == resource::kFeeInvalidSignature;
+            }));
+        }
+
+        // A secp256k1 proposal from a cluster peer is not checked, as before.
+        {
+            UInt256 const proposeHash{3};
+            UInt256 const prevLedger{4};
+            NetClock::time_point const closeTime = env.app().getTimeKeeper().closeTime();
+            RCLCxPeerPos::Proposal const proposal{
+                prevLedger, 0, proposeHash, closeTime, closeTime, calcNodeID(classical.first)};
+            auto sig = signDigest(classical.first, classical.second, proposal.signingHash());
+            sig.data()[sig.size() - 1] ^= 0x01;
+            auto const m = std::make_shared<protocol::TMProposeSet>();
+            m->set_proposeseq(0);
+            m->set_currenttxhash(proposeHash.data(), proposeHash.size());
+            m->set_previousledger(prevLedger.data(), prevLedger.size());
+            m->set_nodepubkey(classical.first.data(), classical.first.size());
+            m->set_closetime(closeTime.time_since_epoch().count());
+            m->set_signature(sig.data(), sig.size());
+            auto const charged = peer->charges().size();
+            peer->onMessage(m);
+            env.app().getJobQueue().rendezvous();
+            BEAST_EXPECT(peer->charges().size() == charged);
+        }
+    }
+
+    void
     testManifestsSplit()
     {
         testcase("TMManifests split at the byte budget");
@@ -602,6 +666,7 @@ public:
         testUovListKeptUncharged();
         testManifestsReceiveBound();
         testUovManifestCost();
+        testClusterUovProposal();
     }
 };
 

@@ -1403,7 +1403,9 @@ PeerImp::handleTransaction(
         JLOG(pJournal_.debug()) << "Got tx " << txID;
 
         bool checkSignature = true;
-        if (cluster())
+        // A cluster peer is known by its secp256k1 node key, which stands in for no uov
+        // signature: a transaction that signs with a uov reference is checked whatever the peer.
+        if (cluster() && stx->pqKeyReferences().empty())
         {
             if (!m->has_deferred() || !m->deferred())
             {
@@ -3274,7 +3276,10 @@ PeerImp::checkPropose(
 
     XRPL_ASSERT(packet, "xrpl::PeerImp::checkPropose : non-null packet");
 
-    if (!cluster() && !peerPos.checkSign())
+    // A cluster peer is known by its secp256k1 node key, which stands in for no uov signature:
+    // a proposal by a uov validator reference is checked whatever the peer.
+    if ((!cluster() || pq::isValidatorReference(peerPos.publicKey().slice())) &&
+        !peerPos.checkSign())
     {
         std::string const desc{"Proposal fails sig check"};
         JLOG(pJournal_.warn()) << desc;
