@@ -71,6 +71,7 @@ static_assert(CRYPTO_PUBLICKEYBYTES == 1312, "Dilithium public key size mismatch
 static_assert(
     CRYPTO_SECRETKEYBYTES == xrpl::SecretKey::kDilithiumSize,
     "Dilithium secret key size mismatch");
+static_assert(CRYPTO_BYTES == xrpl::kDilithiumSignatureSize, "Dilithium signature size mismatch");
 
 #ifndef crypto_sign_keypair
 #define crypto_sign_keypair pqcrystals_dilithium2_ref_keypair

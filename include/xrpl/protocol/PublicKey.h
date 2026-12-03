@@ -52,6 +52,11 @@ namespace xrpl {
  *
  * The dilithium public keys will have their own specific format.
  */
+/**
+ * The size of every ML-DSA-44 (Dilithium) signature (FIPS 204 Table 2).
+ */
+inline constexpr std::size_t kDilithiumSignatureSize = 2420;
+
 class PublicKey
 {
 protected:
