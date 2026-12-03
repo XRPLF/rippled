@@ -550,6 +550,54 @@ static constexpr TxnTestData kTxnTestArray[] = {
     },
 
     {
+        "'Destination' must be a string, not an object.",
+        __LINE__,
+        R"({
+    "command": "dummy_command",
+    "account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+    "secret": "masterpassphrase",
+    "tx_json": {
+        "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+        "Amount": "1000000000",
+        "Destination": {"account": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA"},
+        "TransactionType": "Payment"
+    }
+})",
+        {
+            {
+                {"invalidParams", RpcInvalidParams, "Invalid field 'tx_json.Destination'."},
+                {"invalidParams", RpcInvalidParams, "Invalid field 'tx_json.Destination'."},
+                {"invalidParams", RpcInvalidParams, "Missing field 'tx_json.Sequence'."},
+                {"invalidParams", RpcInvalidParams, "Missing field 'tx_json.Sequence'."},
+            },
+        },
+    },
+
+    {
+        "'Destination' must be a string, not an array.",
+        __LINE__,
+        R"({
+    "command": "dummy_command",
+    "account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+    "secret": "masterpassphrase",
+    "tx_json": {
+        "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+        "Amount": "1000000000",
+        "Destination": ["rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA"],
+        "TransactionType": "Payment"
+    }
+})",
+        {
+            {
+                {"invalidParams", RpcInvalidParams, "Invalid field 'tx_json.Destination'."},
+                {"invalidParams", RpcInvalidParams, "Invalid field 'tx_json.Destination'."},
+                {"invalidParams", RpcInvalidParams, "Missing field 'tx_json.Sequence'."},
+                {"invalidParams", RpcInvalidParams, "Missing field 'tx_json.Sequence'."},
+            },
+        },
+    },
+
+    {
         "Cannot create XRP to XRP paths.",
         __LINE__,
         R"({
@@ -948,6 +996,81 @@ static constexpr TxnTestData kTxnTestArray[] = {
                 {"srcActMalformed", RpcSrcActMalformed, "Invalid field 'tx_json.Account'."},
                 {"invalidParams", RpcInvalidParams, "Missing field 'tx_json.Sequence'."},
                 {"invalidParams", RpcInvalidParams, "Missing field 'tx_json.Sequence'."},
+            },
+        },
+    },
+
+    {
+        "'Account' must be a string, not an object.",
+        __LINE__,
+        R"({
+    "command": "dummy_command",
+    "account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+    "secret": "masterpassphrase",
+    "tx_json": {
+        "Account": {"address": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"},
+        "Amount": "1000000000",
+        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "TransactionType": "Payment"
+    }
+})",
+        {
+            {
+                {"srcActMalformed", RpcSrcActMalformed, "Invalid field 'tx_json.Account'."},
+                {"srcActMalformed", RpcSrcActMalformed, "Invalid field 'tx_json.Account'."},
+                {"invalidParams", RpcInvalidParams, "Missing field 'tx_json.Sequence'."},
+                {"invalidParams", RpcInvalidParams, "Missing field 'tx_json.Sequence'."},
+            },
+        },
+    },
+
+    {
+        "'Account' must be a string, not an array.",
+        __LINE__,
+        R"({
+    "command": "dummy_command",
+    "account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+    "secret": "masterpassphrase",
+    "tx_json": {
+        "Account": ["rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"],
+        "Amount": "1000000000",
+        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "TransactionType": "Payment"
+    }
+})",
+        {
+            {
+                {"srcActMalformed", RpcSrcActMalformed, "Invalid field 'tx_json.Account'."},
+                {"srcActMalformed", RpcSrcActMalformed, "Invalid field 'tx_json.Account'."},
+                {"invalidParams", RpcInvalidParams, "Missing field 'tx_json.Sequence'."},
+                {"invalidParams", RpcInvalidParams, "Missing field 'tx_json.Sequence'."},
+            },
+        },
+    },
+
+    {
+        "'Account' must be a string, including when multi-signing.",
+        __LINE__,
+        R"({
+    "command": "dummy_command",
+    "account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+    "secret": "masterpassphrase",
+    "tx_json": {
+        "Account": {"address": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA"},
+        "Amount": "1000000000",
+        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Fee": 50,
+        "Sequence": 0,
+        "SigningPubKey": "",
+        "TransactionType": "Payment"
+    }
+})",
+        {
+            {
+                {"srcActMalformed", RpcSrcActMalformed, "Invalid field 'tx_json.Account'."},
+                {"srcActMalformed", RpcSrcActMalformed, "Invalid field 'tx_json.Account'."},
+                {"srcActMalformed", RpcSrcActMalformed, "Invalid field 'tx_json.Account'."},
+                {"srcActMalformed", RpcSrcActMalformed, "Invalid field 'tx_json.Account'."},
             },
         },
     },
