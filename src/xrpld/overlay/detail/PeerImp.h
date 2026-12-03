@@ -12,6 +12,7 @@
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Number.h>
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/UptimeClock.h>
 #include <xrpl/basics/base_uint.h>
@@ -62,6 +63,30 @@ namespace xrpl {
 
 struct ValidatorBlobInfo;
 class SHAMap;
+class Rules;
+
+namespace detail {
+
+/**
+ * Whether a proposal's node key and signature have a shape the rules accept: a secp256k1 key with a
+ * 64 to 72 byte signature, or, with featureQuantumUOV, a uov validator reference with a 135 byte
+ * signature.
+ */
+[[nodiscard]] bool
+proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules const& rules);
+
+/**
+ * Whether a TMSquelch names its validator by a key the rules accept: a public key, or a uov
+ * validator reference while featureQuantumUOV is enabled.
+ *
+ * @param key The validatorPubKey of the message.
+ * @param rules The rules of the last validated ledger.
+ * @return false for any other bytes, a uov account reference included.
+ */
+[[nodiscard]] bool
+squelchValidatorKeyValid(Slice const& key, Rules const& rules);
+
+}  // namespace detail
 
 class PeerImp : public Peer, public std::enable_shared_from_this<PeerImp>, public OverlayImpl::Child
 {
@@ -475,12 +500,10 @@ public:
      * parsing. Not part of the Peer interface: the message handler is a
      * template parameter, so only PeerImp needs to provide this.
      */
-    [[nodiscard]] std::size_t
-    maxManifestsMessageSize() const
+    [[nodiscard]] static std::size_t
+    maxManifestsMessageSize()
     {
-        return maximumManifestsMessageSize(
-            trustedManifestCount(app_.config().maxTrustedCount),
-            untrustedManifestCount(app_.config().maxUntrustedCount));
+        return kMaxManifestsMessageBytes;
     }
 
     bool

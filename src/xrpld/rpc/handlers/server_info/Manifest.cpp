@@ -47,7 +47,7 @@ doManifest(rpc::JsonContext& context)
     json::Value details;
 
     details[jss::master_key] = toBase58(TokenType::NodePublic, mk);
-    details[jss::ephemeral_key] = toBase58(TokenType::NodePublic, *ek);
+    details[jss::ephemeral_key] = toNodePublicText(*ek);
 
     if (auto const seq = context.app.getValidatorManifests().getSequence(mk))
         details[jss::seq] = *seq;

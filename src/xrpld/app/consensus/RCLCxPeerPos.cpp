@@ -1,16 +1,19 @@
 #include <xrpld/app/consensus/RCLCxPeerPos.h>
 
+#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/jss.h>
-#include <xrpl/protocol/tokens.h>
 
 #include <cstdint>
+#include <memory>
+#include <utility>
 
 namespace xrpl {
 
@@ -19,8 +22,12 @@ RCLCxPeerPos::RCLCxPeerPos(
     PublicKey const& publicKey,
     Slice const& signature,
     UInt256 const& suppression,
-    Proposal const& proposal)  // trivially copyable
-    : publicKey_(publicKey), suppression_(suppression), proposal_(proposal)
+    Proposal const& proposal,  // trivially copyable
+    std::shared_ptr<Blob const> keyForm)
+    : publicKey_(publicKey)
+    , keyForm_(std::move(keyForm))
+    , suppression_(suppression)
+    , proposal_(proposal)
 {
     // The maximum allowed size of a signature is 72 bytes; we verify
     // this elsewhere, but we want to be extra careful here:
@@ -35,6 +42,12 @@ RCLCxPeerPos::RCLCxPeerPos(
 bool
 RCLCxPeerPos::checkSign() const
 {
+    if (keyForm_)
+    {
+        // A uov key signs the 32 byte signing hash.
+        auto const hash = proposal_.signingHash();
+        return pq::verify(makeSlice(*keyForm_), Slice(hash.data(), hash.size()), signature());
+    }
     return verifyDigest(publicKey(), proposal_.signingHash(), signature(), false);
 }
 
@@ -44,7 +57,7 @@ RCLCxPeerPos::getJson() const
     auto ret = proposal().getJson();
 
     if (publicKey().size() != 0u)
-        ret[jss::peer_id] = toBase58(TokenType::NodePublic, publicKey());
+        ret[jss::peer_id] = toNodePublicText(publicKey());
 
     return ret;
 }

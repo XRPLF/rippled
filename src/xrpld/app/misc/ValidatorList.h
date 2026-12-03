@@ -9,6 +9,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/server/Manifest.h>
 
@@ -259,6 +260,29 @@ class ValidatorList
     // Minimum number of lists on which a trusted validator must appear on
     std::size_t listThreshold_{1};
 
+    // Set by the first updateTrusted call that reports QuantumUOV enabled. From then on a list
+    // whose publisher manifest has a uov key is accepted whatever rules applyLists receives: the
+    // fetch and peer paths pass getValidatedRules(), which can lag the ledger, and an amendment
+    // never turns off.
+    bool uovListsRebuilt_ = false;
+
+    // A list from a publisher whose manifest has a uov key, received before QuantumUOV was enabled:
+    // the arguments applyList received.
+    struct KeptList
+    {
+        std::string globalManifest;
+        std::optional<std::string> localManifest;
+        std::string blob;
+        std::string signature;
+        std::uint32_t version = 0;
+        std::string siteUri;
+        std::optional<UInt256> hash;
+    };
+
+    // The lists kept for each configured uov publisher, lowest sequence first, at most
+    // kMaxSupportedBlobs each: those with the highest sequences. rebuildListsForUov applies them.
+    HashMap<PublicKey, std::vector<KeptList>> keptUovLists_;
+
     // The current list of trusted signing keys. For those validators using
     // a manifest, the signing key is the ephemeral key. For the ones using
     // a seed, the signing key is the same as the master key.
@@ -427,6 +451,7 @@ public:
      */
     PublisherListStats
     applyListsAndBroadcast(
+        Rules const& rules,
         std::string const& manifest,
         std::uint32_t version,
         std::vector<ValidatorBlobInfo> const& blobs,
@@ -459,6 +484,7 @@ public:
      */
     PublisherListStats
     applyLists(
+        Rules const& rules,
         std::string const& manifest,
         std::uint32_t version,
         std::vector<ValidatorBlobInfo> const& blobs,
@@ -487,6 +513,17 @@ public:
      * @param seenValidators Set of NodeIDs of validators that have signed
      * recently received validations
      *
+     * @param closeTime close time of the ledger the round builds on
+     *
+     * @param ops network operations, told when the lists block or unblock the UNL
+     *
+     * @param overlay overlay that relays a pending list when it becomes current
+     *
+     * @param hashRouter router that suppresses a relayed list
+     *
+     * @param uovEnabled whether QuantumUOV is enabled in that ledger; the first call
+     * that passes true applies the lists kept from publishers with a uov key
+     *
      * @return TrustedKeyChanges instance with newly trusted or untrusted
      * node identities.
      *
@@ -500,7 +537,8 @@ public:
         NetClock::time_point closeTime,
         NetworkOPs& ops,
         Overlay& overlay,
-        HashRouter& hashRouter);
+        HashRouter& hashRouter,
+        bool uovEnabled = false);
 
     /**
      * Get quorum value for current trusted key set
@@ -801,6 +839,9 @@ private:
      * @param hash Optional hash of the data parameters.
      *     Defaults to uninitialized
      *
+     * @param uov Whether a publisher manifest with a uov key is accepted; without it the list is
+     *     kept for rebuildListsForUov
+     *
      * @return `ListDisposition::Accepted`, plus some of the publisher
      *     information, if list was successfully applied
      *
@@ -817,7 +858,29 @@ private:
         std::uint32_t version,
         std::string siteUri,
         std::optional<UInt256> const& hash,
+        bool uov,
         ScopedLock const&);
+
+    // applyLists with the mutex held and the key types the lists are parsed with.
+    PublisherListStats
+    applyLists(
+        std::string const& manifest,
+        std::uint32_t version,
+        std::vector<ValidatorBlobInfo> const& blobs,
+        std::string siteUri,
+        std::optional<UInt256> const& hash,
+        bool uov,
+        ScopedLock const& lock);
+
+    // Keeps a list whose publisher manifest `m` has a uov key, received before QuantumUOV was
+    // enabled, when `m` names a configured publisher and verifies and the list's signature
+    // verifies by its signing key. Returns `ListDisposition::Invalid`.
+    PublisherListStats
+    keepUovList(Manifest const& m, KeptList kept, ScopedLock const&);
+
+    // Applies the lists keepUovList kept, as if they were received now, and sets uovListsRebuilt_.
+    void
+    rebuildListsForUov(ScopedLock const& lock);
 
     // This function updates the keyListings_ counts for all the trusted
     // master keys

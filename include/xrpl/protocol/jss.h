@@ -332,6 +332,7 @@ JSS(jsonrpc);                        // json version
 JSS(jq_trans_overflow);              // JobQueue transaction limit overflow.
 JSS(kept);                           // out: SubmitTransaction
 JSS(key);                            // out
+JSS(key_form);                       // out: WalletPropose, ValidationCreate
 JSS(key_type);                       // in/out: WalletPropose, TransactionSign
 JSS(latency);                        // out: PeerImp
 JSS(last);                           // out: RPCVersion

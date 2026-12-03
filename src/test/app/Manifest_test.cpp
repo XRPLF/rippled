@@ -1,17 +1,24 @@
 #include <test/jtx/Env.h>
+#include <test/jtx/UOVValidatorKey.h>
 #include <test/unit_test/utils.h>
 
 #include <xrpld/app/misc/ValidatorList.h>
 
+#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base64.h>
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/basics/strHex.h>
+#include <xrpl/beast/hash/uhash.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/config/Constants.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -33,6 +40,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -792,6 +800,266 @@ public:
     }
 
     void
+    testUovKeyForms()
+    {
+        testcase("deserializeManifest: uov key forms");
+        beast::Journal const journal(beast::Journal::getNullSink());
+
+        // A uov key is made from a 32 byte seed; any 32 random bytes are one.
+        auto const seedOf = [] { return randomSecretKey(); };
+        auto const formOf = [](SecretKey const& seed) {
+            return *pq::publicKeyFromSeed(pq::KeyType::UovIp, Slice(seed.data(), seed.size()));
+        };
+        auto const serialize = [](STObject const& st) {
+            Serializer s;
+            st.add(s);
+            return std::string(static_cast<char const*>(s.data()), s.size());
+        };
+        auto const uovSign = [](STObject& st, SecretKey const& seed, SF_VL const& field) {
+            Serializer data;
+            data.add32(HashPrefix::Manifest);
+            st.addWithoutSigningFields(data);
+            st[field] = makeSlice(
+                *pq::sign(pq::KeyType::UovIp, Slice(seed.data(), seed.size()), data.slice()));
+        };
+        auto const referenceOf = [](Blob const& form) {
+            return PublicKey(makeSlice(pq::makeValidatorReference(makeSlice(form))));
+        };
+
+        // A secp256k1 master with a uov signing key, as a validator's.
+        auto const master = randomKeyPair(KeyType::Secp256k1);
+        auto const signingSeed = seedOf();
+        auto const signingForm = formOf(signingSeed);
+        STObject st(sfGeneric);
+        st[sfSequence] = 1;
+        st[sfPublicKey] = master.first;
+        st[sfSigningPubKey] = makeSlice(signingForm);
+        uovSign(st, signingSeed, sfSignature);
+        sign(st, HashPrefix::Manifest, KeyType::Secp256k1, master.second, sfMasterSignature);
+        auto const validator = serialize(st);
+
+        // Within a peer's manifest bound, and above the bound of a manifest in a list.
+        BEAST_EXPECT(validator.size() <= kMaxManifestBytes);
+        BEAST_EXPECT(!deserializeManifest(validator, journal, kMaxListedValidatorManifestBytes));
+        {
+            auto const m = deserializeManifest(validator);
+            BEAST_EXPECT(m && m->verify());
+            BEAST_EXPECT(m && m->masterKey == master.first && !m->masterKeyForm);
+            BEAST_EXPECT(m && m->signingKey == referenceOf(signingForm));
+            BEAST_EXPECT(m && m->signingKeyForm && *m->signingKeyForm == signingForm);
+        }
+
+        // A changed uov signature does not verify.
+        {
+            STObject tampered = st;
+            auto sig = tampered.getFieldVL(sfSignature);
+            sig.front() ^= 0x01;
+            tampered[sfSignature] = makeSlice(sig);
+            auto const m =
+                deserializeManifest(serialize(tampered), journal, kMaxPublisherManifestBytes);
+            BEAST_EXPECT(m && !m->verify());
+        }
+
+        // A uov master with a uov signing key, as a publisher's, fits the bound.
+        auto const masterSeed = seedOf();
+        auto const masterForm = formOf(masterSeed);
+        STObject pub(sfGeneric);
+        pub[sfSequence] = 1;
+        pub[sfPublicKey] = makeSlice(masterForm);
+        pub[sfSigningPubKey] = makeSlice(signingForm);
+        pub[sfDomain] = makeSlice(std::string("example.com"));
+        uovSign(pub, signingSeed, sfSignature);
+        uovSign(pub, masterSeed, sfMasterSignature);
+        auto const publisher = serialize(pub);
+        BEAST_EXPECT(publisher.size() <= kMaxPublisherManifestBytes);
+        BEAST_EXPECT(!deserializeManifest(publisher));
+        {
+            auto const m = deserializeManifest(publisher, journal, kMaxPublisherManifestBytes);
+            BEAST_EXPECT(m && m->verify());
+            BEAST_EXPECT(m && m->masterKey == referenceOf(masterForm));
+            BEAST_EXPECT(m && m->masterKeyForm && *m->masterKeyForm == masterForm);
+            BEAST_EXPECT(m && publicKeyType(m->masterKey) == KeyType::UOV);
+        }
+
+        // The master signature is checked with the master's key form.
+        {
+            STObject wrongMaster = pub;
+            uovSign(wrongMaster, signingSeed, sfMasterSignature);
+            auto const m =
+                deserializeManifest(serialize(wrongMaster), journal, kMaxPublisherManifestBytes);
+            BEAST_EXPECT(m && !m->verify());
+        }
+
+        // A uov master revokes itself.
+        {
+            STObject revocation(sfGeneric);
+            revocation[sfSequence] = std::numeric_limits<std::uint32_t>::max();
+            revocation[sfPublicKey] = makeSlice(masterForm);
+            uovSign(revocation, masterSeed, sfMasterSignature);
+            auto const m =
+                deserializeManifest(serialize(revocation), journal, kMaxPublisherManifestBytes);
+            BEAST_EXPECT(m && m->revoked() && m->verify());
+        }
+    }
+
+    void
+    testUovValidatorKeysEnabled()
+    {
+        testcase("validatorKeysEnabled: uov signing key");
+        // Rules keeps a reference to its presets, so they outlive it.
+        using Amendments = std::unordered_set<uint256, beast::Uhash<>>;
+        Amendments const none;
+        Amendments const uovSet{featureQuantumUOV};
+        Rules const uov{uovSet};
+        Rules const off{none};
+
+        auto const signing = jtx::randomUOVValidatorKey();
+        auto const keysEnabled = [&signing](KeyType masterType, Rules const& rules) {
+            auto const m = deserializeManifest(
+                jtx::uovValidatorManifest(randomKeyPair(masterType), signing, 1));
+            return m && validatorKeysEnabled(*m, rules);
+        };
+
+        // A secp256k1 or Ed25519 master with a uov signing key needs QuantumUOV.
+        for (auto const masterType : {KeyType::Secp256k1, KeyType::Ed25519})
+        {
+            BEAST_EXPECT(keysEnabled(masterType, uov));
+            BEAST_EXPECT(!keysEnabled(masterType, off));
+        }
+
+        // A uov master is not a validator's master key.
+        {
+            auto const master = jtx::randomUOVValidatorKey();
+            auto const secp = randomKeyPair(KeyType::Secp256k1);
+            STObject st(sfGeneric);
+            st[sfSequence] = 1;
+            st[sfPublicKey] = makeSlice(master.keyForm);
+            st[sfSigningPubKey] = secp.first;
+            sign(st, HashPrefix::Manifest, KeyType::Secp256k1, secp.second);
+            Serializer data;
+            data.add32(HashPrefix::Manifest);
+            st.addWithoutSigningFields(data);
+            st[sfMasterSignature] = makeSlice(jtx::uovSign(master, data.slice()));
+            Serializer s;
+            st.add(s);
+            auto const m =
+                deserializeManifest(std::string(static_cast<char const*>(s.data()), s.size()));
+            BEAST_EXPECT(m && m->masterKeyForm && m->verify());
+            BEAST_EXPECT(m && !validatorKeysEnabled(*m, uov));
+        }
+
+        // Classical keys need neither amendment.
+        {
+            auto const master = randomKeyPair(KeyType::Secp256k1);
+            auto const secp = randomKeyPair(KeyType::Secp256k1);
+            auto const m = deserializeManifest(base64Decode(
+                makeManifestString(master.first, master.second, secp.first, secp.second, 1)));
+            BEAST_EXPECT(m && validatorKeysEnabled(*m, Rules{none}));
+        }
+    }
+
+    void
+    testUovSigningKeyForm()
+    {
+        testcase("ManifestCache: uov key form of a validator reference");
+        ManifestCache cache;
+        auto const master = randomKeyPair(KeyType::Secp256k1);
+        auto const first = jtx::randomUOVValidatorKey();
+        auto const second = jtx::randomUOVValidatorKey();
+
+        auto const apply = [&cache](std::string const& serialized) {
+            auto m = deserializeManifest(serialized);
+            if (!m)
+                return ManifestDisposition::Invalid;
+            return cache.applyManifest(std::move(*m), ManifestRateLimitCapPolicy::Uncapped);
+        };
+
+        BEAST_EXPECT(!cache.getSigningKeyForm(first.reference));
+
+        // The log text names the reference in hex, its only text form.
+        {
+            auto const m = deserializeManifest(jtx::uovValidatorManifest(master, first, 1));
+            BEAST_EXPECT(m);
+            if (!m)
+                return;
+            auto const text = to_string(*m);
+            BEAST_EXPECTS(text.contains(strHex(first.reference)), text);
+            BEAST_EXPECTS(!text.contains(toBase58(TokenType::NodePublic, first.reference)), text);
+        }
+
+        BEAST_EXPECT(
+            apply(jtx::uovValidatorManifest(master, first, 1)) == ManifestDisposition::Accepted);
+        {
+            auto const form = cache.getSigningKeyForm(first.reference);
+            BEAST_EXPECT(form && *form == first.keyForm);
+            // The cache shares the key form it holds; it makes no copy per caller.
+            BEAST_EXPECT(form && form == cache.getSigningKeyForm(first.reference));
+            BEAST_EXPECT(cache.getMasterKey(first.reference) == master.first);
+            BEAST_EXPECT(cache.getSigningKey(master.first) == first.reference);
+        }
+
+        // A rotated key no longer resolves; the new one does.
+        BEAST_EXPECT(
+            apply(jtx::uovValidatorManifest(master, second, 2)) == ManifestDisposition::Accepted);
+        BEAST_EXPECT(!cache.getSigningKeyForm(first.reference));
+        {
+            auto const form = cache.getSigningKeyForm(second.reference);
+            BEAST_EXPECT(form && *form == second.keyForm);
+        }
+
+        // A revoked master key's last signing key no longer resolves.
+        BEAST_EXPECT(
+            apply(base64Decode(makeRevocationString(master.second, KeyType::Secp256k1))) ==
+            ManifestDisposition::Accepted);
+        BEAST_EXPECT(!cache.getSigningKeyForm(second.reference));
+
+        // A key that is not uov has no key form.
+        auto const classicalMaster = randomKeyPair(KeyType::Secp256k1);
+        auto const classical = randomKeyPair(KeyType::Secp256k1);
+        BEAST_EXPECT(
+            apply(base64Decode(makeManifestString(
+                classicalMaster.first,
+                classicalMaster.second,
+                classical.first,
+                classical.second,
+                1))) == ManifestDisposition::Accepted);
+        BEAST_EXPECT(!cache.getSigningKeyForm(classical.first));
+    }
+
+    void
+    testUnlistedUovKeyCache()
+    {
+        testcase("ManifestCache: uov key of an unlisted validator");
+        ManifestCache cache;
+        auto const apply = [&cache](std::string const& serialized) {
+            auto m = deserializeManifest(serialized);
+            if (!m)
+                return ManifestDisposition::Invalid;
+            return cache.applyManifest(std::move(*m), ManifestRateLimitCapPolicy::Capped);
+        };
+
+        // A verified manifest of an unlisted validator caches its uov key.
+        auto const master = randomKeyPair(KeyType::Secp256k1);
+        auto const signing = jtx::randomUOVValidatorKey();
+        BEAST_EXPECT(!pq::isExpansionCached(makeSlice(signing.keyForm)));
+        BEAST_EXPECT(
+            apply(jtx::uovValidatorManifest(master, signing, 1)) == ManifestDisposition::Accepted);
+        BEAST_EXPECT(pq::isExpansionCached(makeSlice(signing.keyForm)));
+
+        // A manifest whose uov signature does not verify caches nothing.
+        auto const other = jtx::randomUOVValidatorKey();
+        jtx::UOVValidatorKey const forged{
+            .seed = signing.seed,
+            .keyForm = other.keyForm,
+            .reference = other.reference,
+        };
+        BEAST_EXPECT(
+            apply(jtx::uovValidatorManifest(randomKeyPair(KeyType::Secp256k1), forged, 1)) ==
+            ManifestDisposition::Invalid);
+        BEAST_EXPECT(!pq::isExpansionCached(makeSlice(other.keyForm)));
+    }
+
+    void
     testManifestDomainNames()
     {
         testcase("Manifest Domain Names");
@@ -980,6 +1248,10 @@ public:
         testManifestDeserialization();
         testManifestDomainNames();
         testManifestVersioning();
+        testUovKeyForms();
+        testUovValidatorKeysEnabled();
+        testUovSigningKeyForm();
+        testUnlistedUovKeyCache();
     }
 };
 
