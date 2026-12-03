@@ -102,6 +102,7 @@ words:
   - currenttxhash
   - daria
   - dcmake
+  - DDILITHIUM
   - dearmor
   - decryptor
   - dedented
@@ -131,6 +132,7 @@ words:
   - firewalled
   - fmtdur
   - fsanitize
+  - fstack
   - funclets
   - Gamal
   - gcov
