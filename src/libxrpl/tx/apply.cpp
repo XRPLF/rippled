@@ -1,6 +1,7 @@
 #include <xrpl/tx/apply.h>
 
 #include <xrpl/basics/Log.h>
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/instrumentation.h>
@@ -9,8 +10,11 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
@@ -19,6 +23,7 @@
 #include <xrpl/tx/applySteps.h>
 
 #include <exception>
+#include <initializer_list>
 #include <string>
 #include <utility>
 
@@ -72,6 +77,15 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules)
     {
         router.setFlags(id, kSfSigbad);
         return {Validity::SigBad, "Batch inner transactions are never considered validly signed."};
+    }
+
+    // A transaction refused only because featureQuantum is disabled gets no cached verdict, so it
+    // is judged again once the amendment is enabled, and a good verdict reached with the amendment
+    // is not read without it.
+    if (quantumGatesSignature(tx, rules))
+    {
+        if (auto const sigVerify = tx.checkSign(rules); !sigVerify)
+            return {Validity::SigBad, sigVerify.error()};
     }
 
     // Pick the cache slot for this call's era; see kSfSiggoodOldPrefix above.
@@ -135,6 +149,48 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules)
     }
     router.setFlags(id, kSfLocalgood);
     return {Validity::Valid, ""};
+}
+
+bool
+quantumGatesSignature(STTx const& tx, Rules const& rules)
+{
+    if (rules.enabled(featureQuantum))
+        return false;
+
+    auto const hasDilithiumKey = [](STObject const& sigObject) {
+        return sigObject.isFieldPresent(sfSigningPubKey) &&
+            publicKeyType(makeSlice(sigObject.getFieldVL(sfSigningPubKey))) == KeyType::Dilithium;
+    };
+    // A signature object signs with its own key or through its Signers.
+    auto const signsWithDilithium = [&hasDilithiumKey](STObject const& sigObject) {
+        if (hasDilithiumKey(sigObject))
+            return true;
+        if (!sigObject.isFieldPresent(sfSigners))
+            return false;
+        for (auto const& signer : sigObject.getFieldArray(sfSigners))
+        {
+            if (hasDilithiumKey(signer))
+                return true;
+        }
+        return false;
+    };
+
+    if (signsWithDilithium(tx))
+        return true;
+    for (auto const* field : {&sfCounterpartySignature, &sfSponsorSignature})
+    {
+        if (tx.isFieldPresent(*field) && signsWithDilithium(tx.getFieldObject(*field)))
+            return true;
+    }
+    if (tx.isFieldPresent(sfBatchSigners))
+    {
+        for (auto const& batchSigner : tx.getFieldArray(sfBatchSigners))
+        {
+            if (signsWithDilithium(batchSigner))
+                return true;
+        }
+    }
+    return false;
 }
 
 void

@@ -33,6 +33,7 @@
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/TxFormats.h>
+#include <xrpl/protocol/jss.h>
 #include <xrpl/tx/Transactor.h>
 #include <xrpl/tx/applySteps.h>
 #include <xrpl/tx/transactors/account/SetRegularKey.h>
@@ -337,6 +338,43 @@ class QuantumAmendment_test : public beast::unit_test::Suite
         }
     }
 
+    void
+    testSignatureVerdictAcrossActivation()
+    {
+        using namespace jtx;
+        testcase("Signature verdict across activation");
+
+        // A transaction refused because featureQuantum is disabled is judged again once the
+        // amendment is enabled: the same signed blob, submitted twice, applies the second time.
+        Env env{*this, features(false)};
+        Account const alice{"alice", KeyType::Dilithium};
+        Account const bob{"bob"};
+        env.fund(XRP(1000), noripple(alice), bob);
+        env.close();
+
+        auto const jt = env.jt(pay(alice, bob, XRP(10)));
+        if (!BEAST_EXPECT(jt.stx))
+            return;
+        Serializer s;
+        jt.stx->add(s);
+        auto const blob = strHex(s.slice());
+
+        auto const refused = env.rpc("submit", blob)[jss::result];
+        BEAST_EXPECTS(refused[jss::error] == "invalidTransaction", refused.toStyledString());
+        BEAST_EXPECTS(
+            refused[jss::error_exception] == "fails local checks: Invalid signature.",
+            refused.toStyledString());
+        env.close();
+        BEAST_EXPECT(env.balance(bob) == XRP(1000));
+
+        env.enableFeature(featureQuantum);
+        env.close();
+        auto const applied = env.rpc("submit", blob)[jss::result];
+        BEAST_EXPECTS(applied[jss::engine_result] == "tesSUCCESS", applied.toStyledString());
+        env.close();
+        BEAST_EXPECT(env.balance(bob) == XRP(1010));
+    }
+
 public:
     void
     run() override
@@ -351,6 +389,7 @@ public:
         testSTTxCheckSign();
         testTransactorSignerChecks();
         testLoanSetCounterparty();
+        testSignatureVerdictAcrossActivation();
     }
 };
 

@@ -3161,10 +3161,12 @@ PeerImp::checkTransaction(
                 // era-scoped cache handles the repeat lookups; setting BAD
                 // would block a correctly new-prefix-signed transaction until
                 // the router entry ages out. Remove the guard together with
-                // the amendment.
-                if (validatedRules.enabled(fixCleanup3_4_0) ||
-                    (!stx->isFieldPresent(sfSponsorSignature) &&
-                     !stx->isFieldPresent(sfCounterpartySignature)))
+                // the amendment. A verdict quantumGatesSignature names flips
+                // when featureQuantum is enabled, so it is never cached.
+                if (!quantumGatesSignature(*stx, validatedRules) &&
+                    (validatedRules.enabled(fixCleanup3_4_0) ||
+                     (!stx->isFieldPresent(sfSponsorSignature) &&
+                      !stx->isFieldPresent(sfCounterpartySignature))))
                 {
                     app_.getHashRouter().setFlags(stx->getTransactionID(), HashRouterFlags::BAD);
                 }

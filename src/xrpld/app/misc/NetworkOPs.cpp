@@ -1498,10 +1498,12 @@ NetworkOPsImp::preProcessTransaction(std::shared_ptr<Transaction>& transaction)
         transaction->setResult(temBAD_SIGNATURE);
         // See the matching guard in PeerImp::checkTransaction: only cache
         // BAD for a role-signature transaction once fixCleanup3_4_0 is
-        // enabled on this node. Remove together with the amendment.
-        if (viewRules.enabled(fixCleanup3_4_0) ||
-            (!sttx.isFieldPresent(sfSponsorSignature) &&
-             !sttx.isFieldPresent(sfCounterpartySignature)))
+        // enabled on this node. Remove together with the amendment. Never
+        // cache BAD for a verdict quantumGatesSignature names.
+        if (!quantumGatesSignature(sttx, viewRules) &&
+            (viewRules.enabled(fixCleanup3_4_0) ||
+             (!sttx.isFieldPresent(sfSponsorSignature) &&
+              !sttx.isFieldPresent(sfCounterpartySignature))))
         {
             registry_.get().getHashRouter().setFlags(transaction->getID(), HashRouterFlags::BAD);
         }
