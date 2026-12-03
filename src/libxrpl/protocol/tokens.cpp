@@ -161,6 +161,9 @@ digest2(Args const&... args)
     return digest<Hasher>(digest<Hasher>(args...));
 }
 
+// The longest text the fast decoder reads: a 38-byte value, log(2^(38*8), 58) ~= 51.9 characters.
+static constexpr std::size_t kMaxFastDecodeChars = 52;
+
 /**
  * Calculate a 4-byte checksum of the data
  *
@@ -372,6 +375,11 @@ encodeBase58Token(TokenType type, void const* token, std::size_t size)
 std::string
 decodeBase58Token(std::string const& s, TokenType type)
 {
+    // The bounds of b58_fast, so a text decodes alike on every platform: a token of the four key
+    // types up to its longest Dilithium text, any other token up to the fast decoder's limit.
+    if (s.size() > std::max(detail::maxTokenChars(type), kMaxFastDecodeChars))
+        return {};
+
     std::string const ret = detail::decodeBase58(s);
 
     // Reject zero length tokens
@@ -525,9 +533,7 @@ b58ToB256Be(std::string_view input, std::span<std::uint8_t> out)
 {
     // Convert from b58 to b 58^10
 
-    // Max encoded value is 38 bytes
-    // log(2^(38*8),58) ~= 51.9
-    if (input.size() > 52)
+    if (input.size() > kMaxFastDecodeChars)
     {
         return std::unexpected(TokenCodecErrc::InputTooLarge);
     };
