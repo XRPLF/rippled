@@ -36,6 +36,7 @@
 #include <xrpl/server/Manifest.h>
 #include <xrpl/shamap/SHAMapNodeID.h>
 
+#include <boost/asio/ip/tcp.hpp>
 #include <boost/circular_buffer.hpp>
 #include <boost/endian/conversion.hpp>
 #include <boost/thread/shared_mutex.hpp>
@@ -85,6 +86,19 @@ proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules co
  */
 [[nodiscard]] bool
 squelchValidatorKeyValid(Slice const& key, Rules const& rules);
+
+/**
+ * Set the send and receive buffers of a peer connection's socket to 1 MiB, for
+ * inbound and outbound connections. Several uov manifests (about 47 KB each) or
+ * lists from uov publishers (about 94 KB each) can arrive together, more than
+ * the 128 KB default socket buffer of some systems holds. The system can cap
+ * the size; a failure is logged and the connection goes on.
+ *
+ * @param socket The connection's socket.
+ * @param journal The journal for a failure.
+ */
+void
+setPeerSocketBuffers(boost::asio::ip::tcp::socket& socket, beast::Journal const& journal);
 
 }  // namespace detail
 
@@ -835,6 +849,7 @@ PeerImp::PeerImp(
           peerFeatureEnabled(headers_, kFeatureLedgerReplay, app_.config().ledgerReplay))
     , ledgerReplayMsgHandler_(app, app.getLedgerReplayer())
 {
+    detail::setPeerSocketBuffers(socket_, journal_);
     readBuffer_.commit(
         boost::asio::buffer_copy(readBuffer_.prepare(boost::asio::buffer_size(buffers)), buffers));
     JLOG(journal_.info())
