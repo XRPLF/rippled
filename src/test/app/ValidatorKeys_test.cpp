@@ -282,6 +282,25 @@ private:
             error ==
             "Invalid key type specified in [validator_key_type]: it must be secp256k1 "
             "or dilithium");
+
+        // Two values that differ, as when the validators file names another type.
+        config.deprecatedClearSection(Sections::kValidatorKeyType);
+        config.section(Sections::kValidatorKeyType).append("secp256k1");
+        config.section(Sections::kValidatorKeyType).append("dilithium");
+        error.clear();
+        try
+        {
+            [[maybe_unused]] auto const identity = getNodeIdentity(app, cmdline);
+        }
+        catch (std::runtime_error const& e)
+        {
+            error = e.what();
+        }
+        BEAST_EXPECTS(
+            error ==
+                "Invalid key type specified in [validator_key_type]: it names more than one key "
+                "type (the validators file's section is added to the main file's)",
+            error);
     }
 };  // namespace test
 

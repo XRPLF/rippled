@@ -13,6 +13,7 @@
 #include <xrpl/server/Manifest.h>
 
 #include <algorithm>
+#include <expected>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -20,23 +21,30 @@
 
 namespace xrpl {
 
-std::optional<KeyType>
+std::expected<KeyType, std::string>
 configuredValidatorKeyType(Config const& config)
 {
     if (!config.exists(Sections::kValidatorKeyType))
         return KeyType::Secp256k1;
 
-    auto const& lines = config.section(Sections::kValidatorKeyType).lines();
-    if (lines.empty())
-        return std::nullopt;
+    auto const invalid = [](std::string const& reason) {
+        return std::unexpected(
+            std::string("Invalid key type specified in [") + Sections::kValidatorKeyType +
+            "]: " + reason);
+    };
 
-    auto const type = keyTypeFromString(lines.front());
-    if (type != KeyType::Secp256k1 && type != KeyType::Dilithium)
-        return std::nullopt;
+    auto const& lines = config.section(Sections::kValidatorKeyType).lines();
+    auto const type = lines.empty() ? std::nullopt : keyTypeFromString(lines.front());
+    if (!type || (*type != KeyType::Secp256k1 && *type != KeyType::Dilithium))
+        return invalid("it must be secp256k1 or dilithium");
     if (std::ranges::any_of(
             lines, [&type](std::string const& line) { return keyTypeFromString(line) != type; }))
-        return std::nullopt;
-    return type;
+    {
+        return invalid(
+            "it names more than one key type (the validators file's section is added to the "
+            "main file's)");
+    }
+    return *type;
 }
 
 ValidatorKeys::ValidatorKeys(Config const& config, beast::Journal j)
@@ -56,8 +64,7 @@ ValidatorKeys::ValidatorKeys(Config const& config, beast::Journal j)
     if (!keyType)
     {
         configInvalid_ = true;
-        JLOG(j.fatal()) << "Invalid key type specified in [" << Sections::kValidatorKeyType
-                        << "]: it must be secp256k1 or dilithium";
+        JLOG(j.fatal()) << keyType.error();
         return;
     }
 

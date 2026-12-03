@@ -7,6 +7,7 @@
 #include <xrpl/protocol/UintTypes.h>
 
 #include <cstdint>
+#include <expected>
 #include <optional>
 #include <string>
 
@@ -16,11 +17,14 @@ class Config;
 
 /**
  * The [validator_key_type] of `config`, which also sets the node identity's key type: secp256k1
- * when the section is absent; nullopt when it is empty, names a type other than secp256k1 or
- * dilithium (an Ed25519 key cannot sign validations, proposals or handshakes), or names two types
- * that differ (the validators file's section is appended to the main file's).
+ * when the section is absent. The section is invalid when it is empty, names a type other than
+ * secp256k1 or dilithium (an Ed25519 key cannot sign validations, proposals or handshakes), or
+ * names two types that differ (the validators file's section is appended to the main file's).
+ *
+ * @param config The server's configuration.
+ * @return The key type, or the error message that says why the section is invalid.
  */
-[[nodiscard]] std::optional<KeyType>
+[[nodiscard]] std::expected<KeyType, std::string>
 configuredValidatorKeyType(Config const& config);
 
 /**
