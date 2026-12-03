@@ -69,8 +69,8 @@ namespace detail {
 
 /**
  * Whether a proposal's node key and signature have a shape the rules accept: a secp256k1 key with a
- * 64 to 72 byte signature, or, with featureQuantum, a Dilithium key with a signature of at most
- * 2420 bytes.
+ * 64 to 72 byte signature, or, with featureQuantum, a Dilithium key with a signature of exactly
+ * PublicKey::kDilithiumSignatureSize (2420) bytes.
  */
 [[nodiscard]] bool
 proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules const& rules);

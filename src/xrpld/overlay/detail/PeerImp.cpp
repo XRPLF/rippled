@@ -119,7 +119,7 @@ proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules co
         case KeyType::Secp256k1:
             return std::clamp<std::size_t>(sig.size(), 64, 72) == sig.size();
         case KeyType::Dilithium:
-            return std::clamp<std::size_t>(sig.size(), 64, 2420) == sig.size();
+            return sig.size() == PublicKey::kDilithiumSignatureSize;
         default:
             return false;
     }
