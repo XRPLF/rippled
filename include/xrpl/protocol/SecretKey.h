@@ -135,6 +135,15 @@ randomSecretKey(KeyType type);
 
 /**
  * Generate a new secret key deterministically.
+ *
+ * A Dilithium key takes its 32-byte ML-DSA seed from the SHA-512 half of the
+ * 16-byte Seed, so it has at most 128 bits of seed entropy: NIST category 1
+ * against Grover search, below the category 2 of ML-DSA-44. A key from
+ * randomSecretKey(KeyType::Dilithium) has the full 256 bits.
+ *
+ * @param type the type of key to generate
+ * @param seed the seed the key is derived from
+ * @return the secret key
  */
 SecretKey
 generateSecretKey(KeyType type, Seed const& seed);

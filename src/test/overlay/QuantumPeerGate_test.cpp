@@ -116,7 +116,8 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
         auto const secp = randomKeyPair(KeyType::Secp256k1).first;
         auto const dil = randomKeyPair(KeyType::Dilithium).first;
         auto const ed = randomKeyPair(KeyType::Ed25519).first;
-        std::string const s64(64, 'x'), s72(72, 'x'), s73(73, 'x'), s2420(2420, 'x');
+        std::string const s64(64, 'x'), s72(72, 'x'), s73(73, 'x'), s2419(2419, 'x'),
+            s2420(2420, 'x'), s2421(2421, 'x');
 
         BEAST_EXPECT(xrpl::detail::proposalKeyAndSignatureValid(secp.slice(), makeSlice(s64), off));
         BEAST_EXPECT(xrpl::detail::proposalKeyAndSignatureValid(secp.slice(), makeSlice(s72), off));
@@ -125,6 +126,12 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
         BEAST_EXPECT(xrpl::detail::proposalKeyAndSignatureValid(dil.slice(), makeSlice(s2420), on));
         BEAST_EXPECT(
             !xrpl::detail::proposalKeyAndSignatureValid(dil.slice(), makeSlice(s2420), off));
+        // A Dilithium signature is exactly PublicKey::kDilithiumSignatureSize bytes.
+        BEAST_EXPECT(!xrpl::detail::proposalKeyAndSignatureValid(dil.slice(), makeSlice(s64), on));
+        BEAST_EXPECT(
+            !xrpl::detail::proposalKeyAndSignatureValid(dil.slice(), makeSlice(s2419), on));
+        BEAST_EXPECT(
+            !xrpl::detail::proposalKeyAndSignatureValid(dil.slice(), makeSlice(s2421), on));
         BEAST_EXPECT(!xrpl::detail::proposalKeyAndSignatureValid(ed.slice(), makeSlice(s64), on));
     }
 

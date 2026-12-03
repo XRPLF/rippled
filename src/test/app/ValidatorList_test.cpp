@@ -1,6 +1,7 @@
 
 #include <test/jtx/Env.h>
 #include <test/jtx/envconfig.h>
+#include <test/unit_test/FileDirGuard.h>
 
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/overlay/Compression.h>
@@ -36,6 +37,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <limits>
 #include <map>
@@ -3955,6 +3958,253 @@ private:
     }
 
     void
+    testQuantumActivation()
+    {
+        testcase("Lists stored before featureQuantum are rebuilt when it is enabled");
+        using namespace std::chrono_literals;
+
+        auto const all = jtx::testableAmendments();
+        jtx::Env env(*this, all - featureQuantum);
+        Rules const rules = env.current()->rules();
+        std::vector<std::string> const noKeys;
+        auto const now = env.timeKeeper().now();
+        auto const expiration = (now + 3600s).time_since_epoch().count();
+
+        auto const makeValidator = [](KeyType masterType, KeyType signingType) {
+            auto const secret = randomSecretKey(masterType);
+            auto const master = derivePublicKey(masterType, secret);
+            auto const signing = randomKeyPair(signingType);
+            return Validator{
+                .masterPublic = master,
+                .signingPublic = signing.first,
+                .manifest = base64Encode(
+                    makeManifestString(master, secret, signing.first, signing.second, 1)),
+            };
+        };
+
+        // A secp256k1 publisher whose manifest names a signing key of `signingType`.
+        struct Publisher
+        {
+            PublicKey masterPublic;
+            std::pair<PublicKey, SecretKey> signingKeys;
+            std::string manifest;
+        };
+        auto const makePublisher = [](KeyType signingType) {
+            auto const secret = randomSecretKey(KeyType::Secp256k1);
+            auto const master = derivePublicKey(KeyType::Secp256k1, secret);
+            auto signingKeys = randomKeyPair(signingType);
+            auto manifest = base64Encode(
+                makeManifestString(master, secret, signingKeys.first, signingKeys.second, 1));
+            return Publisher{
+                .masterPublic = master,
+                .signingKeys = std::move(signingKeys),
+                .manifest = std::move(manifest)};
+        };
+
+        auto const makeValidatorList = [&](ManifestCache& manifests, Publisher const& publisher) {
+            auto trustedKeys = std::make_unique<ValidatorList>(
+                manifests,
+                manifests,
+                env.app().getTimeKeeper(),
+                env.app().config().legacy("database_path"),
+                env.journal);
+            BEAST_EXPECT(trustedKeys->load({}, noKeys, {strHex(publisher.masterPublic)}));
+            return trustedKeys;
+        };
+        auto const apply =
+            [&](ValidatorList& trustedKeys, Publisher const& publisher, std::string const& blob) {
+                return trustedKeys
+                    .applyLists(
+                        rules,
+                        publisher.manifest,
+                        1,
+                        {{.blob = blob,
+                          .signature = signList(blob, publisher.signingKeys),
+                          .manifest = {}}},
+                        "activation.test")
+                    .bestDisposition();
+            };
+        auto const updateTrusted =
+            [&](ValidatorList& trustedKeys, NetClock::time_point closeTime, bool quantum) {
+                return trustedKeys.updateTrusted(
+                    {},
+                    closeTime,
+                    env.app().getOPs(),
+                    env.app().getOverlay(),
+                    env.app().getHashRouter(),
+                    quantum);
+            };
+
+        {
+            // (1) a Dilithium validator in the current list is listed and trusted once Quantum
+            // is enabled, with no new sequence from the publisher
+            ManifestCache manifests;
+            auto const publisher = makePublisher(KeyType::Secp256k1);
+            auto const trustedKeys = makeValidatorList(manifests, publisher);
+            auto const validator = makeValidator(KeyType::Dilithium, KeyType::Dilithium);
+            auto const blob = makeList({validator}, 1, expiration);
+
+            BEAST_EXPECT(apply(*trustedKeys, publisher, blob) == ListDisposition::Accepted);
+            BEAST_EXPECT(!trustedKeys->listed(validator.masterPublic));
+            updateTrusted(*trustedKeys, now, false);
+            BEAST_EXPECT(!trustedKeys->trusted(validator.masterPublic));
+
+            auto const changes = updateTrusted(*trustedKeys, now, true);
+            BEAST_EXPECT(trustedKeys->listed(validator.masterPublic));
+            BEAST_EXPECT(trustedKeys->trusted(validator.masterPublic));
+            BEAST_EXPECT(changes.added.contains(calcNodeID(validator.masterPublic)));
+            BEAST_EXPECT(trustedKeys->getQuorumKeys().second.contains(validator.signingPublic));
+
+            // the same blob again is the same sequence and changes nothing
+            BEAST_EXPECT(apply(*trustedKeys, publisher, blob) == ListDisposition::SameSequence);
+            BEAST_EXPECT(trustedKeys->listed(validator.masterPublic));
+            BEAST_EXPECT(trustedKeys->trusted(validator.masterPublic));
+        }
+        {
+            // (2) a trusted Ed25519 master whose manifest names a Dilithium signing key signs
+            // with that key once Quantum is enabled
+            ManifestCache manifests;
+            auto const publisher = makePublisher(KeyType::Secp256k1);
+            auto const trustedKeys = makeValidatorList(manifests, publisher);
+            auto const validator = makeValidator(KeyType::Ed25519, KeyType::Dilithium);
+            auto const blob = makeList({validator}, 1, expiration);
+
+            BEAST_EXPECT(apply(*trustedKeys, publisher, blob) == ListDisposition::Accepted);
+            updateTrusted(*trustedKeys, now, false);
+            BEAST_EXPECT(trustedKeys->trusted(validator.masterPublic));
+            BEAST_EXPECT(trustedKeys->getQuorumKeys().second.contains(validator.masterPublic));
+
+            auto const changes = updateTrusted(*trustedKeys, now, true);
+            BEAST_EXPECT(changes.added.empty() && changes.removed.empty());
+            auto const signingKeys = trustedKeys->getQuorumKeys().second;
+            BEAST_EXPECT(signingKeys.contains(validator.signingPublic));
+            BEAST_EXPECT(!signingKeys.contains(validator.masterPublic));
+        }
+        {
+            // (3) a Dilithium validator in a pending list stored before Quantum is listed when
+            // that list becomes current
+            ManifestCache manifests;
+            auto const publisher = makePublisher(KeyType::Secp256k1);
+            auto const trustedKeys = makeValidatorList(manifests, publisher);
+            auto const current = makeValidator(KeyType::Ed25519, KeyType::Secp256k1);
+            auto const validator = makeValidator(KeyType::Dilithium, KeyType::Dilithium);
+            auto const validFrom = now + 600s;
+            auto const currentBlob = makeList({current}, 1, expiration);
+            auto const pendingBlob =
+                makeList({current, validator}, 2, expiration, validFrom.time_since_epoch().count());
+
+            BEAST_EXPECT(apply(*trustedKeys, publisher, currentBlob) == ListDisposition::Accepted);
+            BEAST_EXPECT(apply(*trustedKeys, publisher, pendingBlob) == ListDisposition::Pending);
+
+            updateTrusted(*trustedKeys, now, true);
+            BEAST_EXPECT(!trustedKeys->listed(validator.masterPublic));
+            updateTrusted(*trustedKeys, validFrom + 1s, true);
+            BEAST_EXPECT(trustedKeys->listed(validator.masterPublic));
+            BEAST_EXPECT(trustedKeys->trusted(validator.masterPublic));
+        }
+        {
+            // (4) a list that expired before Quantum is not restored by the rebuild
+            ManifestCache manifests;
+            auto const publisher = makePublisher(KeyType::Secp256k1);
+            auto const trustedKeys = makeValidatorList(manifests, publisher);
+            auto const legacy = makeValidator(KeyType::Ed25519, KeyType::Secp256k1);
+            auto const validator = makeValidator(KeyType::Dilithium, KeyType::Dilithium);
+            auto const validUntil = now + 60s;
+            auto const blob =
+                makeList({legacy, validator}, 1, validUntil.time_since_epoch().count());
+
+            BEAST_EXPECT(apply(*trustedKeys, publisher, blob) == ListDisposition::Accepted);
+            BEAST_EXPECT(trustedKeys->listed(legacy.masterPublic));
+            updateTrusted(*trustedKeys, validUntil + 60s, false);
+            BEAST_EXPECT(!trustedKeys->listed(legacy.masterPublic));
+
+            updateTrusted(*trustedKeys, validUntil + 60s, true);
+            BEAST_EXPECT(!trustedKeys->listed(legacy.masterPublic));
+            BEAST_EXPECT(!trustedKeys->listed(validator.masterPublic));
+        }
+        {
+            // (5) a list from a publisher with a Dilithium signing key is invalid before Quantum
+            // and accepted once it is enabled
+            ManifestCache manifests;
+            auto const publisher = makePublisher(KeyType::Dilithium);
+            auto const trustedKeys = makeValidatorList(manifests, publisher);
+            auto const validator = makeValidator(KeyType::Ed25519, KeyType::Secp256k1);
+            auto const blob = makeList({validator}, 1, expiration);
+
+            BEAST_EXPECT(apply(*trustedKeys, publisher, blob) == ListDisposition::Invalid);
+            updateTrusted(*trustedKeys, now, true);
+            BEAST_EXPECT(apply(*trustedKeys, publisher, blob) == ListDisposition::Accepted);
+            BEAST_EXPECT(trustedKeys->listed(validator.masterPublic));
+        }
+    }
+
+    void
+    testCacheFileName()
+    {
+        testcase("Publisher cache file names");
+        using namespace std::chrono_literals;
+
+        jtx::Env env(*this);
+        detail::DirGuard const dir(*this, "test_cache_name");
+        std::vector<std::string> const noKeys;
+
+        auto const makeValidatorList = [&](ManifestCache& manifests) {
+            return std::make_unique<ValidatorList>(
+                manifests,
+                manifests,
+                env.app().getTimeKeeper(),
+                dir.subdir().string(),
+                env.journal);
+        };
+        // the sites a fresh ValidatorList finds in the cache directory for `publisher`
+        auto const cachedSites = [&](PublicKey const& publisher) {
+            ManifestCache manifests;
+            auto const trustedKeys = makeValidatorList(manifests);
+            BEAST_EXPECT(trustedKeys->load({}, noKeys, {strHex(publisher)}));
+            return trustedKeys->loadLists();
+        };
+
+        {
+            // a cache file written under the name a 33-byte key had before Dilithium still loads
+            auto const publisher = randomKeyPair(KeyType::Ed25519).first;
+            auto const name = std::string("cache.") + strHex(publisher);
+            std::ofstream(dir.subdir() / name) << "{}";
+            auto const sites = cachedSites(publisher);
+            BEAST_EXPECTS(sites.size() == 1 && sites[0].ends_with(name), name);
+            std::filesystem::remove(dir.subdir() / name);
+        }
+        {
+            // a Dilithium key is too long for a file name, so its cache file is named by its hash
+            auto const publisherSecret = randomSecretKey(KeyType::Dilithium);
+            auto const publisher = derivePublicKey(KeyType::Dilithium, publisherSecret);
+            auto const signingKeys = randomKeyPair(KeyType::Dilithium);
+            auto const manifest = base64Encode(makeManifestString(
+                publisher, publisherSecret, signingKeys.first, signingKeys.second, 1));
+
+            ManifestCache manifests;
+            auto const trustedKeys = makeValidatorList(manifests);
+            BEAST_EXPECT(trustedKeys->load({}, noKeys, {strHex(publisher)}));
+            auto const expiration = (env.timeKeeper().now() + 3600s).time_since_epoch().count();
+            auto const blob = makeList({randomValidator()}, 1, expiration);
+            auto const result = trustedKeys->applyLists(
+                env.current()->rules(),
+                manifest,
+                1,
+                {{.blob = blob, .signature = signList(blob, signingKeys), .manifest = {}}},
+                "cache.test");
+            BEAST_EXPECT(result.bestDisposition() == ListDisposition::Accepted);
+
+            Sha256Hasher h;
+            h(publisher.data(), publisher.size());
+            auto const name = std::string("cache.") + strHex(Sha256Hasher::result_type(h));
+            BEAST_EXPECT(std::filesystem::exists(dir.subdir() / name));
+            auto const sites = cachedSites(publisher);
+            BEAST_EXPECTS(sites.size() == 1 && sites[0].ends_with(name), name);
+            std::filesystem::remove(dir.subdir() / name);
+        }
+    }
+
+    void
     testMalformedLists()
     {
         testcase("Lists with malformed signatures, JSON and entries");
@@ -4024,6 +4274,8 @@ public:
             testQuorumDisabled();
         }
         testQuantumGate();
+        testQuantumActivation();
+        testCacheFileName();
         testMalformedLists();
     }
 };  // namespace test

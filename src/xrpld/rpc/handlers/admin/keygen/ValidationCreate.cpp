@@ -45,6 +45,8 @@ doValidationCreate(rpc::JsonContext const& context)
     KeyType keyType = KeyType::Secp256k1;
     if (context.params.isMember(jss::key_type))
     {
+        if (!context.params[jss::key_type].isString())
+            return rpc::expectedFieldError(jss::key_type, "string");
         auto const parsed = keyTypeFromString(context.params[jss::key_type].asString());
         if (parsed != KeyType::Secp256k1 && parsed != KeyType::Dilithium)
             return rpcError(RpcBadKeyType);

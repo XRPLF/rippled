@@ -65,6 +65,11 @@ protected:
 public:
     using const_iterator = std::uint8_t const*;
 
+    /**
+     * Size in bytes of every Dilithium (ML-DSA-44) signature.
+     */
+    static constexpr std::size_t kDilithiumSignatureSize = 2420;
+
 public:
     PublicKey() = delete;
 

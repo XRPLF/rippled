@@ -613,44 +613,53 @@ public:
     void
     testManifestVersioning()
     {
-        testcase("Versioning");
+        // A legacy pair (Ed25519 master, secp256k1 signing key) and a Dilithium pair.
+        std::array<std::pair<KeyType, KeyType>, 2> const keyPairs{
+            {{KeyType::Ed25519, KeyType::Secp256k1}, {KeyType::Dilithium, KeyType::Dilithium}}};
 
-        auto const sk = generateSecretKey(KeyType::Dilithium, randomSeed());
-        auto const pk = derivePublicKey(KeyType::Dilithium, sk);
+        for (auto const& [masterType, signingType] : keyPairs)
+        {
+            testcase << "Versioning (" << to_string(masterType) << " + " << to_string(signingType)
+                     << ")";
 
-        auto const ssk = generateSecretKey(KeyType::Dilithium, randomSeed());
-        auto const spk = derivePublicKey(KeyType::Dilithium, ssk);
+            auto const sk = generateSecretKey(masterType, randomSeed());
+            auto const pk = derivePublicKey(masterType, sk);
 
-        auto const buildManifestObject = [&](std::uint16_t version) {
-            STObject st(sfGeneric);
-            st[sfSequence] = 3;
-            st[sfPublicKey] = pk;
-            st[sfSigningPubKey] = spk;
+            auto const ssk = generateSecretKey(signingType, randomSeed());
+            auto const spk = derivePublicKey(signingType, ssk);
 
-            if (version != 0)
-                st[sfVersion] = version;
+            auto const buildManifestObject = [&](std::uint16_t version) {
+                STObject st(sfGeneric);
+                st[sfSequence] = 3;
+                st[sfPublicKey] = pk;
+                st[sfSigningPubKey] = spk;
 
-            sign(st, HashPrefix::Manifest, KeyType::Dilithium, sk, sfMasterSignature);
-            sign(st, HashPrefix::Manifest, KeyType::Dilithium, ssk);
+                if (version != 0)
+                    st[sfVersion] = version;
 
-            Serializer s;
-            st.add(s);
+                sign(st, HashPrefix::Manifest, masterType, sk, sfMasterSignature);
+                sign(st, HashPrefix::Manifest, signingType, ssk);
 
-            return std::string(static_cast<char const*>(s.data()), s.size());
-        };
+                Serializer s;
+                st.add(s);
 
-        // We understand version 0 manifests:
-        BEAST_EXPECT(deserializeManifest(buildManifestObject(0)));
+                return std::string(static_cast<char const*>(s.data()), s.size());
+            };
 
-        // We don't understand any other versions:
-        BEAST_EXPECT(!deserializeManifest(buildManifestObject(1)));
-        BEAST_EXPECT(!deserializeManifest(buildManifestObject(2001)));
+            // We understand version 0 manifests:
+            BEAST_EXPECT(deserializeManifest(buildManifestObject(0)));
+
+            // We don't understand any other versions:
+            BEAST_EXPECT(!deserializeManifest(buildManifestObject(1)));
+            BEAST_EXPECT(!deserializeManifest(buildManifestObject(2001)));
+        }
     }
 
     void
     testManifestDeserialization()
     {
-        std::array<KeyType, 2> const keyTypes{{KeyType::Dilithium, KeyType::Dilithium}};
+        std::array<KeyType, 3> const keyTypes{
+            {KeyType::Ed25519, KeyType::Secp256k1, KeyType::Dilithium}};
 
         std::uint32_t sequence = 0;
 
@@ -860,7 +869,7 @@ public:
 
                         sign(st, HashPrefix::Manifest, keyType, sk, sfMasterSignature);
 
-                        sign(st, HashPrefix::Manifest, sKeyType, sk);
+                        sign(st, HashPrefix::Manifest, keyType, sk);
 
                         BEAST_EXPECT(!deserializeManifest(toString(st)));
                     }
