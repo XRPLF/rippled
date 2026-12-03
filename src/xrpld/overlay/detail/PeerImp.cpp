@@ -78,13 +78,10 @@
 #include <boost/asio/completion_condition.hpp>
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/error.hpp>
-#include <boost/asio/ip/tcp.hpp>
-#include <boost/asio/socket_base.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/asio/write.hpp>
 #include <boost/beast/core/multi_buffer.hpp>
 #include <boost/beast/core/ostream.hpp>
-#include <boost/system/error_code.hpp>
 #include <boost/system/system_error.hpp>
 
 #include <google/protobuf/message.h>
@@ -131,17 +128,6 @@ bool
 squelchValidatorKeyValid(Slice const& key, Rules const& rules)
 {
     return validatorMasterKeyEnabled(key, pq::isEnabled(rules));
-}
-
-void
-setPeerSocketBuffers(boost::asio::ip::tcp::socket& socket, beast::Journal const& journal)
-{
-    constexpr int kBufferSize = 1024 * 1024;
-    boost::system::error_code ec;
-    if (socket.set_option(boost::asio::socket_base::send_buffer_size(kBufferSize), ec); ec)
-        JLOG(journal.warn()) << "Failed to set the socket send buffer size: " << ec.message();
-    if (socket.set_option(boost::asio::socket_base::receive_buffer_size(kBufferSize), ec); ec)
-        JLOG(journal.warn()) << "Failed to set the socket receive buffer size: " << ec.message();
 }
 
 }  // namespace detail
@@ -211,8 +197,6 @@ PeerImp::PeerImp(
           peerFeatureEnabled(headers_, kFeatureLedgerReplay, app_.config().ledgerReplay))
     , ledgerReplayMsgHandler_(app, app.getLedgerReplayer())
 {
-    detail::setPeerSocketBuffers(socket_, journal_);
-
     JLOG(journal_.info())
         << "compression enabled " << (compressionEnabled_ == Compressed::On)
         << " vp reduce-relay base squelch enabled "
