@@ -6,7 +6,6 @@
 #include <xrpld/app/ledger/InboundTransactions.h>
 #include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/ledger/LedgerNodeHelpers.h>
-#include <xrpld/app/ledger/OpenLedger.h>
 #include <xrpld/app/ledger/TransactionMaster.h>
 #include <xrpld/app/misc/Transaction.h>
 #include <xrpld/app/misc/ValidatorList.h>
@@ -48,8 +47,10 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/LedgerHeader.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/Serializer.h>
@@ -75,6 +76,7 @@
 #include <boost/asio/completion_condition.hpp>
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/error.hpp>
+#include <boost/asio/socket_base.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/asio/write.hpp>
 #include <boost/beast/core/multi_buffer.hpp>
@@ -108,6 +110,29 @@
 using namespace std::chrono_literals;
 
 namespace xrpl {
+
+namespace detail {
+
+bool
+proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules const& rules)
+{
+    if (pq::isValidatorReference(nodePubKey))
+        return pq::isEnabled(rules) && sig.size() == pq::signatureBytes(pq::KeyType::UovIp);
+
+    return publicKeyType(nodePubKey) == KeyType::Secp256k1 &&
+        std::clamp<std::size_t>(sig.size(), 64, 72) == sig.size();
+}
+
+bool
+squelchValidatorKeyValid(Slice const& key, Rules const& rules)
+{
+    auto const type = publicKeyType(key);
+    if (type != KeyType::UOV)
+        return type.has_value();
+    return pq::isValidatorReference(key) && pq::isEnabled(rules);
+}
+
+}  // namespace detail
 
 namespace {
 /**
@@ -174,6 +199,19 @@ PeerImp::PeerImp(
           peerFeatureEnabled(headers_, kFeatureLedgerReplay, app_.config().ledgerReplay))
     , ledgerReplayMsgHandler_(app, app.getLedgerReplayer())
 {
+    // Several uov manifests (about 47 KB each) or lists from uov publishers (about 94 KB each)
+    // can arrive together, more than the 128 KB default socket buffer of some systems holds.
+    try
+    {
+        constexpr int kBufferSize = 1024 * 1024;
+        socket_.set_option(boost::asio::socket_base::send_buffer_size(kBufferSize));
+        socket_.set_option(boost::asio::socket_base::receive_buffer_size(kBufferSize));
+    }
+    catch (std::exception const& e)
+    {
+        JLOG(journal_.warn()) << "Failed to set socket buffer sizes: " << e.what();
+    }
+
     JLOG(journal_.info())
         << "compression enabled " << (compressionEnabled_ == Compressed::On)
         << " vp reduce-relay base squelch enabled "
@@ -907,7 +945,7 @@ PeerImp::doProtocolStart()
             });
     }
 
-    if (auto const m = overlay_.getManifestsMessage())
+    for (auto const& m : overlay_.getManifestsMessages())
         send(m);
 
     setTimer();
@@ -1903,13 +1941,11 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
 
     auto const sig = makeSlice(set.signature());
 
-    // Preliminary check for the validity of the signature: A DER encoded
-    // signature can't be longer than 72 bytes.
-    if ((std::clamp<std::size_t>(sig.size(), 64, 72) != sig.size()) ||
-        (publicKeyType(makeSlice(set.nodepubkey())) != KeyType::Secp256k1))
+    if (!detail::proposalKeyAndSignatureValid(
+            makeSlice(set.nodepubkey()), sig, app_.getLedgerMaster().getValidatedRules()))
     {
         JLOG(pJournal_.warn()) << "Proposal: malformed";
-        fee_.update(resource::kFeeInvalidSignature, " signature can't be longer than 72 bytes");
+        fee_.update(resource::kFeeInvalidSignature, " invalid signature size for key type");
         return;
     }
 
@@ -1920,10 +1956,25 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
         return;
     }
 
+    PublicKey const publicKey{makeSlice(set.nodepubkey())};
+
+    // A uov validator reference verifies with the key form of the manifest
+    // that names it. It can arrive before that manifest, so a reference with
+    // no current manifest is dropped without a charge and is not relayed.
+    std::shared_ptr<Blob const> keyForm;
+    if (pq::isValidatorReference(publicKey.slice()))
+    {
+        keyForm = app_.getValidatorManifests().getSigningKeyForm(publicKey);
+        if (!keyForm)
+        {
+            JLOG(pJournal_.debug()) << "Proposal: no current manifest for the uov reference";
+            return;
+        }
+    }
+
     // RH TODO: when isTrusted = false we should probably also cache a key
     // suppression for 30 seconds to avoid doing a relatively expensive lookup
     // every time a spam packet is received
-    PublicKey const publicKey{makeSlice(set.nodepubkey())};
     auto const isTrusted = app_.getValidators().trusted(publicKey);
 
     // If the operator has specified that untrusted proposals be dropped then
@@ -1991,7 +2042,8 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
             proposeHash,
             closeTime,
             app_.getTimeKeeper().closeTime(),
-            calcNodeID(app_.getValidatorManifests().getMasterKey(publicKey))});
+            calcNodeID(app_.getValidatorManifests().getMasterKey(publicKey))},
+        std::move(keyForm));
 
     std::weak_ptr<PeerImp> const weak = shared_from_this();
     app_.getJobQueue().addJob(
@@ -2271,6 +2323,7 @@ PeerImp::onValidatorListMessage(
     }
 
     auto const applyResult = app_.getValidators().applyListsAndBroadcast(
+        app_.getLedgerMaster().getValidatedRules(),
         manifest,
         version,
         blobs,
@@ -2484,6 +2537,9 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
                     [this](PublicKey const& pk) {
                         return calcNodeID(app_.getValidatorManifests().getMasterKey(pk));
                     },
+                    [this](PublicKey const& pk) {
+                        return app_.getValidatorManifests().getSigningKeyForm(pk);
+                    },
                     STValidation::DeserializeOptions{
                         .checkSignature = false,
                         .requireCanonicalOrder = true,
@@ -2496,6 +2552,25 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
                 return;
             }
             val->setSeen(closeTime);
+        }
+
+        auto const& signer = val->getSignerPublic();
+        if (pq::isValidatorReference(signer.slice()))
+        {
+            if (!pq::isEnabled(app_.getLedgerMaster().getValidatedRules()))
+            {
+                JLOG(pJournal_.debug()) << "Validation: uov reference before featureQuantumUOV";
+                fee_.update(resource::kFeeInvalidData, "uov validation");
+                return;
+            }
+
+            // The reference can arrive before the manifest that resolves it,
+            // so it is dropped without a charge and is not relayed.
+            if (!val->getSigningKeyForm())
+            {
+                JLOG(pJournal_.debug()) << "Validation: no current manifest for the uov reference";
+                return;
+            }
         }
 
         if (!isCurrent(
@@ -2891,7 +2966,8 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMSquelch> const& m)
         }
         auto const validator = m->validatorpubkey();
         auto const slice{makeSlice(validator)};
-        if (!publicKeyType(slice))
+        if (!detail::squelchValidatorKeyValid(
+                slice, self->app_.getLedgerMaster().getValidatedRules()))
         {
             self->fee_.update(resource::kFeeInvalidData, "squelch bad pubkey");
             return;
@@ -3107,7 +3183,10 @@ PeerImp::checkTransaction(
             // Check the signature before handing off to the job queue.
             auto const& validatedRules = app_.getLedgerMaster().getValidatedRules();
             if (auto [valid, validReason] = checkValidity(
-                    app_.getHashRouter(), *stx, validatedRules, app_.getOpenLedger().current());
+                    app_.getHashRouter(),
+                    *stx,
+                    validatedRules,
+                    app_.getLedgerMaster().getValidatedLedger());
                 valid != Validity::Valid)
             {
                 if (!validReason.empty())

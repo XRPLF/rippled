@@ -115,7 +115,7 @@ enum class LedgerNameSpace : std::uint16_t {
     Loan = 'L',
     Sponsorship = '>',
     TransactionProposal = 'y',
-    PublicKey = (0x01 << 8) | 'K',
+    PQPublicKey = 'k',
 
     // No longer used or supported. Left here to reserve the space to avoid accidental reuse.
     Contract [[deprecated]] = 'c',
@@ -595,9 +595,9 @@ permissionedDomain(UInt256 const& domainID) noexcept
 }
 
 Keylet
-pqPublicKey(AccountID const& id) noexcept
+pqPublicKey(AccountID const& keyID) noexcept
 {
-    return {ltPUBLIC_KEY, indexHash(LedgerNameSpace::PublicKey, id)};
+    return {ltPQ_PUBLIC_KEY, indexHash(LedgerNameSpace::PQPublicKey, keyID)};
 }
 
 }  // namespace keylet

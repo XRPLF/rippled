@@ -20,7 +20,6 @@
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/XRPAmount.h>
-#include <xrpl/tx/PQKeyLedger.h>
 #include <xrpl/tx/Transactor.h>
 #include <xrpl/tx/applySteps.h>
 
@@ -143,7 +142,7 @@ AccountSet::preflight(PreflightContext const& ctx)
 
     if (auto const mk = tx[~sfMessageKey])
     {
-        if (!mk->empty() && !publicKeyType({mk->data(), mk->size()}))
+        if (!mk->empty() && !enabledPublicKeyType({mk->data(), mk->size()}))
         {
             JLOG(j.trace()) << "Invalid message key specified.";
             return telBAD_PUBLIC_KEY;
@@ -245,18 +244,7 @@ AccountSet::doApply()
     bool const bClearDisallowXRP{tx.isFlag(tfAllowXRP) || (uClearFlag == asfDisallowXRP)};
 
     bool const sigWithMaster{
-        [&tx, &acct = accountID_] {
-            auto const spk = tx.getSigningPubKey();
-
-            if (publicKeyType(makeSlice(spk)))
-            {
-                PublicKey const signingPubKey(makeSlice(spk));
-
-                if (calcAccountID(signingPubKey) == acct)
-                    return true;
-            }
-            return false;
-        }(),
+        signingKeyAccountID(makeSlice(tx.getSigningPubKey()), view().rules()) == accountID_,
     };
 
     //
@@ -323,16 +311,12 @@ AccountSet::doApply()
 
         JLOG(j_.trace()) << "Set lsfDisableMaster.";
         uFlagsOut |= lsfDisableMaster;
-        // featurePQSignatures: an enabled master key references its key
-        // object; disabling the master releases that reference.
-        pqkey::removeReference(view(), accountID_, j_);
     }
 
     if ((uClearFlag == asfDisableMaster) && sle->isFlag(lsfDisableMaster))
     {
         JLOG(j_.trace()) << "Clear lsfDisableMaster.";
         uFlagsOut &= ~lsfDisableMaster;
-        pqkey::addReference(view(), accountID_, j_);
     }
 
     //

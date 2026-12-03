@@ -16,7 +16,6 @@
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/MPTIssue.h>
-#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
@@ -1487,58 +1486,6 @@ ObjectHasPseudoAccount::finalize(
     }
 
     return !failed;
-}
-
-//------------------------------------------------------------------------------
-
-void
-ValidPQPublicKey::visitEntry(
-    bool isDelete,
-    std::shared_ptr<SLE const> const& before,
-    std::shared_ptr<SLE const> const& after)
-{
-    auto const& sle = after ? after : before;
-    if (!sle || sle->getType() != ltPUBLIC_KEY)
-        return;
-    touched_ = true;
-    if (!isDelete)
-        live_.push_back(after);
-}
-
-bool
-ValidPQPublicKey::finalize(
-    STTx const&,
-    TER const,
-    XRPAmount const,
-    ReadView const& view,
-    beast::Journal const& j)
-{
-    if (!touched_)
-        return true;
-
-    auto fail = [&](char const* why) {
-        JLOG(j.fatal()) << "Invariant failed: PublicKey " << why;
-        return false;
-    };
-
-    if (!view.rules().enabled(featurePQSignatures))
-        return fail("changed before featurePQSignatures was enabled");
-
-    for (auto const& sle : live_)
-    {
-        auto const type = pq::keyTypeFromByte((*sle)[sfPublicKeyType]);
-        if (!type)
-            return fail("has an unknown key type");
-        auto const& data = sle->getFieldVL(sfPublicKeyData);
-        if (data.size() != pq::publicKeyBytes(*type))
-            return fail("has key data of the wrong size");
-        auto const id = pq::calcAccountID(makeSlice(pq::makeInlineKey(*type, makeSlice(data))));
-        if (sle->key() != keylet::pqPublicKey(id).key)
-            return fail("is not keyed at the AccountID of its key");
-        if ((*sle)[sfReferenceCount] < 1)
-            return fail("has a zero reference count");
-    }
-    return true;
 }
 
 }  // namespace xrpl

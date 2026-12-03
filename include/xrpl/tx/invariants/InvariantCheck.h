@@ -16,6 +16,7 @@
 #include <xrpl/tx/invariants/LoanInvariant.h>
 #include <xrpl/tx/invariants/MPTInvariant.h>
 #include <xrpl/tx/invariants/NFTInvariant.h>
+#include <xrpl/tx/invariants/PQPublicKeyInvariant.h>
 #include <xrpl/tx/invariants/PermissionedDEXInvariant.h>
 #include <xrpl/tx/invariants/PermissionedDomainInvariant.h>
 #include <xrpl/tx/invariants/SponsorshipInvariant.h>
@@ -25,7 +26,6 @@
 
 #include <cstdint>
 #include <map>
-#include <memory>
 #include <set>
 #include <string>
 #include <tuple>
@@ -452,28 +452,6 @@ public:
 private:
     std::vector<SLE::const_pointer> deletedObjSles_;
 };
-
-/**
- * @brief Invariant: every ltPUBLIC_KEY object is well formed.
- *
- * For every ltPUBLIC_KEY created or changed by a transaction:
- * featurePQSignatures is enabled; its key is the keylet of the AccountID the
- * stored key hashes to; the key data has the exact size for its type; and
- * its ReferenceCount is at least one.
- */
-class ValidPQPublicKey
-{
-    bool touched_ = false;
-    std::vector<std::shared_ptr<SLE const>> live_;
-
-public:
-    void
-    visitEntry(bool, std::shared_ptr<SLE const> const&, std::shared_ptr<SLE const> const&);
-
-    bool
-    finalize(STTx const&, TER const, XRPAmount const, ReadView const&, beast::Journal const&);
-};
-
 // additional invariant checks can be declared above and then added to this
 // tuple
 using InvariantChecks = std::tuple<

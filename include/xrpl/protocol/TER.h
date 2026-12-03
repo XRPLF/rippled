@@ -234,6 +234,7 @@ enum TERcodes : TERUnderlyingType {
     terNO_PERMISSION,           // No permission but retry
     terTICKET_RESERVED,         // Ticket is reserved and cannot be consumed
                                 // until the reservation is released
+    terNO_PQ_KEY,               // A UOV key reference names no PQPublicKey entry
 };
 
 //------------------------------------------------------------------------------

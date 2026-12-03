@@ -1,15 +1,22 @@
 #include <test/jtx/Env.h>
+#include <test/jtx/UOVValidatorKey.h>
 #include <test/jtx/envconfig.h>
 #include <test/unit_test/utils.h>
 
 #include <xrpld/app/misc/ValidatorKeys.h>
 #include <xrpld/core/Config.h>
 
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base64.h>
+#include <xrpl/basics/base_uint.h>
+#include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
+#include <xrpl/json/json_value.h>
+#include <xrpl/json/to_string.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
@@ -17,6 +24,7 @@
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Manifest.h>
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -171,6 +179,81 @@ public:
             BEAST_EXPECT(!k.keys);
             BEAST_EXPECT(k.manifest.empty());
         }
+
+        testUovEphemeralKeyType(journal);
+    }
+
+private:
+    void
+    testUovEphemeralKeyType(beast::Journal const& journal)
+    {
+        testcase("validator_ephemeral_key_type");
+
+        auto const master = randomKeyPair(KeyType::Secp256k1);
+        auto const signing = test::jtx::randomUOVValidatorKey();
+
+        auto const tokenOf = [](std::string const& manifest, SecretKey const& secret) {
+            json::Value token;
+            token["manifest"] = base64Encode(manifest);
+            token["validation_secret_key"] = strHex(secret);
+            return base64Encode(to_string(token));
+        };
+        auto const load = [&journal](
+                              std::string const& section,
+                              std::string const& token,
+                              std::optional<std::string> const& ephemeralType) {
+            Config c;
+            c.section(section).append(token);
+            if (ephemeralType)
+                c.section(Sections::kValidatorEphemeralKeyType).append(*ephemeralType);
+            return ValidatorKeys{c, journal};
+        };
+
+        auto const token =
+            tokenOf(test::jtx::uovValidatorManifest(master, signing, 1), signing.seed);
+
+        // A secp256k1 master with a uov ephemeral key: the node signs with the reference.
+        {
+            auto const k = load(Sections::kValidatorToken, token, "uov");
+            BEAST_EXPECT(!k.configInvalid());
+            BEAST_EXPECT(k.keys && k.keys->publicKey == signing.reference);
+            BEAST_EXPECT(k.keys && k.keys->masterPublicKey == master.first);
+            BEAST_EXPECT(k.nodeID == calcNodeID(master.first));
+            BEAST_EXPECT(k.sequence == 1);
+
+            // The secret is expanded once, when the keys load, and signs
+            // with the key of the reference.
+            BEAST_EXPECT(k.keys && k.keys->uovSecretKey);
+            if (k.keys && k.keys->uovSecretKey)
+            {
+                UInt256 const digest{7};
+                auto const sig = k.keys->signDigest(digest);
+                BEAST_EXPECT(
+                    pq::verify(
+                        makeSlice(signing.keyForm),
+                        Slice(digest.data(), digest.size()),
+                        Slice(sig.data(), sig.size())));
+            }
+        }
+
+        auto const refused = [&](ValidatorKeys const& k) {
+            BEAST_EXPECT(k.configInvalid());
+            BEAST_EXPECT(!k.keys);
+        };
+
+        // Without the setting, the seed's secp256k1 key is not the manifest's signing key.
+        refused(load(Sections::kValidatorToken, token, std::nullopt));
+        // Another value.
+        refused(load(Sections::kValidatorToken, token, "secp256k1"));
+        // A seed alone has no manifest to carry the uov key.
+        refused(load(Sections::kValidationSeed, seed_, "uov"));
+        // A seed that is not the manifest's signing key.
+        refused(load(
+            Sections::kValidatorToken,
+            tokenOf(
+                test::jtx::uovValidatorManifest(master, signing, 1),
+                test::jtx::randomUOVValidatorKey().seed),
+            "uov"));
     }
 };  // namespace test
 

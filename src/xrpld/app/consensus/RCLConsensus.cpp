@@ -52,7 +52,6 @@
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/STValidation.h>
-#include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/UintTypes.h>
@@ -139,7 +138,7 @@ RCLConsensus::Adaptor::Adaptor(
         if (validatorKeys_.keys->masterPublicKey != validatorKeys_.keys->publicKey)
         {
             JLOG(j_.debug()) << "Validator ephemeral signing key: "
-                             << toBase58(TokenType::NodePublic, validatorKeys_.keys->publicKey)
+                             << toNodePublicText(validatorKeys_.keys->publicKey)
                              << " (seq: " << std::to_string(validatorKeys_.sequence) << ")";
         }
     }
@@ -247,7 +246,7 @@ RCLConsensus::Adaptor::propose(RCLCxPeerPos::Proposal const& proposal)
 
     prop.set_nodepubkey(keys.publicKey.data(), keys.publicKey.size());
 
-    auto sig = signDigest(keys.publicKey, keys.secretKey, proposal.signingHash());
+    auto sig = keys.signDigest(proposal.signingHash());
 
     prop.set_signature(sig.data(), sig.size());
 
@@ -820,7 +819,7 @@ RCLConsensus::Adaptor::validate(RCLCxLedger const& ledger, RCLTxSet const& txns,
     auto const v = std::make_shared<STValidation>(
         lastValidationTime_,
         keys.publicKey,
-        keys.secretKey,
+        [&keys](UInt256 const& digest) { return keys.signDigest(digest); },
         validatorKeys_.nodeID,
         [&](STValidation& v) {
             v.setFieldH256(sfLedgerHash, ledger.id());

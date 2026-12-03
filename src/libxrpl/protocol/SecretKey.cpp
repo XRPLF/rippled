@@ -9,6 +9,7 @@
 #include <xrpl/crypto/csprng.h>
 #include <xrpl/crypto/secure_erase.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/detail/secp256k1.h>
@@ -207,6 +208,17 @@ public:
 Buffer
 signDigest(PublicKey const& pk, SecretKey const& sk, UInt256 const& digest)
 {
+    if (pq::isValidatorReference(pk.slice()))
+    {
+        // A validator reference names a UovIp key, the only uov type; `sk`
+        // holds its 32 byte seed.
+        auto const sig = pq::sign(
+            pq::KeyType::UovIp, Slice(sk.data(), sk.size()), Slice(digest.data(), digest.size()));
+        if (!sig)
+            logicError("signDigest: uov signing failed");
+        return Buffer{sig->data(), sig->size()};
+    }
+
     if (publicKeyType(pk.slice()) != KeyType::Secp256k1)
         logicError("sign: secp256k1 required for digest signing");
 
@@ -264,6 +276,14 @@ sign(PublicKey const& pk, SecretKey const& sk, Slice const& m)
                 logicError("sign: secp256k1_ecdsa_signature_serialize_der failed");
 
             return Buffer{sig, len};
+        }
+        case KeyType::UOV: {
+            // A uov reference names a UovIp key, the only uov type; `sk`
+            // holds its 32 byte seed.
+            auto const sig = pq::sign(pq::KeyType::UovIp, Slice(sk.data(), sk.size()), m);
+            if (!sig)
+                logicError("sign: uov signing failed");
+            return Buffer{sig->data(), sig->size()};
         }
         default:
             logicError("sign: invalid type");
@@ -342,6 +362,17 @@ generateKeyPair(KeyType type, Seed const& seed)
         case KeyType::Secp256k1: {
             detail::Generator const g(seed);
             return g(0);
+        }
+        case KeyType::UOV: {
+            auto key = pq::seedFromFamilySeed(seed);
+            SecretKey const sk{Slice{key.data(), key.size()}};
+            secureErase(key.data(), key.size());
+            auto const form =
+                pq::publicKeyFromSeed(pq::KeyType::UovIp, Slice{sk.data(), sk.size()});
+            if (!form)
+                logicError("generateKeyPair: uov key derivation failed");
+            return {
+                PublicKey{makeSlice(pq::makeReference(pq::calcAccountID(makeSlice(*form))))}, sk};
         }
         default:
         case KeyType::Ed25519: {

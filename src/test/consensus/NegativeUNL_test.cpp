@@ -1,10 +1,12 @@
 
 #include <test/jtx/Env.h>
+#include <test/jtx/UOVValidatorKey.h>
 
 #include <xrpld/app/consensus/RCLValidations.h>
 #include <xrpld/app/misc/NegativeUNLVote.h>
 #include <xrpld/app/misc/ValidatorList.h>
 
+#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base_uint.h>
@@ -14,6 +16,7 @@
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
@@ -511,9 +514,47 @@ class NegativeUNL_test : public beast::unit_test::Suite
     }
 
     void
+    testUNLModifyUOV()
+    {
+        testcase("UNLModify with a UOV key form");
+        jtx::Env env(*this);
+        Blob const seed(pq::kSeedBytes, 0x5A);
+        auto const keyForm = jtx::uovKeyForm(makeSlice(seed));
+        auto l = std::make_shared<Ledger>(
+            kCreateGenesis,
+            Rules{env.app().config().features},
+            env.app().config().fees.toFees(),
+            std::vector<UInt256>{},
+            env.app().getNodeFamily());
+        for (auto i = 0; i < 256 - 1; ++i)
+            l = std::make_shared<Ledger>(*l, env.app().getTimeKeeper().closeTime());
+        BEAST_EXPECT(l->isFlagLedger());
+        l->updateNegativeUNL();
+
+        // Master keys are not UOV keys: every UOV form is refused.
+        for (auto const& validator : {
+                 pq::makeValidatorReference(makeSlice(keyForm)),
+                 pq::makeReference(pq::calcAccountID(makeSlice(keyForm))),
+                 keyForm,
+             })
+        {
+            STTx const tx(ttUNL_MODIFY, [&](auto& obj) {
+                obj.setFieldU8(sfUNLModifyDisabling, 1);
+                obj.setFieldU32(sfLedgerSequence, l->seq());
+                obj.setFieldVL(sfUNLModifyValidator, validator);
+            });
+            OpenView accum(&*l);
+            BEAST_EXPECT(applyAndTestResult(env, accum, tx, false));
+            accum.apply(*l);
+            BEAST_EXPECT(!l->validatorToDisable());
+        }
+    }
+
+    void
     run() override
     {
         testNegativeUNL();
+        testUNLModifyUOV();
     }
 };
 

@@ -41,17 +41,16 @@ enum class Validity {
 /**
  * Checks transaction signature and local checks.
  *
- * @param pqKeyLedger A ledger used to resolve post-quantum key
- *     *references* (featurePQSignatures, SigningPubKey of the form
- *     0xF1 | AccountID). Every ingress path (network, RPC submit, sign)
- *     must pass its open ledger, so that unverifiable transactions are
- *     not relayed. A reference whose key is missing from that ledger is
- *     reported SigBad but is NOT cached as bad: the key may exist in the
- *     ledger the transaction is eventually applied to. When no ledger is
- *     given (the transactor engine's preflight), reference signatures are
- *     deferred to preclaim, where Transactor::checkSign verifies them
- *     against the view the transaction is applied to; inline keys are
- *     verified here as usual.
+ * @param pqKeyLedger The screening ledger, which resolves the UOV account
+ *     references the transaction signs with: the open ledger for submit and
+ *     for the server's own processing, the last validated ledger for a
+ *     transaction from a peer and for the path that hands a transaction to
+ *     the network without a reply. Without it (preflight2, which has no view)
+ *     the references are checked for form only. A good verdict is cached only
+ *     when every reference resolved, since a key id binds its key. A
+ *     reference that does not resolve is not cached and does not make the
+ *     signature bad: Transactor::checkSign returns terNO_PQ_KEY for it at
+ *     apply, against the view the transaction is applied to.
  *
  * @return A `Validity` enum representing how valid the
  *     `STTx` is and, if not `Valid`, a reason string.

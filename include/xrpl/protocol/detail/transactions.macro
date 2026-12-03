@@ -1082,6 +1082,19 @@ TRANSACTION(ttTRANSACTION_PROPOSAL_CANCEL, 94, TransactionProposalCancel,
     {sfProposalID, SoeRequired},
 }))
 
+/** This transaction publishes a UOV public key in the ledger, or deletes one
+    that the account published. */
+#if TRANSACTION_INCLUDE
+#   include <xrpl/tx/transactors/account/PQKeySet.h>
+#endif
+TRANSACTION(ttPQ_KEY_SET, 96, PQKeySet,
+    ({.amendment = featureQuantumUOV}),
+    ({
+    {sfPQPublicKey, SoeOptional},
+    {sfPQKeyID, SoeOptional},
+    {sfPQKeySignature, SoeOptional},
+}))
+
 /** This system-generated transaction type is used to update the status of the various amendments.
 
     For details, see: https://xrpl.org/amendments.html
