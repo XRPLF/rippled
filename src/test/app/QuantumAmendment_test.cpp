@@ -10,6 +10,7 @@
 #include <test/jtx/paychan.h>
 #include <test/jtx/rpc.h>
 #include <test/jtx/sig.h>
+#include <test/jtx/sponsor.h>
 #include <test/jtx/ter.h>
 
 #include <xrpl/basics/Slice.h>
@@ -36,6 +37,7 @@
 #include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/tx/Transactor.h>
+#include <xrpl/tx/apply.h>
 #include <xrpl/tx/applySteps.h>
 #include <xrpl/tx/transactors/account/SetRegularKey.h>
 
@@ -351,6 +353,32 @@ class QuantumAmendment_test : public beast::unit_test::Suite
         }
     }
 
+    // Submits `jt` with featureQuantum disabled, then enables the amendment and submits the same
+    // signed blob again: the first submit is refused and the second applies.
+    void
+    submitAcrossActivation(jtx::Env& env, jtx::JTx const& jt)
+    {
+        if (!BEAST_EXPECT(jt.stx))
+            return;
+        Serializer s;
+        jt.stx->add(s);
+        auto const blob = strHex(s.slice());
+
+        auto const refused = env.rpc("submit", blob)[jss::result];
+        BEAST_EXPECTS(refused[jss::error] == "invalidTransaction", refused.toStyledString());
+        BEAST_EXPECTS(
+            refused[jss::error_exception].asString().starts_with(
+                "fails local checks: Invalid signature"),
+            refused.toStyledString());
+        env.close();
+
+        env.enableFeature(featureQuantum);
+        env.close();
+        auto const applied = env.rpc("submit", blob)[jss::result];
+        BEAST_EXPECTS(applied[jss::engine_result] == "tesSUCCESS", applied.toStyledString());
+        env.close();
+    }
+
     void
     testSignatureVerdictAcrossActivation()
     {
@@ -365,27 +393,84 @@ class QuantumAmendment_test : public beast::unit_test::Suite
         env.fund(XRP(1000), noripple(alice), bob);
         env.close();
 
-        auto const jt = env.jt(pay(alice, bob, XRP(10)));
-        if (!BEAST_EXPECT(jt.stx))
-            return;
-        Serializer s;
-        jt.stx->add(s);
-        auto const blob = strHex(s.slice());
-
-        auto const refused = env.rpc("submit", blob)[jss::result];
-        BEAST_EXPECTS(refused[jss::error] == "invalidTransaction", refused.toStyledString());
-        BEAST_EXPECTS(
-            refused[jss::error_exception] == "fails local checks: Invalid signature.",
-            refused.toStyledString());
-        env.close();
-        BEAST_EXPECT(env.balance(bob) == XRP(1000));
-
-        env.enableFeature(featureQuantum);
-        env.close();
-        auto const applied = env.rpc("submit", blob)[jss::result];
-        BEAST_EXPECTS(applied[jss::engine_result] == "tesSUCCESS", applied.toStyledString());
-        env.close();
+        submitAcrossActivation(env, env.jt(pay(alice, bob, XRP(10))));
         BEAST_EXPECT(env.balance(bob) == XRP(1010));
+    }
+
+    void
+    testMultiSignVerdictAcrossActivation()
+    {
+        using namespace jtx;
+        testcase("Multisigned verdict across activation");
+
+        // The same for a transaction whose only Dilithium key is a multisigner's.
+        Env env{*this, features(false)};
+        Account const alice{"alice"};
+        Account const carol{"carol", KeyType::Dilithium};
+        env.fund(XRP(1000), alice);
+        env.close();
+        env(signers(alice, 1, {{carol, 1}}));
+        env.close();
+
+        auto const seq = env.seq(alice);
+        submitAcrossActivation(
+            env, env.jt(noop(alice), Msig(carol), Fee(2 * env.current()->fees().base)));
+        BEAST_EXPECT(env.seq(alice) == seq + 1);
+    }
+
+    void
+    testQuantumGatesSignature()
+    {
+        using namespace jtx;
+        testcase("quantumGatesSignature reads every signature object");
+
+        Env env{*this, features(false)};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        Account const sponsorAccount{"sponsor"};
+        Account const dil{"dil", KeyType::Dilithium};
+        env.fund(XRP(1000), alice, bob, sponsorAccount, noripple(dil));
+        env.close();
+
+        std::unordered_set<UInt256, beast::Uhash<>> const none;
+        std::unordered_set<UInt256, beast::Uhash<>> const quantumSet{featureQuantum};
+        Rules const off{none};
+        Rules const on{quantumSet};
+        auto const gated = [&off](JTx const& jt) {
+            return jt.stx && quantumGatesSignature(*jt.stx, off);
+        };
+
+        // A Dilithium key in each signature object, and in the Signers of each.
+        BEAST_EXPECT(gated(env.jt(noop(dil))));
+        BEAST_EXPECT(gated(env.jt(noop(alice), Msig(dil))));
+        BEAST_EXPECT(gated(
+            env.jt(loan::set(alice, UInt256{1}, Number{100}), Sig(sfCounterpartySignature, dil))));
+        BEAST_EXPECT(gated(
+            env.jt(loan::set(alice, UInt256{1}, Number{100}), Msig(sfCounterpartySignature, dil))));
+        BEAST_EXPECT(gated(
+            env.jt(noop(alice), sponsor::As(dil, spfSponsorFee), Sig(sfSponsorSignature, dil))));
+        BEAST_EXPECT(gated(env.jt(
+            noop(alice),
+            sponsor::As(sponsorAccount, spfSponsorFee),
+            Msig(sfSponsorSignature, dil))));
+
+        auto const batchFee = batch::calcBatchFee(env, 1, 2);
+        auto const seq = env.seq(alice);
+        BEAST_EXPECT(gated(env.jt(
+            batch::outer(alice, seq, batchFee, tfAllOrNothing),
+            batch::Inner(pay(alice, bob, XRP(1)), seq + 1),
+            batch::Inner(pay(dil, bob, XRP(1)), env.seq(dil)),
+            batch::Sig(dil))));
+        BEAST_EXPECT(gated(env.jt(
+            batch::outer(alice, seq, batchFee, tfAllOrNothing),
+            batch::Inner(pay(alice, bob, XRP(1)), seq + 1),
+            batch::Inner(pay(bob, alice, XRP(1)), env.seq(bob)),
+            batch::Msig(bob, {dil}))));
+
+        // No Dilithium key, or featureQuantum enabled.
+        BEAST_EXPECT(!gated(env.jt(noop(alice))));
+        auto const dilTx = env.jt(noop(dil));
+        BEAST_EXPECT(dilTx.stx && !quantumGatesSignature(*dilTx.stx, on));
     }
 
 public:
@@ -403,6 +488,8 @@ public:
         testTransactorSignerChecks();
         testLoanSetCounterparty();
         testSignatureVerdictAcrossActivation();
+        testMultiSignVerdictAcrossActivation();
+        testQuantumGatesSignature();
     }
 };
 
