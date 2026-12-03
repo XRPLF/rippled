@@ -62,7 +62,7 @@ AMMVote::preclaim(PreclaimContext const& ctx)
         JLOG(ctx.j.debug()) << "AMM Vote: Invalid asset pair.";
         return terNO_AMM;
     }
-    if (ammSle->getFieldAmount(sfLPTokenBalance) == beast::kZero)
+    if (ammSle->at(sfLPTokenBalance) == beast::kZero)
     {
         return tecAMM_EMPTY;
     }
@@ -83,7 +83,7 @@ applyVote(ApplyContext const& ctx, Sandbox& sb, AccountID const& accountID, beas
     AMMEntryW ammSle(ctx.tx[sfAsset], ctx.tx[sfAsset2], sb, j);
     if (!ammSle)
         return {tecINTERNAL, false};
-    STAmount const lptAMMBalance = (*ammSle)[sfLPTokenBalance];
+    STAmount const lptAMMBalance = ammSle->at(sfLPTokenBalance);
     auto const lpTokensNew = ammLPHolds(sb, ammSle, accountID, ctx.journal);
     std::optional<STAmount> minTokens;
     std::size_t minPos{0};

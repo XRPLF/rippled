@@ -501,7 +501,7 @@ ammHolds(
         return std::unexpected(tecAMM_INVALID_TOKENS);
     auto const [amount1, amount2] = ammPoolHolds(
         view,
-        ammSle->getAccountID(sfAccount),
+        ammSle->at(sfAccount),
         assets->first,
         assets->second,
         freezeHandling,
@@ -728,7 +728,7 @@ deleteAMMAccount(Sandbox& sb, Asset const& asset, Asset const& asset2, beast::Jo
         // LCOV_EXCL_STOP
     }
 
-    auto const ammAccountID = (*ammSle)[sfAccount];
+    auto const ammAccountID = ammSle->at(sfAccount);
     auto const sleAMMRoot = sb.peek(keylet::account(ammAccountID));
     if (!sleAMMRoot)
     {
@@ -750,7 +750,7 @@ deleteAMMAccount(Sandbox& sb, Asset const& asset, Asset const& asset2, beast::Jo
         return ter;
 
     auto const ownerDirKeylet = keylet::ownerDir(ammAccountID);
-    if (!sb.dirRemove(ownerDirKeylet, (*ammSle)[sfOwnerNode], ammSle->key(), false))
+    if (!sb.dirRemove(ownerDirKeylet, ammSle->at(sfOwnerNode), ammSle->key(), false))
     {
         // LCOV_EXCL_START
         JLOG(j.error()) << "deleteAMMAccount: failed to remove dir link";
@@ -930,13 +930,9 @@ isOnlyLiquidityProvider(ReadView const& view, Issue const& ammIssue, AccountID c
 }
 
 std::expected<bool, TER>
-verifyAndAdjustLPTokenBalance(
-    Sandbox const& sb,
-    STAmount const& lpTokens,
-    AMMEntryW& ammSle,
-    AccountID const& account)
+verifyAndAdjustLPTokenBalance(AMMEntryW& ammSle, STAmount const& lpTokens, AccountID const& account)
 {
-    auto const res = isOnlyLiquidityProvider(sb, lpTokens.get<Issue>(), account);
+    auto const res = isOnlyLiquidityProvider(ammSle.readView(), lpTokens.get<Issue>(), account);
     if (!res.has_value())
     {
         return std::unexpected<TER>(res.error());

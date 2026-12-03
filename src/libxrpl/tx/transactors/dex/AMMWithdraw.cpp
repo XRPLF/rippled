@@ -215,7 +215,7 @@ AMMWithdraw::preclaim(PreclaimContext const& ctx)
         // LCOV_EXCL_STOP
     }
 
-    auto const ammAccountID = ammSle->getAccountID(sfAccount);
+    auto const ammAccountID = ammSle->at(sfAccount);
 
     auto const checkAmount = [&](std::optional<STAmount> const& amount,
                                  auto const& balance) -> TER {
@@ -342,7 +342,7 @@ AMMWithdraw::applyGuts(Sandbox& sb)
     AMMEntryW ammSle(ctx_.tx[sfAsset], ctx_.tx[sfAsset2], sb, j_);
     if (!ammSle)
         return {tecINTERNAL, false};  // LCOV_EXCL_LINE
-    auto const ammAccountID = (*ammSle)[sfAccount];
+    auto const ammAccountID = ammSle->at(sfAccount);
     auto const accountSle = sb.read(keylet::account(ammAccountID));
     if (!accountSle)
         return {tecINTERNAL, false};  // LCOV_EXCL_LINE
@@ -352,7 +352,7 @@ AMMWithdraw::applyGuts(Sandbox& sb)
 
     // Due to rounding, the LPTokenBalance of the last LP
     // might not match the LP's trustline balance
-    if (auto const res = verifyAndAdjustLPTokenBalance(sb, lpTokens, ammSle, accountID_); !res)
+    if (auto const res = verifyAndAdjustLPTokenBalance(ammSle, lpTokens, accountID_); !res)
         return {res.error(), false};  // LCOV_EXCL_LINE
 
     auto const tfee = getTradingFee(ctx_.view(), ammSle, accountID_);

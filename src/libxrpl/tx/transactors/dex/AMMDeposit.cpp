@@ -229,7 +229,7 @@ AMMDeposit::preclaim(PreclaimContext const& ctx)
     auto balance = [&](auto const& deposit) -> TER {
         if (isXRP(deposit))
         {
-            auto const lpIssue = (*ammSle)[sfLPTokenBalance].get<Issue>();
+            auto const lpIssue = ammSle->at(sfLPTokenBalance).get<Issue>();
             // Adjust the reserve if LP doesn't have LPToken trustline
             auto const sle =
                 ctx.view.read(keylet::trustLine(accountID, lpIssue.account, lpIssue.currency));
@@ -252,7 +252,7 @@ AMMDeposit::preclaim(PreclaimContext const& ctx)
 
     auto const amount = ctx.tx[~sfAmount];
     auto const amount2 = ctx.tx[~sfAmount2];
-    auto const ammAccountID = ammSle->getAccountID(sfAccount);
+    auto const ammAccountID = ammSle->at(sfAccount);
 
     if (ctx.view.rules().enabled(fixCleanup3_3_0))
     {
@@ -417,7 +417,7 @@ AMMDeposit::applyGuts(Sandbox& sb)
     AMMEntryW ammSle(ctx_.tx[sfAsset], ctx_.tx[sfAsset2], sb, j_);
     if (!ammSle)
         return {tecINTERNAL, false};  // LCOV_EXCL_LINE
-    auto const ammAccountID = (*ammSle)[sfAccount];
+    auto const ammAccountID = ammSle->at(sfAccount);
 
     auto const expected = ammHolds(
         sb,
