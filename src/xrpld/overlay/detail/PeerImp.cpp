@@ -47,7 +47,6 @@
 #include <xrpl/ledger/Ledger.h>
 #include <xrpl/peerfinder/Slot.h>
 #include <xrpl/peerfinder/Types.h>
-#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/LedgerHeader.h>
 #include <xrpl/protocol/PQPublicKey.h>
@@ -3227,17 +3226,11 @@ PeerImp::checkTransaction(
                     return;
                 }
 
-                // For a role-signature transaction, only cache BAD once
-                // fixCleanup3_4_0 is enabled on this node: the SigBad verdict
-                // then covers the post-fix prefix and cannot flip back.
-                // Before the amendment activates, checkValidity's own
-                // era-scoped cache handles the repeat lookups; setting BAD
-                // would block a correctly new-prefix-signed transaction until
-                // the router entry ages out. Remove the guard together with
-                // the amendment.
-                if (validatedRules.enabled(fixCleanup3_4_0) ||
-                    (!stx->isFieldPresent(sfSponsorSignature) &&
-                     !stx->isFieldPresent(sfCounterpartySignature)))
+                // Cache BAD only for a verdict that cannot flip under later rules: not
+                // for a role-signature transaction before fixCleanup3_4_0, and not
+                // for one that signs with a UOV reference before QuantumUOV. Until
+                // then checkValidity's own era-scoped cache handles repeat lookups.
+                if (sigBadIsFinal(*stx, validatedRules))
                 {
                     app_.getHashRouter().setFlags(stx->getTransactionID(), HashRouterFlags::BAD);
                 }

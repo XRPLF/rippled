@@ -18,6 +18,7 @@
 #include <test/jtx/sponsor.h>
 #include <test/jtx/ter.h>
 #include <test/jtx/utility.h>
+#include <test/overlay/CapturePeer.h>
 
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
@@ -26,6 +27,8 @@
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/hash/uhash.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/core/HashRouter.h>
+#include <xrpl/core/JobQueue.h>
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
@@ -54,6 +57,8 @@
 #include <xrpl/server/NetworkOPs.h>
 #include <xrpl/tx/apply.h>
 #include <xrpl/tx/applySteps.h>
+
+#include <xrpl.pb.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -1161,6 +1166,73 @@ class UOVKey_test : public beast::unit_test::Suite
     }
 
     void
+    testRefusedBeforeActivationIsNotBad()
+    {
+        testcase("A transaction refused before QuantumUOV is not BAD after it");
+        using namespace jtx;
+
+        // alice names the account of a UOV key as her regular key before QuantumUOV, and
+        // signs two payments with that key: one submitted to this server, one relayed by a
+        // peer. Both are refused, and neither is marked BAD, so both apply once QuantumUOV
+        // is enabled and the key is published.
+        Env env{*this, testableAmendments() - featureQuantumUOV};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        auto const key = key1();
+        Account const uov{"uovSigner", key.keyID};
+        env.fund(XRP(10'000), alice, bob);
+        env.close();
+        env(regkey(alice, uov));
+        env.close();
+
+        auto const seq = env.seq(alice);
+        auto const fee = Fee(drops(baseFee(env)));
+        auto const submitted = env.jt(pay(alice, bob, XRP(1)), UOVSig(key), Seq(seq + 1), fee);
+        auto const relayed = env.jt(pay(alice, bob, XRP(2)), UOVSig(key), Seq(seq + 2), fee);
+        auto const blobOf = [](JTx const& jt) {
+            Serializer s;
+            jt.stx->add(s);
+            return s;
+        };
+        auto const submit = [&](JTx const& jt) {
+            return env.rpc("submit", strHex(blobOf(jt).slice()))[jss::result];
+        };
+
+        auto const before = submit(submitted);
+        BEAST_EXPECTS(before[jss::engine_result] != "tesSUCCESS", to_string(before));
+
+        auto const peer = makeCapturePeer(env);
+        auto const message = std::make_shared<protocol::TMTransaction>();
+        auto const relayedBlob = blobOf(relayed);
+        message->set_rawtransaction(relayedBlob.data(), relayedBlob.size());
+        message->set_status(protocol::tsNEW);
+        peer->onMessage(message);
+        env.app().getJobQueue().rendezvous();
+
+        auto& router = env.app().getHashRouter();
+        for (auto const& [name, jt] : {std::pair{"submitted", &submitted}, {"relayed", &relayed}})
+        {
+            BEAST_EXPECTS(
+                !any(router.getFlags(jt->stx->getTransactionID()) & HashRouterFlags::BAD), name);
+        }
+
+        env.enableFeature(featureQuantumUOV);
+        env.close();
+        env(publish(alice, key.keyForm), PQKeySig(key), publishFee(env), Sig(alice));
+        env.close();
+
+        for (auto const& [name, jt] : {std::pair{"submitted", &submitted}, {"relayed", &relayed}})
+        {
+            auto const after = submit(*jt);
+            BEAST_EXPECTS(
+                after[jss::engine_result] == "tesSUCCESS",
+                std::string(name) + " " + after[jss::engine_result].asString());
+        }
+        env.close();
+        env.require(Balance(bob, XRP(10'003)));
+    }
+
+    void
     testSecp256k1ToUov()
     {
         using namespace jtx;
@@ -1613,6 +1685,7 @@ public:
         testScreening();
         testVerdictPerAmendment();
         testSecp256k1ToUov();
+        testRefusedBeforeActivationIsNotBad();
         testPreclaimVerifiesReferences();
         testKeyFormRefused();
         testPlacesDisabled();
