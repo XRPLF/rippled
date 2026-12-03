@@ -328,7 +328,7 @@ TEST_F(ListSigningTest, oversized_files)
     TempDir const dir;
 
     auto const manifestFile = std::filesystem::path(dir.file("manifest.txt"));
-    writeFile(manifestFile, std::string(65537, 'A'));
+    writeFile(manifestFile, std::string((256 * 1024) + 1, 'A'));
     EXPECT_EQ(
         errorOf([&] { loadManifestFile(manifestFile); }),
         "Failed to open file: " + manifestFile.string());

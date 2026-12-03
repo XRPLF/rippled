@@ -15,7 +15,7 @@ namespace xrpl {
 
 /**
  * Parses a public key given as hex: 33 bytes with a type byte a server
- * accepts.
+ * accepts, a uov key's validator reference among them.
  */
 std::optional<PublicKey>
 parseHexKey(std::string const& hex);

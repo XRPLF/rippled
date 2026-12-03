@@ -14,7 +14,6 @@
 #include <filesystem>
 #include <optional>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace xrpl {
@@ -24,6 +23,43 @@ namespace xrpl {
  */
 std::string
 tokenToBase64(ValidatorToken const& token);
+
+/**
+ * The public key of a secret of @p type. A PublicKey holds a uov key as its
+ * 33 byte validator reference.
+ *
+ * @throws std::runtime_error if a uov secret is not a 32 byte seed
+ */
+PublicKey
+publicKeyOf(KeyType type, SecretKey const& secret);
+
+/**
+ * The 46,593 byte key form of the uov key a 32 byte seed makes.
+ *
+ * @throws std::runtime_error if @p seed is not 32 bytes
+ */
+Blob
+uovKeyForm(SecretKey const& seed);
+
+/**
+ * Signs @p data with a secret of @p type; a uov secret is its 32 byte seed.
+ */
+Blob
+signAs(KeyType type, SecretKey const& secret, Slice const& data);
+
+/**
+ * Whether @p sig over @p data verifies under @p m's signing key; a uov
+ * signing key verifies with the key form the manifest holds.
+ */
+bool
+verifyBySigningKey(Manifest const& m, Slice const& data, Slice const& sig);
+
+/**
+ * A key as this tool prints and stores it: base58 (`n...`), or for a uov key
+ * its 33 byte validator reference in hex, since a uov key has no base58 form.
+ */
+std::string
+keyText(PublicKey const& key);
 
 /**
  * Whether two secret keys hold the same bytes. SecretKey deletes its
@@ -51,14 +87,15 @@ class SigningKeys
 private:
     struct Keys
     {
+        // A uov master key is held as its validator reference.
         PublicKey publicKey;
         // Unset when the master key is held by an external signer.
         std::optional<SecretKey> secretKey;
+        // The key form of a uov master key, which its manifests carry.
+        std::optional<Blob> keyForm;
 
         Keys() = delete;
-        Keys(std::pair<PublicKey, SecretKey> const& p) : publicKey(p.first), secretKey(p.second)
-        {
-        }
+        Keys(KeyType type, SecretKey const& secret);
         Keys(PublicKey const& pub) : publicKey(pub), secretKey(std::nullopt)
         {
         }
@@ -300,7 +337,7 @@ public:
 
 private:
     [[nodiscard]] STObject
-    partialManifest(std::uint32_t sequence, PublicKey const& signingKey) const;
+    partialManifest(std::uint32_t sequence, Pending const& pending) const;
 
     [[nodiscard]] STObject
     partialRevocation() const;

@@ -187,9 +187,27 @@ that manifest and the signing key, so a publisher's setup is:
 ```
 
 `--token-key-type ed25519` matches what hardware signers support; it is for a
-publisher's signing key only, since xrpld loads secp256k1 tokens from
+publisher's signing key only, since xrpld loads secp256k1 and uov tokens from
 `[validator_token]` and no other. `--out` writes the token to a file readable
 only by its owner instead of printing it.
+
+`--token-key-type uov` makes a uov signing key under a secp256k1, ed25519 or
+uov master key; its token holds the 32 byte seed. xrpld loads a uov validator
+token only with `[validator_ephemeral_key_type]` set to `uov`.
+
+`create_keys --key-type uov` makes a uov master key, for a validator or a
+publisher. A uov master key signs only for a uov signing key, so its tokens
+are uov unless `--token-key-type` says otherwise, and any other type is
+refused. A uov key has no base58 form. The key file holds `public_key`, the
+46,593 byte key form in hex, `reference`, the 33 byte reference `F2` followed
+by the SHA-512-half of the key form, and `secret_key`, the 32 byte seed in
+hex. A server names the key by the reference: in `[validators]` and as a
+list's `validation_public_key` for a validator, and in `[validator_list_keys]`
+and as a list's `public_key` for a publisher. A list names a uov validator
+master key without its manifest: a server reads a listed validator manifest
+of at most 358 bytes, and a manifest with a uov key is larger.
+
+Servers accept uov keys only where the QuantumUOV amendment is enabled.
 
 The manifest's sequence is `token_sequence` in the key file. A server keeps
 the highest sequence it has seen for a master key, so a key migrated from

@@ -29,7 +29,8 @@ printHelp(boost::program_options::options_description const& desc)
     std::cerr << "validator-keys [options] <command> [<argument> ...]\n"
               << desc << std::endl
               << "Commands: \n"
-                 "     create_keys                   Generate validator keys.\n"
+                 "     create_keys                   Generate validator keys; --key-type "
+                 "sets the master key type.\n"
                  "     create_token                  Generate validator token.\n"
                  "     revoke_keys                   Revoke validator keys.\n"
                  "     sign <data>                   Sign string with validator "
@@ -82,10 +83,15 @@ main(int argc, char* const* argv)
         po::value<std::string>(),
         "Specify the key file (default: ~/.xrpld/validator-keys.json, or "
         "~/.ripple/validator-keys.json when only that one exists).")(
+        "key-type",
+        po::value<std::string>(),
+        "Key type of the master key create_keys makes: ed25519 (default), secp256k1 or uov "
+        "(for a validator or a publisher; a server names it by its reference).")(
         "token-key-type",
         po::value<std::string>(),
-        "Key type of a token's signing key: secp256k1 (default; the only type xrpld loads "
-        "from [validator_token]) or ed25519 (for a publisher's signing key).")(
+        "Key type of a token's signing key: secp256k1 (default), uov (xrpld loads it with "
+        "[validator_ephemeral_key_type] uov; the default and the only type under a uov master "
+        "key) or ed25519 (for a publisher's signing key).")(
         "signing-key",
         po::value<std::string>(),
         "External signing key a token delegates to, as base58, hex or base64 (start_token).")(
@@ -152,6 +158,13 @@ main(int argc, char* const* argv)
                   homeDir.empty() ? std::filesystem::current_path()
                                   : std::filesystem::path(homeDir));
 
+        if (vm.contains("key-type"))
+        {
+            auto const keyType = xrpl::keyTypeFromString(vm["key-type"].as<std::string>());
+            if (!keyType)
+                throw std::runtime_error("Unknown key type: " + vm["key-type"].as<std::string>());
+            options.keyType = keyType;
+        }
         if (vm.contains("token-key-type"))
         {
             auto const keyType = xrpl::keyTypeFromString(vm["token-key-type"].as<std::string>());

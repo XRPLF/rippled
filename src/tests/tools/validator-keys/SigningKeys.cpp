@@ -1189,10 +1189,11 @@ TEST_F(SigningKeysTest, key_file_too_large)
     SigningKeys const keys(KeyType::Ed25519);
     keys.writeToFile(keyFile_);
     auto text = readFile(keyFile_);
-    ASSERT_LT(text.size(), 65536u);
+    constexpr std::size_t kLimit = 1024 * 1024;
+    ASSERT_LT(text.size(), kLimit);
 
     // Trailing whitespace keeps the JSON valid, so only the size is refused
-    text.resize(65536, ' ');
+    text.resize(kLimit, ' ');
     writeFile(keyFile_, text);
     EXPECT_EQ(errorOf([&] { SigningKeys::makeSigningKeys(keyFile_); }), "");
 
