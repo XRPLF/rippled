@@ -255,6 +255,16 @@ private:
         refused(load(Sections::kValidatorToken, token, "secp256k1"));
         // A seed alone has no manifest to carry the uov key.
         refused(load(Sections::kValidationSeed, seed_, "uov"));
+        // A uov master key signs only for a uov signing key: its token with a secp256k1
+        // signing key is refused at start.
+        {
+            auto const uovMaster = test::jtx::randomUOVValidatorKey();
+            auto const secp = randomKeyPair(KeyType::Secp256k1);
+            refused(load(
+                Sections::kValidatorToken,
+                tokenOf(test::jtx::uovMasterManifest(uovMaster, secp, 1), secp.second),
+                std::nullopt));
+        }
         // A seed that is not the manifest's signing key.
         refused(load(
             Sections::kValidatorToken,
