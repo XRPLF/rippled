@@ -2114,7 +2114,12 @@ ValidatorList::updateTrusted(
     {
         if (val.second >= listThreshold_ && enabled(val.first) &&
             !validatorManifests_.revoked(val.first) && trustedMasterKeys_.emplace(val.first).second)
+        {
             trustChanges.added.insert(calcNodeID(val.first));
+            // A key trusted again with no new list, such as one QuantumUOV gated, keeps its uov
+            // key expanded again: the removal loop released it.
+            validatorManifests_.promoteToTrusted(val.first);
+        }
     }
 
     // If there were any changes, we need to update the ephemeral signing
