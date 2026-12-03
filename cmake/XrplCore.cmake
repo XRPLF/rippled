@@ -67,6 +67,7 @@ target_link_libraries(
         Xrpl::libs
         Xrpl::opts
         Xrpl::syslibs
+        pqov::pqov
         secp256k1::secp256k1
         xrpl.libpb
         xxHash::xxhash
