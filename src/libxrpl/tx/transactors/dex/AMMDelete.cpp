@@ -41,7 +41,7 @@ AMMDelete::preclaim(PreclaimContext const& ctx)
         return terNO_AMM;
     }
 
-    auto const lpTokensBalance = (*ammSle)[sfLPTokenBalance];
+    auto const lpTokensBalance = ammSle->at(sfLPTokenBalance);
     if (lpTokensBalance != beast::kZero)
         return tecAMM_NOT_EMPTY;
 

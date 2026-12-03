@@ -37,8 +37,8 @@ AMMEntry<ViewT>::holds(
 {
     auto const j = this->journal();
     auto const assets = [&] -> std::optional<std::pair<Asset, Asset>> {
-        auto const asset1 = this->sleRef()[sfAsset];
-        auto const asset2 = this->sleRef()[sfAsset2];
+        auto const asset1 = this->sleRef().at(sfAsset);
+        auto const asset2 = this->sleRef().at(sfAsset2);
         if (optAsset1 && optAsset2)
         {
             if (invalidAMMAssetPair(
@@ -46,8 +46,8 @@ AMMEntry<ViewT>::holds(
             {
                 // This error can only be hit if the AMM is corrupted
                 // LCOV_EXCL_START
-                JLOG(j.debug()) << "ammHolds: Invalid optAsset1 or optAsset2 " << *optAsset1 << " "
-                                << *optAsset2;
+                JLOG(j.debug()) << "AMMEntry::holds: Invalid optAsset1 or optAsset2 " << *optAsset1
+                                << " " << *optAsset2;
                 return std::nullopt;
                 // LCOV_EXCL_STOP
             }
@@ -66,7 +66,7 @@ AMMEntry<ViewT>::holds(
             }
             // Unreachable unless AMM corrupted.
             // LCOV_EXCL_START
-            JLOG(j.debug()) << "ammHolds: Invalid " << label << " " << checkIssue;
+            JLOG(j.debug()) << "AMMEntry::holds: Invalid " << label << " " << checkIssue;
             return std::nullopt;
             // LCOV_EXCL_STOP
         };
@@ -85,13 +85,13 @@ AMMEntry<ViewT>::holds(
         return std::unexpected(tecAMM_INVALID_TOKENS);
     auto const [amount1, amount2] = ammPoolHolds(
         this->readView(),
-        this->sleRef().getAccountID(sfAccount),
+        this->sleRef().at(sfAccount),
         assets->first,
         assets->second,
         freezeHandling,
         authHandling,
         j);
-    return std::make_tuple(amount1, amount2, this->sleRef()[sfLPTokenBalance]);
+    return std::make_tuple(amount1, amount2, this->sleRef().at(sfLPTokenBalance));
 }
 
 template <typename ViewT>
@@ -99,14 +99,14 @@ STAmount
 AMMEntry<ViewT>::lpHolds(AccountID const& lpAccount) const
 {
     // This function looks similar to `accountHolds`. However, it only checks if
-    // a LPToken holder has enough balance. On the other hand, `accountHolds`
+    // an LPToken holder has enough balance. On the other hand, `accountHolds`
     // checks if the underlying assets of LPToken are frozen with the
-    // fixFrozenLPTokenTransfer amendment
+    // fixFrozenLPTokenTransfer amendment.
 
     auto const& view = this->readView();
     auto const j = this->journal();
-    AccountID const ammAccount = this->sleRef()[sfAccount];
-    auto const currency = ammLPTCurrency(this->sleRef()[sfAsset], this->sleRef()[sfAsset2]);
+    AccountID const ammAccount = this->sleRef().at(sfAccount);
+    auto const currency = ammLPTCurrency(this->sleRef().at(sfAsset), this->sleRef().at(sfAsset2));
     STAmount amount;
 
     auto const sle = view.read(keylet::trustLine(lpAccount, ammAccount, currency));

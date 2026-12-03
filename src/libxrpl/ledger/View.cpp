@@ -197,7 +197,7 @@ canTransferLPToken(
     if (!sleIssuer || !sleIssuer->isFieldPresent(sfAMMID))
         return tesSUCCESS;
 
-    AMMEntryR const sleAmm((*sleIssuer)[sfAMMID], view);
+    AMMEntryR const sleAmm(sleIssuer->at(sfAMMID), view);
     if (!sleAmm)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
@@ -206,9 +206,9 @@ canTransferLPToken(
             return tesSUCCESS;
         return canTransfer(view, a.get<MPTIssue>(), from, to);
     };
-    if (auto const err = transferable((*sleAmm)[sfAsset]); !isTesSuccess(err))
+    if (auto const err = transferable(sleAmm->at(sfAsset)); !isTesSuccess(err))
         return err;
-    return transferable((*sleAmm)[sfAsset2]);
+    return transferable(sleAmm->at(sfAsset2));
 }
 
 bool
