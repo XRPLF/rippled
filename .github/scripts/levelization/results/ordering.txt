@@ -137,6 +137,7 @@ test.overlay > test.jtx
 test.overlay > test.unit_test
 test.overlay > xrpl.basics
 test.overlay > xrpl.config
+test.overlay > xrpl.core
 test.overlay > xrpld.app
 test.overlay > xrpld.core
 test.overlay > xrpld.overlay
@@ -175,6 +176,7 @@ test.server > xrpld.app
 test.server > xrpld.core
 test.server > xrpl.json
 test.server > xrpl.protocol
+test.server > xrpl.rdb
 test.server > xrpl.server
 test.tools > test.jtx
 test.tools > tools.validator-keys
