@@ -22,6 +22,7 @@
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/XRPAmount.h>
+#include <xrpl/tx/PQKeyLedger.h>
 #include <xrpl/tx/SignerEntries.h>
 #include <xrpl/tx/Transactor.h>
 
@@ -182,7 +183,8 @@ removeSignersFromLedger(
     Keylet const& accountKeylet,
     Keylet const& ownerDirKeylet,
     Keylet const& signerListKeylet,
-    beast::Journal j)
+    beast::Journal j,
+    bool releasePQReferences = true)
 {
     // We have to examine the current SignerList so we know how much to
     // reduce the OwnerCount.
@@ -191,6 +193,11 @@ removeSignersFromLedger(
     // If the signer list doesn't exist we've already succeeded in deleting it.
     if (!signers)
         return tesSUCCESS;
+
+    // featurePQSignatures: each entry held a reference to its key object.
+    if (releasePQReferences)
+        for (auto const& e : signers->getFieldArray(sfSignerEntries))
+            pqkey::removeReference(view, e.getAccountID(sfAccount), j);
 
     // There are two different ways that the OwnerCount could be managed.
     // If the lsfOneOwnerCount bit is set then remove just one owner count.
@@ -302,11 +309,26 @@ SignerListSet::replaceSignerList()
     auto const ownerDirKeylet = keylet::ownerDir(accountID_);
     auto const signerListKeylet = keylet::signerList(accountID_);
 
+    // featurePQSignatures: the signer entries are references to
+    // post-quantum key objects. Adjust by the net change, so that
+    // replacing a list with one that keeps a signer does not drop (and
+    // possibly delete) that signer's key object only to re-reference it.
+    std::vector<AccountID> oldSigners;
+    if (auto const old = view().read(signerListKeylet))
+        for (auto const& e : old->getFieldArray(sfSignerEntries))
+            oldSigners.push_back(e.getAccountID(sfAccount));
+
     // This may be either a create or a replace.  Preemptively remove any
     // old signer list.  May reduce the reserve, so this is done before
     // checking the reserve.
     if (TER const ter = removeSignersFromLedger(
-            ctx_.registry, view(), accountKeylet, ownerDirKeylet, signerListKeylet, j_))
+            ctx_.registry,
+            view(),
+            accountKeylet,
+            ownerDirKeylet,
+            signerListKeylet,
+            j_,
+            /*releasePQReferences=*/false))
         return ter;
 
     auto const sle = view().peek(accountKeylet);
@@ -350,6 +372,11 @@ SignerListSet::replaceSignerList()
     // creator's reserve.
     increaseOwnerCount(ctx_.getApplyViewContext(), sle, kAddedOwnerCount, viewJ);
     addSponsorToLedgerEntry(ctx_.getApplyViewContext(), signerList);
+
+    std::vector<AccountID> newSigners;
+    for (auto const& e : signers_)
+        newSigners.push_back(e.account);
+    pqkey::adjustReferences(view(), std::move(oldSigners), std::move(newSigners), j_);
     return tesSUCCESS;
 }
 
