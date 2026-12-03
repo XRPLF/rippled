@@ -5,17 +5,23 @@
 
 #include <xrpld/app/consensus/RCLCxPeerPos.h>
 #include <xrpld/app/main/Application.h>
+#include <xrpld/app/misc/ValidatorList.h>
+#include <xrpld/core/Config.h>
+#include <xrpld/overlay/Message.h>
 #include <xrpld/overlay/Slot.h>
 #include <xrpld/overlay/detail/OverlayImpl.h>
 #include <xrpld/overlay/detail/PeerImp.h>
 #include <xrpld/overlay/detail/ProtocolVersion.h>
 
 #include <xrpl/basics/Slice.h>
+#include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/contract.h>
+#include <xrpl/basics/strHex.h>
 #include <xrpl/beast/hash/uhash.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/config/Constants.h>
 #include <xrpl/core/HashRouter.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyType.h>
@@ -23,17 +29,20 @@
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STValidation.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/digest.h>
+#include <xrpl/protocol/tokens.h>
 #include <xrpl/resource/Fees.h>
 #include <xrpl/server/Manifest.h>
 
 #include <xrpl.pb.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -422,6 +431,186 @@ class UOVPeerGate_test : public beast::unit_test::Suite
     }
 
     void
+    testUovListKeptUncharged()
+    {
+        testcase("A kept uov publisher list does not charge the peer that relays it");
+        using namespace std::chrono_literals;
+
+        auto const master = jtx::randomUOVValidatorKey();
+        auto const signing = jtx::randomUOVValidatorKey();
+        auto const reference = strHex(master.reference);
+        jtx::Env env{
+            *this,
+            jtx::envconfig([&reference](std::unique_ptr<Config> cfg) {
+                cfg->section(Sections::kValidatorListKeys).append(reference);
+                return cfg;
+            }),
+            jtx::testableAmendments() - featureQuantumUOV};
+
+        auto const validator = randomKeyPair(KeyType::Secp256k1).first;
+        auto const expiration = (env.timeKeeper().now() + 3600s).time_since_epoch().count();
+        auto const blob = base64Encode(
+            R"({"sequence":1,"expiration":)" + std::to_string(expiration) +
+            R"(,"validators":[{"validation_public_key":")" + strHex(validator) + R"("}]})");
+
+        auto const m = std::make_shared<protocol::TMValidatorListCollection>();
+        m->set_manifest(base64Encode(jtx::uovMasterManifest(master, signing, 1)));
+        m->set_version(2);
+        auto& entry = *m->add_blobs();
+        entry.set_blob(blob);
+        entry.set_signature(strHex(jtx::uovSign(signing, makeSlice(base64Decode(blob)))));
+
+        auto const peer = createPeer(env);
+        peer->onMessage(m);
+        BEAST_EXPECTS(peer->feeCharge() == resource::kFeeTrivialPeer, peer->feeCharge().label());
+        BEAST_EXPECT(!env.app().getValidators().listed(validator));
+    }
+
+    void
+    testManifestsReceiveBound()
+    {
+        testcase("TMManifests receive bound follows QuantumUOV");
+        for (bool const uov : {false, true})
+        {
+            jtx::Env env{
+                *this,
+                uov ? jtx::testableAmendments() : jtx::testableAmendments() - featureQuantumUOV};
+            auto const peer = createPeer(env);
+            // Without QuantumUOV, develop's bound: the configured counts of manifests with no
+            // uov key; with it, the bound that holds the largest manifest.
+            auto const expected = uov ? kMaxManifestsMessageBytes
+                                      : (kMaxTrustedCount + kMaxUntrustedCount) *
+                    (kMaxClassicalManifestBytes + kManifestFramingBytes);
+            BEAST_EXPECTS(
+                peer->maxManifestsMessageSize() == expected,
+                std::to_string(peer->maxManifestsMessageSize()));
+        }
+    }
+
+    void
+    testUovManifestCost()
+    {
+        testcase("An untrusted uov manifest expands each key once; an invalid one is charged");
+        jtx::Env env{*this};
+        auto const peer = createPeer(env);
+        auto& overlay = dynamic_cast<OverlayImpl&>(env.app().getOverlay());
+        auto const& manifests = env.app().getValidatorManifests();
+        auto const send = [&](std::string const& manifest) {
+            auto const m = std::make_shared<protocol::TMManifests>();
+            m->add_list()->set_stobject(manifest);
+            overlay.onManifests(m, peer);
+        };
+
+        // A secp256k1 master over a uov signing key: one key form, one expansion.
+        {
+            auto const master = randomKeyPair(KeyType::Secp256k1);
+            auto const signing = jtx::randomUOVValidatorKey();
+            auto const before = pq::expansionCount();
+            send(jtx::uovValidatorManifest(master, signing, 1));
+            BEAST_EXPECT(manifests.getSigningKey(master.first) == signing.reference);
+            BEAST_EXPECTS(
+                pq::expansionCount() - before == 1, std::to_string(pq::expansionCount() - before));
+        }
+        // A uov master over a uov signing key: two key forms, two expansions.
+        {
+            auto const master = jtx::randomUOVValidatorKey();
+            auto const signing = jtx::randomUOVValidatorKey();
+            auto const before = pq::expansionCount();
+            send(jtx::uovMasterManifest(master, signing, 1));
+            BEAST_EXPECT(manifests.getSigningKey(master.reference) == signing.reference);
+            BEAST_EXPECTS(
+                pq::expansionCount() - before == 2, std::to_string(pq::expansionCount() - before));
+        }
+
+        // A uov manifest whose signature does not verify costs an expansion: the sender is
+        // charged for it.
+        {
+            auto const master = randomKeyPair(KeyType::Secp256k1);
+            auto const signing = jtx::randomUOVValidatorKey();
+            auto manifest = jtx::uovValidatorManifest(master, signing, 1);
+            // The last bytes are the master signature's; flip one inside the signature by
+            // the uov signing key, which comes before the master key's.
+            STObject st(sfGeneric);
+            SerialIter sit(manifest.data(), manifest.size());
+            st.set(sit);
+            auto sig = st.getFieldVL(sfSignature);
+            sig[0] ^= 0xFF;
+            st.setFieldVL(sfSignature, sig);
+            Serializer s;
+            st.add(s);
+            auto const charged = peer->charges().size();
+            send(std::string(s.slice().begin(), s.slice().end()));
+            BEAST_EXPECT(!manifests.getSequence(master.first));
+            BEAST_EXPECT(
+                peer->charges().size() == charged + 1 &&
+                peer->charges().back() == resource::kFeeInvalidSignature);
+        }
+    }
+
+    void
+    testClusterUovProposal()
+    {
+        testcase("A cluster peer's proposal by a uov key is signature-checked");
+        auto const nodeKey = randomKeyPair(KeyType::Secp256k1).first;
+        auto const master = randomKeyPair(KeyType::Secp256k1);
+        auto const signing = jtx::randomUOVValidatorKey();
+        auto const classical = randomKeyPair(KeyType::Secp256k1);
+        jtx::Env env{
+            *this,
+            jtx::envconfig([&](std::unique_ptr<Config> cfg) {
+                cfg->section(Sections::kClusterNodes)
+                    .append(toBase58(TokenType::NodePublic, nodeKey));
+                cfg->section(Sections::kValidators)
+                    .append(toBase58(TokenType::NodePublic, master.first));
+                cfg->section(Sections::kValidators)
+                    .append(toBase58(TokenType::NodePublic, classical.first));
+                return cfg;
+            }),
+            uovFeatures(true)};
+        applyUOVManifest(env, master, signing, 1);
+        env.close();
+        BEAST_EXPECT(env.app().getValidators().trusted(signing.reference));
+
+        auto const peer = makeCapturePeer(env, nodeKey);
+        BEAST_EXPECT(peer->cluster());
+
+        // A forged signature in the name of a trusted uov validator: refused and charged.
+        {
+            auto const [m, key] = uovProposal(env, signing);
+            auto sig = m->signature();
+            sig[0] = static_cast<char>(sig[0] ^ 0xFF);
+            m->set_signature(sig);
+            peer->onMessage(m);
+            env.app().getJobQueue().rendezvous();
+            BEAST_EXPECT(std::ranges::any_of(peer->charges(), [](auto const& c) {
+                return c == resource::kFeeInvalidSignature;
+            }));
+        }
+
+        // A secp256k1 proposal from a cluster peer is not checked, as before.
+        {
+            UInt256 const proposeHash{3};
+            UInt256 const prevLedger{4};
+            NetClock::time_point const closeTime = env.app().getTimeKeeper().closeTime();
+            RCLCxPeerPos::Proposal const proposal{
+                prevLedger, 0, proposeHash, closeTime, closeTime, calcNodeID(classical.first)};
+            auto sig = signDigest(classical.first, classical.second, proposal.signingHash());
+            sig.data()[sig.size() - 1] ^= 0x01;
+            auto const m = std::make_shared<protocol::TMProposeSet>();
+            m->set_proposeseq(0);
+            m->set_currenttxhash(proposeHash.data(), proposeHash.size());
+            m->set_previousledger(prevLedger.data(), prevLedger.size());
+            m->set_nodepubkey(classical.first.data(), classical.first.size());
+            m->set_closetime(closeTime.time_since_epoch().count());
+            m->set_signature(sig.data(), sig.size());
+            auto const charged = peer->charges().size();
+            peer->onMessage(m);
+            env.app().getJobQueue().rendezvous();
+            BEAST_EXPECT(peer->charges().size() == charged);
+        }
+    }
+
+    void
     testManifestsSplit()
     {
         testcase("TMManifests split at the byte budget");
@@ -474,6 +663,10 @@ public:
         testUOVProposal();
         testUOVSquelch();
         testManifestsSplit();
+        testUovListKeptUncharged();
+        testManifestsReceiveBound();
+        testUovManifestCost();
+        testClusterUovProposal();
     }
 };
 

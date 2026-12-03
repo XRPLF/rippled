@@ -144,9 +144,13 @@ struct Manifest
 
     /**
      * Returns `true` if manifest signature is valid
+     *
+     * @param signingKeyExpanded When not null and the signing key is a uov
+     *        key form, receives the expansion its check used, so the caller
+     *        can keep the key without expanding it again.
      */
     [[nodiscard]] bool
-    verify() const;
+    verify(pq::ExpandedKey* signingKeyExpanded = nullptr) const;
 
     /**
      * Returns hash of serialized manifest data
@@ -762,6 +766,18 @@ public:
      */
     void
     promoteToTrusted(PublicKey const& pk);
+
+    /**
+     * Stop keeping a master key's uov signing key expanded.
+     *
+     * Called when a validator stops being trusted, so the expansion of a
+     * de-listed validator's key is freed. Its proposals and validations then
+     * expand the key for each check. Idempotent.
+     *
+     * @param pk Master public key that is no longer trusted
+     */
+    void
+    releaseExpandedKey(PublicKey const& pk);
 
     /**
      * Populate manifest cache with manifests in database and config.

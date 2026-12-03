@@ -71,6 +71,22 @@ checkValidity(
     std::shared_ptr<ReadView const> const& pqKeyLedger = nullptr);
 
 /**
+ * Whether a SigBad verdict on `tx` under `rules` holds under every later
+ * rules, so that a caller may mark the transaction BAD in the HashRouter.
+ *
+ * It does not for a transaction with a role signature before fixCleanup3_4_0,
+ * whose signing prefix changes with that amendment, nor for a transaction that
+ * signs with a UOV reference before QuantumUOV, which may verify once
+ * QuantumUOV is enabled.
+ *
+ * @param tx The transaction checkValidity refused.
+ * @param rules The rules checkValidity was called with.
+ * @return true when the transaction may be marked BAD.
+ */
+[[nodiscard]] bool
+sigBadIsFinal(STTx const& tx, Rules const& rules);
+
+/**
  * Sets the validity of a given transaction in the cache.
  *
  * @warning Use with extreme care.

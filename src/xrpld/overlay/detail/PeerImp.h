@@ -494,17 +494,16 @@ public:
     }
 
     /**
-     * Largest TMManifests message this node accepts, in bytes.
+     * Largest TMManifests message this node accepts, in bytes: develop's bound
+     * from the configured counts while QuantumUOV is not enabled in the last
+     * validated ledger, and @ref kMaxManifestsMessageBytes once it is.
      *
      * Read by invokeProtocolMessage to drop oversized messages before
      * parsing. Not part of the Peer interface: the message handler is a
      * template parameter, so only PeerImp needs to provide this.
      */
-    [[nodiscard]] static std::size_t
-    maxManifestsMessageSize()
-    {
-        return kMaxManifestsMessageBytes;
-    }
+    [[nodiscard]] std::size_t
+    maxManifestsMessageSize() const;
 
     bool
     txReduceRelayEnabled() const override

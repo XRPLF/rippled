@@ -11,6 +11,7 @@
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/overlay/Cluster.h>
 #include <xrpld/overlay/ClusterNode.h>
+#include <xrpld/overlay/Message.h>
 #include <xrpld/overlay/Peer.h>
 #include <xrpld/overlay/ReduceRelayCommon.h>
 #include <xrpld/overlay/detail/Handshake.h>
@@ -44,7 +45,6 @@
 #include <xrpl/ledger/Ledger.h>
 #include <xrpl/peerfinder/Slot.h>
 #include <xrpl/peerfinder/Types.h>
-#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/LedgerHeader.h>
 #include <xrpl/protocol/PQPublicKey.h>
@@ -200,6 +200,16 @@ PeerImp::PeerImp(
         << " vp reduce-relay base squelch enabled "
         << peerFeatureEnabled(headers_, kFeatureVprr, app_.config().vpReduceRelayBaseSquelchEnable)
         << " tx reduce-relay enabled " << txReduceRelayEnabled_;
+}
+
+std::size_t
+PeerImp::maxManifestsMessageSize() const
+{
+    if (pq::isEnabled(app_.getLedgerMaster().getValidatedRules()))
+        return kMaxManifestsMessageBytes;
+    return maximumManifestsMessageSize(
+        trustedManifestCount(app_.config().maxTrustedCount),
+        untrustedManifestCount(app_.config().maxUntrustedCount));
 }
 
 PeerImp::~PeerImp()
@@ -1391,7 +1401,9 @@ PeerImp::handleTransaction(
         JLOG(pJournal_.debug()) << "Got tx " << txID;
 
         bool checkSignature = true;
-        if (cluster())
+        // A cluster peer is known by its secp256k1 node key, which stands in for no uov
+        // signature: a transaction that signs with a uov reference is checked whatever the peer.
+        if (cluster() && stx->pqKeyReferences().empty())
         {
             if (!m->has_deferred() || !m->deferred())
             {
@@ -2368,6 +2380,7 @@ PeerImp::onValidatorListMessage(
 
         break;
         case ListDisposition::Stale:
+        case ListDisposition::Kept:
         case ListDisposition::Untrusted:
         case ListDisposition::Invalid:
         case ListDisposition::UnsupportedVersion:
@@ -2399,6 +2412,9 @@ PeerImp::onValidatorListMessage(
             // There are very few good reasons for a peer to send an
             // old list, particularly more than once.
             fee_.update(resource::kFeeInvalidData, "expired");
+            break;
+        case ListDisposition::Kept:
+            // A list a uov publisher signed, which a peer relays honestly before QuantumUOV.
             break;
         case ListDisposition::Untrusted:
             // Charging this fee here won't hurt the peer in the normal
@@ -2450,6 +2466,10 @@ PeerImp::onValidatorListMessage(
                 break;
             case ListDisposition::Stale:
                 JLOG(pJournal_.warn()) << "Ignored " << count << "stale " << messageType;
+                break;
+            case ListDisposition::Kept:
+                JLOG(pJournal_.info()) << "Kept " << count << " " << messageType
+                                       << "(s) of a uov publisher until QuantumUOV is enabled";
                 break;
             case ListDisposition::Untrusted:
                 JLOG(pJournal_.warn()) << "Ignored " << count << " untrusted " << messageType;
@@ -3177,17 +3197,11 @@ PeerImp::checkTransaction(
                     JLOG(pJournal_.debug()) << "Exception checking transaction: " << validReason;
                 }
 
-                // For a role-signature transaction, only cache BAD once
-                // fixCleanup3_4_0 is enabled on this node: the SigBad verdict
-                // then covers the post-fix prefix and cannot flip back.
-                // Before the amendment activates, checkValidity's own
-                // era-scoped cache handles the repeat lookups; setting BAD
-                // would block a correctly new-prefix-signed transaction until
-                // the router entry ages out. Remove the guard together with
-                // the amendment.
-                if (validatedRules.enabled(fixCleanup3_4_0) ||
-                    (!stx->isFieldPresent(sfSponsorSignature) &&
-                     !stx->isFieldPresent(sfCounterpartySignature)))
+                // Cache BAD only for a verdict that cannot flip under later rules: not
+                // for a role-signature transaction before fixCleanup3_4_0, and not
+                // for one that signs with a UOV reference before QuantumUOV. Until
+                // then checkValidity's own era-scoped cache handles repeat lookups.
+                if (sigBadIsFinal(*stx, validatedRules))
                 {
                     app_.getHashRouter().setFlags(stx->getTransactionID(), HashRouterFlags::BAD);
                 }
@@ -3237,7 +3251,10 @@ PeerImp::checkPropose(
 
     XRPL_ASSERT(packet, "xrpl::PeerImp::checkPropose : non-null packet");
 
-    if (!cluster() && !peerPos.checkSign())
+    // A cluster peer is known by its secp256k1 node key, which stands in for no uov signature:
+    // a proposal by a uov validator reference is checked whatever the peer.
+    if ((!cluster() || pq::isValidatorReference(peerPos.publicKey().slice())) &&
+        !peerPos.checkSign())
     {
         std::string const desc{"Proposal fails sig check"};
         JLOG(pJournal_.warn()) << desc;

@@ -7,6 +7,7 @@
 #include <test/jtx/amount.h>
 #include <test/jtx/balance.h>  // IWYU pragma: keep
 #include <test/jtx/batch.h>
+#include <test/jtx/envconfig.h>
 #include <test/jtx/fee.h>
 #include <test/jtx/flags.h>
 #include <test/jtx/multisign.h>
@@ -18,6 +19,9 @@
 #include <test/jtx/sponsor.h>
 #include <test/jtx/ter.h>
 #include <test/jtx/utility.h>
+#include <test/overlay/CapturePeer.h>
+
+#include <xrpld/core/Config.h>
 
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
@@ -26,6 +30,9 @@
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/hash/uhash.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/config/Constants.h>
+#include <xrpl/core/HashRouter.h>
+#include <xrpl/core/JobQueue.h>
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
@@ -39,6 +46,7 @@
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/PQPublicKey.h>
+#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
@@ -51,9 +59,13 @@
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/jss.h>
+#include <xrpl/protocol/tokens.h>
+#include <xrpl/resource/Fees.h>
 #include <xrpl/server/NetworkOPs.h>
 #include <xrpl/tx/apply.h>
 #include <xrpl/tx/applySteps.h>
+
+#include <xrpl.pb.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -1161,6 +1173,127 @@ class UOVKey_test : public beast::unit_test::Suite
     }
 
     void
+    testRefusedBeforeActivationIsNotBad()
+    {
+        testcase("A transaction refused before QuantumUOV is not BAD after it");
+        using namespace jtx;
+
+        // alice names the account of a UOV key as her regular key before QuantumUOV, and
+        // signs two payments with that key: one submitted to this server, one relayed by a
+        // peer. Both are refused, and neither is marked BAD, so both apply once QuantumUOV
+        // is enabled and the key is published.
+        Env env{*this, testableAmendments() - featureQuantumUOV};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        auto const key = key1();
+        Account const uov{"uovSigner", key.keyID};
+        env.fund(XRP(10'000), alice, bob);
+        env.close();
+        env(regkey(alice, uov));
+        env.close();
+
+        auto const seq = env.seq(alice);
+        auto const fee = Fee(drops(baseFee(env)));
+        auto const submitted = env.jt(pay(alice, bob, XRP(1)), UOVSig(key), Seq(seq + 1), fee);
+        auto const relayed = env.jt(pay(alice, bob, XRP(2)), UOVSig(key), Seq(seq + 2), fee);
+        auto const blobOf = [](JTx const& jt) {
+            Serializer s;
+            jt.stx->add(s);
+            return s;
+        };
+        auto const submit = [&](JTx const& jt) {
+            return env.rpc("submit", strHex(blobOf(jt).slice()))[jss::result];
+        };
+
+        auto const before = submit(submitted);
+        BEAST_EXPECTS(before[jss::engine_result] != "tesSUCCESS", to_string(before));
+
+        auto const peer = makeCapturePeer(env);
+        auto const message = std::make_shared<protocol::TMTransaction>();
+        auto const relayedBlob = blobOf(relayed);
+        message->set_rawtransaction(relayedBlob.data(), relayedBlob.size());
+        message->set_status(protocol::tsNEW);
+        peer->onMessage(message);
+        env.app().getJobQueue().rendezvous();
+
+        auto& router = env.app().getHashRouter();
+        for (auto const& [name, jt] : {std::pair{"submitted", &submitted}, {"relayed", &relayed}})
+        {
+            BEAST_EXPECTS(
+                !any(router.getFlags(jt->stx->getTransactionID()) & HashRouterFlags::BAD), name);
+        }
+
+        env.enableFeature(featureQuantumUOV);
+        env.close();
+        env(publish(alice, key.keyForm), PQKeySig(key), publishFee(env), Sig(alice));
+        env.close();
+
+        for (auto const& [name, jt] : {std::pair{"submitted", &submitted}, {"relayed", &relayed}})
+        {
+            auto const after = submit(*jt);
+            BEAST_EXPECTS(
+                after[jss::engine_result] == "tesSUCCESS",
+                std::string(name) + " " + after[jss::engine_result].asString());
+        }
+        env.close();
+        env.require(Balance(bob, XRP(10'003)));
+    }
+
+    void
+    testClusterPeerUovSignature()
+    {
+        testcase("A cluster peer cannot stand in for a UOV signature");
+        using namespace jtx;
+
+        // A server that is not a validator, with the peer's node key in [cluster_nodes].
+        auto const nodeKey = randomKeyPair(KeyType::Secp256k1).first;
+        Env env{*this, envconfig([&nodeKey](std::unique_ptr<Config> cfg) {
+                    cfg->section(Sections::kClusterNodes)
+                        .append(toBase58(TokenType::NodePublic, nodeKey));
+                    return cfg;
+                })};
+        auto const key = key0();
+        auto const account = fundAndPublish(env, key);
+        Account const alice{"alice"};
+        env.fund(XRP(10'000), alice);
+        env.close();
+
+        auto const peer = makeCapturePeer(env, nodeKey);
+        BEAST_EXPECT(peer->cluster());
+        auto const relay = [&](STObject const& tx) {
+            Serializer s;
+            tx.add(s);
+            auto const message = std::make_shared<protocol::TMTransaction>();
+            message->set_rawtransaction(s.data(), s.size());
+            message->set_status(protocol::tsNEW);
+            peer->onMessage(message);
+            env.app().getJobQueue().rendezvous();
+        };
+
+        // A transaction signed by a UOV reference, with a forged signature: refused.
+        auto const seq = env.seq(account);
+        auto const signedByUov = env.jt(noop(account), UOVSig(key));
+        STObject forged = *signedByUov.stx;
+        auto sig = forged.getFieldVL(sfTxnSignature);
+        sig[0] ^= 0xFF;
+        forged.setFieldVL(sfTxnSignature, sig);
+        relay(forged);
+        env.close();
+        BEAST_EXPECT(env.seq(account) == seq);
+        BEAST_EXPECT(std::ranges::any_of(peer->charges(), [](auto const& c) {
+            return c == resource::kFeeInvalidSignature;
+        }));
+
+        // A secp256k1 transaction from a cluster peer applies, as before.
+        auto const aliceSeq = env.seq(alice);
+        auto const charged = peer->charges().size();
+        relay(*env.jt(noop(alice)).stx);
+        env.close();
+        BEAST_EXPECT(env.seq(alice) == aliceSeq + 1);
+        BEAST_EXPECT(peer->charges().size() == charged);
+    }
+
+    void
     testSecp256k1ToUov()
     {
         using namespace jtx;
@@ -1613,6 +1746,8 @@ public:
         testScreening();
         testVerdictPerAmendment();
         testSecp256k1ToUov();
+        testRefusedBeforeActivationIsNotBad();
+        testClusterPeerUovSignature();
         testPreclaimVerifiesReferences();
         testKeyFormRefused();
         testPlacesDisabled();

@@ -1510,12 +1510,8 @@ NetworkOPsImp::preProcessTransaction(std::shared_ptr<Transaction>& transaction)
         JLOG(journal_.info()) << "Transaction has bad signature: " << reason;
         transaction->setStatus(TransStatus::INVALID);
         transaction->setResult(temBAD_SIGNATURE);
-        // See the matching guard in PeerImp::checkTransaction: only cache
-        // BAD for a role-signature transaction once fixCleanup3_4_0 is
-        // enabled on this node. Remove together with the amendment.
-        if (viewRules.enabled(fixCleanup3_4_0) ||
-            (!sttx.isFieldPresent(sfSponsorSignature) &&
-             !sttx.isFieldPresent(sfCounterpartySignature)))
+        // See the matching guard in PeerImp::checkTransaction.
+        if (sigBadIsFinal(sttx, viewRules))
         {
             registry_.get().getHashRouter().setFlags(transaction->getID(), HashRouterFlags::BAD);
         }
@@ -2334,7 +2330,8 @@ NetworkOPsImp::beginConsensus(
         *this,
         registry_.get().getOverlay(),
         registry_.get().getHashRouter(),
-        pq::isEnabled(prevLedger->rules()));
+        // List trust follows QuantumUOV in the last validated ledger, as list fetches do.
+        pq::isEnabled(ledgerMaster_.getValidatedRules()));
 
     if (!changes.added.empty() || !changes.removed.empty())
     {
