@@ -1450,6 +1450,43 @@ TEST_F(CommandsTest, sign)
     EXPECT_NE(revocation.err.find("master key: " + masterKey), std::string::npos) << revocation.err;
 }
 
+TEST_F(CommandsTest, sign_hex_describes_uov_keys)
+{
+    // A uov master over a uov signing key, then an ed25519 master over one: sign_hex names
+    // each uov key by its reference, as the key file and the token print it
+    for (auto const masterType : {KeyType::UOV, KeyType::Ed25519})
+    {
+        SCOPED_TRACE(to_string(masterType));
+        ToolOptions master = optionsFor(file(std::string("keys-") + to_string(masterType)));
+        master.keyType = masterType;
+        ASSERT_EQ(run("create_keys", {}, master).rc, EXIT_SUCCESS);
+        master.keyType.reset();
+        ToolOptions start = master;
+        start.tokenKeyType = KeyType::UOV;
+        auto const started = run("start_token", {}, start);
+        ASSERT_EQ(started.rc, EXIT_SUCCESS);
+        auto const bytes = started.out.substr(0, started.out.find('\n'));
+
+        auto const loaded = keys(master);
+        auto const signingKey = required(loaded.pendingSigningKey());
+        ASSERT_EQ(publicKeyType(signingKey), KeyType::UOV);
+        // A uov signature is randomized, so only the description is compared
+        auto const signedRun = run("sign_hex", {bytes}, master);
+        EXPECT_EQ(signedRun.rc, EXIT_SUCCESS);
+        EXPECT_NE(
+            signedRun.err.find("These bytes are a manifest's signing data:\n"), std::string::npos)
+            << signedRun.err;
+        auto const masterText = masterType == KeyType::UOV
+            ? strHex(loaded.publicKey())
+            : toBase58(TokenType::NodePublic, loaded.publicKey());
+        EXPECT_NE(signedRun.err.find("master key: " + masterText + "\n"), std::string::npos)
+            << signedRun.err;
+        EXPECT_NE(
+            signedRun.err.find("signing key: " + strHex(signingKey) + "\n"), std::string::npos)
+            << signedRun.err;
+    }
+}
+
 TEST_F(CommandsTest, sign_hex_without_manifest_prefix)
 {
     run("create_keys", {}, options_);
