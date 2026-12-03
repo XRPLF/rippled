@@ -193,7 +193,14 @@ only by its owner instead of printing it.
 
 `--token-key-type uov` makes a uov signing key under a secp256k1, ed25519 or
 uov master key; its token holds the 32 byte seed. xrpld loads a uov validator
-token only with `[validator_ephemeral_key_type]` set to `uov`.
+token only with `[validator_ephemeral_key_type]` set to `uov`. Where the tool
+makes or shows a uov signing key (`create_token`, `start_token`,
+`finish_token`, `set_domain`, `show_manifest` and a token file), it prints the
+key's 33 byte reference on a line of its own:
+
+```
+# uov signing key reference: F2<64 hex digits>
+```
 
 `create_keys --key-type uov` makes a uov master key, for a validator or a
 publisher. A uov master key signs only for a uov signing key, so its tokens
