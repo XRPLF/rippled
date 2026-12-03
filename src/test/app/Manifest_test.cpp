@@ -615,7 +615,9 @@ public:
     {
         // A legacy pair (Ed25519 master, secp256k1 signing key) and a Dilithium pair.
         std::array<std::pair<KeyType, KeyType>, 2> const keyPairs{
-            {{KeyType::Ed25519, KeyType::Secp256k1}, {KeyType::Dilithium, KeyType::Dilithium}}};
+            std::pair{KeyType::Ed25519, KeyType::Secp256k1},
+            std::pair{KeyType::Dilithium, KeyType::Dilithium},
+        };
 
         for (auto const& [masterType, signingType] : keyPairs)
         {
@@ -659,7 +661,10 @@ public:
     testManifestDeserialization()
     {
         std::array<KeyType, 3> const keyTypes{
-            {KeyType::Ed25519, KeyType::Secp256k1, KeyType::Dilithium}};
+            KeyType::Ed25519,
+            KeyType::Secp256k1,
+            KeyType::Dilithium,
+        };
 
         std::uint32_t sequence = 0;
 

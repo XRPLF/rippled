@@ -37,8 +37,8 @@ public:
         SecretKey secretKey;
 
         Keys() = delete;
-        Keys(PublicKey const& masterPublic, PublicKey const& pub, SecretKey const& secret)
-            : masterPublicKey(masterPublic), publicKey(pub), secretKey(secret)
+        Keys(PublicKey const& masterPublic, PublicKey const& pub, SecretKey secret)
+            : masterPublicKey(masterPublic), publicKey(pub), secretKey(std::move(secret))
         {
         }
     };
