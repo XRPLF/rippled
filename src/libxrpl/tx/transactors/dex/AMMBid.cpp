@@ -106,7 +106,7 @@ AMMBid::preclaim(PreclaimContext const& ctx)
         return terNO_AMM;
     }
 
-    auto const lpTokensBalance = (*ammSle)[sfLPTokenBalance];
+    auto const lpTokensBalance = ammSle->at(sfLPTokenBalance);
     if (lpTokensBalance == beast::kZero)
         return tecAMM_EMPTY;
 
@@ -177,7 +177,7 @@ applyBid(ApplyContext& ctx, Sandbox& sb, AccountID const& account, beast::Journa
     AMMEntryW ammSle(ctx.tx[sfAsset], ctx.tx[sfAsset2], sb, j);
     if (!ammSle)
         return {tecINTERNAL, false};
-    STAmount const lptAMMBalance = (*ammSle)[sfLPTokenBalance];
+    STAmount const lptAMMBalance = ammSle->at(sfLPTokenBalance);
     auto const lpTokens = ammLPHolds(sb, ammSle, account, ctx.journal);
 
     XRPL_ASSERT(ammSle->isFieldPresent(sfAuctionSlot), "xrpl::applyBid : has auction slot");
@@ -188,7 +188,7 @@ applyBid(ApplyContext& ctx, Sandbox& sb, AccountID const& account, beast::Journa
     auto const current =
         duration_cast<seconds>(ctx.view().header().parentCloseTime.time_since_epoch()).count();
     // Auction slot discounted fee
-    auto const ammTradingFee = (*ammSle)[sfTradingFee];
+    auto const ammTradingFee = ammSle->at(sfTradingFee);
     auto const discountedFee = ammTradingFee / kAuctionSlotDiscountedFeeFraction;
     // Min price
     auto const minSlotPrice = ammAuctionMinSlotPrice(lptAMMBalance, ammTradingFee);

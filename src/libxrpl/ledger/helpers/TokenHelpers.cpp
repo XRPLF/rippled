@@ -305,10 +305,10 @@ getLineIfUsable(
             }
             if (sleIssuer->isFieldPresent(sfAMMID))
             {
-                AMMEntryR const sleAmm((*sleIssuer)[sfAMMID], view);
+                AMMEntryR const sleAmm(sleIssuer->at(sfAMMID), view);
 
                 if (!sleAmm ||
-                    isLPTokenFrozen(view, account, (*sleAmm)[sfAsset], (*sleAmm)[sfAsset2]))
+                    isLPTokenFrozen(view, account, sleAmm->at(sfAsset), sleAmm->at(sfAsset2)))
                 {
                     return nullptr;
                 }
