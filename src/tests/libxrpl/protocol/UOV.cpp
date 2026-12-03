@@ -7,12 +7,15 @@
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/detail/pqov.h>
 #include <xrpl/protocol/digest.h>
+#include <xrpl/protocol/tokens.h>
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -186,6 +189,54 @@ TEST(UOVForms, account_reference_is_21_bytes_with_f1)
     EXPECT_EQ(publicKeyType(makeSlice(bytesStartingWith(21, 0xF2))), std::nullopt);
     EXPECT_EQ(publicKeyType(makeSlice(bytesStartingWith(20, 0xF1))), std::nullopt);
     EXPECT_EQ(publicKeyType(makeSlice(bytesStartingWith(22, 0xF1))), std::nullopt);
+}
+
+TEST(UOVForms, node_id_of_a_validator_reference)
+{
+    // calcNodeID of the 33 byte validator reference, the NodeID of a validator
+    // whose master key is a uov key.
+    constexpr std::array<std::string_view, 3> kNodeIDs = {
+        "27E1E8F13554A9DD64CEB88E8A8FCEDC77C735D7",
+        "C38915968A5657B0039BDDF17743C8EBA2C85C7C",
+        "F933D879F36CFB884C363859EADC94668866D1A3",
+    };
+    static_assert(kNodeIDs.size() == std::size(kVectors));
+    for (std::size_t i = 0; i < kNodeIDs.size(); ++i)
+    {
+        PublicKey const reference{makeSlice(unhex(kVectors[i].validatorReference))};
+        EXPECT_EQ(strHex(calcNodeID(reference)), kNodeIDs[i]);
+    }
+}
+
+TEST(UOVForms, validator_master_key)
+{
+    auto const reference = bytesStartingWith(33, 0xF2);
+    EXPECT_TRUE(validatorMasterKeyEnabled(makeSlice(reference), true));
+    EXPECT_FALSE(validatorMasterKeyEnabled(makeSlice(reference), false));
+    EXPECT_FALSE(validatorMasterKeyEnabled(makeSlice(bytesStartingWith(21, 0xF1)), true));
+    for (bool const uov : {false, true})
+    {
+        EXPECT_TRUE(validatorMasterKeyEnabled(makeSlice(bytesStartingWith(33, 0x02)), uov));
+        EXPECT_TRUE(validatorMasterKeyEnabled(makeSlice(bytesStartingWith(33, 0xED)), uov));
+    }
+}
+
+TEST(UOVForms, node_public_text_of_a_validator_reference)
+{
+    PublicKey const reference{makeSlice(unhex(kVectors[0].validatorReference))};
+    auto const text = toNodePublicText(reference);
+    EXPECT_EQ(text, kVectors[0].validatorReference);
+    EXPECT_EQ(parseNodePublicText(text), reference);
+
+    // The Base58 form of a reference, and an account reference, are not node keys.
+    EXPECT_EQ(parseNodePublicText(toBase58(TokenType::NodePublic, reference)), std::nullopt);
+    EXPECT_EQ(parseNodePublicText(std::string(kVectors[0].accountReference)), std::nullopt);
+
+    // A secp256k1 key keeps its Base58 form, and its hex is not its text.
+    auto const secp = derivePublicKey(
+        KeyType::Secp256k1, generateSecretKey(KeyType::Secp256k1, generateSeed("uov")));
+    EXPECT_EQ(parseNodePublicText(toNodePublicText(secp)), secp);
+    EXPECT_EQ(parseNodePublicText(strHex(secp)), std::nullopt);
 }
 
 TEST(UOVForms, key_form_is_not_a_public_key)

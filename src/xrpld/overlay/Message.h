@@ -32,9 +32,10 @@ constexpr std::size_t kManifestFramingBytes = 8;
  *
  * A sender splits its manifests over several messages so that none is
  * larger; a receiver drops a larger one before parsing it, which bounds the
- * work an oversized message can cause. It holds about 650 manifests of
- * @ref kMaxManifestBytes; 600 uov validator manifests (the default 300
- * trusted and 300 untrusted) are about 30.4 MB.
+ * work an oversized message can cause. It holds about 349 manifests of
+ * @ref kMaxManifestBytes; 600 manifests with a uov master and a uov signing
+ * key (the default 300 trusted and 300 untrusted, about 93.5 KB each) go in
+ * two messages.
  */
 constexpr std::size_t kMaxManifestsMessageBytes = megabytes(32);
 
