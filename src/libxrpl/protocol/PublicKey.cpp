@@ -59,7 +59,8 @@ parseBase58(TokenType type, std::string const& s)
 {
     auto const result = decodeBase58Token(s, type);
     auto const pks = makeSlice(result);
-    if (!publicKeyType(pks))
+    // A uov reference has no Base58 form.
+    if (!enabledPublicKeyType(pks))
         return std::nullopt;
     return PublicKey(pks);
 }

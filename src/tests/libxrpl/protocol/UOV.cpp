@@ -221,6 +221,23 @@ TEST(UOVForms, validator_master_key)
     }
 }
 
+TEST(UOVForms, base58_public_key_is_never_a_uov_form)
+{
+    // A reference has no Base58 form: parseBase58 refuses both forms in both token types.
+    Blob validatorReference(pq::kValidatorReferenceBytes, 0x22);
+    validatorReference[0] = pq::kValidatorReferencePrefix;
+    Blob accountReference(pq::kReferenceBytes, 0x11);
+    accountReference[0] = pq::kReferencePrefix;
+    for (auto const type : {TokenType::NodePublic, TokenType::AccountPublic})
+    {
+        for (auto const& reference : {validatorReference, accountReference})
+        {
+            auto const text = encodeBase58Token(type, reference.data(), reference.size());
+            EXPECT_FALSE(parseBase58<PublicKey>(type, text).has_value());
+        }
+    }
+}
+
 TEST(UOVForms, node_public_text_of_a_validator_reference)
 {
     PublicKey const reference{makeSlice(unhex(kVectors[0].validatorReference))};
