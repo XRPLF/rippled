@@ -62,7 +62,7 @@ constexpr std::string_view kExhausted =
     "Revoke validator keys if previous token has been compromised.";
 constexpr std::string_view kForPublishers =
     "This token's signing key is ed25519: it is for sign_list --token-file; "
-    "xrpld loads only secp256k1 validator tokens";
+    "xrpld loads secp256k1 and dilithium validator tokens only";
 constexpr std::string_view kUpdateConfig = "Update xrpld.cfg";
 constexpr std::string_view kAlsoUpdateConfig = "You also need to update the xrpld.cfg file";
 
@@ -234,6 +234,57 @@ TEST_F(CommandsTest, create_keys)
     EXPECT_EQ(
         commandError("create_keys", {}, options_),
         "Refusing to overwrite existing key file: " + options_.keyFile.string());
+}
+
+TEST_F(CommandsTest, create_keys_key_type)
+{
+    for (auto const type : {KeyType::Ed25519, KeyType::Secp256k1, KeyType::Dilithium})
+    {
+        ToolOptions opts = optionsFor(file(std::string("keys-") + to_string(type) + ".json"));
+        opts.keyType = type;
+        EXPECT_EQ(run("create_keys", {}, opts).rc, EXIT_SUCCESS);
+        json::Value written;
+        ASSERT_TRUE(json::Reader().parse(readFile(opts.keyFile), written));
+        EXPECT_EQ(written["key_type"].asString(), to_string(type));
+        auto const loaded = keys(opts);
+        EXPECT_TRUE(loaded.hasSecret());
+        EXPECT_EQ(publicKeyType(loaded.publicKey()), type);
+    }
+
+    // A Dilithium master key is the 1312-byte ML-DSA-44 public key
+    constexpr std::size_t kDilithiumPublicKeySize = 1312;
+    ToolOptions const dilithium = optionsFor(file("keys-dilithium.json"));
+    EXPECT_EQ(keys(dilithium).publicKey().size(), kDilithiumPublicKeySize);
+
+    // Unset is ed25519, as before --key-type
+    EXPECT_EQ(run("create_keys", {}, options_).rc, EXIT_SUCCESS);
+    EXPECT_EQ(publicKeyType(keys(options_).publicKey()), KeyType::Ed25519);
+
+    // --key-type is read only by create_keys
+    ToolOptions withType = options_;
+    withType.keyType = KeyType::Dilithium;
+    EXPECT_EQ(
+        commandError("create_token", {}, withType),
+        "Syntax error: --key-type does not apply to create_token");
+}
+
+TEST_F(CommandsTest, dilithium_token)
+{
+    options_.keyType = KeyType::Dilithium;
+    ASSERT_EQ(run("create_keys", {}, options_).rc, EXIT_SUCCESS);
+    options_.keyType.reset();
+
+    ToolOptions toFile = options_;
+    toFile.tokenKeyType = KeyType::Dilithium;
+    toFile.outFile = file("token.txt");
+    ASSERT_EQ(run("create_token", {}, toFile).rc, EXIT_SUCCESS);
+    auto const token = loadTokenFile(*toFile.outFile);
+    EXPECT_EQ(token.validationSecret.size(), SecretKey::kDilithiumSize);
+    auto const m = required(deserializeManifest(base64Decode(token.manifest)));
+    EXPECT_EQ(m.masterKey, keys(options_).publicKey());
+    EXPECT_EQ(publicKeyType(m.masterKey), KeyType::Dilithium);
+    EXPECT_EQ(required(m.signingKey), derivePublicKey(KeyType::Dilithium, token.validationSecret));
+    EXPECT_EQ(publicKeyType(required(m.signingKey)), KeyType::Dilithium);
 }
 
 TEST_F(CommandsTest, create_external)

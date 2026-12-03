@@ -14,8 +14,8 @@
 namespace xrpl {
 
 /**
- * Parses a public key given as hex: 33 bytes with a type byte a server
- * accepts.
+ * Parses a public key given as hex: any key whose type publicKeyType
+ * recognizes (33 bytes, or 1312 for dilithium).
  */
 std::optional<PublicKey>
 parseHexKey(std::string const& hex);

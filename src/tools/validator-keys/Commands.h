@@ -19,8 +19,11 @@ struct ToolOptions
 {
     // The master key file.
     std::filesystem::path keyFile;
-    // Key type of a token's signing key. xrpld loads only secp256k1 validator
-    // tokens; ed25519 is for a publisher's signing key. Unset is secp256k1.
+    // Key type of the master key create_keys makes. Unset is ed25519.
+    std::optional<KeyType> keyType;
+    // Key type of a token's signing key. xrpld loads a secp256k1 validator
+    // token, or a dilithium one under [validator_key_type] dilithium; ed25519
+    // is for a publisher's signing key only. Unset is secp256k1.
     std::optional<KeyType> tokenKeyType;
     // External signing key a token delegates to.
     std::optional<PublicKey> signingKey;

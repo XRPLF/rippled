@@ -55,7 +55,11 @@ constexpr std::size_t kMaxDocumentBytes = 4 * 1024 * 1024;
 constexpr std::size_t kBlockLineLength = 72;
 constexpr std::string_view kForPublishers =
     "This token's signing key is ed25519: it is for sign_list --token-file; "
-    "xrpld loads only secp256k1 validator tokens";
+    "xrpld loads secp256k1 and dilithium validator tokens only";
+constexpr std::string_view kDilithiumConfig =
+    "This token's signing key is dilithium: xrpld loads it only with\n\n"
+    "[validator_key_type]\ndilithium\n\n"
+    "in xrpld.cfg; sign_list --token-file also takes it";
 
 using Args = std::vector<std::string>;
 
@@ -175,6 +179,7 @@ public:
             text.append(body, i, kBlockLineLength).push_back('\n');
 
         bool const forPublishers = tokenKeyType == KeyType::Ed25519;
+        bool const dilithium = tokenKeyType == KeyType::Dilithium;
         if (!file_)
         {
             if (forPublishers)
@@ -186,11 +191,15 @@ public:
                 out_ << "Update xrpld.cfg file with these values and restart xrpld:\n\n";
             }
             out_ << text << std::endl;
+            if (dilithium)
+                out_ << kDilithiumConfig << "\n";
             return;
         }
         write(text, "[" + section + "]");
         if (forPublishers)
             out_ << kForPublishers << "\n";
+        if (dilithium)
+            out_ << kDilithiumConfig << "\n";
     }
 
     // A base64 manifest alone: the file a list publisher names with --manifest-file.
@@ -342,7 +351,7 @@ emitAttestation(SigningKeys const& keys, Context const& ctx)
 int
 cmdCreateKeys(Args const&, Context const& ctx)
 {
-    SigningKeys const keys(KeyType::Ed25519);
+    SigningKeys const keys(ctx.options.keyType.value_or(KeyType::Ed25519));
     keys.writeToFile(ctx.options.keyFile, OwnerOnlyFile::Existing::Refuse);
     storedNotice(ctx.options.keyFile, ctx.out);
     return EXIT_SUCCESS;
@@ -733,6 +742,7 @@ enum class Option : unsigned {
     Append = 1U << 6,
     Validators = 1U << 7,
     ExpectedKey = 1U << 8,
+    KeyType = 1U << 9,
 };
 
 // The Command::options mask of the given options.
@@ -750,8 +760,13 @@ struct OptionFlag
     bool (*isSet)(ToolOptions const&);
 };
 
-constexpr std::array<OptionFlag, 9> kOptionFlags{
+constexpr std::array<OptionFlag, 10> kOptionFlags{
     {
+        {
+            .option = Option::KeyType,
+            .flag = "--key-type",
+            .isSet = [](ToolOptions const& o) { return o.keyType.has_value(); },
+        },
         {
             .option = Option::TokenKeyType,
             .flag = "--token-key-type",
@@ -819,7 +834,7 @@ constexpr std::array<Command, 18> kCommands{
             .minArgs = 0,
             .maxArgs = 0,
             .updatesKeyFile = false,
-            .options = optionMask(),
+            .options = optionMask(Option::KeyType),
             .run = cmdCreateKeys,
         },
         {
