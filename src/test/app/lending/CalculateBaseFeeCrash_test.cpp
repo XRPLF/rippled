@@ -41,7 +41,8 @@ namespace xrpl::test {
 // rendezvous().
 //
 // LoanPay is used only because it is the one transactor whose fee calculation
-// can throw (Number overflow on a huge Amount, with fixCleanup3_1_3 off).
+// can throw (Number overflow on a huge negative Amount, with fixCleanup3_4_0
+// off).
 class CalculateBaseFeeCrash_test : public LoanTestBase
 {
     struct LoanSetup
@@ -130,33 +131,6 @@ class CalculateBaseFeeCrash_test : public LoanTestBase
     }
 
     void
-    testThrowingFeeCalculationOnJobQueueThread()
-    {
-        testcase("calculateBaseFee throwing on a JobQueue thread does not crash");
-
-        using namespace jtx;
-        using namespace loan;
-
-        Env env(*this, all_ - fixCleanup3_1_3);
-        auto const loan = createLoan(env);
-        if (!loan)
-            return;
-
-        // Sign the transaction without submitting it.
-        auto const jt = env.jt(pay(loan->alice, loan->loanKeylet.key, loan->usd(Number(1, 70))));
-        auto const transaction = processRelayed(env, jt);
-
-        // Still alive. The transaction was rejected and nothing changed.
-        BEAST_EXPECT(!transaction->getApplying());
-        BEAST_EXPECT(transaction->getResult() == tefEXCEPTION);
-        auto const after = env.le(loan->loanKeylet);
-        if (BEAST_EXPECT(after))
-        {
-            BEAST_EXPECT(after->at(sfPaymentRemaining) == loan->paymentRemaining);
-        }
-    }
-
-    void
     testNegativeAmountFeeGuard(bool fixEnabled)
     {
         testcase(
@@ -241,7 +215,6 @@ public:
     void
     run() override
     {
-        testThrowingFeeCalculationOnJobQueueThread();
         testNegativeAmountFeeGuard(false);
         testNegativeAmountFeeGuard(true);
     }
