@@ -4472,7 +4472,7 @@ public:
 
             BEAST_EXPECT(
                 apply(*trustedKeys, publisher.manifest, blob, publisher.sign(blob)) ==
-                ListDisposition::Invalid);
+                ListDisposition::Kept);
             BEAST_EXPECT(!trustedKeys->listed(validator.masterPublic));
             BEAST_EXPECT(!manifests.getManifest(publisher.master.reference));
             updateTrusted(*trustedKeys, false);
@@ -4499,7 +4499,7 @@ public:
             auto const blob = makeList({validator}, 1, expiration);
             BEAST_EXPECT(
                 apply(*trustedKeys, publisher.manifest, blob, publisher.sign(blob)) ==
-                ListDisposition::Invalid);
+                ListDisposition::Kept);
 
             // More forged lists than a publisher's lists that are kept.
             for (std::size_t sequence = 2; sequence <= 7; ++sequence)
@@ -4527,10 +4527,10 @@ public:
             auto const nextSignature = publisher.sign(nextBlob);
             BEAST_EXPECT(
                 apply(*trustedKeys, publisher.manifest, currentBlob, publisher.sign(currentBlob)) ==
-                ListDisposition::Invalid);
+                ListDisposition::Kept);
             BEAST_EXPECT(
                 apply(*trustedKeys, publisher.manifest, nextBlob, nextSignature) ==
-                ListDisposition::Invalid);
+                ListDisposition::Kept);
 
             for (int i = 0; i < 5; ++i)
             {
@@ -4546,7 +4546,7 @@ public:
                         },
                     },
                     "uov-activation.test");
-                BEAST_EXPECT(replay.bestDisposition() == ListDisposition::Invalid);
+                BEAST_EXPECT(replay.bestDisposition() == ListDisposition::Kept);
             }
 
             updateTrusted(*trustedKeys, true);
@@ -4563,7 +4563,7 @@ public:
             auto const blob = makeList({newest}, 10, expiration);
             BEAST_EXPECT(
                 apply(*trustedKeys, publisher.manifest, blob, publisher.sign(blob)) ==
-                ListDisposition::Invalid);
+                ListDisposition::Kept);
 
             std::vector<Validator> older;
             for (std::size_t sequence = 1; sequence <= 5; ++sequence)
@@ -4572,7 +4572,7 @@ public:
                 auto const old = makeList({older.back()}, sequence, expiration);
                 BEAST_EXPECT(
                     apply(*trustedKeys, publisher.manifest, old, publisher.sign(old)) ==
-                    ListDisposition::Invalid);
+                    ListDisposition::Kept);
             }
 
             updateTrusted(*trustedKeys, true);

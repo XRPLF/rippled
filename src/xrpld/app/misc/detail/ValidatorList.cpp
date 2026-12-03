@@ -97,6 +97,8 @@ to_string(ListDisposition disposition)
             return "untrusted";
         case ListDisposition::Stale:
             return "stale";
+        case ListDisposition::Kept:
+            return "kept";
         case ListDisposition::Invalid:
             return "invalid";
     }
@@ -1328,7 +1330,7 @@ ValidatorList::keepUovList(Manifest const& m, KeptList kept, ValidatorList::Scop
 
     JLOG(j_.info()) << "Kept a list from uov publisher " << strHex(m.masterKey)
                     << " until QuantumUOV is enabled";
-    return PublisherListStats{ListDisposition::Invalid};
+    return PublisherListStats{ListDisposition::Kept};
 }
 
 void
