@@ -32,8 +32,8 @@ AMMEntry<ViewT>::holds(
 {
     auto const j = this->journal();
     auto const assets = [&] -> std::optional<std::pair<Asset, Asset>> {
-        auto const asset1 = this->sleRef()[sfAsset];
-        auto const asset2 = this->sleRef()[sfAsset2];
+        auto const asset1 = this->sleRef().at(sfAsset);
+        auto const asset2 = this->sleRef().at(sfAsset2);
         if (optAsset1 && optAsset2)
         {
             if (invalidAMMAssetPair(
@@ -41,8 +41,8 @@ AMMEntry<ViewT>::holds(
             {
                 // This error can only be hit if the AMM is corrupted
                 // LCOV_EXCL_START
-                JLOG(j.debug()) << "ammHolds: Invalid optAsset1 or optAsset2 " << *optAsset1 << " "
-                                << *optAsset2;
+                JLOG(j.debug()) << "AMMEntry::holds: Invalid optAsset1 or optAsset2 " << *optAsset1
+                                << " " << *optAsset2;
                 return std::nullopt;
                 // LCOV_EXCL_STOP
             }
@@ -61,7 +61,7 @@ AMMEntry<ViewT>::holds(
             }
             // Unreachable unless AMM corrupted.
             // LCOV_EXCL_START
-            JLOG(j.debug()) << "ammHolds: Invalid " << label << " " << checkIssue;
+            JLOG(j.debug()) << "AMMEntry::holds: Invalid " << label << " " << checkIssue;
             return std::nullopt;
             // LCOV_EXCL_STOP
         };
@@ -80,13 +80,13 @@ AMMEntry<ViewT>::holds(
         return std::unexpected(tecAMM_INVALID_TOKENS);
     auto const [amount1, amount2] = ammPoolHolds(
         this->readView(),
-        this->sleRef().getAccountID(sfAccount),
+        this->sleRef().at(sfAccount),
         assets->first,
         assets->second,
         freezeHandling,
         authHandling,
         j);
-    return std::make_tuple(amount1, amount2, this->sleRef()[sfLPTokenBalance]);
+    return std::make_tuple(amount1, amount2, this->sleRef().at(sfLPTokenBalance));
 }
 
 template <typename ViewT>

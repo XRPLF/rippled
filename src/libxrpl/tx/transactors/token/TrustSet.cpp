@@ -205,9 +205,9 @@ TrustSet::preclaim(PreclaimContext const& ctx)
             {
                 // pass
             }
-            else if (auto const ammSle = AMMEntryR(sleDst->getFieldH256(sfAMMID), ctx.view))
+            else if (AMMEntryR const ammSle(sleDst->at(sfAMMID), ctx.view); ammSle)
             {
-                auto const lpTokens = ammSle->getFieldAmount(sfLPTokenBalance);
+                auto const lpTokens = ammSle->at(sfLPTokenBalance);
                 if (lpTokens == beast::kZero)
                 {
                     return tecAMM_EMPTY;
