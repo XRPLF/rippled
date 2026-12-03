@@ -33,6 +33,7 @@ TYPED_SFIELD(sfUNLModifyDisabling,       UINT8,     17)
 TYPED_SFIELD(sfWithdrawalPolicy,         UINT8,     20)
 TYPED_SFIELD(sfContractResult,           UINT8,     21)
 TYPED_SFIELD(sfVaultKind,                UINT8,     22)
+TYPED_SFIELD(sfPublicKeyType,            UINT8,     23)
 
 // 16-bit integers (common)
 TYPED_SFIELD(sfLedgerEntryType,          UINT16,     1, SField::kSmdNever)
@@ -338,6 +339,10 @@ TYPED_SFIELD(sfBytecode,                    VL,     47)
 TYPED_SFIELD(sfRecoveryKey,                 VL,     48)
 TYPED_SFIELD(sfInitialIssuerEncryptionKey,  VL,     49)
 TYPED_SFIELD(sfIssuerMirrorEncryptionKey,   VL,     50)
+// 54: the codes 51 to 53 are those of the QuantumUOV fields (sfPQPublicKeyData,
+// sfPQPublicKey, sfPQKeySignature), which ledgers and clients already use.
+TYPED_SFIELD(sfManifestData,                VL,     54, SField::kSmdNever)
+TYPED_SFIELD(sfPublicKeyData,               VL,     95)
 
 // account (common)
 TYPED_SFIELD(sfAccount,                  ACCOUNT,    1)

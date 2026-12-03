@@ -758,7 +758,11 @@ transactionConstructImpl(
                     app.getHashRouter(), sttxNew->getTransactionID(), Validity::SigGoodOnly);
             }
             if (checkValidity(
-                    app.getHashRouter(), *sttxNew, rules, app.getNetworkIDService().getNetworkID())
+                    app.getHashRouter(),
+                    *sttxNew,
+                    rules,
+                    app.getNetworkIDService().getNetworkID(),
+                    app.getOpenLedger().current())
                     .first != Validity::Valid)
             {
                 ret.first = rpc::makeError(RpcInternal, "Invalid signature.");

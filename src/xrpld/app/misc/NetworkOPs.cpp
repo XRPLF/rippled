@@ -1523,8 +1523,11 @@ NetworkOPsImp::submitTransaction(std::shared_ptr<STTx const> const& iTrans)
 
     try
     {
-        auto const [validity, reason, refusal] =
-            checkIngressValidity(registry_.get(), *trans, ledgerMaster_.getValidatedRules());
+        auto const [validity, reason, refusal] = checkIngressValidity(
+            registry_.get(),
+            *trans,
+            ledgerMaster_.getValidatedRules(),
+            registry_.get().getOpenLedger().current());
 
         if (validity != Validity::Valid)
         {
@@ -1679,7 +1682,8 @@ NetworkOPsImp::preProcessTransaction(std::shared_ptr<Transaction>& transaction)
     // signature again and come to a different answer. SigBad is therefore
     // reachable, and the handler below is the correct response to it.
     auto const& viewRules = view->rules();
-    auto const [validity, reason, refusal] = checkIngressValidity(registry_.get(), sttx, viewRules);
+    auto const [validity, reason, refusal] =
+        checkIngressValidity(registry_.get(), sttx, viewRules, view);
 
     // Not concerned with local checks at this point.
     if (validity == Validity::SigBad)

@@ -657,5 +657,24 @@ LEDGER_ENTRY(ltMANIFEST, 0x004D, Manifest, manifest_entry, ({
     {sfPreviousTxnLgrSeq,   SoeRequired},
 }))
 
+/** featurePQSignatures: a post-quantum public key stored once in the ledger.
+
+    Content-addressed: keyed by the AccountID of the key (see
+    keylet::pqPublicKey and pq::calcAccountID). Like ltHOOK_DEFINITION it has
+    no owner and no owner directory; it is created by the first transaction
+    that signs with the key inline, paid for per byte, reference counted by
+    the AccountRoot / RegularKey / SignerEntry slots that name the key, and
+    deleted when the count reaches zero.
+
+    \sa keylet::pqPublicKey
+*/
+LEDGER_ENTRY(ltPUBLIC_KEY, 0x004B, PublicKey, pq_public_key, ({
+    {sfPublicKeyType,        SoeRequired},
+    {sfPublicKeyData,        SoeRequired},
+    {sfReferenceCount,       SoeRequired},
+    {sfPreviousTxnID,        SoeRequired},
+    {sfPreviousTxnLgrSeq,    SoeRequired},
+}))
+
 #undef EXPAND
 #undef LEDGER_ENTRY_DUPLICATE

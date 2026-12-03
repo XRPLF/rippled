@@ -4,11 +4,13 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
+#include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/tx/applySteps.h>
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <utility>
 
@@ -49,6 +51,17 @@ enum class Validity {
  * @param tx The transaction to check
  * @param rules The rules to check it under
  * @param networkID This server's network ID
+ * @param pqKeyLedger A ledger used to resolve post-quantum key
+ *     *references* (featurePQSignatures, SigningPubKey of the form
+ *     0xF1 | AccountID). Every ingress path (network, RPC submit, sign)
+ *     must pass its open ledger, so that unverifiable transactions are
+ *     not relayed. A reference whose key is missing from that ledger is
+ *     reported SigBad but is NOT cached as bad: the key may exist in the
+ *     ledger the transaction is eventually applied to. When no ledger is
+ *     given (the transactor engine's preflight), reference signatures are
+ *     deferred to preclaim, where Transactor::checkSign verifies them
+ *     against the view the transaction is applied to; inline keys are
+ *     verified here as usual.
  *
  * @return A `Validity` enum representing how valid the
  *     `STTx` is and, if not `Valid`, a reason string.
@@ -62,7 +75,12 @@ enum class Validity {
  * @see Validity
  */
 std::pair<Validity, std::string>
-checkValidity(HashRouter& router, STTx const& tx, Rules const& rules, std::uint32_t networkID);
+checkValidity(
+    HashRouter& router,
+    STTx const& tx,
+    Rules const& rules,
+    std::uint32_t networkID,
+    std::shared_ptr<ReadView const> const& pqKeyLedger = nullptr);
 
 /**
  * Sets the validity of a given transaction in the cache.

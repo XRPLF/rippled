@@ -17,12 +17,14 @@
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/TxFormats.h>
 #include <xrpl/server/Manifest.h>
+#include <xrpl/tx/PQKeyLedger.h>
 #include <xrpl/tx/applySteps.h>
 #include <xrpl/tx/transactors/system/SetManifest.h>
 
 #include <cstdint>
 #include <exception>
 #include <expected>
+#include <memory>
 #include <string>
 #include <utility>
 
@@ -87,7 +89,12 @@ checkManifestAuthority(STTx const& tx, std::uint32_t networkID)
 }  // namespace
 
 std::pair<Validity, std::string>
-checkValidity(HashRouter& router, STTx const& tx, Rules const& rules, std::uint32_t networkID)
+checkValidity(
+    HashRouter& router,
+    STTx const& tx,
+    Rules const& rules,
+    std::uint32_t networkID,
+    std::shared_ptr<ReadView const> const& pqKeyLedger)
 {
     auto const id = tx.getTransactionID();
     auto const flags = router.getFlags(id);
@@ -135,7 +142,27 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules, std::uint3
         return {Validity::SigBad, "Transaction has bad signature."};
     }
 
-    if (!any(flags & siggoodFlag))
+    // featurePQSignatures: a post-quantum key *reference* can only be
+    // verified against a ledger. With one, verify here (ingress); without
+    // one, leave it to preclaim (Transactor::checkSign), which verifies
+    // against the exact view the transaction is applied to. Either way the
+    // result is never cached: the referenced object can appear or vanish
+    // between ledgers.
+    bool const pqReference = rules.enabled(featurePQSignatures) && tx.usesPQKeyReference();
+
+    if (pqReference)
+    {
+        if (pqKeyLedger)
+        {
+            auto const sigVerify = tx.checkSign(
+                rules, pqkey::makeLookup(*pqKeyLedger), STTx::PQReferencePolicy::reject);
+            if (!sigVerify)
+                return {Validity::SigBad, sigVerify.error()};
+        }
+        // Deferred (or verified for this ledger only): fall through to the
+        // local checks without touching the signature flags.
+    }
+    else if (!any(flags & siggoodFlag))
     {
         // A SetManifest with empty SigningPubKey and TxnSignature claims the
         // manifest's own signatures as its authority, so the account

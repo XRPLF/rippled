@@ -10,7 +10,8 @@
 #include <xrpl/server/Manifest.h>
 #include <xrpl/tx/apply.h>
 
-#include <cstdint>
+#include <cstddef>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -247,6 +248,8 @@ struct IngressValidity
  * @param tx The transaction received
  * @param rules The rules for both checks, so they agree on whether
  *     OnChainManifests is enabled
+ * @param pqKeyLedger The ledger that checkValidity() reads PQPublicKey entries
+ *     from, or null
  *
  * @return the validity, the reason for a refusal, and its cause
  *
@@ -255,6 +258,10 @@ struct IngressValidity
  * May be called concurrently
  */
 [[nodiscard]] IngressValidity
-checkIngressValidity(ServiceRegistry& registry, STTx const& tx, Rules const& rules);
+checkIngressValidity(
+    ServiceRegistry& registry,
+    STTx const& tx,
+    Rules const& rules,
+    std::shared_ptr<ReadView const> const& pqKeyLedger = nullptr);
 
 }  // namespace xrpl

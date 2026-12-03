@@ -162,7 +162,10 @@ doSubmit(rpc::JsonContext& context)
                 context.app.getHashRouter(), stTx->getTransactionID(), Validity::SigGoodOnly);
         }
         auto const ingress = checkIngressValidity(
-            context.app, *stTx, context.ledgerMaster.getCurrentLedger()->rules());
+            context.app,
+            *stTx,
+            context.ledgerMaster.getCurrentLedger()->rules(),
+            context.app.getOpenLedger().current());
         if (ingress.validity != Validity::Valid)
         {
             jvResult[jss::error] = "invalidTransaction";

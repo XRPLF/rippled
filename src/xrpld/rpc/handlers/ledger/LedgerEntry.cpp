@@ -353,6 +353,22 @@ parseDID(
     return keylet::did(*account).key;
 }
 
+// featurePQSignatures: "pq_public_key": "<r-address of the key>"
+static std::expected<UInt256, json::Value>
+parsePublicKey(
+    json::Value const& params,
+    json::StaticString const fieldName,
+    [[maybe_unused]] unsigned const apiVersion)
+{
+    auto const account = ledger_entry_helpers::parse<AccountID>(params);
+    if (!account || account->isZero())
+    {
+        return ledger_entry_helpers::invalidFieldError("malformedAddress", fieldName, "AccountID");
+    }
+
+    return keylet::pqPublicKey(*account).key;
+}
+
 static std::expected<UInt256, json::Value>
 parseDirectoryNode(
     json::Value const& params,
