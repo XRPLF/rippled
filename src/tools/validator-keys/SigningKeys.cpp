@@ -10,15 +10,14 @@
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
-#include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/Serializer.h>
-#include <xrpl/protocol/Sign.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Manifest.h>
 
@@ -45,8 +44,59 @@ namespace xrpl {
 
 namespace {
 
-// Key files are small; anything larger is not one.
-constexpr std::size_t kMaxKeyFileBytes = 64 * 1024;
+// Key files are small; anything larger is not one. A uov master key's file holds its
+// 46,593 byte key form in hex, about 93 KB.
+constexpr std::size_t kMaxKeyFileBytes = 1024 * 1024;
+
+// A new secret of @p type. A uov seed is 32 random bytes; a seed would give only
+// 128 bits.
+SecretKey
+newSecretKey(KeyType type)
+{
+    if (type == KeyType::UOV)
+        return randomSecretKey();
+    return generateKeyPair(type, randomSeed()).second;
+}
+
+// The validator reference a PublicKey holds for a uov key form.
+PublicKey
+uovReference(Blob const& form)
+{
+    return PublicKey(makeSlice(pq::makeValidatorReference(makeSlice(form))));
+}
+
+// A secret as the key file stores it: a uov seed in hex, like its public key,
+// and every other secret in base58.
+std::string
+secretText(KeyType type, SecretKey const& secret)
+{
+    if (type == KeyType::UOV)
+        return strHex(secret);
+    return toBase58(TokenType::NodePrivate, secret);
+}
+
+std::optional<SecretKey>
+parseSecretText(KeyType type, std::string const& text)
+{
+    if (type != KeyType::UOV)
+        return parseBase58<SecretKey>(TokenType::NodePrivate, text);
+    auto const bytes = strUnHex(text);
+    if (!bytes || bytes->size() != pq::kSeedBytes)
+        return std::nullopt;
+    return SecretKey(makeSlice(*bytes));
+}
+
+// A key keyText wrote.
+std::optional<PublicKey>
+parseKeyText(std::string const& text)
+{
+    if (auto const key = parseBase58<PublicKey>(TokenType::NodePublic, text))
+        return key;
+    auto const bytes = strUnHex(text);
+    if (!bytes || !pq::isValidatorReference(makeSlice(*bytes)))
+        return std::nullopt;
+    return PublicKey(makeSlice(*bytes));
+}
 
 // The mode of each directory created for a key file: rwx for the owner only.
 constexpr int kOwnerOnlyDirectory = 0700;
@@ -59,8 +109,66 @@ char const* const kNoSecretError = "This key file cannot be used to sign.";
 char const* const kBadManifestError = "Manifest is not properly signed";
 char const* const kPendingError =
     "A token is pending: finish it with finish_token before starting another";
+// A server refuses a manifest whose uov master key signs for a secp256k1 or ed25519 key.
+char const* const kUovMasterError = "A uov master key signs only for a uov signing key";
 
 }  // namespace
+
+Blob
+uovKeyForm(SecretKey const& seed)
+{
+    auto form = pq::publicKeyFromSeed(pq::KeyType::UovIp, Slice(seed.data(), seed.size()));
+    if (!form)
+        throw std::runtime_error("A uov secret key is a 32 byte seed");
+    return std::move(*form);
+}
+
+PublicKey
+publicKeyOf(KeyType type, SecretKey const& secret)
+{
+    if (type == KeyType::UOV)
+        return uovReference(uovKeyForm(secret));
+    return derivePublicKey(type, secret);
+}
+
+Blob
+signAs(KeyType type, SecretKey const& secret, Slice const& data)
+{
+    if (type == KeyType::UOV)
+    {
+        auto sig = pq::sign(pq::KeyType::UovIp, Slice(secret.data(), secret.size()), data);
+        if (!sig)
+            throw std::runtime_error("A uov secret key is a 32 byte seed");
+        return std::move(*sig);
+    }
+    auto const sig = xrpl::sign(type, secret, data);
+    return Blob(sig.begin(), sig.end());
+}
+
+bool
+verifyBySigningKey(Manifest const& m, Slice const& data, Slice const& sig)
+{
+    if (!m.signingKey)
+        return false;
+    if (m.signingKeyForm)
+        return pq::verify(makeSlice(*m.signingKeyForm), data, sig);
+    return verify(*m.signingKey, data, sig);
+}
+
+std::string
+keyText(PublicKey const& key)
+{
+    if (publicKeyType(key) == KeyType::UOV)
+        return strHex(key);
+    return toBase58(TokenType::NodePublic, key);
+}
+
+SigningKeys::Keys::Keys(KeyType type, SecretKey const& secret)
+    : publicKey(publicKeyOf(type, secret)), secretKey(secret)
+{
+    if (type == KeyType::UOV)
+        keyForm = uovKeyForm(secret);
+}
 
 bool
 sameSecret(SecretKey const& a, SecretKey const& b)
@@ -78,11 +186,7 @@ tokenToBase64(ValidatorToken const& token)
     return base64Encode(to_string(jv));
 }
 
-SigningKeys::SigningKeys(KeyType const& keyType)
-    : keyType_(keyType)
-    , keys_(generateKeyPair(keyType_, randomSeed()))
-    , tokenSequence_(0)
-    , revoked_(false)
+SigningKeys::SigningKeys(KeyType const& keyType) : SigningKeys(keyType, newSecretKey(keyType), 0)
 {
 }
 
@@ -92,7 +196,7 @@ SigningKeys::SigningKeys(
     std::uint32_t tokenSequence,
     bool revoked)
     : keyType_(keyType)
-    , keys_({derivePublicKey(keyType_, secretKey), secretKey})
+    , keys_(keyType_, secretKey)
     , tokenSequence_(tokenSequence)
     , revoked_(revoked)
 {
@@ -188,8 +292,7 @@ SigningKeys::makeSigningKeys(std::filesystem::path const& keyFile)
             }
             return SigningKeys(*keyType, *pubKey, tokenSequence, revoked);
         }
-        auto const secret =
-            parseBase58<SecretKey>(TokenType::NodePrivate, jKeys["secret_key"].asString());
+        auto const secret = parseSecretText(*keyType, jKeys["secret_key"].asString());
         if (!secret)
             throw invalidField("secret_key");
         return SigningKeys(*keyType, *secret, tokenSequence, revoked);
@@ -220,9 +323,7 @@ SigningKeys::makeSigningKeys(std::filesystem::path const& keyFile)
             throw invalidField("previous_signing_keys");
         for (auto const& key : previous)
         {
-            auto const signingKey = key.isString()
-                ? parseBase58<PublicKey>(TokenType::NodePublic, key.asString())
-                : std::nullopt;
+            auto const signingKey = key.isString() ? parseKeyText(key.asString()) : std::nullopt;
             if (!signingKey)
                 throw invalidField("previous_signing_keys");
             keys.previousSigningKeys_.push_back(*signingKey);
@@ -251,12 +352,12 @@ SigningKeys::makeSigningKeys(std::filesystem::path const& keyFile)
                 throw invalidField("pending_key_type");
             if (!jKeys["pending_token_secret"].isString())
                 throw invalidField("pending_token_secret");
-            auto const secret = parseBase58<SecretKey>(
-                TokenType::NodePrivate, jKeys["pending_token_secret"].asString());
+            auto const secret =
+                parseSecretText(*pendingKeyType, jKeys["pending_token_secret"].asString());
             if (!secret)
                 throw invalidField("pending_token_secret");
             keys.pending_ = Pending{
-                .signingKey = derivePublicKey(*pendingKeyType, *secret),
+                .signingKey = publicKeyOf(*pendingKeyType, *secret),
                 .generated = GeneratedKey{.keyType = *pendingKeyType, .secretKey = *secret},
             };
         }
@@ -264,8 +365,7 @@ SigningKeys::makeSigningKeys(std::filesystem::path const& keyFile)
         {
             if (!jKeys["pending_signing_key"].isString())
                 throw invalidField("pending_signing_key");
-            auto const signingKey = parseBase58<PublicKey>(
-                TokenType::NodePublic, jKeys["pending_signing_key"].asString());
+            auto const signingKey = parseKeyText(jKeys["pending_signing_key"].asString());
             if (!signingKey)
                 throw invalidField("pending_signing_key");
             keys.pending_ = Pending{.signingKey = *signingKey, .generated = std::nullopt};
@@ -283,10 +383,19 @@ SigningKeys::writeToFile(std::filesystem::path const& keyFile, OwnerOnlyFile::Ex
 
     json::Value jv;
     jv["key_type"] = to_string(keyType_);
-    jv["public_key"] = toBase58(TokenType::NodePublic, keys_.publicKey);
+    if (keys_.keyForm)
+    {
+        // A uov key has no base58 form; a server names it by its reference.
+        jv["public_key"] = strHex(*keys_.keyForm);
+        jv["reference"] = strHex(keys_.publicKey);
+    }
+    else
+    {
+        jv["public_key"] = toBase58(TokenType::NodePublic, keys_.publicKey);
+    }
     if (keys_.secretKey)
     {
-        jv["secret_key"] = toBase58(TokenType::NodePrivate, *keys_.secretKey);
+        jv["secret_key"] = secretText(keyType_, *keys_.secretKey);
     }
     else
     {
@@ -302,7 +411,7 @@ SigningKeys::writeToFile(std::filesystem::path const& keyFile, OwnerOnlyFile::Ex
     {
         json::Value previous(json::ValueType::Array);
         for (auto const& key : previousSigningKeys_)
-            previous.append(toBase58(TokenType::NodePublic, key));
+            previous.append(keyText(key));
         jv["previous_signing_keys"] = previous;
     }
     if (pending_)
@@ -310,12 +419,21 @@ SigningKeys::writeToFile(std::filesystem::path const& keyFile, OwnerOnlyFile::Ex
         if (auto const& generated = pending_->generated)
         {
             jv["pending_key_type"] = to_string(generated->keyType);
-            jv["pending_token_secret"] = toBase58(TokenType::NodePrivate, generated->secretKey);
+            jv["pending_token_secret"] = secretText(generated->keyType, generated->secretKey);
         }
         else
         {
-            jv["pending_signing_key"] = toBase58(TokenType::NodePublic, pending_->signingKey);
+            jv["pending_signing_key"] = keyText(pending_->signingKey);
         }
+    }
+
+    auto const text = jv.toStyledString();
+    if (text.size() > kMaxKeyFileBytes)
+    {
+        throw std::runtime_error(
+            "Key file '" + keyFile.string() + "' would be larger than " +
+            std::to_string(kMaxKeyFileBytes) +
+            " bytes, which this tool cannot read back: revoke these keys and create new ones.");
     }
 
     if (auto const parent = keyFile.parent_path(); !parent.empty())
@@ -335,20 +453,29 @@ SigningKeys::writeToFile(std::filesystem::path const& keyFile, OwnerOnlyFile::Ex
     }
 
     OwnerOnlyFile file(keyFile, "key file", existing);
-    file.write(jv.toStyledString());
+    file.write(text);
     file.commit();
 }
 
 STObject
-SigningKeys::partialManifest(std::uint32_t sequence, PublicKey const& signingKey) const
+SigningKeys::partialManifest(std::uint32_t sequence, Pending const& pending) const
 {
-    return makeManifestFields(keys_.publicKey, signingKey, sequence, domain_);
+    auto st = makeManifestFields(keys_.publicKey, pending.signingKey, sequence, domain_);
+    // A manifest carries a uov key's key form, not the reference a PublicKey holds.
+    if (keys_.keyForm)
+        st[sfPublicKey] = makeSlice(*keys_.keyForm);
+    if (pending.generated && pending.generated->keyType == KeyType::UOV)
+        st[sfSigningPubKey] = makeSlice(uovKeyForm(pending.generated->secretKey));
+    return st;
 }
 
 STObject
 SigningKeys::partialRevocation() const
 {
-    return makeRevocationFields(keys_.publicKey);
+    auto st = makeRevocationFields(keys_.publicKey);
+    if (keys_.keyForm)
+        st[sfPublicKey] = makeSlice(*keys_.keyForm);
+    return st;
 }
 
 void
@@ -389,6 +516,9 @@ SigningKeys::startToken(KeyType const& keyType, std::optional<PublicKey> const& 
 {
     if (externalSigningKey && *externalSigningKey == keys_.publicKey)
         throw std::runtime_error("The signing key must differ from the master key");
+    // A manifest carries a uov signing key's key form, which its reference does not give.
+    if (externalSigningKey && publicKeyType(*externalSigningKey) == KeyType::UOV)
+        throw std::runtime_error("An external signing key cannot be uov");
     // ManifestCache::applyManifest looks the signing key up before it erases
     // the previous manifest's entry, so a reused one is BadEphemeralKey.
     if (auto const stored = storedManifest();
@@ -426,10 +556,10 @@ SigningKeys::startToken(KeyType const& keyType, std::optional<PublicKey> const& 
             startPending(Pending{.signingKey = *externalSigningKey, .generated = std::nullopt}));
     }
 
-    auto const secret = generateSecretKey(keyType, randomSeed());
+    auto const secret = newSecretKey(keyType);
     return strHex(startPending(
         Pending{
-            .signingKey = derivePublicKey(keyType, secret),
+            .signingKey = publicKeyOf(keyType, secret),
             .generated = GeneratedKey{.keyType = keyType, .secretKey = secret},
         }));
 }
@@ -441,6 +571,8 @@ SigningKeys::startPending(Pending const& pending)
         throw std::runtime_error(kRevokedError);
     if (tokenSequence_ >= std::numeric_limits<std::uint32_t>::max() - 1)
         throw std::runtime_error(kExhaustedError);
+    if (keyType_ == KeyType::UOV && publicKeyType(pending.signingKey) != KeyType::UOV)
+        throw std::runtime_error(kUovMasterError);
     // A server keeps the highest sequence it has seen, so a token below the
     // stored manifest would be stale.
     if (auto const stored = storedManifest(); stored && stored->sequence > tokenSequence_)
@@ -452,7 +584,7 @@ SigningKeys::startPending(Pending const& pending)
     }
 
     pending_ = pending;
-    return manifestSigningData(partialManifest(tokenSequence_ + 1, pending.signingKey));
+    return manifestSigningData(partialManifest(tokenSequence_ + 1, pending));
 }
 
 SigningKeys::Finished
@@ -476,7 +608,7 @@ SigningKeys::finishPending(
     Blob const& masterSig,
     std::optional<Blob> const& signingSig)
 {
-    STObject st = partialManifest(tokenSequence_ + 1, pending.signingKey);
+    STObject st = partialManifest(tokenSequence_ + 1, pending);
     if (auto const& generated = pending.generated)
     {
         if (signingSig)
@@ -484,7 +616,8 @@ SigningKeys::finishPending(
             throw std::runtime_error(
                 "The pending token's signing key is in this key file; pass one signature");
         }
-        xrpl::sign(st, HashPrefix::Manifest, generated->keyType, generated->secretKey);
+        st[sfSignature] = makeSlice(
+            signAs(generated->keyType, generated->secretKey, makeSlice(manifestSigningData(st))));
     }
     else
     {
@@ -517,9 +650,9 @@ SigningKeys::createToken(KeyType const& keyType)
     if (pending_)
         throw std::runtime_error(kPendingError);
 
-    auto const secret = generateSecretKey(keyType, randomSeed());
+    auto const secret = newSecretKey(keyType);
     Pending const pending{
-        .signingKey = derivePublicKey(keyType, secret),
+        .signingKey = publicKeyOf(keyType, secret),
         .generated = GeneratedKey{.keyType = keyType, .secretKey = secret},
     };
     auto const data = startPending(pending);
@@ -575,8 +708,7 @@ SigningKeys::masterSign(Slice const& data) const
     if (!keys_.secretKey)
         throw std::runtime_error(kNoSecretError);
 
-    auto const sig = xrpl::sign(keys_.publicKey, *keys_.secretKey, data);
-    return Blob(sig.begin(), sig.end());
+    return signAs(keyType_, *keys_.secretKey, data);
 }
 
 std::string
@@ -600,8 +732,7 @@ SigningKeys::signHex(std::string data) const
 std::string
 SigningKeys::attestationData() const
 {
-    return "[domain-attestation-blob:" + domain_ + ":" +
-        toBase58(TokenType::NodePublic, keys_.publicKey) + "]";
+    return "[domain-attestation-blob:" + domain_ + ":" + keyText(keys_.publicKey) + "]";
 }
 
 void

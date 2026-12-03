@@ -1,16 +1,20 @@
 #include <tools/validator-keys/Commands.h>
 
+#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/FileUtilities.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/strHex.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
+#include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Manifest.h>
@@ -62,7 +66,7 @@ constexpr std::string_view kExhausted =
     "Revoke validator keys if previous token has been compromised.";
 constexpr std::string_view kForPublishers =
     "This token's signing key is ed25519: it is for sign_list --token-file; "
-    "xrpld loads only secp256k1 validator tokens";
+    "xrpld loads secp256k1 and uov validator tokens only";
 constexpr std::string_view kUpdateConfig = "Update xrpld.cfg";
 constexpr std::string_view kAlsoUpdateConfig = "You also need to update the xrpld.cfg file";
 
@@ -234,6 +238,418 @@ TEST_F(CommandsTest, create_keys)
     EXPECT_EQ(
         commandError("create_keys", {}, options_),
         "Refusing to overwrite existing key file: " + options_.keyFile.string());
+}
+
+TEST_F(CommandsTest, create_keys_key_type)
+{
+    for (auto const type : {KeyType::Ed25519, KeyType::Secp256k1, KeyType::UOV})
+    {
+        ToolOptions opts = optionsFor(file(std::string("keys-") + to_string(type) + ".json"));
+        opts.keyType = type;
+        EXPECT_EQ(run("create_keys", {}, opts).rc, EXIT_SUCCESS);
+        json::Value written;
+        ASSERT_TRUE(json::Reader().parse(readFile(opts.keyFile), written));
+        EXPECT_EQ(written["key_type"].asString(), to_string(type));
+        auto const loaded = keys(opts);
+        EXPECT_TRUE(loaded.hasSecret());
+        EXPECT_EQ(publicKeyType(loaded.publicKey()), type);
+    }
+
+    // Unset is ed25519, as before --key-type
+    EXPECT_EQ(run("create_keys", {}, options_).rc, EXIT_SUCCESS);
+    EXPECT_EQ(publicKeyType(keys(options_).publicKey()), KeyType::Ed25519);
+
+    // --key-type is read only by create_keys
+    ToolOptions withType = options_;
+    withType.keyType = KeyType::UOV;
+    EXPECT_EQ(
+        commandError("create_token", {}, withType),
+        "Syntax error: --key-type does not apply to create_token");
+}
+
+namespace {
+
+// The 33 byte validator reference of a uov key form, computed here rather than
+// with the library's makeValidatorReference: 0xF2 and SHA-512-half of the form.
+std::string
+uovReferenceHex(Blob const& form)
+{
+    return "F2" + strHex(sha512Half(makeSlice(form)));
+}
+
+}  // namespace
+
+TEST_F(CommandsTest, uov_master_keys)
+{
+    options_.keyType = KeyType::UOV;
+    auto const created = run("create_keys", {}, options_);
+    ASSERT_EQ(created.rc, EXIT_SUCCESS);
+    options_.keyType.reset();
+    // A uov master key is for a validator or a publisher, so create_keys warns of nothing
+    EXPECT_EQ(created.err, "");
+
+    // The key file holds the key form, its reference and the 32 byte seed, all in hex
+    json::Value written;
+    ASSERT_TRUE(json::Reader().parse(readFile(options_.keyFile), written));
+    EXPECT_EQ(written["key_type"].asString(), "uov");
+    auto const seed = required(strUnHex(written["secret_key"].asString()));
+    ASSERT_EQ(seed.size(), pq::kSeedBytes);
+    auto const form = required(pq::publicKeyFromSeed(pq::KeyType::UovIp, makeSlice(seed)));
+    EXPECT_EQ(form.size(), 46593u);
+    EXPECT_EQ(written["public_key"].asString(), strHex(form));
+    auto const reference = uovReferenceHex(form);
+    EXPECT_EQ(written["reference"].asString(), reference);
+
+    // The reference is printed for [validators] and [validator_list_keys], and is the loaded
+    // master key
+    EXPECT_NE(created.out.find("[validators]"), std::string::npos) << created.out;
+    EXPECT_NE(created.out.find("[validator_list_keys]"), std::string::npos) << created.out;
+    EXPECT_NE(created.out.find(reference), std::string::npos) << created.out;
+    auto const loaded = keys(options_);
+    EXPECT_TRUE(loaded.hasSecret());
+    EXPECT_EQ(strHex(loaded.publicKey()), reference);
+    EXPECT_EQ(publicKeyType(loaded.publicKey()), KeyType::UOV);
+    EXPECT_EQ(
+        commandError("create_external", {reference}, optionsFor(file("external.json"))),
+        "An external master key cannot be uov");
+
+    // A token's manifest carries both key forms and verifies with them
+    ToolOptions toFile = options_;
+    toFile.outFile = file("token.txt");
+    auto const tokenRun = run("create_token", {}, toFile);
+    ASSERT_EQ(tokenRun.rc, EXIT_SUCCESS);
+    EXPECT_EQ(tokenRun.err, "");
+    auto const token = loadTokenFile(*toFile.outFile);
+    auto const m = required(deserializeManifest(base64Decode(token.manifest)));
+    EXPECT_TRUE(m.verify());
+    ASSERT_TRUE(m.masterKeyForm);
+    EXPECT_EQ(*m.masterKeyForm, form);
+    EXPECT_EQ(m.masterKey, loaded.publicKey());
+    ASSERT_TRUE(m.signingKeyForm);
+    EXPECT_EQ(*m.signingKeyForm, uovKeyForm(token.validationSecret));
+
+    // The key file reads back the same after the token
+    EXPECT_EQ(keys(options_).publicKey(), loaded.publicKey());
+    EXPECT_EQ(keys(options_).sequence(), 1u);
+
+    // A revocation by the uov master verifies
+    EXPECT_EQ(run("revoke_keys", {}, options_).rc, EXIT_SUCCESS);
+    auto const revoked = keys(options_);
+    EXPECT_TRUE(revoked.revoked());
+    auto const revocation = required(deserializeManifest(revoked.manifest()));
+    EXPECT_TRUE(revocation.revoked() && revocation.verify());
+}
+
+TEST_F(CommandsTest, uov_master_signs_only_uov_tokens)
+{
+    options_.keyType = KeyType::UOV;
+    ASSERT_EQ(run("create_keys", {}, options_).rc, EXIT_SUCCESS);
+    options_.keyType.reset();
+
+    // A server refuses a uov master over a secp256k1 or ed25519 signing key
+    constexpr std::string_view kRefused = "A uov master key signs only for a uov signing key";
+    for (auto const type : {KeyType::Secp256k1, KeyType::Ed25519})
+    {
+        ToolOptions classical = options_;
+        classical.tokenKeyType = type;
+        EXPECT_EQ(commandError("create_token", {}, classical), kRefused) << to_string(type);
+        EXPECT_EQ(commandError("start_token", {}, classical), kRefused) << to_string(type);
+        EXPECT_EQ(commandError("set_domain", {"validator.example.com"}, classical), kRefused)
+            << to_string(type);
+    }
+    ToolOptions external = options_;
+    external.signingKey = randomKeyPair(KeyType::Secp256k1).first;
+    EXPECT_EQ(commandError("start_token", {}, external), kRefused);
+    // No refused command used a token sequence
+    EXPECT_EQ(keys(options_).sequence(), 0u);
+
+    // Unset is uov: create_token, start_token and set_domain
+    auto const created = run("create_token", {}, options_);
+    ASSERT_EQ(created.rc, EXIT_SUCCESS);
+    auto const token = required(loadValidatorToken({blockBody(created.out, "validator_token")}));
+    EXPECT_EQ(token.validationSecret.size(), pq::kSeedBytes);
+    EXPECT_NE(created.out.find("[validator_ephemeral_key_type]\nuov"), std::string::npos)
+        << created.out;
+
+    auto const domain = run("set_domain", {"validator.example.com"}, options_);
+    ASSERT_EQ(domain.rc, EXIT_SUCCESS);
+    auto const after = required(loadValidatorToken({blockBody(domain.out, "validator_token")}));
+    auto const afterManifest = required(deserializeManifest(base64Decode(after.manifest)));
+    EXPECT_EQ(publicKeyType(required(afterManifest.signingKey)), KeyType::UOV);
+
+    auto const started = run("start_token", {}, options_);
+    ASSERT_EQ(started.rc, EXIT_SUCCESS);
+    auto const bytes = started.out.substr(0, started.out.find('\n'));
+    auto const finished = run("finish_token", {keys(options_).signHex(bytes)}, options_);
+    ASSERT_EQ(finished.rc, EXIT_SUCCESS) << finished.out;
+    auto const last = required(loadValidatorToken({blockBody(finished.out, "validator_token")}));
+    EXPECT_EQ(last.validationSecret.size(), pq::kSeedBytes);
+}
+
+TEST_F(CommandsTest, uov_token)
+{
+    // The transition step: a secp256k1 or ed25519 master over a uov signing key
+    for (auto const masterType : {KeyType::Secp256k1, KeyType::Ed25519})
+    {
+        SCOPED_TRACE(to_string(masterType));
+        ToolOptions master = optionsFor(file(std::string("master-") + to_string(masterType)));
+        master.keyType = masterType;
+        ASSERT_EQ(run("create_keys", {}, master).rc, EXIT_SUCCESS);
+        master.keyType.reset();
+
+        ToolOptions toFile = master;
+        toFile.tokenKeyType = KeyType::UOV;
+        toFile.outFile = file(std::string("token-") + to_string(masterType));
+        ASSERT_EQ(run("create_token", {}, toFile).rc, EXIT_SUCCESS);
+        auto const token = loadTokenFile(*toFile.outFile);
+        // The token holds the 32 byte seed; the manifest holds the key form
+        EXPECT_EQ(token.validationSecret.size(), pq::kSeedBytes);
+        auto const m = required(deserializeManifest(base64Decode(token.manifest)));
+        EXPECT_TRUE(m.verify());
+        EXPECT_EQ(m.masterKey, keys(master).publicKey());
+        EXPECT_EQ(publicKeyType(m.masterKey), masterType);
+        EXPECT_FALSE(m.masterKeyForm);
+        auto const form = uovKeyForm(token.validationSecret);
+        ASSERT_TRUE(m.signingKeyForm);
+        EXPECT_EQ(*m.signingKeyForm, form);
+        EXPECT_EQ(strHex(required(m.signingKey)), uovReferenceHex(form));
+        EXPECT_EQ(publicKeyType(required(m.signingKey)), KeyType::UOV);
+
+        // Printed, the token says what xrpld needs to load it, under which masters, and the
+        // one amendment that must be enabled
+        ToolOptions printed = master;
+        printed.tokenKeyType = KeyType::UOV;
+        auto const out = run("create_token", {}, printed).out;
+        EXPECT_NE(out.find("[validator_ephemeral_key_type]\nuov"), std::string::npos) << out;
+        EXPECT_NE(out.find("under a secp256k1, ed25519 or uov master key"), std::string::npos)
+            << out;
+        EXPECT_NE(out.find("the QuantumUOV amendment is enabled"), std::string::npos) << out;
+        EXPECT_EQ(out.find("Quantum amendment"), std::string::npos) << out;
+        EXPECT_EQ(out.find("Quantum and"), std::string::npos) << out;
+
+        // The rotated-out uov signing key is stored as its reference, and a key
+        // file holding one reads back
+        json::Value written;
+        ASSERT_TRUE(json::Reader().parse(readFile(master.keyFile), written));
+        EXPECT_EQ(written["previous_signing_keys"][0u].asString(), uovReferenceHex(form));
+
+        // set_domain with no --token-key-type keeps the uov signing key
+        auto const domain = run("set_domain", {"validator.example.com"}, master);
+        EXPECT_EQ(domain.rc, EXIT_SUCCESS);
+        auto const after = required(loadValidatorToken({blockBody(domain.out, "validator_token")}));
+        EXPECT_EQ(after.validationSecret.size(), pq::kSeedBytes);
+        auto const afterManifest = required(deserializeManifest(base64Decode(after.manifest)));
+        EXPECT_EQ(afterManifest.domain, "validator.example.com");
+        EXPECT_EQ(publicKeyType(required(afterManifest.signingKey)), KeyType::UOV);
+
+        // A pending uov token survives the key file
+        ToolOptions pending = master;
+        pending.tokenKeyType = KeyType::UOV;
+        auto const started = run("start_token", {}, pending);
+        ASSERT_EQ(started.rc, EXIT_SUCCESS);
+        auto const bytes = started.out.substr(0, started.out.find('\n'));
+        auto const finished = run("finish_token", {keys(master).signHex(bytes)}, master);
+        EXPECT_EQ(finished.rc, EXIT_SUCCESS) << finished.out;
+        auto const last =
+            required(loadValidatorToken({blockBody(finished.out, "validator_token")}));
+        EXPECT_EQ(last.validationSecret.size(), pq::kSeedBytes);
+
+        // An external signing key cannot be uov: a manifest needs its key form
+        ToolOptions external = master;
+        external.signingKey = required(m.signingKey);
+        EXPECT_EQ(
+            commandError("start_token", {}, external), "An external signing key cannot be uov");
+    }
+}
+
+TEST_F(CommandsTest, uov_list_signing)
+{
+    // A publisher whose master and signing keys are both uov
+    ToolOptions publisher = optionsFor(file("publisher.json"));
+    publisher.keyType = KeyType::UOV;
+    ASSERT_EQ(run("create_keys", {}, publisher).rc, EXIT_SUCCESS);
+    publisher.keyType.reset();
+    ToolOptions tokenOut = publisher;
+    tokenOut.tokenKeyType = KeyType::UOV;
+    tokenOut.outFile = file("publisher-token.txt");
+    ASSERT_EQ(run("create_token", {}, tokenOut).rc, EXIT_SUCCESS);
+    auto const master = keys(publisher).publicKey();
+    json::Value keyFile;
+    ASSERT_TRUE(json::Reader().parse(readFile(publisher.keyFile), keyFile));
+    EXPECT_EQ(strHex(master), keyFile["reference"].asString());
+
+    auto const validators = makeValidators(2);
+    auto const now = netClockNow();
+    auto const unsignedList = file("unsigned.json");
+    auto const unsignedList2 = file("unsigned2.json");
+    writeFile(unsignedList, unsignedListText(validators, 2026091301, now + 3600));
+    writeFile(unsignedList2, unsignedListText(validators, 2026091302, now + 3600));
+
+    // sign_list, then verify_list with every check on
+    ToolOptions signer = publisher;
+    signer.tokenFile = tokenOut.outFile;
+    signer.outFile = file("vl.json");
+    ASSERT_EQ(run("sign_list", {unsignedList.string()}, signer).rc, EXIT_SUCCESS);
+    auto const doc = readFile(*signer.outFile);
+    json::Value jv;
+    ASSERT_TRUE(json::Reader().parse(doc, jv));
+    // The document names the publisher by its reference, as [validator_list_keys] does
+    EXPECT_EQ(jv[jss::public_key].asString(), keyFile["reference"].asString());
+
+    ToolOptions verifier = optionsFor(publisher.keyFile);
+    verifier.validatorsFile = unsignedList;
+    verifier.expectedKey = master;
+    auto const verified = run("verify_list", {signer.outFile->string()}, verifier);
+    EXPECT_EQ(verified.rc, EXIT_SUCCESS) << verified.out;
+    json::Value report;
+    ASSERT_TRUE(json::Reader().parse(verified.out, report));
+    EXPECT_EQ(report[jss::public_key].asString(), keyFile["reference"].asString());
+    EXPECT_EQ(publicKeyType(required(parseHexKey(report["signing_key"].asString()))), KeyType::UOV);
+
+    // A changed signature fails verify_list
+    {
+        auto tampered = jv;
+        auto sig = tampered[jss::signature].asString();
+        sig[0] = sig[0] == '0' ? '1' : '0';
+        tampered[jss::signature] = sig;
+        auto const bad = file("vl-bad.json");
+        writeFile(bad, tampered.toStyledString());
+        EXPECT_EQ(run("verify_list", {bad.string()}, verifier).rc, EXIT_FAILURE);
+    }
+
+    // Version 2, the next list appended in place
+    ToolOptions v2 = signer;
+    v2.listVersion = 2;
+    v2.outFile = file("vl2.json");
+    ASSERT_EQ(run("sign_list", {unsignedList.string()}, v2).rc, EXIT_SUCCESS);
+    v2.appendFile = v2.outFile;
+    ASSERT_EQ(run("sign_list", {unsignedList2.string()}, v2).rc, EXIT_SUCCESS);
+    {
+        auto const r = run("verify_list", {v2.outFile->string()}, optionsFor(publisher.keyFile));
+        EXPECT_EQ(r.rc, EXIT_SUCCESS) << r.out;
+    }
+
+    // start_sign_list and finish_sign_list with the uov signing key held elsewhere
+    auto const token = loadTokenFile(*tokenOut.outFile);
+    ToolOptions hardware = publisher;
+    hardware.manifestFile = file("manifest.txt");
+    writeFile(*hardware.manifestFile, token.manifest + "\n");
+    auto const toSign = run("start_sign_list", {unsignedList.string()}, hardware);
+    ASSERT_EQ(toSign.rc, EXIT_SUCCESS);
+    auto const listBytes = required(strUnHex(toSign.out.substr(0, toSign.out.find('\n'))));
+    hardware.outFile = file("vl-hardware.json");
+    EXPECT_EQ(
+        commandError(
+            "finish_sign_list",
+            {strHex(signAs(KeyType::Ed25519, randomSecretKey(), makeSlice(listBytes))),
+             unsignedList.string()},
+            hardware),
+        "The signature does not verify under the manifest's signing key");
+    auto const sig = signAs(KeyType::UOV, token.validationSecret, makeSlice(listBytes));
+    ASSERT_EQ(
+        run("finish_sign_list", {strHex(sig), unsignedList.string()}, hardware).rc, EXIT_SUCCESS);
+    {
+        auto const r = run("verify_list", {hardware.outFile->string()}, verifier);
+        EXPECT_EQ(r.rc, EXIT_SUCCESS) << r.out;
+    }
+}
+
+TEST_F(CommandsTest, list_names_a_uov_validator_by_its_reference)
+{
+    ToolOptions const publisher = optionsFor(file("publisher.json"));
+    ASSERT_EQ(run("create_keys", {}, publisher).rc, EXIT_SUCCESS);
+    ToolOptions tokenOut = publisher;
+    tokenOut.tokenKeyType = KeyType::Ed25519;
+    tokenOut.outFile = file("publisher-token.txt");
+    ASSERT_EQ(run("create_token", {}, tokenOut).rc, EXIT_SUCCESS);
+
+    // A validator with a uov master key, named by its 0xF2 reference with no manifest
+    ToolOptions validator = optionsFor(file("validator.json"));
+    validator.keyType = KeyType::UOV;
+    ASSERT_EQ(run("create_keys", {}, validator).rc, EXIT_SUCCESS);
+    validator.keyType.reset();
+    ToolOptions validatorToken = validator;
+    validatorToken.outFile = file("validator-token.txt");
+    ASSERT_EQ(run("create_token", {}, validatorToken).rc, EXIT_SUCCESS);
+    auto const reference = strHex(keys(validator).publicKey());
+    ASSERT_EQ(reference.size(), 66u);
+
+    auto const now = netClockNow();
+    auto const listOf = [&](std::string const& entry) {
+        return R"({"sequence": 1, "expiration": )" + std::to_string(now + 3600) +
+            R"(, "validators": [)" + entry + "]}";
+    };
+    auto const byReference = file("by-reference.json");
+    writeFile(byReference, listOf(R"({"validation_public_key": ")" + reference + R"("})"));
+
+    ToolOptions signer = publisher;
+    signer.tokenFile = tokenOut.outFile;
+    signer.outFile = file("vl.json");
+    auto const signedRun = run("sign_list", {byReference.string()}, signer);
+    ASSERT_EQ(signedRun.rc, EXIT_SUCCESS) << signedRun.out;
+    ToolOptions verifier = optionsFor(publisher.keyFile);
+    verifier.validatorsFile = byReference;
+    auto const verified = run("verify_list", {signer.outFile->string()}, verifier);
+    EXPECT_EQ(verified.rc, EXIT_SUCCESS) << verified.out;
+
+    // With its manifest, whose two uov keys are above a listed manifest's bound, the
+    // list is refused, as a server refuses it
+    auto const withManifest = file("with-manifest.json");
+    writeFile(
+        withManifest,
+        listOf(
+            R"({"validation_public_key": ")" + reference + R"(", "manifest": ")" +
+            loadTokenFile(*validatorToken.outFile).manifest + R"("})"));
+    EXPECT_EQ(
+        commandError("sign_list", {withManifest.string()}, signer),
+        "\"manifest\" does not verify for " + reference);
+
+    // A 21 byte uov account reference is not a validator's master key
+    auto const accountReference = "F1" + std::string(40, '0');
+    ASSERT_TRUE(publicKeyType(makeSlice(required(strUnHex(accountReference)))));
+    auto const byAccount = file("by-account.json");
+    writeFile(byAccount, listOf(R"({"validation_public_key": ")" + accountReference + R"("})"));
+    EXPECT_EQ(
+        commandError("sign_list", {byAccount.string()}, signer),
+        "\"validation_public_key\" is not a hex public key: " + accountReference);
+}
+
+TEST_F(CommandsTest, listed_validator_manifest_bound)
+{
+    ToolOptions const publisher = optionsFor(file("publisher.json"));
+    ASSERT_EQ(run("create_keys", {}, publisher).rc, EXIT_SUCCESS);
+    ToolOptions tokenOut = publisher;
+    tokenOut.tokenKeyType = KeyType::Ed25519;
+    tokenOut.outFile = file("publisher-token.txt");
+    ASSERT_EQ(run("create_token", {}, tokenOut).rc, EXIT_SUCCESS);
+    ToolOptions signer = publisher;
+    signer.tokenFile = tokenOut.outFile;
+    signer.outFile = file("vl.json");
+
+    // An ed25519 master over a uov signing key: the manifest verifies, but is above the
+    // kMaxListedValidatorManifestBytes a server reads in a list
+    ToolOptions listed = optionsFor(file("listed.json"));
+    ASSERT_EQ(run("create_keys", {}, listed).rc, EXIT_SUCCESS);
+    listed.tokenKeyType = KeyType::UOV;
+    listed.outFile = file("listed-token.txt");
+    ASSERT_EQ(run("create_token", {}, listed).rc, EXIT_SUCCESS);
+    auto const listedToken = loadTokenFile(*listed.outFile);
+    auto const bytes = base64Decode(listedToken.manifest);
+    ASSERT_GT(bytes.size(), kMaxListedValidatorManifestBytes);
+    EXPECT_TRUE(required(deserializeManifest(bytes)).verify());
+    EXPECT_FALSE(deserializeManifest(
+        bytes, beast::Journal(beast::Journal::getNullSink()), kMaxListedValidatorManifestBytes));
+
+    auto const master = strHex(keys(listed).publicKey());
+    auto const withUovManifest = file("uov-manifest.json");
+    writeFile(
+        withUovManifest,
+        R"({"sequence": 1, "expiration": )" + std::to_string(netClockNow() + 3600) +
+            R"(, "validators": [{"validation_public_key": ")" + master + R"(", "manifest": ")" +
+            listedToken.manifest + R"("}]})");
+    EXPECT_EQ(
+        commandError("sign_list", {withUovManifest.string()}, signer),
+        "\"manifest\" does not verify for " + master);
 }
 
 TEST_F(CommandsTest, create_external)
