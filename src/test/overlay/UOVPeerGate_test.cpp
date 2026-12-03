@@ -430,44 +430,90 @@ class UOVPeerGate_test : public beast::unit_test::Suite
     testSocketBuffers()
     {
         testcase("Peer raises its socket buffers");
+        using boost::asio::socket_base;
         jtx::Env env{*this};
         auto& overlay = dynamic_cast<OverlayImpl&>(env.app().getOverlay());
+        constexpr int kMiB = 1024 * 1024;
 
-        CapturePeer::SocketType socket(env.app().getIOContext());
-        socket.open(boost::asio::ip::tcp::v4());
-        boost::asio::socket_base::receive_buffer_size receiveBefore;
-        boost::asio::socket_base::send_buffer_size sendBefore;
-        socket.get_option(receiveBefore);
-        socket.get_option(sendBefore);
+        // What the system gives a socket that asks for 1 MiB: at least 1 MiB, unless the
+        // system caps it, as Linux does at net.core.rmem_max and net.core.wmem_max.
+        CapturePeer::SocketType control(env.app().getIOContext());
+        control.open(boost::asio::ip::tcp::v4());
+        control.set_option(socket_base::receive_buffer_size(kMiB));
+        control.set_option(socket_base::send_buffer_size(kMiB));
+        socket_base::receive_buffer_size receiveGranted;
+        socket_base::send_buffer_size sendGranted;
+        control.get_option(receiveGranted);
+        control.get_option(sendGranted);
 
-        auto stream = std::make_unique<CapturePeer::StreamType>(
-            std::move(socket), detail::capturePeerSslContext());
-        auto const& opened = stream->next_layer().socket();
-        beast::ip::Endpoint const local(
-            boost::asio::ip::make_address("172.1.1.1"), detail::kCapturePeerPort);
-        auto const remote = detail::nextCapturePeerRemote();
-        auto const consumer = overlay.resourceManager().newInboundEndpoint(remote);
-        auto [slot, _] = overlay.peerFinder().newInboundSlot(local, remote);
-        if (!BEAST_EXPECT(slot))
-            return;
-        auto const peer = std::make_shared<CapturePeer>(
-            env.app(),
-            detail::nextCapturePeerId(),
-            slot,
-            HttpRequestType{},
-            randomKeyPair(KeyType::Secp256k1).first,
-            newestSupportedProtocolVersion(),
-            consumer,
-            std::move(stream),
-            overlay);
-        overlay.addActive(peer);
+        auto const expectBuffers = [&](CapturePeer::SocketType const& socket, char const* way) {
+            socket_base::receive_buffer_size receive;
+            socket_base::send_buffer_size send;
+            socket.get_option(receive);
+            socket.get_option(send);
+            BEAST_EXPECTS(
+                receive.value() >= std::min(kMiB, receiveGranted.value()),
+                std::string(way) + " receive buffer " + std::to_string(receive.value()));
+            BEAST_EXPECTS(
+                send.value() >= std::min(kMiB, sendGranted.value()),
+                std::string(way) + " send buffer " + std::to_string(send.value()));
+        };
+        auto const openStream = [&env] {
+            CapturePeer::SocketType socket(env.app().getIOContext());
+            socket.open(boost::asio::ip::tcp::v4());
+            return std::make_unique<CapturePeer::StreamType>(
+                std::move(socket), detail::capturePeerSslContext());
+        };
 
-        boost::asio::socket_base::receive_buffer_size receiveAfter;
-        boost::asio::socket_base::send_buffer_size sendAfter;
-        opened.get_option(receiveAfter);
-        opened.get_option(sendAfter);
-        BEAST_EXPECT(receiveAfter.value() >= receiveBefore.value());
-        BEAST_EXPECT(sendAfter.value() >= sendBefore.value());
+        // Inbound.
+        {
+            auto stream = openStream();
+            auto const& opened = stream->next_layer().socket();
+            beast::ip::Endpoint const local(
+                boost::asio::ip::make_address("172.1.1.1"), detail::kCapturePeerPort);
+            auto const remote = detail::nextCapturePeerRemote();
+            auto const consumer = overlay.resourceManager().newInboundEndpoint(remote);
+            auto [slot, _] = overlay.peerFinder().newInboundSlot(local, remote);
+            if (!BEAST_EXPECT(slot))
+                return;
+            auto const peer = std::make_shared<CapturePeer>(
+                env.app(),
+                detail::nextCapturePeerId(),
+                slot,
+                HttpRequestType{},
+                randomKeyPair(KeyType::Secp256k1).first,
+                newestSupportedProtocolVersion(),
+                consumer,
+                std::move(stream),
+                overlay);
+            overlay.addActive(peer);
+            expectBuffers(opened, "inbound");
+        }
+
+        // Outbound.
+        {
+            auto stream = openStream();
+            auto const& opened = stream->next_layer().socket();
+            auto const remote = detail::nextCapturePeerRemote();
+            auto const usage = overlay.resourceManager().newOutboundEndpoint(remote);
+            auto [slot, _] = overlay.peerFinder().newOutboundSlot(remote);
+            if (!BEAST_EXPECT(slot))
+                return;
+            std::vector<std::uint8_t> const nothing;
+            auto const peer = std::make_shared<PeerImp>(
+                env.app(),
+                std::move(stream),
+                boost::asio::buffer(nothing),
+                std::move(slot),
+                HttpResponseType{},
+                usage,
+                randomKeyPair(KeyType::Secp256k1).first,
+                newestSupportedProtocolVersion(),
+                detail::nextCapturePeerId(),
+                overlay);
+            overlay.addActive(peer);
+            expectBuffers(opened, "outbound");
+        }
     }
 
     void
