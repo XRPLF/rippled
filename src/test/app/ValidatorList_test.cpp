@@ -4166,6 +4166,64 @@ public:
     }
 
     void
+    testUovRetrustedKeyRetained()
+    {
+        testcase("A validator trusted again keeps its uov key expanded");
+
+        // A uov master listed in [validators] by its reference, with a uov signing key. It
+        // leaves trust while QuantumUOV is off and comes back when it is on, with no new list.
+        jtx::Env env(*this);
+        auto const master = jtx::randomUOVValidatorKey();
+        auto const signing = jtx::randomUOVValidatorKey();
+        ManifestCache validatorManifests;
+        ManifestCache publisherManifests;
+        ValidatorList trustedKeys(
+            validatorManifests,
+            publisherManifests,
+            env.app().getTimeKeeper(),
+            env.app().config().legacy(Sections::kDatabasePath),
+            env.journal);
+        BEAST_EXPECT(trustedKeys.load({}, {strHex(master.reference)}, {}));
+        auto m = deserializeManifest(jtx::uovMasterManifest(master, signing, 1));
+        BEAST_EXPECT(m);
+        if (!m)
+            return;
+        BEAST_EXPECT(
+            validatorManifests.applyManifest(std::move(*m), ManifestRateLimitCapPolicy::Uncapped) ==
+            ManifestDisposition::Accepted);
+
+        auto const updateTrusted = [&](bool uov) {
+            return trustedKeys.updateTrusted(
+                {},
+                env.timeKeeper().now(),
+                env.app().getOPs(),
+                env.app().getOverlay(),
+                env.app().getHashRouter(),
+                uov);
+        };
+        auto const form = makeSlice(signing.keyForm);
+
+        updateTrusted(true);
+        BEAST_EXPECT(trustedKeys.trusted(master.reference));
+        BEAST_EXPECT(pq::isExpansionCached(form));
+
+        updateTrusted(false);
+        BEAST_EXPECT(!trustedKeys.trusted(master.reference));
+        BEAST_EXPECT(!pq::isExpansionCached(form));
+
+        updateTrusted(true);
+        BEAST_EXPECT(trustedKeys.trusted(master.reference));
+        BEAST_EXPECT(pq::isExpansionCached(form));
+
+        // A check by the key expands nothing.
+        UInt256 const digest{9};
+        auto const sig = jtx::uovSign(signing, Slice(digest.data(), digest.size()));
+        auto const before = pq::expansionCount();
+        BEAST_EXPECT(pq::verify(form, Slice(digest.data(), digest.size()), makeSlice(sig)));
+        BEAST_EXPECT(pq::expansionCount() == before);
+    }
+
+    void
     testUovListingGate()
     {
         testcase("A uov validator listed by config is trusted only with QuantumUOV");
@@ -4491,6 +4549,22 @@ public:
                 ListDisposition::Invalid);
         }
         {
+            // While a publisher is configured by a 0xF2 reference, a manifest of another uov
+            // master is still refused before it is parsed: its key form names no configured
+            // publisher.
+            ManifestCache manifests;
+            auto const configured = makeUovPublisher();
+            auto const trustedKeys = makeValidatorList(manifests, configured.master.reference);
+            auto const other = makeUovPublisher();
+            auto const validator = randomValidator();
+            auto const blob = makeList({validator}, 1, expiration);
+            BEAST_EXPECT(
+                apply(*trustedKeys, other.manifest, blob, other.sign(blob)) ==
+                ListDisposition::Invalid);
+            updateTrusted(*trustedKeys, true);
+            BEAST_EXPECT(!trustedKeys->listed(validator.masterPublic));
+        }
+        {
             // A list from a uov publisher is kept and changes nothing until QuantumUOV is
             // enabled; then it is applied with no new list from the publisher.
             ManifestCache manifests;
@@ -4626,21 +4700,6 @@ public:
             updateTrusted(*trustedKeys, true);
             BEAST_EXPECT(!trustedKeys->listed(validator.masterPublic));
         }
-        {
-            // A list from a uov publisher that is not configured is untrusted and not kept.
-            ManifestCache manifests;
-            auto const configured = makeUovPublisher();
-            auto const other = makeUovPublisher();
-            auto const trustedKeys = makeValidatorList(manifests, configured.master.reference);
-            auto const validator = randomValidator();
-            auto const blob = makeList({validator}, 1, expiration);
-
-            BEAST_EXPECT(
-                apply(*trustedKeys, other.manifest, blob, other.sign(blob)) ==
-                ListDisposition::Untrusted);
-            updateTrusted(*trustedKeys, true);
-            BEAST_EXPECT(!trustedKeys->listed(validator.masterPublic));
-        }
     }
 
     void
@@ -4659,6 +4718,7 @@ public:
         testUovValidatorManifestInList();
         testUovValidatorMaster();
         testUovListingGate();
+        testUovRetrustedKeyRetained();
         testUovDelistedKeyReleased();
         testUovPublisherKeyForms();
         testUovPublisher();

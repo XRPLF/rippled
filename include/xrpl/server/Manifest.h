@@ -148,9 +148,12 @@ struct Manifest
      * @param signingKeyExpanded When not null and the signing key is a uov
      *        key form, receives the expansion its check used, so the caller
      *        can keep the key without expanding it again.
+     * @param masterKeyExpanded The same for the master key.
      */
     [[nodiscard]] bool
-    verify(pq::ExpandedKey* signingKeyExpanded = nullptr) const;
+    verify(
+        pq::ExpandedKey* signingKeyExpanded = nullptr,
+        pq::ExpandedKey* masterKeyExpanded = nullptr) const;
 
     /**
      * Returns hash of serialized manifest data
@@ -391,6 +394,22 @@ validatorKeysEnabled(Manifest const& m, Rules const& rules);
 manifestKeysEnabled(Manifest const& m, bool uovEnabled);
 
 /**
+ * The validator reference of a manifest's uov master key, read from its first
+ * fields without parsing the rest: sfSequence (after sfVersion, when present),
+ * then sfPublicKey.
+ *
+ * Lets a caller refuse a long manifest that cannot be a configured uov
+ * publisher's before it parses up to @ref kMaxManifestBytes.
+ *
+ * @param serialized The serialized manifest.
+ * @return The reference of the master key form, or std::nullopt when the
+ *         master key is not a uov key form or the bytes do not start as a
+ *         manifest's do.
+ */
+[[nodiscard]] std::optional<PublicKey>
+manifestMasterReference(Slice const& serialized);
+
+/**
  * Largest manifest a peer may send under the rules, in decoded bytes.
  *
  * @param rules The rules of the last validated ledger.
@@ -584,6 +603,13 @@ private:
      * are current (pq::retainExpandedKey).
      */
     HashMap<PublicKey, pq::ExpandedKey> expandedKeys_;
+
+    /**
+     * Expanded uov master keys of current manifests, by master public key:
+     * held as @ref expandedKeys_ is, so a listed validator's next manifest
+     * does not expand its master key again.
+     */
+    HashMap<PublicKey, pq::ExpandedKey> expandedMasterKeys_;
 
     /**
      * Master keys of cached manifests for validators this node does not list.

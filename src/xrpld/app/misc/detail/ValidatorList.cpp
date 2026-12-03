@@ -1080,21 +1080,27 @@ ValidatorList::applyList(
     // base64 decode entirely.
     //
     // Without QuantumUOV a manifest is held to the bound of one with no uov key. A longer one
-    // is decoded and parsed only while a publisher is configured by a 0xF2 reference: it can be
-    // that publisher's, whose list is kept unapplied until QuantumUOV is enabled.
-    bool const classicalBound = !uov && manifest.size() <= kMaxClassicalManifestBase64;
-    if (manifest.size() > kMaxManifestBase64 ||
-        (!uov && !classicalBound && std::ranges::none_of(publisherLists_, [](auto const& entry) {
-            return pq::isValidatorReference(entry.first.slice());
-        })))
+    // is parsed only when its master key form names a publisher configured by its 0xF2
+    // reference: that publisher's list is kept unapplied until QuantumUOV is enabled. The key
+    // form is read at its fixed place, before the rest is parsed.
+    if (manifest.size() > kMaxManifestBase64)
     {
         JLOG(j_.warn()) << "UNL manifest exceeds maximum size";
         return PublisherListStats{ListDisposition::Invalid};
     }
+    bool const classicalBound = !uov && manifest.size() <= kMaxClassicalManifestBase64;
+    auto const decoded = base64Decode(manifest);
+    if (!uov && !classicalBound)
+    {
+        auto const reference = manifestMasterReference(makeSlice(decoded));
+        if (!reference || !publisherLists_.contains(*reference))
+        {
+            JLOG(j_.warn()) << "UNL manifest exceeds maximum size";
+            return PublisherListStats{ListDisposition::Invalid};
+        }
+    }
     auto m = deserializeManifest(
-        base64Decode(manifest),
-        j_,
-        classicalBound ? kMaxClassicalManifestBytes : kMaxManifestBytes);
+        decoded, j_, classicalBound ? kMaxClassicalManifestBytes : kMaxManifestBytes);
     if (!m)
     {
         JLOG(j_.warn()) << "UNL manifest cannot be deserialized";
@@ -1102,11 +1108,6 @@ ValidatorList::applyList(
     }
     if (!uov && !classicalBound)
     {
-        if (!m->masterKeyForm)
-        {
-            JLOG(j_.warn()) << "UNL manifest exceeds maximum size";
-            return PublisherListStats{ListDisposition::Invalid};
-        }
         return keepUovList(
             *m,
             KeptList{
@@ -2114,7 +2115,12 @@ ValidatorList::updateTrusted(
     {
         if (val.second >= listThreshold_ && enabled(val.first) &&
             !validatorManifests_.revoked(val.first) && trustedMasterKeys_.emplace(val.first).second)
+        {
             trustChanges.added.insert(calcNodeID(val.first));
+            // A key trusted again with no new list, such as one QuantumUOV gated, keeps its uov
+            // key expanded again: the removal loop released it.
+            validatorManifests_.promoteToTrusted(val.first);
+        }
     }
 
     // If there were any changes, we need to update the ephemeral signing
