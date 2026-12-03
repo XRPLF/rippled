@@ -29,6 +29,7 @@
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STValidation.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Serializer.h>
@@ -486,6 +487,66 @@ class UOVPeerGate_test : public beast::unit_test::Suite
     }
 
     void
+    testUovManifestCost()
+    {
+        testcase("An untrusted uov manifest expands each key once; an invalid one is charged");
+        jtx::Env env{*this};
+        auto const peer = createPeer(env);
+        auto& overlay = dynamic_cast<OverlayImpl&>(env.app().getOverlay());
+        auto const& manifests = env.app().getValidatorManifests();
+        auto const send = [&](std::string const& manifest) {
+            auto const m = std::make_shared<protocol::TMManifests>();
+            m->add_list()->set_stobject(manifest);
+            overlay.onManifests(m, peer);
+        };
+
+        // A secp256k1 master over a uov signing key: one key form, one expansion.
+        {
+            auto const master = randomKeyPair(KeyType::Secp256k1);
+            auto const signing = jtx::randomUOVValidatorKey();
+            auto const before = pq::expansionCount();
+            send(jtx::uovValidatorManifest(master, signing, 1));
+            BEAST_EXPECT(manifests.getSigningKey(master.first) == signing.reference);
+            BEAST_EXPECTS(
+                pq::expansionCount() - before == 1, std::to_string(pq::expansionCount() - before));
+        }
+        // A uov master over a uov signing key: two key forms, two expansions.
+        {
+            auto const master = jtx::randomUOVValidatorKey();
+            auto const signing = jtx::randomUOVValidatorKey();
+            auto const before = pq::expansionCount();
+            send(jtx::uovMasterManifest(master, signing, 1));
+            BEAST_EXPECT(manifests.getSigningKey(master.reference) == signing.reference);
+            BEAST_EXPECTS(
+                pq::expansionCount() - before == 2, std::to_string(pq::expansionCount() - before));
+        }
+
+        // A uov manifest whose signature does not verify costs an expansion: the sender is
+        // charged for it.
+        {
+            auto const master = randomKeyPair(KeyType::Secp256k1);
+            auto const signing = jtx::randomUOVValidatorKey();
+            auto manifest = jtx::uovValidatorManifest(master, signing, 1);
+            // The last bytes are the master signature's; flip one inside the signature by
+            // the uov signing key, which comes before the master key's.
+            STObject st(sfGeneric);
+            SerialIter sit(manifest.data(), manifest.size());
+            st.set(sit);
+            auto sig = st.getFieldVL(sfSignature);
+            sig[0] ^= 0xFF;
+            st.setFieldVL(sfSignature, sig);
+            Serializer s;
+            st.add(s);
+            auto const charged = peer->charges().size();
+            send(std::string(s.slice().begin(), s.slice().end()));
+            BEAST_EXPECT(!manifests.getSequence(master.first));
+            BEAST_EXPECT(
+                peer->charges().size() == charged + 1 &&
+                peer->charges().back() == resource::kFeeInvalidSignature);
+        }
+    }
+
+    void
     testManifestsSplit()
     {
         testcase("TMManifests split at the byte budget");
@@ -540,6 +601,7 @@ public:
         testManifestsSplit();
         testUovListKeptUncharged();
         testManifestsReceiveBound();
+        testUovManifestCost();
     }
 };
 

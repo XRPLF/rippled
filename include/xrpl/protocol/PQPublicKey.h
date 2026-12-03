@@ -282,11 +282,14 @@ using ExpandedKey = std::shared_ptr<std::vector<std::uint8_t> const>;
  * stays expanded however many other keys are used meanwhile.
  *
  * @param inlineKey The key form.
+ * @param known The key's expansion when the caller already has it, such as
+ *        verifyExpanded() returned for the manifest; it is used in place of a
+ *        new expansion.
  * @return The expanded key, or null when `inlineKey` is not a key form or
  *         cannot be expanded.
  */
 [[nodiscard]] ExpandedKey
-retainExpandedKey(Slice const& inlineKey) noexcept;
+retainExpandedKey(Slice const& inlineKey, ExpandedKey const& known = {}) noexcept;
 
 /**
  * Expand the key form of a verified manifest that no caller retains, and
@@ -298,11 +301,13 @@ retainExpandedKey(Slice const& inlineKey) noexcept;
  * and the account keys: the expansions of the 64 keys used most recently.
  *
  * @param inlineKey The key form.
+ * @param known The key's expansion when the caller already has it, as for
+ *        retainExpandedKey().
  * @return The expanded key, or null when `inlineKey` is not a key form or
  *         cannot be expanded.
  */
 [[nodiscard]] ExpandedKey
-cacheManifestKey(Slice const& inlineKey) noexcept;
+cacheManifestKey(Slice const& inlineKey, ExpandedKey const& known = {}) noexcept;
 
 /**
  * Verify `sig` over `msg` with a key form.
@@ -321,6 +326,19 @@ cacheManifestKey(Slice const& inlineKey) noexcept;
  */
 [[nodiscard]] bool
 verify(Slice const& inlineKey, Slice const& msg, Slice const& sig) noexcept;
+
+/**
+ * Verify `sig` over `msg` with a key form, as verify() does, and return the
+ * expansion it used, so a caller that keeps the key after the check does not
+ * expand it again.
+ *
+ * @param inlineKey The key form.
+ * @param msg The signed message.
+ * @param sig The signature.
+ * @return The expansion, or null when the signature does not verify.
+ */
+[[nodiscard]] ExpandedKey
+verifyExpanded(Slice const& inlineKey, Slice const& msg, Slice const& sig) noexcept;
 
 /**
  * Verify `sig` over `msg` with the key form of a PQPublicKey ledger entry.
@@ -350,6 +368,16 @@ verifyLedgerKey(Slice const& inlineKey, Slice const& msg, Slice const& sig) noex
  */
 [[nodiscard]] bool
 isExpansionCached(Slice const& inlineKey) noexcept;
+
+/**
+ * The number of key expansions this process has made, for tests and
+ * diagnostics: a key form expanded once a second is the work an attacker can
+ * ask of a server.
+ *
+ * @return The count since the process started.
+ */
+[[nodiscard]] std::uint64_t
+expansionCount() noexcept;
 
 /**
  * The 32 byte secret seed of a UOV key made from a 16 byte family seed.
