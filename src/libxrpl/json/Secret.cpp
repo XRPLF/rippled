@@ -3,11 +3,57 @@
 #include <xrpl/json/json_value.h>
 
 #include <algorithm>
+#include <limits>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 
 namespace json {
 
 namespace {
+
+/**
+ * Reports whether @p origin is an enumerator of SecretOrigin.
+ *
+ * @param origin The origin to look up.
+ * @return True if SecretOrigin names @p origin.
+ */
+[[nodiscard]] constexpr bool
+isListedSecretOrigin(SecretOrigin origin) noexcept
+{
+    // The build refuses a switch that misses an enumerator, so this names each one.
+    switch (origin)
+    {
+        case SecretOrigin::None:
+        case SecretOrigin::Reply:
+        case SecretOrigin::Request:
+            return true;
+    }
+    return false;
+}
+
+/**
+ * Reports whether the bits of a Value hold each enumerator of SecretOrigin
+ * and leave kUnlistedSecretOrigin free.
+ *
+ * @return True if each enumerator is below kUnlistedSecretOrigin.
+ */
+[[nodiscard]] consteval bool
+secretOriginsFitTheMark() noexcept
+{
+    for (unsigned raw = std::to_underlying(detail::kUnlistedSecretOrigin);
+         raw <= std::numeric_limits<std::underlying_type_t<SecretOrigin>>::max();
+         ++raw)
+    {
+        if (isListedSecretOrigin(static_cast<SecretOrigin>(raw)))
+            return false;
+    }
+    return true;
+}
+
+static_assert(
+    secretOriginsFitTheMark(),
+    "An enumerator of SecretOrigin needs more bits than kSecretOriginBits");
 
 /**
  * Reports whether @p name is one of kSecretFields.

@@ -1,10 +1,7 @@
 #pragma once
 
 #include <array>
-#include <limits>
 #include <string_view>
-#include <type_traits>
-#include <utility>
 
 namespace json {
 
@@ -98,50 +95,7 @@ inline constexpr unsigned kSecretOriginBits = 2;
  */
 inline constexpr SecretOrigin kUnlistedSecretOrigin{(1u << kSecretOriginBits) - 1};
 
-/**
- * Reports whether @p origin is an enumerator of SecretOrigin.
- *
- * @param origin The origin to look up.
- * @return True if SecretOrigin names @p origin.
- */
-[[nodiscard]] constexpr bool
-isListedSecretOrigin(SecretOrigin origin) noexcept
-{
-    // The build refuses a switch that misses an enumerator, so this names each one.
-    switch (origin)
-    {
-        case SecretOrigin::None:
-        case SecretOrigin::Reply:
-        case SecretOrigin::Request:
-            return true;
-    }
-    return false;
-}
-
-/**
- * Reports whether the bits of a Value hold each enumerator of SecretOrigin
- * and leave kUnlistedSecretOrigin free.
- *
- * @return True if each enumerator is below kUnlistedSecretOrigin.
- */
-[[nodiscard]] consteval bool
-secretOriginsFitTheMark() noexcept
-{
-    for (unsigned raw = std::to_underlying(kUnlistedSecretOrigin);
-         raw <= std::numeric_limits<std::underlying_type_t<SecretOrigin>>::max();
-         ++raw)
-    {
-        if (isListedSecretOrigin(static_cast<SecretOrigin>(raw)))
-            return false;
-    }
-    return true;
-}
-
 }  // namespace detail
-
-static_assert(
-    detail::secretOriginsFitTheMark(),
-    "An enumerator of SecretOrigin needs more bits than kSecretOriginBits");
 
 /**
  * Selects which secrets a writer reveals.
