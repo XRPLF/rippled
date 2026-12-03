@@ -12,6 +12,7 @@
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/overlay/Cluster.h>
 #include <xrpld/overlay/ClusterNode.h>
+#include <xrpld/overlay/Message.h>
 #include <xrpld/overlay/Peer.h>
 #include <xrpld/overlay/ReduceRelayCommon.h>
 #include <xrpld/overlay/detail/Handshake.h>
@@ -203,6 +204,16 @@ PeerImp::PeerImp(
         << " vp reduce-relay base squelch enabled "
         << peerFeatureEnabled(headers_, kFeatureVprr, app_.config().vpReduceRelayBaseSquelchEnable)
         << " tx reduce-relay enabled " << txReduceRelayEnabled_;
+}
+
+std::size_t
+PeerImp::maxManifestsMessageSize() const
+{
+    if (pq::isEnabled(app_.getLedgerMaster().getValidatedRules()))
+        return kMaxManifestsMessageBytes;
+    return maximumManifestsMessageSize(
+        trustedManifestCount(app_.config().maxTrustedCount),
+        untrustedManifestCount(app_.config().maxUntrustedCount));
 }
 
 PeerImp::~PeerImp()

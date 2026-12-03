@@ -7,6 +7,7 @@
 #include <xrpld/app/main/Application.h>
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/core/Config.h>
+#include <xrpld/overlay/Message.h>
 #include <xrpld/overlay/Slot.h>
 #include <xrpld/overlay/detail/OverlayImpl.h>
 #include <xrpld/overlay/detail/PeerImp.h>
@@ -464,6 +465,27 @@ class UOVPeerGate_test : public beast::unit_test::Suite
     }
 
     void
+    testManifestsReceiveBound()
+    {
+        testcase("TMManifests receive bound follows QuantumUOV");
+        for (bool const uov : {false, true})
+        {
+            jtx::Env env{
+                *this,
+                uov ? jtx::testableAmendments() : jtx::testableAmendments() - featureQuantumUOV};
+            auto const peer = createPeer(env);
+            // Without QuantumUOV, develop's bound: the configured counts of manifests with no
+            // uov key; with it, the bound that holds the largest manifest.
+            auto const expected = uov ? kMaxManifestsMessageBytes
+                                      : (kMaxTrustedCount + kMaxUntrustedCount) *
+                    (kMaxClassicalManifestBytes + kManifestFramingBytes);
+            BEAST_EXPECTS(
+                peer->maxManifestsMessageSize() == expected,
+                std::to_string(peer->maxManifestsMessageSize()));
+        }
+    }
+
+    void
     testManifestsSplit()
     {
         testcase("TMManifests split at the byte budget");
@@ -517,6 +539,7 @@ public:
         testUOVSquelch();
         testManifestsSplit();
         testUovListKeptUncharged();
+        testManifestsReceiveBound();
     }
 };
 
