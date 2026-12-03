@@ -1605,12 +1605,9 @@ NetworkOPsImp::preProcessTransaction(std::shared_ptr<Transaction>& transaction)
         transaction->setStatus(TransStatus::INVALID);
         transaction->setResult(feeRefusal ? TER{telMANIFEST_FEE_MISMATCH} : TER{temBAD_SIGNATURE});
         // Only a final verdict is cached as BAD. See the matching guard in
-        // PeerImp::checkTransaction for a role-signature transaction; remove
-        // it together with fixCleanup3_4_0.
-        if (refusal == IngressRefusal::Invalid &&
-            (viewRules.enabled(fixCleanup3_4_0) ||
-             (!sttx.isFieldPresent(sfSponsorSignature) &&
-              !sttx.isFieldPresent(sfCounterpartySignature))))
+        // PeerImp::checkTransaction: sigBadIsFinal names the verdicts that
+        // can flip under later rules.
+        if (refusal == IngressRefusal::Invalid && sigBadIsFinal(sttx, viewRules))
         {
             registry_.get().getHashRouter().setFlags(transaction->getID(), HashRouterFlags::BAD);
         }
