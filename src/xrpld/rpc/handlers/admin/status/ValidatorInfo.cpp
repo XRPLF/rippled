@@ -30,7 +30,7 @@ doValidatorInfo(rpc::JsonContext& context)
     if (mk == validationPK)
         return ret;
 
-    ret[jss::ephemeral_key] = toBase58(TokenType::NodePublic, *validationPK);
+    ret[jss::ephemeral_key] = toNodePublicText(*validationPK);
 
     if (auto const manifest = context.app.getValidatorManifests().getManifest(mk))
         ret[jss::manifest] = base64Encode(*manifest);

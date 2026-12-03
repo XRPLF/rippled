@@ -26,7 +26,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace xrpl {
@@ -136,61 +135,103 @@ public:
         Rules const& rules);
 
     /**
-     * Resolves a post-quantum key reference (featurePQSignatures).
+     * Resolves a UOV account reference.
      *
-     * Given the AccountID named by a 0xF1 reference, returns the key's
-     * inline encoding (0xF0 | type | key) from a ledger, or std::nullopt
-     * if that ledger holds no ltPUBLIC_KEY for it.
+     * Given the key id named by a 0xF1 reference, returns the key form
+     * (0xF0 | type | key) from a ledger, or std::nullopt if that ledger
+     * holds no PQPublicKey entry for it.
      */
     using PQKeyLookup = std::function<std::optional<Blob>(AccountID const&)>;
 
     /**
-     * How checkSign() treats a transaction whose SigningPubKey (or a
-     * Signers entry's) is a post-quantum key *reference* when no lookup
-     * is supplied: the signature cannot be verified without a ledger.
+     * How checkSign() treats a UOV account reference that it cannot
+     * resolve: the lookup is empty or returns std::nullopt.
      */
     enum class PQReferencePolicy : bool {
         /**
-         * Report "Unverified PQ key reference": caller cannot verify here.
+         * The signature fails: "Unknown PQ key reference."
          */
-        reject,
+        Reject,
         /**
-         * Treat as verified; the caller guarantees preclaim verifies it
-         * against the ledger the transaction is applied to.
+         * The signature is not verified and does not fail. The caller
+         * verifies it later against a ledger that holds the key.
          */
-        defer
+        Defer,
     };
 
     /**
-     * Check the signature.
+     * Which signatures checkSign() verifies.
+     */
+    enum class SignatureScope : bool {
+        /**
+         * Every signature.
+         */
+        All,
+        /**
+         * Only those whose SigningPubKey is a UOV account reference. The
+         * caller holds a good verdict for the others, as preflight gives.
+         */
+        References,
+    };
+
+    /**
+     * Check every signature of the transaction: its own, the
+     * CounterpartySignature, the SponsorSignature and the BatchSigners.
+     *
+     * In a PQKeySet that publishes a key, a reference to that key resolves
+     * to its PQPublicKey field, so the key can sign the transaction that
+     * publishes it.
      *
      * @param rules The current ledger rules.
-     * @param lookup resolves PQ key references; may be empty.
+     * @param lookup Resolves UOV account references; may be empty.
+     * @param policy How a reference that does not resolve is treated.
+     * @param scope Which signatures are verified. The form and the order of
+     *     every signer are checked in either scope.
      * @return `true` if valid signature. If invalid, the error message string.
      */
     [[nodiscard]] std::expected<void, std::string>
     checkSign(
         Rules const& rules,
         PQKeyLookup const& lookup = {},
-        PQReferencePolicy policy = PQReferencePolicy::reject) const;
+        PQReferencePolicy policy = PQReferencePolicy::Reject,
+        SignatureScope scope = SignatureScope::All) const;
 
     /**
-     * True if the transaction's SigningPubKey or any Signers entry's
-     * SigningPubKey is a post-quantum key reference (0xF1 form).
+     * The key ids of the UOV account references the transaction signs with.
+     *
+     * The SigningPubKey of the transaction, of each Signers entry, of the
+     * CounterpartySignature and SponsorSignature and their Signers, and of
+     * each BatchSigners entry and its Signers.
+     *
+     * @return The key id of each SigningPubKey that is a 0xF1 reference.
      */
-    bool
-    usesPQKeyReference() const;
+    [[nodiscard]] std::vector<AccountID>
+    pqKeyReferences() const;
 
     /**
-     * Inline post-quantum keys carried by this transaction: the
-     * SigningPubKey and each Signers entry's SigningPubKey in 0xF0 form,
-     * with the AccountID each hashes to.
+     * The key id of the key a PQKeySet publishes.
+     *
+     * @return The key id of the PQPublicKey field, or std::nullopt for any
+     *         other transaction or a field that is not a key form.
      */
-    std::vector<std::pair<AccountID, Blob>>
-    inlinePQKeys() const;
+    [[nodiscard]] std::optional<AccountID>
+    publishedPQKeyID() const;
 
+    /**
+     * Check the signatures of the BatchSigners.
+     *
+     * @param rules The current ledger rules.
+     * @param lookup Resolves UOV account references; may be empty.
+     * @param policy How a reference that does not resolve is treated.
+     * @param scope Which signatures are verified, as for checkSign().
+     * @return `true` if valid signatures. If invalid, the error message string.
+     */
     [[nodiscard]] std::expected<void, std::string>
-    checkBatchSign(Rules const& rules) const;
+    checkBatchSign(
+        Rules const& rules,
+        PQKeyLookup const& lookup = {},
+        PQReferencePolicy policy = PQReferencePolicy::Reject,
+        SignatureScope scope = SignatureScope::All) const;
 
     // SQL Functions with metadata.
     static std::string const&
@@ -246,7 +287,8 @@ private:
         STObject const& sigObject,
         SignatureRole role,
         PQKeyLookup const& lookup,
-        PQReferencePolicy policy) const;
+        PQReferencePolicy policy,
+        SignatureScope scope) const;
 
     [[nodiscard]] std::expected<void, std::string>
     checkSingleSign(
@@ -254,7 +296,8 @@ private:
         STObject const& sigObject,
         HashPrefix prefix,
         PQKeyLookup const& lookup,
-        PQReferencePolicy policy) const;
+        PQReferencePolicy policy,
+        SignatureScope scope) const;
 
     [[nodiscard]] std::expected<void, std::string>
     checkMultiSign(
@@ -262,19 +305,26 @@ private:
         STObject const& sigObject,
         HashPrefix prefix,
         PQKeyLookup const& lookup,
-        PQReferencePolicy policy) const;
+        PQReferencePolicy policy,
+        SignatureScope scope) const;
 
     [[nodiscard]] std::expected<void, std::string>
     checkBatchSingleSign(
         Rules const& rules,
         STObject const& batchSigner,
-        std::vector<UInt256> const& txIds) const;
+        std::vector<UInt256> const& txIds,
+        PQKeyLookup const& lookup,
+        PQReferencePolicy policy,
+        SignatureScope scope) const;
 
     [[nodiscard]] std::expected<void, std::string>
     checkBatchMultiSign(
         Rules const& rules,
         STObject const& batchSigner,
-        std::vector<UInt256> const& txIds) const;
+        std::vector<UInt256> const& txIds,
+        PQKeyLookup const& lookup,
+        PQReferencePolicy policy,
+        SignatureScope scope) const;
 
     void
     buildBatchTxns();

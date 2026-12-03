@@ -25,8 +25,8 @@
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/XRPAmount.h>
-#include <xrpl/tx/PQKeyLedger.h>
 #include <xrpl/tx/Transactor.h>
+#include <xrpl/tx/transactors/account/PQKeySet.h>
 #include <xrpl/tx/transactors/account/SignerListSet.h>
 #include <xrpl/tx/transactors/delegate/DelegateSet.h>
 #include <xrpl/tx/transactors/did/DIDDelete.h>
@@ -187,6 +187,18 @@ removeDelegateFromLedger(
     return DelegateSet::deleteDelegate(view, sleDel, j);
 }
 
+TER
+removePQPublicKeyFromLedger(
+    ServiceRegistry&,
+    ApplyView& view,
+    AccountID const& account,
+    UInt256 const&,
+    SLE::Ref sleDel,
+    beast::Journal j)
+{
+    return PQKeySet::deleteEntry(view, sleDel, account, j);
+}
+
 // Return nullptr if the LedgerEntryType represents an obligation that can't
 // be deleted.  Otherwise return the pointer to the function that can delete
 // the non-obligation
@@ -213,6 +225,8 @@ nonObligationDeleter(LedgerEntryType t)
             return removeCredentialFromLedger;
         case ltDELEGATE:
             return removeDelegateFromLedger;
+        case ltPQ_PUBLIC_KEY:
+            return removePQPublicKeyFromLedger;
         default:
             return nullptr;
     }
@@ -455,14 +469,6 @@ AccountDelete::doApply()
     // Re-arm the password change fee if we can and need to.
     if (remainingBalance > XRPAmount(0) && dst->isFlag(lsfPasswordSpent))
         dst->clearFlag(lsfPasswordSpent);
-
-    // featurePQSignatures: release the references held by this account's
-    // master key (if enabled) and regular key slots. The signer list's
-    // entries were released when the list was deleted above.
-    if (!src->isFlag(lsfDisableMaster))
-        pqkey::removeReference(view(), accountID_, j_);
-    if (src->isFieldPresent(sfRegularKey))
-        pqkey::removeReference(view(), src->getAccountID(sfRegularKey), j_);
 
     view().update(dst);
     view().erase(src);

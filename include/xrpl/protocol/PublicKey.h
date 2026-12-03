@@ -23,6 +23,7 @@
 #include <ostream>
 #include <sstream>
 #include <string>
+#include <type_traits>
 
 namespace xrpl {
 
@@ -36,10 +37,11 @@ namespace xrpl {
  * information needed to determine the cryptosystem
  * parameters used is stored inside the key.
  *
- * As of this writing two systems are supported:
+ * As of this writing three systems are supported:
  *
  *     secp256k1
  *     ed25519
+ *     uov
  *
  * secp256k1 public keys consist of a 33 byte
  * compressed public key, with the lead byte equal
@@ -48,14 +50,22 @@ namespace xrpl {
  * The ed25519 public keys consist of a 1 byte
  * prefix constant 0xED, followed by 32 bytes of
  * public key data.
+ *
+ * A uov public key has 46,591 bytes, so a PublicKey never holds it. It
+ * holds one of the two references to the key's 46,593-byte key form (see
+ * PQPublicKey.h): a 21 byte account reference, 0xF1 followed by the key id,
+ * or a 33 byte validator reference, 0xF2 followed by the key hash.
  */
 class PublicKey
 {
 protected:
-    // All the constructed public keys are valid, non-empty and contain 33
-    // bytes of data.
+    // Size of a secp256k1 or Ed25519 public key, and of a uov validator
+    // reference. The only smaller key is the 21 byte uov account reference.
     static constexpr std::size_t kSize = 33;
-    std::uint8_t buf_[kSize]{};  // should be large enough
+    // The bytes of the key; a 21 byte uov account reference fills the first 21.
+    std::uint8_t buf_[kSize]{};
+    // The length of the key in buf_: kSize, or 21 for a uov account reference.
+    std::uint8_t size_ = kSize;
 
 public:
     using const_iterator = std::uint8_t const*;
@@ -63,9 +73,9 @@ public:
 public:
     PublicKey() = delete;
 
-    PublicKey(PublicKey const& other);
+    PublicKey(PublicKey const& other) noexcept = default;
     PublicKey&
-    operator=(PublicKey const& other);
+    operator=(PublicKey const& other) noexcept = default;
 
     /**
      * Create a public key.
@@ -81,40 +91,40 @@ public:
         return buf_;
     }
 
-    static std::size_t
-    size() noexcept
+    [[nodiscard]] std::size_t
+    size() const noexcept
     {
-        return kSize;
+        return size_;
     }
 
     [[nodiscard]] const_iterator
     begin() const noexcept
     {
-        return buf_;
+        return data();
     }
 
     [[nodiscard]] const_iterator
     cbegin() const noexcept
     {
-        return buf_;
+        return data();
     }
 
     [[nodiscard]] const_iterator
     end() const noexcept
     {
-        return buf_ + kSize;
+        return data() + size();
     }
 
     [[nodiscard]] const_iterator
     cend() const noexcept
     {
-        return buf_ + kSize;
+        return data() + size();
     }
 
     [[nodiscard]] Slice
     slice() const noexcept
     {
-        return {buf_, kSize};
+        return {data(), size()};
     }
 
     operator Slice() const noexcept
@@ -122,6 +132,10 @@ public:
         return slice();
     }
 };
+
+// A PublicKey of any type is 33 bytes and a length, and a copy cannot throw.
+static_assert(sizeof(PublicKey) <= 64, "PublicKey must stay small");
+static_assert(std::is_nothrow_copy_constructible_v<PublicKey>, "PublicKey copy must not throw");
 
 /**
  * Print the public key to a stream.
@@ -132,7 +146,7 @@ operator<<(std::ostream& os, PublicKey const& pk);
 inline bool
 operator==(PublicKey const& lhs, PublicKey const& rhs)
 {
-    return std::memcmp(lhs.data(), rhs.data(), rhs.size()) == 0;
+    return lhs.size() == rhs.size() && std::memcmp(lhs.data(), rhs.data(), rhs.size()) == 0;
 }
 
 inline bool
@@ -177,6 +191,16 @@ toBase58(TokenType type, PublicKey const& pk)
     return encodeBase58Token(type, pk.data(), pk.size());
 }
 
+/**
+ * The text of a node or validator key: its Base58 NodePublic form, or the
+ * hex of a uov reference, which has no Base58 form.
+ *
+ * @param pk The key.
+ * @return The text.
+ */
+[[nodiscard]] std::string
+toNodePublicText(PublicKey const& pk);
+
 template <>
 std::optional<PublicKey>
 parseBase58(TokenType type, std::string const& s);
@@ -215,6 +239,11 @@ ecdsaCanonicality(Slice const& sig);
 /**
  * Returns the type of public key.
  *
+ * The type is read from the length first, then from the first byte: 33
+ * bytes with 0x02 or 0x03 is secp256k1, with 0xED Ed25519, with 0xF2 a uov
+ * validator reference; 21 bytes with 0xF1 is a uov account reference. The 46,593-byte uov key form
+ * is not a PublicKey; pq::inlineKeyType reads its type.
+ *
  * @return std::nullopt If the public key does not
  *         represent a known type.
  */
@@ -230,6 +259,17 @@ publicKeyType(PublicKey const& publicKey)
 /** @} */
 
 /**
+ * The key type of `slice` when it is a secp256k1 or Ed25519 key.
+ *
+ * Secp256k1 or Ed25519 only; nullopt for a uov reference; no amendment check.
+ * A uov reference is resolved and verified with the functions of
+ * PQPublicKey.h, not as a PublicKey, each behind its own featureQuantumUOV
+ * check.
+ */
+[[nodiscard]] std::optional<KeyType>
+enabledPublicKeyType(Slice const& slice);
+
+/**
  * Verify a secp256k1 signature on the digest of a message.
  */
 [[nodiscard]] bool
@@ -243,6 +283,8 @@ verifyDigest(
  * Verify a signature on a message.
  * With secp256k1 signatures, the data is first hashed with
  * SHA512-Half, and the resulting digest is signed.
+ * A uov reference verifies nothing: pq::verify verifies with the key form
+ * the reference resolves to.
  */
 [[nodiscard]] bool
 verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept;
@@ -255,6 +297,10 @@ calcNodeID(PublicKey const&);
 
 // VFALCO This belongs in AccountID.h but
 //        is here because of header issues
+/**
+ * Calculate the AccountID of a public key: RIPEMD-160 of SHA-256 of its
+ * bytes, or, for a uov account reference, the key id that it carries.
+ */
 AccountID
 calcAccountID(PublicKey const& pk);
 
