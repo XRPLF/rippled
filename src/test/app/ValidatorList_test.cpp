@@ -4150,6 +4150,80 @@ public:
     }
 
     void
+    testUovDelistedKeyReleased()
+    {
+        testcase("A de-listed validator's uov key is not kept expanded");
+        using namespace std::chrono_literals;
+
+        jtx::Env env(*this);
+        auto const publisher = randomKeyPair(KeyType::Ed25519);
+        auto const publisherSigning = randomKeyPair(KeyType::Secp256k1);
+        auto const manifest = base64Encode(makeManifestString(
+            publisher.first, publisher.second, publisherSigning.first, publisherSigning.second, 1));
+        auto const validUntil = (env.timeKeeper().now() + 3600s).time_since_epoch().count();
+
+        // A validator with a secp256k1 master and a uov signing key, and another validator.
+        auto const master = randomKeyPair(KeyType::Secp256k1);
+        auto const signing = jtx::randomUOVValidatorKey();
+        Validator const uov{.masterPublic = master.first, .signingPublic = signing.reference};
+        auto const other = randomValidator();
+
+        ManifestCache validatorManifests;
+        ManifestCache publisherManifests;
+        ValidatorList trustedKeys(
+            validatorManifests,
+            publisherManifests,
+            env.app().getTimeKeeper(),
+            env.app().config().legacy(Sections::kDatabasePath),
+            env.journal);
+        BEAST_EXPECT(trustedKeys.load({}, {}, {strHex(publisher.first)}));
+        auto m = deserializeManifest(jtx::uovValidatorManifest(master, signing, 1));
+        BEAST_EXPECT(m);
+        if (!m)
+            return;
+        BEAST_EXPECT(
+            validatorManifests.applyManifest(std::move(*m), ManifestRateLimitCapPolicy::Uncapped) ==
+            ManifestDisposition::Accepted);
+
+        auto const apply = [&](std::string const& blob) {
+            return trustedKeys
+                .applyLists(
+                    env.current()->rules(),
+                    manifest,
+                    2,
+                    {
+                        {
+                            .blob = blob,
+                            .signature = signList(blob, publisherSigning),
+                            .manifest = {},
+                        },
+                    },
+                    "uov-delisted.test")
+                .bestDisposition();
+        };
+        auto const updateTrusted = [&] {
+            return trustedKeys.updateTrusted(
+                {},
+                env.timeKeeper().now(),
+                env.app().getOPs(),
+                env.app().getOverlay(),
+                env.app().getHashRouter(),
+                true);
+        };
+
+        BEAST_EXPECT(apply(makeList({uov, other}, 1, validUntil)) == ListDisposition::Accepted);
+        updateTrusted();
+        BEAST_EXPECT(trustedKeys.trusted(master.first));
+        BEAST_EXPECT(pq::isExpansionCached(makeSlice(signing.keyForm)));
+
+        // The next list drops the validator: its key's expansion is released.
+        BEAST_EXPECT(apply(makeList({other}, 2, validUntil)) == ListDisposition::Accepted);
+        auto const changes = updateTrusted();
+        BEAST_EXPECT(changes.removed.contains(calcNodeID(master.first)));
+        BEAST_EXPECT(!pq::isExpansionCached(makeSlice(signing.keyForm)));
+    }
+
+    void
     testUovListingGate()
     {
         testcase("A uov validator listed by config is trusted only with QuantumUOV");
@@ -4643,6 +4717,7 @@ public:
         testUovValidatorManifestInList();
         testUovValidatorMaster();
         testUovListingGate();
+        testUovDelistedKeyReleased();
         testUovPublisherKeyForms();
         testUovPublisher();
         testUovPublisherActivation();
