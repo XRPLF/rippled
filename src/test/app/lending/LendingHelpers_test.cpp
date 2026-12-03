@@ -13,6 +13,7 @@
 #include <xrpl/basics/chrono.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
+#include <xrpl/beast/xor_shift_engine.h>
 #include <xrpl/ledger/helpers/LendingHelpers.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
@@ -653,19 +654,15 @@ class LendingHelpers_test : public beast::unit_test::Suite
 
     // ---- schedule sweep under the exact factor ----
 
-    // splitmix64, so the loans of the sweep are the same on every platform.
+    // A fixed seed, so the loans of the sweep are the same on every platform.
     struct SweepRandom
     {
-        std::uint64_t state = 20'260'911;
+        beast::XorShiftEngine engine{20'260'911};
 
         std::uint64_t
         below(std::uint64_t n)
         {
-            state += 0x9E37'79B9'7F4A'7C15ULL;
-            std::uint64_t z = state;
-            z = (z ^ (z >> 30)) * 0xBF58'476D'1CE4'E5B9ULL;
-            z = (z ^ (z >> 27)) * 0x94D0'49BB'1331'11EBULL;
-            return (z ^ (z >> 31)) % n;
+            return engine() % n;
         }
 
         // An integer in [lo, hi] with a uniform bit length.
