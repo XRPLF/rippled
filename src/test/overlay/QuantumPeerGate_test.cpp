@@ -21,6 +21,7 @@
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/config/Constants.h>
 #include <xrpl/core/HashRouter.h>
+#include <xrpl/peerfinder/Slot.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/KeyType.h>
@@ -33,8 +34,11 @@
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/Sign.h>
 #include <xrpl/protocol/digest.h>
+#include <xrpl/resource/Consumer.h>
+#include <xrpl/server/Handoff.h>
 #include <xrpl/server/Manifest.h>
 
+#include <boost/asio/buffer.hpp>
 #include <boost/asio/ip/address.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/socket_base.hpp>
@@ -57,6 +61,38 @@ namespace xrpl::test {
 // is disabled in the validated ledger.
 class QuantumPeerGate_test : public beast::unit_test::Suite
 {
+    // An outbound PeerImp whose run() does nothing, so it stays registered on an unconnected
+    // socket.
+    class OutboundPeer : public PeerImp
+    {
+    public:
+        OutboundPeer(
+            Application& app,
+            std::unique_ptr<CapturePeer::StreamType> streamPtr,
+            std::shared_ptr<peer_finder::Slot> slot,
+            resource::Consumer usage,
+            PublicKey const& publicKey,
+            OverlayImpl& overlay)
+            : PeerImp(
+                  app,
+                  std::move(streamPtr),
+                  boost::asio::const_buffer{},
+                  std::move(slot),
+                  HttpResponseType{},
+                  usage,
+                  publicKey,
+                  newestSupportedProtocolVersion(),
+                  detail::nextCapturePeerId(),
+                  overlay)
+        {
+        }
+
+        void
+        run() override
+        {
+        }
+    };
+
     static std::shared_ptr<CapturePeer>
     createPeer(jtx::Env& env)
     {
@@ -313,6 +349,49 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
         BEAST_EXPECT(sendAfter.value() >= sendBefore.value());
     }
 
+    void
+    testOutboundSocketBuffers()
+    {
+        testcase("Outbound peer raises its socket buffers");
+        jtx::Env env{*this};
+        auto& overlay = dynamic_cast<OverlayImpl&>(env.app().getOverlay());
+
+        CapturePeer::SocketType socket(env.app().getIOContext());
+        socket.open(boost::asio::ip::tcp::v4());
+        boost::asio::socket_base::receive_buffer_size receiveBefore;
+        boost::asio::socket_base::send_buffer_size sendBefore;
+        socket.get_option(receiveBefore);
+        socket.get_option(sendBefore);
+
+        auto stream = std::make_unique<CapturePeer::StreamType>(
+            std::move(socket), detail::capturePeerSslContext());
+        auto const& opened = stream->next_layer().socket();
+        auto const remote = detail::nextCapturePeerRemote();
+        auto [slot, _] = overlay.peerFinder().newOutboundSlot(remote);
+        if (!BEAST_EXPECT(slot))
+            return;
+        auto const peer = std::make_shared<OutboundPeer>(
+            env.app(),
+            std::move(stream),
+            std::move(slot),
+            overlay.resourceManager().newOutboundEndpoint(remote),
+            randomKeyPair(KeyType::Secp256k1).first,
+            overlay);
+        overlay.addActive(peer);
+
+        // The host caps the size (net.core.rmem_max), so the test asserts growth, not 1 MiB.
+        boost::asio::socket_base::receive_buffer_size receiveAfter;
+        boost::asio::socket_base::send_buffer_size sendAfter;
+        opened.get_option(receiveAfter);
+        opened.get_option(sendAfter);
+        BEAST_EXPECTS(
+            receiveAfter.value() > receiveBefore.value(),
+            std::to_string(receiveBefore.value()) + " -> " + std::to_string(receiveAfter.value()));
+        BEAST_EXPECTS(
+            sendAfter.value() > sendBefore.value(),
+            std::to_string(sendBefore.value()) + " -> " + std::to_string(sendAfter.value()));
+    }
+
 public:
     void
     run() override
@@ -323,6 +402,7 @@ public:
         testManifests();
         testValidatorListCollection();
         testSocketBuffers();
+        testOutboundSocketBuffers();
     }
 };
 

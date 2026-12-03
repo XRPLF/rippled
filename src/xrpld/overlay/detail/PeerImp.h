@@ -503,6 +503,13 @@ public:
     }
 
 private:
+    /**
+     * Raise the socket's send and receive buffers for the larger Dilithium proposals and
+     * validations; a failure is logged and the connection goes on with the buffers it has.
+     */
+    void
+    raiseSocketBuffers();
+
     void
     close();
 
@@ -825,6 +832,7 @@ PeerImp::PeerImp(
           peerFeatureEnabled(headers_, kFeatureLedgerReplay, app_.config().ledgerReplay))
     , ledgerReplayMsgHandler_(app, app.getLedgerReplayer())
 {
+    raiseSocketBuffers();
     readBuffer_.commit(
         boost::asio::buffer_copy(readBuffer_.prepare(boost::asio::buffer_size(buffers)), buffers));
     JLOG(journal_.info())

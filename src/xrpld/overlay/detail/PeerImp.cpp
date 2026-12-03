@@ -192,6 +192,18 @@ PeerImp::PeerImp(
           peerFeatureEnabled(headers_, kFeatureLedgerReplay, app_.config().ledgerReplay))
     , ledgerReplayMsgHandler_(app, app.getLedgerReplayer())
 {
+    raiseSocketBuffers();
+
+    JLOG(journal_.info())
+        << "compression enabled " << (compressionEnabled_ == Compressed::On)
+        << " vp reduce-relay base squelch enabled "
+        << peerFeatureEnabled(headers_, kFeatureVprr, app_.config().vpReduceRelayBaseSquelchEnable)
+        << " tx reduce-relay enabled " << txReduceRelayEnabled_;
+}
+
+void
+PeerImp::raiseSocketBuffers()
+{
     // Increase TCP buffer sizes for quantum signature support
     // Default macOS buffers are only 128KB, which can cause "stream truncated"
     // errors when multiple validators send large quantum signatures simultaneously
@@ -205,12 +217,6 @@ PeerImp::PeerImp(
     {
         JLOG(journal_.warn()) << "Failed to set socket buffer sizes: " << e.what();
     }
-
-    JLOG(journal_.info())
-        << "compression enabled " << (compressionEnabled_ == Compressed::On)
-        << " vp reduce-relay base squelch enabled "
-        << peerFeatureEnabled(headers_, kFeatureVprr, app_.config().vpReduceRelayBaseSquelchEnable)
-        << " tx reduce-relay enabled " << txReduceRelayEnabled_;
 }
 
 PeerImp::~PeerImp()
