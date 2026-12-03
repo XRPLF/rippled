@@ -176,7 +176,8 @@ doSubmit(rpc::JsonContext& context)
             context.app.getHashRouter(),
             *stTx,
             context.ledgerMaster.getCurrentLedger()->rules(),
-            context.app.getNetworkIDService().getNetworkID());
+            context.app.getNetworkIDService().getNetworkID(),
+            context.app.getOpenLedger().current());
         if (validity != Validity::Valid)
         {
             jvResult[jss::error] = "invalidTransaction";

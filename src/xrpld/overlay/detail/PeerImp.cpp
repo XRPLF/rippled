@@ -6,6 +6,7 @@
 #include <xrpld/app/ledger/InboundTransactions.h>
 #include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/ledger/LedgerNodeHelpers.h>
+#include <xrpld/app/ledger/OpenLedger.h>
 #include <xrpld/app/ledger/TransactionMaster.h>
 #include <xrpld/app/misc/OnChainManifests.h>
 #include <xrpld/app/misc/Transaction.h>
@@ -3128,7 +3129,8 @@ PeerImp::checkTransaction(
                     app_.getHashRouter(),
                     *stx,
                     validatedRules,
-                    app_.getNetworkIDService().getNetworkID());
+                    app_.getNetworkIDService().getNetworkID(),
+                    app_.getOpenLedger().current());
                 valid != Validity::Valid)
             {
                 if (!validReason.empty())

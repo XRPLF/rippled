@@ -1443,7 +1443,8 @@ NetworkOPsImp::submitTransaction(std::shared_ptr<STTx const> const& iTrans)
             registry_.get().getHashRouter(),
             *trans,
             validatedRules,
-            registry_.get().getNetworkIDService().getNetworkID());
+            registry_.get().getNetworkIDService().getNetworkID(),
+            registry_.get().getOpenLedger().current());
 
         if (validity != Validity::Valid)
         {
@@ -1586,7 +1587,8 @@ NetworkOPsImp::preProcessTransaction(std::shared_ptr<Transaction>& transaction)
         registry_.get().getHashRouter(),
         sttx,
         viewRules,
-        registry_.get().getNetworkIDService().getNetworkID());
+        registry_.get().getNetworkIDService().getNetworkID(),
+        view);
 
     // Not concerned with local checks at this point.
     if (validity == Validity::SigBad)
