@@ -1,11 +1,15 @@
+#include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
+#include <test/jtx/amount.h>
 #include <test/jtx/envconfig.h>
+#include <test/jtx/pay.h>
 #include <test/overlay/CapturePeer.h>
 
 #include <xrpld/app/consensus/RCLCxPeerPos.h>
 #include <xrpld/app/main/Application.h>
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/core/Config.h>
+#include <xrpld/overlay/Cluster.h>
 #include <xrpld/overlay/detail/OverlayImpl.h>
 #include <xrpld/overlay/detail/PeerImp.h>
 #include <xrpld/overlay/detail/ProtocolVersion.h>
@@ -21,6 +25,7 @@
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/config/Constants.h>
 #include <xrpl/core/HashRouter.h>
+#include <xrpl/core/JobQueue.h>
 #include <xrpl/peerfinder/Slot.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/HashPrefix.h>
@@ -34,6 +39,7 @@
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/Sign.h>
 #include <xrpl/protocol/digest.h>
+#include <xrpl/protocol/jss.h>
 #include <xrpl/resource/Consumer.h>
 #include <xrpl/server/Handoff.h>
 #include <xrpl/server/Manifest.h>
@@ -392,6 +398,49 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
             std::to_string(sendBefore.value()) + " -> " + std::to_string(sendAfter.value()));
     }
 
+    // A Dilithium transaction a peer relays while featureQuantum is disabled is not marked BAD, so
+    // the same transaction applies once the amendment is enabled. A cluster peer's transaction
+    // skips the relay's signature check and is judged by NetworkOPs' instead.
+    void
+    testRelayedTransaction(bool fromCluster)
+    {
+        using namespace jtx;
+        testcase(
+            fromCluster ? "Dilithium transaction from a cluster peer"
+                        : "Dilithium transaction from a peer");
+
+        Env env{*this, features(false)};
+        Account const alice{"alice", KeyType::Dilithium};
+        Account const bob{"bob"};
+        env.fund(XRP(1000), noripple(alice), bob);
+        env.close();
+
+        auto const nodeKey = randomKeyPair(KeyType::Secp256k1).first;
+        if (fromCluster)
+            BEAST_EXPECT(env.app().getCluster().update(nodeKey, "quantum-peer"));
+        auto const peer = makeCapturePeer(env, nodeKey);
+
+        auto const jt = env.jt(pay(alice, bob, XRP(10)));
+        if (!BEAST_EXPECT(jt.stx))
+            return;
+        Serializer s;
+        jt.stx->add(s);
+        auto const m = std::make_shared<protocol::TMTransaction>();
+        m->set_rawtransaction(std::string(static_cast<char const*>(s.data()), s.size()));
+        m->set_status(protocol::tsNEW);
+        peer->onMessage(m);
+        env.app().getJobQueue().rendezvous();
+        BEAST_EXPECT(!any(
+            env.app().getHashRouter().getFlags(jt.stx->getTransactionID()) & HashRouterFlags::BAD));
+
+        env.enableFeature(featureQuantum);
+        env.close();
+        auto const applied = env.rpc("submit", strHex(s.slice()))[jss::result];
+        BEAST_EXPECTS(applied[jss::engine_result] == "tesSUCCESS", applied.toStyledString());
+        env.close();
+        BEAST_EXPECT(env.balance(bob) == XRP(1010));
+    }
+
 public:
     void
     run() override
@@ -403,6 +452,8 @@ public:
         testValidatorListCollection();
         testSocketBuffers();
         testOutboundSocketBuffers();
+        testRelayedTransaction(false);
+        testRelayedTransaction(true);
     }
 };
 
