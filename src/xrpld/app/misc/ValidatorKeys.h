@@ -16,8 +16,9 @@ class Config;
 
 /**
  * The [validator_key_type] of `config`, which also sets the node identity's key type: secp256k1
- * when the section is absent; nullopt when it is empty or names a type other than secp256k1 or
- * dilithium (an Ed25519 key cannot sign validations, proposals or handshakes).
+ * when the section is absent; nullopt when it is empty, names a type other than secp256k1 or
+ * dilithium (an Ed25519 key cannot sign validations, proposals or handshakes), or names two types
+ * that differ (the validators file's section is appended to the main file's).
  */
 [[nodiscard]] std::optional<KeyType>
 configuredValidatorKeyType(Config const& config);

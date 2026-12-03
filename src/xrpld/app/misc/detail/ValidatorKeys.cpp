@@ -12,8 +12,10 @@
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/server/Manifest.h>
 
+#include <algorithm>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace xrpl {
@@ -30,6 +32,9 @@ configuredValidatorKeyType(Config const& config)
 
     auto const type = keyTypeFromString(lines.front());
     if (type != KeyType::Secp256k1 && type != KeyType::Dilithium)
+        return std::nullopt;
+    if (std::ranges::any_of(
+            lines, [&type](std::string const& line) { return keyTypeFromString(line) != type; }))
         return std::nullopt;
     return type;
 }

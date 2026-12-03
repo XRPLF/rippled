@@ -1,5 +1,6 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/envconfig.h>
+#include <test/unit_test/FileDirGuard.h>
 
 #include <xrpld/app/misc/ValidatorKeys.h>
 #include <xrpld/core/Config.h>
@@ -22,6 +23,8 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <filesystem>
+#include <format>
 #include <string>
 #include <vector>
 
@@ -774,6 +777,31 @@ class ValidatorKeysV2_test : public beast::unit_test::Suite
         BEAST_EXPECT(!k.keys);
     }
 
+    // [validator_key_type] in the main file and in the validators file must name the same type.
+    void
+    testDifferingKeyTypes(beast::Journal const& journal)
+    {
+        testcase("validator_key_type values that differ");
+
+        xrpl::detail::FileDirGuard const validators(
+            *this,
+            "test_cfg",
+            "validators_differing_key_type.txt",
+            "[validators]\nn949f75evCHwgyP4fPVgaHqNHxUVN15PsJEZ3B3HnXPcPjcZAoy7\n\n"
+            "[validator_key_type]\ndilithium\n");
+        Config c;
+        c.loadFromString(
+            std::format(
+                "[validation_seed]\n{}\n\n[validator_key_type]\nsecp256k1\n\n[validators_file]\n{}"
+                "\n",
+                secpData_.seed,
+                absolute(validators.file()).string()));
+        BEAST_EXPECT(!configuredValidatorKeyType(c));
+        ValidatorKeys const k{c, journal};
+        BEAST_EXPECT(k.configInvalid());
+        BEAST_EXPECT(!k.keys);
+    }
+
 public:
     void
     run() override
@@ -786,6 +814,7 @@ public:
         testKeyType(secpData_, journal);
         testKeyType(dilithiumData_, journal);
         testDilithiumTokenTrMismatch(journal);
+        testDifferingKeyTypes(journal);
     }
 };
 
