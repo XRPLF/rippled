@@ -206,17 +206,22 @@ blobList(std::string const& blobBytes)
 }  // namespace
 
 std::optional<PublicKey>
+parseKeyBytes(Slice const& bytes)
+{
+    // publicKeyType also reads a 21 byte uov account reference, which names no
+    // validator or publisher.
+    if (!publicKeyType(bytes) || pq::isKeyReference(bytes))
+        return std::nullopt;
+    return PublicKey(bytes);
+}
+
+std::optional<PublicKey>
 parseHexKey(std::string const& hex)
 {
     auto const bytes = strUnHex(hex);
     if (!bytes)
         return std::nullopt;
-    auto const slice = makeSlice(*bytes);
-    // publicKeyType also reads a 21 byte uov account reference, which names no
-    // validator or publisher.
-    if (!publicKeyType(slice) || pq::isKeyReference(slice))
-        return std::nullopt;
-    return PublicKey(slice);
+    return parseKeyBytes(makeSlice(*bytes));
 }
 
 std::optional<std::string>

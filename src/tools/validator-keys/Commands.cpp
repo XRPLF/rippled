@@ -1020,8 +1020,11 @@ parsePublicKey(std::string const& data)
         return *key;
     if (auto const key = parseHexKey(data))
         return *key;
-    if (auto const bytes = decodeBase64Exact(data); bytes && publicKeyType(makeSlice(*bytes)))
-        return PublicKey(makeSlice(*bytes));
+    if (auto const bytes = decodeBase64Exact(data))
+    {
+        if (auto const key = parseKeyBytes(makeSlice(*bytes)))
+            return *key;
+    }
     throw std::runtime_error("Unable to parse public key: " + data);
 }
 

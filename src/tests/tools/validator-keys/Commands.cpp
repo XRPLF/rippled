@@ -682,6 +682,12 @@ TEST_F(CommandsTest, create_external)
     EXPECT_EQ(publicKeyType(loadedSecp.publicKey()), KeyType::Secp256k1);
     EXPECT_EQ(
         commandError("create_external", {"abcd"}, options_), "Unable to parse public key: abcd");
+    // A 21 byte uov account reference names no validator or publisher, in base64 as in hex
+    auto const accountReference = required(strUnHex("F1" + std::string(40, '0')));
+    auto const accountBase64 = base64Encode(accountReference.data(), accountReference.size());
+    EXPECT_EQ(
+        commandError("create_external", {accountBase64}, options_),
+        "Unable to parse public key: " + accountBase64);
     auto badHex = strHex(key);
     badHex.insert(badHex.size() / 2, "n");
     EXPECT_EQ(
