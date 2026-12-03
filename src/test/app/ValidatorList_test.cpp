@@ -8,6 +8,7 @@
 #include <xrpld/overlay/Compression.h>
 #include <xrpld/overlay/detail/ProtocolMessage.h>
 
+#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base64.h>
@@ -4194,6 +4195,44 @@ public:
         }
     }
 
+    void
+    testUovPublisherKeyForms()
+    {
+        testcase("A publisher key is classical or a uov validator reference");
+
+        jtx::Env env(*this);
+        Blob accountReference(pq::kReferenceBytes, 0x11);
+        accountReference[0] = pq::kReferencePrefix;
+        auto const validatorReference = jtx::randomUOVValidatorKey().reference;
+
+        auto const load = [&](std::string const& key) {
+            ManifestCache validatorManifests;
+            ManifestCache publisherManifests;
+            auto trustedKeys = std::make_unique<ValidatorList>(
+                validatorManifests,
+                publisherManifests,
+                env.app().getTimeKeeper(),
+                env.app().config().legacy(Sections::kDatabasePath),
+                env.journal);
+            return trustedKeys->load({}, {}, {key});
+        };
+
+        // [validator_list_keys] takes the 0xF2 reference, not the 0xF1 form.
+        BEAST_EXPECT(load(strHex(validatorReference)));
+        BEAST_EXPECT(!load(strHex(accountReference)));
+
+        // /vl/<key> serves no list for the 0xF1 form.
+        ManifestCache validatorManifests;
+        ManifestCache publisherManifests;
+        ValidatorList trustedKeys(
+            validatorManifests,
+            publisherManifests,
+            env.app().getTimeKeeper(),
+            env.app().config().legacy(Sections::kDatabasePath),
+            env.journal);
+        BEAST_EXPECT(!trustedKeys.getAvailable(strHex(accountReference)));
+    }
+
     // A uov publisher: its uov master key and a signing key, uov or of another type.
     struct UovPublisher
     {
@@ -4591,6 +4630,7 @@ public:
         testUovValidatorManifestInList();
         testUovValidatorMaster();
         testUovListingGate();
+        testUovPublisherKeyForms();
         testUovPublisher();
         testUovPublisherActivation();
     }
