@@ -14,6 +14,7 @@
 #include <test/jtx/pay.h>
 #include <test/jtx/regkey.h>
 #include <test/jtx/seq.h>
+#include <test/jtx/sig.h>
 #include <test/jtx/sponsor.h>
 #include <test/jtx/ter.h>
 #include <test/jtx/utility.h>
@@ -36,6 +37,7 @@
 #include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
@@ -1159,6 +1161,64 @@ class UOVKey_test : public beast::unit_test::Suite
     }
 
     void
+    testSecp256k1ToUov()
+    {
+        using namespace jtx;
+
+        // A secp256k1 account publishes a UOV key, names it as its regular key
+        // or its only signer, and then disables its secp256k1 master key. From
+        // then on only the UOV key signs for it.
+        for (bool const signerList : {false, true})
+        {
+            testcase << "secp256k1 to UOV by " << (signerList ? "SignerList" : "SetRegularKey");
+
+            Env env{*this};
+            Account const alice{"alice", KeyType::Secp256k1};
+            Account const bob{"bob"};
+            env.fund(XRP(10'000), alice, bob);
+            env.close();
+
+            auto const key = key1();
+            Account const uov{"uovSigner", key.keyID};
+            env(publish(alice, key.keyForm), PQKeySig(key), publishFee(env));
+            if (signerList)
+            {
+                env(signers(alice, 1, {{uov, 1}}));
+            }
+            else
+            {
+                env(regkey(alice, uov));
+            }
+            env.close();
+
+            // A transaction signed by the UOV key, as the regular key or as the signer.
+            auto const byUov = [&](json::Value const& jv, TER ter) {
+                if (signerList)
+                {
+                    env(jv,
+                        MixedMsig({{.account = uov, .key = key}}),
+                        Fee(drops(baseFee(env) * 2)),
+                        Ter(ter));
+                }
+                else
+                {
+                    env(jv, UOVSig(key), Ter(ter));
+                }
+                env.close();
+            };
+
+            env(fset(alice, asfDisableMaster), Sig(alice));
+            env.close();
+            BEAST_EXPECT(env.le(alice)->isFlag(lsfDisableMaster));
+
+            env(pay(alice, bob, XRP(1)), Sig(alice), Ter(tefMASTER_DISABLED));
+            env.close();
+            byUov(pay(alice, bob, XRP(1)), tesSUCCESS);
+            env.require(Balance(bob, XRP(10'001)));
+        }
+    }
+
+    void
     testPreclaimVerifiesReferences()
     {
         testcase("Preclaim verifies only the reference signatures");
@@ -1552,6 +1612,7 @@ public:
         testBadSignature();
         testScreening();
         testVerdictPerAmendment();
+        testSecp256k1ToUov();
         testPreclaimVerifiesReferences();
         testKeyFormRefused();
         testPlacesDisabled();
