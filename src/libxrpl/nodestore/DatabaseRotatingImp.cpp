@@ -212,8 +212,8 @@ DatabaseRotatingImp::fetchNodeObject(
         // While a rotation is in flight, ordinary (duplicate == false)
         // reads served by the archive are copied forward too: the
         // archive is about to be deleted, and a body canonicalized
-        // into the cache after the freshen getKeys() snapshot would
-        // otherwise survive only in RAM once the archive is dropped.
+        // into the cache after the freshen already walked its partition
+        // would otherwise survive only in RAM once the archive is dropped.
         auto const inFlight = isRotationInFlight();
 
         // Otherwise try to fetch from the archive backend
