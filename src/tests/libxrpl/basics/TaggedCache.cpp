@@ -16,6 +16,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -479,35 +480,30 @@ TEST_F(TaggedCacheTest, for_each_key_partition_releases_the_mutex_while_the_call
     probes.reserve(concurrency);
     EXPECT_TRUE(cache.forEachKeyPartition([&](std::vector<LedgerIndex> const&) {
         ++calls;
-        auto size = std::make_shared<std::size_t>(0);
-        auto cv = std::make_shared<std::condition_variable>();
-        auto step = std::make_shared<Mutex<int>>(0);
-        probes.emplace_back([size, step, cv, this] {
-            {
-                // Don't start the thread until the caller signals.
-                auto lockedstep = step->lock<std::unique_lock>();
-                cv->wait(lockedstep, [&lockedstep] { return *lockedstep > 0; });
-            }
+        // Use shared pointers so that they aren't destroyed if the thread continues
+        // running after forEachKeyPartition returns. That will only be an issue if
+        // the thread blocks on the cache's mutex, which is what this test is trying to detect.
+        auto const size = std::make_shared<std::size_t>(0);
+        auto const cv = std::make_shared<std::condition_variable>();
+        auto const done = std::make_shared<Mutex<bool>>(false);
+        probes.emplace_back([size, done, cv, this] {
             // Do an operation that requires the cache's mutex.
             *size = cache.size();
             // Notify the caller that the operation is done.
             {
                 // Don't start the thread until the caller signals.
-                auto lockedstep = step->lock<std::unique_lock>();
-                ++*lockedstep;
+                auto lockeddone = done->lock<std::unique_lock>();
+                *lockeddone = true;
             }
             cv->notify_one();
         });
 
         {
-            auto lockedstep = step->lock<std::unique_lock>();
-            // Tell the thread to start
-            ++*lockedstep;
-            cv->notify_one();
-            // Give it one second to do the operation and finish. If there
-            // is no contention for the cache's mutex, this will finish almost
-            // instantly.
-            EXPECT_TRUE(cv->wait_for(lockedstep, 1s, [&lockedstep] { return *lockedstep > 1; }));
+            auto lockeddone = done->lock<std::unique_lock>();
+            // Give the thread one second to do the operation and finish. If there
+            // is no contention for the cache's mutex, it will finish almost
+            // instantly, and this wait_for will return almost instantly.
+            EXPECT_TRUE(cv->wait_for(lockeddone, 1s, [&lockeddone] { return *lockeddone; }));
         }
 
         if (*size > 0)
