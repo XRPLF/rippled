@@ -90,14 +90,29 @@ Header includes must be [levelized](../../.github/scripts/levelization).
   move semantics.
 - Pass view types (`std::span`, `std::string_view`, `Slice`),
   iterators and `std::reference_wrapper` by value, not by `const&`.
-- Use an `enum class` instead of a `bool` parameter or a sentinel argument
-  (such as a `nullptr` that means "this object"),
+- Use an `enum class` instead of a `bool` parameter,
   so call sites say what they mean:
 
   ```cpp
   enum class WaiveTransferFee : bool { No = false, Yes };
 
   accountSendMulti(view, sender, asset, receivers, j, WaiveTransferFee::Yes);
+  ```
+
+- Use an overload instead of a sentinel argument
+  (such as a `nullptr` that means "this object"),
+  so the other overload doesn't need to check for the special value:
+
+  ```cpp
+  // Instead of isTrusted(PublicKey const* key = nullptr), where nullptr means "this node":
+  bool
+  isTrusted() const
+  {
+      return isTrusted(nodeKey_);
+  }
+
+  bool
+  isTrusted(PublicKey const& key) const;
   ```
 
 - Don't take a parameter that the function can derive
