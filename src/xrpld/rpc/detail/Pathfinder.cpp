@@ -19,6 +19,7 @@
 #include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/MPTIssue.h>
@@ -257,6 +258,23 @@ Pathfinder::findPaths(int searchLevel, std::function<bool()> const& continueCall
     {
         // No need to send to same account with same currency.
         JLOG(j_.debug()) << "Tried to send to same issuer";
+        ledger_.reset();
+        return false;
+    }
+
+    // A holder paying itself in one MPT gets the strand holder, issuer, holder.
+    // Without MPTokensV2 the payment engine lets the first step spend what the
+    // last step credited. Transactions run MPT through the engine only with
+    // MPTokensV2, so only path finding gets here.
+    // Pre-fixCleanup3_6_0: the request runs the payment engine.
+    // Post-fixCleanup3_6_0: no paths.
+    bool const fix360Enabled = ledger_ && ledger_->rules().enabled(fixCleanup3_6_0);
+    bool const mpTokensV2Enabled = ledger_ && ledger_->rules().enabled(featureMPTokensV2);
+    bool const mptSelfPayment = srcAccount_ == dstAccount_ && dstAmount_.holds<MPTIssue>() &&
+        srcPathAsset_ == dstAmount_.asset();
+    if (fix360Enabled && !mpTokensV2Enabled && mptSelfPayment)
+    {
+        JLOG(j_.debug()) << "MPT payment to self without MPTokensV2";
         ledger_.reset();
         return false;
     }

@@ -29,6 +29,7 @@ Version 3.6.0 is not yet released.
 ### Bugfixes in 3.6.0
 
 - `log_level`: The `severity` and `partition` parameters now return `invalidParams` when supplied with non-string values, instead of causing an internal error. ([#7595](https://github.com/XRPLF/rippled/pull/7595))
+- `ripple_path_find`, `path_find`: With the `fixCleanup3_6_0` amendment enabled and `MPTokensV2` not enabled, a request where `source_account` and `destination_account` are the same and `source_currencies` names the MPT of `destination_amount` returns no alternatives for that MPT.
 
 ## XRP Ledger server version 3.5.0
 

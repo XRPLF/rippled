@@ -27,6 +27,7 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/PathAsset.h>
 #include <xrpl/protocol/SField.h>
@@ -86,18 +87,57 @@ rpf(jtx::Account const& src,
 class PathMPT_test : public beast::unit_test::Suite
 {
     jtx::Env
-    pathTestEnv()
+    pathTestEnv(FeatureBitset features = jtx::testableAmendments())
     {
         // These tests were originally written with search parameters that are
         // different from the current defaults. This function creates an env
         // with the search parameters that the tests were written for.
         using namespace jtx;
-        return Env(*this, envconfig([](std::unique_ptr<Config> cfg) {
-            cfg->pathSearchOld = 7;
-            cfg->pathSearch = 7;
-            cfg->pathSearchMax = 10;
-            return cfg;
-        }));
+        return Env(
+            *this,
+            envconfig([](std::unique_ptr<Config> cfg) {
+                cfg->pathSearchOld = 7;
+                cfg->pathSearch = 7;
+                cfg->pathSearchMax = 10;
+                return cfg;
+            }),
+            features);
+    }
+
+    // A holder asks for paths to pay itself more of an MPT than it holds,
+    // naming that MPT as the source.
+    void
+    selfPaymentAboveBalance(FeatureBitset features, std::uint16_t transferFee)
+    {
+        using namespace jtx;
+        Env env = pathTestEnv(features);
+        auto const gw = Account("gateway");
+        auto const alice = Account("alice");
+        env.fund(XRP(10'000), alice, gw);
+
+        MPT const usd =
+            MPTTester({.env = env, .issuer = gw, .holders = {alice}, .transferFee = transferFee});
+        env(pay(gw, alice, usd(10)));
+        env.close();
+
+        auto const result = findPathsRequest(
+            env, alice, alice, usd(20), std::nullopt, std::optional<PathAsset>(usd.mpt()));
+        BEAST_EXPECTS(!result.isMember(jss::error), result.toStyledString());
+        BEAST_EXPECTS(result[jss::alternatives].size() == 0, result.toStyledString());
+    }
+
+    void
+    selfPaymentAboveBalanceWithoutMPTokensV2(FeatureBitset features)
+    {
+        testcase("self-payment above balance without MPTokensV2");
+        selfPaymentAboveBalance(features, 0);
+    }
+
+    void
+    selfPaymentAboveBalanceWithTransferFeeWithoutMPTokensV2(FeatureBitset features)
+    {
+        testcase("self-payment above balance with transfer fee without MPTokensV2");
+        selfPaymentAboveBalance(features, 1'000);
     }
 
 public:
@@ -679,6 +719,11 @@ public:
         sourceCurrencyWithSendMax();
         maxedOutMPTPathfinding();
         convertAllSendMaxRanking();
+        // Pre-fixCleanup3_6_0 the request aborts an assert-enabled build, so
+        // only the post-fix run is here.
+        auto const noMPTokensV2 = jtx::testableAmendments() - featureMPTokensV2;
+        selfPaymentAboveBalanceWithoutMPTokensV2(noMPTokensV2);
+        selfPaymentAboveBalanceWithTransferFeeWithoutMPTokensV2(noMPTokensV2);
         for (auto const domainEnabled : {false, true})
         {
             pathFind(domainEnabled);
