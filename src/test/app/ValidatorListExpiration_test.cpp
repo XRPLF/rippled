@@ -59,7 +59,7 @@ class ValidatorListExpiration_test : public beast::unit_test::Suite
 
     struct Applied
     {
-        ListDisposition disposition;
+        ListDisposition disposition{};
         std::optional<TimeKeeper::time_point> expires;
     };
 
