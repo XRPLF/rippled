@@ -49,7 +49,8 @@ namespace xrpl::tools::test {
 
 namespace {
 
-constexpr std::array<KeyType, 2> kKeyTypes{{KeyType::Ed25519, KeyType::Secp256k1}};
+constexpr std::array<KeyType, 3> kKeyTypes{
+    {KeyType::Ed25519, KeyType::Secp256k1, KeyType::Dilithium}};
 constexpr std::uint32_t kMaxSequence = std::numeric_limits<std::uint32_t>::max();
 
 // The order n of the secp256k1 group, big-endian.
@@ -398,6 +399,37 @@ TEST_F(SigningKeysTest, create_refuses_existing)
         ++entries;
     }
     EXPECT_EQ(entries, 1u);
+}
+
+TEST_F(SigningKeysTest, many_dilithium_tokens_read_back)
+{
+    // Each token adds a 1312-byte signing key to previous_signing_keys; forty of them pass
+    // the old 64 KiB read limit, and the file must still read back.
+    SigningKeys keys(KeyType::Dilithium);
+    for (int i = 0; i < 40; ++i)
+    {
+        std::ignore = keys.createToken(KeyType::Dilithium);
+        keys.writeToFile(keyFile_);
+        auto const loaded = SigningKeys::makeSigningKeys(keyFile_);
+        ASSERT_EQ(loaded, keys) << "token " << i;
+    }
+    EXPECT_GT(std::filesystem::file_size(keyFile_), std::uintmax_t{64 * 1024});
+}
+
+TEST_F(SigningKeysTest, secret_of_another_key_type_is_refused)
+{
+    SigningKeys const secp(KeyType::Secp256k1);
+    secp.writeToFile(keyFile_);
+    json::Value jv;
+    ASSERT_TRUE(json::Reader().parse(readFile(keyFile_), jv));
+    jv["key_type"] = "dilithium";
+    std::filesystem::remove(keyFile_);
+    OwnerOnlyFile file(keyFile_, "key file");
+    file.write(jv.toStyledString());
+    file.commit();
+    EXPECT_NE(
+        errorOf([&] { std::ignore = SigningKeys::makeSigningKeys(keyFile_); }).find("secret_key"),
+        std::string::npos);
 }
 
 TEST_F(SigningKeysTest, write_past_file_size_limit)
@@ -909,8 +941,13 @@ TEST_F(SigningKeysTest, sign)
     {
         auto const sk = generateSecretKey(keyType, generateSeed("test"));
         SigningKeys const keys(keyType, sk, 1);
-        EXPECT_EQ(keys.sign(data), expected.at(keyType));
-        EXPECT_EQ(keys.signHex(strHex(data)), expected.at(keyType));
+        // Known answers for ed25519 and secp256k1; a dilithium signature is checked by
+        // verify below
+        if (auto const it = expected.find(keyType); it != expected.end())
+        {
+            EXPECT_EQ(keys.sign(data), it->second);
+            EXPECT_EQ(keys.signHex(strHex(data)), it->second);
+        }
         auto const sig = required(strUnHex(keys.sign(data)));
         EXPECT_TRUE(verify(keys.publicKey(), makeSlice(data), makeSlice(sig)));
 
@@ -1189,10 +1226,11 @@ TEST_F(SigningKeysTest, key_file_too_large)
     SigningKeys const keys(KeyType::Ed25519);
     keys.writeToFile(keyFile_);
     auto text = readFile(keyFile_);
-    ASSERT_LT(text.size(), 65536u);
+    constexpr std::size_t kLimit = 1024 * 1024;
+    ASSERT_LT(text.size(), kLimit);
 
     // Trailing whitespace keeps the JSON valid, so only the size is refused
-    text.resize(65536, ' ');
+    text.resize(kLimit, ' ');
     writeFile(keyFile_, text);
     EXPECT_EQ(errorOf([&] { SigningKeys::makeSigningKeys(keyFile_); }), "");
 

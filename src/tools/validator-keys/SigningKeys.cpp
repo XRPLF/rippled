@@ -45,8 +45,34 @@ namespace xrpl {
 
 namespace {
 
-// Key files are small; anything larger is not one.
-constexpr std::size_t kMaxKeyFileBytes = 64 * 1024;
+// Key files are small; anything larger is not one. Each token adds its signing key to
+// previous_signing_keys, about 1,800 characters for a dilithium key, so this allows
+// hundreds of dilithium tokens.
+constexpr std::size_t kMaxKeyFileBytes = 1024 * 1024;
+
+// A new key pair of @p type. A dilithium key is drawn from the full ML-DSA-44 key
+// generation input; a seed would give it only 128 bits.
+std::pair<PublicKey, SecretKey>
+newKeyPair(KeyType type)
+{
+    if (type == KeyType::Dilithium)
+        return randomKeyPair(type);
+    return generateKeyPair(type, randomSeed());
+}
+
+SecretKey
+newSecretKey(KeyType type)
+{
+    return newKeyPair(type).second;
+}
+
+// Whether @p secret has the size of a @p type secret key.
+bool
+secretFits(KeyType type, SecretKey const& secret)
+{
+    return secret.size() ==
+        (type == KeyType::Dilithium ? SecretKey::kDilithiumSize : SecretKey::kSize);
+}
 
 // The mode of each directory created for a key file: rwx for the owner only.
 constexpr int kOwnerOnlyDirectory = 0700;
@@ -79,10 +105,7 @@ tokenToBase64(ValidatorToken const& token)
 }
 
 SigningKeys::SigningKeys(KeyType const& keyType)
-    : keyType_(keyType)
-    , keys_(generateKeyPair(keyType_, randomSeed()))
-    , tokenSequence_(0)
-    , revoked_(false)
+    : keyType_(keyType), keys_(newKeyPair(keyType_)), tokenSequence_(0), revoked_(false)
 {
 }
 
@@ -190,7 +213,7 @@ SigningKeys::makeSigningKeys(std::filesystem::path const& keyFile)
         }
         auto const secret =
             parseBase58<SecretKey>(TokenType::NodePrivate, jKeys["secret_key"].asString());
-        if (!secret)
+        if (!secret || !secretFits(*keyType, *secret))
             throw invalidField("secret_key");
         return SigningKeys(*keyType, *secret, tokenSequence, revoked);
     }();
@@ -253,7 +276,7 @@ SigningKeys::makeSigningKeys(std::filesystem::path const& keyFile)
                 throw invalidField("pending_token_secret");
             auto const secret = parseBase58<SecretKey>(
                 TokenType::NodePrivate, jKeys["pending_token_secret"].asString());
-            if (!secret)
+            if (!secret || !secretFits(*pendingKeyType, *secret))
                 throw invalidField("pending_token_secret");
             keys.pending_ = Pending{
                 .signingKey = derivePublicKey(*pendingKeyType, *secret),
@@ -318,6 +341,15 @@ SigningKeys::writeToFile(std::filesystem::path const& keyFile, OwnerOnlyFile::Ex
         }
     }
 
+    auto const text = jv.toStyledString();
+    if (text.size() > kMaxKeyFileBytes)
+    {
+        throw std::runtime_error(
+            "Key file '" + keyFile.string() + "' would be larger than " +
+            std::to_string(kMaxKeyFileBytes) +
+            " bytes, which this tool cannot read back: revoke these keys and create new ones.");
+    }
+
     if (auto const parent = keyFile.parent_path(); !parent.empty())
     {
         // Each missing directory is made owner-only by mkdir itself; existing ones stay as
@@ -335,7 +367,7 @@ SigningKeys::writeToFile(std::filesystem::path const& keyFile, OwnerOnlyFile::Ex
     }
 
     OwnerOnlyFile file(keyFile, "key file", existing);
-    file.write(jv.toStyledString());
+    file.write(text);
     file.commit();
 }
 
@@ -426,7 +458,7 @@ SigningKeys::startToken(KeyType const& keyType, std::optional<PublicKey> const& 
             startPending(Pending{.signingKey = *externalSigningKey, .generated = std::nullopt}));
     }
 
-    auto const secret = generateSecretKey(keyType, randomSeed());
+    auto const secret = newSecretKey(keyType);
     return strHex(startPending(
         Pending{
             .signingKey = derivePublicKey(keyType, secret),
@@ -517,7 +549,7 @@ SigningKeys::createToken(KeyType const& keyType)
     if (pending_)
         throw std::runtime_error(kPendingError);
 
-    auto const secret = generateSecretKey(keyType, randomSeed());
+    auto const secret = newSecretKey(keyType);
     Pending const pending{
         .signingKey = derivePublicKey(keyType, secret),
         .generated = GeneratedKey{.keyType = keyType, .secretKey = secret},

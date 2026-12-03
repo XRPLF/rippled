@@ -187,9 +187,16 @@ that manifest and the signing key, so a publisher's setup is:
 ```
 
 `--token-key-type ed25519` matches what hardware signers support; it is for a
-publisher's signing key only, since xrpld loads secp256k1 tokens from
-`[validator_token]` and no other. `--out` writes the token to a file readable
-only by its owner instead of printing it.
+publisher's signing key only, since xrpld loads secp256k1 and dilithium tokens
+from `[validator_token]` and no other. `--out` writes the token to a file
+readable only by its owner instead of printing it.
+
+On a network where the Quantum amendment is enabled, `create_keys --key-type
+dilithium` makes a dilithium master key, and `--token-key-type dilithium` a
+dilithium signing key. xrpld loads a dilithium token only with
+`[validator_key_type]` set to `dilithium`, which also makes the node identity
+dilithium. Before Quantum is enabled, peers refuse a dilithium node, its
+manifest and a list signed by a dilithium key.
 
 The manifest's sequence is `token_sequence` in the key file. A server keeps
 the highest sequence it has seen for a master key, so a key migrated from

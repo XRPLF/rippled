@@ -293,7 +293,7 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
             BEAST_EXPECT(server.loaded);
             auto const stats =
                 apply(server.trusted, doc, Rules(std::unordered_set<UInt256, beast::Uhash<>>{}));
-            BEAST_EXPECT(stats.bestDisposition() != ListDisposition::Accepted);
+            BEAST_EXPECT(stats.bestDisposition() == ListDisposition::Invalid);
         }
     }
 

@@ -59,7 +59,9 @@ constexpr std::string_view kForPublishers =
 constexpr std::string_view kDilithiumConfig =
     "This token's signing key is dilithium: xrpld loads it only with\n\n"
     "[validator_key_type]\ndilithium\n\n"
-    "in xrpld.cfg; sign_list --token-file also takes it";
+    "in xrpld.cfg, which also makes the node identity dilithium. Use it only where the "
+    "Quantum amendment is enabled: until then peers refuse a dilithium node, its manifest "
+    "and a list signed by a dilithium key. sign_list --token-file also takes it";
 
 using Args = std::vector<std::string>;
 
@@ -166,7 +168,7 @@ public:
     }
 
     // A config block in 72-character lines; an ed25519 token is for list
-    // signing, since xrpld loads only secp256k1 validator tokens.
+    // signing, since xrpld loads only secp256k1 and dilithium validator tokens.
     void
     block(
         std::string const& section,
@@ -348,6 +350,15 @@ emitAttestation(SigningKeys const& keys, Context const& ctx)
                "section for this validator.\n";
 }
 
+// The signing key type of @p keys' stored manifest; secp256k1 when none is stored.
+KeyType
+storedSigningKeyType(SigningKeys const& keys)
+{
+    if (auto const m = deserializeManifest(keys.manifest()); m && m->signingKey)
+        return publicKeyType(*m->signingKey).value_or(KeyType::Secp256k1);
+    return KeyType::Secp256k1;
+}
+
 int
 cmdCreateKeys(Args const&, Context const& ctx)
 {
@@ -473,7 +484,9 @@ setDomain(std::string const& domain, Context const& ctx)
         return EXIT_SUCCESS;
     }
 
-    auto const keyType = ctx.options.tokenKeyType.value_or(KeyType::Secp256k1);
+    // Unset keeps the stored token's signing key type, so a dilithium validator keeps a
+    // token its [validator_key_type] loads.
+    auto const keyType = ctx.options.tokenKeyType.value_or(storedSigningKeyType(keys));
     auto const token = keys.createToken(keyType);
     keys.writeToFile(ctx.options.keyFile);
 
@@ -487,7 +500,7 @@ setDomain(std::string const& domain, Context const& ctx)
     }
     emitAttestation(keys, ctx);
     ctx.out << "\n";
-    if (keyType == KeyType::Secp256k1)
+    if (keyType != KeyType::Ed25519)
     {
         ctx.out << "You also need to update the xrpld.cfg file to add a new\n"
                    "validator token and restart xrpld:\n\n";

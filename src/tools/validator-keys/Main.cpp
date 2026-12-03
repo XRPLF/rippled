@@ -86,7 +86,8 @@ main(int argc, char* const* argv)
         "key-type",
         po::value<std::string>(),
         "Key type of the master key create_keys makes: ed25519 (default), secp256k1 or "
-        "dilithium.")(
+        "dilithium (peers accept a dilithium key only once the Quantum amendment is "
+        "enabled).")(
         "token-key-type",
         po::value<std::string>(),
         "Key type of a token's signing key: secp256k1 (default), dilithium (xrpld loads it "

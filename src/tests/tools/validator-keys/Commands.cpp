@@ -285,6 +285,20 @@ TEST_F(CommandsTest, dilithium_token)
     EXPECT_EQ(publicKeyType(m.masterKey), KeyType::Dilithium);
     EXPECT_EQ(required(m.signingKey), derivePublicKey(KeyType::Dilithium, token.validationSecret));
     EXPECT_EQ(publicKeyType(required(m.signingKey)), KeyType::Dilithium);
+
+    // Printed, the token says what xrpld needs to load it and when peers accept it
+    ToolOptions printed = options_;
+    printed.tokenKeyType = KeyType::Dilithium;
+    auto const out = run("create_token", {}, printed).out;
+    EXPECT_NE(out.find("[validator_key_type]\ndilithium"), std::string::npos) << out;
+    EXPECT_NE(out.find("Quantum amendment"), std::string::npos) << out;
+
+    // set_domain with no --token-key-type keeps the dilithium signing key
+    auto const domain = run("set_domain", {"validator.example.com"}, options_);
+    EXPECT_EQ(domain.rc, EXIT_SUCCESS);
+    auto const after = required(loadValidatorToken({blockBody(domain.out, "validator_token")}));
+    EXPECT_EQ(after.validationSecret.size(), SecretKey::kDilithiumSize);
+    EXPECT_NE(domain.out.find("You also need to update the xrpld.cfg"), std::string::npos);
 }
 
 TEST_F(CommandsTest, create_external)
