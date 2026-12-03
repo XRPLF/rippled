@@ -215,18 +215,30 @@ deserializeManifest(STObject const& st, beast::Journal journal)
 }
 
 bool
-validatorKeysEnabled(Manifest const& m, Rules const& rules)
+manifestKeysEnabled(Manifest const& m, bool uovEnabled)
 {
-    if (!enabledPublicKeyType(m.masterKey.slice()))
+    if (m.masterKeyForm ? !uovEnabled : !enabledPublicKeyType(m.masterKey.slice()))
         return false;
 
     if (!m.signingKey)
         return true;
 
     if (m.signingKeyForm)
-        return pq::isEnabled(rules);
+        return uovEnabled;
 
-    return enabledPublicKeyType(m.signingKey->slice()).has_value();
+    return !m.masterKeyForm && enabledPublicKeyType(m.signingKey->slice());
+}
+
+bool
+validatorKeysEnabled(Manifest const& m, Rules const& rules)
+{
+    return manifestKeysEnabled(m, pq::isEnabled(rules));
+}
+
+std::size_t
+maxManifestBytes(Rules const& rules)
+{
+    return pq::isEnabled(rules) ? kMaxManifestBytes : kMaxClassicalManifestBytes;
 }
 
 template <class Stream>

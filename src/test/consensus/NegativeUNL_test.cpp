@@ -14,6 +14,7 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/Ledger.h>
 #include <xrpl/ledger/OpenView.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PQPublicKey.h>
@@ -26,6 +27,7 @@
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/UintTypes.h>
+#include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/shamap/SHAMapMissingNode.h>
 #include <xrpl/tx/apply.h>
@@ -516,37 +518,57 @@ class NegativeUNL_test : public beast::unit_test::Suite
     void
     testUNLModifyUOV()
     {
-        testcase("UNLModify with a UOV key form");
-        jtx::Env env(*this);
+        testcase("UNLModify with a uov validator reference");
         Blob const seed(pq::kSeedBytes, 0x5A);
         auto const keyForm = jtx::uovKeyForm(makeSlice(seed));
-        auto l = std::make_shared<Ledger>(
-            kCreateGenesis,
-            Rules{env.app().config().features},
-            env.app().config().fees.toFees(),
-            std::vector<UInt256>{},
-            env.app().getNodeFamily());
-        for (auto i = 0; i < 256 - 1; ++i)
-            l = std::make_shared<Ledger>(*l, env.app().getTimeKeeper().closeTime());
-        BEAST_EXPECT(l->isFlagLedger());
-        l->updateNegativeUNL();
-
-        // Master keys are not UOV keys: every UOV form is refused.
-        for (auto const& validator : {
-                 pq::makeValidatorReference(makeSlice(keyForm)),
-                 pq::makeReference(pq::calcAccountID(makeSlice(keyForm))),
-                 keyForm,
-             })
+        auto const reference = pq::makeValidatorReference(makeSlice(keyForm));
+        for (bool const uov : {false, true})
         {
-            STTx const tx(ttUNL_MODIFY, [&](auto& obj) {
-                obj.setFieldU8(sfUNLModifyDisabling, 1);
-                obj.setFieldU32(sfLedgerSequence, l->seq());
-                obj.setFieldVL(sfUNLModifyValidator, validator);
-            });
+            auto const all = jtx::testableAmendments();
+            jtx::Env env(*this, uov ? all : all - featureQuantumUOV);
+            auto l = std::make_shared<Ledger>(
+                kCreateGenesis,
+                Rules{env.app().config().features},
+                env.app().config().fees.toFees(),
+                std::vector<UInt256>{},
+                env.app().getNodeFamily());
+            for (auto i = 0; i < 256 - 1; ++i)
+                l = std::make_shared<Ledger>(*l, env.app().getTimeKeeper().closeTime());
+            BEAST_EXPECT(l->isFlagLedger());
+            l->updateNegativeUNL();
+
+            auto const modify = [&](Blob const& validator) {
+                return STTx(ttUNL_MODIFY, [&](auto& obj) {
+                    obj.setFieldU8(sfUNLModifyDisabling, 1);
+                    obj.setFieldU32(sfLedgerSequence, l->seq());
+                    obj.setFieldVL(sfUNLModifyValidator, validator);
+                });
+            };
+
+            // An account reference and a key form are never validator keys.
+            for (auto const& validator :
+                 {pq::makeReference(pq::calcAccountID(makeSlice(keyForm))), keyForm})
+            {
+                OpenView accum(&*l);
+                BEAST_EXPECT(applyAndTestResult(env, accum, modify(validator), false));
+                accum.apply(*l);
+                BEAST_EXPECT(!l->validatorToDisable());
+            }
+
+            // A validator reference is one only with QuantumUOV.
             OpenView accum(&*l);
-            BEAST_EXPECT(applyAndTestResult(env, accum, tx, false));
+            BEAST_EXPECT(applyAndTestResult(env, accum, modify(reference), uov));
             accum.apply(*l);
-            BEAST_EXPECT(!l->validatorToDisable());
+            BEAST_EXPECT(
+                l->validatorToDisable() ==
+                (uov ? std::optional<PublicKey>(PublicKey(makeSlice(reference))) : std::nullopt));
+
+            // At the next flag ledger the reference is in the negative UNL.
+            for (auto i = 0; i < 256; ++i)
+                l = std::make_shared<Ledger>(*l, env.app().getTimeKeeper().closeTime());
+            BEAST_EXPECT(l->isFlagLedger());
+            l->updateNegativeUNL();
+            BEAST_EXPECT(l->negativeUNL().contains(PublicKey(makeSlice(reference))) == uov);
         }
     }
 
@@ -580,10 +602,11 @@ struct NetworkHistory
          * from negUNLSize, hasToDisable, and hasToReEnable
          */
         std::optional<int> numLedgers;
+        FeatureBitset features = jtx::testableAmendments();
     };
 
     NetworkHistory(beast::unit_test::Suite& suite, Parameter const& p)
-        : env(suite, jtx::testableAmendments()), param(p), validations(env.app().getValidations())
+        : env(suite, p.features), param(p), validations(env.app().getValidations())
     {
         createNodes();
         if (!param.numLedgers)
@@ -1661,9 +1684,53 @@ class NegativeUNLVoteOffline_test : public beast::unit_test::Suite
     }
 
     void
+    testDoVotingUov()
+    {
+        testcase("Do Voting with uov validator references");
+        auto const all = jtx::testableAmendments();
+        for (bool const uov : {false, true})
+        {
+            //== 2 validators named by uov references offline, negativeUNL empty
+            //-- txSet.size = 1 with QuantumUOV, 0 without
+            NetworkHistory history = {
+                *this,
+                {
+                    .numNodes = 20,
+                    .negUNLSize = 0,
+                    .hasToDisable = false,
+                    .hasToReEnable = false,
+                    .numLedgers = {},
+                    .features = uov ? all : all - featureQuantumUOV,
+                }};
+            BEAST_EXPECT(history.goodHistory);
+            if (!history.goodHistory)
+                continue;
+            for (std::size_t i = 0; i < 2; ++i)
+            {
+                history.unlKeySet.erase(history.unlKeys[i]);
+                history.unlNodeIdSet.erase(history.unlNodeIDs[i]);
+                Blob reference{pq::kValidatorReferencePrefix};
+                auto const hash = sha512Half(i);
+                reference.insert(reference.end(), hash.begin(), hash.end());
+                history.unlKeys[i] = PublicKey(makeSlice(reference));
+                history.unlKeySet.insert(history.unlKeys[i]);
+                history.unlNodeIDs[i] = calcNodeID(history.unlKeys[i]);
+                history.unlNodeIdSet.insert(history.unlNodeIDs[i]);
+            }
+            history.walkHistoryAndAddValidations(
+                [&](std::shared_ptr<Ledger const> const& l, std::size_t idx) -> bool {
+                    // skip node 0 and node 1
+                    return idx > 1;
+                });
+            BEAST_EXPECT(voteAndCheck(history, history.unlNodeIDs.back(), uov ? 1 : 0));
+        }
+    }
+
+    void
     run() override
     {
         testDoVoting();
+        testDoVotingUov();
     }
 };
 

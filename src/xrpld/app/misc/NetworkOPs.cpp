@@ -2603,7 +2603,7 @@ NetworkOPsImp::pubManifest(Manifest const& mo)
         json::Value jvObj(json::ValueType::Object);
 
         jvObj[jss::type] = "manifestReceived";
-        jvObj[jss::master_key] = toBase58(TokenType::NodePublic, mo.masterKey);
+        jvObj[jss::master_key] = toNodePublicText(mo.masterKey);
         if (mo.signingKey)
             jvObj[jss::signing_key] = toNodePublicText(*mo.signingKey);
         jvObj[jss::seq] = json::UInt(mo.sequence);
@@ -2809,7 +2809,7 @@ NetworkOPsImp::pubValidation(std::shared_ptr<STValidation> const& val)
         auto const masterKey = registry_.get().getValidatorManifests().getMasterKey(signerPublic);
 
         if (masterKey != signerPublic)
-            jvObj[jss::master_key] = toBase58(TokenType::NodePublic, masterKey);
+            jvObj[jss::master_key] = toNodePublicText(masterKey);
 
         // NOTE *seq is a number, but old API versions used string. We replace
         // number with a string using MultiApiJson near end of this function
@@ -2989,7 +2989,7 @@ NetworkOPsImp::recvValidation(std::shared_ptr<STValidation> const& val, std::str
         auto master = registry_.get().getValidators().getTrustedKey(val->getSignerPublic());
         if (master)
         {
-            ss << toBase58(TokenType::NodePublic, *master);
+            ss << toNodePublicText(*master);
         }
         else
         {
@@ -3165,7 +3165,7 @@ NetworkOPsImp::getServerInfo(bool human, bool admin, bool counters)
         if (auto const localPubKey = registry_.get().getValidators().localPublicKey();
             localPubKey && registry_.get().getApp().getValidationPublicKey())
         {
-            info[jss::pubkey_validator] = toBase58(TokenType::NodePublic, localPubKey.value());
+            info[jss::pubkey_validator] = toNodePublicText(localPubKey.value());
         }
         else
         {

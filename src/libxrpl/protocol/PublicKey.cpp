@@ -1,6 +1,7 @@
 #include <xrpl/protocol/PublicKey.h>
 
 #include <xrpl/basics/Slice.h>
+#include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/basics/strHex.h>
@@ -39,6 +40,17 @@ toNodePublicText(PublicKey const& pk)
     if (publicKeyType(pk) == KeyType::UOV)
         return strHex(pk);
     return toBase58(TokenType::NodePublic, pk);
+}
+
+std::optional<PublicKey>
+parseNodePublicText(std::string const& s)
+{
+    if (auto const blob = strUnHex(s); blob && pq::isValidatorReference(makeSlice(*blob)))
+        return PublicKey(makeSlice(*blob));
+    auto const pk = parseBase58<PublicKey>(TokenType::NodePublic, s);
+    if (!pk || publicKeyType(*pk) == KeyType::UOV)
+        return std::nullopt;
+    return pk;
 }
 
 template <>
@@ -230,6 +242,12 @@ enabledPublicKeyType(Slice const& slice)
     if (type == KeyType::UOV)
         return std::nullopt;
     return type;
+}
+
+bool
+validatorMasterKeyEnabled(Slice const& slice, bool uovEnabled)
+{
+    return enabledPublicKeyType(slice) || (uovEnabled && pq::isValidatorReference(slice));
 }
 
 bool

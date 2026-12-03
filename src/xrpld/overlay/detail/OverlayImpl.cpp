@@ -699,7 +699,7 @@ OverlayImpl::onManifests(
     {
         auto& s = m->list().Get(i).stobject();
 
-        if (auto mo = deserializeManifest(s))
+        if (auto mo = deserializeManifest(s, journal, maxManifestBytes(rules)))
         {
             // A uov key waits for featureQuantumUOV.
             if (!validatorKeysEnabled(*mo, rules))
