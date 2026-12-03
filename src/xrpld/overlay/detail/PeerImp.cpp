@@ -128,10 +128,7 @@ proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules co
 bool
 squelchValidatorKeyValid(Slice const& key, Rules const& rules)
 {
-    auto const type = publicKeyType(key);
-    if (type != KeyType::UOV)
-        return type.has_value();
-    return pq::isValidatorReference(key) && pq::isEnabled(rules);
+    return validatorMasterKeyEnabled(key, pq::isEnabled(rules));
 }
 
 }  // namespace detail
