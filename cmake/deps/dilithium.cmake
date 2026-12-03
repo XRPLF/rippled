@@ -18,6 +18,11 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(dilithium_src)
 
+# The reference code keeps its own style. clang-tidy takes the nearest
+# .clang-tidy, so this one keeps xrpld's checks off the fetched sources, which
+# CI's full clang-tidy run would otherwise reach through compile_commands.json.
+file(WRITE "${dilithium_src_SOURCE_DIR}/.clang-tidy" "Checks: '-*'\n")
+
 set(dilithium_ref_dir "${dilithium_src_SOURCE_DIR}/ref")
 
 # The same objects the pinned ref/Makefile puts in libfips202_ref.a and
