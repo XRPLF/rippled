@@ -20,7 +20,6 @@
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
-#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
@@ -28,7 +27,6 @@
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/jss.h>
-#include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Manifest.h>
 #include <xrpl/server/NetworkOPs.h>
 
@@ -254,8 +252,7 @@ ValidatorList::load(
         auto const [_, inserted] = keyListings_.insert({*localPubKey_, listThreshold_});
         if (inserted)
         {
-            JLOG(j_.debug()) << "Added own master key "
-                             << toBase58(TokenType::NodePublic, *localPubKey_);
+            JLOG(j_.debug()) << "Added own master key " << toNodePublicText(*localPubKey_);
         }
     }
 
@@ -274,10 +271,9 @@ ValidatorList::load(
             return false;
         }
 
-        auto const id = parseBase58<PublicKey>(TokenType::NodePublic, match[1].str());
+        auto const id = parseNodePublicText(match[1].str());
 
-        // A validator master key is never a uov reference.
-        if (!id || publicKeyType(*id) == KeyType::UOV)
+        if (!id)
         {
             JLOG(j_.error()) << "Invalid node identity: " << match[1];
             return false;
@@ -1079,18 +1075,21 @@ ValidatorList::applyList(
     // memory for an input that cannot be a valid manifest. deserializeManifest
     // also enforces the decoded-byte limit, but checking here avoids the
     // base64 decode entirely.
-    if (manifest.size() > kMaxPublisherManifestBase64)
+    if (manifest.size() > kMaxManifestBase64)
     {
         JLOG(j_.warn()) << "UNL manifest exceeds maximum size";
         return PublisherListStats{ListDisposition::Invalid};
     }
-    auto m = deserializeManifest(base64Decode(manifest), j_, kMaxPublisherManifestBytes);
+    auto m = deserializeManifest(base64Decode(manifest), j_, kMaxManifestBytes);
     if (!m)
     {
         JLOG(j_.warn()) << "UNL manifest cannot be deserialized";
         return PublisherListStats{ListDisposition::Invalid};
     }
-    if ((m->masterKeyForm || m->signingKeyForm) && !uov)
+    // Without QuantumUOV a manifest is held to the bound of one with no uov key,
+    // except a publisher's whose master key is a uov key: its list is kept unapplied
+    // until QuantumUOV is enabled.
+    if (!uov && m->masterKeyForm)
     {
         return keepUovList(
             *m,
@@ -1104,6 +1103,16 @@ ValidatorList::applyList(
                 .hash = hash,
             },
             lock);
+    }
+    if (!uov && base64Decode(manifest).size() > kMaxClassicalManifestBytes)
+    {
+        JLOG(j_.warn()) << "UNL manifest exceeds maximum size";
+        return PublisherListStats{ListDisposition::Invalid};
+    }
+    if (!manifestKeysEnabled(*m, uov))
+    {
+        JLOG(j_.warn()) << "UNL manifest has a key the rules do not accept";
+        return PublisherListStats{ListDisposition::Invalid};
     }
 
     auto [result, pubKeyOpt] = verify(lock, list, std::move(*m), blob, signature);
@@ -1212,9 +1221,8 @@ ValidatorList::applyList(
                 std::optional<Blob> const ret =
                     strUnHex(val[jss::validation_public_key].asString());
 
-                // A validator master key is never a uov reference.
-                if (!ret || !publicKeyType(makeSlice(*ret)) ||
-                    publicKeyType(makeSlice(*ret)) == KeyType::UOV)
+                // A uov reference is a validator master key only with QuantumUOV.
+                if (!ret || !validatorMasterKeyEnabled(makeSlice(*ret), uov))
                 {
                     JLOG(j_.error())
                         << "Invalid node identity: " << val[jss::validation_public_key].asString();
@@ -1723,7 +1731,7 @@ ValidatorList::getJson() const
     json::Value& jLocalStaticKeys = (res[jss::local_static_keys] = json::ValueType::Array);
 
     for (auto const& key : localPublisherList_.list)
-        jLocalStaticKeys.append(toBase58(TokenType::NodePublic, key));
+        jLocalStaticKeys.append(toNodePublicText(key));
 
     // Publisher lists
     json::Value& jPublisherLists = (res[jss::publisher_lists] = json::ValueType::Array);
@@ -1745,7 +1753,7 @@ ValidatorList::getJson() const
             json::Value& keys = (target[jss::list] = json::ValueType::Array);
             for (auto const& key : publisherList.list)
             {
-                keys.append(toBase58(TokenType::NodePublic, key));
+                keys.append(toNodePublicText(key));
             }
         };
         {
@@ -1778,7 +1786,7 @@ ValidatorList::getJson() const
     json::Value& jValidatorKeys = (res[jss::trusted_validator_keys] = json::ValueType::Array);
     for (auto const& k : trustedMasterKeys_)
     {
-        jValidatorKeys.append(toBase58(TokenType::NodePublic, k));
+        jValidatorKeys.append(toNodePublicText(k));
     }
 
     // signing keys
@@ -1787,7 +1795,7 @@ ValidatorList::getJson() const
         auto const it = keyListings_.find(manifest.masterKey);
         if (it != keyListings_.end() && manifest.signingKey)
         {
-            jSigningKeys[toBase58(TokenType::NodePublic, manifest.masterKey)] =
+            jSigningKeys[toNodePublicText(manifest.masterKey)] =
                 toNodePublicText(*manifest.signingKey);
         }
     });
@@ -1798,7 +1806,7 @@ ValidatorList::getJson() const
         json::Value& jNegativeUNL = (res[jss::NegativeUNL] = json::ValueType::Array);
         for (auto const& k : negativeUNL_)
         {
-            jNegativeUNL.append(toBase58(TokenType::NodePublic, k));
+            jNegativeUNL.append(toNodePublicText(k));
         }
     }
 

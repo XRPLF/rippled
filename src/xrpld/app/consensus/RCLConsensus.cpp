@@ -56,7 +56,6 @@
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/digest.h>
-#include <xrpl/protocol/tokens.h>
 #include <xrpl/server/LoadFeeTrack.h>
 #include <xrpl/server/NetworkOPs.h>
 #include <xrpl/shamap/SHAMapItem.h>
@@ -133,7 +132,7 @@ RCLConsensus::Adaptor::Adaptor(
     if (validatorKeys_.nodeID != beast::kZero && validatorKeys_.keys)
     {
         JLOG(j_.info()) << "Validator identity: "
-                        << toBase58(TokenType::NodePublic, validatorKeys_.keys->masterPublicKey);
+                        << toNodePublicText(validatorKeys_.keys->masterPublicKey);
 
         if (validatorKeys_.keys->masterPublicKey != validatorKeys_.keys->publicKey)
         {

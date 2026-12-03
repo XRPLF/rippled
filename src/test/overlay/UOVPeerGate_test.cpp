@@ -217,6 +217,53 @@ class UOVPeerGate_test : public beast::unit_test::Suite
     }
 
     void
+    testUOVMasterManifest()
+    {
+        testcase("Manifest with a uov master key");
+        for (bool const uov : {false, true})
+        {
+            jtx::Env env{*this, uovFeatures(uov)};
+            auto const peer = createPeer(env);
+            auto const other = createPeer(env);
+            auto& overlay = dynamic_cast<OverlayImpl&>(env.app().getOverlay());
+            auto const& manifests = env.app().getValidatorManifests();
+
+            auto const send = [&](std::string const& manifest) {
+                auto const m = std::make_shared<protocol::TMManifests>();
+                m->add_list()->set_stobject(manifest);
+                overlay.onManifests(m, peer);
+            };
+
+            // A uov master over a uov signing key, about 93.5 KB: accepted with
+            // featureQuantumUOV, and the validator is known by its reference.
+            auto const master = jtx::randomUOVValidatorKey();
+            auto const signing = jtx::randomUOVValidatorKey();
+            auto const manifest = jtx::uovMasterManifest(master, signing, 1);
+            BEAST_EXPECTS(manifest.size() > 93000, std::to_string(manifest.size()));
+            send(manifest);
+            BEAST_EXPECT((manifests.getSigningKey(master.reference) == signing.reference) == uov);
+
+            if (uov)
+            {
+                auto const s = uovValidation(env, signing, calcNodeID(master.reference));
+                auto const m = std::make_shared<protocol::TMValidation>();
+                m->set_validation(s.data(), s.size());
+                peer->onMessage(m);
+                BEAST_EXPECT(relayedFor(env, *other, signing.reference));
+                BEAST_EXPECT(suppressed(env, sha512Half(s.slice())));
+            }
+
+            // A uov master over a secp256k1 signing key: refused.
+            auto const classicalUnder = jtx::randomUOVValidatorKey();
+            auto const secp = randomKeyPair(KeyType::Secp256k1);
+            send(jtx::uovMasterManifest(classicalUnder, secp, 1));
+            BEAST_EXPECT(manifests.getSigningKey(classicalUnder.reference) != secp.first);
+
+            BEAST_EXPECT(peer->feeCharge() == resource::kFeeTrivialPeer);
+        }
+    }
+
+    void
     testUOVValidation()
     {
         testcase("Validation by a uov validator reference");
@@ -471,6 +518,7 @@ public:
     {
         testUOVProposalShape();
         testUOVManifests();
+        testUOVMasterManifest();
         testUOVValidation();
         testUOVProposal();
         testUOVSquelch();

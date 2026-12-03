@@ -11,16 +11,21 @@
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base64.h>
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/strHex.h>
+#include <xrpl/beast/hash/uhash.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
+#include <xrpl/json/json_value.h>
+#include <xrpl/json/to_string.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -51,6 +56,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -3996,8 +4002,8 @@ public:
         BEAST_EXPECT(validatorManifests.getSigningKey(uovMaster.first) == uovMaster.first);
         BEAST_EXPECT(validatorManifests.getSigningKey(other.masterPublic) == other.signingPublic);
 
-        // A listed validator key that is a uov reference is left out, and the
-        // rest of the list is kept.
+        // With QuantumUOV a listed validator reference is a uov master key; an account
+        // reference is left out, and the rest of the list is kept.
         PublicKey const validatorReference = uovSigning.reference;
         PublicKey const accountReference{
             makeSlice(pq::makeReference(pq::calcAccountID(makeSlice(uovSigning.keyForm))))};
@@ -4020,12 +4026,12 @@ public:
                     "uov.test")
                 .bestDisposition() == ListDisposition::Accepted);
         BEAST_EXPECT(trustedKeys->listed(third.masterPublic));
-        BEAST_EXPECT(!trustedKeys->listed(validatorReference));
+        BEAST_EXPECT(trustedKeys->listed(validatorReference));
         BEAST_EXPECT(!trustedKeys->listed(accountReference));
 
-        // A uov reference in [validators] is refused.
-        for (auto const& reference : {validatorReference, accountReference})
-        {
+        // [validators] takes a validator reference in hex, and the validators output gives it
+        // in hex. The Base58 form of a reference, and an account reference, are refused.
+        auto const configure = [&](std::string const& line) {
             ManifestCache manifests;
             ValidatorList configured(
                 manifests,
@@ -4033,7 +4039,112 @@ public:
                 env.app().getTimeKeeper(),
                 env.app().config().legacy(Sections::kDatabasePath),
                 env.journal);
-            BEAST_EXPECT(!configured.load({}, {toBase58(TokenType::NodePublic, reference)}, {}));
+            if (!configured.load({}, {line}, {}))
+                return json::Value{};
+            return configured.getJson();
+        };
+        auto const configured = configure(strHex(validatorReference) + " a uov validator");
+        BEAST_EXPECTS(
+            configured[jss::local_static_keys].size() == 1 &&
+                configured[jss::local_static_keys][0u] == strHex(validatorReference),
+            to_string(configured));
+        for (auto const& line : {
+                 toBase58(TokenType::NodePublic, validatorReference),
+                 toBase58(TokenType::NodePublic, accountReference),
+                 strHex(accountReference),
+             })
+        {
+            BEAST_EXPECT(configure(line).isNull());
+        }
+    }
+
+    void
+    testUovValidatorMaster()
+    {
+        testcase("A list moves trust from a secp256k1 master to a uov master");
+        using namespace std::chrono_literals;
+
+        jtx::Env env(*this);
+        // Rules keeps a reference to its presets, so they outlive it.
+        std::unordered_set<UInt256, beast::Uhash<>> const none;
+        Rules const off{none};
+
+        auto const publisher = randomKeyPair(KeyType::Ed25519);
+        auto const publisherSigning = randomKeyPair(KeyType::Secp256k1);
+        auto const manifest = base64Encode(makeManifestString(
+            publisher.first, publisher.second, publisherSigning.first, publisherSigning.second, 1));
+
+        // A validator's secp256k1 master K1, and the uov master K2 its operator moves to.
+        auto const k1 = randomValidator();
+        auto const k2 = jtx::randomUOVValidatorKey();
+        Validator const uov{.masterPublic = k2.reference, .signingPublic = k2.reference};
+        auto const other = randomValidator();
+        auto const validUntil = (env.timeKeeper().now() + 3600s).time_since_epoch().count();
+
+        for (bool const uovEnabled : {false, true})
+        {
+            ManifestCache validatorManifests;
+            ManifestCache publisherManifests;
+            ValidatorList trustedKeys(
+                validatorManifests,
+                publisherManifests,
+                env.app().getTimeKeeper(),
+                env.app().config().legacy(Sections::kDatabasePath),
+                env.journal);
+            BEAST_EXPECT(trustedKeys.load({}, {}, {strHex(publisher.first)}));
+            Rules const rules = uovEnabled ? env.current()->rules() : off;
+
+            auto const apply = [&](std::string const& blob) {
+                return trustedKeys
+                    .applyLists(
+                        rules,
+                        manifest,
+                        2,
+                        {
+                            {
+                                .blob = blob,
+                                .signature = signList(blob, publisherSigning),
+                                .manifest = {},
+                            },
+                        },
+                        "uov-master.test")
+                    .bestDisposition();
+            };
+            auto const updateTrusted = [&] {
+                return trustedKeys.updateTrusted(
+                    {},
+                    env.timeKeeper().now(),
+                    env.app().getOPs(),
+                    env.app().getOverlay(),
+                    env.app().getHashRouter(),
+                    uovEnabled);
+            };
+
+            BEAST_EXPECT(apply(makeList({k1, other}, 1, validUntil)) == ListDisposition::Accepted);
+            auto changes = updateTrusted();
+            BEAST_EXPECT(changes.added == asNodeIDs({k1.masterPublic, other.masterPublic}));
+
+            // The next list names K2 in place of K1. Trust moves from K1 to K2, by the
+            // NodeID of its reference; without QuantumUOV, K2 is left out.
+            BEAST_EXPECT(apply(makeList({uov, other}, 2, validUntil)) == ListDisposition::Accepted);
+            changes = updateTrusted();
+            BEAST_EXPECT(changes.removed == asNodeIDs({k1.masterPublic}));
+            BEAST_EXPECT(
+                changes.added == (uovEnabled ? asNodeIDs({k2.reference}) : HashSet<NodeID>{}));
+            BEAST_EXPECT(!trustedKeys.trusted(k1.masterPublic));
+            BEAST_EXPECT(trustedKeys.trusted(other.masterPublic));
+            BEAST_EXPECT(trustedKeys.trusted(k2.reference) == uovEnabled);
+
+            if (uovEnabled)
+            {
+                auto const jv = trustedKeys.getJson();
+                auto const& trusted = jv[jss::trusted_validator_keys];
+                BEAST_EXPECTS(
+                    std::ranges::any_of(
+                        trusted,
+                        [&k2](json::Value const& key) { return key == strHex(k2.reference); }),
+                    to_string(jv));
+            }
         }
     }
 
@@ -4134,8 +4245,9 @@ public:
             auto const lists = makeLists(reference);
             BEAST_EXPECT(lists->trustedKeys->trustedPublisher(publisher.master.reference));
 
-            // Its manifest is larger than a manifest a peer sends.
-            BEAST_EXPECT(publisher.manifest.size() > kMaxManifestBase64);
+            // Its manifest is larger than a manifest with no uov key.
+            BEAST_EXPECT(
+                publisher.manifest.size() > base64::encodedSize(kMaxClassicalManifestBytes));
 
             // The validator's manifest entry is the publisher's own manifest: a uov master key
             // is refused for a validator and accepted for a publisher.
@@ -4153,16 +4265,18 @@ public:
             auto const available = lists->trustedKeys->getAvailable(reference, 1);
             BEAST_EXPECT(available && (*available)[jss::public_key] == reference);
         }
+        for (auto const type : {KeyType::Secp256k1, KeyType::Ed25519})
         {
-            // A uov master key with an ed25519 signing key.
-            auto const publisher = makeUovPublisher(KeyType::Ed25519);
+            // A uov master key over a secp256k1 or Ed25519 signing key is refused: the uov
+            // master protects nothing the classical signing key signs.
+            auto const publisher = makeUovPublisher(type);
             auto const lists = makeLists(strHex(publisher.master.reference));
             auto const validator = randomValidator();
             auto const blob = makeList({validator}, 1, expiration);
             BEAST_EXPECT(
                 apply(*lists->trustedKeys, publisher.manifest, blob, publisher.sign(blob)) ==
-                ListDisposition::Accepted);
-            BEAST_EXPECT(lists->trustedKeys->listed(validator.masterPublic));
+                ListDisposition::Invalid);
+            BEAST_EXPECT(!lists->trustedKeys->listed(validator.masterPublic));
         }
         {
             // A manifest whose master key form hashes to another reference is not the
@@ -4207,7 +4321,7 @@ public:
             BEAST_EXPECT(trustedKeys.load({}, noKeys, {strHex(publisher.master.reference)}));
             auto const blob = makeList({randomValidator()}, 1, expiration);
             auto oversized = publisher.manifest;
-            oversized.resize(kMaxPublisherManifestBase64 + 1, 'A');
+            oversized.resize(kMaxManifestBase64 + 1, 'A');
             BEAST_EXPECT(
                 apply(trustedKeys, oversized, blob, publisher.sign(blob)) ==
                 ListDisposition::Invalid);
@@ -4381,6 +4495,23 @@ public:
             for (auto const& v : older)
                 BEAST_EXPECT(!trustedKeys->listed(v.masterPublic));
         }
+        for (auto const type : {KeyType::Secp256k1, KeyType::Ed25519})
+        {
+            // A publisher with a secp256k1 or Ed25519 master and a uov signing key gets no
+            // storage: its manifest is longer than one with no uov key, so its list is refused.
+            ManifestCache manifests;
+            auto const master = randomKeyPair(type);
+            auto const signing = jtx::randomUOVValidatorKey();
+            auto const manifest = base64Encode(jtx::uovValidatorManifest(master, signing, 1));
+            auto const trustedKeys = makeValidatorList(manifests, master.first);
+            auto const validator = randomValidator();
+            auto const blob = makeList({validator}, 1, expiration);
+            auto const signature = strHex(jtx::uovSign(signing, makeSlice(base64Decode(blob))));
+            BEAST_EXPECT(
+                apply(*trustedKeys, manifest, blob, signature) == ListDisposition::Invalid);
+            updateTrusted(*trustedKeys, true);
+            BEAST_EXPECT(!trustedKeys->listed(validator.masterPublic));
+        }
         {
             // A list from a uov publisher that is not configured is untrusted and not kept.
             ManifestCache manifests;
@@ -4412,6 +4543,7 @@ public:
         testBuildMessages();
         testQuorumDisabled();
         testUovValidatorManifestInList();
+        testUovValidatorMaster();
         testUovPublisher();
         testUovPublisherActivation();
     }

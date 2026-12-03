@@ -201,6 +201,17 @@ toBase58(TokenType type, PublicKey const& pk)
 [[nodiscard]] std::string
 toNodePublicText(PublicKey const& pk);
 
+/**
+ * Parse the text of a node or validator key, as toNodePublicText writes it.
+ *
+ * @param s A Base58 NodePublic key, or the 66 hex characters of a uov
+ *        validator reference.
+ * @return The key, or nullopt when `s` is neither. The Base58 form of a uov
+ *         reference is refused.
+ */
+[[nodiscard]] std::optional<PublicKey>
+parseNodePublicText(std::string const& s);
+
 template <>
 std::optional<PublicKey>
 parseBase58(TokenType type, std::string const& s);
@@ -268,6 +279,17 @@ publicKeyType(PublicKey const& publicKey)
  */
 [[nodiscard]] std::optional<KeyType>
 enabledPublicKeyType(Slice const& slice);
+
+/**
+ * Whether `slice` is a validator master key: a secp256k1 or Ed25519 key, or,
+ * while QuantumUOV is enabled, a uov validator reference.
+ *
+ * @param slice The key.
+ * @param uovEnabled Whether QuantumUOV is enabled.
+ * @return true when `slice` is such a key.
+ */
+[[nodiscard]] bool
+validatorMasterKeyEnabled(Slice const& slice, bool uovEnabled);
 
 /**
  * Verify a secp256k1 signature on the digest of a message.
