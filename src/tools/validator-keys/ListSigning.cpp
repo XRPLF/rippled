@@ -6,6 +6,7 @@
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/strHex.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
@@ -73,12 +74,16 @@ base64Lines(std::string const& text)
     return lines;
 }
 
+// A base64 manifest up to @p maxBytes: kMaxManifestBytes for a publisher's, and
+// kMaxListedValidatorManifestBytes for a validator's in a list, which a server
+// bounds so.
 std::optional<Manifest>
-parseManifest(std::string const& base64)
+parseManifest(std::string const& base64, std::size_t maxBytes = kMaxManifestBytes)
 {
-    if (base64.size() > kMaxManifestBase64)
+    if (base64.size() > base64::encodedSize(maxBytes))
         return std::nullopt;
-    auto m = deserializeManifest(base64Decode(base64));
+    auto m = deserializeManifest(
+        base64Decode(base64), beast::Journal(beast::Journal::getNullSink()), maxBytes);
     if (!m || !m->verify())
         return std::nullopt;
     return m;
@@ -150,7 +155,8 @@ checkedList(std::string canonical, json::Value const& jv)
         {
             if (!entry[jss::manifest].isString())
                 throw std::runtime_error("\"manifest\" must be a base64 string for " + keyText);
-            auto const m = parseManifest(entry[jss::manifest].asString());
+            auto const m =
+                parseManifest(entry[jss::manifest].asString(), kMaxListedValidatorManifestBytes);
             if (!m)
                 throw std::runtime_error("\"manifest\" does not verify for " + keyText);
             if (m->masterKey != *key)
