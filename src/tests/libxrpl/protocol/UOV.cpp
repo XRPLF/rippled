@@ -5,15 +5,18 @@
 #include <xrpl/basics/contract.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/hash/uhash.h>
+#include <xrpl/json/json_value.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
+#include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/detail/pqov.h>
 #include <xrpl/protocol/digest.h>
+#include <xrpl/protocol/json_get_or_throw.h>
 #include <xrpl/protocol/tokens.h>
 
 #include <gtest/gtest.h>
@@ -270,6 +273,26 @@ TEST(UOVForms, base58_public_key_is_never_a_uov_form)
             EXPECT_FALSE(parseBase58<PublicKey>(type, text).has_value());
         }
     }
+}
+
+TEST(UOVForms, json_public_key_is_never_a_uov_form)
+{
+    // json::getOrThrow<PublicKey> takes a classical key in hex or Base58, and no reference.
+    auto const parse = [](std::string const& text) {
+        json::Value v;
+        v[sfPublicKey.getJsonName()] = text;
+        return json::getOrThrow<PublicKey>(v, sfPublicKey);
+    };
+    auto const secp = derivePublicKey(KeyType::Secp256k1, randomSecretKey());
+    EXPECT_EQ(parse(strHex(secp)), secp);
+    EXPECT_EQ(parse(toBase58(TokenType::AccountPublic, secp)), secp);
+
+    Blob validatorReference(pq::kValidatorReferenceBytes, 0x22);
+    validatorReference[0] = pq::kValidatorReferencePrefix;
+    Blob accountReference(pq::kReferenceBytes, 0x11);
+    accountReference[0] = pq::kReferencePrefix;
+    for (auto const& reference : {validatorReference, accountReference})
+        EXPECT_THROW(parse(strHex(reference)), json::JsonTypeMismatchError);
 }
 
 TEST(UOVForms, node_public_text_of_a_validator_reference)
