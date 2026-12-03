@@ -2098,6 +2098,7 @@ ValidatorList::updateTrusted(
             validatorManifests_.revoked(*it))
         {
             trustChanges.removed.insert(calcNodeID(*it));
+            validatorManifests_.releaseExpandedKey(*it);
             it = trustedMasterKeys_.erase(it);
         }
         else

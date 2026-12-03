@@ -857,6 +857,13 @@ ManifestCache::promoteToTrusted(PublicKey const& pk)
 }
 
 void
+ManifestCache::releaseExpandedKey(PublicKey const& pk)
+{
+    std::unique_lock const sl{mutex_};
+    expandedKeys_.erase(pk);
+}
+
+void
 ManifestCache::load(DatabaseCon& dbCon, std::string const& dbTable)
 {
     auto db = dbCon.checkoutDb();
