@@ -15,7 +15,6 @@
 #include <algorithm>
 #include <expected>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -90,17 +89,7 @@ ValidatorKeys::ValidatorKeys(Config const& config, beast::Journal j)
             return;
         }
 
-        auto const pk = [type = *keyType,
-                         &secret = token->validationSecret]() -> std::optional<PublicKey> {
-            try
-            {
-                return derivePublicKey(type, secret);
-            }
-            catch (std::invalid_argument const&)
-            {
-                return std::nullopt;
-            }
-        }();
+        auto const pk = tryDerivePublicKey(*keyType, token->validationSecret);
         auto const m = deserializeManifest(base64Decode(token->manifest));
         if (!pk || !m || *pk != m->signingKey)
         {

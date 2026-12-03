@@ -1,4 +1,5 @@
 #include <test/jtx/Env.h>
+#include <test/jtx/dilithium.h>
 #include <test/jtx/envconfig.h>
 #include <test/unit_test/FileDirGuard.h>
 
@@ -20,9 +21,6 @@
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Manifest.h>
 
-#include <algorithm>
-#include <array>
-#include <cstdint>
 #include <filesystem>
 #include <format>
 #include <string>
@@ -761,14 +759,11 @@ class ValidatorKeysV2_test : public beast::unit_test::Suite
         if (!BEAST_EXPECT(secret && secret->size() == SecretKey::kDilithiumSize))
             return;
 
-        // Byte 64 is the first byte of tr in the FIPS 204 skEncode layout rho || K || tr || ...
-        std::array<std::uint8_t, SecretKey::kDilithiumSize> bytes{};
-        std::copy(secret->data(), secret->data() + secret->size(), bytes.begin());
-        bytes[64] ^= 0x01;
+        auto const changed = jtx::withChangedTr(*secret);
 
         json::Value token;
         token["manifest"] = dilithiumData_.tokenManifest;
-        token["validation_secret_key"] = strHex(bytes);
+        token["validation_secret_key"] = strHex(Slice{changed.data(), changed.size()});
         Config c;
         c.section(Sections::kValidatorToken).append(base64Encode(to_string(token)));
         c.section(Sections::kValidatorKeyType).append(dilithiumData_.name);

@@ -149,6 +149,16 @@ PublicKey
 derivePublicKey(KeyType type, SecretKey const& sk);
 
 /**
+ * Derive the public key from a secret key that was read from configuration or storage.
+ *
+ * @param type The key type.
+ * @param sk The secret key.
+ * @return The public key, or nullopt for a secret key derivePublicKey refuses.
+ */
+[[nodiscard]] std::optional<PublicKey>
+tryDerivePublicKey(KeyType type, SecretKey const& sk);
+
+/**
  * Generate a key pair deterministically.
  *
  * This algorithm is specific to the XRPL:

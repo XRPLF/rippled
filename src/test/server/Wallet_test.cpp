@@ -1,4 +1,5 @@
 #include <test/jtx/Env.h>
+#include <test/jtx/dilithium.h>
 
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/protocol/KeyType.h>
@@ -11,9 +12,6 @@
 
 #include <soci/session.h>
 
-#include <algorithm>
-#include <array>
-#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <utility>
@@ -246,12 +244,7 @@ class Wallet_test : public beast::unit_test::Suite
         auto const [pk, sk] = randomKeyPair(KeyType::Dilithium);
         auto const pkB58 = toBase58(TokenType::NodePublic, pk);
 
-        // Byte 64 is the first byte of tr in the FIPS 204 skEncode layout rho || K || tr || ...
-        std::array<std::uint8_t, SecretKey::kDilithiumSize> bytes{};
-        std::copy(sk.data(), sk.data() + sk.size(), bytes.begin());
-        bytes[64] ^= 0x01;
-
-        for (auto const& storedSk : {SecretKey(bytes), randomSecretKey()})
+        for (auto const& storedSk : {jtx::withChangedTr(sk), randomSecretKey()})
         {
             {
                 auto session = dbCon->checkoutDb();

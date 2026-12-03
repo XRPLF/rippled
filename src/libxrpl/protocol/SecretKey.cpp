@@ -555,6 +555,19 @@ derivePublicKey(KeyType type, SecretKey const& sk)
     };
 }
 
+std::optional<PublicKey>
+tryDerivePublicKey(KeyType type, SecretKey const& sk)
+{
+    try
+    {
+        return derivePublicKey(type, sk);
+    }
+    catch (std::invalid_argument const&)
+    {
+        return std::nullopt;
+    }
+}
+
 std::pair<PublicKey, SecretKey>
 generateKeyPair(KeyType type, Seed const& seed)
 {

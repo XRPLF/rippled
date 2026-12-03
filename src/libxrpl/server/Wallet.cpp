@@ -32,8 +32,6 @@
 #include <format>
 #include <functional>
 #include <memory>
-#include <optional>
-#include <stdexcept>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -171,20 +169,10 @@ getNodeIdentity(soci::session& session, KeyType newKeyType)
             if (sk && pk)
             {
                 auto const kt = publicKeyType(pk->slice());
-                if (kt == KeyType::Secp256k1 || kt == KeyType::Dilithium)
+                if ((kt == KeyType::Secp256k1 || kt == KeyType::Dilithium) &&
+                    (tryDerivePublicKey(*kt, *sk) == *pk))
                 {
-                    auto const derived = [type = *kt, &secret = *sk]() -> std::optional<PublicKey> {
-                        try
-                        {
-                            return derivePublicKey(type, secret);
-                        }
-                        catch (std::invalid_argument const&)
-                        {
-                            return std::nullopt;
-                        }
-                    }();
-                    if (derived && *pk == *derived)
-                        return {*pk, *sk};
+                    return {*pk, *sk};
                 }
             }
         }

@@ -1,3 +1,4 @@
+#include <test/jtx/dilithium.h>
 #include <test/unit_test/utils.h>
 
 #include <xrpl/basics/Slice.h>
@@ -501,11 +502,7 @@ public:
         auto const [pk, sk] = randomKeyPair(KeyType::Dilithium);
         BEAST_EXPECT(derivePublicKey(KeyType::Dilithium, sk) == pk);
 
-        // Byte 64 is the first byte of tr in the FIPS 204 skEncode layout rho || K || tr || ...
-        std::array<std::uint8_t, SecretKey::kDilithiumSize> bytes{};
-        std::copy(sk.data(), sk.data() + sk.size(), bytes.begin());
-        bytes[64] ^= 0x01;
-        SecretKey const tampered(bytes);
+        SecretKey const tampered = test::jtx::withChangedTr(sk);
         BEAST_EXPECT(throwsInvalidArgument(
             [&] { std::ignore = derivePublicKey(KeyType::Dilithium, tampered); }));
     }
