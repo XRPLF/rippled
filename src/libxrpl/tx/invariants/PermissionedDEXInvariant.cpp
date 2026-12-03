@@ -27,7 +27,7 @@ namespace {
 bool
 dirOnlyLostEntries(SLE::ConstRef before, SLE::ConstRef after)
 {
-    if (!before)
+    if (!before || !after)
         return false;
 
     auto const& entriesBefore = before->getFieldV256(sfIndexes);
