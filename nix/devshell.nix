@@ -55,7 +55,7 @@ let
   '';
 
   # Nix's Python certifi (used by Conan) reads only NIX_SSL_CERT_FILE. Swap
-  # Nix's default profile bundle, frozen at install time, for the patched cacert,
+  # Nix's default profile bundle, frozen at install time, for the pinned cacert,
   # but leave a bundle the user chose (e.g. with a proxy CA) alone.
   caHook = ''
     case "''${NIX_SSL_CERT_FILE:-}" in
