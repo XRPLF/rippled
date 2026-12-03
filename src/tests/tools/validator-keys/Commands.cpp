@@ -462,6 +462,81 @@ TEST_F(CommandsTest, uov_token)
     }
 }
 
+TEST_F(CommandsTest, uov_signing_key_reference_line)
+{
+    // The line a program reads: "# uov signing key reference: " and the 66 hex digits of
+    // the 0xF2 reference, as the manifest's signing key, which libxrpl reads, names it.
+    auto const lineOf = [](PublicKey const& signingKey) {
+        return "# uov signing key reference: " + strHex(signingKey) + "\n";
+    };
+    auto const signingKeyOf = [](std::string const& base64Manifest) {
+        return required(required(deserializeManifest(base64Decode(base64Manifest))).signingKey);
+    };
+
+    options_.keyType = KeyType::Ed25519;
+    ASSERT_EQ(run("create_keys", {}, options_).rc, EXIT_SUCCESS);
+    options_.keyType.reset();
+
+    // A classical token carries no such line
+    auto const classical = run("create_token", {}, options_);
+    ASSERT_EQ(classical.rc, EXIT_SUCCESS);
+    EXPECT_EQ(classical.out.find("# uov signing key reference"), std::string::npos)
+        << classical.out;
+
+    // create_token, printed: the line names the token's signing key
+    ToolOptions uov = options_;
+    uov.tokenKeyType = KeyType::UOV;
+    auto const created = run("create_token", {}, uov);
+    ASSERT_EQ(created.rc, EXIT_SUCCESS);
+    auto const createdKey = signingKeyOf(
+        required(loadValidatorToken({blockBody(created.out, "validator_token")})).manifest);
+    ASSERT_EQ(publicKeyType(createdKey), KeyType::UOV);
+    EXPECT_EQ(strHex(createdKey).size(), 66u);
+    EXPECT_EQ(
+        strHex(createdKey),
+        uovReferenceHex(
+            uovKeyForm(required(loadValidatorToken({blockBody(created.out, "validator_token")}))
+                           .validationSecret)));
+    EXPECT_NE(created.out.find(lineOf(createdKey)), std::string::npos) << created.out;
+
+    // create_token --out: the token file holds the line, and still loads as a token
+    ToolOptions toFile = uov;
+    toFile.outFile = file("token.txt");
+    ASSERT_EQ(run("create_token", {}, toFile).rc, EXIT_SUCCESS);
+    auto const token = loadTokenFile(*toFile.outFile);
+    EXPECT_NE(
+        readFile(*toFile.outFile).find(lineOf(signingKeyOf(token.manifest))), std::string::npos);
+
+    // show_manifest, base64 and hex: the stored manifest's signing key
+    for (std::string const encoding : {"base64", "hex"})
+    {
+        auto const shown = run("show_manifest", {encoding}, options_);
+        EXPECT_NE(shown.out.find(lineOf(signingKeyOf(token.manifest))), std::string::npos)
+            << shown.out;
+    }
+
+    // set_domain: the new token's signing key
+    auto const domain = run("set_domain", {"validator.example.com"}, uov);
+    ASSERT_EQ(domain.rc, EXIT_SUCCESS);
+    auto const domainKey = signingKeyOf(
+        required(loadValidatorToken({blockBody(domain.out, "validator_token")})).manifest);
+    EXPECT_NE(domain.out.find(lineOf(domainKey)), std::string::npos) << domain.out;
+
+    // start_token: the first line is the bytes to sign, the second names the pending key;
+    // finish_token prints the same key
+    auto const started = run("start_token", {}, uov);
+    ASSERT_EQ(started.rc, EXIT_SUCCESS);
+    auto const firstEnd = started.out.find('\n');
+    auto const bytes = started.out.substr(0, firstEnd);
+    auto const second = started.out.substr(firstEnd + 1);
+    auto const finished = run("finish_token", {keys(options_).signHex(bytes)}, options_);
+    ASSERT_EQ(finished.rc, EXIT_SUCCESS) << finished.out;
+    auto const finishedKey = signingKeyOf(
+        required(loadValidatorToken({blockBody(finished.out, "validator_token")})).manifest);
+    EXPECT_EQ(second, lineOf(finishedKey));
+    EXPECT_NE(finished.out.find(lineOf(finishedKey)), std::string::npos) << finished.out;
+}
+
 TEST_F(CommandsTest, uov_list_signing)
 {
     // A publisher whose master and signing keys are both uov

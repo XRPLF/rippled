@@ -321,6 +321,18 @@ public:
     domain(std::string d);
 
     /**
+     * The signing key of the pending token, a uov key as its validator
+     * reference; unset when no token is pending.
+     */
+    [[nodiscard]] std::optional<PublicKey>
+    pendingSigningKey() const
+    {
+        if (!pending_)
+            return std::nullopt;
+        return pending_->signingKey;
+    }
+
+    /**
      * The last manifest generated, serialized; empty if none.
      */
     [[nodiscard]] std::vector<std::uint8_t> const&
