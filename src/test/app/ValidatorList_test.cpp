@@ -4148,6 +4148,52 @@ public:
         }
     }
 
+    void
+    testUovListingGate()
+    {
+        testcase("A uov validator listed by config is trusted only with QuantumUOV");
+
+        jtx::Env env(*this);
+        auto const configured = jtx::randomUOVValidatorKey();
+        auto const local = jtx::randomUOVValidatorKey();
+        auto const secp = randomValidator();
+
+        for (bool const uovEnabled : {false, true})
+        {
+            // A 0xF2 reference in [validators], and a local uov signing key that has no
+            // manifest, so it is its own master key.
+            ManifestCache validatorManifests;
+            ManifestCache publisherManifests;
+            ValidatorList trustedKeys(
+                validatorManifests,
+                publisherManifests,
+                env.app().getTimeKeeper(),
+                env.app().config().legacy(Sections::kDatabasePath),
+                env.journal);
+            BEAST_EXPECT(trustedKeys.load(
+                local.reference,
+                {strHex(configured.reference), toBase58(TokenType::NodePublic, secp.masterPublic)},
+                {}));
+
+            auto const changes = trustedKeys.updateTrusted(
+                {},
+                env.timeKeeper().now(),
+                env.app().getOPs(),
+                env.app().getOverlay(),
+                env.app().getHashRouter(),
+                uovEnabled);
+
+            BEAST_EXPECT(trustedKeys.listed(configured.reference));
+            BEAST_EXPECT(trustedKeys.trusted(secp.masterPublic));
+            BEAST_EXPECT(trustedKeys.trusted(configured.reference) == uovEnabled);
+            BEAST_EXPECT(trustedKeys.trusted(local.reference) == uovEnabled);
+            BEAST_EXPECT(
+                changes.added ==
+                (uovEnabled ? asNodeIDs({secp.masterPublic, configured.reference, local.reference})
+                            : asNodeIDs({secp.masterPublic})));
+        }
+    }
+
     // A uov publisher: its uov master key and a signing key, uov or of another type.
     struct UovPublisher
     {
@@ -4544,6 +4590,7 @@ public:
         testQuorumDisabled();
         testUovValidatorManifestInList();
         testUovValidatorMaster();
+        testUovListingGate();
         testUovPublisher();
         testUovPublisherActivation();
     }
