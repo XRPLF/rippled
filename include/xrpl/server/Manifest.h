@@ -812,6 +812,18 @@ public:
         PublicKey const& signingKey);
 
     /**
+     * Stop keeping a master key's uov signing key expanded.
+     *
+     * Called when a validator stops being trusted, so the expansion of a
+     * de-listed validator's key is freed. Its proposals and validations then
+     * expand the key for each check. Idempotent.
+     *
+     * @param pk Master public key that is no longer trusted
+     */
+    void
+    releaseExpandedKey(PublicKey const& pk);
+
+    /**
      * Populate manifest cache with manifests in database and config.
      *
      * @param dbCon Database connection with dbTable
