@@ -3953,8 +3953,16 @@ public:
         auto const third = randomValidator();
         auto const withReferences = makeList(
             {
-                Validator{.masterPublic = validatorReference, .signingPublic = validatorReference},
-                Validator{.masterPublic = accountReference, .signingPublic = accountReference},
+                Validator{
+                    .masterPublic = validatorReference,
+                    .signingPublic = validatorReference,
+                    .manifest = {},
+                },
+                Validator{
+                    .masterPublic = accountReference,
+                    .signingPublic = accountReference,
+                    .manifest = {},
+                },
                 third,
             },
             2,
@@ -4020,7 +4028,8 @@ public:
         // A validator's secp256k1 master K1, and the uov master K2 its operator moves to.
         auto const k1 = randomValidator();
         auto const k2 = jtx::randomUOVValidatorKey();
-        Validator const uov{.masterPublic = k2.reference, .signingPublic = k2.reference};
+        Validator const uov{
+            .masterPublic = k2.reference, .signingPublic = k2.reference, .manifest = {}};
         auto const other = randomValidator();
         auto const validUntil = (env.timeKeeper().now() + 3600s).time_since_epoch().count();
 
@@ -4107,7 +4116,8 @@ public:
         // A validator with a secp256k1 master and a uov signing key, and another validator.
         auto const master = randomKeyPair(KeyType::Secp256k1);
         auto const signing = jtx::randomUOVValidatorKey();
-        Validator const uov{.masterPublic = master.first, .signingPublic = signing.reference};
+        Validator const uov{
+            .masterPublic = master.first, .signingPublic = signing.reference, .manifest = {}};
         auto const other = randomValidator();
 
         ManifestCache validatorManifests;
