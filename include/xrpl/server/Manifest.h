@@ -147,9 +147,12 @@ struct Manifest
      * @param signingKeyExpanded When not null and the signing key is a uov
      *        key form, receives the expansion its check used, so the caller
      *        can keep the key without expanding it again.
+     * @param masterKeyExpanded The same for the master key.
      */
     [[nodiscard]] bool
-    verify(pq::ExpandedKey* signingKeyExpanded = nullptr) const;
+    verify(
+        pq::ExpandedKey* signingKeyExpanded = nullptr,
+        pq::ExpandedKey* masterKeyExpanded = nullptr) const;
 
     /**
      * Returns hash of serialized manifest data
@@ -514,6 +517,13 @@ private:
      * are current (pq::retainExpandedKey).
      */
     HashMap<PublicKey, pq::ExpandedKey> expandedKeys_;
+
+    /**
+     * Expanded uov master keys of current manifests, by master public key:
+     * held as @ref expandedKeys_ is, so a listed validator's next manifest
+     * does not expand its master key again.
+     */
+    HashMap<PublicKey, pq::ExpandedKey> expandedMasterKeys_;
 
     /**
      * Master keys of cached manifests for validators this node does not list.

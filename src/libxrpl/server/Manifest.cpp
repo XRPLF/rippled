@@ -283,7 +283,7 @@ logMftAct(
 }
 
 bool
-Manifest::verify(pq::ExpandedKey* signingKeyExpanded) const
+Manifest::verify(pq::ExpandedKey* signingKeyExpanded, pq::ExpandedKey* masterKeyExpanded) const
 {
     STObject st(sfGeneric);
     SerialIter sit(serialized.data(), serialized.size());
@@ -294,45 +294,35 @@ Manifest::verify(pq::ExpandedKey* signingKeyExpanded) const
     if (!revoked() && !signingKey)
         return false;
 
-    // A uov key verifies with its key form; its PublicKey is a reference.
-    auto const verifies =
-        [&st](
-            PublicKey const& key, std::shared_ptr<Blob const> const& form, SF_VL const& sigField) {
-            if (!form)
-                return xrpl::verify(st, HashPrefix::Manifest, key, sigField);
-            auto const sig = get(st, sigField);
-            if (!sig)
-                return false;
-            Serializer data;
-            data.add32(HashPrefix::Manifest);
-            st.addWithoutSigningFields(data);
-            return pq::verify(makeSlice(*form), data.slice(), Slice(sig->data(), sig->size()));
-        };
+    // A uov key verifies with its key form; its PublicKey is a reference. The expansion that
+    // the check of a key form used goes to `expanded`, when not null.
+    auto const verifies = [&st](
+                              PublicKey const& key,
+                              std::shared_ptr<Blob const> const& form,
+                              SF_VL const& sigField,
+                              pq::ExpandedKey* expanded) {
+        if (!form)
+            return xrpl::verify(st, HashPrefix::Manifest, key, sigField);
+        auto const sig = get(st, sigField);
+        if (!sig)
+            return false;
+        Serializer data;
+        data.add32(HashPrefix::Manifest);
+        st.addWithoutSigningFields(data);
+        auto pk =
+            pq::verifyExpanded(makeSlice(*form), data.slice(), Slice(sig->data(), sig->size()));
+        bool const verified = static_cast<bool>(pk);
+        if (expanded != nullptr)
+            *expanded = std::move(pk);
+        return verified;
+    };
 
     // Signing key and signature are not required for
     // master key revocations
-    if (!revoked())
-    {
-        if (signingKeyForm && signingKeyExpanded != nullptr)
-        {
-            auto const sig = get(st, sfSignature);
-            if (!sig)
-                return false;
-            Serializer data;
-            data.add32(HashPrefix::Manifest);
-            st.addWithoutSigningFields(data);
-            *signingKeyExpanded = pq::verifyExpanded(
-                makeSlice(*signingKeyForm), data.slice(), Slice(sig->data(), sig->size()));
-            if (!*signingKeyExpanded)
-                return false;
-        }
-        else if (!verifies(*signingKey, signingKeyForm, sfSignature))
-        {
-            return false;
-        }
-    }
+    if (!revoked() && !verifies(*signingKey, signingKeyForm, sfSignature, signingKeyExpanded))
+        return false;
 
-    return verifies(masterKey, masterKeyForm, sfMasterSignature);
+    return verifies(masterKey, masterKeyForm, sfMasterSignature, masterKeyExpanded);
 }
 
 UInt256
@@ -528,12 +518,13 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
     // read lock). It is expensive, so `checkSignature` is cleared the first
     // time it is read; the second run (under the write lock) skips it.
     bool checkSignature = true;
-    // The expansion of a uov signing key that the signature check made.
+    // The expansions of uov keys that the signature check made.
     pq::ExpandedKey signingKeyExpanded;
+    pq::ExpandedKey masterKeyExpanded;
 
     // Check the manifest against the conditions that do not require a
     // `unique_lock` (write lock) on the `mutex_`.
-    auto const prewriteCheck = [this, &m, &checkSignature, &signingKeyExpanded](
+    auto const prewriteCheck = [this, &m, &checkSignature, &signingKeyExpanded, &masterKeyExpanded](
                                    auto const& iter,
                                    auto const& lock) -> std::optional<ManifestDisposition> {
         XRPL_ASSERT(lock.owns_lock(), "xrpl::ManifestCache::applyManifest::prewriteCheck : locked");
@@ -553,7 +544,7 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
         if (checkSignature)
         {
             checkSignature = false;
-            if (!m.verify(&signingKeyExpanded))
+            if (!m.verify(&signingKeyExpanded, &masterKeyExpanded))
             {
                 if (auto stream = j_.warn())
                     logMftAct(stream, "Invalid", m.masterKey, m.sequence);
@@ -667,6 +658,13 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
         : pq::ExpandedKey{};
     if (!uncapped && m.signingKeyForm)
         std::ignore = pq::cacheManifestKey(makeSlice(*m.signingKeyForm), signingKeyExpanded);
+    // A uov master key is held or cached the same way, so the master's next manifest does not
+    // expand it again.
+    auto const expandedMaster = uncapped && m.masterKeyForm
+        ? pq::retainExpandedKey(makeSlice(*m.masterKeyForm), masterKeyExpanded)
+        : pq::ExpandedKey{};
+    if (!uncapped && m.masterKeyForm)
+        std::ignore = pq::cacheManifestKey(makeSlice(*m.masterKeyForm), masterKeyExpanded);
 
     std::unique_lock const sl{mutex_};
     auto const iter = map_.find(m.masterKey);
@@ -712,6 +710,8 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
 
         if (expanded)
             expandedKeys_[masterKey] = expanded;
+        if (expandedMaster)
+            expandedMasterKeys_[masterKey] = expandedMaster;
 
         map_.emplace(masterKey, std::move(m));
 
@@ -750,6 +750,8 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
     {
         expandedKeys_.erase(m.masterKey);
     }
+    if (expandedMaster)
+        expandedMasterKeys_[m.masterKey] = expandedMaster;
 
     iter->second = std::move(m);
 
@@ -765,12 +767,18 @@ ManifestCache::promoteToTrusted(PublicKey const& pk)
     // A newly listed validator's uov key stays expanded from now on. It is
     // expanded before the write lock is taken.
     std::shared_ptr<Blob const> form;
+    std::shared_ptr<Blob const> masterForm;
     {
         std::shared_lock const lock{mutex_};
-        if (auto const iter = map_.find(pk); iter != map_.end() && iter->second.signingKeyForm)
+        if (auto const iter = map_.find(pk); iter != map_.end())
+        {
             form = iter->second.signingKeyForm;
+            masterForm = iter->second.masterKeyForm;
+        }
     }
     auto const expanded = form ? pq::retainExpandedKey(makeSlice(*form)) : pq::ExpandedKey{};
+    auto const expandedMaster =
+        masterForm ? pq::retainExpandedKey(makeSlice(*masterForm)) : pq::ExpandedKey{};
 
     // Frees the key's untrusted slot; a no-op (and idempotent) if the key was
     // never counted. Not re-added on de-listing, so list/de-list cannot grow
@@ -782,6 +790,8 @@ ManifestCache::promoteToTrusted(PublicKey const& pk)
     if (auto const iter = map_.find(pk);
         expanded && iter != map_.end() && iter->second.signingKeyForm == form)
         expandedKeys_[pk] = expanded;
+    if (expandedMaster && map_.contains(pk))
+        expandedMasterKeys_[pk] = expandedMaster;
 }
 
 void
@@ -789,6 +799,7 @@ ManifestCache::releaseExpandedKey(PublicKey const& pk)
 {
     std::unique_lock const sl{mutex_};
     expandedKeys_.erase(pk);
+    expandedMasterKeys_.erase(pk);
 }
 
 void
