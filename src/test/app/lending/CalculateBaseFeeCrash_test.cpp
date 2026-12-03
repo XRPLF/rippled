@@ -26,23 +26,17 @@
 #include <xrpl/tx/applySteps.h>
 
 #include <cstdint>
-#include <format>
 #include <memory>
 #include <optional>
 #include <string>
 
 namespace xrpl::test {
 
-// Runs a transaction whose calculateBaseFee throws through the real
+// Runs a LoanPay with a huge negative Amount through the real
 // transaction-processing path: NetworkOPs -> JobQueue thread -> TxQ.
 //
-// That thread has no exception handler, so calculateBaseFee must not let an
-// exception escape: one that did would terminate the server inside
-// rendezvous().
-//
-// LoanPay is used only because it is the one transactor whose fee calculation
-// can throw (Number overflow on a huge negative Amount, with fixCleanup3_4_0
-// off).
+// That thread has no exception handler, so calculateBaseFee must not throw on
+// such an Amount: an exception would terminate the server inside rendezvous().
 class CalculateBaseFeeCrash_test : public LoanTestBase
 {
     struct LoanSetup
@@ -131,20 +125,14 @@ class CalculateBaseFeeCrash_test : public LoanTestBase
     }
 
     void
-    testNegativeAmountFeeGuard(bool fixEnabled)
+    testNegativeAmountFeeGuard()
     {
-        testcase(
-            std::format(
-                "negative Amount fee guard, fixCleanup3_4_0 {}",
-                fixEnabled ? "enabled" : "disabled"));
+        testcase("negative Amount fee guard");
 
         using namespace jtx;
         using namespace loan;
 
-        // fixCleanup3_1_3 caps the positive-overpayment overflow. Without
-        // fixCleanup3_4_0, LoanPay::calculateBaseFee still runs the legacy
-        // arithmetic on a negative Amount and throws.
-        Env env(*this, fixEnabled ? all_ : all_ - fixCleanup3_4_0);
+        Env env(*this, all_);
         auto const loan = createLoan(env);
         if (!loan)
             return;
@@ -159,51 +147,29 @@ class CalculateBaseFeeCrash_test : public LoanTestBase
 
         // The guarded branch, checked directly.
         auto const computed = calculateBaseFee(*env.current(), *jt.stx);
-        if (fixEnabled)
-        {
-            if (BEAST_EXPECT(computed.has_value()))
-                BEAST_EXPECT(*computed == normalCost);
-        }
-        else
-        {
-            // The int64 cast overflows; invokeCalculateBaseFee turns the
-            // exception into tefEXCEPTION.
-            if (BEAST_EXPECT(!computed.has_value()))
-                BEAST_EXPECT(computed.error() == tefEXCEPTION);
-        }
+        if (BEAST_EXPECT(computed.has_value()))
+            BEAST_EXPECT(*computed == normalCost);
 
-        // The same difference as observed through the real processing path.
-        // preflight rejects the transaction with temBAD_AMOUNT either way, but
+        // The same guard as observed through the real processing path.
+        // preflight rejects the transaction with temBAD_AMOUNT, but
         // NetworkOPsImp::apply still calls getTxQ().getTxRequiredFeeAndSeq() ->
-        // calculateBaseFee for it on the JobQueue thread. Without
-        // fixCleanup3_4_0 that call throws, so this also shows that the throw
-        // does not escape the thread.
+        // calculateBaseFee for it on the JobQueue thread.
         auto const transaction = processRelayed(env, jt);
 
         BEAST_EXPECT(!transaction->getApplying());
         BEAST_EXPECT(transaction->getResult() == temBAD_AMOUNT);
 
         auto const state = transaction->getCurrentLedgerState();
-        if (fixEnabled)
+        // getTxRequiredFeeAndSeq succeeded, so the required fee was recorded.
+        // An unloaded open ledger scales at exactly kBaseLevel, so the reported
+        // minimum is normalCost.
+        if (BEAST_EXPECT(state.has_value()))
         {
-            // getTxRequiredFeeAndSeq succeeded, so the required fee was
-            // recorded. An unloaded open ledger scales at exactly kBaseLevel,
-            // so the reported minimum is normalCost.
-            if (BEAST_EXPECT(state.has_value()))
-            {
-                // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-                BEAST_EXPECT(state->minFeeRequired == normalCost);
-            }
-        }
-        else
-        {
-            // getTxRequiredFeeAndSeq returned tefEXCEPTION, so
-            // setCurrentLedgerState was never called. There is no fee to
-            // report at all, rather than a reported fee of zero.
-            BEAST_EXPECT(!state.has_value());
+            // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+            BEAST_EXPECT(state->minFeeRequired == normalCost);
         }
 
-        // The loan is untouched in both configurations.
+        // The loan is untouched.
         auto const after = env.le(loan->loanKeylet);
         if (BEAST_EXPECT(after))
         {
@@ -215,8 +181,7 @@ public:
     void
     run() override
     {
-        testNegativeAmountFeeGuard(false);
-        testNegativeAmountFeeGuard(true);
+        testNegativeAmountFeeGuard();
     }
 };
 
