@@ -228,6 +228,15 @@ checkValidity(
     return {Validity::Valid, ""};
 }
 
+bool
+sigBadIsFinal(STTx const& tx, Rules const& rules)
+{
+    if (!rules.enabled(fixCleanup3_4_0) &&
+        (tx.isFieldPresent(sfSponsorSignature) || tx.isFieldPresent(sfCounterpartySignature)))
+        return false;
+    return pq::isEnabled(rules) || tx.pqKeyReferences().empty();
+}
+
 void
 forceValidity(HashRouter& router, UInt256 const& txid, Validity validity)
 {
