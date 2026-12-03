@@ -3977,8 +3977,8 @@ private:
             return Validator{
                 .masterPublic = master,
                 .signingPublic = signing.first,
-                .manifest = base64Encode(
-                    makeManifestString(master, secret, signing.first, signing.second, 1)),
+                .manifest =
+                    base64Encode(makeManifest(master, secret, signing.first, signing.second, 1)),
             };
         };
 
@@ -3994,7 +3994,7 @@ private:
             auto const master = derivePublicKey(KeyType::Secp256k1, secret);
             auto signingKeys = randomKeyPair(signingType);
             auto manifest = base64Encode(
-                makeManifestString(master, secret, signingKeys.first, signingKeys.second, 1));
+                makeManifest(master, secret, signingKeys.first, signingKeys.second, 1));
             return Publisher{
                 .masterPublic = master,
                 .signingKeys = std::move(signingKeys),
@@ -4178,8 +4178,8 @@ private:
             auto const publisherSecret = randomSecretKey(KeyType::Dilithium);
             auto const publisher = derivePublicKey(KeyType::Dilithium, publisherSecret);
             auto const signingKeys = randomKeyPair(KeyType::Dilithium);
-            auto const manifest = base64Encode(makeManifestString(
-                publisher, publisherSecret, signingKeys.first, signingKeys.second, 1));
+            auto const manifest = base64Encode(
+                makeManifest(publisher, publisherSecret, signingKeys.first, signingKeys.second, 1));
 
             ManifestCache manifests;
             auto const trustedKeys = makeValidatorList(manifests);
