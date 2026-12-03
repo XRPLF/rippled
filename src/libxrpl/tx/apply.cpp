@@ -81,12 +81,10 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules)
 
     // A transaction refused only because featureQuantum is disabled gets no cached verdict, so it
     // is judged again once the amendment is enabled, and a good verdict reached with the amendment
-    // is not read without it.
+    // is not read without it. enabledPublicKeyType refuses its Dilithium key, so no signature is
+    // verified.
     if (quantumGatesSignature(tx, rules))
-    {
-        if (auto const sigVerify = tx.checkSign(rules); !sigVerify)
-            return {Validity::SigBad, sigVerify.error()};
-    }
+        return {Validity::SigBad, "Invalid signature."};
 
     // Pick the cache slot for this call's era; see kSfSiggoodOldPrefix above.
     // Only a transaction that carries a role signature, and only while the fix

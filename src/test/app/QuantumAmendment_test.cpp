@@ -111,8 +111,7 @@ class QuantumAmendment_test : public beast::unit_test::Suite
                 env(noop(alice),
                     Msig(carol),
                     fee,
-                    Rpc("invalidTransaction",
-                        "fails local checks: Invalid signature on account " + carol.human() + "."));
+                    Rpc("invalidTransaction", "fails local checks: Invalid signature."));
             env.close();
             BEAST_EXPECT(env.seq(alice) == (quantum ? seq + 1 : seq));
         }
