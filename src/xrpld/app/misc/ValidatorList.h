@@ -78,6 +78,12 @@ enum class ListDisposition {
     Stale,
 
     /**
+     * List of a uov publisher, signed by its keys, kept unapplied until
+     * QuantumUOV is enabled
+     */
+    Kept,
+
+    /**
      * List signed by untrusted publisher key
      */
     Untrusted,
@@ -874,7 +880,8 @@ private:
 
     // Keeps a list whose publisher manifest `m` has a uov key, received before QuantumUOV was
     // enabled, when `m` names a configured publisher and verifies and the list's signature
-    // verifies by its signing key. Returns `ListDisposition::Invalid`.
+    // verifies by its signing key. Returns `ListDisposition::Kept` for a kept list, `Untrusted`
+    // for a publisher not configured, and `Invalid` for a list its keys did not sign.
     PublisherListStats
     keepUovList(Manifest const& m, KeptList kept, ScopedLock const&);
 
