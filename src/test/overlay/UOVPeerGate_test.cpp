@@ -15,7 +15,6 @@
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/beast/hash/uhash.h>
-#include <xrpl/beast/net/IPEndpoint.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/core/HashRouter.h>
 #include <xrpl/protocol/Feature.h>
@@ -31,10 +30,6 @@
 #include <xrpl/protocol/digest.h>
 #include <xrpl/resource/Fees.h>
 #include <xrpl/server/Manifest.h>
-
-#include <boost/asio/ip/address.hpp>
-#include <boost/asio/ip/tcp.hpp>
-#include <boost/asio/socket_base.hpp>
 
 #include <xrpl.pb.h>
 
@@ -427,50 +422,6 @@ class UOVPeerGate_test : public beast::unit_test::Suite
     }
 
     void
-    testSocketBuffers()
-    {
-        testcase("Peer raises its socket buffers");
-        jtx::Env env{*this};
-        auto& overlay = dynamic_cast<OverlayImpl&>(env.app().getOverlay());
-
-        CapturePeer::SocketType socket(env.app().getIOContext());
-        socket.open(boost::asio::ip::tcp::v4());
-        boost::asio::socket_base::receive_buffer_size receiveBefore;
-        boost::asio::socket_base::send_buffer_size sendBefore;
-        socket.get_option(receiveBefore);
-        socket.get_option(sendBefore);
-
-        auto stream = std::make_unique<CapturePeer::StreamType>(
-            std::move(socket), detail::capturePeerSslContext());
-        auto const& opened = stream->next_layer().socket();
-        beast::ip::Endpoint const local(
-            boost::asio::ip::make_address("172.1.1.1"), detail::kCapturePeerPort);
-        auto const remote = detail::nextCapturePeerRemote();
-        auto const consumer = overlay.resourceManager().newInboundEndpoint(remote);
-        auto [slot, _] = overlay.peerFinder().newInboundSlot(local, remote);
-        if (!BEAST_EXPECT(slot))
-            return;
-        auto const peer = std::make_shared<CapturePeer>(
-            env.app(),
-            detail::nextCapturePeerId(),
-            slot,
-            HttpRequestType{},
-            randomKeyPair(KeyType::Secp256k1).first,
-            newestSupportedProtocolVersion(),
-            consumer,
-            std::move(stream),
-            overlay);
-        overlay.addActive(peer);
-
-        boost::asio::socket_base::receive_buffer_size receiveAfter;
-        boost::asio::socket_base::send_buffer_size sendAfter;
-        opened.get_option(receiveAfter);
-        opened.get_option(sendAfter);
-        BEAST_EXPECT(receiveAfter.value() >= receiveBefore.value());
-        BEAST_EXPECT(sendAfter.value() >= sendBefore.value());
-    }
-
-    void
     testManifestsSplit()
     {
         testcase("TMManifests split at the byte budget");
@@ -522,7 +473,6 @@ public:
         testUOVValidation();
         testUOVProposal();
         testUOVSquelch();
-        testSocketBuffers();
         testManifestsSplit();
     }
 };

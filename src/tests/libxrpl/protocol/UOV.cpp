@@ -4,13 +4,19 @@
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/basics/strHex.h>
+#include <xrpl/beast/hash/uhash.h>
+#include <xrpl/json/json_value.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/Rules.h>
+#include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/detail/pqov.h>
 #include <xrpl/protocol/digest.h>
+#include <xrpl/protocol/json_get_or_throw.h>
 #include <xrpl/protocol/tokens.h>
 
 #include <gtest/gtest.h>
@@ -22,6 +28,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -219,6 +226,73 @@ TEST(UOVForms, validator_master_key)
         EXPECT_TRUE(validatorMasterKeyEnabled(makeSlice(bytesStartingWith(33, 0x02)), uov));
         EXPECT_TRUE(validatorMasterKeyEnabled(makeSlice(bytesStartingWith(33, 0xED)), uov));
     }
+}
+
+TEST(UOVForms, signing_key_account_id)
+{
+    // Rules keeps a reference to its presets, so they outlive it.
+    std::unordered_set<uint256, beast::Uhash<>> const none;
+    std::unordered_set<uint256, beast::Uhash<>> const uov{featureQuantumUOV};
+    Rules const off{none};
+    Rules const on{uov};
+
+    auto const secp = derivePublicKey(KeyType::Secp256k1, randomSecretKey());
+    auto const ed = derivePublicKey(KeyType::Ed25519, randomSecretKey());
+    Blob accountReference(pq::kReferenceBytes, 0x11);
+    accountReference[0] = pq::kReferencePrefix;
+    Blob validatorReference(pq::kValidatorReferenceBytes, 0x22);
+    validatorReference[0] = pq::kValidatorReferencePrefix;
+    Blob const garbage(33, 0x05);
+
+    for (auto const* rules : {&off, &on})
+    {
+        EXPECT_EQ(pq::signingKeyAccountID(secp.slice(), *rules), calcAccountID(secp));
+        EXPECT_EQ(pq::signingKeyAccountID(ed.slice(), *rules), calcAccountID(ed));
+        EXPECT_FALSE(pq::signingKeyAccountID(makeSlice(validatorReference), *rules));
+        EXPECT_FALSE(pq::signingKeyAccountID(makeSlice(garbage), *rules));
+        EXPECT_FALSE(pq::signingKeyAccountID(Slice{}, *rules));
+    }
+    EXPECT_FALSE(pq::signingKeyAccountID(makeSlice(accountReference), off));
+    EXPECT_EQ(
+        pq::signingKeyAccountID(makeSlice(accountReference), on),
+        pq::referenceAccountID(makeSlice(accountReference)));
+}
+
+TEST(UOVForms, base58_public_key_is_never_a_uov_form)
+{
+    // A reference has no Base58 form: parseBase58 refuses both forms in both token types.
+    Blob validatorReference(pq::kValidatorReferenceBytes, 0x22);
+    validatorReference[0] = pq::kValidatorReferencePrefix;
+    Blob accountReference(pq::kReferenceBytes, 0x11);
+    accountReference[0] = pq::kReferencePrefix;
+    for (auto const type : {TokenType::NodePublic, TokenType::AccountPublic})
+    {
+        for (auto const& reference : {validatorReference, accountReference})
+        {
+            auto const text = encodeBase58Token(type, reference.data(), reference.size());
+            EXPECT_FALSE(parseBase58<PublicKey>(type, text).has_value());
+        }
+    }
+}
+
+TEST(UOVForms, json_public_key_is_never_a_uov_form)
+{
+    // json::getOrThrow<PublicKey> takes a classical key in hex or Base58, and no reference.
+    auto const parse = [](std::string const& text) {
+        json::Value v;
+        v[sfPublicKey.getJsonName()] = text;
+        return json::getOrThrow<PublicKey>(v, sfPublicKey);
+    };
+    auto const secp = derivePublicKey(KeyType::Secp256k1, randomSecretKey());
+    EXPECT_EQ(parse(strHex(secp)), secp);
+    EXPECT_EQ(parse(toBase58(TokenType::AccountPublic, secp)), secp);
+
+    Blob validatorReference(pq::kValidatorReferenceBytes, 0x22);
+    validatorReference[0] = pq::kValidatorReferencePrefix;
+    Blob accountReference(pq::kReferenceBytes, 0x11);
+    accountReference[0] = pq::kReferencePrefix;
+    for (auto const& reference : {validatorReference, accountReference})
+        EXPECT_THROW(parse(strHex(reference)), json::JsonTypeMismatchError);
 }
 
 TEST(UOVForms, node_public_text_of_a_validator_reference)

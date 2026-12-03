@@ -26,6 +26,7 @@
 #include <xrpl/crypto/secure_erase.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/detail/pqov.h>
@@ -391,6 +392,18 @@ AccountID
 referenceAccountID(Slice const& ref) noexcept
 {
     return AccountID::fromVoid(ref.data() + 1);
+}
+
+std::optional<AccountID>
+signingKeyAccountID(Slice const& key, Rules const& rules)
+{
+    if (xrpl::enabledPublicKeyType(key))
+        return xrpl::calcAccountID(PublicKey(key));
+
+    if (isEnabled(rules) && isKeyReference(key))
+        return referenceAccountID(key);
+
+    return std::nullopt;
 }
 
 AccountID

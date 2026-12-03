@@ -26,7 +26,6 @@
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Permissions.h>
 #include <xrpl/protocol/Protocol.h>
-#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
@@ -952,13 +951,7 @@ Transactor::apply()
 std::optional<AccountID>
 Transactor::signingKeyAccountID(Slice const& key, Rules const& rules)
 {
-    if (enabledPublicKeyType(key))
-        return calcAccountID(PublicKey(key));
-
-    if (pq::isEnabled(rules) && pq::isKeyReference(key))
-        return pq::referenceAccountID(key);
-
-    return std::nullopt;
+    return pq::signingKeyAccountID(key, rules);
 }
 
 /**

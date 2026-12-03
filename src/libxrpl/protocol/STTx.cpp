@@ -457,6 +457,12 @@ verifyAnyKey(
 {
     auto const key = makeSlice(spk);
 
+    // The same rule as signer resolution: a classical key, or an account reference while
+    // QuantumUOV is enabled.
+    auto const signer = pq::signingKeyAccountID(key, rules);
+    if (!signer)
+        return std::string("Invalid signature.");
+
     if (enabledPublicKeyType(key))
     {
         if (scope == STTx::SignatureScope::References)
@@ -466,10 +472,7 @@ verifyAnyKey(
         return std::string("Invalid signature.");
     }
 
-    if (!pq::isEnabled(rules) || !pq::isKeyReference(key))
-        return std::string("Invalid signature.");
-
-    auto const id = pq::referenceAccountID(key);
+    auto const id = *signer;
     auto const resolved = lookup ? lookup(id) : std::nullopt;
     if (!resolved)
     {

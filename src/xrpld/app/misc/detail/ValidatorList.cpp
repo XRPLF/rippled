@@ -197,7 +197,8 @@ ValidatorList::load(
 
         auto const ret = strUnHex(key);
 
-        if (!ret || !publicKeyType(makeSlice(*ret)))
+        // A publisher key is classical or, for a uov master, its 0xF2 reference.
+        if (!ret || !validatorMasterKeyEnabled(makeSlice(*ret), true))
         {
             JLOG(j_.error()) << "Invalid validator list publisher key: " << key;
             return false;
@@ -1860,7 +1861,8 @@ ValidatorList::getAvailable(
 
     auto const keyBlob = strUnHex(pubKey);
 
-    if (!keyBlob || !publicKeyType(makeSlice(*keyBlob)))
+    // The key of a configured publisher: classical or a 0xF2 reference.
+    if (!keyBlob || !validatorMasterKeyEnabled(makeSlice(*keyBlob), true))
     {
         JLOG(j_.warn()) << "Invalid requested validator list publisher key: " << pubKey;
         return {};
@@ -2070,12 +2072,19 @@ ValidatorList::updateTrusted(
 
     TrustChanges trustChanges;
 
+    // A uov reference listed in [validators], or the master key of a local uov token, is
+    // trusted only while QuantumUOV is enabled; a publisher's list leaves it out before then.
+    auto const enabled = [uovEnabled](PublicKey const& key) {
+        return validatorMasterKeyEnabled(key.slice(), uovEnabled);
+    };
+
     auto it = trustedMasterKeys_.cbegin();
     while (it != trustedMasterKeys_.cend())
     {
         auto const kit = keyListings_.find(*it);
         if (kit == keyListings_.end() ||     //
             kit->second < listThreshold_ ||  //
+            !enabled(*it) ||                 //
             validatorManifests_.revoked(*it))
         {
             trustChanges.removed.insert(calcNodeID(*it));
@@ -2092,8 +2101,8 @@ ValidatorList::updateTrusted(
 
     for (auto const& val : keyListings_)
     {
-        if (val.second >= listThreshold_ && !validatorManifests_.revoked(val.first) &&
-            trustedMasterKeys_.emplace(val.first).second)
+        if (val.second >= listThreshold_ && enabled(val.first) &&
+            !validatorManifests_.revoked(val.first) && trustedMasterKeys_.emplace(val.first).second)
             trustChanges.added.insert(calcNodeID(val.first));
     }
 

@@ -8,6 +8,7 @@
 #include <xrpld/overlay/Compression.h>
 #include <xrpld/overlay/detail/ProtocolMessage.h>
 
+#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base64.h>
@@ -4093,6 +4094,90 @@ public:
         }
     }
 
+    void
+    testUovListingGate()
+    {
+        testcase("A uov validator listed by config is trusted only with QuantumUOV");
+
+        jtx::Env env(*this);
+        auto const configured = jtx::randomUOVValidatorKey();
+        auto const local = jtx::randomUOVValidatorKey();
+        auto const secp = randomValidator();
+
+        for (bool const uovEnabled : {false, true})
+        {
+            // A 0xF2 reference in [validators], and a local uov signing key that has no
+            // manifest, so it is its own master key.
+            ManifestCache validatorManifests;
+            ManifestCache publisherManifests;
+            ValidatorList trustedKeys(
+                validatorManifests,
+                publisherManifests,
+                env.app().getTimeKeeper(),
+                env.app().config().legacy(Sections::kDatabasePath),
+                env.journal);
+            BEAST_EXPECT(trustedKeys.load(
+                local.reference,
+                {strHex(configured.reference), toBase58(TokenType::NodePublic, secp.masterPublic)},
+                {}));
+
+            auto const changes = trustedKeys.updateTrusted(
+                {},
+                env.timeKeeper().now(),
+                env.app().getOPs(),
+                env.app().getOverlay(),
+                env.app().getHashRouter(),
+                uovEnabled);
+
+            BEAST_EXPECT(trustedKeys.listed(configured.reference));
+            BEAST_EXPECT(trustedKeys.trusted(secp.masterPublic));
+            BEAST_EXPECT(trustedKeys.trusted(configured.reference) == uovEnabled);
+            BEAST_EXPECT(trustedKeys.trusted(local.reference) == uovEnabled);
+            BEAST_EXPECT(
+                changes.added ==
+                (uovEnabled ? asNodeIDs({secp.masterPublic, configured.reference, local.reference})
+                            : asNodeIDs({secp.masterPublic})));
+        }
+    }
+
+    void
+    testUovPublisherKeyForms()
+    {
+        testcase("A publisher key is classical or a uov validator reference");
+
+        jtx::Env env(*this);
+        Blob accountReference(pq::kReferenceBytes, 0x11);
+        accountReference[0] = pq::kReferencePrefix;
+        auto const validatorReference = jtx::randomUOVValidatorKey().reference;
+
+        auto const load = [&](std::string const& key) {
+            ManifestCache validatorManifests;
+            ManifestCache publisherManifests;
+            auto trustedKeys = std::make_unique<ValidatorList>(
+                validatorManifests,
+                publisherManifests,
+                env.app().getTimeKeeper(),
+                env.app().config().legacy(Sections::kDatabasePath),
+                env.journal);
+            return trustedKeys->load({}, {}, {key});
+        };
+
+        // [validator_list_keys] takes the 0xF2 reference, not the 0xF1 form.
+        BEAST_EXPECT(load(strHex(validatorReference)));
+        BEAST_EXPECT(!load(strHex(accountReference)));
+
+        // /vl/<key> serves no list for the 0xF1 form.
+        ManifestCache validatorManifests;
+        ManifestCache publisherManifests;
+        ValidatorList trustedKeys(
+            validatorManifests,
+            publisherManifests,
+            env.app().getTimeKeeper(),
+            env.app().config().legacy(Sections::kDatabasePath),
+            env.journal);
+        BEAST_EXPECT(!trustedKeys.getAvailable(strHex(accountReference)));
+    }
+
     // A uov publisher: its uov master key and a signing key, uov or of another type.
     struct UovPublisher
     {
@@ -4489,6 +4574,8 @@ public:
         testQuorumDisabled();
         testUovValidatorManifestInList();
         testUovValidatorMaster();
+        testUovListingGate();
+        testUovPublisherKeyForms();
         testUovPublisher();
         testUovPublisherActivation();
     }
