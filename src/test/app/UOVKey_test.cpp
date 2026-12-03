@@ -7,6 +7,7 @@
 #include <test/jtx/amount.h>
 #include <test/jtx/balance.h>  // IWYU pragma: keep
 #include <test/jtx/batch.h>
+#include <test/jtx/envconfig.h>
 #include <test/jtx/fee.h>
 #include <test/jtx/flags.h>
 #include <test/jtx/multisign.h>
@@ -20,6 +21,8 @@
 #include <test/jtx/utility.h>
 #include <test/overlay/CapturePeer.h>
 
+#include <xrpld/core/Config.h>
+
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/StringUtilities.h>
@@ -27,6 +30,7 @@
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/hash/uhash.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/config/Constants.h>
 #include <xrpl/core/HashRouter.h>
 #include <xrpl/core/JobQueue.h>
 #include <xrpl/json/json_forwards.h>
@@ -42,6 +46,7 @@
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/PQPublicKey.h>
+#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
@@ -54,6 +59,8 @@
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/jss.h>
+#include <xrpl/protocol/tokens.h>
+#include <xrpl/resource/Fees.h>
 #include <xrpl/server/NetworkOPs.h>
 #include <xrpl/tx/apply.h>
 #include <xrpl/tx/applySteps.h>
@@ -1233,6 +1240,60 @@ class UOVKey_test : public beast::unit_test::Suite
     }
 
     void
+    testClusterPeerUovSignature()
+    {
+        testcase("A cluster peer cannot stand in for a UOV signature");
+        using namespace jtx;
+
+        // A server that is not a validator, with the peer's node key in [cluster_nodes].
+        auto const nodeKey = randomKeyPair(KeyType::Secp256k1).first;
+        Env env{*this, envconfig([&nodeKey](std::unique_ptr<Config> cfg) {
+                    cfg->section(Sections::kClusterNodes)
+                        .append(toBase58(TokenType::NodePublic, nodeKey));
+                    return cfg;
+                })};
+        auto const key = key0();
+        auto const account = fundAndPublish(env, key);
+        Account const alice{"alice"};
+        env.fund(XRP(10'000), alice);
+        env.close();
+
+        auto const peer = makeCapturePeer(env, nodeKey);
+        BEAST_EXPECT(peer->cluster());
+        auto const relay = [&](STObject const& tx) {
+            Serializer s;
+            tx.add(s);
+            auto const message = std::make_shared<protocol::TMTransaction>();
+            message->set_rawtransaction(s.data(), s.size());
+            message->set_status(protocol::tsNEW);
+            peer->onMessage(message);
+            env.app().getJobQueue().rendezvous();
+        };
+
+        // A transaction signed by a UOV reference, with a forged signature: refused.
+        auto const seq = env.seq(account);
+        auto const signedByUov = env.jt(noop(account), UOVSig(key));
+        STObject forged = *signedByUov.stx;
+        auto sig = forged.getFieldVL(sfTxnSignature);
+        sig[0] ^= 0xFF;
+        forged.setFieldVL(sfTxnSignature, sig);
+        relay(forged);
+        env.close();
+        BEAST_EXPECT(env.seq(account) == seq);
+        BEAST_EXPECT(std::ranges::any_of(peer->charges(), [](auto const& c) {
+            return c == resource::kFeeInvalidSignature;
+        }));
+
+        // A secp256k1 transaction from a cluster peer applies, as before.
+        auto const aliceSeq = env.seq(alice);
+        auto const charged = peer->charges().size();
+        relay(*env.jt(noop(alice)).stx);
+        env.close();
+        BEAST_EXPECT(env.seq(alice) == aliceSeq + 1);
+        BEAST_EXPECT(peer->charges().size() == charged);
+    }
+
+    void
     testSecp256k1ToUov()
     {
         using namespace jtx;
@@ -1686,6 +1747,7 @@ public:
         testVerdictPerAmendment();
         testSecp256k1ToUov();
         testRefusedBeforeActivationIsNotBad();
+        testClusterPeerUovSignature();
         testPreclaimVerifiesReferences();
         testKeyFormRefused();
         testPlacesDisabled();
