@@ -103,7 +103,10 @@ doSubmit(rpc::JsonContext& context)
                 context.app.getHashRouter(), stTx->getTransactionID(), Validity::SigGoodOnly);
         }
         auto [validity, reason] = checkValidity(
-            context.app.getHashRouter(), *stTx, context.ledgerMaster.getCurrentLedger()->rules());
+            context.app.getHashRouter(),
+            *stTx,
+            context.ledgerMaster.getCurrentLedger()->rules(),
+            context.app.getOpenLedger().current());
         if (validity != Validity::Valid)
         {
             jvResult[jss::error] = "invalidTransaction";

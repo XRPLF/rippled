@@ -20,6 +20,7 @@
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/XRPAmount.h>
+#include <xrpl/tx/PQKeyLedger.h>
 #include <xrpl/tx/Transactor.h>
 #include <xrpl/tx/applySteps.h>
 
@@ -322,12 +323,16 @@ AccountSet::doApply()
 
         JLOG(j_.trace()) << "Set lsfDisableMaster.";
         uFlagsOut |= lsfDisableMaster;
+        // featurePQSignatures: an enabled master key references its key
+        // object; disabling the master releases that reference.
+        pqkey::removeReference(view(), accountID_, j_);
     }
 
     if ((uClearFlag == asfDisableMaster) && sle->isFlag(lsfDisableMaster))
     {
         JLOG(j_.trace()) << "Clear lsfDisableMaster.";
         uFlagsOut &= ~lsfDisableMaster;
+        pqkey::addReference(view(), accountID_, j_);
     }
 
     //

@@ -388,6 +388,13 @@ permissionedDomain(AccountID const& account, SeqProxy const& seq) noexcept;
 
 Keylet
 permissionedDomain(UInt256 const& domainID) noexcept;
+
+/**
+ * The ltPUBLIC_KEY object holding the post-quantum public key whose
+ * AccountID is `id` (featurePQSignatures).
+ */
+Keylet
+pqPublicKey(AccountID const& id) noexcept;
 }  // namespace keylet
 
 // Everything below is deprecated and should be removed in favor of keylets:

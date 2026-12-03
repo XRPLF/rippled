@@ -242,6 +242,7 @@ words:
   - permissioned
   - pointee
   - populator
+  - pqkey
   - preauth
   - preauthorization
   - preauthorize
@@ -380,6 +381,8 @@ words:
   - writeme
   - wsrch
   - wthread
+  - xahau
+  - xahaud
   - xchain
   - xcrun
   - ximinez

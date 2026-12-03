@@ -6,6 +6,7 @@
 #include <xrpld/app/ledger/InboundTransactions.h>
 #include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/ledger/LedgerNodeHelpers.h>
+#include <xrpld/app/ledger/OpenLedger.h>
 #include <xrpld/app/ledger/TransactionMaster.h>
 #include <xrpld/app/misc/Transaction.h>
 #include <xrpld/app/misc/ValidatorList.h>
@@ -3105,8 +3106,8 @@ PeerImp::checkTransaction(
         {
             // Check the signature before handing off to the job queue.
             auto const& validatedRules = app_.getLedgerMaster().getValidatedRules();
-            if (auto [valid, validReason] =
-                    checkValidity(app_.getHashRouter(), *stx, validatedRules);
+            if (auto [valid, validReason] = checkValidity(
+                    app_.getHashRouter(), *stx, validatedRules, app_.getOpenLedger().current());
                 valid != Validity::Valid)
             {
                 if (!validReason.empty())
