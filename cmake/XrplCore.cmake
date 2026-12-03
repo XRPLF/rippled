@@ -62,7 +62,6 @@ target_link_libraries(
         absl::random_random
         date::date
         ed25519::ed25519
-        LibArchive::LibArchive
         OpenSSL::Crypto
         Xrpl::boost
         Xrpl::libs
@@ -318,6 +317,8 @@ if(xrpld)
             CONFIGURE_DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/src/test/*.cpp"
         )
+        # src/test/tools links the validator-keys library: added by XrplValidatorKeys.
+        list(FILTER sources EXCLUDE REGEX "/src/test/tools/")
         target_sources(xrpld PRIVATE ${sources})
     endif()
 
