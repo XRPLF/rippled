@@ -235,6 +235,11 @@ file(
     "${CMAKE_CURRENT_SOURCE_DIR}/src/libxrpl/*.cpp"
 )
 target_sources(xrpl.libxrpl PRIVATE ${sources})
+# The pqov objects (cmake/deps/pqov.cmake) go into libxrpl itself, so a
+# consumer of the installed library needs no other archive.
+foreach(target IN LISTS pqov_object_targets)
+    target_sources(xrpl.libxrpl PRIVATE $<TARGET_OBJECTS:${target}>)
+endforeach()
 
 target_link_modules(
     xrpl
