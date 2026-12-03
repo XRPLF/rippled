@@ -2262,7 +2262,8 @@ NetworkOPsImp::beginConsensus(
         closingInfo.parentCloseTime,
         *this,
         registry_.get().getOverlay(),
-        registry_.get().getHashRouter());
+        registry_.get().getHashRouter(),
+        prevLedger->rules().enabled(featureQuantum));
 
     if (!changes.added.empty() || !changes.removed.empty())
     {
