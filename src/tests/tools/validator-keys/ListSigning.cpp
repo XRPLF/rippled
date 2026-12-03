@@ -1329,7 +1329,8 @@ TEST_F(ListSigningTest, verify_rejects)
     }
     {
         // A manifest longer than a server reads is refused, at the top level and in an entry
-        std::string const padded = publisher_.token.manifest + std::string(400, '!');
+        std::string const padded = publisher_.token.manifest +
+            std::string(kMaxManifestBase64 + 1 - publisher_.token.manifest.size(), '!');
         auto bad = good;
         bad[jss::manifest] = padded;
         expectError(bad, "\"manifest\" does not deserialize and verify");
