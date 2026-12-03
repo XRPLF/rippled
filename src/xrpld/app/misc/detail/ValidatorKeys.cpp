@@ -13,6 +13,7 @@
 #include <xrpl/server/Manifest.h>
 
 #include <optional>
+#include <stdexcept>
 #include <utility>
 
 namespace xrpl {
@@ -77,16 +78,26 @@ ValidatorKeys::ValidatorKeys(Config const& config, beast::Journal j)
             return;
         }
 
-        auto const pk = derivePublicKey(*keyType, token->validationSecret);
+        auto const pk = [type = *keyType,
+                         &secret = token->validationSecret]() -> std::optional<PublicKey> {
+            try
+            {
+                return derivePublicKey(type, secret);
+            }
+            catch (std::invalid_argument const&)
+            {
+                return std::nullopt;
+            }
+        }();
         auto const m = deserializeManifest(base64Decode(token->manifest));
-        if (!m || pk != m->signingKey)
+        if (!pk || !m || *pk != m->signingKey)
         {
             configInvalid_ = true;
             JLOG(j.fatal()) << "Invalid token specified in [" << Sections::kValidatorToken << "]";
             return;
         }
 
-        keys.emplace(m->masterKey, pk, token->validationSecret);
+        keys.emplace(m->masterKey, *pk, token->validationSecret);
         nodeID = calcNodeID(m->masterKey);
         sequence = m->sequence;
         manifest = std::move(token->manifest);

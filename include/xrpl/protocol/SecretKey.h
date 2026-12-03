@@ -141,6 +141,8 @@ generateSecretKey(KeyType type, Seed const& seed);
 
 /**
  * Derive the public key from a secret key.
+ *
+ * @throws std::invalid_argument for a Dilithium secret key whose tr is not H(pk, 64).
  */
 PublicKey
 derivePublicKey(KeyType type, SecretKey const& sk);

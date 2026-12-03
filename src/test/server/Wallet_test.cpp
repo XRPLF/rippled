@@ -11,6 +11,9 @@
 
 #include <soci/session.h>
 
+#include <algorithm>
+#include <array>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <utility>
@@ -224,6 +227,47 @@ class Wallet_test : public beast::unit_test::Suite
         std::filesystem::remove(dbDir() / dbName);
     }
 
+    // A stored Dilithium identity whose secret key the server refuses (a tr that does not match
+    // the public key, or a secret of another size) is not returned; getNodeIdentity generates a
+    // new identity of the requested type instead.
+    void
+    testRejectsRefusedDilithiumSecret()
+    {
+        testcase("rejects_refused_dilithium_secret");
+
+        ensureDir();
+        std::string const dbName = "wallet_refused_dilithium.sqlite";
+
+        jtx::Env const env(*this);
+        DatabaseCon::Setup setup;
+        setup.dataDir = dbDir();
+        auto dbCon = makeTestWalletDB(setup, dbName, env.journal);
+
+        auto const [pk, sk] = randomKeyPair(KeyType::Dilithium);
+        auto const pkB58 = toBase58(TokenType::NodePublic, pk);
+
+        // Byte 64 is the first byte of tr in the FIPS 204 skEncode layout rho || K || tr || ...
+        std::array<std::uint8_t, SecretKey::kDilithiumSize> bytes{};
+        std::copy(sk.data(), sk.data() + sk.size(), bytes.begin());
+        bytes[64] ^= 0x01;
+
+        for (auto const& storedSk : {SecretKey(bytes), randomSecretKey()})
+        {
+            {
+                auto session = dbCon->checkoutDb();
+                insertIdentity(*session, pkB58, toBase58(TokenType::NodePrivate, storedSk));
+            }
+
+            auto session = dbCon->checkoutDb();
+            auto const [returnedPk, returnedSk] = getNodeIdentity(*session, KeyType::Dilithium);
+
+            BEAST_EXPECT(returnedPk != pk);
+            BEAST_EXPECT(returnedPk == derivePublicKey(KeyType::Dilithium, returnedSk));
+        }
+
+        std::filesystem::remove(dbDir() / dbName);
+    }
+
     void
     run() override
     {
@@ -234,6 +278,7 @@ class Wallet_test : public beast::unit_test::Suite
         testRecoversFromCorruptedRow();
         testRejectsEd25519Identity();
         testRejectsUnparsableIdentity();
+        testRejectsRefusedDilithiumSecret();
     }
 };
 

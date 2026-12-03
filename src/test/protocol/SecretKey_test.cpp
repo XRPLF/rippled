@@ -18,7 +18,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -46,6 +48,22 @@ class SecretKey_test : public beast::unit_test::Suite
 
 public:
     using Blob = std::vector<std::uint8_t>;
+
+    // Whether f throws std::invalid_argument.
+    template <class F>
+    static bool
+    throwsInvalidArgument(F const& f)
+    {
+        try
+        {
+            f();
+        }
+        catch (std::invalid_argument const&)
+        {
+            return true;
+        }
+        return false;
+    }
 
     // Ensure that verification does the right thing with
     // respect to the matrix of canonicality variables.
@@ -476,6 +494,23 @@ public:
     }
 
     void
+    testDilithiumSecretTrMismatch()
+    {
+        testcase("Dilithium secret key whose tr does not match its public key");
+
+        auto const [pk, sk] = randomKeyPair(KeyType::Dilithium);
+        BEAST_EXPECT(derivePublicKey(KeyType::Dilithium, sk) == pk);
+
+        // Byte 64 is the first byte of tr in the FIPS 204 skEncode layout rho || K || tr || ...
+        std::array<std::uint8_t, SecretKey::kDilithiumSize> bytes{};
+        std::copy(sk.data(), sk.data() + sk.size(), bytes.begin());
+        bytes[64] ^= 0x01;
+        SecretKey const tampered(bytes);
+        BEAST_EXPECT(throwsInvalidArgument(
+            [&] { std::ignore = derivePublicKey(KeyType::Dilithium, tampered); }));
+    }
+
+    void
     run() override
     {
         testBase58();
@@ -499,6 +534,7 @@ public:
         testArrayConstructors();
         testParseBase58Sizes();
         testVerifyDigestKeyTypes();
+        testDilithiumSecretTrMismatch();
     }
 
 private:

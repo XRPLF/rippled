@@ -427,7 +427,8 @@ dilithiumKeypairFromSeed(uint8_t* pk, uint8_t* sk, uint8_t const* xi)
     secureErase(&t1, sizeof(t1));
 }
 
-// Recomputes the public key of a packed ML-DSA-44 secret key: t1 = Power2Round(A s1 + s2).
+// Recomputes the public key of a packed ML-DSA-44 secret key, t1 = Power2Round(A s1 + s2), and
+// returns whether the secret's tr is H(pk, 64), as FIPS 204 Algorithm 6 line 9 makes it.
 bool
 dilithiumPublicKeyFromSecret(uint8_t* pk, uint8_t const* sk)
 {
@@ -452,12 +453,16 @@ dilithiumPublicKeyFromSecret(uint8_t* pk, uint8_t const* sk)
     polyveck_power2round(&t1, &t0, &t1);
     pack_pk(pk, rho, &t1);
 
+    uint8_t trOfPk[TRBYTES];
+    shake256(trOfPk, TRBYTES, pk, CRYPTO_PUBLICKEYBYTES);
+    bool const trMatches = std::equal(trOfPk, trOfPk + TRBYTES, tr);
+
     secureErase(seedbuf, sizeof(seedbuf));
     secureErase(&s1, sizeof(s1));
     secureErase(&s1hat, sizeof(s1hat));
     secureErase(&s2, sizeof(s2));
     secureErase(&t0, sizeof(t0));
-    return true;
+    return trMatches;
 }
 
 }  // namespace detail
@@ -526,7 +531,8 @@ derivePublicKey(KeyType type, SecretKey const& sk)
         case KeyType::Dilithium: {
             uint8_t pkData[CRYPTO_PUBLICKEYBYTES];
             if (!detail::dilithiumPublicKeyFromSecret(pkData, sk.data()))
-                logicError("derivePublicKey: dilithium public key recovery failed");
+                Throw<std::invalid_argument>(
+                    "derivePublicKey: Dilithium secret key does not match its public key");
 
             return PublicKey{Slice{pkData, CRYPTO_PUBLICKEYBYTES}};
         }

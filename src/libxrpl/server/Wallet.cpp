@@ -32,6 +32,8 @@
 #include <format>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -164,14 +166,25 @@ getNodeIdentity(soci::session& session, KeyType newKeyType)
             auto const pk = parseBase58<PublicKey>(TokenType::NodePublic, pubKO.value_or(""));
 
             // Only use if the public and secret keys are a pair of a type the handshake accepts
-            // (secp256k1 or Dilithium), so an upgrade keeps the node's identity.
+            // (secp256k1 or Dilithium), so an upgrade keeps the node's identity. A secret key
+            // derivePublicKey refuses is not a pair.
             if (sk && pk)
             {
                 auto const kt = publicKeyType(pk->slice());
-                if ((kt == KeyType::Secp256k1 || kt == KeyType::Dilithium) &&
-                    (*pk == derivePublicKey(*kt, *sk)))
+                if (kt == KeyType::Secp256k1 || kt == KeyType::Dilithium)
                 {
-                    return {*pk, *sk};
+                    auto const derived = [type = *kt, &secret = *sk]() -> std::optional<PublicKey> {
+                        try
+                        {
+                            return derivePublicKey(type, secret);
+                        }
+                        catch (std::invalid_argument const&)
+                        {
+                            return std::nullopt;
+                        }
+                    }();
+                    if (derived && *pk == *derived)
+                        return {*pk, *sk};
                 }
             }
         }

@@ -5,9 +5,12 @@
 #include <xrpld/core/Config.h>
 
 #include <xrpl/basics/base64.h>
+#include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
+#include <xrpl/json/json_value.h>
+#include <xrpl/json/to_string.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -16,6 +19,9 @@
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Manifest.h>
 
+#include <algorithm>
+#include <array>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -740,6 +746,34 @@ class ValidatorKeysV2_test : public beast::unit_test::Suite
         }
     }
 
+    // A token whose Dilithium secret has a tr that does not match the manifest's signing key makes
+    // the configuration invalid.
+    void
+    testDilithiumTokenTrMismatch(beast::Journal const& journal)
+    {
+        testcase("dilithium token secret with a mismatched tr");
+
+        auto const secret =
+            parseBase58<SecretKey>(TokenType::NodePrivate, dilithiumData_.tokenSecretStr);
+        if (!BEAST_EXPECT(secret && secret->size() == SecretKey::kDilithiumSize))
+            return;
+
+        // Byte 64 is the first byte of tr in the FIPS 204 skEncode layout rho || K || tr || ...
+        std::array<std::uint8_t, SecretKey::kDilithiumSize> bytes{};
+        std::copy(secret->data(), secret->data() + secret->size(), bytes.begin());
+        bytes[64] ^= 0x01;
+
+        json::Value token;
+        token["manifest"] = dilithiumData_.tokenManifest;
+        token["validation_secret_key"] = strHex(bytes);
+        Config c;
+        c.section(Sections::kValidatorToken).append(base64Encode(to_string(token)));
+        c.section(Sections::kValidatorKeyType).append(dilithiumData_.name);
+        ValidatorKeys const k{c, journal};
+        BEAST_EXPECT(k.configInvalid());
+        BEAST_EXPECT(!k.keys);
+    }
+
 public:
     void
     run() override
@@ -751,6 +785,7 @@ public:
 
         testKeyType(secpData_, journal);
         testKeyType(dilithiumData_, journal);
+        testDilithiumTokenTrMismatch(journal);
     }
 };
 
