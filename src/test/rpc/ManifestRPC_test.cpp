@@ -1,17 +1,25 @@
 // Copyright (c) 2020 Dev Null Productions
 
 #include <test/jtx/Env.h>
+#include <test/jtx/UOVValidatorKey.h>
 #include <test/jtx/envconfig.h>
 
 #include <xrpld/core/Config.h>
 
+#include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/config/Constants.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/jss.h>
+#include <xrpl/protocol/tokens.h>
+#include <xrpl/server/Manifest.h>
 
 #include <memory>
 #include <string>
+#include <utility>
 
 namespace xrpl::test {
 
@@ -69,10 +77,43 @@ public:
     }
 
     void
+    testUovEphemeralKey()
+    {
+        testcase("uov ephemeral key");
+
+        using namespace jtx;
+        // A secp256k1 or ed25519 master key is named in Base58, and its uov
+        // ephemeral key by the 66 hex characters of its reference.
+        for (auto const keyType : {KeyType::Secp256k1, KeyType::Ed25519})
+        {
+            Env env{*this};
+            auto const master = randomKeyPair(keyType);
+            auto const signing = randomUOVValidatorKey();
+            auto m = deserializeManifest(uovValidatorManifest(master, signing, 1));
+            BEAST_EXPECT(m);
+            if (!m)
+                return;
+            BEAST_EXPECT(
+                env.app().getValidatorManifests().applyManifest(
+                    std::move(*m), ManifestRateLimitCapPolicy::Uncapped) ==
+                ManifestDisposition::Accepted);
+
+            auto const masterKey = toBase58(TokenType::NodePublic, master.first);
+            auto const info =
+                env.rpc("json", "manifest", R"({ "public_key": ")" + masterKey + R"("})");
+            auto const& details = info[jss::result][jss::details];
+            BEAST_EXPECTS(details[jss::master_key] == masterKey, to_string(info));
+            BEAST_EXPECT(details[jss::ephemeral_key] == strHex(signing.reference));
+            BEAST_EXPECT(details[jss::ephemeral_key].asString().size() == 66);
+        }
+    }
+
+    void
     run() override
     {
         testErrors();
         testLookup();
+        testUovEphemeralKey();
     }
 };
 

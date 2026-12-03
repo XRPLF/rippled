@@ -5,6 +5,7 @@
 #include <xrpl/basics/contract.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/detail/secp256k1.h>
@@ -30,6 +31,14 @@ operator<<(std::ostream& os, PublicKey const& pk)
 {
     os << strHex(pk);
     return os;
+}
+
+std::string
+toNodePublicText(PublicKey const& pk)
+{
+    if (publicKeyType(pk) == KeyType::UOV)
+        return strHex(pk);
+    return toBase58(TokenType::NodePublic, pk);
 }
 
 template <>
@@ -175,7 +184,7 @@ ed25519Canonical(Slice const& sig)
 
 PublicKey::PublicKey(Slice const& slice)
 {
-    if (slice.size() < kSize)
+    if (slice.size() < kSize && !pq::isKeyReference(slice))
     {
         logicError(
             "PublicKey::PublicKey - Input slice cannot be an undersized "
@@ -184,23 +193,10 @@ PublicKey::PublicKey(Slice const& slice)
 
     if (!publicKeyType(slice))
         logicError("PublicKey::PublicKey invalid type");
-    std::memcpy(buf_, slice.data(), kSize);
-}
 
-PublicKey::PublicKey(PublicKey const& other)
-{
-    std::memcpy(buf_, other.buf_, kSize);
-}
-
-PublicKey&
-PublicKey::operator=(PublicKey const& other)
-{
-    if (this != &other)
-    {
-        std::memcpy(buf_, other.buf_, kSize);
-    }
-
-    return *this;
+    // publicKeyType accepts only 33 bytes, or 21 for a uov account reference.
+    std::memcpy(buf_, slice.data(), slice.size());
+    size_ = static_cast<std::uint8_t>(slice.size());
 }
 
 //------------------------------------------------------------------------------
@@ -215,9 +211,25 @@ publicKeyType(Slice const& slice)
 
         if (slice[0] == kEcCompressedPrefixEvenY || slice[0] == kEcCompressedPrefixOddY)
             return KeyType::Secp256k1;
+
+        if (pq::isValidatorReference(slice))
+            return KeyType::UOV;
+    }
+    else if (pq::isKeyReference(slice))
+    {
+        return KeyType::UOV;
     }
 
     return std::nullopt;
+}
+
+std::optional<KeyType>
+enabledPublicKeyType(Slice const& slice)
+{
+    auto const type = publicKeyType(slice);
+    if (type == KeyType::UOV)
+        return std::nullopt;
+    return type;
 }
 
 bool
@@ -227,8 +239,10 @@ verifyDigest(
     Slice const& sig,
     bool mustBeFullyCanonical) noexcept
 {
-    if (publicKeyType(publicKey) != KeyType::Secp256k1)
-        logicError("sign: secp256k1 required for digest signing");
+    auto const type = publicKeyType(publicKey);
+    if (type != KeyType::Secp256k1)
+        return false;
+
     auto const canonicality = ecdsaCanonicality(sig);
     if (!canonicality)
         return false;

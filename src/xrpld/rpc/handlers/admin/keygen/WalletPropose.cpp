@@ -3,11 +3,13 @@
 #include <xrpld/rpc/Context.h>
 #include <xrpld/rpc/detail/RPCHelpers.h>
 
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/RPCErr.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -124,7 +126,7 @@ walletPropose(json::Value const& params)
     if (!keyType)
         keyType = KeyType::Secp256k1;
 
-    auto const publicKey = generateKeyPair(*keyType, *seed).first;
+    auto const [publicKey, secretKey] = generateKeyPair(*keyType, *seed);
 
     json::Value obj(json::ValueType::Object);
 
@@ -136,9 +138,23 @@ walletPropose(json::Value const& params)
     obj[jss::master_seed_hex] = seedHex;
     obj[jss::master_key] = seed1751;
     obj[jss::account_id] = toBase58(calcAccountID(publicKey));
-    obj[jss::public_key] = toBase58(TokenType::AccountPublic, publicKey);
     obj[jss::key_type] = to_string(*keyType);
     obj[jss::public_key_hex] = strHex(publicKey);
+    if (*keyType == KeyType::UOV)
+    {
+        // A uov key has no Base58 form. Its public key is the account
+        // reference it signs with, and its key form is what PQKeySet publishes.
+        auto const form =
+            pq::publicKeyFromSeed(pq::KeyType::UovIp, Slice{secretKey.data(), secretKey.size()});
+        if (!form)
+            return rpcError(RpcInternal);
+        obj[jss::public_key] = strHex(publicKey);
+        obj[jss::key_form] = strHex(*form);
+    }
+    else
+    {
+        obj[jss::public_key] = toBase58(TokenType::AccountPublic, publicKey);
+    }
 
     // If a passphrase was specified, and it was hashed and used as a seed
     // run a quick entropy check and add an appropriate warning, because

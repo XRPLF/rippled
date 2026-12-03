@@ -8,7 +8,10 @@
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
+#include <xrpl/ledger/ReadView.h>
+#include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STObject.h>
@@ -21,12 +24,14 @@
 #include <xrpl/tx/applySteps.h>
 #include <xrpl/tx/transactors/system/SetManifest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <exception>
 #include <expected>
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace xrpl {
 
@@ -136,47 +141,54 @@ checkValidity(
     auto const sigbadFlag = oldPrefixSig ? kSfSigbadOldPrefix : kSfSigbad;
     auto const siggoodFlag = oldPrefixSig ? kSfSiggoodOldPrefix : kSfSiggood;
 
+    // Without QuantumUOV a UOV account reference is a key of unknown type, so a
+    // verdict on a transaction that signs with one holds only for the QuantumUOV
+    // value it was reached under. Without QuantumUOV no verdict on such a
+    // transaction is read or kept: every kept verdict on it was reached with
+    // QuantumUOV. Whether a transaction signs with a reference is fixed by its ID.
+    auto const references = tx.pqKeyReferences();
+    if (!references.empty() && !pq::isEnabled(rules))
+        return {Validity::SigBad, "Transaction signs with a UOV reference before QuantumUOV."};
+
     if (any(flags & sigbadFlag))
     {
         // Signature is known bad
         return {Validity::SigBad, "Transaction has bad signature."};
     }
 
-    // featurePQSignatures: a post-quantum key *reference* can only be
-    // verified against a ledger. With one, verify here (ingress); without
-    // one, leave it to preclaim (Transactor::checkSign), which verifies
-    // against the exact view the transaction is applied to. Either way the
-    // result is never cached: the referenced object can appear or vanish
-    // between ledgers.
-    bool const pqReference = rules.enabled(featurePQSignatures) && tx.usesPQKeyReference();
-
-    if (pqReference)
+    // A UOV account reference is verified against the screening ledger. A
+    // good verdict is kept only when every reference resolved; a reference
+    // that does not resolve is left to Transactor::checkSign at apply, and
+    // the verdict is not kept. A bad verdict is kept: it comes from a key
+    // that resolved, and a key id binds its key.
+    if (!any(flags & siggoodFlag))
     {
-        if (pqKeyLedger)
+        STTx::PQKeyLookup lookup;
+        bool resolved = true;
+        if (!references.empty())
         {
-            auto const sigVerify = tx.checkSign(
-                rules, pqkey::makeLookup(*pqKeyLedger), STTx::PQReferencePolicy::reject);
-            if (!sigVerify)
-                return {Validity::SigBad, sigVerify.error()};
+            if (pqKeyLedger)
+                lookup = pqkey::makeLookup(*pqKeyLedger);
+            auto const ownKeyID = tx.publishedPQKeyID();
+            resolved = std::ranges::all_of(references, [&](AccountID const& keyID) {
+                return keyID == ownKeyID || (pqKeyLedger && pqkey::read(*pqKeyLedger, keyID));
+            });
         }
-        // Deferred (or verified for this ledger only): fall through to the
-        // local checks without touching the signature flags.
-    }
-    else if (!any(flags & siggoodFlag))
-    {
+
         // A SetManifest with empty SigningPubKey and TxnSignature claims the
         // manifest's own signatures as its authority, so the account
         // signature check does not apply to it.
         auto const sigVerify =
             rules.enabled(featureOnChainManifests) && hasManifestAuthorityMarkers(tx)
             ? checkManifestAuthority(tx, networkID)
-            : tx.checkSign(rules);
+            : tx.checkSign(rules, lookup, STTx::PQReferencePolicy::Defer);
         if (!sigVerify)
         {
             router.setFlags(id, sigbadFlag);
             return {Validity::SigBad, sigVerify.error()};
         }
-        router.setFlags(id, siggoodFlag);
+        if (resolved)
+            router.setFlags(id, siggoodFlag);
     }
 
     // Signature is now known good

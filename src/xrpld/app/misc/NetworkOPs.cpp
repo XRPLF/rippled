@@ -94,6 +94,7 @@
 #include <xrpl/protocol/MPTAmount.h>
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/MultiApiJson.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/RPCErr.h>
@@ -386,6 +387,9 @@ public:
 
     void
     processTransactionSet(CanonicalTXSet const& set) override;
+
+    bool
+    mayRelayPQKeySet(STTx const& tx, std::uint32_t ledgerSeq) override;
 
     /**
      * For transactions submitted directly by a client, apply batch of
@@ -1051,6 +1055,12 @@ private:
     std::set<UInt256> pendingValidations_;
     std::mutex validationsMutex_;
 
+    // The accounts that had a publishing PQKeySet relayed in the open ledger
+    // pqKeySetRelayLedger_.
+    std::mutex pqKeySetRelayMutex_;
+    std::uint32_t pqKeySetRelayLedger_ = 0;
+    HashSet<AccountID> pqKeySetRelayAccounts_;
+
 private:
     struct Stats
     {
@@ -1438,7 +1448,7 @@ NetworkOPsImp::submitTransaction(std::shared_ptr<STTx const> const& iTrans)
             registry_.get(),
             *trans,
             ledgerMaster_.getValidatedRules(),
-            registry_.get().getOpenLedger().current());
+            ledgerMaster_.getValidatedLedger());
 
         if (validity != Validity::Valid)
         {
@@ -1706,6 +1716,56 @@ NetworkOPsImp::doTransactionSyncBatch(
     } while (retryCallback(lock));
 }
 
+namespace {
+
+/**
+ * The accounts of the publishing PQKeySets that relaying `tx` relays: `tx`
+ * itself, or the inner transactions of a Batch.
+ */
+std::vector<AccountID>
+pqKeySetPublishers(STTx const& tx)
+{
+    std::vector<AccountID> accounts;
+    if (tx.publishedPQKeyID())
+        accounts.push_back(tx.getAccountID(sfAccount));
+    if (tx.getTxnType() == ttBATCH)
+    {
+        for (auto const& inner : tx.getBatchTransactions())
+        {
+            if (inner->publishedPQKeyID())
+                accounts.push_back(inner->getAccountID(sfAccount));
+        }
+    }
+    return accounts;
+}
+
+}  // namespace
+
+bool
+NetworkOPsImp::mayRelayPQKeySet(STTx const& tx, std::uint32_t ledgerSeq)
+{
+    auto accounts = pqKeySetPublishers(tx);
+    if (accounts.empty())
+        return true;
+
+    // Two in one Batch for one account exceed the limit as two relays would.
+    std::ranges::sort(accounts);
+    if (std::ranges::adjacent_find(accounts) != accounts.end())
+        return false;
+
+    std::scoped_lock const lock(pqKeySetRelayMutex_);
+    if (ledgerSeq > pqKeySetRelayLedger_)
+    {
+        pqKeySetRelayLedger_ = ledgerSeq;
+        pqKeySetRelayAccounts_.clear();
+    }
+    if (std::ranges::any_of(
+            accounts, [this](AccountID const& a) { return pqKeySetRelayAccounts_.contains(a); }))
+        return false;
+    pqKeySetRelayAccounts_.insert(accounts.begin(), accounts.end());
+    return true;
+}
+
 void
 NetworkOPsImp::processTransactionSet(CanonicalTXSet const& set)
 {
@@ -1961,19 +2021,26 @@ NetworkOPsImp::apply(std::unique_lock<std::mutex>& batchLock)
                 e.transaction->setKept();
             }
 
+            // A PQKeySet that publishes a key, alone or inside a Batch, is
+            // relayed only once it applied or was queued here: preflight and
+            // preclaim then checked its form, its possession signature and
+            // that its account can pay the base fee and the byte fee.
+            auto const& sttx = *e.transaction->getSTransaction();
+            bool const publishesPQKey = !pqKeySetPublishers(sttx).empty();
             if ((e.applied ||
-                 ((mode_ != OperatingMode::FULL) && (e.failType != FailHard::Yes) && e.local) ||
+                 (!publishesPQKey && (mode_ != OperatingMode::FULL) &&
+                  (e.failType != FailHard::Yes) && e.local) ||
                  (e.result == terQUEUED)) &&
                 !enforceFailHard)
             {
                 auto const toSkip =
                     registry_.get().getHashRouter().shouldRelay(e.transaction->getID());
-                if (auto const& sttx = *e.transaction->getSTransaction(); toSkip &&
+                if (toSkip &&
                     // Skip relaying if it's an inner batch txn. The flag should
                     // only be set if the Batch feature is enabled. If Batch is
                     // not enabled, the flag is always invalid, so don't relay
                     // it regardless.
-                    !sttx.isFlag(tfInnerBatchTxn))
+                    !sttx.isFlag(tfInnerBatchTxn) && mayRelayPQKeySet(sttx, newOL->seq()))
                 {
                     protocol::TMTransaction tx;
                     Serializer s;
@@ -2382,7 +2449,8 @@ NetworkOPsImp::beginConsensus(
         closingInfo.parentCloseTime,
         *this,
         registry_.get().getOverlay(),
-        registry_.get().getHashRouter());
+        registry_.get().getHashRouter(),
+        pq::isEnabled(prevLedger->rules()));
 
     if (!changes.added.empty() || !changes.removed.empty())
     {
@@ -2537,7 +2605,7 @@ NetworkOPsImp::pubManifest(Manifest const& mo)
         jvObj[jss::type] = "manifestReceived";
         jvObj[jss::master_key] = toBase58(TokenType::NodePublic, mo.masterKey);
         if (mo.signingKey)
-            jvObj[jss::signing_key] = toBase58(TokenType::NodePublic, *mo.signingKey);
+            jvObj[jss::signing_key] = toNodePublicText(*mo.signingKey);
         jvObj[jss::seq] = json::UInt(mo.sequence);
         if (auto sig = mo.getSignature())
             jvObj[jss::signature] = strHex(*sig);
@@ -2720,7 +2788,7 @@ NetworkOPsImp::pubValidation(std::shared_ptr<STValidation> const& val)
         auto const signerPublic = val->getSignerPublic();
 
         jvObj[jss::type] = "validationReceived";
-        jvObj[jss::validation_public_key] = toBase58(TokenType::NodePublic, signerPublic);
+        jvObj[jss::validation_public_key] = toNodePublicText(signerPublic);
         jvObj[jss::ledger_hash] = to_string(val->getLedgerHash());
         jvObj[jss::signature] = strHex(val->getSignature());
         jvObj[jss::full] = val->isFull();

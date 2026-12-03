@@ -5,16 +5,24 @@
 #include <test/unit_test/SuiteJournal.h>
 
 #include <xrpld/app/misc/ValidatorSite.h>
+#include <xrpld/overlay/Overlay.h>
 
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/jss.h>
+#include <xrpl/server/Handoff.h>
 
 #include <boost/algorithm/string/join.hpp>
+#include <boost/asio/buffer.hpp>
+#include <boost/beast/core/error.hpp>
+#include <boost/beast/http/parser.hpp>
+#include <boost/beast/http/string_body.hpp>
 #include <boost/range/adaptor/transformed.hpp>
 
 #include <date/date.h>
@@ -376,6 +384,85 @@ private:
                 {missingPath, "Problem retrieving from file://" + missingPath},
             });
         }
+    }
+
+    void
+    testUovPublisherSite(detail::DirGuard const& good)
+    {
+        testcase("A uov publisher's list, fetched and served by its reference");
+        using namespace jtx;
+        using namespace std::chrono_literals;
+
+        Env env(*this, [&] {
+            auto p = test::jtx::envconfig();
+            p->legacy("database_path", good.subdir().string());
+            return p;
+        }());
+        auto& trustedKeys = env.app().getValidators();
+        env.timeKeeper().set(env.timeKeeper().now() + 30s);
+
+        test::StreamSink sink;
+        beast::Journal const journal{sink};
+
+        std::vector<Validator> const list{
+            TrustedPublisherServer::randomValidator(),
+            TrustedPublisherServer::randomValidator(),
+        };
+        auto const server = makeTrustedPublisherServer(
+            env.app().getIOContext(),
+            list,
+            env.timeKeeper().now() + 3600s,
+            {},
+            false,
+            1,
+            true,
+            1,
+            KeyType::UOV);
+        auto const reference = strHex(server->publisherPublic());
+        BEAST_EXPECT(reference.size() == 66);
+        BEAST_EXPECT(trustedKeys.load({}, {}, {reference}));
+
+        // The status of a ValidatorSite that fetched `uri` once.
+        auto const fetch = [&](std::string const& uri) {
+            auto sites = std::make_unique<ValidatorSite>(env.app(), journal, 60s);
+            sites->load({uri});
+            sites->start();
+            sites->join();
+            return sites->getJson()[jss::validator_sites][0u];
+        };
+
+        std::stringstream uri;
+        uri << "http://" << server->localEndpoint() << "/validators";
+        auto const fetched = fetch(uri.str());
+        BEAST_EXPECTS(
+            fetched[jss::last_refresh_status] == "accepted",
+            to_string(fetched) + "\n" + sink.messages().str());
+        for (auto const& val : list)
+            BEAST_EXPECT(trustedKeys.listed(val.masterPublic));
+        BEAST_EXPECT(std::filesystem::exists(good.subdir() / ("cache." + reference)));
+
+        // The peer port's /vl/<reference> serves the list this server holds for the publisher.
+        HttpRequestType request;
+        request.version(11);
+        request.method(boost::beast::http::verb::get);
+        request.target("/vl/" + reference);
+        auto const handoff = env.app().getOverlay().onHandoff(
+            nullptr, std::move(request), boost::asio::ip::tcp::endpoint{});
+        if (!BEAST_EXPECT(handoff.response))
+            return;
+        std::string response;
+        for (auto const& buffer : handoff.response->data())
+            response.append(static_cast<char const*>(buffer.data()), buffer.size());
+        boost::beast::http::response_parser<boost::beast::http::string_body> parser;
+        parser.eager(true);
+        boost::beast::error_code ec;
+        parser.put(boost::asio::buffer(response), ec);
+        BEAST_EXPECTS(!ec && parser.is_done(), ec.message());
+        BEAST_EXPECT(parser.get().result() == boost::beast::http::status::ok);
+        json::Value served;
+        BEAST_EXPECT(json::Reader().parse(parser.get().body(), served));
+        BEAST_EXPECT(served[jss::public_key] == reference);
+        BEAST_EXPECT(served[jss::manifest].isString() && served[jss::blob].isString());
     }
 
 public:
@@ -851,6 +938,8 @@ public:
                     },
                 });
         }
+        testUovPublisherSite(good);
+
         using namespace std::filesystem;
         for (auto const& file : directory_iterator(good.subdir()))
         {

@@ -1,4 +1,3 @@
-//------------------------------------------------------------------------------
 /*
     This file is part of xahaud: https://github.com/Xahau/xahaud
     Copyright (c) 2026 XRPL Labs
@@ -19,225 +18,314 @@
 
 #include <xrpl/protocol/PQPublicKey.h>
 
+#include <xrpl/basics/Blob.h>
+#include <xrpl/basics/Mutex.hpp>
+#include <xrpl/basics/Slice.h>
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/hardened_hash.h>
+#include <xrpl/crypto/secure_erase.h>
+#include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/Rules.h>
+#include <xrpl/protocol/Seed.h>
+#include <xrpl/protocol/detail/pqov.h>
 #include <xrpl/protocol/digest.h>
 
+#include <cstdint>
 #include <cstring>
+#include <exception>
 #include <list>
 #include <memory>
-#include <mutex>
+#include <optional>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
-// pqov shim symbols (external/pqov/pqov_shim.c), one set per SIMD variant.
-extern "C" {
-int
-pqov_portable_verify_cpk(
-    std::uint8_t const* msg,
-    std::size_t mlen,
-    std::uint8_t const* sig,
-    std::uint8_t const* cpk);
-int
-pqov_portable_expand_public_key(std::uint8_t* pk, std::uint8_t const* cpk);
-int
-pqov_portable_verify_pk(
-    std::uint8_t const* msg,
-    std::size_t mlen,
-    std::uint8_t const* sig,
-    std::uint8_t const* pk);
-int
-pqov_portable_keypair_from_seed(std::uint8_t* cpk, std::uint8_t const* seed);
-int
-pqov_portable_sign_from_seed(
-    std::uint8_t* sig,
-    std::uint8_t const* seed,
-    std::uint8_t const* msg,
-    std::size_t mlen);
-#if PQOV_HAVE_AVX2
-int
-pqov_avx2_verify_cpk(
-    std::uint8_t const* msg,
-    std::size_t mlen,
-    std::uint8_t const* sig,
-    std::uint8_t const* cpk);
-int
-pqov_avx2_expand_public_key(std::uint8_t* pk, std::uint8_t const* cpk);
-int
-pqov_avx2_verify_pk(
-    std::uint8_t const* msg,
-    std::size_t mlen,
-    std::uint8_t const* sig,
-    std::uint8_t const* pk);
-int
-pqov_avx2_keypair_from_seed(std::uint8_t* cpk, std::uint8_t const* seed);
-int
-pqov_avx2_sign_from_seed(
-    std::uint8_t* sig,
-    std::uint8_t const* seed,
-    std::uint8_t const* msg,
-    std::size_t mlen);
-#endif
-#if PQOV_HAVE_NEON
-int
-pqov_neon_verify_cpk(
-    std::uint8_t const* msg,
-    std::size_t mlen,
-    std::uint8_t const* sig,
-    std::uint8_t const* cpk);
-int
-pqov_neon_expand_public_key(std::uint8_t* pk, std::uint8_t const* cpk);
-int
-pqov_neon_verify_pk(
-    std::uint8_t const* msg,
-    std::size_t mlen,
-    std::uint8_t const* sig,
-    std::uint8_t const* pk);
-int
-pqov_neon_keypair_from_seed(std::uint8_t* cpk, std::uint8_t const* seed);
-int
-pqov_neon_sign_from_seed(
-    std::uint8_t* sig,
-    std::uint8_t const* seed,
-    std::uint8_t const* msg,
-    std::size_t mlen);
-#endif
-}
-
-namespace xrpl {
-namespace pq {
+namespace xrpl::pq {
 
 namespace {
 
-// OV(256,119,45)-pkc
-constexpr std::size_t uovIpCpkBytes = 46591;
-constexpr std::size_t uovIpPkBytes = 321300;
-constexpr std::size_t uovIpSigBytes = 135;
-constexpr std::size_t seedBytes = 32;
+// OV(256,119,45)-pkc.
+constexpr std::size_t kUovIpCpkBytes = 46591;
+constexpr std::size_t kUovIpPkBytes = 321300;
+constexpr std::size_t kUovIpSkBytes = 278087;
 
-// Number of expanded public keys (321,300 bytes each) kept in memory.
-// 64 entries is ~20 MB.
-constexpr std::size_t expandedCacheEntries = 64;
+// The number of expanded account keys (321,300 bytes each) kept in memory:
+// about 20.6 MB.
+constexpr std::size_t kAccountKeyCacheEntries = 64;
 
-struct Impl
+// The number of expanded keys of unlisted validators' verified manifests
+// kept in memory: about 20.6 MB.
+constexpr std::size_t kManifestKeyCacheEntries = 64;
+
+// One pqov implementation. Every implementation computes the same functions;
+// only the speed differs.
+struct Implementation
 {
     char const* name;
-    int (*verifyCpk)(std::uint8_t const*, std::size_t, std::uint8_t const*, std::uint8_t const*);
-    int (*expand)(std::uint8_t*, std::uint8_t const*);
-    int (*verifyPk)(std::uint8_t const*, std::size_t, std::uint8_t const*, std::uint8_t const*);
-    int (*keypair)(std::uint8_t*, std::uint8_t const*);
+    int (*keypair)(std::uint8_t*, std::uint8_t*, std::uint8_t const*);
+    int (*expandSk)(std::uint8_t*, std::uint8_t const*);
     int (*sign)(std::uint8_t*, std::uint8_t const*, std::uint8_t const*, std::size_t);
+    int (*expandPk)(std::uint8_t*, std::uint8_t const*);
+    int (*verify)(std::uint8_t const*, std::size_t, std::uint8_t const*, std::uint8_t const*);
 };
 
-Impl const&
-impl() noexcept
+Implementation
+chooseImplementation() noexcept
 {
-    // Chosen once per process. Every variant computes the same function;
-    // only the speed differs.
-    static Impl const chosen = []() -> Impl {
 #if PQOV_HAVE_AVX2
-#if defined(__GNUC__) || defined(__clang__)
-        if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("aes") &&
-            __builtin_cpu_supports("ssse3"))
-            return Impl{
-                "avx2",
-                pqov_avx2_verify_cpk,
-                pqov_avx2_expand_public_key,
-                pqov_avx2_verify_pk,
-                pqov_avx2_keypair_from_seed,
-                pqov_avx2_sign_from_seed};
-#endif
+    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("aes"))
+    {
+        return {
+            .name = "avx2",
+            .keypair = pqov_uov_Ip_pkc_avx2_generate_keypair_pkc,
+            .expandSk = pqov_uov_Ip_pkc_avx2_expand_sk,
+            .sign = pqov_uov_Ip_pkc_avx2_ov_sign,
+            .expandPk = pqov_uov_Ip_pkc_avx2_expand_pk,
+            .verify = pqov_uov_Ip_pkc_avx2_ov_verify,
+        };
+    }
 #endif
 #if PQOV_HAVE_NEON
-        return Impl{
-            "neon",
-            pqov_neon_verify_cpk,
-            pqov_neon_expand_public_key,
-            pqov_neon_verify_pk,
-            pqov_neon_keypair_from_seed,
-            pqov_neon_sign_from_seed};
+    // Every AArch64 CPU has NEON.
+    return {
+        .name = "neon",
+        .keypair = pqov_uov_Ip_pkc_neon_generate_keypair_pkc,
+        .expandSk = pqov_uov_Ip_pkc_neon_expand_sk,
+        .sign = pqov_uov_Ip_pkc_neon_ov_sign,
+        .expandPk = pqov_uov_Ip_pkc_neon_expand_pk,
+        .verify = pqov_uov_Ip_pkc_neon_ov_verify,
+    };
+#else
+    return {
+        .name = "portable",
+        .keypair = pqov_uov_Ip_pkc_ref_generate_keypair_pkc,
+        .expandSk = pqov_uov_Ip_pkc_ref_expand_sk,
+        .sign = pqov_uov_Ip_pkc_ref_ov_sign,
+        .expandPk = pqov_uov_Ip_pkc_ref_expand_pk,
+        .verify = pqov_uov_Ip_pkc_ref_ov_verify,
+    };
 #endif
-        return Impl{
-            "portable",
-            pqov_portable_verify_cpk,
-            pqov_portable_expand_public_key,
-            pqov_portable_verify_pk,
-            pqov_portable_keypair_from_seed,
-            pqov_portable_sign_from_seed};
-    }();
-    return chosen;
+}
+
+Implementation const&
+implementation() noexcept
+{
+    static Implementation const kChosen = chooseImplementation();
+    return kChosen;
 }
 
 /**
- * LRU cache of expanded public keys, keyed by the key's AccountID.
+ * Expansions of keys from verified manifests, held by the callers of
+ * retainExpandedKey: the current keys of listed and configured validators.
+ * An entry lasts while a caller holds its expansion.
  *
- * Expanding a compressed UOV key is most of the cost of a verification
- * (roughly 180k of 250k cycles with AVX2, and nearly all of it on the
- * portable build). Validators and active accounts verify against the same
- * few keys over and over, so caching the expanded form makes those
- * verifications run at the classic-key speed.
+ * Entries are matched by all bytes of the key form, so a hit is the key
+ * itself. Each key form is on the heap, where the Slice that indexes it
+ * stays valid.
  */
-class ExpandedKeyCache
+class RetainedKeys
 {
-    using Entry = std::pair<AccountID, std::unique_ptr<std::uint8_t[]>>;
-    std::mutex mutex_;
-    std::list<Entry> lru_;
-    std::unordered_map<AccountID, std::list<Entry>::iterator, HardenedHash<>> index_;
+private:
+    struct Held
+    {
+        std::unique_ptr<Blob const> keyForm;
+        std::weak_ptr<std::vector<std::uint8_t> const> expanded;
+    };
+
+    Mutex<std::unordered_map<Slice, Held, HardenedHash<>>> keys_;
 
 public:
-    // Returns a shared view of the expanded key, expanding (and caching) it
-    // on a miss. Copies out of the cache to avoid holding the lock during
-    // verification; 321 KB memcpy is far cheaper than a key expansion.
-    bool
-    verify(AccountID const& id, Slice const& cpk, Slice const& msg, Slice const& sig)
+    ExpandedKey
+    find(Slice const& inlineKey)
     {
-        auto pk = std::make_unique<std::uint8_t[]>(uovIpPkBytes);
-        bool hit = false;
+        auto keys = keys_.lock();
+        auto const it = keys->find(inlineKey);
+        if (it == keys->end())
+            return {};
+        if (auto key = it->second.expanded.lock())
+            return key;
+        keys->erase(it);
+        return {};
+    }
+
+    void
+    retain(Slice const& inlineKey, ExpandedKey const& key)
+    {
+        auto keys = keys_.lock();
+        std::erase_if(*keys, [](auto const& e) { return e.second.expanded.expired(); });
+        if (auto const it = keys->find(inlineKey); it != keys->end())
         {
-            std::lock_guard lock(mutex_);
-            if (auto it = index_.find(id); it != index_.end())
-            {
-                lru_.splice(lru_.begin(), lru_, it->second);
-                std::memcpy(pk.get(), it->second->second.get(), uovIpPkBytes);
-                hit = true;
-            }
+            it->second.expanded = key;
+            return;
         }
-        if (!hit)
-        {
-            if (impl().expand(pk.get(), cpk.data()) != 0)
-                return false;
-            auto copy = std::make_unique<std::uint8_t[]>(uovIpPkBytes);
-            std::memcpy(copy.get(), pk.get(), uovIpPkBytes);
-            std::lock_guard lock(mutex_);
-            if (index_.find(id) == index_.end())
-            {
-                lru_.emplace_front(id, std::move(copy));
-                index_[id] = lru_.begin();
-                while (lru_.size() > expandedCacheEntries)
-                {
-                    index_.erase(lru_.back().first);
-                    lru_.pop_back();
-                }
-            }
-        }
-        return impl().verifyPk(msg.data(), msg.size(), sig.data(), pk.get()) == 0;
+        auto form = std::make_unique<Blob const>(inlineKey.begin(), inlineKey.end());
+        auto const index = makeSlice(*form);
+        keys->emplace(index, Held{.keyForm = std::move(form), .expanded = key});
     }
 };
 
-ExpandedKeyCache&
-cache()
+/**
+ * LRU cache of expanded keys of a bounded size. One holds the keys of
+ * PQPublicKey ledger entries whose signatures verified; another holds the
+ * keys of unlisted validators' verified manifests.
+ *
+ * Expanding a compressed key is most of the cost of a verification (27 of
+ * 53 µs with NEON, 4,350 of 5,098 µs portable, on an Apple M3 Max). Active
+ * accounts and validators verify with the same few keys over and over, so
+ * the cache saves the expansion for them. An entry is shared with the
+ * verifications using it, so the lock is not held while one runs and an
+ * eviction does not free a key in use. Entries are matched by all bytes of
+ * the key form, as in RetainedKeys.
+ */
+class KeyCache
 {
-    static ExpandedKeyCache c;
-    return c;
+private:
+    struct Entry
+    {
+        std::unique_ptr<Blob const> keyForm;
+        ExpandedKey expanded;
+    };
+
+    struct State
+    {
+        std::list<Entry> lru;
+        std::unordered_map<Slice, std::list<Entry>::iterator, HardenedHash<>> index;
+    };
+
+    std::size_t const capacity_;
+    Mutex<State> state_;
+
+public:
+    explicit KeyCache(std::size_t capacity) : capacity_(capacity)
+    {
+    }
+
+    ExpandedKey
+    find(Slice const& inlineKey)
+    {
+        auto state = state_.lock();
+        auto const it = state->index.find(inlineKey);
+        if (it == state->index.end())
+            return {};
+        state->lru.splice(state->lru.begin(), state->lru, it->second);
+        return it->second->expanded;
+    }
+
+    bool
+    contains(Slice const& inlineKey)
+    {
+        return state_.lock()->index.contains(inlineKey);
+    }
+
+    void
+    insert(Slice const& inlineKey, ExpandedKey const& key)
+    {
+        auto state = state_.lock();
+        if (state->index.contains(inlineKey))
+            return;
+        state->lru.push_front(
+            Entry{
+                .keyForm = std::make_unique<Blob const>(inlineKey.begin(), inlineKey.end()),
+                .expanded = key,
+            });
+        state->index.emplace(makeSlice(*state->lru.front().keyForm), state->lru.begin());
+        while (state->lru.size() > capacity_)
+        {
+            state->index.erase(makeSlice(*state->lru.back().keyForm));
+            state->lru.pop_back();
+        }
+    }
+};
+
+RetainedKeys&
+retainedKeys()
+{
+    static RetainedKeys keys;
+    return keys;
+}
+
+KeyCache&
+accountKeyCache()
+{
+    static KeyCache cache(kAccountKeyCacheEntries);
+    return cache;
+}
+
+KeyCache&
+manifestKeyCache()
+{
+    static KeyCache cache(kManifestKeyCacheEntries);
+    return cache;
+}
+
+// The expansion of a UovIp key form, made now; null when the key does not
+// expand.
+ExpandedKey
+expandUovIp(Slice const& inlineKey)
+{
+    auto expanded = std::make_shared<std::vector<std::uint8_t>>(kUovIpPkBytes);
+    if (implementation().expandPk(expanded->data(), rawKey(inlineKey).data()) != 0)
+        return {};
+    return expanded;
+}
+
+bool
+verifyUovIp(ExpandedKey const& pk, Slice const& msg, Slice const& sig)
+{
+    return implementation().verify(msg.data(), msg.size(), sig.data(), pk->data()) == 0;
 }
 
 }  // namespace
+
+class ExpandedSecretKey
+{
+private:
+    std::vector<std::uint8_t> bytes_;
+
+public:
+    ExpandedSecretKey() : bytes_(kUovIpSkBytes)
+    {
+    }
+
+    ~ExpandedSecretKey()
+    {
+        secureErase(bytes_.data(), bytes_.size());
+    }
+
+    ExpandedSecretKey(ExpandedSecretKey const&) = delete;
+    ExpandedSecretKey&
+    operator=(ExpandedSecretKey const&) = delete;
+    ExpandedSecretKey(ExpandedSecretKey&&) = delete;
+    ExpandedSecretKey&
+    operator=(ExpandedSecretKey&&) = delete;
+
+    std::uint8_t*
+    data() noexcept
+    {
+        return bytes_.data();
+    }
+
+    [[nodiscard]] std::uint8_t const*
+    data() const noexcept
+    {
+        return bytes_.data();
+    }
+};
+
+bool
+isEnabled(Rules const& rules)
+{
+    return rules.enabled(featureQuantumUOV);
+}
 
 std::optional<KeyType>
 keyTypeFromByte(std::uint8_t b) noexcept
 {
     switch (b)
     {
-        case static_cast<std::uint8_t>(KeyType::uovIp):
-            return KeyType::uovIp;
+        case static_cast<std::uint8_t>(KeyType::UovIp):
+            return KeyType::UovIp;
         default:
             return std::nullopt;
     }
@@ -248,8 +336,8 @@ publicKeyBytes(KeyType t) noexcept
 {
     switch (t)
     {
-        case KeyType::uovIp:
-            return uovIpCpkBytes;
+        case KeyType::UovIp:
+            return kUovIpCpkBytes;
     }
     return 0;
 }
@@ -259,8 +347,8 @@ signatureBytes(KeyType t) noexcept
 {
     switch (t)
     {
-        case KeyType::uovIp:
-            return uovIpSigBytes;
+        case KeyType::UovIp:
+            return kSignatureBytes;
     }
     return 0;
 }
@@ -270,8 +358,8 @@ expandedPublicKeyBytes(KeyType t) noexcept
 {
     switch (t)
     {
-        case KeyType::uovIp:
-            return uovIpPkBytes;
+        case KeyType::UovIp:
+            return kUovIpPkBytes;
     }
     return 0;
 }
@@ -279,7 +367,7 @@ expandedPublicKeyBytes(KeyType t) noexcept
 std::optional<KeyType>
 inlineKeyType(Slice const& key) noexcept
 {
-    if (key.size() < 2 || key[0] != inlinePrefix)
+    if (key.size() < 2 || key[0] != kInlinePrefix)
         return std::nullopt;
     auto const t = keyTypeFromByte(key[1]);
     if (!t || key.size() != 2 + publicKeyBytes(*t))
@@ -290,24 +378,34 @@ inlineKeyType(Slice const& key) noexcept
 bool
 isKeyReference(Slice const& key) noexcept
 {
-    return key.size() == referenceBytes && key[0] == referencePrefix;
+    return key.size() == kReferenceBytes && key[0] == kReferencePrefix;
+}
+
+bool
+isValidatorReference(Slice const& key) noexcept
+{
+    return key.size() == kValidatorReferenceBytes && key[0] == kValidatorReferencePrefix;
 }
 
 AccountID
 referenceAccountID(Slice const& ref) noexcept
 {
-    AccountID id;
-    std::memcpy(id.data(), ref.data() + 1, AccountID::bytes);
-    return id;
+    return AccountID::fromVoid(ref.data() + 1);
 }
 
 AccountID
 calcAccountID(Slice const& inlineKey) noexcept
 {
-    static_assert(AccountID::bytes == sizeof(RipeshaHasher::result_type));
+    static_assert(AccountID::kBytes == sizeof(RipeshaHasher::result_type));
     RipeshaHasher rsh;
     rsh(inlineKey.data(), inlineKey.size());
-    return AccountID{static_cast<RipeshaHasher::result_type>(rsh)};
+    return AccountID::fromRaw(static_cast<RipeshaHasher::result_type>(rsh));
+}
+
+uint256
+calcKeyHash(Slice const& inlineKey) noexcept
+{
+    return sha512Half(inlineKey);
 }
 
 Blob
@@ -315,9 +413,9 @@ makeInlineKey(KeyType t, Slice const& rawKey)
 {
     Blob b;
     b.reserve(2 + rawKey.size());
-    b.push_back(inlinePrefix);
+    b.push_back(kInlinePrefix);
     b.push_back(static_cast<std::uint8_t>(t));
-    b.insert(b.end(), rawKey.data(), rawKey.data() + rawKey.size());
+    b.insert(b.end(), rawKey.begin(), rawKey.end());
     return b;
 }
 
@@ -325,10 +423,81 @@ Blob
 makeReference(AccountID const& id)
 {
     Blob b;
-    b.reserve(referenceBytes);
-    b.push_back(referencePrefix);
-    b.insert(b.end(), id.data(), id.data() + AccountID::bytes);
+    b.reserve(kReferenceBytes);
+    b.push_back(kReferencePrefix);
+    b.insert(b.end(), id.begin(), id.end());
     return b;
+}
+
+Blob
+makeValidatorReference(Slice const& inlineKey)
+{
+    auto const hash = calcKeyHash(inlineKey);
+    Blob b;
+    b.reserve(kValidatorReferenceBytes);
+    b.push_back(kValidatorReferencePrefix);
+    b.insert(b.end(), hash.begin(), hash.end());
+    return b;
+}
+
+ExpandedKey
+retainExpandedKey(Slice const& inlineKey) noexcept
+{
+    auto const t = inlineKeyType(inlineKey);
+    if (!t)
+        return {};
+    try
+    {
+        switch (*t)
+        {
+            case KeyType::UovIp: {
+                auto pk = retainedKeys().find(inlineKey);
+                if (!pk)
+                    pk = manifestKeyCache().find(inlineKey);
+                if (!pk)
+                    pk = expandUovIp(inlineKey);
+                if (pk)
+                    retainedKeys().retain(inlineKey, pk);
+                return pk;
+            }
+        }
+    }
+    catch (std::exception const&)
+    {
+        // A key that cannot be allocated is not retained.
+        return {};
+    }
+    return {};
+}
+
+ExpandedKey
+cacheManifestKey(Slice const& inlineKey) noexcept
+{
+    auto const t = inlineKeyType(inlineKey);
+    if (!t)
+        return {};
+    try
+    {
+        switch (*t)
+        {
+            case KeyType::UovIp: {
+                if (auto pk = retainedKeys().find(inlineKey))
+                    return pk;
+                if (auto pk = manifestKeyCache().find(inlineKey))
+                    return pk;
+                auto pk = expandUovIp(inlineKey);
+                if (pk)
+                    manifestKeyCache().insert(inlineKey, pk);
+                return pk;
+            }
+        }
+    }
+    catch (std::exception const&)
+    {
+        // As in retainExpandedKey().
+        return {};
+    }
+    return {};
 }
 
 bool
@@ -341,23 +510,84 @@ verify(Slice const& inlineKey, Slice const& msg, Slice const& sig) noexcept
     {
         switch (*t)
         {
-            case KeyType::uovIp:
-                return cache().verify(calcAccountID(inlineKey), rawKey(inlineKey), msg, sig);
+            case KeyType::UovIp: {
+                auto pk = retainedKeys().find(inlineKey);
+                if (!pk)
+                    pk = manifestKeyCache().find(inlineKey);
+                if (!pk)
+                    pk = expandUovIp(inlineKey);
+                return pk && verifyUovIp(pk, msg, sig);
+            }
         }
     }
     catch (std::exception const&)
     {
+        // Allocating an expanded key can fail; a key that cannot be expanded
+        // verifies nothing.
+        return false;
     }
     return false;
+}
+
+bool
+verifyLedgerKey(Slice const& inlineKey, Slice const& msg, Slice const& sig) noexcept
+{
+    auto const t = inlineKeyType(inlineKey);
+    if (!t || sig.size() != signatureBytes(*t))
+        return false;
+    try
+    {
+        switch (*t)
+        {
+            case KeyType::UovIp: {
+                if (auto const pk = accountKeyCache().find(inlineKey))
+                    return verifyUovIp(pk, msg, sig);
+                auto const pk = expandUovIp(inlineKey);
+                if (!pk || !verifyUovIp(pk, msg, sig))
+                    return false;
+                accountKeyCache().insert(inlineKey, pk);
+                return true;
+            }
+        }
+    }
+    catch (std::exception const&)
+    {
+        // As in verify().
+        return false;
+    }
+    return false;
+}
+
+bool
+isExpansionCached(Slice const& inlineKey) noexcept
+{
+    if (!isInlineKey(inlineKey))
+        return false;
+    try
+    {
+        return retainedKeys().find(inlineKey) || manifestKeyCache().contains(inlineKey) ||
+            accountKeyCache().contains(inlineKey);
+    }
+    catch (std::exception const&)
+    {
+        return false;
+    }
+}
+
+uint256
+seedFromFamilySeed(Seed const& seed)
+{
+    return sha512HalfS(Slice(seed.data(), seed.size()));
 }
 
 std::optional<Blob>
 publicKeyFromSeed(KeyType t, Slice const& seed)
 {
-    if (t != KeyType::uovIp || seed.size() != seedBytes)
+    if (t != KeyType::UovIp || seed.size() != kSeedBytes)
         return std::nullopt;
-    Blob raw(uovIpCpkBytes);
-    if (impl().keypair(raw.data(), seed.data()) != 0)
+    Blob raw(kUovIpCpkBytes);
+    ExpandedSecretKey sk;
+    if (implementation().keypair(raw.data(), sk.data(), seed.data()) != 0)
         return std::nullopt;
     return makeInlineKey(t, makeSlice(raw));
 }
@@ -365,10 +595,28 @@ publicKeyFromSeed(KeyType t, Slice const& seed)
 std::optional<Blob>
 sign(KeyType t, Slice const& seed, Slice const& msg)
 {
-    if (t != KeyType::uovIp || seed.size() != seedBytes)
+    auto const sk = expandSecretKey(t, seed);
+    if (!sk)
         return std::nullopt;
-    Blob sig(uovIpSigBytes);
-    if (impl().sign(sig.data(), seed.data(), msg.data(), msg.size()) != 0)
+    return sign(*sk, msg);
+}
+
+std::shared_ptr<ExpandedSecretKey const>
+expandSecretKey(KeyType t, Slice const& seed)
+{
+    if (t != KeyType::UovIp || seed.size() != kSeedBytes)
+        return nullptr;
+    auto sk = std::make_shared<ExpandedSecretKey>();
+    if (implementation().expandSk(sk->data(), seed.data()) != 0)
+        return nullptr;
+    return sk;
+}
+
+std::optional<Blob>
+sign(ExpandedSecretKey const& sk, Slice const& msg)
+{
+    Blob sig(kSignatureBytes);
+    if (implementation().sign(sig.data(), sk.data(), msg.data(), msg.size()) != 0)
         return std::nullopt;
     return sig;
 }
@@ -376,8 +624,7 @@ sign(KeyType t, Slice const& seed, Slice const& msg)
 char const*
 implementationName() noexcept
 {
-    return impl().name;
+    return implementation().name;
 }
 
-}  // namespace pq
-}  // namespace xrpl
+}  // namespace xrpl::pq

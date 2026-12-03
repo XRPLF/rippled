@@ -19,6 +19,7 @@
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
+#include <xrpl/server/NetworkOPs.h>
 #include <xrpl/shamap/SHAMap.h>
 #include <xrpl/tx/apply.h>
 
@@ -139,7 +140,8 @@ OpenLedger::accept(
         }
         // LCOV_EXCL_STOP
 
-        if (auto const toSkip = app.getHashRouter().shouldRelay(txId))
+        if (auto const toSkip = app.getHashRouter().shouldRelay(txId);
+            toSkip && app.getOPs().mayRelayPQKeySet(*tx, next->seq()))
         {
             JLOG(j_.debug()) << "Relaying recovered tx " << txId;
             protocol::TMTransaction msg;

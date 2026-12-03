@@ -6,6 +6,7 @@
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
 
@@ -107,6 +108,21 @@ struct Manifest
      */
     std::string domain;
 
+    /**
+     * The key form of a uov master key; null for every other key type.
+     *
+     * A PublicKey holds a uov key as its 33 byte validator reference, so
+     * masterKey is that reference and the key form, which verifies the
+     * master signature, is kept here. It is shared, so a caller that needs
+     * the 46,593 byte form holds it without a copy.
+     */
+    std::shared_ptr<Blob const> masterKeyForm;
+
+    /**
+     * The key form of a uov signing key; null for every other key type.
+     */
+    std::shared_ptr<Blob const> signingKeyForm;
+
     Manifest() = delete;
 
     Manifest(
@@ -176,12 +192,36 @@ std::string
 to_string(Manifest const& m);
 
 /**
- * Largest a valid manifest can be, in decoded bytes.
+ * Largest manifest a peer sends or a validator configures, in decoded bytes.
  *
  *   A manifest has a fixed set of fields. Each is serialized as a field header
- *   (1-2 bytes), an optional length prefix (1 byte for these sizes), and the
- *   field body. Taking every field at its largest gives the maximum below, so
- *   anything larger cannot be a valid manifest.
+ *   (1-2 bytes), an optional length prefix (1 byte up to 192 bytes of body,
+ *   2 bytes up to 12480, 3 bytes above), and the field body. The largest
+ *   validator manifest has a secp256k1 or Ed25519 master key with a uov
+ *   signing key:
+ *
+ *       Field                    header + length + body = bytes
+ *       sfVersion   (U16)           2          0      2      4
+ *       sfSequence  (U32)           1          0      4      5
+ *       sfPublicKey (33)            1          1     33     35
+ *       sfSigningPubKey (46593)     1          3  46593  46597
+ *       sfSignature (135)           1          1    135    137
+ *       sfMasterSignature (72)      2          1     72     75
+ *       sfDomain    (128)           1          1    128    130
+ *                                                        -----
+ *                                                        46983
+ *
+ *   This bound leaves room above that; anything larger is refused before it
+ *   is parsed.
+ */
+constexpr std::size_t kMaxManifestBytes = 51200;
+
+/**
+ * Largest validator manifest a validator list carries, in decoded bytes.
+ *
+ *   A list carries no uov validator manifest: the validator's peers relay
+ *   it. Taking every field of a secp256k1 or Ed25519 manifest at its
+ *   largest gives the maximum below.
  *
  *       Field                 header + length + body = bytes
  *       sfVersion   (U16)        2          0     2     4
@@ -194,7 +234,7 @@ to_string(Manifest const& m);
  *                                                    -----
  *                                                      358
  */
-constexpr std::size_t kMaxManifestBytes = 358;
+constexpr std::size_t kMaxListedValidatorManifestBytes = 358;
 
 /**
  * Largest a valid manifest can be, in base64 characters.
@@ -205,6 +245,27 @@ constexpr std::size_t kMaxManifestBytes = 358;
  *   memory for an oversized input.
  */
 constexpr std::size_t kMaxManifestBase64 = base64::encodedSize(kMaxManifestBytes);
+
+/**
+ * Largest manifest a validator-list publisher can sign, in bytes.
+ *
+ *   A publisher's master and signing key may each be a uov key: a 46,593
+ *   byte key form with a 3 byte length prefix, and a 135 byte signature.
+ *   With the other fields as in @ref kMaxManifestBytes, two uov keys give
+ *   93,608 bytes; this bound leaves room above that. Two uov keys are larger
+ *   than @ref kMaxManifestBytes, so only a caller that passes this bound to
+ *   deserializeManifest reads a manifest that holds two.
+ */
+constexpr std::size_t kMaxPublisherManifestBytes = 96000;
+
+/**
+ * Largest manifest a validator-list publisher can sign, in base64 characters.
+ *
+ *   The encoded form of @ref kMaxPublisherManifestBytes. A validator list
+ *   carries its publisher's manifest in base64, and a longer one is refused
+ *   before it is decoded.
+ */
+constexpr std::size_t kMaxPublisherManifestBase64 = base64::encodedSize(kMaxPublisherManifestBytes);
 
 /**
  * Default number of untrusted manifests to store in cache and allowed
@@ -229,10 +290,8 @@ constexpr std::size_t kMaxUntrustedCount = 300;
  *
  * Trusted manifests are never dropped: every one this node holds is sent, and
  * every one received is processed, since dropping one would delay a validator
- * key rotation. This count only sizes the largest message accepted, so it must
- * stay above any realistic validator list. Cap can be increased in the config
- * file if messages get rejected with actual trusted manifest count crossing
- * configured(or else default) value.
+ * key rotation. A TMManifests message is bounded by its bytes, not by this
+ * count: a sender splits its manifests over several messages.
  * Operators can override this with `[overlay] max_trusted_count`.
  */
 constexpr std::size_t kMaxTrustedCount = 300;
@@ -272,7 +331,14 @@ trustedManifestCount(std::optional<std::size_t> const& configured)
 /**
  * Constructs Manifest from serialized string
  *
+ * A key field holds a key a PublicKey holds, or a uov key form, which the
+ * manifest names by its validator reference and keeps in masterKeyForm or
+ * signingKeyForm.
+ *
  * @param s Serialized manifest string
+ * @param journal Where a parse error is logged
+ * @param maxBytes Largest manifest accepted: @ref kMaxManifestBytes, or
+ *        @ref kMaxPublisherManifestBytes for a publisher's manifest
  *
  * @return `std::nullopt` if string is invalid
  *
@@ -281,24 +347,26 @@ trustedManifestCount(std::optional<std::size_t> const& configured)
  */
 /** @{ */
 std::optional<Manifest>
-deserializeManifest(Slice s, beast::Journal journal);
+deserializeManifest(Slice s, beast::Journal journal, std::size_t maxBytes = kMaxManifestBytes);
 
 inline std::optional<Manifest>
 deserializeManifest(
     std::string const& s,
-    beast::Journal journal = beast::Journal(beast::Journal::getNullSink()))
+    beast::Journal journal = beast::Journal(beast::Journal::getNullSink()),
+    std::size_t maxBytes = kMaxManifestBytes)
 {
-    return deserializeManifest(makeSlice(s), journal);
+    return deserializeManifest(makeSlice(s), journal, maxBytes);
 }
 
 template <class T>
 std::optional<Manifest>
 deserializeManifest(
     std::vector<T> const& v,
-    beast::Journal journal = beast::Journal(beast::Journal::getNullSink()))
+    beast::Journal journal = beast::Journal(beast::Journal::getNullSink()),
+    std::size_t maxBytes = kMaxManifestBytes)
     requires(std::is_same_v<T, char> || std::is_same_v<T, unsigned char>)
 {
-    return deserializeManifest(makeSlice(v), journal);
+    return deserializeManifest(makeSlice(v), journal, maxBytes);
 }
 
 /**
@@ -314,6 +382,21 @@ deserializeManifest(
     STObject const& st,
     beast::Journal journal = beast::Journal(beast::Journal::getNullSink()));
 /** @} */
+
+class Rules;
+
+/**
+ * Whether the rules accept the keys of a validator's manifest.
+ *
+ * The master key is a secp256k1 or Ed25519 key. The signing key is one of
+ * those too, or a uov key while QuantumUOV is enabled.
+ *
+ * @param m The manifest.
+ * @param rules The rules in force for manifests.
+ * @return false when a key is of a type the rules do not accept.
+ */
+[[nodiscard]] bool
+validatorKeysEnabled(Manifest const& m, Rules const& rules);
 
 inline bool
 operator==(Manifest const& lhs, Manifest const& rhs)
@@ -434,6 +517,15 @@ private:
     std::atomic<std::uint32_t> seq_{0};
 
     /**
+     * Expanded uov signing keys of current manifests, by master public key.
+     *
+     * Held for keys not counted against the untrusted cap, so the keys of
+     * listed and configured validators stay expanded while their manifests
+     * are current (pq::retainExpandedKey).
+     */
+    HashMap<PublicKey, pq::ExpandedKey> expandedKeys_;
+
+    /**
      * Master keys of cached manifests for validators this node does not list.
      *
      * One entry per capped key in `map_`; its size enforces the cap below.
@@ -551,6 +643,22 @@ public:
      */
     PublicKey
     getMasterKey(PublicKey const& pk) const;
+
+    /**
+     * Returns the uov key form that a validator reference names.
+     *
+     * @param pk A signing key: a validator reference, or any other key
+     *
+     * @return The key form the current manifest whose signing key is `pk`
+     *     holds, shared and not copied; null when no current manifest has
+     *     that signing key, or when it is not a uov key.
+     *
+     * @par Thread Safety
+     *
+     * May be called concurrently
+     */
+    std::shared_ptr<Blob const>
+    getSigningKeyForm(PublicKey const& pk) const;
 
     /**
      * Returns master key's current manifest sequence.
