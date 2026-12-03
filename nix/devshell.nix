@@ -130,6 +130,8 @@ let
         # Marks a managed dev shell, so the build (XrplSanity.cmake) can tell an
         # intentional Nix toolchain from one leaked into a bare shell.
         XRPL_DEVSHELL = shellName;
+        # Nix store files all share one mtime, so ccache must hash the compiler.
+        CCACHE_COMPILERCHECK = "content";
         shellHook = ''
           echo "Welcome to xrpld development shell";
           ${compilerVersionHook}
