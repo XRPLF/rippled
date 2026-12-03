@@ -15,6 +15,7 @@
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/TER.h>
 
@@ -154,7 +155,7 @@ AMMEntry<ViewT>::tradingFee(AccountID const& account) const
     {
         auto const& auctionSlot =
             safeDowncast<STObject const&>(this->sleRef().peekAtField(sfAuctionSlot));
-        // Not expired
+        // The slot has not expired.
         if (auto const expiration = auctionSlot[~sfExpiration];
             duration_cast<seconds>(this->readView().header().parentCloseTime.time_since_epoch())
                 .count() < expiration)
@@ -171,7 +172,7 @@ AMMEntry<ViewT>::tradingFee(AccountID const& account) const
             }
         }
     }
-    return this->sleRef()[sfTradingFee];
+    return this->sleRef().at(sfTradingFee);
 }
 
 template class AMMEntry<ReadView>;

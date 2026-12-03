@@ -77,8 +77,13 @@ public:
     [[nodiscard]] STAmount
     lpHolds(AccountID const& lpAccount) const;
 
-    // Get the trading fee for account. The fee is discounted if account is
-    // the auction slot owner or one of the slot's authorized accounts.
+    /**
+     * Get the trading fee for account. The fee is discounted if account is
+     * the auction slot owner or one of the slot's authorized accounts.
+     *
+     * @param account The account that trades against the AMM.
+     * @return The trading fee in basis points.
+     */
     [[nodiscard]] std::uint16_t
     tradingFee(AccountID const& account) const;
 };
