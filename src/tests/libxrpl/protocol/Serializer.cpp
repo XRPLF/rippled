@@ -18,6 +18,8 @@
 #include <vector>
 
 using namespace xrpl;
+using xrpl::test::kDecode3ByteTooLarge;
+using xrpl::test::kEncodeTooLarge;
 using xrpl::test::throwsOverflow;
 
 TEST(Serializer, add32_roundtrip)
@@ -61,10 +63,6 @@ TEST(Serializer, add64_roundtrip)
 }
 
 namespace {
-
-constexpr std::string_view kDecode3ByteTooLarge =
-    "decodeVLLength 3 byte: length is too large to re-encode";
-constexpr std::string_view kEncodeTooLarge = "addEncoded: length is too large to encode";
 
 /**
  * Narrow an int to a header byte. The decoder takes header bytes, while the
@@ -314,21 +312,21 @@ struct VLRoundTripCase
     int length;
     // The header addVL must write, as literal bytes. Only the first
     // headerWidth bytes are used.
-    std::size_t headerWidth;
     std::array<std::uint8_t, Serializer::kMaxNumberOfBytesInHeader> header;
+    std::size_t headerWidth;
 };
 
 // The header bytes are literals, not values computed from the Serializer
 // constants, so a change to a constant that changes the wire format fails here.
 constexpr auto kVLRoundTripCases = std::to_array<VLRoundTripCase>({
-    {.name = "empty", .length = 0, .headerWidth = 1, .header = {0, 0, 0}},
-    {.name = "one", .length = 1, .headerWidth = 1, .header = {1, 0, 0}},
-    {.name = "max_1_byte", .length = 192, .headerWidth = 1, .header = {192, 0, 0}},
-    {.name = "min_2_byte", .length = 193, .headerWidth = 2, .header = {193, 0, 0}},
-    {.name = "max_2_byte", .length = 12'480, .headerWidth = 2, .header = {240, 255, 0}},
-    {.name = "min_3_byte", .length = 12'481, .headerWidth = 3, .header = {241, 0, 0}},
-    {.name = "mid_3_byte", .length = 20'000, .headerWidth = 3, .header = {241, 29, 95}},
-    {.name = "max_3_byte", .length = 918'744, .headerWidth = 3, .header = {254, 212, 23}},
+    {.name = "empty", .length = 0, .header = {0, 0, 0}, .headerWidth = 1},
+    {.name = "one", .length = 1, .header = {1, 0, 0}, .headerWidth = 1},
+    {.name = "max_1_byte", .length = 192, .header = {192, 0, 0}, .headerWidth = 1},
+    {.name = "min_2_byte", .length = 193, .header = {193, 0, 0}, .headerWidth = 2},
+    {.name = "max_2_byte", .length = 12'480, .header = {240, 255, 0}, .headerWidth = 2},
+    {.name = "min_3_byte", .length = 12'481, .header = {241, 0, 0}, .headerWidth = 3},
+    {.name = "mid_3_byte", .length = 20'000, .header = {241, 29, 95}, .headerWidth = 3},
+    {.name = "max_3_byte", .length = 918'744, .header = {254, 212, 23}, .headerWidth = 3},
 });
 
 struct AddVLRoundTripTest : ::testing::TestWithParam<VLRoundTripCase>

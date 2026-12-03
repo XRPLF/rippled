@@ -8,6 +8,11 @@
 
 namespace xrpl::test {
 
+// The messages of the length checks in the serializer.
+constexpr std::string_view kDecode3ByteTooLarge =
+    "decodeVLLength 3 byte: length is too large to re-encode";
+constexpr std::string_view kEncodeTooLarge = "addEncoded: length is too large to encode";
+
 /**
  * Check that a call throws `std::overflow_error` with exactly the given
  * message. Every length check in the serializer throws that same type, so the
