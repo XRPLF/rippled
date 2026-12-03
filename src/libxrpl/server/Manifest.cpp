@@ -229,6 +229,37 @@ manifestKeysEnabled(Manifest const& m, bool uovEnabled)
     return !m.masterKeyForm && enabledPublicKeyType(m.signingKey->slice());
 }
 
+std::optional<PublicKey>
+manifestMasterReference(Slice const& serialized)
+{
+    try
+    {
+        SerialIter sit(serialized);
+        int type = 0;
+        int field = 0;
+        sit.getFieldID(type, field);
+        if (type == sfVersion.fieldType && field == sfVersion.fieldValue)
+        {
+            std::ignore = sit.get16();
+            sit.getFieldID(type, field);
+        }
+        if (type != sfSequence.fieldType || field != sfSequence.fieldValue)
+            return std::nullopt;
+        std::ignore = sit.get32();
+        sit.getFieldID(type, field);
+        if (type != sfPublicKey.fieldType || field != sfPublicKey.fieldValue)
+            return std::nullopt;
+        auto const keyForm = sit.getSlice(sit.getVLDataLength());
+        if (!pq::isInlineKey(keyForm))
+            return std::nullopt;
+        return PublicKey(makeSlice(pq::makeValidatorReference(keyForm)));
+    }
+    catch (std::exception const&)
+    {
+        return std::nullopt;
+    }
+}
+
 bool
 validatorKeysEnabled(Manifest const& m, Rules const& rules)
 {
