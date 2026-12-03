@@ -148,9 +148,13 @@ struct Manifest
 
     /**
      * Returns `true` if manifest signature is valid
+     *
+     * @param signingKeyExpanded When not null and the signing key is a uov
+     *        key form, receives the expansion its check used, so the caller
+     *        can keep the key without expanding it again.
      */
     [[nodiscard]] bool
-    verify() const;
+    verify(pq::ExpandedKey* signingKeyExpanded = nullptr) const;
 
     /**
      * Returns hash of serialized manifest data
