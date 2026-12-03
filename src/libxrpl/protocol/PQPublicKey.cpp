@@ -32,6 +32,7 @@
 #include <xrpl/protocol/detail/pqov.h>
 #include <xrpl/protocol/digest.h>
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <exception>
@@ -260,11 +261,15 @@ manifestKeyCache()
     return cache;
 }
 
+// The number of expansions expandUovIp has made.
+std::atomic<std::uint64_t> gExpansions{0};
+
 // The expansion of a UovIp key form, made now; null when the key does not
 // expand.
 ExpandedKey
 expandUovIp(Slice const& inlineKey)
 {
+    gExpansions.fetch_add(1, std::memory_order_relaxed);
     auto expanded = std::make_shared<std::vector<std::uint8_t>>(kUovIpPkBytes);
     if (implementation().expandPk(expanded->data(), rawKey(inlineKey).data()) != 0)
         return {};
@@ -454,7 +459,7 @@ makeValidatorReference(Slice const& inlineKey)
 }
 
 ExpandedKey
-retainExpandedKey(Slice const& inlineKey) noexcept
+retainExpandedKey(Slice const& inlineKey, ExpandedKey const& known) noexcept
 {
     auto const t = inlineKeyType(inlineKey);
     if (!t)
@@ -468,7 +473,7 @@ retainExpandedKey(Slice const& inlineKey) noexcept
                 if (!pk)
                     pk = manifestKeyCache().find(inlineKey);
                 if (!pk)
-                    pk = expandUovIp(inlineKey);
+                    pk = known ? known : expandUovIp(inlineKey);
                 if (pk)
                     retainedKeys().retain(inlineKey, pk);
                 return pk;
@@ -484,7 +489,7 @@ retainExpandedKey(Slice const& inlineKey) noexcept
 }
 
 ExpandedKey
-cacheManifestKey(Slice const& inlineKey) noexcept
+cacheManifestKey(Slice const& inlineKey, ExpandedKey const& known) noexcept
 {
     auto const t = inlineKeyType(inlineKey);
     if (!t)
@@ -498,7 +503,7 @@ cacheManifestKey(Slice const& inlineKey) noexcept
                     return pk;
                 if (auto pk = manifestKeyCache().find(inlineKey))
                     return pk;
-                auto pk = expandUovIp(inlineKey);
+                auto pk = known ? known : expandUovIp(inlineKey);
                 if (pk)
                     manifestKeyCache().insert(inlineKey, pk);
                 return pk;
@@ -513,12 +518,12 @@ cacheManifestKey(Slice const& inlineKey) noexcept
     return {};
 }
 
-bool
-verify(Slice const& inlineKey, Slice const& msg, Slice const& sig) noexcept
+ExpandedKey
+verifyExpanded(Slice const& inlineKey, Slice const& msg, Slice const& sig) noexcept
 {
     auto const t = inlineKeyType(inlineKey);
     if (!t || sig.size() != signatureBytes(*t))
-        return false;
+        return {};
     try
     {
         switch (*t)
@@ -529,7 +534,9 @@ verify(Slice const& inlineKey, Slice const& msg, Slice const& sig) noexcept
                     pk = manifestKeyCache().find(inlineKey);
                 if (!pk)
                     pk = expandUovIp(inlineKey);
-                return pk && verifyUovIp(pk, msg, sig);
+                if (pk && verifyUovIp(pk, msg, sig))
+                    return pk;
+                return {};
             }
         }
     }
@@ -537,9 +544,15 @@ verify(Slice const& inlineKey, Slice const& msg, Slice const& sig) noexcept
     {
         // Allocating an expanded key can fail; a key that cannot be expanded
         // verifies nothing.
-        return false;
+        return {};
     }
-    return false;
+    return {};
+}
+
+bool
+verify(Slice const& inlineKey, Slice const& msg, Slice const& sig) noexcept
+{
+    return static_cast<bool>(verifyExpanded(inlineKey, msg, sig));
 }
 
 bool
@@ -569,6 +582,12 @@ verifyLedgerKey(Slice const& inlineKey, Slice const& msg, Slice const& sig) noex
         return false;
     }
     return false;
+}
+
+std::uint64_t
+expansionCount() noexcept
+{
+    return gExpansions.load(std::memory_order_relaxed);
 }
 
 bool

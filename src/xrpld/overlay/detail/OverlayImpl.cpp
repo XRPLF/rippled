@@ -709,6 +709,7 @@ OverlayImpl::onManifests(
             }
 
             auto const serialized = mo->serialized;
+            bool const hasUovKey = mo->masterKeyForm || mo->signingKeyForm;
             // Resolve trust before applyManifest takes the manifest-cache
             // lock: listed() takes the validator-list lock, so ordering it
             // first avoids holding the two locks in opposite orders.
@@ -731,6 +732,11 @@ OverlayImpl::onManifests(
                 std::move(*mo),
                 isTrusted ? ManifestRateLimitCapPolicy::Uncapped
                           : ManifestRateLimitCapPolicy::Capped);
+
+            // Checking a uov signature expands its key, which costs far more than a check
+            // of another key: a sender of one that does not verify is charged.
+            if (result == ManifestDisposition::Invalid && hasUovKey)
+                from->charge(resource::kFeeInvalidSignature, "invalid uov manifest");
 
             if (result == ManifestDisposition::Accepted)
             {

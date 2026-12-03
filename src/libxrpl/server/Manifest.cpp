@@ -256,7 +256,7 @@ logMftAct(
 }
 
 bool
-Manifest::verify() const
+Manifest::verify(pq::ExpandedKey* signingKeyExpanded) const
 {
     STObject st(sfGeneric);
     SerialIter sit(serialized.data(), serialized.size());
@@ -284,8 +284,26 @@ Manifest::verify() const
 
     // Signing key and signature are not required for
     // master key revocations
-    if (!revoked() && !verifies(*signingKey, signingKeyForm, sfSignature))
-        return false;
+    if (!revoked())
+    {
+        if (signingKeyForm && signingKeyExpanded != nullptr)
+        {
+            auto const sig = get(st, sfSignature);
+            if (!sig)
+                return false;
+            Serializer data;
+            data.add32(HashPrefix::Manifest);
+            st.addWithoutSigningFields(data);
+            *signingKeyExpanded = pq::verifyExpanded(
+                makeSlice(*signingKeyForm), data.slice(), Slice(sig->data(), sig->size()));
+            if (!*signingKeyExpanded)
+                return false;
+        }
+        else if (!verifies(*signingKey, signingKeyForm, sfSignature))
+        {
+            return false;
+        }
+    }
 
     return verifies(masterKey, masterKeyForm, sfMasterSignature);
 }
@@ -604,10 +622,12 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
     // read lock). It is expensive, so `checkSignature` is cleared the first
     // time it is read; the second run (under the write lock) skips it.
     bool checkSignature = true;
+    // The expansion of a uov signing key that the signature check made.
+    pq::ExpandedKey signingKeyExpanded;
 
     // Check the manifest against the conditions that do not require a
     // `unique_lock` (write lock) on the `mutex_`.
-    auto const prewriteCheck = [this, &m, &checkSignature](
+    auto const prewriteCheck = [this, &m, &checkSignature, &signingKeyExpanded](
                                    auto const& iter,
                                    auto const& lock) -> std::optional<ManifestDisposition> {
         XRPL_ASSERT(lock.owns_lock(), "xrpl::ManifestCache::applyManifest::prewriteCheck : locked");
@@ -627,7 +647,7 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
         if (checkSignature)
         {
             checkSignature = false;
-            if (!m.verify())
+            if (!m.verify(&signingKeyExpanded))
             {
                 if (auto stream = j_.warn())
                     logMftAct(stream, "Invalid", m.masterKey, m.sequence);
@@ -734,11 +754,13 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
     // bounded size, so its proposals and validations do not expand it each
     // time. The manifest's signatures verified above, so the key may enter a
     // cache; it is expanded before the write lock.
+    // The check of the signing key's signature expanded it: that expansion is kept, not a
+    // second one.
     auto const expanded = uncapped && m.signingKeyForm
-        ? pq::retainExpandedKey(makeSlice(*m.signingKeyForm))
+        ? pq::retainExpandedKey(makeSlice(*m.signingKeyForm), signingKeyExpanded)
         : pq::ExpandedKey{};
     if (!uncapped && m.signingKeyForm)
-        std::ignore = pq::cacheManifestKey(makeSlice(*m.signingKeyForm));
+        std::ignore = pq::cacheManifestKey(makeSlice(*m.signingKeyForm), signingKeyExpanded);
 
     std::unique_lock const sl{mutex_};
     auto const iter = map_.find(m.masterKey);
