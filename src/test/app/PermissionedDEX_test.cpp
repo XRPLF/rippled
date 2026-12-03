@@ -32,6 +32,7 @@
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STArray.h>
@@ -2406,6 +2407,78 @@ class PermissionedDEX_test : public beast::unit_test::Suite
         }
     }
 
+    // Alice moves her domain A offer into domain B with one OfferCreate that cancels it, while
+    // Bob's offers at the same quality keep domain A's book directory alive.
+    void
+    replaceDomainOfferInSharedDirectory(FeatureBitset features, std::size_t bobOffers)
+    {
+        bool const fixEnabled = features[fixCleanup3_6_0];
+
+        Env env(*this, features);
+        auto const& [gw, domainOwner, alice, bob, carol, usd, domainA, credType] =
+            PermissionedDEX(env);
+
+        Account const domainOwnerB("permdex-domainOwnerB");
+        auto const domainB =
+            setupDomain(env, {alice, bob, carol, gw}, domainOwnerB, "permdex-other-domain");
+
+        for (std::size_t i = 0; i < bobOffers; ++i)
+            env(offer(bob, usd(100), XRP(1)), Domain(domainA));
+        auto const oldSeq = env.seq(alice);
+        env(offer(alice, usd(100), XRP(1)), Domain(domainA));
+        env.close();
+
+        BEAST_EXPECT(checkOffer(env, alice, oldSeq, usd(100), XRP(1), 0, true));
+
+        auto const newSeq = env.seq(alice);
+        if (fixEnabled)
+        {
+            env(offer(alice, usd(100), XRP(2)), Domain(domainB), Json(jss::OfferSequence, oldSeq));
+            env.close();
+
+            BEAST_EXPECT(!offerExists(env, alice, oldSeq));
+            BEAST_EXPECT(checkOffer(env, alice, newSeq, usd(100), XRP(2), 0, true));
+            auto const newOffer = env.le(keylet::offer(alice.id(), SeqProxy::rawSequence(newSeq)));
+            if (!BEAST_EXPECT(newOffer))
+                return;
+            BEAST_EXPECT(newOffer->getFieldH256(sfDomainID) == domainB);
+        }
+        else
+        {
+            env(offer(alice, usd(100), XRP(2)),
+                Domain(domainB),
+                Json(jss::OfferSequence, oldSeq),
+                Ter(tecINVARIANT_FAILED));
+            env.close();
+
+            BEAST_EXPECT(checkOffer(env, alice, oldSeq, usd(100), XRP(1), 0, true));
+            BEAST_EXPECT(!offerExists(env, alice, newSeq));
+        }
+    }
+
+    void
+    testReplaceDomainOfferSharingDirectoryPage(FeatureBitset features)
+    {
+        testcase << "Replace domain offer sharing a directory page"
+                 << (features[fixCleanup3_6_0] ? " (fixCleanup3_6_0 enabled)"
+                                               : " (fixCleanup3_6_0 disabled)");
+
+        // Alice's offer sits on the root page next to Bob's, so the cancel shrinks that page.
+        replaceDomainOfferInSharedDirectory(features, 1);
+    }
+
+    void
+    testReplaceDomainOfferOnOverflowPage(FeatureBitset features)
+    {
+        testcase << "Replace domain offer on an overflow directory page"
+                 << (features[fixCleanup3_6_0] ? " (fixCleanup3_6_0 enabled)"
+                                               : " (fixCleanup3_6_0 disabled)");
+
+        // Bob fills the root page, so Alice's offer is alone on the next page. The cancel erases
+        // that page and relinks the root without changing its entries.
+        replaceDomainOfferInSharedDirectory(features, kDirNodeMaxEntries);
+    }
+
 public:
     void
     run() override
@@ -2456,6 +2529,10 @@ public:
 
         testReplaceDomainOfferWithOtherDomainOffer(all);
         testReplaceDomainOfferWithOtherDomainOffer(all - fixCleanup3_4_0);
+        testReplaceDomainOfferSharingDirectoryPage(all);
+        testReplaceDomainOfferSharingDirectoryPage(all - fixCleanup3_6_0);
+        testReplaceDomainOfferOnOverflowPage(all);
+        testReplaceDomainOfferOnOverflowPage(all - fixCleanup3_6_0);
     }
 };
 
