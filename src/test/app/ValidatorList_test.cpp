@@ -2513,10 +2513,8 @@ private:
     }
 
     void
-    testQuorumDisabled()  // NOLINT(readability-function-size)
+    testQuorumDisabled()
     {
-        testcase("Test quorum disabled");
-
         std::string const siteUri = "testQuorumDisabled.test";
         jtx::Env env(*this);
         auto& app = env.app();
@@ -2614,151 +2612,303 @@ private:
             return result;
         };
 
-        // Test cases use 5 publishers.
         constexpr auto kQuorumDisabled = std::numeric_limits<std::size_t>::max();
+
+        // Where this node's own validator key comes from.
+        enum class Self { None, Random, InUnl };
+
+        // What happens to the validators after the last publisher expires.
+        enum class AfterExpiry {
+            // Quorum is disabled and every UNL validator stops being trusted.
+            Untrusted,
+            // As Untrusted, and the UNL validators are no longer listed.
+            Unlisted,
+            // Quorum is disabled but every validator stays trusted.
+            StillTrusted,
+            // The case stops before expiring any publisher.
+            NotChecked,
+        };
+
+        struct Case
         {
-            // List threshold = 5 (same as number of trusted publishers)
+            char const* name;
+            std::size_t publishers;
+            std::size_t revoked;
+            std::size_t threshold;  // 0 selects the default
+            std::size_t expectThreshold;
+            Self self;
+            std::size_t selfIndex;  // used when self is InUnl
+            bool quorumBeforeExpiry;
+            AfterExpiry afterExpiry;
+        };
+
+        using enum Self;
+        using enum AfterExpiry;
+        std::initializer_list<Case> const cases{
+            {
+                .name = "5 publishers, threshold 5, random self",
+                .publishers = 5,
+                .revoked = 0,
+                .threshold = 5,
+                .expectThreshold = 5,
+                .self = Random,
+                .selfIndex = 0,
+                .quorumBeforeExpiry = true,
+                .afterExpiry = Untrusted,
+            },
+            {
+                .name = "5 publishers, threshold 5, no self",
+                .publishers = 5,
+                .revoked = 0,
+                .threshold = 5,
+                .expectThreshold = 5,
+                .self = None,
+                .selfIndex = 0,
+                .quorumBeforeExpiry = true,
+                .afterExpiry = Untrusted,
+            },
+            {
+                .name = "5 publishers, 1 revoked, threshold 4, self in UNL",
+                .publishers = 5,
+                .revoked = 1,
+                .threshold = 4,
+                .expectThreshold = 4,
+                .self = InUnl,
+                .selfIndex = 1,
+                .quorumBeforeExpiry = true,
+                .afterExpiry = Untrusted,
+            },
+            {
+                .name = "5 publishers, 2 revoked, default threshold, random self",
+                .publishers = 5,
+                .revoked = 2,
+                .threshold = 0,
+                .expectThreshold = 3,
+                .self = Random,
+                .selfIndex = 0,
+                .quorumBeforeExpiry = true,
+                .afterExpiry = Untrusted,
+            },
+            {
+                .name = "5 publishers, 2 revoked, default threshold, self in UNL",
+                .publishers = 5,
+                .revoked = 2,
+                .threshold = 0,
+                .expectThreshold = 3,
+                .self = InUnl,
+                .selfIndex = 5,
+                .quorumBeforeExpiry = true,
+                .afterExpiry = Untrusted,
+            },
+            {
+                .name = "5 publishers, 2 revoked, default threshold, no self",
+                .publishers = 5,
+                .revoked = 2,
+                .threshold = 0,
+                .expectThreshold = 3,
+                .self = None,
+                .selfIndex = 0,
+                .quorumBeforeExpiry = true,
+                .afterExpiry = Untrusted,
+            },
+            {
+                .name = "5 publishers, 1 revoked, threshold 2, random self",
+                .publishers = 5,
+                .revoked = 1,
+                .threshold = 2,
+                .expectThreshold = 2,
+                .self = Random,
+                .selfIndex = 0,
+                .quorumBeforeExpiry = true,
+                .afterExpiry = StillTrusted,
+            },
+            {
+                .name = "5 publishers, threshold 1, random self",
+                .publishers = 5,
+                .revoked = 0,
+                .threshold = 1,
+                .expectThreshold = 1,
+                .self = Random,
+                .selfIndex = 0,
+                .quorumBeforeExpiry = true,
+                .afterExpiry = StillTrusted,
+            },
+            {
+                .name = "5 publishers, threshold 1, self in UNL",
+                .publishers = 5,
+                .revoked = 0,
+                .threshold = 1,
+                .expectThreshold = 1,
+                .self = InUnl,
+                .selfIndex = 7,
+                .quorumBeforeExpiry = true,
+                .afterExpiry = StillTrusted,
+            },
+            {
+                .name = "5 publishers, threshold 1, no self",
+                .publishers = 5,
+                .revoked = 0,
+                .threshold = 1,
+                .expectThreshold = 1,
+                .self = None,
+                .selfIndex = 0,
+                .quorumBeforeExpiry = true,
+                .afterExpiry = StillTrusted,
+            },
+            {
+                .name = "2 publishers, 1 revoked, threshold 1, random self",
+                .publishers = 2,
+                .revoked = 1,
+                .threshold = 1,
+                .expectThreshold = 1,
+                .self = Random,
+                .selfIndex = 0,
+                .quorumBeforeExpiry = false,
+                .afterExpiry = Unlisted,
+            },
+            {
+                .name = "2 publishers, 1 revoked, threshold 1, self in UNL",
+                .publishers = 2,
+                .revoked = 1,
+                .threshold = 1,
+                .expectThreshold = 1,
+                .self = InUnl,
+                .selfIndex = 5,
+                .quorumBeforeExpiry = false,
+                .afterExpiry = Unlisted,
+            },
+            {
+                .name = "2 publishers, 1 revoked, threshold 1, no self",
+                .publishers = 2,
+                .revoked = 1,
+                .threshold = 1,
+                .expectThreshold = 1,
+                .self = None,
+                .selfIndex = 0,
+                .quorumBeforeExpiry = false,
+                .afterExpiry = Unlisted,
+            },
+            {
+                .name = "2 publishers, threshold 2, random self",
+                .publishers = 2,
+                .revoked = 0,
+                .threshold = 2,
+                .expectThreshold = 2,
+                .self = Random,
+                .selfIndex = 0,
+                .quorumBeforeExpiry = true,
+                .afterExpiry = Untrusted,
+            },
+            {
+                .name = "2 publishers, threshold 2, self in UNL",
+                .publishers = 2,
+                .revoked = 0,
+                .threshold = 2,
+                .expectThreshold = 2,
+                .self = InUnl,
+                .selfIndex = 5,
+                .quorumBeforeExpiry = true,
+                .afterExpiry = Untrusted,
+            },
+            {
+                .name = "2 publishers, threshold 2, no self",
+                .publishers = 2,
+                .revoked = 0,
+                .threshold = 2,
+                .expectThreshold = 2,
+                .self = None,
+                .selfIndex = 0,
+                .quorumBeforeExpiry = true,
+                .afterExpiry = Untrusted,
+            },
+            {
+                .name = "1 publisher, default threshold, random self",
+                .publishers = 1,
+                .revoked = 0,
+                .threshold = 0,
+                .expectThreshold = 1,
+                .self = Random,
+                .selfIndex = 0,
+                .quorumBeforeExpiry = true,
+                .afterExpiry = Unlisted,
+            },
+            {
+                .name = "3 publishers, default threshold, self in UNL",
+                .publishers = 3,
+                .revoked = 0,
+                .threshold = 0,
+                .expectThreshold = 2,
+                .self = InUnl,
+                .selfIndex = 2,
+                .quorumBeforeExpiry = true,
+                .afterExpiry = NotChecked,
+            },
+            {
+                .name = "4 publishers, default threshold, no self",
+                .publishers = 4,
+                .revoked = 0,
+                .threshold = 0,
+                .expectThreshold = 3,
+                .self = None,
+                .selfIndex = 0,
+                .quorumBeforeExpiry = true,
+                .afterExpiry = NotChecked,
+            },
+            {
+                .name = "6 publishers, 2 revoked, default threshold, random self",
+                .publishers = 6,
+                .revoked = 2,
+                .threshold = 0,
+                .expectThreshold = 4,
+                .self = Random,
+                .selfIndex = 0,
+                .quorumBeforeExpiry = true,
+                .afterExpiry = Untrusted,
+            },
+            {
+                .name = "7 publishers, 3 revoked, default threshold, self in UNL",
+                .publishers = 7,
+                .revoked = 3,
+                .threshold = 0,
+                .expectThreshold = 4,
+                .self = InUnl,
+                .selfIndex = 2,
+                .quorumBeforeExpiry = true,
+                .afterExpiry = Untrusted,
+            },
+        };
+
+        for (auto const& c : cases)
+        {
+            testcase(std::string("Test quorum disabled: ") + c.name);
+
             ManifestCache pubManifests;
             ManifestCache valManifests;
             std::vector<Publisher> publishers;
-            // Self is a random validator
-            auto const self = randomValidator();
-            auto const keysTotal = valKeys.size() + 1;
+
+            std::optional<Validator> self;
+            if (c.self == Random)
+            {
+                self = randomValidator();
+            }
+            else if (c.self == InUnl)
+            {
+                self = valKeys[c.selfIndex];
+            }
+            bool const selfOutsideUnl = c.self == Random;
+            auto const keysTotal = valKeys.size() + (selfOutsideUnl ? 1 : 0);
+
             auto trustedKeys = makeValidatorList(
-                5,  //
-                0,
-                5,
-                pubManifests,
-                valManifests,
-                self,
-                publishers);
-            BEAST_EXPECT(trustedKeys->getListThreshold() == 5);
-            for (auto const& p : publishers)
-                BEAST_EXPECT(trustedKeys->trustedPublisher(p.pubKey));
-
-            TrustChanges changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
-
-            HashSet<NodeID> added;
-            added.insert(calcNodeID(self.masterPublic));
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
-                added.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added == added);
-            BEAST_EXPECT(changes.removed.empty());
-
-            // Expire one publisher - only trusted validator is self
-            env.timeKeeper().set(publishers.back().expiry);
-            changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == 1);
-
-            HashSet<NodeID> removed;
-            BEAST_EXPECT(trustedKeys->trusted(self.masterPublic));
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->listed(val.masterPublic));
-                BEAST_EXPECT(!trustedKeys->trusted(val.masterPublic));
-                removed.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added.empty());
-            BEAST_EXPECT(changes.removed == removed);
-        }
-        {
-            // List threshold = 5 (same as number of trusted publishers)
-            ManifestCache pubManifests;
-            ManifestCache valManifests;
-            std::vector<Publisher> publishers;
-            auto const keysTotal = valKeys.size();
-            auto trustedKeys = makeValidatorList(
-                5,  //
-                0,
-                5,
-                pubManifests,
-                valManifests,
-                {},
-                publishers);
-            BEAST_EXPECT(trustedKeys->getListThreshold() == 5);
-            for (auto const& p : publishers)
-                BEAST_EXPECT(trustedKeys->trustedPublisher(p.pubKey));
-
-            TrustChanges changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
-
-            HashSet<NodeID> added;
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
-                added.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added == added);
-            BEAST_EXPECT(changes.removed.empty());
-
-            // Expire one publisher - no trusted validators
-            env.timeKeeper().set(publishers.back().expiry);
-            changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().empty());
-
-            HashSet<NodeID> removed;
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->listed(val.masterPublic));
-                BEAST_EXPECT(!trustedKeys->trusted(val.masterPublic));
-                removed.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added.empty());
-            BEAST_EXPECT(changes.removed == removed);
-        }
-        {
-            // List threshold = 4, 1 publisher is revoked
-            ManifestCache pubManifests;
-            ManifestCache valManifests;
-            std::vector<Publisher> publishers;
-            // Self is in UNL
-            auto const self = valKeys[1];
-            auto const keysTotal = valKeys.size();
-            auto trustedKeys = makeValidatorList(
-                5,  //
-                1,
-                4,
-                pubManifests,
-                valManifests,
-                self,
-                publishers);
-            BEAST_EXPECT(trustedKeys->getListThreshold() == 4);
-            int untrustedCount = 0;
+                c.publishers, c.revoked, c.threshold, pubManifests, valManifests, self, publishers);
+            BEAST_EXPECT(trustedKeys->getListThreshold() == c.expectThreshold);
+            std::size_t untrustedCount = 0;
             for (auto const& p : publishers)
             {
                 bool const trusted = trustedKeys->trustedPublisher(p.pubKey);
                 BEAST_EXPECT(p.revoked ^ trusted);
                 untrustedCount += trusted ? 0 : 1;
             }
-            BEAST_EXPECT(untrustedCount == 1);
+            BEAST_EXPECT(untrustedCount == c.revoked);
 
             TrustChanges changes = trustedKeys->updateTrusted(
                 activeValidators,
@@ -2766,10 +2916,19 @@ private:
                 env.app().getOPs(),
                 env.app().getOverlay(),
                 env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
+            if (c.quorumBeforeExpiry)
+            {
+                BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
+            }
+            else
+            {
+                BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
+            }
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
             HashSet<NodeID> added;
+            if (selfOutsideUnl)
+                added.insert(calcNodeID(self->masterPublic));
             for (auto const& val : valKeys)
             {
                 BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
@@ -2778,7 +2937,10 @@ private:
             BEAST_EXPECT(changes.added == added);
             BEAST_EXPECT(changes.removed.empty());
 
-            // Expire one publisher - only trusted validator is self
+            if (c.afterExpiry == NotChecked)
+                continue;
+
+            // Expire one publisher.
             env.timeKeeper().set(publishers.back().expiry);
             changes = trustedKeys->updateTrusted(
                 activeValidators,
@@ -2787,1120 +2949,40 @@ private:
                 env.app().getOverlay(),
                 env.app().getHashRouter());
             BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == 1);
+            BEAST_EXPECT(changes.added.empty());
+            if (self)
+                BEAST_EXPECT(trustedKeys->trusted(self->masterPublic));
 
-            HashSet<NodeID> removed;
-            BEAST_EXPECT(trustedKeys->trusted(self.masterPublic));
-            for (auto const& val : valKeys)
+            if (c.afterExpiry == StillTrusted)
             {
-                BEAST_EXPECT(trustedKeys->listed(val.masterPublic));
-                if (val.masterPublic != self.masterPublic)
+                BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
+                for (auto const& val : valKeys)
                 {
-                    BEAST_EXPECT(!trustedKeys->trusted(val.masterPublic));
-                    removed.insert(calcNodeID(val.masterPublic));
+                    BEAST_EXPECT(trustedKeys->listed(val.masterPublic));
+                    BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
                 }
+                BEAST_EXPECT(changes.removed.empty());
+                continue;
             }
-            BEAST_EXPECT(changes.added.empty());
-            BEAST_EXPECT(changes.removed == removed);
-        }
-        {
-            // List threshold = 3 (default), 2 publishers are revoked
-            ManifestCache pubManifests;
-            ManifestCache valManifests;
-            std::vector<Publisher> publishers;
-            // Self is a random validator
-            auto const self = randomValidator();
-            auto const keysTotal = valKeys.size() + 1;
-            auto trustedKeys = makeValidatorList(
-                5,  //
-                2,
-                0,
-                pubManifests,
-                valManifests,
-                self,
-                publishers);
-            BEAST_EXPECT(trustedKeys->getListThreshold() == 3);
-            int untrustedCount = 0;
-            for (auto const& p : publishers)
-            {
-                bool const trusted = trustedKeys->trustedPublisher(p.pubKey);
-                BEAST_EXPECT(p.revoked ^ trusted);
-                untrustedCount += trusted ? 0 : 1;
-            }
-            BEAST_EXPECT(untrustedCount == 2);
 
-            TrustChanges changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
-
-            HashSet<NodeID> added;
-            added.insert(calcNodeID(self.masterPublic));
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
-                added.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added == added);
-            BEAST_EXPECT(changes.removed.empty());
-
-            // Expire one publisher - no quorum, only trusted validator is self
-            env.timeKeeper().set(publishers.back().expiry);
-            changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == 1);
-
+            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == (self ? 1 : 0));
             HashSet<NodeID> removed;
-            BEAST_EXPECT(trustedKeys->trusted(self.masterPublic));
             for (auto const& val : valKeys)
             {
-                BEAST_EXPECT(trustedKeys->listed(val.masterPublic));
-                BEAST_EXPECT(!trustedKeys->trusted(val.masterPublic));
-                removed.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added.empty());
-            BEAST_EXPECT(changes.removed == removed);
-        }
-        {
-            // List threshold = 3 (default), 2 publishers are revoked
-            ManifestCache pubManifests;
-            ManifestCache valManifests;
-            std::vector<Publisher> publishers;
-            // Self is in UNL
-            auto const self = valKeys[5];
-            auto const keysTotal = valKeys.size();
-            auto trustedKeys = makeValidatorList(
-                5,  //
-                2,
-                0,
-                pubManifests,
-                valManifests,
-                self,
-                publishers);
-            BEAST_EXPECT(trustedKeys->getListThreshold() == 3);
-            int untrustedCount = 0;
-            for (auto const& p : publishers)
-            {
-                bool const trusted = trustedKeys->trustedPublisher(p.pubKey);
-                BEAST_EXPECT(p.revoked ^ trusted);
-                untrustedCount += trusted ? 0 : 1;
-            }
-            BEAST_EXPECT(untrustedCount == 2);
-
-            TrustChanges changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
-
-            HashSet<NodeID> added;
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
-                added.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added == added);
-            BEAST_EXPECT(changes.removed.empty());
-
-            // Expire one publisher - no quorum, only trusted validator is self
-            env.timeKeeper().set(publishers.back().expiry);
-            changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == 1);
-
-            HashSet<NodeID> removed;
-            BEAST_EXPECT(trustedKeys->trusted(self.masterPublic));
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->listed(val.masterPublic));
-                if (val.masterPublic != self.masterPublic)
+                bool const isSelf = self && val.masterPublic == self->masterPublic;
+                if (c.afterExpiry == Untrusted)
                 {
-                    BEAST_EXPECT(!trustedKeys->trusted(val.masterPublic));
-                    removed.insert(calcNodeID(val.masterPublic));
+                    BEAST_EXPECT(trustedKeys->listed(val.masterPublic));
                 }
-            }
-            BEAST_EXPECT(changes.added.empty());
-            BEAST_EXPECT(changes.removed == removed);
-        }
-        {
-            // List threshold = 3 (default), 2 publishers are revoked
-            ManifestCache pubManifests;
-            ManifestCache valManifests;
-            std::vector<Publisher> publishers;
-            auto const keysTotal = valKeys.size();
-            auto trustedKeys = makeValidatorList(
-                5,  //
-                2,
-                0,
-                pubManifests,
-                valManifests,
-                {},
-                publishers);
-            BEAST_EXPECT(trustedKeys->getListThreshold() == 3);
-            int untrustedCount = 0;
-            for (auto const& p : publishers)
-            {
-                bool const trusted = trustedKeys->trustedPublisher(p.pubKey);
-                BEAST_EXPECT(p.revoked ^ trusted);
-                untrustedCount += trusted ? 0 : 1;
-            }
-            BEAST_EXPECT(untrustedCount == 2);
-
-            TrustChanges changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
-
-            HashSet<NodeID> added;
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
-                added.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added == added);
-            BEAST_EXPECT(changes.removed.empty());
-
-            // Expire one publisher - no quorum, no trusted validators
-            env.timeKeeper().set(publishers.back().expiry);
-            changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().empty());
-
-            HashSet<NodeID> removed;
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->listed(val.masterPublic));
-                BEAST_EXPECT(!trustedKeys->trusted(val.masterPublic));
-                removed.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added.empty());
-            BEAST_EXPECT(changes.removed == removed);
-        }
-        {
-            // List threshold = 2, 1 publisher is revoked
-            ManifestCache pubManifests;
-            ManifestCache valManifests;
-            std::vector<Publisher> publishers;
-            // Self is a random validator
-            auto const self = randomValidator();
-            auto const keysTotal = valKeys.size() + 1;
-            auto trustedKeys = makeValidatorList(
-                5,  //
-                1,
-                2,
-                pubManifests,
-                valManifests,
-                self,
-                publishers);
-            BEAST_EXPECT(trustedKeys->getListThreshold() == 2);
-            int untrustedCount = 0;
-            for (auto const& p : publishers)
-            {
-                bool const trusted = trustedKeys->trustedPublisher(p.pubKey);
-                BEAST_EXPECT(p.revoked ^ trusted);
-                untrustedCount += trusted ? 0 : 1;
-            }
-            BEAST_EXPECT(untrustedCount == 1);
-
-            TrustChanges changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
-
-            HashSet<NodeID> added;
-            added.insert(calcNodeID(self.masterPublic));
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
-                added.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added == added);
-            BEAST_EXPECT(changes.removed.empty());
-
-            // Expire one publisher - no quorum
-            env.timeKeeper().set(publishers.back().expiry);
-            changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
-
-            BEAST_EXPECT(trustedKeys->trusted(self.masterPublic));
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->listed(val.masterPublic));
-                BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added.empty());
-            BEAST_EXPECT(changes.removed.empty());
-        }
-        {
-            // List threshold = 1
-            ManifestCache pubManifests;
-            ManifestCache valManifests;
-            std::vector<Publisher> publishers;
-            // Self is a random validator
-            auto const self = randomValidator();
-            auto const keysTotal = valKeys.size() + 1;
-            auto trustedKeys = makeValidatorList(
-                5,  //
-                0,
-                1,
-                pubManifests,
-                valManifests,
-                self,
-                publishers);
-            BEAST_EXPECT(trustedKeys->getListThreshold() == 1);
-            for (auto const& p : publishers)
-                BEAST_EXPECT(trustedKeys->trustedPublisher(p.pubKey));
-
-            TrustChanges changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
-
-            HashSet<NodeID> added;
-            added.insert(calcNodeID(self.masterPublic));
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
-                added.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added == added);
-            BEAST_EXPECT(changes.removed.empty());
-
-            // Expire one publisher - no quorum
-            env.timeKeeper().set(publishers.back().expiry);
-            changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
-
-            BEAST_EXPECT(trustedKeys->trusted(self.masterPublic));
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->listed(val.masterPublic));
-                BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added.empty());
-            BEAST_EXPECT(changes.removed.empty());
-        }
-        {
-            // List threshold = 1
-            ManifestCache pubManifests;
-            ManifestCache valManifests;
-            std::vector<Publisher> publishers;
-            // Self is in UNL
-            auto const self = valKeys[7];
-            auto const keysTotal = valKeys.size();
-            auto trustedKeys = makeValidatorList(
-                5,  //
-                0,
-                1,
-                pubManifests,
-                valManifests,
-                self,
-                publishers);
-            BEAST_EXPECT(trustedKeys->getListThreshold() == 1);
-            for (auto const& p : publishers)
-                BEAST_EXPECT(trustedKeys->trustedPublisher(p.pubKey));
-
-            TrustChanges changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
-
-            HashSet<NodeID> added;
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
-                added.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added == added);
-            BEAST_EXPECT(changes.removed.empty());
-
-            // Expire one publisher - no quorum
-            env.timeKeeper().set(publishers.back().expiry);
-            changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
-
-            BEAST_EXPECT(trustedKeys->trusted(self.masterPublic));
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->listed(val.masterPublic));
-                BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added.empty());
-            BEAST_EXPECT(changes.removed.empty());
-        }
-        {
-            // List threshold = 1
-            ManifestCache pubManifests;
-            ManifestCache valManifests;
-            std::vector<Publisher> publishers;
-            auto const keysTotal = valKeys.size();
-            auto trustedKeys = makeValidatorList(
-                5,  //
-                0,
-                1,
-                pubManifests,
-                valManifests,
-                {},
-                publishers);
-            BEAST_EXPECT(trustedKeys->getListThreshold() == 1);
-            for (auto const& p : publishers)
-                BEAST_EXPECT(trustedKeys->trustedPublisher(p.pubKey));
-
-            TrustChanges changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
-
-            HashSet<NodeID> added;
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
-                added.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added == added);
-            BEAST_EXPECT(changes.removed.empty());
-
-            // Expire one publisher - no quorum
-            env.timeKeeper().set(publishers.back().expiry);
-            changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
-
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->listed(val.masterPublic));
-                BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added.empty());
-            BEAST_EXPECT(changes.removed.empty());
-        }
-
-        // Test cases use 2 publishers
-        {
-            // List threshold = 1, 1 publisher revoked
-            ManifestCache pubManifests;
-            ManifestCache valManifests;
-            std::vector<Publisher> publishers;
-            // Self is a random validator
-            auto const self = randomValidator();
-            auto const keysTotal = valKeys.size() + 1;
-            auto trustedKeys = makeValidatorList(
-                2,  //
-                1,
-                1,
-                pubManifests,
-                valManifests,
-                self,
-                publishers);
-            BEAST_EXPECT(trustedKeys->getListThreshold() == 1);
-            int untrustedCount = 0;
-            for (auto const& p : publishers)
-            {
-                bool const trusted = trustedKeys->trustedPublisher(p.pubKey);
-                BEAST_EXPECT(p.revoked ^ trusted);
-                untrustedCount += trusted ? 0 : 1;
-            }
-            BEAST_EXPECT(untrustedCount == 1);
-
-            TrustChanges changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
-
-            HashSet<NodeID> added;
-            added.insert(calcNodeID(self.masterPublic));
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
-                added.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added == added);
-            BEAST_EXPECT(changes.removed.empty());
-
-            // Expire one publisher - no quorum, only trusted validator is self
-            env.timeKeeper().set(publishers.back().expiry);
-            changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == 1);
-
-            HashSet<NodeID> removed;
-            BEAST_EXPECT(trustedKeys->trusted(self.masterPublic));
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(!trustedKeys->listed(val.masterPublic));
-                BEAST_EXPECT(!trustedKeys->trusted(val.masterPublic));
-                removed.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added.empty());
-            BEAST_EXPECT(changes.removed == removed);
-        }
-        {
-            // List threshold = 1, 1 publisher revoked
-            ManifestCache pubManifests;
-            ManifestCache valManifests;
-            std::vector<Publisher> publishers;
-            // Self is in UNL
-            auto const self = valKeys[5];
-            auto const keysTotal = valKeys.size();
-            auto trustedKeys = makeValidatorList(
-                2,  //
-                1,
-                1,
-                pubManifests,
-                valManifests,
-                self,
-                publishers);
-            BEAST_EXPECT(trustedKeys->getListThreshold() == 1);
-            int untrustedCount = 0;
-            for (auto const& p : publishers)
-            {
-                bool const trusted = trustedKeys->trustedPublisher(p.pubKey);
-                BEAST_EXPECT(p.revoked ^ trusted);
-                untrustedCount += trusted ? 0 : 1;
-            }
-            BEAST_EXPECT(untrustedCount == 1);
-
-            TrustChanges changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
-
-            HashSet<NodeID> added;
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
-                added.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added == added);
-            BEAST_EXPECT(changes.removed.empty());
-
-            // Expire one publisher - no quorum, only trusted validator is self
-            env.timeKeeper().set(publishers.back().expiry);
-            changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == 1);
-
-            HashSet<NodeID> removed;
-            BEAST_EXPECT(trustedKeys->trusted(self.masterPublic));
-            for (auto const& val : valKeys)
-            {
-                if (val.masterPublic != self.masterPublic)
+                else if (!isSelf)
                 {
                     BEAST_EXPECT(!trustedKeys->listed(val.masterPublic));
-                    BEAST_EXPECT(!trustedKeys->trusted(val.masterPublic));
-                    removed.insert(calcNodeID(val.masterPublic));
                 }
-            }
-            BEAST_EXPECT(changes.added.empty());
-            BEAST_EXPECT(changes.removed == removed);
-        }
-        {
-            // List threshold = 1, 1 publisher revoked
-            ManifestCache pubManifests;
-            ManifestCache valManifests;
-            std::vector<Publisher> publishers;
-            auto const keysTotal = valKeys.size();
-            auto trustedKeys = makeValidatorList(
-                2,  //
-                1,
-                1,
-                pubManifests,
-                valManifests,
-                {},
-                publishers);
-            BEAST_EXPECT(trustedKeys->getListThreshold() == 1);
-            int untrustedCount = 0;
-            for (auto const& p : publishers)
-            {
-                bool const trusted = trustedKeys->trustedPublisher(p.pubKey);
-                BEAST_EXPECT(p.revoked ^ trusted);
-                untrustedCount += trusted ? 0 : 1;
-            }
-            BEAST_EXPECT(untrustedCount == 1);
-
-            TrustChanges changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
-
-            HashSet<NodeID> added;
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
-                added.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added == added);
-            BEAST_EXPECT(changes.removed.empty());
-
-            // Expire one publisher - no quorum, no trusted validators
-            env.timeKeeper().set(publishers.back().expiry);
-            changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().empty());
-
-            HashSet<NodeID> removed;
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(!trustedKeys->listed(val.masterPublic));
+                if (isSelf)
+                    continue;
                 BEAST_EXPECT(!trustedKeys->trusted(val.masterPublic));
                 removed.insert(calcNodeID(val.masterPublic));
             }
-            BEAST_EXPECT(changes.added.empty());
-            BEAST_EXPECT(changes.removed == removed);
-        }
-        {
-            // List threshold = 2 (same as number of trusted publishers)
-            ManifestCache pubManifests;
-            ManifestCache valManifests;
-            std::vector<Publisher> publishers;
-            // Self is a random validator
-            auto const self = randomValidator();
-            auto const keysTotal = valKeys.size() + 1;
-            auto trustedKeys = makeValidatorList(
-                2,  //
-                0,
-                2,
-                pubManifests,
-                valManifests,
-                self,
-                publishers);
-            BEAST_EXPECT(trustedKeys->getListThreshold() == 2);
-            for (auto const& p : publishers)
-                BEAST_EXPECT(trustedKeys->trustedPublisher(p.pubKey));
-
-            TrustChanges changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
-
-            HashSet<NodeID> added;
-            added.insert(calcNodeID(self.masterPublic));
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
-                added.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added == added);
-            BEAST_EXPECT(changes.removed.empty());
-
-            // Expire one publisher - only trusted validator is self
-            env.timeKeeper().set(publishers.back().expiry);
-            changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == 1);
-
-            HashSet<NodeID> removed;
-            BEAST_EXPECT(trustedKeys->trusted(self.masterPublic));
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->listed(val.masterPublic));
-                BEAST_EXPECT(!trustedKeys->trusted(val.masterPublic));
-                removed.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added.empty());
-            BEAST_EXPECT(changes.removed == removed);
-        }
-        {
-            // List threshold = 2 (same as number of trusted publishers)
-            ManifestCache pubManifests;
-            ManifestCache valManifests;
-            std::vector<Publisher> publishers;
-            // Self is in UNL
-            auto const self = valKeys[5];
-            auto const keysTotal = valKeys.size();
-            auto trustedKeys = makeValidatorList(
-                2,  //
-                0,
-                2,
-                pubManifests,
-                valManifests,
-                self,
-                publishers);
-            BEAST_EXPECT(trustedKeys->getListThreshold() == 2);
-            for (auto const& p : publishers)
-                BEAST_EXPECT(trustedKeys->trustedPublisher(p.pubKey));
-
-            TrustChanges changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
-
-            HashSet<NodeID> added;
-            added.insert(calcNodeID(self.masterPublic));
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
-                added.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added == added);
-            BEAST_EXPECT(changes.removed.empty());
-
-            // Expire one publisher - only trusted validator is self
-            env.timeKeeper().set(publishers.back().expiry);
-            changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == 1);
-
-            HashSet<NodeID> removed;
-            BEAST_EXPECT(trustedKeys->trusted(self.masterPublic));
-            for (auto const& val : valKeys)
-            {
-                if (val.masterPublic != self.masterPublic)
-                {
-                    BEAST_EXPECT(trustedKeys->listed(val.masterPublic));
-                    BEAST_EXPECT(!trustedKeys->trusted(val.masterPublic));
-                    removed.insert(calcNodeID(val.masterPublic));
-                }
-            }
-            BEAST_EXPECT(changes.added.empty());
-            BEAST_EXPECT(changes.removed == removed);
-        }
-        {
-            // List threshold = 2 (same as number of trusted publishers)
-            ManifestCache pubManifests;
-            ManifestCache valManifests;
-            std::vector<Publisher> publishers;
-            auto const keysTotal = valKeys.size();
-            auto trustedKeys = makeValidatorList(
-                2,  //
-                0,
-                2,
-                pubManifests,
-                valManifests,
-                {},
-                publishers);
-            BEAST_EXPECT(trustedKeys->getListThreshold() == 2);
-            for (auto const& p : publishers)
-                BEAST_EXPECT(trustedKeys->trustedPublisher(p.pubKey));
-
-            TrustChanges changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
-
-            HashSet<NodeID> added;
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
-                added.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added == added);
-            BEAST_EXPECT(changes.removed.empty());
-
-            // Expire one publisher - no trusted validators
-            env.timeKeeper().set(publishers.back().expiry);
-            changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().empty());
-
-            HashSet<NodeID> removed;
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->listed(val.masterPublic));
-                BEAST_EXPECT(!trustedKeys->trusted(val.masterPublic));
-                removed.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added.empty());
-            BEAST_EXPECT(changes.removed == removed);
-        }
-
-        // Test case for 1 publisher
-        {
-            // List threshold = 1 (default), no publisher revoked
-            ManifestCache pubManifests;
-            ManifestCache valManifests;
-            std::vector<Publisher> publishers;
-            // Self is a random validator
-            auto const self = randomValidator();
-            auto const keysTotal = valKeys.size() + 1;
-            auto trustedKeys = makeValidatorList(
-                1,  //
-                0,
-                0,
-                pubManifests,
-                valManifests,
-                self,
-                publishers);
-            BEAST_EXPECT(trustedKeys->getListThreshold() == 1);
-            for (auto const& p : publishers)
-                BEAST_EXPECT(trustedKeys->trustedPublisher(p.pubKey));
-
-            TrustChanges changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
-
-            HashSet<NodeID> added;
-            added.insert(calcNodeID(self.masterPublic));
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
-                added.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added == added);
-            BEAST_EXPECT(changes.removed.empty());
-
-            // Expire one publisher - no quorum, only trusted validator is self
-            env.timeKeeper().set(publishers.back().expiry);
-            changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == 1);
-
-            HashSet<NodeID> removed;
-            BEAST_EXPECT(trustedKeys->trusted(self.masterPublic));
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(!trustedKeys->listed(val.masterPublic));
-                BEAST_EXPECT(!trustedKeys->trusted(val.masterPublic));
-                removed.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added.empty());
-            BEAST_EXPECT(changes.removed == removed);
-        }
-
-        // Test case for 3 publishers (for 2 is a block above)
-        {
-            // List threshold = 2 (default), no publisher revoked
-            ManifestCache pubManifests;
-            ManifestCache valManifests;
-            std::vector<Publisher> publishers;
-            // Self is in UNL
-            auto const self = valKeys[2];
-            auto const keysTotal = valKeys.size();
-            auto trustedKeys = makeValidatorList(
-                3,  //
-                0,
-                0,
-                pubManifests,
-                valManifests,
-                self,
-                publishers);
-            BEAST_EXPECT(trustedKeys->getListThreshold() == 2);
-            for (auto const& p : publishers)
-                BEAST_EXPECT(trustedKeys->trustedPublisher(p.pubKey));
-
-            TrustChanges const changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
-
-            HashSet<NodeID> added;
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
-                added.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added == added);
-            BEAST_EXPECT(changes.removed.empty());
-        }
-
-        // Test case for 4 publishers
-        {
-            // List threshold = 3 (default), no publisher revoked
-            ManifestCache pubManifests;
-            ManifestCache valManifests;
-            std::vector<Publisher> publishers;
-            auto const keysTotal = valKeys.size();
-            auto trustedKeys = makeValidatorList(
-                4,  //
-                0,
-                0,
-                pubManifests,
-                valManifests,
-                {},
-                publishers);
-            BEAST_EXPECT(trustedKeys->getListThreshold() == 3);
-            for (auto const& p : publishers)
-                BEAST_EXPECT(trustedKeys->trustedPublisher(p.pubKey));
-
-            TrustChanges const changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
-
-            HashSet<NodeID> added;
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
-                added.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added == added);
-            BEAST_EXPECT(changes.removed.empty());
-        }
-
-        // Test case for 6 publishers (for 5 is a large block above)
-        {
-            // List threshold = 4 (default), 2 publishers revoked
-            ManifestCache pubManifests;
-            ManifestCache valManifests;
-            std::vector<Publisher> publishers;
-            // Self is a random validator
-            auto const self = randomValidator();
-            auto const keysTotal = valKeys.size() + 1;
-            auto trustedKeys = makeValidatorList(
-                6,  //
-                2,
-                0,
-                pubManifests,
-                valManifests,
-                self,
-                publishers);
-            BEAST_EXPECT(trustedKeys->getListThreshold() == 4);
-            int untrustedCount = 0;
-            for (auto const& p : publishers)
-            {
-                bool const trusted = trustedKeys->trustedPublisher(p.pubKey);
-                BEAST_EXPECT(p.revoked ^ trusted);
-                untrustedCount += trusted ? 0 : 1;
-            }
-            BEAST_EXPECT(untrustedCount == 2);
-
-            TrustChanges changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
-
-            HashSet<NodeID> added;
-            added.insert(calcNodeID(self.masterPublic));
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
-                added.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added == added);
-            BEAST_EXPECT(changes.removed.empty());
-
-            // Expire one publisher - no quorum, only trusted validator is self
-            env.timeKeeper().set(publishers.back().expiry);
-            changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == 1);
-
-            HashSet<NodeID> removed;
-            BEAST_EXPECT(trustedKeys->trusted(self.masterPublic));
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->listed(val.masterPublic));
-                BEAST_EXPECT(!trustedKeys->trusted(val.masterPublic));
-                removed.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added.empty());
-            BEAST_EXPECT(changes.removed == removed);
-        }
-
-        // Test case for 7 publishers
-        {
-            // List threshold = 4 (default), 3 publishers revoked
-            ManifestCache pubManifests;
-            ManifestCache valManifests;
-            std::vector<Publisher> publishers;
-            // Self is in UNL
-            auto const self = valKeys[2];
-            auto const keysTotal = valKeys.size();
-            auto trustedKeys = makeValidatorList(
-                7,  //
-                3,
-                0,
-                pubManifests,
-                valManifests,
-                self,
-                publishers);
-            BEAST_EXPECT(trustedKeys->getListThreshold() == 4);
-            int untrustedCount = 0;
-            for (auto const& p : publishers)
-            {
-                bool const trusted = trustedKeys->trustedPublisher(p.pubKey);
-                BEAST_EXPECT(p.revoked ^ trusted);
-                untrustedCount += trusted ? 0 : 1;
-            }
-            BEAST_EXPECT(untrustedCount == 3);
-
-            TrustChanges changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
-
-            HashSet<NodeID> added;
-            for (auto const& val : valKeys)
-            {
-                BEAST_EXPECT(trustedKeys->trusted(val.masterPublic));
-                added.insert(calcNodeID(val.masterPublic));
-            }
-            BEAST_EXPECT(changes.added == added);
-            BEAST_EXPECT(changes.removed.empty());
-
-            // Expire one publisher - only trusted validator is self
-            env.timeKeeper().set(publishers.back().expiry);
-            changes = trustedKeys->updateTrusted(
-                activeValidators,
-                env.timeKeeper().now(),
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter());
-            BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
-            BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == 1);
-
-            HashSet<NodeID> removed;
-            BEAST_EXPECT(trustedKeys->trusted(self.masterPublic));
-            for (auto const& val : valKeys)
-            {
-                if (val.masterPublic != self.masterPublic)
-                {
-                    BEAST_EXPECT(trustedKeys->listed(val.masterPublic));
-                    BEAST_EXPECT(!trustedKeys->trusted(val.masterPublic));
-                    removed.insert(calcNodeID(val.masterPublic));
-                }
-            }
-            BEAST_EXPECT(changes.added.empty());
             BEAST_EXPECT(changes.removed == removed);
         }
     }

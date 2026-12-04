@@ -855,12 +855,22 @@ class LendingHelpers_test : public beast::unit_test::Suite
         }
     }
 
-    void
-    testTryOverpaymentNoInterestNoFee()
+    struct OverpaymentOutcome
     {
-        // This test ensures that overpayment with no interest works correctly.
-        testcase("tryOverpayment - No Interest No Fee");
+        LoanPaymentParts parts;
+        LoanProperties loanProperties;
+        LoanState newState;
+    };
 
+    // Runs tryOverpayment of 50 USD on a 1'000 USD, 10-payment, 30-day loan
+    // at scale -5 with the given rates.
+    std::optional<OverpaymentOutcome>
+    runOverpayment(
+        TenthBips16 managementFeeRate,
+        TenthBips32 loanInterestRate,
+        TenthBips32 overpaymentInterestRate,
+        TenthBips32 overpaymentFeeRate)
+    {
         using namespace jtx;
         using namespace xrpl::detail;
 
@@ -868,27 +878,23 @@ class LendingHelpers_test : public beast::unit_test::Suite
         Account const issuer{"issuer"};
         PrettyAsset const asset = issuer["USD"];
         std::int32_t const loanScale = -5;
-        TenthBips16 const managementFeeRate{0};  // 0%
-        TenthBips32 const loanInterestRate{0};   // 0%
-        Number const loanPrincipal{1'000};
         std::uint32_t const paymentInterval = 30 * 24 * 60 * 60;
         std::uint32_t const paymentsRemaining = 10;
         auto const periodicRate = loanPeriodicRate(loanInterestRate, paymentInterval);
-        Number const overpaymentAmount{50};
 
         auto const overpaymentComponents = computeOverpaymentComponents(
             env.current()->rules(),
             asset,
             loanScale,
-            overpaymentAmount,
-            TenthBips32(0),
-            TenthBips32(0),
+            Number{50, 0},
+            overpaymentInterestRate,
+            overpaymentFeeRate,
             managementFeeRate);
 
         auto const loanProperties = computeLoanProperties(
             env.current()->rules(),
             asset,
-            loanPrincipal,
+            Number{1'000},
             loanInterestRate,
             paymentInterval,
             paymentsRemaining,
@@ -906,11 +912,28 @@ class LendingHelpers_test : public beast::unit_test::Suite
             paymentsRemaining,
             managementFeeRate,
             env.journal);
+        if (!BEAST_EXPECT(ret))
+            return std::nullopt;
+        return OverpaymentOutcome{
+            .parts = ret->first,
+            .loanProperties = loanProperties,
+            .newState = ret->second.loanState,
+        };
+    }
 
-        BEAST_EXPECT(ret);
+    void
+    testTryOverpaymentNoInterestNoFee()
+    {
+        // This test ensures that overpayment with no interest works correctly.
+        testcase("tryOverpayment - No Interest No Fee");
 
-        auto const& [actualPaymentParts, newLoanProperties] = *ret;
-        auto const& newState = newLoanProperties.loanState;
+        auto const o =
+            runOverpayment(TenthBips16{0}, TenthBips32{0}, TenthBips32{0}, TenthBips32{0});
+        if (!o)
+            return;
+        auto const& actualPaymentParts = o->parts;
+        auto const& loanProperties = o->loanProperties;
+        auto const& newState = o->newState;
 
         // =========== VALIDATE PAYMENT PARTS ===========
         BEAST_EXPECTS(
@@ -927,8 +950,8 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 to_string(actualPaymentParts.interestPaid));
 
         BEAST_EXPECTS(
-            actualPaymentParts.principalPaid == overpaymentAmount,
-            " principalPaid mismatch: expected " + to_string(overpaymentAmount) + ", got " +
+            actualPaymentParts.principalPaid == 50,
+            " principalPaid mismatch: expected 50, got " +
                 to_string(actualPaymentParts.principalPaid));
 
         // =========== VALIDATE STATE CHANGES ===========
@@ -956,55 +979,13 @@ class LendingHelpers_test : public beast::unit_test::Suite
     {
         testcase("tryOverpayment - No Interest With Overpayment Fee");
 
-        using namespace jtx;
-        using namespace xrpl::detail;
-
-        Env const env{*this};
-        Account const issuer{"issuer"};
-        PrettyAsset const asset = issuer["USD"];
-        std::int32_t const loanScale = -5;
-        TenthBips16 const managementFeeRate{0};  // 0%
-        TenthBips32 const loanInterestRate{0};   // 0%
-        Number const loanPrincipal{1'000};
-        std::uint32_t const paymentInterval = 30 * 24 * 60 * 60;
-        std::uint32_t const paymentsRemaining = 10;
-        auto const periodicRate = loanPeriodicRate(loanInterestRate, paymentInterval);
-
-        auto const overpaymentComponents = computeOverpaymentComponents(
-            env.current()->rules(),
-            asset,
-            loanScale,
-            Number{50, 0},
-            TenthBips32(0),
-            TenthBips32(10'000),  // 10% overpayment fee
-            managementFeeRate);
-
-        auto const loanProperties = computeLoanProperties(
-            env.current()->rules(),
-            asset,
-            loanPrincipal,
-            loanInterestRate,
-            paymentInterval,
-            paymentsRemaining,
-            managementFeeRate,
-            loanScale);
-
-        auto const ret = tryOverpayment(
-            env.current()->rules(),
-            asset,
-            loanScale,
-            overpaymentComponents,
-            loanProperties.loanState,
-            loanProperties.periodicPayment,
-            periodicRate,
-            paymentsRemaining,
-            managementFeeRate,
-            env.journal);
-
-        BEAST_EXPECT(ret);
-
-        auto const& [actualPaymentParts, newLoanProperties] = *ret;
-        auto const& newState = newLoanProperties.loanState;
+        auto const o =
+            runOverpayment(TenthBips16{0}, TenthBips32{0}, TenthBips32{0}, TenthBips32{10'000});
+        if (!o)
+            return;
+        auto const& actualPaymentParts = o->parts;
+        auto const& loanProperties = o->loanProperties;
+        auto const& newState = o->newState;
 
         // =========== VALIDATE PAYMENT PARTS ===========
         BEAST_EXPECTS(
@@ -1052,55 +1033,13 @@ class LendingHelpers_test : public beast::unit_test::Suite
     {
         testcase("tryOverpayment - Loan Interest, No Overpayment Fees");
 
-        using namespace jtx;
-        using namespace xrpl::detail;
-
-        Env const env{*this};
-        Account const issuer{"issuer"};
-        PrettyAsset const asset = issuer["USD"];
-        std::int32_t const loanScale = -5;
-        TenthBips16 const managementFeeRate{0};      // 0%
-        TenthBips32 const loanInterestRate{10'000};  // 10%
-        Number const loanPrincipal{1'000};
-        std::uint32_t const paymentInterval = 30 * 24 * 60 * 60;
-        std::uint32_t const paymentsRemaining = 10;
-        auto const periodicRate = loanPeriodicRate(loanInterestRate, paymentInterval);
-
-        auto const overpaymentComponents = computeOverpaymentComponents(
-            env.current()->rules(),
-            asset,
-            loanScale,
-            Number{50, 0},
-            TenthBips32(0),  // no overpayment interest
-            TenthBips32(0),  // 0% overpayment fee
-            managementFeeRate);
-
-        auto const loanProperties = computeLoanProperties(
-            env.current()->rules(),
-            asset,
-            loanPrincipal,
-            loanInterestRate,
-            paymentInterval,
-            paymentsRemaining,
-            managementFeeRate,
-            loanScale);
-
-        auto const ret = tryOverpayment(
-            env.current()->rules(),
-            asset,
-            loanScale,
-            overpaymentComponents,
-            loanProperties.loanState,
-            loanProperties.periodicPayment,
-            periodicRate,
-            paymentsRemaining,
-            managementFeeRate,
-            env.journal);
-
-        BEAST_EXPECT(ret);
-
-        auto const& [actualPaymentParts, newLoanProperties] = *ret;
-        auto const& newState = newLoanProperties.loanState;
+        auto const o =
+            runOverpayment(TenthBips16{0}, TenthBips32{10'000}, TenthBips32{0}, TenthBips32{0});
+        if (!o)
+            return;
+        auto const& actualPaymentParts = o->parts;
+        auto const& loanProperties = o->loanProperties;
+        auto const& newState = o->newState;
 
         // =========== VALIDATE PAYMENT PARTS ===========
         // with no overpayment interest portion, value change should equal
@@ -1154,55 +1093,13 @@ class LendingHelpers_test : public beast::unit_test::Suite
     {
         testcase("tryOverpayment - Loan Interest, Overpayment Interest, No Fee");
 
-        using namespace jtx;
-        using namespace xrpl::detail;
-
-        Env const env{*this};
-        Account const issuer{"issuer"};
-        PrettyAsset const asset = issuer["USD"];
-        std::int32_t const loanScale = -5;
-        TenthBips16 const managementFeeRate{0};      // 0%
-        TenthBips32 const loanInterestRate{10'000};  // 10%
-        Number const loanPrincipal{1'000};
-        std::uint32_t const paymentInterval = 30 * 24 * 60 * 60;
-        std::uint32_t const paymentsRemaining = 10;
-        auto const periodicRate = loanPeriodicRate(loanInterestRate, paymentInterval);
-
-        auto const overpaymentComponents = computeOverpaymentComponents(
-            env.current()->rules(),
-            asset,
-            loanScale,
-            Number{50, 0},
-            TenthBips32(10'000),  // 10% overpayment interest
-            TenthBips32(0),       // 0% overpayment fee
-            managementFeeRate);
-
-        auto const loanProperties = computeLoanProperties(
-            env.current()->rules(),
-            asset,
-            loanPrincipal,
-            loanInterestRate,
-            paymentInterval,
-            paymentsRemaining,
-            managementFeeRate,
-            loanScale);
-
-        auto const ret = tryOverpayment(
-            env.current()->rules(),
-            asset,
-            loanScale,
-            overpaymentComponents,
-            loanProperties.loanState,
-            loanProperties.periodicPayment,
-            periodicRate,
-            paymentsRemaining,
-            managementFeeRate,
-            env.journal);
-
-        BEAST_EXPECT(ret);
-
-        auto const& [actualPaymentParts, newLoanProperties] = *ret;
-        auto const& newState = newLoanProperties.loanState;
+        auto const o = runOverpayment(
+            TenthBips16{0}, TenthBips32{10'000}, TenthBips32{10'000}, TenthBips32{0});
+        if (!o)
+            return;
+        auto const& actualPaymentParts = o->parts;
+        auto const& loanProperties = o->loanProperties;
+        auto const& newState = o->newState;
 
         // =========== VALIDATE PAYMENT PARTS ===========
         // with overpayment interest portion, interest paid should be 5
@@ -1264,55 +1161,13 @@ class LendingHelpers_test : public beast::unit_test::Suite
             "tryOverpayment - Loan Interest and Fee, Overpayment Interest, No "
             "Fee");
 
-        using namespace jtx;
-        using namespace xrpl::detail;
-
-        Env const env{*this};
-        Account const issuer{"issuer"};
-        PrettyAsset const asset = issuer["USD"];
-        std::int32_t const loanScale = -5;
-        TenthBips16 const managementFeeRate{10'000};  // 10%
-        TenthBips32 const loanInterestRate{10'000};   // 10%
-        Number const loanPrincipal{1'000};
-        std::uint32_t const paymentInterval = 30 * 24 * 60 * 60;
-        std::uint32_t const paymentsRemaining = 10;
-        auto const periodicRate = loanPeriodicRate(loanInterestRate, paymentInterval);
-
-        auto const overpaymentComponents = computeOverpaymentComponents(
-            env.current()->rules(),
-            asset,
-            loanScale,
-            Number{50, 0},
-            TenthBips32(10'000),  // 10% overpayment interest
-            TenthBips32(0),       // 0% overpayment fee
-            managementFeeRate);
-
-        auto const loanProperties = computeLoanProperties(
-            env.current()->rules(),
-            asset,
-            loanPrincipal,
-            loanInterestRate,
-            paymentInterval,
-            paymentsRemaining,
-            managementFeeRate,
-            loanScale);
-
-        auto const ret = tryOverpayment(
-            env.current()->rules(),
-            asset,
-            loanScale,
-            overpaymentComponents,
-            loanProperties.loanState,
-            loanProperties.periodicPayment,
-            periodicRate,
-            paymentsRemaining,
-            managementFeeRate,
-            env.journal);
-
-        BEAST_EXPECT(ret);
-
-        auto const& [actualPaymentParts, newLoanProperties] = *ret;
-        auto const& newState = newLoanProperties.loanState;
+        auto const o = runOverpayment(
+            TenthBips16{10'000}, TenthBips32{10'000}, TenthBips32{10'000}, TenthBips32{0});
+        if (!o)
+            return;
+        auto const& actualPaymentParts = o->parts;
+        auto const& loanProperties = o->loanProperties;
+        auto const& newState = o->newState;
 
         // =========== VALIDATE PAYMENT PARTS ===========
 

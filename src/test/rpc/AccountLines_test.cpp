@@ -98,21 +98,7 @@ public:
         }
         {
             // test account non-string
-            auto const testInvalidAccountParam = [&](auto const& param) {
-                json::Value params;
-                params[jss::account] = param;
-                auto jrr = env.rpc("json", "account_lines", to_string(params))[jss::result];
-                BEAST_EXPECT(jrr[jss::error] == "invalidParams");
-                BEAST_EXPECT(jrr[jss::error_code] == RpcInvalidParams);
-                BEAST_EXPECT(jrr[jss::error_message] == "Invalid field 'account'.");
-            };
-
-            testInvalidAccountParam(1);
-            testInvalidAccountParam(1.1);
-            testInvalidAccountParam(true);
-            testInvalidAccountParam(json::Value(json::ValueType::Null));
-            testInvalidAccountParam(json::Value(json::ValueType::Object));
-            testInvalidAccountParam(json::Value(json::ValueType::Array));
+            expectInvalidFieldTypes(env, "account_lines", jss::account);
         }
         Account const alice{"alice"};
         {
@@ -133,22 +119,9 @@ public:
 
         {
             // test peer non-string
-            auto const testInvalidPeerParam = [&](auto const& param) {
-                json::Value params;
-                params[jss::account] = alice.human();
-                params[jss::peer] = param;
-                auto jrr = env.rpc("json", "account_lines", to_string(params))[jss::result];
-                BEAST_EXPECT(jrr[jss::error] == "invalidParams");
-                BEAST_EXPECT(jrr[jss::error_code] == RpcInvalidParams);
-                BEAST_EXPECT(jrr[jss::error_message] == "Invalid field 'peer'.");
-            };
-
-            testInvalidPeerParam(1);
-            testInvalidPeerParam(1.1);
-            testInvalidPeerParam(true);
-            testInvalidPeerParam(json::Value(json::ValueType::Null));
-            testInvalidPeerParam(json::Value(json::ValueType::Object));
-            testInvalidPeerParam(json::Value(json::ValueType::Array));
+            json::Value base;
+            base[jss::account] = alice.human();
+            expectInvalidFieldTypes(env, "account_lines", jss::peer, base);
         }
         {
             // alice is funded but has no lines.  An empty array is returned.
