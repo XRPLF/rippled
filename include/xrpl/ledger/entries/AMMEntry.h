@@ -82,7 +82,7 @@ public:
      * the auction slot owner or one of the slot's authorized accounts.
      *
      * @param account The account that trades against the AMM.
-     * @return The trading fee in basis points.
+     * @return The trading fee in tenths of a basis point (1000 = 1%).
      */
     [[nodiscard]] std::uint16_t
     tradingFee(AccountID const& account) const;
