@@ -66,14 +66,18 @@ elseif(assert)
 endif()
 
 if(pkg_sanitizer)
-    if(NOT CMAKE_BUILD_TYPE STREQUAL "Release")
+    # A multi-config build learns its configuration only at build time, where
+    # build_pkg.py refuses a Debug variant.
+    if(NOT is_multiconfig AND NOT CMAKE_BUILD_TYPE STREQUAL "Release")
         message(
             STATUS
             "only a Release sanitizer build is packaged; 'package' target not available"
         )
         return()
     endif()
-    set(pkg_variant_option --variant=${compiler_name}-release-${pkg_sanitizer})
+    set(pkg_variant_option
+        --variant=${compiler_name}-$<LOWER_CASE:$<CONFIG>>-${pkg_sanitizer}
+    )
 endif()
 
 add_custom_target(
