@@ -1,6 +1,5 @@
 #include <xrpl/resource/detail/Logic.h>
 
-#include <xrpl/basics/Log.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/random.h>
 #include <xrpl/beast/insight/NullCollector.h>
@@ -185,31 +184,37 @@ TEST_F(ResourceManagerTest, charges)
     static constexpr auto kDecayTicks = 128uz;
 
     TestLogic logic{j_};
+    Charge const fee{1000};
 
     {
+        // One charge decays to zero once the clock passes four decay windows.
         beast::ip::Endpoint const address{beast::ip::Endpoint::fromString("192.0.2.1")};
         Consumer c{logic.newInboundEndpoint(address)};
-        Charge const fee{1000};
-        JLOG(j_.info()) << "Charging " << c.toString() << " " << fee << " per second";
         c.charge(fee);
+        int previous = c.balance();
+        EXPECT_GT(previous, 0);
         for (auto tick = 0uz; tick < kDecayTicks; ++tick)
         {
-            JLOG(j_.info()) << "Time= " << logic.clock().now().time_since_epoch().count()
-                            << ", Balance = " << c.balance();
             logic.advance();
+            int const current = c.balance();
+            EXPECT_LE(current, previous) << "tick " << tick;
+            previous = current;
         }
+        EXPECT_EQ(c.balance(), 0);
     }
 
     {
+        // A steady charge rate converges, so the balance grows but stays bounded.
         beast::ip::Endpoint const address{beast::ip::Endpoint::fromString("192.0.2.2")};
         Consumer c{logic.newInboundEndpoint(address)};
-        Charge const fee{1000};
-        JLOG(j_.info()) << "Charging " << c.toString() << " " << fee << " per second";
+        int previous = 0;
         for (auto tick = 0uz; tick < kDecayTicks; ++tick)
         {
             c.charge(fee);
-            JLOG(j_.info()) << "Time= " << logic.clock().now().time_since_epoch().count()
-                            << ", Balance = " << c.balance();
+            int const current = c.balance();
+            EXPECT_GE(current, previous) << "tick " << tick;
+            EXPECT_LE(current, static_cast<int>(fee.cost())) << "tick " << tick;
+            previous = current;
             logic.advance();
         }
     }
@@ -219,9 +224,16 @@ TEST_F(ResourceManagerTest, imports)
 {
     TestLogic logic{j_};
 
+    // Each source gossips about distinct addresses, so every import is new.
     static constexpr auto kGossipSources = 5uz;
     std::ranges::for_each(std::views::iota(0uz, kGossipSources), [&](auto const i) {
-        logic.importConsumers(std::to_string(i), makeGossip());
+        auto const gossip = makeGossip();
+        logic.importConsumers(std::to_string(i), gossip);
+        for (auto const& item : gossip.items)
+        {
+            Consumer c{logic.newInboundEndpoint(item.address)};
+            EXPECT_GE(c.balance(), item.balance) << "source " << i;
+        }
     });
 }
 
@@ -229,9 +241,6 @@ TEST_F(ResourceManagerTest, import)
 {
     TestLogic logic{j_};
 
-    Gossip g;
-    Gossip::Item item;
-    item.balance = 100;
     beast::ip::AddressV4::bytes_type const d = {
         {
             192,
@@ -240,10 +249,27 @@ TEST_F(ResourceManagerTest, import)
             1,
         },
     };
-    item.address = beast::ip::Endpoint{beast::ip::AddressV4{d}};
-    g.items.push_back(std::move(item));
+    beast::ip::Endpoint const address{beast::ip::AddressV4{d}};
 
-    logic.importConsumers("g", g);
+    auto const gossipWith = [&](int balance) {
+        Gossip g;
+        Gossip::Item item;
+        item.balance = balance;
+        item.address = address;
+        g.items.push_back(std::move(item));
+        return g;
+    };
+
+    logic.importConsumers("g", gossipWith(100));
+    EXPECT_EQ(Consumer{logic.newInboundEndpoint(address)}.balance(), 100);
+
+    // A second import from the same origin replaces the first one.
+    logic.importConsumers("g", gossipWith(40));
+    EXPECT_EQ(Consumer{logic.newInboundEndpoint(address)}.balance(), 40);
+
+    // An import from another origin adds to it.
+    logic.importConsumers("h", gossipWith(25));
+    EXPECT_EQ(Consumer{logic.newInboundEndpoint(address)}.balance(), 65);
 }
 
 }  // namespace xrpl::resource

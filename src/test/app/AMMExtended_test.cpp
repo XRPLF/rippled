@@ -1774,7 +1774,7 @@ private:
     void
     pathFind06()
     {
-        testcase("Path Find: non-XRP -> non-XRP, same currency");
+        testcase("Path Find: non-XRP -> non-XRP, same currency, gateway to user");
         using namespace jtx;
         Env env = pathTestEnv();
         Account const a1{"A1"};

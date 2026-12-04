@@ -6266,11 +6266,11 @@ private:
 
         if (shouldFail)
         {
-            BEAST_EXPECT(res < lptBalance);
+            BEAST_EXPECTS(res < lptBalance, msg);
         }
         else
         {
-            BEAST_EXPECT(res >= lptBalance);
+            BEAST_EXPECTS(res >= lptBalance, msg);
         }
     }
 

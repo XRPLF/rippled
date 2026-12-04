@@ -423,7 +423,7 @@ private:
             }
 
             {
-                testcase("Scale redeem exact");
+                testcase("Scale redeem exact, after rounding");
                 // sharesToAssetsWithdraw:
                 //  assets = assetsTotal * (shares / sharesTotal)
                 //  assets = 87.5 * 21 / 875 = 87.5 * 0.024 = 2.1

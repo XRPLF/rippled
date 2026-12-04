@@ -12,6 +12,8 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #if BEAST_MSVC
@@ -300,12 +302,6 @@ public:
         testcase("std::set <std::pair<Issue, Domain>>");
         testIssueDomainSet<std::set<std::pair<Issue, Domain>>>();
 
-        testcase("std::set <std::pair<Issue, Domain>>");
-        testIssueDomainSet<std::set<std::pair<Issue, Domain>>>();
-
-        testcase("hash_set <std::pair<Issue, Domain>>");
-        testIssueDomainSet<HashSet<std::pair<Issue, Domain>>>();
-
         testcase("hash_set <std::pair<Issue, Domain>>");
         testIssueDomainSet<HashSet<std::pair<Issue, Domain>>>();
     }
@@ -316,22 +312,11 @@ public:
         testcase("std::map <std::pair<Issue, Domain>, int>");
         testIssueDomainMap<std::map<std::pair<Issue, Domain>, int>>();
 
-        testcase("std::map <std::pair<Issue, Domain>, int>");
-        testIssueDomainMap<std::map<std::pair<Issue, Domain>, int>>();
-
-#if XRPL_ASSETS_ENABLE_STD_HASH
-        testcase("hash_map <std::pair<Issue, Domain>, int>");
-        testIssueDomainMap<HashMap<std::pair<Issue, Domain>, int>>();
-
         testcase("hash_map <std::pair<Issue, Domain>, int>");
         testIssueDomainMap<HashMap<std::pair<Issue, Domain>, int>>();
 
         testcase("hardened_hash_map <std::pair<Issue, Domain>, int>");
         testIssueDomainMap<HardenedHashMap<std::pair<Issue, Domain>, int>>();
-
-        testcase("hardened_hash_map <std::pair<Issue, Domain>, int>");
-        testIssueDomainMap<HardenedHashMap<std::pair<Issue, Domain>, int>>();
-#endif
     }
 
     void
@@ -340,19 +325,8 @@ public:
         testcase("std::set <Issue>");
         testIssueSet<std::set<Issue>>();
 
-        testcase("std::set <Issue>");
-        testIssueSet<std::set<Issue>>();
-
-#if XRPL_ASSETS_ENABLE_STD_HASH
         testcase("std::unordered_set <Issue>");
         testIssueSet<std::unordered_set<Issue>>();
-
-        testcase("std::unordered_set <Issue>");
-        testIssueSet<std::unordered_set<Issue>>();
-#endif
-
-        testcase("hash_set <Issue>");
-        testIssueSet<HashSet<Issue>>();
 
         testcase("hash_set <Issue>");
         testIssueSet<HashSet<Issue>>();
@@ -364,23 +338,11 @@ public:
         testcase("std::map <Issue, int>");
         testIssueMap<std::map<Issue, int>>();
 
-        testcase("std::map <Issue, int>");
-        testIssueMap<std::map<Issue, int>>();
-
-#if XRPL_ASSETS_ENABLE_STD_HASH
-        testcase("std::unordered_map <Issue, int>");
-        testIssueMap<std::unordered_map<Issue, int>>();
-
         testcase("std::unordered_map <Issue, int>");
         testIssueMap<std::unordered_map<Issue, int>>();
 
         testcase("hash_map <Issue, int>");
         testIssueMap<HashMap<Issue, int>>();
-
-        testcase("hash_map <Issue, int>");
-        testIssueMap<HashMap<Issue, int>>();
-
-#endif
     }
 
     //--------------------------------------------------------------------------
@@ -821,19 +783,8 @@ public:
         testcase("std::set <Book>");
         testBookSet<std::set<Book>>();
 
-        testcase("std::set <Book>");
-        testBookSet<std::set<Book>>();
-
-#if XRPL_ASSETS_ENABLE_STD_HASH
         testcase("std::unordered_set <Book>");
         testBookSet<std::unordered_set<Book>>();
-
-        testcase("std::unordered_set <Book>");
-        testBookSet<std::unordered_set<Book>>();
-#endif
-
-        testcase("hash_set <Book>");
-        testBookSet<HashSet<Book>>();
 
         testcase("hash_set <Book>");
         testBookSet<HashSet<Book>>();
@@ -845,22 +796,11 @@ public:
         testcase("std::map <Book, int>");
         testBookMap<std::map<Book, int>>();
 
-        testcase("std::map <Book, int>");
-        testBookMap<std::map<Book, int>>();
-
-#if XRPL_ASSETS_ENABLE_STD_HASH
-        testcase("std::unordered_map <Book, int>");
-        testBookMap<std::unordered_map<Book, int>>();
-
         testcase("std::unordered_map <Book, int>");
         testBookMap<std::unordered_map<Book, int>>();
 
         testcase("hash_map <Book, int>");
         testBookMap<HashMap<Book, int>>();
-
-        testcase("hash_map <Book, int>");
-        testBookMap<HashMap<Book, int>>();
-#endif
     }
 
     //--------------------------------------------------------------------------
@@ -974,16 +914,10 @@ public:
         testcase("Issue");
         testIssue<Issue>();
 
-        testcase("Issue");
-        testIssue<Issue>();
-
         testIssueSets();
         testIssueMaps();
 
         // ---
-
-        testcase("Book");
-        testBook<Book>();
 
         testcase("Book");
         testBook<Book>();

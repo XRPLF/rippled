@@ -1116,7 +1116,6 @@ struct Credentials_test : public beast::unit_test::Suite
         // Create DepositPreauth
         env(deposit::authCredentials(becky, {{.issuer = subject, .credType = credType}}));
         env.close();
-        // env();
         auto const jtx = env.jt(pay(subject, becky, XRP(100)), credentials::Ids({credIdx}));
         if (!BEAST_EXPECT(jtx.stx))
             return;

@@ -5577,7 +5577,6 @@ public:
     void
     testSponsorReserve(bool cosigning)
     {
-        testRequireFlag();
         testSponsorReserveSimple(cosigning);
         testCheck(cosigning);
         testCredential(cosigning);
@@ -5960,6 +5959,7 @@ protected:
         testInvalidSponsorField();
 
         testSimpleSponsorshipSet();
+        testRequireFlag();
         testRemainingOwnerCountOverflow();
         testConsequences();
 

@@ -1629,8 +1629,6 @@ class CheckMPT_test : public beast::unit_test::Suite
 
             // alice's automatically created trust line bumps her owner count.
             alice.verifyOwners(__LINE__);
-
-            // cmpTrustLines(gw1, alice, OF1, CK1);
         }
         //--------- No account root flags, check written by non-issuer ---------
         {
