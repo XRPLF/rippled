@@ -1,4 +1,4 @@
-#include <test/jtx/JSONRPCClient.h>
+#include <test/jtx/JsonRpcClient.h>
 
 #include <test/jtx/AbstractClient.h>
 
@@ -41,7 +41,7 @@
 
 namespace xrpl::test {
 
-class JSONRPCClient : public AbstractClient
+class JsonRpcClient : public AbstractClient
 {
     static boost::asio::ip::tcp::endpoint
     getEndpoint(BasicConfig const& cfg)
@@ -126,7 +126,7 @@ class JSONRPCClient : public AbstractClient
     }
 
 public:
-    explicit JSONRPCClient(Config const& cfg, unsigned rpcVersion)
+    explicit JsonRpcClient(Config const& cfg, unsigned rpcVersion)
         : ep_(getEndpoint(cfg)), stream_(ios_), rpcVersion_(rpcVersion)
     {
         stream_.connect(ep_);
@@ -148,7 +148,7 @@ public:
         // failed write/read below trip the reconnect path and silently
         // re-consume a connection slot, which would defeat disconnectClient().
         if (disconnected_)
-            Throw<std::logic_error>("JSONRPCClient::invoke called after disconnect()");
+            Throw<std::logic_error>("JsonRpcClient::invoke called after disconnect()");
 
         request<string_body> req;
         req.method(boost::beast::http::verb::post);
@@ -232,9 +232,9 @@ public:
 };
 
 std::unique_ptr<AbstractClient>
-makeJSONRPCClient(Config const& cfg, unsigned rpcVersion)
+makeJsonRpcClient(Config const& cfg, unsigned rpcVersion)
 {
-    return std::make_unique<JSONRPCClient>(cfg, rpcVersion);
+    return std::make_unique<JsonRpcClient>(cfg, rpcVersion);
 }
 
 }  // namespace xrpl::test

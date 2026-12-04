@@ -1,4 +1,4 @@
-#include <xrpl/server/detail/JSONRPCUtil.h>
+#include <xrpl/server/detail/JsonRpcUtil.h>
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/beast/utility/Journal.h>
@@ -67,7 +67,7 @@ twoWallets(std::string_view first, std::string_view second)
 
 }  // namespace
 
-struct JSONRPCUtilTest : ::testing::Test
+struct JsonRpcUtilTest : ::testing::Test
 {
     /**
      * Receives each log line of a reply.
@@ -80,7 +80,7 @@ struct JSONRPCUtilTest : ::testing::Test
     std::string written;
 };
 
-TEST_F(JSONRPCUtilTest, text_reply_is_logged_with_its_status_and_text)
+TEST_F(JsonRpcUtilTest, text_reply_is_logged_with_its_status_and_text)
 {
     httpTextReply(403, "Forbidden", json::stringOutput(written), beast::Journal{sink});
 
@@ -90,7 +90,7 @@ TEST_F(JSONRPCUtilTest, text_reply_is_logged_with_its_status_and_text)
     EXPECT_EQ(bodyOf(written), "Forbidden\r\n");
 }
 
-TEST_F(JSONRPCUtilTest, logged_text_is_cut_at_the_cap_and_the_body_is_not)
+TEST_F(JsonRpcUtilTest, logged_text_is_cut_at_the_cap_and_the_body_is_not)
 {
     std::string const text(2 * Logs::kMaximumMessageCharacters, 'x');
     auto const prefix = std::format("{}400 ", kReplyLine);
@@ -102,7 +102,7 @@ TEST_F(JSONRPCUtilTest, logged_text_is_cut_at_the_cap_and_the_body_is_not)
     EXPECT_EQ(bodyOf(written), std::format("{}\r\n", text));
 }
 
-TEST_F(JSONRPCUtilTest, json_reply_without_secret_is_logged_as_sent)
+TEST_F(JsonRpcUtilTest, json_reply_without_secret_is_logged_as_sent)
 {
     json::Value value(json::ValueType::Object);
     value[jss::result][jss::status] = "success";
@@ -119,7 +119,7 @@ TEST_F(JSONRPCUtilTest, json_reply_without_secret_is_logged_as_sent)
     EXPECT_EQ(bodyOf(written), std::format("{}\n\r\n", serialized));
 }
 
-TEST_F(JSONRPCUtilTest, json_reply_with_two_wallets_is_logged_with_each_key_masked)
+TEST_F(JsonRpcUtilTest, json_reply_with_two_wallets_is_logged_with_each_key_masked)
 {
     constexpr std::string_view kFirstSeed = "snFirstGeneratedSeed";
     constexpr std::string_view kSecondSeed = "snSecondGeneratedSeed";
@@ -138,11 +138,11 @@ TEST_F(JSONRPCUtilTest, json_reply_with_two_wallets_is_logged_with_each_key_mask
     EXPECT_EQ(sink.messages(), std::format("{}200 {}\n", kReplyLine, to_string(value)));
 }
 
-struct JSONRPCUtilCapTest : JSONRPCUtilTest, ::testing::WithParamInterface<bool>
+struct JsonRpcUtilCapTest : JsonRpcUtilTest, ::testing::WithParamInterface<bool>
 {
 };
 
-TEST_P(JSONRPCUtilCapTest, logged_json_reply_is_cut_at_the_cap)
+TEST_P(JsonRpcUtilCapTest, logged_json_reply_is_cut_at_the_cap)
 {
     auto const prefix = std::format("{}200 ", kReplyLine);
 
@@ -162,14 +162,14 @@ TEST_P(JSONRPCUtilCapTest, logged_json_reply_is_cut_at_the_cap)
 }
 
 INSTANTIATE_TEST_SUITE_P(
-    JSONRPCUtil,
-    JSONRPCUtilCapTest,
+    JsonRpcUtil,
+    JsonRpcUtilCapTest,
     ::testing::Bool(),
     [](::testing::TestParamInfo<bool> const& info) {
         return std::string{info.param ? "with_a_secret" : "without_a_secret"};
     });
 
-TEST_F(JSONRPCUtilTest, inactive_stream_gets_nothing_and_the_reply_is_written)
+TEST_F(JsonRpcUtilTest, inactive_stream_gets_nothing_and_the_reply_is_written)
 {
     auto const value = twoWallets("snFirstGeneratedSeed", "snSecondGeneratedSeed");
 
@@ -184,7 +184,7 @@ TEST_F(JSONRPCUtilTest, inactive_stream_gets_nothing_and_the_reply_is_written)
     EXPECT_TRUE(written.ends_with(std::format("{}\n\r\n", serialized)));
 }
 
-TEST_F(JSONRPCUtilTest, json_reply_keeps_a_request_secret_masked_for_the_client)
+TEST_F(JsonRpcUtilTest, json_reply_keeps_a_request_secret_masked_for_the_client)
 {
     constexpr std::string_view kTyped = "typed-passphrase";
 

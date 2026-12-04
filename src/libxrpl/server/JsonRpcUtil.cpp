@@ -1,4 +1,4 @@
-#include <xrpl/server/detail/JSONRPCUtil.h>
+#include <xrpl/server/detail/JsonRpcUtil.h>
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/beast/utility/Journal.h>

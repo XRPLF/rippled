@@ -44,7 +44,7 @@
 #include <xrpl/server/Session.h>
 #include <xrpl/server/SimpleWriter.h>
 #include <xrpl/server/WSSession.h>
-#include <xrpl/server/detail/JSONRPCUtil.h>
+#include <xrpl/server/detail/JsonRpcUtil.h>
 
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/io_context.hpp>

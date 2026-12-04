@@ -1,7 +1,7 @@
 #include <test/jtx/AbstractClient.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
-#include <test/jtx/JSONRPCClient.h>
+#include <test/jtx/JsonRpcClient.h>
 #include <test/jtx/WSClient.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/envconfig.h>
@@ -39,7 +39,7 @@ public:
         env.fund(XRP(10000), alice, bob);
 
         std::unique_ptr<AbstractClient> client =
-            useWS ? makeWSClient(env.app().config()) : makeJSONRPCClient(env.app().config());
+            useWS ? makeWSClient(env.app().config()) : makeJsonRpcClient(env.app().config());
 
         json::Value tx = json::ValueType::Object;
         tx[jss::tx_json] = pay(alice, bob, XRP(1));

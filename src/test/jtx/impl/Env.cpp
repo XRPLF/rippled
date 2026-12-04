@@ -1,8 +1,8 @@
 #include <test/jtx/Env.h>
 
 #include <test/jtx/Account.h>
-#include <test/jtx/JSONRPCClient.h>
 #include <test/jtx/JTx.h>
+#include <test/jtx/JsonRpcClient.h>
 #include <test/jtx/ManualTimeKeeper.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/balance.h>
@@ -101,7 +101,7 @@ Env::AppBundle::AppBundle(
     app->start(false /*don't start timers*/);
     thread = std::thread([&] { app->run(); });
 
-    client = makeJSONRPCClient(app->config());
+    client = makeJsonRpcClient(app->config());
 }
 
 Env::AppBundle::~AppBundle()

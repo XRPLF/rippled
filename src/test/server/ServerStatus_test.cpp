@@ -1,5 +1,5 @@
 #include <test/jtx/Env.h>
-#include <test/jtx/JSONRPCClient.h>
+#include <test/jtx/JsonRpcClient.h>
 #include <test/jtx/WSClient.h>
 #include <test/jtx/envconfig.h>
 
@@ -262,7 +262,7 @@ class ServerStatus_test : public beast::unit_test::Suite, public beast::test::En
 
         if (proto.starts_with('h'))
         {
-            auto jrc = makeJSONRPCClient(env.app().config());
+            auto jrc = makeJsonRpcClient(env.app().config());
             jrr = jrc->invoke("ledger_accept", jp);
         }
         else
