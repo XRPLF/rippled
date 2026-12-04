@@ -7,7 +7,7 @@
 #include <xrpl/config/BasicConfig.h>
 #include <xrpl/core/StartUpType.h>
 #include <xrpl/protocol/Fees.h>
-#include <xrpl/protocol/SystemParameters.h>  // VFALCO Breaks levelization
+#include <xrpl/protocol/SystemParameters.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/rdb/DatabaseCon.h>
 
@@ -111,7 +111,6 @@ static_assert(
 //  For new config information use the style implied
 //  in the base class. For existing config information
 //  try to refactor code to use the new style.
-//
 class Config : public BasicConfig
 {
 public:

@@ -166,7 +166,6 @@ Batch::calculateBaseFeeImpl(ReadView const& view, STTx const& tx)
     }
     // LCOV_EXCL_STOP
 
-    // 10 drops per batch signature + sum of inner tx fees + batchBase
     return innerFees + batchBase;
 }
 
@@ -385,8 +384,6 @@ Batch::preflight(PreflightContext const& ctx)
         // temINVALID_INNER_BATCH. Spec §6.1.1 names an inner Sponsor as a
         // collectable slot, so forward TapProposal/TapDryRun. Always OR in
         // TapBatch — PreflightContext with a parentBatchId requires it.
-        // LoanSet already short-circuits on tfInnerBatchTxn; it is also in
-        // kDisabledTxTypes, so it never reaches this call.
         ApplyFlags const innerFlags = TapBatch | (ctx.flags & (TapProposal | TapDryRun));
         if (auto const preflightResult =
                 xrpl::preflight(ctx.registry, ctx.rules, parentBatchId, stx, innerFlags, ctx.j);

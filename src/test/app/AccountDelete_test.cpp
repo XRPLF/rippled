@@ -946,7 +946,6 @@ public:
                 env(deposit::auth(fred, eaton));
                 env.close();
 
-                // Close enough ledgers to be able to delete becky's account.
                 incLgrSeqForAccDel(env, eaton);
                 auto const acctDelFee{drops(env.current()->fees().increment)};
 
@@ -1115,7 +1114,6 @@ public:
             auto const jv = credentials::ledgerEntry(env, becky, carol, credType);
             std::string const credIdx = jv[jss::result][jss::index].asString();
 
-            // Close enough ledgers to be able to delete carol's account.
             incLgrSeqForAccDel(env, becky);
 
             auto const acctDelFee{drops(env.current()->fees().increment)};

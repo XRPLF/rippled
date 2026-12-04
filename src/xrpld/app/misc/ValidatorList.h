@@ -487,7 +487,7 @@ public:
      * @param seenValidators Set of NodeIDs of validators that have signed
      * recently received validations
      *
-     * @return TrustedKeyChanges instance with newly trusted or untrusted
+     * @return TrustChanges instance with newly trusted or untrusted
      * node identities.
      *
      * @par Thread Safety

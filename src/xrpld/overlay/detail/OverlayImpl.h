@@ -281,7 +281,6 @@ public:
 
     // UnaryFunc will be called as
     //  void(std::shared_ptr<PeerImp>&&)
-    //
     template <class UnaryFunc>
     void
     forEach(UnaryFunc&& f) const

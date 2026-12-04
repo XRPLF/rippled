@@ -1033,7 +1033,7 @@ InboundLedger::takeAsRootNode(std::string_view data, SHAMapAddNode& san)
 }
 
 /**
- * Process AS root node received from a peer
+ * Process TX root node received from a peer
  * Call with a lock
  */
 bool
@@ -1131,7 +1131,6 @@ InboundLedger::gotData(
 //              we can get away with just a resource::Consumer endpoint.
 //
 //        TODO Change peer to Consumer
-//
 int
 InboundLedger::processData(std::shared_ptr<Peer> peer, protocol::TMLedgerData const& packet)
 {

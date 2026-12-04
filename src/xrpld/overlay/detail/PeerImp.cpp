@@ -3251,9 +3251,6 @@ PeerImp::checkValidation(
     }
 }
 
-// Returns the set of peers that can help us get
-// the TX tree with the specified root hash.
-//
 static std::shared_ptr<PeerImp>
 getPeerWithTree(OverlayImpl const& ov, UInt256 const& rootHash, PeerImp const* skip)
 {
@@ -3277,7 +3274,6 @@ getPeerWithTree(OverlayImpl const& ov, UInt256 const& rootHash, PeerImp const* s
 
 // Returns a random peer weighted by how likely to
 // have the ledger and how responsive it is.
-//
 static std::shared_ptr<PeerImp>
 getPeerWithLedger(
     OverlayImpl const& ov,

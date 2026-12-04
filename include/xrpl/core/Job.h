@@ -94,7 +94,6 @@ public:
     //             What is the semantic meaning of a Job with no associated
     //             function? Having the invariant "all Job objects refer to
     //             a job" would reduce the number of states.
-    //
     Job();
 
     Job(JobType type, std::uint64_t index);

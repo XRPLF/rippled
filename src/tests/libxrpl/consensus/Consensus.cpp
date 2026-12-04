@@ -112,7 +112,6 @@ isStalled(
     return dispute.stalled(parms, proposing, peersUnchanged, journal(), clog);
 }
 
-// Helper collector for testPreferredByBranch
 // Invasively disconnects network at bad times to cause splits
 struct Disruptor
 {
@@ -160,7 +159,6 @@ struct Disruptor
     }
 };
 
-// Helper collector for testPauseForLaggards
 // This will remove the ledgerAccept delay used to
 // initially create the slow vs. fast validator groups.
 struct UndoDelay

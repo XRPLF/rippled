@@ -84,7 +84,7 @@ public:
     useCount() const;
 
     /**
-     * Return true if there is a non-zero strong count.
+     * Return true if the strong count is zero.
      */
     [[nodiscard]] bool
     expired() const;

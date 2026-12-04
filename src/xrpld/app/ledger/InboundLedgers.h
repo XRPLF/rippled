@@ -47,7 +47,6 @@ public:
     find(LedgerHash const& hash) = 0;
 
     // VFALCO TODO Remove the dependency on the Peer object.
-    //
     virtual bool
     gotLedgerData(
         LedgerHash const& ledgerHash,

@@ -401,7 +401,6 @@ public:
 
         // VFALCO NOTE must come before NetworkOPs to prevent a crash due
         //             to dependencies in the destructor.
-        //
         , inboundLedgers_(makeInboundLedgers(*this, stopwatch(), collectorManager_->collector()))
         , inboundTransactions_(makeInboundTransactions(
               *this,
@@ -1430,7 +1429,6 @@ ApplicationImp::setup(boost::program_options::variables_map const& cmdline)
         }
 
         // VFALCO NOTE the state timer resets the deadlock detector.
-        //
         networkOPs_->setStateTimer();
     }
     else
@@ -1541,7 +1539,6 @@ ApplicationImp::run()
         // VFALCO NOTE This seems unnecessary. If we properly refactor the load
         //             manager then the stall detector can just always be
         //             "armed"
-        //
         getLoadManager().activateStallDetector();
     }
 

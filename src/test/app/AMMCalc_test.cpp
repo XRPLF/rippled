@@ -70,7 +70,6 @@ class AMMCalc_test : public beast::unit_test::Suite
             if (match[1] == "XRP")
             {
                 return XRP(std::stoll(match[2]));
-                // drops
             }
             if (match[1] == "XRPA")
             {

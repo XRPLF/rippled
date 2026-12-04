@@ -47,7 +47,7 @@ makeTestWalletDB(DatabaseCon::Setup const& setup, std::string const& dbname, bea
  * @param session Session with the database.
  * @param dbTable Name of the database table from which the manifest will be
  *        extracted.
- * @param cache_ Cache for storing the manifest.
+ * @param cache Cache for storing the manifest.
  * @param j Journal.
  */
 void
