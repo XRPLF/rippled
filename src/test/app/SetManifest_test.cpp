@@ -12,18 +12,28 @@
 
 #include <xrpld/app/ledger/OpenLedger.h>
 #include <xrpld/app/misc/OnChainManifests.h>
+#include <xrpld/app/misc/Transaction.h>
 #include <xrpld/core/Config.h>
 
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/strHex.h>
+#include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/HashRouter.h>
 #include <xrpl/core/NetworkIDService.h>
+#include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
+#include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
+#include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STLedgerEntry.h>
@@ -31,6 +41,9 @@
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/Sign.h>
+#include <xrpl/protocol/TER.h>
+#include <xrpl/protocol/TxFlags.h>
+#include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/server/Manifest.h>
@@ -39,9 +52,12 @@
 #include <xrpl/tx/applySteps.h>
 #include <xrpl/tx/transactors/system/SetManifest.h>
 
+#include <cstdint>
 #include <exception>
 #include <functional>
 #include <limits>
+#include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -221,7 +237,7 @@ struct SetManifest_test : public beast::unit_test::Suite
      * `prepare` runs against the same view first, so a test can corrupt state
      * that no ordinary transaction could produce. Nothing is retained.
      */
-    TER
+    static TER
     applyDirect(
         jtx::Env& env,
         std::shared_ptr<STTx const> const& tx,
@@ -496,13 +512,21 @@ struct SetManifest_test : public beast::unit_test::Suite
         env.close();
 
         // Not a manifest at all.
-        BEAST_EXPECT(submit(env, "not a manifest")[jss::error].asString() == "invalidManifest");
+        {
+            auto const result = submit(env, "not a manifest");
+            BEAST_EXPECT(result[jss::error].asString() == "invalidParams");
+            BEAST_EXPECT(
+                result[jss::error_message].asString().starts_with("The manifest does not"));
+        }
 
         // A manifest whose ephemeral signature does not check out.
         {
             auto blob = makeManifest(master, ephemeral, 1);
             blob[blob.size() - 1] ^= 0xFF;
-            BEAST_EXPECT(submit(env, blob)[jss::error].asString() == "invalidManifest");
+            auto const result = submit(env, blob);
+            BEAST_EXPECT(result[jss::error].asString() == "invalidParams");
+            BEAST_EXPECT(
+                result[jss::error_message].asString().starts_with("The manifest does not"));
         }
 
         // The master key's account must exist: it pays the fee and holds the
@@ -554,8 +578,10 @@ struct SetManifest_test : public beast::unit_test::Suite
         BEAST_EXPECT(env.balance(third) == thirdBalance);
         BEAST_EXPECT(env.balance(other) < otherBalance);
         if (auto const sle = env.le(keylet::manifest(master.pk())); BEAST_EXPECT(sle))
+        {
             BEAST_EXPECTS(
                 sle->getFieldU32(sfSequence) == 1, std::to_string(sle->getFieldU32(sfSequence)));
+        }
         if (auto const sle = env.le(keylet::manifest(third.pk())); BEAST_EXPECT(sle))
             BEAST_EXPECT(sle->getAccountID(sfAccount) == other.id());
         BEAST_EXPECT(!env.le(keylet::manifest(thirdEph.pk())));
@@ -782,7 +808,7 @@ struct SetManifest_test : public beast::unit_test::Suite
                 env.app().getNetworkIDService().getNetworkID());
             BEAST_EXPECTS(validity == Validity::SigBad, name);
             BEAST_EXPECTS(
-                checkManifestIngressFee(env.app(), *variant).first ==
+                checkManifestIngressFee(env.app(), *variant, env.current()->rules()).first ==
                     ManifestIngressFee::NotApplicable,
                 name);
         }
@@ -793,13 +819,15 @@ struct SetManifest_test : public beast::unit_test::Suite
         auto const priced = envelope(env, good, master.id());
         auto const canonicalFee = priced->getFieldAmount(sfFee).xrp();
         BEAST_EXPECT(
-            checkManifestIngressFee(env.app(), *priced).first == ManifestIngressFee::Canonical);
+            checkManifestIngressFee(env.app(), *priced, env.current()->rules()).first ==
+            ManifestIngressFee::Canonical);
         for (auto const fee : {canonicalFee + XRPAmount{1}, canonicalFee - XRPAmount{1}})
         {
             auto const variant = envelope(
                 env, good, master.id(), [&](STObject& obj) { obj.setFieldAmount(sfFee, fee); });
             BEAST_EXPECT(
-                checkManifestIngressFee(env.app(), *variant).first == ManifestIngressFee::Refused);
+                checkManifestIngressFee(env.app(), *variant, env.current()->rules()).first ==
+                ManifestIngressFee::Refused);
             BEAST_EXPECT(applyDirect(env, variant) == telMANIFEST_FEE_MISMATCH);
         }
 
@@ -817,7 +845,7 @@ struct SetManifest_test : public beast::unit_test::Suite
         auto const eph1 = Account("eph1", KeyType::Ed25519);
         auto const units = [](STObject const& manifestObject) {
             return 100 +
-                10 * static_cast<std::int64_t>(manifestObject.getSerializer().getDataLength());
+                (10 * static_cast<std::int64_t>(manifestObject.getSerializer().getDataLength()));
         };
         auto const manifest = makeManifest(master, eph1, 1);
 
@@ -837,7 +865,7 @@ struct SetManifest_test : public beast::unit_test::Suite
             return std::make_shared<STTx const>(std::ref(txIter));
         };
         auto const manifestOf = [](STTx const& tx) -> STObject const& {
-            return const_cast<STTx&>(tx).getField(sfManifest).downcast<STObject>();
+            return tx.peekAtField(sfManifest).downcast<STObject>();
         };
 
         std::shared_ptr<STTx const> ordinaryTx;
@@ -870,8 +898,8 @@ struct SetManifest_test : public beast::unit_test::Suite
         // signature: ingress drops it before manifest crypto without marking
         // it bad, and preclaim refuses it with a tel result.
         BEAST_EXPECT(
-            checkManifestIngressFee(expensive.app(), *ordinaryTx).first ==
-            ManifestIngressFee::Refused);
+            checkManifestIngressFee(expensive.app(), *ordinaryTx, expensive.current()->rules())
+                .first == ManifestIngressFee::Refused);
         BEAST_EXPECT(submit(expensive, ordinaryTx)[jss::error] == "invalidTransaction");
         BEAST_EXPECT(!any(
             expensive.app().getHashRouter().getFlags(ordinaryTx->getTransactionID()) &
@@ -879,8 +907,8 @@ struct SetManifest_test : public beast::unit_test::Suite
         BEAST_EXPECT(applyDirect(expensive, ordinaryTx) == telMANIFEST_FEE_MISMATCH);
 
         BEAST_EXPECT(
-            checkManifestIngressFee(expensive.app(), *expensiveTx).first ==
-            ManifestIngressFee::Canonical);
+            checkManifestIngressFee(expensive.app(), *expensiveTx, expensive.current()->rules())
+                .first == ManifestIngressFee::Canonical);
         BEAST_EXPECT(engineResult(submit(expensive, manifest)) == "tesSUCCESS");
         expensive.close();
         BEAST_EXPECT(expensive.le(keylet::manifest(master.pk())));
@@ -892,11 +920,11 @@ struct SetManifest_test : public beast::unit_test::Suite
         if (!blockedTx)
             return;
         BEAST_EXPECT(
-            checkManifestIngressFee(blocked.app(), *blockedTx).first ==
+            checkManifestIngressFee(blocked.app(), *blockedTx, blocked.current()->rules()).first ==
             ManifestIngressFee::Canonical);
         blocked.app().getOPs().setAmendmentBlocked();
         BEAST_EXPECT(
-            checkManifestIngressFee(blocked.app(), *blockedTx).first ==
+            checkManifestIngressFee(blocked.app(), *blockedTx, blocked.current()->rules()).first ==
             ManifestIngressFee::Refused);
     }
 
@@ -1022,6 +1050,49 @@ struct SetManifest_test : public beast::unit_test::Suite
         BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
     }
 
+    void
+    testVerdictAcrossActivation(FeatureBitset features)
+    {
+        testcase("verdict before activation is not cached");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features - featureOnChainManifests};
+
+        auto const master = Account("master", KeyType::Ed25519);
+        auto const ephemeral = Account("ephemeral", KeyType::Ed25519);
+        env.fund(XRP(1000), master);
+        env.close();
+
+        auto const tx = envelope(env, makeManifest(master, ephemeral, 1), master.id());
+        auto const id = tx->getTransactionID();
+        auto& router = env.app().getHashRouter();
+        auto const networkID = env.app().getNetworkIDService().getNetworkID();
+        auto const validity = [&] {
+            return checkValidity(router, *tx, env.current()->rules(), networkID).first;
+        };
+
+        // Before activation the envelope has no authority, so every check
+        // refuses it. None of them may leave a verdict against its ID.
+        BEAST_EXPECT(validity() == Validity::SigBad);
+        BEAST_EXPECT(submit(env, tx)[jss::error] == "invalidTransaction");
+
+        std::string reason;
+        auto transaction = std::make_shared<Transaction>(tx, reason, env.app());
+        env.app().getOPs().processTransaction(transaction, false, true, NetworkOPs::FailHard::No);
+        BEAST_EXPECT(transaction->getStatus() == TransStatus::INVALID);
+        BEAST_EXPECT(!any(router.getFlags(id) & HashRouterFlags::BAD));
+
+        env.enableFeature(featureOnChainManifests);
+        env.close();
+
+        // The same transaction ID verifies and applies once the amendment is
+        // enabled.
+        BEAST_EXPECT(validity() == Validity::Valid);
+        BEAST_EXPECT(engineResult(submit(env, tx)) == "tesSUCCESS");
+        env.close();
+        BEAST_EXPECT(env.le(keylet::manifest(master.pk())));
+    }
+
 public:
     void
     run() override
@@ -1041,6 +1112,7 @@ public:
         testCorruptLedger(sa);
         testRawRetrieval(sa);
         testDisabled(sa);
+        testVerdictAcrossActivation(sa);
     }
 };
 

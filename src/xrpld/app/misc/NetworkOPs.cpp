@@ -34,6 +34,7 @@
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Number.h>
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/ToString.h>
 #include <xrpl/basics/UnorderedContainers.h>
@@ -121,7 +122,7 @@
 #include <xrpl/server/Manifest.h>
 #include <xrpl/shamap/SHAMap.h>
 #include <xrpl/tx/apply.h>
-#include <xrpl/tx/transactors/system/SetManifest.h>  // makeSetManifestTx
+#include <xrpl/tx/transactors/system/SetManifest.h>
 
 #include <boost/asio/error.hpp>
 #include <boost/asio/io_context.hpp>
@@ -1429,7 +1430,9 @@ NetworkOPsImp::submitTransaction(std::shared_ptr<STTx const> const& iTrans)
     {
         // Not a bad signature: this server may not have reached the fee
         // setting the transaction was built for. Drop without marking it bad.
-        if (auto const [fee, feeReason] = checkManifestIngressFee(registry_.get(), *trans);
+        auto const& validatedRules = ledgerMaster_.getValidatedRules();
+        if (auto const [fee, feeReason] =
+                checkManifestIngressFee(registry_.get(), *trans, validatedRules);
             fee == ManifestIngressFee::Refused)
         {
             JLOG(journal_.debug()) << "Submitted manifest-authorized tx dropped: " << feeReason;
@@ -1439,7 +1442,7 @@ NetworkOPsImp::submitTransaction(std::shared_ptr<STTx const> const& iTrans)
         auto const [validity, reason] = checkValidity(
             registry_.get().getHashRouter(),
             *trans,
-            ledgerMaster_.getValidatedRules(),
+            validatedRules,
             registry_.get().getNetworkIDService().getNetworkID());
 
         if (validity != Validity::Valid)
@@ -1569,7 +1572,8 @@ NetworkOPsImp::preProcessTransaction(std::shared_ptr<Transaction>& transaction)
     // reachable, and the handler below is the correct response to it.
     // Before checkValidity(), which verifies the manifest: a fee miss is local
     // and must not mark the transaction bad.
-    if (auto const [fee, feeReason] = checkManifestIngressFee(registry_.get(), sttx);
+    auto const& viewRules = view->rules();
+    if (auto const [fee, feeReason] = checkManifestIngressFee(registry_.get(), sttx, viewRules);
         fee == ManifestIngressFee::Refused)
     {
         JLOG(journal_.debug()) << "Manifest-authorized tx dropped: " << feeReason;
@@ -1578,7 +1582,6 @@ NetworkOPsImp::preProcessTransaction(std::shared_ptr<Transaction>& transaction)
         return false;
     }
 
-    auto const& viewRules = view->rules();
     auto const [validity, reason] = checkValidity(
         registry_.get().getHashRouter(),
         sttx,
@@ -1591,12 +1594,15 @@ NetworkOPsImp::preProcessTransaction(std::shared_ptr<Transaction>& transaction)
         JLOG(journal_.info()) << "Transaction has bad signature: " << reason;
         transaction->setStatus(TransStatus::INVALID);
         transaction->setResult(temBAD_SIGNATURE);
-        // See the matching guard in PeerImp::checkTransaction: only cache
+        // See the matching guards in PeerImp::checkTransaction: only cache
         // BAD for a role-signature transaction once fixCleanup3_4_0 is
-        // enabled on this node. Remove together with the amendment.
-        if (viewRules.enabled(fixCleanup3_4_0) ||
-            (!sttx.isFieldPresent(sfSponsorSignature) &&
-             !sttx.isFieldPresent(sfCounterpartySignature)))
+        // enabled on this node, and never for a SetManifest before
+        // OnChainManifests is enabled. Remove the first together with the
+        // amendment.
+        if (!isSetManifestBeforeActivation(sttx, viewRules) &&
+            (viewRules.enabled(fixCleanup3_4_0) ||
+             (!sttx.isFieldPresent(sfSponsorSignature) &&
+              !sttx.isFieldPresent(sfCounterpartySignature))))
         {
             registry_.get().getHashRouter().setFlags(transaction->getID(), HashRouterFlags::BAD);
         }

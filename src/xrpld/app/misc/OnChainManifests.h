@@ -3,6 +3,7 @@
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/server/Manifest.h>
 
@@ -87,10 +88,12 @@ enum class ManifestIngressFee {
  *
  * @param registry The service registry of this server
  * @param tx The transaction received
+ * @param rules The rules the caller passes to checkValidity(); they decide
+ *     whether OnChainManifests is enabled, so both checks agree
  *
  * @return the outcome and, if Refused, a reason
  */
 [[nodiscard]] std::pair<ManifestIngressFee, std::string>
-checkManifestIngressFee(ServiceRegistry& registry, STTx const& tx);
+checkManifestIngressFee(ServiceRegistry& registry, STTx const& tx, Rules const& rules);
 
 }  // namespace xrpl

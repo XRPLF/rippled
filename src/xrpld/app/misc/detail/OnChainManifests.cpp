@@ -10,6 +10,7 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
@@ -44,10 +45,9 @@ applyLedgerSigningKey(ManifestCache& cache, ReadView const& view, PublicKey cons
 }
 
 std::pair<ManifestIngressFee, std::string>
-checkManifestIngressFee(ServiceRegistry& registry, STTx const& tx)
+checkManifestIngressFee(ServiceRegistry& registry, STTx const& tx, Rules const& rules)
 {
-    auto const open = registry.getOpenLedger().current();
-    if (!open->rules().enabled(featureOnChainManifests) || !hasManifestAuthorityMarkers(tx))
+    if (!rules.enabled(featureOnChainManifests) || !hasManifestAuthorityMarkers(tx))
         return {ManifestIngressFee::NotApplicable, {}};
 
     // A non-canonical shape can never become valid, so it is not a fee miss:
@@ -62,6 +62,8 @@ checkManifestIngressFee(ServiceRegistry& registry, STTx const& tx)
         return {ManifestIngressFee::Refused, "server is amendment blocked"};
     if (!registry.getLedgerMaster().getValidatedLedger())
         return {ManifestIngressFee::Refused, "no validated ledger"};
+
+    auto const open = registry.getOpenLedger().current();
 
     try
     {

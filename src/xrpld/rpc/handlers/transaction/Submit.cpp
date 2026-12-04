@@ -22,7 +22,7 @@
 #include <xrpl/protocol/jss.h>
 #include <xrpl/resource/Fees.h>
 #include <xrpl/tx/apply.h>
-#include <xrpl/tx/transactors/system/SetManifest.h>  // makeSetManifestTx
+#include <xrpl/tx/transactors/system/SetManifest.h>
 
 #include <exception>
 #include <expected>
@@ -61,7 +61,8 @@ doSubmit(rpc::JsonContext& context)
         return rpc::makeError(
             RpcInvalidParams, "Specify exactly one of either `tx_blob` or `manifest`");
     }
-    else if (!hasTxBlob && !hasManifest)
+
+    if (!hasTxBlob && !hasManifest)
     {
         auto const failType = getFailHard(context);
         if (!failType)
@@ -104,11 +105,13 @@ doSubmit(rpc::JsonContext& context)
         // which reads as their mistake. It isn't -- the feature is not live
         // yet -- so say so before touching the manifest at all.
         if (!view->rules().enabled(featureOnChainManifests))
+        {
             return rpc::makeError(
                 RpcNotEnabled,
                 "The OnChainManifests amendment is not enabled on this "
                 "network. Manifest submission will work once it activates; "
                 "nothing is wrong with this request.");
+        }
 
         auto const raw = strUnHex(context.params[jss::manifest].asString());
         if (!raw || raw->empty())
@@ -122,8 +125,9 @@ doSubmit(rpc::JsonContext& context)
 
         if (!hex)
         {
-            jvResult[jss::error] = "invalidManifest";
-            return jvResult;
+            return rpc::makeError(
+                RpcInvalidParams,
+                "The manifest does not parse or verify, or it has no canonical Fee.");
         }
 
         txBlob = *hex;
@@ -153,7 +157,8 @@ doSubmit(rpc::JsonContext& context)
     {
         // Before any manifest signature work. Not a bad signature, so the
         // transaction is not marked bad.
-        if (auto const [fee, feeReason] = checkManifestIngressFee(context.app, *stTx);
+        if (auto const [fee, feeReason] = checkManifestIngressFee(
+                context.app, *stTx, context.ledgerMaster.getCurrentLedger()->rules());
             fee == ManifestIngressFee::Refused)
         {
             jvResult[jss::error] = "invalidTransaction";

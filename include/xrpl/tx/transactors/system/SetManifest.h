@@ -2,7 +2,9 @@
 
 #include <xrpl/basics/Slice.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
@@ -26,6 +28,24 @@ namespace xrpl {
  */
 [[nodiscard]] bool
 hasManifestAuthorityMarkers(STTx const& tx) noexcept;
+
+/**
+ * Return whether `tx` is a SetManifest checked under rules without
+ * OnChainManifests.
+ *
+ * Such a SetManifest cannot verify, but the same transaction ID verifies once
+ * the amendment is enabled. A bad verdict for it must not be cached against its
+ * ID (checkValidity's signature flags, HashRouterFlags::BAD), and the peer that
+ * relayed it must not be charged for an invalid signature.
+ *
+ * @param tx The transaction to inspect.
+ * @param rules The rules the transaction is checked under.
+ *
+ * @return true if `tx` is a SetManifest and `rules` does not enable
+ *     OnChainManifests.
+ */
+[[nodiscard]] bool
+isSetManifestBeforeActivation(STTx const& tx, Rules const& rules) noexcept;
 
 /**
  * Return whether every outer byte has the canonical SetManifest shape.

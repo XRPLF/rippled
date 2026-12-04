@@ -69,6 +69,7 @@
 #include <xrpl/shamap/SHAMap.h>
 #include <xrpl/shamap/SHAMapNodeID.h>
 #include <xrpl/tx/apply.h>
+#include <xrpl/tx/transactors/system/SetManifest.h>
 
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/asio/bind_executor.hpp>
@@ -3103,11 +3104,15 @@ PeerImp::checkTransaction(
             }
         }
 
+        // The ingress fee check and checkValidity use the same rules, so they
+        // agree on whether OnChainManifests is enabled.
+        auto const& validatedRules = app_.getLedgerMaster().getValidatedRules();
+
         // A manifest-authorized SetManifest's Fee follows the voted base fee,
         // so a miss may be a fee setting this server has not reached yet.
         // Drop it before any manifest signature work, but do not mark it bad:
         // the same bytes can become canonical here.
-        if (auto const [fee, feeReason] = checkManifestIngressFee(app_, *stx);
+        if (auto const [fee, feeReason] = checkManifestIngressFee(app_, *stx, validatedRules);
             fee == ManifestIngressFee::Refused)
         {
             JLOG(pJournal_.trace()) << "Dropping manifest-authorized tx " << stx->getTransactionID()
@@ -3119,7 +3124,6 @@ PeerImp::checkTransaction(
         if (checkSignature)
         {
             // Check the signature before handing off to the job queue.
-            auto const& validatedRules = app_.getLedgerMaster().getValidatedRules();
             if (auto [valid, validReason] = checkValidity(
                     app_.getHashRouter(),
                     *stx,
@@ -3131,6 +3135,12 @@ PeerImp::checkTransaction(
                 {
                     JLOG(pJournal_.debug()) << "Exception checking transaction: " << validReason;
                 }
+
+                // A SetManifest relayed before OnChainManifests is enabled on
+                // this node verifies once it is. Do not mark it bad, and do not
+                // charge the peer, which may already run with the amendment.
+                if (isSetManifestBeforeActivation(*stx, validatedRules))
+                    return;
 
                 // For a role-signature transaction, only cache BAD once
                 // fixCleanup3_4_0 is enabled on this node: the SigBad verdict

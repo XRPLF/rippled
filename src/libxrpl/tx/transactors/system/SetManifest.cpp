@@ -3,6 +3,7 @@
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Slice.h>
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
@@ -10,10 +11,12 @@
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
@@ -25,6 +28,7 @@
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/serialize.h>
 #include <xrpl/server/Manifest.h>
+#include <xrpl/tx/Transactor.h>
 
 #include <cstdint>
 #include <exception>
@@ -48,6 +52,12 @@ hasManifestAuthorityMarkers(STTx const& tx) noexcept
     {
         return false;
     }
+}
+
+bool
+isSetManifestBeforeActivation(STTx const& tx, Rules const& rules) noexcept
+{
+    return tx.getTxnType() == ttMANIFEST_SET && !rules.enabled(featureOnChainManifests);
 }
 
 namespace {
@@ -170,7 +180,7 @@ SetManifest::preflight(PreflightContext const& ctx)
     // fresh txids that each cost manifest signature checks.
     if (!hasCanonicalSetManifestShape(tx, ctx.registry.get().getNetworkIDService().getNetworkID()))
     {
-        JLOG(j.warn()) << "SetManifest: non-canonical envelope.";
+        JLOG(j.debug()) << "SetManifest: non-canonical envelope.";
         return temMALFORMED;
     }
 
@@ -179,13 +189,13 @@ SetManifest::preflight(PreflightContext const& ctx)
 
     if (!manifest.has_value())
     {
-        JLOG(j.warn()) << "SetManifest: invalid manifest passed (parseManifest failed).";
+        JLOG(j.debug()) << "SetManifest: invalid manifest passed (parseManifest failed).";
         return temMALFORMED;
     }
 
     if (!manifest->verify())
     {
-        JLOG(j.warn()) << "SetManifest: invalid manifest passed (manifest.verify failed).";
+        JLOG(j.debug()) << "SetManifest: invalid manifest passed (manifest.verify failed).";
         return temMALFORMED;
     }
 
@@ -193,7 +203,7 @@ SetManifest::preflight(PreflightContext const& ctx)
     // revoked depends on ledger state, so preclaim checks it.
     if (tx.getAccountID(sfAccount) != calcAccountID(manifest->masterKey))
     {
-        JLOG(j.warn()) << "SetManifest: master key must match sfAccount (r-address).";
+        JLOG(j.debug()) << "SetManifest: master key must match sfAccount (r-address).";
         return temMALFORMED;
     }
 
