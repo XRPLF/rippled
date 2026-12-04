@@ -167,6 +167,27 @@ makeRequest(std::string_view method, json::Value params = json::ValueType::Objec
 }
 
 /**
+ * Posts a request that names a `ripplerpc` version, which selects the reply
+ * envelope.
+ *
+ * @param env The environment that names the port.
+ * @param method The method that the request names.
+ * @param ripplerpc The value of `ripplerpc`.
+ * @param params The parameter object.
+ * @return The reply. `json` is null when the body is not JSON.
+ */
+[[nodiscard]] inline HttpReply
+postAtRippleRpc(
+    jtx::Env& env,
+    std::string_view method,
+    json::Value const& ripplerpc,
+    json::Value params = json::ValueType::Object)
+{
+    params[jss::ripplerpc] = ripplerpc;
+    return post(env, makeRequest(method, std::move(params)));
+}
+
+/**
  * Builds a `method: "batch"` body.
  *
  * @param entries The entries, in order.
