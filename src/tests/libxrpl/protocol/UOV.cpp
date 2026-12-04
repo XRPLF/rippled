@@ -36,9 +36,8 @@ using namespace xrpl;
 
 namespace {
 
-// Written by sandbox-dangell7 quantum-signatures/harness/gen_uov_vectors from
-// pqov fac2ec1's own portable build (data/uov-vectors.json). Each signature
-// was made with the salt that ends it.
+// Written from pqov fac2ec1's own portable build. Each signature was made with
+// the salt that ends it.
 struct UOVVector
 {
     std::string_view seed;
