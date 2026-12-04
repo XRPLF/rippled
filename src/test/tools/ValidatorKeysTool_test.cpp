@@ -15,6 +15,7 @@
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/jss.h>
@@ -174,9 +175,9 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
         return doc;
     }
 
-    // Applies a published document as ValidatorSite applies a fetched one.
+    // Applies a published document as ValidatorSite applies a fetched one, under @p rules.
     static ValidatorList::PublisherListStats
-    apply(ValidatorList& trusted, json::Value const& doc)
+    apply(ValidatorList& trusted, json::Value const& doc, Rules const& rules)
     {
         json::Reader reader;
         json::Value body;
@@ -188,7 +189,7 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
         auto const blobs = ValidatorList::parseBlobs(version, body);
         if (blobs.empty())
             return ValidatorList::PublisherListStats{ListDisposition::Invalid};
-        return trusted.applyLists(body[jss::manifest].asString(), version, blobs, "tool");
+        return trusted.applyLists(rules, body[jss::manifest].asString(), version, blobs, "tool");
     }
 
     // The best disposition of a fresh server trusting @p publisher.
@@ -197,7 +198,7 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
     {
         Server server(env, publisher);
         BEAST_EXPECT(server.loaded);
-        return apply(server.trusted, doc).bestDisposition();
+        return apply(server.trusted, doc, env.current()->rules()).bestDisposition();
     }
 
     static std::uint32_t
@@ -322,8 +323,10 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
         {
             Server server(env, master);
             BEAST_EXPECT(server.loaded);
-            auto const stats =
-                apply(server.trusted, signedList(signer, master, list1, 1, std::nullopt, now));
+            auto const stats = apply(
+                server.trusted,
+                signedList(signer, master, list1, 1, std::nullopt, now),
+                env.current()->rules());
             BEAST_EXPECT(stats.bestDisposition() == ListDisposition::Accepted);
             for (auto const& v : validators)
                 BEAST_EXPECT(server.trusted.listed(masterOf(v)));
@@ -343,7 +346,7 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
                 signedList(signer, master, list1, 2, std::nullopt, now),
                 now);
             BEAST_EXPECT(doc[jss::blobs_v2].size() == 2);
-            auto const stats = apply(server.trusted, doc);
+            auto const stats = apply(server.trusted, doc, env.current()->rules());
             BEAST_EXPECT(stats.bestDisposition() == ListDisposition::Accepted);
             BEAST_EXPECT(stats.dispositions.contains(ListDisposition::Accepted));
             BEAST_EXPECT(stats.dispositions.contains(ListDisposition::Pending));
