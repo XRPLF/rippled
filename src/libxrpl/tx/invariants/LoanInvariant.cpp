@@ -66,7 +66,7 @@ ValidLoan::finalize(
         // A closed-ended vault must not accept a loan whose schedule ends too close to the
         // vault's RedemptionDate. This mirrors the LoanSet::preclaim gate and only fires on loan
         // creation. The schedule fields are immutable and PaymentRemaining only decreases, so
-        // the bound is preserved. A loan created before fixCleanup3_5_0 keeps the legacy bound.
+        // the bound is preserved. A loan created before fixLendingV1_2 keeps the legacy bound.
         if (!before && isTesSuccess(result))
         {
             auto const broker = view.read(keylet::loanBroker(after->at(sfLoanBrokerID)));
@@ -169,6 +169,22 @@ ValidLoan::finalize(
                 return false;
             }
 
+            // A loan must reference a live loan broker, and that broker must
+            // reference a live vault; otherwise the loan is orphaned and its
+            // balances have no counterparty on the ledger.
+            auto const brokerSle = view.read(keylet::loanBroker(after->at(sfLoanBrokerID)));
+            if (!brokerSle)
+            {
+                JLOG(j.fatal()) << "Invariant failed: Loan broker does not exist";
+                return false;
+            }
+            auto const vaultSle = view.read(keylet::vault(brokerSle->at(sfVaultID)));
+            if (!vaultSle)
+            {
+                JLOG(j.fatal()) << "Invariant failed: Loan broker vault does not exist";
+                return false;
+            }
+
             if (before)
             {
                 bool const wasImpaired = before->isFlag(lsfLoanImpaired);
@@ -188,31 +204,15 @@ ValidLoan::finalize(
                                        "outside LoanManage";
                     return false;
                 }
-                // The impairment of a late loan must not be cleared, neither by the broker nor
-                // by a payment.
-                if (wasImpaired && !isImpaired && view.rules().enabled(fixCleanup3_5_0) &&
+                // On a FixedPrecision Vault the impairment of a late loan must not be cleared,
+                // neither by the broker nor by a payment. This matches LoanPay.
+                if (wasImpaired && !isImpaired && keepsLateLoanImpaired(view.rules(), vaultSle) &&
                     isPaymentLate(view, after))
                 {
                     JLOG(j.fatal()) << "Invariant failed: lsfLoanImpaired cleared "
                                        "while the loan is late";
                     return false;
                 }
-            }
-
-            // A loan must reference a live loan broker, and that broker must
-            // reference a live vault; otherwise the loan is orphaned and its
-            // balances have no counterparty on the ledger.
-            auto const brokerSle = view.read(keylet::loanBroker(after->at(sfLoanBrokerID)));
-            if (!brokerSle)
-            {
-                JLOG(j.fatal()) << "Invariant failed: Loan broker does not exist";
-                return false;
-            }
-            auto const vaultSle = view.read(keylet::vault(brokerSle->at(sfVaultID)));
-            if (!vaultSle)
-            {
-                JLOG(j.fatal()) << "Invariant failed: Loan broker vault does not exist";
-                return false;
             }
 
             // Interest due (the total value owed less principal and management fee)

@@ -36,7 +36,7 @@ namespace {
 Rules const&
 rulesWithFix()
 {
-    static std::unordered_set<uint256, beast::Uhash<>> const kPresets{fixCleanup3_5_0};
+    static std::unordered_set<uint256, beast::Uhash<>> const kPresets{fixLendingV1_2};
     static Rules const kRules{kPresets};
     return kRules;
 }
@@ -645,7 +645,7 @@ TEST(LoanDefaultCover, integral_asset_cases)
     }
 }
 
-// Without fixCleanup3_5_0 the cover is never rounded up: an IOU cover is floored on
+// Without fixLendingV1_2 the cover is never rounded up: an IOU cover is floored on
 // AssetsAvailable's grid even when CoverAvailable could pay the round-up, and an integral cover is
 // truncated to whole units.
 TEST(LoanDefaultCover, not_rounded_up_without_fix)

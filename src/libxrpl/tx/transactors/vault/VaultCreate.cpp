@@ -238,7 +238,7 @@ VaultCreate::doApply()
     {
         mptFlags |= (lsfMPTCanTrade | lsfMPTCanTransfer);
         // Escrowed shares are out of VaultClawback's reach.
-        if (!view().rules().enabled(fixCleanup3_5_0))
+        if (!view().rules().enabled(fixLendingV1_2))
             mptFlags |= lsfMPTCanEscrow;
     }
     if (tx.isFlag(tfVaultPrivate))

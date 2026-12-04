@@ -317,6 +317,10 @@ bool
 ValidVault::isDustExit(ReadView const& view, AccountID const& holder, Shares const& beforeShares)
     const
 {
+    // A dust exit exists only under fixLendingV1_2.
+    if (!view.rules().enabled(fixLendingV1_2))
+        return false;
+
     auto const& beforeVault = beforeVault_[0];
 
     auto const holderDelta = deltaShares(holder);
@@ -539,6 +543,7 @@ ValidVault::finalize(
     bool const enforce = view.rules().enabled(featureSingleAssetVault);
     bool const fix340Enabled = view.rules().enabled(fixCleanup3_4_0);
     bool const fix350Enabled = view.rules().enabled(fixCleanup3_5_0);
+    bool const lendingFixEnabled = view.rules().enabled(fixLendingV1_2);
 
     if (!isTesSuccess(ret))
         return true;  // Do not perform checks
@@ -1115,7 +1120,7 @@ ValidVault::finalize(
                         return false;
                     }
                     // Same rounding rule as VaultDeposit's roundsToZeroForDepositor under
-                    // fixCleanup3_5_0; change both together.
+                    // fixLendingV1_2; change both together.
                     auto const localMinScale =
                         std::max(minScale, computeCoarsestScale({*maybeAccDeltaAssets}));
 
@@ -1236,16 +1241,15 @@ ValidVault::finalize(
                 // the pool still held positive effective value indicates a
                 // real accounting bug, not this exception.
                 //
-                // Post-fixCleanup3_5_0: only a vault that holds nothing qualifies. A fully
+                // Post-fixLendingV1_2: only a vault that holds nothing qualifies. A fully
                 // impaired vault still holds its loans, which back the shares if they recover.
                 // The stored AssetsTotal is zero exactly when AssetsAvailable + AssetsDeployed is.
-                bool const nothingBacksShares = fix350Enabled
+                bool const nothingBacksShares = lendingFixEnabled
                     ? beforeVault.assetsTotal == kZero
                     : beforeVault.assetsTotal == beforeVault.lossUnrealized;
                 bool const zeroDeltaIsLegitimate = !maybeVaultDeltaAssets &&
                     ((fix340Enabled && nothingBacksShares) ||
-                     (fix350Enabled && beforeShares &&
-                      isDustExit(view, tx[sfAccount], *beforeShares)));
+                     (beforeShares && isDustExit(view, tx[sfAccount], *beforeShares)));
 
                 if (!maybeVaultDeltaAssets && !zeroDeltaIsLegitimate)
                 {
@@ -1366,20 +1370,28 @@ ValidVault::finalize(
                         bool const feeAdjustedWithdrawal = fix350Enabled && distinctDestination &&
                             !vaultAsset.native() && tx[sfAccount] != vaultAsset.getIssuer() &&
                             rate != kParityRate;
-
-                        // Subtract the fee from the exact vault outflow, as VaultWithdraw does,
-                        // and only then round to the destination grid. The expected value must
-                        // sit on the same grid as the rounded destination delta; rounding before
-                        // taking off the fee leaves it off the grid, so the two can differ by
-                        // more than one unit.
-                        auto const expectedDestinationDelta = feeAdjustedWithdrawal
-                            ? roundToAsset(
-                                  vaultAsset,
-                                  subtractTransferFee(
-                                      STAmount{vaultAsset, -vaultDeltaAssets.delta}, rate)
-                                      .value(),
-                                  localMinScale)
-                            : -localPseudoDeltaAssets;
+                        auto expectedDestinationDelta = localPseudoDeltaAssets * -1;
+                        // Without fixCleanup3_5_0 the transfer fee stays waived, whatever
+                        // fixLendingV1_2 says.
+                        if (feeAdjustedWithdrawal)
+                        {
+                            // fixLendingV1_2: subtract the fee from the exact vault outflow, as
+                            // VaultWithdraw does, and only then round to the destination grid. The
+                            // expected value must sit on the same grid as the rounded destination
+                            // delta; rounding before taking off the fee leaves it off the grid, so
+                            // the two can differ by more than one unit.
+                            expectedDestinationDelta = lendingFixEnabled
+                                ? roundToAsset(
+                                      vaultAsset,
+                                      subtractTransferFee(
+                                          STAmount{vaultAsset, -vaultDeltaAssets.delta}, rate)
+                                          .value(),
+                                      localMinScale)
+                                // 3.5.0: fee taken off the rounded outflow.
+                                : subtractTransferFee(
+                                      STAmount{vaultAsset, expectedDestinationDelta}, rate)
+                                      .value();
+                        }
                         // For IOU assets near a precision boundary the destination's STAmount
                         // exponent can shift, making part of the sent value unrepresentable at
                         // the receiver's new scale — that portion is irreversibly absorbed by the
@@ -1514,8 +1526,7 @@ ValidVault::finalize(
                 }
                 else if (
                     !isVaultEmpty(beforeVault) &&
-                    !(fix350Enabled && beforeShares &&
-                      isDustExit(view, tx[sfHolder], *beforeShares)))
+                    !(beforeShares && isDustExit(view, tx[sfHolder], *beforeShares)))
                 {
                     JLOG(j.fatal()) <<  //
                         "Invariant failed: clawback must change vault balance";

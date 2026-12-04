@@ -1,3 +1,4 @@
+#include <test/app/vault/VaultFixAfterCreate.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
@@ -41,19 +42,20 @@ class LoanPayRounding_test : public beast::unit_test::Suite
     jtx::Account const depositor_{"depositor"};
     jtx::Account const borrower_{"borrower"};
 
-    // LoanSet refuses fees this large under fixCleanup3_5_0 and in a FixedPrecision vault, so
-    // these loans are created on a CashBasis vault before the fix, as on the network.
+    // LoanSet refuses fees this large under fixLendingV1_2, so these loans are created on a
+    // CashBasis vault before the fix, as on the network. (A FixedPrecision vault created under
+    // LendingProtocolV1_2 without the fix would also take them; that case is not run here.)
     static FeatureBitset
     preFix()
     {
-        return jtx::testableAmendments() - featureLendingProtocolV1_2 - fixCleanup3_5_0;
+        return withoutFixedPrecision(jtx::testableAmendments());
     }
 
-    // Enables fixCleanup3_5_0 on a loan created without it.
+    // Enables fixLendingV1_2 on a loan created without it.
     static void
     enableFix(jtx::Env& env)
     {
-        env.enableFeature(fixCleanup3_5_0);
+        env.enableFeature(fixLendingV1_2);
         env.close();
     }
 
@@ -403,10 +405,11 @@ class LoanPayRounding_test : public beast::unit_test::Suite
         std::vector<Case> const cases{
             {
                 .name = "CashBasis",
-                .features = testableAmendments() - featureLendingProtocolV1_2 - fixCleanup3_5_0,
+                .features = withoutFixedPrecision(testableAmendments()),
                 .version = VaultVersion::CashBasis,
             },
-            // No FixedPrecision case: LoanSet refuses this close fee in a FixedPrecision vault.
+            // No FixedPrecision case: LoanSet refuses this close fee under fixLendingV1_2, and a
+            // FixedPrecision vault without the fix (created under LendingProtocolV1_2) is not run.
         };
         for (auto const& c : cases)
         {

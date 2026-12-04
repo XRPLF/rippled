@@ -401,7 +401,7 @@ computeManagementFee(
     TenthBips32 managementFeeRate,
     std::int32_t scale);
 
-// With fixCleanup3_5_0 enabled in rules, the interest is evaluated rounding
+// With fixLendingV1_2 enabled in rules, the interest is evaluated rounding
 // down, so the result is never above the exact value.
 Number
 computeFullPaymentInterest(
@@ -419,6 +419,12 @@ computeFullPaymentInterest(
 // exact due-date instant counts as late.
 [[nodiscard]] bool
 isPaymentLate(ReadView const& view, SLE::ConstRef loanSle);
+
+// Returns true if LoanPay keeps an impaired loan impaired through the payment while the
+// loan is late: only on a FixedPrecision Vault under fixLendingV1_2. Otherwise LoanPay
+// unimpairs the loan before the payment.
+[[nodiscard]] bool
+keepsLateLoanImpaired(Rules const& rules, SLE::ConstRef vaultSle);
 
 // Deltas applied to Vault.AssetsTotal and LoanBroker.DebtTotal at a single
 // accounting touch point (origination, payment, impair/unimpair/default).
@@ -648,8 +654,8 @@ tryOverpayment(
 computePowerMinusOne(Number const& periodicRate, std::uint32_t paymentsRemaining);
 
 /**
- * (1 + r)^n - 1 with the pre-fixCleanup3_5_0 evaluator.
- * @deprecated Replays pre-amendment state; remove once fixCleanup3_5_0 is canonical.
+ * (1 + r)^n - 1 with the pre-fixLendingV1_2 evaluator.
+ * @deprecated Replays pre-amendment state; remove once fixLendingV1_2 is canonical.
  */
 [[nodiscard]] Number
 computePowerMinusOneHybrid(Number const& periodicRate, std::uint32_t paymentsRemaining);
@@ -790,20 +796,6 @@ isRounded(Asset const& asset, Number const& value, std::int32_t scale);
 [[nodiscard]] bool
 fitsAtLoanScale(Asset const& asset, Number const& total, std::int32_t loanScale);
 
-/**
- * @brief Checks whether loans in a vault are held to the payment size limit.
- *
- * Every loan is held to it under fixCleanup3_5_0. A FixedPrecision vault exists only under
- * LendingProtocolV1_2, and its loans are held to it whether or not fixCleanup3_5_0 is enabled, so
- * none of them was created without the limit.
- *
- * @param rules The rules of the ledger.
- * @param vault The vault the loans draw from.
- * @return true if LoanSet and LoanPay apply fitsAtLoanScale.
- */
-[[nodiscard]] bool
-isPaymentSizeBounded(Rules const& rules, SLE::ConstRef vault);
-
 // Indicates what type of payment is being made.
 // regular, late, and full are mutually exclusive.
 // overpayment is an "add on" to a regular payment, and follows that path with
@@ -818,7 +810,6 @@ loanMakePayment(
     SLE::ConstRef brokerSle,
     STAmount const& amount,
     LoanPaymentType const paymentType,
-    bool paymentSizeBounded,
     beast::Journal j);
 
 }  // namespace xrpl

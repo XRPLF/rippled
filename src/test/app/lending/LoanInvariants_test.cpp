@@ -1,4 +1,5 @@
 #include <test/app/lending/LoanTestBase.h>
+#include <test/app/vault/VaultFixAfterCreate.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
@@ -111,17 +112,15 @@ private:
             env.close();
         }
 
-        // From FIND-010. The fees are small enough for the size bound of fixCleanup3_5_0. The
+        // From FIND-010. The fees are small enough for the size bound of fixLendingV1_2. The
         // original fees are far past it, so they run without the amendment, and without
         // LendingProtocolV1_2 so no FixedPrecision vault is built.
         for (bool const largeFees : {false, true})
         {
             testcase << "xrpl::loanComputePaymentParts : valid total interest"
-                     << (largeFees ? ", large fees without fixCleanup3_5_0" : "");
+                     << (largeFees ? ", large fees without fixLendingV1_2" : "");
 
-            Env env(
-                *this,
-                largeFees ? features - featureLendingProtocolV1_2 - fixCleanup3_5_0 : features);
+            Env env(*this, largeFees ? withoutFixedPrecision(features) : features);
 
             Account const issuer{"issuer"};
             Account const lender{"lender"};
@@ -695,12 +694,12 @@ private:
                 Number const clawbackAmount =
                     Number{c.brokerParams.coverDeposit} - expectedCoverAfter;
                 // Before fixCleanup3_2_0 the requested amount is just above the
-                // allowed maximum and is clipped to it. With fixCleanup3_5_0 the
+                // allowed maximum and is clipped to it. With fixLendingV1_2 the
                 // clipped amount rounds down, so the cover lands one unit
                 // higher, still below the rounded minimum.
-                Number const expectedCoverAfterClawback =
-                    !withAmendment && features[fixCleanup3_5_0] ? Number{1330651855688459000, -15}
-                                                                : expectedCoverAfter;
+                Number const expectedCoverAfterClawback = !withAmendment && features[fixLendingV1_2]
+                    ? Number{1330651855688459000, -15}
+                    : expectedCoverAfter;
 
                 env(coverClawback(c.issuer),
                     kLoanBrokerId(c.broker.brokerID),

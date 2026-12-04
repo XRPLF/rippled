@@ -246,7 +246,7 @@ private:
             }
         });
 
-        // fixCleanup3_5_0 raises the lower bound of the gap from kLegacyMinInvestmentPeriod to
+        // fixLendingV1_2 raises the lower bound of the gap from kLegacyMinInvestmentPeriod to
         // kMinInvestmentPeriod.
         {
             // Submits a closed-ended VaultCreate with the given gap and returns its result.
@@ -267,7 +267,7 @@ private:
                 env(tx, Ter(std::ignore));
                 return env.ter();
             };
-            FeatureBitset const preFix{testableAmendments() - fixCleanup3_5_0};
+            FeatureBitset const preFix{testableAmendments() - fixLendingV1_2};
             FeatureBitset const postFix{testableAmendments()};
 
             auto const preFixAtLegacyMin = createWithGap(preFix, kLegacyMinInvestmentPeriod);
@@ -891,7 +891,7 @@ private:
         env.close();
     }
 
-    // Before fixCleanup3_5_0 a loan's final payment may be due only 60s before RedemptionDate.
+    // Before fixLendingV1_2 a loan's final payment may be due only 60s before RedemptionDate.
     // The ledger clock can then step from the due date straight into Redemption, so a borrower
     // who holds shares can withdraw in the first ledger in which the loan can be impaired.
     //
@@ -925,7 +925,7 @@ private:
                                      std::uint32_t manageFlag,
                                      std::uint32_t jump) -> std::optional<Outcome> {
             // Seconds LoanSet requires between the loan's due date and RedemptionDate.
-            std::uint32_t const requiredGap = features[fixCleanup3_5_0]
+            std::uint32_t const requiredGap = features[fixLendingV1_2]
                 ? kGrace + kLoanRedemptionBuffer
                 : kLegacyLoanRedemptionBuffer;
 
@@ -990,7 +990,7 @@ private:
         };
 
         FeatureBitset const postFix{testableAmendments()};
-        FeatureBitset const preFix{postFix - fixCleanup3_5_0};
+        FeatureBitset const preFix{postFix - fixLendingV1_2};
 
         // Before the fix a 60s step from the due date lands in Redemption: the withdrawal
         // succeeds in the first ledger in which the loan can be impaired.

@@ -57,23 +57,23 @@ class VaultBugs_test : public VaultTestBase
     // 16-digit mantissa cliff (~1e16). FixedPrecision's Open-zone cap
     // (9e(15-Scale)) makes that value unreachable at any Scale, so these
     // scenarios cannot be reproduced on a FixedPrecision Vault by construction.
-    // The Vaults are created before fixCleanup3_5_0 (withoutFixedPrecision) and
+    // The Vaults are created before fixLendingV1_2 (withoutFixedPrecision) and
     // the fix is enabled afterwards, so they stay CashBasis.
     FeatureBitset const cashBasisAll_{all_ - featureLendingProtocolV1_2};
-    // cashBasisAll_ without fixCleanup3_4_0 and fixCleanup3_5_0.
-    FeatureBitset const pre340_{cashBasisAll_ - fixCleanup3_4_0 - fixCleanup3_5_0};
-    // cashBasisAll_ without fixCleanup3_5_0: the old share conversions with fixCleanup3_4_0's
-    // guards, as on a network that has enabled fixCleanup3_4_0 but not fixCleanup3_5_0.
-    FeatureBitset const post340Pre350_{cashBasisAll_ - fixCleanup3_5_0};
+    // cashBasisAll_ without fixCleanup3_4_0 and fixLendingV1_2.
+    FeatureBitset const pre340_{cashBasisAll_ - fixCleanup3_4_0 - fixLendingV1_2};
+    // cashBasisAll_ without fixLendingV1_2: the old share conversions with fixCleanup3_4_0's
+    // guards, as on a network that has enabled fixCleanup3_4_0 but not fixLendingV1_2.
+    FeatureBitset const post340PreLendingFix_{cashBasisAll_ - fixLendingV1_2};
 
-    // The fixCleanup3_4_0 and fixCleanup3_5_0 leg a test runs on, for its testcase name.
+    // The fixCleanup3_4_0 and fixLendingV1_2 leg a test runs on, for its testcase name.
     static std::string
     amendmentSuffix(FeatureBitset const& features)
     {
         if (!features[fixCleanup3_4_0])
             return " (pre-fixCleanup3_4_0)";
-        return features[fixCleanup3_5_0] ? " (post-fixCleanup3_4_0)"
-                                         : " (post-fixCleanup3_4_0, pre-fixCleanup3_5_0)";
+        return features[fixLendingV1_2] ? " (post-fixCleanup3_4_0)"
+                                        : " (post-fixCleanup3_4_0, pre-fixLendingV1_2)";
     }
 
 private:
@@ -483,8 +483,8 @@ private:
         {
             testcase(
                 "bug: VaultDeposit below Vault precision canonicalized to zero "
-                "(post-fixCleanup3_2_0, pre-fixCleanup3_5_0)");
-            runScenario(post340Pre350_, tecPRECISION_LOSS);
+                "(post-fixCleanup3_2_0, pre-fixLendingV1_2)");
+            runScenario(post340PreLendingFix_, tecPRECISION_LOSS);
         }
     }
 
@@ -626,7 +626,7 @@ private:
         // here.
         auto const legacy = cashBasisAll_ - featureLendingProtocolV1_1;
         auto const legacyPre340 = pre340_ - featureLendingProtocolV1_1;
-        auto const legacyPre350 = post340Pre350_ - featureLendingProtocolV1_1;
+        auto const legacyPreLendingFix = post340PreLendingFix_ - featureLendingProtocolV1_1;
         {
             testcase(
                 "bug: VaultDeposit share truncation lets depositor debit "
@@ -651,8 +651,8 @@ private:
             testcase(
                 "bug: VaultDeposit share truncation rejected with "
                 "tecPRECISION_LOSS" +
-                amendmentSuffix(legacyPre350));
-            runScenario(legacyPre350, Line::Holding, tecPRECISION_LOSS);
+                amendmentSuffix(legacyPreLendingFix));
+            runScenario(legacyPreLendingFix, Line::Holding, tecPRECISION_LOSS);
         }
         {
             testcase(
@@ -678,8 +678,8 @@ private:
             testcase(
                 "bug: VaultDeposit share truncation against a debt balance rejected with "
                 "tecPRECISION_LOSS" +
-                amendmentSuffix(legacyPre350));
-            runScenario(legacyPre350, Line::InDebt, tecPRECISION_LOSS);
+                amendmentSuffix(legacyPreLendingFix));
+            runScenario(legacyPreLendingFix, Line::InDebt, tecPRECISION_LOSS);
         }
     }
 
@@ -853,7 +853,7 @@ private:
 
             testcase("bug: VaultClawback dust debit fires invariant" + amendmentSuffix(pre340_));
             runScenario(pre340_, tecINVARIANT_FAILED);
-            for (auto const& features : {cashBasisAll_, post340Pre350_})
+            for (auto const& features : {cashBasisAll_, post340PreLendingFix_})
             {
                 testcase(
                     "bug: VaultClawback dust debit rejected cleanly" + amendmentSuffix(features));
@@ -882,7 +882,7 @@ private:
 
             testcase("bug: VaultWithdraw dust debit fires invariant" + amendmentSuffix(pre340_));
             runScenario(pre340_, tecINVARIANT_FAILED);
-            for (auto const& features : {cashBasisAll_, post340Pre350_})
+            for (auto const& features : {cashBasisAll_, post340PreLendingFix_})
             {
                 testcase(
                     "bug: VaultWithdraw dust debit rejected cleanly" + amendmentSuffix(features));
@@ -956,7 +956,7 @@ private:
             "(pre-fixCleanup3_4_0)");
         runScenario(pre340_ - fixCleanup3_2_0, true);
 
-        for (auto const& features : {cashBasisAll_, post340Pre350_})
+        for (auto const& features : {cashBasisAll_, post340PreLendingFix_})
         {
             testcase(
                 "bug: VaultDeposit no longer overcredits across an IOU scale boundary" +
@@ -1011,7 +1011,7 @@ private:
         testcase(
             "bug: VaultWithdraw permanently locks a large IOU vault" + amendmentSuffix(pre340_));
         runScenario(pre340_, tecINVARIANT_FAILED);
-        for (auto const& features : {cashBasisAll_, post340Pre350_})
+        for (auto const& features : {cashBasisAll_, post340PreLendingFix_})
         {
             testcase(
                 "bug: VaultWithdraw no longer locks a large IOU vault" + amendmentSuffix(features));
@@ -1368,7 +1368,7 @@ private:
             "bug: VaultClawback round-trip overshoot lets issuer recover more than requested" +
             amendmentSuffix(pre340_));
         runScenario(pre340_, false);
-        for (auto const& features : {cashBasisAll_, post340Pre350_})
+        for (auto const& features : {cashBasisAll_, post340PreLendingFix_})
         {
             testcase(
                 "bug: VaultClawback round-trip overshoot is clamped so "
@@ -1432,7 +1432,7 @@ private:
             "bug: VaultWithdraw round-trip overshoot delivers more than requested" +
             amendmentSuffix(pre340_));
         runScenario(pre340_, false);
-        for (auto const& features : {cashBasisAll_, post340Pre350_})
+        for (auto const& features : {cashBasisAll_, post340PreLendingFix_})
         {
             testcase(
                 "bug: VaultWithdraw round-trip overshoot is clamped so "
@@ -1637,7 +1637,7 @@ private:
 
         runSole(pre340_, tecINVARIANT_FAILED);
         runSole(cashBasisAll_, tesSUCCESS);
-        runSole(post340Pre350_, tesSUCCESS);
+        runSole(post340PreLendingFix_, tesSUCCESS);
 
         testcase("VaultClawback after impaired loan, non-sole holder");
         {
@@ -1854,7 +1854,7 @@ private:
                 outstandingBefore - sharesToRedeem);
         };
 
-        // fixCleanup3_5_0 refuses the zero payout: the vault still holds the impaired loan.
+        // fixLendingV1_2 refuses the zero payout: the vault still holds the impaired loan.
         for (bool const removeAssetToken : {false, true})
         {
             for (bool const withdrawAllAliceShares : {false, true})
@@ -1866,7 +1866,10 @@ private:
         for (bool const removeAssetToken : {false, true})
         {
             for (bool const withdrawAllAliceShares : {false, true})
-                runScenario(post340Pre350_, removeAssetToken, withdrawAllAliceShares, tesSUCCESS);
+            {
+                runScenario(
+                    post340PreLendingFix_, removeAssetToken, withdrawAllAliceShares, tesSUCCESS);
+            }
         }
         runScenario(
             pre340_,
@@ -1895,7 +1898,7 @@ private:
     // scaled share balance after the vault is fully impaired. Bob's share
     // balance keeps this out of the sole-shareholder loss-waiver and
     // final-outstanding-share paths. A zero payout must not recreate Alice's
-    // unsolicited trust line. fixCleanup3_5_0 refuses the zero payout: the
+    // unsolicited trust line. fixLendingV1_2 refuses the zero payout: the
     // vault still holds the impaired loan.
     void
     testBugIouZeroWithdrawMissingTrustLine(FeatureBitset features)
@@ -1908,7 +1911,7 @@ private:
         testcase(
             std::string{"bug: IOU vault zero-value withdraw without trust line"} +
             amendmentSuffix(features));
-        TER const expected = features[fixCleanup3_5_0] ? TER{tecPRECISION_LOSS} : TER{tesSUCCESS};
+        TER const expected = features[fixLendingV1_2] ? TER{tecPRECISION_LOSS} : TER{tesSUCCESS};
         Env env(*this, withoutFixedPrecision(features));
 
         Account const issuer{"issuer"};
@@ -2153,9 +2156,9 @@ private:
             BEAST_EXPECT(vaultAfter->at(sfAssetsAvailable) == asset(0).value());
         };
 
-        // fixCleanup3_5_0 refuses the zero payout: the vault still holds the impaired loan.
+        // fixLendingV1_2 refuses the zero payout: the vault still holds the impaired loan.
         runScenario(cashBasisAll_, tecPRECISION_LOSS);
-        runScenario(post340Pre350_, tesSUCCESS);
+        runScenario(post340PreLendingFix_, tesSUCCESS);
         runScenario(pre340_, tecINVARIANT_FAILED);
     }
 
@@ -2856,7 +2859,7 @@ private:
     // A deposit at a share price that is not a whole number of units. A defaulted 1,000 loan
     // leaves a Legacy MPT vault with AssetsTotal 3,000 and 4,000 shares. A deposit of 5 mints
     // floor(4,000 * 5 / 3,000) = 6 shares, worth 3,000 * 6 / 4,000 = 4.5 units. After
-    // fixCleanup3_5_0 the depositor pays that worth rounded up, 5. Before it the 19-digit result
+    // fixLendingV1_2 the depositor pays that worth rounded up, 5. Before it the 19-digit result
     // was rounded to nearest, which charged expectedCharge.
     // LendingProtocolV1_1 is off because the test needs a Legacy open-ended vault. Under V1_1 a
     // broker needs a closed-ended vault, which refuses deposits once a loan can exist.
@@ -2940,8 +2943,8 @@ private:
         };
 
         auto const legacy = cashBasisAll_ - featureLendingProtocolV1_1;
-        testcase("bug: VaultDeposit at a fractional share price (pre-fixCleanup3_5_0)");
-        runScenario(legacy - fixCleanup3_5_0, 4);
+        testcase("bug: VaultDeposit at a fractional share price (pre-fixLendingV1_2)");
+        runScenario(legacy - fixLendingV1_2, 4);
         testcase("VaultDeposit at a fractional share price charges the rounded-up worth");
         runScenario(legacy, 5);
     }
@@ -2949,7 +2952,7 @@ private:
     // A withdrawal or clawback below one unit at a share price under one unit. A defaulted 1,000
     // loan leaves a Legacy MPT vault with AssetsTotal 3,000 and 4,000 shares, so a share is worth
     // 0.75. Withdrawing or clawing back 1 unit takes floor(4,000 * 1 / 3,000) = 1 share, worth
-    // floor(0.75) = 0 after fixCleanup3_5_0. Burning that share for nothing would fail ValidVault,
+    // floor(0.75) = 0 after fixLendingV1_2. Burning that share for nothing would fail ValidVault,
     // so both are refused with tecPRECISION_LOSS. Before the fix the worth was rounded to nearest,
     // so 1 unit was paid out.
     // LendingProtocolV1_1 is off because the test needs a Legacy open-ended vault.
@@ -3044,13 +3047,13 @@ private:
 
         auto const legacy = cashBasisAll_ - featureLendingProtocolV1_1;
         testcase(
-            "bug: VaultWithdraw below one unit at a share price under one (pre-fixCleanup3_5_0)");
-        runScenario(legacy - fixCleanup3_5_0, Debit::Withdraw, tesSUCCESS);
+            "bug: VaultWithdraw below one unit at a share price under one (pre-fixLendingV1_2)");
+        runScenario(legacy - fixLendingV1_2, Debit::Withdraw, tesSUCCESS);
         testcase("VaultWithdraw refuses to burn a share for a zero payout");
         runScenario(legacy, Debit::Withdraw, tecPRECISION_LOSS);
         testcase(
-            "bug: VaultClawback below one unit at a share price under one (pre-fixCleanup3_5_0)");
-        runScenario(legacy - fixCleanup3_5_0, Debit::Clawback, tesSUCCESS);
+            "bug: VaultClawback below one unit at a share price under one (pre-fixLendingV1_2)");
+        runScenario(legacy - fixLendingV1_2, Debit::Clawback, tesSUCCESS);
         testcase("VaultClawback refuses to burn a share for a zero recovery");
         runScenario(legacy, Debit::Clawback, tecPRECISION_LOSS);
     }
@@ -3059,7 +3062,7 @@ private:
     // balance onto a finer grid: 1,000,000,000 - 0.000000545 is stored as 999,999,999.9999995.
     // The balance moves, so VaultDeposit let the deposit through, but ValidVault rounds the
     // change on the coarser of the two grids (1e-6) to nearest even, gets zero, and fails with
-    // "deposit must decrease depositor balance". With fixCleanup3_5_0 VaultDeposit makes the same
+    // "deposit must decrease depositor balance". With fixLendingV1_2 VaultDeposit makes the same
     // comparison and refuses the deposit with tecPRECISION_LOSS.
     void
     testBugDepositDustFromPowerOfTenBalance()
@@ -3075,14 +3078,14 @@ private:
             TER withoutFix = tesSUCCESS;
         };
 
-        // The amendments a vault of this version is created under, with fixCleanup3_5_0.
+        // The amendments a vault of this version is created under, with fixLendingV1_2.
         auto const featuresFor = [this](VaultVersion version) {
             return version == VaultVersion::Legacy ? cashBasisAll_ - featureLendingProtocolV1_1
                                                    : cashBasisAll_;
         };
 
         // Runs the deposit under features. A Legacy or CashBasis vault is created before
-        // fixCleanup3_5_0, which is then enabled if features has it. Without an expected result
+        // fixLendingV1_2, which is then enabled if features has it. Without an expected result
         // the deposit must be applied or refused with tecPRECISION_LOSS, and it is applied exactly
         // when it moves the balance.
         auto const runScenario = [this](
@@ -3195,8 +3198,8 @@ private:
                 runScenario(version, featuresFor(version), c, c.withFix);
                 testcase(
                     (c.withoutFix == tecINVARIANT_FAILED ? "bug: " : "") + label +
-                    " (pre-fixCleanup3_5_0)");
-                runScenario(version, featuresFor(version) - fixCleanup3_5_0, c, c.withoutFix);
+                    " (pre-fixLendingV1_2)");
+                runScenario(version, featuresFor(version) - fixLendingV1_2, c, c.withoutFix);
             }
         }
 
@@ -3234,7 +3237,7 @@ public:
         testBugClawbackAfterLoanImpair();
         testBugMptZeroWithdrawMissingHolding();
         testBugIouZeroWithdrawMissingTrustLine(cashBasisAll_);
-        testBugIouZeroWithdrawMissingTrustLine(post340Pre350_);
+        testBugIouZeroWithdrawMissingTrustLine(post340PreLendingFix_);
         testBugXrpZeroWithdrawSponsoredFee();
         testBugSelfWithdrawAfterIssuerClearsDefaultRipple();
         testBugSponsoredWithdrawZeroDeltaMisclassifiedAsSecondRecipient();

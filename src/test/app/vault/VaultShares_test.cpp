@@ -255,7 +255,7 @@ private:
         using namespace test::jtx;
         using namespace std::literals;
 
-        testcase("vault shares escrow: vault created with fixCleanup3_5_0");
+        testcase("vault shares escrow: vault created with fixLendingV1_2");
         Env env{*this, testableAmendments()};
         auto const baseFee = env.current()->fees().base;
 
@@ -287,7 +287,7 @@ private:
         BEAST_EXPECT(mptField(env, holdingKeylet, sfLockedAmount) == 0);
     }
 
-    // A vault created before fixCleanup3_5_0 keeps lsfMPTCanEscrow on its shares. Its shares can be
+    // A vault created before fixLendingV1_2 keeps lsfMPTCanEscrow on its shares. Its shares can be
     // escrowed only before the fix; escrows made then can still be finished or cancelled after it,
     // and VaultClawback then reaches all the shares again.
     void
@@ -296,8 +296,8 @@ private:
         using namespace test::jtx;
         using namespace std::literals;
 
-        testcase("vault shares escrow: vault created before fixCleanup3_5_0");
-        Env env{*this, testableAmendments() - fixCleanup3_5_0};
+        testcase("vault shares escrow: vault created before fixLendingV1_2");
+        Env env{*this, testableAmendments() - fixLendingV1_2};
         auto const baseFee = env.current()->fees().base;
 
         auto const sv = createShareVault(env);
@@ -334,7 +334,7 @@ private:
         BEAST_EXPECT(mptField(env, holdingKeylet, sfLockedAmount) == locked);
         BEAST_EXPECT(mptField(env, issuanceKeylet, sfLockedAmount) == locked);
 
-        env.enableFeature(fixCleanup3_5_0);
+        env.enableFeature(fixLendingV1_2);
         env.close();
 
         // The issuance keeps lsfMPTCanEscrow, but its issuer is a vault pseudo-account.
@@ -383,7 +383,7 @@ private:
         using namespace test::jtx;
         using namespace std::literals;
 
-        // Shares can be escrowed only on a vault created before fixCleanup3_5_0. When f has the
+        // Shares can be escrowed only on a vault created before fixLendingV1_2. When f has the
         // fix, it is enabled after the escrow.
         auto const amendments = testableAmendments();
         auto const runTest = [&](FeatureBitset f) {
@@ -474,8 +474,8 @@ private:
             }
         };
 
-        runTest(amendments - fixCleanup3_1_3 - fixCleanup3_5_0);
-        runTest(amendments - fixCleanup3_5_0);
+        runTest(amendments - fixCleanup3_1_3 - fixLendingV1_2);
+        runTest(amendments - fixLendingV1_2);
         runTest(amendments);
     }
 

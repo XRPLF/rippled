@@ -15,11 +15,14 @@
 // Add new amendments to the top of this list.
 // Keep it sorted in reverse chronological order.
 
+// Lending and Vault fixes made after 3.5.0, kept apart from fixCleanup3_5_0 so 3.5.0 ledgers replay
+// unchanged. Also makes new Vaults FixedPrecision without LendingProtocolV1_2.
+XRPL_FIX    (LendingV1_2,                 Supported::Yes, VoteBehavior::DefaultNo)
 XRPL_FEATURE(Cosign,                      Supported::No,  VoteBehavior::DefaultNo)
 XRPL_FEATURE(SmartEscrow,                 Supported::No,  VoteBehavior::DefaultNo)
 // Requires LendingProtocolV1_1. Adds private LoanBrokers with a permissioned domain, Lending and
 // Vault transactions as Batch inner transactions, and the AssetsMaximum check on Legacy and
-// CashBasis Vaults. FixedPrecision Vaults come with fixCleanup3_5_0, not this amendment.
+// CashBasis Vaults. New Vaults are FixedPrecision under this amendment or fixLendingV1_2.
 XRPL_FEATURE(LendingProtocolV1_2,         Supported::No,  VoteBehavior::DefaultNo)
 XRPL_FIX    (Cleanup3_5_0,                Supported::Yes, VoteBehavior::DefaultNo)
 XRPL_FEATURE(ConfidentialMPTKeyRotation,  Supported::No,  VoteBehavior::DefaultNo)

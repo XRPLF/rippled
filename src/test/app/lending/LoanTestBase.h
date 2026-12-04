@@ -1313,7 +1313,7 @@ protected:
                 paymentComponents.trackedValueDelta <= roundedPeriodicPayment ||
                 (paymentComponents.specialCase == xrpl::detail::PaymentSpecialCase::Final &&
                  paymentComponents.trackedValueDelta >= roundedPeriodicPayment));
-            if (env.current()->rules().enabled(fixCleanup3_5_0))
+            if (env.current()->rules().enabled(fixLendingV1_2))
             {
                 // Every on-time payment takes the floor or the ceiling of the
                 // periodic payment, at least one unit, and the last one takes
@@ -2664,10 +2664,10 @@ protected:
                     auto state = getCurrentState(env, broker, loanKeylet, verifyLoanStatus);
                     env.close();
 
-                    // fixCleanup3_5_0, on top of fixCleanup3_2_0, computes the amortization
+                    // fixLendingV1_2, on top of fixCleanup3_2_0, computes the amortization
                     // factor exactly, which changes PeriodicPayment from the 14th digit on.
                     bool const exactFactor = env.current()->rules().enabled(fixCleanup3_2_0) &&
-                        env.current()->rules().enabled(fixCleanup3_5_0);
+                        env.current()->rules().enabled(fixLendingV1_2);
                     BEAST_EXPECT(
                         STAmount(broker.asset, state.periodicPayment) ==
                         broker.asset(

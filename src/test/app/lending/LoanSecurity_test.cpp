@@ -672,9 +672,9 @@ private:
 
         testcase("Pre-amendment impair/unimpair date restoration");
 
-        // fixCleanup3_5_0 does not let the broker unimpair a late loan and is only meant to run
+        // fixLendingV1_2 does not let the broker unimpair a late loan and is only meant to run
         // on top of fixCleanup3_4_0, so it is removed as well.
-        Env env(*this, all_ - fixCleanup3_4_0 - fixCleanup3_5_0);
+        Env env(*this, all_ - fixCleanup3_4_0 - fixLendingV1_2);
         BEAST_EXPECT(!env.enabled(fixCleanup3_4_0));
 
         Account const lender{"lender"};

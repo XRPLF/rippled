@@ -1,4 +1,5 @@
 #include <test/app/lending/LoanFixedPrecisionBase.h>
+#include <test/app/vault/VaultFixAfterCreate.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
@@ -11,6 +12,7 @@
 #include <xrpl/basics/chrono.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Keylet.h>
@@ -30,7 +32,7 @@
 namespace xrpl {
 
 // On a coarsened vault a small loan's instalment rounds to no credit; only the closing payment
-// may forgive it. With fixCleanup3_5_0 a late payment's credit is rounded up to one unit instead.
+// may forgive it. With fixLendingV1_2 a late payment's credit is rounded up to one unit instead.
 //
 // AA = AssetsAvailable, AD = AssetsDeployed, PO = PrincipalOutstanding.
 //
@@ -48,7 +50,9 @@ namespace xrpl {
 // 6. After the due date only a late payment is allowed, and it covers one instalment. Its
 //    credit also rounds to zero, but a late loan has no other way to be cured, so the credit is
 //    rounded up to one unit: the borrower pays 1, AA rises by 1 and AD drops by 0.1. An Amount of
-//    0.1 is refused. A regular or full payment returns tecEXPIRED.
+//    0.1 is refused. A regular or full payment returns tecEXPIRED. Without fixLendingV1_2, on a
+//    vault made FixedPrecision by LendingProtocolV1_2, the late payment fails like step 4, as in
+//    3.5.0: with no LateInterestRate a late loan B can't be repaid, and only a default remains.
 //
 // At LateInterestRate 100%, loan B paid two years late owes 0.1 + 0.5 * 2 = 1.1; the vault gets 1.
 // The instalment is below one vault unit, so only late interest (here 0.1) is ever forgiven.
@@ -310,6 +314,34 @@ class LoanPayCoarsenedInstalment_test : public LoanFixedPrecisionBase
     }
 
     void
+    testInstalmentLateWithoutFix()
+    {
+        testcase("Without fixLendingV1_2, a small loan's late instalment is rejected");
+
+        using namespace test::jtx;
+        Env env{*this, fixedPrecisionAsIn350(all_ | featureLendingProtocolV1_1)};
+        Setup const setup = setupCoarsenedVault(env);
+        BEAST_EXPECT(
+            getVaultVersion(env.le(setup.fixture.vaultKeylet)) == VaultVersion::FixedPrecision);
+
+        env.close(nextDueDate(env, setup.loanB) + NetClock::duration{1});
+
+        // There is no late interest, so the late payment is still 0.1 and is rejected.
+        TER const lateTer = payLoanB(env, setup, instalment(), tfLoanLatePayment);
+        BEAST_EXPECTS(
+            lateTer == tecPRECISION_LOSS,
+            "paying the instalment of 0.1 late returned " + transToken(lateTer));
+        // A late payment covers one instalment, however much is sent.
+        BEAST_EXPECT(
+            payLoanB(env, setup, instalment() * kLoanBInstallments, tfLoanLatePayment) ==
+            tecPRECISION_LOSS);
+        BEAST_EXPECT(payLoanB(env, setup, Number{1}, tfLoanLatePayment) == tecPRECISION_LOSS);
+
+        auto const loanAfter = env.le(setup.loanB);
+        BEAST_EXPECT(loanAfter && loanAfter->at(sfPaymentRemaining) == kLoanBInstallments);
+    }
+
+    void
     testInstalmentLateWithLateInterest()
     {
         testcase("A small loan's late instalment becomes representable with late interest");
@@ -358,6 +390,7 @@ public:
         testInstalmentOnTime();
         testFullPaymentOnTime();
         testInstalmentLate();
+        testInstalmentLateWithoutFix();
         testInstalmentLateWithLateInterest();
     }
 };

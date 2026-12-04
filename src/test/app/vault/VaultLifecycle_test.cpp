@@ -667,8 +667,10 @@ private:
                     MPTTester& mptt) {
                     bool const feeCharged = features[fixCleanup3_5_0];
                     testcase(
-                        feeCharged ? "MPT transfer fee on third-party withdrawal"
-                                   : "MPT transfer fee waived pre-fixCleanup3_5_0");
+                        std::string(
+                            feeCharged ? "MPT transfer fee on third-party withdrawal"
+                                       : "MPT transfer fee waived pre-fixCleanup3_5_0") +
+                        (features[fixLendingV1_2] ? "" : " without fixLendingV1_2"));
 
                     auto const funded = createFundedVault(env, vault, owner, depositor, asset(100));
 
@@ -694,6 +696,7 @@ private:
                 CaseArgs{.transferFee = 25'000, .features = features});
         };
         testTransferFeeGate(testableAmendments() - fixCleanup3_5_0);
+        testTransferFeeGate(testableAmendments() - fixLendingV1_2);
         testTransferFeeGate(testableAmendments());
 
         testCase(
@@ -1493,7 +1496,7 @@ private:
                 env(tx);
                 env.close();
 
-                // Post-fixCleanup3_5_0, a withdrawal to another account checks
+                // Post-fixLendingV1_2, a withdrawal to another account checks
                 // the submitter's authorization, as a Payment does
                 tx[sfDestination] = owner.human();
                 env(tx, Ter(tecNO_AUTH));
@@ -2108,8 +2111,10 @@ private:
                     auto&&...) {
                     bool const feeCharged = features[fixCleanup3_5_0];
                     testcase(
-                        feeCharged ? "IOU transfer fee on third-party withdrawal"
-                                   : "IOU transfer fee waived pre-fixCleanup3_5_0");
+                        std::string(
+                            feeCharged ? "IOU transfer fee on third-party withdrawal"
+                                       : "IOU transfer fee waived pre-fixCleanup3_5_0") +
+                        (features[fixLendingV1_2] ? "" : " without fixLendingV1_2"));
 
                     auto const funded = createFundedVault(env, vault, owner, owner, asset(100));
                     auto const issue = asset.raw().get<Issue>();
@@ -2161,6 +2166,7 @@ private:
                 CaseArgs{.transferRate = 1.25, .features = features});
         };
         testTransferFeeGate(testableAmendments() - fixCleanup3_5_0);
+        testTransferFeeGate(testableAmendments() - fixLendingV1_2);
         testTransferFeeGate(testableAmendments());
 
         testCase(
@@ -2205,11 +2211,17 @@ private:
                     PrettyAsset const& asset,
                     auto&&...) {
                     bool const feeCharged = features[fixCleanup3_5_0];
+                    // 3.5.0 rounds the vault outflow to the destination grid before taking off
+                    // the fee, so ValidVault expects 48 where the destination moves by 55.
+                    bool const invariantFails = feeCharged && !features[fixLendingV1_2];
+                    // invariantFails pins a 3.5.0 defect, so it gets the "bug: " prefix.
                     testcase(
-                        feeCharged
-                            ? "IOU transfer fee on third-party withdrawal to coarser trust line"
-                            : "IOU transfer fee waived on withdrawal to coarser trust line "
-                              "pre-fixCleanup3_5_0");
+                        std::string(invariantFails ? "bug: " : "") +
+                        (feeCharged ? "IOU transfer fee on third-party withdrawal to coarser "
+                                      "trust line"
+                                    : "IOU transfer fee waived pre-fixCleanup3_5_0 on withdrawal "
+                                      "to coarser trust line") +
+                        (features[fixLendingV1_2] ? "" : " without fixLendingV1_2"));
 
                     // Charlie's balance uses all 16 mantissa digits, so the inflow lands on a
                     // coarser grid than the vault's and the destination delta is quantized.
@@ -2222,8 +2234,15 @@ private:
                     auto tx = vault.withdraw(
                         {.depositor = owner, .id = funded.keylet.key, .amount = asset(51)});
                     tx[sfDestination] = charlie.human();
-                    env(tx);
+                    env(tx, Ter(invariantFails ? TER{tecINVARIANT_FAILED} : TER{tesSUCCESS}));
                     env.close();
+
+                    if (invariantFails)
+                    {
+                        BEAST_EXPECT(env.balance(charlie, issue) == asset(9'999'999'999'999'995));
+                        BEAST_EXPECT(env.balance(funded.account, issue) == asset(100));
+                        return;
+                    }
 
                     // The vault gives up 63.75 gross to deliver 51 net. Before the amendment
                     // the fee is waived, so it gives up only the 51.
@@ -2244,6 +2263,7 @@ private:
                 CaseArgs{.transferRate = 1.25, .features = features});
         };
         testCoarserTrustLineWithdrawal(testableAmendments() - fixCleanup3_5_0);
+        testCoarserTrustLineWithdrawal(testableAmendments() - fixLendingV1_2);
         testCoarserTrustLineWithdrawal(testableAmendments());
 
         testCase(

@@ -1,3 +1,4 @@
+#include <test/app/vault/VaultFixAfterCreate.h>
 #include <test/app/vault/VaultFixedPrecisionBase.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
@@ -44,7 +45,7 @@
 
 namespace xrpl {
 
-// fixCleanup3_5_0 rounds share conversions down to the vault's conversion grid: one drop of XRP,
+// fixLendingV1_2 rounds share conversions down to the vault's conversion grid: one drop of XRP,
 // one MPT, or one unit of a FixedPrecision IOU vault's base Scale. After a near-total loss every
 // holder's shares can convert to zero, and a VaultWithdraw or VaultClawback that burns shares for
 // nothing is refused unless it burns every outstanding share. With two or more such holders the
@@ -87,8 +88,9 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
         // tfLoanDefault, then the loan is deleted and the vault reaches its Redemption phase;
         // tfLoanImpair leaves the loan open.
         std::uint32_t loanManageFlag = tfLoanDefault;
-        // A CashBasis or Legacy vault is created without fixCleanup3_5_0, which is then enabled
-        // when fix is set. A FixedPrecision vault requires it.
+        // A CashBasis or Legacy vault is created without fixLendingV1_2, which is then enabled
+        // when fix is set. A FixedPrecision vault is created under fixLendingV1_2, or under
+        // LendingProtocolV1_2 when fix is not set (featuresFor).
         bool fix = true;
         // The vault owner is the first holder.
         bool ownerHolds = false;
@@ -159,19 +161,20 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
         }
     };
 
-    // The amendments under which VaultCreate makes a vault of this version.
+    // The amendments under which VaultCreate makes a vault of this version. Without fix, a
+    // FixedPrecision vault comes from LendingProtocolV1_2, as in 3.5.0.
     static FeatureBitset
-    featuresFor(VaultVersion version)
+    featuresFor(VaultVersion version, bool fix = true)
     {
         switch (version)
         {
             case VaultVersion::FixedPrecision:
-                return features();
+                return fix ? features() : fixedPrecisionAsIn350(features());
             case VaultVersion::CashBasis:
-                return features() - featureLendingProtocolV1_2 - fixCleanup3_5_0;
+                return withoutFixedPrecision(features());
             case VaultVersion::Legacy:
                 return features() - featureLendingProtocolV1_1 - featureLendingProtocolV1_2 -
-                    fixCleanup3_5_0;
+                    fixLendingV1_2;
         }
         return features();
     }
@@ -329,12 +332,12 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
         {
             BEAST_EXPECT(getVaultVersion(sle) == s.version);
         }
-        if (s.fix && !env.current()->rules().enabled(fixCleanup3_5_0))
+        if (s.fix && !env.current()->rules().enabled(fixLendingV1_2))
         {
-            env.enableFeature(fixCleanup3_5_0);
+            env.enableFeature(fixLendingV1_2);
             env.close();
         }
-        BEAST_EXPECT(env.current()->rules().enabled(fixCleanup3_5_0) == s.fix);
+        BEAST_EXPECT(env.current()->rules().enabled(fixLendingV1_2) == s.fix);
 
         Number principal{0};
         for (std::size_t i = 0; i < w.holders.size(); ++i)
@@ -765,14 +768,14 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
         }
     }
 
-    // Without fixCleanup3_5_0 there is no dust exit. The share conversions round to nearest, and
+    // Without fixLendingV1_2 there is no dust exit. The share conversions round to nearest, and
     // half a unit rounds to zero: fixCleanup3_4_0 refuses the zero-payout withdrawal, and the
     // zero-recovery clawback still fails ValidVault, as before.
     void
     testWithoutFix(VaultVersion version)
     {
-        testcase("No dust exit without fixCleanup3_5_0, " + versionName(version) + " MPT vault");
-        test::jtx::Env env{*this, featuresFor(version)};
+        testcase("No dust exit without fixLendingV1_2, " + versionName(version) + " MPT vault");
+        test::jtx::Env env{*this, featuresFor(version, false)};
         Scenario s = integralScenario(version, AssetType::MPT);
         s.fix = false;
         World const w = setup(env, s);
@@ -825,7 +828,7 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
     }
 
     // In a fully impaired vault, a redemption would burn shares for nothing while they still claim
-    // half of the loan. fixCleanup3_5_0 refuses it, in any form; once the loan is repaid both
+    // half of the loan. fixLendingV1_2 refuses it, in any form; once the loan is repaid both
     // holders get their 1000 back. Without the fix the first holder's shares burn for nothing and
     // the second, now the only holder, takes all 2000 after the repayment.
     void
@@ -833,9 +836,9 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
     {
         testcase(
             "Redemption from a fully impaired " + versionName(version) + " " + name(assetType) +
-            " vault" + (fix ? "" : " without fixCleanup3_5_0"));
+            " vault" + (fix ? "" : " without fixLendingV1_2"));
         using namespace test::jtx;
-        Env env{*this, featuresFor(version)};
+        Env env{*this, featuresFor(version, fix)};
         World const w = setupFullyImpaired(env, version, assetType, fix);
         auto const& first = w.holders[0];
         auto const& second = w.holders[1];
@@ -887,15 +890,15 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
 
     // The fully impaired loan defaults with no cover: the loss is realized and the vault holds
     // nothing. Both holders burn their shares for nothing, the second by a final withdrawal, and
-    // the vault is deleted. The same with or without fixCleanup3_5_0.
+    // the vault is deleted. The same with or without fixLendingV1_2.
     void
     testFullyImpairedDefault(VaultVersion version, AssetType assetType, bool fix)
     {
         testcase(
             "Exit after a fully impaired " + versionName(version) + " " + name(assetType) +
-            " vault defaults" + (fix ? "" : " without fixCleanup3_5_0"));
+            " vault defaults" + (fix ? "" : " without fixLendingV1_2"));
         using namespace test::jtx;
-        Env env{*this, featuresFor(version)};
+        Env env{*this, featuresFor(version, fix)};
         World const w = setupFullyImpaired(env, version, assetType, fix);
 
         // Past the grace period.
@@ -941,6 +944,7 @@ public:
             testWithdrawalNotDustWhenOnlyTheLossMakesItDust(version);
         testSubUnitShareKeepsGuard();
         testOwnerDustExit();
+        testWithoutFix(VaultVersion::FixedPrecision);
         testWithoutFix(VaultVersion::CashBasis);
         testWithoutFix(VaultVersion::Legacy);
         for (auto const version :
@@ -948,13 +952,10 @@ public:
         {
             for (auto const assetType : {AssetType::XRP, AssetType::MPT, AssetType::IOU})
             {
-                testFullyImpairedRedemption(version, assetType, true);
-                testFullyImpairedDefault(version, assetType, true);
-                // A FixedPrecision vault requires fixCleanup3_5_0.
-                if (version != VaultVersion::FixedPrecision)
+                for (bool const fix : {true, false})
                 {
-                    testFullyImpairedRedemption(version, assetType, false);
-                    testFullyImpairedDefault(version, assetType, false);
+                    testFullyImpairedRedemption(version, assetType, fix);
+                    testFullyImpairedDefault(version, assetType, fix);
                 }
             }
         }

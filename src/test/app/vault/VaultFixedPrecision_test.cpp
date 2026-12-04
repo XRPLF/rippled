@@ -98,7 +98,7 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
             BEAST_EXPECT(getVaultVersion(sle) == VaultVersion::Legacy);
         }
 
-        // Without fixCleanup3_4_0 or fixCleanup3_5_0 a vault stays on the CashBasis rules,
+        // Without fixCleanup3_4_0 or fixLendingV1_2 a vault stays on the CashBasis rules,
         // including the legacy Scale maximum.
         struct Row
         {
@@ -127,11 +127,27 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
                 .version = fixedVersion,
             },
             {
-                .name = "CashBasis Vault retains legacy Scale maximum",
-                .amendments = features() - fixCleanup3_5_0,
+                .name = "fixCleanup3_5_0 without fixLendingV1_2 creates a CashBasis Vault, which "
+                        "retains the legacy Scale maximum",
+                .amendments = features() - fixLendingV1_2,
                 .scale = kLegacyVaultMaximumIouScale,
                 .ter = tesSUCCESS,
                 .version = cashVersion,
+            },
+            {
+                .name = "LendingProtocolV1_2 without fixLendingV1_2 creates a FixedPrecision "
+                        "Vault, as in 3.5.0",
+                .amendments = fixedPrecisionAsIn350(features()),
+                .scale = aboveFixed,
+                .ter = temMALFORMED,
+                .version = fixedVersion,
+            },
+            {
+                .name = "LendingProtocolV1_2 without fixLendingV1_2 accepts fixed Scale maximum",
+                .amendments = fixedPrecisionAsIn350(features()),
+                .scale = kFixedPrecisionVaultMaximumIouScale,
+                .ter = tesSUCCESS,
+                .version = fixedVersion,
             },
             {
                 .name = "VaultCreate: fixCleanup3_4_0 off falls back to the legacy Scale "
@@ -214,14 +230,14 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
     {
         using namespace test::jtx;
 
-        testcase("fixCleanup3_5_0 does not migrate an existing CashBasis Vault");
+        testcase("fixLendingV1_2 does not migrate an existing CashBasis Vault");
 
         Account const issuer{"issuer"};
         Account const owner{"owner"};
         PrettyAsset const asset{issuer["USD"]};
         Number const deposit{9'999'999'999'999'999LL};
 
-        Env env(*this, features() - fixCleanup3_5_0);
+        Env env(*this, features() - fixLendingV1_2);
         env.fund(XRP(1'000'000), issuer, owner);
         env.close();
         env(trust(owner, STAmount{asset.raw(), 2, 16}));
@@ -240,7 +256,7 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
             return;
         BEAST_EXPECT(before->at(sfLEVersion) == std::to_underlying(VaultVersion::CashBasis));
 
-        env.enableFeature(fixCleanup3_5_0);
+        env.enableFeature(fixLendingV1_2);
         env.close();
         env(vault.deposit({.depositor = owner, .id = keylet.key, .amount = asset(deposit)}));
         env.close();
@@ -707,6 +723,45 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
         trySet(Number{1, 20}, tesSUCCESS);
     }
 
+    // A FixedPrecision Vault created under fixLendingV1_2, then the fix is
+    // switched off. As in 3.5.0, VaultSet does not check AssetsMaximum without
+    // LendingProtocolV1_2, so caps the check would refuse are accepted.
+    void
+    testAssetsMaximumNotCheckedOnSetWithoutFix()
+    {
+        using namespace test::jtx;
+
+        testcase("FixedPrecision VaultSet: AssetsMaximum is not checked without fixLendingV1_2");
+
+        Account const issuer{"issuer"};
+        Account const owner{"owner"};
+        PrettyAsset const asset{issuer["USD"]};
+
+        Env env(*this, features());
+        env.fund(XRP(1'000'000), issuer, owner);
+        env.close();
+
+        Vault const vault{env};
+        auto [create, keylet] = vault.create({.owner = owner, .asset = asset});
+        env(create);
+        env.close();
+        if (auto const sle = env.le(keylet); BEAST_EXPECT(sle))
+            BEAST_EXPECT(getVaultVersion(sle) == VaultVersion::FixedPrecision);
+        env.disableFeature(fixLendingV1_2);
+        env.close();
+
+        // 17 significant digits, then off the 10^-6 grid: both accepted.
+        for (Number const& cap : {Number{12345678901234567LL, -1}, Number{10000001, -7}})
+        {
+            auto tx = vault.set({.owner = owner, .id = keylet.key});
+            tx[sfAssetsMaximum] = cap;
+            env(tx, Ter(tesSUCCESS));
+            env.close();
+            if (auto const sle = env.le(keylet); BEAST_EXPECT(sle))
+                BEAST_EXPECT(sle->isFieldPresent(sfAssetsMaximum));
+        }
+    }
+
     // On an integral asset (MPT, XRP) the base grid is 10^0, so any
     // non-integral AssetsMaximum is refused regardless of digit count.
     void
@@ -771,7 +826,7 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
 
     // Control: without featureLendingProtocolV1_2 a CashBasis vault has no
     // AssetsMaximum grid check, so an off-grid cap is accepted on both
-    // VaultCreate and VaultSet, also after fixCleanup3_5_0.
+    // VaultCreate and VaultSet, also after fixLendingV1_2.
     void
     testAssetsMaximumOffGridAcceptedOnCashBasis()
     {
@@ -805,7 +860,7 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
             BEAST_EXPECT(Number(sle->at(sfAssetsMaximum)) == offGrid);
 
         // VaultSet with a different off-grid value on the same CashBasis vault, with
-        // fixCleanup3_5_0 on and featureLendingProtocolV1_2 off.
+        // fixLendingV1_2 on and featureLendingProtocolV1_2 off.
         Number const offGrid2{10000003, -7};
         auto tx = vault.set({.owner = owner, .id = keylet.key});
         tx[sfAssetsMaximum] = offGrid2;
@@ -1166,6 +1221,7 @@ public:
         testCashBasisAssetsTotalControl();
         testAssetsMaximumNotRepresentableOnCreate();
         testAssetsMaximumNotRepresentableOnSet();
+        testAssetsMaximumNotCheckedOnSetWithoutFix();
         testAssetsMaximumIntegralAssets();
         testAssetsMaximumOffGridAcceptedOnCashBasis();
         testAssetsMaximumRejectedOnExistingVaultAfterV12();

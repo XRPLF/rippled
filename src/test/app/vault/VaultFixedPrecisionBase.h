@@ -37,9 +37,9 @@ namespace xrpl {
 class VaultFixedPrecisionBase : public VaultTestBase
 {
 protected:
-    // FixedPrecision needs featureLendingProtocolV1_1, fixCleanup3_4_0 and
-    // fixCleanup3_5_0. featureLendingProtocolV1_2 is left off to show it is not
-    // needed.
+    // FixedPrecision needs featureLendingProtocolV1_1, fixCleanup3_4_0, and
+    // fixLendingV1_2 or featureLendingProtocolV1_2. featureLendingProtocolV1_2 is
+    // left off to show that fixLendingV1_2 is enough.
     static FeatureBitset
     features()
     {

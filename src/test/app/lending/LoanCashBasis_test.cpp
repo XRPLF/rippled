@@ -46,7 +46,7 @@ class LoanCashBasis_test : public LoanTestBase
 {
 private:
     // These tests are about CashBasis Vaults and their Legacy counterparts, so each Env starts with
-    // withoutFixedPrecision(features) (VaultFixAfterCreate.h) and this enables fixCleanup3_5_0 once
+    // withoutFixedPrecision(features) (VaultFixAfterCreate.h) and this enables fixLendingV1_2 once
     // the Vault exists.
     BrokerInfo
     createVaultAndBrokerBeforeFix(

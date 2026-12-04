@@ -26,7 +26,7 @@
 
 namespace xrpl {
 
-// Post-fixCleanup3_5_0, VaultWithdraw and LoanBrokerCoverWithdraw to another
+// Post-fixLendingV1_2, VaultWithdraw and LoanBrokerCoverWithdraw to another
 // account check that the submitter is authorized to hold the asset, as a
 // Payment checks its sender. A payout to the issuer is not
 // checked. Without the fix each case below succeeds.
@@ -86,10 +86,10 @@ class VaultWithdrawSenderAuth_test : public LoanFixedPrecisionBase
 
         for (bool const fix : {true, false})
         {
-            testcase << "Unauthorized holder" << (fix ? "" : " without fixCleanup3_5_0");
+            testcase << "Unauthorized holder" << (fix ? "" : " without fixLendingV1_2");
             TER const expected = fix ? TER{tecNO_AUTH} : TER{tesSUCCESS};
 
-            Env env{*this, fix ? features() : features() - fixCleanup3_5_0};
+            Env env{*this, fix ? features() : features() - fixLendingV1_2};
             Accounts const a;
             env.fund(XRP(1'000'000), a.issuer, a.owner, a.depositor, a.thirdParty);
             env.close();
@@ -139,10 +139,10 @@ class VaultWithdrawSenderAuth_test : public LoanFixedPrecisionBase
 
         for (bool const fix : {true, false})
         {
-            testcase << "Holder without MPToken" << (fix ? "" : " without fixCleanup3_5_0");
+            testcase << "Holder without MPToken" << (fix ? "" : " without fixLendingV1_2");
             TER const expected = fix ? TER{tecNO_AUTH} : TER{tesSUCCESS};
 
-            Env env{*this, fix ? features() : features() - fixCleanup3_5_0};
+            Env env{*this, fix ? features() : features() - fixLendingV1_2};
             Accounts const a;
             env.fund(XRP(1'000'000), a.issuer, a.owner, a.depositor, a.thirdParty);
             env.close();
@@ -187,10 +187,10 @@ class VaultWithdrawSenderAuth_test : public LoanFixedPrecisionBase
         for (bool const fix : {true, false})
         {
             testcase << "Cover withdraw by unauthorized owner"
-                     << (fix ? "" : " without fixCleanup3_5_0");
+                     << (fix ? "" : " without fixLendingV1_2");
             TER const expected = fix ? TER{tecNO_AUTH} : TER{tesSUCCESS};
 
-            Env env{*this, fix ? features() : features() - fixCleanup3_5_0};
+            Env env{*this, fix ? features() : features() - fixLendingV1_2};
             Accounts const a;
             env.fund(XRP(1'000'000), a.issuer, a.owner, a.depositor, a.thirdParty);
             env.close();
@@ -239,10 +239,10 @@ class VaultWithdrawSenderAuth_test : public LoanFixedPrecisionBase
         for (bool const fix : {true, false})
         {
             testcase << "Cover withdraw by owner without MPToken"
-                     << (fix ? "" : " without fixCleanup3_5_0");
+                     << (fix ? "" : " without fixLendingV1_2");
             TER const expected = fix ? TER{tecNO_AUTH} : TER{tesSUCCESS};
 
-            Env env{*this, fix ? features() : features() - fixCleanup3_5_0};
+            Env env{*this, fix ? features() : features() - fixLendingV1_2};
             Accounts const a;
             env.fund(XRP(1'000'000), a.issuer, a.owner, a.depositor, a.thirdParty);
             env.close();
@@ -307,9 +307,9 @@ class VaultWithdrawSenderAuth_test : public LoanFixedPrecisionBase
             for (bool const fix : {true, false})
             {
                 testcase << "IOU holder without trust line" << (requireAuth ? ", RequireAuth" : "")
-                         << (fix ? "" : " without fixCleanup3_5_0");
+                         << (fix ? "" : " without fixLendingV1_2");
 
-                Env env{*this, fix ? features() : features() - fixCleanup3_5_0};
+                Env env{*this, fix ? features() : features() - fixLendingV1_2};
                 Accounts const a;
                 env.fund(XRP(1'000'000), a.issuer, a.owner, a.depositor, a.thirdParty);
                 env.close();
@@ -358,9 +358,9 @@ class VaultWithdrawSenderAuth_test : public LoanFixedPrecisionBase
             {
                 testcase << "IOU cover owner without trust line"
                          << (requireAuth ? ", RequireAuth" : "")
-                         << (fix ? "" : " without fixCleanup3_5_0");
+                         << (fix ? "" : " without fixLendingV1_2");
 
-                Env env{*this, fix ? features() : features() - fixCleanup3_5_0};
+                Env env{*this, fix ? features() : features() - fixLendingV1_2};
                 Accounts const a;
                 env.fund(XRP(1'000'000), a.issuer, a.owner, a.depositor, a.thirdParty);
                 env.close();

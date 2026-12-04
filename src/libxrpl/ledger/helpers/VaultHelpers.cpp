@@ -512,7 +512,7 @@ checkDebitNotDust(
 
 namespace {
 
-// The grid a fixCleanup3_5_0 conversion rounds its result to. FixedPrecision rounds straight to
+// The grid a fixLendingV1_2 conversion rounds its result to. FixedPrecision rounds straight to
 // the Vault's base scale; Legacy and CashBasis round to what the asset can represent.
 std::optional<int>
 conversionGrid(SLE::ConstRef vault)
@@ -549,7 +549,7 @@ assetsToSharesDeposit(
 
     Number const shareTotal = issuance->at(sfOutstandingAmount);
     // Exact, rounded once: shares to the depositor round down.
-    if (rules.enabled(fixCleanup3_5_0))
+    if (rules.enabled(fixLendingV1_2))
     {
         return mulDivRound(
             shareTotal, assets, assetTotal, shares.asset(), Number::RoundingMode::Downward);
@@ -582,7 +582,7 @@ sharesToAssetsDeposit(
 
     Number const shareTotal = issuance->at(sfOutstandingAmount);
     // Exact, rounded once: assets taken for shares round up.
-    if (rules.enabled(fixCleanup3_5_0))
+    if (rules.enabled(fixLendingV1_2))
     {
         return mulDivRound(
             assetTotal,
@@ -735,7 +735,7 @@ assetsToSharesWithdraw(
         return shares;
     Number const shareTotal = issuance->at(sfOutstandingAmount);
     // Exact, rounded once and always down, so truncate is ignored.
-    if (rules.enabled(fixCleanup3_5_0))
+    if (rules.enabled(fixLendingV1_2))
     {
         return mulDivRound(
             shareTotal, assets, assetTotal, shares.asset(), Number::RoundingMode::Downward);
@@ -768,7 +768,7 @@ sharesToAssetsWithdraw(
         return assets;
     Number const shareTotal = issuance->at(sfOutstandingAmount);
     // Exact, rounded once: assets paid out round down.
-    if (rules.enabled(fixCleanup3_5_0))
+    if (rules.enabled(fixLendingV1_2))
     {
         return mulDivRound(
             assetTotal,
@@ -811,7 +811,7 @@ isDustExit(
     STAmount const& shares,
     beast::Journal j)
 {
-    if (!view.rules().enabled(fixCleanup3_5_0))
+    if (!view.rules().enabled(fixLendingV1_2))
         return false;
 
     // Burning every outstanding share is a final withdrawal, not a dust exit.
@@ -859,10 +859,10 @@ getVaultVersion(SLE::ConstRef vault)
 getVaultDefaultVersion(Rules const& rules)
 {
     // FixedPrecision requires featureLendingProtocolV1_1 (closed-ended Vaults and cash-basis
-    // accounting), fixCleanup3_4_0 and fixCleanup3_5_0 (exact share conversions).
-    // fixCleanup3_2_0 is already enabled on the network.
+    // accounting), fixCleanup3_4_0, and fixLendingV1_2 (exact share conversions) or, as in 3.5.0,
+    // featureLendingProtocolV1_2. fixCleanup3_2_0 is already enabled on the network.
     if (rules.enabled(featureLendingProtocolV1_1) && rules.enabled(fixCleanup3_4_0) &&
-        rules.enabled(fixCleanup3_5_0))
+        (rules.enabled(fixLendingV1_2) || rules.enabled(featureLendingProtocolV1_2)))
         return VaultVersion::FixedPrecision;
     if (rules.enabled(featureLendingProtocolV1_1))
         return VaultVersion::CashBasis;
@@ -913,7 +913,7 @@ isValidClosedEndedGap(Rules const& rules, std::uint32_t sub, std::uint32_t red)
     // The longer floor leaves room for the grace period and the wider buffer
     // that isValidClosedEndedLoanSchedule requires under the same amendment.
     auto const minPeriod =
-        rules.enabled(fixCleanup3_5_0) ? kMinInvestmentPeriod : kLegacyMinInvestmentPeriod;
+        rules.enabled(fixLendingV1_2) ? kMinInvestmentPeriod : kLegacyMinInvestmentPeriod;
     return r >= s + minPeriod && r < s + kMaxInvestmentPeriod;
 }
 
@@ -935,7 +935,7 @@ isValidClosedEndedLoanSchedule(
         return false;
     auto const timeToRedemption = redemptionDate - finalDueDate;
 
-    if (!rules.enabled(fixCleanup3_5_0))
+    if (!rules.enabled(fixLendingV1_2))
         return timeToRedemption >= kLegacyLoanRedemptionBuffer;
 
     // A loan can be defaulted only after its grace period ends, so the grace

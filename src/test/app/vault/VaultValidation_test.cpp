@@ -1,3 +1,4 @@
+#include <test/app/vault/VaultFixAfterCreate.h>
 #include <test/app/vault/VaultTestBase.h>
 #include <test/jtx/AMM.h>
 #include <test/jtx/AMMTest.h>
@@ -22,6 +23,7 @@
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
@@ -372,7 +374,7 @@ private:
                     BEAST_EXPECT((*sleVault)[sfScale] == 6);
                 }
             },
-            {.features = testableAmendments() - featureLendingProtocolV1_2 - fixCleanup3_5_0});
+            {.features = withoutFixedPrecision(testableAmendments())});
 
         testCase(
             [&](Env& env, Account const&, Account const& owner, Asset const& asset, Vault& vault) {
@@ -1027,7 +1029,7 @@ private:
             testcase(
                 "VaultCreate LEVersion: featureLendingProtocolV1_1 enabled, LEVersion == "
                 "VaultVersion::CashBasis");
-            Env env{*this, testableAmendments() - featureLendingProtocolV1_2 - fixCleanup3_5_0};
+            Env env{*this, withoutFixedPrecision(testableAmendments())};
             env.fund(XRP(1'000'000), owner);
             env.close();
 
@@ -1191,7 +1193,8 @@ private:
         bool const withFix = features[fixCleanup3_5_0];
         testcase(
             std::string("AssetsMaximum out of range for the asset (") + (withFix ? "post" : "pre") +
-            "-fixCleanup3_5_0)");
+            "-fixCleanup3_5_0, fixLendingV1_2 " + (features[fixLendingV1_2] ? "on" : "off") +
+            ", LendingProtocolV1_2 " + (features[featureLendingProtocolV1_2] ? "on" : "off") + ")");
 
         Env env{*this, features};
         Account const issuer{"issuer"};
@@ -1202,12 +1205,16 @@ private:
         Vault const vault{env};
 
         // Without the fix, rounding an out-of-range AssetsMaximum to the vault
-        // asset throws. VaultSet checks AssetsMaximum against the base grid in
-        // preclaim first, which rejects it without throwing. VaultCreate does
-        // that only for a FixedPrecision Vault, which also needs the fix.
-        bool const gridChecked = features[featureLendingProtocolV1_2];
-        TER const createErr = withFix ? TER{temMALFORMED} : TER{tefEXCEPTION};
-        TER const setErr = withFix || gridChecked ? TER{tecPRECISION_LOSS} : TER{tefEXCEPTION};
+        // asset throws. FixedPrecision Vaults check AssetsMaximum against the
+        // base grid in preclaim first, which rejects it without throwing. A
+        // FixedPrecision Vault exists only under fixLendingV1_2 or
+        // featureLendingProtocolV1_2, and VaultSet checks under either.
+        bool const fixedPrecision =
+            getVaultDefaultVersion(env.current()->rules()) == VaultVersion::FixedPrecision;
+        TER const preFixErr = fixedPrecision ? TER{tecPRECISION_LOSS} : TER{tefEXCEPTION};
+        TER const createErr = withFix ? TER{temMALFORMED} : preFixErr;
+        TER const setErr =
+            withFix || features[featureLendingProtocolV1_2] ? TER{tecPRECISION_LOSS} : preFixErr;
 
         auto const test = [&](Asset const& asset, Number const& maxValid, Number const& overMax) {
             {
@@ -1257,6 +1264,7 @@ public:
         testVaultWithdrawPseudoAccountDestination(all_);
 
         testAssetsMaximumOutOfRange(all_ - fixCleanup3_5_0);
+        testAssetsMaximumOutOfRange(withoutFixedPrecision(all_ - fixCleanup3_5_0));
         testAssetsMaximumOutOfRange(all_);
     }
 };

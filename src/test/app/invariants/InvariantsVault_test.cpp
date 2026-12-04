@@ -1,4 +1,5 @@
 #include <test/app/invariants/InvariantsBase.h>
+#include <test/app/vault/VaultFixAfterCreate.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
@@ -268,7 +269,7 @@ class InvariantsVault_test : public InvariantsBase
             return true;
         };
 
-        // Like precloseXrp, but enables fixCleanup3_5_0 once the Vault exists, so
+        // Like precloseXrp, but enables fixLendingV1_2 once the Vault exists, so
         // the Vault stays CashBasis while the fix is on. The extra closes move the
         // ledger sequence, so the Vault's keylet is recorded here for the precheck.
         std::optional<Keylet> cashBasisVaultKeylet;
@@ -276,7 +277,7 @@ class InvariantsVault_test : public InvariantsBase
             cashBasisVaultKeylet = keylet::vault(a1.id(), SeqProxy::rawSequence(env.seq(a1)));
             bool const ok = precloseXrp(a1, a2, env);
             env.close();
-            env.enableFeature(fixCleanup3_5_0);
+            env.enableFeature(fixLendingV1_2);
             env.close();
             return ok;
         };
@@ -1208,8 +1209,9 @@ class InvariantsVault_test : public InvariantsBase
             }
         }
 
-        // Neither a payment nor LoanManage may clear lsfLoanImpaired on a loan that has payments
-        // remaining and is late. Every other way of clearing the flag must be let through.
+        // On a FixedPrecision vault, neither a payment nor LoanManage may clear lsfLoanImpaired on
+        // a loan that has payments remaining and is late. Every other way of clearing the flag must
+        // be let through.
         {
             // The state of the loan once lsfLoanImpaired has been cleared.
             enum class AfterImage {
@@ -1316,13 +1318,13 @@ class InvariantsVault_test : public InvariantsBase
                     }
                 };
 
-                // The cases without fixCleanup3_5_0 switch it off once the vault exists, so the
+                // The cases without fixLendingV1_2 switch it off once the vault exists, so the
                 // vault is FixedPrecision in every case.
                 auto const outcome = runLoanChange(
                     STTx{c.txType, fillTx},
                     seedLateImpairedLoan,
                     clearImpairment,
-                    c.fixEnabled ? std::nullopt : std::optional{fixCleanup3_5_0});
+                    c.fixEnabled ? std::nullopt : std::optional{fixLendingV1_2});
                 if (!outcome)
                     continue;
 
@@ -1638,10 +1640,8 @@ class InvariantsVault_test : public InvariantsBase
         // AssetsAvailable plus the vault's AssetsDeployed, which the FixedPrecision
         // sync invariant rejects.
         {
-            // The Vault is created before fixCleanup3_5_0, so it stays CashBasis.
-            Env env{
-                *this,
-                (all_ | featureLendingProtocolV1_1) - featureLendingProtocolV1_2 - fixCleanup3_5_0};
+            // The Vault is created before fixLendingV1_2, so it stays CashBasis.
+            Env env{*this, withoutFixedPrecision(all_ | featureLendingProtocolV1_1)};
             Account const issuer{"issuer"};
             Account const owner{"owner"};
             Account const borrower{"borrower"};
@@ -1657,7 +1657,7 @@ class InvariantsVault_test : public InvariantsBase
             env.close();
             if (auto const sleVault = env.le(vaultKeylet); BEAST_EXPECT(sleVault))
                 BEAST_EXPECT(getVaultVersion(sleVault) == VaultVersion::CashBasis);
-            env.enableFeature(fixCleanup3_5_0);
+            env.enableFeature(fixLendingV1_2);
             env.close();
 
             Number const assetsTotalBefore{1, 1};
@@ -2594,7 +2594,7 @@ class InvariantsVault_test : public InvariantsBase
         // AssetsTotal alone is wrong. FixedPrecision does not compare it per
         // transaction, so this exercises the Legacy/CashBasis path.
         doInvariantCheck(
-            makeEnv(all_ - featureLendingProtocolV1_2 - fixCleanup3_5_0),
+            makeEnv(withoutFixedPrecision(all_)),
             {"deposit and assets outstanding must add up"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
                 auto const sleA3 = ac.view().peek(keylet::account(a3.id()));
@@ -2802,7 +2802,7 @@ class InvariantsVault_test : public InvariantsBase
         // AssetsTotal alone is wrong. FixedPrecision does not compare it per
         // transaction, so this exercises the Legacy/CashBasis path.
         doInvariantCheck(
-            makeEnv(all_ - featureLendingProtocolV1_2 - fixCleanup3_5_0),
+            makeEnv(withoutFixedPrecision(all_)),
             {"withdrawal and assets outstanding must add up"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
                 auto const sleA3 = ac.view().peek(keylet::account(a3.id()));
@@ -2893,7 +2893,7 @@ class InvariantsVault_test : public InvariantsBase
             precloseMpt,
             TxAccount::A2);
 
-        // fixCleanup3_5_0 dust exit: a holder may burn its whole share balance with no change to
+        // fixLendingV1_2 dust exit: a holder may burn its whole share balance with no change to
         // the vault only when that balance is worth less than one unit. A2's 10 shares of 30 are
         // worth 10 units, so the burn must still fail.
         testcase << "Vault dust exit";
@@ -3260,7 +3260,7 @@ class InvariantsVault_test : public InvariantsBase
             precloseClosedEnded(/*advanceBySub=*/-1, /*doDeposit=*/false));
 
         testcase << "Vault loan set - closed-ended schedule bound with and without "
-                    "fixCleanup3_5_0";
+                    "fixLendingV1_2";
 
         // Each case puts a new loan one second inside the bound that applies to it, or exactly
         // on it. The grace period is longer than both buffers, and the loan has several payments
@@ -3318,13 +3318,13 @@ class InvariantsVault_test : public InvariantsBase
                 },
                 {
                     .name = "legacy: final due date inside the buffer",
-                    .features = all_ - fixCleanup3_5_0,
+                    .features = all_ - fixLendingV1_2,
                     .makeSchedule = makeScheduleDueBefore(kLegacyLoanRedemptionBuffer - 1),
                     .expectFailure = true,
                 },
                 {
                     .name = "legacy: grace period is ignored",
-                    .features = all_ - fixCleanup3_5_0,
+                    .features = all_ - fixLendingV1_2,
                     .makeSchedule = makeScheduleDueBefore(kLegacyLoanRedemptionBuffer),
                     .expectFailure = false,
                 },
@@ -3597,7 +3597,7 @@ class InvariantsVault_test : public InvariantsBase
 
     // A withdrawal that burns shares without moving assets, from a fully impaired vault
     // (AssetsTotal == LossUnrealized). fixCleanup3_4_0 accepts it, as nothing is left to back the
-    // shares. Under fixCleanup3_5_0 only an empty vault (AssetsTotal zero) qualifies: the impaired
+    // shares. Under fixLendingV1_2 only an empty vault (AssetsTotal zero) qualifies: the impaired
     // loan still backs the shares.
     void
     testVaultFullyImpairedZeroDeltaWithdrawal()
@@ -3610,7 +3610,7 @@ class InvariantsVault_test : public InvariantsBase
         for (bool const withFix : {false, true})
         {
             testcase << "Vault fully impaired zero-delta withdrawal"
-                     << (withFix ? ", with" : ", without") << " fixCleanup3_5_0";
+                     << (withFix ? ", with" : ", without") << " fixLendingV1_2";
 
             Keylet vaultKeylet = keylet::vault(UInt256{});
             Account const borrower{"borrower"};
@@ -3656,7 +3656,7 @@ class InvariantsVault_test : public InvariantsBase
                 env(loan::manage(a1, loanKeylet.key, tfLoanImpair));
 
                 if (withFix)
-                    env.enableFeature(fixCleanup3_5_0);
+                    env.enableFeature(fixLendingV1_2);
 
                 auto const sleVault = env.le(vaultKeylet);
                 if (!BEAST_EXPECT(sleVault))
@@ -3689,7 +3689,7 @@ class InvariantsVault_test : public InvariantsBase
             if (withFix)
             {
                 doInvariantCheck(
-                    makeEnv(features - fixCleanup3_5_0),
+                    makeEnv(features - fixLendingV1_2),
                     {"withdrawal must change vault balance"},
                     burnShares,
                     XRPAmount{},
@@ -3701,7 +3701,7 @@ class InvariantsVault_test : public InvariantsBase
             else
             {
                 doInvariantCheck(
-                    makeEnv(features - fixCleanup3_5_0),
+                    makeEnv(features - fixLendingV1_2),
                     {},
                     burnShares,
                     XRPAmount{},

@@ -429,11 +429,11 @@ LoanPay::doApply()
         }
         return ret;
     };
-    // Before fixCleanup3_5_0 a deep frozen pseudo-account payee fails the
+    // Before fixLendingV1_2 a deep frozen pseudo-account payee fails the
     // payment even when no fee would reach it. Afterwards the check is done
     // below, only once a nonzero fee is known.
-    bool const fix350Enabled = view.rules().enabled(fixCleanup3_5_0);
-    if (!sendBrokerFeeToOwner && !fix350Enabled)
+    bool const lendingFixEnabled = view.rules().enabled(fixLendingV1_2);
+    if (!sendBrokerFeeToOwner && !lendingFixEnabled)
     {
         if (auto const ret = checkPayeeDeepFrozen())
             return ret;
@@ -442,10 +442,10 @@ LoanPay::doApply()
     //------------------------------------------------------
     // Loan object state changes
 
-    // fixCleanup3_5_0 keeps an impaired loan on a FixedPrecision vault impaired through the
+    // fixLendingV1_2 keeps an impaired loan on a FixedPrecision vault impaired through the
     // payment, and lowers the paper loss once the payment is known. See lossReleased below.
     bool const wasImpaired = loanSle->isFlag(lsfLoanImpaired);
-    bool const impairedDuringPayment = wasImpaired && fix350Enabled && fixedPrecision;
+    bool const impairedDuringPayment = wasImpaired && keepsLateLoanImpaired(view.rules(), vaultSle);
 
     // Otherwise unimpair the loan before the payment is attempted, so the original values can
     // be used. If the payment fails, this change will be discarded.
@@ -475,15 +475,8 @@ LoanPay::doApply()
         return LoanPaymentType::Regular;
     }();
 
-    std::expected<LoanPaymentParts, TER> const paymentParts = loanMakePayment(
-        asset,
-        view,
-        loanSle,
-        brokerSle,
-        amount,
-        paymentType,
-        isPaymentSizeBounded(view.rules(), vaultSle),
-        j_);
+    std::expected<LoanPaymentParts, TER> const paymentParts =
+        loanMakePayment(asset, view, loanSle, brokerSle, amount, paymentType, j_);
     if (!paymentParts)
     {
         XRPL_ASSERT_PARTS(
@@ -557,11 +550,11 @@ LoanPay::doApply()
         : STAmount{
               asset,
               roundToAsset(asset, totalPaidToVaultRaw, vaultScale, Number::RoundingMode::Downward)};
-    // fixCleanup3_5_0: on a vault coarsened past its Open limit, a late installment's vault credit
+    // fixLendingV1_2: on a vault coarsened past its Open limit, a late installment's vault credit
     // can floor to zero. A late Loan accepts only late payments of one installment each, so round
     // it up to one unit; the excess (under one unit) is the Vault's gain. This includes a late
     // final payment. Credits of one unit or more floor as usual.
-    bool const lateCreditRoundedUp = fixedPrecision && view.rules().enabled(fixCleanup3_5_0) &&
+    bool const lateCreditRoundedUp = fixedPrecision && lendingFixEnabled &&
         paymentType == LoanPaymentType::Late && flooredCredit == beast::kZero &&
         totalPaidToVaultRaw > beast::kZero;
     STAmount const totalPaidToVaultRounded = lateCreditRoundedUp
@@ -665,10 +658,10 @@ LoanPay::doApply()
     {
         // Credit rounded to zero. On FixedPrecision a payment that closes the Loan (XLS-66 3.2.8)
         // goes through and the Vault forgives the sub-unit remainder; Vault totals were updated
-        // above and a broker fee is still paid below. With fixCleanup3_5_0 a fee-only installment
+        // above and a broker fee is still paid below. With fixLendingV1_2 a fee-only installment
         // also goes through (below). Any other zero-credit payment is rejected, as it would
         // advance the schedule without paying the Vault (the borrower can pay more installments
-        // at once). Under fixCleanup3_5_0 a late payment never gets here.
+        // at once). Under fixLendingV1_2 a late payment never gets here.
         bool const terminal = loanSle->at(sfPaymentRemaining) == 0;
         if (fixedPrecision && terminal)
         {
@@ -687,9 +680,7 @@ LoanPay::doApply()
                 return tesSUCCESS;
             }
         }
-        else if (
-            view.rules().enabled(fixCleanup3_5_0) && totalPaidToVaultRaw == 0 &&
-            paymentParts->feePaid > 0)
+        else if (lendingFixEnabled && totalPaidToVaultRaw == 0 && paymentParts->feePaid > 0)
         {
             // Fee-only instalment: the Vault is owed nothing. On FixedPrecision a fee redirected
             // to CoverAvailable past the Open limit can floor to zero; forgive it rather than
@@ -777,9 +768,9 @@ LoanPay::doApply()
     if (totalPaidToBroker != beast::kZero)
     {
         // The owner is chosen only when it isn't deep frozen, so only the
-        // pseudo-account needs the check. Before fixCleanup3_5_0 it was checked
+        // pseudo-account needs the check. Before fixLendingV1_2 it was checked
         // above.
-        if (fix350Enabled && !sendBrokerFeeToOwner)
+        if (lendingFixEnabled && !sendBrokerFeeToOwner)
         {
             if (auto const ret = checkPayeeDeepFrozen())
                 return ret;

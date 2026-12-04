@@ -299,7 +299,7 @@ class LoanSetFixedPrecision_test : public LoanFixedPrecisionBase
         {
             testcase(row.name);
 
-            // The CashBasis Vault is created before fixCleanup3_5_0, then the fix is enabled.
+            // The CashBasis Vault is created before fixLendingV1_2, then the fix is enabled.
             Env env(
                 *this, row.fixedPrecision ? row.amendments : withoutFixedPrecision(row.amendments));
             auto const [issuer, owner, depositor, asset] = setupIou(env);
@@ -785,7 +785,7 @@ class LoanSetFixedPrecision_test : public LoanFixedPrecisionBase
         constexpr std::uint32_t fifteenYears = 15 * 365 * 24 * 60 * 60;
 
         // 9.999% of the interest 9,225,000,000.10005 is 922,407,750.0100039995,
-        // rounded down at the loan scale to ...003. Without fixCleanup3_5_0 the
+        // rounded down at the loan scale to ...003. Without fixLendingV1_2 the
         // 19-digit product was first rounded up, and the fee was ...004.
         testcase("LoanSet management fee is rounded down");
 

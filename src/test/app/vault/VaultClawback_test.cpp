@@ -830,7 +830,7 @@ private:
         // Test pre-fixCleanup3_1_3 legacy path: zero-amount clawback
         // returns early without clamping to assetsAvailable. This needs a
         // Legacy/CashBasis Vault, so it runs against its own Env that creates the
-        // Vault before fixCleanup3_5_0. The FixedPrecision version of
+        // Vault before fixLendingV1_2. The FixedPrecision version of
         // this scenario is LoanSetFixedPrecision_test's
         // testLendingFullClawbackClampsInsteadOfHasObligations.
         {
@@ -841,7 +841,7 @@ private:
             Env legacyEnv(*this, all_);
             legacyEnv.disableFeature(fixCleanup3_1_3);
             legacyEnv.disableFeature(featureLendingProtocolV1_2);
-            legacyEnv.disableFeature(fixCleanup3_5_0);
+            legacyEnv.disableFeature(fixLendingV1_2);
             legacyEnv.fund(XRP(10000), issuer, owner, depositor);
             legacyEnv.close();
 
@@ -1004,7 +1004,7 @@ private:
             env.close();
         }
 
-        // Share escrows exist only on a vault created before fixCleanup3_5_0. Each case runs on
+        // Share escrows exist only on a vault created before fixLendingV1_2. Each case runs on
         // legacy rules throughout, and with the fix enabled after the escrow.
         Account const owner{"owner"};
         Account const depositor{"depositor"};
@@ -1020,7 +1020,7 @@ private:
 
         auto const escrowedShares =
             [&](FeatureBitset const& features, std::string const& name, auto&& check) {
-                testcase(name + (features[fixCleanup3_5_0] ? ", fix enabled after escrow" : ""));
+                testcase(name + (features[fixLendingV1_2] ? ", fix enabled after escrow" : ""));
 
                 Env env{*this, withoutFixedPrecision(features)};
                 auto const baseFee = env.current()->fees().base;
@@ -1074,7 +1074,7 @@ private:
             };
 
         for (auto const& features :
-             {testableAmendments() - fixCleanup3_5_0, FeatureBitset{testableAmendments()}})
+             {testableAmendments() - fixLendingV1_2, FeatureBitset{testableAmendments()}})
         {
             escrowedShares(
                 features,

@@ -10,19 +10,28 @@
 
 namespace xrpl {
 
-// A Vault created under fixCleanup3_5_0 (with featureLendingProtocolV1_1 and fixCleanup3_4_0) is
-// FixedPrecision. A test of a Legacy or CashBasis Vault with the fix on starts its Env with
-// withoutFixedPrecision(features), creates the Vault, then calls enableFixAfterCreate with the
-// same features. This is how an existing Vault meets fixCleanup3_5_0 on the network. Shared by the
-// vault and lending tests.
+// A Vault created under fixLendingV1_2 or featureLendingProtocolV1_2 (with
+// featureLendingProtocolV1_1 and fixCleanup3_4_0) is FixedPrecision. A test of a Legacy or
+// CashBasis Vault with the fix on starts its Env with withoutFixedPrecision(features), creates the
+// Vault, then calls enableFixAfterCreate with the same features. This is how an existing Vault
+// meets fixLendingV1_2 on the network. Shared by the vault and lending tests.
 
 [[nodiscard]] inline FeatureBitset
 withoutFixedPrecision(FeatureBitset const& features)
 {
-    return features - fixCleanup3_5_0;
+    return features - fixLendingV1_2 - featureLendingProtocolV1_2;
 }
 
-// Checks that the Vault is not FixedPrecision, then enables fixCleanup3_5_0 when features has it.
+// The amendments under which 3.5.0 made a Vault FixedPrecision: featureLendingProtocolV1_2 on and
+// fixLendingV1_2 off. Pins 3.5.0 behaviour on such a Vault.
+[[nodiscard]] inline FeatureBitset
+fixedPrecisionAsIn350(FeatureBitset const& features)
+{
+    return (features | featureLendingProtocolV1_2) - fixLendingV1_2;
+}
+
+// Checks that the Vault is not FixedPrecision, then enables what withoutFixedPrecision removed
+// from features.
 inline void
 enableFixAfterCreate(
     beast::unit_test::Suite& suite,
@@ -34,11 +43,12 @@ enableFixAfterCreate(
     {
         suite.expect(getVaultVersion(vault) != VaultVersion::FixedPrecision, __FILE__, __LINE__);
     }
-    if (features[fixCleanup3_5_0])
-    {
-        env.enableFeature(fixCleanup3_5_0);
+    if (features[fixLendingV1_2])
+        env.enableFeature(fixLendingV1_2);
+    if (features[featureLendingProtocolV1_2])
+        env.enableFeature(featureLendingProtocolV1_2);
+    if (features[fixLendingV1_2] || features[featureLendingProtocolV1_2])
         env.close();
-    }
 }
 
 }  // namespace xrpl

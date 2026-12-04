@@ -1,4 +1,5 @@
 #include <test/app/lending/LoanFixedPrecisionBase.h>
+#include <test/app/vault/VaultFixAfterCreate.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
@@ -11,10 +12,12 @@
 #include <xrpl/basics/chrono.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TER.h>
@@ -32,7 +35,9 @@
 namespace xrpl {
 
 // An instalment that is all management fee. Its vault part is exactly 0, so nothing is owed to the
-// vault. Without fixCleanup3_5_0 LoanPay rejects it; these tests run only with the fix.
+// vault. Without fixLendingV1_2 LoanPay rejects it with tecPRECISION_LOSS, as in 3.5.0; there the
+// schedule is rounded differently and loan A's fee-only instalment is the ninth
+// (testFeeOnlyInstalmentWithoutFix). The other tests run with the fix.
 //
 // AA = AssetsAvailable, AD = AssetsDeployed, YU = YieldUnrealized, TVO = TotalValueOutstanding,
 // PO = PrincipalOutstanding, MFO = ManagementFeeOutstanding.
@@ -40,7 +45,7 @@ namespace xrpl {
 // 1. A vault at Scale 0 holds AA = 10^12. Its broker has ManagementFeeRate = 10%.
 // 2. Loan A lends PO = 2 at InterestRate = 45.5% in 12 yearly installments. At LoanScale 0
 //    TVO = 12 and MFO = 1.
-// 3. With fixCleanup3_5_0 the first instalment of 1 is the management fee and nothing else.
+// 3. With fixLendingV1_2 the first instalment of 1 is the management fee and nothing else.
 //    It all goes to the broker, so AA, AD and YU don't change, TVO and PaymentRemaining drop by
 //    one, and the vault is not forgiven anything. A payment whose vault part is positive but
 //    rounds to 0 is still rejected (LoanPayCoarsenedInstalment).
@@ -318,6 +323,58 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
             "the late payment");
     }
 
+    // Without fixLendingV1_2 the schedule is rounded as in 3.5.0: installments 1 to 8 each credit
+    // the vault 1 and instalment 9 is all management fee. LoanPay rejects it with
+    // tecPRECISION_LOSS, on time or late, as in 3.5.0, and the Loan is unchanged.
+    void
+    testFeeOnlyInstalmentWithoutFix()
+    {
+        testcase("Without fixLendingV1_2, an instalment that is all management fee is rejected");
+
+        using namespace test::jtx;
+        Env env{*this, fixedPrecisionAsIn350(all_ | featureLendingProtocolV1_1)};
+        auto const accounts = setupAccounts(env, AssetKind::Iou);
+        auto const& asset = accounts.asset;
+        auto const fixture = setupFixture(env, accounts);
+        BEAST_EXPECT(getVaultVersion(env.le(fixture.vaultKeylet)) == VaultVersion::FixedPrecision);
+        Keylet const loanA = openLoanA(env, fixture);
+        logLoan(env, loanA, fixture.vaultKeylet, "loan A created without the fix");
+
+        for (std::uint32_t instalment = 1; instalment < kInstallments; ++instalment)
+        {
+            env.close(nextDueDate(env, loanA) - kSecondsBeforeDue);
+            payAndCheck(
+                env,
+                fixture,
+                asset,
+                fixture.depositor,
+                loanA,
+                0,
+                false,
+                "instalment " + std::to_string(instalment) + " without the fix");
+        }
+
+        auto const before = snapshot(env, fixture, asset, loanA);
+        BEAST_EXPECT(before.paymentRemaining == kPaymentTotal - kInstallments + 1);
+        BEAST_EXPECT(before.totalValue == 4);
+        BEAST_EXPECT(before.managementFee == 1);
+
+        env.close(nextDueDate(env, loanA) - kSecondsBeforeDue);
+        TER const onTime = payInstalment(env, fixture.depositor, asset, loanA);
+        BEAST_EXPECTS(onTime == tecPRECISION_LOSS, "instalment 9 returned " + transToken(onTime));
+
+        env.close(nextDueDate(env, loanA) + NetClock::duration{1});
+        TER const late = payInstalment(env, fixture.depositor, asset, loanA, tfLoanLatePayment);
+        BEAST_EXPECTS(late == tecPRECISION_LOSS, "late instalment 9 returned " + transToken(late));
+
+        auto const after = snapshot(env, fixture, asset, loanA);
+        BEAST_EXPECT(after.paymentRemaining == before.paymentRemaining);
+        BEAST_EXPECT(after.totalValue == before.totalValue);
+        BEAST_EXPECT(after.managementFee == before.managementFee);
+        BEAST_EXPECT(after.available == before.available);
+        BEAST_EXPECT(after.owner == before.owner);
+    }
+
     // The all-fee instalment paid late. With LateInterestRate 0 the late payment owes no late
     // interest, so the vault part is still 0. (With late interest it is no longer 0.)
     void
@@ -395,7 +452,7 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
     // redirected into cover is not capped: loan B's service fee of 1e15 takes CoverAvailable from
     // 9e15 to 1e16, where the cover grid is 10. Loan A's fee of 1 then floors to 0 and is
     // forgiven: the instalment is paid and nothing moves. Fee-only instalments only exist with
-    // fixCleanup3_5_0, which a FixedPrecision Vault also needs, so there is no leg without it.
+    // fixLendingV1_2, so there is no leg without it.
     void
     testFeeOnlyInstalmentIntoCoarsenedCover(FeatureBitset features)
     {
@@ -574,6 +631,7 @@ public:
     {
         testFeeOnlyInstalment();
         testFeeOnlyInstalmentPaidLate();
+        testFeeOnlyInstalmentWithoutFix();
         testFeeOnlyInstalmentMpt();
         testFeeOnlyInstalmentIntoCover();
         testFeeOnlyInstalmentOwnerBorrower();

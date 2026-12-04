@@ -582,7 +582,8 @@ LoanSet::doApply()
         }
     }
 
-    if (isPaymentSizeBounded(view.rules(), vaultSle))
+    // fixLendingV1_2: LoanSet and LoanPay hold every payment to fitsAtLoanScale.
+    if (view.rules().enabled(fixLendingV1_2))
     {
         // A fixed fee must not push one payment past the size limit. Only fixed amounts are
         // bounded here. Interest that depends on time, such as the accrued interest of a full
