@@ -4087,7 +4087,10 @@ public:
         auto const k1 = randomValidator();
         auto const k2 = jtx::randomUOVValidatorKey();
         Validator const uov{
-            .masterPublic = k2.reference, .signingPublic = k2.reference, .manifest = {}};
+            .masterPublic = k2.reference,
+            .signingPublic = k2.reference,
+            .manifest = {},
+        };
         auto const other = randomValidator();
         auto const validUntil = (env.timeKeeper().now() + 3600s).time_since_epoch().count();
 
@@ -4175,7 +4178,10 @@ public:
         auto const master = randomKeyPair(KeyType::Secp256k1);
         auto const signing = jtx::randomUOVValidatorKey();
         Validator const uov{
-            .masterPublic = master.first, .signingPublic = signing.reference, .manifest = {}};
+            .masterPublic = master.first,
+            .signingPublic = signing.reference,
+            .manifest = {},
+        };
         auto const other = randomValidator();
 
         ManifestCache validatorManifests;
