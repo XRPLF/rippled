@@ -39,9 +39,11 @@ builds in `type`, which CI passes to `build_pkg.py` as `--package-type`; the two
 have to stay in step. An optional `variant` names a flavour of the package (see
 [Package variants](#package-variants)), and CI passes it as `--variant`. A
 config with a sanitizer has no `variant`: the generator names it after the
-compiler, the build type and the sanitizer of the build. An optional
-`"publish": false` keeps a package out of the repositories: its publish job is
-a dry run on every event, and its config cannot list `tag`.
+compiler, the build type and the sanitizer of the build. The generator fails
+when two configs build the same package name in one format, since the jobs
+that install and publish the packages download them all into one directory.
+An optional `"publish": false` keeps a package out of the repositories: its
+publish job is a dry run on every event, and its config cannot list `tag`.
 
 | Package type | Image (`configs.<distro>[].package.image` in `linux.json`) | Tools required                                                 |
 | ------------ | ---------------------------------------------------------- | -------------------------------------------------------------- |
