@@ -13,7 +13,9 @@
 #include <xrpl/ledger/helpers/DirectoryHelpers.h>
 #include <xrpl/ledger/helpers/NFTokenHelpers.h>
 #include <xrpl/ledger/helpers/OfferHelpers.h>
+#include <xrpl/ledger/helpers/SponsorHelpers.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
@@ -161,6 +163,18 @@ removeContractFromLedger(
     return ContractDelete::deleteContract(view, sleDel, account, j);
 }
 
+TER
+removeSponsorshipFromLedger(
+    ServiceRegistry&,
+    ApplyView& view,
+    AccountID const&,
+    uint256 const&,
+    std::shared_ptr<SLE> const& sleDel,
+    beast::Journal j)
+{
+    return deleteSponsorshipObject(view, sleDel, j);
+}
+
 // Return nullptr if the LedgerEntryType represents an obligation that can't
 // be deleted.  Otherwise return the pointer to the function that can delete
 // the non-obligation
@@ -189,6 +203,8 @@ nonObligationDeleter(LedgerEntryType t)
             return removeDelegateFromLedger;
         case ltCONTRACT:
             return removeContractFromLedger;
+        case ltSPONSORSHIP:
+            return removeSponsorshipFromLedger;
         default:
             return nullptr;
     }
@@ -303,7 +319,9 @@ deletePreclaim(
 
         LedgerEntryType const nodeType{safeCast<LedgerEntryType>((*sleItem)[sfLedgerEntryType])};
 
-        if (nonObligationDeleter(nodeType) == nullptr)
+        // A Sponsorship is deletable with its account only under AccountLeasing.
+        if (nonObligationDeleter(nodeType) == nullptr ||
+            (nodeType == ltSPONSORSHIP && !ctx.view.rules().enabled(featureAccountLeasing)))
             return tecHAS_OBLIGATIONS;
 
         // We found a deletable directory entry.  Count it.  If we find too
