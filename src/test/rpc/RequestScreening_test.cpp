@@ -48,6 +48,38 @@ class RequestScreening_test : public beast::unit_test::Suite
             BEAST_EXPECTS(
                 memberOf(memberOf(reply.json, jss::result), jss::status) == jss::success, label);
         }
+
+        // Only an exact match selects an envelope.
+        for (auto const version : {"", "2", "2.00", " 2.0", "2.0 ", "4.0"})
+        {
+            auto const label = std::format("'{}'", version);
+            auto const reply = postAtRippleRpc(env, "ping", version);
+            BEAST_EXPECTS(reply.status == kBadRequest, label);
+            BEAST_EXPECTS(reply.body == "ripplerpc is not a supported version\r\n", label);
+        }
+
+        // Each entry of a batch selects its own envelope. The batch has the status 200, also when
+        // its last entry is an error in the 3.0 envelope.
+        auto const entry = [](int id, std::string_view version, std::string_view method = "ping") {
+            json::Value entry(json::ValueType::Object);
+            entry[jss::method] = std::string{method};
+            entry[jss::ripplerpc] = std::string{version};
+            entry[jss::id] = id;
+            return entry;
+        };
+        auto const failing = entry(3, "3.0", "account_info");
+        auto const posted =
+            post(env, makeBatch({entry(0, "2.0"), entry(1, "abc"), entry(2, "1.0"), failing}));
+        auto const& reply = expectEntries(*this, posted, 4);
+        BEAST_EXPECT(errorObject(reply[3u])[jss::error] == "invalidParams");
+        for (auto const served : {0u, 2u})
+        {
+            BEAST_EXPECT(
+                memberOf(memberOf(reply[served], jss::result), jss::status) == jss::success);
+            BEAST_EXPECT(memberOf(reply[served], jss::id) == static_cast<int>(served));
+        }
+        expectLegacyEntryError(*this, reply[1u], -32602, "ripplerpc is not a supported version");
+        BEAST_EXPECT(memberOf(reply[1u], jss::ripplerpc) == "abc");
     }
 
     void
@@ -98,6 +130,9 @@ class RequestScreening_test : public beast::unit_test::Suite
 
         auto numericRipplerpc = withMethod("ping");
         numericRipplerpc[jss::ripplerpc] = 2;
+
+        auto unsupportedRipplerpc = withMethod("ping");
+        unsupportedRipplerpc[jss::ripplerpc] = "2";
 
         // The codes and the reasons are literals, so that a changed constant fails.
         struct Case
@@ -158,6 +193,12 @@ class RequestScreening_test : public beast::unit_test::Suite
                 .entry = numericRipplerpc,
                 .code = -32601,
                 .message = "ripplerpc is not a string",
+            },
+            Case{
+                .label = "ripplerpc is not supported",
+                .entry = unsupportedRipplerpc,
+                .code = -32602,
+                .message = "ripplerpc is not a supported version",
             },
         };
 
