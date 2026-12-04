@@ -7,6 +7,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/SecretKey.h>
 
 #include <atomic>
@@ -21,6 +22,8 @@
 #include <vector>
 
 namespace xrpl {
+
+class ReadView;
 
 /*
     Validator key manifests
@@ -303,6 +306,16 @@ deserializeManifest(
 {
     return deserializeManifest(makeSlice(v), journal);
 }
+
+inline std::optional<Manifest>
+deserializeManifest(
+    STObject const& st,
+    beast::Journal journal = beast::Journal(beast::Journal::getNullSink()))
+{
+    Serializer s;
+    st.add(s);
+    return deserializeManifest(makeSlice(s.peekData()), journal);
+}
 /** @} */
 
 inline bool
@@ -430,7 +443,25 @@ private:
      */
     static constexpr std::uint64_t kUntrustedRejectCount = 10000;
 
+    /** Ephemeral keys already probed against the ledger, and where.
+
+        Bounds the reads driven by incoming validations to one per key per
+        ledger. A key that resolves does not come back here: the mapping then
+        lives in signingToMasterKeys_ and applyLedgerSigningKey() answers from
+        it before reaching this map.
+
+        Guarded by mutex_ in exclusive mode.
+    */
+    HashMap<PublicKey, std::uint32_t> probed_;
+
 public:
+    /** Ceiling on remembered ephemeral key probes before they are dropped.
+
+        A cache of negatives, so dropping it costs at most one extra ledger
+        read per key.
+    */
+    static constexpr std::size_t probeLimit = 4096;
+
     /**
      * @param j Journal for logging.
      *
@@ -598,6 +629,76 @@ public:
      */
     void
     promoteToTrusted(PublicKey const& pk);
+
+    /** Returns the sequence and serialized form of a held manifest.
+
+        Unlike getManifest() and getSequence(), a revoked master key is
+        reported rather than skipped. Those two answer "what should I trust",
+        for which a revocation is correctly nothing; a caller republishing what
+        it holds needs the revocation most of all.
+
+        @param pk Master public key
+
+        @par Thread Safety
+
+        May be called concurrently
+    */
+    std::optional<std::pair<std::uint32_t, std::string>>
+    getRawManifest(PublicKey const& pk) const;
+
+    /** Ingest manifests published on-ledger.
+
+        Reads keylet::manifest() for each supplied master key, reconstructs any
+        manifest found and feeds it through applyManifest(), so an on-chain
+        manifest is subject to exactly the same staleness, revocation and
+        key-reuse rules -- and the same signature check -- as one arriving by
+        peer gossip or in a published list. It is a third source of manifests,
+        not a more trusted one.
+
+        Probes a known key set rather than scanning the ledger's transactions:
+        this costs one SHAMap read per key, and picks up manifests published in
+        ledgers this node never saw.
+
+        @param view Ledger to read from
+        @param masterKeys Master public keys to probe for
+
+        @return the number of manifests newly accepted
+
+        @par Thread Safety
+
+        May be called concurrently
+    */
+    std::size_t
+    applyLedger(ReadView const& view, HashSet<PublicKey> const& masterKeys);
+
+    /** Resolve an ephemeral signing key against a manifest published on-ledger.
+
+        applyLedger() probes a known master key set, which cannot help a key
+        this node has no manifest for: the master key is exactly what is
+        missing. SetManifest writes a second copy of every manifest keyed by
+        its ephemeral key, so that case is one read rather than a search.
+
+        Anything found is fed through applyManifest(), so an on-chain manifest
+        faces the same signature check and the same staleness, revocation and
+        key-reuse rules as one arriving by gossip. The ledger is a transport
+        here, not an authority: the answer is read back out of the cache rather
+        than taken from the ledger object, because applyManifest() may decline
+        it.
+
+        A key is probed at most once per ledger, and a key that resolves is
+        answered from the cache thereafter without any ledger read.
+
+        @param view Ledger to read from
+        @param signingKey Ephemeral public key to resolve
+
+        @return the master key now associated with signingKey, if any
+
+        @par Thread Safety
+
+        May be called concurrently
+    */
+    std::optional<PublicKey>
+    applyLedgerSigningKey(ReadView const& view, PublicKey const& signingKey);
 
     /**
      * Populate manifest cache with manifests in database and config.

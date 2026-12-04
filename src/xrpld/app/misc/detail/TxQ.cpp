@@ -1979,6 +1979,14 @@ TxQ::tryDirectApply(
     auto const account = (*tx)[sfAccount];
     auto const sleAccount = view.read(keylet::account(account));
 
+    // A manifest txn is pinned to sfSequence 0 (Transactor::checkSeqProxy), so
+    // it can never match the account sequence. Direct-apply it: letting it
+    // fall through to the queue would reject it outright on sequence rather
+    // than hold it. Manifests are therefore exempt from fee escalation, since
+    // requiredFeeLevel is not consulted for them.
+    bool const isManifest =
+        view.rules().enabled(featureOnChainManifests) && tx->getTxnType() == ttMANIFEST_SET;
+
     // Don't attempt to direct apply if the account is not in the ledger.
     if (!sleAccount)
         return {};
@@ -1988,10 +1996,10 @@ TxQ::tryDirectApply(
 
     // Can only directly apply if the transaction sequence matches the account
     // sequence or if the transaction uses a ticket.
-    if (txSeqProx.isSeq() && txSeqProx != acctSeqProx)
+    if (!isManifest && txSeqProx.isSeq() && txSeqProx != acctSeqProx)
         return {};
 
-    FeeLevel64 const requiredFeeLevel = [this, &view, flags] {
+    FeeLevel64 const requiredFeeLevel = isManifest ? FeeLevel64{0} : [this, &view, flags] {
         std::scoped_lock const lock(mutex_);
         return getRequiredFeeLevel(view, flags, feeMetrics_.getSnapshot(), lock);
     }();

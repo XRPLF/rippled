@@ -185,6 +185,8 @@ enum TEFcodes : TERUnderlyingType {
     tefBYTECODE_NOT_INCLUDED,
     tefTEMP_DISABLED,
     tefEXCEEDS_LIMIT,
+    tefPAST_MANIFEST_SEQ,
+    tefREVOKED_MANIFEST,
 };
 
 //------------------------------------------------------------------------------

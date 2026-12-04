@@ -16,6 +16,7 @@
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/TxFormats.h>
+#include <xrpl/server/Manifest.h>
 #include <xrpl/tx/applySteps.h>
 
 #include <exception>
@@ -93,6 +94,26 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules)
         (tx.isFieldPresent(sfSponsorSignature) || tx.isFieldPresent(sfCounterpartySignature));
     auto const sigbadFlag = oldPrefixSig ? kSfSigbadOldPrefix : kSfSigbad;
     auto const siggoodFlag = oldPrefixSig ? kSfSiggoodOldPrefix : kSfSiggood;
+
+    if (rules.enabled(featureOnChainManifests) && tx.getTxnType() == ttMANIFEST_SET &&
+        tx.isFieldPresent(sfTxnSignature) && tx.getFieldVL(sfTxnSignature).empty() &&
+        tx.isFieldPresent(sfSigningPubKey) && tx.getFieldVL(sfSigningPubKey).empty() &&
+        tx.isFieldPresent(sfManifest))
+    {
+        // perform alternative signature check over manifest
+        STObject const& manObj =
+            const_cast<xrpl::STTx&>(tx).getField(sfManifest).downcast<STObject>();
+
+        auto man = deserializeManifest(manObj);
+        if (!man.has_value() || !man->verify())
+            return {Validity::SigBad, "Manifest signature is bad"};
+
+        std::string reason;
+        if (!passesLocalChecks(tx, reason))
+            return {Validity::SigGoodOnly, reason};
+
+        return {Validity::Valid, ""};
+    }
 
     if (any(flags & sigbadFlag))
     {
