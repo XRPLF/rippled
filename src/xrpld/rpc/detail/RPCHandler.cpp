@@ -14,6 +14,7 @@
 #include <xrpl/core/JobQueue.h>
 #include <xrpl/core/PerfLog.h>
 #include <xrpl/json/Secret.h>
+#include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>  // IWYU pragma: keep
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/jss.h>
@@ -112,6 +113,22 @@ namespace {
  *      }
  */
 
+/**
+ * Finds the handler for the command that a request names.
+ *
+ * The request names its command in `command`, in `method`, or in both when
+ * the two agree. Only a string names a command. A member of another type
+ * names no command, as a string that no handler has.
+ *
+ * @param context The request, its role and the server it runs on.
+ * @param result Receives the handler when the request is accepted. It does
+ *        not change otherwise.
+ * @return `RpcSuccess` when @p result names the handler to run. Otherwise
+ *         the reason that the request is rejected: `RpcTooBusy`,
+ *         `RpcCommandMissing` (the request is not an object, or it has
+ *         neither member), `RpcUnknownCommand`, `RpcNoPermission`, or the
+ *         condition of the handler that the server does not meet.
+ */
 ErrorCodeI
 fillHandler(JsonContext& context, Handler const*& result)
 {
@@ -126,17 +143,26 @@ fillHandler(JsonContext& context, Handler const*& result)
         }
     }
 
-    if (!context.params.isMember(jss::command) && !context.params.isMember(jss::method))
+    json::Value const& params = context.params;
+    if (!params.isObject())
         return RpcCommandMissing;
-    if (context.params.isMember(jss::command) && context.params.isMember(jss::method))
-    {
-        if (context.params[jss::command].asString() != context.params[jss::method].asString())
-            return RpcUnknownCommand;
-    }
 
-    std::string const strCommand = context.params.isMember(jss::command)
-        ? context.params[jss::command].asString()
-        : context.params[jss::method].asString();
+    // The const `operator[]` gives null for an absent member.
+    json::Value const& command = params[jss::command];
+    json::Value const& method = params[jss::method];
+    bool const hasCommand = params.isMember(jss::command);
+    bool const hasMethod = params.isMember(jss::method);
+
+    if (!hasCommand && !hasMethod)
+        return RpcCommandMissing;
+
+    // Only a string names a command.
+    if ((hasCommand && !command.isString()) || (hasMethod && !method.isString()))
+        return RpcUnknownCommand;
+    if (hasCommand && hasMethod && command != method)
+        return RpcUnknownCommand;
+
+    std::string const strCommand = (hasCommand ? command : method).asString();
 
     JLOG(context.j.trace()) << "COMMAND:" << loggableCommandName(strCommand);
     JLOG(context.j.trace()) << "REQUEST:" << context.params;
