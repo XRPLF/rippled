@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <exception>
@@ -72,89 +73,79 @@ TEST(JsonValue, construct_and_compare_json_static_string)
     EXPECT_NE(kTest3, str);
 }
 
-TEST(JsonValue, type_null)
+TEST(JsonValue, type_predicates)
 {
-    json::Value const nullV{testCopy(json::ValueType::Null)};
-    EXPECT_TRUE(nullV.isNull());
-    EXPECT_FALSE(nullV.isBool());
-    EXPECT_FALSE(nullV.isInt());
-    EXPECT_FALSE(nullV.isUInt());
-    EXPECT_FALSE(nullV.isIntegral());
-    EXPECT_FALSE(nullV.isDouble());
-    EXPECT_FALSE(nullV.isNumeric());
-    EXPECT_FALSE(nullV.isString());
-    EXPECT_FALSE(nullV.isArray());
-    EXPECT_TRUE(nullV.isArrayOrNull());
-    EXPECT_FALSE(nullV.isObject());
-    EXPECT_TRUE(nullV.isObjectOrNull());
-}
+    // Expected results, in order: isNull, isBool, isInt, isUInt, isIntegral,
+    // isDouble, isNumeric, isString, isArray, isArrayOrNull, isObject,
+    // isObjectOrNull.
+    struct Case
+    {
+        json::ValueType type;
+        std::array<bool, 12> expect;
+    };
+    auto const kCases = std::to_array<Case>({
+        {
+            .type = json::ValueType::Null,
+            .expect =
+                {true, false, false, false, false, false, false, false, false, true, false, true},
+        },
+        {
+            .type = json::ValueType::Int,
+            .expect =
+                {false, false, true, false, true, false, true, false, false, false, false, false},
+        },
+        {
+            .type = json::ValueType::UInt,
+            .expect =
+                {false, false, false, true, true, false, true, false, false, false, false, false},
+        },
+        {
+            .type = json::ValueType::Real,
+            .expect =
+                {false, false, false, false, false, true, true, false, false, false, false, false},
+        },
+        {
+            .type = json::ValueType::String,
+            .expect =
+                {false, false, false, false, false, false, false, true, false, false, false, false},
+        },
+        {
+            .type = json::ValueType::Boolean,
+            .expect =
+                {false, true, false, false, true, false, true, false, false, false, false, false},
+        },
+        {
+            .type = json::ValueType::Array,
+            .expect =
+                {false, false, false, false, false, false, false, false, true, true, false, false},
+        },
+        {
+            .type = json::ValueType::Object,
+            .expect =
+                {false, false, false, false, false, false, false, false, false, false, true, true},
+        },
+    });
 
-TEST(JsonValue, type_int)
-{
-    json::Value const intV{testCopy(json::ValueType::Int)};
-    EXPECT_FALSE(intV.isNull());
-    EXPECT_FALSE(intV.isBool());
-    EXPECT_TRUE(intV.isInt());
-    EXPECT_FALSE(intV.isUInt());
-    EXPECT_TRUE(intV.isIntegral());
-    EXPECT_FALSE(intV.isDouble());
-    EXPECT_TRUE(intV.isNumeric());
-    EXPECT_FALSE(intV.isString());
-    EXPECT_FALSE(intV.isArray());
-    EXPECT_FALSE(intV.isArrayOrNull());
-    EXPECT_FALSE(intV.isObject());
-    EXPECT_FALSE(intV.isObjectOrNull());
-}
-
-TEST(JsonValue, type_uint)
-{
-    json::Value const uintV{testCopy(json::ValueType::UInt)};
-    EXPECT_FALSE(uintV.isNull());
-    EXPECT_FALSE(uintV.isBool());
-    EXPECT_FALSE(uintV.isInt());
-    EXPECT_TRUE(uintV.isUInt());
-    EXPECT_TRUE(uintV.isIntegral());
-    EXPECT_FALSE(uintV.isDouble());
-    EXPECT_TRUE(uintV.isNumeric());
-    EXPECT_FALSE(uintV.isString());
-    EXPECT_FALSE(uintV.isArray());
-    EXPECT_FALSE(uintV.isArrayOrNull());
-    EXPECT_FALSE(uintV.isObject());
-    EXPECT_FALSE(uintV.isObjectOrNull());
-}
-
-TEST(JsonValue, type_real)
-{
-    json::Value const realV{testCopy(json::ValueType::Real)};
-    EXPECT_FALSE(realV.isNull());
-    EXPECT_FALSE(realV.isBool());
-    EXPECT_FALSE(realV.isInt());
-    EXPECT_FALSE(realV.isUInt());
-    EXPECT_FALSE(realV.isIntegral());
-    EXPECT_TRUE(realV.isDouble());
-    EXPECT_TRUE(realV.isNumeric());
-    EXPECT_FALSE(realV.isString());
-    EXPECT_FALSE(realV.isArray());
-    EXPECT_FALSE(realV.isArrayOrNull());
-    EXPECT_FALSE(realV.isObject());
-    EXPECT_FALSE(realV.isObjectOrNull());
-}
-
-TEST(JsonValue, type_string)
-{
-    json::Value const stringV{testCopy(json::ValueType::String)};
-    EXPECT_FALSE(stringV.isNull());
-    EXPECT_FALSE(stringV.isBool());
-    EXPECT_FALSE(stringV.isInt());
-    EXPECT_FALSE(stringV.isUInt());
-    EXPECT_FALSE(stringV.isIntegral());
-    EXPECT_FALSE(stringV.isDouble());
-    EXPECT_FALSE(stringV.isNumeric());
-    EXPECT_TRUE(stringV.isString());
-    EXPECT_FALSE(stringV.isArray());
-    EXPECT_FALSE(stringV.isArrayOrNull());
-    EXPECT_FALSE(stringV.isObject());
-    EXPECT_FALSE(stringV.isObjectOrNull());
+    for (auto const& c : kCases)
+    {
+        SCOPED_TRACE("type=" + std::to_string(static_cast<int>(c.type)));
+        json::Value const v{testCopy(c.type)};
+        std::array<bool, 12> const actual{
+            v.isNull(),
+            v.isBool(),
+            v.isInt(),
+            v.isUInt(),
+            v.isIntegral(),
+            v.isDouble(),
+            v.isNumeric(),
+            v.isString(),
+            v.isArray(),
+            v.isArrayOrNull(),
+            v.isObject(),
+            v.isObjectOrNull(),
+        };
+        EXPECT_EQ(actual, c.expect);
+    }
 }
 
 TEST(JsonValue, type_static_string)
@@ -179,57 +170,6 @@ TEST(JsonValue, type_static_string)
     EXPECT_FALSE(staticStrV.isArrayOrNull());
     EXPECT_FALSE(staticStrV.isObject());
     EXPECT_FALSE(staticStrV.isObjectOrNull());
-}
-
-TEST(JsonValue, type_bool)
-{
-    json::Value const boolV{testCopy(json::ValueType::Boolean)};
-    EXPECT_FALSE(boolV.isNull());
-    EXPECT_TRUE(boolV.isBool());
-    EXPECT_FALSE(boolV.isInt());
-    EXPECT_FALSE(boolV.isUInt());
-    EXPECT_TRUE(boolV.isIntegral());
-    EXPECT_FALSE(boolV.isDouble());
-    EXPECT_TRUE(boolV.isNumeric());
-    EXPECT_FALSE(boolV.isString());
-    EXPECT_FALSE(boolV.isArray());
-    EXPECT_FALSE(boolV.isArrayOrNull());
-    EXPECT_FALSE(boolV.isObject());
-    EXPECT_FALSE(boolV.isObjectOrNull());
-}
-
-TEST(JsonValue, type_array)
-{
-    json::Value const arrayV{testCopy(json::ValueType::Array)};
-    EXPECT_FALSE(arrayV.isNull());
-    EXPECT_FALSE(arrayV.isBool());
-    EXPECT_FALSE(arrayV.isInt());
-    EXPECT_FALSE(arrayV.isUInt());
-    EXPECT_FALSE(arrayV.isIntegral());
-    EXPECT_FALSE(arrayV.isDouble());
-    EXPECT_FALSE(arrayV.isNumeric());
-    EXPECT_FALSE(arrayV.isString());
-    EXPECT_TRUE(arrayV.isArray());
-    EXPECT_TRUE(arrayV.isArrayOrNull());
-    EXPECT_FALSE(arrayV.isObject());
-    EXPECT_FALSE(arrayV.isObjectOrNull());
-}
-
-TEST(JsonValue, type_object)
-{
-    json::Value const objectV{testCopy(json::ValueType::Object)};
-    EXPECT_FALSE(objectV.isNull());
-    EXPECT_FALSE(objectV.isBool());
-    EXPECT_FALSE(objectV.isInt());
-    EXPECT_FALSE(objectV.isUInt());
-    EXPECT_FALSE(objectV.isIntegral());
-    EXPECT_FALSE(objectV.isDouble());
-    EXPECT_FALSE(objectV.isNumeric());
-    EXPECT_FALSE(objectV.isString());
-    EXPECT_FALSE(objectV.isArray());
-    EXPECT_FALSE(objectV.isArrayOrNull());
-    EXPECT_TRUE(objectV.isObject());
-    EXPECT_TRUE(objectV.isObjectOrNull());
 }
 
 TEST(JsonValue, compare_strings)
@@ -1049,6 +989,32 @@ TEST(JsonValue, compact)
     }
 }
 
+namespace {
+
+// Checks val.isConvertibleTo() for each ValueType, in the order Null, Int,
+// UInt, Real, String, Boolean, Array, Object.
+void
+expectConvertible(json::Value const& val, std::array<bool, 8> const& expect)
+{
+    static constexpr std::array kTypes{
+        json::ValueType::Null,
+        json::ValueType::Int,
+        json::ValueType::UInt,
+        json::ValueType::Real,
+        json::ValueType::String,
+        json::ValueType::Boolean,
+        json::ValueType::Array,
+        json::ValueType::Object,
+    };
+    for (std::size_t i = 0; i < kTypes.size(); ++i)
+    {
+        EXPECT_EQ(val.isConvertibleTo(kTypes[i]), expect[i])
+            << "ValueType " << static_cast<int>(kTypes[i]);
+    }
+}
+
+}  // namespace
+
 TEST(JsonValue, converts_null)
 {
     // null
@@ -1062,14 +1028,7 @@ TEST(JsonValue, converts_null)
     EXPECT_EQ(val.asDouble(), 0.0);
     EXPECT_FALSE(val.asBool());
 
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Null));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Int));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::UInt));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Real));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::String));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Boolean));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Array));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Object));
+    expectConvertible(val, {true, true, true, true, true, true, true, true});
 }
 
 TEST(JsonValue, converts_int)
@@ -1085,14 +1044,7 @@ TEST(JsonValue, converts_int)
     EXPECT_EQ(val.asDouble(), -1234.0);
     EXPECT_TRUE(val.asBool());
 
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Null));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Int));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::UInt));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Real));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::String));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Boolean));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Array));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Object));
+    expectConvertible(val, {false, true, false, true, true, true, false, false});
 }
 
 TEST(JsonValue, converts_uint)
@@ -1108,14 +1060,7 @@ TEST(JsonValue, converts_uint)
     EXPECT_EQ(val.asDouble(), 1234.0);
     EXPECT_TRUE(val.asBool());
 
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Null));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Int));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::UInt));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Real));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::String));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Boolean));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Array));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Object));
+    expectConvertible(val, {false, true, true, true, true, true, false, false});
 }
 
 TEST(JsonValue, converts_real)
@@ -1132,14 +1077,7 @@ TEST(JsonValue, converts_real)
     EXPECT_EQ(val.asDouble(), 2.0);
     EXPECT_TRUE(val.asBool());
 
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Null));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Int));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::UInt));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Real));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::String));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Boolean));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Array));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Object));
+    expectConvertible(val, {false, true, true, true, true, true, false, false});
 }
 
 TEST(JsonValue, converts_numeric_string)
@@ -1155,14 +1093,7 @@ TEST(JsonValue, converts_numeric_string)
     EXPECT_THROW([&] { return val.asDouble(); }(), json::Error);
     EXPECT_TRUE(val.asBool());
 
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Null));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Int));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::UInt));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Real));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::String));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Boolean));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Array));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Object));
+    expectConvertible(val, {false, false, false, false, true, false, false, false});
 }
 
 TEST(JsonValue, converts_non_numeric_string)
@@ -1178,14 +1109,7 @@ TEST(JsonValue, converts_non_numeric_string)
     EXPECT_THROW([&] { return val.asDouble(); }(), std::exception);
     EXPECT_TRUE(val.asBool() == false);
 
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Null));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Int));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::UInt));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Real));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::String));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Boolean));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Array));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Object));
+    expectConvertible(val, {true, false, false, false, true, false, false, false});
 }
 
 TEST(JsonValue, converts_bool_false)
@@ -1201,14 +1125,7 @@ TEST(JsonValue, converts_bool_false)
     EXPECT_EQ(val.asDouble(), 0.0);
     EXPECT_FALSE(val.asBool());
 
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Null));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Int));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::UInt));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Real));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::String));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Boolean));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Array));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Object));
+    expectConvertible(val, {true, true, true, true, true, true, false, false});
 }
 
 TEST(JsonValue, converts_bool_true)
@@ -1224,14 +1141,7 @@ TEST(JsonValue, converts_bool_true)
     EXPECT_EQ(val.asDouble(), 1.0);
     EXPECT_TRUE(val.asBool());
 
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Null));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Int));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::UInt));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Real));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::String));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Boolean));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Array));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Object));
+    expectConvertible(val, {false, true, true, true, true, true, false, false});
 }
 
 TEST(JsonValue, converts_array_type)
@@ -1247,14 +1157,7 @@ TEST(JsonValue, converts_array_type)
     EXPECT_THROW([&] { return val.asDouble(); }(), json::Error);
     EXPECT_FALSE(val.asBool());  // empty or not
 
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Null));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Int));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::UInt));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Real));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::String));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Boolean));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Array));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Object));
+    expectConvertible(val, {true, false, false, false, false, false, true, false});
 }
 
 TEST(JsonValue, converts_object_type)
@@ -1270,14 +1173,7 @@ TEST(JsonValue, converts_object_type)
     EXPECT_THROW([&] { return val.asDouble(); }(), json::Error);
     EXPECT_FALSE(val.asBool());  // empty or not
 
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Null));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Int));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::UInt));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Real));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::String));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Boolean));
-    EXPECT_FALSE(val.isConvertibleTo(json::ValueType::Array));
-    EXPECT_TRUE(val.isConvertibleTo(json::ValueType::Object));
+    expectConvertible(val, {true, false, false, false, false, false, false, true});
 }
 
 TEST(JsonValue, as_bool)

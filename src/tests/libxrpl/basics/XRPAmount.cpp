@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <unordered_set>
 
 namespace xrpl {
@@ -272,31 +273,18 @@ TEST_F(XRPAmountMulRatioTest, a_single_negative_drop_rounds_up_to_zero_and_down_
     EXPECT_EQ(tinyNeg, mulRatio(tinyNeg, kMaxUInt32 - 1, kMaxUInt32, false));
 }
 
-TEST_F(XRPAmountMulRatioTest, rounding_up_and_down_a_drop_differ_by_one_drop)
+TEST_F(XRPAmountMulRatioTest, rounding_up_and_down_differ_by_one_drop)
 {
-    XRPAmount const one(1);
+    for (XRPAmount::value_type const drops :
+         {XRPAmount::value_type{1}, kMaxXrp, XRPAmount::value_type{-1}})
+    {
+        SCOPED_TRACE("drops=" + std::to_string(drops));
+        XRPAmount const amount(drops);
 
-    auto const roundedUp = mulRatio(one, kMaxUInt32 - 1, kMaxUInt32, true);
-    auto const roundedDown = mulRatio(one, kMaxUInt32 - 1, kMaxUInt32, false);
-    EXPECT_EQ(roundedUp.drops() - roundedDown.drops(), 1);
-}
-
-TEST_F(XRPAmountMulRatioTest, rounding_up_and_down_the_maximum_differ_by_one_drop)
-{
-    XRPAmount const big(kMaxXrp);
-
-    auto const roundedUp = mulRatio(big, kMaxUInt32 - 1, kMaxUInt32, true);
-    auto const roundedDown = mulRatio(big, kMaxUInt32 - 1, kMaxUInt32, false);
-    EXPECT_EQ(roundedUp.drops() - roundedDown.drops(), 1);
-}
-
-TEST_F(XRPAmountMulRatioTest, rounding_up_and_down_a_negative_drop_differ_by_one_drop)
-{
-    XRPAmount const negOne(-1);
-
-    auto const roundedUp = mulRatio(negOne, kMaxUInt32 - 1, kMaxUInt32, true);
-    auto const roundedDown = mulRatio(negOne, kMaxUInt32 - 1, kMaxUInt32, false);
-    EXPECT_EQ(roundedUp.drops() - roundedDown.drops(), 1);
+        auto const roundedUp = mulRatio(amount, kMaxUInt32 - 1, kMaxUInt32, true);
+        auto const roundedDown = mulRatio(amount, kMaxUInt32 - 1, kMaxUInt32, false);
+        EXPECT_EQ(roundedUp.drops() - roundedDown.drops(), 1);
+    }
 }
 
 TEST_F(XRPAmountMulRatioTest, dividing_by_zero_throws)
