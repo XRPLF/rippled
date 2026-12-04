@@ -95,7 +95,7 @@ TEST(STValidation, is_valid_absorbs_a_serialization_failure_without_remembering_
     // Serializing really does fail on the length check, so the test below
     // exercises the catch and not some other path. Only the throw matters
     // here, so the hash is discarded explicitly.
-    EXPECT_TRUE(
+    ASSERT_TRUE(
         throwsOverflow([&val] { static_cast<void>(val->getSigningHash()); }, kEncodeTooLarge));
 
     EXPECT_FALSE(val->isValid());
