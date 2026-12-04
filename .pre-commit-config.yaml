@@ -140,7 +140,7 @@ repos:
     rev: ad26ebfa797fcb9b8f83275937c1c1d6e126719c # frozen: v2.4.1
     hooks:
       - id: mypy
-        args: [--strict, --ignore-missing-imports]
+        args: [--strict, --ignore-missing-imports, --python-version, "3.13"]
         # Two files named generate.py cannot share a mypy run.
         exclude: |
           (?x)^(
