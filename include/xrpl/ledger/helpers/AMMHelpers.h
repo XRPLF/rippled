@@ -745,7 +745,7 @@ checkAMMPrecisionLoss(
  * @param view The view that gives the parent close time.
  * @param ammSle The AMM ledger entry.
  * @param account The account that trades against the AMM.
- * @return The trading fee in basis points.
+ * @return The trading fee in tenths of a basis point (1000 = 1%).
  */
 std::uint16_t
 getTradingFee(ReadView const& view, AMMEntryR const& ammSle, AccountID const& account);
@@ -772,7 +772,7 @@ deleteAMMAccount(Sandbox& view, Asset const& asset, Asset const& asset2, beast::
  * @param account The account that gets the first vote slot and the
  *        auction slot.
  * @param lptAsset The LP token asset of the AMM.
- * @param tfee The trading fee in basis points.
+ * @param tfee The trading fee in tenths of a basis point (1000 = 1%).
  */
 void
 initializeFeeAuctionVote(
