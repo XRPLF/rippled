@@ -188,6 +188,7 @@ enum TEFcodes : TERUnderlyingType {
     tefEXCEEDS_LIMIT,
     tefPAST_MANIFEST_SEQ,
     tefREVOKED_MANIFEST,
+    tefMANIFEST_KEY_IN_USE,
 };
 
 //------------------------------------------------------------------------------
