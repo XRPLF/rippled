@@ -25,11 +25,10 @@ def test_sanitizer_names_are_those_the_build_defines() -> None:
     pattern = r'list\(APPEND sanitizers_list "(\w+)"\)'
     defined = set(re.findall(pattern, SANITIZERS_CMAKE.read_text()))
     assert defined == set(REPORTED.values()), f"{SANITIZERS_CMAKE} defines {defined}"
-    assert b.SANITIZER_METADATA == REPORTED, b.SANITIZER_METADATA
-    assert set(b.SANITIZER_VARIANTS) == {
-        f"{compiler}-release-{sanitizer}"
+    assert b.SANITIZER_VARIANTS == {
+        f"{compiler}-release-{sanitizer}": name
         for compiler in ("gcc", "clang")
-        for sanitizer in REPORTED
+        for sanitizer, name in REPORTED.items()
     }, b.SANITIZER_VARIANTS
 
 
@@ -50,25 +49,26 @@ def test_sanitizer_package_has_the_version_of_the_plain_package() -> None:
         ),
         (f"{b.DEV_VERSION}+0123456.TSAN", "gcc-release-tsan", "develop", "0.0.0~dev"),
     ):
-        version = b.without_sanitizer_metadata(reported, variant)
+        version = b.strip_sanitizers(reported, variant)
         assert b.package_version(version, channel) == expected, (reported, variant)
 
 
 def test_variant_names_the_sanitizer_of_the_binary() -> None:
     def accepted(reported: str, variant: str) -> bool:
         try:
-            b.check_sanitizers(reported, variant)
+            b.strip_sanitizers(reported, variant)
         except AssertionError:
             return False
         return True
 
     for tag in ("3.5.0", "3.5.0-b1+hotfix1", f"{b.DEV_VERSION}+0123456"):
         for variant in ("", "assert"):
-            assert accepted(tag, variant), (tag, variant)
+            assert b.strip_sanitizers(tag, variant) == tag, (tag, variant)
         for variant in b.SANITIZER_VARIANTS:
             name = REPORTED[variant.rpartition("-")[2]]
             separator = "." if "+" in tag else "+"
-            assert accepted(f"{tag}{separator}{name}", variant), (tag, variant)
+            stripped = b.strip_sanitizers(f"{tag}{separator}{name}", variant)
+            assert stripped == tag, (tag, variant)
             # A binary without a sanitizer, or with another one.
             assert not accepted(tag, variant), (tag, variant)
             for other in set(REPORTED.values()) - {name}:

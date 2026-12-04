@@ -42,6 +42,9 @@ PACKAGE_DEB = "deb"
 PACKAGE_RPM = "rpm"
 PACKAGE_TYPES = (PACKAGE_DEB, PACKAGE_RPM)
 
+# The package format that the configs of each packaged distro build.
+_PACKAGE_TYPE = {"debian": PACKAGE_DEB, "rhel": PACKAGE_RPM}
+
 # The package name a variant suffixes, as build_pkg.py's BASE_NAME spells it:
 # the two have to agree, or the artifact globs miss what was built.
 BASE_NAME = "xrpld"
@@ -168,10 +171,6 @@ def _check_disabled(disabled: object) -> None:
 class PackageConfig:
     """The 'package' map of a config whose binaries are also packaged."""
 
-    type: str  # Has to match what the image provides.
-    # The packaging container image: a vanilla distro image, not the nix image
-    # the config itself builds in.
-    image: str
     # A flavour of the package, named xrpld-<variant>, for a config whose
     # binaries are not the plain release build. A variant can exist as a DEB
     # only or as an RPM only. A config with a sanitizer leaves it empty,
@@ -182,12 +181,6 @@ class PackageConfig:
     # event. Such a config cannot list 'tag', which builds only what it
     # publishes.
     publish: bool = True
-
-    def __post_init__(self) -> None:
-        assert self.type in PACKAGE_TYPES, (
-            f"unsupported package type {self.type!r}: "
-            f"use one of {', '.join(PACKAGE_TYPES)}."
-        )
 
 
 @dataclasses.dataclass
@@ -217,46 +210,63 @@ class LinuxConfig:
             f"unsupported sanitizers {self.sanitizers!r}: "
             f"use one or more of {', '.join(_SANITIZER_SUFFIX)}."
         )
+        self.events = _read_events(self.events)
         if isinstance(self.package, dict):
             self.package = PackageConfig(**self.package)
+        if self.package is None:
+            return
         assert (
-            self.package is None or "Debug" not in self.build_type
+            "Debug" not in self.build_type
         ), "a config with a 'package' map cannot list the Debug build type."
-        if self.package is not None and self.sanitizers:
-            assert not self.package.variant, (
-                f"a config with a sanitizer gets its package variant from its "
-                f"compiler, build type and sanitizer; remove "
-                f"{self.package.variant!r}."
-            )
-        assert (
-            self.package is None or VALIDATOR_KEYS_ARG in self.extra_cmake_args.split()
-        ), (
+        assert not (self.sanitizers and self.package.variant), (
+            f"a config with a sanitizer gets its package variant from its "
+            f"compiler, build type and sanitizer; remove {self.package.variant!r}."
+        )
+        assert VALIDATOR_KEYS_ARG in self.extra_cmake_args.split(), (
             f"a config with a 'package' map must pass {VALIDATOR_KEYS_ARG}; "
             f"got {self.extra_cmake_args!r}."
         )
-        self.events = _read_events(self.events)
         assert (
-            self.package is None or self.package.publish or Event.TAG not in self.events
+            self.package.publish or Event.TAG not in self.events
         ), "a config whose package is not published cannot list 'tag'."
+
+
+@dataclasses.dataclass
+class LinuxImages:
+    """The 'image' map of linux.json, with '{distro}' standing for the distro."""
+
+    build: str  # The nix image that the configs build in.
+    package: str  # The image that packages them.
+
+    def __post_init__(self) -> None:
+        for image in (self.build, self.package):
+            assert "{distro}" in image, f"image {image!r} does not name a {{distro}}."
 
 
 @dataclasses.dataclass
 class LinuxFile:
     """Shape of linux.json."""
 
-    image_tag: str
+    image: LinuxImages
     configs: dict[str, list[LinuxConfig]]  # Maps each distro to its configs.
 
     @classmethod
     def load(cls, path: Path) -> "LinuxFile":
         data = json.loads(path.read_text())
         return cls(
-            image_tag=data["image_tag"],
+            image=LinuxImages(**data["image"]),
             configs={
                 distro: [LinuxConfig(**c) for c in cfgs]
                 for distro, cfgs in data["configs"].items()
             },
         )
+
+    def __post_init__(self) -> None:
+        for distro, configs in self.configs.items():
+            assert distro in _PACKAGE_TYPE or all(c.package is None for c in configs), (
+                f"cannot package {distro}: only {', '.join(_PACKAGE_TYPE)} configs "
+                f"have a packaging image."
+            )
 
 
 @dataclasses.dataclass
@@ -381,7 +391,7 @@ def expand_linux_matrix(linux: LinuxFile, event: Event) -> list[MatrixEntry]:
                 entries.append(
                     MatrixEntry(
                         config_name=name,
-                        image=f"ghcr.io/xrplf/xrpld/nix-{distro}:{linux.image_tag}",
+                        image=linux.image.build.format(distro=distro),
                         cmake_args=get_cmake_args(build_type, cfg.extra_cmake_args),
                         cmake_target="all",
                         build_only=False,
@@ -439,8 +449,8 @@ def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntr
                 entry = PackagingEntry(
                     xrpld_artifact_name=f"xrpld-{name}",
                     validator_keys_artifact_name=f"validator-keys-{name}",
-                    image=cfg.package.image,
-                    package_type=cfg.package.type,
+                    image=linux.image.package.format(distro=distro),
+                    package_type=_PACKAGE_TYPE[distro],
                     package_variant=variant,
                     package_name=f"{BASE_NAME}-{variant}" if variant else BASE_NAME,
                     publish=cfg.package.publish,
@@ -511,7 +521,8 @@ def entry_names(where: str, cfg: LinuxConfig | PlatformConfig) -> list[str]:
     enabled = dataclasses.replace(cfg, disabled=None)
     entries: list[MatrixEntry]
     if isinstance(enabled, LinuxConfig):
-        linux = LinuxFile(image_tag="", configs={where: [enabled]})
+        images = LinuxImages(build="{distro}", package="{distro}")
+        linux = LinuxFile(image=images, configs={where: [enabled]})
         entries = expand_linux_matrix(linux, enabled.events[0])
     else:
         pf = PlatformFile(platform=where, runner=[], configs=[enabled])
