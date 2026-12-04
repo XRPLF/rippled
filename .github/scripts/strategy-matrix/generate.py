@@ -3,6 +3,7 @@ import argparse
 import dataclasses
 import itertools
 import json
+import re
 import sys
 from collections.abc import Sequence
 from enum import StrEnum
@@ -50,6 +51,42 @@ _SANITIZER_SUFFIX: dict[str, str] = {
     "undefinedbehavior": "ubsan",
     "thread": "tsan",
 }
+
+# The sanitizer whose builds need a C++ standard library instrumented with it.
+# Its configs build in an MSan image: a plain nix image plus that library, as
+# nix/docker/msan.Dockerfile builds it.
+MEMORY_SANITIZER = "memory"
+
+# Where the nix images are pushed, and the suffix of an MSan image's name.
+NIX_IMAGE_REPO = "ghcr.io/xrplf/xrpld"
+MSAN_IMAGE_SUFFIX = "msan"
+
+# The tag the image workflows give the images of a commit, as Docker's metadata
+# action spells it: this prefix and the first characters of the commit hash.
+IMAGE_TAG_PREFIX = "sha-"
+IMAGE_TAG_HASH_LENGTH = 7
+
+
+def nix_image(distro: str, image_tag: str, sanitizer: str = "") -> str:
+    """Name the nix image a config of 'distro' with 'sanitizer' builds in."""
+    name = f"nix-{distro}"
+    if sanitizer == MEMORY_SANITIZER:
+        name += f"-{MSAN_IMAGE_SUFFIX}"
+    return f"{NIX_IMAGE_REPO}/{name}:{image_tag}"
+
+
+def image_tag_of_commit(commit: str) -> str:
+    """The tag of the images the image workflows build for 'commit'."""
+    assert re.fullmatch(r"[0-9a-f]{40}", commit), f"not a commit hash: {commit!r}."
+    return IMAGE_TAG_PREFIX + commit[:IMAGE_TAG_HASH_LENGTH]
+
+
+def commit_of_image_tag(image_tag: str) -> str:
+    """The start of the hash of the commit whose images carry 'image_tag'."""
+    pattern = rf"{IMAGE_TAG_PREFIX}([0-9a-f]{{{IMAGE_TAG_HASH_LENGTH},40}})"
+    match = re.fullmatch(pattern, image_tag)
+    assert match, f"image tag {image_tag!r} does not name a commit."
+    return match.group(1)
 
 
 def config_name(
@@ -307,6 +344,19 @@ class PackagingEntry:
     package_name: str  # The name it builds under, which the artifact globs use.
 
 
+@dataclasses.dataclass
+class MsanImageEntry:
+    """One entry in the generated MSan image matrix: an image and an arch."""
+
+    distro: str
+    arch: str
+    platform: str  # The Docker platform, for example "linux/amd64".
+    runner: str  # The GitHub-hosted runner the image is built on.
+    base_image: str  # The plain nix image it adds the instrumented libc++ to.
+    image: str  # Its multi-arch tag.
+    arch_image: str  # Its tag for this arch alone, merged into 'image'.
+
+
 # ---------------------------------------------------------------------------
 # Matrix expansion
 # ---------------------------------------------------------------------------
@@ -320,6 +370,15 @@ _ARCHS: dict[str, Architecture] = {
         runner=["self-hosted", "Linux", "ARM64", "heavy-arm64"],
     ),
 }
+
+
+# The GitHub-hosted runners an image is built on, by arch, as in XRPLF/actions'
+# build-multiarch-image.yml.
+_IMAGE_RUNNERS: dict[str, str] = {AMD64: "ubuntu-latest", ARM64: "ubuntu-24.04-arm"}
+
+# The MSan image a forced build makes when no enabled config names one: the
+# distro and arch linux.json's MemorySanitizer configs build on.
+MSAN_DEFAULT_IMAGE = ("ubuntu", AMD64)
 
 
 def expand_linux_matrix(linux: LinuxFile, event: Event) -> list[MatrixEntry]:
@@ -349,7 +408,7 @@ def expand_linux_matrix(linux: LinuxFile, event: Event) -> list[MatrixEntry]:
                 entries.append(
                     MatrixEntry(
                         config_name=name,
-                        image=f"ghcr.io/xrplf/xrpld/nix-{distro}:{linux.image_tag}",
+                        image=nix_image(distro, linux.image_tag, sanitizer),
                         cmake_args=get_cmake_args(build_type, cfg.extra_cmake_args),
                         cmake_target="all",
                         build_only=False,
@@ -402,6 +461,44 @@ def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntr
                     )
                 )
 
+    return entries
+
+
+def expand_msan_images(
+    linux: LinuxFile, image_tag: str, force: bool = False
+) -> list[MsanImageEntry]:
+    """The MSan images the enabled MemorySanitizer configs build in, one per
+    distro and arch, on the plain images tagged 'image_tag'.
+
+    Every config lists an event, so some event builds every config that is not
+    disabled. With no such config there are no images, which pauses them. With
+    'force', MSAN_DEFAULT_IMAGE takes their place.
+    """
+    targets = sorted(
+        {
+            (distro, arch)
+            for distro, configs in linux.configs.items()
+            for cfg in configs
+            if not cfg.disabled and MEMORY_SANITIZER in cfg.sanitizers
+            for arch in cfg.arch
+        }
+    )
+    if force and not targets:
+        targets = [MSAN_DEFAULT_IMAGE]
+    entries = []
+    for distro, arch in targets:
+        image = nix_image(distro, image_tag, MEMORY_SANITIZER)
+        entries.append(
+            MsanImageEntry(
+                distro=distro,
+                arch=arch,
+                platform=_ARCHS[arch].platform,
+                runner=_IMAGE_RUNNERS[arch],
+                base_image=nix_image(distro, image_tag),
+                image=image,
+                arch_image=f"{image}-{arch}",
+            )
+        )
     return entries
 
 
@@ -491,11 +588,32 @@ if __name__ == "__main__":
         action="store_true",
     )
     parser.add_argument(
+        "--msan-images",
+        help="Emit the matrix of the MSan images the enabled configs build in, "
+        "instead of the build/test matrix. Needs no --event or --ref-type.",
+        action="store_true",
+    )
+    msan_base = parser.add_mutually_exclusive_group()
+    msan_base.add_argument(
+        "--image-tag",
+        help="With --msan-images: the tag of the plain images to build on. "
+        "Defaults to linux.json's image_tag.",
+    )
+    msan_base.add_argument(
+        "--commit",
+        help="With --msan-images: build on the plain images of this commit hash.",
+    )
+    parser.add_argument(
+        "--force",
+        help="With --msan-images: emit the default MSan image when no enabled "
+        "config names one.",
+        action="store_true",
+    )
+    parser.add_argument(
         "--event",
         help="The GitHub event that triggered the run (github.event_name).",
         type=Event,
         choices=GITHUB_EVENTS,
-        required=True,
     )
     parser.add_argument(
         "--labels",
@@ -508,9 +626,27 @@ if __name__ == "__main__":
         help="The type of the ref the run is for (github.ref_type).",
         type=RefType,
         choices=list(RefType),
-        required=True,
     )
     args = parser.parse_args()
+
+    if args.msan_images:
+        linux = LinuxFile.load(config_file(LINUX))
+        if args.commit:
+            image_tag = image_tag_of_commit(args.commit)
+        else:
+            image_tag = args.image_tag or linux.image_tag
+        msan_images = expand_msan_images(linux, image_tag, args.force)
+        print(f"image_tag={image_tag}")
+        # The image workflow builds from the commit the tag names.
+        print(f"commit={commit_of_image_tag(image_tag)}")
+        # GitHub Actions fails a job whose strategy matrix has no entries, so
+        # the build job reads this count and skips on zero.
+        print(f"count={len(msan_images)}")
+        include = [dataclasses.asdict(e) for e in msan_images]
+        print(f"matrix={json.dumps({'include': include})}")
+        sys.exit(0)
+    if args.event is None or args.ref_type is None:
+        parser.error("--event and --ref-type are required without --msan-images.")
 
     labels = json.loads(args.labels) if args.labels else []
     event = matrix_event(args.event, labels, args.ref_type)

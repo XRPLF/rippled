@@ -59,12 +59,6 @@ ENV SSL_CERT_FILE="/nix/ci-env/etc/ssl/certs/ca-bundle.crt"
 ENV GIT_SSL_CAINFO="/nix/ci-env/etc/ssl/certs/ca-bundle.crt"
 ENV NIX_SSL_CERT_FILE="/nix/ci-env/etc/ssl/certs/ca-bundle.crt"
 
-# Install prefix of the MemorySanitizer-instrumented libc++ (with libc++abi
-# merged into libc++.a) shipped in the Nix CI environment; see
-# msanLibcxxCiEnvPath in nix/linux.nix. It is for SANITIZERS=memory builds,
-# to replace the uninstrumented libstdc++. Nothing reads it yet.
-ENV MSAN_LIBCXX_DIR="/nix/ci-env/lib/libcxx-msan"
-
 # Externally-built dynamically-linked ELF binaries hard-code the loader path
 # (e.g. /lib64/ld-linux-x86-64.so.2) in their PT_INTERP header. Install it
 # from the Nix store when the base image doesn't already provide one.
@@ -89,10 +83,6 @@ RUN /tmp/check-tools.sh
 # Sanity-check that the g++/clang++ are able to build binaries, including sanitizer-instrumented ones.
 COPY nix/docker/test_files/cpp/ /tmp/test_files/cpp/
 RUN /tmp/test_files/cpp/compile-sources.sh /tmp/test_files/cpp/sources /tmp/cpp-bins
-
-# Sanity-check that the MSan-instrumented libc++ is complete and instrumented,
-# and that clang++ builds and runs a MemorySanitizer binary against it.
-RUN /tmp/test_files/cpp/check-msan-libcxx.sh "${MSAN_LIBCXX_DIR}" /tmp/test_files/cpp/sources/msan-libcxx.cpp /tmp/msan-libcxx-bin
 
 # Sanity-check that rustc is able to build binaries, including ones that rely on
 # the runtime overflow check.

@@ -117,58 +117,9 @@ let
       rm -f $out/bin/cc $out/bin/c++ $out/bin/cpp
     '';
   };
-
-  # stdenv built around the custom-glibc clang. Exported as the dev shell's
-  # clang stdenv, and used below to build the MSan-instrumented libc++.
-  customClangStdenv = pkgs.stdenvAdapters.overrideCC pkgs.stdenv customClang;
-
-  # The LLVM_USE_SANITIZER mode of the instrumented libc++: MemorySanitizer
-  # that also records where each uninitialized value came from, as the
-  # SANITIZERS=memory builds do (-fsanitize-memory-track-origins).
-  msanLibcxxSanitizer = "MemoryWithOrigins";
-
-  # Where ci-env exposes the instrumented libc++, relative to its root.
-  # Under lib/, which ci-env already links, but one level down, so a search
-  # of <ci-env>/lib does not find this libc++. nix/docker/Dockerfile points
-  # MSAN_LIBCXX_DIR at it.
-  msanLibcxxCiEnvPath = "lib/libcxx-msan";
-
-  # libc++ and libc++abi instrumented with MemorySanitizer, for SANITIZERS=memory
-  # builds, which find it through MSAN_LIBCXX_DIR. MSan reports a read of
-  # memory that uninstrumented code wrote, so the C++ library must be
-  # instrumented too. Built from the nixpkgs libc++ of the same llvmPackages as
-  # clang, so the LLVM release matches, and with the custom-glibc clang, so it
-  # needs only the custom glibc and links the same MSan runtime. nixpkgs
-  # already merges libc++abi into libc++.a, which static linking needs.
-  msanLibcxx =
-    (llvmPackages.libcxx.override {
-      stdenv = customClangStdenv;
-    }).overrideAttrs
-      (old: {
-        pname = "libcxx-msan";
-        # One prefix with both include/c++/v1 and lib/, the layout
-        # MSAN_LIBCXX_DIR names.
-        outputs = [ "out" ];
-        cmakeFlags = old.cmakeFlags ++ [
-          (pkgs.lib.cmakeFeature "LLVM_USE_SANITIZER" msanLibcxxSanitizer)
-        ];
-        # _FORTIFY_SOURCE turns calls such as memcpy and mbsrtowcs into glibc's
-        # __*_chk variants. MSan does not intercept those, so the memory they
-        # write would read as uninitialized. Disabling fortify also disables
-        # fortify3.
-        hardeningDisable = (old.hardeningDisable or [ ]) ++ [ "fortify" ];
-      });
-
-  msanLibcxxForCiEnv = pkgs.linkFarm "libcxx-msan-for-ci-env" [
-    {
-      name = msanLibcxxCiEnvPath;
-      path = msanLibcxx;
-    }
-  ];
 in
 {
-  # For an environment that only puts binaries on PATH, plus the MSan libc++
-  # at msanLibcxxCiEnvPath.
+  # For an environment that only puts binaries on PATH.
   toolchain = [
     customGcc
     customGcov
@@ -193,11 +144,10 @@ in
         "clang++"
       ];
     })
-    msanLibcxxForCiEnv
   ];
 
   clang = customClang;
   gccStdenv = customStdenv;
-  clangStdenv = customClangStdenv;
+  clangStdenv = pkgs.stdenvAdapters.overrideCC pkgs.stdenv customClang;
   gcov = customGcov;
 }

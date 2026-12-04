@@ -152,7 +152,99 @@ def test_disabled_config_is_named_by_its_entries() -> None:
     assert g.entry_names("macos/arm64", platform) == ["macos-arm64-release-nix"]
 
 
+# --- MSan images --------------------------------------------------------------
+
+MSAN_TAG = "sha-0123abc"
+
+
+def msan_linux(*configs: g.LinuxConfig) -> g.LinuxFile:
+    return g.LinuxFile(image_tag=MSAN_TAG, configs={"ubuntu": list(configs)})
+
+
+def msan_config(**overrides: Any) -> g.LinuxConfig:
+    fields: dict[str, Any] = {
+        "compiler": ["clang"],
+        "sanitizers": [g.MEMORY_SANITIZER],
+    }
+    return linux_config(**{**fields, **overrides})
+
+
+def test_memory_configs_build_in_the_msan_image() -> None:
+    linux = msan_linux(
+        msan_config(sanitizers=[g.MEMORY_SANITIZER, "undefinedbehavior"])
+    )
+    images = {e.sanitizers: e.image for e in g.expand_linux_matrix(linux, g.Event.PUSH)}
+    assert images == {
+        g.MEMORY_SANITIZER: f"ghcr.io/xrplf/xrpld/nix-ubuntu-msan:{MSAN_TAG}",
+        "undefinedbehavior": f"ghcr.io/xrplf/xrpld/nix-ubuntu:{MSAN_TAG}",
+    }
+
+
+def test_msan_images_are_those_of_enabled_memory_configs() -> None:
+    linux = msan_linux(
+        msan_config(arch=[g.AMD64, g.ARM64]),
+        # The same distro and arch again: still one image per arch.
+        msan_config(build_type=["Release"]),
+        linux_config(sanitizers=["address"], arch=[g.ARM64]),
+    )
+    assert g.expand_msan_images(linux, MSAN_TAG) == [
+        g.MsanImageEntry(
+            distro="ubuntu",
+            arch=g.AMD64,
+            platform="linux/amd64",
+            runner="ubuntu-latest",
+            base_image=f"ghcr.io/xrplf/xrpld/nix-ubuntu:{MSAN_TAG}",
+            image=f"ghcr.io/xrplf/xrpld/nix-ubuntu-msan:{MSAN_TAG}",
+            arch_image=f"ghcr.io/xrplf/xrpld/nix-ubuntu-msan:{MSAN_TAG}-amd64",
+        ),
+        g.MsanImageEntry(
+            distro="ubuntu",
+            arch=g.ARM64,
+            platform="linux/arm64",
+            runner="ubuntu-24.04-arm",
+            base_image=f"ghcr.io/xrplf/xrpld/nix-ubuntu:{MSAN_TAG}",
+            image=f"ghcr.io/xrplf/xrpld/nix-ubuntu-msan:{MSAN_TAG}",
+            arch_image=f"ghcr.io/xrplf/xrpld/nix-ubuntu-msan:{MSAN_TAG}-arm64",
+        ),
+    ]
+
+
+def test_msan_images_pause_without_an_enabled_memory_config() -> None:
+    paused = msan_linux(
+        msan_config(disabled="a reason"), linux_config(sanitizers=["address"])
+    )
+    assert g.expand_msan_images(paused, MSAN_TAG) == []
+    assert g.expand_msan_images(msan_linux(), MSAN_TAG) == []
+
+
+def test_forced_msan_images_default_only_when_none_is_named() -> None:
+    distro, arch = g.MSAN_DEFAULT_IMAGE
+    forced = g.expand_msan_images(msan_linux(), MSAN_TAG, force=True)
+    assert [(e.distro, e.arch) for e in forced] == [(distro, arch)]
+    named = msan_linux(msan_config(arch=[g.ARM64]))
+    forced = g.expand_msan_images(named, MSAN_TAG, force=True)
+    assert [(e.distro, e.arch) for e in forced] == [("ubuntu", g.ARM64)]
+
+
+def test_image_tags_name_commits() -> None:
+    commit = "0123abcdef" * 4
+    assert g.image_tag_of_commit(commit) == "sha-0123abc"
+    assert g.commit_of_image_tag("sha-0123abc") == "0123abc"
+    assert g.commit_of_image_tag(f"sha-{commit}") == commit
+    for tag in ("latest", "sha-0123ab", "sha-0123abg", "0123abc", "sha-0123abc-amd64"):
+        try:
+            g.commit_of_image_tag(tag)
+        except AssertionError:
+            continue
+        raise AssertionError(f"accepted {tag!r}")
+
+
 # --- invariants over the JSON files -------------------------------------------
+
+
+def test_image_tag_names_a_commit() -> None:
+    # The MSan image workflow builds from the commit the tag names.
+    assert g.commit_of_image_tag(LINUX.image_tag)
 
 
 def test_config_names_are_unique() -> None:

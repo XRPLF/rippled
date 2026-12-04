@@ -32,7 +32,14 @@
     in
     {
       devShells = forEachSystem (import ./nix/devshell.nix);
-      packages = forEachSystem (import ./nix/ci-env.nix);
+      packages = forEachSystem (
+        args:
+        import ./nix/ci-env.nix args
+        # Imported only when asked for: nix/docker/Dockerfile does not copy it.
+        // args.pkgs.lib.optionalAttrs args.pkgs.stdenv.hostPlatform.isLinux {
+          msan-libcxx = import ./nix/msan-libcxx.nix args;
+        }
+      );
       formatter = forEachSystem ({ pkgs, ... }: pkgs.nixfmt);
     };
 }

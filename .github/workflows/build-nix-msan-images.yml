@@ -1,0 +1,213 @@
+# Build the MSan variants of the nix images: a plain nix-<distro> image plus a
+# MemorySanitizer-instrumented libc++ (nix/docker/msan.Dockerfile). The image
+# on the plain images tagged T is tagged T as well, and is built from the commit
+# T names, so libc++ and the image's clang come from the same nix files.
+#
+# linux.json is the pause switch: only the distros and archs of the enabled
+# configs that list the `memory` sanitizer get an image, and an image that
+# exists is not built again. See nix/docker/README.md.
+name: Build `nix` MSan Docker images
+
+on:
+  # The plain images of a develop commit were pushed. Build its MSan images
+  # now, so they exist before linux.json's image_tag moves to that commit.
+  workflow_run:
+    workflows:
+      - Build `nix` Docker images
+    types:
+      - completed
+    branches:
+      - develop
+  # A change to linux.json can enable an MSan config for an image_tag whose
+  # MSan images were never built.
+  push:
+    branches:
+      - develop
+    paths:
+      - ".github/scripts/msan-images/**"
+      - ".github/scripts/strategy-matrix/generate.py"
+      - ".github/scripts/strategy-matrix/linux.json"
+      - ".github/workflows/build-nix-msan-images.yml"
+  pull_request:
+    paths:
+      - ".github/scripts/msan-images/**"
+      - ".github/scripts/strategy-matrix/generate.py"
+      - ".github/scripts/strategy-matrix/linux.json"
+      - ".github/workflows/build-nix-msan-images.yml"
+      - "nix/docker/msan.Dockerfile"
+      - "nix/docker/test_files/msan/**"
+      - "nix/msan-libcxx.nix"
+  # Builds the image even when it exists or no config needs it, for example to
+  # provide it before a pull request enables an MSan config.
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Tag of the plain images to build on. Defaults to linux.json's image_tag."
+        required: false
+        type: string
+
+concurrency:
+  # A pull request keeps only its newest run. Every other run builds a tag of
+  # its own, so it is never cancelled.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Plan the MSan images
+    # Only after a push to develop. A distro whose plain image failed to build
+    # has no plain image, so the plan skips its MSan image.
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.event == 'push' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      pull-requests: read
+    outputs:
+      image_tag: ${{ steps.plan.outputs.image_tag }}
+      commit: ${{ steps.plan.outputs.commit }}
+      count: ${{ steps.plan.outputs.count }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      images: ${{ steps.plan.outputs.images }}
+      push: ${{ steps.plan.outputs.push }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Determine whether the MSan image itself changed
+        if: ${{ github.event_name == 'pull_request' }}
+        id: changes
+        uses: tj-actions/changed-files@9426d40962ed5378910ee2e21d5f8c6fcbf2dd96 # v47.0.6
+        with:
+          files: |
+            .github/workflows/build-nix-msan-images.yml
+            nix/docker/msan.Dockerfile
+            nix/docker/test_files/msan/**
+            nix/msan-libcxx.nix
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Plan
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          INPUT_IMAGE_TAG: ${{ inputs.image_tag }}
+          MSAN_IMAGE_CHANGED: ${{ steps.changes.outputs.any_changed }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REF: ${{ github.ref }}
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: ./.github/scripts/msan-images/plan.sh >>"${GITHUB_OUTPUT}"
+
+  build:
+    name: Build `${{ matrix.image }}` for ${{ matrix.platform }}
+    needs: plan
+    # GitHub Actions fails a job whose strategy matrix has no entries.
+    if: ${{ needs.plan.outputs.count != '0' }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+
+      - name: Check that the commit has the MSan image
+        env:
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          IMAGE_TAG: ${{ needs.plan.outputs.image_tag }}
+        run: |
+          if [ ! -f nix/docker/msan.Dockerfile ]; then
+              echo "::error::Image tag ${IMAGE_TAG} names commit ${COMMIT}, which predates the MSan image. Point image_tag at a later develop commit."
+              exit 1
+          fi
+
+      # The image build runs a MemorySanitizer binary, which stops when the ASLR
+      # entropy of the kernel gives it an incompatible memory layout. The
+      # BuildKit sandbox does not let it disable ASLR, and the setting is
+      # global to the kernel. XRPLF/actions' image workflow does the same.
+      - name: Decrease ASLR entropy
+        if: ${{ runner.arch == 'X64' }}
+        env:
+          MMAP_RND_BITS: 28
+        run: |
+          echo "Initial value: $(sudo sysctl -n vm.mmap_rnd_bits)"
+          sudo sysctl -w "vm.mmap_rnd_bits=${MMAP_RND_BITS}"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: nix/docker/msan.Dockerfile
+          platforms: ${{ matrix.platform }}
+          push: ${{ needs.plan.outputs.push == 'true' }}
+          tags: ${{ matrix.arch_image }}
+          build-args: BASE_IMAGE=${{ matrix.base_image }}
+
+  merge:
+    name: Merge the MSan images
+    needs:
+      - plan
+      - build
+    if: ${{ needs.plan.outputs.push == 'true' && needs.plan.outputs.count != '0' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Each built image gets a multi-arch tag over all its archs, including
+      # those that existed and were not built again.
+      - name: Create multi-arch manifests
+        env:
+          IMAGES: ${{ needs.plan.outputs.images }}
+          MATRIX: ${{ needs.plan.outputs.matrix }}
+        run: |
+          for image in $(jq -r '[.include[].image] | unique[]' <<<"${MATRIX}"); do
+              mapfile -t arch_images < <(jq -r --arg image "${image}" '.[] | select(.image == $image) | .arch_image' <<<"${IMAGES}")
+              docker buildx imagetools create -t "${image}" "${arch_images[@]}"
+              docker buildx imagetools inspect "${image}"
+          done

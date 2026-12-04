@@ -4,7 +4,8 @@
 # 1. <prefix> has the libc++ headers and the static libc++.a.
 # 2. libc++.a is instrumented: it references the MSan runtime.
 # 3. libc++.a carries libc++abi, which static linking needs.
-# 4. clang++ builds <source> with MSan against <prefix>, linking libc++
+# 4. libc++ is of the LLVM release of clang++.
+# 5. clang++ builds <source> with MSan against <prefix>, linking libc++
 #    statically as xrpld does, and the binary runs clean.
 #
 # Steps 1-3 need no compiler, and they run first.
@@ -18,6 +19,9 @@ work_dir="${3:?usage: $0 <prefix> <source> <work_dir>}"
 # Layout of a libc++ install prefix.
 headers_dir="${prefix}/include/c++/v1"
 archive="${prefix}/lib/libc++.a"
+# The libc++ header that defines _LIBCPP_VERSION, which spells LLVM release
+# X.Y.Z as X * 10000 + Y * 100 + Z (230100 for 23.1.0).
+version_header="${headers_dir}/__config"
 # Every MSan-instrumented object calls into the runtime through these.
 msan_symbol_prefix="__msan_"
 # Defined by libc++abi. Present in libc++.a only when libc++abi is merged in.
@@ -48,6 +52,16 @@ grep -qE "[[:space:]]T[[:space:]]${cxxabi_symbol}\$" <<<"${defined_symbols}" ||
     fail "${archive} does not define ${cxxabi_symbol}: libc++abi is not merged in"
 
 echo "OK: headers present, ${archive} instrumented and carries libc++abi"
+
+clang_version="$(clang++ -dumpversion)" ||
+    fail "cannot read the version of clang++"
+IFS=. read -r major minor patch <<<"${clang_version}"
+expected_version=$((major * 10000 + minor * 100 + patch))
+libcxx_version="$(sed -nE 's/^#[[:space:]]*define[[:space:]]+_LIBCPP_VERSION[[:space:]]+([0-9]+)$/\1/p' "${version_header}")"
+[ "${libcxx_version}" = "${expected_version}" ] ||
+    fail "libc++ ${libcxx_version:-(unknown)} is not of clang++ ${clang_version} (${expected_version})"
+
+echo "OK: libc++ ${libcxx_version} matches clang++ ${clang_version}"
 
 mkdir -p "${work_dir}"
 binary="${work_dir}/$(basename "${source}" .cpp)"
