@@ -87,8 +87,16 @@ public:
     [[nodiscard]] std::uint16_t
     tradingFee(AccountID const& account) const;
 
-    // Initialize the auction and voting slots and set the trading and
-    // discounted fees. account gets the voting slot and the auction slot.
+    /**
+     * Initialize the auction and voting slots and set the trading and
+     * discounted fees. The caller must still insert or update this entry in
+     * the view.
+     *
+     * @param account The account that gets the first vote slot and the
+     *        auction slot.
+     * @param lptAsset The LP token asset of the AMM.
+     * @param tfee The trading fee in basis points.
+     */
     void
     initializeFeeAuctionVote(AccountID const& account, Asset const& lptAsset, std::uint16_t tfee)
         requires Base::kIsWritable;
