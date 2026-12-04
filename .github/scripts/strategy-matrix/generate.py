@@ -40,10 +40,9 @@ VALIDATOR_KEYS_ARG = "-Dvalidator_keys=ON"
 # install-test job in reusable-package.yml.
 PACKAGE_DEB = "deb"
 PACKAGE_RPM = "rpm"
-PACKAGE_TYPES = (PACKAGE_DEB, PACKAGE_RPM)
 
 # The package format that the configs of each packaged distro build.
-_PACKAGE_TYPE = {"debian": PACKAGE_DEB, "rhel": PACKAGE_RPM}
+PACKAGE_TYPES = {"debian": PACKAGE_DEB, "rhel": PACKAGE_RPM}
 
 # The package name a variant suffixes, as build_pkg.py's BASE_NAME spells it:
 # the two have to agree, or the artifact globs miss what was built.
@@ -135,9 +134,8 @@ def matrix_event(event: Event, labels: list[str], ref_type: RefType) -> Event:
 
 def _read_events(events: Sequence[str]) -> list[Event]:
     """Check a config's 'events' list and convert it to Event members."""
-    # 'str in Event' raises TypeError before Python 3.12.
     assert events and all(
-        e in tuple(Event) for e in events
+        e in Event for e in events
     ), f"unsupported events {events!r}: list one or more of {', '.join(Event)}."
     return [Event(e) for e in events]
 
@@ -264,8 +262,8 @@ class LinuxFile:
 
     def __post_init__(self) -> None:
         for distro, configs in self.configs.items():
-            assert distro in _PACKAGE_TYPE or all(c.package is None for c in configs), (
-                f"cannot package {distro}: only {', '.join(_PACKAGE_TYPE)} configs "
+            assert distro in PACKAGE_TYPES or all(c.package is None for c in configs), (
+                f"cannot package {distro}: only {', '.join(PACKAGE_TYPES)} configs "
                 f"have a packaging image."
             )
 
@@ -344,7 +342,7 @@ class PackagingEntry:
     xrpld_artifact_name: str
     validator_keys_artifact_name: str
     image: str
-    package_type: str  # One of PACKAGE_TYPES; drives the format-specific steps.
+    package_type: str  # A value of PACKAGE_TYPES; drives the format-specific steps.
     package_variant: str  # Passed to build_pkg.py --variant; empty for xrpld.
     package_name: str  # The name it builds under, which the artifact globs use.
     publish: bool  # If false, the publish job is a dry run on every event.
@@ -392,7 +390,7 @@ def expand_linux_matrix(linux: LinuxFile, event: Event) -> list[MatrixEntry]:
                 entries.append(
                     MatrixEntry(
                         config_name=name,
-                        image=linux.image.build.format(distro=distro),
+                        image=linux.image.build.replace("{distro}", distro),
                         cmake_args=get_cmake_args(build_type, cfg.extra_cmake_args),
                         cmake_target="all",
                         build_only=False,
@@ -450,8 +448,8 @@ def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntr
                 entry = PackagingEntry(
                     xrpld_artifact_name=f"xrpld-{name}",
                     validator_keys_artifact_name=f"validator-keys-{name}",
-                    image=linux.image.package.format(distro=distro),
-                    package_type=_PACKAGE_TYPE[distro],
+                    image=linux.image.package.replace("{distro}", distro),
+                    package_type=PACKAGE_TYPES[distro],
                     package_variant=variant,
                     package_name=f"{BASE_NAME}-{variant}" if variant else BASE_NAME,
                     publish=cfg.package.publish,
@@ -477,7 +475,7 @@ def package_names_by_type(entries: list[PackagingEntry]) -> dict[str, list[str]]
         package_type: sorted(
             {e.package_name for e in entries if e.package_type == package_type}
         )
-        for package_type in PACKAGE_TYPES
+        for package_type in PACKAGE_TYPES.values()
     }
 
 

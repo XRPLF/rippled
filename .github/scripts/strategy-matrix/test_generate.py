@@ -311,7 +311,7 @@ def test_packaging_consumes_what_the_same_event_builds() -> None:
                 entry.validator_keys_artifact_name.removeprefix("validator-keys-")
                 in built
             ), event
-            assert entry.package_type in g.PACKAGE_TYPES
+            assert entry.package_type in g.PACKAGE_TYPES.values()
 
 
 def test_packaging_events_build_what_the_workflow_downloads() -> None:
@@ -335,7 +335,7 @@ def test_packaging_events_build_a_plain_deb_and_every_format() -> None:
         assert any(
             e.package_type == g.PACKAGE_DEB and not e.package_variant for e in entries
         ), event
-        for package_type in g.PACKAGE_TYPES:
+        for package_type in g.PACKAGE_TYPES.values():
             assert any(e.package_type == package_type for e in entries), event
 
 
