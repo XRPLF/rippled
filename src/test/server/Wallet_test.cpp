@@ -250,26 +250,28 @@ class Wallet_test : public beast::unit_test::Suite
         ensureDir();
         std::string const dbName = "wallet_refused_dilithium.sqlite";
 
-        jtx::Env const env(*this);
-        DatabaseCon::Setup setup;
-        setup.dataDir = dbDir();
-        auto dbCon = makeTestWalletDB(setup, dbName, env.journal);
-
-        auto const [pk, sk] = randomKeyPair(KeyType::Dilithium);
-        auto const pkB58 = toBase58(TokenType::NodePublic, pk);
-
-        for (auto const& storedSk : {jtx::withChangedTr(sk), randomSecretKey()})
         {
+            jtx::Env const env(*this);
+            DatabaseCon::Setup setup;
+            setup.dataDir = dbDir();
+            auto dbCon = makeTestWalletDB(setup, dbName, env.journal);
+
+            auto const [pk, sk] = randomKeyPair(KeyType::Dilithium);
+            auto const pkB58 = toBase58(TokenType::NodePublic, pk);
+
+            for (auto const& storedSk : {jtx::withChangedTr(sk), randomSecretKey()})
             {
+                {
+                    auto session = dbCon->checkoutDb();
+                    insertIdentity(*session, pkB58, toBase58(TokenType::NodePrivate, storedSk));
+                }
+
                 auto session = dbCon->checkoutDb();
-                insertIdentity(*session, pkB58, toBase58(TokenType::NodePrivate, storedSk));
+                auto const [returnedPk, returnedSk] = getNodeIdentity(*session, KeyType::Dilithium);
+
+                BEAST_EXPECT(returnedPk != pk);
+                BEAST_EXPECT(returnedPk == derivePublicKey(KeyType::Dilithium, returnedSk));
             }
-
-            auto session = dbCon->checkoutDb();
-            auto const [returnedPk, returnedSk] = getNodeIdentity(*session, KeyType::Dilithium);
-
-            BEAST_EXPECT(returnedPk != pk);
-            BEAST_EXPECT(returnedPk == derivePublicKey(KeyType::Dilithium, returnedSk));
         }
 
         std::filesystem::remove(dbDir() / dbName);
