@@ -117,10 +117,11 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules, std::uint3
         return {Validity::SigBad, "Batch inner transactions are never considered validly signed."};
     }
 
-    // A SetManifest cannot verify before OnChainManifests is enabled: it has
-    // no account signature. Its ID verifies once the amendment is enabled, so
-    // the verdict is not cached, in the same way as the era-scoped slots below.
-    if (isSetManifestBeforeActivation(tx, rules))
+    // A canonical SetManifest envelope cannot verify before OnChainManifests is
+    // enabled: it has no account signature. Its ID can verify once the
+    // amendment is enabled, so the verdict is not cached, in the same way as
+    // the era-scoped slots below. Any other SetManifest takes the ordinary path.
+    if (isSetManifestBeforeActivation(tx, rules, networkID))
         return {Validity::SigBad, "OnChainManifests is not enabled."};
 
     // Pick the cache slot for this call's era; see kSfSiggoodOldPrefix above.

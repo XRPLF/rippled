@@ -3136,11 +3136,16 @@ PeerImp::checkTransaction(
                     JLOG(pJournal_.debug()) << "Exception checking transaction: " << validReason;
                 }
 
-                // A SetManifest relayed before OnChainManifests is enabled on
-                // this node verifies once it is. Do not mark it bad, and do not
-                // charge the peer, which may already run with the amendment.
-                if (isSetManifestBeforeActivation(*stx, validatedRules))
+                // A canonical SetManifest envelope relayed before
+                // OnChainManifests is enabled on this node can verify once it
+                // is. Do not mark it bad, and do not charge the peer, which may
+                // already run with the amendment. Any other SetManifest is
+                // handled as an invalid signature below.
+                if (isSetManifestBeforeActivation(
+                        *stx, validatedRules, app_.getNetworkIDService().getNetworkID()))
+                {
                     return;
+                }
 
                 // For a role-signature transaction, only cache BAD once
                 // fixCleanup3_4_0 is enabled on this node: the SigBad verdict

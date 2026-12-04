@@ -1082,6 +1082,23 @@ struct SetManifest_test : public beast::unit_test::Suite
         BEAST_EXPECT(transaction->getStatus() == TransStatus::INVALID);
         BEAST_EXPECT(!any(router.getFlags(id) & HashRouterFlags::BAD));
 
+        // A non-canonical SetManifest can never verify, so it takes the
+        // ordinary path before activation: its bad verdict is cached.
+        auto const junk =
+            envelope(env, makeManifest(master, ephemeral, 1), master.id(), [](STObject& obj) {
+                obj.setFieldU32(sfSourceTag, 1);
+            });
+        BEAST_EXPECT(!isSetManifestBeforeActivation(*junk, env.current()->rules(), networkID));
+        BEAST_EXPECT(
+            checkValidity(router, *junk, env.current()->rules(), networkID).first ==
+            Validity::SigBad);
+        auto junkTransaction = std::make_shared<Transaction>(junk, reason, env.app());
+        env.app().getOPs().processTransaction(
+            junkTransaction, false, true, NetworkOPs::FailHard::No);
+        BEAST_EXPECT(junkTransaction->getStatus() == TransStatus::INVALID);
+        BEAST_EXPECT(any(router.getFlags(junk->getTransactionID()) & HashRouterFlags::BAD));
+        BEAST_EXPECT(isSetManifestBeforeActivation(*tx, env.current()->rules(), networkID));
+
         env.enableFeature(featureOnChainManifests);
         env.close();
 

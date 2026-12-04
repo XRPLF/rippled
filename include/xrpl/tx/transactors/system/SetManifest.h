@@ -30,22 +30,24 @@ namespace xrpl {
 hasManifestAuthorityMarkers(STTx const& tx) noexcept;
 
 /**
- * Return whether `tx` is a SetManifest checked under rules without
- * OnChainManifests.
+ * Return whether `tx` is a canonical SetManifest envelope checked under rules
+ * without OnChainManifests.
  *
- * Such a SetManifest cannot verify, but the same transaction ID verifies once
+ * Such an envelope cannot verify, but the same transaction ID can verify once
  * the amendment is enabled. A bad verdict for it must not be cached against its
  * ID (checkValidity's signature flags, HashRouterFlags::BAD), and the peer that
- * relayed it must not be charged for an invalid signature.
+ * relayed it must not be charged for an invalid signature. Any other SetManifest
+ * can never verify, so it takes the ordinary path.
  *
  * @param tx The transaction to inspect.
  * @param rules The rules the transaction is checked under.
+ * @param networkID This server's network ID.
  *
- * @return true if `tx` is a SetManifest and `rules` does not enable
- *     OnChainManifests.
+ * @return true if `rules` does not enable OnChainManifests and `tx` has the
+ *     manifest authority markers and the canonical SetManifest shape.
  */
 [[nodiscard]] bool
-isSetManifestBeforeActivation(STTx const& tx, Rules const& rules) noexcept;
+isSetManifestBeforeActivation(STTx const& tx, Rules const& rules, std::uint32_t networkID) noexcept;
 
 /**
  * Return whether every outer byte has the canonical SetManifest shape.

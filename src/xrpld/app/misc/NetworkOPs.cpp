@@ -1596,10 +1596,11 @@ NetworkOPsImp::preProcessTransaction(std::shared_ptr<Transaction>& transaction)
         transaction->setResult(temBAD_SIGNATURE);
         // See the matching guards in PeerImp::checkTransaction: only cache
         // BAD for a role-signature transaction once fixCleanup3_4_0 is
-        // enabled on this node, and never for a SetManifest before
+        // enabled on this node, and never for a canonical SetManifest envelope before
         // OnChainManifests is enabled. Remove the first together with the
         // amendment.
-        if (!isSetManifestBeforeActivation(sttx, viewRules) &&
+        if (!isSetManifestBeforeActivation(
+                sttx, viewRules, registry_.get().getNetworkIDService().getNetworkID()) &&
             (viewRules.enabled(fixCleanup3_4_0) ||
              (!sttx.isFieldPresent(sfSponsorSignature) &&
               !sttx.isFieldPresent(sfCounterpartySignature))))

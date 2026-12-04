@@ -55,9 +55,10 @@ hasManifestAuthorityMarkers(STTx const& tx) noexcept
 }
 
 bool
-isSetManifestBeforeActivation(STTx const& tx, Rules const& rules) noexcept
+isSetManifestBeforeActivation(STTx const& tx, Rules const& rules, std::uint32_t networkID) noexcept
 {
-    return tx.getTxnType() == ttMANIFEST_SET && !rules.enabled(featureOnChainManifests);
+    return !rules.enabled(featureOnChainManifests) && hasManifestAuthorityMarkers(tx) &&
+        hasCanonicalSetManifestShape(tx, networkID);
 }
 
 namespace {
