@@ -149,6 +149,14 @@ LoanTransfer::preclaim(PreclaimContext const& ctx)
         }
     }
 
+    // The collateral of a secured Loan is held on the selling broker's line, so the Loan
+    // cannot move to another broker without it.
+    if (loan->isFieldPresent(sfCollateralAmount))
+    {
+        JLOG(ctx.j.debug()) << "LoanTransfer: a secured loan cannot move.";
+        return tecNO_PERMISSION;
+    }
+
     Asset const asset = sellingVault->at(sfAsset);
     if (buyingVault->at(sfAsset) != asset)
     {
