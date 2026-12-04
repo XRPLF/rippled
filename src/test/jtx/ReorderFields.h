@@ -42,6 +42,10 @@ reverseFieldOrder(STObject const& obj)
     {
         field->addFieldID(s);
         field->add(s);
+        // STObject::add ends each nested object or array with its end marker.
+        SerializedTypeID const sType{field->getSType()};
+        if (sType == STI_ARRAY || sType == STI_OBJECT)
+            s.addFieldID(sType, 1);
     }
     return s.peekData();
 }
