@@ -6159,6 +6159,58 @@ private:
         replaceOracles(usdEnv, fx, usdLoan, fresher, tecNO_PERMISSION);
     }
 
+    // The collateral of a secured Loan sits on its broker's line, so a LoanTransfer of the Loan
+    // to another broker is refused and changes nothing; an unsecured Loan still transfers.
+    void
+    testTransferOfSecuredLoanRefused()
+    {
+        testcase("LoanTransfer: a secured Loan does not move");
+
+        using namespace jtx;
+
+        Env env(*this, all_);
+        CollateralFixture const fx;
+        auto const sl = createSecuredLoan(env, fx);
+
+        // A second USD vault with a broker on the same collateral terms.
+        BrokerParameters const small{.vaultDeposit = 10'000};
+        auto const other = createVaultAndBroker(env, fx.usd(), fx.lender, small);
+        CollateralTerms terms;
+        terms.collateralAsset = xrpIssue();
+        terms.oracles = createOracles(env, fx.oracleOwner, "XRP", "USD", {20, 20, 20}, 4);
+        terms.priceMaxAge = 300;
+        auto const buying = submitCollateralBroker(env, fx.lender, other.vaultID, terms);
+        auto const buyingPseudo = brokerPseudo(env, buying);
+
+        auto const loanBefore = serializedEntry(env, sl.loan);
+        auto const sellingBefore = serializedEntry(env, sl.broker);
+        auto const buyingBefore = serializedEntry(env, buying);
+        auto const sellingCollateral = env.balance(sl.pseudo).value();
+        auto const buyingCollateral = env.balance(buyingPseudo).value();
+
+        env(loan::transfer(fx.lender, sl.loan.key, buying.key), Ter(tecNO_PERMISSION));
+        env.close();
+
+        BEAST_EXPECT(serializedEntry(env, sl.loan) == loanBefore);
+        BEAST_EXPECT(serializedEntry(env, sl.broker) == sellingBefore);
+        BEAST_EXPECT(serializedEntry(env, buying) == buyingBefore);
+        BEAST_EXPECT(env.balance(sl.pseudo).value() == sellingCollateral);
+        BEAST_EXPECT(env.balance(buyingPseudo).value() == buyingCollateral);
+        BEAST_EXPECT(collateralOf(env, sl.loan) == XRP(1'000).value());
+
+        testcase("LoanTransfer: an unsecured Loan still moves");
+        auto const unsecuredLoan = submitCollateralLoan(
+            env, fx, other.brokerKeylet(), fx.usd()(500).value(), std::nullopt);
+        auto const third = createVaultAndBroker(env, fx.usd(), fx.lender, small);
+        env(loan::transfer(fx.lender, unsecuredLoan.key, third.brokerID));
+        env.close();
+        if (auto const moved = env.le(unsecuredLoan); BEAST_EXPECT(moved))
+        {
+            BEAST_EXPECT(moved->at(sfLoanBrokerID) == third.brokerID);
+            BEAST_EXPECT(!moved->isFieldPresent(sfCollateralAmount));
+        }
+    }
+
 public:
     void
     run() override
@@ -6305,6 +6357,7 @@ public:
         testLoanDeleteCollateralBelowLineDigit();
         testBrokerSetReplacesDeadOracles();
         testBrokerSetKeepsLiveOracles();
+        testTransferOfSecuredLoanRefused();
     }
 };
 
