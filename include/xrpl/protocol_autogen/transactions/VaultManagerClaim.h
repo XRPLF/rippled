@@ -18,7 +18,7 @@ class VaultManagerClaimBuilder;
 /**
  * @brief Transaction: VaultManagerClaim
  *
- * Type: ttVAULT_MANAGER_CLAIM (124)
+ * Type: ttVAULT_MANAGER_CLAIM (248)
  * Delegable: Delegation::NotDelegable
  * Amendment: featureManagedVault
  * Privileges: Privilege::MayModifyVault | Privilege::MayAuthorizeMpt

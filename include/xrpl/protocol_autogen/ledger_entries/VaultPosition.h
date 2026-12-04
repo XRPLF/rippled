@@ -18,7 +18,7 @@ class VaultPositionBuilder;
 /**
  * @brief Ledger Entry: VaultPosition
  *
- * Type: ltVAULT_POSITION (0x008B)
+ * Type: ltVAULT_POSITION (0x0216)
  * RPC Name: vault_position
  *
  * Immutable wrapper around SLE providing type-safe field access.

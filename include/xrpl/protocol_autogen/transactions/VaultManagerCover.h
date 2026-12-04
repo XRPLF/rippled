@@ -18,7 +18,7 @@ class VaultManagerCoverBuilder;
 /**
  * @brief Transaction: VaultManagerCover
  *
- * Type: ttVAULT_MANAGER_COVER (123)
+ * Type: ttVAULT_MANAGER_COVER (247)
  * Delegable: Delegation::NotDelegable
  * Amendment: featureManagedVault
  * Privileges: Privilege::MayAuthorizeMpt

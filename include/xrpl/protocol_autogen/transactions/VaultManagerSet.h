@@ -18,7 +18,7 @@ class VaultManagerSetBuilder;
 /**
  * @brief Transaction: VaultManagerSet
  *
- * Type: ttVAULT_MANAGER_SET (120)
+ * Type: ttVAULT_MANAGER_SET (244)
  * Delegable: Delegation::NotDelegable
  * Amendment: featureManagedVault
  * Privileges: Privilege::CreatePseudoAcct | Privilege::MayAuthorizeMpt | Privilege::MayModifyVault

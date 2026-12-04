@@ -18,7 +18,7 @@ class VaultTradeBuilder;
 /**
  * @brief Transaction: VaultTrade
  *
- * Type: ttVAULT_TRADE (121)
+ * Type: ttVAULT_TRADE (245)
  * Delegable: Delegation::NotDelegable
  * Amendment: featureManagedVault
  * Privileges: Privilege::MustModifyVault | Privilege::MayAuthorizeMpt

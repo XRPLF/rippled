@@ -114,8 +114,8 @@ enum class LedgerNameSpace : std::uint16_t {
     LoanBroker = 'l',  // lower-case L
     Loan = 'L',
     Sponsorship = '>',
-    VaultManager = 'M',
-    VaultPosition = 'w',
+    VaultManager = '9',
+    VaultPosition = '!',
     TransactionProposal = 'y',
 
     // No longer used or supported. Left here to reserve the space to avoid accidental reuse.

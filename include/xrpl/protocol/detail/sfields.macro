@@ -31,8 +31,7 @@ TYPED_SFIELD(sfWithdrawalPolicy,         UINT8,     20)
 TYPED_SFIELD(sfContractResult,           UINT8,     21)
 TYPED_SFIELD(sfVaultKind,                UINT8,     22)
 TYPED_SFIELD(sfAccountingMethod,         UINT8,     254)
-// 24-25 unused
-TYPED_SFIELD(sfMarkSource,               UINT8,     26)
+TYPED_SFIELD(sfMarkSource,               UINT8,    246)
 
 // 16-bit integers (common)
 TYPED_SFIELD(sfLedgerEntryType,          UINT16,     1, SField::kSmdNever)
@@ -141,17 +140,16 @@ TYPED_SFIELD(sfDepositFee,               UINT32,    247)
 TYPED_SFIELD(sfRedemptionFee,            UINT32,    246)
 TYPED_SFIELD(sfRedemptionPeriod,         UINT32,    245)
 TYPED_SFIELD(sfRedemptionAfter,          UINT32,    244)
-// 94-97 unused
-TYPED_SFIELD(sfManagedPositionCount,     UINT32,    98)
-TYPED_SFIELD(sfMarkHaltUntil,            UINT32,    99)
-TYPED_SFIELD(sfPerformanceFeeRate,       UINT32,   100)
-TYPED_SFIELD(sfLastFeeTime,              UINT32,   101)
-TYPED_SFIELD(sfMarkMoveLimit,            UINT32,   102)
-TYPED_SFIELD(sfMarkHaltPeriod,           UINT32,   103)
-TYPED_SFIELD(sfMarkStaleAfter,           UINT32,   104)
-TYPED_SFIELD(sfTimelock,                 UINT32,   105)
-TYPED_SFIELD(sfPendingUntil,             UINT32,   106)
-TYPED_SFIELD(sfLastMarkTime,             UINT32,   107)
+TYPED_SFIELD(sfManagedPositionCount,     UINT32,   189)
+TYPED_SFIELD(sfMarkHaltUntil,            UINT32,   190)
+TYPED_SFIELD(sfPerformanceFeeRate,       UINT32,   191)
+TYPED_SFIELD(sfLastFeeTime,              UINT32,   192)
+TYPED_SFIELD(sfMarkMoveLimit,            UINT32,   193)
+TYPED_SFIELD(sfMarkHaltPeriod,           UINT32,   194)
+TYPED_SFIELD(sfMarkStaleAfter,           UINT32,   195)
+TYPED_SFIELD(sfTimelock,                 UINT32,   196)
+TYPED_SFIELD(sfPendingUntil,             UINT32,   197)
+TYPED_SFIELD(sfLastMarkTime,             UINT32,   198)
 
 // 64-bit integers (common)
 TYPED_SFIELD(sfIndexNext,                UINT64,     1)
@@ -243,8 +241,7 @@ TYPED_SFIELD(sfReferenceHolding,         UINT256,   39)
 TYPED_SFIELD(sfBlindingFactor,           UINT256,   40)
 TYPED_SFIELD(sfObjectID,                 UINT256,   41)
 TYPED_SFIELD(sfProposalID,               UINT256,   42)
-// 43-47 unused
-TYPED_SFIELD(sfVaultManagerID,           UINT256,   48,
+TYPED_SFIELD(sfVaultManagerID,           UINT256,  243,
     SField::kSmdPseudoAccount | SField::kSmdDefault)
 
 // number (common)
@@ -278,14 +275,13 @@ TYPED_SFIELD(sfStruckDepositPrice,       NUMBER,     250, SField::kSmdDefault)
 // sfLastAccrualTime: the vault's accrued interest at a time t is
 // sfAccrualRate * t minus this.
 TYPED_SFIELD(sfAccrualAnchor,            NUMBER,     249, SField::kSmdDefault)
-// 21-25 unused
-TYPED_SFIELD(sfDeployedMaximum,          NUMBER,     26, SField::kSmdNeedsAsset | SField::kSmdDefault)
-TYPED_SFIELD(sfHighWaterMark,            NUMBER,     27, SField::kSmdNeedsAsset | SField::kSmdDefault)
+TYPED_SFIELD(sfDeployedMaximum,          NUMBER,    199, SField::kSmdNeedsAsset | SField::kSmdDefault)
+TYPED_SFIELD(sfHighWaterMark,            NUMBER,    200, SField::kSmdNeedsAsset | SField::kSmdDefault)
 // Inside sfMandateEntry, which associateAsset does not reach.
-TYPED_SFIELD(sfPositionMaximum,          NUMBER,     28, SField::kSmdDefault)
+TYPED_SFIELD(sfPositionMaximum,          NUMBER,    201, SField::kSmdDefault)
 // Units of the vault asset per unit of a position asset: a ratio, not an amount.
-TYPED_SFIELD(sfMarkPrice,                NUMBER,     29, SField::kSmdDefault)
-TYPED_SFIELD(sfCostBasis,                NUMBER,     30, SField::kSmdNeedsAsset | SField::kSmdDefault)
+TYPED_SFIELD(sfMarkPrice,                NUMBER,    202, SField::kSmdDefault)
+TYPED_SFIELD(sfCostBasis,                NUMBER,    203, SField::kSmdNeedsAsset | SField::kSmdDefault)
 
 // 32-bit signed (common)
 TYPED_SFIELD(sfLoanScale,                INT32,      1)
@@ -404,10 +400,9 @@ TYPED_SFIELD(sfLowSponsor,               ACCOUNT,   29)
 TYPED_SFIELD(sfCounterpartySponsor,      ACCOUNT,   30)
 TYPED_SFIELD(sfSponsee,                  ACCOUNT,   31)
 TYPED_SFIELD(sfSigningFor,               ACCOUNT,   32)
-// 33 unused
-TYPED_SFIELD(sfManager,                  ACCOUNT,   34)
-TYPED_SFIELD(sfValuer,                   ACCOUNT,   35)
-TYPED_SFIELD(sfGuardian,                 ACCOUNT,   36)
+TYPED_SFIELD(sfManager,                  ACCOUNT,  249)
+TYPED_SFIELD(sfValuer,                   ACCOUNT,  250)
+TYPED_SFIELD(sfGuardian,                 ACCOUNT,  251)
 
 // vector of 256-bit
 TYPED_SFIELD(sfIndexes,                  VECTOR256,  1, SField::kSmdNever)
@@ -463,9 +458,8 @@ UNTYPED_SFIELD(sfBook,                   OBJECT,    36)
 UNTYPED_SFIELD(sfCounterpartySignature,  OBJECT,    37, SField::kSmdDefault, SField::kNotSigning)
 UNTYPED_SFIELD(sfSponsorSignature,       OBJECT,    38, SField::kSmdDefault, SField::kNotSigning)
 UNTYPED_SFIELD(sfProposedTransaction,    OBJECT,    39)
-// 40 unused
-UNTYPED_SFIELD(sfMandateEntry,           OBJECT,    41)
-UNTYPED_SFIELD(sfPendingUpdate,          OBJECT,    42)
+UNTYPED_SFIELD(sfMandateEntry,           OBJECT,   242)
+UNTYPED_SFIELD(sfPendingUpdate,          OBJECT,   243)
 
 // array of objects (common)
 // ARRAY/1 is reserved for end of array
@@ -495,5 +489,4 @@ UNTYPED_SFIELD(sfAcceptedCredentials,    ARRAY,     28)
 UNTYPED_SFIELD(sfPermissions,            ARRAY,     29)
 UNTYPED_SFIELD(sfRawTransactions,        ARRAY,     30)
 UNTYPED_SFIELD(sfBatchSigners,           ARRAY,     31, SField::kSmdDefault, SField::kNotSigning)
-// 32-36 unused
-UNTYPED_SFIELD(sfMandate,                ARRAY,     37)
+UNTYPED_SFIELD(sfMandate,                ARRAY,    244)

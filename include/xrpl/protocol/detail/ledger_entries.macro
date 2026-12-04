@@ -505,7 +505,7 @@ LEDGER_ENTRY(ltVAULT, 0x0084, Vault, vault, ({
 
     \sa keylet::vaultManager
  */
-LEDGER_ENTRY(ltVAULT_MANAGER, 0x0087, VaultManager, vault_manager, ({
+LEDGER_ENTRY(ltVAULT_MANAGER, 0x0215, VaultManager, vault_manager, ({
     {sfPreviousTxnID,        SoeRequired},
     {sfPreviousTxnLgrSeq,    SoeRequired},
     {sfOwnerNode,            SoeRequired},
@@ -683,7 +683,7 @@ LEDGER_ENTRY(ltTRANSACTION_PROPOSAL, 0x0091, TransactionProposal, transaction_pr
 
     \sa keylet::vaultPosition
  */
-LEDGER_ENTRY(ltVAULT_POSITION, 0x008B, VaultPosition, vault_position, ({
+LEDGER_ENTRY(ltVAULT_POSITION, 0x0216, VaultPosition, vault_position, ({
     {sfPreviousTxnID,        SoeRequired},
     {sfPreviousTxnLgrSeq,    SoeRequired},
     {sfOwnerNode,            SoeRequired},

@@ -18,7 +18,7 @@ class VaultManagerBuilder;
 /**
  * @brief Ledger Entry: VaultManager
  *
- * Type: ltVAULT_MANAGER (0x0087)
+ * Type: ltVAULT_MANAGER (0x0215)
  * RPC Name: vault_manager
  *
  * Immutable wrapper around SLE providing type-safe field access.

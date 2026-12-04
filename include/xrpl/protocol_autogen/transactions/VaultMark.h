@@ -18,7 +18,7 @@ class VaultMarkBuilder;
 /**
  * @brief Transaction: VaultMark
  *
- * Type: ttVAULT_MARK (122)
+ * Type: ttVAULT_MARK (246)
  * Delegable: Delegation::NotDelegable
  * Amendment: featureManagedVault
  * Privileges: Privilege::MayModifyVault

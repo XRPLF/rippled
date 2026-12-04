@@ -18,7 +18,7 @@ class VaultManagerDeleteBuilder;
 /**
  * @brief Transaction: VaultManagerDelete
  *
- * Type: ttVAULT_MANAGER_DELETE (125)
+ * Type: ttVAULT_MANAGER_DELETE (249)
  * Delegable: Delegation::NotDelegable
  * Amendment: featureManagedVault
  * Privileges: Privilege::MustDeleteAcct | Privilege::MayAuthorizeMpt
