@@ -709,6 +709,20 @@ private:
         UInt256 const& key,
         std::shared_ptr<protocol::TMValidation> const& packet);
 
+    /**
+     * Returns the uov key form that a validation or proposal key names.
+     *
+     * Looks in the current manifests this server holds, then, under
+     * OnChainManifests, in the manifests the last validated ledger stores for
+     * trusted validators (ManifestLookup).
+     *
+     * @param pk The key of the validation or proposal
+     * @return The key form; null when `pk` is not a validator reference or no
+     *     current manifest names it.
+     */
+    std::shared_ptr<Blob const>
+    validatorKeyForm(PublicKey const& pk);
+
     void
     sendLedgerBase(std::shared_ptr<Ledger const> const& ledger, protocol::TMLedgerData& ledgerData);
 

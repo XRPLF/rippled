@@ -13,6 +13,7 @@
 #include <xrpl/protocol/Sign.h>
 
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -195,5 +196,29 @@ uovMasterManifest(
     return std::string(static_cast<char const*>(s.data()), s.size());
 }
 /** @} */
+
+/**
+ * Serialize the revocation of the uov master key `master`: the largest
+ * sequence, no signing key, signed by the master key.
+ *
+ * @param master The uov master key.
+ * @return The serialized manifest.
+ */
+inline std::string
+uovMasterRevocation(UOVValidatorKey const& master)
+{
+    STObject st(sfGeneric);
+    st[sfSequence] = std::numeric_limits<std::uint32_t>::max();
+    st[sfPublicKey] = makeSlice(master.keyForm);
+
+    Serializer data;
+    data.add32(HashPrefix::Manifest);
+    st.addWithoutSigningFields(data);
+    st[sfMasterSignature] = makeSlice(uovSign(master, data.slice()));
+
+    Serializer s;
+    st.add(s);
+    return std::string(static_cast<char const*>(s.data()), s.size());
+}
 
 }  // namespace xrpl::test::jtx

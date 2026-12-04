@@ -1957,12 +1957,13 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
     PublicKey const publicKey{makeSlice(set.nodepubkey())};
 
     // A uov validator reference verifies with the key form of the manifest
-    // that names it. It can arrive before that manifest, so a reference with
-    // no current manifest is dropped without a charge and is not relayed.
+    // that names it, held by this server or stored in the last validated
+    // ledger. It can arrive before that manifest, so a reference with no
+    // current manifest is dropped without a charge and is not relayed.
     std::shared_ptr<Blob const> keyForm;
     if (pq::isValidatorReference(publicKey.slice()))
     {
-        keyForm = app_.getValidatorManifests().getSigningKeyForm(publicKey);
+        keyForm = validatorKeyForm(publicKey);
         if (!keyForm)
         {
             JLOG(pJournal_.debug()) << "Proposal: no current manifest for the uov reference";
@@ -2049,6 +2050,23 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
             if (auto const peer = weak.lock())
                 peer->checkPropose(isTrusted, m, proposal);
         });
+}
+
+std::shared_ptr<Blob const>
+PeerImp::validatorKeyForm(PublicKey const& pk)
+{
+    auto& manifests = app_.getValidatorManifests();
+    if (!pq::isValidatorReference(pk.slice()))
+        return manifests.getSigningKeyForm(pk);
+
+    if (auto form = manifests.getSigningKeyForm(pk))
+        return form;
+
+    auto const validated = app_.getLedgerMaster().getValidatedLedger();
+    if (!validated)
+        return {};
+
+    return overlay_.manifestLookup().keyFromLedger(pk, *validated, manifests, app_.getValidators());
 }
 
 void
@@ -2543,9 +2561,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
                     [this](PublicKey const& pk) {
                         return calcNodeID(app_.getValidatorManifests().getMasterKey(pk));
                     },
-                    [this](PublicKey const& pk) {
-                        return app_.getValidatorManifests().getSigningKeyForm(pk);
-                    },
+                    [this](PublicKey const& pk) { return validatorKeyForm(pk); },
                     STValidation::DeserializeOptions{
                         .checkSignature = false,
                         .requireCanonicalOrder = true,
