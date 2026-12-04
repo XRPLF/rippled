@@ -160,7 +160,7 @@ doAMMInfo(rpc::JsonContext& context)
             XRPL_ASSERT(ammID, "xrpl::doAMMInfo::ammKeylet : ammID is set");
             return keylet::amm(*ammID);
         }();
-        AMMEntryR const amm(ammKeylet, *ledger);
+        AMMEntryR const amm(ammKeylet, *ledger, context.j);
         if (!amm)
             return std::unexpected(RpcActNotFound);
         if (!asset1 && !asset2)
@@ -197,8 +197,7 @@ doAMMInfo(rpc::JsonContext& context)
         FreezeHandling::IgnoreFreeze,
         AuthHandling::IgnoreAuth,
         context.j);
-    auto const lptAMMBalance =
-        accountID ? ammLPHolds(*ledger, amm, *accountID, context.j) : amm->at(sfLPTokenBalance);
+    auto const lptAMMBalance = accountID ? amm.lpHolds(*accountID) : amm->at(sfLPTokenBalance);
 
     json::Value ammResult;
     asset1Balance.setJson(ammResult[jss::amount]);

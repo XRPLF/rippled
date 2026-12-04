@@ -738,44 +738,6 @@ checkAMMPrecisionLoss(
     beast::Journal const j);
 
 /**
- * Get the balance of LP tokens.
- *
- * @param view The view to read the trust line from.
- * @param asset1 The first asset of the AMM pool.
- * @param asset2 The second asset of the AMM pool.
- * @param ammAccount The AMM account.
- * @param lpAccount The liquidity provider account.
- * @param j The journal for logging.
- * @return The LP token balance of lpAccount. Zero if there is no trust line
- *         or the trust line is frozen.
- */
-STAmount
-ammLPHolds(
-    ReadView const& view,
-    Asset const& asset1,
-    Asset const& asset2,
-    AccountID const& ammAccount,
-    AccountID const& lpAccount,
-    beast::Journal const j);
-
-/**
- * Get the balance of LP tokens.
- *
- * @param view The view to read the trust line from.
- * @param ammSle The AMM ledger entry.
- * @param lpAccount The liquidity provider account.
- * @param j The journal for logging.
- * @return The LP token balance of lpAccount. Zero if there is no trust line
- *         or the trust line is frozen.
- */
-STAmount
-ammLPHolds(
-    ReadView const& view,
-    AMMEntryR const& ammSle,
-    AccountID const& lpAccount,
-    beast::Journal const j);
-
-/**
  * Get AMM trading fee for the given account. The fee is discounted
  * if the account is the auction slot owner or one of the slot's authorized
  * accounts.
