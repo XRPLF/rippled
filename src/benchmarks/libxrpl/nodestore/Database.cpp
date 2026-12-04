@@ -1,7 +1,6 @@
 #include <xrpl/nodestore/Database.h>
 
 #include <xrpl/basics/Blob.h>
-#include <xrpl/basics/base_uint.h>
 #include <xrpl/nodestore/NodeObject.h>
 #include <xrpl/nodestore/Types.h>
 
@@ -31,26 +30,18 @@ constexpr int kReadThreads = 4;
 constexpr std::string_view kNamePrefix = "BM_Database_";
 constexpr std::string_view kNameSeparator = "/";
 
-struct RunState
-{
-    std::unique_ptr<DatabaseHarness> harness;
-    Batch present;                     // prefix-1 objects, eligible to be stored
-    Batch recent;                      // prefix-1 objects in the "future" key space
-    std::vector<UInt256> missing;      // prefix-2 keys that are never stored
-    std::vector<std::size_t> shuffle;  // [0, poolSize) permutation for random-like access
-    std::size_t avgPayload = 0;        // mean getData().size() over `present`
-};
+using DatabaseRunState = RunState<DatabaseHarness>;
 
 struct SetupContext
 {
-    RunState& rs;
+    DatabaseRunState& rs;
     Database& db;
     std::size_t poolSize;
 };
 
 struct IterateContext
 {
-    RunState& rs;
+    DatabaseRunState& rs;
     Database& db;
     std::uint32_t seq;
     std::size_t index;
@@ -88,7 +79,7 @@ Workload const kStore{
         },
     .iterate =
         [](IterateContext const& ctx) {
-            auto& [rs, db, seq, index, poolSize] = ctx;
+            auto const& [rs, db, seq, index, poolSize] = ctx;
             auto const& obj = rs.present[index % poolSize];
             Blob data(obj->getData());
             db.store(obj->getType(), std::move(data), obj->getHash(), seq);
@@ -108,7 +99,7 @@ Workload const kFetch{
         },
     .iterate =
         [](IterateContext const& ctx) {
-            auto& [rs, db, seq, index, poolSize] = ctx;
+            auto const& [rs, db, seq, index, poolSize] = ctx;
             auto obj = db.fetchNodeObject(rs.present[index % poolSize]->getHash(), seq);
             benchmark::DoNotOptimize(obj);
         },
@@ -121,7 +112,7 @@ Workload const kMissing{
     .setup = [](SetupContext const& ctx) { ctx.rs.missing = makeMissingKeys(ctx.poolSize); },
     .iterate =
         [](IterateContext const& ctx) {
-            auto& [rs, db, seq, index, poolSize] = ctx;
+            auto const& [rs, db, seq, index, poolSize] = ctx;
             auto obj = db.fetchNodeObject(rs.missing[index % poolSize], seq);
             benchmark::DoNotOptimize(obj);
         },
@@ -141,10 +132,10 @@ Workload const kMixed{
         },
     .iterate =
         [](IterateContext const& ctx) {
-            auto& [rs, db, seq, index, poolSize] = ctx;
+            auto const& [rs, db, seq, index, poolSize] = ctx;
             auto const pick = rs.shuffle[index % poolSize];
             std::shared_ptr<NodeObject> obj;
-            if (index % 5 == 0)
+            if (index % kMissRatio == 0)
             {
                 obj = db.fetchNodeObject(rs.missing[pick], seq);
             }
@@ -172,7 +163,7 @@ Workload const kWork{
         },
     .iterate =
         [](IterateContext const& ctx) {
-            auto& [rs, db, seq, index, poolSize] = ctx;
+            auto const& [rs, db, seq, index, poolSize] = ctx;
             auto const slot = index % poolSize;
             auto const pick = rs.shuffle[slot];
 
@@ -192,7 +183,7 @@ Workload const kWork{
 void
 registerWorkload(BackendConfig const& bc, Workload const& w)
 {
-    auto const rs = std::make_shared<RunState>();
+    auto const rs = std::make_shared<DatabaseRunState>();
     std::string const cfg = bc.config;
     std::string name{kNamePrefix};
     name += w.name;
@@ -200,7 +191,7 @@ registerWorkload(BackendConfig const& bc, Workload const& w)
     name += bc.name;
     auto* b = benchmark::RegisterBenchmark(name, [rs, cfg, w](benchmark::State& state) {
         auto const poolSize = static_cast<std::size_t>(state.range(0));
-        rs->harness = std::make_unique<DatabaseHarness>(cfg, kReadThreads);
+        rs->harness.emplace(cfg, kReadThreads);
         auto& db = *rs->harness->db;
         w.setup(SetupContext{.rs = *rs, .db = db, .poolSize = poolSize});
         auto const seq = db.earliestLedgerSeq();
@@ -225,7 +216,7 @@ registerWorkload(BackendConfig const& bc, Workload const& w)
         {
             state.SetBytesProcessed(static_cast<std::int64_t>(state.iterations() * rs->avgPayload));
         }
-        rs->harness.reset();
+        rs->release();
     });
 
     b->Arg(kDefaultPoolSize);
