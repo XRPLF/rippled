@@ -7,6 +7,7 @@
 #include <xrpl/beast/utility/instrumentation.h>
 
 #include <algorithm>
+#include <utility>
 
 namespace xrpl {
 
@@ -600,6 +601,115 @@ TaggedCache<Key, T, IsKeyCache, SharedWeakUnionPointer, SharedPointerType, Hash,
     return true;
 }
 
+/**
+ * Allocate a vector with sufficient capacity to hold the contents of a collection
+ * without reallocation, unlocking the provided lock while allocating.
+ *
+ * It is recommended to use this overload only if reusing a vector. The other overload is preferred
+ * if using the vector only once.
+ *
+ * @tparam Vector The type of vector to allocate.
+ * @tparam Collection The type of collection to determine the size from.
+ * @tparam Lock The type of lock to unlock while allocating.
+ *
+ * @param result The vector to allocate.
+ * @param collection The collection to determine the size from.
+ * @param lock The lock to unlock while allocating.
+ * @param journal The journal for logging.
+ *
+ * @note This function assumes that the collection's size can change while the lock is unlocked, and
+ * will retry allocation if necessary.
+ *
+ * @note This function will allocate under lock if it fails to allocate sufficient capacity after a
+ * reasonable number of retries.
+ */
+template <class Vector, class Collection, class Lock>
+void
+allocateUnlocked(Vector& result, Collection const& collection, Lock& lock, beast::Journal journal)
+    requires requires(Collection const c, Vector v, Lock l) {
+        v.capacity() < c.size();
+        v.reserve(c.size());
+        l.unlock();
+        l.lock();
+    }
+{
+    // Keep track of how many iterations are needed. Exit the loop if the number of retries gets
+    // absurd. (Note that if this somehow ever happens, one more allocation will be done under
+    // lock, which is undesirable, but really should be almost impossible.)
+    std::size_t allocationIterations = 0;
+    for (auto size = collection.size(); result.capacity() < size && allocationIterations < 20;
+         size = collection.size())
+    {
+        ScopeUnlock const unlock(lock);
+        if (allocationIterations > 0)
+        {
+            // LCOV_EXCL_START
+            // This is an unusual situation, but if it happens, log it so we can investigate.
+            // Testing it would require thread race conditions which is very difficult to reproduce
+            // reliably, so this is excluded from coverage.
+            JLOG(journal.info())
+                << "allocateUnlocked(): Collection grew beyond allocated capacity after "
+                << allocationIterations << " prior attempt(s). Have " << result.capacity()
+                << ", need " << size << ". Retrying allocation";
+            // LCOV_EXCL_STOP
+        }
+        // Allocate the current size plus a little extra, in case the collection grows while
+        // allocating. Each time another allocation is needed, the extra also gets bigger until
+        // it ultimately doubles the size + 1.
+        constexpr std::size_t baseShift = 5;
+        auto const bufferOffset = std::min(allocationIterations, std::size_t{baseShift});
+        auto const bufferShift = baseShift - bufferOffset;
+        size += (size >> bufferShift) + 1;
+        result.reserve(size);
+        ++allocationIterations;
+    }
+    if (result.capacity() < collection.size())
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE("allocateUnlocked(): failed to allocate sufficient capacity");
+        result.reserve(collection.size());
+        // LCOV_EXCL_STOP
+    }
+}
+
+/**
+ * Allocate a vector with sufficient capacity to hold the contents of a collection
+ * without reallocation, unlocking the provided lock while allocating.
+ *
+ * This overload is preferred. Only use the other one if reusing a vector.
+ *
+ * @tparam Vector The type of vector to allocate.
+ * @tparam Collection The type of collection to determine the size from.
+ * @tparam Lock The type of lock to unlock while allocating.
+ *
+ * @param collection The collection to determine the size from.
+ * @param lock The lock to unlock while allocating.
+ * @param journal The journal for logging.
+ *
+ * @return A vector with sufficient capacity to hold the contents of the collection.
+ *
+ * @note This function assumes that the collection's size can change while the lock is unlocked, and
+ * will retry allocation if necessary.
+ *
+ * @note This function will allocate under lock if it fails to allocate sufficient capacity after a
+ * reasonable number of retries.
+ */
+template <class Vector, class Collection, class Lock>
+[[nodiscard]]
+Vector
+allocateUnlocked(Collection const& collection, Lock& lock, beast::Journal journal)
+    requires requires(Collection const c, Vector v, Lock l) {
+        v.capacity() < c.size();
+        v.reserve(c.size());
+        l.unlock();
+        l.lock();
+    }
+{
+    Vector result;
+    allocateUnlocked(result, collection, lock, journal);
+    return result;
+}
+
 template <
     class Key,
     class T,
@@ -613,50 +723,61 @@ inline auto
 TaggedCache<Key, T, IsKeyCache, SharedWeakUnionPointer, SharedPointerType, Hash, KeyEqual, Mutex>::
     getKeys() const -> std::vector<key_type>
 {
-    std::vector<key_type> v;
+    using Vector = std::vector<key_type>;
+    Vector result;
 
+    if (!forEachKeyPartition([&](Vector const& keys) {
+            result.insert_range(result.end(), keys);
+            return true;
+        }))
     {
-        // Keep track of how many iterations are needed. Exit the loop if the number of retries gets
-        // absurd. (Note that if this somehow ever happens, one more allocation will be done under
-        // lock, which is undesirable, but really should be almost impossible.)
-        std::size_t allocationIterations = 0;
-        std::unique_lock lock(mutex_);
-        for (auto size = cache_.size(); v.capacity() < size && allocationIterations < 20;
-             size = cache_.size())
-        {
-            ScopeUnlock const unlock(lock);
-            if (allocationIterations > 0)
-            {
-                JLOG(journal_.info())
-                    << "getKeys(): Cache grew beyond allocated capacity after "
-                    << allocationIterations << " prior attempt(s). Have " << v.capacity()
-                    << ", need " << size << ". Retrying allocation";
-            }
-            // Allocate the current size plus a little extra, in case the cache grows while
-            // allocating. Each time another allocation is needed, the extra also gets bigger until
-            // it ultimately doubles the size + 1.
-            constexpr std::size_t baseShift = 5;
-            auto const bufferOffset = std::min(allocationIterations, std::size_t{baseShift});
-            auto const bufferShift = baseShift - bufferOffset;
-            size += (size >> bufferShift) + 1;
-            v.reserve(size);
-            ++allocationIterations;
-        }
-        if (v.capacity() < cache_.size())
-        {
-            // LCOV_EXCL_START
-            UNREACHABLE("xrpl::TaggedCache::getKeys(): failed to allocate sufficient capacity");
-            v.reserve(cache_.size());
-            // LCOV_EXCL_STOP
-        }
-        XRPL_ASSERT(lock.owns_lock(), "xrpl::TaggedCache::getKeys(): owns lock");
-        XRPL_ASSERT(
-            v.capacity() >= cache_.size(), "xrpl::TaggedCache::getKeys(): sufficient capacity");
-        for (auto const& _ : cache_)
-            v.push_back(_.first);
+        // LCOV_EXCL_START
+        // It should be impossible for the callback to return false, but if it does, return an empty
+        // vector.
+        UNREACHABLE("getKeys(): forEachKeyPartition() callback returned false");
+        return {};
+        // LCOV_EXCL_STOP
     }
 
-    return v;
+    return result;
+}
+
+template <
+    class Key,
+    class T,
+    bool IsKeyCache,
+    class SharedWeakUnionPointer,
+    class SharedPointerType,
+    class Hash,
+    class KeyEqual,
+    class Mutex>
+template <class F>
+inline bool
+TaggedCache<Key, T, IsKeyCache, SharedWeakUnionPointer, SharedPointerType, Hash, KeyEqual, Mutex>::
+    forEachKeyPartition(F&& f) const
+{
+    using Vector = std::vector<key_type>;
+    // One buffer for the whole walk. clear() keeps the capacity, so it only
+    // reallocates for a partition larger than every earlier one.
+    Vector keys;
+    // partitions() and map() are fixed at construction, so the bound and the
+    // indexing need no lock.
+    for (std::size_t p = 0; p < cache_.partitions(); ++p)
+    {
+        keys.clear();
+        {
+            std::unique_lock lock(mutex_);
+            auto const& partition = cache_.map()[p];
+            allocateUnlocked(keys, partition, lock, journal_);
+            for (auto const& entry : partition)
+                keys.push_back(entry.first);
+        }
+        // as_const so the documented `const&` parameter is the enforced one: f
+        // must not mutate or move from the buffer the next partition reuses.
+        if (!f(std::as_const(keys)))
+            return false;
+    }
+    return true;
 }
 
 template <

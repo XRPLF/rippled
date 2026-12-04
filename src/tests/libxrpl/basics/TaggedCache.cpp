@@ -2,6 +2,7 @@
 
 #include <xrpl/basics/IntrusivePointer.h>
 #include <xrpl/basics/IntrusiveRefCounts.h>
+#include <xrpl/basics/Mutex.hpp>
 #include <xrpl/basics/TaggedCache.ipp>  // IWYU pragma: keep
 #include <xrpl/basics/chrono.h>
 #include <xrpl/beast/utility/Journal.h>
@@ -10,10 +11,16 @@
 #include <gtest/gtest.h>
 #include <helpers/TestSink.h>
 
+#include <algorithm>
 #include <chrono>
+#include <condition_variable>
+#include <cstddef>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
+#include <vector>
 
 namespace xrpl {
 
@@ -407,6 +414,154 @@ TEST_F(TaggedCacheTest, fetch_and_modify)
     ASSERT_NE(p3, nullptr);
     EXPECT_EQ(p3.get(), p1.get());
     EXPECT_EQ(p3->counter, 52);
+}
+
+TEST_F(TaggedCacheTest, for_each_key_partition_visits_every_key_exactly_once)
+{
+    constexpr LedgerIndex keyCount = 10'000;
+    for (LedgerIndex i = 0; i < keyCount; ++i)
+        cache.insert(i, "v");
+    ASSERT_EQ(cache.getTrackSize(), static_cast<int>(keyCount));
+
+    std::vector<LedgerIndex> visited;
+    std::size_t calls = 0;
+    EXPECT_TRUE(cache.forEachKeyPartition([&](std::vector<LedgerIndex> const& keys) {
+        ++calls;
+        visited.insert(visited.end(), keys.begin(), keys.end());
+        return true;
+    }));
+
+    // The cache's map is built with one partition per hardware thread, and the
+    // callback runs once per partition.
+    EXPECT_EQ(calls, static_cast<std::size_t>(std::thread::hardware_concurrency()));
+
+    auto expected = cache.getKeys();
+    std::ranges::sort(expected);
+    std::ranges::sort(visited);
+    ASSERT_EQ(visited.size(), keyCount);
+    EXPECT_EQ(visited, expected);
+}
+
+TEST_F(TaggedCacheTest, for_each_key_partition_on_empty_cache_calls_back_with_empty_batches)
+{
+    std::size_t calls = 0;
+    std::size_t keysSeen = 0;
+    EXPECT_TRUE(cache.forEachKeyPartition([&](std::vector<LedgerIndex> const& keys) {
+        ++calls;
+        keysSeen += keys.size();
+        return true;
+    }));
+
+    EXPECT_EQ(calls, static_cast<std::size_t>(std::thread::hardware_concurrency()));
+    EXPECT_EQ(keysSeen, 0u);
+}
+
+TEST_F(TaggedCacheTest, for_each_key_partition_releases_the_mutex_while_the_callback_runs)
+{
+    using namespace std::chrono_literals;
+    for (LedgerIndex i = 0; i < 1'000; ++i)
+        cache.insert(i, "v");
+
+    std::size_t const concurrency = std::thread::hardware_concurrency();
+
+    // A recursive mutex lets the calling thread re-lock it, so the probe has to
+    // run on another thread. Because we can't directly access the mutex, call
+    // size(), which does. Of course, that will cause the thread to block if
+    // the mutex is not available, so use a second mutex / condition variable to
+    // control the flow.
+    // With no partitions the callback never runs and every assertion below is
+    // vacuously true, which would hide the one thing this test exists to prove.
+    ASSERT_GT(concurrency, 0u);
+    ASSERT_GT(cache.size(), 0u);
+
+    std::size_t calls = 0;
+    std::size_t unlockedDuringCallback = 0;
+    std::vector<std::thread> probes;
+    probes.reserve(concurrency);
+    EXPECT_TRUE(cache.forEachKeyPartition([&](std::vector<LedgerIndex> const&) {
+        ++calls;
+        // Use shared pointers so that they aren't destroyed if the thread continues
+        // running after forEachKeyPartition returns. That will only be an issue if
+        // the thread blocks on the cache's mutex, which is what this test is trying to detect.
+        auto const size = std::make_shared<std::size_t>(0);
+        auto const cv = std::make_shared<std::condition_variable>();
+        auto const done = std::make_shared<Mutex<bool>>(false);
+        probes.emplace_back([size, done, cv, this] {
+            // Do an operation that requires the cache's mutex.
+            *size = cache.size();
+            // Notify the caller that the operation is done.
+            {
+                // Don't start the thread until the caller signals.
+                auto lockeddone = done->lock<std::unique_lock>();
+                *lockeddone = true;
+            }
+            cv->notify_one();
+        });
+
+        {
+            auto lockeddone = done->lock<std::unique_lock>();
+            // Give the thread one second to do the operation and finish. If there
+            // is no contention for the cache's mutex, it will finish almost
+            // instantly, and this wait_for will return almost instantly.
+            EXPECT_TRUE(cv->wait_for(lockeddone, 1s, [&lockeddone] { return *lockeddone; }));
+        }
+
+        if (*size > 0)
+            ++unlockedDuringCallback;
+        return true;
+    }));
+
+    // Ensure the threads all finish before cache goes out of scope.
+    ASSERT_EQ(probes.size(), concurrency);
+    for (auto& probe : probes)
+        probe.join();
+
+    EXPECT_EQ(calls, concurrency);
+    EXPECT_EQ(unlockedDuringCallback, calls);
+}
+
+TEST_F(TaggedCacheTest, for_each_key_partition_tolerates_inserts_from_another_thread)
+{
+    constexpr LedgerIndex original = 5'000;
+    for (LedgerIndex i = 0; i < original; ++i)
+        cache.insert(i, "v");
+
+    // While one partition's keys are being handled, another thread inserts a
+    // fresh key. The mutex is free during the callback, so the insert must
+    // complete -- a held mutex would deadlock the join -- and every original key
+    // must still be visited exactly once. Whether a late key is visited depends
+    // on which partition it lands in, so this asserts nothing about those.
+    std::vector<LedgerIndex> visited;
+    LedgerIndex next = original;
+    EXPECT_TRUE(cache.forEachKeyPartition([&](std::vector<LedgerIndex> const& keys) {
+        visited.insert(visited.end(), keys.begin(), keys.end());
+        std::thread inserter([&] { cache.insert(next, "late"); });
+        inserter.join();
+        ++next;
+        return true;
+    }));
+
+    std::ranges::sort(visited);
+    EXPECT_EQ(std::ranges::adjacent_find(visited), visited.end());
+    auto const originals =
+        std::ranges::count_if(visited, [](LedgerIndex k) { return k < original; });
+    EXPECT_EQ(static_cast<LedgerIndex>(originals), original);
+    EXPECT_EQ(cache.getTrackSize(), static_cast<int>(next));
+}
+
+TEST_F(TaggedCacheTest, for_each_key_partition_stops_when_the_callback_returns_false)
+{
+    for (LedgerIndex i = 0; i < 10'000; ++i)
+        cache.insert(i, "v");
+
+    // The callback refuses the first partition, so no later partition is even
+    // copied out, and the walk reports that it did not finish.
+    std::size_t calls = 0;
+    EXPECT_FALSE(cache.forEachKeyPartition([&](std::vector<LedgerIndex> const&) {
+        ++calls;
+        return false;
+    }));
+    EXPECT_EQ(calls, 1u);
 }
 
 }  // namespace xrpl
