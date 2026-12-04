@@ -207,11 +207,11 @@ deserializeManifest(Slice s, beast::Journal journal, std::size_t maxBytes)
 }
 
 std::optional<Manifest>
-deserializeManifest(STObject const& st, beast::Journal journal)
+deserializeManifest(STObject const& st, beast::Journal journal, std::size_t maxBytes)
 {
     Serializer s;
     st.add(s);
-    return deserializeManifest(makeSlice(s.peekData()), journal);
+    return deserializeManifest(makeSlice(s.peekData()), journal, maxBytes);
 }
 
 bool

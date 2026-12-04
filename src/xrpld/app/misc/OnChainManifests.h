@@ -142,8 +142,9 @@ enum class IngressRefusal {
      */
     NoTrustedFee,
     /**
-     * A canonical SetManifest envelope while OnChainManifests is not enabled.
-     * The same transaction ID can verify once the amendment is enabled.
+     * A canonical SetManifest envelope while OnChainManifests is not enabled,
+     * or while QuantumUOV is not enabled and its manifest holds a uov key
+     * form. The same transaction ID can verify once the amendment is enabled.
      */
     BeforeActivation
 };

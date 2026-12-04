@@ -110,7 +110,9 @@ checkIngressValidity(
     if (isSetManifestBeforeActivation(tx, rules, networkID))
     {
         return {
-            Validity::SigBad, "OnChainManifests is not enabled.", IngressRefusal::BeforeActivation};
+            Validity::SigBad,
+            "An amendment this SetManifest needs is not enabled.",
+            IngressRefusal::BeforeActivation};
     }
 
     auto [validity, reason] =
