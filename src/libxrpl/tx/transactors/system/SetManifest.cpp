@@ -6,14 +6,123 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/PublicKey.h>
-#include <xrpl/protocol/Quality.h>
+#include <xrpl/protocol/SystemParameters.h>
 #include <xrpl/protocol/TxFlags.h>
-#include <xrpl/protocol/XRPAmount.h>  // mulRatio
+#include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/serialize.h>
 #include <xrpl/protocol/st.h>
 #include <xrpl/server/Manifest.h>
 
+#include <limits>
+
 namespace xrpl {
+
+bool
+hasManifestAuthorityMarkers(STTx const& tx) noexcept
+{
+    try
+    {
+        return tx.getTxnType() == ttMANIFEST_SET && tx.isFieldPresent(sfSigningPubKey) &&
+            tx.getSigningPubKey().empty() && tx.isFieldPresent(sfTxnSignature) &&
+            tx.getSignature().empty();
+    }
+    catch (std::exception const&)
+    {
+        return false;
+    }
+}
+
+/** Build the only permitted outer transaction for `manifest`. */
+static STTx
+canonicalSetManifest(
+    STObject const& manifest,
+    AccountID const& account,
+    std::optional<std::uint32_t> networkID,
+    XRPAmount fee)
+{
+    return STTx(ttMANIFEST_SET, [&](STObject& obj) {
+        obj.setAccountID(sfAccount, account);
+        obj.setFieldU32(sfSequence, 0);
+        if (networkID)
+            obj.setFieldU32(sfNetworkID, *networkID);
+        obj.setFieldAmount(sfFee, fee);
+        obj.setFieldVL(sfSigningPubKey, Blob{});
+        obj.setFieldVL(sfTxnSignature, Blob{});
+
+        obj.peekFieldObject(sfManifest) = manifest;
+    });
+}
+
+/** The NetworkID a canonical envelope carries for this server's network.
+
+    Networks above 1024 require the field and legacy networks forbid it
+    (preflight0), so the canonical envelope follows the same rule.
+ */
+static std::optional<std::uint32_t>
+canonicalNetworkID(std::uint32_t networkID)
+{
+    if (networkID > 1024)
+        return networkID;
+    return std::nullopt;
+}
+
+bool
+hasCanonicalSetManifestShape(STTx const& tx, std::uint32_t networkID) noexcept
+{
+    try
+    {
+        auto const& manifest = const_cast<STTx&>(tx).getField(sfManifest).downcast<STObject>();
+        auto const masterKey = manifest.getFieldVL(sfPublicKey);
+        if (!publicKeyType(makeSlice(masterKey)))
+            return false;
+
+        auto const canonical = canonicalSetManifest(
+            manifest,
+            calcAccountID(PublicKey(makeSlice(masterKey))),
+            canonicalNetworkID(networkID),
+            tx[sfFee].xrp());
+
+        auto const actualBytes = tx.getSerializer();
+        auto const canonicalBytes = canonical.getSerializer();
+        return actualBytes.slice() == canonicalBytes.slice();
+    }
+    catch (std::exception const&)
+    {
+        return false;
+    }
+}
+
+std::optional<XRPAmount>
+canonicalSetManifestFee(XRPAmount base, STObject const& manifest)
+{
+    // Every relayer must compute the same Fee, so it depends only on the voted
+    // reference fee (ledger state, never local load) and the manifest's size.
+    // Only the multipliers are fixed; a fee vote changes the canonical txid
+    // once.
+    constexpr std::int64_t baseUnits = 100;
+    constexpr std::int64_t unitsPerByte = 10;
+    constexpr auto maxDrops = std::numeric_limits<std::int64_t>::max();
+
+    // Largest size for which baseUnits + bytes * unitsPerByte cannot overflow.
+    constexpr std::uint64_t maxBytes = (maxDrops - baseUnits) / unitsPerByte;
+
+    auto const bytes = manifest.getSerializer().getDataLength();
+
+    // A non-positive base would make the transaction free.
+    if (base <= beast::zero || bytes == 0 || bytes > maxBytes)
+        return std::nullopt;
+
+    auto const units = baseUnits + static_cast<std::int64_t>(bytes) * unitsPerByte;
+
+    // base is positive, so this is an exact test for units * base overflowing.
+    if (units > maxDrops / base.drops())
+        return std::nullopt;
+
+    XRPAmount const fee{base.drops() * units};
+    if (!isLegalAmount(fee) || fee <= beast::zero)
+        return std::nullopt;
+    return fee;
+}
 
 TxConsequences
 SetManifest::makeTxConsequences(PreflightContext const& ctx)
@@ -37,6 +146,19 @@ SetManifest::preflight(PreflightContext const& ctx)
     {
         JLOG(j.warn()) << "SetManifest: Invalid flags set.";
         return temINVALID_FLAG;
+    }
+
+    // The envelope carries no account signature: authority comes solely from
+    // the manifest's own master and ephemeral signatures, which do not cover
+    // it. So the whole envelope is one exact transaction per manifest, with
+    // Account derived from the manifest's master key and NetworkID from this
+    // server, and only the Fee mirrored here (checkFee() pins it). Checked
+    // before any signature work, so a relayer cannot vary a field to mint
+    // fresh txids that each cost manifest signature checks.
+    if (!hasCanonicalSetManifestShape(tx, ctx.app.config().NETWORK_ID))
+    {
+        JLOG(j.warn()) << "SetManifest: non-canonical envelope.";
+        return temMALFORMED;
     }
 
     // rules:
@@ -72,22 +194,6 @@ SetManifest::preflight(PreflightContext const& ctx)
     // 3. not already revoked will be checked in preclaim because it depends on
     // lgr state
 
-    // 4. the envelope carries no account signature: authority comes solely
-    // from the manifest's own master/ephemeral signatures, which do not cover
-    // the envelope. Pin every envelope field a relayer could otherwise choose.
-    // The shape below must match the one checkValidity() recognises, or the
-    // txn falls through to the ordinary signature path and is rejected there.
-    // sfFee cannot be bounded here because the computed base fee is not in
-    // scope until preclaim; checkFee() bounds it instead.
-    if (!tx.isFieldPresent(sfSigningPubKey) || !tx.getSigningPubKey().empty() ||
-        !tx.isFieldPresent(sfTxnSignature) || !tx.getSignature().empty() ||
-        tx.isFieldPresent(sfSigners) || tx.isFieldPresent(sfAccountTxnID) ||
-        tx.isFieldPresent(sfTicketSequence) || tx.getFieldU32(sfSequence) != 0)
-    {
-        JLOG(j.warn()) << "SetManifest: envelope must be unsigned with Sequence 0.";
-        return temMALFORMED;
-    }
-
     return preflight2(ctx);
 }
 
@@ -112,9 +218,9 @@ SetManifest::preclaim(PreclaimContext const& ctx)
         return tefINTERNAL;  // preflight already parsed this successfully
 
     // Replay protection. A byte-identical resubmission is rejected as
-    // tefALREADY by checkPriorTxAndLastLedger, but sfFee may vary within the
-    // band checkFee() allows, so the same manifest can also arrive under a
-    // different txid. The strictly-increasing sequence test below is what
+    // tefALREADY by checkPriorTxAndLastLedger, but the canonical Fee follows
+    // the voted base fee, so the same manifest can arrive under a different
+    // txid after a fee change. The strictly-increasing sequence test below
     // covers that, both within this ledger and in every later one. Either
     // result is tef, so a replay is never included and never claims a fee.
     if (sle->isFieldPresent(sfManifestID))
@@ -274,32 +380,23 @@ SetManifest::calculateBaseFee(ReadView const& view, STTx const& tx)
     return Transactor::calculateBaseFee(view, tx) + manifestFee;
 }
 
-/** The most sfFee may be: the same 1.2x headroom Submit applies.
-
-    Kept in one place so the value Submit writes and the value preclaim will
-    accept cannot drift apart.
-*/
-static XRPAmount
-manifestFeeCeiling(XRPAmount baseFee)
-{
-    return mulRatio(baseFee, 12, 10, /*roundUp*/ true);
-}
-
 TER
 SetManifest::checkFee(PreclaimContext const& ctx, XRPAmount baseFee)
 {
-    // A ceiling is required because the envelope carries no account signature,
-    // so sfFee is chosen by whoever relays the txn -- and manifests are public:
-    // they are gossiped over the peer protocol and embedded in published UNLs,
-    // so the relayer need not be the master key holder. Uncapped, any observer
-    // of a not-yet-recorded manifest could wrap it with sfFee set to that
-    // validator's entire balance. The 20% band is headroom against a fee floor
-    // that has risen since the txn was built, and bounds what an attacker can
-    // burn to the same 20%.
-    if (ctx.tx[sfFee].xrp() > manifestFeeCeiling(baseFee))
+    // The envelope carries no account signature, so a relayer-chosen Fee would
+    // be both a malleable field and a way to charge the master account. The
+    // canonical Fee is priced from this view's voted base fee, which is the
+    // parent ledger's: one exact value per fee setting. A mismatch is local,
+    // not final: the same bytes are canonical on a server that has reached
+    // the fee setting they were built for. The check also runs on a closed
+    // ledger, so a proposer cannot charge the master account an arbitrary Fee
+    // by skipping it.
+    STObject const& manifest = const_cast<STTx&>(ctx.tx).getField(sfManifest).downcast<STObject>();
+    auto const canonical = canonicalSetManifestFee(ctx.view.fees().base, manifest);
+    if (!canonical || ctx.tx[sfFee].xrp() != *canonical)
     {
-        JLOG(ctx.j.trace()) << "SetManifest: fee above ceiling: " << to_string(ctx.tx[sfFee].xrp());
-        return temBAD_FEE;
+        JLOG(ctx.j.trace()) << "SetManifest: non-canonical fee: " << to_string(ctx.tx[sfFee].xrp());
+        return telMANIFEST_FEE_MISMATCH;
     }
 
     // Floor and balance are the ordinary rules.
@@ -319,40 +416,15 @@ makeSetManifestTx(
         if (!man || !man->verify())
             return std::nullopt;
 
-        auto const encode = [&](XRPAmount fee) {
-            return serializeHex(STTx(ttMANIFEST_SET, [&](STObject& obj) {
-                obj.setAccountID(sfAccount, calcAccountID(man->masterKey));
-                obj.setFieldU32(sfSequence, 0);
-                obj.setFieldU32(sfNetworkID, networkID);
-                obj.setFieldAmount(sfFee, fee);
-                obj.setFieldVL(sfSigningPubKey, std::vector<std::uint8_t>{});
-                obj.setFieldVL(sfTxnSignature, std::vector<std::uint8_t>{});
+        SerialIter manifestIter{manifest};
+        STObject const manifestObject{manifestIter, sfManifest};
 
-                // sfManifest is soeREQUIRED, so STObject::set(SOTemplate) has
-                // already materialised it as a present, empty object. Fill
-                // that one in: emitting a second is a duplicate field, which
-                // STObject::set(SerialIter&) rejects on the way back in.
-                SerialIter mit{manifest};
-                obj.peekFieldObject(sfManifest).set(mit);
-            }));
-        };
-
-        // calculateBaseFee() takes a parsed transaction, so encode once with a
-        // placeholder fee purely to have something to price. The resulting fee
-        // does not depend on the placeholder: it is derived from the length of
-        // the manifest object and the ledger's base fee.
-        auto const priced = strUnHex(encode(XRPAmount{0}));
-        if (!priced || priced->empty())
+        auto const fee = canonicalSetManifestFee(openView.fees().base, manifestObject);
+        if (!fee)
             return std::nullopt;
 
-        SerialIter sit{makeSlice(*priced)};
-        STTx const probe{std::ref(sit)};
-
-        // Submit the ceiling exactly. preclaim rejects anything above it, and
-        // the floor rises with network load, so the ceiling is both always
-        // acceptable and the value most likely to still clear the floor by the
-        // time the transaction is applied.
-        return encode(manifestFeeCeiling(SetManifest::calculateBaseFee(openView, probe)));
+        return serializeHex(canonicalSetManifest(
+            manifestObject, calcAccountID(man->masterKey), canonicalNetworkID(networkID), *fee));
     }
     catch (std::exception const& e)
     {
