@@ -221,6 +221,7 @@ OverlayImpl::OverlayImpl(
     , resolver_(resolver)
     , nextId_(1)
     , slots_(app, *this, app.config())
+    , manifestLookup_(app_.getJournal("ManifestLookup"))
     , stats_(
           [this] { collectMetrics(); },
           collector,

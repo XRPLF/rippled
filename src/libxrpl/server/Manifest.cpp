@@ -524,19 +524,14 @@ ManifestCache::getRawManifest(PublicKey const& pk) const
     return std::nullopt;
 }
 
-namespace {
-
-/**
- * Rebuild the manifest a ltMANIFEST object was written from.
- *
- * The object is a lossless mirror written by SetManifest::doApply, so this
- * round-trip is byte-identical to the blob the master key signed and verify()
- * succeeds, or the manifest is discarded. Presence matters: sfVersion is
- * SoeDefault in the manifest format and must not be added when absent.
- */
 std::optional<Manifest>
-manifestFromSLE(SLE const& sle, beast::Journal j)
+manifestFromLedgerEntry(STLedgerEntry const& sle, beast::Journal j)
 {
+    // The object is a lossless mirror written by SetManifest::doApply, so this
+    // round-trip is byte-identical to the blob the master key signed and
+    // verify() succeeds, or the manifest is discarded. Presence matters:
+    // sfVersion is SoeDefault in the manifest format and must not be added
+    // when absent.
     STObject st{sfGeneric};
     st.setFieldU32(sfSequence, sle.getFieldU32(sfSequence));
     st.setFieldVL(sfPublicKey, sle.getFieldVL(sfPublicKey));
@@ -551,8 +546,6 @@ manifestFromSLE(SLE const& sle, beast::Journal j)
 
     return deserializeManifest(st, j);
 }
-
-}  // namespace
 
 std::size_t
 ManifestCache::applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> const& masterKeys)
@@ -570,7 +563,7 @@ ManifestCache::applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> 
         if (auto const seq = getSequence(pk); seq && *seq >= sle->getFieldU32(sfSequence))
             continue;
 
-        if (auto mo = manifestFromSLE(*sle, j_); mo &&
+        if (auto mo = manifestFromLedgerEntry(*sle, j_); mo &&
             applyManifest(std::move(*mo), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Accepted)
             ++accepted;
@@ -627,7 +620,7 @@ ManifestCache::applyLedgerSigningKey(
     // key that is what was asked about. Ingesting either is correct, and
     // applyManifest() verifies both signatures, so nothing found here can
     // assert a binding its key holder did not sign for.
-    if (auto mo = manifestFromSLE(*sle, j_))
+    if (auto mo = manifestFromLedgerEntry(*sle, j_))
         std::ignore = applyManifest(std::move(*mo), ManifestRateLimitCapPolicy::Capped);
 
     // Only a signing key resolves: a master key is its own master.
