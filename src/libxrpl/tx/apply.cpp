@@ -22,6 +22,7 @@
 #include <xrpl/protocol/TxFormats.h>
 #include <xrpl/tx/applySteps.h>
 
+#include <algorithm>
 #include <exception>
 #include <initializer_list>
 #include <string>
@@ -163,14 +164,8 @@ quantumGatesSignature(STTx const& tx, Rules const& rules)
     auto const signsWithDilithium = [&hasDilithiumKey](STObject const& sigObject) {
         if (hasDilithiumKey(sigObject))
             return true;
-        if (!sigObject.isFieldPresent(sfSigners))
-            return false;
-        for (auto const& signer : sigObject.getFieldArray(sfSigners))
-        {
-            if (hasDilithiumKey(signer))
-                return true;
-        }
-        return false;
+        return sigObject.isFieldPresent(sfSigners) &&
+            std::ranges::any_of(sigObject.getFieldArray(sfSigners), hasDilithiumKey);
     };
 
     if (signsWithDilithium(tx))

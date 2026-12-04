@@ -759,6 +759,8 @@ class ValidatorKeysV2_test : public beast::unit_test::Suite
         if (!BEAST_EXPECT(secret && secret->size() == SecretKey::kDilithiumSize))
             return;
 
+        // clang-tidy does not see that BEAST_EXPECT checks `secret`
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
         auto const changed = jtx::withChangedTr(*secret);
 
         json::Value token;

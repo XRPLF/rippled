@@ -458,7 +458,7 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
     testStoredManifest()
     {
         testcase("Stored Dilithium manifest");
-        jtx::Env env{*this};
+        jtx::Env const env{*this};
         DatabaseCon::Setup setup;
         setup.dataDir = std::filesystem::temp_directory_path() / "quantum_peer_gate_manifests";
         std::filesystem::create_directories(setup.dataDir);
@@ -471,9 +471,12 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
         if (!BEAST_EXPECT(m))
             return;
         ManifestCache stored;
+        // clang-tidy does not see that BEAST_EXPECT checks `m`
+        // NOLINTBEGIN(bugprone-unchecked-optional-access)
         BEAST_EXPECT(
             stored.applyManifest(std::move(*m), ManifestRateLimitCapPolicy::Uncapped) ==
             ManifestDisposition::Accepted);
+        // NOLINTEND(bugprone-unchecked-optional-access)
         stored.save(*dbCon, "ValidatorManifests", [](PublicKey const&) { return true; });
 
         std::unordered_set<UInt256, beast::Uhash<>> const none;

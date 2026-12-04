@@ -346,8 +346,10 @@ signDigest(PublicKey const& pk, SecretKey const& sk, UInt256 const& digest)
     if (publicKeyType(pk.slice()) == KeyType::Dilithium)
     {
         if (sk.size() != SecretKey::kDilithiumSize)
+        {
             Throw<std::invalid_argument>(
                 "signDigest: a Dilithium key needs a 2560-byte secret key");
+        }
 
         uint8_t sig[CRYPTO_BYTES];
         size_t len = 0;
@@ -617,8 +619,10 @@ derivePublicKey(KeyType type, SecretKey const& sk)
 
             uint8_t pkData[CRYPTO_PUBLICKEYBYTES];
             if (!detail::dilithiumPublicKeyFromSecret(pkData, sk.data()))
+            {
                 Throw<std::invalid_argument>(
                     "derivePublicKey: Dilithium secret key does not match its public key");
+            }
 
             return PublicKey{Slice{pkData, CRYPTO_PUBLICKEYBYTES}};
         }

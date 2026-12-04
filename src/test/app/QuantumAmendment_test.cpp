@@ -81,10 +81,14 @@ class QuantumAmendment_test : public beast::unit_test::Suite
             env.close();
 
             if (quantum)
+            {
                 env(pay(alice, bob, XRP(10)));
+            }
             else
+            {
                 env(pay(alice, bob, XRP(10)),
                     Rpc("invalidTransaction", "fails local checks: Invalid signature."));
+            }
             env.close();
             BEAST_EXPECT(env.balance(bob) == (quantum ? XRP(1010) : XRP(1000)));
         }
@@ -108,12 +112,16 @@ class QuantumAmendment_test : public beast::unit_test::Suite
             auto const seq = env.seq(alice);
             auto const fee = Fee(2 * env.current()->fees().base);
             if (quantum)
+            {
                 env(noop(alice), Msig(carol), fee);
+            }
             else
+            {
                 env(noop(alice),
                     Msig(carol),
                     fee,
                     Rpc("invalidTransaction", "fails local checks: Invalid signature."));
+            }
             env.close();
             BEAST_EXPECT(env.seq(alice) == (quantum ? seq + 1 : seq));
         }
