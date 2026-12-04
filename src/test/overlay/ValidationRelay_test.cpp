@@ -30,8 +30,7 @@ using namespace jtx;
 // Drives PeerImp::onMessage(TMValidation) directly to prove that a validation
 // delivered in a non-canonical wire encoding (fields reordered) is rejected:
 // the peer is charged a fee and the message is dropped before its suppression
-// key is registered. Accepting such encodings would let a malicious relay
-// bypass duplicate detection by reordering the fields of a valid validation.
+// key is registered.
 class ValidationRelay_test : public beast::unit_test::Suite
 {
     // Build a signed validation whose sign time is current relative to the
