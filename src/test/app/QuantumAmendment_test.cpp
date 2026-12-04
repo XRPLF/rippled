@@ -18,6 +18,8 @@
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/hash/uhash.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/json/json_value.h>
+#include <xrpl/json/to_string.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
@@ -397,6 +399,73 @@ class QuantumAmendment_test : public beast::unit_test::Suite
     }
 
     void
+    testSignBeforeActivation()
+    {
+        using namespace jtx;
+        testcase("sign, sign_for and submit with a Dilithium key before activation");
+
+        // Signing is outside consensus: sign, sign_for and submit return a Dilithium signature
+        // whether or not featureQuantum is enabled, and the signed blobs apply once it is.
+        Env env{*this, features(false)};
+        Account const alice{"alice", KeyType::Dilithium};
+        Account const bob{"bob"};
+        Account const carol{"carol", KeyType::Dilithium};
+        env.fund(XRP(1000), noripple(alice), bob);
+        env.close();
+        env(signers(bob, 1, {{carol, 1}}));
+        env.close();
+
+        auto const call = [&env](std::string const& method, json::Value const& params) {
+            return env.rpc("json", method, to_string(params))[jss::result];
+        };
+
+        json::Value single;
+        single[jss::key_type] = "dilithium";
+        single[jss::passphrase] = "alice";
+        single[jss::tx_json] = pay(alice, bob, XRP(10));
+        json::Value const signedTx = call("sign", single);
+        BEAST_EXPECTS(!signedTx.isMember(jss::error), signedTx.toStyledString());
+        BEAST_EXPECT(signedTx[jss::tx_json][jss::SigningPubKey] == strHex(alice.pk()));
+
+        // submit with a passphrase signs too; the server then refuses the signature.
+        auto const submitted = call("submit", single);
+        BEAST_EXPECTS(!submitted.isMember(jss::error), submitted.toStyledString());
+        BEAST_EXPECTS(
+            submitted[jss::engine_result] == "temBAD_SIGNATURE", submitted.toStyledString());
+        BEAST_EXPECT(submitted[jss::tx_json][jss::SigningPubKey] == strHex(alice.pk()));
+
+        json::Value multi;
+        multi[jss::account] = carol.human();
+        multi[jss::key_type] = "dilithium";
+        multi[jss::passphrase] = "carol";
+        multi[jss::tx_json] = noop(bob);
+        multi[jss::tx_json][jss::Sequence] = env.seq(bob);
+        multi[jss::tx_json][jss::Fee] = (2 * env.current()->fees().base).jsonClipped();
+        multi[jss::tx_json][jss::SigningPubKey] = "";
+        json::Value const signedFor = call("sign_for", multi);
+        BEAST_EXPECTS(!signedFor.isMember(jss::error), signedFor.toStyledString());
+        BEAST_EXPECT(
+            signedFor[jss::tx_json][jss::Signers][0u][jss::Signer][jss::SigningPubKey] ==
+            strHex(carol.pk()));
+
+        env.enableFeature(featureQuantum);
+        env.close();
+        auto const bobSeq = env.seq(bob);
+        STAmount const bobBalance = env.balance(bob).value();
+        auto const multiFee = 2 * env.current()->fees().base;
+        for (json::Value const* result : {&signedTx, &signedFor})
+        {
+            json::Value submit;
+            submit[jss::tx_blob] = (*result)[jss::tx_blob];
+            auto const applied = call("submit", submit);
+            BEAST_EXPECTS(applied[jss::engine_result] == "tesSUCCESS", applied.toStyledString());
+        }
+        env.close();
+        BEAST_EXPECT(env.balance(bob).value() == bobBalance + XRP(10) - drops(multiFee));
+        BEAST_EXPECT(env.seq(bob) == bobSeq + 1);
+    }
+
+    void
     testMultiSignVerdictAcrossActivation()
     {
         using namespace jtx;
@@ -488,6 +557,7 @@ public:
         testLoanSetCounterparty();
         testSignatureVerdictAcrossActivation();
         testMultiSignVerdictAcrossActivation();
+        testSignBeforeActivation();
         testQuantumGatesSignature();
     }
 };
