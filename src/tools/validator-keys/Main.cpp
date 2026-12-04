@@ -85,13 +85,15 @@ main(int argc, char* const* argv)
         "~/.ripple/validator-keys.json when only that one exists).")(
         "key-type",
         po::value<std::string>(),
-        "Key type of the master key create_keys makes: ed25519 (default), secp256k1 or "
-        "dilithium (peers accept a dilithium key only once the Quantum amendment is "
-        "enabled).")(
+        "Key type of the master key create_keys makes: ed25519 (default), secp256k1, "
+        "dilithium (peers accept a dilithium key only once the Quantum amendment is enabled) "
+        "or uov (for a validator or a publisher; a server names it by its reference).")(
         "token-key-type",
         po::value<std::string>(),
         "Key type of a token's signing key: secp256k1 (default), dilithium (xrpld loads it "
-        "with [validator_key_type] dilithium) or ed25519 (for a publisher's signing key).")(
+        "with [validator_key_type] dilithium), uov (xrpld loads it with "
+        "[validator_ephemeral_key_type] uov; the default and the only type under a uov master "
+        "key) or ed25519 (for a publisher's signing key).")(
         "signing-key",
         po::value<std::string>(),
         "External signing key a token delegates to, as base58, hex or base64 (start_token).")(

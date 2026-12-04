@@ -19,6 +19,7 @@
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SecretKey.h>
+#include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/server/Manifest.h>
 
@@ -30,6 +31,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -261,6 +263,40 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
     }
 
     void
+    testUovToolToken()
+    {
+        testcase("UOV tool token");
+        jtx::Env const env(*this);
+
+        // A uov signing key under each master type a server takes for it
+        for (auto const masterType :
+             {KeyType::Secp256k1, KeyType::Ed25519, KeyType::Dilithium, KeyType::UOV})
+        {
+            SigningKeys keys(masterType);
+            auto const token = keys.createToken(KeyType::UOV);
+            {
+                Config config;
+                config.section(Sections::kValidatorToken).append(tokenToBase64(token));
+                config.section(Sections::kValidatorEphemeralKeyType).append("uov");
+                ValidatorKeys const loaded(config, env.journal);
+                BEAST_EXPECTS(!loaded.configInvalid(), to_string(masterType));
+                BEAST_EXPECT(loaded.keys && loaded.keys->masterPublicKey == keys.publicKey());
+                BEAST_EXPECT(
+                    loaded.keys &&
+                    publicKeyType(loaded.keys->publicKey) == std::optional{KeyType::UOV});
+            }
+            {
+                // Without [validator_ephemeral_key_type] the token's secret is taken as a
+                // secp256k1 key, which is not the manifest's signing key
+                Config config;
+                config.section(Sections::kValidatorToken).append(tokenToBase64(token));
+                ValidatorKeys const loaded(config, env.journal);
+                BEAST_EXPECTS(loaded.configInvalid(), to_string(masterType));
+            }
+        }
+    }
+
+    void
     testDilithiumToolSignedList()
     {
         testcase("Dilithium tool-signed list");
@@ -297,6 +333,48 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
                 apply(server.trusted, doc, Rules(std::unordered_set<UInt256, beast::Uhash<>>{}));
             BEAST_EXPECT(stats.bestDisposition() == ListDisposition::Invalid);
         }
+    }
+
+    void
+    testUovToolSignedList()
+    {
+        testcase("UOV tool-signed list");
+        jtx::Env env(*this);
+        auto const now = nowOf(env);
+
+        // A publisher whose master and signing keys are both uov
+        SigningKeys publisher(KeyType::UOV);
+        auto const token = publisher.createToken(KeyType::UOV);
+        auto const m = required(deserializeManifest(base64Decode(token.manifest)));
+        BEAST_EXPECT(m.verify());
+        BEAST_EXPECT(m.masterKey == publisher.publicKey());
+        BEAST_EXPECT(m.masterKeyForm && m.signingKeyForm);
+        // The master key is the reference a publisher configures: 0xF2 and
+        // SHA-512-half of the key form
+        BEAST_EXPECT(
+            m.masterKeyForm &&
+            strHex(m.masterKey) == "F2" + strHex(sha512Half(makeSlice(*m.masterKeyForm))));
+
+        // A validator named by its uov master's reference with no manifest, and a
+        // classical one with its manifest
+        SigningKeys uovValidator(KeyType::UOV);
+        std::ignore = uovValidator.createToken(KeyType::UOV);
+        auto const classical = makeValidators(1);
+        auto const entries = R"({"validation_public_key": ")" + strHex(uovValidator.publicKey()) +
+            R"("}, )" + entriesOf(classical);
+        auto const list = parseUnsignedList(listText(entries, 1, now + 3600));
+        auto const doc = signedList(signerOf(token), m.masterKey, list, 1, std::nullopt, now);
+        auto const report = verifyList(doc, list, m.masterKey, now);
+        BEAST_EXPECTS(report["ok"].asBool(), report.toStyledString());
+        BEAST_EXPECT(report[jss::public_key].asString() == strHex(m.masterKey));
+
+        // A server with QuantumUOV accepts the list and lists both validators
+        Server server(env, m.masterKey);
+        BEAST_EXPECT(server.loaded);
+        auto const stats = apply(server.trusted, doc, env.current()->rules());
+        BEAST_EXPECT(stats.bestDisposition() == ListDisposition::Accepted);
+        BEAST_EXPECT(server.trusted.listed(uovValidator.publicKey()));
+        BEAST_EXPECT(server.trusted.listed(masterOf(classical[0])));
     }
 
     void
@@ -495,8 +573,10 @@ public:
     {
         testToolToken();
         testDilithiumToolToken();
+        testUovToolToken();
         testToolSignedLists();
         testDilithiumToolSignedList();
+        testUovToolSignedList();
         testVerifyListAgreement();
     }
 };

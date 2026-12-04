@@ -6,15 +6,20 @@
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/strHex.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/server/Manifest.h>
 
 #include <boost/algorithm/string.hpp>
+
+#include <tools/validator-keys/SigningKeys.h>
 
 #include <algorithm>
 #include <chrono>
@@ -38,7 +43,9 @@ constexpr std::size_t kMaxBlobs = 5;
 // The largest value a server reads for sequence, expiration and effective.
 constexpr std::int64_t kMaxListInteger = 2147483647;
 constexpr std::size_t kMaxListBytes = 4 * 1024 * 1024;
-constexpr std::size_t kMaxKeyMaterialBytes = 64 * 1024;
+// A token or manifest file; a token whose manifest holds two uov keys is about
+// 170 KB.
+constexpr std::size_t kMaxKeyMaterialBytes = 256 * 1024;
 
 std::string
 readFile(std::filesystem::path const& file, std::size_t maxSize)
@@ -73,12 +80,17 @@ base64Lines(std::string const& text)
     return lines;
 }
 
+// A base64 manifest up to @p maxBytes: kMaxManifestBytes for a publisher's, and
+// maxListedValidatorManifestBytes for a validator's in a list, which a server
+// bounds so. A tool knows no ledger rules, so it takes the bound a server with
+// Quantum enabled reads, which holds a manifest with dilithium keys.
 std::optional<Manifest>
-parseManifest(std::string const& base64)
+parseManifest(std::string const& base64, std::size_t maxBytes = kMaxManifestBytes)
 {
-    if (base64.size() > kMaxManifestBase64)
+    if (base64.size() > base64::encodedSize(maxBytes))
         return std::nullopt;
-    auto m = deserializeManifest(base64Decode(base64));
+    auto m = deserializeManifest(
+        base64Decode(base64), beast::Journal(beast::Journal::getNullSink()), maxBytes);
     if (!m || !m->verify())
         return std::nullopt;
     return m;
@@ -150,7 +162,8 @@ checkedList(std::string canonical, json::Value const& jv)
         {
             if (!entry[jss::manifest].isString())
                 throw std::runtime_error("\"manifest\" must be a base64 string for " + keyText);
-            auto const m = parseManifest(entry[jss::manifest].asString());
+            auto const m = parseManifest(
+                entry[jss::manifest].asString(), maxListedValidatorManifestBytes(true));
             if (!m)
                 throw std::runtime_error("\"manifest\" does not verify for " + keyText);
             if (m->masterKey != *key)
@@ -194,15 +207,22 @@ blobList(std::string const& blobBytes)
 }  // namespace
 
 std::optional<PublicKey>
+parseKeyBytes(Slice const& bytes)
+{
+    // publicKeyType also reads a 21 byte uov account reference, which names no
+    // validator or publisher.
+    if (!publicKeyType(bytes) || pq::isKeyReference(bytes))
+        return std::nullopt;
+    return PublicKey(bytes);
+}
+
+std::optional<PublicKey>
 parseHexKey(std::string const& hex)
 {
     auto const bytes = strUnHex(hex);
     if (!bytes)
         return std::nullopt;
-    auto const slice = makeSlice(*bytes);
-    if (!publicKeyType(slice))
-        return std::nullopt;
-    return PublicKey(slice);
+    return parseKeyBytes(makeSlice(*bytes));
 }
 
 std::optional<std::string>
@@ -354,7 +374,11 @@ requireUnexpired(UnsignedList const& list, std::uint32_t now)
 std::string
 signList(UnsignedList const& list, PublicKey const& signingKey, SecretKey const& signingSecret)
 {
-    return strHex(sign(signingKey, signingSecret, makeSlice(list.canonical)));
+    // Every PublicKey has a type, so value_or never falls back.
+    return strHex(signAs(
+        publicKeyType(signingKey).value_or(KeyType::Secp256k1),
+        signingSecret,
+        makeSlice(list.canonical)));
 }
 
 json::Value
@@ -448,7 +472,7 @@ makeSignedList(
                     "The list to append to holds a blob under an older manifest; sign its lists "
                     "again with this token, without --append");
             }
-            if (!verify(*current->signingKey, makeSlice(*bytes), makeSlice(*signature)))
+            if (!verifyBySigningKey(*current, makeSlice(*bytes), makeSlice(*signature)))
             {
                 throw std::runtime_error(
                     "The list to append to holds a blob whose signature does not verify");
@@ -667,7 +691,7 @@ verifyList(
 
         auto const sig = strUnHex(entry.signature);
         auto const data = base64Decode(entry.blob);
-        if (!sig || !verify(*held->signingKey, makeSlice(data), makeSlice(*sig)))
+        if (!sig || !verifyBySigningKey(*held, makeSlice(data), makeSlice(*sig)))
             fail(where + ": the signature does not verify under the signing key");
 
         std::optional<UnsignedList> parsed;

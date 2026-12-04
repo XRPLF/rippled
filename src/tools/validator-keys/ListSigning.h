@@ -1,5 +1,6 @@
 #pragma once
 
+#include <xrpl/basics/Slice.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -14,8 +15,14 @@
 namespace xrpl {
 
 /**
- * Parses a public key given as hex: any key whose type publicKeyType
- * recognizes (33 bytes, or 1312 for dilithium).
+ * Parses a public key: 33 bytes with a type byte a server accepts, a uov key's
+ * validator reference among them, or the 1312 bytes of a dilithium key.
+ */
+std::optional<PublicKey>
+parseKeyBytes(Slice const& bytes);
+
+/**
+ * Parses a public key given as hex, as parseKeyBytes reads its bytes.
  */
 std::optional<PublicKey>
 parseHexKey(std::string const& hex);

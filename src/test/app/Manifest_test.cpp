@@ -1104,7 +1104,7 @@ public:
             auto const master = randomKeyPair(KeyType::Secp256k1);
             auto const secp = randomKeyPair(KeyType::Secp256k1);
             auto const m = deserializeManifest(
-                (makeManifest(master.first, master.second, secp.first, secp.second, 1)));
+                makeManifest(master.first, master.second, secp.first, secp.second, 1));
             BEAST_EXPECT(m && validatorKeysEnabled(*m, Rules{none}));
         }
     }
@@ -1217,12 +1217,12 @@ public:
         auto const classicalMaster = randomKeyPair(KeyType::Secp256k1);
         auto const classical = randomKeyPair(KeyType::Secp256k1);
         BEAST_EXPECT(
-            apply((makeManifest(
+            apply(makeManifest(
                 classicalMaster.first,
                 classicalMaster.second,
                 classical.first,
                 classical.second,
-                1))) == ManifestDisposition::Accepted);
+                1)) == ManifestDisposition::Accepted);
         BEAST_EXPECT(!cache.getSigningKeyForm(classical.first));
     }
 

@@ -10,10 +10,10 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STObject.h>
-#include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Manifest.h>
@@ -55,15 +55,35 @@ constexpr std::size_t kMaxDocumentBytes = 4 * 1024 * 1024;
 constexpr std::size_t kBlockLineLength = 72;
 constexpr std::string_view kForPublishers =
     "This token's signing key is ed25519: it is for sign_list --token-file; "
-    "xrpld loads secp256k1 and dilithium validator tokens only";
+    "xrpld loads secp256k1, dilithium and uov validator tokens only";
 constexpr std::string_view kDilithiumConfig =
     "This token's signing key is dilithium: xrpld loads it only with\n\n"
     "[validator_key_type]\ndilithium\n\n"
     "in xrpld.cfg, which also makes the node identity dilithium. Use it only where the "
     "Quantum amendment is enabled: until then peers refuse a dilithium node, its manifest "
     "and a list signed by a dilithium key. sign_list --token-file also takes it";
+constexpr std::string_view kUovConfig =
+    "This token's signing key is uov: xrpld loads it only with\n\n"
+    "[validator_ephemeral_key_type]\nuov\n\n"
+    "in xrpld.cfg, under a secp256k1, ed25519, dilithium or uov master key. Use it only "
+    "where the QuantumUOV amendment is enabled. sign_list --token-file also takes it";
+constexpr std::string_view kUovReference =
+    "A server names this key by its reference, in [validators] for a validator or in "
+    "[validator_list_keys] for a publisher:";
+// Starts the line that names a uov signing key, for a program to read; the 33 byte
+// reference follows in 66 hex digits. A "#" line is a comment in xrpld.cfg.
+constexpr std::string_view kUovSigningKeyLine = "# uov signing key reference: ";
 
 using Args = std::vector<std::string>;
+
+// The line naming @p signingKey by its reference when it is a uov key; empty otherwise.
+std::string
+uovSigningKeyLine(std::optional<PublicKey> const& signingKey)
+{
+    if (!signingKey || publicKeyType(*signingKey) != KeyType::UOV)
+        return {};
+    return std::string(kUovSigningKeyLine) + strHex(*signingKey) + "\n";
+}
 
 struct Context
 {
@@ -167,21 +187,26 @@ public:
             *options.outFile, "output file", OwnerOnlyFile::Existing::Replace, mode);
     }
 
-    // A config block in 72-character lines; an ed25519 token is for list
-    // signing, since xrpld loads only secp256k1 and dilithium validator tokens.
+    // A config block in 72-character lines, under a token's @p signingKey; an
+    // ed25519 token is for list signing, since xrpld loads only secp256k1,
+    // dilithium and uov validator tokens.
     void
     block(
         std::string const& section,
         std::string const& publicKey,
         std::string const& body,
-        std::optional<KeyType> tokenKeyType)
+        std::optional<PublicKey> const& signingKey)
     {
-        std::string text = "# validator public key: " + publicKey + "\n\n[" + section + "]\n";
+        std::string text = "# validator public key: " + publicKey + "\n" +
+            uovSigningKeyLine(signingKey) + "\n[" + section + "]\n";
         for (std::size_t i = 0; i < body.size(); i += kBlockLineLength)
             text.append(body, i, kBlockLineLength).push_back('\n');
 
+        auto const tokenKeyType =
+            signingKey ? publicKeyType(*signingKey) : std::optional<KeyType>{};
         bool const forPublishers = tokenKeyType == KeyType::Ed25519;
         bool const dilithium = tokenKeyType == KeyType::Dilithium;
+        bool const uov = tokenKeyType == KeyType::UOV;
         if (!file_)
         {
             if (forPublishers)
@@ -195,6 +220,8 @@ public:
             out_ << text << std::endl;
             if (dilithium)
                 out_ << kDilithiumConfig << "\n";
+            if (uov)
+                out_ << kUovConfig << "\n";
             return;
         }
         write(text, "[" + section + "]");
@@ -202,6 +229,8 @@ public:
             out_ << kForPublishers << "\n";
         if (dilithium)
             out_ << kDilithiumConfig << "\n";
+        if (uov)
+            out_ << kUovConfig << "\n";
     }
 
     // A base64 manifest alone: the file a list publisher names with --manifest-file.
@@ -270,7 +299,13 @@ readJsonFile(std::filesystem::path const& file)
 std::string
 nodePublic(SigningKeys const& keys)
 {
-    return toBase58(TokenType::NodePublic, keys.publicKey());
+    return keyText(keys.publicKey());
+}
+
+bool
+uovMaster(SigningKeys const& keys)
+{
+    return publicKeyType(keys.publicKey()) == KeyType::UOV;
 }
 
 void
@@ -302,15 +337,21 @@ warnRevocation(SigningKeys const& keys, std::ostream& err)
     }
 }
 
+// The signing key of @p keys' stored manifest; unset when none is stored or it is a
+// revocation.
+std::optional<PublicKey>
+storedSigningKey(SigningKeys const& keys)
+{
+    return deserializeManifest(keys.manifest()).and_then([](Manifest const& m) {
+        return m.signingKey;
+    });
+}
+
 void
 emitFinished(SigningKeys const& keys, SigningKeys::Finished const& finished, Output& output)
 {
     if (finished.secret)
     {
-        auto const keyType =
-            deserializeManifest(keys.manifest())
-                .and_then([](Manifest const& m) { return m.signingKey; })
-                .and_then([](PublicKey const& signingKey) { return publicKeyType(signingKey); });
         output.block(
             "validator_token",
             nodePublic(keys),
@@ -319,7 +360,7 @@ emitFinished(SigningKeys const& keys, SigningKeys::Finished const& finished, Out
                     .manifest = finished.manifest,
                     .validationSecret = *finished.secret,
                 }),
-            keyType);
+            storedSigningKey(keys));
     }
     else
     {
@@ -350,13 +391,22 @@ emitAttestation(SigningKeys const& keys, Context const& ctx)
                "section for this validator.\n";
 }
 
-// The signing key type of @p keys' stored manifest; secp256k1 when none is stored.
+// The signing key type of a token when --token-key-type is unset: uov under a uov
+// master key, which signs only for a uov signing key, and secp256k1 under another.
+KeyType
+defaultTokenKeyType(SigningKeys const& keys)
+{
+    return uovMaster(keys) ? KeyType::UOV : KeyType::Secp256k1;
+}
+
+// The signing key type of @p keys' stored manifest; defaultTokenKeyType when none is
+// stored.
 KeyType
 storedSigningKeyType(SigningKeys const& keys)
 {
-    if (auto const m = deserializeManifest(keys.manifest()); m && m->signingKey)
-        return publicKeyType(*m->signingKey).value_or(KeyType::Secp256k1);
-    return KeyType::Secp256k1;
+    if (auto const signingKey = storedSigningKey(keys))
+        return publicKeyType(*signingKey).value_or(defaultTokenKeyType(keys));
+    return defaultTokenKeyType(keys);
 }
 
 int
@@ -365,6 +415,8 @@ cmdCreateKeys(Args const&, Context const& ctx)
     SigningKeys const keys(ctx.options.keyType.value_or(KeyType::Ed25519));
     keys.writeToFile(ctx.options.keyFile, OwnerOnlyFile::Existing::Refuse);
     storedNotice(ctx.options.keyFile, ctx.out);
+    if (uovMaster(keys))
+        ctx.out << kUovReference << "\n\n" << nodePublic(keys) << "\n";
     return EXIT_SUCCESS;
 }
 
@@ -372,6 +424,9 @@ int
 cmdCreateExternal(Args const& args, Context const& ctx)
 {
     auto const publicKey = parsePublicKey(args[0]);
+    // A manifest carries a uov master key's key form, which its reference does not give.
+    if (publicKeyType(publicKey) == KeyType::UOV)
+        throw std::runtime_error("An external master key cannot be uov");
     // Every PublicKey has a type, so value_or never falls back.
     SigningKeys const keys(publicKeyType(publicKey).value_or(KeyType::Secp256k1), publicKey);
     keys.writeToFile(ctx.options.keyFile, OwnerOnlyFile::Existing::Refuse);
@@ -384,10 +439,10 @@ cmdCreateToken(Args const&, Context const& ctx)
 {
     Output output(ctx);
     auto keys = SigningKeys::makeSigningKeys(ctx.options.keyFile);
-    auto const keyType = ctx.options.tokenKeyType.value_or(KeyType::Secp256k1);
+    auto const keyType = ctx.options.tokenKeyType.value_or(defaultTokenKeyType(keys));
     auto const token = keys.createToken(keyType);
     keys.writeToFile(ctx.options.keyFile);
-    output.block("validator_token", nodePublic(keys), tokenToBase64(token), keyType);
+    output.block("validator_token", nodePublic(keys), tokenToBase64(token), storedSigningKey(keys));
     return EXIT_SUCCESS;
 }
 
@@ -396,9 +451,9 @@ cmdStartToken(Args const&, Context const& ctx)
 {
     auto keys = SigningKeys::makeSigningKeys(ctx.options.keyFile);
     auto const data = keys.startToken(
-        ctx.options.tokenKeyType.value_or(KeyType::Secp256k1), ctx.options.signingKey);
+        ctx.options.tokenKeyType.value_or(defaultTokenKeyType(keys)), ctx.options.signingKey);
     keys.writeToFile(ctx.options.keyFile);
-    ctx.out << data << std::endl;
+    ctx.out << data << "\n" << uovSigningKeyLine(keys.pendingSigningKey()) << std::flush;
     return EXIT_SUCCESS;
 }
 
@@ -484,8 +539,8 @@ setDomain(std::string const& domain, Context const& ctx)
         return EXIT_SUCCESS;
     }
 
-    // Unset keeps the stored token's signing key type, so a dilithium validator keeps a
-    // token its [validator_key_type] loads.
+    // Unset keeps the stored token's signing key type, so a validator keeps a token its
+    // [validator_key_type] or [validator_ephemeral_key_type] loads.
     auto const keyType = ctx.options.tokenKeyType.value_or(storedSigningKeyType(keys));
     auto const token = keys.createToken(keyType);
     keys.writeToFile(ctx.options.keyFile);
@@ -505,7 +560,7 @@ setDomain(std::string const& domain, Context const& ctx)
         ctx.out << "You also need to update the xrpld.cfg file to add a new\n"
                    "validator token and restart xrpld:\n\n";
     }
-    output.block("validator_token", nodePublic(keys), tokenToBase64(token), keyType);
+    output.block("validator_token", nodePublic(keys), tokenToBase64(token), storedSigningKey(keys));
     return EXIT_SUCCESS;
 }
 
@@ -555,9 +610,13 @@ describeManifestSigningData(Blob const& bytes, std::ostream& err)
     if (prefix != static_cast<std::uint32_t>(HashPrefix::Manifest))
         return;
 
-    // PublicKey aborts on a slice of no key type, so the type is checked first
+    // A uov key form is named by the validator reference libxrpl makes of it, as
+    // keyText prints it. PublicKey aborts on a slice of no key type, so the type is
+    // checked first
     auto const keyOf = [](STObject const& st, SField const& field) {
         auto const vl = st.getFieldVL(field);
+        if (pq::isInlineKey(makeSlice(vl)))
+            return keyText(PublicKey(makeSlice(pq::makeValidatorReference(makeSlice(vl)))));
         if (!publicKeyType(makeSlice(vl)))
             throw std::runtime_error("not a public key");
         return toBase58(TokenType::NodePublic, PublicKey(makeSlice(vl)));
@@ -632,12 +691,15 @@ cmdShowManifest(Args const& args, Context const& ctx)
     if (encoding == "base64")
     {
         ctx.out << "Manifest #" << keys.sequence() << " (Base64):\n"
-                << base64Encode(m.data(), m.size()) << "\n\n";
+                << base64Encode(m.data(), m.size()) << "\n"
+                << uovSigningKeyLine(storedSigningKey(keys)) << "\n";
         return EXIT_SUCCESS;
     }
     if (encoding == "hex")
     {
-        ctx.out << "Manifest #" << keys.sequence() << " (Hex):\n" << strHex(makeSlice(m)) << "\n\n";
+        ctx.out << "Manifest #" << keys.sequence() << " (Hex):\n"
+                << strHex(makeSlice(m)) << "\n"
+                << uovSigningKeyLine(storedSigningKey(keys)) << "\n";
         return EXIT_SUCCESS;
     }
     throw std::runtime_error("Unknown encoding '" + encoding + "'");
@@ -693,14 +755,13 @@ cmdSignList(Args const& args, Context const& ctx)
 
     auto const signingKey = *manifest->signingKey;
     // Every PublicKey has a type, so value_or never falls back.
-    if (derivePublicKey(
-            publicKeyType(signingKey).value_or(KeyType::Secp256k1), token.validationSecret) !=
-        signingKey)
+    auto const keyType = publicKeyType(signingKey).value_or(KeyType::Secp256k1);
+    if (publicKeyOf(keyType, token.validationSecret) != signingKey)
         throw std::runtime_error("The token's secret does not match its manifest");
 
     auto const list = loadUnsignedList(args[0]);
     auto const signature =
-        strHex(xrpl::sign(signingKey, token.validationSecret, makeSlice(list.canonical)));
+        strHex(signAs(keyType, token.validationSecret, makeSlice(list.canonical)));
     emitSignedList(token.manifest, manifest->masterKey, list, signature, ctx, output);
     return EXIT_SUCCESS;
 }
@@ -723,7 +784,7 @@ cmdFinishSignList(Args const& args, Context const& ctx)
 
     auto const list = loadUnsignedList(args[1]);
     auto const sig = decodeSignature(args[0]);
-    if (!verify(signingKey, makeSlice(list.canonical), makeSlice(sig)))
+    if (!verifyBySigningKey(manifest, makeSlice(list.canonical), makeSlice(sig)))
         throw std::runtime_error("The signature does not verify under the manifest's signing key");
 
     emitSignedList(
@@ -1000,8 +1061,11 @@ parsePublicKey(std::string const& data)
         return *key;
     if (auto const key = parseHexKey(data))
         return *key;
-    if (auto const bytes = decodeBase64Exact(data); bytes && publicKeyType(makeSlice(*bytes)))
-        return PublicKey(makeSlice(*bytes));
+    if (auto const bytes = decodeBase64Exact(data))
+    {
+        if (auto const key = parseKeyBytes(makeSlice(*bytes)))
+            return *key;
+    }
     throw std::runtime_error("Unable to parse public key: " + data);
 }
 
