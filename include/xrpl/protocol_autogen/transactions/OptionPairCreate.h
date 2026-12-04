@@ -18,7 +18,7 @@ class OptionPairCreateBuilder;
 /**
  * @brief Transaction: OptionPairCreate
  *
- * Type: ttOPTION_PAIR_CREATE (96)
+ * Type: ttOPTION_PAIR_CREATE (250)
  * Delegable: Delegation::Delegable
  * Amendment: featureOptions
  * Privileges: Privilege::CreatePseudoAcct

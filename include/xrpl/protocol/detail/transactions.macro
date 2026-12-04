@@ -1086,7 +1086,7 @@ TRANSACTION(ttTRANSACTION_PROPOSAL_CANCEL, 94, TransactionProposalCancel,
 #if TRANSACTION_INCLUDE
 #   include <xrpl/tx/transactors/options/OptionPairCreate.h>
 #endif
-TRANSACTION(ttOPTION_PAIR_CREATE, 96, OptionPairCreate,
+TRANSACTION(ttOPTION_PAIR_CREATE, 250, OptionPairCreate,
     ({.delegable = Delegation::Delegable, .amendment = featureOptions, .privileges = Privilege::CreatePseudoAcct}),
     ({
     {sfAsset, SoeRequired},
@@ -1097,7 +1097,7 @@ TRANSACTION(ttOPTION_PAIR_CREATE, 96, OptionPairCreate,
 #if TRANSACTION_INCLUDE
 #   include <xrpl/tx/transactors/options/OptionCreate.h>
 #endif
-TRANSACTION(ttOPTION_CREATE, 97, OptionCreate,
+TRANSACTION(ttOPTION_CREATE, 251, OptionCreate,
     ({.delegable = Delegation::Delegable, .amendment = featureOptions}),
     ({
     {sfStrikePrice, SoeRequired},
@@ -1111,7 +1111,7 @@ TRANSACTION(ttOPTION_CREATE, 97, OptionCreate,
 #if TRANSACTION_INCLUDE
 #   include <xrpl/tx/transactors/options/OptionSettle.h>
 #endif
-TRANSACTION(ttOPTION_SETTLE, 98, OptionSettle,
+TRANSACTION(ttOPTION_SETTLE, 252, OptionSettle,
     ({.delegable = Delegation::Delegable, .amendment = featureOptions}),
     ({
     {sfOptionID, SoeRequired},

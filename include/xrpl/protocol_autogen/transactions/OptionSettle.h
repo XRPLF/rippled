@@ -18,7 +18,7 @@ class OptionSettleBuilder;
 /**
  * @brief Transaction: OptionSettle
  *
- * Type: ttOPTION_SETTLE (98)
+ * Type: ttOPTION_SETTLE (252)
  * Delegable: Delegation::Delegable
  * Amendment: featureOptions
  * Privileges: Privilege::NoPriv

@@ -18,7 +18,7 @@ class OptionBuilder;
 /**
  * @brief Ledger Entry: Option
  *
- * Type: ltOPTION (0x0093)
+ * Type: ltOPTION (0x0218)
  * RPC Name: option
  *
  * Immutable wrapper around SLE providing type-safe field access.

@@ -18,7 +18,7 @@ class OptionPairBuilder;
 /**
  * @brief Ledger Entry: OptionPair
  *
- * Type: ltOPTION_PAIR (0x0092)
+ * Type: ltOPTION_PAIR (0x0217)
  * RPC Name: option_pair
  *
  * Immutable wrapper around SLE providing type-safe field access.

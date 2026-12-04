@@ -18,7 +18,7 @@ class OptionCreateBuilder;
 /**
  * @brief Transaction: OptionCreate
  *
- * Type: ttOPTION_CREATE (97)
+ * Type: ttOPTION_CREATE (251)
  * Delegable: Delegation::Delegable
  * Amendment: featureOptions
  * Privileges: Privilege::NoPriv

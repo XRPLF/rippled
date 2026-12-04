@@ -115,9 +115,9 @@ enum class LedgerNameSpace : std::uint16_t {
     Loan = 'L',
     Sponsorship = '>',
     TransactionProposal = 'y',
-    OptionPair = 'Z',
-    Option = 'X',
-    OptionOffer = 'z',
+    OptionPair = '#',
+    Option = '$',
+    OptionOffer = '%',
 
     // No longer used or supported. Left here to reserve the space to avoid accidental reuse.
     Contract [[deprecated]] = 'c',

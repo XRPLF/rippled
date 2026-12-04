@@ -636,7 +636,7 @@ LEDGER_ENTRY(ltTRANSACTION_PROPOSAL, 0x0091, TransactionProposal, transaction_pr
 
     \sa keylet::optionPair
  */
-LEDGER_ENTRY(ltOPTION_PAIR, 0x0092, OptionPair, option_pair, ({
+LEDGER_ENTRY(ltOPTION_PAIR, 0x0217, OptionPair, option_pair, ({
     {sfAccount,              SoeRequired},
     {sfAsset,                SoeRequired},
     {sfAsset2,               SoeRequired},
@@ -649,7 +649,7 @@ LEDGER_ENTRY(ltOPTION_PAIR, 0x0092, OptionPair, option_pair, ({
 
     \sa keylet::option
  */
-LEDGER_ENTRY(ltOPTION, 0x0093, Option, option, ({
+LEDGER_ENTRY(ltOPTION, 0x0218, Option, option, ({
     {sfOwnerNode,            SoeRequired},
     {sfStrikePrice,          SoeRequired},
     {sfAsset,                SoeRequired},
@@ -662,7 +662,7 @@ LEDGER_ENTRY(ltOPTION, 0x0093, Option, option, ({
 
     \sa keylet::optionOffer
  */
-LEDGER_ENTRY(ltOPTION_OFFER, 0x0094, OptionOffer, option_offer, ({
+LEDGER_ENTRY(ltOPTION_OFFER, 0x0219, OptionOffer, option_offer, ({
     {sfOwner,                SoeRequired},
     {sfOwnerNode,            SoeRequired},
     {sfStrikePrice,          SoeRequired},
