@@ -3,6 +3,7 @@
 #include <test/jtx/envconfig.h>
 #include <test/jtx/manifest.h>
 #include <test/overlay/CapturePeer.h>
+#include <test/unit_test/SuiteJournal.h>
 
 #include <xrpld/app/consensus/RCLCxPeerPos.h>
 #include <xrpld/app/ledger/LedgerMaster.h>
@@ -56,6 +57,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -697,12 +699,18 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         BEAST_EXPECT(joined == "abcde");
     }
 
-    // A ledger that records the keys of the entries read from it.
+    // A ledger that records the keys of the entries read from it. With `seq`, it reports that
+    // ledger sequence, as a later validated ledger with the same entries would.
     class ReadRecordingView final : public ReadView
     {
     public:
-        explicit ReadRecordingView(ReadView const& base) : base_(base)
+        explicit ReadRecordingView(
+            ReadView const& base,
+            std::optional<LedgerIndex> seq = std::nullopt)
+            : base_(base), header_(base.header())
         {
+            if (seq)
+                header_.seq = *seq;
         }
 
         [[nodiscard]] bool
@@ -720,7 +728,7 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         [[nodiscard]] LedgerHeader const&
         header() const override
         {
-            return base_.header();
+            return header_;
         }
 
         [[nodiscard]] bool
@@ -804,6 +812,7 @@ class UOVPeerGate_test : public beast::unit_test::Suite
 
     private:
         ReadView const& base_;
+        LedgerHeader header_;
         mutable std::unordered_set<uint256, beast::Uhash<>> reads_;
     };
 
@@ -857,6 +866,7 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         {
             jtx::Env env{*this, manifestConfig(), uovFeatures(true)};
             auto const peer = createPeer(env);
+            auto const other = createPeer(env);
             auto const master = jtx::randomUOVValidatorKey();
             auto const signing = jtx::randomUOVValidatorKey();
             fundMasterAccount(env, master.reference);
@@ -870,11 +880,19 @@ class UOVPeerGate_test : public beast::unit_test::Suite
             auto& manifests = env.app().getValidatorManifests();
             BEAST_EXPECT(!manifests.getSigningKeyForm(signing.reference));
 
+            // The first message misses: it is dropped, and a job applies the trusted copies of
+            // the ledger. The second message verifies with the key form the job applied.
+            auto const twice = [&](auto const& m) {
+                peer->onMessage(m);
+                BEAST_EXPECT(!relayedFor(env, *other, signing.reference));
+                BEAST_EXPECT(manifests.getSigningKeyForm(signing.reference));
+                peer->onMessage(m);
+                env.app().getJobQueue().rendezvous();
+            };
             if (proposal)
             {
                 auto const [m, key] = uovProposal(env, signing);
-                peer->onMessage(m);
-                env.app().getJobQueue().rendezvous();
+                twice(m);
                 BEAST_EXPECT(suppressed(env, key));
             }
             else
@@ -882,8 +900,7 @@ class UOVPeerGate_test : public beast::unit_test::Suite
                 auto const s = uovValidation(env, signing, calcNodeID(master.reference));
                 auto const m = std::make_shared<protocol::TMValidation>();
                 m->set_validation(s.data(), s.size());
-                peer->onMessage(m);
-                env.app().getJobQueue().rendezvous();
+                twice(m);
                 BEAST_EXPECT(suppressed(env, sha512Half(s.slice())));
             }
             BEAST_EXPECT(peer->feeCharge() == resource::kFeeTrivialPeer);
@@ -918,8 +935,12 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         BEAST_EXPECT(!suppressed(env, sha512Half(s.slice())));
         BEAST_EXPECT(peer->feeCharge() == resource::kFeeTrivialPeer);
 
-        // Once validated, the same validation is accepted.
+        // Once validated, the job the next miss adds applies the manifest, and the same
+        // validation is accepted.
         env.close();
+        peer->onMessage(m);
+        env.app().getJobQueue().rendezvous();
+        BEAST_EXPECT(env.app().getValidatorManifests().getSigningKeyForm(signing.reference));
         peer->onMessage(m);
         env.app().getJobQueue().rendezvous();
         BEAST_EXPECT(suppressed(env, sha512Half(s.slice())));
@@ -942,6 +963,24 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         sle->setFieldH256(sfPreviousTxnID, uint256{});
         sle->setFieldU32(sfPreviousTxnLgrSeq, 0);
         return sle;
+    }
+
+    // Looks `reference` up as a peer message does. On a miss, runs the job the miss added and
+    // looks again, as the next message would.
+    static std::shared_ptr<Blob const>
+    lookUp(
+        jtx::Env& env,
+        ManifestLookup& lookup,
+        PublicKey const& reference,
+        std::shared_ptr<ReadView const> const& view,
+        ManifestCache& cache)
+    {
+        auto const& validators = env.app().getValidators();
+        auto& jobQueue = env.app().getJobQueue();
+        if (auto form = lookup.keyFromLedger(reference, view, cache, validators, jobQueue))
+            return form;
+        jobQueue.rendezvous();
+        return lookup.keyFromLedger(reference, view, cache, validators, jobQueue);
     }
 
     void
@@ -972,12 +1011,18 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         BEAST_EXPECT(validated->exists(keylet::manifest(untrustedSigning.reference)));
         auto const& validators = env.app().getValidators();
 
-        // A restart: an empty cache finds the trusted signing key in the ledger.
+        auto& jobQueue = env.app().getJobQueue();
+
+        // A restart: an empty cache finds the trusted signing key in the ledger. The first look
+        // misses and adds the job that reads the ledger; the next look finds the key.
         {
             ManifestCache cache;
             ManifestLookup lookup{env.journal};
-            auto const form =
-                lookup.keyFromLedger(trustedSigning.reference, *validated, cache, validators);
+            BEAST_EXPECT(!lookup.keyFromLedger(
+                trustedSigning.reference, validated, cache, validators, jobQueue));
+            jobQueue.rendezvous();
+            auto const form = lookup.keyFromLedger(
+                trustedSigning.reference, validated, cache, validators, jobQueue);
             BEAST_EXPECT(form && *form == trustedSigning.keyForm);
             BEAST_EXPECT(cache.getMasterKey(trustedSigning.reference) == trustedMaster.reference);
             BEAST_EXPECT(lookup.missCount() == 0);
@@ -995,23 +1040,23 @@ class UOVPeerGate_test : public beast::unit_test::Suite
                 ManifestDisposition::Accepted);
 
             ManifestLookup lookup{env.journal};
-            ReadRecordingView const view{*validated};
+            auto const view = std::make_shared<ReadRecordingView const>(*validated);
             auto const expansions = pq::expansionCount();
-            BEAST_EXPECT(
-                !lookup.keyFromLedger(untrustedSigning.reference, view, cache, validators));
+            BEAST_EXPECT(!lookUp(env, lookup, untrustedSigning.reference, view, cache));
             BEAST_EXPECT(pq::expansionCount() == expansions);
-            BEAST_EXPECT(!view.wasRead(keylet::manifest(untrustedSigning.reference)));
-            BEAST_EXPECT(!view.wasRead(keylet::manifest(untrustedMaster.first)));
-            BEAST_EXPECT(view.wasRead(keylet::manifest(trustedMaster.reference)));
+            BEAST_EXPECT(!view->wasRead(keylet::manifest(untrustedSigning.reference)));
+            BEAST_EXPECT(!view->wasRead(keylet::manifest(untrustedMaster.first)));
+            BEAST_EXPECT(view->wasRead(keylet::manifest(trustedMaster.reference)));
             BEAST_EXPECT(
                 cache.getMasterKey(untrustedSigning.reference) == untrustedSigning.reference);
             BEAST_EXPECT(lookup.missCount() == 1);
 
-            // A repeated miss in the same validated ledger reads nothing.
-            ReadRecordingView const again{*validated};
-            BEAST_EXPECT(
-                !lookup.keyFromLedger(untrustedSigning.reference, again, cache, validators));
-            BEAST_EXPECT(again.readCount() == 0);
+            // A repeated miss in the same validated ledger reads nothing and adds no job.
+            auto const again = std::make_shared<ReadRecordingView const>(*validated);
+            BEAST_EXPECT(!lookup.keyFromLedger(
+                untrustedSigning.reference, again, cache, validators, jobQueue));
+            jobQueue.rendezvous();
+            BEAST_EXPECT(again->readCount() == 0);
         }
 
         // A copy at the trusted reference whose key form does not hash to it is refused, even
@@ -1019,18 +1064,60 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         {
             auto const other = jtx::randomUOVValidatorKey();
             auto const otherSigning = jtx::randomUOVValidatorKey();
-            OpenView view{&*validated};
-            view.rawReplace(manifestEntry(
+            auto const view = std::make_shared<OpenView>(&*validated);
+            view->rawReplace(manifestEntry(
                 keylet::manifest(trustedMaster.reference),
                 calcAccountID(trustedMaster.reference),
                 jtx::uovMasterManifest(other, otherSigning, 2)));
 
             ManifestCache cache;
             ManifestLookup lookup{env.journal};
-            BEAST_EXPECT(!lookup.keyFromLedger(otherSigning.reference, view, cache, validators));
-            BEAST_EXPECT(!lookup.keyFromLedger(trustedSigning.reference, view, cache, validators));
+            BEAST_EXPECT(!lookUp(env, lookup, otherSigning.reference, view, cache));
+            BEAST_EXPECT(!lookUp(env, lookup, trustedSigning.reference, view, cache));
             BEAST_EXPECT(!cache.getSequence(other.reference));
             BEAST_EXPECT(cache.getMasterKey(otherSigning.reference) == otherSigning.reference);
+        }
+
+        // A trusted copy whose signature does not verify is refused once: the next validated
+        // ledger with the same copy reads it but does not verify it again.
+        {
+            auto entry = manifestEntry(
+                keylet::manifest(trustedMaster.reference),
+                calcAccountID(trustedMaster.reference),
+                jtx::uovMasterManifest(trustedMaster, trustedSigning, 2));
+            auto signature = entry->getFieldVL(sfMasterSignature);
+            signature[signature.size() / 2] ^= 0xff;
+            entry->setFieldVL(sfMasterSignature, signature);
+            OpenView forged{&*validated};
+            forged.rawReplace(entry);
+
+            StreamSink sink;
+            ManifestCache cache;
+            ManifestLookup lookup{beast::Journal{sink}};
+            // The lines that log a refusal by ManifestCache::applyManifest.
+            auto const refusals = [&sink] {
+                auto const text = sink.messages().str();
+                std::size_t count = 0;
+                for (auto at = text.find(" invalid"); at != std::string::npos;
+                     at = text.find(" invalid", at + 1))
+                    ++count;
+                return count;
+            };
+
+            BEAST_EXPECT(!lookUp(
+                env,
+                lookup,
+                trustedSigning.reference,
+                std::make_shared<ReadRecordingView const>(forged),
+                cache));
+            BEAST_EXPECT(!cache.getSequence(trustedMaster.reference));
+            BEAST_EXPECTS(refusals() == 1, std::to_string(refusals()));
+
+            auto const next =
+                std::make_shared<ReadRecordingView const>(forged, validated->header().seq + 1);
+            BEAST_EXPECT(!lookUp(env, lookup, trustedSigning.reference, next, cache));
+            BEAST_EXPECT(next->wasRead(keylet::manifest(trustedMaster.reference)));
+            BEAST_EXPECTS(refusals() == 1, std::to_string(refusals()));
         }
 
         // The negative cache holds at most kMissLimit references.
@@ -1044,11 +1131,19 @@ class UOVPeerGate_test : public beast::unit_test::Suite
                 std::copy(hash.begin(), hash.end(), bytes.begin() + 1);
                 return PublicKey(makeSlice(bytes));
             };
+            // The first miss adds the job; a miss is recorded once the job has run.
+            std::ignore =
+                lookup.keyFromLedger(reference(0), validated, cache, validators, jobQueue);
+            jobQueue.rendezvous();
+            BEAST_EXPECT(lookup.missCount() == 0);
             for (std::size_t i = 0; i < ManifestLookup::kMissLimit; ++i)
-                std::ignore = lookup.keyFromLedger(reference(i), *validated, cache, validators);
+            {
+                std::ignore =
+                    lookup.keyFromLedger(reference(i), validated, cache, validators, jobQueue);
+            }
             BEAST_EXPECT(lookup.missCount() == ManifestLookup::kMissLimit);
             std::ignore = lookup.keyFromLedger(
-                reference(ManifestLookup::kMissLimit), *validated, cache, validators);
+                reference(ManifestLookup::kMissLimit), validated, cache, validators, jobQueue);
             BEAST_EXPECT(lookup.missCount() == 1);
         }
     }
@@ -1068,8 +1163,12 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         ManifestCache cache;
         ManifestLookup lookup{env.journal};
         auto const keyForm = [&](jtx::UOVValidatorKey const& signing) {
-            auto const validated = env.app().getLedgerMaster().getValidatedLedger();
-            return lookup.keyFromLedger(signing.reference, *validated, cache, validators);
+            return lookUp(
+                env,
+                lookup,
+                signing.reference,
+                env.app().getLedgerMaster().getValidatedLedger(),
+                cache);
         };
 
         BEAST_EXPECT(publish(env, jtx::uovMasterManifest(master, first, 1)) == "tesSUCCESS");
@@ -1090,8 +1189,12 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         auto& manifests = env.app().getValidatorManifests();
         BEAST_EXPECT(manifests.revoked(master.reference));
         BEAST_EXPECT(!validators.trusted(master.reference));
-        auto const validated = env.app().getLedgerMaster().getValidatedLedger();
-        BEAST_EXPECT(!lookup.keyFromLedger(second.reference, *validated, manifests, validators));
+        BEAST_EXPECT(!lookUp(
+            env,
+            lookup,
+            second.reference,
+            env.app().getLedgerMaster().getValidatedLedger(),
+            manifests));
     }
 
     void
@@ -1110,10 +1213,9 @@ class UOVPeerGate_test : public beast::unit_test::Suite
 
             ManifestCache cache;
             ManifestLookup lookup{env.journal};
-            ReadRecordingView const view{*validated};
-            BEAST_EXPECT(!lookup.keyFromLedger(
-                jtx::randomUOVValidatorKey().reference, view, cache, env.app().getValidators()));
-            BEAST_EXPECT(view.readCount() == 0);
+            auto const view = std::make_shared<ReadRecordingView const>(*validated);
+            BEAST_EXPECT(!lookUp(env, lookup, jtx::randomUOVValidatorKey().reference, view, cache));
+            BEAST_EXPECT(view->readCount() == 0);
             BEAST_EXPECT(lookup.missCount() == 0);
         }
     }
