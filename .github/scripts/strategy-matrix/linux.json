@@ -1,5 +1,8 @@
 {
-  "image_tag": "sha-d3a71b2",
+  "image": {
+    "build": "ghcr.io/xrplf/xrpld/nix-{distro}:sha-d3a71b2",
+    "package": "ghcr.io/xrplf/xrpld/packaging-{distro}:sha-d3a71b2"
+  },
   "configs": {
     "ubuntu": [
       {
@@ -138,10 +141,7 @@
           "workflow_dispatch"
         ],
         "extra_cmake_args": "-Dvalidator_keys=ON",
-        "package": {
-          "type": "deb",
-          "image": "ghcr.io/xrplf/xrpld/packaging-debian:sha-d3a71b2"
-        }
+        "package": {}
       },
       {
         "compiler": ["gcc"],
@@ -158,8 +158,6 @@
         "suffix": "assert",
         "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON",
         "package": {
-          "type": "deb",
-          "image": "ghcr.io/xrplf/xrpld/packaging-debian:sha-d3a71b2",
           "variant": "assert"
         }
       },
@@ -175,31 +173,9 @@
           "tag",
           "workflow_dispatch"
         ],
-        "sanitizers": ["address"],
+        "sanitizers": ["address", "undefinedbehavior"],
         "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON -Dsanitizer_suppressions_dir=/usr/share/xrpld/sanitizers",
-        "package": {
-          "type": "deb",
-          "image": "ghcr.io/xrplf/xrpld/packaging-debian:sha-d3a71b2"
-        }
-      },
-      {
-        "compiler": ["clang"],
-        "build_type": ["Release"],
-        "arch": ["amd64"],
-        "events": [
-          "ready_to_merge",
-          "merge_group",
-          "push",
-          "schedule",
-          "tag",
-          "workflow_dispatch"
-        ],
-        "sanitizers": ["undefinedbehavior"],
-        "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON -Dsanitizer_suppressions_dir=/usr/share/xrpld/sanitizers",
-        "package": {
-          "type": "deb",
-          "image": "ghcr.io/xrplf/xrpld/packaging-debian:sha-d3a71b2"
-        }
+        "package": {}
       },
       {
         "compiler": ["clang"],
@@ -208,10 +184,7 @@
         "events": ["schedule", "workflow_dispatch"],
         "sanitizers": ["thread"],
         "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON -Dsanitizer_suppressions_dir=/usr/share/xrpld/sanitizers",
-        "package": {
-          "type": "deb",
-          "image": "ghcr.io/xrplf/xrpld/packaging-debian:sha-d3a71b2"
-        }
+        "package": {}
       }
     ],
 
@@ -229,10 +202,7 @@
           "workflow_dispatch"
         ],
         "extra_cmake_args": "-Dvalidator_keys=ON",
-        "package": {
-          "type": "rpm",
-          "image": "ghcr.io/xrplf/xrpld/packaging-rhel:sha-d3a71b2"
-        }
+        "package": {}
       }
     ]
   }

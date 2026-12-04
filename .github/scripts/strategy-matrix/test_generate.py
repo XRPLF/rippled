@@ -72,6 +72,10 @@ def linux_config(**overrides: Any) -> g.LinuxConfig:
 
 
 WITH_VALIDATOR_KEYS = {"extra_cmake_args": g.VALIDATOR_KEYS_ARG}
+IMAGES = g.LinuxImages(
+    build="ghcr.io/xrplf/xrpld/nix-{distro}:tag",
+    package="ghcr.io/xrplf/xrpld/packaging-{distro}:tag",
+)
 
 
 def rejected(**overrides: Any) -> bool:
@@ -133,42 +137,68 @@ def test_events_list_is_checked() -> None:
     assert not rejected(events=list(g.Event))
 
 
+def packaging(configs: dict[str, list[g.LinuxConfig]]) -> list[g.PackagingEntry] | None:
+    """Generate the packaging matrix of 'configs' for a push.
+
+    @param configs The configs of each distro, as linux.json lists them.
+    @return The packaging entries, or None if the generator rejects 'configs'.
+    """
+    try:
+        linux = g.LinuxFile(image=IMAGES, configs=configs)
+        return g.expand_linux_packaging(linux, g.Event.PUSH)
+    except AssertionError:
+        return None
+
+
 def test_package_map_is_checked() -> None:
-    package = {"type": g.PACKAGE_DEB, "image": "debian:trixie"}
-    assert not rejected(
-        package=package, events=[g.Event.SCHEDULE], **WITH_VALIDATOR_KEYS
-    )
-    assert rejected(
-        package={**package, "type": "msi"}, events=[g.Event.TAG], **WITH_VALIDATOR_KEYS
-    )
-    assert rejected(
-        package=package, build_type=["Debug", "Release"], **WITH_VALIDATOR_KEYS
-    )
+    assert not rejected(package={}, events=[g.Event.SCHEDULE], **WITH_VALIDATOR_KEYS)
+    assert rejected(package={}, build_type=["Debug", "Release"], **WITH_VALIDATOR_KEYS)
 
 
 def test_packaged_config_builds_validator_keys() -> None:
     # Packaging downloads the validator-keys artifact, which the build job
     # uploads only for a config that passes the argument.
-    package = {"type": g.PACKAGE_DEB, "image": "debian:trixie"}
-    assert rejected(package=package, events=[g.Event.TAG])
-    assert rejected(
-        package=package, events=[g.Event.TAG], extra_cmake_args="-Dassert=ON"
-    )
-    assert not rejected(package=package, events=[g.Event.TAG], **WITH_VALIDATOR_KEYS)
+    assert rejected(package={}, events=[g.Event.TAG])
+    assert rejected(package={}, events=[g.Event.TAG], extra_cmake_args="-Dassert=ON")
+    assert not rejected(package={}, events=[g.Event.TAG], **WITH_VALIDATOR_KEYS)
+
+
+def test_distro_picks_the_package_format_and_image() -> None:
+    plain = linux_config(package={}, **WITH_VALIDATOR_KEYS)
+    entries = packaging({"debian": [plain], "rhel": [plain]})
+    assert entries is not None
+    assert [(e.package_type, e.package_name, e.image) for e in entries] == [
+        ("deb", "xrpld", "ghcr.io/xrplf/xrpld/packaging-debian:tag"),
+        ("rpm", "xrpld", "ghcr.io/xrplf/xrpld/packaging-rhel:tag"),
+    ]
+    # There is no packaging image for any other distro.
+    assert packaging({"ubuntu": [plain]}) is None
+
+
+def test_images_name_the_distro() -> None:
+    def accepted(build: str, package: str) -> bool:
+        try:
+            g.LinuxImages(build=build, package=package)
+        except AssertionError:
+            return False
+        return True
+
+    assert accepted(IMAGES.build, IMAGES.package)
+    assert not accepted("ghcr.io/xrplf/xrpld/nix-ubuntu:tag", IMAGES.package)
+    assert not accepted(IMAGES.build, "ghcr.io/xrplf/xrpld/packaging-debian:tag")
 
 
 def test_packaged_sanitizer_config_builds_for_the_installed_files() -> None:
     # A sanitizer binary reads its suppression files from a directory that is
     # fixed at build time, so a packaged one is built for the install path.
-    package = {"type": g.PACKAGE_DEB, "image": "debian:trixie"}
     sanitized = {
         "compiler": ["clang"],
         "events": [g.Event.PUSH],
         "sanitizers": ["address"],
     }
-    assert rejected(package=package, **sanitized, **WITH_VALIDATOR_KEYS)
+    assert rejected(package={}, **sanitized, **WITH_VALIDATOR_KEYS)
     assert not rejected(
-        package=package,
+        package={},
         **sanitized,
         extra_cmake_args=f"{g.VALIDATOR_KEYS_ARG} {g.SANITIZER_DIR_ARG}",
     )
@@ -176,19 +206,18 @@ def test_packaged_sanitizer_config_builds_for_the_installed_files() -> None:
 
 
 def test_sanitizer_build_packages_as_its_own_variant() -> None:
-    package = {"type": g.PACKAGE_DEB, "image": "debian:trixie"}
     sanitized = {
         "compiler": ["clang"],
         "events": [g.Event.TAG],
         "sanitizers": ["address", "thread"],
         "extra_cmake_args": f"{g.VALIDATOR_KEYS_ARG} {g.SANITIZER_DIR_ARG}",
     }
-    assert rejected(package={**package, "variant": "asan"}, **sanitized)
-    assert rejected(package=package, **{**sanitized, "compiler": ["gcc", "clang"]})
+    assert rejected(package={"variant": "asan"}, **sanitized)
+    assert rejected(package={}, **{**sanitized, "compiler": ["gcc", "clang"]})
     assert rejected(sanitizers=["bogus"])
     linux = g.LinuxFile(
-        image_tag="tag",
-        configs={"debian": [linux_config(package=package, **sanitized)]},
+        image=IMAGES,
+        configs={"debian": [linux_config(package={}, **sanitized)]},
     )
     entries = g.expand_linux_packaging(linux, g.Event.TAG)
     assert [e.package_name for e in entries] == [
@@ -197,44 +226,26 @@ def test_sanitizer_build_packages_as_its_own_variant() -> None:
     ]
     # The install test reads the sanitizer of a package from this list.
     assert g.packages_by_type(entries) == {
-        g.PACKAGE_DEB: [
+        "deb": [
             {"package_name": "xrpld-clang-release-asan", "sanitizer": "asan"},
             {"package_name": "xrpld-clang-release-tsan", "sanitizer": "tsan"},
         ],
-        g.PACKAGE_RPM: [],
+        "rpm": [],
     }
 
 
-def test_package_names_are_unique_per_type() -> None:
-    def packages(configs: dict[str, list[g.LinuxConfig]]) -> list[str] | None:
-        linux = g.LinuxFile(image_tag="tag", configs=configs)
-        try:
-            entries = g.expand_linux_packaging(linux, g.Event.PUSH)
-        except AssertionError:
-            return None
-        return [f"{e.package_type} {e.package_name}" for e in entries]
-
-    deb = {"type": g.PACKAGE_DEB, "image": "debian:trixie"}
-    rpm = {"type": g.PACKAGE_RPM, "image": "almalinux:10"}
+def test_package_names_are_unique_per_format() -> None:
     asan = {"compiler": ["clang"], "build_type": ["Release"], "sanitizers": ["address"]}
     # The asserts and the suffix are not in a sanitizer package's name.
     packaged = f"{g.VALIDATOR_KEYS_ARG} {g.SANITIZER_DIR_ARG}"
     asserted = linux_config(
-        package=deb, extra_cmake_args=f"{packaged} -Dassert=ON", **asan
+        package={}, extra_cmake_args=f"{packaged} -Dassert=ON", **asan
     )
     unasserted = linux_config(
-        package=deb, suffix="plain", extra_cmake_args=packaged, **asan
+        package={}, suffix="plain", extra_cmake_args=packaged, **asan
     )
-    assert packages({"debian": [asserted, unasserted]}) is None
-    # The distro is not in a package's name either.
-    assert packages({"debian": [asserted], "ubuntu": [asserted]}) is None
-    # The format keeps the plain deb and rpm packages apart.
-    assert packages(
-        {
-            "debian": [linux_config(package=deb, **WITH_VALIDATOR_KEYS)],
-            "rhel": [linux_config(package=rpm, **WITH_VALIDATOR_KEYS)],
-        }
-    ) == ["deb xrpld", "rpm xrpld"]
+    assert packaging({"debian": [asserted, unasserted]}) is None
+    assert packaging({"debian": [asserted], "rhel": [unasserted]}) is not None
 
 
 def test_build_pkg_accepts_every_generated_variant() -> None:
@@ -332,11 +343,13 @@ def test_install_test_names_the_self_test_of_a_sanitizer_build() -> None:
         install,
         re.MULTILINE,
     )
-    assert {case[0] for case in cases} == set(build_pkg.SANITIZER_SUPPRESSIONS)
+    # The package keys its files by the build metadata of the sanitizer, which
+    # is the name of the case in capitals.
+    assert {case[0].upper() for case in cases} == set(build_pkg.SANITIZER_SUPPRESSIONS)
     names = [path.group(1), "runSanitizerSelfTest"]
     for sanitizer, function, variable, packaged in cases:
         # The package installs that file for that variable.
-        shipped = build_pkg.SANITIZER_SUPPRESSIONS[sanitizer]
+        shipped = build_pkg.SANITIZER_SUPPRESSIONS[sanitizer.upper()]
         assert shipped.get(variable) == packaged, (sanitizer, variable, packaged)
         macros = macros_around(source, f"{function}()")
         assert macros == ["SANITIZERS", f"XRPL_{sanitizer.upper()}"], function
@@ -357,7 +370,7 @@ def test_install_test_names_the_self_test_of_a_sanitizer_build() -> None:
 
 def test_disabled_config_is_built_by_no_event() -> None:
     disabled = linux_config(events=list(g.Event), disabled="a reason")
-    linux = g.LinuxFile(image_tag="tag", configs={"ubuntu": [disabled]})
+    linux = g.LinuxFile(image=IMAGES, configs={"ubuntu": [disabled]})
     platform = g.PlatformFile(
         platform="macos/arm64",
         runner=[],
@@ -466,7 +479,7 @@ def test_packaging_consumes_what_the_same_event_builds() -> None:
                 entry.validator_keys_artifact_name.removeprefix("validator-keys-")
                 in built
             ), event
-            assert entry.package_type in g.PACKAGE_TYPES
+            assert entry.package_type in g.PACKAGE_TYPES.values()
 
 
 def test_packaging_events_build_what_the_workflow_downloads() -> None:
@@ -488,9 +501,9 @@ def test_packaging_events_build_a_plain_deb_and_every_format() -> None:
         if not entries:
             continue
         assert any(
-            e.package_type == g.PACKAGE_DEB and not e.package_variant for e in entries
+            e.package_type == "deb" and not e.package_variant for e in entries
         ), event
-        for package_type in g.PACKAGE_TYPES:
+        for package_type in g.PACKAGE_TYPES.values():
             assert any(e.package_type == package_type for e in entries), event
 
 
