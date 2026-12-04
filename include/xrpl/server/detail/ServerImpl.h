@@ -122,10 +122,6 @@ public:
 
     bool
     closed();
-
-private:
-    static int
-    ceilLog2(unsigned long long x);
 };
 
 template <class Handler>
