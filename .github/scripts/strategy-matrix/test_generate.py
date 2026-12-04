@@ -166,8 +166,8 @@ def test_distro_picks_the_package_format_and_image() -> None:
     entries = packaging({"debian": [plain], "rhel": [plain]})
     assert entries is not None
     assert [(e.package_type, e.package_name, e.image) for e in entries] == [
-        (g.PACKAGE_DEB, "xrpld", "ghcr.io/xrplf/xrpld/packaging-debian:tag"),
-        (g.PACKAGE_RPM, "xrpld", "ghcr.io/xrplf/xrpld/packaging-rhel:tag"),
+        ("deb", "xrpld", "ghcr.io/xrplf/xrpld/packaging-debian:tag"),
+        ("rpm", "xrpld", "ghcr.io/xrplf/xrpld/packaging-rhel:tag"),
     ]
     # There is no packaging image for any other distro.
     assert packaging({"ubuntu": [plain]}) is None
@@ -333,7 +333,7 @@ def test_packaging_events_build_a_plain_deb_and_every_format() -> None:
         if not entries:
             continue
         assert any(
-            e.package_type == g.PACKAGE_DEB and not e.package_variant for e in entries
+            e.package_type == "deb" and not e.package_variant for e in entries
         ), event
         for package_type in g.PACKAGE_TYPES.values():
             assert any(e.package_type == package_type for e in entries), event

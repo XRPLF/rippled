@@ -36,13 +36,9 @@ _BASE_CMAKE_ARGS = [
 
 VALIDATOR_KEYS_ARG = "-Dvalidator_keys=ON"
 
-# The package formats a config can be packaged as, each with its own
-# install-test job in reusable-package.yml.
-PACKAGE_DEB = "deb"
-PACKAGE_RPM = "rpm"
-
-# The package format that the configs of each packaged distro build.
-PACKAGE_TYPES = {"debian": PACKAGE_DEB, "rhel": PACKAGE_RPM}
+# The package format that the configs of each packaged distro build, each with
+# its own install-test job in reusable-package.yml.
+PACKAGE_TYPES = {"debian": "deb", "rhel": "rpm"}
 
 # The package name a variant suffixes, as build_pkg.py's BASE_NAME spells it:
 # the two have to agree, or the artifact globs miss what was built.
