@@ -82,7 +82,8 @@ with them when no environment variable is set.
 - The directory of the suppression files is fixed when the build is configured. The
   default is `sanitizers/suppressions` of the source tree. Set
   `-Dsanitizer_suppressions_dir=<directory>` for a binary that runs somewhere else, as the
-  packaged builds do.
+  packaged builds do. The directory can contain a space, but not a single quote or a
+  semicolon.
 - A sanitizer stops the process at startup, with `failed to read suppressions file`, when
   the file is not there.
 - An option in `ASAN_OPTIONS`, `LSAN_OPTIONS`, `TSAN_OPTIONS` or `UBSAN_OPTIONS` replaces

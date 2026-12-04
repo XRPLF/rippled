@@ -221,16 +221,32 @@ def sanitizer_suppressions(variant: str) -> dict[str, str]:
     return SANITIZER_SUPPRESSIONS[SANITIZER_VARIANTS[variant]]
 
 
+def suppressions_option(path: Path | str) -> str:
+    """The sanitizer option that names a suppression file, as
+    cmake/XrplSanitizers.cmake compiles it into a binary.
+
+    The path is quoted, because a sanitizer ends an unquoted value at a space.
+
+    @param path The path of the suppression file.
+    @return The option, in the format of the environment variable.
+    """
+    assert "'" not in str(path), f"{path} cannot contain a single quote."
+    return f"suppressions='{path}'"
+
+
 def sanitizer_environment(variant: str) -> dict[str, str]:
     """The environment that lets the binary of a sanitizer variant run here.
 
     The binary reads its suppression files from SANITIZER_DIR, where they are
     only once the package is installed. Each variable names the same file in
     the source tree, which replaces the compiled-in path.
+
+    @param variant The sanitizer variant that the package is built as.
+    @return The option that names the suppression file, by environment variable.
     """
     source = SRC_DIR / "sanitizers" / "suppressions"
     return {
-        variable: f"suppressions={source / name}"
+        variable: suppressions_option(source / name)
         for variable, name in sanitizer_suppressions(variant).items()
     }
 
@@ -240,13 +256,17 @@ def check_sanitizer_dir(xrpld: Path, variant: str) -> None:
 
     A binary built with another directory would not start once its package is
     installed, because the sanitizer stops when it cannot read the file.
+
+    @param xrpld The binary that is about to be packaged.
+    @param variant The sanitizer variant that the package is built as.
+    @return None. Raises an AssertionError when a file is read from elsewhere.
     """
     with (
         xrpld.open("rb") as binary,
         mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as content,
     ):
         for name in sanitizer_suppressions(variant).values():
-            option = f"suppressions={SANITIZER_DIR}/{name}"
+            option = suppressions_option(f"{SANITIZER_DIR}/{name}")
             assert content.find(option.encode()) != -1, (
                 f"{xrpld} does not read {SANITIZER_DIR}/{name}: "
                 f"configure the build with {SANITIZER_DIR_ARG}."
