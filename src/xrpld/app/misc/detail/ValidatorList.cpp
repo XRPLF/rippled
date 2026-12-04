@@ -1273,6 +1273,11 @@ ValidatorList::rebuildListsForQuantum(
 
     for (auto& [pubKey, collection] : publisherLists_)
     {
+        // A pending list is applied by updatePublisherList when it becomes current, which can be
+        // after the current list expired.
+        for (auto& [sequence, pending] : collection.remaining)
+            reparse(pending);
+
         // removePublisherList clears an expired or revoked current list but keeps its blob, which
         // must not bring the list back.
         if (collection.status != PublisherStatus::Available ||
@@ -1283,10 +1288,6 @@ ValidatorList::rebuildListsForQuantum(
         auto const oldList = collection.current.list;
         if (reparse(collection.current))
             updatePublisherList(pubKey, collection.current, oldList, lock);
-
-        // A pending list is applied by updatePublisherList when it becomes current.
-        for (auto& [sequence, pending] : collection.remaining)
-            reparse(pending);
     }
 
     quantumListsRebuilt_ = true;

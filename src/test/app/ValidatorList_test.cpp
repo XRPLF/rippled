@@ -4199,6 +4199,35 @@ private:
             BEAST_EXPECT(apply(*trustedKeys, publisher, blob) == ListDisposition::Accepted);
             BEAST_EXPECT(trustedKeys->listed(validator.masterPublic));
         }
+        for (bool const expiredBeforeQuantum : {true, false})
+        {
+            // (6) a Dilithium validator in a pending list stored before Quantum is listed when
+            // that list becomes current, though the current list expired before the first round
+            // with Quantum (expiredBeforeQuantum) or expires in that round
+            ManifestCache manifests;
+            auto const publisher = makePublisher(KeyType::Secp256k1);
+            auto const trustedKeys = makeValidatorList(manifests, publisher);
+            auto const legacy = makeValidator(KeyType::Ed25519, KeyType::Secp256k1);
+            auto const validator = makeValidator(KeyType::Dilithium, KeyType::Dilithium);
+            auto const validUntil = now + 60s;
+            auto const validFrom = now + 600s;
+            auto const currentBlob = makeList({legacy}, 1, validUntil.time_since_epoch().count());
+            auto const pendingBlob =
+                makeList({legacy, validator}, 2, expiration, validFrom.time_since_epoch().count());
+
+            BEAST_EXPECT(apply(*trustedKeys, publisher, currentBlob) == ListDisposition::Accepted);
+            BEAST_EXPECT(apply(*trustedKeys, publisher, pendingBlob) == ListDisposition::Pending);
+            if (expiredBeforeQuantum)
+            {
+                updateTrusted(*trustedKeys, validUntil + 1s, false);
+                BEAST_EXPECT(!trustedKeys->listed(legacy.masterPublic));
+            }
+
+            updateTrusted(*trustedKeys, validFrom + 1s, true);
+            BEAST_EXPECT(trustedKeys->listed(legacy.masterPublic));
+            BEAST_EXPECT(trustedKeys->listed(validator.masterPublic));
+            BEAST_EXPECT(trustedKeys->trusted(validator.masterPublic));
+        }
     }
 
     void
