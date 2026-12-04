@@ -36,7 +36,7 @@ namespace {
  *
  * @return The deserialized validation.
  */
-std::shared_ptr<STValidation>
+std::unique_ptr<STValidation>
 makeRoundTrippedValidation()
 {
     auto const [publicKey, secretKey] =
@@ -55,7 +55,7 @@ makeRoundTrippedValidation()
     Blob const serialized = original.getSerialized();
     SerialIter sit(makeSlice(serialized));
 
-    return std::make_shared<STValidation>(
+    return std::make_unique<STValidation>(
         std::ref(sit),
         [](PublicKey const& pk) { return calcNodeID(pk); },
         STValidation::DeserializeOptions{.checkSignature = false, .requireCanonicalOrder = false});

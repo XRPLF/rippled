@@ -8,8 +8,10 @@ or under pytest:
     pytest .github/scripts/strategy-matrix/test_generate.py
 """
 
+import importlib.util
 import re
 import sys
+from types import ModuleType
 from typing import Any
 
 import generate as g
@@ -17,10 +19,12 @@ import generate as g
 LINUX = g.LinuxFile.load(g.config_file(g.LINUX))
 PLATFORMS = [g.PlatformFile.load(g.config_file(p)) for p in (g.MACOS, g.WINDOWS)]
 EVENTS = tuple(g.Event)
+MERGE_EVENTS = (g.Event.READY_TO_MERGE, g.Event.MERGE_GROUP, g.Event.PUSH)
 CONFIGS = [c for cfgs in LINUX.configs.values() for c in cfgs] + [
     c for pf in PLATFORMS for c in pf.configs
 ]
 PACKAGE_WORKFLOW = g.THIS_DIR.parents[1] / "workflows" / "reusable-package.yml"
+BUILD_PKG = g.THIS_DIR.parents[2] / "package" / "build_pkg.py"
 
 
 def downloaded_by_name() -> set[str]:
@@ -34,6 +38,15 @@ def downloaded_by_name() -> set[str]:
     return names
 
 
+def load_build_pkg() -> ModuleType:
+    """Load build_pkg.py, the script that the package job passes each variant to."""
+    spec = importlib.util.spec_from_file_location("build_pkg", BUILD_PKG)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def build_names(event: g.Event) -> list[str]:
     entries = g.expand_linux_matrix(LINUX, event)
     for pf in PLATFORMS:
@@ -44,11 +57,14 @@ def build_names(event: g.Event) -> list[str]:
 def linux_config(**overrides: Any) -> g.LinuxConfig:
     fields: dict[str, Any] = {
         "compiler": ["gcc"],
-        "build_type": ["Debug"],
+        "build_type": ["Release"],
         "arch": ["amd64"],
         "events": [g.Event.PUSH],
     }
     return g.LinuxConfig(**{**fields, **overrides})
+
+
+WITH_VALIDATOR_KEYS = {"extra_cmake_args": g.VALIDATOR_KEYS_ARG}
 
 
 def rejected(**overrides: Any) -> bool:
@@ -110,11 +126,99 @@ def test_events_list_is_checked() -> None:
     assert not rejected(events=list(g.Event))
 
 
-def test_packaged_config_must_list_tag() -> None:
+def test_package_map_is_checked() -> None:
     package = {"type": g.PACKAGE_DEB, "image": "debian:trixie"}
-    assert rejected(package=package, events=[g.Event.PUSH])
-    assert not rejected(package=package, events=[g.Event.PUSH, g.Event.TAG])
-    assert rejected(package={**package, "type": "msi"}, events=[g.Event.TAG])
+    assert not rejected(
+        package=package, events=[g.Event.SCHEDULE], **WITH_VALIDATOR_KEYS
+    )
+    assert rejected(
+        package={**package, "type": "msi"}, events=[g.Event.TAG], **WITH_VALIDATOR_KEYS
+    )
+    unpublished = {**package, "publish": False}
+    assert not rejected(
+        package=unpublished, events=[g.Event.PUSH], **WITH_VALIDATOR_KEYS
+    )
+    assert rejected(package=unpublished, events=[g.Event.TAG], **WITH_VALIDATOR_KEYS)
+    assert rejected(
+        package=package, build_type=["Debug", "Release"], **WITH_VALIDATOR_KEYS
+    )
+
+
+def test_packaged_config_builds_validator_keys() -> None:
+    # Packaging downloads the validator-keys artifact, which the build job
+    # uploads only for a config that passes the argument.
+    package = {"type": g.PACKAGE_DEB, "image": "debian:trixie"}
+    assert rejected(package=package, events=[g.Event.TAG])
+    assert rejected(
+        package=package, events=[g.Event.TAG], extra_cmake_args="-Dassert=ON"
+    )
+    assert not rejected(package=package, events=[g.Event.TAG], **WITH_VALIDATOR_KEYS)
+
+
+def test_sanitizer_build_packages_as_its_own_variant() -> None:
+    package = {"type": g.PACKAGE_DEB, "image": "debian:trixie"}
+    sanitized = {
+        "compiler": ["gcc", "clang"],
+        "events": [g.Event.TAG],
+        "sanitizers": ["address", "thread"],
+        **WITH_VALIDATOR_KEYS,
+    }
+    assert rejected(package={**package, "variant": "asan"}, **sanitized)
+    assert rejected(sanitizers=["bogus"])
+    linux = g.LinuxFile(
+        image_tag="tag",
+        configs={"debian": [linux_config(package=package, **sanitized)]},
+    )
+    assert [e.package_name for e in g.expand_linux_packaging(linux, g.Event.TAG)] == [
+        "xrpld-gcc-release-asan",
+        "xrpld-gcc-release-tsan",
+        "xrpld-clang-release-asan",
+        "xrpld-clang-release-tsan",
+    ]
+
+
+def test_package_names_are_unique_per_type() -> None:
+    def packages(configs: dict[str, list[g.LinuxConfig]]) -> list[str] | None:
+        linux = g.LinuxFile(image_tag="tag", configs=configs)
+        try:
+            entries = g.expand_linux_packaging(linux, g.Event.PUSH)
+        except AssertionError:
+            return None
+        return [f"{e.package_type} {e.package_name}" for e in entries]
+
+    deb = {"type": g.PACKAGE_DEB, "image": "debian:trixie"}
+    rpm = {"type": g.PACKAGE_RPM, "image": "almalinux:10"}
+    asan = {"compiler": ["clang"], "build_type": ["Release"], "sanitizers": ["address"]}
+    # The asserts and the suffix are not in a sanitizer package's name.
+    asserted = linux_config(
+        package=deb, extra_cmake_args=f"{g.VALIDATOR_KEYS_ARG} -Dassert=ON", **asan
+    )
+    unasserted = linux_config(
+        package=deb, suffix="plain", **WITH_VALIDATOR_KEYS, **asan
+    )
+    assert packages({"debian": [asserted, unasserted]}) is None
+    # The distro is not in a package's name either.
+    assert packages({"debian": [asserted], "ubuntu": [asserted]}) is None
+    # The format keeps the plain deb and rpm packages apart.
+    assert packages(
+        {
+            "debian": [linux_config(package=deb, **WITH_VALIDATOR_KEYS)],
+            "rhel": [linux_config(package=rpm, **WITH_VALIDATOR_KEYS)],
+        }
+    ) == ["deb xrpld", "rpm xrpld"]
+
+
+def test_build_pkg_accepts_every_generated_variant() -> None:
+    build_pkg = load_build_pkg()
+    assert g.BASE_NAME == build_pkg.BASE_NAME
+    assert {
+        g.sanitizer_variant(compiler, "Release", sanitizer)
+        for compiler in ("gcc", "clang")
+        for sanitizer in g._SANITIZER_SUFFIX
+    } == set(build_pkg.SANITIZER_VARIANTS)
+    for event in EVENTS:
+        for entry in g.expand_linux_packaging(LINUX, event):
+            assert entry.package_variant in build_pkg.VARIANTS, (event, entry)
 
 
 def test_disabled_config_is_built_by_no_event() -> None:
@@ -142,8 +246,8 @@ def test_disabled_config_is_still_checked() -> None:
 def test_disabled_config_is_named_by_its_entries() -> None:
     linux = linux_config(compiler=["gcc", "clang"], disabled="a reason")
     assert g.entry_names("ubuntu", linux) == [
-        "ubuntu-gcc-debug-amd64",
-        "ubuntu-clang-debug-amd64",
+        "ubuntu-gcc-release-amd64",
+        "ubuntu-clang-release-amd64",
     ]
     platform = g.PlatformConfig(
         build_type=["Release"], events=[g.Event.PUSH], toolchain="nix"
@@ -167,10 +271,25 @@ def test_schedule_and_dispatch_build_every_config() -> None:
         assert g.Event.WORKFLOW_DISPATCH in cfg.events, cfg
 
 
-def test_merge_queue_builds_what_ready_to_merge_builds() -> None:
-    assert set(build_names(g.Event.READY_TO_MERGE)) <= set(
+def test_pull_request_builds_part_of_what_the_merge_events_build() -> None:
+    assert set(build_names(g.Event.PULL_REQUEST)) <= set(
         build_names(g.Event.MERGE_GROUP)
     )
+
+
+def test_merge_events_build_the_same_matrix() -> None:
+    for event in MERGE_EVENTS:
+        assert set(build_names(event)) == set(build_names(g.Event.MERGE_GROUP)), event
+        assert g.expand_linux_packaging(LINUX, event) == g.expand_linux_packaging(
+            LINUX, g.Event.MERGE_GROUP
+        ), event
+
+
+def test_tag_builds_only_what_it_publishes() -> None:
+    entries = g.expand_linux_packaging(LINUX, g.Event.TAG)
+    assert all(e.publish for e in entries)
+    packaged = {e.xrpld_artifact_name.removeprefix("xrpld-") for e in entries}
+    assert set(build_names(g.Event.TAG)) == packaged | downloaded_by_name()
 
 
 def test_packaging_consumes_what_the_same_event_builds() -> None:
@@ -210,12 +329,11 @@ def test_packaging_events_build_a_plain_deb_and_every_format() -> None:
             assert any(e.package_type == package_type for e in entries), event
 
 
-def test_tag_packages_every_packaged_config() -> None:
-    tagged = g.expand_linux_packaging(LINUX, g.Event.TAG)
-    assert tagged
-    assert len(tagged) == len(
-        g.expand_linux_packaging(LINUX, g.Event.WORKFLOW_DISPATCH)
-    )
+def test_tag_packages_what_push_publishes() -> None:
+    tag = {e.package_name for e in g.expand_linux_packaging(LINUX, g.Event.TAG)}
+    push = g.expand_linux_packaging(LINUX, g.Event.PUSH)
+    assert tag
+    assert tag == {e.package_name for e in push if e.publish}
 
 
 def main() -> int:
@@ -229,7 +347,7 @@ def main() -> int:
         try:
             fn()
             print(f"PASS {name}")
-        except AssertionError as exc:
+        except Exception as exc:  # noqa: BLE001
             failed += 1
             print(f"FAIL {name}: {exc!r}")
     print(f"\n{len(tests) - failed}/{len(tests)} passed")
