@@ -568,6 +568,30 @@ public:
             }
             BEAST_EXPECT(threw);
         }
+
+        // Nested objects and arrays keep their end markers when reordered, so
+        // a scalar written after them stays outside them. In reverse order
+        // sfSequence comes after the array and the object.
+        {
+            STObject memo{sfMemo};
+            memo.setFieldVL(sfMemoData, Blob{1, 2, 3});
+            STArray memos{sfMemos};
+            memos.push_back(memo);
+
+            STObject nested{sfGeneric};
+            nested.setFieldU32(sfSequence, 7);
+            nested.setFieldObject(sfMemo, memo);
+            nested.setFieldArray(sfMemos, memos);
+
+            Blob const nestedReordered = test::jtx::reverseFieldOrder(nested);
+            SerialIter sit(makeSlice(nestedReordered));
+            STObject const parsed{sit, sfGeneric};
+            BEAST_EXPECT(sit.empty());
+            BEAST_EXPECT(parsed.getCount() == 3);
+            BEAST_EXPECT(parsed.getFieldU32(sfSequence) == 7);
+            BEAST_EXPECT(parsed.getFieldObject(sfMemo).getFieldVL(sfMemoData) == Blob({1, 2, 3}));
+            BEAST_EXPECT(parsed.getFieldArray(sfMemos).size() == 1);
+        }
     }
 
     void

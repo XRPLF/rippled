@@ -116,13 +116,13 @@ TEST(ManifestCacheCap, rejects_new_untrusted_at_cap)
     auto const validator2 = makeValidator();
     auto const validator3 = makeValidator();
 
-    EXPECT_EQ(
+    ASSERT_EQ(
         cache.applyManifest(makeManifest(validator1, 1), ManifestRateLimitCapPolicy::Capped),
         ManifestDisposition::Accepted);
-    EXPECT_EQ(
+    ASSERT_EQ(
         cache.applyManifest(makeManifest(validator2, 1), ManifestRateLimitCapPolicy::Capped),
         ManifestDisposition::Accepted);
-    EXPECT_EQ(cache.untrustedKeyCount(), 2u);
+    ASSERT_EQ(cache.untrustedKeyCount(), 2u);
 
     // Third distinct unlisted key is over the cap and is rejected, not stored.
     EXPECT_EQ(
@@ -148,10 +148,10 @@ TEST(ManifestCacheCap, update_to_known_key_bypasses_cap)
     ManifestCache cache(beast::Journal{beast::Journal::getNullSink()}, /*maxUntrustedCount*/ 1);
 
     auto const validator1 = makeValidator();
-    EXPECT_EQ(
+    ASSERT_EQ(
         cache.applyManifest(makeManifest(validator1, 1), ManifestRateLimitCapPolicy::Capped),
         ManifestDisposition::Accepted);
-    EXPECT_EQ(cache.untrustedKeyCount(), 1u);
+    ASSERT_EQ(cache.untrustedKeyCount(), 1u);
 
     // Cap is now full. An update to the same key still applies.
     EXPECT_EQ(
@@ -170,10 +170,10 @@ TEST(ManifestCacheCap, new_untrusted_revocation_counts_against_cap)
     auto const validator1 = makeValidator();
     auto const validator2 = makeValidator();
 
-    EXPECT_EQ(
+    ASSERT_EQ(
         cache.applyManifest(makeRevocation(validator1), ManifestRateLimitCapPolicy::Capped),
         ManifestDisposition::Accepted);
-    EXPECT_EQ(cache.untrustedKeyCount(), 1u);
+    ASSERT_EQ(cache.untrustedKeyCount(), 1u);
     EXPECT_TRUE(cache.revoked(validator1.masterPublic));
 
     // Second new revocation is over the cap and rejected.
@@ -194,10 +194,10 @@ TEST(ManifestCacheCap, revocation_of_known_key_always_accepted)
     ManifestCache cache(beast::Journal{beast::Journal::getNullSink()}, /*maxUntrustedCount*/ 1);
 
     auto const validator1 = makeValidator();
-    EXPECT_EQ(
+    ASSERT_EQ(
         cache.applyManifest(makeManifest(validator1, 1), ManifestRateLimitCapPolicy::Capped),
         ManifestDisposition::Accepted);
-    EXPECT_EQ(cache.untrustedKeyCount(), 1u);
+    ASSERT_EQ(cache.untrustedKeyCount(), 1u);
     EXPECT_FALSE(cache.revoked(validator1.masterPublic));
 
     // Cap is full, but revoking the known key still applies.
@@ -217,12 +217,12 @@ TEST(ManifestCacheCap, trusted_manifest_bypasses_cap)
     auto const untrustedValidator = makeValidator();
     auto const trustedValidator = makeValidator();
 
-    EXPECT_EQ(
+    ASSERT_EQ(
         cache.applyManifest(
             makeManifest(untrustedValidator, 1), ManifestRateLimitCapPolicy::Capped),
         ManifestDisposition::Accepted);
-    EXPECT_EQ(cache.untrustedKeyCount(), 1u);
-    EXPECT_EQ(cache.uncappedKeyCount(), 0u);
+    ASSERT_EQ(cache.untrustedKeyCount(), 1u);
+    ASSERT_EQ(cache.uncappedKeyCount(), 0u);
 
     // Cap is full, but a trusted manifest is accepted and not counted.
     EXPECT_EQ(
@@ -246,11 +246,11 @@ TEST(ManifestCacheCap, promotion_frees_slot)
     auto const validator2 = makeValidator();
     auto const unknownValidator = makeValidator();
 
-    EXPECT_EQ(
+    ASSERT_EQ(
         cache.applyManifest(makeManifest(validator1, 1), ManifestRateLimitCapPolicy::Capped),
         ManifestDisposition::Accepted);
-    EXPECT_EQ(cache.untrustedKeyCount(), 1u);
-    EXPECT_EQ(cache.uncappedKeyCount(), 0u);
+    ASSERT_EQ(cache.untrustedKeyCount(), 1u);
+    ASSERT_EQ(cache.uncappedKeyCount(), 0u);
 
     // Promoting a key that was never counted does nothing.
     cache.promoteToTrusted(unknownValidator.masterPublic);
@@ -287,11 +287,11 @@ TEST(ManifestCacheCap, trusted_update_releases_untrusted_slot)
 
     auto const validator1 = makeValidator();
 
-    EXPECT_EQ(
+    ASSERT_EQ(
         cache.applyManifest(makeManifest(validator1, 1), ManifestRateLimitCapPolicy::Capped),
         ManifestDisposition::Accepted);
-    EXPECT_EQ(cache.untrustedKeyCount(), 1u);
-    EXPECT_EQ(cache.uncappedKeyCount(), 0u);
+    ASSERT_EQ(cache.untrustedKeyCount(), 1u);
+    ASSERT_EQ(cache.uncappedKeyCount(), 0u);
 
     // Same key, higher sequence, now trusted: the untrusted slot is released.
     EXPECT_EQ(
