@@ -390,16 +390,22 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
             overlay);
         overlay.addActive(peer);
 
-        // The host caps the size (net.core.rmem_max), so the test asserts growth, not 1 MiB.
+        // The host caps the size (net.core.rmem_max), so the test asserts growth, not 1 MiB. A
+        // buffer that already holds the 1 MiB PeerImp asks for, as on the macOS CI runner, keeps
+        // its size.
+        constexpr int kRequested = 1024 * 1024;
+        auto const raised = [](int before, int after) {
+            return before >= kRequested ? after >= before : after > before;
+        };
         boost::asio::socket_base::receive_buffer_size receiveAfter;
         boost::asio::socket_base::send_buffer_size sendAfter;
         opened.get_option(receiveAfter);
         opened.get_option(sendAfter);
         BEAST_EXPECTS(
-            receiveAfter.value() > receiveBefore.value(),
+            raised(receiveBefore.value(), receiveAfter.value()),
             std::to_string(receiveBefore.value()) + " -> " + std::to_string(receiveAfter.value()));
         BEAST_EXPECTS(
-            sendAfter.value() > sendBefore.value(),
+            raised(sendBefore.value(), sendAfter.value()),
             std::to_string(sendBefore.value()) + " -> " + std::to_string(sendAfter.value()));
     }
 
