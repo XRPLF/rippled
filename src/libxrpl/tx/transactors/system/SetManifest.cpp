@@ -220,6 +220,12 @@ SetManifest::preclaim(PreclaimContext const& ctx)
     // txid after a fee change. The strictly-increasing sequence test below
     // covers that, both within this ledger and in every later one. Either
     // result is tef, so a replay is never included and never claims a fee.
+    //
+    // The same goes for every other refusal here that turns on ledger state.
+    // The envelope is unsigned and consumes no account sequence, so once
+    // relayed anyone can resubmit it, in every ledger, for as long as the
+    // state it was refused on stays as it is. A tec would charge the master
+    // account its fee each time.
     if (sle->isFieldPresent(sfManifestID))
     {
         // A dangling sfManifestID is a corrupt ledger; doApply reports it.
@@ -245,6 +251,20 @@ SetManifest::preclaim(PreclaimContext const& ctx)
     // account, but keylet::manifest(signingKey) is not: without this, a
     // manifest naming another validator's key as its ephemeral key would
     // collide with -- and clobber -- that validator's object.
+    //
+    // The two kinds of keylet share one namespace, so the master key's own
+    // keylet can be held as well: by another account's ephemeral copy, when
+    // this master key is that account's ephemeral key. Left to doApply, that
+    // would be reported as a corrupt ledger.
+    if (auto const sleMaster = ctx.view.read(keylet::manifest(newManifest->masterKey));
+        sleMaster && sleMaster->getAccountID(sfAccount) != id)
+    {
+        JLOG(ctx.j.warn()) << "SetManifest: Master key already claimed as an ephemeral key "
+                              "by another account. "
+                           << id;
+        return tefMANIFEST_KEY_IN_USE;
+    }
+
     if (newManifest->signingKey)
     {
         auto const sleEph = ctx.view.read(keylet::manifest(*newManifest->signingKey));
@@ -253,7 +273,21 @@ SetManifest::preclaim(PreclaimContext const& ctx)
             JLOG(ctx.j.warn()) << "SetManifest: Ephemeral key already claimed by another "
                                   "account. "
                                << id;
-            return tecDUPLICATE;
+            return tefMANIFEST_KEY_IN_USE;
+        }
+
+        // Held by this account, the object can only be the ephemeral copy of
+        // its current manifest: the master copy is at another key, since a
+        // manifest's two keys must differ. Every manifest cache refuses a
+        // newer manifest that keeps the ephemeral key (badEphemeralKey), so
+        // accepting one here would leave the ledger permanently ahead of what
+        // any node believes. A rotation names a new key; a revocation none.
+        if (sleEph)
+        {
+            JLOG(ctx.j.warn()) << "SetManifest: Ephemeral key already used by this master "
+                                  "key's current manifest. "
+                               << id;
+            return tefMANIFEST_KEY_IN_USE;
         }
     }
 
@@ -316,9 +350,9 @@ SetManifest::doApply()
     if (!manifest->revoked() && manifest->signingKey)
         klMan2 = keylet::manifest(*manifest->signingKey);
 
-    // Neither key may still be occupied: preclaim rejects an ephemeral key held
-    // by another account, and the block above cleared this account's own
-    // copies.
+    // Neither key may still be occupied: preclaim rejects a key held by another
+    // account or by this account's current manifest, and the block above
+    // cleared this account's own copies.
     if (view().exists(klMan1) || (klMan2 && view().exists(*klMan2)))
     {
         JLOG(j_.error()) << "SetManifest: Manifest keylet already occupied !! "

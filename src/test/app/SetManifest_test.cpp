@@ -516,8 +516,189 @@ struct SetManifest_test : public beast::unit_test::Suite
         submit(env, makeManifest(master, ephemeral, 1));
         env.close();
 
+        // Every refusal over a key in use is tef. The transaction is unsigned
+        // and consumes no sequence, so anyone holding it could resubmit it in
+        // every ledger; a tec would charge the master account each time.
+        auto const masterBalance = env.balance(master);
+        auto const otherBalance = env.balance(other);
+
         BEAST_EXPECT(
-            engineResult(submit(env, makeManifest(other, ephemeral, 1))) == "tecDUPLICATE");
+            engineResult(submit(env, makeManifest(other, ephemeral, 1))) ==
+            "tefMANIFEST_KEY_IN_USE");
+
+        // A newer manifest that keeps the current ephemeral key. Every
+        // manifest cache refuses it, so the ledger must too, or it would stay
+        // ahead of what any node believes.
+        BEAST_EXPECT(
+            engineResult(submit(env, makeManifest(master, ephemeral, 2))) ==
+            "tefMANIFEST_KEY_IN_USE");
+
+        // A master key that is already another account's ephemeral key: the
+        // two kinds of manifest keylet share one namespace.
+        auto const third = Account("third", KeyType::Ed25519);
+        auto const thirdEph = Account("thirdEph", KeyType::Ed25519);
+        env.fund(XRP(1000), third);
+        env.close();
+
+        auto const thirdBalance = env.balance(third);
+        BEAST_EXPECT(engineResult(submit(env, makeManifest(other, third, 1))) == "tesSUCCESS");
+        env.close();
+
+        BEAST_EXPECT(
+            engineResult(submit(env, makeManifest(third, thirdEph, 1))) ==
+            "tefMANIFEST_KEY_IN_USE");
+        env.close();
+
+        // Nothing was charged and nothing was written.
+        BEAST_EXPECT(env.balance(master) == masterBalance);
+        BEAST_EXPECT(env.balance(third) == thirdBalance);
+        BEAST_EXPECT(env.balance(other) < otherBalance);
+        if (auto const sle = env.le(keylet::manifest(master.pk())); BEAST_EXPECT(sle))
+            BEAST_EXPECTS(
+                sle->getFieldU32(sfSequence) == 1, std::to_string(sle->getFieldU32(sfSequence)));
+        if (auto const sle = env.le(keylet::manifest(third.pk())); BEAST_EXPECT(sle))
+            BEAST_EXPECT(sle->getAccountID(sfAccount) == other.id());
+        BEAST_EXPECT(!env.le(keylet::manifest(thirdEph.pk())));
+        BEAST_EXPECT(!env.le(keylet::account(third.id()))->isFieldPresent(sfManifestID));
+    }
+
+    void
+    testAccountDelete(FeatureBitset features)
+    {
+        testcase("account delete");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+
+        auto const master = Account("master", KeyType::Ed25519);
+        auto const ephemeral = Account("ephemeral", KeyType::Ed25519);
+        auto const plain = Account("plain", KeyType::Ed25519);
+        auto const dest = Account("dest");
+        env.fund(XRP(1000), master, plain, dest);
+        env.close();
+
+        BEAST_EXPECT(engineResult(submit(env, makeManifest(master, ephemeral, 1))) == "tesSUCCESS");
+        env.close();
+
+        // Old enough to delete, so the manifest is the only obstacle.
+        incLgrSeqForAccDel(env, master);
+        incLgrSeqForAccDel(env, plain);
+
+        // An on-ledger manifest outlives its account: neither copy is in the
+        // owner directory, and sfManifestID is the only link to them.
+        env(acctdelete(master, dest),
+            Fee(drops(env.current()->fees().increment)),
+            Ter(tecHAS_OBLIGATIONS));
+        env.close();
+
+        BEAST_EXPECT(env.le(keylet::account(master.id())));
+        BEAST_EXPECT(env.le(keylet::manifest(master.pk())));
+        BEAST_EXPECT(env.le(keylet::manifest(ephemeral.pk())));
+
+        // An account of the same age without one goes as usual.
+        env(acctdelete(plain, dest), Fee(drops(env.current()->fees().increment)));
+        env.close();
+
+        BEAST_EXPECT(!env.le(keylet::account(plain.id())));
+    }
+
+    void
+    testRefusedCarriers(FeatureBitset features)
+    {
+        testcase("refused carriers");
+        using namespace jtx;
+        using namespace std::chrono_literals;
+
+        Env env{*this, makeConfig(), features};
+
+        auto const master = Account("master", KeyType::Ed25519);
+        auto const other = Account("other", KeyType::Ed25519);
+        auto const ephemeral = Account("ephemeral", KeyType::Ed25519);
+        env.fund(XRP(10'000), master, other);
+        env.close();
+
+        auto const good = makeManifest(master, ephemeral, 1);
+
+        // A SetManifest carries no account signature, so no field that names
+        // another account's authority may ride on it.
+        for (auto const& [name, tweak] :
+             std::vector<std::pair<char const*, std::function<void(STObject&)>>>{
+                 {"Delegate", [&](STObject& obj) { obj.setAccountID(sfDelegate, other.id()); }},
+                 {"Sponsor", [&](STObject& obj) { obj.setAccountID(sfSponsor, other.id()); }},
+                 {"SponsorFlags", [](STObject& obj) { obj.setFieldU32(sfSponsorFlags, 1); }},
+                 {"SponsorSignature", [](STObject& obj) {
+                      STObject sig{sfSponsorSignature};
+                      sig.setFieldVL(sfSigningPubKey, Blob{});
+                      obj.setFieldObject(sfSponsorSignature, sig);
+                  }}})
+        {
+            auto const ter = applyDirect(env, envelope(env, good, master.id(), tweak));
+            BEAST_EXPECTS(isTemMalformed(ter), std::string(name) + ": " + transToken(ter));
+        }
+
+        // CounterpartySignature is not in the SetManifest format at all, so
+        // an envelope carrying one does not even deserialize.
+        {
+            Serializer bytes;
+            envelope(env, good, master.id())->add(bytes);
+            SerialIter it{bytes.slice()};
+            STObject raw{it, sfTransaction};
+            STObject sig{sfCounterpartySignature};
+            sig.setFieldVL(sfSigningPubKey, Blob{});
+            raw.setFieldObject(sfCounterpartySignature, sig);
+
+            Serializer tweaked;
+            raw.add(tweaked);
+            SerialIter tweakedIt{tweaked.slice()};
+            bool threw = false;
+            try
+            {
+                STTx const tx{tweakedIt};
+            }
+            catch (std::exception const&)
+            {
+                threw = true;
+            }
+            BEAST_EXPECT(threw);
+        }
+
+        auto const manifestTx =
+            envelope(env, good, master.id())->getJson(JsonOptions::Values::None);
+
+        // Not as a Batch inner transaction: no Batch account can authorize it.
+        {
+            auto const seq = env.seq(master);
+            auto const batchFee = batch::calcBatchFee(env, 0, 2);
+            auto payment = pay(master, other, XRP(1));
+            payment[jss::NetworkID] = env.app().getNetworkIDService().getNetworkID();
+            auto const jt = env.jt(
+                batch::outer(master, seq, batchFee, tfAllOrNothing),
+                batch::Inner(payment, seq + 1),
+                batch::Inner(manifestTx, 0));
+            if (!BEAST_EXPECT(jt.stx))
+                return;
+
+            // The inner preflight would refuse it later as well, so the log
+            // line is what shows Batch::preflight refused the type itself.
+            test::StreamSink sink{beast::Severity::Debug};
+            auto const pf = xrpl::preflight(
+                env.app(), env.current()->rules(), *jt.stx, TapNone, beast::Journal{sink});
+            BEAST_EXPECTS(pf.ter == temINVALID_INNER_BATCH, transToken(pf.ter));
+            BEAST_EXPECTS(
+                sink.messages().str().contains("SetManifest cannot be an inner transaction"),
+                sink.messages().str());
+
+            env(jt, Ter(temINVALID_INNER_BATCH));
+            env.close();
+        }
+
+        // Not as a Cosign proposed transaction: there is no account signature
+        // for cosigners to collect.
+        env(proposal::create(master, manifestTx, proposal::expiration(env, 100s)), Ter(temINVALID));
+        env.close();
+
+        BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
+        BEAST_EXPECT(env.ownerCount(master) == 0);
     }
 
     void
@@ -834,6 +1015,10 @@ struct SetManifest_test : public beast::unit_test::Suite
         BEAST_EXPECT(!result.isMember(jss::engine_result));
         env.close();
 
+        // Applied directly, preflight refuses the type itself.
+        auto const tx = envelope(env, makeManifest(master, ephemeral, 1), master.id());
+        BEAST_EXPECTS(applyDirect(env, tx) == temDISABLED, transToken(applyDirect(env, tx)));
+
         BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
     }
 
@@ -849,6 +1034,8 @@ public:
         testRetrieval(sa);
         testSigningKeyRetrieval(sa);
         testMalformed(sa);
+        testAccountDelete(sa);
+        testRefusedCarriers(sa);
         testEnvelopeRejections(sa);
         testCanonicalFee(sa);
         testCorruptLedger(sa);

@@ -1091,7 +1091,7 @@ TRANSACTION(ttTRANSACTION_PROPOSAL_CANCEL, 94, TransactionProposalCancel,
 #   include <xrpl/tx/transactors/system/SetManifest.h>
 #endif
 TRANSACTION(ttMANIFEST_SET, 97, SetManifest,
-    ({.amendment = featureOnChainManifests}),
+    ({.delegable = Delegation::NotDelegable, .amendment = featureOnChainManifests}),
     ({
     {sfManifest, SoeRequired},
 }))

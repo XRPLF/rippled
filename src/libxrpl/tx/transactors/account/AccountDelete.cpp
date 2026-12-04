@@ -279,6 +279,12 @@ AccountDelete::preclaim(PreclaimContext const& ctx)
         sleAccount->isFieldPresent(sfSponsoringAccountCount))
         return tecHAS_OBLIGATIONS;
 
+    // A validator's on-chain manifest has no owner directory entry: the
+    // account's sfManifestID is its only link, so the account must stay.
+    if (ctx.view.rules().enabled(featureOnChainManifests) &&
+        sleAccount->isFieldPresent(sfManifestID))
+        return tecHAS_OBLIGATIONS;
+
     // We don't allow an account to be deleted if its sequence number
     // is within 256 of the current ledger.  This prevents replay of old
     // transactions if this account is resurrected after it is deleted.
