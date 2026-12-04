@@ -1,6 +1,7 @@
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/Env_ss.h>
+#include <test/jtx/RpcReply.h>
 #include <test/jtx/acctdelete.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/batch.h>
@@ -14,7 +15,9 @@
 #include <xrpld/app/misc/TxQ.h>
 #include <xrpld/rpc/Role.h>
 #include <xrpld/rpc/detail/TransactionSign.h>
+#include <xrpld/rpc/detail/Tuning.h>
 
+#include <xrpl/basics/FileUtilities.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/config/Constants.h>
@@ -34,6 +37,8 @@
 #include <memory>
 #include <sstream>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <tuple>
 
 namespace xrpl::rpc {
@@ -3623,6 +3628,51 @@ public:
     }
 
     void
+    testSubmitMultiSignedReadsItsVersionArgument()
+    {
+        testcase("submit_multisigned reports a stale ledger at the API version of its argument");
+
+        using namespace test::jtx;
+
+        // The server is not stand-alone, so the function checks the age of the validated ledger.
+        TempDir const databases;
+        Env env{*this, networkedWithNoPeers(envconfig(), databases)};
+        if (!BEAST_EXPECT(!env.app().config().standalone()))
+            return;
+
+        // The request names another version than the argument. The argument selects the error.
+        struct Case
+        {
+            unsigned inRequest;
+            unsigned argument;
+            std::string_view error;
+        };
+        for (auto const& [inRequest, argument, error] : {
+                 Case{.inRequest = 1, .argument = 2, .error = "notSynced"},
+                 Case{.inRequest = 2, .argument = 1, .error = "noCurrent"},
+             })
+        {
+            json::Value request(json::ValueType::Object);
+            request[jss::api_version] = inRequest;
+            request[jss::tx_json][jss::TransactionType] = "AccountSet";
+            request[jss::tx_json][jss::Account] = env.master.human();
+            request[jss::tx_json][jss::Sequence] = 1;
+            request[jss::tx_json][jss::SigningPubKey] = "";
+
+            auto const result = rpc::transactionSubmitMultiSigned(
+                request,
+                argument,
+                NetworkOPs::FailHard::Yes,
+                Role::USER,
+                rpc::tuning::kMaxValidatedLedgerAge + std::chrono::seconds{1},
+                env.app(),
+                rpc::getProcessTxnFn(env.app().getOPs()));
+            BEAST_EXPECTS(
+                test::memberOf(result, jss::error) == std::string{error}, to_string(result));
+        }
+    }
+
+    void
     run() override
     {
         testBadRpcCommand();
@@ -3631,6 +3681,7 @@ public:
         testAutoFillEscalatedFees();
         testAutoFillNetworkID();
         testTransactionRPC();
+        testSubmitMultiSignedReadsItsVersionArgument();
     }
 };
 
