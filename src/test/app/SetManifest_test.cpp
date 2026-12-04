@@ -1,10 +1,12 @@
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
+#include <test/jtx/UOVValidatorKey.h>
 #include <test/jtx/acctdelete.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/batch.h>
 #include <test/jtx/envconfig.h>
 #include <test/jtx/fee.h>
+#include <test/jtx/manifest.h>
 #include <test/jtx/pay.h>
 #include <test/jtx/proposal.h>
 #include <test/jtx/ter.h>
@@ -39,6 +41,7 @@
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
+#include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/Sign.h>
 #include <xrpl/protocol/TER.h>
@@ -58,6 +61,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -118,9 +122,7 @@ struct SetManifest_test : public beast::unit_test::Suite
     static json::Value
     submit(jtx::Env& env, std::string const& manifest)
     {
-        json::Value params;
-        params[jss::manifest] = strHex(manifest);
-        return env.rpc("json", "submit", to_string(params))[jss::result];
+        return jtx::submitManifest(env, manifest);
     }
 
     /**
@@ -1110,6 +1112,237 @@ struct SetManifest_test : public beast::unit_test::Suite
         BEAST_EXPECT(env.le(keylet::manifest(master.pk())));
     }
 
+    /**
+     * Funds the account of `masterKey`, which pays for its manifest.
+     *
+     * No key signs for the account of a uov master key's reference, so the
+     * account is funded by a payment and set no flags.
+     */
+    static jtx::Account
+    fundMasterAccount(jtx::Env& env, PublicKey const& masterKey, std::string const& name)
+    {
+        jtx::Account const account{name, calcAccountID(masterKey)};
+        env.fund(jtx::XRP(1000), jtx::noripple(account));
+        env.close();
+        return account;
+    }
+
+    void
+    testUOVSubmission(FeatureBitset features)
+    {
+        testcase("uov keys stored by their references");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+
+        auto const master = randomUOVValidatorKey();
+        auto const signing = randomUOVValidatorKey();
+        auto const manifest = uovMasterManifest(master, signing, 1);
+
+        // The account of the reference pays. Until a payment creates it, the
+        // envelope cannot apply.
+        jtx::Account const unfunded{"uov master", calcAccountID(master.reference)};
+        BEAST_EXPECT(applyDirect(env, envelope(env, manifest, unfunded.id())) == terNO_ACCOUNT);
+
+        auto const account = fundMasterAccount(env, master.reference, "uov master");
+        auto const balance = [&] { return env.le(account)->getFieldAmount(sfBalance).xrp(); };
+        auto const before = balance();
+
+        // The fee follows the size of the serialized sfManifest, which holds
+        // both key forms.
+        SerialIter mit{makeSlice(manifest)};
+        STObject const manifestObject{mit, sfManifest};
+        auto const bytes =
+            static_cast<std::int64_t>(manifestObject.getSerializer().getDataLength());
+        auto const base = env.current()->fees().base;
+        auto const fee = canonicalSetManifestFee(base, manifestObject);
+        BEAST_EXPECT(bytes > 2 * 46'593);
+        BEAST_EXPECT(fee == XRPAmount{base.drops() * (100 + (10 * bytes))});
+
+        BEAST_EXPECT(engineResult(submit(env, manifest)) == "tesSUCCESS");
+        env.close();
+        BEAST_EXPECT(balance() == before - *fee);
+
+        // Both copies are keyed by the 33 byte references and hold the key
+        // forms, so either copy rebuilds the manifest both keys signed.
+        auto const byMaster = env.le(keylet::manifest(master.reference));
+        auto const bySigning = env.le(keylet::manifest(signing.reference));
+        if (!BEAST_EXPECT(byMaster && bySigning))
+            return;
+        BEAST_EXPECT(byMaster->getFieldVL(sfPublicKey) == master.keyForm);
+        BEAST_EXPECT(bySigning->getFieldVL(sfSigningPubKey) == signing.keyForm);
+        BEAST_EXPECT(
+            byMaster->getFieldH256(sfManifestID) == keylet::manifest(signing.reference).key);
+        BEAST_EXPECT(
+            bySigning->getFieldH256(sfManifestID) == keylet::manifest(master.reference).key);
+        BEAST_EXPECT(
+            env.le(account)->getFieldH256(sfManifestID) == keylet::manifest(master.reference).key);
+
+        auto const rebuilt = manifestFromLedgerEntry(*bySigning, env.journal);
+        if (!BEAST_EXPECT(rebuilt))
+            return;
+        BEAST_EXPECT(rebuilt->masterKey == master.reference);
+        BEAST_EXPECT(rebuilt->signingKey == signing.reference);
+        BEAST_EXPECT(rebuilt->verify());
+
+        // The transition step: a classical master key over a uov signing key.
+        auto const classical = randomKeyPair(KeyType::Ed25519);
+        auto const next = randomUOVValidatorKey();
+        std::ignore = fundMasterAccount(env, classical.first, "classical master");
+        BEAST_EXPECT(
+            engineResult(submit(env, uovValidatorManifest(classical, next, 1))) == "tesSUCCESS");
+        env.close();
+        auto const byNext = env.le(keylet::manifest(next.reference));
+        if (!BEAST_EXPECT(byNext))
+            return;
+        BEAST_EXPECT(makeSlice(byNext->getFieldVL(sfPublicKey)) == classical.first.slice());
+
+        // A uov master key over a classical signing key protects nothing.
+        auto const other = randomUOVValidatorKey();
+        auto const otherAccount = fundMasterAccount(env, other.reference, "uov over classical");
+        auto const overClassical = uovMasterManifest(other, randomKeyPair(KeyType::Secp256k1), 1);
+        BEAST_EXPECT(
+            applyDirect(env, envelope(env, overClassical, otherAccount.id())) == temMALFORMED);
+    }
+
+    void
+    testUOVRotation(FeatureBitset features)
+    {
+        testcase("uov rotation and revocation");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+
+        auto const master = randomUOVValidatorKey();
+        auto const first = randomUOVValidatorKey();
+        auto const second = randomUOVValidatorKey();
+        std::ignore = fundMasterAccount(env, master.reference, "uov master");
+
+        BEAST_EXPECT(
+            engineResult(submit(env, uovMasterManifest(master, first, 1))) == "tesSUCCESS");
+        env.close();
+
+        // A rotation erases the copy at the old signing reference.
+        BEAST_EXPECT(
+            engineResult(submit(env, uovMasterManifest(master, second, 2))) == "tesSUCCESS");
+        env.close();
+        BEAST_EXPECT(!env.le(keylet::manifest(first.reference)));
+        BEAST_EXPECT(env.le(keylet::manifest(second.reference)));
+        auto const byMaster = env.le(keylet::manifest(master.reference));
+        if (!BEAST_EXPECT(byMaster))
+            return;
+        BEAST_EXPECT(byMaster->getFieldU32(sfSequence) == 2);
+
+        // A revocation keeps only the master copy, with no signing key.
+        BEAST_EXPECT(engineResult(submit(env, uovMasterRevocation(master))) == "tesSUCCESS");
+        env.close();
+        BEAST_EXPECT(!env.le(keylet::manifest(second.reference)));
+        auto const revoked = env.le(keylet::manifest(master.reference));
+        if (!BEAST_EXPECT(revoked))
+            return;
+        BEAST_EXPECT(revoked->getFieldU32(sfSequence) == std::numeric_limits<std::uint32_t>::max());
+        BEAST_EXPECT(!revoked->isFieldPresent(sfSigningPubKey));
+        BEAST_EXPECT(!revoked->isFieldPresent(sfManifestID));
+        BEAST_EXPECT(
+            engineResult(submit(env, uovMasterManifest(master, first, 3))) ==
+            "tefREVOKED_MANIFEST");
+    }
+
+    void
+    testUOVKeyInUse(FeatureBitset features)
+    {
+        testcase("uov references already in use");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+
+        auto const first = randomUOVValidatorKey();
+        auto const second = randomUOVValidatorKey();
+        auto const signing = randomUOVValidatorKey();
+        std::ignore = fundMasterAccount(env, first.reference, "first");
+        std::ignore = fundMasterAccount(env, second.reference, "second");
+
+        BEAST_EXPECT(
+            engineResult(submit(env, uovMasterManifest(first, signing, 1))) == "tesSUCCESS");
+        env.close();
+
+        // Another master key names the same signing reference.
+        BEAST_EXPECT(
+            engineResult(submit(env, uovMasterManifest(second, signing, 1))) ==
+            "tefMANIFEST_KEY_IN_USE");
+
+        // A newer manifest of the same master key keeps its signing reference.
+        BEAST_EXPECT(
+            engineResult(submit(env, uovMasterManifest(first, signing, 2))) ==
+            "tefMANIFEST_KEY_IN_USE");
+
+        // A master reference already held as another account's signing key.
+        auto const classical = randomKeyPair(KeyType::Ed25519);
+        auto const claimed = randomUOVValidatorKey();
+        std::ignore = fundMasterAccount(env, classical.first, "classical");
+        std::ignore = fundMasterAccount(env, claimed.reference, "claimed");
+        BEAST_EXPECT(
+            engineResult(submit(env, uovValidatorManifest(classical, claimed, 1))) == "tesSUCCESS");
+        env.close();
+        BEAST_EXPECT(
+            engineResult(submit(env, uovMasterManifest(claimed, randomUOVValidatorKey(), 1))) ==
+            "tefMANIFEST_KEY_IN_USE");
+    }
+
+    void
+    testUOVAmendments(FeatureBitset features)
+    {
+        testcase("uov keys need QuantumUOV and OnChainManifests");
+        using namespace jtx;
+
+        auto const master = randomUOVValidatorKey();
+        auto const signing = randomUOVValidatorKey();
+        auto const manifest = uovMasterManifest(master, signing, 1);
+
+        // OnChainManifests without QuantumUOV: a uov key form is a key of
+        // unknown type. The verdict is not kept, so the same transaction ID
+        // verifies once QuantumUOV is enabled.
+        {
+            Env env{*this, makeConfig(), features - featureQuantumUOV};
+            auto const account = fundMasterAccount(env, master.reference, "uov master");
+            auto const tx = envelope(env, manifest, account.id());
+            auto& router = env.app().getHashRouter();
+            auto const networkID = env.app().getNetworkIDService().getNetworkID();
+
+            BEAST_EXPECT(isSetManifestBeforeActivation(*tx, env.current()->rules(), networkID));
+            BEAST_EXPECT(
+                checkValidity(router, *tx, env.current()->rules(), networkID).first ==
+                Validity::SigBad);
+            BEAST_EXPECT(applyDirect(env, tx) == temDISABLED);
+
+            std::string reason;
+            auto transaction = std::make_shared<Transaction>(tx, reason, env.app());
+            env.app().getOPs().processTransaction(
+                transaction, false, true, NetworkOPs::FailHard::No);
+            BEAST_EXPECT(!any(router.getFlags(tx->getTransactionID()) & HashRouterFlags::BAD));
+
+            env.enableFeature(featureQuantumUOV);
+            env.close();
+
+            BEAST_EXPECT(!isSetManifestBeforeActivation(*tx, env.current()->rules(), networkID));
+            BEAST_EXPECT(
+                checkValidity(router, *tx, env.current()->rules(), networkID).first ==
+                Validity::Valid);
+            BEAST_EXPECT(engineResult(submit(env, tx)) == "tesSUCCESS");
+            env.close();
+            BEAST_EXPECT(env.le(keylet::manifest(signing.reference)));
+        }
+
+        // QuantumUOV without OnChainManifests: no manifest is stored.
+        {
+            Env env{*this, makeConfig(), features - featureOnChainManifests};
+            auto const account = fundMasterAccount(env, master.reference, "uov master");
+            BEAST_EXPECT(submit(env, manifest)[jss::error].asString() == "notEnabled");
+            BEAST_EXPECT(applyDirect(env, envelope(env, manifest, account.id())) == temDISABLED);
+            BEAST_EXPECT(!env.le(keylet::manifest(master.reference)));
+        }
+    }
+
 public:
     void
     run() override
@@ -1130,6 +1363,10 @@ public:
         testRawRetrieval(sa);
         testDisabled(sa);
         testVerdictAcrossActivation(sa);
+        testUOVSubmission(sa);
+        testUOVRotation(sa);
+        testUOVKeyInUse(sa);
+        testUOVAmendments(sa);
     }
 };
 
