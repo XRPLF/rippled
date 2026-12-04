@@ -738,31 +738,6 @@ checkAMMPrecisionLoss(
     beast::Journal const j);
 
 /**
- * Get AMM pool and LP token balances. If both optAsset1 and optAsset2 are
- * provided then they are used as the AMM token pair assets.
- * Otherwise the missing assets are fetched from ammSle.
- *
- * @param view The view to read the pool balances from.
- * @param ammSle The AMM ledger entry.
- * @param optAsset1 The first asset, or nullopt to use the AMM's assets.
- * @param optAsset2 The second asset, or nullopt to use the AMM's assets.
- * @param freezeHandling Whether a frozen balance is reported as zero.
- * @param authHandling Whether an unauthorized MPT balance is reported as zero.
- * @param j The journal for logging.
- * @return The balances of both pool assets and the LP token balance, or
- *         tecAMM_INVALID_TOKENS if the given assets do not match this AMM.
- */
-std::expected<std::tuple<STAmount, STAmount, STAmount>, TER>
-ammHolds(
-    ReadView const& view,
-    AMMEntryR const& ammSle,
-    std::optional<Asset> const& optAsset1,
-    std::optional<Asset> const& optAsset2,
-    FreezeHandling freezeHandling,
-    AuthHandling authHandling,
-    beast::Journal const j);
-
-/**
  * Get the balance of LP tokens.
  *
  * @param view The view to read the trust line from.
