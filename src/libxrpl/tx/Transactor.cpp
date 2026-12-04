@@ -709,6 +709,12 @@ Transactor::checkSeqProxy(ReadView const& view, STTx const& tx, beast::Journal j
         return terNO_ACCOUNT;
     }
 
+    // A manifest txn is derived deterministically from the manifest alone, so
+    // it cannot depend on account state: preflight pins sfSequence to 0 and the
+    // account sequence is neither checked here nor consumed below.
+    if (view.rules().enabled(featureOnChainManifests) && tx.getTxnType() == ttMANIFEST_SET)
+        return tesSUCCESS;
+
     SeqProxy const tSeqProx = tx.getSeqProxy();
     SeqProxy const aSeq = SeqProxy::rawSequence((*sle)[sfSequence]);
 
@@ -805,6 +811,16 @@ TER
 Transactor::consumeSeqProxy(SLE::pointer const& sleAccount)
 {
     XRPL_ASSERT(sleAccount, "xrpl::Transactor::consumeSeqProxy : non-null account");
+
+    // Manifest txns are pinned to sfSequence 0 and not signed by the account,
+    // so they neither consume nor reset its sequence. Doing so would be
+    // actively harmful -- the write below is seqProx.value() + 1, which for a
+    // seq-0 txn sets the account sequence to 1 and makes every previously used
+    // sequence replayable. Handling it here rather than in apply() also covers
+    // reset(), which re-consumes on the tec / failed-invariant path.
+    if (view().rules().enabled(featureOnChainManifests) && ctx_.tx.getTxnType() == ttMANIFEST_SET)
+        return tesSUCCESS;
+
     SeqProxy const seqProxy = ctx_.tx.getSeqProxy();
     if (seqProxy.isSeq())
     {
@@ -1043,6 +1059,11 @@ Transactor::checkSign(
 NotTEC
 Transactor::checkSign(PreclaimContext const& ctx)
 {
+    // pass ttMANIFEST_SETs, their signatures are checked in preflight against
+    // the manifest's internal key logic
+    if (ctx.view.rules().enabled(featureOnChainManifests) && ctx.tx.getTxnType() == ttMANIFEST_SET)
+        return tesSUCCESS;
+
     auto const idAccount = ctx.tx.isFieldPresent(sfDelegate) ? ctx.tx.getAccountID(sfDelegate)
                                                              : ctx.tx.getAccountID(sfAccount);
     return checkSign(ctx.view, ctx.flags, ctx.parentBatchId, idAccount, ctx.tx, ctx.j);
