@@ -65,6 +65,7 @@ struct Sections
     static constexpr auto kSweepInterval = "sweep_interval";
     static constexpr auto kTransactionQueue = "transaction_queue";
     static constexpr auto kValidationSeed = "validation_seed";
+    static constexpr auto kValidatorEphemeralKeyType = "validator_ephemeral_key_type";
     static constexpr auto kValidatorKeys = "validator_keys";
     static constexpr auto kValidatorKeyRevocation = "validator_key_revocation";
     static constexpr auto kValidatorKeyType = "validator_key_type";

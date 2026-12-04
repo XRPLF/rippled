@@ -16,6 +16,7 @@
 #include <xrpl/tx/invariants/LoanInvariant.h>
 #include <xrpl/tx/invariants/MPTInvariant.h>
 #include <xrpl/tx/invariants/NFTInvariant.h>
+#include <xrpl/tx/invariants/PQPublicKeyInvariant.h>
 #include <xrpl/tx/invariants/PermissionedDEXInvariant.h>
 #include <xrpl/tx/invariants/PermissionedDomainInvariant.h>
 #include <xrpl/tx/invariants/SponsorshipInvariant.h>
@@ -486,7 +487,8 @@ using InvariantChecks = std::tuple<
     ObjectHasPseudoAccount,
     ValidTransactionProposal,
     SponsorshipOwnerCountsMatch,
-    SponsorshipAccountCountMatchesField>;
+    SponsorshipAccountCountMatchesField,
+    ValidPQPublicKey>;
 
 /**
  * @brief get a tuple of all invariant checks

@@ -67,6 +67,7 @@ target_link_libraries(
         Xrpl::libs
         Xrpl::opts
         Xrpl::syslibs
+        pqov::pqov
         secp256k1::secp256k1
         NIH::dilithium2_ref
         xrpl.libpb
@@ -243,6 +244,11 @@ target_sources(
         $<TARGET_OBJECTS:dilithium_fips202_ref>
         $<TARGET_OBJECTS:dilithium_dilithium2_ref>
 )
+# The pqov objects (cmake/deps/pqov.cmake) go into libxrpl itself, so a
+# consumer of the installed library needs no other archive.
+foreach(target IN LISTS pqov_object_targets)
+    target_sources(xrpl.libxrpl PRIVATE $<TARGET_OBJECTS:${target}>)
+endforeach()
 
 target_link_modules(
     xrpl

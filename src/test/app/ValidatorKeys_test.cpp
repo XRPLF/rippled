@@ -1,4 +1,7 @@
+#include <test/jtx/CaptureLogs.h>
 #include <test/jtx/Env.h>
+#include <test/jtx/UOVValidatorKey.h>
+#include <test/jtx/WSClient.h>
 #include <test/jtx/envconfig.h>
 #include <test/unit_test/utils.h>
 
@@ -7,23 +10,31 @@
 #include <xrpld/app/misc/ValidatorKeys.h>
 #include <xrpld/core/Config.h>
 
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base64.h>
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/UintTypes.h>
+#include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Manifest.h>
 
 #include <boost/program_options/variables_map.hpp>
 
+#include <chrono>
+#include <cstddef>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -189,6 +200,8 @@ public:
 
         testValidatorKeyType(journal);
         testNodeIdentityKeyType(env.app());
+        testUovEphemeralKeyType(journal);
+        testUovKeyWaitsForQuantumUOV();
     }
 
 private:
@@ -282,6 +295,150 @@ private:
             error ==
             "Invalid key type specified in [validator_key_type]: it must be secp256k1 "
             "or dilithium");
+    }
+
+    void
+    testUovEphemeralKeyType(beast::Journal const& journal)
+    {
+        testcase("validator_ephemeral_key_type");
+
+        auto const master = randomKeyPair(KeyType::Secp256k1);
+        auto const signing = test::jtx::randomUOVValidatorKey();
+
+        auto const tokenOf = [](std::string const& manifest, SecretKey const& secret) {
+            json::Value token;
+            token["manifest"] = base64Encode(manifest);
+            token["validation_secret_key"] = strHex(secret);
+            return base64Encode(to_string(token));
+        };
+        auto const load = [&journal](
+                              std::string const& section,
+                              std::string const& token,
+                              std::optional<std::string> const& ephemeralType) {
+            Config c;
+            c.section(section).append(token);
+            if (ephemeralType)
+                c.section(Sections::kValidatorEphemeralKeyType).append(*ephemeralType);
+            return ValidatorKeys{c, journal};
+        };
+
+        auto const token =
+            tokenOf(test::jtx::uovValidatorManifest(master, signing, 1), signing.seed);
+
+        // A secp256k1 master with a uov ephemeral key: the node signs with the reference.
+        {
+            auto const k = load(Sections::kValidatorToken, token, "uov");
+            BEAST_EXPECT(!k.configInvalid());
+            BEAST_EXPECT(k.keys && k.keys->publicKey == signing.reference);
+            BEAST_EXPECT(k.keys && k.keys->masterPublicKey == master.first);
+            BEAST_EXPECT(k.nodeID == calcNodeID(master.first));
+            BEAST_EXPECT(k.sequence == 1);
+
+            // The secret is expanded once, when the keys load, and signs
+            // with the key of the reference.
+            BEAST_EXPECT(k.keys && k.keys->uovSecretKey);
+            if (k.keys && k.keys->uovSecretKey)
+            {
+                UInt256 const digest{7};
+                auto const sig = k.keys->signDigest(digest);
+                BEAST_EXPECT(
+                    pq::verify(
+                        makeSlice(signing.keyForm),
+                        Slice(digest.data(), digest.size()),
+                        Slice(sig.data(), sig.size())));
+            }
+        }
+
+        auto const refused = [&](ValidatorKeys const& k) {
+            BEAST_EXPECT(k.configInvalid());
+            BEAST_EXPECT(!k.keys);
+        };
+
+        // Without the setting, the seed's secp256k1 key is not the manifest's signing key.
+        refused(load(Sections::kValidatorToken, token, std::nullopt));
+        // Another value.
+        refused(load(Sections::kValidatorToken, token, "secp256k1"));
+        // A seed alone has no manifest to carry the uov key.
+        refused(load(Sections::kValidationSeed, seed_, "uov"));
+        // A uov master key signs only for a uov signing key: its token with a secp256k1
+        // signing key is refused at start.
+        {
+            auto const uovMaster = test::jtx::randomUOVValidatorKey();
+            auto const secp = randomKeyPair(KeyType::Secp256k1);
+            refused(load(
+                Sections::kValidatorToken,
+                tokenOf(test::jtx::uovMasterManifest(uovMaster, secp, 1), secp.second),
+                std::nullopt));
+        }
+        // A seed that is not the manifest's signing key.
+        refused(load(
+            Sections::kValidatorToken,
+            tokenOf(
+                test::jtx::uovValidatorManifest(master, signing, 1),
+                test::jtx::randomUOVValidatorKey().seed),
+            "uov"));
+    }
+
+    void
+    testUovKeyWaitsForQuantumUOV()
+    {
+        testcase("A uov validator key signs only once QuantumUOV is enabled");
+        using namespace test::jtx;
+        using namespace std::chrono_literals;
+
+        auto const master = randomKeyPair(KeyType::Secp256k1);
+        auto const signing = test::jtx::randomUOVValidatorKey();
+        json::Value token;
+        token["manifest"] = base64Encode(test::jtx::uovValidatorManifest(master, signing, 1));
+        token["validation_secret_key"] = strHex(signing.seed);
+        auto const tokenText = base64Encode(to_string(token));
+        std::string const reference = strHex(signing.reference);
+        std::string const waiting = "waits for QuantumUOV";
+
+        for (bool const uovEnabled : {false, true})
+        {
+            std::string logs;
+            {
+                Env env{
+                    *this,
+                    envconfig([&tokenText](std::unique_ptr<Config> cfg) {
+                        cfg->section(Sections::kValidatorToken).append(tokenText);
+                        cfg->section(Sections::kValidatorEphemeralKeyType).append("uov");
+                        return cfg;
+                    }),
+                    uovEnabled ? testableAmendments() : testableAmendments() - featureQuantumUOV,
+                    std::make_unique<CaptureLogs>(&logs),
+                    beast::Severity::Warning};
+
+                auto wsc = makeWSClient(env.app().config());
+                json::Value stream;
+                stream[jss::streams] = json::ValueType::Array;
+                stream[jss::streams].append("validations");
+                BEAST_EXPECT(wsc->invoke("subscribe", stream)[jss::status] == "success");
+
+                // A validation signed by the uov key is sent only with QuantumUOV.
+                for (int i = 0; i < 3; ++i)
+                {
+                    env.close();
+                    BEAST_EXPECT(
+                        wsc->findMsg(
+                               1s,
+                               [&reference](json::Value const& jv) {
+                                   return jv[jss::type] == "validationReceived" &&
+                                       jv[jss::validation_public_key] == reference;
+                               })
+                            .has_value() == uovEnabled);
+                }
+            }
+
+            // The server says once that its key waits. With QuantumUOV it can say so for the
+            // first round, whose ledger comes before the one that enables the amendments.
+            std::size_t count = 0;
+            for (auto at = logs.find(waiting); at != std::string::npos;
+                 at = logs.find(waiting, at + 1))
+                ++count;
+            BEAST_EXPECTS(uovEnabled ? count <= 1 : count == 1, logs);
+        }
     }
 };  // namespace test
 

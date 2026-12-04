@@ -9,6 +9,7 @@ enum class KeyType {
     Secp256k1 = 0,
     Ed25519 = 1,
     Dilithium = 3,
+    UOV = 4,
 };
 
 inline std::optional<KeyType>
@@ -22,6 +23,8 @@ keyTypeFromString(std::string const& s)
 
     if (s == "dilithium")
         return KeyType::Dilithium;
+    if (s == "uov")
+        return KeyType::UOV;
 
     return {};
 }
@@ -37,6 +40,8 @@ to_string(KeyType type)
 
     if (type == KeyType::Dilithium)
         return "dilithium";
+    if (type == KeyType::UOV)
+        return "uov";
 
     return "INVALID";
 }

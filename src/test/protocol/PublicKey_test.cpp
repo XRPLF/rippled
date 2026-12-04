@@ -3,6 +3,7 @@
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
@@ -531,8 +532,19 @@ public:
         auto const secpHex = strHex(secp);
         HardenedHash<> const hasher;
 
-        // A copy of either size has the same bytes, compares equal and hashes the same.
-        for (auto const& key : {dil, secp})
+        // A 21 byte uov account reference keeps its length through a copy and an
+        // assignment over a 33 byte key, and back.
+        auto const refBlob = pq::makeReference(calcAccountID(secp));
+        PublicKey const ref{makeSlice(refBlob)};
+        BEAST_EXPECTS(ref.size() == 21, std::to_string(ref.size()));
+        BEAST_EXPECT(publicKeyType(ref) == KeyType::UOV);
+        BEAST_EXPECT(strHex(ref) == strHex(refBlob));
+        BEAST_EXPECT(!(ref == secp));
+        BEAST_EXPECT(!(secp == ref));
+        BEAST_EXPECT(!(ref == dil));
+
+        // A copy of each size has the same bytes, compares equal and hashes the same.
+        for (auto const& key : {dil, secp, ref})
         {
             PublicKey const copy{key};
             BEAST_EXPECT(copy == key);
@@ -541,8 +553,12 @@ public:
             BEAST_EXPECT(hasher(copy) == hasher(key));
         }
 
-        // A 33-byte key assigned over a Dilithium key, and back.
+        // A 33-byte key assigned over a Dilithium key and over a 21 byte reference, and back.
         PublicKey key{dil};
+        key = ref;
+        BEAST_EXPECTS(key.size() == 21, std::to_string(key.size()));
+        BEAST_EXPECT(key == ref);
+        BEAST_EXPECT(hasher(key) == hasher(ref));
         key = secp;
         BEAST_EXPECTS(key.size() == 33, std::to_string(key.size()));
         BEAST_EXPECT(strHex(key) == secpHex);
@@ -555,7 +571,7 @@ public:
         BEAST_EXPECT(hasher(key) == hasher(dil));
 
         // PublicKey declares no move members, so a move copies and the source keeps its value.
-        for (auto const& original : {dil, secp})
+        for (auto const& original : {dil, secp, ref})
         {
             // NOLINTNEXTLINE(misc-const-correctness) the test moves from source below
             PublicKey source{original};

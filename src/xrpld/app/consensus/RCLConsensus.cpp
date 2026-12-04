@@ -45,6 +45,7 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/View.h>
 #include <xrpl/protocol/BuildInfo.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/RippleLedgerHash.h>
@@ -52,12 +53,10 @@
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/STValidation.h>
-#include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/digest.h>
-#include <xrpl/protocol/tokens.h>
 #include <xrpl/server/LoadFeeTrack.h>
 #include <xrpl/server/NetworkOPs.h>
 #include <xrpl/shamap/SHAMapItem.h>
@@ -134,12 +133,12 @@ RCLConsensus::Adaptor::Adaptor(
     if (validatorKeys_.nodeID != beast::kZero && validatorKeys_.keys)
     {
         JLOG(j_.info()) << "Validator identity: "
-                        << toBase58(TokenType::NodePublic, validatorKeys_.keys->masterPublicKey);
+                        << toNodePublicText(validatorKeys_.keys->masterPublicKey);
 
         if (validatorKeys_.keys->masterPublicKey != validatorKeys_.keys->publicKey)
         {
             JLOG(j_.debug()) << "Validator ephemeral signing key: "
-                             << toBase58(TokenType::NodePublic, validatorKeys_.keys->publicKey)
+                             << toNodePublicText(validatorKeys_.keys->publicKey)
                              << " (seq: " << std::to_string(validatorKeys_.sequence) << ")";
         }
     }
@@ -247,7 +246,7 @@ RCLConsensus::Adaptor::propose(RCLCxPeerPos::Proposal const& proposal)
 
     prop.set_nodepubkey(keys.publicKey.data(), keys.publicKey.size());
 
-    auto sig = signDigest(keys.publicKey, keys.secretKey, proposal.signingHash());
+    auto sig = keys.signDigest(proposal.signingHash());
 
     prop.set_signature(sig.data(), sig.size());
 
@@ -820,7 +819,7 @@ RCLConsensus::Adaptor::validate(RCLCxLedger const& ledger, RCLTxSet const& txns,
     auto const v = std::make_shared<STValidation>(
         lastValidationTime_,
         keys.publicKey,
-        keys.secretKey,
+        [&keys](UInt256 const& digest) { return keys.signDigest(digest); },
         validatorKeys_.nodeID,
         [&](STValidation& v) {
             v.setFieldH256(sfLedgerHash, ledger.id());
@@ -976,6 +975,26 @@ RCLConsensus::Adaptor::preStartRound(RCLCxLedger const& prevLgr, HashSet<NodeID>
     // and are not amendment blocked.
     validating_ = validatorKeys_.keys && prevLgr.seq() >= app_.getMaxDisallowedLedger() &&
         !app_.getOPs().isBlocked();
+
+    // A Dilithium validator key signs no validation or proposal until Quantum is enabled, and a
+    // uov validator key none until QuantumUOV is: peers refuse them before then.
+    auto const& keys = validatorKeys_.keys;
+    auto const& rules = prevLgr.ledger->rules();
+    if (validating_ && keys &&
+        (!validatorMasterKeyEnabled(keys->publicKey, rules) ||
+         !validatorMasterKeyEnabled(keys->masterPublicKey, rules)))
+    {
+        if (!pqKeyWaitLogged_)
+        {
+            bool const uov = pq::isValidatorReference(keys->publicKey) ||
+                pq::isValidatorReference(keys->masterPublicKey);
+            JLOG(j_.warn()) << "Not validating: the " << (uov ? "uov" : "Dilithium")
+                            << " validator key " << toNodePublicText(keys->publicKey)
+                            << " waits for " << (uov ? "QuantumUOV" : "Quantum");
+            pqKeyWaitLogged_ = true;
+        }
+        validating_ = false;
+    }
 
     // If we are not running in standalone mode and there's a configured UNL,
     // check to make sure that it's not expired.

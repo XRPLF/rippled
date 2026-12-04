@@ -44,6 +44,7 @@ suggestWords:
   - synch->sync
 words:
   - abempty
+  - aesni
   - AMMID
   - AMMMPT
   - AMMMPToken
@@ -251,6 +252,7 @@ words:
   - polyvecl
   - populator
   - pqcrystals
+  - pqkey
   - preauth
   - preauthorization
   - preauthorize
@@ -390,6 +392,8 @@ words:
   - writeme
   - wsrch
   - wthread
+  - xahau
+  - xahaud
   - xchain
   - xcrun
   - ximinez

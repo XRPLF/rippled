@@ -69,11 +69,24 @@ namespace detail {
 
 /**
  * Whether a proposal's node key and signature have a shape the rules accept: a secp256k1 key with a
- * 64 to 72 byte signature, or, with featureQuantum, a Dilithium key with a signature of exactly
- * PublicKey::kDilithiumSignatureSize (2420) bytes.
+ * 64 to 72 byte signature; with featureQuantum, a Dilithium key with a signature of exactly
+ * PublicKey::kDilithiumSignatureSize (2420) bytes; or, with featureQuantumUOV, a uov validator
+ * reference with a 135 byte signature.
  */
 [[nodiscard]] bool
 proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules const& rules);
+
+/**
+ * Whether a TMSquelch names its validator by a key the rules accept: a secp256k1 or Ed25519 key,
+ * a Dilithium key while featureQuantum is enabled, or a uov validator reference while
+ * featureQuantumUOV is enabled.
+ *
+ * @param key The validatorPubKey of the message.
+ * @param rules The rules of the last validated ledger.
+ * @return false for any other bytes, a uov account reference included.
+ */
+[[nodiscard]] bool
+squelchValidatorKeyValid(Slice const& key, Rules const& rules);
 
 }  // namespace detail
 
@@ -483,19 +496,17 @@ public:
     }
 
     /**
-     * Largest TMManifests message this node accepts, in bytes.
+     * Largest TMManifests message this node accepts, in bytes: the bound from
+     * the configured counts and maxManifestBytes while QuantumUOV is not
+     * enabled in the last validated ledger, and @ref kMaxManifestsMessageBytes
+     * once it is.
      *
      * Read by invokeProtocolMessage to drop oversized messages before
      * parsing. Not part of the Peer interface: the message handler is a
      * template parameter, so only PeerImp needs to provide this.
      */
     [[nodiscard]] std::size_t
-    maxManifestsMessageSize() const
-    {
-        return maximumManifestsMessageSize(
-            trustedManifestCount(app_.config().maxTrustedCount),
-            untrustedManifestCount(app_.config().maxUntrustedCount));
-    }
+    maxManifestsMessageSize() const;
 
     bool
     txReduceRelayEnabled() const override

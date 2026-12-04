@@ -78,6 +78,12 @@ enum class ListDisposition {
     Stale,
 
     /**
+     * List of a uov publisher, signed by its keys, kept unapplied until
+     * QuantumUOV is enabled
+     */
+    Kept,
+
+    /**
      * List signed by untrusted publisher key
      */
     Untrusted,
@@ -264,6 +270,29 @@ class ValidatorList
     // are parsed with Quantum enabled whatever rules applyLists receives: the fetch and peer paths
     // pass getValidatedRules(), which can lag the ledger, and an amendment never turns off.
     bool quantumListsRebuilt_ = false;
+
+    // Set by the first updateTrusted call that reports QuantumUOV enabled. From then on a list
+    // whose publisher manifest has a uov key is accepted whatever rules applyLists receives: the
+    // fetch and peer paths pass getValidatedRules(), which can lag the ledger, and an amendment
+    // never turns off.
+    bool uovListsRebuilt_ = false;
+
+    // A list from a publisher whose manifest has a uov key, received before QuantumUOV was enabled:
+    // the arguments applyList received.
+    struct KeptList
+    {
+        std::string globalManifest;
+        std::optional<std::string> localManifest;
+        std::string blob;
+        std::string signature;
+        std::uint32_t version = 0;
+        std::string siteUri;
+        std::optional<UInt256> hash;
+    };
+
+    // The lists kept for each configured uov publisher, lowest sequence first, at most
+    // kMaxSupportedBlobs each: those with the highest sequences. rebuildListsForUov applies them.
+    HashMap<PublicKey, std::vector<KeptList>> keptUovLists_;
 
     // The current list of trusted signing keys. For those validators using
     // a manifest, the signing key is the ephemeral key. For the ones using
@@ -505,6 +534,8 @@ public:
      *
      * @param quantumEnabled whether featureQuantum is enabled in that ledger; the first call that
      * passes true re-parses the stored lists, whose Dilithium entries were dropped before
+     * @param uovEnabled whether QuantumUOV is enabled in that ledger; the first call
+     * that passes true applies the lists kept from publishers with a uov key
      *
      * @return TrustedKeyChanges instance with newly trusted or untrusted
      * node identities.
@@ -520,7 +551,8 @@ public:
         NetworkOPs& ops,
         Overlay& overlay,
         HashRouter& hashRouter,
-        bool quantumEnabled = false);
+        bool quantumEnabled = false,
+        bool uovEnabled = false);
 
     /**
      * Get quorum value for current trusted key set
@@ -821,6 +853,12 @@ private:
      * @param hash Optional hash of the data parameters.
      *     Defaults to uninitialized
      *
+     * @param quantum Whether a Dilithium key is accepted, in the publisher manifest and in the
+     *     list's entries
+     *
+     * @param uov Whether a publisher manifest with a uov key is accepted; without it the list is
+     *     kept for rebuildListsForUov
+     *
      * @return `ListDisposition::Accepted`, plus some of the publisher
      *     information, if list was successfully applied
      *
@@ -837,8 +875,32 @@ private:
         std::uint32_t version,
         std::string siteUri,
         std::optional<UInt256> const& hash,
-        Rules const& rules,
+        bool quantum,
+        bool uov,
         ScopedLock const&);
+
+    // applyLists with the mutex held and the key types the lists are parsed with.
+    PublisherListStats
+    applyLists(
+        std::string const& manifest,
+        std::uint32_t version,
+        std::vector<ValidatorBlobInfo> const& blobs,
+        std::string siteUri,
+        std::optional<UInt256> const& hash,
+        bool quantum,
+        bool uov,
+        ScopedLock const& lock);
+
+    // Keeps a list whose publisher manifest `m` has a uov key, received before QuantumUOV was
+    // enabled, when `m` names a configured publisher and verifies and the list's signature
+    // verifies by its signing key. Returns `ListDisposition::Kept` for a kept list, `Untrusted`
+    // for a publisher not configured, and `Invalid` for a list its keys did not sign.
+    PublisherListStats
+    keepUovList(Manifest const& m, KeptList kept, ScopedLock const&);
+
+    // Applies the lists keepUovList kept, as if they were received now, and sets uovListsRebuilt_.
+    void
+    rebuildListsForUov(ScopedLock const& lock);
 
     // This function updates the keyListings_ counts for all the trusted
     // master keys
@@ -851,6 +913,7 @@ private:
 
     // Re-parses each available, unexpired publisher's current and pending lists from their stored
     // blobs with featureQuantum enabled, applies the current lists, and sets quantumListsRebuilt_.
+    // A uov reference in a list is accepted as it was before the rebuild: uovListsRebuilt_.
     void
     rebuildListsForQuantum(ScopedLock const& lock, NetClock::time_point closeTime);
 

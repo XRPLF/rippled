@@ -239,10 +239,9 @@ private:
         if (!pkHex)
             return false;
 
-        if (!publicKeyType(makeSlice(*pkHex)))
-            return false;
-
-        return true;
+        // A uov reference is not a key these commands take.
+        auto const keyType = publicKeyType(makeSlice(*pkHex));
+        return keyType && *keyType != KeyType::UOV;
     }
 
 private:
@@ -285,8 +284,10 @@ private:
         {
             json::Value jvRequest(json::ValueType::Object);
 
+            // A validator key as the manifest method takes it: Base58, or a 0xF2 reference in
+            // hex.
             std::string const strPk = jvParams[0u].asString();
-            if (!validPublicKey(strPk, TokenType::NodePublic))
+            if (!parseNodePublicText(strPk))
                 return rpcError(RpcPublicMalformed);
 
             jvRequest[jss::public_key] = strPk;

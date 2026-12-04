@@ -230,6 +230,7 @@ transResults()
         MAKE_ERROR(terLOCKED,                 "Fund is locked."),
         MAKE_ERROR(terNO_PERMISSION,          "No permission to perform requested operation."),
         MAKE_ERROR(terTICKET_RESERVED,        "Ticket is reserved."),
+        MAKE_ERROR(terNO_PQ_KEY,              "The UOV key that the signature references is not in the ledger."),
 
         MAKE_ERROR(tesSUCCESS,                "The transaction was applied. Only final in a validated ledger."),
     };

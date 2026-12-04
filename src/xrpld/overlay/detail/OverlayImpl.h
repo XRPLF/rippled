@@ -50,18 +50,38 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace xrpl {
 
+namespace detail {
+
+/**
+ * Group serialized manifests into TMManifests messages of at most `budget`
+ * bytes of payload each.
+ *
+ * @param manifests Serialized manifests, each at most @ref kMaxManifestBytes.
+ * @param budget The largest payload of one message:
+ *        @ref kMaxManifestsMessageBytes between peers.
+ * @return The messages, holding `manifests` in their order; none for no
+ *         manifests.
+ */
+[[nodiscard]] std::vector<protocol::TMManifests>
+splitManifests(std::vector<std::string_view> const& manifests, std::size_t budget);
+
+}  // namespace detail
+
 // The largest counts an operator can configure must still imply a message size
 // within the overall protocol message limit. The same check for the defaults
 // lives in Message.h.
 static_assert(
-    maximumManifestsMessageSize(Config::kMaxManifestCount, Config::kMaxManifestCount) <
-    kMaximumMessageSize);
+    maximumManifestsMessageSize(
+        Config::kMaxManifestCount,
+        Config::kMaxManifestCount,
+        kMaxDilithiumManifestBytes) < kMaximumMessageSize);
 
 class PeerImp;
 class BasicConfig;
@@ -135,8 +155,8 @@ private:
     // Transaction reduce-relay metrics
     metrics::TxMetrics txMetrics_;
 
-    // A message with the list of manifests we send to peers
-    std::shared_ptr<Message> manifestMessage_;
+    // The messages with the list of manifests we send to peers
+    std::vector<std::shared_ptr<Message>> manifestMessages_;
     // Used to track whether we need to update the cached list of manifests
     std::optional<std::uint32_t> manifestListSeq_;
     // Protects the message and the sequence list of manifests
@@ -252,8 +272,14 @@ public:
     relay(STTx const& tx, protocol::TMTransaction const& m, std::set<Peer::ID> const& toSkip)
         override;
 
-    std::shared_ptr<Message>
-    getManifestsMessage();
+    /**
+     * The manifests this node sends a peer, split so that no message is
+     * larger than @ref kMaxManifestsMessageBytes.
+     *
+     * @return The messages; none when the cache holds no manifest.
+     */
+    std::vector<std::shared_ptr<Message>>
+    getManifestsMessages();
 
     //--------------------------------------------------------------------------
     //
@@ -471,6 +497,14 @@ private:
 
     void
     unsquelch(PublicKey const& validator, Peer::ID id) const override;
+
+    /**
+     * Whether a TMSquelch may name `validator`: a uov validator reference
+     * only while featureQuantumUOV is enabled in the last validated ledger,
+     * since a peer without it refuses it.
+     */
+    [[nodiscard]] bool
+    maySquelch(PublicKey const& validator) const;
 
     std::shared_ptr<Writer>
     makeRedirectResponse(

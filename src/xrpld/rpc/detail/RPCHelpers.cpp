@@ -406,7 +406,7 @@ keypairForSignature(json::Value const& params, json::Value& error, unsigned int 
     }
 
     if (keyType != KeyType::Secp256k1 && keyType != KeyType::Ed25519 &&
-        keyType != KeyType::Dilithium)
+        keyType != KeyType::Dilithium && keyType != KeyType::UOV)
         logicError("keypairForSignature: invalid key type");
 
     return generateKeyPair(*keyType, *seed);

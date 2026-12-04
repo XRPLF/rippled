@@ -629,5 +629,22 @@ LEDGER_ENTRY(ltTRANSACTION_PROPOSAL, 0x0091, TransactionProposal, transaction_pr
     {sfOwnerNode,            SoeRequired},
 }))
 
+/** A UOV public key published by PQKeySet, stored once in the ledger.
+
+    It is keyed by the key id, the AccountID of the key form, so a signature
+    that names the key by its 21-byte account reference finds it. Its Owner
+    published it, holds one owner reserve for it, and alone may delete it.
+
+    \sa keylet::pqPublicKey
+ */
+LEDGER_ENTRY(ltPQ_PUBLIC_KEY, 0x0092, PQPublicKey, pq_public_key, ({
+    {sfPQPublicKeyType,      SoeRequired},
+    {sfPQPublicKeyData,      SoeRequired},
+    {sfOwner,                SoeRequired},
+    {sfOwnerNode,            SoeRequired},
+    {sfPreviousTxnID,        SoeRequired},
+    {sfPreviousTxnLgrSeq,    SoeRequired},
+}))
+
 #undef EXPAND
 #undef LEDGER_ENTRY_DUPLICATE

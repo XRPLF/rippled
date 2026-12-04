@@ -1,11 +1,13 @@
 #include <xrpl/protocol/PublicKey.h>
 
 #include <xrpl/basics/Slice.h>
+#include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/UintTypes.h>
@@ -51,13 +53,33 @@ operator<<(std::ostream& os, PublicKey const& pk)
     return os;
 }
 
+std::string
+toNodePublicText(PublicKey const& pk)
+{
+    if (publicKeyType(pk) == KeyType::UOV)
+        return strHex(pk);
+    return toBase58(TokenType::NodePublic, pk);
+}
+
+std::optional<PublicKey>
+parseNodePublicText(std::string const& s)
+{
+    if (auto const blob = strUnHex(s); blob && pq::isValidatorReference(makeSlice(*blob)))
+        return PublicKey(makeSlice(*blob));
+    auto const pk = parseBase58<PublicKey>(TokenType::NodePublic, s);
+    if (!pk || publicKeyType(*pk) == KeyType::UOV)
+        return std::nullopt;
+    return pk;
+}
+
 template <>
 std::optional<PublicKey>
 parseBase58(TokenType type, std::string const& s)
 {
     auto const result = decodeBase58Token(s, type);
     auto const pks = makeSlice(result);
-    if (!publicKeyType(pks))
+    // A uov reference has no Base58 form.
+    if (auto const type = publicKeyType(pks); !type || *type == KeyType::UOV)
         return std::nullopt;
     return PublicKey(pks);
 }
@@ -194,7 +216,7 @@ ed25519Canonical(Slice const& sig)
 
 PublicKey::PublicKey(Slice const& slice)
 {
-    if (slice.size() < kSize)
+    if (slice.size() < kSize && !pq::isKeyReference(slice))
     {
         logicError(
             "PublicKey::PublicKey - Input slice cannot be an undersized "
@@ -207,7 +229,7 @@ PublicKey::PublicKey(Slice const& slice)
     if (!publicKeyType(slice))
         logicError("PublicKey::PublicKey invalid type");
 
-    // publicKeyType accepts only 33 or kDilithiumSize bytes.
+    // publicKeyType accepts only 33 or kDilithiumSize bytes, or 21 for a uov account reference.
     if (slice.size() == kDilithiumSize)
     {
         auto bytes = std::make_shared<std::uint8_t[]>(kDilithiumSize);
@@ -216,7 +238,8 @@ PublicKey::PublicKey(Slice const& slice)
     }
     else
     {
-        std::memcpy(buf_, slice.data(), kSize);
+        std::memcpy(buf_, slice.data(), slice.size());
+        size_ = static_cast<std::uint8_t>(slice.size());
     }
 }
 
@@ -232,6 +255,13 @@ publicKeyType(Slice const& slice)
 
         if (slice[0] == kEcCompressedPrefixEvenY || slice[0] == kEcCompressedPrefixOddY)
             return KeyType::Secp256k1;
+
+        if (pq::isValidatorReference(slice))
+            return KeyType::UOV;
+    }
+    else if (pq::isKeyReference(slice))
+    {
+        return KeyType::UOV;
     }
     else if (slice.size() == CRYPTO_PUBLICKEYBYTES)
     {
@@ -245,9 +275,33 @@ std::optional<KeyType>
 enabledPublicKeyType(Slice const& slice, Rules const& rules)
 {
     auto const type = publicKeyType(slice);
-    if (type == KeyType::Dilithium && !rules.enabled(featureQuantum))
+    if (type == KeyType::UOV || (type == KeyType::Dilithium && !rules.enabled(featureQuantum)))
         return std::nullopt;
     return type;
+}
+
+std::optional<KeyType>
+enabledPublicKeyType(Slice const& slice)
+{
+    auto const type = publicKeyType(slice);
+    if (type == KeyType::UOV || type == KeyType::Dilithium)
+        return std::nullopt;
+    return type;
+}
+
+bool
+validatorMasterKeyEnabled(Slice const& slice, bool quantumEnabled, bool uovEnabled)
+{
+    auto const type = publicKeyType(slice);
+    if (type == KeyType::Dilithium)
+        return quantumEnabled;
+    return enabledPublicKeyType(slice) || (uovEnabled && pq::isValidatorReference(slice));
+}
+
+bool
+validatorMasterKeyEnabled(Slice const& slice, Rules const& rules)
+{
+    return validatorMasterKeyEnabled(slice, rules.enabled(featureQuantum), pq::isEnabled(rules));
 }
 
 bool

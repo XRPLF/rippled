@@ -37,11 +37,12 @@ namespace xrpl {
  * information needed to determine the cryptosystem
  * parameters used is stored inside the key.
  *
- * As of this writing three systems are supported:
+ * As of this writing four systems are supported:
  *
  *     secp256k1
  *     ed25519
  *     dilithium
+ *     uov
  *
  * secp256k1 public keys consist of a 33 byte
  * compressed public key, with the lead byte equal
@@ -51,18 +52,28 @@ namespace xrpl {
  * prefix constant 0xED, followed by 32 bytes of
  * public key data.
  *
- * The dilithium public keys will have their own specific format.
+ * A dilithium (ML-DSA-44) public key has kDilithiumSize bytes, held on the
+ * heap and shared by every copy.
+ *
+ * A uov public key has 46,591 bytes, so a PublicKey never holds it. It
+ * holds one of the two references to the key's 46,593-byte key form (see
+ * PQPublicKey.h): a 21 byte account reference, 0xF1 followed by the key id,
+ * or a 33 byte validator reference, 0xF2 followed by the key hash.
  */
 class PublicKey
 {
 protected:
-    // Size of a secp256k1 or Ed25519 public key.
+    // Size of a secp256k1 or Ed25519 public key, and of a uov validator
+    // reference. The only smaller key is the 21 byte uov account reference.
     static constexpr std::size_t kSize = 33;
-    // The bytes of a Dilithium key, shared by every copy, or null for a 33-byte key. They are
+    // The bytes of a Dilithium key, shared by every copy, or null for every other key. They are
     // on the heap so that a PublicKey stays small on the stack and in containers.
     std::shared_ptr<std::uint8_t const[]> dilithium_;
-    // The bytes of a secp256k1 or Ed25519 key; all zero for a Dilithium key.
+    // The bytes of every other key; a 21 byte uov account reference fills the first 21. All
+    // zero for a Dilithium key.
     std::uint8_t buf_[kSize]{};
+    // The length of the key in buf_: kSize, or 21 for a uov account reference.
+    std::uint8_t size_ = kSize;
 
 public:
     using const_iterator = std::uint8_t const*;
@@ -103,7 +114,7 @@ public:
     [[nodiscard]] std::size_t
     size() const noexcept
     {
-        return dilithium_ ? kDilithiumSize : kSize;
+        return dilithium_ ? kDilithiumSize : size_;
     }
 
     [[nodiscard]] const_iterator
@@ -142,7 +153,7 @@ public:
     }
 };
 
-// A PublicKey of any type is a pointer and 33 bytes, and a copy cannot throw.
+// A PublicKey of any type is a pointer, 33 bytes and a length, and a copy cannot throw.
 static_assert(sizeof(PublicKey) <= 64, "PublicKey must stay small");
 static_assert(std::is_nothrow_copy_constructible_v<PublicKey>, "PublicKey copy must not throw");
 
@@ -200,6 +211,27 @@ toBase58(TokenType type, PublicKey const& pk)
     return encodeBase58Token(type, pk.data(), pk.size());
 }
 
+/**
+ * The text of a node or validator key: its Base58 NodePublic form, or the
+ * hex of a uov reference, which has no Base58 form.
+ *
+ * @param pk The key.
+ * @return The text.
+ */
+[[nodiscard]] std::string
+toNodePublicText(PublicKey const& pk);
+
+/**
+ * Parse the text of a node or validator key, as toNodePublicText writes it.
+ *
+ * @param s A Base58 NodePublic key, or the 66 hex characters of a uov
+ *        validator reference.
+ * @return The key, or nullopt when `s` is neither. The Base58 form of a uov
+ *         reference is refused.
+ */
+[[nodiscard]] std::optional<PublicKey>
+parseNodePublicText(std::string const& s);
+
 template <>
 std::optional<PublicKey>
 parseBase58(TokenType type, std::string const& s);
@@ -238,6 +270,12 @@ ecdsaCanonicality(Slice const& sig);
 /**
  * Returns the type of public key.
  *
+ * The type is read from the length first, then from the first byte: 33
+ * bytes with 0x02 or 0x03 is secp256k1, with 0xED Ed25519, with 0xF2 a uov
+ * validator reference; 21 bytes with 0xF1 is a uov account reference;
+ * PublicKey::kDilithiumSize bytes is dilithium. The 46,593-byte uov key form
+ * is not a PublicKey; pq::inlineKeyType reads its type.
+ *
  * @return std::nullopt If the public key does not
  *         represent a known type.
  */
@@ -255,10 +293,51 @@ publicKeyType(PublicKey const& publicKey)
 class Rules;
 
 /**
- * The key type of `slice`, or nullopt for a Dilithium key while featureQuantum is disabled.
+ * The key type of `slice` when it is a secp256k1 or Ed25519 key, or a
+ * dilithium key while featureQuantum is enabled.
+ *
+ * nullopt for a uov reference: a uov reference is resolved and verified with
+ * the functions of PQPublicKey.h, each behind its own featureQuantumUOV check.
+ *
+ * @param slice The key.
+ * @param rules The rules in force.
+ * @return The key type, or nullopt when the rules do not accept the key.
  */
 [[nodiscard]] std::optional<KeyType>
 enabledPublicKeyType(Slice const& slice, Rules const& rules);
+
+/**
+ * The key type of `slice` when it is a secp256k1 or Ed25519 key.
+ *
+ * Secp256k1 or Ed25519 only; nullopt for a dilithium key and a uov reference;
+ * no amendment check.
+ */
+[[nodiscard]] std::optional<KeyType>
+enabledPublicKeyType(Slice const& slice);
+
+/**
+ * Whether `slice` is a validator master key: a secp256k1 or Ed25519 key, a
+ * dilithium key while Quantum is enabled, or a uov validator reference while
+ * QuantumUOV is enabled.
+ *
+ * @param slice The key.
+ * @param quantumEnabled Whether Quantum is enabled.
+ * @param uovEnabled Whether QuantumUOV is enabled.
+ * @return true when `slice` is such a key.
+ */
+[[nodiscard]] bool
+validatorMasterKeyEnabled(Slice const& slice, bool quantumEnabled, bool uovEnabled);
+
+/**
+ * Whether `slice` is a validator master key under `rules`, as the overload
+ * that takes the two amendments.
+ *
+ * @param slice The key.
+ * @param rules The rules in force.
+ * @return true when `slice` is such a key.
+ */
+[[nodiscard]] bool
+validatorMasterKeyEnabled(Slice const& slice, Rules const& rules);
 
 /**
  * Verify a secp256k1 signature on the digest of a message.
@@ -274,6 +353,8 @@ verifyDigest(
  * Verify a signature on a message.
  * With secp256k1 signatures, the data is first hashed with
  * SHA512-Half, and the resulting digest is signed.
+ * A uov reference verifies nothing: pq::verify verifies with the key form
+ * the reference resolves to.
  */
 [[nodiscard]] bool
 verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept;
@@ -286,6 +367,10 @@ calcNodeID(PublicKey const&);
 
 // VFALCO This belongs in AccountID.h but
 //        is here because of header issues
+/**
+ * Calculate the AccountID of a public key: RIPEMD-160 of SHA-256 of its
+ * bytes, or, for a uov account reference, the key id that it carries.
+ */
 AccountID
 calcAccountID(PublicKey const& pk);
 
@@ -318,10 +403,11 @@ getOrThrow(json::Value const& v, xrpl::SField const& field)
 {
     using namespace xrpl;
     std::string const b58 = getOrThrow<std::string>(v, field);
-    if (auto pubKeyBlob = strUnHex(b58);
-        pubKeyBlob.has_value() && publicKeyType(makeSlice(*pubKeyBlob)))
+    // Any key but a uov reference: no caller takes one.
+    if (auto pubKeyBlob = strUnHex(b58); pubKeyBlob.has_value())
     {
-        return PublicKey{makeSlice(*pubKeyBlob)};
+        if (auto const type = publicKeyType(makeSlice(*pubKeyBlob)); type && *type != KeyType::UOV)
+            return PublicKey{makeSlice(*pubKeyBlob)};
     }
     for (auto const tokenType : {TokenType::NodePublic, TokenType::AccountPublic})
     {

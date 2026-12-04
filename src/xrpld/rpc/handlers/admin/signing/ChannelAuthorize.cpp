@@ -9,7 +9,9 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PayChan.h>
+#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/RPCErr.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Serializer.h>
@@ -65,6 +67,15 @@ doChannelAuthorize(rpc::JsonContext& context)
 
     PublicKey const& pk = keyPair->first;
     SecretKey const& sk = keyPair->second;
+
+    // A payment channel takes no uov key, so uov gets the result of a key
+    // type that is not known.
+    if (publicKeyType(pk) == KeyType::UOV)
+    {
+        if (context.apiVersion > 1u)
+            return rpc::makeError(RpcBadKeyType);
+        return rpc::invalidFieldError(jss::key_type);
+    }
 
     if (!params[jss::channel_id].isString())
         return rpcError(RpcInvalidParams);

@@ -1,4 +1,5 @@
 #include <xrpld/app/ledger/LedgerMaster.h>
+#include <xrpld/app/ledger/OpenLedger.h>
 #include <xrpld/app/misc/Transaction.h>
 #include <xrpld/rpc/Context.h>
 #include <xrpld/rpc/Role.h>
@@ -103,7 +104,10 @@ doSubmit(rpc::JsonContext& context)
                 context.app.getHashRouter(), stTx->getTransactionID(), Validity::SigGoodOnly);
         }
         auto [validity, reason] = checkValidity(
-            context.app.getHashRouter(), *stTx, context.ledgerMaster.getCurrentLedger()->rules());
+            context.app.getHashRouter(),
+            *stTx,
+            context.ledgerMaster.getCurrentLedger()->rules(),
+            context.app.getOpenLedger().current());
         if (validity != Validity::Valid)
         {
             jvResult[jss::error] = "invalidTransaction";

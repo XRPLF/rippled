@@ -1,5 +1,6 @@
 #pragma once
 
+#include <test/jtx/UOVValidatorKey.h>
 #include <test/jtx/envconfig.h>
 
 #include <xrpl/basics/Slice.h>
@@ -153,12 +154,23 @@ public:
         };
     }
 
+    // The master public key of a publisher whose master secret is `secret`: for a uov key, its
+    // validator reference, which [validator_list_keys] names.
+    static PublicKey
+    publisherKey(KeyType type, SecretKey const& secret)
+    {
+        if (type == KeyType::UOV)
+            return jtx::uovValidatorKey(secret).reference;
+        return derivePublicKey(type, secret);
+    }
+
     // TrustedPublisherServer must be accessed through a shared_ptr.
     // This constructor is only public so std::make_shared has access.
     // The function `makeTrustedPublisherServer` should be used to create
     // instances.
     // The `futures` member is expected to be structured as
-    // effective / expiration time point pairs for use in version 2 UNLs
+    // effective / expiration time point pairs for use in version 2 UNLs.
+    // A `keyType` of uov makes the publisher's master and signing keys uov keys.
     TrustedPublisherServer(
         boost::asio::io_context& ioc,
         std::vector<Validator> const& validators,
@@ -176,11 +188,28 @@ public:
         , acceptor_{ioc}
         , useSSL_{useSSL}
         , publisherSecret_{randomSecretKey(keyType.value_or(KeyType::Ed25519))}
-        , publisherPublic_{derivePublicKey(keyType.value_or(KeyType::Ed25519), publisherSecret_)}
+        , publisherPublic_{publisherKey(keyType.value_or(KeyType::Ed25519), publisherSecret_)}
     {
-        auto const keys = randomKeyPair(keyType.value_or(KeyType::Secp256k1));
-        auto const manifest =
-            makeManifestString(publisherPublic_, publisherSecret_, keys.first, keys.second, 1);
+        std::string manifest;
+        std::function<std::string(std::string const&)> signBlob;
+        if (keyType == KeyType::UOV)
+        {
+            auto const signing = jtx::randomUOVValidatorKey();
+            manifest = base64Encode(
+                jtx::uovMasterManifest(jtx::uovValidatorKey(publisherSecret_), signing, 1));
+            signBlob = [signing](std::string const& data) {
+                return strHex(jtx::uovSign(signing, makeSlice(data)));
+            };
+        }
+        else
+        {
+            auto const keys = randomKeyPair(keyType.value_or(KeyType::Secp256k1));
+            manifest =
+                makeManifestString(publisherPublic_, publisherSecret_, keys.first, keys.second, 1);
+            signBlob = [keys](std::string const& data) {
+                return strHex(sign(keys.first, keys.second, makeSlice(data)));
+            };
+        }
 
         std::vector<BlobInfo> blobInfo;
         blobInfo.reserve(futures.size() + 1);
@@ -200,7 +229,7 @@ public:
             std::string const blob = base64Encode(data);
             return std::make_pair(data, blob);
         }();
-        auto const sig = strHex(sign(keys.first, keys.second, makeSlice(data)));
+        auto const sig = signBlob(data);
         blobInfo.emplace_back(blob, sig);
         getList_ = [blob = blob, sig, manifest, version](int interval) {
             // Build the contents of a version 1 format UNL file
@@ -226,7 +255,7 @@ public:
             data.pop_back();
             data += "]}";
             std::string const blob = base64Encode(data);
-            auto const sig = strHex(sign(keys.first, keys.second, makeSlice(data)));
+            auto const sig = signBlob(data);
             blobInfo.emplace_back(blob, sig);
         }
         getList2_ = [blobInfo, manifest, version](int interval) {

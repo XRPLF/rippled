@@ -2,16 +2,23 @@
 
 #include <xrpld/core/Config.h>
 
+#include <xrpl/basics/Buffer.h>
 #include <xrpl/basics/Log.h>
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base64.h>
+#include <xrpl/basics/base_uint.h>
+#include <xrpl/basics/contract.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/server/Manifest.h>
 
+#include <cstddef>
+#include <memory>
 #include <optional>
 #include <utility>
 
@@ -31,6 +38,31 @@ configuredValidatorKeyType(Config const& config)
     if (type != KeyType::Secp256k1 && type != KeyType::Dilithium)
         return std::nullopt;
     return type;
+}
+
+namespace {
+
+// The validator reference of the uov key made from the 32 byte `seed`.
+std::optional<PublicKey>
+uovValidatorReference(SecretKey const& seed)
+{
+    auto const form = pq::publicKeyFromSeed(pq::KeyType::UovIp, Slice(seed.data(), seed.size()));
+    if (!form)
+        return std::nullopt;
+    return PublicKey(makeSlice(pq::makeValidatorReference(makeSlice(*form))));
+}
+
+}  // namespace
+
+Buffer
+ValidatorKeys::Keys::signDigest(UInt256 const& digest) const
+{
+    if (!uovSecretKey)
+        return xrpl::signDigest(publicKey, secretKey, digest);
+    auto const sig = pq::sign(*uovSecretKey, Slice(digest.data(), digest.size()));
+    if (!sig)
+        logicError("ValidatorKeys::Keys::signDigest: uov signing failed");
+    return Buffer{sig->data(), sig->size()};
 }
 
 ValidatorKeys::ValidatorKeys(Config const& config, beast::Journal j)
@@ -55,6 +87,30 @@ ValidatorKeys::ValidatorKeys(Config const& config, beast::Journal j)
         return;
     }
 
+    // A uov ephemeral key needs a manifest signed by its master key, so it
+    // comes only in a [validator_token]; a [validation_seed] keeps the type of
+    // [validator_key_type].
+    bool const uovEphemeral = config.exists(Sections::kValidatorEphemeralKeyType);
+    if (uovEphemeral)
+    {
+        auto const& lines = config.section(Sections::kValidatorEphemeralKeyType).lines();
+        if (lines.size() != 1 || lines.front() != to_string(KeyType::UOV))
+        {
+            configInvalid_ = true;
+            JLOG(j.fatal()) << "Invalid key type specified in ["
+                            << Sections::kValidatorEphemeralKeyType << "]: it must be uov";
+            return;
+        }
+
+        if (!config.exists(Sections::kValidatorToken))
+        {
+            configInvalid_ = true;
+            JLOG(j.fatal()) << "[" << Sections::kValidatorEphemeralKeyType << "] uov needs a ["
+                            << Sections::kValidatorToken << "]";
+            return;
+        }
+    }
+
     if (config.exists(Sections::kValidatorToken))
     {
         // token is non-const so it can be moved from
@@ -67,26 +123,51 @@ ValidatorKeys::ValidatorKeys(Config const& config, beast::Journal j)
             return;
         }
 
-        auto const secretSize =
-            *keyType == KeyType::Dilithium ? SecretKey::kDilithiumSize : SecretKey::kSize;
+        // The ephemeral key is uov with [validator_ephemeral_key_type], else of the type of
+        // [validator_key_type].
+        auto const ephemeralType = uovEphemeral ? KeyType::UOV : *keyType;
+        std::size_t const secretSize = uovEphemeral ? pq::kSeedBytes
+            : *keyType == KeyType::Dilithium        ? SecretKey::kDilithiumSize
+                                                    : SecretKey::kSize;
         if (token->validationSecret.size() != secretSize)
         {
             configInvalid_ = true;
             JLOG(j.fatal()) << "The secret in [" << Sections::kValidatorToken << "] is not a "
-                            << to_string(*keyType) << " key";
+                            << to_string(ephemeralType) << " key";
             return;
         }
 
-        auto const pk = derivePublicKey(*keyType, token->validationSecret);
+        auto const pk = uovEphemeral
+            ? uovValidatorReference(token->validationSecret)
+            : std::optional<PublicKey>(derivePublicKey(*keyType, token->validationSecret));
         auto const m = deserializeManifest(base64Decode(token->manifest));
-        if (!m || pk != m->signingKey)
+        // The keys must be a pair that a manifest may carry once Quantum and QuantumUOV are
+        // enabled: a uov master key signs only for a uov signing key.
+        if (!m || !pk || *pk != m->signingKey || !manifestKeysEnabled(*m, true, true))
         {
             configInvalid_ = true;
             JLOG(j.fatal()) << "Invalid token specified in [" << Sections::kValidatorToken << "]";
             return;
         }
 
-        keys.emplace(m->masterKey, pk, token->validationSecret);
+        // A uov secret is expanded once here, not for each signature.
+        std::shared_ptr<pq::ExpandedSecretKey const> uovSecret;
+        if (uovEphemeral)
+        {
+            uovSecret = pq::expandSecretKey(
+                pq::KeyType::UovIp,
+                Slice(token->validationSecret.data(), token->validationSecret.size()));
+            if (!uovSecret)
+            {
+                configInvalid_ = true;
+                JLOG(j.fatal()) << "The uov secret in [" << Sections::kValidatorToken
+                                << "] does not expand";
+                return;
+            }
+        }
+
+        keys.emplace(m->masterKey, *pk, token->validationSecret);
+        keys->uovSecretKey = std::move(uovSecret);
         nodeID = calcNodeID(m->masterKey);
         sequence = m->sequence;
         manifest = std::move(token->manifest);

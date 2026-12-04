@@ -8,7 +8,6 @@
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/jss.h>
-#include <xrpl/protocol/tokens.h>
 
 namespace xrpl {
 json::Value
@@ -24,7 +23,7 @@ doManifest(rpc::JsonContext& context)
     json::Value ret;
     ret[jss::requested] = requested;
 
-    auto const pk = parseBase58<PublicKey>(TokenType::NodePublic, requested);
+    auto const pk = parseNodePublicText(requested);
     if (!pk)
     {
         rpc::injectError(RpcInvalidParams, ret);
@@ -46,8 +45,8 @@ doManifest(rpc::JsonContext& context)
         ret[jss::manifest] = base64Encode(*manifest);
     json::Value details;
 
-    details[jss::master_key] = toBase58(TokenType::NodePublic, mk);
-    details[jss::ephemeral_key] = toBase58(TokenType::NodePublic, *ek);
+    details[jss::master_key] = toNodePublicText(mk);
+    details[jss::ephemeral_key] = toNodePublicText(*ek);
 
     if (auto const seq = context.app.getValidatorManifests().getSequence(mk))
         details[jss::seq] = *seq;

@@ -388,6 +388,15 @@ permissionedDomain(AccountID const& account, SeqProxy const& seq) noexcept;
 
 Keylet
 permissionedDomain(UInt256 const& domainID) noexcept;
+
+/**
+ * The PQPublicKey entry of a UOV public key.
+ *
+ * @param keyID The key id: the AccountID of the key form.
+ * @return The keylet of the entry.
+ */
+[[nodiscard]] Keylet
+pqPublicKey(AccountID const& keyID) noexcept;
 }  // namespace keylet
 
 // Everything below is deprecated and should be removed in favor of keylets:
