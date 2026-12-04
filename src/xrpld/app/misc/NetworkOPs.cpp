@@ -1604,9 +1604,11 @@ NetworkOPsImp::preProcessTransaction(std::shared_ptr<Transaction>& transaction)
         }
         transaction->setStatus(TransStatus::INVALID);
         transaction->setResult(feeRefusal ? TER{telMANIFEST_FEE_MISMATCH} : TER{temBAD_SIGNATURE});
-        // Only a final verdict is cached as BAD. See the matching guard in
-        // PeerImp::checkTransaction: sigBadIsFinal names the verdicts that
-        // can flip under later rules.
+        // Only a final verdict is cached as BAD: not that of a canonical
+        // SetManifest envelope before OnChainManifests is enabled, or before
+        // QuantumUOV when its manifest holds a uov key form, nor one that
+        // sigBadIsFinal says can flip. See the matching guard in
+        // PeerImp::checkTransaction.
         if (refusal == IngressRefusal::Invalid && sigBadIsFinal(sttx, viewRules))
         {
             registry_.get().getHashRouter().setFlags(transaction->getID(), HashRouterFlags::BAD);
