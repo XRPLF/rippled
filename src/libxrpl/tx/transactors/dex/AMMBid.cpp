@@ -5,6 +5,7 @@
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/Sandbox.h>
+#include <xrpl/ledger/entries/AMMEntry.h>
 #include <xrpl/ledger/helpers/AMMHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
@@ -98,14 +99,14 @@ AMMBid::preflight(PreflightContext const& ctx)
 TER
 AMMBid::preclaim(PreclaimContext const& ctx)
 {
-    auto const ammSle = ctx.view.read(keylet::amm(ctx.tx[sfAsset], ctx.tx[sfAsset2]));
+    AMMEntryR const ammSle(ctx.tx[sfAsset], ctx.tx[sfAsset2], ctx.view);
     if (!ammSle)
     {
         JLOG(ctx.j.debug()) << "AMM Bid: Invalid asset pair.";
         return terNO_AMM;
     }
 
-    auto const lpTokensBalance = (*ammSle)[sfLPTokenBalance];
+    auto const lpTokensBalance = ammSle->at(sfLPTokenBalance);
     if (lpTokensBalance == beast::kZero)
         return tecAMM_EMPTY;
 
@@ -121,7 +122,7 @@ AMMBid::preclaim(PreclaimContext const& ctx)
         }
     }
 
-    auto const lpTokens = ammLPHolds(ctx.view, *ammSle, ctx.tx[sfAccount], ctx.j);
+    auto const lpTokens = ammLPHolds(ctx.view, ammSle, ctx.tx[sfAccount], ctx.j);
     // Not LP
     if (lpTokens == beast::kZero)
     {
@@ -173,11 +174,11 @@ static std::pair<TER, bool>
 applyBid(ApplyContext& ctx, Sandbox& sb, AccountID const& account, beast::Journal j)
 {
     using namespace std::chrono;
-    auto const ammSle = sb.peek(keylet::amm(ctx.tx[sfAsset], ctx.tx[sfAsset2]));
+    AMMEntryW ammSle(ctx.tx[sfAsset], ctx.tx[sfAsset2], sb, j);
     if (!ammSle)
         return {tecINTERNAL, false};
-    STAmount const lptAMMBalance = (*ammSle)[sfLPTokenBalance];
-    auto const lpTokens = ammLPHolds(sb, *ammSle, account, ctx.journal);
+    STAmount const lptAMMBalance = ammSle->at(sfLPTokenBalance);
+    auto const lpTokens = ammLPHolds(sb, ammSle, account, ctx.journal);
 
     XRPL_ASSERT(ammSle->isFieldPresent(sfAuctionSlot), "xrpl::applyBid : has auction slot");
     if (!ammSle->isFieldPresent(sfAuctionSlot))
@@ -187,7 +188,7 @@ applyBid(ApplyContext& ctx, Sandbox& sb, AccountID const& account, beast::Journa
     auto const current =
         duration_cast<seconds>(ctx.view().header().parentCloseTime.time_since_epoch()).count();
     // Auction slot discounted fee
-    auto const ammTradingFee = (*ammSle)[sfTradingFee];
+    auto const ammTradingFee = ammSle->at(sfTradingFee);
     auto const discountedFee = ammTradingFee / kAuctionSlotDiscountedFeeFraction;
     // Min price
     auto const minSlotPrice = ammAuctionMinSlotPrice(lptAMMBalance, ammTradingFee);
@@ -245,7 +246,7 @@ applyBid(ApplyContext& ctx, Sandbox& sb, AccountID const& account, beast::Journa
             return res;
         }
         ammSle->setFieldAmount(sfLPTokenBalance, lptAMMBalance - saBurn);
-        sb.update(ammSle);
+        ammSle.updateInView();
         return tesSUCCESS;
     };
 
