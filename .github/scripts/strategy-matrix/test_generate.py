@@ -185,12 +185,23 @@ def test_sanitizer_build_packages_as_its_own_variant() -> None:
         image_tag="tag",
         configs={"debian": [linux_config(package=package, **sanitized)]},
     )
-    assert [e.package_name for e in g.expand_linux_packaging(linux, g.Event.TAG)] == [
+    entries = g.expand_linux_packaging(linux, g.Event.TAG)
+    assert [e.package_name for e in entries] == [
         "xrpld-gcc-release-asan",
         "xrpld-gcc-release-tsan",
         "xrpld-clang-release-asan",
         "xrpld-clang-release-tsan",
     ]
+    # The install test reads the sanitizer of a package from this list.
+    assert g.packages_by_type(entries) == {
+        g.PACKAGE_DEB: [
+            {"package_name": "xrpld-clang-release-asan", "sanitizer": "asan"},
+            {"package_name": "xrpld-clang-release-tsan", "sanitizer": "tsan"},
+            {"package_name": "xrpld-gcc-release-asan", "sanitizer": "asan"},
+            {"package_name": "xrpld-gcc-release-tsan", "sanitizer": "tsan"},
+        ],
+        g.PACKAGE_RPM: [],
+    }
 
 
 def test_package_names_are_unique_per_type() -> None:
@@ -241,36 +252,33 @@ def test_build_pkg_accepts_every_generated_variant() -> None:
 
 def test_install_test_finds_the_debug_symbols_of_a_sanitizer_package() -> None:
     # A sanitizer package depends on its debug symbols, which the package job
-    # uploads in '<artifact>-pkg-debug'. The install test knows the name of the
-    # package only, so it downloads '*-<sanitizer>-pkg-debug', with the last
-    # part of the package name. Exactly the artifact of that package must match.
+    # uploads in '<artifact>-pkg-debug'. The install test does not know the
+    # artifact, so it downloads '*-<sanitizer>-pkg-debug', with the sanitizer
+    # of the package. Exactly the artifact of that package must match.
     assert (
         "name: ${{ matrix.xrpld_artifact_name }}-pkg-debug"
         in PACKAGE_WORKFLOW.read_text()
     )
     install = INSTALL_WORKFLOW.read_text()
-    assert 'pattern: "*-${{ steps.sanitizer.outputs.name }}-pkg-debug"' in install
-    # The 'case' pattern that tells the install test which package is a
-    # sanitizer package, such as '*-asan | *-ubsan) echo "name=...'.
-    case = re.search(
-        r"^\s*(\*-\w+(?: \| \*-\w+)*)\) echo \"name=", install, re.MULTILINE
-    )
-    assert case
-    recognized = {name.removeprefix("*-") for name in case.group(1).split(" | ")}
+    assert 'pattern: "*-${{ matrix.package.sanitizer }}-pkg-debug"' in install
     sanitizer_variants = load_build_pkg().SANITIZER_VARIANTS
     checked = set()
     for event in EVENTS:
         entries = g.expand_linux_packaging(LINUX, event)
         for entry in entries:
-            if entry.package_variant not in sanitizer_variants:
+            # Only a sanitizer package states a sanitizer.
+            is_sanitizer_variant = entry.package_variant in sanitizer_variants
+            assert bool(entry.sanitizer) == is_sanitizer_variant, (event, entry)
+            if not entry.sanitizer:
                 continue
-            sanitizer = entry.package_name.rpartition("-")[2]
             matched = [
-                e for e in entries if e.xrpld_artifact_name.endswith(f"-{sanitizer}")
+                e
+                for e in entries
+                if e.xrpld_artifact_name.endswith(f"-{entry.sanitizer}")
             ]
             assert matched == [entry], (event, entry)
-            checked.add(sanitizer)
-    assert checked == recognized == {"asan", "ubsan", "tsan"}
+            checked.add(entry.sanitizer)
+    assert checked == {"asan", "ubsan", "tsan"}
 
 
 def suppression_matches(template: str, text: str) -> bool:
