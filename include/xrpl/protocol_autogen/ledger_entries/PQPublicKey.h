@@ -18,7 +18,7 @@ class PQPublicKeyBuilder;
 /**
  * @brief Ledger Entry: PQPublicKey
  *
- * Type: ltPQ_PUBLIC_KEY (0x0092)
+ * Type: ltPQ_PUBLIC_KEY (0x0214)
  * RPC Name: pq_public_key
  *
  * Immutable wrapper around SLE providing type-safe field access.

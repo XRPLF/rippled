@@ -658,7 +658,7 @@ LEDGER_ENTRY(ltMANIFEST, 0x004D, Manifest, manifest_entry, ({
 
     \sa keylet::pqPublicKey
  */
-LEDGER_ENTRY(ltPQ_PUBLIC_KEY, 0x0092, PQPublicKey, pq_public_key, ({
+LEDGER_ENTRY(ltPQ_PUBLIC_KEY, 0x0214, PQPublicKey, pq_public_key, ({
     {sfPQPublicKeyType,      SoeRequired},
     {sfPQPublicKeyData,      SoeRequired},
     {sfOwner,                SoeRequired},

@@ -1087,7 +1087,7 @@ TRANSACTION(ttTRANSACTION_PROPOSAL_CANCEL, 94, TransactionProposalCancel,
 #if TRANSACTION_INCLUDE
 #   include <xrpl/tx/transactors/account/PQKeySet.h>
 #endif
-TRANSACTION(ttPQ_KEY_SET, 96, PQKeySet,
+TRANSACTION(ttPQ_KEY_SET, 242, PQKeySet,
     ({.amendment = featureQuantumUOV}),
     ({
     {sfPQPublicKey, SoeOptional},
