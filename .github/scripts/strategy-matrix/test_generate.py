@@ -194,6 +194,38 @@ def test_sanitizer_build_packages_as_its_own_variant() -> None:
     ]
 
 
+def test_package_names_are_unique_per_type() -> None:
+    def packages(configs: dict[str, list[g.LinuxConfig]]) -> list[str] | None:
+        linux = g.LinuxFile(image_tag="tag", configs=configs)
+        try:
+            entries = g.expand_linux_packaging(linux, g.Event.PUSH)
+        except AssertionError:
+            return None
+        return [f"{e.package_type} {e.package_name}" for e in entries]
+
+    deb = {"type": g.PACKAGE_DEB, "image": "debian:trixie"}
+    rpm = {"type": g.PACKAGE_RPM, "image": "almalinux:10"}
+    asan = {"compiler": ["clang"], "build_type": ["Release"], "sanitizers": ["address"]}
+    # The asserts and the suffix are not in a sanitizer package's name.
+    packaged = f"{g.VALIDATOR_KEYS_ARG} {g.SANITIZER_DIR_ARG}"
+    asserted = linux_config(
+        package=deb, extra_cmake_args=f"{packaged} -Dassert=ON", **asan
+    )
+    unasserted = linux_config(
+        package=deb, suffix="plain", extra_cmake_args=packaged, **asan
+    )
+    assert packages({"debian": [asserted, unasserted]}) is None
+    # The distro is not in a package's name either.
+    assert packages({"debian": [asserted], "ubuntu": [asserted]}) is None
+    # The format keeps the plain deb and rpm packages apart.
+    assert packages(
+        {
+            "debian": [linux_config(package=deb, **WITH_VALIDATOR_KEYS)],
+            "rhel": [linux_config(package=rpm, **WITH_VALIDATOR_KEYS)],
+        }
+    ) == ["deb xrpld", "rpm xrpld"]
+
+
 def test_build_pkg_accepts_every_generated_variant() -> None:
     build_pkg = load_build_pkg()
     assert g.BASE_NAME == build_pkg.BASE_NAME
