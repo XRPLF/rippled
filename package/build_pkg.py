@@ -35,32 +35,30 @@ DEV_VERSION_CHANNELS = ("develop", "UNRELEASED")
 # on-disk paths (/usr/bin/xrpld, /etc/xrpld, xrpld.service).
 BASE_NAME = "xrpld"
 
-# The build metadata that the binary of a sanitizer build reports, as
-# cmake/XrplSanitizers.cmake names it, keyed by the last part of its variant.
-SANITIZER_METADATA = {"asan": "ASAN", "ubsan": "UBSAN", "tsan": "TSAN"}
-
 # A sanitizer variant names the compiler, the build type and the sanitizer of
 # its build, such as clang-release-asan. Only a Release build is packaged.
-SANITIZER_VARIANTS = tuple(
-    f"{compiler}-release-{sanitizer}"
+# Each maps to the build metadata that its binary reports, as
+# cmake/XrplSanitizers.cmake names it.
+SANITIZER_VARIANTS = {
+    f"{compiler}-release-{sanitizer}": sanitizer.upper()
     for compiler in ("gcc", "clang")
-    for sanitizer in SANITIZER_METADATA
-)
+    for sanitizer in ("asan", "ubsan", "tsan")
+}
 
 # The flavours that can be built, '' being the plain xrpld package. A variant
 # needs a config in linux.json to be built by CI. See package/README.md.
 VARIANTS = ("", "assert", *SANITIZER_VARIANTS)
 
-# The suppression file of each sanitizer in sanitizers/suppressions, keyed like
-# SANITIZER_METADATA, under the environment variable of that sanitizer. These
+# The suppression file of each sanitizer in sanitizers/suppressions, keyed by
+# the build metadata of that sanitizer, under its environment variable. These
 # are the files that CI runs the tests with (reusable-build-test-config.yml). A
 # sanitizer build has its default options compiled in, and they name the
 # suppression file (cmake/XrplSanitizers.cmake). An ASan build runs
 # LeakSanitizer too.
 SANITIZER_SUPPRESSIONS = {
-    "asan": {"ASAN_OPTIONS": "asan.supp", "LSAN_OPTIONS": "lsan.supp"},
-    "ubsan": {"UBSAN_OPTIONS": "ubsan.supp"},
-    "tsan": {"TSAN_OPTIONS": "tsan.supp"},
+    "ASAN": {"ASAN_OPTIONS": "asan.supp", "LSAN_OPTIONS": "lsan.supp"},
+    "UBSAN": {"UBSAN_OPTIONS": "ubsan.supp"},
+    "TSAN": {"TSAN_OPTIONS": "tsan.supp"},
 }
 
 # Where a sanitizer package installs those files, and the CMake argument that
@@ -190,64 +188,37 @@ def read_version(xrpld: Path, variant: str) -> str:
     return fields[2]
 
 
-def check_sanitizers(reported: str, variant: str) -> None:
+def strip_sanitizers(reported: str, variant: str) -> str:
     """Fail unless the binary is built with the sanitizer that the variant names,
-    or with none for a variant that names none.
+    or with none for a variant that names none, and remove those names.
 
     A sanitizer build appends the names of its sanitizers to the build metadata
     of its version, last, so the trailing names are the binary's sanitizers.
+    The metadata of a tag stays.
 
     @param reported The version that the binary reports.
     @param variant The variant that the package is built as.
-    @return None. Raises an AssertionError when the two do not match.
+    @return The version without the sanitizer names.
     """
-    names = SANITIZER_METADATA.values()
-    tokens = reported.partition("+")[2].split(".")
+    version, _, metadata = reported.partition("+")
+    tokens = metadata.split(".")
     built: list[str] = []
-    while tokens and tokens[-1] in names:
+    while tokens and tokens[-1] in SANITIZER_VARIANTS.values():
         built.insert(0, tokens.pop())
-    expected = (
-        [SANITIZER_METADATA[variant.rpartition("-")[2]]]
-        if variant in SANITIZER_VARIANTS
-        else []
-    )
+    expected = [SANITIZER_VARIANTS[variant]] if variant in SANITIZER_VARIANTS else []
     assert built == expected, (
         f"xrpld reports {reported}, so it is built with "
         f"{' and '.join(built) or 'no sanitizer'}, but --variant={variant!r} "
         f"packages a build with {' and '.join(expected) or 'no sanitizer'}"
     )
-
-
-def without_sanitizer_metadata(reported: str, variant: str) -> str:
-    """Remove the name of the sanitizer that a sanitizer build appends to the
-    build metadata of its version. The metadata of a tag stays.
-
-    A release channel rejects the sanitizer's metadata, and the name of the
-    variant carries it already.
-    """
-    name = SANITIZER_METADATA[variant.rpartition("-")[2]]
-    if reported.endswith(f".{name}"):
-        return reported.removesuffix(f".{name}")
-    return reported.removesuffix(f"+{name}")
-
-
-def variant_package_version(reported: str, variant: str, channel: str) -> str:
-    """The package version of a variant. Only this version drops the metadata
-    of a sanitizer. The changelog still records the version the binary reports.
-
-    @param reported The version that the binary reports.
-    @param variant The variant that the package is built as.
-    @param channel The release channel of the package.
-    @return The version that the package formats accept.
-    """
-    if variant in SANITIZER_VARIANTS:
-        reported = without_sanitizer_metadata(reported, variant)
-    return package_version(reported, channel)
+    if not built:
+        return reported
+    return f"{version}+{'.'.join(tokens)}" if tokens else version
 
 
 def sanitizer_suppressions(variant: str) -> dict[str, str]:
     """The suppression files of a sanitizer variant, by environment variable."""
-    return SANITIZER_SUPPRESSIONS[variant.rpartition("-")[2]]
+    return SANITIZER_SUPPRESSIONS[SANITIZER_VARIANTS[variant]]
 
 
 def sanitizer_environment(variant: str) -> dict[str, str]:
@@ -494,10 +465,11 @@ def main() -> None:
 
     check_binaries(build_dir)
     reported = read_version(build_dir / "xrpld", variant)
-    check_sanitizers(reported, variant)
+    # Only the package version drops the sanitizer's metadata: the changelog
+    # still records the version the binary reports.
+    version = package_version(strip_sanitizers(reported, variant), channel)
     if variant in SANITIZER_VARIANTS:
         check_sanitizer_dir(build_dir / "xrpld", variant)
-    version = variant_package_version(reported, variant, channel)
     epoch = source_date_epoch()
 
     # rpmbuild and dpkg-buildpackage both honour this for file timestamps.
