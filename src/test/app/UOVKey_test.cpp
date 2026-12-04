@@ -33,6 +33,7 @@
 #include <xrpl/config/Constants.h>
 #include <xrpl/core/HashRouter.h>
 #include <xrpl/core/JobQueue.h>
+#include <xrpl/core/NetworkIDService.h>
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
@@ -1119,26 +1120,31 @@ class UOVKey_test : public beast::unit_test::Suite
         env.close();
 
         auto& router = env.app().getHashRouter();
+        auto const networkID = env.app().getNetworkIDService().getNetworkID();
         auto const rules = env.current()->rules();
         auto const good = env.jt(noop(bob), UOVSig(key));
         auto const bad = env.jt(noop(bob), UOVSig(key).signedWith(key0().seed));
 
         // The key is not published: a miss is neither bad nor kept.
         BEAST_EXPECT(
-            checkValidity(router, *bad.stx, rules, env.current()).first == Validity::Valid);
+            checkValidity(router, *bad.stx, rules, networkID, env.current()).first ==
+            Validity::Valid);
         BEAST_EXPECT(
-            checkValidity(router, *good.stx, rules, env.current()).first == Validity::Valid);
+            checkValidity(router, *good.stx, rules, networkID, env.current()).first ==
+            Validity::Valid);
 
         env(publish(alice, key.keyForm), PQKeySig(key), publishFee(env));
         env.close();
 
-        auto const [badValidity, badReason] = checkValidity(router, *bad.stx, rules, env.current());
+        auto const [badValidity, badReason] =
+            checkValidity(router, *bad.stx, rules, networkID, env.current());
         BEAST_EXPECTS(badValidity == Validity::SigBad, badReason);
         BEAST_EXPECT(
-            checkValidity(router, *good.stx, rules, env.current()).first == Validity::Valid);
+            checkValidity(router, *good.stx, rules, networkID, env.current()).first ==
+            Validity::Valid);
 
         // Without a ledger the bad verdict is kept.
-        auto const [keptValidity, keptReason] = checkValidity(router, *bad.stx, rules);
+        auto const [keptValidity, keptReason] = checkValidity(router, *bad.stx, rules, networkID);
         BEAST_EXPECTS(
             keptValidity == Validity::SigBad && keptReason == "Transaction has bad signature.",
             keptReason);
@@ -1154,6 +1160,7 @@ class UOVKey_test : public beast::unit_test::Suite
         auto const key = key0();
         auto const account = fundAndPublish(env, key);
         auto& router = env.app().getHashRouter();
+        auto const networkID = env.app().getNetworkIDService().getNetworkID();
         auto const on = env.current()->rules();
         // Rules keeps a reference to its presets, so they outlive it.
         std::unordered_set<UInt256, beast::Uhash<>> const none;
@@ -1161,15 +1168,17 @@ class UOVKey_test : public beast::unit_test::Suite
 
         // A bad verdict reached without QuantumUOV is not read with it.
         auto const first = env.jt(noop(account), UOVSig(key));
-        BEAST_EXPECT(checkValidity(router, *first.stx, off).first == Validity::SigBad);
-        auto const [firstOn, firstReason] = checkValidity(router, *first.stx, on, env.current());
+        BEAST_EXPECT(checkValidity(router, *first.stx, off, networkID).first == Validity::SigBad);
+        auto const [firstOn, firstReason] =
+            checkValidity(router, *first.stx, on, networkID, env.current());
         BEAST_EXPECTS(firstOn == Validity::Valid, firstReason);
 
         // A good verdict reached with QuantumUOV is not read without it.
         auto const second = env.jt(noop(account), UOVSig(key), Seq(env.seq(account) + 1));
         BEAST_EXPECT(
-            checkValidity(router, *second.stx, on, env.current()).first == Validity::Valid);
-        BEAST_EXPECT(checkValidity(router, *second.stx, off).first == Validity::SigBad);
+            checkValidity(router, *second.stx, on, networkID, env.current()).first ==
+            Validity::Valid);
+        BEAST_EXPECT(checkValidity(router, *second.stx, off, networkID).first == Validity::SigBad);
     }
 
     void
