@@ -304,6 +304,14 @@ class SecretCanary_test : public beast::unit_test::Suite
                             Entries e) { return nestedRequest(method, e[0], true); },
             },
             {
+                .name = "HTTP params object",
+                .transport = Transport::Http,
+                .minVersion = rpc::kApiMinimumSupportedVersion,
+                .entries = 1,
+                .build = [](std::string const& method,
+                            Entries e) { return nestedRequest(method, e[0], false); },
+            },
+            {
                 .name = "WebSocket",
                 .transport = Transport::WebSocket,
                 .minVersion = rpc::kApiMinimumSupportedVersion,
