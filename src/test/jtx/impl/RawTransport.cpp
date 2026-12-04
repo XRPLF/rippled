@@ -39,7 +39,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <utility>
 
 namespace xrpl::test {
@@ -48,10 +47,6 @@ namespace {
 
 namespace asio = boost::asio;
 namespace http = boost::beast::http;
-
-using tcp = asio::ip::tcp;
-using HttpRequest = http::request<http::string_body>;
-using WebSocketStream = boost::beast::websocket::stream<tcp::socket>;
 
 /**
  * @return The completion token of one step of an exchange. The step is
@@ -83,7 +78,7 @@ timedOutWhenCancelled(boost::system::error_code const& ec)
  * @param socket The socket to close.
  */
 void
-close(tcp::socket& socket)
+close(asio::ip::tcp::socket& socket)
 {
     boost::system::error_code ignored;
     socket.close(ignored);
@@ -108,106 +103,6 @@ runToEnd(asio::io_context& ioc, asio::awaitable<T> task)
     return result.get();
 }
 
-/**
- * Opens an HTTP connection.
- *
- * @param socket The socket to connect. It is closed when the connect fails.
- * @param endpoint The address and the port of the server.
- * @throws boost::system::system_error when the connect fails or reaches the
- *         time limit.
- */
-asio::awaitable<void>
-connect(tcp::socket& socket, tcp::endpoint endpoint)
-{
-    auto const [ec] = co_await socket.async_connect(endpoint, withinTimeLimit());
-    if (ec)
-    {
-        close(socket);
-        throw boost::system::system_error{timedOutWhenCancelled(ec)};
-    }
-}
-
-/**
- * Sends one HTTP request on an open connection and reads the reply.
- *
- * @param socket The socket of the connection. It is closed after an error and
- *        after a reply that ends the connection.
- * @param buffer The read buffer of the connection.
- * @param request The request to send.
- * @return The reply, or nullopt when the connection ended before a byte of
- *         the reply arrived.
- * @throws boost::system::system_error when the connection fails after a part
- *         of the reply arrived, and when a step reaches the time limit.
- */
-asio::awaitable<std::optional<RawReply>>
-exchangeHttp(tcp::socket& socket, boost::beast::flat_buffer& buffer, HttpRequest request)
-{
-    http::response_parser<http::string_body> parser;
-    auto ec = std::get<0>(co_await http::async_write(socket, request, withinTimeLimit()));
-    if (!ec)
-        ec = std::get<0>(co_await http::async_read(socket, buffer, parser, withinTimeLimit()));
-    if (ec)
-    {
-        close(socket);
-        ec = timedOutWhenCancelled(ec);
-        if (parser.got_some() || ec == asio::error::timed_out)
-            throw boost::system::system_error{ec};
-        co_return std::nullopt;
-    }
-
-    auto response = parser.release();
-    if (!response.keep_alive())
-        close(socket);
-    co_return RawReply{.status = response.result(), .body = std::move(response.body())};
-}
-
-/**
- * Connects a WebSocket stream and does the handshake.
- *
- * @param stream The stream to open.
- * @param endpoint The address and the port of the server.
- * @throws boost::system::system_error when the connect or the handshake fails
- *         or reaches the time limit.
- */
-asio::awaitable<void>
-openWebSocket(WebSocketStream& stream, tcp::endpoint endpoint)
-{
-    auto ec = std::get<0>(co_await stream.next_layer().async_connect(endpoint, withinTimeLimit()));
-    if (!ec)
-    {
-        auto const host = std::format("{}:{}", endpoint.address().to_string(), endpoint.port());
-        ec = std::get<0>(co_await stream.async_handshake(host, "/", withinTimeLimit()));
-    }
-    if (ec)
-    {
-        close(stream.next_layer());
-        throw boost::system::system_error{timedOutWhenCancelled(ec)};
-    }
-}
-
-/**
- * Sends one WebSocket frame and reads the next frame.
- *
- * @param stream The open stream. Its socket is closed after an error.
- * @param frame The text to send.
- * @return The text of the frame that the server sent, or nullopt when a step
- *         failed or reached the time limit.
- */
-asio::awaitable<std::optional<std::string>>
-exchangeWebSocket(WebSocketStream& stream, std::string frame)
-{
-    boost::beast::flat_buffer buffer;
-    auto ec = std::get<0>(co_await stream.async_write(asio::buffer(frame), withinTimeLimit()));
-    if (!ec)
-        ec = std::get<0>(co_await stream.async_read(buffer, withinTimeLimit()));
-    if (ec)
-    {
-        close(stream.next_layer());
-        co_return std::nullopt;
-    }
-    co_return boost::beast::buffers_to_string(buffer.data());
-}
-
 }  // namespace
 
 boost::asio::ip::tcp::endpoint
@@ -226,32 +121,63 @@ RawHttpConnection::RawHttpConnection(jtx::Env& env)
 {
 }
 
-RawReply
-RawHttpConnection::post(std::string const& body, boost::beast::http::fields const& fields)
+asio::awaitable<void>
+RawHttpConnection::connect()
 {
-    HttpRequest request{http::verb::post, "/", 11};
+    auto const [ec] = co_await socket_.async_connect(endpoint_, withinTimeLimit());
+    if (ec)
+    {
+        close(socket_);
+        throw boost::system::system_error{timedOutWhenCancelled(ec)};
+    }
+    buffer_.clear();
+    ++connects_;
+}
+
+asio::awaitable<std::optional<RawReply>>
+RawHttpConnection::exchange(std::string body, boost::beast::http::fields fields)
+{
+    http::request<http::string_body> request{http::verb::post, "/", 11};
     for (auto const& field : fields)
         request.insert(field.name_string(), field.value());
     request.set(http::field::host, "localhost");
     request.set(http::field::content_type, "application/json; charset=UTF-8");
-    request.body() = body;
+    request.body() = std::move(body);
     request.prepare_payload();
 
+    http::response_parser<http::string_body> parser;
+    auto ec = std::get<0>(co_await http::async_write(socket_, request, withinTimeLimit()));
+    if (!ec)
+        ec = std::get<0>(co_await http::async_read(socket_, buffer_, parser, withinTimeLimit()));
+    if (ec)
+    {
+        close(socket_);
+        ec = timedOutWhenCancelled(ec);
+        if (parser.got_some() || ec == asio::error::timed_out)
+            throw boost::system::system_error{ec};
+        co_return std::nullopt;
+    }
+
+    auto response = parser.release();
+    if (!response.keep_alive())
+        close(socket_);
+    co_return RawReply{.status = response.result(), .body = std::move(response.body())};
+}
+
+RawReply
+RawHttpConnection::post(std::string const& body, boost::beast::http::fields const& fields)
+{
     // Sends the request, on a new connection when none is open.
-    auto const exchange = [&]() {
+    auto const send = [&] {
         if (!socket_.is_open())
-        {
-            runToEnd(ioc_, connect(socket_, endpoint_));
-            buffer_.clear();
-            ++connects_;
-        }
-        return runToEnd(ioc_, exchangeHttp(socket_, buffer_, request));
+            runToEnd(ioc_, connect());
+        return runToEnd(ioc_, exchange(body, fields));
     };
 
     auto const reused = socket_.is_open();
-    auto reply = exchange();
+    auto reply = send();
     if (!reply && reused)
-        reply = exchange();
+        reply = send();
     if (!reply)
         throw boost::system::system_error{http::error::end_of_stream};
     return std::move(*reply);
@@ -271,13 +197,44 @@ rawPost(jtx::Env& env, std::string const& body, boost::beast::http::fields const
 
 RawWebSocket::RawWebSocket(jtx::Env& env)
 {
-    runToEnd(ioc_, openWebSocket(stream_, portEndpoint(env, Sections::kPortWs)));
+    runToEnd(ioc_, open(portEndpoint(env, Sections::kPortWs)));
+}
+
+asio::awaitable<void>
+RawWebSocket::open(boost::asio::ip::tcp::endpoint endpoint)
+{
+    auto ec = std::get<0>(co_await stream_.next_layer().async_connect(endpoint, withinTimeLimit()));
+    if (!ec)
+    {
+        auto const host = std::format("{}:{}", endpoint.address().to_string(), endpoint.port());
+        ec = std::get<0>(co_await stream_.async_handshake(host, "/", withinTimeLimit()));
+    }
+    if (ec)
+    {
+        close(stream_.next_layer());
+        throw boost::system::system_error{timedOutWhenCancelled(ec)};
+    }
+}
+
+asio::awaitable<std::optional<std::string>>
+RawWebSocket::exchangeFrame(std::string frame)
+{
+    boost::beast::flat_buffer buffer;
+    auto ec = std::get<0>(co_await stream_.async_write(asio::buffer(frame), withinTimeLimit()));
+    if (!ec)
+        ec = std::get<0>(co_await stream_.async_read(buffer, withinTimeLimit()));
+    if (ec)
+    {
+        close(stream_.next_layer());
+        co_return std::nullopt;
+    }
+    co_return boost::beast::buffers_to_string(buffer.data());
 }
 
 std::optional<std::string>
 RawWebSocket::exchange(std::string_view frame)
 {
-    return runToEnd(ioc_, exchangeWebSocket(stream_, std::string{frame}));
+    return runToEnd(ioc_, exchangeFrame(std::string{frame}));
 }
 
 }  // namespace xrpl::test

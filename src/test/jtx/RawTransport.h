@@ -2,6 +2,7 @@
 
 #include <test/jtx/Env.h>
 
+#include <boost/asio/awaitable.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/beast/core/flat_buffer.hpp>
@@ -61,6 +62,31 @@ class RawHttpConnection
     boost::beast::flat_buffer buffer_;
     std::size_t connects_ = 0;
 
+    /**
+     * Opens the connection and counts it.
+     *
+     * @throws boost::system::system_error when the connect fails or reaches
+     *         the time limit. The socket is closed then.
+     */
+    [[nodiscard]] boost::asio::awaitable<void>
+    connect();
+
+    /**
+     * Sends one request on the open connection and reads the reply. The
+     * socket is closed after an error and after a reply that ends the
+     * connection.
+     *
+     * @param body The text to post, as it is.
+     * @param fields Extra headers to send.
+     * @return The reply, or nullopt when the connection ended before a byte
+     *         of the reply arrived.
+     * @throws boost::system::system_error when the connection fails after a
+     *         part of the reply arrived, and when a step reaches the time
+     *         limit.
+     */
+    [[nodiscard]] boost::asio::awaitable<std::optional<RawReply>>
+    exchange(std::string body, boost::beast::http::fields fields);
+
 public:
     /**
      * @param env The environment that runs the server.
@@ -113,6 +139,27 @@ class RawWebSocket
 {
     boost::asio::io_context ioc_;
     boost::beast::websocket::stream<boost::asio::ip::tcp::socket> stream_{ioc_};
+
+    /**
+     * Connects the stream and does the handshake.
+     *
+     * @param endpoint The address and the port of the server.
+     * @throws boost::system::system_error when the connect or the handshake
+     *         fails or reaches the time limit. The socket is closed then.
+     */
+    [[nodiscard]] boost::asio::awaitable<void>
+    open(boost::asio::ip::tcp::endpoint endpoint);
+
+    /**
+     * Sends one frame and reads the next frame. The socket is closed after an
+     * error.
+     *
+     * @param frame The text to send.
+     * @return The text of the frame that the server sent, or nullopt when a
+     *         step failed or reached the time limit.
+     */
+    [[nodiscard]] boost::asio::awaitable<std::optional<std::string>>
+    exchangeFrame(std::string frame);
 
 public:
     /**
