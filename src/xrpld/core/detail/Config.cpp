@@ -159,8 +159,6 @@ static_assert(
 // TODO: Check permissions on config file before using it.
 //
 
-#define SECTION_DEFAULT_NAME ""
-
 IniFileSections
 parseIniFile(std::string const& strInput, bool const bTrim)
 {
@@ -177,7 +175,7 @@ parseIniFile(std::string const& strInput, bool const bTrim)
     boost::algorithm::split(vLines, strData, boost::algorithm::is_any_of("\n"));
 
     // Set the default Section name.
-    std::string strSection = SECTION_DEFAULT_NAME;  // NOLINT(readability-redundant-string-init)
+    std::string strSection;
 
     // Initialize the default Section.
     secResult[strSection] = IniFileSections::mapped_type();
@@ -201,8 +199,7 @@ parseIniFile(std::string const& strInput, bool const bTrim)
         else
         {
             // Another line for Section.
-            if (!strValue.empty())
-                secResult[strSection].push_back(strValue);
+            secResult[strSection].push_back(strValue);
         }
     }
 
@@ -297,6 +294,38 @@ getSingleSection(
     return true;
 }
 
+// Maps "all", "trusted" and "drop_untrusted" to 1, 0 and -1.
+static int
+parseRelayPolicy(std::string const& strValue, std::string const& strSection)
+{
+    if (boost::iequals(strValue, "all"))
+        return 1;
+    if (boost::iequals(strValue, "trusted"))
+        return 0;
+    if (boost::iequals(strValue, "drop_untrusted"))
+        return -1;
+
+    Throw<std::runtime_error>(std::format("Invalid value specified in [{}] section", strSection));
+}
+
+// Returns a thread count, which must be between 1 and 1024 inclusive, or
+// nullopt if the section is absent.
+static std::optional<int>
+readWorkerCount(IniFileSections& secSource, std::string const& strSection, beast::Journal j)
+{
+    int count = 0;
+    if (!getSingleSection(secSource, strSection, count, j))
+        return std::nullopt;
+
+    if (count < 1 || count > 1024)
+    {
+        Throw<std::runtime_error>(
+            std::format("Invalid {}: must be between 1 and 1024 inclusive.", strSection));
+    }
+
+    return count;
+}
+
 //------------------------------------------------------------------------------
 //
 // Config
@@ -306,12 +335,8 @@ getSingleSection(
 [[nodiscard]] static std::string
 getEnvVar(char const* name)
 {
-    std::string value;
-
-    if (auto const v = std::getenv(name); v != nullptr)
-        value = v;
-
-    return value;
+    auto const* const v = std::getenv(name);
+    return v != nullptr ? v : "";
 }
 
 namespace {
@@ -698,46 +723,10 @@ Config::loadFromString(std::string const& fileContents)
     getSingleSection(secConfig, Sections::kSslVerify, sslVerify, j_);
 
     if (getSingleSection(secConfig, Sections::kRelayValidations, strTemp, j_))
-    {
-        if (boost::iequals(strTemp, "all"))
-        {
-            relayUntrustedValidations = 1;
-        }
-        else if (boost::iequals(strTemp, "trusted"))
-        {
-            relayUntrustedValidations = 0;
-        }
-        else if (boost::iequals(strTemp, "drop_untrusted"))
-        {
-            relayUntrustedValidations = -1;
-        }
-        else
-        {
-            Throw<std::runtime_error>(std::format(
-                "Invalid value specified in [{}] section", Sections::kRelayValidations));
-        }
-    }
+        relayUntrustedValidations = parseRelayPolicy(strTemp, Sections::kRelayValidations);
 
     if (getSingleSection(secConfig, Sections::kRelayProposals, strTemp, j_))
-    {
-        if (boost::iequals(strTemp, "all"))
-        {
-            relayUntrustedProposals = 1;
-        }
-        else if (boost::iequals(strTemp, "trusted"))
-        {
-            relayUntrustedProposals = 0;
-        }
-        else if (boost::iequals(strTemp, "drop_untrusted"))
-        {
-            relayUntrustedProposals = -1;
-        }
-        else
-        {
-            Throw<std::runtime_error>(
-                std::format("Invalid value specified in [{}] section", Sections::kRelayProposals));
-        }
-    }
+        relayUntrustedProposals = parseRelayPolicy(strTemp, Sections::kRelayProposals);
 
     if (exists(Sections::kValidationSeed) && exists(Sections::kValidatorToken))
     {
@@ -820,32 +809,14 @@ Config::loadFromString(std::string const& fileContents)
         }
     }
 
-    if (getSingleSection(secConfig, Sections::kWorkers, workers, j_))
-    {
-        if (workers < 1 || workers > 1024)
-        {
-            Throw<std::runtime_error>(std::format(
-                "Invalid {}: must be between 1 and 1024 inclusive.", Sections::kWorkers));
-        }
-    }
+    if (auto const v = readWorkerCount(secConfig, Sections::kWorkers, j_))
+        workers = *v;
 
-    if (getSingleSection(secConfig, Sections::kIoWorkers, ioWorkers, j_))
-    {
-        if (ioWorkers < 1 || ioWorkers > 1024)
-        {
-            Throw<std::runtime_error>(std::format(
-                "Invalid {}: must be between 1 and 1024 inclusive.", Sections::kIoWorkers));
-        }
-    }
+    if (auto const v = readWorkerCount(secConfig, Sections::kIoWorkers, j_))
+        ioWorkers = *v;
 
-    if (getSingleSection(secConfig, Sections::kPrefetchWorkers, prefetchWorkers, j_))
-    {
-        if (prefetchWorkers < 1 || prefetchWorkers > 1024)
-        {
-            Throw<std::runtime_error>(std::format(
-                "Invalid {}: must be between 1 and 1024 inclusive.", Sections::kPrefetchWorkers));
-        }
-    }
+    if (auto const v = readWorkerCount(secConfig, Sections::kPrefetchWorkers, j_))
+        prefetchWorkers = *v;
 
     getSingleSection(secConfig, Sections::kCompression, compression, j_);
 
@@ -871,18 +842,8 @@ Config::loadFromString(std::string const& fileContents)
                 Sections::kReduceRelay));
         }
 
-        if (sec.exists(Keys::kVpBaseSquelchEnable))
-        {
-            vpReduceRelayBaseSquelchEnable = sec.valueOr(Keys::kVpBaseSquelchEnable, false);
-        }
-        else if (sec.exists(Keys::kVpEnable))
-        {
-            vpReduceRelayBaseSquelchEnable = sec.valueOr(Keys::kVpEnable, false);
-        }
-        else
-        {
-            vpReduceRelayBaseSquelchEnable = false;
-        }
+        vpReduceRelayBaseSquelchEnable =
+            sec.valueOr(Keys::kVpBaseSquelchEnable, sec.valueOr(Keys::kVpEnable, false));
         /**
          * //////////////  !!END OF TEMPORARY CODE BLOCK!! /////////////////////
          */
@@ -1139,32 +1100,22 @@ Config::loadFromString(std::string const& fileContents)
 
             auto iniFile = parseIniFile(data, true);
 
-            auto entries = getIniFileSection(iniFile, Sections::kValidators);
+            // Appends the file's section to the matching config section.
+            // Returns whether the file has that section.
+            auto const append = [&](char const* name) {
+                auto const* const entries = getIniFileSection(iniFile, name);
+                if (entries != nullptr)
+                    section(name).append(*entries);
+                return entries != nullptr;
+            };
 
-            if (entries != nullptr)
-                section(Sections::kValidators).append(*entries);
+            bool const hasValidators = append(Sections::kValidators);
+            bool const hasValidatorKeys = append(Sections::kValidatorKeys);
+            append(Sections::kValidatorListSites);
+            bool const hasValidatorListKeys = append(Sections::kValidatorListKeys);
+            append(Sections::kValidatorListThreshold);
 
-            auto valKeyEntries = getIniFileSection(iniFile, Sections::kValidatorKeys);
-
-            if (valKeyEntries != nullptr)
-                section(Sections::kValidatorKeys).append(*valKeyEntries);
-
-            auto valSiteEntries = getIniFileSection(iniFile, Sections::kValidatorListSites);
-
-            if (valSiteEntries != nullptr)
-                section(Sections::kValidatorListSites).append(*valSiteEntries);
-
-            auto valListKeys = getIniFileSection(iniFile, Sections::kValidatorListKeys);
-
-            if (valListKeys != nullptr)
-                section(Sections::kValidatorListKeys).append(*valListKeys);
-
-            auto valListThreshold = getIniFileSection(iniFile, Sections::kValidatorListThreshold);
-
-            if (valListThreshold != nullptr)
-                section(Sections::kValidatorListThreshold).append(*valListThreshold);
-
-            if ((entries == nullptr) && (valKeyEntries == nullptr) && (valListKeys == nullptr))
+            if (!hasValidators && !hasValidatorKeys && !hasValidatorListKeys)
             {
                 Throw<std::runtime_error>(std::format(
                     "The file specified in [{}] does not contain a [{}], [{}] or [{}] section: {}",
@@ -1182,27 +1133,26 @@ Config::loadFromString(std::string const& fileContents)
             {
                 return std::nullopt;
             }
-            if (listThreshold.values().size() == 1)
+            if (listThreshold.values().size() != 1)
             {
-                auto const strTemp = listThreshold.values()[0];
-                auto const listThreshold =
-                    parseSectionValue<std::size_t>(Sections::kValidatorListThreshold, strTemp);
-                if (listThreshold == 0)
-                {
-                    return std::nullopt;  // NOTE: Explicitly ask for computed
-                }
-                if (listThreshold > section(Sections::kValidatorListKeys).values().size())
-                {
-                    Throw<std::runtime_error>(std::format(
-                        "Value in config section [{}] exceeds the number of configured list keys",
-                        Sections::kValidatorListThreshold));
-                }
-                return listThreshold;
+                Throw<std::runtime_error>(std::format(
+                    "Config section [{}] should contain single value only",
+                    Sections::kValidatorListThreshold));
             }
 
-            Throw<std::runtime_error>(std::format(
-                "Config section [{}] should contain single value only",
-                Sections::kValidatorListThreshold));
+            auto const threshold = parseSectionValue<std::size_t>(
+                Sections::kValidatorListThreshold, listThreshold.values()[0]);
+            if (threshold == 0)
+            {
+                return std::nullopt;  // NOTE: Explicitly ask for computed
+            }
+            if (threshold > section(Sections::kValidatorListKeys).values().size())
+            {
+                Throw<std::runtime_error>(std::format(
+                    "Value in config section [{}] exceeds the number of configured list keys",
+                    Sections::kValidatorListThreshold));
+            }
+            return threshold;
         }();
 
         // Consolidate [validator_keys] and [validators]
@@ -1236,8 +1186,8 @@ Config::loadFromString(std::string const& fileContents)
     {
         auto pm = peersMax;
 
-        // FIXME this apparently magic value is actually defined as a constant
-        //       elsewhere (see defaultMaxPeers) but we handle this check here.
+        // This value duplicates peer_finder::tuning::kDefaultMaxPeers, which
+        // is not reachable from xrpld.core without a new module dependency.
         if (pm == 0)
             pm = 21;
 
