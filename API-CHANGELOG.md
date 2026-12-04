@@ -34,6 +34,7 @@ Version 3.6.0 is not yet released.
 - A request body that the JSON-RPC (HTTP) transport rejects before it reads a request gets one of three plain texts at HTTP 400, at every API version. A body above the size limit gets `Request is too large`. A body that is `{}` or `null` gets `Request is empty`. Each other body that does not parse gets `Unable to parse request: ` and the message of the parser. The two new texts replace `Unable to parse request: ` with no message. ([#8495](https://github.com/XRPLF/rippled/pull/8495))
 - `batch`: A `"method": "batch"` request with an empty `params` array gets HTTP 400 and the plain text `Request is empty`, at every API version, and is charged as a malformed request. ([#8498](https://github.com/XRPLF/rippled/pull/8498))
 - `batch`: A `"method": "batch"` request with more than 100 entries gets HTTP 400 and the plain text `Batch has too many entries`, at every API version, and is charged as a malformed request. No entry is dispatched. ([#8498](https://github.com/XRPLF/rippled/pull/8498))
+- `subscribe`: All subscriptions of one connection are served at one `api_version`, which the first `subscribe` call fixes (version 1 when it names none), also when the server refuses that call. A later `subscribe` call that names another version gets `apiVersionConflict` (code 123, HTTP 400) and registers nothing. For a subscriber that a `url` names, the version belongs to the `url`. ([#8501](https://github.com/XRPLF/rippled/pull/8501))
 
 ### Additions in 3.6.0
 
@@ -62,6 +63,7 @@ Version 3.6.0 is not yet released.
 - `batch`: The server reads `admin_user` and `admin_password` of an entry of a `"method": "batch"` request from the entry itself when the entry has no `params` member. This applies to the JSON-RPC (HTTP) transport at every API version. The command line client adds the two values of its configuration to each entry of a `json2` batch. ([#8497](https://github.com/XRPLF/rippled/pull/8497))
 - `sign`, `sign_for`, `submit` and `submit_multisigned`: when the server has no current ledger, the error is `noCurrent` at API version 1 and `notSynced` at API version 2, by the version that the request is served at. This applies also to an entry of a `"method": "batch"` request that names its version in `params`. ([#8497](https://github.com/XRPLF/rippled/pull/8497))
 - A request that the server rejects for its form before a command runs is charged as a malformed request, on the JSON-RPC (HTTP) and the WebSocket transport, at every API version. A WebSocket connection at or above the drop threshold that sends a frame that the server cannot read is closed and gets no reply. ([#8498](https://github.com/XRPLF/rippled/pull/8498))
+- `subscribe`, `path_find`: A `path_find` request does not change the API version of the subscriptions of its connection. ([#8501](https://github.com/XRPLF/rippled/pull/8501))
 
 ## XRP Ledger server version 3.5.0
 
