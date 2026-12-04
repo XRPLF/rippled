@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-Tests for build_pkg.py: the version a sanitizer package gets, and the sanitizer
-names it removes against those that cmake/XrplSanitizers.cmake defines.
+Tests for build_pkg.py: the version a sanitizer package gets, the sanitizer
+names it removes against those that cmake/XrplSanitizers.cmake defines, and
+the check that a variant names the sanitizer of the binary.
 
 Run directly (no test framework needed):
     ./package/test_build_pkg.py
@@ -48,6 +49,31 @@ def test_sanitizer_package_has_the_version_of_the_plain_package() -> None:
             assert b.package_version(version, channel) == b.package_version(
                 tag, channel
             ), (tag, variant)
+
+
+def test_variant_names_the_sanitizer_of_the_binary() -> None:
+    def accepted(reported: str, variant: str) -> bool:
+        try:
+            b.check_sanitizers(reported, variant)
+        except AssertionError:
+            return False
+        return True
+
+    for tag in ("3.5.0", "3.5.0-b1+hotfix1", f"{b.DEV_VERSION}+0123456.DEBUG"):
+        for variant in ("", "assert"):
+            assert accepted(tag, variant), (tag, variant)
+        for variant in b.SANITIZER_VARIANTS:
+            name = REPORTED[variant.rpartition("-")[2]]
+            separator = "." if "+" in tag else "+"
+            assert accepted(f"{tag}{separator}{name}", variant), (tag, variant)
+            # A binary without a sanitizer, or with another one.
+            assert not accepted(tag, variant), (tag, variant)
+            for other in set(REPORTED.values()) - {name}:
+                assert not accepted(f"{tag}{separator}{other}", variant)
+                assert not accepted(f"{tag}{separator}{other}.{name}", variant)
+    for name in REPORTED.values():
+        for variant in ("", "assert"):
+            assert not accepted(f"3.5.0-b1+{name}", variant), (name, variant)
 
 
 def main() -> int:

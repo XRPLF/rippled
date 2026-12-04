@@ -234,7 +234,9 @@ under its own name without anything else being asked for. A build with two
 sanitizers has no variant, so it gets no `package` target. A sanitizer variant
 drops the build metadata that the sanitizer adds to the version its binary
 reports, since its name already carries the sanitizer and the stable channel
-would reject the metadata. The metadata of a tag stays.
+would reject the metadata. The metadata of a tag stays. `build_pkg.py` fails
+when the sanitizer at the end of that version is not the one the variant names,
+or when a plain or `assert` package gets a sanitizer binary.
 
 ## Publishing packages
 
