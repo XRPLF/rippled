@@ -2,11 +2,13 @@
 
 #include <xrpld/app/ledger/OpenLedger.h>
 #include <xrpld/app/main/Application.h>
+#include <xrpld/app/misc/detail/TxQSpanNames.h>
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/basics/mulDiv.h>
+#include <xrpl/basics/scope.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
@@ -32,6 +34,7 @@
 #include <xrpl/protocol/Units.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/jss.h>
+#include <xrpl/telemetry/SpanGuard.h>
 #include <xrpl/tx/Transactor.h>
 #include <xrpl/tx/apply.h>
 #include <xrpl/tx/applySteps.h>
@@ -51,6 +54,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -169,6 +173,14 @@ class TxQApplyImpl
     // view for updating balance in case of several queued txs for the account
     std::optional<MultiTxn> multiTxn_;
 
+    // The txq.enqueue span that TxQ::apply opened for this transaction. The
+    // direct-apply result and the fee levels are recorded on it.
+    telemetry::ScopedSpanGuard& span_;
+
+    // The txq_status that TxQ::apply writes on the span when it returns. Each
+    // exit with an outcome other than "rejected" sets it.
+    std::string_view& outcome_;
+
     ///////////////////////////////////////////////////////////////////////////////
 
 public:
@@ -178,7 +190,9 @@ public:
         OpenView& view,
         std::shared_ptr<STTx const> const& tx,
         ApplyFlags flags,
-        beast::Journal j)
+        beast::Journal j,
+        telemetry::ScopedSpanGuard& span,
+        std::string_view& outcome)
         : txq_(txq)
         , app_(app)
         , view_(view)
@@ -191,6 +205,8 @@ public:
         , txID_(tx_->getTransactionID())
         , txSeq_(tx_->getSeqProxy())
         , preflightRes_(preflight(app_, view_.rules(), *tx_, flags_, jExt_))
+        , span_(span)
+        , outcome_(outcome)
     {
     }
 
@@ -682,6 +698,7 @@ TxQApplyImpl::tryClearAccountQueueUpThruTx()
             /* Can't erase (*replacedTxIter) here because success
                 implies that it has already been deleted.
             */
+            outcome_ = telemetry::txq_span::val::applied;
             return result;
         }
     }
@@ -1270,6 +1287,10 @@ TxQ::tryClearAccountQueueUpThruTx(
     FeeMetrics::Snapshot const& metricsSnapshot,
     beast::Journal j)
 {
+    using namespace telemetry;
+    [[maybe_unused]] ScopedSpanGuard span(
+        TraceCategory::Transactions, txq_span::prefix::txq, txq_span::op::batchClear);
+
     SeqProxy const tSeqProx{tx.getSeqProxy()};
     XRPL_ASSERT(
         beginTxIter != accountIter->second.transactions.end(),
@@ -1341,7 +1362,8 @@ TxQ::tryClearAccountQueueUpThruTx(
     if (txResult.applied)
     {
         // All of the queued transactions applied, so remove them from the
-        // queue.
+        // queue.  `dist` queued txs preceded the current one in the batch.
+        span.setAttribute(txq_span::attr::numCleared, static_cast<std::int64_t>(dist));
         endTxIter = erase(accountIter->second, beginTxIter, endTxIter);
         // If `tx` is replacing a queued tx, delete that one, too.
         if (endTxIter != accountIter->second.transactions.end() && endTxIter->first == tSeqProx)
@@ -1471,9 +1493,54 @@ TxQ::apply(
     OpenView& view,
     std::shared_ptr<STTx const> const& tx,
     ApplyFlags flags,
-    beast::Journal j)
+    beast::Journal j,
+    telemetry::SpanContext const* parentCtx)
 {
-    TxQApplyImpl impl(*this, app, view, tx, flags, j);
+    using namespace telemetry;
+    // Parent the enqueue span to the caller's tx.process span when a context is
+    // supplied (submission path), using the explicit-context factory: the parent
+    // comes from the captured ctx rather than being inherited from whatever span
+    // is ambient, and this ScopedSpanGuard's scope is RAII-bounded to this fully
+    // synchronous call (no coroutine yield), so no unrelated parent leaks in and
+    // its scope cannot leak out onto a reused worker.
+    // With no context it inherits the span active on the calling thread, or is
+    // a root if there is none. An RPC thread (simulate, a local submit that runs
+    // the batch, standalone ledger_accept) lends its rpc.command span; the batch
+    // job, the accept job and the consensus timer have none. current_ledger_seq
+    // below ties a root to its ledger.
+    // A lambda picks the factory. ScopedSpanGuard cannot move, so each branch
+    // returns a prvalue that initializes span in place.
+    auto span = [&] -> ScopedSpanGuard {
+        if (parentCtx && parentCtx->isValid())
+            return ScopedSpanGuard::childSpan(txq_span::enqueue, *parentCtx);
+        return ScopedSpanGuard(
+            TraceCategory::Transactions, txq_span::prefix::txq, txq_span::op::enqueue);
+    }();
+    // txq_status is written once, when this function exits, not as a default
+    // that a later exit overwrites. Returns that set no outcome report rejected.
+    std::string_view outcome = txq_span::val::rejected;
+    ScopeExit const writeOutcome(
+        [&span, &outcome] noexcept { span.setAttribute(txq_span::attr::txqStatus, outcome); });
+    // Guarded on the span being recorded: this runs for every transaction and
+    // again for each local transaction doAccept replays into the new open
+    // ledger, and the two hash strings each allocate. The compiled-out guard's
+    // operator bool() is a literal false, so the block disappears in that build.
+    if (span)
+    {
+        span.setAttribute(txq_span::attr::txHash, to_string(tx->getTransactionID()).c_str());
+        if (auto const* fmt = TxFormats::getInstance().findByType(tx->getTxnType()))
+            span.setAttribute(txq_span::attr::txType, fmt->getName().c_str());
+        // The ledger being worked on (open/tentative apply or in-flight
+        // consensus build) — correlates this enqueue to the ledger trace in
+        // every context.
+        span.setAttribute(txq_span::attr::currentLedgerSeq, static_cast<std::int64_t>(view.seq()));
+        span.setAttribute(
+            txq_span::attr::currentLedgerHash, to_string(view.header().parentHash).c_str());
+    }
+
+    // Built after the span on purpose: the constructor runs preflight, and its
+    // stage span must nest under this one.
+    TxQApplyImpl impl(*this, app, view, tx, flags, j, span, outcome);
     return impl.apply();
 }
 
@@ -1500,7 +1567,24 @@ TxQApplyImpl::applyImplPrelock()
     // See if the transaction paid a high enough fee that it can go straight
     // into the ledger.
     if (auto const directApplied = txq_.tryDirectApply(app_, view_, tx_, flags_, jExt_))
+    {
+        // A result comes back even when the apply failed, so branch on the outcome.
+        if (directApplied->applied)
+        {
+            outcome_ = telemetry::txq_span::val::appliedDirect;
+        }
+        else
+        {
+            outcome_ = telemetry::txq_span::val::failed;
+        }
+        // transToken() builds a string, so it runs only for a live span.
+        if (span_)
+        {
+            span_.setAttribute(
+                telemetry::txq_span::attr::terCode, transToken(directApplied->ter).c_str());
+        }
         return directApplied;
+    }
 
     if ((flags_ & TapDryRun) != 0u)
         return ApplyResult{telCAN_NOT_QUEUE, false};
@@ -1562,6 +1646,11 @@ TxQApplyImpl::applyImpl()
     feeLevelPaid_ = *computedFeeLevelPaid;
     // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
     requiredFeeLevel_ = txq_.getRequiredFeeLevel(view_, flags_, *metricsSnapshot_, *txqLock_);
+    span_.setAttribute(
+        telemetry::txq_span::attr::feeLevelPaid, static_cast<std::int64_t>(feeLevelPaid_.value()));
+    span_.setAttribute(
+        telemetry::txq_span::attr::requiredFeeLevel,
+        static_cast<std::int64_t>(requiredFeeLevel_.value()));
 
     // Is there a blocker already in the account's queue?  If so, don't
     // allow additional transactions in the queue.
@@ -1636,6 +1725,7 @@ TxQApplyImpl::applyImpl()
 
     addTxToQueue();
 
+    outcome_ = telemetry::txq_span::val::queued;
     return {terQUEUED, false};
 }
 
@@ -1654,6 +1744,10 @@ TxQApplyImpl::applyImpl()
 void
 TxQ::processClosedLedger(Application& app, ReadView const& view, bool timeLeap)
 {
+    using namespace telemetry;
+    ScopedSpanGuard span(TraceCategory::Transactions, txq_span::prefix::txq, txq_span::op::cleanup);
+    span.setAttribute(txq_span::attr::ledgerSeq, static_cast<int64_t>(view.header().seq));
+
     std::scoped_lock const lock(mutex_);
 
     feeMetrics_.update(app, view, timeLeap, setup_);
@@ -1665,18 +1759,21 @@ TxQ::processClosedLedger(Application& app, ReadView const& view, bool timeLeap)
         maxSize_ = std::max(snapshot.txnsExpected * setup_.ledgersInQueue, setup_.queueSizeMin);
 
     // Remove any queued candidates whose LastLedgerSequence has gone by.
+    std::int64_t expiredCount = 0;
     for (auto candidateIter = byFee_.begin(); candidateIter != byFee_.end();)
     {
         if (candidateIter->lastValid && *candidateIter->lastValid <= ledgerSeq)
         {
             byAccount_.at(candidateIter->account).dropPenalty = true;
             candidateIter = erase(candidateIter);
+            ++expiredCount;
         }
         else
         {
             ++candidateIter;
         }
     }
+    span.setAttribute(txq_span::attr::expiredCount, expiredCount);
 
     // Remove any TxQAccounts that don't have candidates
     // under them
@@ -1761,6 +1858,8 @@ TxQ::rebuildQueue(OpenView& view)
 bool
 TxQ::accept(Application& app, OpenView& view)
 {
+    using namespace telemetry;
+
     /* Move transactions from the queue from largest fee level to smallest.
        As we add more transactions, the required fee level will increase.
        Stop when the transaction fee level gets lower than the required fee
@@ -1770,6 +1869,11 @@ TxQ::accept(Application& app, OpenView& view)
     bool ledgerChanged = false;
 
     std::scoped_lock const lock(mutex_);
+
+    // Create the span and read byFee_.size() only after taking the lock, since
+    // byFee_ is guarded by mutex_.
+    ScopedSpanGuard span(TraceCategory::Transactions, txq_span::prefix::txq, txq_span::op::accept);
+    span.setAttribute(txq_span::attr::queueSize, static_cast<int64_t>(byFee_.size()));
 
     auto const metricsSnapshot = feeMetrics_.getSnapshot();
 
@@ -1798,10 +1902,33 @@ TxQ::accept(Application& app, OpenView& view)
             JLOG(j_.trace()) << "Applying queued transaction " << candidateIter->txID
                              << " to open ledger.";
 
+            ScopedSpanGuard txSpan(
+                TraceCategory::Transactions, txq_span::prefix::txq, txq_span::op::acceptTx);
+            // Guarded on the span being recorded: this runs for every queued
+            // transaction the loop tries to apply to the open ledger, on every
+            // ledger close, and the hash string allocates 64 characters. The
+            // compiled-out guard's operator bool() is a literal false, so the
+            // block disappears in that build.
+            if (txSpan)
+            {
+                txSpan.setAttribute(txq_span::attr::txHash, to_string(candidateIter->txID).c_str());
+                txSpan.setAttribute(
+                    txq_span::attr::retriesRemaining,
+                    static_cast<int64_t>(candidateIter->retriesRemaining));
+            }
+
             auto const [txnResult, didApply, metadata] = candidateIter->apply(app, view, j_);
+            // The apply above is the transaction itself and always runs; only
+            // the attribute reading its result is telemetry. transToken() is a
+            // lookup that builds a string, so it is guarded too.
+            if (txSpan)
+            {
+                txSpan.setAttribute(txq_span::attr::terCode, transToken(txnResult).c_str());
+            }
 
             if (didApply)
             {
+                txSpan.setAttribute(txq_span::attr::txqStatus, txq_span::val::applied);
                 // Remove the candidate from the queue
                 JLOG(j_.debug()) << "Queued transaction " << candidateIter->txID
                                  << " applied successfully with " << transToken(txnResult)
@@ -1822,12 +1949,14 @@ TxQ::accept(Application& app, OpenView& view)
                 {
                     account.dropPenalty = true;
                 }
+                txSpan.setAttribute(txq_span::attr::txqStatus, txq_span::val::failed);
                 JLOG(j_.debug()) << "Queued transaction " << candidateIter->txID << " failed with "
                                  << transToken(txnResult) << ". Remove from queue.";
                 candidateIter = eraseAndAdvance(candidateIter);
             }
             else
             {
+                txSpan.setAttribute(txq_span::attr::txqStatus, txq_span::val::retried);
                 JLOG(j_.debug()) << "Queued transaction " << candidateIter->txID << " failed with "
                                  << transToken(txnResult) << ". Leave in queue."
                                  << " Applied: " << didApply << ". Flags: " << candidateIter->flags;
@@ -1893,6 +2022,7 @@ TxQ::accept(Application& app, OpenView& view)
     // parent hash, so that transactions paying the same fee are
     // reordered.
     rebuildQueue(view);
+    span.setAttribute(txq_span::attr::ledgerChanged, ledgerChanged);
 
     return ledgerChanged;
 }
@@ -1976,6 +2106,8 @@ TxQ::tryDirectApply(
     ApplyFlags flags,
     beast::Journal j)
 {
+    using namespace telemetry;
+
     auto const account = (*tx)[sfAccount];
     auto const sleAccount = view.read(keylet::account(account));
 
@@ -2009,6 +2141,11 @@ TxQ::tryDirectApply(
 
     if (feeLevelPaid >= requiredFeeLevel)
     {
+        // Opened here so the span covers a real direct apply, not the checks
+        // above that return early.
+        [[maybe_unused]] ScopedSpanGuard const applyDirectSpan(
+            TraceCategory::Transactions, txq_span::prefix::txq, txq_span::op::applyDirect);
+
         // Attempt to apply the transaction directly.
         auto const transactionID = tx->getTransactionID();
         JLOG(j_.trace()) << "Applying transaction " << transactionID << " to open ledger.";
