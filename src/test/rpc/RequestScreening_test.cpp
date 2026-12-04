@@ -19,6 +19,7 @@
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/jss.h>
 
+#include <boost/beast/http/fields.hpp>
 #include <boost/beast/http/status.hpp>
 
 #include <format>
@@ -32,6 +33,10 @@ namespace xrpl::test {
 
 class RequestScreening_test : public beast::unit_test::Suite
 {
+    // The `X-User` and `X-Forwarded-For` headers that a test sends from a secure gateway.
+    static constexpr auto kUser = "xrposhi";
+    static constexpr auto kForwardedFor = "203.0.113.9";
+
     /**
      * A body that the server rejects before it reads a request in it.
      */
@@ -382,6 +387,59 @@ class RequestScreening_test : public beast::unit_test::Suite
     }
 
     void
+    testBatchIdentity()
+    {
+        testcase("Each batch entry reads the headers of the connection by its own role");
+
+        using namespace jtx;
+
+        std::string logs;
+        {
+            // The port has admin credentials, and the local address is a secure gateway.
+            auto env = capturingEnv(
+                *this, logs, beast::Severity::Debug, envconfig([](std::unique_ptr<Config> cfg) {
+                    cfg = withAdminCredentials(std::move(cfg));
+                    (*cfg)[Sections::kPortRpc].set(Keys::kSecureGateway, getEnvLocalhostAddr());
+                    return cfg;
+                }));
+
+            boost::beast::http::fields fields;
+            fields.insert("X-User", kUser);
+            fields.insert("X-Forwarded-For", kForwardedFor);
+
+            auto const expectIdentified = [this](
+                                              json::Value const& result, std::string const& label) {
+                BEAST_EXPECTS(memberOf(result, jss::role) == "identified", label);
+                BEAST_EXPECTS(memberOf(result, jss::username) == kUser, label);
+                BEAST_EXPECTS(memberOf(result, jss::ip) == kForwardedFor, label);
+            };
+
+            // The first entry is served as ADMIN and gets no header values. Each other entry is
+            // IDENTIFIED and gets the X-User and the forwarded-for address of the connection.
+            json::Value credentials(json::ValueType::Object);
+            credentials[jss::admin_user] = kConfiguredUser;
+            credentials[jss::admin_password] = kConfiguredPassword;
+            json::Value ping(json::ValueType::Object);
+            ping[jss::method] = "ping";
+
+            auto const posted =
+                post(env, makeBatch({makeRequest("ping", credentials), ping, ping}), fields);
+            auto const& reply = expectEntries(*this, posted, 3);
+
+            BEAST_EXPECT(memberOf(memberOf(reply[0u], jss::result), jss::role) == "admin");
+            for (auto const i : {1u, 2u})
+                expectIdentified(memberOf(reply[i], jss::result), std::format("entry {}", i));
+
+            // The same entry sent alone reports the same.
+            auto const alone = post(env, makeRequest("ping"), fields);
+            expectIdentified(memberOf(alone.json, jss::result), "alone");
+        }
+
+        // A command that gets the header values is logged with the user. The admin entry is not.
+        BEAST_EXPECT(occurrences(logs, std::format("start command: ping, user: {}", kUser)) == 3);
+    }
+
+    void
     testAnUnreadBodyNamesItsReason()
     {
         testcase("A body that the server does not read is answered with its reason");
@@ -508,6 +566,7 @@ public:
         testLegacyBatchEntryRejections();
         testLoneRejections();
         testANulInAStringIsRefused();
+        testBatchIdentity();
         testAnUnreadBodyNamesItsReason();
         testNonStringCommandNameIsUnknown();
         testStartupCommandWithNoUsableNameIsRefused();
