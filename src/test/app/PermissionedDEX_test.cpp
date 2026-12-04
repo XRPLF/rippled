@@ -2487,6 +2487,7 @@ public:
         testAutoBridge(all);
         testExpiredCredentialCleanup(all);
         testExpiredCredentialCleanup(all - fixCleanup3_4_0);
+        testExpiredCredentialCleanup(all - fixCleanup3_6_0);
         testExpiredCredentialAfterPathDry(all);
         testExpiredCredentialAfterPathDry(all - fixCleanup3_6_0);
 
