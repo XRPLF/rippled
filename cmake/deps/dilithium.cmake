@@ -5,14 +5,14 @@ include(FetchContent)
 # here. 3032292 is pq-crystals/dilithium@444cdcc84eb36b66fe27b3a2529ee48f6d8150c2
 # plus one commit that touches only ref/Makefile; every file this build
 # compiles is byte-identical to upstream.
-#   https://github.com/Transia-RnD/dilithium/commit/3032292cfd4d94e0df9bd49a0098669ca9166aa1
+#   https://github.com/XRPLF/dilithium/commit/3032292cfd4d94e0df9bd49a0098669ca9166aa1
 #
 # Only the sources are fetched (SOURCE_SUBDIR names a directory that does not
 # exist, so the project's own CMakeLists.txt is not added). CMake compiles them
 # below, so the build needs no make and works with MSVC.
 FetchContent_Declare(
     dilithium_src
-    GIT_REPOSITORY https://github.com/Transia-RnD/dilithium.git
+    GIT_REPOSITORY https://github.com/XRPLF/dilithium.git
     GIT_TAG 3032292cfd4d94e0df9bd49a0098669ca9166aa1
     SOURCE_SUBDIR none
 )
