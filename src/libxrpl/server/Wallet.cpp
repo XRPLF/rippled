@@ -59,6 +59,7 @@ getManifests(
     soci::session& session,
     std::string const& dbTable,
     ManifestCache& cache,
+    Rules const& rules,
     beast::Journal j)
 {
     // Load manifests stored in database
@@ -75,6 +76,15 @@ getManifests(
             if (!mo->verify())
             {
                 JLOG(j.warn()) << "Unverifiable manifest in db";
+                continue;
+            }
+
+            // A stored manifest is applied as a received one is: only with keys the rules in force
+            // enable.
+            if (!enabledPublicKeyType(mo->masterKey.slice(), rules) ||
+                (mo->signingKey && !enabledPublicKeyType(mo->signingKey->slice(), rules)))
+            {
+                JLOG(j.warn()) << "Manifest in db has a key type the rules do not enable";
                 continue;
             }
 

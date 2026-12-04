@@ -7,6 +7,7 @@
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SecretKey.h>
 
 #include <atomic>
@@ -563,6 +564,9 @@ public:
      *
      * @param dbTable Database table
      *
+     * @param rules The rules in force: a stored manifest is applied only when its keys are enabled
+     *     under them
+     *
      * @param configManifest Base64 encoded manifest for local node's
      *     validator keys
      *
@@ -577,6 +581,7 @@ public:
     load(
         DatabaseCon& dbCon,
         std::string const& dbTable,
+        Rules const& rules,
         std::string const& configManifest,
         std::vector<std::string> const& configRevocation);
 
@@ -587,12 +592,15 @@ public:
      *
      * @param dbTable Database table
      *
+     * @param rules The rules in force: a stored manifest is applied only when its keys are enabled
+     *     under them
+     *
      * @par Thread Safety
      *
      * May be called concurrently
      */
     void
-    load(DatabaseCon& dbCon, std::string const& dbTable);
+    load(DatabaseCon& dbCon, std::string const& dbTable, Rules const& rules);
 
     /**
      * Save cached manifests to database.

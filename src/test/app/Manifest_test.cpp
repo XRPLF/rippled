@@ -269,7 +269,7 @@ public:
 
                 ManifestCache loaded;
 
-                loaded.load(*dbCon, "ValidatorManifests");
+                loaded.load(*dbCon, "ValidatorManifests", env.current()->rules());
 
                 // check that all loaded manifests are revocations
                 std::vector<Manifest const*> const loadedManifests(
@@ -292,7 +292,7 @@ public:
                     return unl->listed(pubKey);
                 });
                 ManifestCache loaded;
-                loaded.load(*dbCon, "ValidatorManifests");
+                loaded.load(*dbCon, "ValidatorManifests", env.current()->rules());
 
                 // check that the manifest caches are the same
                 std::vector<Manifest const*> const loadedManifests(
@@ -317,8 +317,12 @@ public:
                 std::vector<std::string> const emptyRevocation;
 
                 std::string const badManifest = "bad manifest";
-                BEAST_EXPECT(
-                    !loaded.load(*dbCon, "ValidatorManifests", badManifest, emptyRevocation));
+                BEAST_EXPECT(!loaded.load(
+                    *dbCon,
+                    "ValidatorManifests",
+                    env.current()->rules(),
+                    badManifest,
+                    emptyRevocation));
 
                 auto const sk = randomSecretKey(KeyType::Dilithium);
                 auto const pk = derivePublicKey(KeyType::Dilithium, sk);
@@ -326,8 +330,12 @@ public:
 
                 std::string const cfgManifest = makeManifestString(pk, sk, kp.first, kp.second, 0);
 
-                BEAST_EXPECT(
-                    loaded.load(*dbCon, "ValidatorManifests", cfgManifest, emptyRevocation));
+                BEAST_EXPECT(loaded.load(
+                    *dbCon,
+                    "ValidatorManifests",
+                    env.current()->rules(),
+                    cfgManifest,
+                    emptyRevocation));
             }
             {
                 // load config revocation
@@ -335,8 +343,12 @@ public:
                 std::string const emptyManifest;
 
                 std::vector<std::string> const badRevocation = {"bad revocation"};
-                BEAST_EXPECT(
-                    !loaded.load(*dbCon, "ValidatorManifests", emptyManifest, badRevocation));
+                BEAST_EXPECT(!loaded.load(
+                    *dbCon,
+                    "ValidatorManifests",
+                    env.current()->rules(),
+                    emptyManifest,
+                    badRevocation));
 
                 auto const sk = randomSecretKey(KeyType::Dilithium);
                 auto const keyType = KeyType::Dilithium;
@@ -346,20 +358,32 @@ public:
                     makeManifestString(pk, sk, kp.first, kp.second, 0),
                 };
 
-                BEAST_EXPECT(
-                    !loaded.load(*dbCon, "ValidatorManifests", emptyManifest, nonRevocation));
+                BEAST_EXPECT(!loaded.load(
+                    *dbCon,
+                    "ValidatorManifests",
+                    env.current()->rules(),
+                    emptyManifest,
+                    nonRevocation));
                 BEAST_EXPECT(!loaded.revoked(pk));
 
                 std::vector<std::string> const badSigRevocation = {
                     makeRevocationString(sk, keyType, true),
                 };
-                BEAST_EXPECT(
-                    !loaded.load(*dbCon, "ValidatorManifests", emptyManifest, badSigRevocation));
+                BEAST_EXPECT(!loaded.load(
+                    *dbCon,
+                    "ValidatorManifests",
+                    env.current()->rules(),
+                    emptyManifest,
+                    badSigRevocation));
                 BEAST_EXPECT(!loaded.revoked(pk));
 
                 std::vector<std::string> const cfgRevocation = {makeRevocationString(sk, keyType)};
-                BEAST_EXPECT(
-                    loaded.load(*dbCon, "ValidatorManifests", emptyManifest, cfgRevocation));
+                BEAST_EXPECT(loaded.load(
+                    *dbCon,
+                    "ValidatorManifests",
+                    env.current()->rules(),
+                    emptyManifest,
+                    cfgRevocation));
 
                 BEAST_EXPECT(loaded.revoked(pk));
             }

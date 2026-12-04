@@ -40,9 +40,11 @@
 #include <xrpl/protocol/Sign.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/jss.h>
+#include <xrpl/rdb/DatabaseCon.h>
 #include <xrpl/resource/Consumer.h>
 #include <xrpl/server/Handoff.h>
 #include <xrpl/server/Manifest.h>
+#include <xrpl/server/Wallet.h>
 
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/ip/address.hpp>
@@ -53,6 +55,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -443,6 +446,45 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
         BEAST_EXPECT(env.balance(bob) == XRP(1010));
     }
 
+    // A manifest stored in the wallet database is applied when it is loaded only when its keys are
+    // enabled under the rules in force.
+    void
+    testStoredManifest()
+    {
+        testcase("Stored Dilithium manifest");
+        jtx::Env env{*this};
+        DatabaseCon::Setup setup;
+        setup.dataDir = std::filesystem::temp_directory_path() / "quantum_peer_gate_manifests";
+        std::filesystem::create_directories(setup.dataDir);
+        std::string const dbName = "StoredManifest.sqlite";
+        auto dbCon = makeTestWalletDB(setup, dbName, env.journal);
+
+        auto const master = randomKeyPair(KeyType::Secp256k1);
+        auto const signing = randomKeyPair(KeyType::Dilithium);
+        auto m = deserializeManifest(manifestString(master, signing, 1));
+        if (!BEAST_EXPECT(m))
+            return;
+        ManifestCache stored;
+        BEAST_EXPECT(
+            stored.applyManifest(std::move(*m), ManifestRateLimitCapPolicy::Uncapped) ==
+            ManifestDisposition::Accepted);
+        stored.save(*dbCon, "ValidatorManifests", [](PublicKey const&) { return true; });
+
+        std::unordered_set<UInt256, beast::Uhash<>> const none;
+        std::unordered_set<UInt256, beast::Uhash<>> const quantumSet{featureQuantum};
+        for (bool const quantum : {false, true})
+        {
+            ManifestCache loaded;
+            loaded.load(*dbCon, "ValidatorManifests", Rules{quantum ? quantumSet : none});
+            BEAST_EXPECTS(
+                (loaded.getSigningKey(master.first) == signing.first) == quantum,
+                quantum ? "with Quantum" : "without Quantum");
+        }
+
+        dbCon.reset();
+        std::filesystem::remove_all(setup.dataDir);
+    }
+
 public:
     void
     run() override
@@ -456,6 +498,7 @@ public:
         testOutboundSocketBuffers();
         testRelayedTransaction(false);
         testRelayedTransaction(true);
+        testStoredManifest();
     }
 };
 

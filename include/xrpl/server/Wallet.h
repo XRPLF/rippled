@@ -7,6 +7,7 @@
 #include <xrpl/core/PeerReservationTable.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/rdb/DatabaseCon.h>
 #include <xrpl/server/Manifest.h>
@@ -49,6 +50,7 @@ makeTestWalletDB(DatabaseCon::Setup const& setup, std::string const& dbname, bea
  * @param dbTable Name of the database table from which the manifest will be
  *        extracted.
  * @param cache_ Cache for storing the manifest.
+ * @param rules The rules in force: a manifest is applied only when its keys are enabled under them.
  * @param j Journal.
  */
 void
@@ -56,6 +58,7 @@ getManifests(
     soci::session& session,
     std::string const& dbTable,
     ManifestCache& cache,
+    Rules const& rules,
     beast::Journal j);
 
 /**
