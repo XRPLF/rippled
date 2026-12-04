@@ -117,6 +117,8 @@ namespace {
  */
 /** @{ */
 constexpr std::string_view kRequestIsNotParsable = "Unable to parse request";
+constexpr std::string_view kRequestIsTooLarge = "Request is too large";
+constexpr std::string_view kRequestIsEmpty = "Request is empty";
 constexpr std::string_view kRequestIsForbidden = "Forbidden";
 constexpr std::string_view kServiceIsUnavailable = "Service Unavailable";
 constexpr std::string_view kServerIsOverloaded = "Server is overloaded";
@@ -844,6 +846,59 @@ shapeReply(
 namespace {
 
 /**
+ * The rejection of an HTTP body that the server cannot read as a request.
+ */
+struct UnreadBody
+{
+    std::string_view reason;  ///< The fixed text, which the log line holds.
+    std::string text;         ///< The plain text that the client receives.
+};
+
+}  // namespace
+
+/**
+ * Parses the body of an HTTP request.
+ *
+ * @param request The raw body.
+ * @return The parsed document, which is an object with one or more members,
+ *         or the rejection: the body is above the size limit, does not
+ *         parse, is an array, or is `{}` or `null`. For a body that does not
+ *         parse, the text has the message of the parser. An array has the
+ *         same text with no message.
+ */
+[[nodiscard]] static std::expected<json::Value, UnreadBody>
+parseBody(std::string const& request)
+{
+    auto const fixed = [](std::string_view reason) {
+        return std::unexpected(UnreadBody{.reason = reason, .text = std::string{reason}});
+    };
+
+    if (request.size() > rpc::tuning::kMaxRequestSize)
+        return fixed(kRequestIsTooLarge);
+
+    json::Value body;
+    json::Reader reader;
+    // An array is answered as a body that does not parse.
+    if (!reader.parse(request, body) || body.isArray())
+    {
+        return std::unexpected(
+            UnreadBody{
+                .reason = kRequestIsNotParsable,
+                .text = std::format(
+                    "{}: {}", kRequestIsNotParsable, reader.getFormattedErrorMessages()),
+            });
+    }
+
+    // The document is `{}` or `null`.
+    if (!body)
+        return fixed(kRequestIsEmpty);
+
+    return body;
+}
+
+namespace {
+
+/**
  * A request that passed each check before dispatch.
  */
 struct ScreenedRequest
@@ -1065,21 +1120,15 @@ ServerHandler::processRequest(
 {
     auto const rpcJ = app_.getJournal("RPC");
 
-    json::Value jsonOrig;
+    auto parsed = parseBody(request);
+    if (!parsed)
     {
-        json::Reader reader;
-        if ((request.size() > rpc::tuning::kMaxRequestSize) || !reader.parse(request, jsonOrig) ||
-            !jsonOrig || !jsonOrig.isObject())
-        {
-            // The client receives the parser's message. The log line holds only the fixed text.
-            logHttpReply(rpcJ, 400, kRequestIsNotParsable);
-            writeHttpReply(
-                400,
-                std::format("{}: {}", kRequestIsNotParsable, reader.getFormattedErrorMessages()),
-                output);
-            return;
-        }
+        // The client receives the parser's message. The log line holds only the fixed text.
+        logHttpReply(rpcJ, 400, parsed.error().reason);
+        writeHttpReply(400, parsed.error().text, output);
+        return;
     }
+    json::Value& jsonOrig = *parsed;
 
     // The secrets of the request are marked before its first log line.
     json::markSecretMembers(jsonOrig, json::SecretOrigin::Request);

@@ -10,6 +10,7 @@
 #include <xrpld/rpc/MethodNames.h>
 #include <xrpld/rpc/RPCCall.h>
 #include <xrpld/rpc/detail/Handler.h>
+#include <xrpld/rpc/detail/Tuning.h>
 
 #include <xrpl/basics/scope.h>
 #include <xrpl/beast/net/IPEndpoint.h>
@@ -6926,12 +6927,16 @@ public:
         using namespace jtx;
         Env env{*this};
 
+        auto const large =
+            std::format(R"({{"filler":"{}"}})", std::string(rpc::tuning::kMaxRequestSize, 'x'));
+
         struct Case
         {
             std::string_view arguments;
             std::string_view reason;
         };
         for (auto const& [arguments, reason] : {
+                 Case{.arguments = large, .reason = "Request is too large"},
                  Case{
                      .arguments = R"({"ripplerpc":"2"})",
                      .reason = "ripplerpc is not a supported version",

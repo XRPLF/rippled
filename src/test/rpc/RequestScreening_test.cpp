@@ -6,6 +6,7 @@
 #include <test/jtx/envconfig.h>
 
 #include <xrpld/core/Config.h>
+#include <xrpld/rpc/detail/Tuning.h>
 
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
@@ -25,11 +26,73 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace xrpl::test {
 
 class RequestScreening_test : public beast::unit_test::Suite
 {
+    /**
+     * A body that the server rejects before it reads a request in it.
+     */
+    struct UnreadBody
+    {
+        std::string_view label;
+        std::string body;
+        std::string_view reason;  ///< The start of the plain text of the reply.
+    };
+
+    /**
+     * @return Each body that the server rejects before it reads a request.
+     */
+    [[nodiscard]] static std::vector<UnreadBody>
+    unreadBodies()
+    {
+        // A body that does not parse, or that has only whitespace, is answered with the reason
+        // of the reader.
+        return {
+            UnreadBody{
+                .label = "does not parse",
+                .body = "{]",
+                .reason = "Unable to parse request: ",
+            },
+            UnreadBody{
+                .label = "only whitespace",
+                .body = "  \n",
+                .reason = "Unable to parse request: ",
+            },
+            UnreadBody{.label = "no byte", .body = "", .reason = "Unable to parse request: "},
+            UnreadBody{
+                .label = "above the size limit",
+                .body = std::string(rpc::tuning::kMaxRequestSize + 1, ' '),
+                .reason = "Request is too large\r\n",
+            },
+            UnreadBody{.label = "null", .body = "null", .reason = "Request is empty\r\n"},
+            UnreadBody{.label = "empty object", .body = "{}", .reason = "Request is empty\r\n"},
+            // An array has the reply to a body that does not parse, with no message.
+            UnreadBody{
+                .label = "empty array",
+                .body = "[]",
+                .reason = "Unable to parse request: \r\n",
+            },
+        };
+    }
+
+    /**
+     * Checks that a reply is the rejection of an unread body.
+     *
+     * @param reply The reply of the server.
+     * @param row The body and the reason expected.
+     */
+    void
+    expectUnread(HttpReply const& reply, UnreadBody const& row)
+    {
+        BEAST_EXPECTS(reply.status == kBadRequest, std::string{row.label});
+        BEAST_EXPECTS(
+            reply.body.starts_with(row.reason),
+            std::format("{}: expected '{}', got '{}'", row.label, row.reason, reply.body));
+    }
+
     void
     testRipplerpcVersions()
     {
@@ -319,6 +382,18 @@ class RequestScreening_test : public beast::unit_test::Suite
     }
 
     void
+    testAnUnreadBodyNamesItsReason()
+    {
+        testcase("A body that the server does not read is answered with its reason");
+
+        using namespace jtx;
+        Env env{*this};
+
+        for (auto const& row : unreadBodies())
+            expectUnread(postText(env, row.body), row);
+    }
+
+    void
     testNonStringCommandNameIsUnknown()
     {
         testcase("A command name that is not a string is an unknown command");
@@ -433,6 +508,7 @@ public:
         testLegacyBatchEntryRejections();
         testLoneRejections();
         testANulInAStringIsRefused();
+        testAnUnreadBodyNamesItsReason();
         testNonStringCommandNameIsUnknown();
         testStartupCommandWithNoUsableNameIsRefused();
     }
