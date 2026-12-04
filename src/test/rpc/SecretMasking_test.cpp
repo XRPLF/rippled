@@ -8,6 +8,7 @@
 
 #include <xrpld/core/Config.h>
 
+#include <xrpl/basics/Log.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
@@ -387,6 +388,38 @@ class SecretMasking_test : public beast::unit_test::Suite
     }
 
     void
+    testALoggedRequestIsOneCappedLine()
+    {
+        testcase("A logged request is one compact line that is cut at the line limit");
+
+        using namespace jtx;
+
+        // The members are written in the order of their names, so the cut is inside the filler
+        // and before the tail marker.
+        static constexpr auto kTailMarker = "PastTheCutMarker";
+
+        std::string logs;
+        {
+            auto env = capturingEnv(*this, logs, beast::Severity::Trace);
+
+            json::Value params(json::ValueType::Object);
+            params[jss::secret] = kSensitiveSeed;
+            params["zfiller"] = std::string(Logs::kMaximumMessageCharacters, 'z');
+            params["zzztail"] = kTailMarker;
+            pingOnBothTransports(env, params);
+        }
+
+        // The request is in the compact form, with the mask, in a line of each transport.
+        auto const request = std::format(R"({{"command":"ping",{},)", maskedSecret());
+        BEAST_EXPECT(logs.contains(std::format("Websocket received '{}", request)));
+        BEAST_EXPECT(logs.contains(std::format(R"(doRpcCommand:"ping":{})", request)));
+        BEAST_EXPECT(!logs.contains(kSensitiveSeed));
+
+        // No line has the tail marker, so each line that holds the request is cut.
+        BEAST_EXPECT(!logs.contains(kTailMarker));
+    }
+
+    void
     testARejectedRequestIsLoggedWithItsReason()
     {
         testcase("A rejected request is logged with its reason");
@@ -646,6 +679,7 @@ public:
         testAnUnparsableFrameIsAnsweredByItsSize();
         testTheLoggedRequestIsMasked();
         testAUrlIsMaskedWithAndWithoutALogin();
+        testALoggedRequestIsOneCappedLine();
         testARejectedRequestIsLoggedWithItsReason();
         testAParseFailureIsLoggedWithoutTheRequest();
         testAnExceptionBeforeTheHandlerIsReportedAsInternal();
