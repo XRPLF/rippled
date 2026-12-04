@@ -244,6 +244,20 @@ def without_sanitizer_metadata(reported: str, variant: str) -> str:
     return reported.removesuffix(f"+{name}")
 
 
+def variant_package_version(reported: str, variant: str, channel: str) -> str:
+    """The package version of a variant. Only this version drops the metadata
+    of a sanitizer. The changelog still records the version the binary reports.
+
+    @param reported The version that the binary reports.
+    @param variant The variant that the package is built as.
+    @param channel The release channel of the package.
+    @return The version that the package formats accept.
+    """
+    if variant in SANITIZER_VARIANTS:
+        reported = without_sanitizer_metadata(reported, variant)
+    return package_version(reported, channel)
+
+
 def sanitizer_suppressions(variant: str) -> dict[str, str]:
     """The suppression files of a sanitizer variant, by environment variable."""
     return SANITIZER_SUPPRESSIONS[variant.rpartition("-")[2]]
@@ -511,16 +525,7 @@ def main() -> None:
     check_sanitizers(reported, variant)
     if variant in SANITIZER_VARIANTS:
         check_sanitizer_dir(build_dir / "xrpld", variant)
-    # Only the package version drops the sanitizer's metadata: the changelog
-    # still records the version the binary reports.
-    version = package_version(
-        (
-            without_sanitizer_metadata(reported, variant)
-            if variant in SANITIZER_VARIANTS
-            else reported
-        ),
-        channel,
-    )
+    version = variant_package_version(reported, variant, channel)
     epoch = source_date_epoch()
 
     # rpmbuild and dpkg-buildpackage both honour this for file timestamps.
