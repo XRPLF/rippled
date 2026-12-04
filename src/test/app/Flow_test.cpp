@@ -1136,6 +1136,87 @@ struct Flow_test : public beast::unit_test::Suite
     }
 
     void
+    testPersistentKeys(FeatureBitset features)
+    {
+        // flow() records the key of each offer it finds unfunded. The bridged
+        // strand is tried first and is dry, so its sandbox is discarded and
+        // flow() erases erin's offer itself. The direct strand is the best
+        // strand and erases dan's offer in its own sandbox, so flow() only
+        // records that key.
+        testcase("Persistent keys");
+        using namespace jtx;
+
+        Env env(*this, features);
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        Account const carol{"carol"};
+        Account const dan{"dan"};
+        Account const erin{"erin"};
+        Account const gw{"gw"};
+        auto const usd = gw["USD"];
+        auto const eur = gw["EUR"];
+        auto const btc = gw["BTC"];
+
+        env.fund(XRP(10000), alice, bob, carol, dan, erin, gw);
+        env.close();
+        env.trust(usd(1000), alice, bob, carol, dan);
+        env.trust(btc(1000), alice, bob);
+        env.trust(eur(1000), bob, erin);
+        env(pay(gw, alice, btc(100)));
+        env(pay(gw, bob, usd(100)));
+        env(pay(gw, dan, usd(10)));
+        env(pay(gw, erin, eur(10)));
+        env.close();
+
+        auto const danOffer = keylet::offer(dan, SeqProxy::rawSequence(env.seq(dan)));
+        env(offer(dan, btc(9), usd(10)));
+        auto const erinOffer = keylet::offer(erin, SeqProxy::rawSequence(env.seq(erin)));
+        env(offer(erin, btc(1), eur(10)));
+        auto const bobOffer = keylet::offer(bob, SeqProxy::rawSequence(env.seq(bob)));
+        env(offer(bob, btc(50), usd(50)));
+        env(offer(bob, eur(10), usd(10)));
+        env.close();
+
+        // Leave dan and erin with none of the asset they sell.
+        env(pay(dan, gw, usd(10)));
+        env(pay(erin, gw, eur(10)));
+        env.close();
+
+        PaymentSandbox sb(env.current().get(), TapNone);
+        auto const ipe = [](Issue const& iss) {
+            return STPathElement(
+                STPathElement::TypeCurrency | STPathElement::TypeIssuer,
+                xrpAccount(),
+                iss.currency,
+                iss.account);
+        };
+        STPathSet paths;
+        paths.pushBack(STPath({ipe(usd)}));
+        paths.pushBack(STPath({ipe(eur), ipe(usd)}));
+
+        auto const result = flow(
+            sb,
+            usd(10),
+            alice,
+            carol,
+            paths,
+            false,
+            false,
+            true,
+            OfferCrossing::No,
+            std::nullopt,
+            btc(10),
+            std::nullopt,
+            env.journal);
+
+        BEAST_EXPECT(isTesSuccess(result.result()));
+        BEAST_EXPECT(!sb.exists(danOffer));
+        BEAST_EXPECT(!sb.exists(erinOffer));
+        BEAST_EXPECT(sb.exists(bobOffer));
+        BEAST_EXPECT(sb.persistentKeys() == std::set<uint256>({danOffer.key, erinOffer.key}));
+    }
+
+    void
     testEmptyStrand(FeatureBitset features)
     {
         testcase("Empty Strand");
@@ -1300,6 +1381,7 @@ struct Flow_test : public beast::unit_test::Suite
         testWithFeats(sa - featurePermissionedDEX);
         testWithFeats(sa);
         testEmptyStrand(sa);
+        testPersistentKeys(sa);
     }
 };
 
