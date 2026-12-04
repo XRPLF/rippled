@@ -78,7 +78,7 @@ InfoSub::InfoSub(Source& source) : source_(source), seq_(assignId())
 }
 
 InfoSub::InfoSub(Source& source, Consumer consumer)
-    : consumer_(consumer), source_(source), seq_(assignId())
+    : consumer_(std::move(consumer)), source_(source), seq_(assignId())
 {
 }
 

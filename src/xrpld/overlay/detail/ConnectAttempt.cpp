@@ -61,7 +61,7 @@ ConnectAttempt::ConnectAttempt(
     , sink_(journal, OverlayImpl::makePrefix(id))
     , journal_(sink_)
     , remoteEndpoint_(std::move(remoteEndpoint))
-    , usage_(usage)
+    , usage_(std::move(usage))
     , strand_(boost::asio::make_strand(ioContext))
     , timer_(ioContext)
     , streamPtr_(

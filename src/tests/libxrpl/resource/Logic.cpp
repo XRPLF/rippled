@@ -10,6 +10,7 @@
 #include <xrpl/resource/Consumer.h>
 #include <xrpl/resource/Disposition.h>
 #include <xrpl/resource/Gossip.h>
+#include <xrpl/resource/detail/Entry.h>
 #include <xrpl/resource/detail/Tuning.h>
 
 #include <boost/utility/base_from_member.hpp>
@@ -20,6 +21,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <optional>
 #include <ranges>
 #include <string>
 #include <utility>
@@ -244,6 +246,47 @@ TEST_F(ResourceManagerTest, import)
     g.items.push_back(std::move(item));
 
     logic.importConsumers("g", g);
+}
+
+TEST_F(ResourceManagerTest, consumer_move_keeps_the_reference_count)
+{
+    TestLogic logic{j_};
+    beast::ip::Endpoint const addr{beast::ip::Endpoint::fromString("192.0.2.2")};
+
+    std::optional<Consumer> source{logic.newInboundEndpoint(addr)};
+    Entry const& entry = source->entry();
+    ASSERT_EQ(entry.refcount, 1);
+
+    Consumer moved{std::move(*source)};
+    EXPECT_EQ(entry.refcount, 1);
+    EXPECT_EQ(&moved.entry(), &entry);
+
+    // The consumer that gave its entry releases nothing.
+    source.reset();
+    EXPECT_EQ(entry.refcount, 1);
+}
+
+TEST_F(ResourceManagerTest, consumer_move_assignment_releases_only_the_replaced_entry)
+{
+    TestLogic logic{j_};
+
+    std::optional<Consumer> source{
+        logic.newInboundEndpoint(beast::ip::Endpoint::fromString("192.0.2.2"))};
+    Consumer target{logic.newInboundEndpoint(beast::ip::Endpoint::fromString("192.0.2.3"))};
+    Entry const& taken = source->entry();
+    Entry const& replaced = target.entry();
+    ASSERT_NE(&taken, &replaced);
+    ASSERT_EQ(taken.refcount, 1);
+    ASSERT_EQ(replaced.refcount, 1);
+
+    target = std::move(*source);
+    EXPECT_EQ(taken.refcount, 1);
+    EXPECT_EQ(replaced.refcount, 0);
+    EXPECT_EQ(&target.entry(), &taken);
+
+    // The consumer that gave its entry releases nothing.
+    source.reset();
+    EXPECT_EQ(taken.refcount, 1);
 }
 
 }  // namespace xrpl::resource
