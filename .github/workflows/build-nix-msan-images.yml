@@ -78,15 +78,19 @@ jobs:
       images: ${{ steps.plan.outputs.images }}
       push: ${{ steps.plan.outputs.push }}
     steps:
+      # The run's own commit. For workflow_run that is the head of develop now,
+      # not the commit whose plain images were built, so a pause that landed
+      # since then applies. The plan takes that commit only for the tag.
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
+
+      - name: Test the plan
+        run: ./.github/scripts/msan-images/test_plan.sh
 
       - name: Determine whether the MSan image itself changed
         if: ${{ github.event_name == 'pull_request' }}

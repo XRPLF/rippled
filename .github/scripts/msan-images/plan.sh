@@ -31,6 +31,17 @@ function image_exists() {
     docker buildx imagetools inspect "$1" >/dev/null 2>&1
 }
 
+# lists_platform <multi-arch tag> <platform>: whether the tag has an image for
+# the platform, such as "linux/amd64". A failed merge leaves the arch's own tag
+# without this.
+function lists_platform() {
+    local index
+    index="$(docker buildx imagetools inspect --raw "$1" 2>/dev/null)" || return 1
+    jq -e --arg os "${2%%/*}" --arg arch "${2#*/}" \
+        'any(.manifests[]?; .platform.os == $os and .platform.architecture == $arch)' \
+        <<<"${index}" >/dev/null
+}
+
 function full_commit() {
     gh api "repos/${GITHUB_REPOSITORY}/commits/$1" --jq .sha
 }
@@ -96,7 +107,7 @@ fi
 log "${plan}"
 
 # An image needs its plain image. One that exists is not built again, unless
-# forced: neither its multi-arch tag nor the tag of this arch is missing.
+# forced: it has the tag of its arch, and its multi-arch tag lists that arch.
 # Read the entries first: a failure inside `< <(...)` would not stop the script.
 entries="$(field matrix | jq -c '.include[]')"
 images='[]'
@@ -106,12 +117,14 @@ while read -r entry; do
     base_image="$(jq -r .base_image <<<"${entry}")"
     image="$(jq -r .image <<<"${entry}")"
     arch_image="$(jq -r .arch_image <<<"${entry}")"
+    platform="$(jq -r .platform <<<"${entry}")"
     if ! image_exists "${base_image}"; then
         log "::warning::No plain image ${base_image}, so no ${arch_image}."
         continue
     fi
     images="$(jq -c --argjson entry "${entry}" '. + [$entry]' <<<"${images}")"
-    if [ "${force}" != "true" ] && image_exists "${image}" && image_exists "${arch_image}"; then
+    if [ "${force}" != "true" ] && image_exists "${arch_image}" &&
+        lists_platform "${image}" "${platform}"; then
         log "Exists, so not built again: ${arch_image}"
         continue
     fi
