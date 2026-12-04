@@ -246,7 +246,11 @@ private:
                     }
                 }
                 if (!(++check % checkHealthInterval_) && healthWait() != HealthResult::KeepGoing)
-                    return false;
+                {
+                    // Deliberately making rotation unhealthy in tests is very difficult to
+                    // reproduce reliably, so this is excluded from coverage.
+                    return false;  // LCOV_EXCL_LINE
+                }
             }
             return true;
         });
