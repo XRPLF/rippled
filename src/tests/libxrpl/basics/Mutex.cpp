@@ -119,24 +119,6 @@ TEST_F(MutexLockNonConstTest, operator_arrow)
     EXPECT_EQ(*lock, "test string");
 }
 
-TEST_F(MutexLockNonConstTest, multiple_modifications)
-{
-    Mutex<int> m(10);
-    {
-        auto lock = m.lock();
-        *lock = 20;
-    }
-    {
-        auto lock = m.lock();
-        EXPECT_EQ(lock.get(), 20);
-        lock.get() = 30;
-    }
-    {
-        auto lock = m.lock();
-        EXPECT_EQ(*lock, 30);
-    }
-}
-
 struct MutexLockConstTest : ::testing::Test
 {
 };

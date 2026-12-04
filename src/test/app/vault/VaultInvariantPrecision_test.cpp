@@ -29,73 +29,6 @@ namespace xrpl::test {
 // exactly) is covered by VaultTransactorPrecision_test.
 class VaultInvariantPrecision_test : public VaultPrecisionFixture
 {
-    // Deposit small integer amounts into an A-1 vault.  Pre-amendment,
-    // deposits of 1, 7, and 10'000'000 land on assetsTotal/assetsAvailable
-    // grids that disagree by one ULP and the invariant fires.  Post-
-    // amendment the tolerance-widened check accepts the same states.
-    void
-    testDepositBoundaryInvariant(FeatureBitset features)
-    {
-        using namespace jtx;
-
-        bool const fixEnabled = features[fixCleanup3_4_0];
-        testcase(
-            std::string("A-1 deposit boundary invariant") +
-            (fixEnabled ? " (fixCleanup3_4_0)" : " (pre-fix)"));
-
-        std::array<int, 3> const kAmounts{1, 7, 10'000'000};
-
-        for (auto const amount : kAmounts)
-        {
-            Env env{*this, envconfig(), features, nullptr, beast::Severity::Disabled};
-            auto f = setupSingleLoanVault(env, /*impairAndPaySibling=*/false);
-            if (!f.asset || !f.broker)
-            {
-                BEAST_EXPECT(f.asset && f.broker);
-                continue;
-            }
-            auto const& asset = *f.asset;
-
-            auto const before = read(env, f);
-
-            Vault const v{env};
-            env(v.deposit({
-                    .depositor = f.depositor,
-                    .id = f.vaultKeylet.key,
-                    .amount = asset(amount).value(),
-                }),
-                Ter(std::ignore));
-            env.close();
-
-            TER const actual = env.ter();
-
-            if (fixEnabled)
-            {
-                BEAST_EXPECTS(
-                    actual == tesSUCCESS,
-                    "amount=" + std::to_string(amount) + " expected tesSUCCESS, got " +
-                        transToken(actual));
-
-                auto const after = read(env, f);
-                Number const tDelta = after.assetsTotal - before.assetsTotal;
-                Number const aDelta = after.assetsAvailable - before.assetsAvailable;
-                Number const requested = asset(amount).number();
-
-                BEAST_EXPECT(tDelta <= requested);
-
-                Number const gap = tDelta > aDelta ? tDelta - aDelta : aDelta - tDelta;
-                BEAST_EXPECT(gap <= oneUnit(asset, after.assetsTotal));
-            }
-            else
-            {
-                BEAST_EXPECTS(
-                    actual == tecINVARIANT_FAILED,
-                    "amount=" + std::to_string(amount) + " expected tecINVARIANT_FAILED, got " +
-                        transToken(actual));
-            }
-        }
-    }
-
     // Withdraw long-mantissa share counts from an A-1 vault.  Pre-fix
     // some counts trip the withdraw delta invariants; post-fix none does.
     void
@@ -250,65 +183,6 @@ class VaultInvariantPrecision_test : public VaultPrecisionFixture
         env.close();
     }
 
-    // Deposit into an A-3 vault where the impaired-loan gap plus the
-    // interest earned from the sibling repayment lands L > (T - A) by
-    // sub-ULP.  Pre-fix the loss invariant fires; post-fix it does not.
-    void
-    testLossInvariantA3(FeatureBitset features)
-    {
-        using namespace jtx;
-
-        bool const fixEnabled = features[fixCleanup3_4_0];
-        testcase(
-            std::string("A-3 loss invariant sweep") +
-            (fixEnabled ? " (fixCleanup3_4_0)" : " (pre-fix)"));
-
-        std::array<int, 3> const kAmounts{1, 7, 10'000'000};
-
-        for (auto const amount : kAmounts)
-        {
-            Env env{*this, envconfig(), features, nullptr, beast::Severity::Disabled};
-            auto f = setupSingleLoanVault(env, /*impairAndPaySibling=*/true);
-            if (!f.asset || !f.broker)
-            {
-                BEAST_EXPECT(f.asset && f.broker);
-                continue;
-            }
-            auto const& asset = *f.asset;
-
-            Vault const v{env};
-            env(v.deposit({
-                    .depositor = f.depositor,
-                    .id = f.vaultKeylet.key,
-                    .amount = asset(amount).value(),
-                }),
-                Ter(std::ignore));
-            env.close();
-
-            TER const actual = env.ter();
-
-            if (fixEnabled)
-            {
-                BEAST_EXPECTS(
-                    actual == tesSUCCESS,
-                    "amount=" + std::to_string(amount) + " expected tesSUCCESS, got " +
-                        transToken(actual));
-
-                auto const after = read(env, f);
-                BEAST_EXPECT(
-                    after.lossUnrealized <= (after.assetsTotal - after.assetsAvailable) +
-                        oneUnit(asset, after.assetsTotal));
-            }
-            else
-            {
-                BEAST_EXPECTS(
-                    actual == tecINVARIANT_FAILED,
-                    "amount=" + std::to_string(amount) + " expected tecINVARIANT_FAILED, got " +
-                        transToken(actual));
-            }
-        }
-    }
-
     // Full 17-magnitude A-1 deposit sweep.  Pre-fix {1, 7, 10'000'000}
     // are the boundary amounts that fail; post-fix every amount succeeds.
     void
@@ -353,6 +227,8 @@ class VaultInvariantPrecision_test : public VaultPrecisionFixture
             }
             auto const& asset = *f.asset;
 
+            auto const before = read(env, f);
+
             Vault const v{env};
             env(v.deposit({
                     .depositor = f.depositor,
@@ -370,6 +246,15 @@ class VaultInvariantPrecision_test : public VaultPrecisionFixture
                     actual == tesSUCCESS,
                     "amount=" + std::to_string(amount) + " expected tesSUCCESS, got " +
                         transToken(actual));
+
+                auto const after = read(env, f);
+                Number const tDelta = after.assetsTotal - before.assetsTotal;
+                Number const aDelta = after.assetsAvailable - before.assetsAvailable;
+                BEAST_EXPECTS(tDelta <= asset(amount).number(), "amount=" + std::to_string(amount));
+
+                Number const gap = tDelta > aDelta ? tDelta - aDelta : aDelta - tDelta;
+                BEAST_EXPECTS(
+                    gap <= oneUnit(asset, after.assetsTotal), "amount=" + std::to_string(amount));
             }
             else
             {
@@ -444,6 +329,12 @@ class VaultInvariantPrecision_test : public VaultPrecisionFixture
                     actual == tesSUCCESS,
                     "amount=" + std::to_string(amount) + " expected tesSUCCESS, got " +
                         transToken(actual));
+
+                auto const after = read(env, f);
+                BEAST_EXPECTS(
+                    after.lossUnrealized <= (after.assetsTotal - after.assetsAvailable) +
+                            oneUnit(asset, after.assetsTotal),
+                    "amount=" + std::to_string(amount));
             }
             else
             {
@@ -466,10 +357,8 @@ public:
     {
         for (auto const& features : {all_ - fixCleanup3_4_0, all_})
         {
-            testDepositBoundaryInvariant(features);
             testWithdrawBoundaryInvariant(features);
             testClawbackBoundaryInvariant(features);
-            testLossInvariantA3(features);
             testA1DepositMagnitudes(features);
             testA3DepositMagnitudes(features);
         }

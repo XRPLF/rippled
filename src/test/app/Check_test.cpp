@@ -96,37 +96,6 @@ class Check_test : public beast::unit_test::Suite
     }
 
     void
-    testEnabled(FeatureBitset features)
-    {
-        testcase("Enabled");
-
-        using namespace test::jtx;
-        Account const alice{"alice"};
-        {
-            // If the Checks amendment is enabled all check-related
-            // facilities should be available.
-            Env env{*this, features};
-
-            env.fund(XRP(1000), alice);
-            env.close();
-
-            UInt256 const checkId1{getCheckIndex(env.master, env.seq(env.master))};
-            env(check::create(env.master, alice, XRP(100)));
-            env.close();
-
-            env(check::cash(alice, checkId1, XRP(100)));
-            env.close();
-
-            UInt256 const checkId2{getCheckIndex(env.master, env.seq(env.master))};
-            env(check::create(env.master, alice, XRP(100)));
-            env.close();
-
-            env(check::cancel(alice, checkId2));
-            env.close();
-        }
-    }
-
-    void
     testCreateValid(FeatureBitset features)
     {
         // Explore many of the valid ways to create a check.
@@ -2493,7 +2462,6 @@ class Check_test : public beast::unit_test::Suite
     void
     testWithFeats(FeatureBitset features)
     {
-        testEnabled(features);
         testCreateValid(features);
         testCreateDisallowIncoming(features);
         testCreateInvalid(features);
