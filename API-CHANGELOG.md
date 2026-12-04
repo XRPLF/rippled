@@ -56,6 +56,7 @@ Version 3.6.0 is not yet released.
 - The command line client reports a reply with the HTTP status 400 and a plain-text body as `invalidParams`, with the text of the server in `error_what`. ([#8494](https://github.com/XRPLF/rippled/pull/8494))
 - In a JSON-RPC (HTTP) request, a `method` member inside `params` that is not a string names no command: the reply is `unknownCmd`, at API versions 1 and 2. The same applies to a `command` or `method` member of an `[rpc_startup]` command. A WebSocket request with such a member gets `missingCommand`. ([#8783](https://github.com/XRPLF/rippled/pull/8783))
 - `batch`: Each entry of a `"method": "batch"` request reports the role and the user name that it reports when sent alone. ([#8496](https://github.com/XRPLF/rippled/pull/8496))
+- `batch`: The server reads `admin_user` and `admin_password` of an entry of a `"method": "batch"` request from the entry itself when the entry has no `params` member. This applies to the JSON-RPC (HTTP) transport at every API version. The command line client adds the two values of its configuration to each entry of a `json2` batch. ([#8497](https://github.com/XRPLF/rippled/pull/8497))
 
 ## XRP Ledger server version 3.5.0
 
