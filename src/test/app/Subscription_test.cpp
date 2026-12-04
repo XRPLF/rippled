@@ -28,7 +28,6 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/ledger/ApplyView.h>
-#include <xrpl/ledger/Dir.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
@@ -61,9 +60,9 @@ struct Subscription_test : public beast::unit_test::Suite
         return keylet::subscription(account, dest, uSequence).key;
     }
 
-    // Number of times an entry appears in a directory; Dir is not a std::ranges range.
+    // Number of times an entry appears in a directory.
     static std::size_t
-    dirCount(Dir const& dir, std::shared_ptr<SLE const> const& entry)
+    dirCount(std::vector<SLE::const_pointer> const& dir, std::shared_ptr<SLE const> const& entry)
     {
         std::size_t count = 0;
         for (auto const& e : dir)
@@ -80,14 +79,14 @@ struct Subscription_test : public beast::unit_test::Suite
         jtx::Account const& acct,
         std::shared_ptr<SLE const> const& token)
     {
-        Dir const ownerDir(view, keylet::ownerDir(acct.id()));
+        auto const ownerDir = ownerDirEntries(view, acct);
         return dirCount(ownerDir, token) != 0;
     }
 
     static std::size_t
     ownerDirCount(ReadView const& view, jtx::Account const& acct)
     {
-        Dir const ownerDir(view, keylet::ownerDir(acct.id()));
+        auto const ownerDir = ownerDirEntries(view, acct);
         return std::distance(ownerDir.begin(), ownerDir.end());
     };
 
@@ -1106,11 +1105,11 @@ struct Subscription_test : public beast::unit_test::Suite
             BEAST_EXPECT(sub);
 
             // Check owner directories
-            Dir const aliceDir(*env.current(), keylet::ownerDir(alice.id()));
+            auto const aliceDir = ownerDirEntries(*env.current(), alice);
             BEAST_EXPECT(std::distance(aliceDir.begin(), aliceDir.end()) == 1);
             BEAST_EXPECT(dirCount(aliceDir, sub) == 1);
 
-            Dir const bobDir(*env.current(), keylet::ownerDir(bob.id()));
+            auto const bobDir = ownerDirEntries(*env.current(), bob);
             BEAST_EXPECT(std::distance(bobDir.begin(), bobDir.end()) == 1);
             BEAST_EXPECT(dirCount(bobDir, sub) == 1);
 
@@ -1120,10 +1119,10 @@ struct Subscription_test : public beast::unit_test::Suite
 
             BEAST_EXPECT(!env.le(keylet::subscription(subId)));
 
-            Dir const aliceDir2(*env.current(), keylet::ownerDir(alice.id()));
+            auto const aliceDir2 = ownerDirEntries(*env.current(), alice);
             BEAST_EXPECT(std::distance(aliceDir2.begin(), aliceDir2.end()) == 0);
 
-            Dir const bobDir2(*env.current(), keylet::ownerDir(bob.id()));
+            auto const bobDir2 = ownerDirEntries(*env.current(), bob);
             BEAST_EXPECT(std::distance(bobDir2.begin(), bobDir2.end()) == 0);
         }
 
@@ -1145,13 +1144,13 @@ struct Subscription_test : public beast::unit_test::Suite
             env.close();
 
             // Check owner counts
-            Dir const aliceDir(*env.current(), keylet::ownerDir(alice.id()));
+            auto const aliceDir = ownerDirEntries(*env.current(), alice);
             BEAST_EXPECT(std::distance(aliceDir.begin(), aliceDir.end()) == 2);
 
-            Dir const bobDir(*env.current(), keylet::ownerDir(bob.id()));
+            auto const bobDir = ownerDirEntries(*env.current(), bob);
             BEAST_EXPECT(std::distance(bobDir.begin(), bobDir.end()) == 2);
 
-            Dir const carolDir(*env.current(), keylet::ownerDir(carol.id()));
+            auto const carolDir = ownerDirEntries(*env.current(), carol);
             BEAST_EXPECT(std::distance(carolDir.begin(), carolDir.end()) == 2);
 
             // Clean up
@@ -3509,11 +3508,11 @@ struct Subscription_test : public beast::unit_test::Suite
             auto const sub1 = env.le(keylet::subscription(subId1));
             BEAST_EXPECT(sub1);
 
-            Dir const aod(*env.current(), keylet::ownerDir(alice.id()));
+            auto const aod = ownerDirEntries(*env.current(), alice);
             BEAST_EXPECT(std::distance(aod.begin(), aod.end()) == 2);  // trustline + subscription
             BEAST_EXPECT(dirCount(aod, sub1) == 1);
 
-            Dir const bod(*env.current(), keylet::ownerDir(bob.id()));
+            auto const bod = ownerDirEntries(*env.current(), bob);
             BEAST_EXPECT(std::distance(bod.begin(), bod.end()) == 2);  // trustline + subscription
             BEAST_EXPECT(dirCount(bod, sub1) == 1);
 
@@ -4633,11 +4632,11 @@ struct Subscription_test : public beast::unit_test::Suite
             auto const sub = env.le(keylet::subscription(subId));
             BEAST_EXPECT(sub);
 
-            Dir const aod(*env.current(), keylet::ownerDir(alice.id()));
+            auto const aod = ownerDirEntries(*env.current(), alice);
             BEAST_EXPECT(std::distance(aod.begin(), aod.end()) == 2);  // mptoken + subscription
             BEAST_EXPECT(dirCount(aod, sub) == 1);
 
-            Dir const bod(*env.current(), keylet::ownerDir(bob.id()));
+            auto const bod = ownerDirEntries(*env.current(), bob);
             BEAST_EXPECT(std::distance(bod.begin(), bod.end()) == 2);  // mptoken + subscription
             BEAST_EXPECT(dirCount(bod, sub) == 1);
 

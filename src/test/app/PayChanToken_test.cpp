@@ -24,7 +24,6 @@
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
-#include <xrpl/ledger/Dir.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/Indexes.h>
@@ -535,7 +534,8 @@ struct PayChanToken_test : public beast::unit_test::Suite
 
             // With a larger mantissa the amounts remain addable
             bool const largeMantissa = features[featureSingleAssetVault] ||
-                features[featureLendingProtocol] || features[featureMPTokensV2];
+                features[featureLendingProtocol] || features[featureMPTokensV2] ||
+                features[featurePerpetualFutures];
 
             // alice cannot create paychan for 1/10 iou - precision loss
             env(paychan::create(alice, bob, usd(1), 100s, alice.pk()),
@@ -1850,24 +1850,24 @@ struct PayChanToken_test : public beast::unit_test::Suite
             BEAST_EXPECT(bc);
 
             {
-                xrpl::Dir const aod(*env.current(), keylet::ownerDir(alice.id()));
+                auto const aod = ownerDirEntries(*env.current(), alice);
                 BEAST_EXPECT(std::distance(aod.begin(), aod.end()) == 2);
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(aod.begin(), aod.end(), ab) != aod.end());
 
-                xrpl::Dir const bod(*env.current(), keylet::ownerDir(bob.id()));
+                auto const bod = ownerDirEntries(*env.current(), bob);
                 BEAST_EXPECT(std::distance(bod.begin(), bod.end()) == 3);
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(bod.begin(), bod.end(), ab) != bod.end());
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(bod.begin(), bod.end(), bc) != bod.end());
 
-                xrpl::Dir const cod(*env.current(), keylet::ownerDir(carol.id()));
+                auto const cod = ownerDirEntries(*env.current(), carol);
                 BEAST_EXPECT(std::distance(cod.begin(), cod.end()) == 2);
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(cod.begin(), cod.end(), bc) != cod.end());
 
-                xrpl::Dir const iod(*env.current(), keylet::ownerDir(gw.id()));
+                auto const iod = ownerDirEntries(*env.current(), gw);
                 BEAST_EXPECT(std::distance(iod.begin(), iod.end()) == 5);
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(iod.begin(), iod.end(), ab) != iod.end());
@@ -1883,22 +1883,22 @@ struct PayChanToken_test : public beast::unit_test::Suite
                 BEAST_EXPECT(
                     env.le(keylet::payChannel(bob.id(), carol.id(), SeqProxy::rawSequence(bseq))));
 
-                xrpl::Dir const aod(*env.current(), keylet::ownerDir(alice.id()));
+                auto const aod = ownerDirEntries(*env.current(), alice);
                 BEAST_EXPECT(std::distance(aod.begin(), aod.end()) == 1);
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(aod.begin(), aod.end(), ab) == aod.end());
 
-                xrpl::Dir const bod(*env.current(), keylet::ownerDir(bob.id()));
+                auto const bod = ownerDirEntries(*env.current(), bob);
                 BEAST_EXPECT(std::distance(bod.begin(), bod.end()) == 2);
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(bod.begin(), bod.end(), ab) == bod.end());
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(bod.begin(), bod.end(), bc) != bod.end());
 
-                xrpl::Dir const cod(*env.current(), keylet::ownerDir(carol.id()));
+                auto const cod = ownerDirEntries(*env.current(), carol);
                 BEAST_EXPECT(std::distance(cod.begin(), cod.end()) == 2);
 
-                xrpl::Dir const iod(*env.current(), keylet::ownerDir(gw.id()));
+                auto const iod = ownerDirEntries(*env.current(), gw);
                 BEAST_EXPECT(std::distance(iod.begin(), iod.end()) == 4);
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(iod.begin(), iod.end(), ab) == iod.end());
@@ -1915,22 +1915,22 @@ struct PayChanToken_test : public beast::unit_test::Suite
                 BEAST_EXPECT(
                     !env.le(keylet::payChannel(bob.id(), carol.id(), SeqProxy::rawSequence(bseq))));
 
-                xrpl::Dir const aod(*env.current(), keylet::ownerDir(alice.id()));
+                auto const aod = ownerDirEntries(*env.current(), alice);
                 BEAST_EXPECT(std::distance(aod.begin(), aod.end()) == 1);
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(aod.begin(), aod.end(), ab) == aod.end());
 
-                xrpl::Dir const bod(*env.current(), keylet::ownerDir(bob.id()));
+                auto const bod = ownerDirEntries(*env.current(), bob);
                 BEAST_EXPECT(std::distance(bod.begin(), bod.end()) == 1);
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(bod.begin(), bod.end(), ab) == bod.end());
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(bod.begin(), bod.end(), bc) == bod.end());
 
-                xrpl::Dir const cod(*env.current(), keylet::ownerDir(carol.id()));
+                auto const cod = ownerDirEntries(*env.current(), carol);
                 BEAST_EXPECT(std::distance(cod.begin(), cod.end()) == 1);
 
-                xrpl::Dir const iod(*env.current(), keylet::ownerDir(gw.id()));
+                auto const iod = ownerDirEntries(*env.current(), gw);
                 BEAST_EXPECT(std::distance(iod.begin(), iod.end()) == 3);
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(iod.begin(), iod.end(), ab) == iod.end());
@@ -1969,15 +1969,15 @@ struct PayChanToken_test : public beast::unit_test::Suite
             BEAST_EXPECT(ag);
 
             {
-                xrpl::Dir const aod(*env.current(), keylet::ownerDir(alice.id()));
+                auto const aod = ownerDirEntries(*env.current(), alice);
                 BEAST_EXPECT(std::distance(aod.begin(), aod.end()) == 2);
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(aod.begin(), aod.end(), ag) != aod.end());
 
-                xrpl::Dir const cod(*env.current(), keylet::ownerDir(carol.id()));
+                auto const cod = ownerDirEntries(*env.current(), carol);
                 BEAST_EXPECT(std::distance(cod.begin(), cod.end()) == 1);
 
-                xrpl::Dir const iod(*env.current(), keylet::ownerDir(gw.id()));
+                auto const iod = ownerDirEntries(*env.current(), gw);
                 BEAST_EXPECT(std::distance(iod.begin(), iod.end()) == 3);
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(iod.begin(), iod.end(), ag) != iod.end());
@@ -1989,15 +1989,15 @@ struct PayChanToken_test : public beast::unit_test::Suite
                 BEAST_EXPECT(
                     !env.le(keylet::payChannel(alice.id(), gw.id(), SeqProxy::rawSequence(aseq))));
 
-                xrpl::Dir const aod(*env.current(), keylet::ownerDir(alice.id()));
+                auto const aod = ownerDirEntries(*env.current(), alice);
                 BEAST_EXPECT(std::distance(aod.begin(), aod.end()) == 1);
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(aod.begin(), aod.end(), ag) == aod.end());
 
-                xrpl::Dir const cod(*env.current(), keylet::ownerDir(carol.id()));
+                auto const cod = ownerDirEntries(*env.current(), carol);
                 BEAST_EXPECT(std::distance(cod.begin(), cod.end()) == 1);
 
-                xrpl::Dir const iod(*env.current(), keylet::ownerDir(gw.id()));
+                auto const iod = ownerDirEntries(*env.current(), gw);
                 BEAST_EXPECT(std::distance(iod.begin(), iod.end()) == 2);
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(iod.begin(), iod.end(), ag) == iod.end());
@@ -3134,7 +3134,8 @@ struct PayChanToken_test : public beast::unit_test::Suite
 
             // With a larger mantissa the amounts remain addable
             bool const largeMantissa = features[featureSingleAssetVault] ||
-                features[featureLendingProtocol] || features[featureMPTokensV2];
+                features[featureLendingProtocol] || features[featureMPTokensV2] ||
+                features[featurePerpetualFutures];
 
             // alice cannot create paychan for 1/10 iou - precision loss
             auto const pk = alice.pk();
@@ -4805,19 +4806,19 @@ struct PayChanToken_test : public beast::unit_test::Suite
             BEAST_EXPECT(bc);
 
             {
-                xrpl::Dir const aod(*env.current(), keylet::ownerDir(alice.id()));
+                auto const aod = ownerDirEntries(*env.current(), alice);
                 BEAST_EXPECT(std::distance(aod.begin(), aod.end()) == 2);
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(aod.begin(), aod.end(), ab) != aod.end());
 
-                xrpl::Dir const bod(*env.current(), keylet::ownerDir(bob.id()));
+                auto const bod = ownerDirEntries(*env.current(), bob);
                 BEAST_EXPECT(std::distance(bod.begin(), bod.end()) == 3);
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(bod.begin(), bod.end(), ab) != bod.end());
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(bod.begin(), bod.end(), bc) != bod.end());
 
-                xrpl::Dir const cod(*env.current(), keylet::ownerDir(carol.id()));
+                auto const cod = ownerDirEntries(*env.current(), carol);
                 BEAST_EXPECT(std::distance(cod.begin(), cod.end()) == 2);
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(cod.begin(), cod.end(), bc) != cod.end());
@@ -4831,19 +4832,19 @@ struct PayChanToken_test : public beast::unit_test::Suite
                 BEAST_EXPECT(
                     env.le(keylet::payChannel(bob.id(), carol.id(), SeqProxy::rawSequence(bseq))));
 
-                xrpl::Dir const aod(*env.current(), keylet::ownerDir(alice.id()));
+                auto const aod = ownerDirEntries(*env.current(), alice);
                 BEAST_EXPECT(std::distance(aod.begin(), aod.end()) == 1);
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(aod.begin(), aod.end(), ab) == aod.end());
 
-                xrpl::Dir const bod(*env.current(), keylet::ownerDir(bob.id()));
+                auto const bod = ownerDirEntries(*env.current(), bob);
                 BEAST_EXPECT(std::distance(bod.begin(), bod.end()) == 2);
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(bod.begin(), bod.end(), ab) == bod.end());
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(bod.begin(), bod.end(), bc) != bod.end());
 
-                xrpl::Dir const cod(*env.current(), keylet::ownerDir(carol.id()));
+                auto const cod = ownerDirEntries(*env.current(), carol);
                 BEAST_EXPECT(std::distance(cod.begin(), cod.end()) == 2);
             }
 
@@ -4856,19 +4857,19 @@ struct PayChanToken_test : public beast::unit_test::Suite
                 BEAST_EXPECT(
                     !env.le(keylet::payChannel(bob.id(), carol.id(), SeqProxy::rawSequence(bseq))));
 
-                xrpl::Dir const aod(*env.current(), keylet::ownerDir(alice.id()));
+                auto const aod = ownerDirEntries(*env.current(), alice);
                 BEAST_EXPECT(std::distance(aod.begin(), aod.end()) == 1);
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(aod.begin(), aod.end(), ab) == aod.end());
 
-                xrpl::Dir const bod(*env.current(), keylet::ownerDir(bob.id()));
+                auto const bod = ownerDirEntries(*env.current(), bob);
                 BEAST_EXPECT(std::distance(bod.begin(), bod.end()) == 1);
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(bod.begin(), bod.end(), ab) == bod.end());
                 // NOLINTNEXTLINE(modernize-use-ranges)
                 BEAST_EXPECT(std::find(bod.begin(), bod.end(), bc) == bod.end());
 
-                xrpl::Dir const cod(*env.current(), keylet::ownerDir(carol.id()));
+                auto const cod = ownerDirEntries(*env.current(), carol);
                 BEAST_EXPECT(std::distance(cod.begin(), cod.end()) == 1);
             }
         }
