@@ -235,10 +235,18 @@ public:
 
     // Build a ledger whose transactions are OfferCreates carrying the supplied
     // consumed-offer deltas, then run computeBookChanges over it. Each pair is
-    // (TakerGets, TakerPays) fully consumed off a resting offer.
+    // (TakerGets, TakerPays) fully consumed off a resting offer. `order`, if
+    // not empty, holds one {SHAMap key, TransactionIndex} per crossing; when
+    // empty, the key is UInt256{seq} and no TransactionIndex is set.
     static json::Value
-    bookChangesFor(jtx::Env& env, std::vector<std::pair<STAmount, STAmount>> const& crossings)
+    bookChangesFor(
+        jtx::Env& env,
+        std::vector<std::pair<STAmount, STAmount>> const& crossings,
+        std::vector<std::pair<UInt256, std::uint32_t>> const& order = {})
     {
+        if (!order.empty() && order.size() != crossings.size())
+            Throw<std::runtime_error>("bookChangesFor: order needs one entry per crossing");
+
         auto const ledger = std::make_shared<Ledger>(
             2,
             NetClock::time_point{},
@@ -272,6 +280,14 @@ public:
             auto const metadata = std::make_shared<STObject>(sfTransactionMetaData);
             metadata->setFieldArray(sfAffectedNodes, affectedNodes);
 
+            // Pin the SHAMap key and record the apply order in the metadata.
+            UInt256 key{seq};
+            if (!order.empty())
+            {
+                key = order[seq - 1].first;
+                metadata->setFieldU32(sfTransactionIndex, order[seq - 1].second);
+            }
+
             STTx const tx{ttOFFER_CREATE, [](STObject&) {}};
 
             auto const txSerializer = std::make_shared<Serializer>();
@@ -280,7 +296,7 @@ public:
             auto const metaSerializer = std::make_shared<Serializer>();
             metadata->add(*metaSerializer);
 
-            ledger->rawTxInsert(UInt256{seq}, txSerializer, metaSerializer);
+            ledger->rawTxInsert(key, txSerializer, metaSerializer);
         }
 
         // Thrown rather than asserted because a refusal leaves the ledger unusable, and this
@@ -353,6 +369,66 @@ public:
         }
     }
 
+    // Two crossings in one book whose SHAMap (transaction id) order is the
+    // reverse of their apply order (TransactionIndex): open and close must
+    // follow apply order.
+    void
+    testOpenCloseFollowApplyOrder()
+    {
+        testcase("book_changes open/close follow apply order");
+        using namespace jtx;
+
+        Env env(*this);
+
+        Account const gw{"bc_gw"};
+        auto const usd = gw["USD"];
+        auto const eur = gw["EUR"];
+
+        // One crossing per transaction, at two distinct rates.
+        std::pair<STAmount, STAmount> const tradeFirst{usd(2), eur(1)};  // applied first
+        std::pair<STAmount, STAmount> const tradeLast{usd(1), eur(2)};   // applied last
+
+        // Each trade's rate string, read from a ledger holding only that trade,
+        // so the test does not depend on how the book orients the ratio.
+        auto const soloFirst = bookChangesFor(env, {tradeFirst});
+        auto const soloLast = bookChangesFor(env, {tradeLast});
+        if (!BEAST_EXPECT(
+                soloFirst[jss::changes].size() == 1 && soloLast[jss::changes].size() == 1))
+            return;
+        auto const rateFirst = soloFirst[jss::changes][0u][jss::open].asString();
+        auto const rateLast = soloLast[jss::changes][0u][jss::open].asString();
+        BEAST_EXPECT(rateFirst != rateLast);
+
+        // tradeFirst has the higher key but TransactionIndex 0, so iterating by
+        // key alone visits tradeLast first.
+        std::vector<std::pair<UInt256, std::uint32_t>> const order{
+            {UInt256{2}, 0u},  // tradeFirst
+            {UInt256{1}, 1u},  // tradeLast
+        };
+
+        auto const result = bookChangesFor(env, {tradeFirst, tradeLast}, order);
+
+        BEAST_EXPECT(result[jss::type] == "bookChanges");
+        if (BEAST_EXPECT(result[jss::changes].size() == 1))
+        {
+            auto const& change = result[jss::changes][0u];
+            BEAST_EXPECT(change[jss::open].asString() == rateFirst);
+            BEAST_EXPECT(change[jss::close].asString() == rateLast);
+
+            // high, low and the volumes do not depend on order for these two
+            // trades, so they match the same trades tallied in key order.
+            auto const plain = bookChangesFor(env, {tradeFirst, tradeLast});
+            if (BEAST_EXPECT(plain[jss::changes].size() == 1))
+            {
+                auto const& p = plain[jss::changes][0u];
+                BEAST_EXPECT(change[jss::high] == p[jss::high]);
+                BEAST_EXPECT(change[jss::low] == p[jss::low]);
+                BEAST_EXPECT(change[jss::volume_a] == p[jss::volume_a]);
+                BEAST_EXPECT(change[jss::volume_b] == p[jss::volume_b]);
+            }
+        }
+    }
+
     void
     run() override
     {
@@ -362,6 +438,7 @@ public:
         testDomainOffer();
         testSkipsOverflowingRate();
         testSkipsOverflowingVolume();
+        testOpenCloseFollowApplyOrder();
         // Note: Other aspects of the book_changes rpc are fertile grounds
         // for unit-testing purposes. It can be included in future work
     }
