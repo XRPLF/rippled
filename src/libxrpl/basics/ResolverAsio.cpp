@@ -298,9 +298,9 @@ public:
             return std::isspace<std::string::value_type>(c, loc);
         };
 
-        auto hostFirst = std::ranges::find_if_not(str, findWhitespace);
+        auto const hostFirst = std::ranges::find_if_not(str, findWhitespace);
 
-        auto portLast =
+        auto const portLast =
             std::ranges::find_if_not(std::ranges::reverse_view(str), findWhitespace).base();
 
         // This should only happen for all-whitespace strings
@@ -309,18 +309,12 @@ public:
 
         // Attempt to find the first and last valid port separators
         auto const findPortSeparator = [](char const c) -> bool {
-            if (std::isspace(static_cast<unsigned char>(c)))
-                return true;
-
-            if (c == ':')
-                return true;
-
-            return false;
+            return std::isspace(static_cast<unsigned char>(c)) != 0 || c == ':';
         };
 
-        auto hostLast = std::find_if(hostFirst, portLast, findPortSeparator);
+        auto const hostLast = std::find_if(hostFirst, portLast, findPortSeparator);
 
-        auto portFirst = std::find_if_not(hostLast, portLast, findPortSeparator);
+        auto const portFirst = std::find_if_not(hostLast, portLast, findPortSeparator);
 
         return make_pair(std::string(hostFirst, hostLast), std::string(portFirst, portLast));
     }

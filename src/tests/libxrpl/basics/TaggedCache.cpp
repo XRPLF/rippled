@@ -2,8 +2,10 @@
 
 #include <xrpl/basics/IntrusivePointer.h>
 #include <xrpl/basics/IntrusiveRefCounts.h>
+#include <xrpl/basics/SharedWeakCachePointer.h>
 #include <xrpl/basics/TaggedCache.ipp>  // IWYU pragma: keep
 #include <xrpl/basics/chrono.h>
+#include <xrpl/basics/hardened_hash.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/protocol/Protocol.h>
 
@@ -11,8 +13,11 @@
 #include <helpers/TestSink.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -20,242 +25,401 @@
 
 namespace xrpl {
 
-/*
-I guess you can put some items in, make sure they're still there. Let some
-time pass, make sure they're gone. Keep a strong pointer to one of them, make
-sure you can still find it even after time passes. Create two objects with
-the same key, canonicalize them both and make sure you get the same object.
-Put an object in but keep a strong pointer to it, advance the clock a lot,
-then canonicalize a new object with the same key, make sure you get the
-original object.
-*/
-
-TEST(TaggedCacheTest, tagged_cache)
+struct TaggedCacheTestBase : public ::testing::Test
 {
-    using namespace std::chrono_literals;
-    beast::Journal const journal{TestSink::instance()};
-
-    TestStopwatch clock;
-    clock.set(0);
-
     using Key = LedgerIndex;
+
+    // A single `++clock` plus a sweep is enough to age any entry out.
+    static constexpr std::chrono::seconds kExpiration{1};
+    static constexpr int kTargetSize = 1;
+
+    beast::Journal const journal{TestSink::instance()};
+    TestStopwatch clock;  ///< ManualClock starts at zero
+};
+
+struct TaggedCacheTest : public TaggedCacheTestBase
+{
     using Value = std::string;
     using Cache = TaggedCache<Key, Value>;
 
-    Cache c("test", 1, 1s, clock, journal);
+    Cache cache{"test", kTargetSize, kExpiration, clock, journal};
+};
 
-    // Insert an item, retrieve it, and age it so it gets purged.
-    {
-        EXPECT_EQ(c.getCacheSize(), 0);
-        EXPECT_EQ(c.getTrackSize(), 0);
-        EXPECT_FALSE(c.insert(1, "one"));
-        EXPECT_EQ(c.getCacheSize(), 1);
-        EXPECT_EQ(c.getTrackSize(), 1);
+TEST_F(TaggedCacheTest, insert_then_retrieve)
+{
+    EXPECT_EQ(cache.getCacheSize(), 0);
+    EXPECT_EQ(cache.getTrackSize(), 0);
 
-        {
-            std::string s;
-            EXPECT_TRUE(c.retrieve(1, s));
-            EXPECT_EQ(s, "one");
-        }
+    EXPECT_FALSE(cache.insert(1, "one"));
+    EXPECT_EQ(cache.getCacheSize(), 1);
+    EXPECT_EQ(cache.getTrackSize(), 1);
 
-        ++clock;
-        c.sweep();
-        EXPECT_EQ(c.getCacheSize(), 0);
-        EXPECT_EQ(c.getTrackSize(), 0);
-    }
-
-    // Insert an item, maintain a strong pointer, age it, and
-    // verify that the entry still exists.
-    {
-        EXPECT_FALSE(c.insert(2, "two"));
-        EXPECT_EQ(c.getCacheSize(), 1);
-        EXPECT_EQ(c.getTrackSize(), 1);
-
-        {
-            auto p = c.fetch(2);
-            EXPECT_NE(p, nullptr);
-            ++clock;
-            c.sweep();
-            EXPECT_EQ(c.getCacheSize(), 0);
-            EXPECT_EQ(c.getTrackSize(), 1);
-        }
-
-        // Make sure its gone now that our reference is gone
-        ++clock;
-        c.sweep();
-        EXPECT_EQ(c.getCacheSize(), 0);
-        EXPECT_EQ(c.getTrackSize(), 0);
-    }
-
-    // Insert the same key/value pair and make sure we get the same result
-    {
-        EXPECT_FALSE(c.insert(3, "three"));
-
-        {
-            auto const p1 = c.fetch(3);
-            auto p2 = std::make_shared<Value>("three");
-            c.canonicalizeReplaceClient(3, p2);
-            EXPECT_EQ(p1.get(), p2.get());
-        }
-        ++clock;
-        c.sweep();
-        EXPECT_EQ(c.getCacheSize(), 0);
-        EXPECT_EQ(c.getTrackSize(), 0);
-    }
-
-    // Put an object in but keep a strong pointer to it, advance the clock a
-    // lot, then canonicalize a new object with the same key, make sure you
-    // get the original object.
-    {
-        // Put an object in
-        EXPECT_FALSE(c.insert(4, "four"));
-        EXPECT_EQ(c.getCacheSize(), 1);
-        EXPECT_EQ(c.getTrackSize(), 1);
-
-        {
-            // Keep a strong pointer to it
-            auto const p1 = c.fetch(4);
-            EXPECT_NE(p1, nullptr);
-            EXPECT_EQ(c.getCacheSize(), 1);
-            EXPECT_EQ(c.getTrackSize(), 1);
-            // Advance the clock a lot
-            ++clock;
-            c.sweep();
-            EXPECT_EQ(c.getCacheSize(), 0);
-            EXPECT_EQ(c.getTrackSize(), 1);
-            // Canonicalize a new object with the same key
-            auto p2 = std::make_shared<std::string>("four");
-            EXPECT_TRUE(c.canonicalizeReplaceClient(4, p2));
-            EXPECT_EQ(c.getCacheSize(), 1);
-            EXPECT_EQ(c.getTrackSize(), 1);
-            // Make sure we get the original object
-            EXPECT_EQ(p1.get(), p2.get());
-        }
-
-        ++clock;
-        c.sweep();
-        EXPECT_EQ(c.getCacheSize(), 0);
-        EXPECT_EQ(c.getTrackSize(), 0);
-    }
-
-    {
-        EXPECT_FALSE(c.insert(5, "five"));
-        EXPECT_EQ(c.getCacheSize(), 1);
-        EXPECT_EQ(c.size(), 1);
-
-        {
-            auto const p1 = c.fetch(5);
-            EXPECT_NE(p1, nullptr);
-            EXPECT_EQ(c.getCacheSize(), 1);
-            EXPECT_EQ(c.size(), 1);
-
-            // Advance the clock a lot
-            ++clock;
-            c.sweep();
-            EXPECT_EQ(c.getCacheSize(), 0);
-            EXPECT_EQ(c.size(), 1);
-
-            auto p2 = std::make_shared<std::string>("five_2");
-            EXPECT_TRUE(c.canonicalizeReplaceCache(5, p2));
-            EXPECT_EQ(c.getCacheSize(), 1);
-            EXPECT_EQ(c.size(), 1);
-            // Make sure the caller's original pointer is unchanged
-            EXPECT_NE(p1.get(), p2.get());
-            EXPECT_EQ(*p2, "five_2");
-
-            auto const p3 = c.fetch(5);
-            EXPECT_NE(p3, nullptr);
-            EXPECT_EQ(p3.get(), p2.get());
-            EXPECT_NE(p3.get(), p1.get());
-        }
-
-        ++clock;
-        c.sweep();
-        EXPECT_EQ(c.getCacheSize(), 0);
-        EXPECT_EQ(c.size(), 0);
-    }
-
-    {
-        struct MyRefCountObject : IntrusiveRefCounts
-        {
-            std::string data;
-
-            // Needed to support weak intrusive pointers
-            virtual void
-            partialDestructor()
-            {
-            }
-
-            MyRefCountObject() = default;
-            explicit MyRefCountObject(std::string data) : data(std::move(data))
-            {
-            }
-
-            bool
-            operator==(std::string const& other) const
-            {
-                return data == other;
-            }
-        };
-
-        using IntrPtrCache = TaggedCache<
-            Key,
-            MyRefCountObject,
-            /*IsKeyCache*/ false,
-            intr_ptr::SharedWeakUnionPtr<MyRefCountObject>,
-            intr_ptr::SharedPtr<MyRefCountObject>>;
-
-        IntrPtrCache intrPtrCache("IntrPtrTest", 1, 1s, clock, journal);
-
-        intrPtrCache.canonicalizeReplaceCache(1, intr_ptr::makeShared<MyRefCountObject>("one"));
-        EXPECT_EQ(intrPtrCache.getCacheSize(), 1);
-        EXPECT_EQ(intrPtrCache.size(), 1);
-
-        {
-            {
-                intrPtrCache.canonicalizeReplaceCache(
-                    1, intr_ptr::makeShared<MyRefCountObject>("one_replaced"));
-
-                auto p = intrPtrCache.fetch(1);
-                EXPECT_EQ(*p, "one_replaced");
-
-                // Advance the clock a lot
-                ++clock;
-                intrPtrCache.sweep();
-                EXPECT_EQ(intrPtrCache.getCacheSize(), 0);
-                EXPECT_EQ(intrPtrCache.size(), 1);
-
-                intrPtrCache.canonicalizeReplaceCache(
-                    1, intr_ptr::makeShared<MyRefCountObject>("one_replaced_2"));
-
-                auto p2 = intrPtrCache.fetch(1);
-                EXPECT_EQ(*p2, "one_replaced_2");
-
-                intrPtrCache.del(1, true);
-            }
-
-            intrPtrCache.canonicalizeReplaceCache(
-                1, intr_ptr::makeShared<MyRefCountObject>("one_replaced_3"));
-            auto p3 = intrPtrCache.fetch(1);
-            EXPECT_EQ(*p3, "one_replaced_3");
-        }
-
-        ++clock;
-        intrPtrCache.sweep();
-        EXPECT_EQ(intrPtrCache.getCacheSize(), 0);
-        EXPECT_EQ(intrPtrCache.size(), 0);
-    }
+    std::string retrieved;
+    EXPECT_TRUE(cache.retrieve(1, retrieved));
+    EXPECT_EQ(retrieved, "one");
 }
 
-TEST(TaggedCacheTest, for_each_key_partition_visits_every_key_exactly_once)
+TEST_F(TaggedCacheTest, sweep_purges_an_aged_entry)
+{
+    EXPECT_FALSE(cache.insert(1, "one"));
+
+    ++clock;
+    cache.sweep();
+
+    EXPECT_EQ(cache.getCacheSize(), 0);
+    EXPECT_EQ(cache.getTrackSize(), 0);
+}
+
+TEST_F(TaggedCacheTest, sweep_keeps_tracking_an_entry_a_caller_still_holds)
+{
+    EXPECT_FALSE(cache.insert(2, "two"));
+    EXPECT_EQ(cache.getCacheSize(), 1);
+    EXPECT_EQ(cache.getTrackSize(), 1);
+
+    {
+        // Scope is load-bearing: the entry survives the sweep only while this
+        // pointer is alive.
+        auto const held = cache.fetch(2);
+        EXPECT_NE(held, nullptr);
+
+        ++clock;
+        cache.sweep();
+        EXPECT_EQ(cache.getCacheSize(), 0);
+        EXPECT_EQ(cache.getTrackSize(), 1);
+    }
+
+    ++clock;
+    cache.sweep();
+    EXPECT_EQ(cache.getCacheSize(), 0);
+    EXPECT_EQ(cache.getTrackSize(), 0);
+}
+
+TEST_F(TaggedCacheTest, canonicalize_replace_client_hands_back_the_cached_object)
+{
+    EXPECT_FALSE(cache.insert(3, "three"));
+
+    {
+        // Scope is load-bearing: both pointers must die before the sweep below.
+        auto const cached = cache.fetch(3);
+        auto candidate = std::make_shared<Value>("three");
+        cache.canonicalizeReplaceClient(3, candidate);
+
+        EXPECT_EQ(cached.get(), candidate.get());
+    }
+
+    // Canonicalizing left no lingering reference, so the entry still ages out.
+    ++clock;
+    cache.sweep();
+    EXPECT_EQ(cache.getCacheSize(), 0);
+    EXPECT_EQ(cache.getTrackSize(), 0);
+}
+
+TEST_F(TaggedCacheTest, canonicalize_replace_client_revives_a_swept_entry)
+{
+    EXPECT_FALSE(cache.insert(4, "four"));
+    EXPECT_EQ(cache.getCacheSize(), 1);
+    EXPECT_EQ(cache.getTrackSize(), 1);
+
+    {
+        // Scope is load-bearing: the final sweep must see nothing held.
+        auto const held = cache.fetch(4);
+        EXPECT_NE(held, nullptr);
+        // Fetching does not disturb the counts.
+        EXPECT_EQ(cache.getCacheSize(), 1);
+        EXPECT_EQ(cache.getTrackSize(), 1);
+
+        ++clock;
+        cache.sweep();
+        EXPECT_EQ(cache.getCacheSize(), 0);
+        EXPECT_EQ(cache.getTrackSize(), 1);
+
+        auto candidate = std::make_shared<Value>("four");
+        EXPECT_TRUE(cache.canonicalizeReplaceClient(4, candidate));
+        EXPECT_EQ(cache.getCacheSize(), 1);
+        EXPECT_EQ(cache.getTrackSize(), 1);
+
+        EXPECT_EQ(held.get(), candidate.get());
+    }
+
+    ++clock;
+    cache.sweep();
+    EXPECT_EQ(cache.getCacheSize(), 0);
+    EXPECT_EQ(cache.getTrackSize(), 0);
+}
+
+TEST_F(TaggedCacheTest, canonicalize_replace_cache_installs_the_new_object)
+{
+    EXPECT_FALSE(cache.insert(5, "five"));
+    EXPECT_EQ(cache.getCacheSize(), 1);
+    EXPECT_EQ(cache.size(), 1);
+
+    {
+        // Scope is load-bearing: the final sweep must see nothing held.
+        auto const held = cache.fetch(5);
+        EXPECT_NE(held, nullptr);
+        // Fetching does not disturb the counts.
+        EXPECT_EQ(cache.getCacheSize(), 1);
+        EXPECT_EQ(cache.size(), 1);
+
+        ++clock;
+        cache.sweep();
+        EXPECT_EQ(cache.getCacheSize(), 0);
+        EXPECT_EQ(cache.size(), 1);
+
+        auto const replacement = std::make_shared<Value>("five_2");
+        EXPECT_TRUE(cache.canonicalizeReplaceCache(5, replacement));
+        EXPECT_EQ(cache.getCacheSize(), 1);
+        EXPECT_EQ(cache.size(), 1);
+
+        // Unlike ReplaceClient, the caller's object wins and the old one is
+        // left untouched in the caller's hands.
+        EXPECT_NE(held.get(), replacement.get());
+        EXPECT_EQ(*replacement, "five_2");
+
+        auto const refetched = cache.fetch(5);
+        EXPECT_NE(refetched, nullptr);
+        EXPECT_EQ(refetched.get(), replacement.get());
+        EXPECT_NE(refetched.get(), held.get());
+    }
+
+    ++clock;
+    cache.sweep();
+    EXPECT_EQ(cache.getCacheSize(), 0);
+    EXPECT_EQ(cache.size(), 0);
+}
+
+namespace {
+
+struct TestRefCountObject : IntrusiveRefCounts
+{
+    std::string data;
+
+    // Needed to support weak intrusive pointers
+    virtual void
+    partialDestructor()
+    {
+    }
+
+    TestRefCountObject() = default;
+    explicit TestRefCountObject(std::string data) : data(std::move(data))
+    {
+    }
+
+    bool
+    operator==(std::string const& other) const
+    {
+        return data == other;
+    }
+};
+
+}  // namespace
+
+struct IntrusiveTaggedCacheTest : public TaggedCacheTestBase
+{
+    using IntrPtrCache = TaggedCache<
+        Key,
+        TestRefCountObject,
+        /*IsKeyCache*/ false,
+        intr_ptr::SharedWeakUnionPtr<TestRefCountObject>,
+        intr_ptr::SharedPtr<TestRefCountObject>>;
+
+    IntrPtrCache intrPtrCache{"IntrPtrTest", kTargetSize, kExpiration, clock, journal};
+};
+
+TEST_F(IntrusiveTaggedCacheTest, canonicalize_replace_cache_replaces_the_entry)
+{
+    intrPtrCache.canonicalizeReplaceCache(1, intr_ptr::makeShared<TestRefCountObject>("one"));
+    EXPECT_EQ(intrPtrCache.getCacheSize(), 1);
+    EXPECT_EQ(intrPtrCache.size(), 1);
+
+    intrPtrCache.canonicalizeReplaceCache(
+        1, intr_ptr::makeShared<TestRefCountObject>("one_replaced"));
+    EXPECT_EQ(*intrPtrCache.fetch(1), "one_replaced");
+}
+
+TEST_F(IntrusiveTaggedCacheTest, canonicalize_replace_cache_replaces_a_swept_entry)
+{
+    intrPtrCache.canonicalizeReplaceCache(1, intr_ptr::makeShared<TestRefCountObject>("one"));
+
+    // Load-bearing: without this the sweep drops the entry and size() is 0.
+    auto const held = intrPtrCache.fetch(1);
+
+    ++clock;
+    intrPtrCache.sweep();
+    EXPECT_EQ(intrPtrCache.getCacheSize(), 0);
+    EXPECT_EQ(intrPtrCache.size(), 1);
+
+    intrPtrCache.canonicalizeReplaceCache(
+        1, intr_ptr::makeShared<TestRefCountObject>("one_replaced_2"));
+    EXPECT_EQ(*intrPtrCache.fetch(1), "one_replaced_2");
+}
+
+TEST_F(IntrusiveTaggedCacheTest, an_entry_can_be_reinserted_after_del)
+{
+    intrPtrCache.canonicalizeReplaceCache(1, intr_ptr::makeShared<TestRefCountObject>("one"));
+
+    // Nothing else holds the entry, so del() drops it from the map too.
+    EXPECT_TRUE(intrPtrCache.del(1, true));
+    EXPECT_EQ(intrPtrCache.getCacheSize(), 0);
+    EXPECT_EQ(intrPtrCache.size(), 0);
+
+    intrPtrCache.canonicalizeReplaceCache(
+        1, intr_ptr::makeShared<TestRefCountObject>("one_replaced_3"));
+    EXPECT_EQ(*intrPtrCache.fetch(1), "one_replaced_3");
+}
+
+TEST_F(IntrusiveTaggedCacheTest, an_expired_weak_entry_is_replaced_after_del)
+{
+    intrPtrCache.canonicalizeReplaceCache(1, intr_ptr::makeShared<TestRefCountObject>("one"));
+    {
+        // While held, del() only demotes the entry to a weak pointer, so it
+        // stays in the map and expires once this scope releases it.
+        auto const held = intrPtrCache.fetch(1);
+        EXPECT_TRUE(intrPtrCache.del(1, true));
+        EXPECT_EQ(intrPtrCache.getCacheSize(), 0);
+        EXPECT_EQ(intrPtrCache.size(), 1);
+    }
+
+    EXPECT_FALSE(intrPtrCache.canonicalizeReplaceCache(
+        1, intr_ptr::makeShared<TestRefCountObject>("one_replaced")));
+    EXPECT_EQ(intrPtrCache.getCacheSize(), 1);
+    EXPECT_EQ(intrPtrCache.size(), 1);
+    EXPECT_EQ(*intrPtrCache.fetch(1), "one_replaced");
+}
+
+TEST_F(IntrusiveTaggedCacheTest, sweep_empties_the_cache_once_nothing_is_held)
+{
+    intrPtrCache.canonicalizeReplaceCache(1, intr_ptr::makeShared<TestRefCountObject>("one"));
+
+    ++clock;
+    intrPtrCache.sweep();
+    EXPECT_EQ(intrPtrCache.getCacheSize(), 0);
+    EXPECT_EQ(intrPtrCache.size(), 0);
+}
+
+TEST_F(TaggedCacheTest, fetch_and_modify_revives_a_swept_entry)
+{
+    cache.fetchAndModify(1, [](std::string& v) { v = "one"; });
+    auto const held = cache.fetch(1);
+    ASSERT_NE(held, nullptr);
+
+    ++clock;
+    cache.sweep();
+    EXPECT_EQ(cache.getCacheSize(), 0);  // demoted to weak
+    EXPECT_EQ(cache.getTrackSize(), 1);  // still tracked while `held` is alive
+
+    cache.fetchAndModify(1, [](std::string& v) { v += "_modified"; });
+    EXPECT_EQ(*held, "one_modified");    // the same object was mutated
+    EXPECT_EQ(cache.getCacheSize(), 1);  // and promoted back to strong
+    EXPECT_EQ(cache.getTrackSize(), 1);
+    EXPECT_EQ(cache.fetch(1).get(), held.get());
+}
+
+TEST_F(TaggedCacheTest, fetch_and_modify_replaces_an_expired_entry)
+{
+    cache.fetchAndModify(1, [](std::string& v) { v = "one"; });
+    {
+        auto const held = cache.fetch(1);
+        ASSERT_NE(held, nullptr);
+        ++clock;
+        cache.sweep();
+        EXPECT_EQ(cache.getCacheSize(), 0);
+        EXPECT_EQ(cache.getTrackSize(), 1);
+    }
+    // The weak entry is now expired but has not been erased by a sweep yet.
+    std::string observed = "unset";
+    cache.fetchAndModify(1, [&observed](std::string& v) {
+        observed = v;
+        v = "two";
+    });
+    EXPECT_EQ(observed, "");  // a fresh, default-constructed object
+    EXPECT_EQ(cache.getCacheSize(), 1);
+    EXPECT_EQ(cache.getTrackSize(), 1);
+    EXPECT_EQ(*cache.fetch(1), "two");
+}
+
+TEST_F(IntrusiveTaggedCacheTest, fetch_and_modify_supports_intrusive_pointers)
+{
+    // Miss: the placeholder is built with intr_ptr::makeShared and installed.
+    intrPtrCache.fetchAndModify(1, [](TestRefCountObject& v) { v.data = "one"; });
+    EXPECT_EQ(intrPtrCache.getCacheSize(), 1);
+    EXPECT_EQ(intrPtrCache.getTrackSize(), 1);
+
+    auto const held = intrPtrCache.fetch(1);
+    ASSERT_NE(held, nullptr);
+    EXPECT_EQ(*held, "one");
+
+    // Hit: the cached object is mutated in place, no new entry.
+    intrPtrCache.fetchAndModify(1, [](TestRefCountObject& v) { v.data += "_modified"; });
+    EXPECT_EQ(*held, "one_modified");
+    EXPECT_EQ(intrPtrCache.getCacheSize(), 1);
+    EXPECT_EQ(intrPtrCache.fetch(1).get(), held.get());
+}
+
+TEST_F(TaggedCacheTest, fetch_and_modify)
 {
     using namespace std::chrono_literals;
     beast::Journal const journal{TestSink::instance()};
+
     TestStopwatch clock;
     clock.set(0);
 
-    using Cache = TaggedCache<LedgerIndex, std::string>;
-    Cache c("partitions", 0, 1s, clock, journal);
+    struct MutableValue
+    {
+        int counter = 0;
+        std::string name;
+    };
+
+    using Key = LedgerIndex;
+    using MutCache = TaggedCache<Key, MutableValue>;
+
+    MutCache mc("mutable_test", 2, 2s, clock, journal);
+
+    // A. Insert on miss: fetchAndModify creates entry and mutates it.
+    mc.fetchAndModify(5, [](MutableValue& v) {
+        v.counter = 42;
+        v.name = "initial";
+    });
+
+    EXPECT_EQ(mc.getCacheSize(), 1);
+    EXPECT_EQ(mc.getTrackSize(), 1);
+
+    // Verify the mutation persisted.
+    auto const p1 = mc.fetch(5);
+    ASSERT_NE(p1, nullptr);
+    EXPECT_EQ(p1->counter, 42);
+    EXPECT_EQ(p1->name, "initial");
+
+    // Keep a second strong pointer to verify in-place modification.
+    auto const p2 = mc.fetch(5);
+    ASSERT_NE(p2, nullptr);
+    EXPECT_EQ(p1.get(), p2.get());  // Same object
+
+    // B. Modify existing object on hit.
+    mc.fetchAndModify(5, [](MutableValue& v) {
+        v.counter += 10;
+        v.name = "modified";
+    });
+
+    // No new entry was created.
+    EXPECT_EQ(mc.getCacheSize(), 1);
+    EXPECT_EQ(mc.getTrackSize(), 1);
+
+    // The same object was mutated (both strong pointers see the change).
+    EXPECT_EQ(p1->counter, 52);
+    EXPECT_EQ(p1->name, "modified");
+    EXPECT_EQ(p2->counter, 52);
+
+    // Fresh fetch returns the same object identity.
+    auto const p3 = mc.fetch(5);
+    ASSERT_NE(p3, nullptr);
+    EXPECT_EQ(p3.get(), p1.get());
+    EXPECT_EQ(p3->counter, 52);
+}
+
+TEST_F(TaggedCacheTest, for_each_key_partition_visits_every_key_exactly_once)
+{
+    Cache c("partitions", 0, kExpiration, clock, journal);
 
     constexpr LedgerIndex keyCount = 10'000;
     for (LedgerIndex i = 0; i < keyCount; ++i)
@@ -281,15 +445,9 @@ TEST(TaggedCacheTest, for_each_key_partition_visits_every_key_exactly_once)
     EXPECT_EQ(visited, expected);
 }
 
-TEST(TaggedCacheTest, for_each_key_partition_on_empty_cache_calls_back_with_empty_batches)
+TEST_F(TaggedCacheTest, for_each_key_partition_on_empty_cache_calls_back_with_empty_batches)
 {
-    using namespace std::chrono_literals;
-    beast::Journal const journal{TestSink::instance()};
-    TestStopwatch clock;
-    clock.set(0);
-
-    using Cache = TaggedCache<LedgerIndex, std::string>;
-    Cache const c("empty", 0, 1s, clock, journal);
+    Cache const c("empty", 0, kExpiration, clock, journal);
 
     std::size_t calls = 0;
     std::size_t keysSeen = 0;
@@ -303,54 +461,118 @@ TEST(TaggedCacheTest, for_each_key_partition_on_empty_cache_calls_back_with_empt
     EXPECT_EQ(keysSeen, 0u);
 }
 
-TEST(TaggedCacheTest, for_each_key_partition_releases_the_mutex_while_the_callback_runs)
+/**
+ * A recursive mutex that counts how many holds the calling thread has on it.
+ *
+ * @code
+ *   TaggedCache<..., HoldCountingMutex>
+ *        │
+ *        └── lock() / unlock() ──> HoldCountingMutex ──wraps──> std::recursive_mutex
+ * @endcode
+ *
+ * TaggedCache takes its mutex type as a template parameter. So a test can see
+ * whether the calling thread holds the cache's mutex. It needs no access to
+ * the cache's internals.
+ *
+ * @code
+ * HoldCountingMutex m;
+ * m.lock();
+ * m.lock();                               // recursive, so this does not block
+ * HoldCountingMutex::heldByThisThread();  // 2
+ * m.unlock();
+ * m.unlock();
+ * HoldCountingMutex::heldByThisThread();  // 0
+ * @endcode
+ *
+ * @note The count is per thread, and every instance shares it. A test that
+ *       reads it must build only one object that uses this type.
+ * @note Thread-safe like std::recursive_mutex. Each thread reads only its own
+ *       count.
+ */
+class HoldCountingMutex
 {
-    using namespace std::chrono_literals;
-    beast::Journal const journal{TestSink::instance()};
-    TestStopwatch clock;
-    clock.set(0);
+public:
+    /**
+     * Blocks until the mutex is acquired, then counts the hold.
+     */
+    void
+    lock()
+    {
+        mutex_.lock();
+        ++holdDepth;
+    }
 
-    using Cache = TaggedCache<LedgerIndex, std::string>;
-    Cache c("unlocked", 0, 1s, clock, journal);
+    /**
+     * Releases one hold taken by lock().
+     */
+    void
+    unlock()
+    {
+        --holdDepth;
+        mutex_.unlock();
+    }
+
+    /**
+     * Reads the calling thread's hold count.
+     *
+     * @return How many holds the calling thread has taken and not released.
+     */
+    [[nodiscard]] static int
+    heldByThisThread()
+    {
+        return holdDepth;
+    }
+
+private:
+    /**
+     * Holds taken by the calling thread and not yet released.
+     */
+    static inline thread_local int holdDepth = 0;
+
+    /**
+     * The lock that does the actual exclusion.
+     */
+    std::recursive_mutex mutex_;
+};
+
+TEST_F(TaggedCacheTest, for_each_key_partition_releases_the_mutex_while_the_callback_runs)
+{
+    using ProbedCache = TaggedCache<
+        Key,
+        Value,
+        false,
+        SharedWeakCachePointer<Value>,
+        std::shared_ptr<Value>,
+        HardenedHash<>,
+        std::equal_to<>,
+        HoldCountingMutex>;
+    ProbedCache c("unlocked", 0, kExpiration, clock, journal);
     for (LedgerIndex i = 0; i < 1'000; ++i)
         c.insert(i, "v");
+    ASSERT_EQ(HoldCountingMutex::heldByThisThread(), 0);
 
-    // A recursive mutex lets the calling thread re-lock it, so the probe has to
-    // run on another thread: try_lock there succeeds only if this thread is not
-    // holding the mutex while the callback runs.
-    // With no partitions the callback never runs and every assertion below is
-    // vacuously true, which would hide the one thing this test exists to prove.
+    // fetchAndModify runs its callback under the mutex. Reading one hold there
+    // proves the probe can see a hold, so the zeros below mean something.
+    int holdsUnderLock = 0;
+    c.fetchAndModify(0, [&](Value&) { holdsUnderLock = HoldCountingMutex::heldByThisThread(); });
+    ASSERT_EQ(holdsUnderLock, 1);
+
+    // With no partitions the callback never runs, and the check below would
+    // pass without proving anything.
     ASSERT_GT(std::thread::hardware_concurrency(), 0u);
 
-    std::size_t calls = 0;
-    std::size_t unlockedDuringCallback = 0;
+    std::vector<int> holdsPerCallback;
     EXPECT_TRUE(c.forEachKeyPartition([&](std::vector<LedgerIndex> const&) {
-        ++calls;
-        bool acquired = false;
-        std::thread probe([&] {
-            acquired = c.peekMutex().try_lock();
-            if (acquired)
-                c.peekMutex().unlock();
-        });
-        probe.join();
-        if (acquired)
-            ++unlockedDuringCallback;
+        holdsPerCallback.push_back(HoldCountingMutex::heldByThisThread());
         return true;
     }));
 
-    EXPECT_EQ(calls, static_cast<std::size_t>(std::thread::hardware_concurrency()));
-    EXPECT_EQ(unlockedDuringCallback, calls);
+    EXPECT_EQ(holdsPerCallback, std::vector<int>(std::thread::hardware_concurrency(), 0));
 }
 
-TEST(TaggedCacheTest, for_each_key_partition_tolerates_inserts_from_another_thread)
+TEST_F(TaggedCacheTest, for_each_key_partition_tolerates_inserts_from_another_thread)
 {
-    using namespace std::chrono_literals;
-    beast::Journal const journal{TestSink::instance()};
-    TestStopwatch clock;
-    clock.set(0);
-
-    using Cache = TaggedCache<LedgerIndex, std::string>;
-    Cache c("concurrent", 0, 1s, clock, journal);
+    Cache c("concurrent", 0, kExpiration, clock, journal);
 
     constexpr LedgerIndex original = 5'000;
     for (LedgerIndex i = 0; i < original; ++i)
@@ -379,15 +601,9 @@ TEST(TaggedCacheTest, for_each_key_partition_tolerates_inserts_from_another_thre
     EXPECT_EQ(c.getTrackSize(), static_cast<int>(next));
 }
 
-TEST(TaggedCacheTest, for_each_key_partition_stops_when_the_callback_returns_false)
+TEST_F(TaggedCacheTest, for_each_key_partition_stops_when_the_callback_returns_false)
 {
-    using namespace std::chrono_literals;
-    beast::Journal const journal{TestSink::instance()};
-    TestStopwatch clock;
-    clock.set(0);
-
-    using Cache = TaggedCache<LedgerIndex, std::string>;
-    Cache c("early-stop", 0, 1s, clock, journal);
+    Cache c("early-stop", 0, kExpiration, clock, journal);
     for (LedgerIndex i = 0; i < 10'000; ++i)
         c.insert(i, "v");
 
