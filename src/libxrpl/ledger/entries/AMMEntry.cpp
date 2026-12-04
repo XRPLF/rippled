@@ -49,16 +49,14 @@ AMMEntry<ViewT>::holds(
             {
                 // This error can only be hit if the AMM is corrupted
                 // LCOV_EXCL_START
-                JLOG(j.debug()) << "AMMEntry::holds: Invalid optAsset1 or optAsset2 " << *optAsset1
-                                << " " << *optAsset2;
+                UNREACHABLE("xrpl::AMMEntry::holds : invalid optAsset1 or optAsset2");
                 return std::nullopt;
                 // LCOV_EXCL_STOP
             }
             return std::make_optional(std::make_pair(*optAsset1, *optAsset2));
         }
-        auto const singleAsset = [&asset1, &asset2, &j](
-                                     Asset checkIssue,
-                                     char const* label) -> std::optional<std::pair<Asset, Asset>> {
+        auto const singleAsset =
+            [&asset1, &asset2](Asset checkIssue) -> std::optional<std::pair<Asset, Asset>> {
             if (checkIssue == asset1)
             {
                 return std::make_optional(std::make_pair(asset1, asset2));
@@ -69,18 +67,19 @@ AMMEntry<ViewT>::holds(
             }
             // Unreachable unless AMM corrupted.
             // LCOV_EXCL_START
-            JLOG(j.debug()) << "AMMEntry::holds: Invalid " << label << " " << checkIssue;
+            UNREACHABLE("xrpl::AMMEntry::holds : invalid asset");
             return std::nullopt;
             // LCOV_EXCL_STOP
         };
         if (optAsset1)
         {
-            return singleAsset(*optAsset1, "optAsset1");
+            return singleAsset(*optAsset1);
         }
         if (optAsset2)
         {
             // Cannot have Amount2 without Amount.
-            return singleAsset(*optAsset2, "optAsset2");  // LCOV_EXCL_LINE
+            UNREACHABLE("xrpl::AMMEntry::holds : optAsset2 without optAsset1");  // LCOV_EXCL_LINE
+            return singleAsset(*optAsset2);                                      // LCOV_EXCL_LINE
         }
         return std::make_optional(std::make_pair(asset1, asset2));
     }();
