@@ -1956,9 +1956,10 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
     PublicKey const publicKey{makeSlice(set.nodepubkey())};
 
     // A uov validator reference verifies with the key form of the manifest
-    // that names it, held by this server or stored in the last validated
-    // ledger. It can arrive before that manifest, so a reference with no
-    // current manifest is dropped without a charge and is not relayed.
+    // that names it, held by this server. It can arrive before that manifest,
+    // so a reference with no current manifest is dropped without a charge and
+    // is not relayed. When the manifest is stored in the last validated
+    // ledger, a job applies it and a later message verifies.
     std::shared_ptr<Blob const> keyForm;
     if (pq::isValidatorReference(publicKey.slice()))
     {
@@ -2061,11 +2062,13 @@ PeerImp::validatorKeyForm(PublicKey const& pk)
     if (auto form = manifests.getSigningKeyForm(pk))
         return form;
 
-    auto const validated = app_.getLedgerMaster().getValidatedLedger();
-    if (!validated)
-        return {};
-
-    return overlay_.manifestLookup().keyFromLedger(pk, *validated, manifests, app_.getValidators());
+    // On a miss the lookup adds a job that reads the ledger; this message is dropped.
+    return overlay_.manifestLookup().keyFromLedger(
+        pk,
+        app_.getLedgerMaster().getValidatedLedger(),
+        manifests,
+        app_.getValidators(),
+        app_.getJobQueue());
 }
 
 void

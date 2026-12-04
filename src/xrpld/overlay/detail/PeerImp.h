@@ -712,9 +712,10 @@ private:
     /**
      * Returns the uov key form that a validation or proposal key names.
      *
-     * Looks in the current manifests this server holds, then, under
-     * OnChainManifests, in the manifests the last validated ledger stores for
-     * trusted validators (ManifestLookup).
+     * Looks in the current manifests this server holds. On a miss under
+     * OnChainManifests, ManifestLookup adds a job that applies the manifests
+     * the last validated ledger stores for trusted validators, so a later
+     * message finds the key. Reads no ledger entry itself.
      *
      * @param pk The key of the validation or proposal
      * @return The key form; null when `pk` is not a validator reference or no
