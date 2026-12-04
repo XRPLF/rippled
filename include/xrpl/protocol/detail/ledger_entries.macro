@@ -637,7 +637,7 @@ LEDGER_ENTRY(ltTRANSACTION_PROPOSAL, 0x0091, TransactionProposal, transaction_pr
 
     \sa keylet::pqPublicKey
  */
-LEDGER_ENTRY(ltPQ_PUBLIC_KEY, 0x0092, PQPublicKey, pq_public_key, ({
+LEDGER_ENTRY(ltPQ_PUBLIC_KEY, 0x0214, PQPublicKey, pq_public_key, ({
     {sfPQPublicKeyType,      SoeRequired},
     {sfPQPublicKeyData,      SoeRequired},
     {sfOwner,                SoeRequired},

@@ -18,7 +18,7 @@ class PQKeySetBuilder;
 /**
  * @brief Transaction: PQKeySet
  *
- * Type: ttPQ_KEY_SET (96)
+ * Type: ttPQ_KEY_SET (242)
  * Delegable: Delegation::NotDelegable
  * Amendment: featureQuantumUOV
  * Privileges: Privilege::NoPriv
