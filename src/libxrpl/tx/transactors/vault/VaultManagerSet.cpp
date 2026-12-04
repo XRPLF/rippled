@@ -268,7 +268,7 @@ VaultManagerSet::preclaim(PreclaimContext const& ctx)
 }
 
 TER
-VaultManagerSet::applyFlag(std::uint32_t flags, SLE::ref sle, SLE::ref vault)
+VaultManagerSet::applyFlag(std::uint32_t flags, SLE::Ref sle, SLE::Ref vault)
 {
     auto& view = ctx_.view();
     if (auto const ter = applyDuePendingUpdate(view, sle, vault, j_); !isTesSuccess(ter))
@@ -294,7 +294,7 @@ VaultManagerSet::applyFlag(std::uint32_t flags, SLE::ref sle, SLE::ref vault)
 }
 
 TER
-VaultManagerSet::update(SLE::ref sle, SLE::ref vault)
+VaultManagerSet::update(SLE::Ref sle, SLE::Ref vault)
 {
     auto const& tx = ctx_.tx;
     auto& view = ctx_.view();
@@ -453,7 +453,7 @@ VaultManagerSet::doApply()
 }
 
 void
-VaultManagerSet::visitInvariantEntry(bool, SLE::const_ref, SLE::const_ref)
+VaultManagerSet::visitInvariantEntry(bool, SLE::ConstRef, SLE::ConstRef)
 {
 }
 

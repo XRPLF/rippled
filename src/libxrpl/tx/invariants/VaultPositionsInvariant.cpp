@@ -40,7 +40,7 @@ inMandate(STArray const& mandate, Asset const& asset)
 }  // namespace
 
 void
-ValidVaultPositions::visitEntry(bool isDelete, SLE::const_ref before, SLE::const_ref after)
+ValidVaultPositions::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
 {
     auto const type = before ? before->getType() : after->getType();
     auto const entry = std::pair{before, isDelete ? SLE::const_pointer{} : after};

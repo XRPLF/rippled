@@ -328,8 +328,8 @@ VaultTrade::doApply()
 
 TER
 VaultTrade::close(
-    SLE::ref vault,
-    SLE::ref manager,
+    SLE::Ref vault,
+    SLE::Ref manager,
     Asset const& positionAsset,
     Number const& holdingBefore,
     STAmount const& sold,
@@ -406,7 +406,7 @@ VaultTrade::close(
 }
 
 void
-VaultTrade::visitInvariantEntry(bool, SLE::const_ref, SLE::const_ref)
+VaultTrade::visitInvariantEntry(bool, SLE::ConstRef, SLE::ConstRef)
 {
 }
 

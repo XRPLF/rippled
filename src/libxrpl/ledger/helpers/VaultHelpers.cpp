@@ -307,13 +307,13 @@ netAssetsTotal(ReadView const& view, SLE::ConstRef vault)
     return assetTotal + vaultAccruedInterest(view, vault) + vaultPositionsValue(view, vault);
 }
 
+}  // namespace
+
 Number
-vaultNetAssetValue(ReadView const& view, SLE::const_ref vault)
+vaultNetAssetValue(ReadView const& view, SLE::ConstRef vault)
 {
     return netAssetsTotal(view, vault) - vault->at(sfLossUnrealized);
 }
-
-}  // namespace
 
 [[nodiscard]] TER
 adjustVaultBalances(SLE::Ref vault, VaultBalanceChange const& change, beast::Journal j)

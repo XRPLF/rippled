@@ -681,7 +681,7 @@ private:
         }
 
         // Past sfMarkStaleAfter the read reports the position stale.
-        env.close(tp{d{env.le(positionKeylet(f, f.eq))->at(sfLastMarkTime) + kStaleAfter + 10}});
+        env.close(Tp{D{env.le(positionKeylet(f, f.eq))->at(sfLastMarkTime) + kStaleAfter + 10}});
         env.close();
         {
             json::Value params;

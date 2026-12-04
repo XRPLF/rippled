@@ -31,7 +31,7 @@ namespace {
 
 // The cover above the minimum that open positions require.
 Number
-freeCover(ReadView const& view, SLE const& manager, SLE::const_ref vault)
+freeCover(ReadView const& view, SLE const& manager, SLE::ConstRef vault)
 {
     Number const required = vault->at(sfManagedPositionCount) == 0
         ? Number{}
@@ -212,7 +212,14 @@ VaultManagerCover::doApply()
         view().update(manager);
         associateAsset(*manager, asset);
         return doWithdraw(
-            ctx_.getApplyViewContext(), accountID_, accountID_, pseudo, preFeeBalance_, amount, j_);
+            ctx_.getApplyViewContext(),
+            accountID_,
+            accountID_,
+            pseudo,
+            preFeeBalance_,
+            amount,
+            amount,
+            j_);
     }
 
     auto const claw = clawAmount(freeCover(view(), *manager, vault), asset, amount);
@@ -223,7 +230,7 @@ VaultManagerCover::doApply()
 }
 
 void
-VaultManagerCover::visitInvariantEntry(bool, SLE::const_ref, SLE::const_ref)
+VaultManagerCover::visitInvariantEntry(bool, SLE::ConstRef, SLE::ConstRef)
 {
 }
 

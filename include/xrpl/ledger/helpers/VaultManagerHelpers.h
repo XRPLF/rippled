@@ -39,7 +39,7 @@ struct VaultRoles
  * @return tecROLE_CONFLICT on a violation, else tesSUCCESS.
  */
 [[nodiscard]] TER
-checkVaultRoles(ReadView const& view, SLE::const_ref vault, VaultRoles const& roles);
+checkVaultRoles(ReadView const& view, SLE::ConstRef vault, VaultRoles const& roles);
 
 /**
  * Whether any loan broker serves the vault.
@@ -53,7 +53,7 @@ checkVaultRoles(ReadView const& view, SLE::const_ref vault, VaultRoles const& ro
  * @return true if an ltLOAN_BROKER is linked to the vault.
  */
 [[nodiscard]] bool
-vaultHasLoanBroker(ReadView const& view, SLE::const_ref vault);
+vaultHasLoanBroker(ReadView const& view, SLE::ConstRef vault);
 
 /**
  * The roles of a manager entry as they stand at the view's parent close time.
@@ -66,7 +66,7 @@ vaultHasLoanBroker(ReadView const& view, SLE::const_ref vault);
  * @return The manager, valuer and guardian in force.
  */
 [[nodiscard]] VaultRoles
-effectiveVaultRoles(ReadView const& view, SLE::const_ref manager);
+effectiveVaultRoles(ReadView const& view, SLE::ConstRef manager);
 
 /**
  * Apply a manager entry's pending update once its timelock has passed.
@@ -81,7 +81,7 @@ effectiveVaultRoles(ReadView const& view, SLE::const_ref manager);
  * @return tesSUCCESS, or the error of a failed write.
  */
 TER
-applyDuePendingUpdate(ApplyView& view, SLE::ref manager, SLE::ref vault, beast::Journal j);
+applyDuePendingUpdate(ApplyView& view, SLE::Ref manager, SLE::Ref vault, beast::Journal j);
 
 /**
  * Whether a proposed mandate loosens the current one.
@@ -121,7 +121,7 @@ isLooseningField(SField const& field, STObject const& current, STObject const& p
  * @return The holding, zero when the pseudo-account holds none.
  */
 [[nodiscard]] STAmount
-positionHolding(ReadView const& view, SLE::const_ref vault, Asset const& asset);
+positionHolding(ReadView const& view, SLE::ConstRef vault, Asset const& asset);
 
 /**
  * A position's value in the vault asset: its holding times sfMarkPrice,
@@ -133,7 +133,7 @@ positionHolding(ReadView const& view, SLE::const_ref vault, Asset const& asset);
  * @return The value in units of the vault asset.
  */
 [[nodiscard]] Number
-positionValue(ReadView const& view, SLE::const_ref vault, SLE::const_ref position);
+positionValue(ReadView const& view, SLE::ConstRef vault, SLE::ConstRef position);
 
 /**
  * The value of every open position of a vault, read through its mandate.
@@ -144,7 +144,7 @@ positionValue(ReadView const& view, SLE::const_ref vault, SLE::const_ref positio
  *     or before featureManagedVault.
  */
 [[nodiscard]] Number
-vaultPositionsValue(ReadView const& view, SLE::const_ref vault);
+vaultPositionsValue(ReadView const& view, SLE::ConstRef vault);
 
 /**
  * The first-loss cover a manager must hold against its deployed positions:
@@ -166,7 +166,7 @@ minimumManagerCover(Number const& positionsValue, STObject const& manager);
  * @return true when parentCloseTime - sfLastMarkTime > sfMarkStaleAfter.
  */
 [[nodiscard]] bool
-isPositionStale(ReadView const& view, SLE::const_ref manager, SLE::const_ref position);
+isPositionStale(ReadView const& view, SLE::ConstRef manager, SLE::ConstRef position);
 
 /**
  * Whether a vault's shares may be priced now.
@@ -178,7 +178,7 @@ isPositionStale(ReadView const& view, SLE::const_ref manager, SLE::const_ref pos
  *     featureManagedVault or without a manager entry.
  */
 [[nodiscard]] TER
-checkVaultMarks(ReadView const& view, SLE::const_ref vault);
+checkVaultMarks(ReadView const& view, SLE::ConstRef vault);
 
 /**
  * Whether an account holds a role on a managed vault, by its effective roles.

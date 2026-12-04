@@ -34,7 +34,7 @@ public:
     doApply() override;
 
     void
-    visitInvariantEntry(bool isDelete, SLE::const_ref before, SLE::const_ref after) override;
+    visitInvariantEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after) override;
 
     [[nodiscard]] bool
     finalizeInvariants(
@@ -46,10 +46,10 @@ public:
 
 private:
     TER
-    applyFlag(std::uint32_t flags, SLE::ref sle, SLE::ref vault);
+    applyFlag(std::uint32_t flags, SLE::Ref sle, SLE::Ref vault);
 
     TER
-    update(SLE::ref sle, SLE::ref vault);
+    update(SLE::Ref sle, SLE::Ref vault);
 };
 
 }  // namespace xrpl

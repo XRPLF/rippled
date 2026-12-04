@@ -93,7 +93,7 @@ VaultManagerDelete::doApply()
 }
 
 void
-VaultManagerDelete::visitInvariantEntry(bool, SLE::const_ref, SLE::const_ref)
+VaultManagerDelete::visitInvariantEntry(bool, SLE::ConstRef, SLE::ConstRef)
 {
 }
 

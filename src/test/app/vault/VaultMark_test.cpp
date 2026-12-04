@@ -130,7 +130,7 @@ class VaultMark_test : public VaultManagerTestBase
             auto const f = withPosition(env);
             Vault const vault{env};
             auto const markTime = env.le(positionKeylet(f, f.eq))->at(sfLastMarkTime);
-            env.close(tp{d{markTime + kStaleAfter + 10}});
+            env.close(Tp{D{markTime + kStaleAfter + 10}});
 
             env(vault.deposit({.depositor = f.bob, .id = f.vaultID(), .amount = f.usd(100)}),
                 Ter{tecSTALE_MARK});
@@ -156,7 +156,7 @@ class VaultMark_test : public VaultManagerTestBase
             auto const f = withPosition(env, FundArgs{.kind = VaultKind::Rolling});
             Vault const vault{env};
             auto const struck = env.le(f.vault)->at(sfStruckPrice);
-            env.close(tp{d{f.start + 2 * kInterval}});
+            env.close(Tp{D{f.start + 2 * kInterval}});
             env(vault.deposit({.depositor = f.bob, .id = f.vaultID(), .amount = f.usd(100)}),
                 Ter{tecSTALE_MARK});
             env.close();
@@ -188,7 +188,7 @@ class VaultMark_test : public VaultManagerTestBase
         env(vault.clawback(
                 {.issuer = f.gw, .id = f.vaultID(), .holder = f.alice, .amount = f.usd(100)}),
             Ter{tecDEALING_HALTED});
-        env.close(tp{d{env.le(f.vault)->at(sfMarkHaltUntil)}});
+        env.close(Tp{D{env.le(f.vault)->at(sfMarkHaltUntil)}});
         env(vault.deposit({.depositor = f.bob, .id = f.vaultID(), .amount = f.usd(100)}));
     }
 

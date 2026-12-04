@@ -79,6 +79,12 @@ public:
         ttLOAN_DELETE,
         ttLOAN_MANAGE,
         ttLOAN_PAY,
+    });
+
+    /**
+     * Managed vault transaction types, which preflight always rejects as inners.
+     */
+    static constexpr auto kManagedVaultTxTypes = std::to_array<TxType>({
         ttVAULT_MANAGER_SET,
         ttVAULT_TRADE,
         ttVAULT_MARK,

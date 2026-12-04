@@ -514,13 +514,13 @@ class VaultManager_test : public VaultManagerTestBase
         auto const parent = [&] {
             return env.current()->parentCloseTime().time_since_epoch().count();
         };
-        env.close(tp{d{until}} - std::chrono::seconds{30});
+        env.close(Tp{D{until}} - std::chrono::seconds{30});
         BEAST_EXPECT(parent() < until);
         env(set(f.owner, f.vaultID()));
         env.close();
         BEAST_EXPECT(entry()->isFieldPresent(sfPendingUpdate));
         BEAST_EXPECT(entry()->at(sfDeployedMaximum) == Number{40'000});
-        env.close(tp{d{until}});
+        env.close(Tp{D{until}});
         BEAST_EXPECT(parent() >= until);
         env(set(f.owner, f.vaultID()));
         env.close();
@@ -569,10 +569,13 @@ class VaultManager_test : public VaultManagerTestBase
 
         env(set(f.guardian, f.vaultID(), tfVetoPending), Ter{tecNO_ENTRY});
         env(set(f.owner, f.vaultID(), tfCancelPending), Ter{tecNO_ENTRY});
+        // Close here: in one ledger the canonical order may put the guardian's
+        // veto after the next loosening, and the veto then succeeds.
+        env.close();
 
         // At or after sfPendingUntil the change has taken effect: nothing to veto.
         loosen(400'000);
-        env.close(tp{d{entry()->at(sfPendingUntil)}});
+        env.close(Tp{D{entry()->at(sfPendingUntil)}});
         env(set(f.guardian, f.vaultID(), tfVetoPending), Ter{tecNO_ENTRY});
         env(set(f.owner, f.vaultID()));
         env.close();
@@ -595,7 +598,7 @@ class VaultManager_test : public VaultManagerTestBase
         BEAST_EXPECT(haltUntil() == t2 + 200'000);
         env(set(f.owner, f.vaultID()), kMarkHaltPeriod(kHaltPeriod));
         env.close();
-        env.close(tp{d{entry()->at(sfPendingUntil)}});
+        env.close(Tp{D{entry()->at(sfPendingUntil)}});
         env(set(f.owner, f.vaultID()));
         env.close();
         BEAST_EXPECT(entry()->at(sfMarkHaltPeriod) == kHaltPeriod);
@@ -606,7 +609,7 @@ class VaultManager_test : public VaultManagerTestBase
         // A new guardian is in force from sfPendingUntil, before anything applies it.
         env(set(f.owner, f.vaultID()), kGuardian(f.bob.id()));
         env.close();
-        env.close(tp{d{entry()->at(sfPendingUntil)}});
+        env.close(Tp{D{entry()->at(sfPendingUntil)}});
         env(set(f.guardian, f.vaultID(), tfHalt), Ter{tecNO_PERMISSION});
         env(set(f.bob, f.vaultID(), tfHalt));
         env.close();
@@ -685,7 +688,7 @@ class VaultManager_test : public VaultManagerTestBase
         env.close();
         withdraw(f.bob, tesSUCCESS);
         env.close();
-        env.close(tp{d{env.le(managerKeylet(f))->at(sfPendingUntil)}});
+        env.close(Tp{D{env.le(managerKeylet(f))->at(sfPendingUntil)}});
         withdraw(f.bob, tecNO_PERMISSION);
         deposit(f.bob, tecNO_PERMISSION);
         // The outgoing manager is a manager no longer.

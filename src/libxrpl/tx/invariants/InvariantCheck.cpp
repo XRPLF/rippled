@@ -20,6 +20,7 @@
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STNumber.h>  // IWYU pragma: keep
 #include <xrpl/protocol/STTx.h>
@@ -1068,8 +1069,31 @@ isOwnedByPseudoAccount(ReadView const& view, SLE const& pseudo, SLE const& entry
         auto const vault = view.read(keylet::vault(pseudo[sfVaultID]));
         if (!vault)
             return false;  // LCOV_EXCL_LINE
-        return keylet::mptokenIssuance((*vault)[sfShareMPTID]).check(entry) ||
-            isHolding(entry, (*vault)[sfAsset], pseudoAcctID);
+        if (keylet::mptokenIssuance((*vault)[sfShareMPTID]).check(entry) ||
+            isHolding(entry, (*vault)[sfAsset], pseudoAcctID))
+            return true;
+
+        // A managed vault also holds the assets of its mandate.
+        auto const manager = view.read(keylet::vaultManager(vault->key()));
+        if (!manager)
+            return false;
+        for (auto const& mandate : manager->getFieldArray(sfMandate))
+        {
+            if (isHolding(entry, mandate[sfAsset], pseudoAcctID))
+                return true;
+        }
+        return false;
+    }
+
+    if (pseudo.isFieldPresent(sfVaultManagerID))
+    {
+        // A vault manager's pseudo-account holds its first-loss cover in the
+        // vault's asset.
+        auto const manager = view.read(Keylet{ltVAULT_MANAGER, pseudo[sfVaultManagerID]});
+        if (!manager)
+            return false;  // LCOV_EXCL_LINE
+        auto const vault = view.read(keylet::vault((*manager)[sfVaultID]));
+        return vault && isHolding(entry, (*vault)[sfAsset], pseudoAcctID);
     }
 
     if (pseudo.isFieldPresent(sfLoanBrokerID))

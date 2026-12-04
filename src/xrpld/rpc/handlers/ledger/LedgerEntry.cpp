@@ -905,7 +905,7 @@ parseVaultPosition(
 // price, and for a managed vault its positions, each marked into the vault's
 // asset. These are what an administrator strikes a daily mark from.
 static void
-addVaultValuation(ReadView const& view, SLE::const_ref vault, json::Value& node)
+addVaultValuation(ReadView const& view, SLE::ConstRef vault, json::Value& node)
 {
     Number const nav = vaultNetAssetValue(view, vault);
     node[jss::accrued_interest] = to_string(vaultAccruedInterest(view, vault));

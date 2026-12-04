@@ -28,7 +28,7 @@
 namespace xrpl {
 
 TER
-checkVaultRoles(ReadView const& view, SLE::const_ref vault, VaultRoles const& roles)
+checkVaultRoles(ReadView const& view, SLE::ConstRef vault, VaultRoles const& roles)
 {
     if (roles.manager == roles.valuer || roles.manager == roles.guardian ||
         roles.valuer == roles.guardian)
@@ -45,7 +45,7 @@ checkVaultRoles(ReadView const& view, SLE::const_ref vault, VaultRoles const& ro
 }
 
 bool
-vaultHasLoanBroker(ReadView const& view, SLE::const_ref vault)
+vaultHasLoanBroker(ReadView const& view, SLE::ConstRef vault)
 {
     auto const root = keylet::ownerDir(vault->at(sfAccount)).key;
     SLE::const_pointer page;
@@ -64,7 +64,7 @@ vaultHasLoanBroker(ReadView const& view, SLE::const_ref vault)
 namespace {
 
 bool
-pendingIsDue(ReadView const& view, SLE::const_ref manager)
+pendingIsDue(ReadView const& view, SLE::ConstRef manager)
 {
     if (!manager->isFieldPresent(sfPendingUpdate))
         return false;
@@ -93,7 +93,7 @@ findEntry(STArray const& mandate, Asset const& asset)
 }  // namespace
 
 VaultRoles
-effectiveVaultRoles(ReadView const& view, SLE::const_ref manager)
+effectiveVaultRoles(ReadView const& view, SLE::ConstRef manager)
 {
     VaultRoles roles{
         .manager = manager->at(sfManager),
@@ -110,7 +110,7 @@ effectiveVaultRoles(ReadView const& view, SLE::const_ref manager)
 }
 
 TER
-applyDuePendingUpdate(ApplyView& view, SLE::ref manager, SLE::ref vault, beast::Journal j)
+applyDuePendingUpdate(ApplyView& view, SLE::Ref manager, SLE::Ref vault, beast::Journal j)
 {
     if (!pendingIsDue(view, manager))
         return tesSUCCESS;
@@ -190,7 +190,7 @@ isLooseningField(SField const& field, STObject const& current, STObject const& p
 }
 
 STAmount
-positionHolding(ReadView const& view, SLE::const_ref vault, Asset const& asset)
+positionHolding(ReadView const& view, SLE::ConstRef vault, Asset const& asset)
 {
     return accountHolds(
         view,
@@ -202,7 +202,7 @@ positionHolding(ReadView const& view, SLE::const_ref vault, Asset const& asset)
 }
 
 Number
-positionValue(ReadView const& view, SLE::const_ref vault, SLE::const_ref position)
+positionValue(ReadView const& view, SLE::ConstRef vault, SLE::ConstRef position)
 {
     Asset const vaultAsset = vault->at(sfAsset);
     Number const holding = positionHolding(view, vault, position->at(sfAsset));
@@ -211,7 +211,7 @@ positionValue(ReadView const& view, SLE::const_ref vault, SLE::const_ref positio
 }
 
 Number
-vaultPositionsValue(ReadView const& view, SLE::const_ref vault)
+vaultPositionsValue(ReadView const& view, SLE::ConstRef vault)
 {
     if (!view.rules().enabled(featureManagedVault))
         return Number{};
@@ -236,7 +236,7 @@ minimumManagerCover(Number const& positionsValue, STObject const& manager)
 }
 
 bool
-isPositionStale(ReadView const& view, SLE::const_ref manager, SLE::const_ref position)
+isPositionStale(ReadView const& view, SLE::ConstRef manager, SLE::ConstRef position)
 {
     auto const now = view.parentCloseTime().time_since_epoch().count();
     std::uint32_t const marked = position->at(sfLastMarkTime);
@@ -244,7 +244,7 @@ isPositionStale(ReadView const& view, SLE::const_ref manager, SLE::const_ref pos
 }
 
 TER
-checkVaultMarks(ReadView const& view, SLE::const_ref vault)
+checkVaultMarks(ReadView const& view, SLE::ConstRef vault)
 {
     if (!view.rules().enabled(featureManagedVault))
         return tesSUCCESS;

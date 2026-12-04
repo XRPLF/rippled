@@ -343,7 +343,7 @@ vaultOpenZoneCapacity(SLE::ConstRef vault, Number const& roundedAmount);
  * @return NAV in units of the vault asset.
  */
 [[nodiscard]] Number
-vaultNetAssetValue(ReadView const& view, SLE::const_ref vault);
+vaultNetAssetValue(ReadView const& view, SLE::ConstRef vault);
 
 /**
  * From the perspective of a vault, return the number of shares to give

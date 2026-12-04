@@ -143,7 +143,7 @@ class VaultTrade_test : public VaultManagerTestBase
             env(trade(f.manager, f.vaultID(), f.eq(100), f.usd(1'100)));
             env.close();
 
-            env.close(tp{d{f.start + kInterval}});
+            env.close(Tp{D{f.start + kInterval}});
             Vault const vault{env};
             env(vault.deposit({.depositor = f.bob, .id = f.vaultID(), .amount = f.usd(1'000)}));
             env.close();
@@ -464,7 +464,7 @@ class VaultTrade_test : public VaultManagerTestBase
         BEAST_EXPECT(holding(env, env.le(f.vault)->at(sfAccount), f.eq) == f.eq(90).value());
 
         // A pending mandate that drops EQT refuses opening EQT.
-        env.close(tp{d{env.le(f.vault)->at(sfMarkHaltUntil)}});
+        env.close(Tp{D{env.le(f.vault)->at(sfMarkHaltUntil)}});
         env(trade(f.manager, f.vaultID(), f.usd(1'200), f.eq(90), tfPartialPayment));
         env.close();
         BEAST_EXPECT(!env.le(positionKeylet(f, f.eq)));
@@ -482,7 +482,7 @@ class VaultTrade_test : public VaultManagerTestBase
         env.close();
         env(trade(f.manager, f.vaultID(), f.eq(10), f.usd(200)));
         env.close();
-        env.close(tp{d{f.red}});
+        env.close(Tp{D{f.red}});
         env(trade(f.manager, f.vaultID(), f.eq(10), f.usd(200)), Ter{tecNO_PERMISSION});
         env(trade(f.manager, f.vaultID(), f.usd(200), f.eq(10), tfPartialPayment));
         env.close();

@@ -235,7 +235,7 @@ class VaultManagerClaim_test : public VaultManagerTestBase
         env(trade(f.manager, f.vaultID(), f.eq(100), f.usd(1'100)));
         env.close();
         auto const marked = env.le(positionKeylet(f, f.eq))->at(sfLastMarkTime);
-        env.close(tp{d{marked + kStaleAfter + 10}});
+        env.close(Tp{D{marked + kStaleAfter + 10}});
         env(claim(f.manager, f.vaultID()), Ter{tecSTALE_MARK});
         env(mark(f.valuer, f.vaultID(), f.eq, Number{10}));
         env.close();

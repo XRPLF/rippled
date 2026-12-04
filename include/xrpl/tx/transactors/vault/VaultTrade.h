@@ -37,7 +37,7 @@ public:
     doApply() override;
 
     void
-    visitInvariantEntry(bool isDelete, SLE::const_ref before, SLE::const_ref after) override;
+    visitInvariantEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after) override;
 
     [[nodiscard]] bool
     finalizeInvariants(
@@ -50,8 +50,8 @@ public:
 private:
     TER
     close(
-        SLE::ref vault,
-        SLE::ref manager,
+        SLE::Ref vault,
+        SLE::Ref manager,
         Asset const& positionAsset,
         Number const& holdingBefore,
         STAmount const& sold,

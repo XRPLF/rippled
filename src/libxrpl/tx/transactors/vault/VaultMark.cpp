@@ -82,7 +82,7 @@ VaultMark::doApply()
 }
 
 void
-VaultMark::visitInvariantEntry(bool, SLE::const_ref, SLE::const_ref)
+VaultMark::visitInvariantEntry(bool, SLE::ConstRef, SLE::ConstRef)
 {
 }
 

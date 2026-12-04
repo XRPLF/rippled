@@ -41,7 +41,7 @@ struct ManagerFees
 // The management fee on elapsed time plus the performance fee on share-price
 // gain over the high-water mark, both rounded down.
 ManagerFees
-computeFees(ReadView const& view, SLE::const_ref vault, SLE const& manager)
+computeFees(ReadView const& view, SLE::ConstRef vault, SLE const& manager)
 {
     Asset const asset = vault->at(sfAsset);
     auto const issuance = view.read(keylet::mptokenIssuance(vault->at(sfShareMPTID)));
@@ -162,11 +162,12 @@ VaultManagerClaim::doApply()
         vault->at(sfAccount),
         preFeeBalance_,
         fees.fee,
+        fees.fee,
         j_);
 }
 
 void
-VaultManagerClaim::visitInvariantEntry(bool, SLE::const_ref, SLE::const_ref)
+VaultManagerClaim::visitInvariantEntry(bool, SLE::ConstRef, SLE::ConstRef)
 {
 }
 

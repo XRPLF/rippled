@@ -140,7 +140,7 @@ protected:
                  .dealingWindow = kWindow});
             env(tx);
             f.vault = keylet;
-            env.close(tp{d{f.start}});
+            env.close(Tp{D{f.start}});
         }
         else
         {
