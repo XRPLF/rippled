@@ -112,6 +112,9 @@ jobs:
       # header files are copied into separate directories by CMake, which will
       # otherwise result in cache misses.
       CCACHE_SLOPPINESS: include_file_ctime,include_file_mtime
+      # Nix store files all share one mtime, so the default `mtime` check can't
+      # tell two Nix compiler wrappers apart; hash their content instead.
+      CCACHE_COMPILERCHECK: content
       # Determine if coverage, voidstar and validator-keys should be enabled.
       COVERAGE_ENABLED: ${{ contains(inputs.cmake_args, '-Dcoverage=ON') }}
       VOIDSTAR_ENABLED: ${{ contains(inputs.cmake_args, '-Dvoidstar=ON') }}
