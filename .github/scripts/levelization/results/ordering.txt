@@ -145,6 +145,7 @@ test.overlay > xrpl.json
 test.overlay > xrpl.nodestore
 test.overlay > xrpl.peerfinder
 test.overlay > xrpl.protocol
+test.overlay > xrpl.rdb
 test.overlay > xrpl.resource
 test.overlay > xrpl.server
 test.overlay > xrpl.shamap
