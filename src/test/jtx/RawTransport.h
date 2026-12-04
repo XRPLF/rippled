@@ -2,41 +2,18 @@
 
 #include <test/jtx/Env.h>
 
-#include <xrpld/app/main/Application.h>
-
-#include <xrpl/config/Constants.h>
-
-#include <boost/asio/buffer.hpp>
-#include <boost/asio/error.hpp>
 #include <boost/asio/io_context.hpp>
-#include <boost/asio/ip/address.hpp>
 #include <boost/asio/ip/tcp.hpp>
-#include <boost/asio/write.hpp>
-#include <boost/beast/core/buffers_to_string.hpp>
 #include <boost/beast/core/flat_buffer.hpp>
-#include <boost/beast/http/error.hpp>
-#include <boost/beast/http/field.hpp>
 #include <boost/beast/http/fields.hpp>
-#include <boost/beast/http/message.hpp>
-#include <boost/beast/http/parser.hpp>
-#include <boost/beast/http/read.hpp>
 #include <boost/beast/http/status.hpp>
-#include <boost/beast/http/string_body.hpp>
-#include <boost/beast/http/verb.hpp>
-#include <boost/beast/http/write.hpp>
 #include <boost/beast/websocket/stream.hpp>
-#include <boost/system/detail/error_code.hpp>
-#include <boost/system/system_error.hpp>
 
 #include <chrono>
 #include <cstddef>
-#include <cstdint>
-#include <format>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <string_view>
-#include <utility>
 
 namespace xrpl::test {
 
@@ -49,56 +26,14 @@ namespace xrpl::test {
  * @return The address and the port number.
  * @throws std::runtime_error when the section has no address or no port.
  */
-[[nodiscard]] inline boost::asio::ip::tcp::endpoint
-portEndpoint(jtx::Env& env, char const* section)
-{
-    auto const& port = env.app().config()[section];
-    auto const ip = port.get<std::string>(Keys::kIp);
-    auto const number = port.get<std::uint16_t>(Keys::kPort);
-    if (!ip || !number)
-        throw std::runtime_error{std::format("[{}] has no address or no port", section)};
-    return {boost::asio::ip::make_address(*ip), *number};
-}
+[[nodiscard]] boost::asio::ip::tcp::endpoint
+portEndpoint(jtx::Env& env, char const* section);
 
 /**
  * The longest time that a raw transport waits for one step of an exchange:
  * the connect, the handshake, the write or the read.
  */
 inline constexpr std::chrono::milliseconds kRawTransportTimeLimit{std::chrono::seconds{30}};
-
-/**
- * Runs one asynchronous operation of a socket to its end, for a bounded time.
- *
- * @param ioc The context of the socket. It has no other pending operation.
- * @param socket The socket of the operation. It is closed when the limit is
- *        reached.
- * @param limit The longest wait.
- * @param start Starts the operation. It gets the completion handler.
- * @return The error of the operation, or boost::asio::error::timed_out when
- *         the limit was reached.
- */
-template <class Start>
-[[nodiscard]] boost::system::error_code
-runWithin(
-    boost::asio::io_context& ioc,
-    boost::asio::ip::tcp::socket& socket,
-    std::chrono::milliseconds limit,
-    Start&& start)
-{
-    boost::system::error_code result;
-    std::forward<Start>(start)(
-        [&result](boost::system::error_code const& ec, std::size_t = 0) { result = ec; });
-    ioc.restart();
-    ioc.run_for(limit);
-    if (ioc.stopped())
-        return result;
-
-    // The close cancels the operation, and its handler runs before this function returns.
-    boost::system::error_code ignored;
-    socket.close(ignored);
-    ioc.run();
-    return boost::asio::error::timed_out;
-}
 
 /**
  * One HTTP reply: its status and its body as the server sent it.
@@ -126,78 +61,11 @@ class RawHttpConnection
     boost::beast::flat_buffer buffer_;
     std::size_t connects_ = 0;
 
-    /**
-     * Sends one request and reads the reply, on a new connection when none is
-     * open.
-     *
-     * @param request The request to send.
-     * @return The reply, or nullopt when the connection ended before a byte
-     *         of the reply arrived.
-     * @throws boost::system::system_error when the connection fails after a
-     *         part of the reply arrived, when it cannot be opened, and when
-     *         a step reaches the time limit.
-     */
-    [[nodiscard]] std::optional<RawReply>
-    exchange(boost::beast::http::request<boost::beast::http::string_body> const& request)
-    {
-        namespace http = boost::beast::http;
-
-        if (!socket_.is_open())
-        {
-            if (auto const ec =
-                    runWithin(ioc_, socket_, kRawTransportTimeLimit, [this](auto&& handler) {
-                        socket_.async_connect(endpoint_, std::forward<decltype(handler)>(handler));
-                    }))
-            {
-                close();
-                throw boost::system::system_error{ec};
-            }
-            buffer_.clear();
-            ++connects_;
-        }
-
-        http::response_parser<http::string_body> parser;
-        auto ec = runWithin(ioc_, socket_, kRawTransportTimeLimit, [&](auto&& handler) {
-            http::async_write(socket_, request, std::forward<decltype(handler)>(handler));
-        });
-        if (!ec)
-        {
-            ec = runWithin(ioc_, socket_, kRawTransportTimeLimit, [&](auto&& handler) {
-                http::async_read(
-                    socket_, buffer_, parser, std::forward<decltype(handler)>(handler));
-            });
-        }
-        if (ec)
-        {
-            close();
-            if (parser.got_some() || ec == boost::asio::error::timed_out)
-                throw boost::system::system_error{ec};
-            return std::nullopt;
-        }
-
-        auto response = parser.release();
-        if (!response.keep_alive())
-            close();
-        return RawReply{.status = response.result(), .body = std::move(response.body())};
-    }
-
-    /**
-     * Closes the connection, so that the next request opens a new one.
-     */
-    void
-    close()
-    {
-        boost::system::error_code ignored;
-        socket_.close(ignored);
-    }
-
 public:
     /**
      * @param env The environment that runs the server.
      */
-    explicit RawHttpConnection(jtx::Env& env) : endpoint_(portEndpoint(env, Sections::kPortRpc))
-    {
-    }
+    explicit RawHttpConnection(jtx::Env& env);
 
     /**
      * Posts @p body and waits for the reply.
@@ -209,39 +77,18 @@ public:
      * @param body The text to post, as it is.
      * @param fields Extra headers to send.
      * @return The status and the body of the reply.
-     * @throws boost::system::system_error when no reply arrives, or when a
-     *         step reaches the time limit.
+     * @throws boost::system::system_error when the connection cannot be
+     *         opened, when it fails after a part of the reply arrived, when
+     *         no reply arrives, or when a step reaches the time limit.
      */
     [[nodiscard]] RawReply
-    post(std::string const& body, boost::beast::http::fields const& fields = {})
-    {
-        namespace http = boost::beast::http;
-
-        http::request<http::string_body> request{http::verb::post, "/", 11};
-        for (auto const& field : fields)
-            request.insert(field.name_string(), field.value());
-        request.set(http::field::host, "localhost");
-        request.set(http::field::content_type, "application/json; charset=UTF-8");
-        request.body() = body;
-        request.prepare_payload();
-
-        auto const reused = socket_.is_open();
-        auto reply = exchange(request);
-        if (!reply && reused)
-            reply = exchange(request);
-        if (!reply)
-            throw boost::system::system_error{boost::beast::http::error::end_of_stream};
-        return std::move(*reply);
-    }
+    post(std::string const& body, boost::beast::http::fields const& fields = {});
 
     /**
      * @return The number of connections that were opened so far.
      */
     [[nodiscard]] std::size_t
-    connects() const
-    {
-        return connects_;
-    }
+    connects() const;
 };
 
 /**
@@ -252,12 +99,10 @@ public:
  * @param body The text to post, as it is.
  * @param fields Extra headers to send.
  * @return The status and the body of the reply.
+ * @throws boost::system::system_error when RawHttpConnection::post throws.
  */
-[[nodiscard]] inline RawReply
-rawPost(jtx::Env& env, std::string const& body, boost::beast::http::fields const& fields = {})
-{
-    return RawHttpConnection{env}.post(body, fields);
-}
+[[nodiscard]] RawReply
+rawPost(jtx::Env& env, std::string const& body, boost::beast::http::fields const& fields = {});
 
 /**
  * One WebSocket connection to `[port_ws]` of an environment, for a frame that
@@ -269,22 +114,6 @@ class RawWebSocket
     boost::asio::io_context ioc_;
     boost::beast::websocket::stream<boost::asio::ip::tcp::socket> stream_{ioc_};
 
-    /**
-     * Runs one asynchronous operation of the stream to its end, for at most
-     * the time limit.
-     *
-     * @param start Starts the operation. It gets the completion handler.
-     * @return The error of the operation, or boost::asio::error::timed_out
-     *         when the limit was reached.
-     */
-    template <class Start>
-    [[nodiscard]] boost::system::error_code
-    await(Start&& start)
-    {
-        return runWithin(
-            ioc_, stream_.next_layer(), kRawTransportTimeLimit, std::forward<Start>(start));
-    }
-
 public:
     /**
      * Connects to `[port_ws]` of an environment and does the handshake.
@@ -293,22 +122,7 @@ public:
      * @throws boost::system::system_error when the connect or the handshake
      *         fails or reaches the time limit.
      */
-    explicit RawWebSocket(jtx::Env& env)
-    {
-        auto const endpoint = portEndpoint(env, Sections::kPortWs);
-        auto ec = await([&](auto&& handler) {
-            stream_.next_layer().async_connect(endpoint, std::forward<decltype(handler)>(handler));
-        });
-        if (!ec)
-        {
-            auto const host = std::format("{}:{}", endpoint.address().to_string(), endpoint.port());
-            ec = await([&](auto&& handler) {
-                stream_.async_handshake(host, "/", std::forward<decltype(handler)>(handler));
-            });
-        }
-        if (ec)
-            throw boost::system::system_error{ec};
-    }
+    explicit RawWebSocket(jtx::Env& env);
 
     /**
      * Sends one frame and reads the next frame.
@@ -319,25 +133,7 @@ public:
      *         a step failed with another error.
      */
     [[nodiscard]] std::optional<std::string>
-    exchange(std::string_view frame)
-    {
-        if (await([&](auto&& handler) {
-                stream_.async_write(
-                    boost::asio::buffer(frame), std::forward<decltype(handler)>(handler));
-            }))
-        {
-            return std::nullopt;
-        }
-
-        boost::beast::flat_buffer buffer;
-        if (await([&](auto&& handler) {
-                stream_.async_read(buffer, std::forward<decltype(handler)>(handler));
-            }))
-        {
-            return std::nullopt;
-        }
-        return boost::beast::buffers_to_string(buffer.data());
-    }
+    exchange(std::string_view frame);
 };
 
 }  // namespace xrpl::test

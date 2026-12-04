@@ -28,7 +28,7 @@ Version 3.6.0 is not yet released.
 
 ### Breaking changes in 3.6.0
 
-- A WebSocket frame that does not parse, exceeds the request size limit or is not a JSON object is answered `{"type": "error", "error": "jsonInvalid", "size": <bytes>}`, at every API version. The reply has the size of the frame in `size`, where it had the text of the frame in `value`. ([#8778](https://github.com/XRPLF/rippled/pull/8778))
+- A WebSocket frame that does not parse, exceeds the request size limit or is not a JSON object is answered `{"type": "error", "error": "jsonInvalid", "size": <bytes>}`, at every API version. The reply has the size of the frame in `size`, where it had the text of the frame in `value`. The server does not send back the text of a frame that it did not accept. Such a frame can be larger than the request size limit, and a secret in text that does not parse cannot be masked. ([#8778](https://github.com/XRPLF/rippled/pull/8778))
 
 ### Bugfixes in 3.6.0
 

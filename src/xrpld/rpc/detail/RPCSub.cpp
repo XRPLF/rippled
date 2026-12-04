@@ -75,8 +75,9 @@ public:
         }
         path_ = pUrl.path;
 
+        // The line has no path, because the path and the query of the URL can hold a secret.
         JLOG(j_.info()) << "rpc_call::fromNetwork sub: ip=" << ip_ << " port=" << port_
-                        << " ssl= " << (ssl_ ? "yes" : "no") << " path='" << path_ << "'";
+                        << " ssl= " << (ssl_ ? "yes" : "no");
     }
 
     ~RPCSubImp() override = default;

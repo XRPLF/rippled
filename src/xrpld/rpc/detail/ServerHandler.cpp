@@ -109,12 +109,9 @@ statusRequestResponse(HttpRequestType const& request, boost::beast::http::status
 namespace {
 
 /**
- * The reasons that a client receives for a request that is rejected before it
- * reaches a handler.
+ * The reason that a client receives for a request that does not parse.
  */
-/** @{ */
 constexpr std::string_view kRequestIsNotParsable = "Unable to parse request";
-/** @} */
 
 }  // namespace
 

@@ -8,6 +8,7 @@
 
 #include <xrpld/core/Config.h>
 
+#include <xrpl/basics/Mutex.hpp>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
@@ -24,7 +25,6 @@
 #include <array>
 #include <format>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -340,8 +340,8 @@ class SecretMasking_test : public beast::unit_test::Suite
         using namespace jtx;
 
         for (auto const& url : {
-                 std::string{"http://url-host.test:8080/hook"},
-                 std::string{"http://url-user:url-pass@url-host.test:8080/hook"},
+                 std::string{"http://url-host.test:8080/hook?token=url-token"},
+                 std::string{"http://url-user:url-pass@url-host.test:8080/hook?token=url-token"},
              })
         {
             std::string logs;
@@ -378,9 +378,15 @@ class SecretMasking_test : public beast::unit_test::Suite
             BEAST_EXPECTS(logs.contains("doSubscribe: building: url-host.test:8080"), url);
             BEAST_EXPECTS(logs.contains("doSubscribe: reusing: url-host.test:8080"), url);
 
-            // No line has the scheme, the login or the path beside the host.
+            // The subscription names the host and the port of the URL.
+            BEAST_EXPECTS(
+                logs.contains("rpc_call::fromNetwork sub: ip=url-host.test port=8080"), url);
+
+            // No line has the scheme, the login, the path or the query beside the host.
             BEAST_EXPECTS(!logs.contains("://"), url);
             BEAST_EXPECTS(!logs.contains("8080/"), url);
+            BEAST_EXPECTS(!logs.contains("/hook"), url);
+            BEAST_EXPECTS(!logs.contains("url-token"), url);
             BEAST_EXPECTS(!logs.contains("url-user"), url);
             BEAST_EXPECTS(!logs.contains("url-pass"), url);
         }
@@ -480,7 +486,7 @@ class SecretMasking_test : public beast::unit_test::Suite
 
         // The sink throws at the first trace question after the `doRpcCommand:` line, which is
         // before a handler runs.
-        ThrowingSinkState state;
+        Mutex<ThrowingSinkState> state;
         {
             Env env{
                 *this,
@@ -500,13 +506,14 @@ class SecretMasking_test : public beast::unit_test::Suite
         }
 
         // The line reports what was thrown and the request, with the secret masked.
-        std::scoped_lock const lock(state.mutex);
+        auto const locked = state.lock();
+        auto const& errorLines = locked->errorLines;
         BEAST_EXPECTS(
-            occurrences(
-                state.errorLines, "Internal error : journal failed when processing request: ") == 1,
-            state.errorLines);
-        BEAST_EXPECTS(state.errorLines.contains(maskedSecret()), state.errorLines);
-        BEAST_EXPECT(!state.errorLines.contains(kSensitiveSeed));
+            occurrences(errorLines, "Internal error : journal failed when processing request: ") ==
+                1,
+            errorLines);
+        BEAST_EXPECTS(errorLines.contains(maskedSecret()), errorLines);
+        BEAST_EXPECT(!errorLines.contains(kSensitiveSeed));
     }
 
     void
@@ -519,7 +526,7 @@ class SecretMasking_test : public beast::unit_test::Suite
 
         // A WebSocket request uses the journal of the `RPCHandler` partition. The sink throws at
         // its first trace question, which is before a handler runs.
-        ThrowingSinkState state;
+        Mutex<ThrowingSinkState> state;
         {
             Env env{
                 *this,
@@ -532,7 +539,7 @@ class SecretMasking_test : public beast::unit_test::Suite
             frame[jss::id] = 4;
             frame[jss::secret] = kSensitiveSeed;
 
-            state.arm();
+            state.lock()->arm();
             auto const reply = exchangeWS(*this, env, frame);
             BEAST_EXPECTS(reply[jss::error] == "internal", to_string(reply));
             BEAST_EXPECT(reply[jss::error_code] == RpcInternal);
@@ -542,12 +549,13 @@ class SecretMasking_test : public beast::unit_test::Suite
         }
 
         // The line reports what was thrown and the request, with the secret masked.
-        std::scoped_lock const lock(state.mutex);
+        auto const locked = state.lock();
+        auto const& errorLines = locked->errorLines;
         BEAST_EXPECTS(
-            occurrences(state.errorLines, "Exception while processing WS: journal failed") == 1,
-            state.errorLines);
-        BEAST_EXPECTS(state.errorLines.contains(maskedSecret()), state.errorLines);
-        BEAST_EXPECT(!state.errorLines.contains(kSensitiveSeed));
+            occurrences(errorLines, "Exception while processing WS: journal failed") == 1,
+            errorLines);
+        BEAST_EXPECTS(errorLines.contains(maskedSecret()), errorLines);
+        BEAST_EXPECT(!errorLines.contains(kSensitiveSeed));
     }
 
     void

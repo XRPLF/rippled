@@ -200,7 +200,7 @@ loggableCommandName(std::string_view name)
     // The most bytes of a command name that a log line carries.
     static constexpr std::size_t kMaxLoggedCommandChars = 32;
 
-    return to_string(json::Value{std::string{name.substr(0, kMaxLoggedCommandChars)}});
+    return to_string(json::Value{name.substr(0, kMaxLoggedCommandChars)});
 }
 
 ::rpc::Status
