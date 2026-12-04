@@ -6976,6 +6976,219 @@ public:
     }
 
     void
+    testTheVersionIsNamedWhereTheServerReadsIt()
+    {
+        testcase("The command line client names API version 3 or above beside the method");
+
+        using namespace jtx;
+
+        StandInHttpServer server;
+        auto const port = server.port();
+        Env env{*this, envconfig([port](std::unique_ptr<Config> cfg) {
+                    cfg->rpcIp =
+                        beast::ip::Endpoint{boost::asio::ip::make_address("127.0.0.1"), port};
+                    return cfg;
+                })};
+
+        json::Value batch(json::ValueType::Array);
+        batch.append(json2Request("ping", 1));
+        batch.append(json2Request("ping", 2));
+
+        json::Value mixed = batch;
+        mixed[1u][jss::params][jss::api_version] = 2u;
+
+        json::Value const none;
+
+        // Builds the `json2` argument in which each request names a version beside its
+        // method, in its `params`, or in the two places. Null names none.
+        auto const json2Naming =
+            [&none](bool asBatch, json::Value const& besideMethod, json::Value const& inParams) {
+                json::Value requests(json::ValueType::Array);
+                for (auto const id : {1, 2})
+                {
+                    auto request = json2Request("ping", id);
+                    if (besideMethod != none)
+                        request[jss::api_version] = besideMethod;
+                    if (inParams != none)
+                        request[jss::params][jss::api_version] = inParams;
+                    requests.append(std::move(request));
+                }
+                return to_string(asBatch ? requests : requests[0u]);
+            };
+
+        struct Case
+        {
+            std::string_view label;
+            std::vector<std::string> args;
+            unsigned apiVersion;
+            json::Value topLevel;  ///< The `api_version` beside `method`, or null for none.
+            /**
+             * The `api_version` in each element of `params`, in order. Null
+             * for none.
+             */
+            std::vector<json::Value> inParams;
+            bool refused = false;  ///< Whether the client refuses the argument and sends nothing.
+        };
+        std::size_t sent = 0;
+        for (auto const& c : {
+                 Case{
+                     .label = "a command at version 1",
+                     .args = {"ping"},
+                     .apiVersion = 1,
+                     .topLevel = none,
+                     .inParams = {1u},
+                 },
+                 Case{
+                     .label = "a command at version 2",
+                     .args = {"ping"},
+                     .apiVersion = 2,
+                     .topLevel = none,
+                     .inParams = {2u},
+                 },
+                 Case{
+                     .label = "a command at version 3",
+                     .args = {"ping"},
+                     .apiVersion = 3,
+                     .topLevel = 3u,
+                     .inParams = {none},
+                 },
+                 Case{
+                     .label = "json text that names version 3",
+                     .args = {"json", "ping", R"({"api_version":3})"},
+                     .apiVersion = 1,
+                     .topLevel = 3u,
+                     .inParams = {none},
+                 },
+                 Case{
+                     .label = "json text that names version 2",
+                     .args = {"json", "ping", R"({"api_version":2})"},
+                     .apiVersion = 3,
+                     .topLevel = none,
+                     .inParams = {2u},
+                 },
+                 Case{
+                     .label = "a json2 batch at version 2",
+                     .args = {"json2", to_string(batch)},
+                     .apiVersion = 2,
+                     .topLevel = none,
+                     .inParams = {2u, 2u},
+                 },
+                 // An entry of a batch is its own parameter object, so the member of the entry
+                 // is at the top level of the entry. The body of a batch names no version.
+                 Case{
+                     .label = "a json2 batch at version 3",
+                     .args = {"json2", to_string(batch)},
+                     .apiVersion = 3,
+                     .topLevel = none,
+                     .inParams = {3u, 3u},
+                 },
+                 Case{
+                     .label = "a json2 batch with entries at 3 and 2",
+                     .args = {"json2", to_string(mixed)},
+                     .apiVersion = 3,
+                     .topLevel = none,
+                     .inParams = {3u, 2u},
+                 },
+                 // A `json2` request keeps the version that it names beside its method.
+                 Case{
+                     .label = "a json2 request with 3 beside the method",
+                     .args = {"json2", json2Naming(false, 3u, none)},
+                     .apiVersion = 1,
+                     .topLevel = 3u,
+                     .inParams = {none},
+                 },
+                 Case{
+                     .label = "a json2 request with 2 beside the method",
+                     .args = {"json2", json2Naming(false, 2u, none)},
+                     .apiVersion = 1,
+                     .topLevel = none,
+                     .inParams = {2u},
+                 },
+                 Case{
+                     .label = "a json2 request with 3 in params",
+                     .args = {"json2", json2Naming(false, none, 3u)},
+                     .apiVersion = 1,
+                     .topLevel = 3u,
+                     .inParams = {none},
+                 },
+                 Case{
+                     .label = "a json2 request with 3 beside the method and in params",
+                     .args = {"json2", json2Naming(false, 3u, 3u)},
+                     .apiVersion = 1,
+                     .topLevel = 3u,
+                     .inParams = {none},
+                 },
+                 Case{
+                     .label = "a json2 request with 3 beside the method and 2 in params",
+                     .args = {"json2", json2Naming(false, 3u, 2u)},
+                     .apiVersion = 1,
+                     .topLevel = none,
+                     .inParams = {},
+                     .refused = true,
+                 },
+                 Case{
+                     .label = "a json2 batch with 3 beside each method",
+                     .args = {"json2", json2Naming(true, 3u, none)},
+                     .apiVersion = 1,
+                     .topLevel = none,
+                     .inParams = {3u, 3u},
+                 },
+                 Case{
+                     .label = "a json2 batch with 3 in each params",
+                     .args = {"json2", json2Naming(true, none, 3u)},
+                     .apiVersion = 1,
+                     .topLevel = none,
+                     .inParams = {3u, 3u},
+                 },
+                 Case{
+                     .label = "a json2 batch with 3 beside each method and in each params",
+                     .args = {"json2", json2Naming(true, 3u, 3u)},
+                     .apiVersion = 1,
+                     .topLevel = none,
+                     .inParams = {3u, 3u},
+                 },
+                 Case{
+                     .label = "a json2 batch with 2 beside each method and 3 in each params",
+                     .args = {"json2", json2Naming(true, 2u, 3u)},
+                     .apiVersion = 1,
+                     .topLevel = none,
+                     .inParams = {},
+                     .refused = true,
+                 },
+             })
+        {
+            // Called directly, since `Env::rpc` retries an internal error.
+            auto const output =
+                rpcClient(c.args, env.app().config(), env.app().getLogs(), c.apiVersion);
+            if (c.refused)
+            {
+                BEAST_EXPECTS(
+                    memberOf(output.second, jss::error) == "invalidParams",
+                    std::format("{}: {}", c.label, to_string(output.second)));
+                // The count follows the server, so that a request that was sent fails one case.
+                auto const received = server.requests(sent).size();
+                BEAST_EXPECTS(received == sent, std::string{c.label});
+                sent = received;
+                continue;
+            }
+            auto const requests = server.requests(++sent);
+            if (!BEAST_EXPECTS(requests.size() == sent, std::string{c.label}))
+                return;
+
+            json::Value body;
+            auto const label = std::format("{}: {}", c.label, requests.back().body);
+            if (!BEAST_EXPECTS(json::Reader{}.parse(requests.back().body, body), label))
+                continue;
+            BEAST_EXPECTS(memberOf(body, jss::api_version) == c.topLevel, label);
+            auto const& params = memberOf(body, jss::params);
+            if (!BEAST_EXPECTS(params.isArray() && params.size() == c.inParams.size(), label))
+                continue;
+            for (auto i = 0u; i < params.size(); ++i)
+                BEAST_EXPECTS(memberOf(params[i], jss::api_version) == c.inParams[i], label);
+        }
+    }
+
+    void
     testAPlainTextRefusalIsReportedWithItsReason()
     {
         testcase("The command line client reports a plain-text refusal with its reason");
@@ -7307,6 +7520,7 @@ public:
         testCommandLineCredentialsAreMasked();
         testThePrintedOutputMasksARequestSecret();
         testCommandLineBatchIsServedWithTheAdminRole();
+        testTheVersionIsNamedWhereTheServerReadsIt();
         testAPlainTextRefusalIsReportedWithItsReason();
         testAJsonRefusalAfterWhiteSpaceIsParsed();
         testAPlainTextReplyWithAnotherStatusIsNotARefusal();

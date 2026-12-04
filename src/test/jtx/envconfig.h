@@ -137,6 +137,18 @@ std::unique_ptr<Config>
 networkedWithNoPeers(std::unique_ptr<Config> cfg, TempDir const& databases);
 
 /**
+ * Turns `[beta_rpc_api]` off, so that the server does not serve the beta
+ * API version.
+ *
+ * This is intended for use with envconfig, as in envconfig(noBetaApi).
+ *
+ * @param cfg The configuration to change.
+ * @return The changed configuration.
+ */
+std::unique_ptr<Config>
+noBetaApi(std::unique_ptr<Config> cfg);
+
+/**
  * @brief adjust configuration with params needed to be a validator
  *
  * this is intended for use with envconfig, as in
