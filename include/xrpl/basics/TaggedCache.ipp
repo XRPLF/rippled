@@ -756,19 +756,36 @@ inline bool
 TaggedCache<Key, T, IsKeyCache, SharedWeakUnionPointer, SharedPointerType, Hash, KeyEqual, Mutex>::
     forEachKeyPartition(F&& f) const
 {
-    using Vector = std::vector<key_type>;
+    // Slack over the average partition size, as a divisor: 8 adds 1/8. Hash
+    // keys spread evenly over the partitions, so this is normally enough for
+    // the largest one, and the buffer does not regrow while the mutex is held.
+    constexpr std::size_t partitionSlackDivisor = 8;
+
     // One buffer for the whole walk. clear() keeps the capacity, so it only
-    // reallocates for a partition larger than every earlier one.
-    Vector keys;
+    // reallocates for a partition larger than the buffer.
+    std::vector<key_type> keys;
+    {
+        std::size_t perPartition = 0;
+        {
+            std::scoped_lock const lock(mutex_);
+            perPartition = cache_.size() / cache_.partitions();
+        }
+        // A new allocation is mapped only when it is first written. resize()
+        // writes every element, so those page faults happen here, with the
+        // mutex released, and not in the copies below.
+        keys.resize(perPartition + (perPartition / partitionSlackDivisor));
+        keys.clear();
+    }
     // partitions() and map() are fixed at construction, so the bound and the
     // indexing need no lock.
     for (std::size_t p = 0; p < cache_.partitions(); ++p)
     {
         keys.clear();
         {
-            std::unique_lock lock(mutex_);
+            std::scoped_lock const lock(mutex_);
             auto const& partition = cache_.map()[p];
-            allocateUnlocked(keys, partition, lock, journal_);
+            keys.reserve(partition.size());
+            // allocateUnlocked(keys, partition, lock, journal_);
             for (auto const& entry : partition)
                 keys.push_back(entry.first);
         }
