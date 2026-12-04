@@ -41,11 +41,9 @@ VALIDATOR_KEYS_ARG = "-Dvalidator_keys=ON"
 # installs them, as build_pkg.py's SANITIZER_DIR_ARG spells it.
 SANITIZER_DIR_ARG = "-Dsanitizer_suppressions_dir=/usr/share/xrpld/sanitizers"
 
-# The package formats a config can be packaged as, each with its own
-# install-test job in reusable-package.yml.
-PACKAGE_DEB = "deb"
-PACKAGE_RPM = "rpm"
-PACKAGE_TYPES = (PACKAGE_DEB, PACKAGE_RPM)
+# The package format that the configs of each packaged distro build, each with
+# its own install-test job in reusable-package.yml.
+PACKAGE_TYPES = {"debian": "deb", "rhel": "rpm"}
 
 # The package name a variant suffixes, as build_pkg.py's BASE_NAME spells it:
 # the two have to agree, or the artifact globs miss what was built.
@@ -185,22 +183,12 @@ def _check_disabled(disabled: object) -> None:
 class PackageConfig:
     """The 'package' map of a config whose binaries are also packaged."""
 
-    type: str  # Has to match what the image provides.
-    # The packaging container image: a vanilla distro image, not the nix image
-    # the config itself builds in.
-    image: str
     # A flavour of the package, named xrpld-<variant>, for a config whose
     # binaries are not the plain release build. A variant can exist as a DEB
     # only or as an RPM only. A config with a sanitizer leaves it empty,
     # because the compiler, the build type and the sanitizer of an entry name
     # its variant.
     variant: str = ""
-
-    def __post_init__(self) -> None:
-        assert self.type in PACKAGE_TYPES, (
-            f"unsupported package type {self.type!r}: "
-            f"use one of {', '.join(PACKAGE_TYPES)}."
-        )
 
 
 @dataclasses.dataclass
@@ -230,60 +218,75 @@ class LinuxConfig:
             f"unsupported sanitizers {self.sanitizers!r}: "
             f"use one or more of {', '.join(_SANITIZER_SUFFIX)}."
         )
-        if isinstance(self.package, dict):
-            self.package = PackageConfig(**self.package)
-        assert (
-            self.package is None or "Debug" not in self.build_type
-        ), "a config with a 'package' map cannot list the Debug build type."
-        if self.package is not None and self.sanitizers:
-            assert not self.package.variant, (
-                f"a config with a sanitizer gets its package variant from its "
-                f"compiler, build type and sanitizer; remove "
-                f"{self.package.variant!r}."
-            )
-            assert "gcc" not in self.compiler, (
-                "a gcc sanitizer build cannot be packaged: the package would "
-                "not depend on the sanitizer runtime that CI links."
-            )
-        assert (
-            self.package is None or VALIDATOR_KEYS_ARG in self.extra_cmake_args.split()
-        ), (
-            f"a config with a 'package' map must pass {VALIDATOR_KEYS_ARG}; "
-            f"got {self.extra_cmake_args!r}."
-        )
         clang_only = [s for s in self.sanitizers if s in CLANG_ONLY_SANITIZERS]
         assert not clang_only or self.compiler == [CLANG], (
             f"a config with the sanitizers {clang_only} must list only the "
             f"'{CLANG}' compiler; got {self.compiler}."
         )
+        self.events = _read_events(self.events)
+        if isinstance(self.package, dict):
+            self.package = PackageConfig(**self.package)
+        if self.package is None:
+            return
         assert (
-            self.package is None
-            or not self.sanitizers
-            or SANITIZER_DIR_ARG in self.extra_cmake_args.split()
+            "Debug" not in self.build_type
+        ), "a config with a 'package' map cannot list the Debug build type."
+        assert not (self.sanitizers and self.package.variant), (
+            f"a config with a sanitizer gets its package variant from its "
+            f"compiler, build type and sanitizer; remove {self.package.variant!r}."
+        )
+        assert not (self.sanitizers and "gcc" in self.compiler), (
+            "a gcc sanitizer build cannot be packaged: the package would "
+            "not depend on the sanitizer runtime that CI links."
+        )
+        assert VALIDATOR_KEYS_ARG in self.extra_cmake_args.split(), (
+            f"a config with a 'package' map must pass {VALIDATOR_KEYS_ARG}; "
+            f"got {self.extra_cmake_args!r}."
+        )
+        assert (
+            not self.sanitizers or SANITIZER_DIR_ARG in self.extra_cmake_args.split()
         ), (
             f"a config with a 'package' map and a sanitizer must pass "
             f"{SANITIZER_DIR_ARG}; got {self.extra_cmake_args!r}."
         )
-        self.events = _read_events(self.events)
+
+
+@dataclasses.dataclass
+class LinuxImages:
+    """The 'image' map of linux.json, with '{distro}' standing for the distro."""
+
+    build: str  # The nix image that the configs build in.
+    package: str  # The image that packages them.
+
+    def __post_init__(self) -> None:
+        for image in (self.build, self.package):
+            assert "{distro}" in image, f"image {image!r} does not name a {{distro}}."
 
 
 @dataclasses.dataclass
 class LinuxFile:
     """Shape of linux.json."""
 
-    image_tag: str
+    image: LinuxImages
     configs: dict[str, list[LinuxConfig]]  # Maps each distro to its configs.
 
     @classmethod
     def load(cls, path: Path) -> "LinuxFile":
         data = json.loads(path.read_text())
         return cls(
-            image_tag=data["image_tag"],
+            image=LinuxImages(**data["image"]),
             configs={
                 distro: [LinuxConfig(**c) for c in cfgs]
                 for distro, cfgs in data["configs"].items()
             },
         )
+
+    def __post_init__(self) -> None:
+        for distro, configs in self.configs.items():
+            assert distro in PACKAGE_TYPES or all(c.package is None for c in configs), (
+                f"cannot package {distro}: only {', '.join(PACKAGE_TYPES)} configs "
+                f"have a packaging image."
+            )
 
 
 @dataclasses.dataclass
@@ -360,7 +363,7 @@ class PackagingEntry:
     xrpld_artifact_name: str
     validator_keys_artifact_name: str
     image: str
-    package_type: str  # One of PACKAGE_TYPES; drives the format-specific steps.
+    package_type: str  # A value of PACKAGE_TYPES; drives the format-specific steps.
     package_variant: str  # Passed to build_pkg.py --variant; empty for xrpld.
     package_name: str  # The name it builds under, which the artifact globs use.
     sanitizer: str  # "asan", "ubsan" or "tsan"; empty for a build without one.
@@ -409,7 +412,7 @@ def expand_linux_matrix(linux: LinuxFile, event: Event) -> list[MatrixEntry]:
                 entries.append(
                     MatrixEntry(
                         config_name=name,
-                        image=f"ghcr.io/xrplf/xrpld/nix-{distro}:{linux.image_tag}",
+                        image=linux.image.build.replace("{distro}", distro),
                         cmake_args=get_cmake_args(build_type, cfg.extra_cmake_args),
                         cmake_target="all",
                         build_only=False,
@@ -479,8 +482,8 @@ def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntr
                 entry = PackagingEntry(
                     xrpld_artifact_name=f"xrpld-{name}",
                     validator_keys_artifact_name=f"validator-keys-{name}",
-                    image=cfg.package.image,
-                    package_type=cfg.package.type,
+                    image=linux.image.package.replace("{distro}", distro),
+                    package_type=PACKAGE_TYPES[distro],
                     package_variant=variant,
                     package_name=f"{BASE_NAME}-{variant}" if variant else BASE_NAME,
                     sanitizer=_SANITIZER_SUFFIX.get(sanitizer, ""),
@@ -515,7 +518,7 @@ def packages_by_type(entries: list[PackagingEntry]) -> dict[str, list[dict[str, 
             ),
             key=lambda package: package["package_name"],
         )
-        for package_type in PACKAGE_TYPES
+        for package_type in PACKAGE_TYPES.values()
     }
 
 
@@ -560,7 +563,8 @@ def entry_names(where: str, cfg: LinuxConfig | PlatformConfig) -> list[str]:
     enabled = dataclasses.replace(cfg, disabled=None)
     entries: list[MatrixEntry]
     if isinstance(enabled, LinuxConfig):
-        linux = LinuxFile(image_tag="", configs={where: [enabled]})
+        images = LinuxImages(build="{distro}", package="{distro}")
+        linux = LinuxFile(image=images, configs={where: [enabled]})
         entries = expand_linux_matrix(linux, enabled.events[0])
     else:
         pf = PlatformFile(platform=where, runner=[], configs=[enabled])
