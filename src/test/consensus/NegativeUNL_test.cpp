@@ -621,9 +621,10 @@ class NegativeUNL_test : public beast::unit_test::Suite
                 if (!uov)
                     features = features - featureQuantumUOV;
                 jtx::Env env(*this, features);
-                for (auto const& [validator, enabled] :
-                     {std::pair{Blob(dilithium.begin(), dilithium.end()), quantum},
-                      std::pair{reference, uov}})
+                for (auto const& [validator, enabled] : {
+                         std::pair{Blob(dilithium.begin(), dilithium.end()), quantum},
+                         std::pair{reference, uov},
+                     })
                 {
                     auto l = std::make_shared<Ledger>(
                         kCreateGenesis,

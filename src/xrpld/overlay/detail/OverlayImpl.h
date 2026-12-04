@@ -28,6 +28,7 @@
 #include <xrpl/peerfinder/Slot.h>
 #include <xrpl/resource/ResourceManager.h>
 #include <xrpl/server/Handoff.h>
+#include <xrpl/server/Manifest.h>
 #include <xrpl/server/Writer.h>
 
 #include <boost/algorithm/string/predicate.hpp>

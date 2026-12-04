@@ -5015,12 +5015,14 @@ public:
                     auto const dilithium = makeDilithiumValidator();
                     auto const reference = jtx::randomUOVValidatorKey().reference;
                     auto const blob = makeList(
-                        {dilithium,
-                         Validator{
-                             .masterPublic = reference,
-                             .signingPublic = reference,
-                             .manifest = {},
-                         }},
+                        {
+                            dilithium,
+                            Validator{
+                                .masterPublic = reference,
+                                .signingPublic = reference,
+                                .manifest = {},
+                            },
+                        },
                         1,
                         expiration);
                     BEAST_EXPECT(
@@ -5065,8 +5067,14 @@ public:
             auto const dilithium = makeDilithiumValidator();
             auto const reference = jtx::randomUOVValidatorKey().reference;
             auto const secpBlob = makeList(
-                {dilithium,
-                 Validator{.masterPublic = reference, .signingPublic = reference, .manifest = {}}},
+                {
+                    dilithium,
+                    Validator{
+                        .masterPublic = reference,
+                        .signingPublic = reference,
+                        .manifest = {},
+                    },
+                },
                 1,
                 expiration);
             auto const kept = classicalValidator();

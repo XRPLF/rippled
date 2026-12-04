@@ -126,9 +126,15 @@ ValidatorKeys::ValidatorKeys(Config const& config, beast::Journal j)
         // The ephemeral key is uov with [validator_ephemeral_key_type], else of the type of
         // [validator_key_type].
         auto const ephemeralType = uovEphemeral ? KeyType::UOV : *keyType;
-        std::size_t const secretSize = uovEphemeral ? pq::kSeedBytes
-            : *keyType == KeyType::Dilithium        ? SecretKey::kDilithiumSize
-                                                    : SecretKey::kSize;
+        std::size_t secretSize = SecretKey::kSize;
+        if (uovEphemeral)
+        {
+            secretSize = pq::kSeedBytes;
+        }
+        else if (*keyType == KeyType::Dilithium)
+        {
+            secretSize = SecretKey::kDilithiumSize;
+        }
         if (token->validationSecret.size() != secretSize)
         {
             configInvalid_ = true;
