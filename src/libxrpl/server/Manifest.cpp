@@ -4,6 +4,7 @@
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/StringUtilities.h>
+#include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
@@ -415,8 +416,10 @@ manifestFromSLE(SLE const& sle, beast::Journal j)
     st.setFieldVL(sfPublicKey, sle.getFieldVL(sfPublicKey));
     st.setFieldVL(sfMasterSignature, sle.getFieldVL(sfMasterSignature));
     for (auto const& sf : {std::cref(sfSigningPubKey), std::cref(sfSignature), std::cref(sfDomain)})
+    {
         if (sle.isFieldPresent(sf.get()))
             st.setFieldVL(sf.get(), sle.getFieldVL(sf.get()));
+    }
     if (sle.isFieldPresent(sfVersion))
         st.setFieldU16(sfVersion, sle.getFieldU16(sfVersion));
 

@@ -13,8 +13,10 @@ namespace xrpl {
 /**
  * A validator manifest stored in the ledger by SetManifest.
  *
- * Each manifest is stored twice: once under its master key and once under its
- * current ephemeral key. The two copies name each other with sfManifestID.
+ * A manifest is stored twice: once under its master key and once under its
+ * current ephemeral key, and the two copies name each other with
+ * sfManifestID. A revocation names no ephemeral key, so it is stored once,
+ * under the master key, with no sfManifestID.
  */
 template <typename ViewT>
 class ManifestEntry : public SLEBase<ViewT, ltMANIFEST>

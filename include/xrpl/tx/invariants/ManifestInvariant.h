@@ -25,7 +25,7 @@ public:
     void
     visitEntry(bool, SLE::ConstRef, SLE::ConstRef);
 
-    bool
+    [[nodiscard]] bool
     finalize(STTx const&, TER const, XRPAmount const, ReadView const&, beast::Journal const&) const;
 };
 
