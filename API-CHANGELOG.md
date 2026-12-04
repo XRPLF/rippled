@@ -22,15 +22,13 @@ API version 2 is available in `xrpld` version 2.0.0 and later. See [API-VERSION-
 
 This version is supported by all `xrpld` versions. For WebSocket and HTTP JSON-RPC requests, it is currently the default API version used when no `api_version` is specified.
 
-## Unreleased
-
-### Additions
-
-- `submit`: Accepts a `manifest` parameter, the hex-encoded serialized validator manifest. The server builds the unsigned `SetManifest` transaction for it, with the canonical `Fee`, and submits it. Returns `notEnabled` while the `OnChainManifests` amendment is not enabled, `invalidManifest` when the manifest does not parse or verify, and `invalidParams` when the request also has `tx_blob`.
-
 ## XRP Ledger server version 3.6.0
 
 Version 3.6.0 is not yet released.
+
+### Additions in 3.6.0
+
+- `submit`: Accepts a `manifest` parameter, the hex-encoded serialized validator manifest. The server builds the unsigned `SetManifest` transaction for it, with the canonical `Fee`, and submits it. Returns `notEnabled` while the `OnChainManifests` amendment is not enabled. Returns `invalidParams` when the request also has `tx_blob`, when `manifest` is not hex, or when the manifest does not parse or verify or has no canonical `Fee`.
 
 ### Bugfixes in 3.6.0
 
