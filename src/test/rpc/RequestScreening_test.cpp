@@ -1,4 +1,5 @@
 #include <test/jtx/Env.h>
+#include <test/jtx/RawTransport.h>
 #include <test/jtx/RpcReply.h>
 #include <test/jtx/RpcRequests.h>
 #include <test/jtx/envconfig.h>
@@ -13,6 +14,7 @@
 
 #include <boost/beast/http/status.hpp>
 
+#include <format>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -236,6 +238,38 @@ class RequestScreening_test : public beast::unit_test::Suite
         }
     }
 
+    void
+    testANulInAStringIsRefused()
+    {
+        testcase("A NUL character in a JSON string is refused");
+
+        using namespace jtx;
+        Env env{*this};
+        RawWebSocket ws{env};
+
+        struct Case
+        {
+            std::string_view label;
+            std::string nul;
+        };
+        for (auto const& [label, nul] : {
+                 Case{.label = "escaped", .nul = R"(\u0000)"},
+                 Case{.label = "raw", .nul = std::string(1, '\0')},
+             })
+        {
+            auto const posted = postText(
+                env, std::format(R"({{"method":"ping","params":[{{"id":"a{}junk"}}]}})", nul));
+            BEAST_EXPECTS(posted.status == kBadRequest, std::string{label});
+            BEAST_EXPECTS(posted.body.starts_with("Unable to parse request: "), std::string{label});
+            BEAST_EXPECTS(!posted.body.contains("junk"), std::string{label});
+
+            auto const reply =
+                exchangeWS(*this, ws, std::format(R"({{"command":"ping","id":"a{}junk"}})", nul));
+            BEAST_EXPECTS(memberOf(reply, jss::error) == "jsonInvalid", std::string{label});
+            BEAST_EXPECTS(!to_string(reply).contains("junk"), std::string{label});
+        }
+    }
+
 public:
     void
     run() override
@@ -244,6 +278,7 @@ public:
         testPrivilegedRequestIsNotShed();
         testLegacyBatchEntryRejections();
         testLoneRejections();
+        testANulInAStringIsRefused();
     }
 };
 

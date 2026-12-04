@@ -6,6 +6,7 @@
 #include <xrpl/json/json_writer.h>
 
 #include <gtest/gtest.h>
+#include <helpers/Named.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -21,6 +22,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace xrpl {
 
@@ -736,6 +738,62 @@ TEST(JsonValue, bad_json)
     json::Reader r;
 
     EXPECT_TRUE(r.parse(s, j));
+}
+
+namespace {
+
+using test::Named;
+
+/**
+ * Returns documents that hold a NUL character in a string: the escaped form
+ * and the raw form, in a value and in a member name.
+ *
+ * @return The documents.
+ */
+[[nodiscard]] std::vector<Named<std::string>>
+nulDocuments()
+{
+    using namespace std::string_literals;
+    return {
+        {.value = R"JSON({"v": "3.0\u0000junk"})JSON"s, .name = "escaped_in_a_value"},
+        {.value = R"JSON({"v\u0000junk": 1})JSON"s, .name = "escaped_in_a_member_name"},
+        {.value = R"JSON({"v": "\u0000"})JSON"s, .name = "escaped_alone_in_a_value"},
+        {.value = "{\"v\": \"3.0\0junk\"}"s, .name = "raw_in_a_value"},
+        {.value = "{\"v\0junk\": 1}"s, .name = "raw_in_a_member_name"},
+    };
+}
+
+struct JsonValueNulTest : ::testing::TestWithParam<Named<std::string>>
+{
+};
+
+}  // namespace
+
+TEST_P(JsonValueNulTest, nul_character_in_a_string_is_refused)
+{
+    json::Value j;
+    json::Reader r;
+    EXPECT_FALSE(r.parse(GetParam().value, j));
+
+    // The message names the condition and has no text of the document.
+    auto const message = r.getFormattedErrorMessages();
+    EXPECT_TRUE(message.contains("Null character in string")) << message;
+    EXPECT_FALSE(message.contains("junk")) << message;
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    JsonValue,
+    JsonValueNulTest,
+    ::testing::ValuesIn(nulDocuments()),
+    test::CaseName());
+
+TEST(JsonValue, each_other_control_character_decodes)
+{
+    using namespace std::string_literals;
+    json::Value j;
+    json::Reader r;
+    ASSERT_TRUE(r.parse(R"JSON({"v": "a\u0001b"})JSON", j));
+    EXPECT_EQ(j["v"].asString(), "a\x01"s + "b");
 }
 
 namespace {
