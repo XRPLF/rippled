@@ -805,8 +805,14 @@ private:
             ListDisposition::Invalid);
 
         // do not use list from untrusted publisher
+        auto const untrustedType = validatorKeyType_.value_or(KeyType::Ed25519);
+        auto const untrustedSecret = randomSecretKey(untrustedType);
         auto const untrustedManifest = base64Encode(makeManifestString(
-            randomMasterKey(), publisherSecret, pubSigningKeys1.first, pubSigningKeys1.second, 1));
+            derivePublicKey(untrustedType, untrustedSecret),
+            untrustedSecret,
+            pubSigningKeys1.first,
+            pubSigningKeys1.second,
+            1));
 
         checkResult(
             trustedKeys->applyLists(
