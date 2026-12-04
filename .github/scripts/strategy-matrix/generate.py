@@ -34,6 +34,8 @@ _BASE_CMAKE_ARGS = [
     "-Drust=ON",
 ]
 
+VALIDATOR_KEYS_ARG = "-Dvalidator_keys=ON"
+
 # The package formats a config can be packaged as, each with its own
 # install-test job in reusable-package.yml.
 PACKAGE_DEB = "deb"
@@ -63,6 +65,11 @@ def config_name(
     """Name a config. Its artifacts are named after it, so packaging reuses this."""
     parts = [s for s in [suffix, _SANITIZER_SUFFIX.get(sanitizer, "")] if s]
     return "-".join([f"{distro}-{compiler}-{build_type.lower()}-{arch}", *parts])
+
+
+def sanitizer_variant(compiler: str, build_type: str, sanitizer: str) -> str:
+    """Name the package variant of a sanitizer build, as XrplPackaging.cmake does."""
+    return f"{compiler}-{build_type.lower()}-{_SANITIZER_SUFFIX[sanitizer]}"
 
 
 def get_cmake_args(build_type: str, extra_args: str) -> str:
@@ -148,9 +155,9 @@ def _check_disabled(disabled: object) -> None:
 # 'workflow_dispatch', so the nightly run and a manual run build every config.
 #
 # Configs may also opt into 'benchmark' to smoke-run the benchmarks, or carry a
-# 'package' map to be packaged as well. Note that either applies to every entry
-# a config expands into, so only set them on configs that expand to a single
-# combination.
+# 'package' map to be packaged as well. Either applies to every entry a config
+# expands into. Each entry of a packaged config must build a package name of
+# its own, which the generator checks.
 #
 # A config with a 'disabled' reason is built by no event until the field is
 # removed. The reason says why, since JSON has no comments. Its other fields
@@ -166,9 +173,15 @@ class PackageConfig:
     # the config itself builds in.
     image: str
     # A flavour of the package, named xrpld-<variant>, for a config whose
-    # binaries are not the plain release build. A variant needs no counterpart
-    # in the other format.
+    # binaries are not the plain release build. A variant can exist as a DEB
+    # only or as an RPM only. A config with a sanitizer leaves it empty,
+    # because the compiler, the build type and the sanitizer of an entry name
+    # its variant.
     variant: str = ""
+    # If false, the publish job only lists the uploads it would make, on every
+    # event. Such a config cannot list 'tag', which builds only what it
+    # publishes.
+    publish: bool = True
 
     def __post_init__(self) -> None:
         assert self.type in PACKAGE_TYPES, (
@@ -200,13 +213,31 @@ class LinuxConfig:
 
     def __post_init__(self) -> None:
         _check_disabled(self.disabled)
+        assert all(s in _SANITIZER_SUFFIX for s in self.sanitizers), (
+            f"unsupported sanitizers {self.sanitizers!r}: "
+            f"use one or more of {', '.join(_SANITIZER_SUFFIX)}."
+        )
         if isinstance(self.package, dict):
             self.package = PackageConfig(**self.package)
-        assert self.package is None or Event.TAG in self.events, (
-            f"a config with a 'package' map must list the '{Event.TAG}' event; "
-            f"got {self.events}."
+        assert (
+            self.package is None or "Debug" not in self.build_type
+        ), "a config with a 'package' map cannot list the Debug build type."
+        if self.package is not None and self.sanitizers:
+            assert not self.package.variant, (
+                f"a config with a sanitizer gets its package variant from its "
+                f"compiler, build type and sanitizer; remove "
+                f"{self.package.variant!r}."
+            )
+        assert (
+            self.package is None or VALIDATOR_KEYS_ARG in self.extra_cmake_args.split()
+        ), (
+            f"a config with a 'package' map must pass {VALIDATOR_KEYS_ARG}; "
+            f"got {self.extra_cmake_args!r}."
         )
         self.events = _read_events(self.events)
+        assert (
+            self.package is None or self.package.publish or Event.TAG not in self.events
+        ), "a config whose package is not published cannot list 'tag'."
 
 
 @dataclasses.dataclass
@@ -305,6 +336,7 @@ class PackagingEntry:
     package_type: str  # One of PACKAGE_TYPES; drives the format-specific steps.
     package_variant: str  # Passed to build_pkg.py --variant; empty for xrpld.
     package_name: str  # The name it builds under, which the artifact globs use.
+    publish: bool  # If false, the publish job is a dry run on every event.
 
 
 # ---------------------------------------------------------------------------
@@ -369,38 +401,57 @@ def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntr
     and list 'event'.
 
     Packaging consumes the binaries that config's build job uploaded, so the
-    artifact names come from the same config name, and a packaged config is one
-    that passes -Dvalidator_keys=ON.
+    artifact names come from the same config name, sanitizer included.
 
     Packaging itself runs in vanilla distro images (debian:trixie, almalinux:10)
     instead of the nix-based build images, because deb/rpm tooling (debhelper,
     rpm-build) is taken from the distro's archive rather than from nixpkgs.
+
+    Two entries of one package type must not build the same package name. The
+    install-test and publish jobs download every package into one directory,
+    so one package would silently replace the other.
+
+    @param linux The parsed linux.json.
+    @param event The event to generate the packaging matrix for.
+    @return One entry per package that 'event' builds.
     """
     entries = []
+    # The artifact of the config that builds each (type, name), to name both
+    # configs of a collision.
+    built_by: dict[tuple[str, str], str] = {}
     for distro, configs in linux.configs.items():
         for cfg in configs:
             if cfg.disabled or cfg.package is None or event not in cfg.events:
                 continue
-            for compiler, build_type, arch in itertools.product(
-                cfg.compiler, cfg.build_type, cfg.arch
+            for compiler, build_type, sanitizer, arch in itertools.product(
+                cfg.compiler, cfg.build_type, cfg.sanitizer_entries(), cfg.arch
             ):
                 # The packaging workflow hardcodes an amd64 runner.
                 assert arch == AMD64, f"cannot package {distro} on {arch}"
-                name = config_name(distro, compiler, build_type, arch, cfg.suffix)
-                entries.append(
-                    PackagingEntry(
-                        xrpld_artifact_name=f"xrpld-{name}",
-                        validator_keys_artifact_name=f"validator-keys-{name}",
-                        image=cfg.package.image,
-                        package_type=cfg.package.type,
-                        package_variant=cfg.package.variant,
-                        package_name=(
-                            f"{BASE_NAME}-{cfg.package.variant}"
-                            if cfg.package.variant
-                            else BASE_NAME
-                        ),
-                    )
+                name = config_name(
+                    distro, compiler, build_type, arch, cfg.suffix, sanitizer
                 )
+                variant = (
+                    sanitizer_variant(compiler, build_type, sanitizer)
+                    if sanitizer
+                    else cfg.package.variant
+                )
+                entry = PackagingEntry(
+                    xrpld_artifact_name=f"xrpld-{name}",
+                    validator_keys_artifact_name=f"validator-keys-{name}",
+                    image=cfg.package.image,
+                    package_type=cfg.package.type,
+                    package_variant=variant,
+                    package_name=f"{BASE_NAME}-{variant}" if variant else BASE_NAME,
+                    publish=cfg.package.publish,
+                )
+                key = (entry.package_type, entry.package_name)
+                assert key not in built_by, (
+                    f"{built_by.get(key)} and {entry.xrpld_artifact_name} both "
+                    f"build the {entry.package_type} package {entry.package_name}"
+                )
+                built_by[key] = entry.xrpld_artifact_name
+                entries.append(entry)
 
     return entries
 
