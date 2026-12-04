@@ -58,6 +58,7 @@ Version 3.6.0 is not yet released.
 - `batch`: Each entry of a `"method": "batch"` request reports the role and the user name that it reports when sent alone. ([#8496](https://github.com/XRPLF/rippled/pull/8496))
 - `batch`: The server reads `admin_user` and `admin_password` of an entry of a `"method": "batch"` request from the entry itself when the entry has no `params` member. This applies to the JSON-RPC (HTTP) transport at every API version. The command line client adds the two values of its configuration to each entry of a `json2` batch. ([#8497](https://github.com/XRPLF/rippled/pull/8497))
 - `sign`, `sign_for`, `submit` and `submit_multisigned`: when the server has no current ledger, the error is `noCurrent` at API version 1 and `notSynced` at API version 2, by the version that the request is served at. This applies also to an entry of a `"method": "batch"` request that names its version in `params`. ([#8497](https://github.com/XRPLF/rippled/pull/8497))
+- A request that the server rejects for its form before a command runs is charged as a malformed request, on the JSON-RPC (HTTP) and the WebSocket transport, at every API version. A WebSocket connection at or above the drop threshold that sends a frame that the server cannot read is closed and gets no reply. ([#8498](https://github.com/XRPLF/rippled/pull/8498))
 
 ## XRP Ledger server version 3.5.0
 

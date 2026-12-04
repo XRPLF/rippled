@@ -19,10 +19,12 @@
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/jss.h>
+#include <xrpl/resource/Fees.h>
 
 #include <boost/beast/http/fields.hpp>
 #include <boost/beast/http/status.hpp>
 
+#include <cstddef>
 #include <format>
 #include <memory>
 #include <string>
@@ -80,6 +82,16 @@ class RequestScreening_test : public beast::unit_test::Suite
                 .label = "empty array",
                 .body = "[]",
                 .reason = "Unable to parse request: \r\n",
+            },
+            UnreadBody{
+                .label = "batch whose params is not an array",
+                .body = R"({"method":"batch","params":7})",
+                .reason = "Malformed batch request\r\n",
+            },
+            UnreadBody{
+                .label = "lone request at a version that is not served",
+                .body = R"({"method":"ping","params":[{"api_version":99}]})",
+                .reason = "invalid_API_version\r\n",
             },
         };
     }
@@ -774,6 +786,201 @@ class RequestScreening_test : public beast::unit_test::Suite
             expectUnread(postText(env, row.body), row);
     }
 
+    /**
+     * @return The text of the log line of a charge for a malformed request.
+     */
+    [[nodiscard]] static std::string
+    malformedCharge()
+    {
+        return std::format(" for {}", resource::kFeeMalformedRpc.toString());
+    }
+
+    void
+    testUnreadBodiesAreCharged()
+    {
+        testcase("A body that the server cannot read pays the malformed-request fee");
+
+        using namespace jtx;
+        auto const rows = unreadBodies();
+
+        for (auto const privileged : {false, true})
+        {
+            std::string logs;
+            {
+                auto env = capturingEnv(
+                    *this,
+                    logs,
+                    beast::Severity::Debug,
+                    privileged ? envconfig() : envconfig(noAdmin));
+
+                for (auto const& row : rows)
+                    expectUnread(postText(env, row.body), row);
+
+                // The reply and the charge are the same at the drop threshold.
+                auto const usage = overloadEndpoint(env);
+                for (auto const& row : rows)
+                    expectUnread(postText(env, row.body), row);
+            }
+
+            // An admin pays nothing.
+            BEAST_EXPECTS(
+                occurrences(logs, malformedCharge()) == (privileged ? 0 : 2 * rows.size()),
+                privileged ? "admin" : "no admin");
+        }
+    }
+
+    void
+    testWSUnparsableFrames()
+    {
+        testcase("A WebSocket frame that the server cannot read pays the malformed-request fee");
+
+        using namespace jtx;
+
+        // The last frame is a valid request above the size limit.
+        std::vector<std::string> const frames{
+            "NOT JSON",
+            "[1]",
+            "7",
+            std::format(
+                R"({{"command":"ping","pad":"{}"}})",
+                std::string(rpc::tuning::kMaxRequestSize, 'a')),
+        };
+
+        for (auto const privileged : {false, true})
+        {
+            std::string logs;
+            {
+                auto env = capturingEnv(
+                    *this,
+                    logs,
+                    beast::Severity::Debug,
+                    privileged ? envconfig() : envconfig(noAdmin));
+                RawWebSocket ws{env};
+
+                for (auto const& frame : frames)
+                {
+                    auto const reply = exchangeWS(*this, ws, frame);
+                    BEAST_EXPECTS(
+                        memberOf(reply, jss::error) == "jsonInvalid", frame.substr(0, 40));
+                }
+
+                // At the drop threshold the server closes the connection of a client with no
+                // privilege and sends no reply. The read ends because of the close.
+                auto const usage = overloadEndpoint(env);
+                if (privileged)
+                {
+                    BEAST_EXPECT(
+                        memberOf(exchangeWS(*this, ws, frames[0]), jss::error) == "jsonInvalid");
+                }
+                else
+                {
+                    BEAST_EXPECT(!ws.exchange(frames[0]));
+                    BEAST_EXPECT(ws.closed());
+                }
+            }
+
+            BEAST_EXPECTS(
+                occurrences(logs, malformedCharge()) == (privileged ? 0 : frames.size() + 1),
+                privileged ? "admin" : "no admin");
+        }
+    }
+
+    void
+    testBatchOverload()
+    {
+        testcase("Each entry of a batch from a sender at the drop threshold is refused");
+
+        using namespace jtx;
+
+        std::string logs;
+        {
+            auto env = capturingEnv(*this, logs, beast::Severity::Debug, envconfig(noAdmin));
+            auto const usage = overloadEndpoint(env);
+
+            json::Value ping(json::ValueType::Object);
+            ping[jss::method] = "ping";
+
+            // The reply has one entry for each entry of the request.
+            auto const postCopies = [&](std::size_t count) {
+                auto const posted = post(env, makeBatch(std::vector<json::Value>(count, ping)));
+                auto const& reply = expectEntries(*this, posted, count);
+                for (auto const& entry : reply)
+                    expectLegacyEntryError(*this, entry, -32604, "Server is overloaded");
+            };
+            postCopies(1);
+            postCopies(5);
+
+            // An entry that is rejected before its role is read has its own reason.
+            auto const posted = post(env, makeBatch({7, ping, 7, ping}));
+            auto const& reply = expectEntries(*this, posted, 4);
+            for (auto const i : {0u, 2u})
+                expectLegacyEntryError(*this, reply[i], -32601, "Method not found");
+            for (auto const i : {1u, 3u})
+                expectLegacyEntryError(*this, reply[i], -32604, "Server is overloaded");
+        }
+
+        // An overloaded entry pays the drop fee only. The two entries that are not objects pay
+        // the fee of a malformed request.
+        BEAST_EXPECT(occurrences(logs, malformedCharge()) == 2);
+    }
+
+    void
+    testABatchAtTheDropThresholdGetsOneDropVerdict()
+    {
+        testcase("A batch from a sender at the drop threshold gets one drop verdict");
+
+        using namespace jtx;
+
+        std::string logs;
+        {
+            auto env = capturingEnv(*this, logs, beast::Severity::Warning, envconfig(noAdmin));
+            auto const usage = overloadEndpoint(env);
+
+            std::vector<json::Value> const entries(100, json::Value{json::ValueType::Object});
+            auto const posted = post(env, makeBatch(entries));
+            auto const& reply = expectEntries(*this, posted, entries.size());
+            for (auto const& entry : reply)
+                expectLegacyEntryError(*this, entry, -32604, "Server is overloaded");
+        }
+
+        // The body has two warn lines: the drop verdict and its drop fee.
+        auto const verdicts = occurrences(logs, " dropped with balance ");
+        auto const fees = occurrences(logs, std::format(" for {}", resource::kFeeDrop.toString()));
+        BEAST_EXPECTS(verdicts == 1, std::format("{} drop verdicts", verdicts));
+        BEAST_EXPECTS(fees == 1, std::format("{} drop fees", fees));
+    }
+
+    void
+    testAClientBehindAGatewayPaysForItsBody()
+    {
+        testcase("A body from a secure gateway is charged to the forwarded-for address");
+
+        using namespace jtx;
+
+        // A request with X-User is identified and pays nothing. A request with only the
+        // forwarded-for address has the role PROXY, and that address pays.
+        for (auto const identified : {false, true})
+        {
+            std::string logs;
+            {
+                auto env =
+                    capturingEnv(*this, logs, beast::Severity::Debug, envconfig(secureGateway));
+
+                boost::beast::http::fields fields;
+                fields.insert("X-Forwarded-For", kForwardedFor);
+                if (identified)
+                    fields.insert("X-User", kUser);
+
+                auto const reply = postText(env, "{", fields);
+                BEAST_EXPECT(reply.status == kBadRequest);
+            }
+
+            auto const charge = std::format("{}{}", kForwardedFor, malformedCharge());
+            BEAST_EXPECTS(occurrences(logs, malformedCharge()) == (identified ? 0u : 1u), logs);
+            BEAST_EXPECTS(identified || logs.contains(charge), logs);
+        }
+    }
+
     void
     testNonStringCommandNameIsUnknown()
     {
@@ -895,6 +1102,11 @@ public:
         testBatchEntryCredentials();
         testBatchEntryIsSignedAtItsVersion();
         testAnUnreadBodyNamesItsReason();
+        testUnreadBodiesAreCharged();
+        testWSUnparsableFrames();
+        testBatchOverload();
+        testABatchAtTheDropThresholdGetsOneDropVerdict();
+        testAClientBehindAGatewayPaysForItsBody();
         testNonStringCommandNameIsUnknown();
         testStartupCommandWithNoUsableNameIsRefused();
     }
