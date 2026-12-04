@@ -453,15 +453,12 @@ public:
      * May be called concurrently
      */
     [[nodiscard]] std::size_t
-    untrustedKeyCount() const
-    {
-        std::shared_lock const sl{mutex_};
-        return untrustedKeys_.size();
-    }
+    untrustedKeyCount() const;
 
     /**
      * A key becomes exempt when it is listed (see `promoteToTrusted`) or when an
-     * uncapped manifest arrives for it, and stays exempt afterwards. Every key
+     * uncapped manifest for it is accepted, and stays exempt afterwards. A
+     * rejected manifest, for example a stale or invalid one, exempts nothing. Every key
      * in `untrustedKeys_` is also in `map_`, so this never underflows.
      *
      * @return The number of cached master keys exempt from the untrusted cap.
@@ -471,11 +468,7 @@ public:
      * May be called concurrently
      */
     [[nodiscard]] std::size_t
-    uncappedKeyCount() const
-    {
-        std::shared_lock const sl{mutex_};
-        return map_.size() - untrustedKeys_.size();
-    }
+    uncappedKeyCount() const;
 
     /**
      * @return The cap on untrusted master keys this cache enforces: the value
