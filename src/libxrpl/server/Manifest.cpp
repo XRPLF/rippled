@@ -533,17 +533,11 @@ ManifestCache::getRawManifest(PublicKey const& pk) const
     return std::nullopt;
 }
 
-namespace {
-
-// The manifest that a ltMANIFEST entry holds, or nullopt when its
-// sfManifestData does not parse. The caller verifies it.
 std::optional<Manifest>
-manifestFromSLE(SLE const& sle, beast::Journal j)
+manifestFromLedgerEntry(STLedgerEntry const& sle, beast::Journal j)
 {
     return deserializeManifest(sle.at(sfManifestData), j);
 }
-
-}  // namespace
 
 LedgerManifests
 ManifestCache::applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> const& masterKeys)
@@ -576,7 +570,7 @@ ManifestCache::applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> 
                 continue;
         }
 
-        auto mo = manifestFromSLE(*sle, j_);
+        auto mo = manifestFromLedgerEntry(*sle, j_);
 
         // A ledger that is not validated can hold an entry under a key that
         // did not sign it. Only the manifest of the key that was asked for is
@@ -648,7 +642,7 @@ ManifestCache::applyLedgerSigningKey(
     // key that is what was asked about. Ingesting either is correct, and
     // applyManifest() verifies both signatures, so nothing found here can
     // assert a binding its key holder did not sign for.
-    if (auto mo = manifestFromSLE(*sle, j_))
+    if (auto mo = manifestFromLedgerEntry(*sle, j_))
         std::ignore = applyManifest(std::move(*mo), ManifestRateLimitCapPolicy::Capped);
 
     // Only a signing key resolves: a master key is its own master.

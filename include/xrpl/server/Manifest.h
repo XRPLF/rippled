@@ -385,6 +385,24 @@ deserializeManifest(
     std::size_t maxBytes = kMaxManifestBytes);
 /** @} */
 
+/**
+ * Parse the manifest a ltMANIFEST ledger entry holds.
+ *
+ * SetManifest writes the signed bytes of the manifest into sfManifestData of
+ * the entry, so the parsed manifest is the one its keys signed. A uov key is
+ * held there as its key form, and the manifest names it by its validator
+ * reference, as deserializeManifest does.
+ *
+ * @param sle The ltMANIFEST entry
+ * @param journal Journal for logging
+ *
+ * @return `std::nullopt` if the entry does not hold a valid manifest
+ *
+ * @note This does not verify manifest signatures.
+ */
+std::optional<Manifest>
+manifestFromLedgerEntry(STLedgerEntry const& sle, beast::Journal journal);
+
 class Rules;
 
 /**

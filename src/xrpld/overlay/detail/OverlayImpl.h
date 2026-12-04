@@ -7,6 +7,7 @@
 #include <xrpld/overlay/Peer.h>
 #include <xrpld/overlay/Slot.h>
 #include <xrpld/overlay/detail/Handshake.h>
+#include <xrpld/overlay/detail/ManifestLookup.h>
 #include <xrpld/overlay/detail/TrafficCount.h>
 #include <xrpld/overlay/detail/TxMetrics.h>
 #include <xrpld/peerfinder/detail/StoreSqdb.h>
@@ -160,6 +161,9 @@ private:
     // Protects the message and the sequence list of manifests
     std::mutex manifestLock_;
 
+    // Finds the uov key forms of validator references in the ledger
+    ManifestLookup manifestLookup_;
+
     //--------------------------------------------------------------------------
 
 public:
@@ -193,6 +197,15 @@ public:
     resourceManager()
     {
         return resourceManager_;
+    }
+
+    /**
+     * Returns the lookup of uov key forms in the last validated ledger.
+     */
+    ManifestLookup&
+    manifestLookup()
+    {
+        return manifestLookup_;
     }
 
     Setup const&
