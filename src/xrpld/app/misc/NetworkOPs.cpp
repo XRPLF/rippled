@@ -124,6 +124,7 @@
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/host_name.hpp>
 #include <boost/asio/steady_timer.hpp>
+#include <boost/container/small_vector.hpp>
 #include <boost/system/detail/errc.hpp>
 #include <boost/system/detail/error_code.hpp>
 #include <boost/system/system_error.hpp>
@@ -162,8 +163,7 @@ namespace xrpl {
 namespace {
 
 /**
- * One stream event, sent to each subscriber with the content of its API
- * version.
+ * One stream event, shaped one time per API version for all its subscribers.
  *
  * The instance borrows the event, which must outlive it, and serves one
  * publish call on one thread. Do not use it for a message that differs per
@@ -172,6 +172,19 @@ namespace {
 class StreamBroadcast
 {
     std::variant<json::Value const*, MultiApiJson const*> event_;
+
+    struct Shape
+    {
+        unsigned int version{};
+        json::Value message;
+    };
+
+    // One inline element for each API version that has a notification form.
+    static constexpr std::size_t kMaxShapes =
+        rpc::kApiMaximumValidVersion - rpc::kApiMinimumSpecVersion + 1;
+
+    // The notification of each version, built for its first subscriber.
+    boost::container::small_vector<Shape, kMaxShapes> shaped_;
 
 public:
     StreamBroadcast(StreamBroadcast const&) = delete;
@@ -201,35 +214,50 @@ public:
     explicit StreamBroadcast(MultiApiJson const&&) = delete;
 
     /**
-     * Sends the event to @p subscriber, with the content of its API version.
+     * Sends the event to @p subscriber in the shape of its API version.
      *
-     * @param subscriber Where the message goes.
+     * @param subscriber Where the message goes. A subscriber that gets no
+     *        notification gets the event as the publisher built it.
      */
     void
     sendTo(InfoSub& subscriber)
     {
+        auto const apiVersion = subscriber.getApiVersion();
         if (auto const* single = std::get_if<json::Value const*>(&event_))
         {
-            send(subscriber, **single);
+            send(subscriber, apiVersion, **single);
             return;
         }
 
         std::get<MultiApiJson const*>(event_)->visit(
-            subscriber.getApiVersion(),
-            [&](json::Value const& message) { send(subscriber, message); });
+            apiVersion, [&](json::Value const& message) { send(subscriber, apiVersion, message); });
     }
 
 private:
     /**
-     * Sends @p message, the content of the event for @p subscriber.
+     * Sends @p message, the content of the event for @p apiVersion, as it is
+     * or as the kept notification of that version.
      *
      * @param subscriber Where the message goes.
-     * @param message The event as the publisher built it.
+     * @param apiVersion The API version of the subscriber.
+     * @param message The event as the publisher built it for that version.
      */
-    static void
-    send(InfoSub& subscriber, json::Value const& message)
+    void
+    send(InfoSub& subscriber, unsigned int apiVersion, json::Value const& message)
     {
-        subscriber.send(message, /*broadcast=*/true);
+        if (!subscriber.receivesNotificationsAt(apiVersion))
+        {
+            subscriber.send(message, /*broadcast=*/true);
+            return;
+        }
+
+        auto held = std::ranges::find(shaped_, apiVersion, &Shape::version);
+        if (held == shaped_.end())
+        {
+            shaped_.emplace_back(apiVersion, toNotification(message));
+            held = std::prev(shaped_.end());
+        }
+        subscriber.send(held->message, /*broadcast=*/true);
     }
 };
 
@@ -3956,9 +3984,17 @@ NetworkOPsImp::pubAccountTransaction(
 
             jvObj.set(jss::account_history_tx_index, index->forwardTxIndex++);
 
-            jvObj.visit(
-                info.sink->getApiVersion(),  //
-                [&](json::Value const& jv) { info.sink->send(jv, true); });
+            // The message has the index of this subscriber, so each subscriber from version 3
+            // gets a notification of its own.
+            auto const apiVersion = info.sink->getApiVersion();
+            jvObj.visit(apiVersion, [&](json::Value const& jv) {
+                if (info.sink->receivesNotificationsAt(apiVersion))
+                {
+                    info.sink->send(toNotification(jv), true);
+                    return;
+                }
+                info.sink->send(jv, true);
+            });
         }
     }
 }
@@ -4391,12 +4427,19 @@ NetworkOPsImp::addAccountHistoryJob(SubAccountHistoryInfoWeak subInfo)
             return false;
         };
 
-        auto const sendMultiApiJson = [&](MultiApiJson const& jvObj, bool unsubscribe) -> bool {
+        // The lambda takes the message by value and moves its content to the subscriber.
+        auto const sendMultiApiJson = [&](MultiApiJson jvObj, bool unsubscribe) -> bool {
             if (auto sptr = subInfo.sinkWptr.lock())
             {
-                jvObj.visit(
-                    sptr->getApiVersion(),  //
-                    [&](json::Value const& jv) { sptr->send(jv, true); });
+                auto const apiVersion = sptr->getApiVersion();
+                jvObj.visit(apiVersion, [&](json::Value& jv) {
+                    if (sptr->receivesNotificationsAt(apiVersion))
+                    {
+                        sptr->send(toNotification(std::move(jv)), true);
+                        return;
+                    }
+                    sptr->send(jv, true);
+                });
 
                 if (unsubscribe)
                     unsubAccountHistory(sptr, accountId, false);
@@ -4526,14 +4569,14 @@ NetworkOPsImp::addAccountHistoryJob(SubAccountHistoryInfoWeak subInfo)
                     if (isFirstTx(tx, meta))
                     {
                         jvTx.set(jss::account_history_tx_first, true);
-                        sendMultiApiJson(jvTx, false);
+                        sendMultiApiJson(std::move(jvTx), false);
 
                         JLOG(journal_.trace()) << "AccountHistory job for account "
                                                << toBase58(accountId) << " done, found last tx.";
                         return;
                     }
 
-                    sendMultiApiJson(jvTx, false);
+                    sendMultiApiJson(std::move(jvTx), false);
                 }
 
                 if (marker)

@@ -4,10 +4,13 @@
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/instrumentation.h>
+#include <xrpl/json/json_value.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/Book.h>
+#include <xrpl/protocol/JsonRpc.h>
 #include <xrpl/protocol/UintTypes.h>
+#include <xrpl/protocol/jss.h>
 #include <xrpl/resource/Consumer.h>
 
 #include <atomic>
@@ -346,6 +349,21 @@ InfoSub::deleteSubMPTInfo(MPTID const& mptID)
     std::scoped_lock const sl(lock_);
 
     mptSubscriptions_.erase(mptID);
+}
+
+json::Value
+toNotification(json::Value message)
+{
+    // The const operator[] returns null for a member that is absent.
+    XRPL_ASSERT(
+        message.isObject() && std::as_const(message)[jss::type].isString(),
+        "xrpl::toNotification : the message has a string type");
+
+    json::Value notification(json::ValueType::Object);
+    notification[jss::jsonrpc] = rpc::kJsonRpcVersion;
+    notification[jss::method] = message.removeMember(jss::type);
+    notification[jss::params] = std::move(message);
+    return notification;
 }
 
 }  // namespace xrpl

@@ -68,6 +68,11 @@ Version 3.6.0 is not yet released.
   - An array has a maximum of 100 entries, counted before an entry is read.
   - Each entry of an array from a sender that the server is too loaded to serve gets -32604 with `Server is overloaded`. An entry that is not a JSON object, or that names a version that the server does not serve, gets its own error.
   - The array is the only batch form of API version 3. The command line client sends a `json2` batch as an array when each request in it names an `api_version` of 3 or above, and as a `"method": "batch"` request otherwise.
+- API version 3 (beta, needs `[beta_rpc_api]`): a message that a subscription sends on a WebSocket connection is a JSON-RPC 2.0 notification. ([#8506](https://github.com/XRPLF/rippled/pull/8506))
+  - The notification has `"jsonrpc": "2.0"`, `method` and `params`, and no `id`. `method` has the value that `type` has at API versions 1 and 2, and `params` has the other members of the message.
+  - A `path_find` update is a notification with the method `path_find`. Its shape follows the API version of its `path_find create` request, not the version of the subscriptions of the connection. The `id` of that request is in `params`. An update that reports an error has the error members in `params`, and no `id`.
+  - A subscriber that a `url` names gets the `event` call of API versions 1 and 2.
+  - API versions 1 and 2 do not change.
 - The command line client reads its exit status from `error.data.error_code` of a reply at API version 3. ([#8503](https://github.com/XRPLF/rippled/pull/8503))
 
 ### Bugfixes in 3.6.0

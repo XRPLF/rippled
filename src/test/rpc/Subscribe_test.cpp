@@ -27,6 +27,7 @@
 
 #include <xrpld/app/main/LoadManager.h>
 #include <xrpld/core/Config.h>
+#include <xrpld/rpc/detail/Tuning.h>
 
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base64.h>
@@ -2274,7 +2275,8 @@ public:
     }
 
     /**
-     * A predicate that selects a message by its type.
+     * A predicate that selects a message by its type, or a notification by
+     * its method.
      *
      * @param type The `type` to match.
      * @return The predicate, for `findMsg`.
@@ -2282,7 +2284,7 @@ public:
     static std::function<bool(json::Value const&)>
     ofType(char const* type)
     {
-        return [type](json::Value const& jv) { return jv[jss::type] == type; };
+        return [type](json::Value const& jv) { return legacyForm(jv)[jss::type] == type; };
     }
 
     /**
@@ -2756,7 +2758,11 @@ public:
 
             // Version 1 nests the transaction under `transaction` with its hash inside. A later
             // version nests it under `tx_json` and has `hash` at the top level.
-            auto const hasShape = [apiVersion](json::Value const& jv, bool validated) {
+            // From version 3 the message is a notification with the members of version 2.
+            auto const hasShape = [apiVersion](json::Value const& received, bool validated) {
+                if (isNotification(received) != rpc::isSpecVersion(apiVersion))
+                    return false;
+                auto const jv = legacyForm(received);
                 if (jv[jss::type] != "transaction" || jv[jss::validated].asBool() != validated)
                     return false;
                 if (apiVersion == 1)
@@ -3149,16 +3155,20 @@ public:
         // A marker event after the two events. When a connection has the marker, it has each
         // event that the server sent before it.
         ops.pubPeerStatus(peerStatus("ACCEPTED_LEDGER"));
-        auto const isMarker = [](json::Value const& jv) {
+        // Each predicate reads a notification in the form of version 2.
+        auto const isMarker = [](json::Value const& received) {
+            auto const jv = legacyForm(received);
             return jv[jss::type] == "peerStatusChange" && jv[jss::action] == "ACCEPTED_LEDGER";
         };
 
         auto const masterKey = toBase58(TokenType::NodePublic, manifest->masterKey);
-        auto const isManifest = [&](json::Value const& jv) {
+        auto const isManifest = [&](json::Value const& received) {
+            auto const jv = legacyForm(received);
             return jv[jss::type] == "manifestReceived" && jv[jss::master_key] == masterKey &&
                 jv[jss::seq] == 1;
         };
-        auto const isPeerStatus = [](json::Value const& jv) {
+        auto const isPeerStatus = [](json::Value const& received) {
+            auto const jv = legacyForm(received);
             return jv[jss::type] == "peerStatusChange" && jv[jss::action] == "CLOSING_LEDGER";
         };
 
@@ -3214,7 +3224,42 @@ public:
     }
 
     /**
-     * A predicate that selects a transaction message.
+     * Reports whether a message is a JSON-RPC 2.0 notification.
+     *
+     * @param message A message of a subscription.
+     * @return True for an object with exactly `jsonrpc` "2.0", a string
+     *         `method` and an object `params`.
+     */
+    static bool
+    isNotification(json::Value const& message)
+    {
+        return memberKinds(message) == "jsonrpc:string method:string params:object" &&
+            message[jss::jsonrpc] == rpc::kJsonRpcVersion;
+    }
+
+    /**
+     * Returns a notification in the form of API version 2: its `params` with
+     * its `method` as the `type`.
+     *
+     * @param message A message of a subscription.
+     * @return The form of version 2, or @p message when it has no `method`
+     *         and no object `params`.
+     */
+    static json::Value
+    legacyForm(json::Value const& message)
+    {
+        if (!message.isObject() || !message.isMember(jss::method) ||
+            !message[jss::params].isObject())
+            return message;
+
+        json::Value legacy = message[jss::params];
+        legacy[jss::type] = message[jss::method];
+        return legacy;
+    }
+
+    /**
+     * A predicate that selects a transaction message, or the notification of
+     * one.
      *
      * @param transactionType The `TransactionType` to match.
      * @param validated The `validated` member to match.
@@ -3223,8 +3268,9 @@ public:
     static std::function<bool(json::Value const&)>
     ofTransaction(std::string const& transactionType, bool validated)
     {
-        return [transactionType, validated](json::Value const& jv) {
-            // The transaction is in `transaction` at version 1 and in `tx_json` at version 2.
+        return [transactionType, validated](json::Value const& received) {
+            auto const jv = legacyForm(received);
+            // The transaction is in `transaction` at version 1 and in `tx_json` from version 2.
             auto const& tx = jv.isMember(jss::tx_json) ? jv[jss::tx_json] : jv[jss::transaction];
             return jv[jss::type] == "transaction" && jv[jss::validated] == validated &&
                 tx[jss::TransactionType] == transactionType;
@@ -3234,14 +3280,18 @@ public:
     void
     testStreamMessages()
     {
-        testcase("A stream message has the members of its API version");
+        testcase(
+            "A stream message has the members of its API version, and is a notification from "
+            "version 3");
 
         using namespace std::chrono_literals;
         using namespace jtx;
 
         // The test publishes one message or more on each stream. The whole member list of a
         // message, with the kind of each value, is the contract. A member that a publisher adds
-        // or removes fails the test.
+        // or removes fails the test. A subscriber at version 3 must get a notification whose
+        // `method` and `params` have the members of the version 2 message. Each stream has two
+        // subscribers at version 3, which get the notification of one publish call.
 
         // A validator publishes a validation for each ledger that it closes.
         Env env{*this, singleThreadIo(envconfig(validator, ""))};
@@ -3264,7 +3314,7 @@ public:
         };
         std::vector<Subscriber> subscribers;
         auto const subscribe = [&](std::string const& name, json::Value const& items) {
-            for (auto const version : {1u, 2u})
+            for (auto const version : {3u, 1u, 3u, 2u})
             {
                 auto request = items;
                 request[jss::api_version] = version;
@@ -3317,6 +3367,9 @@ public:
         }
 
         // Asserts the members of the message that `select` finds, for each version of `name`.
+        // After the first message that does not arrive, the calls that follow do nothing, so a
+        // failure does not wait for each later message.
+        bool missing = false;
         auto const expectMembers = [&](std::string const& name,
                                        std::string const& event,
                                        std::function<bool(json::Value const&)> const& select,
@@ -3324,11 +3377,18 @@ public:
                                        std::string const& version2) {
             for (auto const& subscriber : subscribers)
             {
-                if (subscriber.name != name)
+                if (subscriber.name != name || missing)
                     continue;
-                // With no message the value is null, which has no members.
-                auto const message = subscriber.client->findMsg(5s, select).value_or(json::Value{});
-                auto const kinds = memberKinds(message);
+                // With no message the value is null, which has no members. A notification is
+                // read in the form of version 2.
+                auto const received =
+                    subscriber.client->findMsg(5s, select).value_or(json::Value{});
+                missing = received.isNull();
+                BEAST_EXPECTS(
+                    isNotification(received) == rpc::isSpecVersion(subscriber.version),
+                    std::format(
+                        "{} {} v{}: {}", name, event, subscriber.version, to_string(received)));
+                auto const kinds = memberKinds(legacyForm(received));
                 BEAST_EXPECTS(
                     kinds == (subscriber.version == 1 ? version1 : version2),
                     std::format("{} {} v{}: {}", name, event, subscriber.version, kinds));
@@ -3362,7 +3422,9 @@ public:
         expectMembers(
             "account_history_tx_stream",
             "backfill",
-            [](json::Value const& jv) { return jv.isMember(jss::account_history_tx_first); },
+            [](json::Value const& jv) {
+                return legacyForm(jv).isMember(jss::account_history_tx_first);
+            },
             std::format("{}{}", backfill, validated1),
             std::format("{}{}", backfill, validated2));
 
@@ -3470,7 +3532,7 @@ public:
                     return cfg;
                 }))};
 
-        auto const versions = {1u, 2u};
+        auto const versions = {1u, 2u, 3u};
         std::vector<std::pair<unsigned, std::unique_ptr<WSClient>>> clients;
         clients.reserve(versions.size());
         for (auto const version : versions)
@@ -3490,13 +3552,233 @@ public:
 
         for (auto const& [version, client] : clients)
         {
-            // With no message the value is null, which has no members.
-            auto const message =
+            // With no message the value is null, which has no members. A notification is read
+            // in the form of version 2.
+            auto const received =
                 client->findMsg(10s, ofType("consensusPhase")).value_or(json::Value{});
-            auto const label = std::format("version {}: {}", version, to_string(message));
+            auto const label = std::format("version {}: {}", version, to_string(received));
+            BEAST_EXPECTS(isNotification(received) == rpc::isSpecVersion(version), label);
+            auto const message = legacyForm(received);
             BEAST_EXPECTS(memberKinds(message) == "consensus:string type:string", label);
             BEAST_EXPECTS(memberOf(message, jss::consensus) == "establish", label);
+            // A later client does not wait for a message that did not arrive here.
+            if (received.isNull())
+                break;
         }
+    }
+
+    void
+    testPathFindUpdateHasTheVersionOfItsRequest()
+    {
+        testcase("A path_find update has the shape of the API version of its request");
+
+        using namespace std::chrono_literals;
+        using namespace jtx;
+
+        struct Case
+        {
+            unsigned streamVersion;
+            unsigned pathVersion;
+            // With 2 each request of the client has an `id`, with 1 it has none.
+            unsigned rpcVersion;
+        };
+        auto const cases = std::to_array<Case>({
+            {.streamVersion = 1u, .pathVersion = 3u, .rpcVersion = 2u},
+            {.streamVersion = 3u, .pathVersion = 1u, .rpcVersion = 2u},
+            {.streamVersion = 3u, .pathVersion = 3u, .rpcVersion = 1u},
+            {.streamVersion = 2u, .pathVersion = 2u, .rpcVersion = 2u},
+        });
+        for (auto const& [streamVersion, pathVersion, rpcVersion] : cases)
+        {
+            auto const what = [&](json::Value const& value) {
+                return std::format(
+                    "stream {} path {} rpc {}: {}",
+                    streamVersion,
+                    pathVersion,
+                    rpcVersion,
+                    to_string(value));
+            };
+
+            Env env{*this, singleThreadIo(envconfig())};
+            Account const alice{"alice"};
+            env.fund(XRP(10000), alice);
+            BEAST_EXPECT(env.syncClose());
+
+            // One connection has the `ledger` subscription and the path request.
+            auto wsc = makeWSClient(env.app().config(), true, rpcVersion);
+            auto const subscribed =
+                wsc->invoke("subscribe", streamRequest("ledger", streamVersion));
+            BEAST_EXPECTS(subscribed[jss::status] == jss::success, what(subscribed));
+
+            json::Value create;
+            create[jss::api_version] = pathVersion;
+            create[jss::subcommand] = "create";
+            create[jss::source_account] = alice.human();
+            create[jss::destination_account] = alice.human();
+            create[jss::destination_amount] = "1000000";
+            auto const created = wsc->invoke("path_find", create);
+            BEAST_EXPECTS(!created.isMember(jss::error), what(created));
+
+            BEAST_EXPECT(env.syncClose());
+
+            // The update is a notification from version 3 of its request. With no message the
+            // value is null.
+            auto const update = wsc->findMsg(5s, ofType("path_find")).value_or(json::Value{});
+            BEAST_EXPECTS(isNotification(update) == rpc::isSpecVersion(pathVersion), what(update));
+            // The rest of the test needs the update.
+            if (update.isNull())
+                return;
+            auto const content = legacyForm(update);
+            BEAST_EXPECTS(content.isMember(jss::full_reply), what(update));
+            // The `id` of the request is in the update, in `params` from version 3.
+            BEAST_EXPECTS(content.isMember(jss::id) == (rpcVersion == 2), what(update));
+
+            // The stream message has the version of the subscription.
+            auto const closed = wsc->findMsg(5s, ofType("ledgerClosed")).value_or(json::Value{});
+            BEAST_EXPECTS(
+                isNotification(closed) == rpc::isSpecVersion(streamVersion), what(closed));
+            BEAST_EXPECTS(legacyForm(closed).isMember(jss::ledger_index), what(closed));
+        }
+    }
+
+    void
+    testAFailedPathFindUpdateHasItsErrorInTheUpdate()
+    {
+        testcase("A path_find update that fails has the error members of its API version");
+
+        using namespace std::chrono_literals;
+        using namespace jtx;
+
+        for (auto const version : {2u, 3u})
+        {
+            auto const what = [&](json::Value const& value) {
+                return std::format("version {}: {}", version, to_string(value));
+            };
+
+            Env env{*this, singleThreadIo(envconfig())};
+            Account const alice{"alice"};
+            Account const bob{"bob"};
+            env.fund(XRP(10000), alice, bob);
+            BEAST_EXPECT(env.syncClose());
+
+            auto wsc = makeWSClient(env.app().config());
+            json::Value create;
+            create[jss::api_version] = version;
+            create[jss::subcommand] = "create";
+            create[jss::source_account] = alice.human();
+            create[jss::destination_account] = bob.human();
+            create[jss::destination_amount] = "1000000";
+            auto const created = wsc->invoke("path_find", create);
+            BEAST_EXPECTS(!created.isMember(jss::error), what(created));
+
+            // A search with no source currency in the request fails when the source account
+            // can send more than `kMaxAutoSrcCur` assets. XRP is one of them.
+            for (int i = 0; i < rpc::tuning::kMaxAutoSrcCur; ++i)
+                env.trust(alice[std::to_string(i + 100)](100), bob);
+            BEAST_EXPECT(env.syncClose());
+
+            auto const failed = [](json::Value const& jv) {
+                auto const update = legacyForm(jv);
+                return update[jss::type] == "path_find" && update.isMember(jss::error);
+            };
+            // With no message the value is null.
+            auto const received = wsc->findMsg(5s, failed).value_or(json::Value{});
+            BEAST_EXPECTS(isNotification(received) == rpc::isSpecVersion(version), what(received));
+            // The error members are the members of the update, in `params` from version 3.
+            auto const update = legacyForm(received);
+            BEAST_EXPECTS(
+                memberKinds(update) ==
+                    "error:string error_code:number error_message:string type:string",
+                what(received));
+            BEAST_EXPECTS(memberOf(update, jss::error) == "internal", what(received));
+            BEAST_EXPECTS(memberOf(update, jss::error_code) == RpcInternal, what(received));
+        }
+    }
+
+    void
+    testAccountHistoryIndexAtApiVersion3()
+    {
+        testcase("Each account history subscriber at API version 3 gets its own index");
+
+        using namespace std::chrono_literals;
+        using namespace jtx;
+
+        Env env{*this, singleThreadIo(envconfig())};
+        Account const alice{"alice"};
+        env.fund(XRP(10000), alice);
+        BEAST_EXPECT(env.syncClose());
+
+        json::Value request;
+        request[jss::account_history_tx_stream][jss::account] = alice.human();
+        request[jss::api_version] = 3u;
+        auto const subscribe = [&] {
+            auto client = makeWSClient(env.app().config());
+            auto const reply = client->invoke("subscribe", request);
+            BEAST_EXPECTS(reply[jss::status] == jss::success, to_string(reply));
+            return client;
+        };
+
+        // The first subscriber gets one transaction before the second one subscribes.
+        auto first = subscribe();
+        env(pay(env.master, alice, XRP(10)));
+        BEAST_EXPECT(env.syncClose());
+
+        auto second = subscribe();
+        env(pay(env.master, alice, XRP(10)));
+        auto const hash = to_string(env.tx()->getTransactionID());
+        BEAST_EXPECT(env.syncClose());
+
+        // The message of the second payment. One publish call sends it to the two subscribers.
+        auto const indexOf = [&](WSClient& client) {
+            auto const message = client
+                                     .findMsg(
+                                         5s,
+                                         [&](json::Value const& jv) {
+                                             auto const& params = memberOf(jv, jss::params);
+                                             return memberOf(params, jss::hash) == hash &&
+                                                 memberOf(params, jss::validated) == true;
+                                         })
+                                     .value_or(json::Value{});
+            BEAST_EXPECTS(isNotification(message), to_string(message));
+            return memberOf(memberOf(message, jss::params), jss::account_history_tx_index);
+        };
+        auto const firstIndex = indexOf(*first);
+        auto const secondIndex = indexOf(*second);
+        BEAST_EXPECTS(firstIndex == 1, to_string(firstIndex));
+        BEAST_EXPECTS(secondIndex == 0, to_string(secondIndex));
+    }
+
+    void
+    testAUrlSubscriberGetsTheEventCallAtApiVersion3()
+    {
+        testcase("A url subscriber at API version 3 gets the event call");
+
+        using namespace jtx;
+
+        // Receives each post of the subscription.
+        StandInHttpServer webhook;
+        Env env{*this, singleThreadIo(envconfig())};
+
+        auto const reply = rpcPayload(
+            env.rpc("json", "subscribe", to_string(urlRequest(webhook.url(), 3u, "ledger"))));
+        BEAST_EXPECTS(reply[jss::status] == jss::success, to_string(reply));
+
+        BEAST_EXPECT(env.syncClose());
+        auto const posted = webhook.requests(1);
+        if (!BEAST_EXPECT(!posted.empty()))
+            return;
+
+        // The body is a request with the method `event`. Its `params` is the message as the
+        // publisher built it, with a `seq` member.
+        auto const& body = posted.front().body;
+        json::Value event;
+        BEAST_EXPECTS(json::Reader{}.parse(body, event), body);
+        BEAST_EXPECTS(memberOf(event, jss::method) == "event", body);
+        auto const& message = memberOf(event, jss::params);
+        BEAST_EXPECTS(memberOf(message, jss::type) == "ledgerClosed", body);
+        BEAST_EXPECTS(message.isObject() && message.isMember(jss::seq), body);
+        BEAST_EXPECTS(message.isObject() && !message.isMember(jss::jsonrpc), body);
+        BEAST_EXPECTS(message.isObject() && !message.isMember(jss::params), body);
     }
 
     void
@@ -3544,6 +3826,10 @@ public:
         testManifestAndPeerStatusPublish();
         testStreamMessages();
         testConsensusPhaseMessages();
+        testPathFindUpdateHasTheVersionOfItsRequest();
+        testAFailedPathFindUpdateHasItsErrorInTheUpdate();
+        testAccountHistoryIndexAtApiVersion3();
+        testAUrlSubscriberGetsTheEventCallAtApiVersion3();
     }
 };
 
