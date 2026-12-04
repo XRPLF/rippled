@@ -239,7 +239,7 @@ private:
      * @param amount2Withdraw asset2 withdraw amount
      * @param lpTokensAMMBalance current AMM LPT balance
      * @param lpTokensWithdraw amount of lptokens to withdraw
-     * @param tfee trading fee in basis points
+     * @param tfee trading fee in tenths of a basis point (1000 = 1%)
      * @return The result code and the new LPToken balance of the AMM.
      */
     std::pair<TER, STAmount>
