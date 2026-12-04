@@ -1,0 +1,252 @@
+#include <test/jtx/Env.h>
+#include <test/jtx/RpcReply.h>
+#include <test/jtx/RpcRequests.h>
+#include <test/jtx/envconfig.h>
+
+#include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/json/Secret.h>
+#include <xrpl/json/json_forwards.h>
+#include <xrpl/json/json_value.h>
+#include <xrpl/json/to_string.h>
+#include <xrpl/protocol/ApiVersion.h>
+#include <xrpl/protocol/jss.h>
+
+#include <boost/beast/http/status.hpp>
+
+#include <string>
+#include <string_view>
+#include <utility>
+
+namespace xrpl::test {
+
+class RequestScreening_test : public beast::unit_test::Suite
+{
+    void
+    testRipplerpcVersions()
+    {
+        testcase("Each supported ripplerpc value is served and echoed");
+
+        using namespace jtx;
+        Env env{*this};
+
+        // A value that is not a string is refused.
+        {
+            auto const reply = postAtRippleRpc(env, "ping", 2);
+            BEAST_EXPECT(reply.status == kBadRequest);
+            BEAST_EXPECT(reply.body == "ripplerpc is not a string\r\n");
+        }
+
+        for (auto const version :
+             {rpc::kRippleRpcVersion1, rpc::kRippleRpcVersion2, rpc::kRippleRpcVersion3})
+        {
+            auto const label = std::string{version};
+            auto const reply = postAtRippleRpc(env, "ping", label);
+            BEAST_EXPECTS(reply.status == kOk, label);
+            BEAST_EXPECTS(memberOf(reply.json, jss::ripplerpc) == label, label);
+            BEAST_EXPECTS(
+                memberOf(memberOf(reply.json, jss::result), jss::status) == jss::success, label);
+        }
+    }
+
+    void
+    testPrivilegedRequestIsNotShed()
+    {
+        testcase("A privileged request is not shed from an overloaded endpoint");
+
+        using namespace jtx;
+
+        // A request with no privilege is shed.
+        {
+            Env env{*this, envconfig(noAdmin)};
+            auto const usage = overloadEndpoint(env);
+
+            auto const reply = post(env, makeRequest("ping"));
+            BEAST_EXPECT(reply.status == boost::beast::http::status::service_unavailable);
+            BEAST_EXPECT(reply.body == "Server is overloaded\r\n");
+        }
+
+        // A request with the admin role is answered.
+        {
+            Env env{*this};
+            auto const usage = overloadEndpoint(env);
+
+            auto const reply = post(env, makeRequest("ping"));
+            BEAST_EXPECT(reply.status == kOk);
+            BEAST_EXPECT(memberOf(memberOf(reply.json, jss::result), jss::status) == jss::success);
+        }
+    }
+
+    void
+    testLegacyBatchEntryRejections()
+    {
+        testcase("A rejected batch entry reports its code, its reason and a copy of the entry");
+
+        using namespace jtx;
+        Env env{*this, envconfig(noAdmin)};
+
+        auto const withMethod = [](json::Value method) {
+            json::Value entry(json::ValueType::Object);
+            entry[jss::method] = std::move(method);
+            return entry;
+        };
+
+        auto unservedVersion = withMethod("ping");
+        unservedVersion[jss::api_version] = 99;
+        unservedVersion[jss::secret] = kSensitiveSeed;
+
+        auto numericRipplerpc = withMethod("ping");
+        numericRipplerpc[jss::ripplerpc] = 2;
+
+        // The codes and the reasons are literals, so that a changed constant fails.
+        struct Case
+        {
+            std::string_view label;
+            json::Value entry;
+            json::Int code;
+            std::string_view message;
+            bool underRequest = false;
+        };
+        auto const cases = {
+            Case{
+                .label = "not an object",
+                .entry = 7,
+                .code = -32601,
+                .message = "Method not found",
+                .underRequest = true,
+            },
+            Case{
+                .label = "api_version not served",
+                .entry = unservedVersion,
+                .code = -32606,
+                .message = "invalid_API_version",
+                .underRequest = true,
+            },
+            Case{
+                .label = "admin command with no admin role",
+                .entry = withMethod("stop"),
+                .code = -32605,
+                .message = "Forbidden",
+            },
+            Case{
+                .label = "no method",
+                .entry = json::Value(json::ValueType::Object),
+                .code = -32601,
+                .message = "Null method",
+            },
+            Case{
+                .label = "null method",
+                .entry = withMethod(json::ValueType::Null),
+                .code = -32601,
+                .message = "Null method",
+            },
+            Case{
+                .label = "method is a number",
+                .entry = withMethod(1),
+                .code = -32601,
+                .message = "method is not string",
+            },
+            Case{
+                .label = "empty method",
+                .entry = withMethod(""),
+                .code = -32601,
+                .message = "method is empty",
+            },
+            Case{
+                .label = "ripplerpc is a number",
+                .entry = numericRipplerpc,
+                .code = -32601,
+                .message = "ripplerpc is not a string",
+            },
+        };
+
+        // Posts one entry in a batch and checks the error and the copy of the entry in the answer.
+        // The copy is under `request`, or it is the answer without its `error`. A secret of the
+        // entry is masked in the copy.
+        auto const expectRejected = [&](Case const& row) {
+            auto const posted = post(env, makeBatch({row.entry}));
+            auto const& answer = expectEntries(*this, posted, 1, row.label)[0u];
+            expectLegacyEntryError(*this, answer, row.code, row.message, row.label);
+
+            auto copy = row.underRequest ? memberOf(answer, jss::request) : answer;
+            if (!row.underRequest && copy.isObject())
+                copy.removeMember(jss::error);
+
+            auto sent = row.entry;
+            if (sent.isObject() && sent.isMember(jss::secret))
+                sent[jss::secret] = std::string{json::kSecretMask};
+            BEAST_EXPECTS(to_string(copy) == to_string(sent), std::string{row.label});
+        };
+
+        for (auto const& row : cases)
+            expectRejected(row);
+
+        // An endpoint at the drop threshold gets the overload error for each entry.
+        auto const usage = overloadEndpoint(env);
+        expectRejected(
+            Case{
+                .label = "overloaded",
+                .entry = withMethod("ping"),
+                .code = -32604,
+                .message = "Server is overloaded",
+            });
+    }
+
+    void
+    testLoneRejections()
+    {
+        testcase("A rejected lone request has the HTTP status and the reason of its rejection");
+
+        using namespace jtx;
+        Env env{*this, envconfig(noAdmin)};
+
+        json::Value unservedVersion(json::ValueType::Object);
+        unservedVersion[jss::api_version] = 99;
+
+        struct Case
+        {
+            std::string_view label;
+            json::Value request;
+            boost::beast::http::status status;
+            std::string_view body;
+        };
+        for (auto const& [label, request, status, body] : {
+                 Case{
+                     .label = "admin command with no admin role",
+                     .request = makeRequest("stop"),
+                     .status = boost::beast::http::status::forbidden,
+                     .body = "Forbidden\r\n",
+                 },
+                 Case{
+                     .label = "api_version not served",
+                     .request = makeRequest("ping", unservedVersion),
+                     .status = kBadRequest,
+                     .body = "invalid_API_version\r\n",
+                 },
+                 Case{
+                     .label = "empty method",
+                     .request = makeRequest(""),
+                     .status = kBadRequest,
+                     .body = "method is empty\r\n",
+                 },
+             })
+        {
+            auto const reply = post(env, request);
+            BEAST_EXPECTS(reply.status == status, std::string{label});
+            BEAST_EXPECTS(reply.body == body, std::string{label});
+        }
+    }
+
+public:
+    void
+    run() override
+    {
+        testRipplerpcVersions();
+        testPrivilegedRequestIsNotShed();
+        testLegacyBatchEntryRejections();
+        testLoneRejections();
+    }
+};
+
+BEAST_DEFINE_TESTSUITE(RequestScreening, rpc, xrpl);
+
+}  // namespace xrpl::test

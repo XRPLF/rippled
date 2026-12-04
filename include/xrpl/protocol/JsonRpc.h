@@ -1,5 +1,8 @@
 #pragma once
 
+#include <xrpl/json/json_forwards.h>
+#include <xrpl/json/json_value.h>
+
 #include <string_view>
 
 namespace xrpl::rpc {
@@ -14,5 +17,29 @@ namespace xrpl::rpc {
  * by the JSON-RPC specification.
  */
 inline constexpr std::string_view kJsonRpcVersion{"2.0"};
+
+/**
+ * Codes for the `code` member of a JSON-RPC error object.
+ *
+ * The specification reserves -32768 to -32000 and leaves -32000 to -32099 to
+ * the implementation. The codes from kJsonRpcServerOverloaded on are in the
+ * reserved range. Clients match on them.
+ */
+/** @{ */
+inline constexpr json::Int kJsonRpcMethodNotFound{-32601};
+inline constexpr json::Int kJsonRpcInvalidParams{-32602};
+inline constexpr json::Int kJsonRpcServerOverloaded{-32604};
+inline constexpr json::Int kJsonRpcForbidden{-32605};
+inline constexpr json::Int kJsonRpcWrongVersion{-32606};
+/** @} */
+
+/**
+ * Fixed texts for the `message` member of a JSON-RPC error object. A
+ * json::Value that is made from a static string holds the pointer and makes
+ * no copy.
+ */
+/** @{ */
+inline constexpr json::StaticString kJsonRpcMethodNotFoundMessage{"Method not found"};
+/** @} */
 
 }  // namespace xrpl::rpc

@@ -29,6 +29,7 @@
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/BuildInfo.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/JsonRpc.h>
 #include <xrpl/protocol/RPCErr.h>
 #include <xrpl/protocol/SystemParameters.h>
 #include <xrpl/protocol/jss.h>
@@ -63,6 +64,7 @@
 #include <chrono>
 #include <cstddef>
 #include <exception>
+#include <expected>
 #include <format>
 #include <limits>
 #include <map>
@@ -114,9 +116,81 @@ namespace {
  */
 /** @{ */
 constexpr std::string_view kRequestIsNotParsable = "Unable to parse request";
+constexpr std::string_view kRequestIsForbidden = "Forbidden";
+constexpr std::string_view kServiceIsUnavailable = "Service Unavailable";
+constexpr std::string_view kServerIsOverloaded = "Server is overloaded";
+constexpr std::string_view kLegacyMethodIsMissing = "Null method";
+constexpr std::string_view kLegacyMethodIsNotString = "method is not string";
+constexpr std::string_view kMethodIsEmpty = "method is empty";
+constexpr std::string_view kRipplerpcIsNotString = "ripplerpc is not a string";
+constexpr std::string_view kParamsAreUnparsable = "params unparsable";
 /** @} */
 
+/**
+ * A rejection of a request before it reaches a handler.
+ */
+struct Rejection
+{
+    json::Int code;             ///< The JSON-RPC error code in the reply to a batch entry.
+    std::string_view reason;    ///< The reason that the client receives.
+    int status = 400;           ///< The HTTP status of the reply to a lone request.
+    bool underRequest = false;  ///< The reply to a batch entry has the entry under `request`.
+};
+
 }  // namespace
+
+static json::Value
+makeJsonError(json::Int code, json::Value&& message)
+{
+    json::Value sub{json::ValueType::Object};
+    sub["code"] = code;
+    sub["message"] = std::move(message);
+    json::Value r{json::ValueType::Object};
+    r["error"] = sub;
+    return r;
+}
+
+/**
+ * Returns the reply to a batch entry that is rejected.
+ *
+ * @param entry The entry.
+ * @param rejection The rejection.
+ * @return The error object, beside the members of the entry or beside
+ *         `request`.
+ */
+static json::Value
+rejectedEntry(json::Value const& entry, Rejection const& rejection)
+{
+    json::Value r = rejection.underRequest ? json::Value{json::ValueType::Object} : entry;
+    if (rejection.underRequest)
+        r[jss::request] = entry;
+    r[jss::error] = makeJsonError(rejection.code, std::string{rejection.reason});
+    return r;
+}
+
+/**
+ * Checks the `method` of one request.
+ *
+ * @param method The `method` member of the request, or null when the request
+ *        has none.
+ * @return Nothing, or the rejection of a method that is null, not a string
+ *         or empty.
+ */
+[[nodiscard]] static std::expected<void, Rejection>
+checkMethod(json::Value const& method)
+{
+    auto const refusal = [](std::string_view reason) {
+        return std::unexpected(Rejection{.code = rpc::kJsonRpcMethodNotFound, .reason = reason});
+    };
+
+    if (method.isNull())
+        return refusal(kLegacyMethodIsMissing);
+    if (!method.isString())
+        return refusal(kLegacyMethodIsNotString);
+    if (method == "")
+        return refusal(kMethodIsEmpty);
+    return {};
+}
 
 // VFALCO TODO Rewrite to use boost::beast::http::fields
 static bool
@@ -320,7 +394,7 @@ ServerHandler::onRequest(Session& session)
     // Make sure RPC is enabled on the port
     if (!session.port().protocol.contains("http") && !session.port().protocol.contains("https"))
     {
-        httpTextReply(403, "Forbidden", makeOutput(session), app_.getJournal("RPC"));
+        httpTextReply(403, kRequestIsForbidden, makeOutput(session), app_.getJournal("RPC"));
         session.close(true);
         return;
     }
@@ -328,7 +402,7 @@ ServerHandler::onRequest(Session& session)
     // Check user/password authorization
     if (!authorized(session.port(), buildMap(session.request())))
     {
-        httpTextReply(403, "Forbidden", makeOutput(session), app_.getJournal("RPC"));
+        httpTextReply(403, kRequestIsForbidden, makeOutput(session), app_.getJournal("RPC"));
         session.close(true);
         return;
     }
@@ -342,7 +416,7 @@ ServerHandler::onRequest(Session& session)
     {
         // The coroutine was rejected, probably because we're shutting down.
         httpTextReply(
-            503, "Service Unavailable", makeOutput(*detachedSession), app_.getJournal("RPC"));
+            503, kServiceIsUnavailable, makeOutput(*detachedSession), app_.getJournal("RPC"));
         detachedSession->close(true);
         return;
     }
@@ -590,22 +664,6 @@ ServerHandler::processSession(
     }
 }
 
-static json::Value
-makeJsonError(json::Int code, json::Value&& message)
-{
-    json::Value sub{json::ValueType::Object};
-    sub["code"] = code;
-    sub["message"] = std::move(message);
-    json::Value r{json::ValueType::Object};
-    r["error"] = sub;
-    return r;
-}
-
-constexpr json::Int kMethodNotFound = -32601;
-constexpr json::Int kServerOverloaded = -32604;
-constexpr json::Int kForbidden = -32605;
-constexpr json::Int kWrongVersion = -32606;
-
 /**
  * The HTTP status the `ripplerpc: "3.0"` envelope reports for @p code.
  *
@@ -629,6 +687,222 @@ legacyHttpStatus(ErrorCodeI code)
             return rpc::errorCodeHttpStatus(code);
     }
 }
+
+namespace {
+
+/**
+ * A request that passed each check before dispatch.
+ */
+struct ScreenedRequest
+{
+    unsigned apiVersion;            ///< The API version that the request is served at.
+    Role role;                      ///< The role of the sender.
+    resource::Consumer usage;       ///< The resource entry that pays for the request.
+    std::string method;             ///< The name of the command.
+    json::Value params;             ///< The object that the handler reads.
+    std::string ripplerpc;          ///< The text that selects the reply envelope.
+    std::string_view user;          ///< The `X-User` header that the handler receives.
+    std::string_view forwardedFor;  ///< The `X-Forwarded-For` header that the handler receives.
+};
+
+/**
+ * Screens the requests of one HTTP body before dispatch.
+ */
+class RequestScreener
+{
+public:
+    /**
+     * Makes the screener of one HTTP body.
+     *
+     * @param resourceManager Where the resource entry of a request comes
+     *        from.
+     * @param journal Where a sender at the drop threshold is logged.
+     * @param betaEnabled Whether the server serves the beta version.
+     * @param port The port that the body arrived on.
+     * @param remoteAddress The address of the client.
+     * @param user The `X-User` header.
+     * @param forwardedFor The `X-Forwarded-For` header.
+     */
+    RequestScreener(
+        resource::Manager& resourceManager,
+        beast::Journal journal,
+        bool betaEnabled,
+        Port const& port,
+        beast::ip::Endpoint const& remoteAddress,
+        std::string_view user,
+        std::string_view forwardedFor)
+        : resourceManager_(resourceManager)
+        , journal_(journal)
+        , betaEnabled_(betaEnabled)
+        , port_(port)
+        , remoteAddress_(remoteAddress)
+        , user_(user)
+        , forwardedFor_(forwardedFor)
+    {
+    }
+
+    /**
+     * Screens one request: reads its API version, finds its role and its
+     * resource entry, and checks its `method`, its `params` and its
+     * `ripplerpc`.
+     *
+     * @param request The lone request or the batch entry.
+     * @param batch Whether @p request is an entry of a `method: "batch"`
+     *        body.
+     * @return The request, or its rejection. A rejection for the role, the
+     *         `method`, the `params` or the `ripplerpc` charges the sender
+     *         the fee of a malformed request.
+     */
+    [[nodiscard]] std::expected<ScreenedRequest, Rejection>
+    screen(json::Value const& request, bool batch);
+
+private:
+    resource::Manager& resourceManager_;
+    beast::Journal journal_;
+    bool betaEnabled_;
+    Port const& port_;
+    beast::ip::Endpoint const& remoteAddress_;
+    std::string_view user_;
+    std::string_view forwardedFor_;
+};
+
+std::expected<ScreenedRequest, Rejection>
+RequestScreener::screen(json::Value const& request, bool batch)
+{
+    // Only an entry of a batch can be a non-object, because a lone request is checked before
+    // it is screened. The entry has no members, so its copy goes under `request`.
+    if (!request.isObject())
+    {
+        return std::unexpected(
+            Rejection{
+                .code = rpc::kJsonRpcMethodNotFound,
+                .reason = rpc::kJsonRpcMethodNotFoundMessage.cStr(),
+                .underRequest = true,
+            });
+    }
+
+    // A request presents its API version and its admin login in the first element of `params`.
+    // The const `operator[]` gives null for an absent member.
+    json::Value const& given = request[jss::params];
+    bool const presents = given.isArray() && given.size() > 0;
+
+    unsigned apiVersion = rpc::kApiVersionIfUnspecified;
+    if (presents && given[0u].isObject())
+        apiVersion = rpc::getAPIVersionNumber(given[0u], betaEnabled_);
+
+    // A batch entry can name its version at its top level.
+    if (apiVersion == rpc::kApiVersionIfUnspecified && batch)
+        apiVersion = rpc::getAPIVersionNumber(request, betaEnabled_);
+
+    if (apiVersion == rpc::kApiInvalidVersion)
+    {
+        return std::unexpected(
+            Rejection{
+                .code = rpc::kJsonRpcWrongVersion,
+                .reason = jss::invalid_API_version.cStr(),
+                .underRequest = true,
+            });
+    }
+
+    json::Value const& method = request[jss::method];
+    std::string name = method.isString() ? method.asString() : std::string{};
+
+    auto const required =
+        method.isString() ? rpc::roleRequired(apiVersion, betaEnabled_, name) : Role::FORBID;
+    auto const role = presents && given[0u].isObjectOrNull()
+        ? requestRole(required, port_, given[0u], remoteAddress_, user_)
+        : requestRole(required, port_, json::ValueType::Object, remoteAddress_, user_);
+
+    // The request is made around its resource entry, because a copy of a resource::Consumer
+    // takes the lock of the resource manager. The checks below give the other members.
+    ScreenedRequest screened{
+        .apiVersion = apiVersion,
+        .role = role,
+        .usage =
+            requestInboundEndpoint(resourceManager_, remoteAddress_, role, user_, forwardedFor_),
+        .method = std::move(name),
+        .params = {},
+        .ripplerpc = std::string{rpc::kRippleRpcVersion1},
+        .user = {},
+        .forwardedFor = {},
+    };
+
+    // disconnect() charges the drop fee, so there is no other charge.
+    if (!isUnlimited(role) && screened.usage.disconnect(journal_))
+    {
+        return std::unexpected(
+            Rejection{
+                .code = rpc::kJsonRpcServerOverloaded,
+                .reason = kServerIsOverloaded,
+                .status = 503,
+            });
+    }
+
+    // The sender pays the fee of a malformed request for each rejection from here on.
+    auto const refuse = [&screened](Rejection const& rejection) {
+        screened.usage.charge(resource::kFeeMalformedRpc);
+        return std::unexpected(rejection);
+    };
+
+    if (role == Role::FORBID)
+    {
+        return refuse({
+            .code = rpc::kJsonRpcForbidden,
+            .reason = kRequestIsForbidden,
+            .status = 403,
+        });
+    }
+
+    if (auto const checked = checkMethod(method); !checked)
+        return refuse(checked.error());
+
+    // A batch entry is itself the object that its handler reads. In a lone request `params` is
+    // empty, which gives an empty object, or it is an array that holds only that object.
+    screened.params = batch ? request : given;
+    if (!batch)
+    {
+        json::Value& params = screened.params;
+        if (!params)
+        {
+            params = json::Value(json::ValueType::Object);
+        }
+        else if (!params.isArray() || params.size() != 1)
+        {
+            return refuse({.code = rpc::kJsonRpcInvalidParams, .reason = kParamsAreUnparsable});
+        }
+        else
+        {
+            params = std::move(params[0u]);
+            if (!params.isObjectOrNull())
+            {
+                return refuse({.code = rpc::kJsonRpcInvalidParams, .reason = kParamsAreUnparsable});
+            }
+        }
+    }
+
+    if (screened.params.isMember(jss::ripplerpc))
+    {
+        // Clients match on the method-not-found code for this condition.
+        json::Value const& ripplerpc = screened.params[jss::ripplerpc];
+        if (!ripplerpc.isString())
+            return refuse({.code = rpc::kJsonRpcMethodNotFound, .reason = kRipplerpcIsNotString});
+        screened.ripplerpc = ripplerpc.asString();
+    }
+
+    // The header values are cleared for the rest of the body when a request is not positively
+    // identified from a secure gateway.
+    if (role != Role::IDENTIFIED && role != Role::PROXY)
+    {
+        forwardedFor_ = {};
+        user_ = {};
+    }
+    screened.user = user_;
+    screened.forwardedFor = forwardedFor_;
+
+    return screened;
+}
+
+}  // namespace
 
 void
 ServerHandler::processRequest(
@@ -674,222 +948,42 @@ ServerHandler::processRequest(
         size = jsonOrig[jss::params].size();
     }
 
+    RequestScreener screener{
+        resourceManager_,
+        journal_,
+        app_.config().betaRpcApi,
+        port,
+        remoteIPAddress,
+        user,
+        forwardedFor,
+    };
     json::Value reply(batch ? json::ValueType::Array : json::ValueType::Object);
     auto const start(std::chrono::high_resolution_clock::now());
     for (unsigned i = 0; i < size; ++i)
     {
         json::Value const& jsonRPC = batch ? jsonOrig[jss::params][i] : jsonOrig;
 
-        if (!jsonRPC.isObject())
+        auto screened = screener.screen(jsonRPC, batch);
+        if (!screened)
         {
-            json::Value r(json::ValueType::Object);
-            r[jss::request] = jsonRPC;
-            r[jss::error] = makeJsonError(kMethodNotFound, "Method not found");
-            reply.append(r);
-            continue;
-        }
-
-        unsigned apiVersion = rpc::kApiVersionIfUnspecified;
-        if (jsonRPC.isMember(jss::params) && jsonRPC[jss::params].isArray() &&
-            jsonRPC[jss::params].size() > 0 && jsonRPC[jss::params][0u].isObject())
-        {
-            apiVersion = rpc::getAPIVersionNumber(
-                jsonRPC[jss::params][json::UInt(0)], app_.config().betaRpcApi);
-        }
-
-        if (apiVersion == rpc::kApiVersionIfUnspecified && batch)
-        {
-            // for batch request, api_version may be at a different level
-            apiVersion = rpc::getAPIVersionNumber(jsonRPC, app_.config().betaRpcApi);
-        }
-
-        if (apiVersion == rpc::kApiInvalidVersion)
-        {
+            // A lone request gets the HTTP reply, and a batch entry gets its error object in the
+            // reply array.
             if (!batch)
             {
-                httpTextReply(400, jss::invalid_API_version.cStr(), output, rpcJ);
+                httpTextReply(screened.error().status, screened.error().reason, output, rpcJ);
                 return;
             }
-            json::Value r(json::ValueType::Object);
-            r[jss::request] = jsonRPC;
-            r[jss::error] = makeJsonError(kWrongVersion, jss::invalid_API_version.cStr());
-            reply.append(r);
+            reply.append(rejectedEntry(jsonRPC, screened.error()));
             continue;
         }
+        json::Value& params = screened->params;
 
-        /* ------------------------------------------------------------------ */
-        auto role = Role::FORBID;
-        auto required = Role::FORBID;
-        if (jsonRPC.isMember(jss::method) && jsonRPC[jss::method].isString())
-        {
-            required = rpc::roleRequired(
-                apiVersion, app_.config().betaRpcApi, jsonRPC[jss::method].asString());
-        }
-
-        if (jsonRPC.isMember(jss::params) && jsonRPC[jss::params].isArray() &&
-            jsonRPC[jss::params].size() > 0 && jsonRPC[jss::params][json::UInt(0)].isObjectOrNull())
-        {
-            role = requestRole(
-                required, port, jsonRPC[jss::params][json::UInt(0)], remoteIPAddress, user);
-        }
-        else
-        {
-            role = requestRole(required, port, json::ValueType::Object, remoteIPAddress, user);
-        }
-
-        resource::Consumer usage;
-        if (isUnlimited(role))
-        {
-            usage = resourceManager_.newUnlimitedEndpoint(remoteIPAddress);
-        }
-        else
-        {
-            usage = resourceManager_.newInboundEndpoint(
-                remoteIPAddress, role == Role::PROXY, forwardedFor);
-            if (usage.disconnect(journal_))
-            {
-                if (!batch)
-                {
-                    httpTextReply(503, "Server is overloaded", output, rpcJ);
-                    return;
-                }
-                json::Value r = jsonRPC;
-                r[jss::error] = makeJsonError(kServerOverloaded, "Server is overloaded");
-                reply.append(r);
-                continue;
-            }
-        }
-
-        if (role == Role::FORBID)
-        {
-            usage.charge(resource::kFeeMalformedRpc);
-            if (!batch)
-            {
-                httpTextReply(403, "Forbidden", output, rpcJ);
-                return;
-            }
-            json::Value r = jsonRPC;
-            r[jss::error] = makeJsonError(kForbidden, "Forbidden");
-            reply.append(r);
-            continue;
-        }
-
-        if (!jsonRPC.isMember(jss::method) || jsonRPC[jss::method].isNull())
-        {
-            usage.charge(resource::kFeeMalformedRpc);
-            if (!batch)
-            {
-                httpTextReply(400, "Null method", output, rpcJ);
-                return;
-            }
-            json::Value r = jsonRPC;
-            r[jss::error] = makeJsonError(kMethodNotFound, "Null method");
-            reply.append(r);
-            continue;
-        }
-
-        json::Value const& method = jsonRPC[jss::method];
-        if (!method.isString())
-        {
-            usage.charge(resource::kFeeMalformedRpc);
-            if (!batch)
-            {
-                httpTextReply(400, "method is not string", output, rpcJ);
-                return;
-            }
-            json::Value r = jsonRPC;
-            r[jss::error] = makeJsonError(kMethodNotFound, "method is not string");
-            reply.append(r);
-            continue;
-        }
-
-        std::string const strMethod = method.asString();
-        if (strMethod.empty())
-        {
-            usage.charge(resource::kFeeMalformedRpc);
-            if (!batch)
-            {
-                httpTextReply(400, "method is empty", output, rpcJ);
-                return;
-            }
-            json::Value r = jsonRPC;
-            r[jss::error] = makeJsonError(kMethodNotFound, "method is empty");
-            reply.append(r);
-            continue;
-        }
-
-        // Extract request parameters from the request Json as `params`.
-        //
-        // If the field "params" is empty, `params` is an empty object.
-        //
-        // Otherwise, that field must be an array of length 1 (why?)
-        // and we take that first entry and validate that it's an object.
-        json::Value params;
-        if (!batch)
-        {
-            params = jsonRPC[jss::params];
-            if (!params)
-            {
-                params = json::Value(json::ValueType::Object);
-            }
-            else if (!params.isArray() || params.size() != 1)
-            {
-                usage.charge(resource::kFeeMalformedRpc);
-                httpTextReply(400, "params unparsable", output, rpcJ);
-                return;
-            }
-            else
-            {
-                params = std::move(params[0u]);
-                if (!params.isObjectOrNull())
-                {
-                    usage.charge(resource::kFeeMalformedRpc);
-                    httpTextReply(400, "params unparsable", output, rpcJ);
-                    return;
-                }
-            }
-        }
-        else  // batch
-        {
-            params = jsonRPC;
-        }
-
-        std::string ripplerpc{rpc::kRippleRpcVersion1};
-        if (params.isMember(jss::ripplerpc))
-        {
-            if (!params[jss::ripplerpc].isString())
-            {
-                usage.charge(resource::kFeeMalformedRpc);
-                if (!batch)
-                {
-                    httpTextReply(400, "ripplerpc is not a string", output, rpcJ);
-                    return;
-                }
-
-                json::Value r = jsonRPC;
-                r[jss::error] = makeJsonError(kMethodNotFound, "ripplerpc is not a string");
-                reply.append(r);
-                continue;
-            }
-            ripplerpc = params[jss::ripplerpc].asString();
-        }
-
-        /**
-         * Clear header-assigned values if not positively identified from a
-         * secureGateway.
-         */
-        if (role != Role::IDENTIFIED && role != Role::PROXY)
-        {
-            forwardedFor.remove_suffix(forwardedFor.size());
-            user.remove_suffix(user.size());
-        }
-
-        JLOG(journal_.debug()) << "Query: " << rpc::loggableCommandName(strMethod) << params;
+        JLOG(journal_.debug()) << "Query: " << rpc::loggableCommandName(screened->method) << params;
 
         // Provide the JSON-RPC method as the field "command" in the request.
-        params[jss::command] = strMethod;
-        JLOG(journal_.trace()) << "doRpcCommand:" << rpc::loggableCommandName(strMethod) << ":"
-                               << params;
+        params[jss::command] = screened->method;
+        JLOG(journal_.trace()) << "doRpcCommand:" << rpc::loggableCommandName(screened->method)
+                               << ":" << params;
 
         resource::Charge loadType = resource::kFeeReferenceRpc;
 
@@ -900,14 +994,14 @@ ServerHandler::processRequest(
                 .loadType = loadType,
                 .netOps = networkOPs_,
                 .ledgerMaster = app_.getLedgerMaster(),
-                .consumer = usage,
-                .role = role,
+                .consumer = screened->usage,
+                .role = screened->role,
                 .coro = coro,
                 .infoSub = InfoSub::pointer(),
-                .apiVersion = apiVersion,
+                .apiVersion = screened->apiVersion,
             },
             params,
-            {.user = user, .forwardedFor = forwardedFor},
+            {.user = screened->user, .forwardedFor = screened->forwardedFor},
         };
         json::Value result;
 
@@ -929,12 +1023,12 @@ ServerHandler::processRequest(
 
         logDuration(params, end - start, journal_);
 
-        usage.charge(loadType);
-        if (usage.warn())
+        screened->usage.charge(loadType);
+        if (screened->usage.warn())
             result[jss::warning] = jss::load;
 
         json::Value r(json::ValueType::Object);
-        if (ripplerpc >= rpc::kRippleRpcVersion2)
+        if (screened->ripplerpc >= rpc::kRippleRpcVersion2)
         {
             if (result.isMember(jss::error))
             {
