@@ -21,6 +21,7 @@
 #include <gtest/gtest.h>
 #include <helpers/TestSink.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -211,12 +212,9 @@ runBounded(csf::Sim& sim, csf::PeerGroup const& peers, int ledgers, csf::SimDura
         peer->start();
     }
     auto const reached = [&peers] {
-        for (csf::Peer const* peer : peers)
-        {
-            if (peer->completedLedgers < peer->targetLedgers)
-                return false;
-        }
-        return true;
+        return std::ranges::all_of(peers, [](csf::Peer const* peer) {
+            return peer->completedLedgers >= peer->targetLedgers;
+        });
     };
     auto const deadline = sim.scheduler.now() + limit;
     sim.scheduler.stepWhile([&] { return !reached() && sim.scheduler.now() < deadline; });
