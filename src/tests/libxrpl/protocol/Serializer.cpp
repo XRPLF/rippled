@@ -306,6 +306,8 @@ TEST(Serializer, field_decode_rejects_lengths_the_encoder_cannot_write)
         [&sit] { STVector256 const oversized(sit, sfAmendments); }, kDecode3ByteTooLarge));
 }
 
+namespace {
+
 struct VLRoundTripCase
 {
     std::string_view name;
@@ -328,6 +330,8 @@ constexpr auto kVLRoundTripCases = std::to_array<VLRoundTripCase>({
     {.name = "mid_3_byte", .length = 20'000, .header = {241, 29, 95}, .headerWidth = 3},
     {.name = "max_3_byte", .length = 918'744, .header = {254, 212, 23}, .headerWidth = 3},
 });
+
+}  // namespace
 
 struct AddVLRoundTripTest : ::testing::TestWithParam<VLRoundTripCase>
 {
