@@ -1772,6 +1772,11 @@ struct PayChan_test : public beast::unit_test::Suite
         auto& app = env.app();
         resource::Charge loadType = resource::kFeeReferenceRpc;
         resource::Consumer c;
+        json::Value params;
+        params[jss::public_key] = pkHex;
+        params[jss::channel_id] = chanStr;
+        params[jss::amount] = "1000";
+        params[jss::signature] = sig;
         rpc::JsonContext context{
             {
                 .j = env.journal,
@@ -1785,16 +1790,10 @@ struct PayChan_test : public beast::unit_test::Suite
                 .infoSub = {},
                 .apiVersion = rpc::kApiVersionIfUnspecified,
             },
-            {},
+            std::move(params),
             // NOLINTNEXTLINE(readability-trailing-comma) fix-it drops comma after `{}`
             {},
         };
-        json::Value params;
-        params[jss::public_key] = pkHex;
-        params[jss::channel_id] = chanStr;
-        params[jss::amount] = "1000";
-        params[jss::signature] = sig;
-        context.params = std::move(params);
 
         // Confirm default before calling handler
         BEAST_EXPECT(context.loadType == resource::kFeeReferenceRpc);
@@ -1843,6 +1842,10 @@ struct PayChan_test : public beast::unit_test::Suite
         auto& app = env.app();
         resource::Charge loadType = resource::kFeeReferenceRpc;
         resource::Consumer c;
+        json::Value params;
+        params[jss::channel_id] = chanStr;
+        params[jss::amount] = "1000";
+        params[jss::secret] = alice.name();  // use account name as seed
         rpc::JsonContext context{
             {
                 .j = env.journal,
@@ -1856,15 +1859,10 @@ struct PayChan_test : public beast::unit_test::Suite
                 .infoSub = {},
                 .apiVersion = rpc::kApiVersionIfUnspecified,
             },
-            {},
+            std::move(params),
             // NOLINTNEXTLINE(readability-trailing-comma) fix-it drops comma after `{}`
             {},
         };
-        json::Value params;
-        params[jss::channel_id] = chanStr;
-        params[jss::amount] = "1000";
-        params[jss::secret] = alice.name();  // use account name as seed
-        context.params = std::move(params);
 
         // Confirm default before calling handler
         BEAST_EXPECT(context.loadType == resource::kFeeReferenceRpc);

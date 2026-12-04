@@ -56,7 +56,7 @@ public:
                 {
                     // The current HTTP/S ServerHandler returns an HTTP 403
                     // error code here rather than a noPermission JSON error.
-                    // The JSONRPCClient just eats that error and returns null
+                    // The JsonRpcClient just eats that error and returns null
                     // result.
                     BEAST_EXPECT(jrr.isNull());
                 }

@@ -48,7 +48,11 @@ struct JsonContext : public Context
         std::string_view forwardedFor;
     };
 
-    json::Value params;
+    /**
+     * The request. A handler cannot change it, so each secret in it keeps the
+     * mark that it got where the request was parsed.
+     */
+    json::Value const params;
 
     Headers headers{};
 };

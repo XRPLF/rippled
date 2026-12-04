@@ -7,6 +7,7 @@
 #include <xrpld/rpc/detail/Tuning.h>
 
 #include <xrpl/basics/Log.h>
+#include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/json/json_value.h>
@@ -21,6 +22,7 @@
 #include <xrpl/server/NetworkOPs.h>
 
 #include <cstddef>
+#include <format>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -29,6 +31,23 @@
 namespace xrpl {
 
 namespace {
+
+/**
+ * Names the host and the port of a URL for a log line. The text holds no
+ * login, path or query of the URL.
+ *
+ * @param url The URL of a `subscribe` request.
+ * @return The host, followed by a colon and the port when the URL names a
+ *         port, or a fixed text when the URL does not parse.
+ */
+[[nodiscard]] std::string
+loggableHostAndPort(std::string const& url)
+{
+    ParsedUrl parsed;
+    if (!parseUrl(parsed, url))
+        return "(a URL that does not parse)";
+    return parsed.port ? std::format("{}:{}", parsed.domain, *parsed.port) : parsed.domain;
+}
 
 /**
  * Test whether admitting `additional` subscriptions would exceed the cap.
@@ -83,7 +102,7 @@ doSubscribe(rpc::JsonContext& context)
         ispSub = context.netOps.findRpcSub(strUrl);
         if (!ispSub)
         {
-            JLOG(context.j.debug()) << "doSubscribe: building: " << strUrl;
+            JLOG(context.j.debug()) << "doSubscribe: building: " << loggableHostAndPort(strUrl);
             try
             {
                 auto const rspSub = makeRPCSub(
@@ -104,7 +123,7 @@ doSubscribe(rpc::JsonContext& context)
         }
         else
         {
-            JLOG(context.j.trace()) << "doSubscribe: reusing: " << strUrl;
+            JLOG(context.j.trace()) << "doSubscribe: reusing: " << loggableHostAndPort(strUrl);
 
             if (auto const rpcSub = std::dynamic_pointer_cast<RPCSub>(ispSub))
             {

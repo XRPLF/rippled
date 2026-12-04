@@ -4,6 +4,7 @@
 
 #include <boost/beast/core/string.hpp>
 
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -11,6 +12,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -203,11 +205,42 @@ public:
     static std::optional<beast::Severity>
     fromString(std::string const& s);
 
-private:
-    // Maximum line length for log messages.
-    // If the message exceeds this length it will be truncated with ellipses.
-    static constexpr auto kMaximumMessageCharacters = 12 * 1024;
+    /**
+     * The most bytes of a log line. A longer line is cut and ends with an
+     * ellipsis.
+     */
+    static constexpr std::size_t kMaximumMessageCharacters = 12 * 1024;
 
+    /**
+     * Cuts @p text to kMaximumMessageCharacters bytes for a log line.
+     *
+     * The cut is by bytes, so a multi-byte character can be split. The
+     * result refers to @p text and is valid only while that text is. It
+     * adds no ellipsis. Logs::format adds one when it cuts the line.
+     *
+     * @param text The text to log.
+     * @return The first kMaximumMessageCharacters bytes of @p text, or all
+     *         of it when it is shorter.
+     */
+    [[nodiscard]] static constexpr std::string_view
+    capped(std::string_view text)
+    {
+        return text.substr(0, kMaximumMessageCharacters);
+    }
+
+private:
+    /**
+     * Builds the line that the log receives for a message.
+     *
+     * The line has the time, the partition, the severity and the message.
+     * A line that is longer than kMaximumMessageCharacters is cut to that
+     * length and ends with an ellipsis.
+     *
+     * @param output Receives the line.
+     * @param message The text of the message.
+     * @param severity The severity of the message.
+     * @param partition The name of the partition, which can be empty.
+     */
     static void
     format(
         std::string& output,
