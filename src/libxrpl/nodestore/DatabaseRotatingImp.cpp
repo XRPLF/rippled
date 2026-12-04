@@ -218,28 +218,25 @@ DatabaseRotatingImp::fetchNodeObject(
 
         // Otherwise try to fetch from the archive backend
         nodeObject = fetch(archive);
-        if (nodeObject)
+        if (nodeObject && (duplicate || inFlight || isRotationInFlight()))
         {
             // Update writable backend with data from the archive backend.
             // Check isRotationInFlight again, because it may have been set since the first check.
-            if (duplicate || inFlight || isRotationInFlight())
             {
-                {
-                    // Refresh the writable backend pointer since we need to use it
-                    std::scoped_lock const lock(mutex_);
-                    writable = writableBackend_;
-                }
-
-                if (duplicate)
-                {
-                    duplicationCount_.fetch_add(1, std::memory_order_relaxed);
-                }
-                else
-                {
-                    copyForwardCount_.fetch_add(1, std::memory_order_relaxed);
-                }
-                writable->store(nodeObject);
+                // Refresh the writable backend pointer since we need to use it
+                std::scoped_lock const lock(mutex_);
+                writable = writableBackend_;
             }
+
+            if (duplicate)
+            {
+                duplicationCount_.fetch_add(1, std::memory_order_relaxed);
+            }
+            else
+            {
+                copyForwardCount_.fetch_add(1, std::memory_order_relaxed);
+            }
+            writable->store(nodeObject);
         }
     }
 
