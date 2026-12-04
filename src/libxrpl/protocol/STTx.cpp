@@ -706,12 +706,14 @@ verifySigObject(STObject const& sigObject, Slice const& data) noexcept
 }
 
 /**
- * Verify the signature of one signing object: a P-256 passkey signature
- * (sfPasskeySignature) with verifySigObject, or any other signature with
- * verifyAnyKey.
+ * Verify the signature of one signing object: a P-256 signature, standard
+ * (sfTxnSignature) or passkey (sfPasskeySignature), with verifySigObject, and
+ * any other signature with verifyAnyKey.
  *
  * A P-256 key is never a UOV account reference, so with `scope` references
- * its passkey signature is left to the verdict the caller holds.
+ * its signature is left to the verdict the caller holds. A P-256 key is
+ * verified whatever the rules: without featurePasskey, preflightCheckPasskey
+ * rejects it with temDISABLED.
  *
  * Returns an error string, or std::nullopt when the signature verified.
  */
@@ -727,18 +729,17 @@ verifySignature(
 {
     auto const spk = sigObject.getFieldVL(sfSigningPubKey);
 
-    if (publicKeyType(makeSlice(spk)) == KeyType::P256 &&
-        sigObject.isFieldPresent(sfPasskeySignature))
+    if (publicKeyType(makeSlice(spk)) != KeyType::P256)
     {
-        if (scope == STTx::SignatureScope::References)
-            return std::nullopt;
-        if (verifySigObject(sigObject, data))
-            return std::nullopt;
-        return std::string("Invalid signature.");
+        Blob const signature = sigObject.getFieldVL(sfTxnSignature);
+        return verifyAnyKey(spk, data, signature, rules, lookup, policy, ownKeyID, scope);
     }
 
-    Blob const signature = sigObject.getFieldVL(sfTxnSignature);
-    return verifyAnyKey(spk, data, signature, rules, lookup, policy, ownKeyID, scope);
+    if (scope == STTx::SignatureScope::References)
+        return std::nullopt;
+    if (verifySigObject(sigObject, data))
+        return std::nullopt;
+    return std::string("Invalid signature.");
 }
 
 static std::expected<void, std::string>
