@@ -359,11 +359,9 @@ public:
             rocksdb::Options options;
             options.create_if_missing = false;
             options.max_open_files = 2000;  // 5000?
-            rocksdb::DB* pdb = nullptr;
-            rocksdb::Status const status = rocksdb::DB::OpenForReadOnly(options, fromPath, &pdb);
-            if (!status.ok() || (pdb == nullptr))
+            rocksdb::Status const status = rocksdb::DB::OpenForReadOnly(options, fromPath, &db);
+            if (!status.ok() || !db)
                 Throw<std::runtime_error>("Can't open '" + fromPath + "': " + status.ToString());
-            db.reset(pdb);
         }
         // Create data file with values
         std::size_t nitems = 0;

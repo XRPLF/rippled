@@ -78,17 +78,61 @@ open(soci::session& s, BasicConfig const& config, std::string const& dbName);
 void
 open(soci::session& s, std::string const& beName, std::string const& connectionString);
 
+/**
+ * Get the memory that SQLite uses in this process, over all connections.
+ *
+ * @param s A soci session that uses the SQLite backend.
+ * @return The memory in kilobytes, as reported by `sqlite3_memory_used()`.
+ * @throws std::logic_error if the session has no SQLite connection.
+ */
 std::uint32_t
 getKBUsedAll(soci::session& s);
+
+/**
+ * Get the memory that the page cache of one SQLite connection uses.
+ *
+ * @param s A soci session that uses the SQLite backend.
+ * @return The memory in kilobytes, as reported by `SQLITE_DBSTATUS_CACHE_USED`.
+ * @throws std::logic_error if the session has no SQLite connection.
+ */
 std::uint32_t
 getKBUsedDB(soci::session& s);
 
+/**
+ * Copy the bytes of a blob into a vector.
+ *
+ * @param from The blob to read.
+ * @param to The vector that receives the bytes. Its size becomes the length of the blob.
+ */
 void
 convert(soci::blob& from, std::vector<std::uint8_t>& to);
+
+/**
+ * Copy the bytes of a blob into a string.
+ *
+ * @param from The blob to read.
+ * @param to The string that receives the bytes. Its size becomes the length of the blob.
+ */
 void
 convert(soci::blob& from, std::string& to);
+
+/**
+ * Write the bytes of a vector into a blob, from its start.
+ *
+ * @param from The bytes to write.
+ * @param to The blob to write. If `from` is empty, the blob is trimmed to length 0.
+ * @note A blob that is longer than `from` keeps its remaining bytes.
+ */
 void
 convert(std::vector<std::uint8_t> const& from, soci::blob& to);
+
+/**
+ * Write the bytes of a string into a blob, from its start.
+ *
+ * @param from The bytes to write.
+ * @param to The blob to write. If `from` is empty, the blob is trimmed to length 0.
+ * @note A blob that is longer than `from` keeps its remaining bytes.
+ */
 void
 convert(std::string const& from, soci::blob& to);
 
@@ -102,6 +146,12 @@ public:
     virtual void
     schedule() = 0;
 
+    /**
+     * Run a passive WAL checkpoint on the database, if it is still open.
+     *
+     * @note It logs the result and marks the checkpointer as not running, so that the next
+     *       `schedule()` call can add a new job.
+     */
     virtual void
     checkpoint() = 0;
 };

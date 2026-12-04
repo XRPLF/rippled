@@ -52,7 +52,11 @@ Message::Message(
     setHeader(buffer_.data(), messageBytes, type, Algorithm::None, 0);
 
     if (messageBytes != 0)
-        message.SerializeToArray(buffer_.data() + kHeaderBytes, messageBytes);
+    {
+        [[maybe_unused]] bool const serialized =
+            message.SerializeToArray(buffer_.data() + kHeaderBytes, messageBytes);
+        XRPL_ASSERT(serialized, "xrpl::Message::Message : message serialized");
+    }
 
     XRPL_ASSERT(
         getBufferSize() == totalSize(message),
