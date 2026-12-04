@@ -38,10 +38,12 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Fees.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/JsonRpc.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
@@ -2345,6 +2347,53 @@ public:
     }
 
     void
+    testPathFindStatusAtApiVersion3()
+    {
+        testcase("A path_find status reply has no status member at API version 3");
+
+        using namespace jtx;
+
+        Env env{*this, singleThreadIo(envconfig())};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        env.fund(XRP(10000), alice, bob);
+        env.close();
+
+        // `path_find` is the one handler that writes `status` into its result. invokeRaw() returns
+        // the message as it arrived.
+        for (auto const apiVersion : {2u, 3u})
+        {
+            auto wsc = makeWSClient(env.app().config(), true, 2, {}, apiVersion);
+            json::Value create;
+            create[jss::subcommand] = "create";
+            create[jss::source_account] = alice.human();
+            create[jss::destination_account] = bob.human();
+            create[jss::destination_amount] = "100000000";
+            BEAST_EXPECT(wsc->invokeRaw("path_find", create));
+
+            json::Value status;
+            status[jss::subcommand] = "status";
+            // A null value stands for no reply.
+            auto const reply = wsc->invokeRaw("path_find", status).value_or(json::Value{});
+            auto const label = to_string(reply);
+            auto const& result = memberOf(reply, jss::result);
+            BEAST_EXPECTS(result.isMember(jss::alternatives), label);
+            BEAST_EXPECTS(memberOf(reply, jss::type) == jss::response, label);
+            if (rpc::isSpecVersion(apiVersion))
+            {
+                BEAST_EXPECTS(memberOf(reply, jss::jsonrpc) == rpc::kJsonRpcVersion, label);
+                BEAST_EXPECTS(!memberOf(reply, jss::id).isNull(), label);
+                BEAST_EXPECTS(!reply.isMember(jss::status), label);
+                BEAST_EXPECTS(!result.isMember(jss::status), label);
+            }
+            else
+            {
+                BEAST_EXPECTS(memberOf(reply, jss::status) == jss::success, label);
+            }
+        }
+    }
+
+    void
     testOneApiVersionPerConnection()
     {
         testcase("A connection subscribes at one API version only");
@@ -3161,6 +3210,7 @@ public:
         testMPTReSubscribeNotOvercounted();
         testMPTSharesCapWithAccounts();
         testMPTUnsubscribeFreesCap();
+        testPathFindStatusAtApiVersion3();
         testOneApiVersionPerConnection();
         testAFailedSubscribeFixesTheVersion();
         testOneApiVersionPerUrl();
