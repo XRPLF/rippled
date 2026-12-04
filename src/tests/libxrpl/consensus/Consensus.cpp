@@ -190,6 +190,39 @@ struct UndoDelay
     }
 };
 
+/**
+ * Run consensus until every peer in `peers` closes `ledgers` more ledgers, or
+ * until `limit` of simulated time passes. Sim::run has no time limit, so it
+ * never returns if consensus stalls.
+ *
+ * @param sim The simulation to run.
+ * @param peers The peers that must close the ledgers. Include every peer of
+ *     `sim`, or the others keep running without a target.
+ * @param ledgers The number of additional ledgers each peer must close.
+ * @param limit The most simulated time to run.
+ * @return `true` if every peer closed the ledgers within `limit`.
+ */
+bool
+runBounded(csf::Sim& sim, csf::PeerGroup const& peers, int ledgers, csf::SimDuration limit)
+{
+    for (csf::Peer* peer : peers)
+    {
+        peer->targetLedgers = peer->completedLedgers + ledgers;
+        peer->start();
+    }
+    auto const reached = [&peers] {
+        for (csf::Peer const* peer : peers)
+        {
+            if (peer->completedLedgers < peer->targetLedgers)
+                return false;
+        }
+        return true;
+    };
+    auto const deadline = sim.scheduler.now() + limit;
+    sim.scheduler.stepWhile([&] { return !reached() && sim.scheduler.now() < deadline; });
+    return reached();
+}
+
 }  // namespace
 
 TEST(ConsensusTest, should_close_ledger)
@@ -1623,17 +1656,25 @@ TEST(ConsensusTest, byzantine_close_time_no_quorum)
     network.trust(network);
     network.connect(network, round<milliseconds>(0.2 * parms.ledgerGRANULARITY));
 
+    // Each ledger closes in a few simulated seconds, so these limits fail a
+    // stalled run instead of hanging it.
+    constexpr int kMaxWarmUpLedgers = 50;
+    constexpr auto kLedgerTimeLimit = 1min;
+
     Peer const* h = honest[0];
-    while (h->lastClosedLedger.closeTimeResolution() >= parms.proposeFRESHNESS)
-        sim.run(1);
-    sim.run(2);
+    for (int i = 0; h->lastClosedLedger.closeTimeResolution() >= parms.proposeFRESHNESS; ++i)
+    {
+        ASSERT_LT(i, kMaxWarmUpLedgers) << "close time resolution never refined";
+        ASSERT_TRUE(runBounded(sim, network, 1, kLedgerTimeLimit));
+    }
+    ASSERT_TRUE(runBounded(sim, network, 2, 2 * kLedgerTimeLimit));
 
     NetClock::time_point const before = h->lastClosedLedger.closeTime();
 
     for (Peer* peer : byzantine)
         peer->clockSkew = 24h;
 
-    sim.run(1);
+    ASSERT_TRUE(runBounded(sim, network, 1, kLedgerTimeLimit));
 
     // Even with only itself + the Byzantine in the vote, the honest node's
     // close time advances by ~one interval, never by the ~24h proposed.
