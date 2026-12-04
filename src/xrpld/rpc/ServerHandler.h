@@ -230,14 +230,15 @@ private:
     processSession(std::shared_ptr<Session> const& session, std::shared_ptr<JobQueue::Coro> coro);
 
     /**
-     * Serves one HTTP body: parses it, serves a `method: "batch"` request
-     * entry by entry through rpc::doCommand, and writes the reply with its
-     * HTTP status.
+     * Serves one HTTP body: parses it, serves a batch body (an array, or a
+     * `method: "batch"` request) entry by entry through rpc::doCommand, and
+     * writes the reply with its HTTP status.
      *
      * A rejection before dispatch gets plain text below API version 3 and a
-     * JSON-RPC 2.0 error object from version 3, and a rejected batch entry
-     * gets an error object in the reply array. On a handler error only the
-     * `ripplerpc` 1.0 envelope echoes the masked request.
+     * JSON-RPC 2.0 error object from version 3 and for an array, and a
+     * rejected batch entry gets an error object in the reply array. On a
+     * handler error only the `ripplerpc` 1.0 envelope echoes the masked
+     * request.
      *
      * @param port The port the request arrived on, for its role and limits.
      * @param request The raw body.

@@ -123,6 +123,7 @@ namespace {
 constexpr std::string_view kRequestIsNotParsable = "Unable to parse request";
 constexpr std::string_view kRequestIsTooLarge = "Request is too large";
 constexpr std::string_view kRequestIsEmpty = "Request is empty";
+constexpr std::string_view kRequestIsNotObject = "Request is not a JSON object";
 constexpr std::string_view kRequestIsForbidden = "Forbidden";
 constexpr std::string_view kServiceIsUnavailable = "Service Unavailable";
 constexpr std::string_view kServerIsOverloaded = "Server is overloaded";
@@ -138,6 +139,10 @@ constexpr std::string_view kRipplerpcIsNotSupported = "ripplerpc is not a suppor
 constexpr std::string_view kParamsAreUnparsable = "params unparsable";
 constexpr std::string_view kBatchIsMalformed = "Malformed batch request";
 constexpr std::string_view kBatchHasTooManyEntries = "Batch has too many entries";
+constexpr std::string_view kBatchVersionsDiffer = "Batch entries name different versions";
+constexpr std::string_view kBatchEntryNamesVersionInParams =
+    "Batch entry names api_version in params";
+constexpr std::string_view kBatchRequiresSpecVersion = "Batch requires API version 3 or above";
 constexpr std::string_view kRequestNamesVersionInParams = "Request names api_version in params";
 constexpr std::string_view kThresholdIsExceeded = "threshold exceeded";
 /** @} */
@@ -1086,6 +1091,13 @@ enum class RequestForm {
      * rpc::kApiMinimumSpecVersion. The entry itself is the parameter object.
      */
     LegacyEntry,
+    /**
+     * An entry of a body that is an array, which is served at
+     * rpc::kApiMinimumSpecVersion or above. `params` has the parameters and
+     * the admin login, as in a RequestForm::Lone. The entry names its version
+     * at its top level only.
+     */
+    ArrayEntry,
 };
 
 }  // namespace
@@ -1231,7 +1243,8 @@ namesVersionInParams(json::Value const& request)
  * A RequestForm::Lone names a version of rpc::kApiMinimumSpecVersion or
  * above at its top level, and each other version in its parameters. A
  * RequestForm::LegacyEntry names its version in its parameters, and at its
- * top level when the parameters name no version or version 1.
+ * top level when the parameters name no version or version 1. A
+ * RequestForm::ArrayEntry names its version at its top level only.
  *
  * @param request The lone request or the batch entry. An entry need not be an
  *        object.
@@ -1248,6 +1261,13 @@ namesVersionInParams(json::Value const& request)
 static std::optional<unsigned>
 apiVersionOf(json::Value const& request, RequestForm form, bool betaEnabled)
 {
+    if (form == RequestForm::ArrayEntry)
+    {
+        if (!request.isObject() || !request.isMember(jss::api_version))
+            return std::nullopt;
+        return rpc::getAPIVersionNumber(request, betaEnabled);
+    }
+
     // The const `operator[]` gives null for an absent member.
     if (form == RequestForm::Lone && rpc::namesSpecVersion(request[jss::api_version]))
         return rpc::getAPIVersionNumber(request, betaEnabled);
@@ -1445,11 +1465,10 @@ struct UnreadBody
  * Parses the body of an HTTP request.
  *
  * @param request The raw body.
- * @return The parsed document, which is an object with one or more members,
- *         or the rejection: the body is above the size limit, does not
- *         parse, is an array, or is `{}` or `null`. For a body that does not
- *         parse, the text has the message of the parser. An array has the
- *         same text with no message.
+ * @return The parsed document, which is an object with one or more members
+ *         or an array, or the rejection: the body is above the size limit,
+ *         does not parse, or is `{}` or `null`. For a body that does not
+ *         parse, the text has the message of the parser.
  */
 [[nodiscard]] static std::expected<json::Value, UnreadBody>
 parseBody(std::string const& request)
@@ -1463,8 +1482,7 @@ parseBody(std::string const& request)
 
     json::Value body;
     json::Reader reader;
-    // An array is answered as a body that does not parse.
-    if (!reader.parse(request, body) || body.isArray())
+    if (!reader.parse(request, body))
     {
         return std::unexpected(
             UnreadBody{
@@ -1474,8 +1492,8 @@ parseBody(std::string const& request)
             });
     }
 
-    // The document is `{}` or `null`.
-    if (!body)
+    // The document is `{}` or `null`. An array is a batch, which screenBody() checks.
+    if (!body && !body.isArray())
         return fixed(kRequestIsEmpty);
 
     return body;
@@ -1491,8 +1509,14 @@ struct BodyShape
     RequestForm form = RequestForm::Lone;  ///< The form of each request in the body.
 
     /**
+     * The HTTP status of the reply to a batch body: 400 for an array in which
+     * no entry is an object, else 200.
+     */
+    int status = 200;
+
+    /**
      * The version of a body that is served at rpc::kApiMinimumSpecVersion or
-     * above.
+     * above. An entry of an array that names no version is served at it.
      */
     std::optional<unsigned> version;
 
@@ -1506,12 +1530,12 @@ struct BodyShape
      * specification.
      *
      * @return True for a body that is served at rpc::kApiMinimumSpecVersion or
-     *         above.
+     *         above, and for each body that is an array.
      */
     [[nodiscard]] bool
     spec() const
     {
-        return version.has_value();
+        return form == RequestForm::ArrayEntry || version.has_value();
     }
 };
 
@@ -1524,8 +1548,9 @@ struct RefusedBody
 
     /**
      * Whether the reply is the error object of specError(), which is the
-     * reply to a body that is served at rpc::kApiMinimumSpecVersion or above.
-     * Each other body gets the reason as plain text.
+     * reply to an array and to a body that is served at
+     * rpc::kApiMinimumSpecVersion or above. Each other body gets the reason as
+     * plain text.
      */
     bool spec;
 };
@@ -1533,8 +1558,86 @@ struct RefusedBody
 }  // namespace
 
 /**
+ * Finds the API version of an array, which is the batch of JSON-RPC 2.0, and
+ * the version that each entry names.
+ *
+ * An array is served at one version of rpc::kApiMinimumSpecVersion or above,
+ * which one entry or more must name. An entry that has an `api_version` in
+ * its `params` refuses the array. An array with no object entry is not
+ * refused: each entry gets its own rejection.
+ *
+ * @param entries The parsed body, an array.
+ * @param betaEnabled Whether the server serves the beta version.
+ * @return The form, or the refusal of the array, which is an error object.
+ */
+[[nodiscard]] static std::expected<BodyShape, RefusedBody>
+screenArray(json::Value const& entries, bool betaEnabled)
+{
+    auto const refuse = [](std::string_view reason, json::Int code = rpc::kJsonRpcInvalidRequest) {
+        return std::unexpected(
+            RefusedBody{.rejection = {.code = code, .reason = reason}, .spec = true});
+    };
+
+    // The count is checked before an entry is read.
+    if (entries.size() == 0)
+        return refuse(kRequestIsEmpty);
+    if (entries.size() > rpc::tuning::kMaxBatchEntries)
+        return refuse(kBatchHasTooManyEntries);
+
+    BodyShape shape;
+    shape.form = RequestForm::ArrayEntry;
+    bool object = false;    // An entry is an object.
+    bool unserved = false;  // An entry names a version that the server does not serve.
+    bool other = false;     // An entry names a served version that is not the body version.
+    for (auto const& entry : entries)
+    {
+        object = object || entry.isObject();
+        if (namesVersionInParams(entry))
+            return refuse(kBatchEntryNamesVersionInParams);
+        auto const named = apiVersionOf(entry, shape.form, betaEnabled);
+        shape.named.push_back(named);
+        if (!named)
+            continue;
+
+        if (named == rpc::kApiInvalidVersion)
+        {
+            unserved = true;
+        }
+        else if (!shape.version && rpc::isSpecVersion(*named))
+        {
+            shape.version = named;
+        }
+        else
+        {
+            other = other || named != shape.version;
+        }
+    }
+
+    // No entry is a request, so each entry gets its own rejection.
+    if (!object)
+    {
+        shape.status = 400;
+        return shape;
+    }
+
+    if (!shape.version)
+    {
+        // An array that names only versions that the server does not serve is refused for the
+        // version.
+        if (unserved && !other)
+            return refuse(jss::invalid_API_version.cStr(), rpc::kJsonRpcWrongVersion);
+        return refuse(kBatchRequiresSpecVersion);
+    }
+    if (other)
+        return refuse(kBatchVersionsDiffer);
+    return shape;
+}
+
+/**
  * Finds the form of a request body and the API version that each request in
  * it names.
+ *
+ * An array is a batch of RequestForm::ArrayEntry, which screenArray() checks.
  *
  * A body is a batch when its method is `batch` and its top level does not
  * name a version of rpc::kApiMinimumSpecVersion or above. Each entry of a
@@ -1546,14 +1649,17 @@ struct RefusedBody
  * when it then has an `api_version` in its `params`, and when its `params`
  * names such a version and its top level names none.
  *
- * @param body The parsed body, an object.
+ * @param body The parsed body, an object or an array.
  * @param betaEnabled Whether the server serves the beta version.
- * @return The form, or the refusal of the body. The refusal of a body whose
- *         version is known is an error object.
+ * @return The form, or the refusal of the body. The refusal of an array,
+ *         and of a body whose version is known, is an error object.
  */
 [[nodiscard]] static std::expected<BodyShape, RefusedBody>
 screenBody(json::Value const& body, bool betaEnabled)
 {
+    if (body.isArray())
+        return screenArray(body, betaEnabled);
+
     BodyShape shape;
     auto const refuse = [&shape](std::string_view reason) {
         return std::unexpected(
@@ -1769,24 +1875,28 @@ RequestScreener::screen(json::Value const& request, BodyShape const& shape, unsi
     };
 
     // Only an entry of a batch can be a non-object, because a lone request is checked before
-    // it is screened. The entry has no members, so its copy goes under `request`, and it has
-    // no login.
+    // it is screened. In an array it is an invalid request. In a `method: "batch"` body the
+    // entry has no members, so its copy goes under `request`. The entry has no login.
     if (!request.isObject())
     {
         auto payer = payerWithoutRole();
         return refuse(
             payer,
-            {
-                .code = rpc::kJsonRpcMethodNotFound,
-                .reason = rpc::kJsonRpcMethodNotFoundMessage.cStr(),
-                .underRequest = true,
-            });
+            shape.spec()
+                ? Rejection{.code = rpc::kJsonRpcInvalidRequest, .reason = kRequestIsNotObject}
+                : Rejection{
+                      .code = rpc::kJsonRpcMethodNotFound,
+                      .reason = rpc::kJsonRpcMethodNotFoundMessage.cStr(),
+                      .underRequest = true,
+                  });
     }
 
     // A request presents its admin login with its parameters.
     json::Value const& presented = requestParams(request, shape.form);
 
-    unsigned const apiVersion = shape.named[index].value_or(rpc::kApiVersionIfUnspecified);
+    // A request that names no version is served at the version of its body, if the body has one.
+    unsigned const apiVersion =
+        shape.named[index].value_or(shape.version.value_or(rpc::kApiVersionIfUnspecified));
     if (apiVersion == rpc::kApiInvalidVersion)
     {
         auto payer = payerWithoutRole(presented);
@@ -1902,15 +2012,19 @@ ServerHandler::processRequest(
     bool const batch = shape->form != RequestForm::Lone;
     // The family of API versions of the body is decided here, one time.
     bool const spec = shape->spec();
-    unsigned const size = batch ? jsonOrig[jss::params].size() : 1;
+    // The entries of a `method: "batch"` body are in its `params`. An array is itself the
+    // entries.
+    json::Value const& entries =
+        shape->form == RequestForm::LegacyEntry ? jsonOrig[jss::params] : jsonOrig;
+    unsigned const size = batch ? entries.size() : 1;
 
     json::Value reply(batch ? json::ValueType::Array : json::ValueType::Object);
-    // A batch has the HTTP status 200. Only a lone request selects the status.
-    int httpStatus = 200;
+    // Only a lone request selects the status from its reply.
+    int httpStatus = shape->status;
     auto const start(std::chrono::high_resolution_clock::now());
     for (unsigned i = 0; i < size; ++i)
     {
-        json::Value const& jsonRPC = batch ? jsonOrig[jss::params][i] : jsonOrig;
+        json::Value const& jsonRPC = batch ? entries[i] : jsonOrig;
 
         auto screened = screener.screen(jsonRPC, *shape, i);
         if (!screened)
@@ -1920,7 +2034,8 @@ ServerHandler::processRequest(
             Rejection const& rejection = screened.error();
             if (batch)
             {
-                reply.append(rejectedEntry(jsonRPC, rejection));
+                reply.append(
+                    spec ? specError(jsonRPC, rejection) : rejectedEntry(jsonRPC, rejection));
                 continue;
             }
             if (spec)

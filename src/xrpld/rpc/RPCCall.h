@@ -129,8 +129,12 @@ commandLineMethodNames();
  *
  * A request that names an `api_version` of rpc::kApiMinimumSpecVersion or
  * above is sent with that member at the top level of the body, beside
- * `method`, and not in `params`. A lower version is sent in `params`, and so
- * is each version that an entry of a `json2` batch names.
+ * `method`, and not in `params`. A lower version is sent in `params`.
+ *
+ * A `json2` batch in which each request names such a version is sent as an
+ * array, which is the batch of JSON-RPC 2.0: each entry has its `api_version`
+ * at its top level and its arguments in `params`. Each other `json2` batch is
+ * sent as a `method: "batch"` body.
  *
  * @param args The method name followed by its arguments.
  * @param config The client configuration naming the server and credentials.
