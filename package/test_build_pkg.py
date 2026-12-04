@@ -32,31 +32,36 @@ BUILD_WORKFLOW = b.SRC_DIR / ".github" / "workflows" / "reusable-build-test-conf
 def test_sanitizer_names_are_those_the_build_defines() -> None:
     pattern = r'list\(APPEND sanitizers_list "(\w+)"\)'
     defined = set(re.findall(pattern, SANITIZERS_CMAKE.read_text()))
-    assert defined == set(REPORTED.values()) | NOT_PACKAGED
-    assert b.SANITIZER_METADATA == REPORTED
+    assert (
+        defined == set(REPORTED.values()) | NOT_PACKAGED
+    ), f"{SANITIZERS_CMAKE} defines {defined}"
+    assert b.SANITIZER_METADATA == REPORTED, b.SANITIZER_METADATA
+    assert set(b.SANITIZER_VARIANTS) == {
+        f"{compiler}-release-{sanitizer}"
+        for compiler in ("gcc", "clang")
+        for sanitizer in REPORTED
+    }, b.SANITIZER_VARIANTS
 
 
 def test_sanitizer_package_has_the_version_of_the_plain_package() -> None:
-    # A Release build without a sanitizer reports the tag as it is. A sanitizer
-    # build appends its name to the build metadata.
-    for tag, channel in (
-        ("3.5.0", "stable"),
-        ("3.5.0-b1", "beta"),
-        ("3.5.0-b1+hotfix1", "beta"),
-        ("3.5.0-b1+ASAN", "beta"),
-        ("3.5.0-b1+fix.TSAN", "beta"),
-        ("3.5.0-b1+0123456789abcdef0123456789abcdef01234567", "beta"),
-        ("3.4.0-custom-1+fix2", "custom"),
-        (f"{b.DEV_VERSION}+0123456", "develop"),
+    # A Release build with a sanitizer reports its tag with the name of the
+    # sanitizer appended to the build metadata.
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    for reported, variant, channel, expected in (
+        ("3.5.0+ASAN", "clang-release-asan", "stable", "3.5.0"),
+        ("3.5.0-b1+UBSAN", "gcc-release-ubsan", "beta", "3.5.0~b1"),
+        ("3.5.0-b1+hotfix1.TSAN", "clang-release-tsan", "beta", "3.5.0~b1+hotfix1"),
+        (f"3.5.0-b1+{commit}.ASAN", "gcc-release-asan", "beta", f"3.5.0~b1+{commit}"),
+        (
+            "3.4.0-custom-1+fix-2.UBSAN",
+            "clang-release-ubsan",
+            "custom",
+            "3.4.0~custom.1+fix.2",
+        ),
+        (f"{b.DEV_VERSION}+0123456.TSAN", "gcc-release-tsan", "develop", "0.0.0~dev"),
     ):
-        for variant in b.SANITIZER_VARIANTS:
-            name = REPORTED[variant.rpartition("-")[2]]
-            reported = tag + ("." if "+" in tag else "+") + name
-            version = b.without_sanitizer_metadata(reported, variant)
-            assert version == tag, (tag, variant)
-            assert b.package_version(version, channel) == b.package_version(
-                tag, channel
-            ), (tag, variant)
+        version = b.without_sanitizer_metadata(reported, variant)
+        assert b.package_version(version, channel) == expected, (reported, variant)
 
 
 def test_variant_names_the_sanitizer_of_the_binary() -> None:
@@ -67,7 +72,7 @@ def test_variant_names_the_sanitizer_of_the_binary() -> None:
             return False
         return True
 
-    for tag in ("3.5.0", "3.5.0-b1+hotfix1", f"{b.DEV_VERSION}+0123456.DEBUG"):
+    for tag in ("3.5.0", "3.5.0-b1+hotfix1", f"{b.DEV_VERSION}+0123456"):
         for variant in ("", "assert"):
             assert accepted(tag, variant), (tag, variant)
         for variant in b.SANITIZER_VARIANTS:
@@ -196,7 +201,7 @@ def main() -> int:
         try:
             fn()
             print(f"PASS {name}")
-        except AssertionError as exc:
+        except Exception as exc:  # noqa: BLE001
             failed += 1
             print(f"FAIL {name}: {exc!r}")
     print(f"\n{len(tests) - failed}/{len(tests)} passed")

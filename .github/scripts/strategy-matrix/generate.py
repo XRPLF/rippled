@@ -172,9 +172,9 @@ def _check_disabled(disabled: object) -> None:
 # nightly run and the weekly run build every config between them.
 #
 # Configs may also opt into 'benchmark' to smoke-run the benchmarks, or carry a
-# 'package' map to be packaged as well. Note that either applies to every entry
-# a config expands into, so only set them on configs that expand to a single
-# combination.
+# 'package' map to be packaged as well. Either applies to every entry a config
+# expands into. Each entry of a packaged config must build a package name of
+# its own, which the generator checks.
 #
 # A config with a 'disabled' reason is built by no event until the field is
 # removed. The reason says why, since JSON has no comments. Its other fields
@@ -226,8 +226,15 @@ class LinuxConfig:
 
     def __post_init__(self) -> None:
         _check_disabled(self.disabled)
+        assert all(s in _SANITIZER_SUFFIX for s in self.sanitizers), (
+            f"unsupported sanitizers {self.sanitizers!r}: "
+            f"use one or more of {', '.join(_SANITIZER_SUFFIX)}."
+        )
         if isinstance(self.package, dict):
             self.package = PackageConfig(**self.package)
+        assert (
+            self.package is None or "Debug" not in self.build_type
+        ), "a config with a 'package' map cannot list the Debug build type."
         if self.package is not None and self.sanitizers:
             assert not self.package.variant, (
                 f"a config with a sanitizer gets its package variant from its "
