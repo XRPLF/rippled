@@ -2725,6 +2725,98 @@ public:
     }
 
     void
+    testASubscribeChangesTheWebhookLoginByVersion()
+    {
+        testcase("A subscribe changes the login of a webhook with the fields of its API version");
+
+        using namespace jtx;
+
+        // From rpc::kApiMinimumSpecVersion `url_username` and `url_password` change the login of
+        // the subscriber of a url. Below that version only `username` and `password` change it.
+        struct Case
+        {
+            unsigned apiVersion;
+            // The fields of the second request that hold the login `b:p2`.
+            json::StaticString username;
+            json::StaticString password;
+            // The login that the stand-in receives after the second request.
+            char const* received;
+        };
+        for (auto const& [apiVersion, username, password, received] : {
+                 Case{
+                     .apiVersion = 1u,
+                     .username = jss::url_username,
+                     .password = jss::url_password,
+                     .received = "a:p1",
+                 },
+                 Case{
+                     .apiVersion = 1u,
+                     .username = jss::username,
+                     .password = jss::password,
+                     .received = "b:p2",
+                 },
+                 Case{
+                     .apiVersion = 2u,
+                     .username = jss::url_username,
+                     .password = jss::url_password,
+                     .received = "a:p1",
+                 },
+                 Case{
+                     .apiVersion = 2u,
+                     .username = jss::username,
+                     .password = jss::password,
+                     .received = "b:p2",
+                 },
+                 Case{
+                     .apiVersion = 3u,
+                     .username = jss::url_username,
+                     .password = jss::url_password,
+                     .received = "b:p2",
+                 },
+             })
+        {
+            // Receives each post of the subscription.
+            StandInHttpServer webhook;
+            Env env{*this, singleThreadIo(envconfig())};
+
+            auto const label = [&](std::string const& text) {
+                return std::format("{} {}: {}", apiVersion, username.cStr(), text);
+            };
+
+            json::Value make = urlRequest(webhook.url(), apiVersion);
+            make[jss::url_username] = "a";
+            make[jss::url_password] = "p1";
+            auto const made = subscribeByRpc(env, make);
+            BEAST_EXPECTS(made[jss::status] == jss::success, label(to_string(made)));
+
+            BEAST_EXPECT(env.syncClose());
+            auto const first = webhook.requests(1);
+            if (BEAST_EXPECTS(!first.empty(), label("no post")))
+            {
+                BEAST_EXPECTS(
+                    first.back().authorization == basicAuthorization("a:p1"),
+                    label(first.back().authorization));
+            }
+
+            // A request for the same url with another login.
+            json::Value change = urlRequest(webhook.url(), apiVersion);
+            change[username] = "b";
+            change[password] = "p2";
+            auto const changed = subscribeByRpc(env, change);
+            BEAST_EXPECTS(changed[jss::status] == jss::success, label(to_string(changed)));
+
+            BEAST_EXPECT(env.syncClose());
+            auto const second = webhook.requests(first.size() + 1);
+            if (BEAST_EXPECTS(second.size() > first.size(), label("no post")))
+            {
+                BEAST_EXPECTS(
+                    second.back().authorization == basicAuthorization(received),
+                    label(second.back().authorization));
+            }
+        }
+    }
+
+    void
     testProposedStreamsFollowTheConnectionVersion()
     {
         testcase("transactions_proposed and accounts_proposed publish at the connection's version");
@@ -3821,6 +3913,7 @@ public:
         testAFailedSubscribeFixesTheVersion();
         testOneApiVersionPerUrl();
         testARefusedSubscribeKeepsTheWebhookLogin();
+        testASubscribeChangesTheWebhookLoginByVersion();
         testProposedStreamsFollowTheConnectionVersion();
         testConsensusNeedsNoAdminRole();
         testManifestAndPeerStatusPublish();

@@ -125,6 +125,21 @@ bool
 parseUrl(ParsedUrl& pUrl, std::string const& strUrl);
 
 /**
+ * Reports whether the text of a URL holds a login.
+ *
+ * A login is the part before the `@` of the authority, as in
+ * `scheme://username:password@hostname/`. The authority is the text between
+ * `//` and the next `/`, `?` or `#`. The text need not be a URL that
+ * parseUrl() accepts.
+ *
+ * @param url The text to inspect.
+ * @return True if the authority has an `@`. Each URL for which parseUrl()
+ *         gives a username or a password is such a text.
+ */
+[[nodiscard]] bool
+urlHoldsLogin(std::string_view url);
+
+/**
  * Remove leading and trailing ASCII whitespace.
  *
  * Whitespace is the fixed set " \t\n\v\f\r"; the current locale is not
