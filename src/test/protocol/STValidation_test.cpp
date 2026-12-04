@@ -187,9 +187,9 @@ public:
                     .checkSignature = false,
                     .requireCanonicalOrder = false,
                 });
-            BEAST_EXPECT(val);
-            BEAST_EXPECT(val->isFieldPresent(sfLedgerSequence));
-            BEAST_EXPECT(val->isFieldPresent(sfSignature));
+            // STObject::add writes fields sorted by field code, so the parsed
+            // object serializes back to the canonical bytes.
+            BEAST_EXPECT(val->getSerialized() == canonical->getSerialized());
         }
         catch (std::exception const& ex)
         {
