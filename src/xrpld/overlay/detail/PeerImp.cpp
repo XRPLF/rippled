@@ -7,6 +7,7 @@
 #include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/ledger/LedgerNodeHelpers.h>
 #include <xrpld/app/ledger/TransactionMaster.h>
+#include <xrpld/app/misc/OnChainManifests.h>
 #include <xrpld/app/misc/Transaction.h>
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/overlay/Cluster.h>
@@ -38,6 +39,7 @@
 #include <xrpl/consensus/Validations.h>
 #include <xrpl/core/HashRouter.h>
 #include <xrpl/core/Job.h>
+#include <xrpl/core/NetworkIDService.h>
 #include <xrpl/core/PerfLog.h>
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_value.h>
@@ -3108,9 +3110,9 @@ PeerImp::checkTransaction(
         if (auto const [fee, feeReason] = checkManifestIngressFee(app_, *stx);
             fee == ManifestIngressFee::Refused)
         {
-            JLOG(p_journal_.trace()) << "Dropping manifest-authorized tx "
-                                     << stx->getTransactionID() << ": " << feeReason;
-            charge(Resource::feeUselessData, "manifest fee miss");
+            JLOG(pJournal_.trace()) << "Dropping manifest-authorized tx " << stx->getTransactionID()
+                                    << ": " << feeReason;
+            charge(resource::kFeeUselessData, "manifest fee miss");
             return;
         }
 
@@ -3118,8 +3120,11 @@ PeerImp::checkTransaction(
         {
             // Check the signature before handing off to the job queue.
             auto const& validatedRules = app_.getLedgerMaster().getValidatedRules();
-            if (auto [valid, validReason] =
-                    checkValidity(app_.getHashRouter(), *stx, validatedRules);
+            if (auto [valid, validReason] = checkValidity(
+                    app_.getHashRouter(),
+                    *stx,
+                    validatedRules,
+                    app_.getNetworkIDService().getNetworkID());
                 valid != Validity::Valid)
             {
                 if (!validReason.empty())

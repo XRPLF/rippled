@@ -326,7 +326,11 @@ Transactor::preflight2(PreflightContext const& ctx)
     // Do not add any checks after this point that are relevant for
     // batch inner transactions. They will be skipped.
 
-    auto const sigValid = checkValidity(ctx.registry.get().getHashRouter(), ctx.tx, ctx.rules);
+    auto const sigValid = checkValidity(
+        ctx.registry.get().getHashRouter(),
+        ctx.tx,
+        ctx.rules,
+        ctx.registry.get().getNetworkIDService().getNetworkID());
     if (sigValid.first == Validity::SigBad)
     {
         JLOG(ctx.j.debug()) << "preflight2: bad signature. " << sigValid.second;

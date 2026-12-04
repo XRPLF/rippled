@@ -5,6 +5,7 @@
 #include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/ledger/OpenLedger.h>
 #include <xrpld/app/main/Application.h>
+#include <xrpld/app/misc/OnChainManifests.h>
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/core/TimeKeeper.h>
 
@@ -26,6 +27,7 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <tuple>
 
 namespace xrpl {
 
@@ -172,11 +174,11 @@ handleNewValidation(
     // Resolving now also means this validation is classified in the round it
     // arrived in rather than written off along with every other one until the
     // trusted set is next recomputed.
-    if (app.validatorManifests().getMasterKey(signingKey) == signingKey)
+    if (app.getValidatorManifests().getMasterKey(signingKey) == signingKey)
     {
-        if (auto const view = app.openLedger().current();
+        if (auto const view = app.getOpenLedger().current();
             view && view->rules().enabled(featureOnChainManifests))
-            app.validatorManifests().applyLedgerSigningKey(*view, signingKey);
+            std::ignore = applyLedgerSigningKey(app.getValidatorManifests(), *view, signingKey);
     }
 
     // Ensure validation is marked as trusted if signer currently trusted

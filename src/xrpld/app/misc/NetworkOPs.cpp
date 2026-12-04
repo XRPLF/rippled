@@ -15,6 +15,7 @@
 #include <xrpld/app/main/Tuning.h>
 #include <xrpld/app/misc/DeliverMax.h>
 #include <xrpld/app/misc/FeeVote.h>
+#include <xrpld/app/misc/OnChainManifests.h>
 #include <xrpld/app/misc/Transaction.h>
 #include <xrpld/app/misc/TxQ.h>
 #include <xrpld/app/misc/ValidatorKeys.h>
@@ -1428,15 +1429,18 @@ NetworkOPsImp::submitTransaction(std::shared_ptr<STTx const> const& iTrans)
     {
         // Not a bad signature: this server may not have reached the fee
         // setting the transaction was built for. Drop without marking it bad.
-        if (auto const [fee, feeReason] = checkManifestIngressFee(app_, *trans);
+        if (auto const [fee, feeReason] = checkManifestIngressFee(registry_.get(), *trans);
             fee == ManifestIngressFee::Refused)
         {
-            JLOG(m_journal.debug()) << "Submitted manifest-authorized tx dropped: " << feeReason;
+            JLOG(journal_.debug()) << "Submitted manifest-authorized tx dropped: " << feeReason;
             return;
         }
 
         auto const [validity, reason] = checkValidity(
-            registry_.get().getHashRouter(), *trans, ledgerMaster_.getValidatedRules());
+            registry_.get().getHashRouter(),
+            *trans,
+            ledgerMaster_.getValidatedRules(),
+            registry_.get().getNetworkIDService().getNetworkID());
 
         if (validity != Validity::Valid)
         {
@@ -1464,7 +1468,7 @@ NetworkOPsImp::submitTransaction(std::shared_ptr<STTx const> const& iTrans)
 void
 NetworkOPsImp::publishNewerManifests(ReadView const& ledger)
 {
-    for (auto const& pk : app_.validators().getTrustedMasterKeys())
+    for (auto const& pk : registry_.get().getValidators().getTrustedMasterKeys())
     {
         // Only for validators that have opted in by publishing on-ledger
         // already. Submitting spends the master key account's balance, so an
@@ -1473,15 +1477,15 @@ NetworkOPsImp::publishNewerManifests(ReadView const& ledger)
         if (!sleMan)
             continue;
 
-        auto const held = app_.validatorManifests().getRawManifest(pk);
+        auto const held = registry_.get().getValidatorManifests().getRawManifest(pk);
         if (!held || held->first <= sleMan->getFieldU32(sfSequence))
             continue;
 
         auto const hex = makeSetManifestTx(
             makeSlice(held->second),
-            app_.config().NETWORK_ID,
-            *app_.openLedger().current(),
-            app_.journal("Manifest"));
+            registry_.get().getNetworkIDService().getNetworkID(),
+            *registry_.get().getOpenLedger().current(),
+            registry_.get().getJournal("Manifest"));
 
         auto const blob = hex ? strUnHex(*hex) : std::nullopt;
         if (!blob || blob->empty())
@@ -1494,15 +1498,15 @@ NetworkOPsImp::publishNewerManifests(ReadView const& ledger)
         {
             SerialIter sit{makeSlice(*blob)};
             stTx = std::make_shared<STTx const>(std::ref(sit));
-            tx = std::make_shared<Transaction>(stTx, reason, app_);
+            tx = std::make_shared<Transaction>(stTx, reason, registry_.get().getApp());
         }
         catch (std::exception const& e)
         {
-            JLOG(m_journal.warn()) << "publishNewerManifests: " << e.what() << " " << reason;
+            JLOG(journal_.warn()) << "publishNewerManifests: " << e.what() << " " << reason;
             continue;
         }
 
-        if (tx->getStatus() != NEW)
+        if (tx->getStatus() != TransStatus::NEW)
             continue;
 
         // The master key account pays. Skip rather than submit something that
@@ -1512,14 +1516,14 @@ NetworkOPsImp::publishNewerManifests(ReadView const& ledger)
         if (!sleAcct || sleAcct->getFieldAmount(sfBalance).xrp() < (*stTx)[sfFee].xrp())
             continue;
 
-        JLOG(m_journal.info()) << "publishNewerManifests: publishing manifest seq " << held->first
-                               << " for " << toBase58(TokenType::NodePublic, pk);
+        JLOG(journal_.info()) << "publishNewerManifests: publishing manifest seq " << held->first
+                              << " for " << toBase58(TokenType::NodePublic, pk);
 
         // Submitted from the job queue because this runs on the consensus
         // thread, which must not block on transaction processing.
-        m_job_queue.addJob(jtTRANSACTION, "publishManifest", [this, tx]() {
+        jobQueue_.addJob(JtTransaction, "publishManifest", [this, tx] {
             auto t = tx;
-            processTransaction(t, false, false, FailHard::no);
+            processTransaction(t, false, false, FailHard::No);
         });
     }
 }
@@ -1565,18 +1569,21 @@ NetworkOPsImp::preProcessTransaction(std::shared_ptr<Transaction>& transaction)
     // reachable, and the handler below is the correct response to it.
     // Before checkValidity(), which verifies the manifest: a fee miss is local
     // and must not mark the transaction bad.
-    if (auto const [fee, feeReason] =
-            checkManifestIngressFee(app_, *transaction->getSTransaction());
+    if (auto const [fee, feeReason] = checkManifestIngressFee(registry_.get(), sttx);
         fee == ManifestIngressFee::Refused)
     {
-        JLOG(m_journal.debug()) << "Manifest-authorized tx dropped: " << feeReason;
-        transaction->setStatus(INVALID);
+        JLOG(journal_.debug()) << "Manifest-authorized tx dropped: " << feeReason;
+        transaction->setStatus(TransStatus::INVALID);
         transaction->setResult(telMANIFEST_FEE_MISMATCH);
         return false;
     }
 
     auto const& viewRules = view->rules();
-    auto const [validity, reason] = checkValidity(registry_.get().getHashRouter(), sttx, viewRules);
+    auto const [validity, reason] = checkValidity(
+        registry_.get().getHashRouter(),
+        sttx,
+        viewRules,
+        registry_.get().getNetworkIDService().getNetworkID());
 
     // Not concerned with local checks at this point.
     if (validity == Validity::SigBad)
@@ -2352,8 +2359,10 @@ NetworkOPsImp::beginConsensus(
     // half of the mapping ever comes from a manifest.
     if (prevLedger->rules().enabled(featureOnChainManifests))
     {
-        app_.validatorManifests().applyLedger(
-            *prevLedger, app_.validators().getTrustedMasterKeys());
+        std::ignore = applyLedgerManifests(
+            registry_.get().getValidatorManifests(),
+            *prevLedger,
+            registry_.get().getValidators().getTrustedMasterKeys());
 
         // The reverse of applyLedger above. Manifests reach us by peer gossip
         // and in published validator lists, both of which can arrive before

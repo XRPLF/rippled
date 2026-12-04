@@ -8,6 +8,7 @@
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/tx/applySteps.h>
 
+#include <cstdint>
 #include <string>
 #include <utility>
 
@@ -39,6 +40,16 @@ enum class Validity {
 /**
  * Checks transaction signature and local checks.
  *
+ * A SetManifest with empty SigningPubKey and TxnSignature carries no account
+ * signature. When OnChainManifests is enabled, its envelope must be the
+ * canonical one for `networkID`, and the manifest's own signatures are
+ * verified instead.
+ *
+ * @param router The hash router that caches the verdict
+ * @param tx The transaction to check
+ * @param rules The rules to check it under
+ * @param networkID This server's network ID
+ *
  * @return A `Validity` enum representing how valid the
  *     `STTx` is and, if not `Valid`, a reason string.
  *
@@ -51,43 +62,7 @@ enum class Validity {
  * @see Validity
  */
 std::pair<Validity, std::string>
-checkValidity(HashRouter& router, STTx const& tx, Rules const& rules);
-
-/** Ingress fee outcome for a manifest-authorized SetManifest.
-
-    @see checkManifestIngressFee
-*/
-enum class ManifestIngressFee {
-    /// Not a manifest-authorized SetManifest, or the amendment is not
-    /// enabled; checkValidity applies as usual.
-    NotApplicable,
-    /// The Fee is canonical for the ledger this server would apply it to.
-    Canonical,
-    /// A canonically shaped envelope whose Fee cannot be confirmed here. Drop
-    /// without verifying the manifest. Not a bad signature: the same bytes
-    /// may be canonical on another node, or here once this node reaches the
-    /// fee setting they were built for.
-    Refused
-};
-
-/** Checks an unsigned SetManifest's Fee before any manifest signature work.
-
-    The canonical Fee follows the voted base fee of the parent of the ledger
-    a transaction is applied to. Ingress accepts exactly the value for this
-    server's open ledger, priced from its parent: the same value preclaim
-    enforces, so nothing that passes here is refused there for its Fee. A
-    server with no validated ledger, or one that is amendment blocked, has no
-    trustworthy base and refuses.
-
-    Every ingress caller runs this before checkValidity(), which no longer
-    checks the Fee because the transactor engine calls it without a ledger.
-    A Refused result must be dropped without marking the transaction bad or
-    charging for an invalid signature.
-
-    @return the outcome and, if Refused, a reason
-*/
-std::pair<ManifestIngressFee, std::string>
-checkManifestIngressFee(Application& app, STTx const& tx);
+checkValidity(HashRouter& router, STTx const& tx, Rules const& rules, std::uint32_t networkID);
 
 /**
  * Sets the validity of a given transaction in the cache.

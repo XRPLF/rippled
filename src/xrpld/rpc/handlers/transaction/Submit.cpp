@@ -1,5 +1,6 @@
 #include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/ledger/OpenLedger.h>
+#include <xrpld/app/misc/OnChainManifests.h>
 #include <xrpld/app/misc/Transaction.h>
 #include <xrpld/rpc/Context.h>
 #include <xrpld/rpc/Role.h>
@@ -9,6 +10,7 @@
 #include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/safe_cast.h>
 #include <xrpl/basics/strHex.h>
+#include <xrpl/core/NetworkIDService.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>
@@ -93,11 +95,11 @@ doSubmit(rpc::JsonContext& context)
         // OnChainManifests amendment accepts a manifest submission here; turn
         // it into the transaction that carries it and drop through to normal
         // tx_blob processing below.
-        auto const view = context.app.openLedger().current();
+        auto const view = context.app.getOpenLedger().current();
 
         // The transaction built below carries no account signature; its
         // authority is the manifest's own master and ephemeral signatures,
-        // which checkValidity() only honours once the amendment is active.
+        // which checkValidity() only accepts once the amendment is active.
         // Without this the submitter is told their transaction is unsigned,
         // which reads as their mistake. It isn't -- the feature is not live
         // yet -- so say so before touching the manifest at all.
@@ -113,7 +115,10 @@ doSubmit(rpc::JsonContext& context)
             return rpcError(RpcInvalidParams);
 
         auto const hex = makeSetManifestTx(
-            makeSlice(*raw), context.app.config().NETWORK_ID, *view, context.app.journal("Submit"));
+            makeSlice(*raw),
+            context.app.getNetworkIDService().getNetworkID(),
+            *view,
+            context.app.getJournal("Submit"));
 
         if (!hex)
         {
@@ -163,7 +168,10 @@ doSubmit(rpc::JsonContext& context)
                 context.app.getHashRouter(), stTx->getTransactionID(), Validity::SigGoodOnly);
         }
         auto [validity, reason] = checkValidity(
-            context.app.getHashRouter(), *stTx, context.ledgerMaster.getCurrentLedger()->rules());
+            context.app.getHashRouter(),
+            *stTx,
+            context.ledgerMaster.getCurrentLedger()->rules(),
+            context.app.getNetworkIDService().getNetworkID());
         if (validity != Validity::Valid)
         {
             jvResult[jss::error] = "invalidTransaction";

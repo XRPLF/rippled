@@ -20,7 +20,9 @@
 #include <xrpl/tx/applySteps.h>
 #include <xrpl/tx/transactors/system/SetManifest.h>
 
+#include <cstdint>
 #include <exception>
+#include <expected>
 #include <string>
 #include <utility>
 
@@ -60,8 +62,47 @@ constexpr HashRouterFlags kSfSiggoodOldPrefix = HashRouterFlags::PRIVATE8;
 
 //------------------------------------------------------------------------------
 
+namespace {
+
+/**
+ * Whether `tx` claims the manifest's own signatures as its authority.
+ *
+ * Such a SetManifest has empty SigningPubKey and TxnSignature, so the account
+ * signature check does not apply to it.
+ */
+bool
+isManifestAuthorized(STTx const& tx, Rules const& rules)
+{
+    return rules.enabled(featureOnChainManifests) && hasManifestAuthorityMarkers(tx) &&
+        tx.isFieldPresent(sfManifest);
+}
+
+/**
+ * The signature check of a manifest-authorized SetManifest.
+ *
+ * Structural nonsense must not buy manifest signature checks, so the envelope
+ * shape is checked first. The Fee depends on ledger fee state, which
+ * checkValidity does not have; ingress callers pin it first with
+ * checkManifestIngressFee(), and the transactor pins it against the applying
+ * view in checkFee().
+ */
+std::expected<void, std::string>
+checkManifestAuthority(STTx const& tx, std::uint32_t networkID)
+{
+    if (!hasCanonicalSetManifestShape(tx, networkID))
+        return std::unexpected("Manifest-authorized envelope is not canonical");
+
+    auto const manifest = deserializeManifest(tx.peekAtField(sfManifest).downcast<STObject>());
+    if (!manifest || !manifest->verify())
+        return std::unexpected("Manifest signature is bad");
+
+    return {};
+}
+
+}  // namespace
+
 std::pair<Validity, std::string>
-checkValidity(HashRouter& router, STTx const& tx, Rules const& rules)
+checkValidity(HashRouter& router, STTx const& tx, Rules const& rules, std::uint32_t networkID)
 {
     auto const id = tx.getTransactionID();
     auto const flags = router.getFlags(id);
@@ -96,31 +137,6 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules)
     auto const sigbadFlag = oldPrefixSig ? kSfSigbadOldPrefix : kSfSigbad;
     auto const siggoodFlag = oldPrefixSig ? kSfSiggoodOldPrefix : kSfSiggood;
 
-    if (rules.enabled(featureOnChainManifests) && hasManifestAuthorityMarkers(tx) &&
-        tx.isFieldPresent(sfManifest))
-    {
-        // Structural nonsense must not buy manifest signature checks. The Fee
-        // depends on ledger fee state, which this function does not have;
-        // ingress callers pin it first with checkManifestIngressFee(), and the
-        // transactor pins it against the applying view in checkFee().
-        if (!hasCanonicalSetManifestShape(tx, config.NETWORK_ID))
-            return {Validity::SigBad, "Manifest-authorized envelope is not canonical"};
-
-        // perform alternative signature check over manifest
-        STObject const& manObj =
-            const_cast<xrpl::STTx&>(tx).getField(sfManifest).downcast<STObject>();
-
-        auto man = deserializeManifest(manObj);
-        if (!man.has_value() || !man->verify())
-            return {Validity::SigBad, "Manifest signature is bad"};
-
-        std::string reason;
-        if (!passesLocalChecks(tx, reason))
-            return {Validity::SigGoodOnly, reason};
-
-        return {Validity::Valid, ""};
-    }
-
     if (any(flags & sigbadFlag))
     {
         // Signature is known bad
@@ -129,7 +145,9 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules)
 
     if (!any(flags & siggoodFlag))
     {
-        auto const sigVerify = tx.checkSign(rules);
+        auto const sigVerify = isManifestAuthorized(tx, rules)
+            ? checkManifestAuthority(tx, networkID)
+            : tx.checkSign(rules);
         if (!sigVerify)
         {
             router.setFlags(id, sigbadFlag);
@@ -341,55 +359,6 @@ applyTransaction(
         JLOG(j.warn()) << "Throws: " << ex.what();
         return ApplyTransactionResult::Fail;
     }
-}
-
-std::pair<ManifestIngressFee, std::string>
-checkManifestIngressFee(Application& app, STTx const& tx)
-{
-    auto const open = app.openLedger().current();
-    if (!open->rules().enabled(featureOnChainManifests) || !hasManifestAuthorityMarkers(tx))
-        return {ManifestIngressFee::NotApplicable, {}};
-
-    // A non-canonical shape can never become valid, so it is not a fee miss:
-    // leave it to checkValidity(), which rejects it as a bad envelope.
-    if (!hasCanonicalSetManifestShape(tx, app.config().NETWORK_ID))
-        return {ManifestIngressFee::NotApplicable, {}};
-
-    // An amendment-blocked node's open ledger may sit on history the network
-    // is not validating, and with no validated ledger there is no agreed base
-    // at all. Neither is a reason to spend manifest crypto finding out.
-    if (app.getOPs().isAmendmentBlocked())
-        return {ManifestIngressFee::Refused, "server is amendment blocked"};
-    auto const validated = app.getLedgerMaster().getValidatedLedger();
-    if (!validated)
-        return {ManifestIngressFee::Refused, "no validated ledger"};
-
-    try
-    {
-        auto const fee = tx[sfFee].xrp();
-        auto const& manifest = const_cast<STTx&>(tx).getField(sfManifest).downcast<STObject>();
-
-        // A transaction is priced from the parent of the ledger it is applied
-        // to. Here that is the open ledger, whose fees() are its parent's:
-        // exactly what preclaim enforces. A wrapper priced for any other fee
-        // setting cannot apply on this server, so it is not worth verifying,
-        // and no remembered setting widens the set of txids that reach
-        // manifest signature checks.
-        if (auto const canonical = canonicalSetManifestFee(open->fees().base, manifest);
-            canonical && *canonical == fee)
-            return {ManifestIngressFee::Canonical, {}};
-    }
-    catch (std::exception const&)
-    {
-        // Malformed Fee or manifest: leave it to checkValidity()'s shape
-        // check, which rejects it as a bad envelope.
-        return {ManifestIngressFee::NotApplicable, {}};
-    }
-
-    return {
-        ManifestIngressFee::Refused,
-        "Fee is not the canonical SetManifest fee for this server's open "
-        "ledger"};
 }
 
 }  // namespace xrpl

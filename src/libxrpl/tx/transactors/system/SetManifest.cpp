@@ -1,19 +1,37 @@
 #include <xrpl/tx/transactors/system/SetManifest.h>
 
+#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Log.h>
-#include <xrpl/basics/StringUtilities.h>  // strUnHex
-#include <xrpl/ledger/View.h>
-#include <xrpl/protocol/Feature.h>
+#include <xrpl/basics/Slice.h>
+#include <xrpl/basics/strHex.h>
+#include <xrpl/beast/utility/Journal.h>
+#include <xrpl/beast/utility/Zero.h>
+#include <xrpl/core/NetworkIDService.h>
+#include <xrpl/core/ServiceRegistry.h>
+#include <xrpl/ledger/ReadView.h>
+#include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/Keylet.h>
+#include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STLedgerEntry.h>
+#include <xrpl/protocol/STObject.h>
+#include <xrpl/protocol/STTx.h>
+#include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/SystemParameters.h>
-#include <xrpl/protocol/TxFlags.h>
+#include <xrpl/protocol/TER.h>
+#include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/serialize.h>
-#include <xrpl/protocol/st.h>
 #include <xrpl/server/Manifest.h>
 
+#include <cstdint>
+#include <exception>
 #include <limits>
+#include <memory>
+#include <optional>
+#include <string>
 
 namespace xrpl {
 
@@ -24,7 +42,7 @@ hasManifestAuthorityMarkers(STTx const& tx) noexcept
     {
         return tx.getTxnType() == ttMANIFEST_SET && tx.isFieldPresent(sfSigningPubKey) &&
             tx.getSigningPubKey().empty() && tx.isFieldPresent(sfTxnSignature) &&
-            tx.getSignature().empty();
+            tx.getFieldVL(sfTxnSignature).empty();
     }
     catch (std::exception const&)
     {
@@ -32,8 +50,12 @@ hasManifestAuthorityMarkers(STTx const& tx) noexcept
     }
 }
 
-/** Build the only permitted outer transaction for `manifest`. */
-static STTx
+namespace {
+
+/**
+ * Build the only permitted outer transaction for `manifest`.
+ */
+STTx
 canonicalSetManifest(
     STObject const& manifest,
     AccountID const& account,
@@ -53,12 +75,13 @@ canonicalSetManifest(
     });
 }
 
-/** The NetworkID a canonical envelope carries for this server's network.
-
-    Networks above 1024 require the field and legacy networks forbid it
-    (preflight0), so the canonical envelope follows the same rule.
+/**
+ * The NetworkID a canonical envelope carries for this server's network.
+ *
+ * Networks above 1024 require the field and legacy networks forbid it
+ * (preflight0), so the canonical envelope follows the same rule.
  */
-static std::optional<std::uint32_t>
+std::optional<std::uint32_t>
 canonicalNetworkID(std::uint32_t networkID)
 {
     if (networkID > 1024)
@@ -66,12 +89,20 @@ canonicalNetworkID(std::uint32_t networkID)
     return std::nullopt;
 }
 
+STObject const&
+manifestObject(STTx const& tx)
+{
+    return tx.peekAtField(sfManifest).downcast<STObject>();
+}
+
+}  // namespace
+
 bool
 hasCanonicalSetManifestShape(STTx const& tx, std::uint32_t networkID) noexcept
 {
     try
     {
-        auto const& manifest = const_cast<STTx&>(tx).getField(sfManifest).downcast<STObject>();
+        auto const& manifest = manifestObject(tx);
         auto const masterKey = manifest.getFieldVL(sfPublicKey);
         if (!publicKeyType(makeSlice(masterKey)))
             return false;
@@ -99,54 +130,36 @@ canonicalSetManifestFee(XRPAmount base, STObject const& manifest)
     // reference fee (ledger state, never local load) and the manifest's size.
     // Only the multipliers are fixed; a fee vote changes the canonical txid
     // once.
-    constexpr std::int64_t baseUnits = 100;
-    constexpr std::int64_t unitsPerByte = 10;
-    constexpr auto maxDrops = std::numeric_limits<std::int64_t>::max();
+    constexpr std::int64_t kBaseUnits = 100;
+    constexpr std::int64_t kUnitsPerByte = 10;
+    constexpr auto kMaxDrops = std::numeric_limits<std::int64_t>::max();
 
-    // Largest size for which baseUnits + bytes * unitsPerByte cannot overflow.
-    constexpr std::uint64_t maxBytes = (maxDrops - baseUnits) / unitsPerByte;
+    // Largest size for which kBaseUnits + bytes * kUnitsPerByte cannot overflow.
+    constexpr std::uint64_t kMaxBytes = (kMaxDrops - kBaseUnits) / kUnitsPerByte;
 
     auto const bytes = manifest.getSerializer().getDataLength();
 
     // A non-positive base would make the transaction free.
-    if (base <= beast::zero || bytes == 0 || bytes > maxBytes)
+    if (base <= beast::kZero || bytes == 0 || bytes > kMaxBytes)
         return std::nullopt;
 
-    auto const units = baseUnits + static_cast<std::int64_t>(bytes) * unitsPerByte;
+    auto const units = kBaseUnits + (static_cast<std::int64_t>(bytes) * kUnitsPerByte);
 
     // base is positive, so this is an exact test for units * base overflowing.
-    if (units > maxDrops / base.drops())
+    if (units > kMaxDrops / base.drops())
         return std::nullopt;
 
     XRPAmount const fee{base.drops() * units};
-    if (!isLegalAmount(fee) || fee <= beast::zero)
+    if (!isLegalAmount(fee) || fee <= beast::kZero)
         return std::nullopt;
     return fee;
-}
-
-TxConsequences
-SetManifest::makeTxConsequences(PreflightContext const& ctx)
-{
-    return TxConsequences{ctx.tx, TxConsequences::normal};
 }
 
 NotTEC
 SetManifest::preflight(PreflightContext const& ctx)
 {
-    if (!ctx.rules.enabled(featureOnChainManifests))
-        return temDISABLED;
-
-    if (auto const ret = preflight1(ctx); !isTesSuccess(ret))
-        return ret;
-
-    auto& tx = ctx.tx;
-    auto& j = ctx.j;
-
-    if (tx.getFlags() & tfUniversalMask)
-    {
-        JLOG(j.warn()) << "SetManifest: Invalid flags set.";
-        return temINVALID_FLAG;
-    }
+    auto const& tx = ctx.tx;
+    auto const& j = ctx.j;
 
     // The envelope carries no account signature: authority comes solely from
     // the manifest's own master and ephemeral signatures, which do not cover
@@ -155,21 +168,14 @@ SetManifest::preflight(PreflightContext const& ctx)
     // server, and only the Fee mirrored here (checkFee() pins it). Checked
     // before any signature work, so a relayer cannot vary a field to mint
     // fresh txids that each cost manifest signature checks.
-    if (!hasCanonicalSetManifestShape(tx, ctx.app.config().NETWORK_ID))
+    if (!hasCanonicalSetManifestShape(tx, ctx.registry.get().getNetworkIDService().getNetworkID()))
     {
         JLOG(j.warn()) << "SetManifest: non-canonical envelope.";
         return temMALFORMED;
     }
 
-    // rules:
-    // 1. sfManifest must match the manifest template and be validly signed
-    // 2. the signingpubkey must match the master r-address
-    // 3. manifest must not be already revoked
-
-    STObject const& obj = const_cast<xrpl::STTx&>(tx).getField(sfManifest).downcast<STObject>();
-
-    // 1. sfManifest must match the manifest template and be validly signed
-    auto manifest = deserializeManifest(obj, j);
+    // sfManifest must match the manifest template and be validly signed.
+    auto const manifest = deserializeManifest(manifestObject(tx), j);
 
     if (!manifest.has_value())
     {
@@ -183,26 +189,20 @@ SetManifest::preflight(PreflightContext const& ctx)
         return temMALFORMED;
     }
 
-    // 2. master must match r-address
-    auto wantID = calcAccountID(manifest->masterKey);
-    if (ctx.tx.getAccountID(sfAccount) != wantID)
+    // The master key must be the sfAccount. Whether the master key is already
+    // revoked depends on ledger state, so preclaim checks it.
+    if (tx.getAccountID(sfAccount) != calcAccountID(manifest->masterKey))
     {
         JLOG(j.warn()) << "SetManifest: master key must match sfAccount (r-address).";
         return temMALFORMED;
     }
 
-    // 3. not already revoked will be checked in preclaim because it depends on
-    // lgr state
-
-    return preflight2(ctx);
+    return tesSUCCESS;
 }
 
 TER
 SetManifest::preclaim(PreclaimContext const& ctx)
 {
-    if (!ctx.view.rules().enabled(featureOnChainManifests))
-        return temDISABLED;
-
     auto const id = ctx.tx[sfAccount];
 
     // The account must exist: it pays the fee and anchors sfManifestID.
@@ -210,12 +210,9 @@ SetManifest::preclaim(PreclaimContext const& ctx)
     if (!sle)
         return terNO_ACCOUNT;
 
-    STObject const& newObj =
-        const_cast<xrpl::STTx&>(ctx.tx).getField(sfManifest).downcast<STObject>();
-
-    auto const newManifest = deserializeManifest(newObj, ctx.j);
+    auto const newManifest = deserializeManifest(manifestObject(ctx.tx), ctx.j);
     if (!newManifest)
-        return tefINTERNAL;  // preflight already parsed this successfully
+        return tefINTERNAL;  // LCOV_EXCL_LINE preflight already parsed this successfully
 
     // Replay protection. A byte-identical resubmission is rejected as
     // tefALREADY by checkPriorTxAndLastLedger, but the canonical Fee follows
@@ -230,9 +227,8 @@ SetManifest::preclaim(PreclaimContext const& ctx)
         {
             if (sleOld->getFieldU32(sfSequence) == std::numeric_limits<std::uint32_t>::max())
             {
-                JLOG(ctx.j.warn()) << "SetManifest: New manifest submitted for "
-                                      "revoked master. "
-                                   << id;
+                JLOG(ctx.j.warn())
+                    << "SetManifest: New manifest submitted for revoked master. " << id;
                 return tefREVOKED_MANIFEST;
             }
 
@@ -267,18 +263,17 @@ SetManifest::preclaim(PreclaimContext const& ctx)
 TER
 SetManifest::doApply()
 {
-    auto sle = view().peek(keylet::account(account_));
+    auto sle = view().peek(keylet::account(accountID_));
     if (!sle)
-        return tefINTERNAL;
+        return tefINTERNAL;  // LCOV_EXCL_LINE
 
-    STObject const& obj =
-        const_cast<xrpl::STTx&>(ctx_.tx).getField(sfManifest).downcast<STObject>();
+    STObject const& obj = manifestObject(ctx_.tx);
 
     auto const manifest = deserializeManifest(obj, j_);
 
     // Both of these were established in preflight.
-    if (!manifest || calcAccountID(manifest->masterKey) != account_)
-        return tefINTERNAL;
+    if (!manifest || calcAccountID(manifest->masterKey) != accountID_)
+        return tefINTERNAL;  // LCOV_EXCL_LINE
 
     // A manifest is stored twice so it can be found from either key:
     //   keylet::manifest(masterKey)  -> obj1, sfManifestID -> obj2
@@ -288,9 +283,9 @@ SetManifest::doApply()
     // they can never drift apart.
     if (sle->isFieldPresent(sfManifestID))
     {
-        uint256 const firstID = sle->getFieldH256(sfManifestID);
+        UInt256 const firstID = sle->getFieldH256(sfManifestID);
         auto const sleMan1 = view().peek(Keylet{ltMANIFEST, firstID});
-        if (!sleMan1 || sleMan1->getAccountID(sfAccount) != account_)
+        if (!sleMan1 || sleMan1->getAccountID(sfAccount) != accountID_)
         {
             JLOG(j_.error()) << "SetManifest: Old manifest object missing or "
                                 "misowned (ID1) !! "
@@ -301,9 +296,9 @@ SetManifest::doApply()
         // Absent when the previous manifest was a revocation.
         if (sleMan1->isFieldPresent(sfManifestID))
         {
-            uint256 const secondID = sleMan1->getFieldH256(sfManifestID);
+            UInt256 const secondID = sleMan1->getFieldH256(sfManifestID);
             auto const sleMan2 = view().peek(Keylet{ltMANIFEST, secondID});
-            if (secondID == firstID || !sleMan2 || sleMan2->getAccountID(sfAccount) != account_)
+            if (secondID == firstID || !sleMan2 || sleMan2->getAccountID(sfAccount) != accountID_)
             {
                 JLOG(j_.error()) << "SetManifest: Old manifest object missing, misowned or "
                                     "self-referential (ID2) !! "
@@ -334,11 +329,11 @@ SetManifest::doApply()
     // Mirror the manifest losslessly, signatures included, so any node can
     // reconstruct and independently verify it (ManifestCache::applyLedger).
     // Field *presence* is copied faithfully: sfVersion is soeDEFAULT in the
-    // manifest format, so materialising an absent one would alter the signed
+    // manifest format, so adding an absent one would alter the signed
     // payload and break verification.
-    auto const write = [&](Keylet const& kl, std::optional<uint256> const& other) {
+    auto const write = [&](Keylet const& kl, std::optional<UInt256> const& other) {
         auto sleMan = std::make_shared<SLE>(kl);
-        sleMan->setAccountID(sfAccount, account_);
+        sleMan->setAccountID(sfAccount, accountID_);
         sleMan->setFieldU32(sfSequence, obj.getFieldU32(sfSequence));
         sleMan->setFieldVL(sfPublicKey, obj.getFieldVL(sfPublicKey));
         sleMan->setFieldVL(sfMasterSignature, obj.getFieldVL(sfMasterSignature));
@@ -355,7 +350,7 @@ SetManifest::doApply()
         view().insert(sleMan);
     };
 
-    write(klMan1, klMan2 ? std::optional<uint256>{klMan2->key} : std::nullopt);
+    write(klMan1, klMan2 ? std::optional<UInt256>{klMan2->key} : std::nullopt);
     if (klMan2)
         write(*klMan2, klMan1.key);
 
@@ -371,10 +366,9 @@ SetManifest::calculateBaseFee(ReadView const& view, STTx const& tx)
     XRPAmount manifestFee{0};
     if (tx.isFieldPresent(sfManifest))
     {
-        STObject const& obj = const_cast<xrpl::STTx&>(tx).getField(sfManifest).downcast<STObject>();
-
         // one drop per byte
-        manifestFee = XRPAmount{obj.getSerializer().getDataLength()};
+        manifestFee = XRPAmount{
+            static_cast<std::int64_t>(manifestObject(tx).getSerializer().getDataLength())};
     }
 
     return Transactor::calculateBaseFee(view, tx) + manifestFee;
@@ -391,8 +385,7 @@ SetManifest::checkFee(PreclaimContext const& ctx, XRPAmount baseFee)
     // the fee setting they were built for. The check also runs on a closed
     // ledger, so a proposer cannot charge the master account an arbitrary Fee
     // by skipping it.
-    STObject const& manifest = const_cast<STTx&>(ctx.tx).getField(sfManifest).downcast<STObject>();
-    auto const canonical = canonicalSetManifestFee(ctx.view.fees().base, manifest);
+    auto const canonical = canonicalSetManifestFee(ctx.view.fees().base, manifestObject(ctx.tx));
     if (!canonical || ctx.tx[sfFee].xrp() != *canonical)
     {
         JLOG(ctx.j.trace()) << "SetManifest: non-canonical fee: " << to_string(ctx.tx[sfFee].xrp());
@@ -401,6 +394,33 @@ SetManifest::checkFee(PreclaimContext const& ctx, XRPAmount baseFee)
 
     // Floor and balance are the ordinary rules.
     return Transactor::checkFee(ctx, baseFee);
+}
+
+void
+SetManifest::visitInvariantEntry(bool isDelete, SLE::ConstRef, SLE::ConstRef after)
+{
+    if (!isDelete && after && after->getType() == ltMANIFEST &&
+        after->getAccountID(sfAccount) != accountID_)
+        foreignManifestEntry_ = true;
+}
+
+bool
+SetManifest::finalizeInvariants(
+    STTx const&,
+    TER,
+    XRPAmount,
+    ReadView const&,
+    beast::Journal const& j)
+{
+    // Every Manifest entry SetManifest writes belongs to the master key's
+    // account, which is the transaction's Account.
+    if (foreignManifestEntry_)
+    {
+        JLOG(j.fatal()) << "Invariant failed: SetManifest wrote a Manifest entry for another "
+                           "account";
+        return false;
+    }
+    return true;
 }
 
 std::optional<std::string>
@@ -417,14 +437,14 @@ makeSetManifestTx(
             return std::nullopt;
 
         SerialIter manifestIter{manifest};
-        STObject const manifestObject{manifestIter, sfManifest};
+        STObject const manifestObj{manifestIter, sfManifest};
 
-        auto const fee = canonicalSetManifestFee(openView.fees().base, manifestObject);
+        auto const fee = canonicalSetManifestFee(openView.fees().base, manifestObj);
         if (!fee)
             return std::nullopt;
 
         return serializeHex(canonicalSetManifest(
-            manifestObject, calcAccountID(man->masterKey), canonicalNetworkID(networkID), *fee));
+            manifestObj, calcAccountID(man->masterKey), canonicalNetworkID(networkID), *fee));
     }
     catch (std::exception const& e)
     {
