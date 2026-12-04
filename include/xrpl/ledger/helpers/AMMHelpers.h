@@ -6,7 +6,6 @@
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/Sandbox.h>
-#include <xrpl/ledger/entries/AMMEntry.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AMMCore.h>
 #include <xrpl/protocol/AccountID.h>
@@ -19,7 +18,6 @@
 #include <xrpl/protocol/Quality.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/STAmount.h>
-#include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/XRPAmount.h>
 
@@ -756,23 +754,5 @@ deleteAMMAccount(Sandbox& view, Asset const& asset, Asset const& asset2, beast::
  */
 std::expected<bool, TER>
 isOnlyLiquidityProvider(ReadView const& view, Issue const& ammIssue, AccountID const& lpAccount);
-
-/**
- * Due to rounding, the LPTokenBalance of the last LP might
- * not match the LP's trustline balance. If it's within the tolerance,
- * update LPTokenBalance to match the LP's trustline balance.
- *
- * @param ammSle The AMM ledger entry. Reads and writes go through its view.
- * @param lpTokens The LP token balance of account.
- * @param account The liquidity provider account.
- * @return true on success. Otherwise the error from isOnlyLiquidityProvider,
- *         or tecAMM_INVALID_TOKENS if account is the only liquidity provider
- *         and lpTokens is not within the tolerance of LPTokenBalance.
- */
-std::expected<bool, TER>
-verifyAndAdjustLPTokenBalance(
-    AMMEntryW& ammSle,
-    STAmount const& lpTokens,
-    AccountID const& account);
 
 }  // namespace xrpl
