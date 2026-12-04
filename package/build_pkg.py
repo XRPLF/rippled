@@ -191,6 +191,34 @@ def read_version(xrpld: Path, variant: str) -> str:
     return fields[2]
 
 
+def check_sanitizers(reported: str, variant: str) -> None:
+    """Fail unless the binary is built with the sanitizer that the variant names,
+    or with none for a variant that names none.
+
+    A sanitizer build appends the names of its sanitizers to the build metadata
+    of its version, last, so the trailing names are the binary's sanitizers.
+
+    @param reported The version that the binary reports.
+    @param variant The variant that the package is built as.
+    @return None. Raises an AssertionError when the two do not match.
+    """
+    names = SANITIZER_METADATA.values()
+    tokens = reported.partition("+")[2].split(".")
+    built: list[str] = []
+    while tokens and tokens[-1] in names:
+        built.insert(0, tokens.pop())
+    expected = (
+        [SANITIZER_METADATA[variant.rpartition("-")[2]]]
+        if variant in SANITIZER_VARIANTS
+        else []
+    )
+    assert built == expected, (
+        f"xrpld reports {reported}, so it is built with "
+        f"{' and '.join(built) or 'no sanitizer'}, but --variant={variant!r} "
+        f"packages a build with {' and '.join(expected) or 'no sanitizer'}"
+    )
+
+
 def without_sanitizer_metadata(reported: str, variant: str) -> str:
     """Remove the name of the sanitizer that a sanitizer build appends to the
     build metadata of its version. The metadata of a tag stays.
@@ -452,9 +480,10 @@ def main() -> None:
     )
 
     check_binaries(build_dir)
+    reported = read_version(build_dir / "xrpld", variant)
+    check_sanitizers(reported, variant)
     if variant in SANITIZER_VARIANTS:
         check_sanitizer_dir(build_dir / "xrpld", variant)
-    reported = read_version(build_dir / "xrpld", variant)
     # Only the package version drops the sanitizer's metadata: the changelog
     # still records the version the binary reports.
     version = package_version(

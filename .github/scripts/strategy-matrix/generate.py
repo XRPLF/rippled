@@ -417,8 +417,19 @@ def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntr
     Packaging itself runs in vanilla distro images (debian:trixie, almalinux:10)
     instead of the nix-based build images, because deb/rpm tooling (debhelper,
     rpm-build) is taken from the distro's archive rather than from nixpkgs.
+
+    Two entries of one package type must not build the same package name. The
+    install-test and publish jobs download every package into one directory,
+    so one package would silently replace the other.
+
+    @param linux The parsed linux.json.
+    @param event The event to generate the packaging matrix for.
+    @return One entry per package that 'event' builds.
     """
     entries = []
+    # The artifact of the config that builds each (type, name), to name both
+    # configs of a collision.
+    built_by: dict[tuple[str, str], str] = {}
     for distro, configs in linux.configs.items():
         for cfg in configs:
             if cfg.disabled or cfg.package is None or event not in cfg.events:
@@ -436,17 +447,22 @@ def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntr
                     if sanitizer
                     else cfg.package.variant
                 )
-                entries.append(
-                    PackagingEntry(
-                        xrpld_artifact_name=f"xrpld-{name}",
-                        validator_keys_artifact_name=f"validator-keys-{name}",
-                        image=cfg.package.image,
-                        package_type=cfg.package.type,
-                        package_variant=variant,
-                        package_name=f"{BASE_NAME}-{variant}" if variant else BASE_NAME,
-                        publish=publishes(cfg, event),
-                    )
+                entry = PackagingEntry(
+                    xrpld_artifact_name=f"xrpld-{name}",
+                    validator_keys_artifact_name=f"validator-keys-{name}",
+                    image=cfg.package.image,
+                    package_type=cfg.package.type,
+                    package_variant=variant,
+                    package_name=f"{BASE_NAME}-{variant}" if variant else BASE_NAME,
+                    publish=publishes(cfg, event),
                 )
+                key = (entry.package_type, entry.package_name)
+                assert key not in built_by, (
+                    f"{built_by.get(key)} and {entry.xrpld_artifact_name} both "
+                    f"build the {entry.package_type} package {entry.package_name}"
+                )
+                built_by[key] = entry.xrpld_artifact_name
+                entries.append(entry)
 
     return entries
 
