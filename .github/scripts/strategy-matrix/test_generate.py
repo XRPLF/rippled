@@ -161,7 +161,11 @@ def test_packaged_sanitizer_config_builds_for_the_installed_files() -> None:
     # A sanitizer binary reads its suppression files from a directory that is
     # fixed at build time, so a packaged one is built for the install path.
     package = {"type": g.PACKAGE_DEB, "image": "debian:trixie"}
-    sanitized = {"events": [g.Event.PUSH], "sanitizers": ["address"]}
+    sanitized = {
+        "compiler": ["clang"],
+        "events": [g.Event.PUSH],
+        "sanitizers": ["address"],
+    }
     assert rejected(package=package, **sanitized, **WITH_VALIDATOR_KEYS)
     assert not rejected(
         package=package,
@@ -174,12 +178,13 @@ def test_packaged_sanitizer_config_builds_for_the_installed_files() -> None:
 def test_sanitizer_build_packages_as_its_own_variant() -> None:
     package = {"type": g.PACKAGE_DEB, "image": "debian:trixie"}
     sanitized = {
-        "compiler": ["gcc", "clang"],
+        "compiler": ["clang"],
         "events": [g.Event.TAG],
         "sanitizers": ["address", "thread"],
         "extra_cmake_args": f"{g.VALIDATOR_KEYS_ARG} {g.SANITIZER_DIR_ARG}",
     }
     assert rejected(package={**package, "variant": "asan"}, **sanitized)
+    assert rejected(package=package, **{**sanitized, "compiler": ["gcc", "clang"]})
     assert rejected(sanitizers=["bogus"])
     linux = g.LinuxFile(
         image_tag="tag",
@@ -187,8 +192,6 @@ def test_sanitizer_build_packages_as_its_own_variant() -> None:
     )
     entries = g.expand_linux_packaging(linux, g.Event.TAG)
     assert [e.package_name for e in entries] == [
-        "xrpld-gcc-release-asan",
-        "xrpld-gcc-release-tsan",
         "xrpld-clang-release-asan",
         "xrpld-clang-release-tsan",
     ]
@@ -197,8 +200,6 @@ def test_sanitizer_build_packages_as_its_own_variant() -> None:
         g.PACKAGE_DEB: [
             {"package_name": "xrpld-clang-release-asan", "sanitizer": "asan"},
             {"package_name": "xrpld-clang-release-tsan", "sanitizer": "tsan"},
-            {"package_name": "xrpld-gcc-release-asan", "sanitizer": "asan"},
-            {"package_name": "xrpld-gcc-release-tsan", "sanitizer": "tsan"},
         ],
         g.PACKAGE_RPM: [],
     }

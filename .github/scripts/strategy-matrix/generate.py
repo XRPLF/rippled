@@ -229,6 +229,10 @@ class LinuxConfig:
                 f"compiler, build type and sanitizer; remove "
                 f"{self.package.variant!r}."
             )
+            assert "gcc" not in self.compiler, (
+                "a gcc sanitizer build cannot be packaged: the package would "
+                "not depend on the sanitizer runtime that CI links."
+            )
         assert (
             self.package is None or VALIDATOR_KEYS_ARG in self.extra_cmake_args.split()
         ), (
