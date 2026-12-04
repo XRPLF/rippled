@@ -643,10 +643,15 @@ allocateUnlocked(Vector& result, Collection const& collection, Lock& lock, beast
         ScopeUnlock const unlock(lock);
         if (allocationIterations > 0)
         {
+            // LCOV_EXCL_START
+            // This is an unusual situation, but if it happens, log it so we can investigate.
+            // Testing it would require thread race conditions which is very difficult to reproduce
+            // reliably, so this is excluded from coverage.
             JLOG(journal.info())
                 << "allocateUnlocked(): Collection grew beyond allocated capacity after "
                 << allocationIterations << " prior attempt(s). Have " << result.capacity()
                 << ", need " << size << ". Retrying allocation";
+            // LCOV_EXCL_STOP
         }
         // Allocate the current size plus a little extra, in case the collection grows while
         // allocating. Each time another allocation is needed, the extra also gets bigger until
@@ -725,7 +730,14 @@ TaggedCache<Key, T, IsKeyCache, SharedWeakUnionPointer, SharedPointerType, Hash,
             result.insert_range(result.end(), keys);
             return true;
         }))
+    {
+        // LCOV_EXCL_START
+        // It should be impossible for the callback to return false, but if it does, return an empty
+        // vector.
+        UNREACHABLE("getKeys(): forEachKeyPartition() callback returned false");
         return {};
+        // LCOV_EXCL_STOP
+    }
 
     return result;
 }
