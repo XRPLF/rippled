@@ -9,12 +9,14 @@
 #include <xrpl/server/Manifest.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
 
 namespace xrpl {
 
+class JobQueue;
 class ValidatorList;
 
 /**
@@ -26,20 +28,26 @@ class ValidatorList;
  * reference, its manifest can be in the ledger: SetManifest stores each
  * manifest under keylet::manifest of its master key and of its signing key.
  *
- * The lookup reads only the master copies of trusted validators. A reference
+ * keyFromLedger runs where a peer message is received. It reads no ledger
+ * entry and verifies no signature: on a miss it schedules one job for each
+ * validated ledger, and that job applies the trusted copies to the cache. The
+ * message that missed is dropped, and a later message finds the key in the
+ * cache.
+ *
+ * The job reads only the master copies of trusted validators. A reference
  * names a trusted validator's current signing key only when such a copy
  * names it, so the reference of an untrusted validator causes no read at its
- * own keylet and no key expansion. The trusted copies are read at most once
- * for each validated ledger. Before it uses a copy, the lookup checks that the
- * master key the copy holds is the key it is stored under: for a uov master
- * key, SHA-512-half of the key form equals the reference.
+ * own keylet and no key expansion. Before it uses a copy, the job checks that
+ * the master key the copy holds is the key it is stored under: for a uov
+ * master key, SHA-512-half of the key form equals the reference.
  * ManifestCache::applyManifest then verifies the master and the signing
  * signatures, and keeps the expanded signing key, because a trusted
- * validator's manifest is applied Uncapped.
+ * validator's manifest is applied Uncapped. A copy that is refused is not
+ * parsed again until its master key stores a copy with another sequence.
  *
- * A reference that is not found is kept in a negative cache for the
- * validated ledger it was looked up in, so the same reference is not looked
- * up again until the next validated ledger. The negative cache holds at most
+ * A reference that is not found after the job for a validated ledger is kept
+ * in a negative cache for that ledger, so the same reference is not looked up
+ * again until the next validated ledger. The negative cache holds at most
  * @ref kMissLimit references.
  *
  * @par Thread Safety
@@ -64,25 +72,29 @@ public:
     /**
      * Returns the uov key form that `reference` names.
      *
-     * Looks in `cache` first. On a miss, and when `lastValidated` enables
-     * OnChainManifests and QuantumUOV, applies to `cache` the manifests that
-     * `lastValidated` stores for the trusted validators of `validators`, and
-     * then looks in `cache` again.
+     * Looks in `cache`. On a miss, when `lastValidated` enables
+     * OnChainManifests and QuantumUOV and the trusted copies of
+     * `lastValidated` are not yet applied, adds one job to `jobQueue` that
+     * applies to `cache` the manifests that `lastValidated` stores for the
+     * trusted validators of `validators`. Reads no ledger entry itself.
      *
      * @param reference The key of a validation or a proposal
-     * @param lastValidated The last validated ledger
-     * @param cache The validator manifest cache
-     * @param validators The validator list, which gives the trusted master keys
+     * @param lastValidated The last validated ledger; the job holds it
+     * @param cache The validator manifest cache; must outlive the job
+     * @param validators The validator list, which gives the trusted master
+     *     keys; must outlive the job
+     * @param jobQueue The queue that runs the job
      *
      * @return The key form, shared and not copied; null when `reference` is
-     *     not a validator reference, or no current manifest names it.
+     *     not a validator reference, or no manifest in `cache` names it.
      */
     [[nodiscard]] std::shared_ptr<Blob const>
     keyFromLedger(
         PublicKey const& reference,
-        ReadView const& lastValidated,
+        std::shared_ptr<ReadView const> const& lastValidated,
         ManifestCache& cache,
-        ValidatorList const& validators);
+        ValidatorList const& validators,
+        JobQueue& jobQueue);
 
     /**
      * Returns the number of references in the negative cache.
@@ -92,8 +104,20 @@ public:
 
 private:
     /**
+     * The job of keyFromLedger: applies to `cache` the manifests that
+     * `lastValidated` stores under the trusted master keys, when they are
+     * newer than the ones `cache` holds, and records that `lastValidated` is
+     * applied.
+     */
+    void
+    applyLedger(
+        ReadView const& lastValidated,
+        ManifestCache& cache,
+        ValidatorList const& validators);
+
+    /**
      * Applies to `cache` the manifests that `lastValidated` stores under the
-     * trusted master keys, when they are newer than the ones `cache` holds.
+     * trusted master keys. Called with appliedMutex_ held.
      */
     void
     applyTrustedManifests(
@@ -104,18 +128,38 @@ private:
     beast::Journal const j_;
 
     /**
+     * Guards misses_, appliedSeq_ and scheduledSeq_. Never held while a
+     * ledger entry is read or a signature is verified.
+     */
+    std::mutex mutable stateMutex_;
+
+    /**
      * References not found, with the validated ledger they were looked up in.
      */
     HashMap<PublicKey, LedgerIndex> misses_;
-    std::mutex mutable missMutex_;
 
     /**
-     * The validated ledger whose trusted manifests were last applied. Held
-     * while they are applied, so concurrent misses wait for that read and
-     * then find its result in the cache.
+     * The latest validated ledger whose trusted copies are applied.
      */
     std::optional<LedgerIndex> appliedSeq_;
+
+    /**
+     * The latest validated ledger for which a job was added.
+     */
+    std::optional<LedgerIndex> scheduledSeq_;
+
+    /**
+     * Held by the job while it applies the copies of one ledger, so two jobs
+     * do not apply copies at the same time. Never taken by keyFromLedger.
+     */
     std::mutex appliedMutex_;
+
+    /**
+     * For each trusted master key, the sequence of its last copy that was
+     * refused, so the copy is not parsed and verified again for each
+     * validated ledger. Guarded by appliedMutex_.
+     */
+    HashMap<PublicKey, std::uint32_t> refused_;
 };
 
 }  // namespace xrpl
