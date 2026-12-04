@@ -50,9 +50,10 @@ jobs:
   generate-matrix:
     uses: ./.github/workflows/reusable-strategy-matrix.yml
     with:
-      # The matrix of a manual run, which has every config. A push then also
+      # A push uses the matrix of a manual run, which has every config, so it also
       # uploads the dependencies of the configs that only the nightly run builds.
-      event: workflow_dispatch
+      # Every other trigger uses the matrix of its own event.
+      event: ${{ github.event_name == 'push' && 'workflow_dispatch' || '' }}
 
   # Build and upload the dependencies for each configuration.
   run-upload-conan-deps:
