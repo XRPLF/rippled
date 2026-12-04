@@ -95,7 +95,7 @@ public:
      * @param account The account that gets the first vote slot and the
      *        auction slot.
      * @param lptAsset The LP token asset of the AMM.
-     * @param tfee The trading fee in basis points.
+     * @param tfee The trading fee in tenths of a basis point (1000 = 1%).
      */
     void
     initializeFeeAuctionVote(AccountID const& account, Asset const& lptAsset, std::uint16_t tfee)
