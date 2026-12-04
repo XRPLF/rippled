@@ -590,6 +590,30 @@ public:
     {
         return this->sle_->isFieldPresent(sfLoanBrokerID);
     }
+
+    /**
+     * @brief Get sfOptionPairID (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT256::type::value_type>
+    getOptionPairID() const
+    {
+        if (hasOptionPairID())
+            return this->sle_->at(sfOptionPairID);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfOptionPairID is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasOptionPairID() const
+    {
+        return this->sle_->isFieldPresent(sfOptionPairID);
+    }
 };
 
 /**
@@ -923,6 +947,17 @@ public:
     setLoanBrokerID(std::decay_t<typename SF_UINT256::type::value_type> const& value)
     {
         object_[sfLoanBrokerID] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfOptionPairID (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    AccountRootBuilder&
+    setOptionPairID(std::decay_t<typename SF_UINT256::type::value_type> const& value)
+    {
+        object_[sfOptionPairID] = value;
         return *this;
     }
 

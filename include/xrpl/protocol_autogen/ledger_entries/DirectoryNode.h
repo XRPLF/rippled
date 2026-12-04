@@ -332,6 +332,54 @@ public:
     }
 
     /**
+     * @brief Get sfStrike (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT64::type::value_type>
+    getStrike() const
+    {
+        if (hasStrike())
+            return this->sle_->at(sfStrike);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfStrike is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasStrike() const
+    {
+        return this->sle_->isFieldPresent(sfStrike);
+    }
+
+    /**
+     * @brief Get sfExpiration (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT32::type::value_type>
+    getExpiration() const
+    {
+        if (hasExpiration())
+            return this->sle_->at(sfExpiration);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfExpiration is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasExpiration() const
+    {
+        return this->sle_->isFieldPresent(sfExpiration);
+    }
+
+    /**
      * @brief Get sfPreviousTxnID (SoeOptional)
      * @return The field value, or std::nullopt if not present.
      */
@@ -584,6 +632,28 @@ public:
     setNFTokenID(std::decay_t<typename SF_UINT256::type::value_type> const& value)
     {
         object_[sfNFTokenID] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfStrike (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    DirectoryNodeBuilder&
+    setStrike(std::decay_t<typename SF_UINT64::type::value_type> const& value)
+    {
+        object_[sfStrike] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfExpiration (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    DirectoryNodeBuilder&
+    setExpiration(std::decay_t<typename SF_UINT32::type::value_type> const& value)
+    {
+        object_[sfExpiration] = value;
         return *this;
     }
 

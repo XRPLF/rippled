@@ -153,6 +153,7 @@ LEDGER_ENTRY(ltACCOUNT_ROOT, 0x0061, AccountRoot, account, ({
     {sfAMMID,                  SoeOptional}, // pseudo-account designator
     {sfVaultID,                SoeOptional}, // pseudo-account designator
     {sfLoanBrokerID,           SoeOptional}, // pseudo-account designator
+    {sfOptionPairID,           SoeOptional}, // pseudo-account designator
 }))
 
 /** A ledger object which contains a list of object identifiers.
@@ -174,6 +175,8 @@ LEDGER_ENTRY(ltDIR_NODE, 0x0064, DirectoryNode, directory, ({
     {sfIndexNext,            SoeOptional},
     {sfIndexPrevious,        SoeOptional},
     {sfNFTokenID,            SoeOptional},
+    {sfStrike,               SoeOptional},  // option book directories
+    {sfExpiration,           SoeOptional},  // option book directories
     {sfPreviousTxnID,        SoeOptional},
     {sfPreviousTxnLgrSeq,    SoeOptional},
     {sfDomainID,             SoeOptional}   // order book directories
@@ -627,6 +630,53 @@ LEDGER_ENTRY(ltTRANSACTION_PROPOSAL, 0x0091, TransactionProposal, transaction_pr
     {sfProposedTransaction,  SoeRequired},
     {sfExpiration,           SoeRequired},
     {sfOwnerNode,            SoeRequired},
+}))
+
+/** A ledger object which tracks an OptionPair and its pseudo-account.
+
+    \sa keylet::optionPair
+ */
+LEDGER_ENTRY(ltOPTION_PAIR, 0x0092, OptionPair, option_pair, ({
+    {sfAccount,              SoeRequired},
+    {sfAsset,                SoeRequired},
+    {sfAsset2,               SoeRequired},
+    {sfOwnerNode,            SoeRequired},
+    {sfPreviousTxnID,        SoeOptional},
+    {sfPreviousTxnLgrSeq,    SoeOptional},
+}))
+
+/** A ledger object which tracks an Option series.
+
+    \sa keylet::option
+ */
+LEDGER_ENTRY(ltOPTION, 0x0093, Option, option, ({
+    {sfOwnerNode,            SoeRequired},
+    {sfStrikePrice,          SoeRequired},
+    {sfAsset,                SoeRequired},
+    {sfExpiration,           SoeRequired},
+    {sfPreviousTxnID,        SoeRequired},
+    {sfPreviousTxnLgrSeq,    SoeRequired},
+}))
+
+/** A ledger object which tracks an OptionOffer.
+
+    \sa keylet::optionOffer
+ */
+LEDGER_ENTRY(ltOPTION_OFFER, 0x0094, OptionOffer, option_offer, ({
+    {sfOwner,                SoeRequired},
+    {sfOwnerNode,            SoeRequired},
+    {sfStrikePrice,          SoeRequired},
+    {sfAsset,                SoeRequired},
+    {sfExpiration,           SoeRequired},
+    {sfPremium,              SoeRequired},
+    {sfQuantity,             SoeRequired},
+    {sfAmount,               SoeOptional},
+    {sfOpenInterest,         SoeOptional},
+    {sfSealedOptions,        SoeOptional},
+    {sfBookDirectory,        SoeRequired},
+    {sfBookNode,             SoeRequired},
+    {sfPreviousTxnID,        SoeRequired},
+    {sfPreviousTxnLgrSeq,    SoeRequired},
 }))
 
 #undef EXPAND

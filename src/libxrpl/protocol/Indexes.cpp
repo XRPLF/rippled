@@ -115,6 +115,9 @@ enum class LedgerNameSpace : std::uint16_t {
     Loan = 'L',
     Sponsorship = '>',
     TransactionProposal = 'y',
+    OptionPair = 'Z',
+    Option = 'X',
+    OptionOffer = 'z',
 
     // No longer used or supported. Left here to reserve the space to avoid accidental reuse.
     Contract [[deprecated]] = 'c',
@@ -213,6 +216,19 @@ getQuality(UInt256 const& uBase)
     // conversion, avoiding the alignment/strict-aliasing UB of casting the
     // unsigned char* returned by end() to a std::uint64_t*.
     return boost::endian::load_big_u64(uBase.end() - 8);
+}
+
+UInt256
+getOptionBookBase(
+    AccountID const& issuer,
+    Currency const& currency,
+    std::uint64_t strike,
+    std::uint32_t expiration)
+{
+    auto const index = indexHash(LedgerNameSpace::BookDir, issuer, currency, strike, expiration);
+
+    // Return with quality 0.
+    return keylet::quality({ltDIR_NODE, index}, 0).key;
 }
 
 MPTID
@@ -591,6 +607,42 @@ Keylet
 permissionedDomain(UInt256 const& domainID) noexcept
 {
     return {ltPERMISSIONED_DOMAIN, domainID};
+}
+
+Keylet
+optionPair(Asset const& issue1, Asset const& issue2) noexcept
+{
+    auto const& [minI, maxI] = std::minmax(issue1.get<Issue>(), issue2.get<Issue>());
+    return {
+        ltOPTION_PAIR,
+        indexHash(
+            LedgerNameSpace::OptionPair, minI.account, minI.currency, maxI.account, maxI.currency)};
+}
+
+Keylet
+option(
+    AccountID const& issuer,
+    Currency const& currency,
+    std::uint64_t strike,
+    std::uint32_t expiration) noexcept
+{
+    return {ltOPTION, indexHash(LedgerNameSpace::Option, issuer, currency, strike, expiration)};
+}
+
+Keylet
+optionBook(
+    AccountID const& issuer,
+    Currency const& currency,
+    std::uint64_t strike,
+    std::uint32_t expiration) noexcept
+{
+    return {ltDIR_NODE, getOptionBookBase(issuer, currency, strike, expiration)};
+}
+
+Keylet
+optionOffer(AccountID const& id, std::uint32_t seq) noexcept
+{
+    return {ltOPTION_OFFER, indexHash(LedgerNameSpace::OptionOffer, id, seq)};
 }
 
 }  // namespace keylet

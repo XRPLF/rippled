@@ -156,6 +156,10 @@ XRPNotCreated::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef aft
                 if (isXRP((*before)[sfAmount]))
                     drops_ -= (*before)[sfAmount].xrp().drops();
                 break;
+            case ltOPTION_OFFER:
+                if (before->isFieldPresent(sfAmount) && isXRP((*before)[sfAmount]))
+                    drops_ -= (*before)[sfAmount].xrp().drops();
+                break;
             case ltSPONSORSHIP:
                 if (before->isFieldPresent(sfFeeAmount))
                 {
@@ -188,6 +192,10 @@ XRPNotCreated::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef aft
             break;
         case ltESCROW:
             if (!isDelete && isXRP((*after)[sfAmount]))
+                drops_ += (*after)[sfAmount].xrp().drops();
+            break;
+        case ltOPTION_OFFER:
+            if (!isDelete && after->isFieldPresent(sfAmount) && isXRP((*after)[sfAmount]))
                 drops_ += (*after)[sfAmount].xrp().drops();
             break;
         case ltSPONSORSHIP:
@@ -1082,6 +1090,20 @@ isOwnedByPseudoAccount(ReadView const& view, SLE const& pseudo, SLE const& entry
             return false;  // LCOV_EXCL_LINE
         auto const vault = view.read(keylet::vault((*broker)[sfVaultID]));
         return vault && isHolding(entry, (*vault)[sfAsset], pseudoAcctID);
+    }
+
+    if (pseudo.isFieldPresent(sfOptionPairID))
+    {
+        if (entry.getType() == ltOPTION_PAIR)
+            return entry.key() == pseudo[sfOptionPairID];
+
+        // The OptionPair holds the collateral of option writers in its two
+        // assets.
+        auto const pair = view.read(Keylet{ltOPTION_PAIR, pseudo[sfOptionPairID]});
+        if (!pair)
+            return false;  // LCOV_EXCL_LINE
+        return isHolding(entry, (*pair)[sfAsset], pseudoAcctID) ||
+            isHolding(entry, (*pair)[sfAsset2], pseudoAcctID);
     }
 
     // A new pseudo-account kind must say what it owns.

@@ -1082,6 +1082,42 @@ TRANSACTION(ttTRANSACTION_PROPOSAL_CANCEL, 94, TransactionProposalCancel,
     {sfProposalID, SoeRequired},
 }))
 
+/** This transaction type creates an OptionPair and its pseudo-account. */
+#if TRANSACTION_INCLUDE
+#   include <xrpl/tx/transactors/options/OptionPairCreate.h>
+#endif
+TRANSACTION(ttOPTION_PAIR_CREATE, 96, OptionPairCreate,
+    ({.delegable = Delegation::Delegable, .amendment = featureOptions, .privileges = Privilege::CreatePseudoAcct}),
+    ({
+    {sfAsset, SoeRequired},
+    {sfAsset2, SoeRequired},
+}))
+
+/** This transaction type creates an OptionOffer. */
+#if TRANSACTION_INCLUDE
+#   include <xrpl/tx/transactors/options/OptionCreate.h>
+#endif
+TRANSACTION(ttOPTION_CREATE, 97, OptionCreate,
+    ({.delegable = Delegation::Delegable, .amendment = featureOptions}),
+    ({
+    {sfStrikePrice, SoeRequired},
+    {sfAsset, SoeRequired},
+    {sfExpiration, SoeRequired},
+    {sfPremium, SoeRequired},
+    {sfQuantity, SoeRequired},
+}))
+
+/** This transaction type closes, exercises or expires an OptionOffer. */
+#if TRANSACTION_INCLUDE
+#   include <xrpl/tx/transactors/options/OptionSettle.h>
+#endif
+TRANSACTION(ttOPTION_SETTLE, 98, OptionSettle,
+    ({.delegable = Delegation::Delegable, .amendment = featureOptions}),
+    ({
+    {sfOptionID, SoeRequired},
+    {sfOptionOfferID, SoeRequired},
+}))
+
 /** This system-generated transaction type is used to update the status of the various amendments.
 
     For details, see: https://xrpl.org/amendments.html

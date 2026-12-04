@@ -35,6 +35,7 @@ Version 3.5.0 is not yet released.
 
 - `subscribe`, `unsubscribe`: Added an optional `mpt_issuances` request field, an array of MPT issuance IDs (hex strings). Subscribers receive the same `transaction` message as the `transactions` stream for each validated transaction whose metadata affects a subscribed issuance. MPT issuance subscriptions count toward the per-connection subscription limit. An empty array, a non-array value, or an invalid ID returns `invalidParams`. ([#5671](https://github.com/XRPLF/rippled/pull/5671))
 - `ledger_entry`: Add full support for checks, NFT offers, payment channels, and signer lists. ([#6319](https://github.com/XRPLF/rippled/pull/6319))
+- `option_book_offers`: New method for the `Options` amendment (XLS-62). It returns the OptionOffers of one option series, selected by `asset`, `strike_price` and `expiration`. `ledger_entry` and `account_objects` accept the `option_pair`, `option` and `option_offer` ledger entry types.
 
 ### Bugfixes in 3.5.0
 
