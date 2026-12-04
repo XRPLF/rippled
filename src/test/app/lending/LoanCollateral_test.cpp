@@ -3147,8 +3147,11 @@ private:
         };
         std::vector<Version> const versions{
             {.name = "Legacy", .features = all_, .version = VaultVersion::Legacy},
+            // Without VaultContinuousAccrual the vault keeps cash-basis accounting, so its
+            // exposure is the Loan's sfPrincipalOutstanding.
             {.name = "CashBasis",
-             .features = (all_ | featureLendingProtocolV1_1) - featureLendingProtocolV1_2,
+             .features = (all_ | featureLendingProtocolV1_1) - featureLendingProtocolV1_2 -
+                 featureVaultContinuousAccrual,
              .version = VaultVersion::CashBasis}};
         for (auto const& v : versions)
         {
