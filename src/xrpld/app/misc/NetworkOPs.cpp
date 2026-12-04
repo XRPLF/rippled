@@ -1608,7 +1608,8 @@ NetworkOPsImp::preProcessTransaction(std::shared_ptr<Transaction>& transaction)
         transaction->setResult(temBAD_SIGNATURE);
         // See the matching guards in PeerImp::checkTransaction: never cache
         // BAD for a canonical SetManifest envelope before OnChainManifests is
-        // enabled, nor for a verdict sigBadIsFinal says can flip.
+        // enabled, or before QuantumUOV when its manifest holds a uov key
+        // form, nor for a verdict sigBadIsFinal says can flip.
         if (!isSetManifestBeforeActivation(
                 sttx, viewRules, registry_.get().getNetworkIDService().getNetworkID()) &&
             sigBadIsFinal(sttx, viewRules))
