@@ -38,6 +38,10 @@ Version 3.6.0 is not yet released.
   - A `url` is masked whole, with or without a login in it.
   - `wallet_propose` and `validation_create` return the keys that they generate to the client.
   - For a request that does not parse, the client receives the message of the parser.
+- The command line client masks the secret fields in its output. ([#8779](https://github.com/XRPLF/rippled/pull/8779))
+  - The output of a command that the server rejected has `request` (from the server) and `request_sent` (from the client), both masked.
+  - `rpc` has the arguments as typed, with `<masked>` in place of an argument that is a secret of the request and of each secret field of an argument that is JSON text. When the client refuses the command line, `rpc` has `<masked>` in place of each argument.
+  - The client prints the keys that `wallet_propose` and `validation_create` return.
 
 ## XRP Ledger server version 3.5.0
 

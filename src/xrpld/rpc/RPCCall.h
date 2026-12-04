@@ -4,6 +4,7 @@
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/json/Secret.h>
 #include <xrpl/json/json_value.h>
 
 #include <boost/asio/io_context.hpp>
@@ -30,9 +31,41 @@ namespace xrpl {
  */
 namespace rpc_call {
 
+/**
+ * Runs one command line command and prints the output.
+ *
+ * A key that the server generated is printed. A secret of the request is
+ * printed masked.
+ *
+ * @param config The client configuration naming the server and credentials.
+ * @param vCmd The method name followed by its arguments.
+ * @param logs The log manager.
+ * @return The exit code.
+ */
 int
 fromCommandLine(Config const& config, std::vector<std::string> const& vCmd, Logs& logs);
 
+/**
+ * Posts a JSON-RPC request over HTTP and hands the reply to a callback.
+ *
+ * @param ioContext The context that runs the request.
+ * @param strIp The address of the server.
+ * @param iPort The port of the server.
+ * @param strUsername The user name of the HTTP basic authentication.
+ * @param strPassword The password of the HTTP basic authentication.
+ * @param strPath The path of the request.
+ * @param strMethod The method to call.
+ * @param jvParams The parameters of the call.
+ * @param bSSL Whether the connection is secure.
+ * @param quiet Whether the connection is made without a log line.
+ * @param logs The log manager.
+ * @param callbackFuncP Receives the parsed reply, with each secret marked
+ *        by name. Empty when the reply is not needed.
+ * @param headers Extra HTTP headers to send.
+ * @param policy Selects which secrets of @p jvParams the request reveals. A
+ *        client that sends its own secrets passes
+ *        json::SecretPolicy::RevealAll.
+ */
 void
 fromNetwork(
     boost::asio::io_context& ioContext,
@@ -48,9 +81,22 @@ fromNetwork(
     Logs& logs,
     std::function<void(json::Value const& jvInput)> callbackFuncP =
         std::function<void(json::Value const& jvInput)>(),
-    std::unordered_map<std::string, std::string> headers = {});
+    std::unordered_map<std::string, std::string> headers = {},
+    json::SecretPolicy policy = json::SecretPolicy::Mask);
 }  // namespace rpc_call
 
+/**
+ * Translates command line arguments into the request the client sends.
+ *
+ * @param args The method name followed by its positional arguments.
+ * @param retParams Receives the arguments as `method` and `params`, the form
+ *         `rpc` echoes on an error.
+ * @param apiVersion The `api_version` stamped on each request naming none.
+ * @param j The journal the built request is logged to, masked.
+ * @return The request, an array of requests, or the parser's error object.
+ *         Its secrets have the origin json::SecretOrigin::Request, so only a
+ *         writer with json::SecretPolicy::RevealAll reveals them.
+ */
 json::Value
 rpcCmdToJson(
     std::vector<std::string> const& args,
@@ -68,8 +114,21 @@ std::span<std::string_view const>
 commandLineMethodNames();
 
 /**
- * Internal invocation of RPC client.
- *  Used by both xrpld command line as well as xrpld unit tests
+ * Runs one command line command against the configured server. The xrpld
+ * command line and the unit tests call it.
+ *
+ * On an error the output also has `request_sent` (the request, with its
+ * secrets marked) and `rpc` (the arguments as typed, with the mask in place
+ * of each argument that is a secret of the request and of each secret field
+ * of an argument that is JSON text). When the parser refuses the command
+ * line, `rpc` has the mask in place of each argument.
+ *
+ * @param args The method name followed by its arguments.
+ * @param config The client configuration naming the server and credentials.
+ * @param logs The log manager.
+ * @param apiVersion The `api_version` to request.
+ * @param headers Extra HTTP headers to send.
+ * @return The exit code and the output to print.
  */
 std::pair<int, json::Value>
 rpcClient(

@@ -7,10 +7,12 @@
 #include <xrpl/config/Constants.h>
 
 #include <boost/asio/buffer.hpp>
+#include <boost/asio/detached.hpp>
 #include <boost/asio/error.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/address.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/spawn.hpp>
 #include <boost/asio/write.hpp>
 #include <boost/beast/core/buffers_to_string.hpp>
 #include <boost/beast/core/flat_buffer.hpp>
@@ -28,15 +30,20 @@
 #include <boost/system/detail/error_code.hpp>
 #include <boost/system/system_error.hpp>
 
+#include <array>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
+#include <vector>
 
 namespace xrpl::test {
 
@@ -338,6 +345,142 @@ public:
         }
         return boost::beast::buffers_to_string(buffer.data());
     }
+};
+
+/**
+ * An HTTP server that records each request and answers 200 with a fixed body.
+ *
+ * It serves one connection at a time on its own thread. It sends the header
+ * and the body of its reply in one write.
+ */
+class StandInHttpServer
+{
+public:
+    /**
+     * What the server received in one request.
+     */
+    struct Request
+    {
+        std::string authorization;
+        std::string body;
+    };
+
+    /**
+     * Starts the server on a free port of the loopback address.
+     *
+     * @param body The body of each reply.
+     */
+    explicit StandInHttpServer(std::string_view body = R"({"result":{}})")
+        : reply_(
+              std::format(
+                  "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n"
+                  "Connection: close\r\n\r\n{}",
+                  body.size(),
+                  body))
+    {
+        boost::asio::spawn(
+            ioc_,
+            [this](boost::asio::yield_context yield) { serve(yield); },
+            boost::asio::detached);
+        thread_ = std::thread{[this] { ioc_.run(); }};
+    }
+
+    ~StandInHttpServer()
+    {
+        ioc_.stop();
+        thread_.join();
+    }
+
+    StandInHttpServer(StandInHttpServer const&) = delete;
+    StandInHttpServer&
+    operator=(StandInHttpServer const&) = delete;
+
+    /**
+     * @return The port that the server listens on.
+     */
+    [[nodiscard]] std::uint16_t
+    port() const
+    {
+        return acceptor_.local_endpoint().port();
+    }
+
+    /**
+     * @return The url of the server.
+     */
+    [[nodiscard]] std::string
+    url() const
+    {
+        return std::format("http://127.0.0.1:{}/", port());
+    }
+
+    /**
+     * Waits for a number of requests, for a bounded time.
+     *
+     * @param atLeast The number of requests to wait for.
+     * @return Each request that the server received so far.
+     */
+    [[nodiscard]] std::vector<Request>
+    requests(std::size_t atLeast = 1)
+    {
+        std::unique_lock lock{mutex_};
+        arrived_.wait_for(
+            lock, kRawTransportTimeLimit, [&] { return requests_.size() >= atLeast; });
+        return requests_;
+    }
+
+private:
+    /**
+     * Accepts connections until the context stops.
+     *
+     * @param yield The coroutine that the server runs on.
+     */
+    void
+    serve(boost::asio::yield_context yield)
+    {
+        namespace http = boost::beast::http;
+        using Tcp = boost::asio::ip::tcp;
+
+        while (true)
+        {
+            boost::system::error_code ec;
+            Tcp::socket socket{ioc_};
+            acceptor_.async_accept(socket, yield[ec]);
+            if (ec)
+                return;
+
+            boost::beast::flat_buffer buffer;
+            http::request<http::string_body> request;
+            http::async_read(socket, buffer, request, yield[ec]);
+            if (ec)
+                continue;
+            {
+                std::scoped_lock const lock{mutex_};
+                requests_.push_back({
+                    .authorization = std::string{request[http::field::authorization]},
+                    .body = request.body(),
+                });
+            }
+            arrived_.notify_all();
+
+            boost::asio::async_write(socket, boost::asio::buffer(reply_), yield[ec]);
+            socket.shutdown(Tcp::socket::shutdown_send, ec);
+
+            // Read until the client closes, so that the reply is not lost to a reset.
+            std::array<char, 1024> rest{};
+            while (!ec)
+                socket.async_read_some(boost::asio::buffer(rest), yield[ec]);
+        }
+    }
+
+    std::string reply_;
+    boost::asio::io_context ioc_;
+    boost::asio::ip::tcp::acceptor acceptor_{
+        ioc_,
+        boost::asio::ip::tcp::endpoint{boost::asio::ip::make_address("127.0.0.1"), 0}};
+    std::mutex mutex_;
+    std::condition_variable arrived_;
+    std::vector<Request> requests_;
+    std::thread thread_;
 };
 
 }  // namespace xrpl::test
