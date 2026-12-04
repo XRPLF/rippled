@@ -426,8 +426,13 @@ EscrowCreate::doApply()
     // IOU escrow objects are added to the issuer's owner directory to help
     // track the total locked balance. For MPT, this isn't necessary because the
     // locked balance is already stored directly in the MPTokenIssuance object.
+    // A pseudo-account owns only what belongs to it, so the escrow of an AMM's LP tokens
+    // does not link into the AMM account's directory.
     AccountID const issuer = amount.getIssuer();
-    if (!isXRP(amount) && issuer != accountID_ && issuer != dest && !amount.holds<MPTIssue>())
+    bool const pseudoIssuer = ctx_.view().rules().enabled(fixTokenEscrowV1_1) &&
+        isPseudoAccount(ctx_.view(), issuer);
+    if (!isXRP(amount) && issuer != accountID_ && issuer != dest && !amount.holds<MPTIssue>() &&
+        !pseudoIssuer)
     {
         auto page =
             ctx_.view().dirInsert(keylet::ownerDir(issuer), escrowKeylet, describeOwnerDir(issuer));
