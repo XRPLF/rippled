@@ -23,7 +23,6 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/Feature.h>
-#include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -31,8 +30,6 @@
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/SecretKey.h>
-#include <xrpl/protocol/Serializer.h>
-#include <xrpl/protocol/Sign.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/jss.h>
@@ -102,50 +99,6 @@ private:
         return derivePublicKey(type, randomSecretKey(type));
     }
 
-    static std::string
-    makeManifestString(
-        PublicKey const& pk,
-        SecretKey const& sk,
-        PublicKey const& spk,
-        SecretKey const& ssk,
-        int seq)
-    {
-        STObject st(sfGeneric);
-        st[sfSequence] = seq;
-        st[sfPublicKey] = pk;
-
-        if (seq != std::numeric_limits<std::uint32_t>::max())
-        {
-            st[sfSigningPubKey] = spk;
-            // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-            sign(st, HashPrefix::Manifest, *publicKeyType(spk), ssk);
-        }
-
-        // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-        sign(st, HashPrefix::Manifest, *publicKeyType(pk), sk, sfMasterSignature);
-
-        Serializer s;
-        st.add(s);
-
-        return std::string(static_cast<char const*>(s.data()), s.size());
-    }
-
-    static std::string
-    makeRevocationString(PublicKey const& pk, SecretKey const& sk)
-    {
-        STObject st(sfGeneric);
-        st[sfSequence] = std::numeric_limits<std::uint32_t>::max();
-        st[sfPublicKey] = pk;
-
-        // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-        sign(st, HashPrefix::Manifest, *publicKeyType(pk), sk, sfMasterSignature);
-
-        Serializer s;
-        st.add(s);
-
-        return std::string(static_cast<char const*>(s.data()), s.size());
-    }
-
     [[nodiscard]] Validator
     randomValidator() const
     {
@@ -157,7 +110,7 @@ private:
             .masterPublic = masterPublic,
             .signingPublic = signingKeys.first,
             .manifest = base64Encode(
-                makeManifestString(masterPublic, secret, signingKeys.first, signingKeys.second, 1)),
+                makeManifest(masterPublic, secret, signingKeys.first, signingKeys.second, 1)),
         };
     }
 
@@ -262,7 +215,7 @@ private:
         auto const localMasterSecret = randomSecretKey();
         auto const localMasterPublic = derivePublicKey(KeyType::Ed25519, localMasterSecret);
 
-        std::string const cfgManifest(makeManifestString(
+        std::string const cfgManifest(makeManifest(
             localMasterPublic, localMasterSecret, localSigningPublicOuter, localSigningSecret, 1));
 
         auto const format = [](PublicKey const& publicKey, char const* comment = nullptr) {
@@ -492,12 +445,7 @@ private:
             //  -- thus should not be loaded
             // NOLINTBEGIN(bugprone-unchecked-optional-access)
             pubManifests.applyManifest(
-                *deserializeManifest(makeManifestString(
-                    pubRevokedPublic,
-                    pubRevokedSecret,
-                    pubRevokedSigning.first,
-                    pubRevokedSigning.second,
-                    std::numeric_limits<std::uint32_t>::max())),
+                *deserializeManifest(makeRevocation(pubRevokedPublic, pubRevokedSecret)),
                 ManifestRateLimitCapPolicy::Capped);
             // NOLINTEND(bugprone-unchecked-optional-access)
 
@@ -537,12 +485,7 @@ private:
             //  -- thus should not be loaded
             // NOLINTBEGIN(bugprone-unchecked-optional-access)
             pubManifests.applyManifest(
-                *deserializeManifest(makeManifestString(
-                    pubRevokedPublic,
-                    pubRevokedSecret,
-                    pubRevokedSigning.first,
-                    pubRevokedSigning.second,
-                    std::numeric_limits<std::uint32_t>::max())),
+                *deserializeManifest(makeRevocation(pubRevokedPublic, pubRevokedSecret)),
                 ManifestRateLimitCapPolicy::Capped);
             // NOLINTEND(bugprone-unchecked-optional-access)
 
@@ -641,7 +584,7 @@ private:
         auto const publisherPublic = derivePublicKey(KeyType::Ed25519, publisherSecret);
         auto const hexPublic = strHex(publisherPublic.begin(), publisherPublic.end());
         auto const pubSigningKeys1 = randomKeyPair(KeyType::Secp256k1);
-        auto const manifest1 = base64Encode(makeManifestString(
+        auto const manifest1 = base64Encode(makeManifest(
             publisherPublic, publisherSecret, pubSigningKeys1.first, pubSigningKeys1.second, 1));
 
         std::vector<std::string> const cfgPublisherKeys({strHex(publisherPublic)});
@@ -823,7 +766,7 @@ private:
             ListDisposition::Invalid);
 
         // do not use list from untrusted publisher
-        auto const untrustedManifest = base64Encode(makeManifestString(
+        auto const untrustedManifest = base64Encode(makeManifest(
             randomMasterKey(), publisherSecret, pubSigningKeys1.first, pubSigningKeys1.second, 1));
 
         checkResult(
@@ -897,7 +840,7 @@ private:
         // apply list with new publisher key updated by manifest. Also send some
         // old lists along with the old manifest
         auto const pubSigningKeys2 = randomKeyPair(KeyType::Secp256k1);
-        auto const manifest2 = base64Encode(makeManifestString(
+        auto const manifest2 = base64Encode(makeManifest(
             publisherPublic, publisherSecret, pubSigningKeys2.first, pubSigningKeys2.second, 2));
 
         auto const sequence4 = 4;
@@ -1031,8 +974,7 @@ private:
         // do not apply list with revoked publisher key
         // applied list is removed due to revoked publisher key
         auto const signingKeysMax = randomKeyPair(KeyType::Secp256k1);
-        auto const maxManifest =
-            base64Encode(makeRevocationString(publisherPublic, publisherSecret));
+        auto const maxManifest = base64Encode(makeRevocation(publisherPublic, publisherSecret));
 
         auto const sequence9 = 9;
         auto const blob9 = makeList(lists.at(9), sequence9, validUntil.time_since_epoch().count());
@@ -1081,7 +1023,7 @@ private:
         auto const publisherPublic = derivePublicKey(KeyType::Ed25519, publisherSecret);
         auto const hexPublic = strHex(publisherPublic.begin(), publisherPublic.end());
         auto const pubSigningKeys1 = randomKeyPair(KeyType::Secp256k1);
-        auto const manifest = base64Encode(makeManifestString(
+        auto const manifest = base64Encode(makeManifest(
             publisherPublic, publisherSecret, pubSigningKeys1.first, pubSigningKeys1.second, 1));
 
         std::vector<std::string> const cfgPublisherKeys({strHex(publisherPublic)});
@@ -1303,8 +1245,8 @@ private:
             BEAST_EXPECT(!trustedKeysOuter->trusted(signingPublic1));
 
             // Should trust the ephemeral signing key from the applied manifest
-            auto m1 = deserializeManifest(makeManifestString(
-                masterPublic, masterPrivate, signingPublic1, signingKeys1.second, 1));
+            auto m1 = deserializeManifest(
+                makeManifest(masterPublic, masterPrivate, signingPublic1, signingKeys1.second, 1));
 
             BEAST_EXPECT(
                 // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
@@ -1319,8 +1261,8 @@ private:
             // from the newest applied manifest
             auto const signingKeys2 = randomKeyPair(KeyType::Secp256k1);
             auto const signingPublic2 = signingKeys2.first;
-            auto m2 = deserializeManifest(makeManifestString(
-                masterPublic, masterPrivate, signingPublic2, signingKeys2.second, 2));
+            auto m2 = deserializeManifest(
+                makeManifest(masterPublic, masterPrivate, signingPublic2, signingKeys2.second, 2));
             BEAST_EXPECT(
                 // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
                 manifestsOuter.applyManifest(std::move(*m2), ManifestRateLimitCapPolicy::Capped) ==
@@ -1336,7 +1278,7 @@ private:
             auto const signingKeysMax = randomKeyPair(KeyType::Secp256k1);
             auto const signingPublicMax = signingKeysMax.first;
             activeValidatorsOuter.emplace(calcNodeID(signingPublicMax));
-            auto max = deserializeManifest(makeRevocationString(masterPublic, masterPrivate));
+            auto max = deserializeManifest(makeRevocation(masterPublic, masterPrivate));
 
             // NOLINTBEGIN(bugprone-unchecked-optional-access)
             BEAST_EXPECT(max->revoked());
@@ -1505,7 +1447,7 @@ private:
             std::vector<std::string> const emptyCfgKeys;
             auto const publisherKeys = randomKeyPair(KeyType::Secp256k1);
             auto const pubSigningKeys = randomKeyPair(KeyType::Secp256k1);
-            auto const manifest = base64Encode(makeManifestString(
+            auto const manifest = base64Encode(makeManifest(
                 publisherKeys.first,
                 publisherKeys.second,
                 pubSigningKeys.first,
@@ -1720,7 +1662,7 @@ private:
                 auto const publisherSecret = randomSecretKey();
                 auto const publisherPublic = derivePublicKey(KeyType::Ed25519, publisherSecret);
                 auto const pubSigningKeys = randomKeyPair(KeyType::Secp256k1);
-                auto const manifest = base64Encode(makeManifestString(
+                auto const manifest = base64Encode(makeManifest(
                     publisherPublic,
                     publisherSecret,
                     pubSigningKeys.first,
@@ -1816,7 +1758,7 @@ private:
                 auto const publisherSecret = randomSecretKey();
                 auto const publisherPublic = derivePublicKey(KeyType::Ed25519, publisherSecret);
                 auto const pubSigningKeys = randomKeyPair(KeyType::Secp256k1);
-                auto const manifest = base64Encode(makeManifestString(
+                auto const manifest = base64Encode(makeManifest(
                     publisherPublic,
                     publisherSecret,
                     pubSigningKeys.first,
@@ -2038,7 +1980,7 @@ private:
                 auto const publisherSecret = randomSecretKey();
                 auto const publisherPublic = derivePublicKey(KeyType::Ed25519, publisherSecret);
                 auto const pubSigningKeys = randomKeyPair(KeyType::Secp256k1);
-                auto const manifest = base64Encode(makeManifestString(
+                auto const manifest = base64Encode(makeManifest(
                     publisherPublic,
                     publisherSecret,
                     pubSigningKeys.first,
@@ -2650,16 +2592,18 @@ private:
                 auto const pubSigningKeys = randomKeyPair(KeyType::Secp256k1);
                 cfgPublishers.push_back(strHex(publisherPublic));
 
-                constexpr auto kRevoked = std::numeric_limits<std::uint32_t>::max();
-                auto const manifest = base64Encode(makeManifestString(
-                    publisherPublic,
-                    publisherSecret,
-                    pubSigningKeys.first,
-                    pubSigningKeys.second,
-                    i < countRevoked ? kRevoked : 1));
+                bool const revoked = i < countRevoked;
+                auto const manifest = base64Encode(
+                    revoked ? makeRevocation(publisherPublic, publisherSecret)
+                            : makeManifest(
+                                  publisherPublic,
+                                  publisherSecret,
+                                  pubSigningKeys.first,
+                                  pubSigningKeys.second,
+                                  1));
                 publishers.push_back(
                     Publisher{
-                        .revoked = i < countRevoked,
+                        .revoked = revoked,
                         .pubKey = publisherPublic,
                         .signingKeys = pubSigningKeys,
                         .manifest = manifest,
@@ -4049,8 +3993,8 @@ private:
             return Validator{
                 .masterPublic = master,
                 .signingPublic = signing.first,
-                .manifest = base64Encode(
-                    makeManifestString(master, secret, signing.first, signing.second, 1)),
+                .manifest =
+                    base64Encode(makeManifest(master, secret, signing.first, signing.second, 1)),
             };
         };
 
@@ -4072,7 +4016,7 @@ private:
                 auto const publisherSecret = randomSecretKey(KeyType::Secp256k1);
                 auto const publisherPublic = derivePublicKey(KeyType::Secp256k1, publisherSecret);
                 auto const signingKeys = randomKeyPair(signingType);
-                auto const manifest = base64Encode(makeManifestString(
+                auto const manifest = base64Encode(makeManifest(
                     publisherPublic, publisherSecret, signingKeys.first, signingKeys.second, 1));
                 std::vector<std::string> const publisherKeys{strHex(publisherPublic)};
                 BEAST_EXPECT(trustedKeys->load({}, noKeys, publisherKeys));
@@ -4120,8 +4064,8 @@ private:
             return Validator{
                 .masterPublic = master,
                 .signingPublic = signing.first,
-                .manifest = base64Encode(
-                    makeManifestString(master, secret, signing.first, signing.second, 1)),
+                .manifest =
+                    base64Encode(makeManifest(master, secret, signing.first, signing.second, 1)),
             };
         };
 
@@ -4137,7 +4081,7 @@ private:
             auto const master = derivePublicKey(KeyType::Secp256k1, secret);
             auto signingKeys = randomKeyPair(signingType);
             auto manifest = base64Encode(
-                makeManifestString(master, secret, signingKeys.first, signingKeys.second, 1));
+                makeManifest(master, secret, signingKeys.first, signingKeys.second, 1));
             return Publisher{
                 .masterPublic = master,
                 .signingKeys = std::move(signingKeys),
@@ -4326,8 +4270,8 @@ private:
             auto const publisherSecret = randomSecretKey(KeyType::Dilithium);
             auto const publisher = derivePublicKey(KeyType::Dilithium, publisherSecret);
             auto const signingKeys = randomKeyPair(KeyType::Dilithium);
-            auto const manifest = base64Encode(makeManifestString(
-                publisher, publisherSecret, signingKeys.first, signingKeys.second, 1));
+            auto const manifest = base64Encode(
+                makeManifest(publisher, publisherSecret, signingKeys.first, signingKeys.second, 1));
 
             ManifestCache manifests;
             auto const trustedKeys = makeValidatorList(manifests);
@@ -4369,7 +4313,7 @@ private:
         auto const publisherSecret = randomSecretKey(KeyType::Secp256k1);
         auto const publisherPublic = derivePublicKey(KeyType::Secp256k1, publisherSecret);
         auto const signingKeys = randomKeyPair(KeyType::Secp256k1);
-        auto const manifest = base64Encode(makeManifestString(
+        auto const manifest = base64Encode(makeManifest(
             publisherPublic, publisherSecret, signingKeys.first, signingKeys.second, 1));
         std::vector<std::string> const noKeys;
         BEAST_EXPECT(trustedKeys->load({}, noKeys, {strHex(publisherPublic)}));
@@ -4422,7 +4366,7 @@ public:
 
         auto const publisher = randomKeyPair(KeyType::Ed25519);
         auto const publisherSigning = randomKeyPair(KeyType::Secp256k1);
-        auto const manifest = base64Encode(makeManifestString(
+        auto const manifest = base64Encode(makeManifest(
             publisher.first, publisher.second, publisherSigning.first, publisherSigning.second, 1));
         BEAST_EXPECT(trustedKeys->load({}, {}, {strHex(publisher.first)}));
 
@@ -4532,7 +4476,7 @@ public:
 
         auto const publisher = randomKeyPair(KeyType::Ed25519);
         auto const publisherSigning = randomKeyPair(KeyType::Secp256k1);
-        auto const manifest = base64Encode(makeManifestString(
+        auto const manifest = base64Encode(makeManifest(
             publisher.first, publisher.second, publisherSigning.first, publisherSigning.second, 1));
 
         // A validator's secp256k1 master K1, and the uov master K2 its operator moves to.
@@ -4623,7 +4567,7 @@ public:
         jtx::Env env(*this);
         auto const publisher = randomKeyPair(KeyType::Ed25519);
         auto const publisherSigning = randomKeyPair(KeyType::Secp256k1);
-        auto const manifest = base64Encode(makeManifestString(
+        auto const manifest = base64Encode(makeManifest(
             publisher.first, publisher.second, publisherSigning.first, publisherSigning.second, 1));
         auto const validUntil = (env.timeKeeper().now() + 3600s).time_since_epoch().count();
 
@@ -4900,7 +4844,7 @@ public:
             auto master = randomKeyPair(KeyType::Dilithium);
             auto signing = randomKeyPair(KeyType::Dilithium);
             auto manifest = base64Encode(
-                makeManifestString(master.first, master.second, signing.first, signing.second, 1));
+                makeManifest(master.first, master.second, signing.first, signing.second, 1));
             return DilithiumPublisher{
                 .master = std::move(master),
                 .signing = std::move(signing),
@@ -4914,8 +4858,8 @@ public:
             return Validator{
                 .masterPublic = master.first,
                 .signingPublic = signing.first,
-                .manifest = base64Encode(makeManifestString(
-                    master.first, master.second, signing.first, signing.second, 1)),
+                .manifest = base64Encode(
+                    makeManifest(master.first, master.second, signing.first, signing.second, 1)),
             };
         };
         auto const classicalValidator = [] {
@@ -4925,8 +4869,8 @@ public:
             return Validator{
                 .masterPublic = master,
                 .signingPublic = signing.first,
-                .manifest = base64Encode(
-                    makeManifestString(master, secret, signing.first, signing.second, 1)),
+                .manifest =
+                    base64Encode(makeManifest(master, secret, signing.first, signing.second, 1)),
             };
         };
 
@@ -5005,7 +4949,7 @@ public:
                     ManifestCache manifests;
                     auto const publisher = randomKeyPair(KeyType::Secp256k1);
                     auto const publisherSigning = randomKeyPair(KeyType::Secp256k1);
-                    auto const publisherManifest = base64Encode(makeManifestString(
+                    auto const publisherManifest = base64Encode(makeManifest(
                         publisher.first,
                         publisher.second,
                         publisherSigning.first,
@@ -5048,7 +4992,7 @@ public:
             ManifestCache manifests;
             auto const secpPublisher = randomKeyPair(KeyType::Secp256k1);
             auto const secpSigning = randomKeyPair(KeyType::Secp256k1);
-            auto const secpManifest = base64Encode(makeManifestString(
+            auto const secpManifest = base64Encode(makeManifest(
                 secpPublisher.first,
                 secpPublisher.second,
                 secpSigning.first,
