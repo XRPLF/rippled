@@ -9,6 +9,7 @@ a build configured with `-Dvalidator_keys=ON`.
 ```
 package/
   build_pkg.py        Staging and build script (called by the CMake `package` target and CI)
+  test_build_pkg.py   Tests for `build_pkg.py`
   sign_rpm.py         Signs the built RPMs (called by CI when publishing)
   images/
     packaging/
@@ -120,15 +121,16 @@ deliberate `systemctl disable` is not carried across an RPM switch.
 The alternative is an `xrpld-common` package owning the unit, the sysusers and
 tmpfiles snippets and the configuration, required by both flavours at an exact
 version: nothing is erased mid-swap, so no scriptlet has to detect one. It is
-not worth it for a single variant — it moves files out of the production
+not worth it for a few variants, since it moves files out of the production
 package, and a sanitizer flavour would likely need its own unit anyway, putting
 the lifecycle back where it is now.
 
 Adding a variant is the flavour in `VARIANTS` in `build_pkg.py`, which is the
 list `--variant` accepts, plus a config in `linux.json` with the CMake arguments
-and a `package` map naming it, for one format or for both: `generate.py
---packaging` emits the package names per format, and the `test-install-deb` and
-`test-install-rpm` jobs install what their own format produced.
+and a `package` map, which names the variant unless the config has a sanitizer,
+for one format or for both: `generate.py --packaging` emits the package names
+per format, and the `test-install-deb` and `test-install-rpm` jobs install what
+their own format produced.
 
 Operators switch between the flavours as described in
 [`docs/install.md`](../docs/install.md#optional-the-assert-enabled-build).
@@ -195,8 +197,9 @@ docker run --rm \
 #   build/rpmbuild/RPMS/x86_64/*.rpm
 ```
 
-Add `--variant assert` to package binaries built with `-Dassert=ON`; the package
-is then named `xrpld-assert`.
+Add `--variant assert` to package binaries built with `-Dassert=ON`, or a
+sanitizer variant such as `--variant clang-release-asan` for a Release build
+with that sanitizer. The package is then named `xrpld-<variant>`.
 
 ### Via CMake (host-side target)
 

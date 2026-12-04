@@ -34,21 +34,20 @@ DEV_VERSION_CHANNELS = ("develop", "UNRELEASED")
 # on-disk paths (/usr/bin/xrpld, /etc/xrpld, xrpld.service).
 BASE_NAME = "xrpld"
 
-# The flavours that can be built, '' being the plain xrpld package. A variant
-# needs a config in linux.json to be built by CI; see package/README.md.
 # The build metadata that the binary of a sanitizer build reports, as
 # cmake/XrplSanitizers.cmake names it, keyed by the last part of its variant.
 SANITIZER_METADATA = {"asan": "ASAN", "ubsan": "UBSAN", "tsan": "TSAN"}
 
 # A sanitizer variant names the compiler, the build type and the sanitizer of
-# its build, such as clang-release-asan.
+# its build, such as clang-release-asan. Only a Release build is packaged.
 SANITIZER_VARIANTS = tuple(
-    f"{compiler}-{build_type}-{sanitizer}"
+    f"{compiler}-release-{sanitizer}"
     for compiler in ("gcc", "clang")
-    for build_type in ("debug", "release")
     for sanitizer in SANITIZER_METADATA
 )
 
+# The flavours that can be built, '' being the plain xrpld package. A variant
+# needs a config in linux.json to be built by CI. See package/README.md.
 VARIANTS = ("", "assert", *SANITIZER_VARIANTS)
 
 # Files both packaging systems consume, staged under the same names.
