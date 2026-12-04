@@ -164,6 +164,12 @@ applyVote(ApplyContext const& ctx, Sandbox& sb, AccountID const& accountID, beas
                 updatedVoteSlots.pushBack(std::move(newEntry));
             }
         };
+        // Full slots can only come from the loop above, which sets minTokens
+        // for every slot it keeps. The minTokens dereferences below rely on it.
+        XRPL_ASSERT_IF(
+            updatedVoteSlots.size() >= kVoteMaxSlots,
+            minTokens.has_value(),
+            "xrpl::applyVote : minimum tokens set when slots are full");
         // Add new entry if the number of the vote entries
         // is less than Max.
         if (updatedVoteSlots.size() < kVoteMaxSlots)
