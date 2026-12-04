@@ -193,16 +193,13 @@ private:
     /**
      * Adds a ledger selector to a request. `current`, `closed` and `validated`
      * become `ledger_index`. A text of 64 characters becomes `ledger_hash`.
-     * Each other text becomes `ledger_index` as a number, which is 0 when the
-     * text is not a number that fits an unsigned integer of 32 bits.
+     * Each other text becomes `ledger_index` as a number.
      *
      * @param jvRequest The request to change.
      * @param strLedger The text of the selector.
-     * @return True.
-     *
-     * @note The result is always true. Thus the error branch of each caller
-     *       that tests the result (parseLedgerEntry, parseAccountRaw1,
-     *       parseAccountRaw2 and others) cannot run.
+     * @return True when the text is one of the words above, has 64 characters
+     *         or is a number that fits an unsigned integer of 32 bits. False
+     *         otherwise, and the request is then unchanged.
      */
     static bool
     jvParseLedger(json::Value& jvRequest, std::string const& strLedger)
@@ -218,7 +215,10 @@ private:
         }
         else
         {
-            jvRequest[jss::ledger_index] = beast::lexicalCast<std::uint32_t>(strLedger);
+            std::uint32_t index = 0;
+            if (!beast::lexicalCastChecked(index, strLedger))
+                return false;
+            jvRequest[jss::ledger_index] = index;
         }
 
         return true;
@@ -397,7 +397,8 @@ private:
      *
      * @param jvParams The arguments of the command, by position.
      * @return The request, or an error object. The error is RpcActMalformed
-     *         when the account does not parse. When `ledger_max` is not -1 and
+     *         when the account does not parse, or RpcLgrIdxMalformed when the
+     *         ledger selector does not parse. When `ledger_max` is not -1 and
      *         is less than `ledger_min`, the error is RpcLgrIdxsInvalid for API
      *         version 1 and RpcNotSynced for each other version.
      * @throws beast::BadLexicalCast if `ledger_min`, `ledger_max`, the limit or
@@ -451,7 +452,7 @@ private:
         else if (2 == iParams)
         {
             if (!jvParseLedger(jvRequest, jvParams[1u].asString()))
-                return jvRequest;
+                return rpcError(RpcLgrIdxMalformed);
         }
         else
         {
@@ -486,7 +487,8 @@ private:
      * the proof is 0 or 1.
      *
      * @param jvParams The arguments of the command, by position.
-     * @return The request, or an error object when an asset does not match, or
+     * @return The request, or an error object when an asset does not match,
+     *         when the ledger selector does not parse (RpcLgrIdxMalformed), or
      *         when the limit or the proof is not an integer.
      *
      * @note The usage names the third argument `<taker>`, but the request
@@ -521,7 +523,7 @@ private:
         }
 
         if (jvParams.size() >= 4 && !jvParseLedger(jvRequest, jvParams[3u].asString()))
-            return jvRequest;
+            return rpcError(RpcLgrIdxMalformed);
 
         if (jvParams.size() >= 5)
         {
@@ -635,7 +637,8 @@ private:
      * 8 credentials.
      *
      * @param jvParams The arguments of the command, by position.
-     * @return The request.
+     * @return The request, or the error RpcLgrIdxMalformed when the ledger
+     *         selector does not parse.
      */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
@@ -645,8 +648,8 @@ private:
         jvRequest[jss::source_account] = jvParams[0u].asString();
         jvRequest[jss::destination_account] = jvParams[1u].asString();
 
-        if (jvParams.size() >= 3)
-            jvParseLedger(jvRequest, jvParams[2u].asString());
+        if (jvParams.size() >= 3 && !jvParseLedger(jvRequest, jvParams[2u].asString()))
+            return rpcError(RpcLgrIdxMalformed);
 
         // 8 credentials max
         if ((jvParams.size() >= 4) && (jvParams.size() <= 11))
@@ -908,7 +911,8 @@ private:
      * @param jvParams The arguments of the command, by position.
      * @return The request with the ledger selector (see jvParseLedger). `full`
      *         sets `full` to true, and `tx` sets `transactions` and `expand` to
-     *         true. Without an argument the request is empty.
+     *         true. Without an argument the request is empty. The error is
+     *         RpcLgrIdxMalformed when the ledger selector does not parse.
      */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
@@ -921,7 +925,8 @@ private:
             return jvRequest;
         }
 
-        jvParseLedger(jvRequest, jvParams[0u].asString());
+        if (!jvParseLedger(jvRequest, jvParams[0u].asString()))
+            return rpcError(RpcLgrIdxMalformed);
 
         if (2 == jvParams.size())
         {
@@ -976,7 +981,8 @@ private:
      *
      * @param jvParams The arguments of the command, by position.
      * @return The request with `index`, and with the ledger selector (see
-     *         jvParseLedger) when the command has two arguments.
+     *         jvParseLedger) when the command has two arguments. The error is
+     *         RpcLgrIdxMalformed when the ledger selector does not parse.
      */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
@@ -1176,7 +1182,8 @@ private:
      * @param acc2Field The name of the member that gets the second account.
      * @return The request with `account`, with the second account when it is
      *         not empty, and with the ledger selector (see jvParseLedger). The
-     *         error is RpcActMalformed when an account does not parse.
+     *         error is RpcActMalformed when an account does not parse, or
+     *         RpcLgrIdxMalformed when the ledger selector does not parse.
      *
      * @note The function does not read the arguments after the ledger.
      */
@@ -1212,9 +1219,9 @@ private:
             }
             else
             {
-                if (jvParseLedger(jvRequest, strParam))
-                    return jvRequest;
-                return rpcError(RpcLgrIdxMalformed);
+                if (!jvParseLedger(jvRequest, strParam))
+                    return rpcError(RpcLgrIdxMalformed);
+                return jvRequest;
             }
         }
 
@@ -1228,7 +1235,8 @@ private:
      * @param jvParams The arguments of the command, by position.
      * @return The request with `account`, and with the ledger selector (see
      *         jvParseLedger) when the command has exactly two arguments. The
-     *         error is RpcActMalformed when the account does not parse.
+     *         error is RpcActMalformed when the account does not parse, or
+     *         RpcLgrIdxMalformed when the ledger selector does not parse.
      *
      * @note With more than two arguments, which the command table permits for
      *       each command that uses this parser, the function reads only the
@@ -1260,8 +1268,9 @@ private:
      *
      * @param jvParams The arguments of the command, by position.
      * @return The request with `vault_id`, and with the ledger selector (see
-     *         jvParseLedger) when the command has two arguments, or the error
-     *         RpcInvalidParams when the ID is not the hex of 256 bits.
+     *         jvParseLedger) when the command has two arguments. The error is
+     *         RpcInvalidParams when the ID is not the hex of 256 bits, or
+     *         RpcLgrIdxMalformed when the ledger selector does not parse.
      */
     json::Value
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
@@ -1275,8 +1284,8 @@ private:
         json::Value jvRequest(json::ValueType::Object);
         jvRequest[jss::vault_id] = strVaultID;
 
-        if (jvParams.size() > 1)
-            jvParseLedger(jvRequest, jvParams[1u].asString());
+        if (jvParams.size() > 1 && !jvParseLedger(jvRequest, jvParams[1u].asString()))
+            return rpcError(RpcLgrIdxMalformed);
 
         return jvRequest;
     }
@@ -1321,8 +1330,9 @@ private:
      *
      * @param jvParams The arguments of the command, by position.
      * @return The value that the JSON gives, with the ledger selector (see
-     *         jvParseLedger) when the command has two arguments, or the error
-     *         RpcInvalidParams when the JSON does not parse.
+     *         jvParseLedger) when the command has two arguments. The error is
+     *         RpcInvalidParams when the JSON does not parse, or
+     *         RpcLgrIdxMalformed when the ledger selector does not parse.
      *
      * @note The function does not check that the JSON is an object.
      */
@@ -1337,10 +1347,8 @@ private:
 
         if (reader.parse(jvParams[0u].asString(), jvRequest))
         {
-            if (bLedger)
-            {
-                jvParseLedger(jvRequest, jvParams[1u].asString());
-            }
+            if (bLedger && !jvParseLedger(jvRequest, jvParams[1u].asString()))
+                return rpcError(RpcLgrIdxMalformed);
 
             return jvRequest;
         }
@@ -1478,7 +1486,8 @@ private:
      * @param jvParams The arguments of the command, by position.
      * @return The request with `tx_hash` and the ledger selector (see
      *         jvParseLedger), or the error RpcInvalidParams when the hash does
-     *         not have 64 characters or the ledger index is 0.
+     *         not have 64 characters, the ledger selector does not parse or
+     *         the ledger index is 0.
      *
      * @note The function asserts that the command has two arguments.
      */
@@ -1497,10 +1506,10 @@ private:
         json::Value jvRequest{json::ValueType::Object};
         jvRequest[jss::tx_hash] = txHash;
 
-        jvParseLedger(jvRequest, jvParams[1u].asString());
+        if (!jvParseLedger(jvRequest, jvParams[1u].asString()))
+            return rpcError(RpcInvalidParams);
 
-        // jvParseLedger inserts a "ledger_index" of 0 if it doesn't
-        // find a match.
+        // A ledger index of 0 is not valid for this command.
         if (jvRequest.isMember(jss::ledger_index) && jvRequest[jss::ledger_index] == 0)
             return rpcError(RpcInvalidParams);
 
@@ -2278,7 +2287,9 @@ struct RPCCallImp
      *
      * @note The function does not read @p ecResult and @p iStatus.
      *
-     * @note The result is always false.
+     * @note The result is always false. HTTPClient requires a bool from its
+     *       completion function and tries the next site when it is true. This
+     *       function never asks for another site.
      */
     static bool
     onResponse(
