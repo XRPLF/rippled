@@ -109,12 +109,13 @@ def test_sanitizer_package_ships_the_suppressions_that_ci_tests_with() -> None:
 
 
 def test_sanitizer_package_ships_the_suppressions_that_the_build_names() -> None:
-    # cmake/XrplSanitizers.cmake compiles 'suppressions=<directory>/<name>.supp'
-    # into the binary for each hook, with the directory from this argument.
+    # cmake/XrplSanitizers.cmake compiles "suppressions='<directory>/<name>.supp'"
+    # into the binary for each hook, with the directory from this argument. The
+    # quotes keep a directory with a space in one value.
     cmake = SANITIZERS_CMAKE.read_text()
     variable = b.SANITIZER_DIR_ARG.removeprefix("-D").partition("=")[0]
     assert f"set({variable}" in cmake
-    assert f"suppressions=${{{variable}}}/${{name}}.supp" in cmake
+    assert f"suppressions='${{{variable}}}/${{name}}.supp'" in cmake
     hooks = set(
         re.findall(r"^\s*add_sanitizer_default_hook\((\w+) ", cmake, re.MULTILINE)
     )
@@ -137,9 +138,11 @@ def test_sanitizer_files_are_staged_and_named_for_the_version_probe() -> None:
         # The probe runs before the package is installed, so each variable names
         # the file in the source tree.
         for variable, value in b.sanitizer_environment(variant).items():
-            key, _, path = value.partition("=")
+            key, _, quoted = value.partition("=")
             assert key == "suppressions", (variant, variable)
-            assert Path(path).is_file() and Path(path).name in names, (variant, path)
+            assert quoted[0] == quoted[-1] == "'", (variant, quoted)
+            path = Path(quoted[1:-1])
+            assert path.is_file() and path.name in names, (variant, path)
 
 
 def test_sanitizer_binary_must_read_the_installed_files() -> None:
@@ -147,7 +150,7 @@ def test_sanitizer_binary_must_read_the_installed_files() -> None:
     with tempfile.TemporaryDirectory() as directory:
         binary = Path(directory) / "xrpld"
         options = [
-            f"suppressions={b.SANITIZER_DIR}/{name}"
+            f"suppressions='{b.SANITIZER_DIR}/{name}'"
             for name in b.sanitizer_suppressions(variant).values()
         ]
         binary.write_bytes(b"\0".join(option.encode() for option in options))
