@@ -1531,7 +1531,7 @@ NetworkOPsImp::publishNewerManifests(ReadView const& ledger)
             continue;
 
         JLOG(journal_.info()) << "publishNewerManifests: publishing manifest seq " << held->first
-                              << " for " << toBase58(TokenType::NodePublic, pk);
+                              << " for " << toNodePublicText(pk);
 
         // Submitted from the job queue because this runs on the consensus
         // thread, which must not block on transaction processing.

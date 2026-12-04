@@ -15,6 +15,7 @@
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
@@ -52,13 +53,6 @@ hasManifestAuthorityMarkers(STTx const& tx) noexcept
     {
         return false;
     }
-}
-
-bool
-isSetManifestBeforeActivation(STTx const& tx, Rules const& rules, std::uint32_t networkID) noexcept
-{
-    return !rules.enabled(featureOnChainManifests) && hasManifestAuthorityMarkers(tx) &&
-        hasCanonicalSetManifestShape(tx, networkID);
 }
 
 namespace {
@@ -106,7 +100,62 @@ manifestObject(STTx const& tx)
     return tx.peekAtField(sfManifest).downcast<STObject>();
 }
 
+/**
+ * The master key a manifest's sfPublicKey names.
+ *
+ * A uov key form is named by its 33 byte validator reference, as
+ * deserializeManifest names it, so the account of a uov master key is
+ * calcAccountID of that reference.
+ */
+std::optional<PublicKey>
+manifestMasterKey(Slice const& field)
+{
+    if (pq::isInlineKey(field))
+        return PublicKey(makeSlice(pq::makeValidatorReference(field)));
+    if (!publicKeyType(field))
+        return std::nullopt;
+    return PublicKey(field);
+}
+
+/**
+ * Whether the master key or the signing key of `manifest` is a uov key form.
+ */
+bool
+holdsUovKeyForm(STObject const& manifest)
+{
+    auto const isForm = [&manifest](SF_VL const& field) {
+        auto const key = manifest[~field];
+        return key && pq::isInlineKey(*key);
+    };
+    return isForm(sfPublicKey) || isForm(sfSigningPubKey);
+}
+
 }  // namespace
+
+bool
+isSetManifestBeforeActivation(STTx const& tx, Rules const& rules, std::uint32_t networkID) noexcept
+{
+    bool const onChainManifestsEnabled = rules.enabled(featureOnChainManifests);
+    bool const quantumUovEnabled = pq::isEnabled(rules);
+    if (onChainManifestsEnabled && quantumUovEnabled)
+        return false;
+
+    if (!hasManifestAuthorityMarkers(tx) || !hasCanonicalSetManifestShape(tx, networkID))
+        return false;
+
+    if (!onChainManifestsEnabled)
+        return true;
+
+    // A uov key form is a key of unknown type until QuantumUOV is enabled.
+    try
+    {
+        return holdsUovKeyForm(manifestObject(tx));
+    }
+    catch (std::exception const&)
+    {
+        return false;
+    }
+}
 
 bool
 hasCanonicalSetManifestShape(STTx const& tx, std::uint32_t networkID) noexcept
@@ -114,15 +163,12 @@ hasCanonicalSetManifestShape(STTx const& tx, std::uint32_t networkID) noexcept
     try
     {
         auto const& manifest = manifestObject(tx);
-        auto const masterKey = manifest.getFieldVL(sfPublicKey);
-        if (!publicKeyType(makeSlice(masterKey)))
+        auto const masterKey = manifestMasterKey(manifest[sfPublicKey]);
+        if (!masterKey)
             return false;
 
         auto const canonical = canonicalSetManifest(
-            manifest,
-            calcAccountID(PublicKey(makeSlice(masterKey))),
-            canonicalNetworkID(networkID),
-            tx[sfFee].xrp());
+            manifest, calcAccountID(*masterKey), canonicalNetworkID(networkID), tx[sfFee].xrp());
 
         auto const actualBytes = tx.getSerializer();
         auto const canonicalBytes = canonical.getSerializer();
@@ -185,12 +231,30 @@ SetManifest::preflight(PreflightContext const& ctx)
         return temMALFORMED;
     }
 
-    // sfManifest must match the manifest template and be validly signed.
-    auto const manifest = deserializeManifest(manifestObject(tx), j);
+    auto const& manifestObj = manifestObject(tx);
+
+    // A uov key form is a key of unknown type without QuantumUOV.
+    if (!pq::isEnabled(ctx.rules) && holdsUovKeyForm(manifestObj))
+    {
+        JLOG(j.debug()) << "SetManifest: uov key before QuantumUOV.";
+        return temDISABLED;
+    }
+
+    // sfManifest must match the manifest template, within the bound of a
+    // manifest from a peer under these rules, and be validly signed.
+    auto const manifest = deserializeManifest(manifestObj, j, maxManifestBytes(ctx.rules));
 
     if (!manifest.has_value())
     {
         JLOG(j.debug()) << "SetManifest: invalid manifest passed (parseManifest failed).";
+        return temMALFORMED;
+    }
+
+    // The key types a manifest from a peer may have under these rules: a uov
+    // master key needs a uov signing key.
+    if (!validatorKeysEnabled(*manifest, ctx.rules))
+    {
+        JLOG(j.debug()) << "SetManifest: manifest keys not accepted under these rules.";
         return temMALFORMED;
     }
 
@@ -323,6 +387,8 @@ SetManifest::doApply()
     // A manifest is stored twice so it can be found from either key:
     //   keylet::manifest(masterKey)  -> obj1, sfManifestID -> obj2
     //   keylet::manifest(signingKey) -> obj2, sfManifestID -> obj1
+    // A uov key is named by its 33 byte validator reference, so its keylet is
+    // that of the reference; both copies keep the key forms.
     // A revoked manifest has no signing key, so it exists only as obj1 with no
     // sfManifestID. Both copies are erased and rewritten on every update so
     // they can never drift apart.
