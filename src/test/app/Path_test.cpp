@@ -162,24 +162,6 @@ public:
         resource::Charge loadType = resource::kFeeReferenceRpc;
         resource::Consumer c;
 
-        rpc::JsonContext context{
-            {
-                .j = env.journal,
-                .app = app,
-                .loadType = loadType,
-                .netOps = app.getOPs(),
-                .ledgerMaster = app.getLedgerMaster(),
-                .consumer = c,
-                .role = Role::USER,
-                .coro = {},
-                .infoSub = {},
-                .apiVersion = rpc::kApiVersionIfUnspecified,
-            },
-            {},
-            // NOLINTNEXTLINE(readability-trailing-comma) fix-it drops comma after `{}`
-            {},
-        };
-
         json::Value params = json::ValueType::Object;
         params[jss::command] = "ripple_path_find";
         params[jss::source_account] = toBase58(src);
@@ -201,10 +183,27 @@ public:
         if (domain)
             params[jss::domain] = to_string(*domain);
 
+        rpc::JsonContext context{
+            {
+                .j = env.journal,
+                .app = app,
+                .loadType = loadType,
+                .netOps = app.getOPs(),
+                .ledgerMaster = app.getLedgerMaster(),
+                .consumer = c,
+                .role = Role::USER,
+                .coro = {},
+                .infoSub = {},
+                .apiVersion = rpc::kApiVersionIfUnspecified,
+            },
+            std::move(params),
+            // NOLINTNEXTLINE(readability-trailing-comma) fix-it drops comma after `{}`
+            {},
+        };
+
         json::Value result;
         Gate g;
         app.getJobQueue().postCoro(JtClient, "RPC-Client", [&](auto const& coro) {
-            context.params = std::move(params);
             context.coro = coro;
             rpc::doCommand(context, result);
             g.signal();
@@ -282,29 +281,31 @@ public:
         resource::Charge loadType = resource::kFeeReferenceRpc;
         resource::Consumer c;
 
-        rpc::JsonContext context{
-            {
-                .j = env.journal,
-                .app = app,
-                .loadType = loadType,
-                .netOps = app.getOPs(),
-                .ledgerMaster = app.getLedgerMaster(),
-                .consumer = c,
-                .role = Role::USER,
-                .coro = {},
-                .infoSub = {},
-                .apiVersion = rpc::kApiVersionIfUnspecified,
-            },
-            {},
-            // NOLINTNEXTLINE(readability-trailing-comma) fix-it drops comma after `{}`
-            {},
+        auto const makeContext = [&](json::Value params, auto const& coro) {
+            return rpc::JsonContext{
+                {
+                    .j = env.journal,
+                    .app = app,
+                    .loadType = loadType,
+                    .netOps = app.getOPs(),
+                    .ledgerMaster = app.getLedgerMaster(),
+                    .consumer = c,
+                    .role = Role::USER,
+                    .coro = coro,
+                    .infoSub = {},
+                    .apiVersion = rpc::kApiVersionIfUnspecified,
+                },
+                std::move(params),
+                // NOLINTNEXTLINE(readability-trailing-comma) fix-it drops comma after `{}`
+                {},
+            };
         };
         json::Value result;
         Gate g;
         // Test rpc::tuning::max_src_cur source currencies.
         app.getJobQueue().postCoro(JtClient, "RPC-Client", [&](auto const& coro) {
-            context.params = rpf(Account("alice"), Account("bob"), rpc::tuning::kMaxSrcCur);
-            context.coro = coro;
+            auto context =
+                makeContext(rpf(Account("alice"), Account("bob"), rpc::tuning::kMaxSrcCur), coro);
             rpc::doCommand(context, result);
             g.signal();
         });
@@ -313,8 +314,8 @@ public:
 
         // Test more than rpc::tuning::max_src_cur source currencies.
         app.getJobQueue().postCoro(JtClient, "RPC-Client", [&](auto const& coro) {
-            context.params = rpf(Account("alice"), Account("bob"), rpc::tuning::kMaxSrcCur + 1);
-            context.coro = coro;
+            auto context = makeContext(
+                rpf(Account("alice"), Account("bob"), rpc::tuning::kMaxSrcCur + 1), coro);
             rpc::doCommand(context, result);
             g.signal();
         });
@@ -327,8 +328,7 @@ public:
         for (auto i = 0; i < (rpc::tuning::kMaxAutoSrcCur - 1); ++i)
             env.trust(Account("alice")[std::to_string(i + 100)](100), "bob");
         app.getJobQueue().postCoro(JtClient, "RPC-Client", [&](auto const& coro) {
-            context.params = rpf(Account("alice"), Account("bob"), 0);
-            context.coro = coro;
+            auto context = makeContext(rpf(Account("alice"), Account("bob"), 0), coro);
             rpc::doCommand(context, result);
             g.signal();
         });
@@ -338,8 +338,7 @@ public:
         // Test more than rpc::tuning::max_auto_src_cur source currencies.
         env.trust(Account("alice")["AUD"](100), "bob");
         app.getJobQueue().postCoro(JtClient, "RPC-Client", [&](auto const& coro) {
-            context.params = rpf(Account("alice"), Account("bob"), 0);
-            context.coro = coro;
+            auto context = makeContext(rpf(Account("alice"), Account("bob"), 0), coro);
             rpc::doCommand(context, result);
             g.signal();
         });

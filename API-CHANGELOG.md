@@ -26,9 +26,18 @@ This version is supported by all `xrpld` versions. For WebSocket and HTTP JSON-R
 
 Version 3.6.0 is not yet released.
 
+### Breaking changes in 3.6.0
+
+- A WebSocket frame that does not parse, exceeds the request size limit or is not a JSON object is answered `{"type": "error", "error": "jsonInvalid", "size": <bytes>}`, at every API version. The reply has the size of the frame in `size`, where it had the text of the frame in `value`. ([#8778](https://github.com/XRPLF/rippled/pull/8778))
+
 ### Bugfixes in 3.6.0
 
 - `log_level`: The `severity` and `partition` parameters now return `invalidParams` when supplied with non-string values, instead of causing an internal error. ([#7595](https://github.com/XRPLF/rippled/pull/7595))
+- The server masks each secret that a client sends, at every depth of the request, in the copy of the request that an error reply returns. The secret fields are `admin_password`, `admin_user`, `master_key`, `master_seed`, `master_seed_hex`, `passphrase`, `password`, `secret`, `seed`, `seed_hex`, `url`, `url_password`, `url_username`, `username`, `validation_key`, `validation_private_key` and `validation_seed`. This applies to every transport and every API version. ([#8778](https://github.com/XRPLF/rippled/pull/8778))
+  - A member with one of these names inside an echoed `id`, `jsonrpc`, `ripplerpc` or `api_version` is masked too.
+  - A `url` is masked whole, with or without a login in it.
+  - `wallet_propose` and `validation_create` return the keys that they generate to the client.
+  - For a request that does not parse, the client receives the message of the parser.
 
 ## XRP Ledger server version 3.5.0
 

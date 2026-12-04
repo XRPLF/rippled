@@ -65,6 +65,7 @@
 #include <xrpl/core/PerfLog.h>
 #include <xrpl/core/StartUpType.h>
 #include <xrpl/crypto/csprng.h>
+#include <xrpl/json/Secret.h>
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
@@ -1460,16 +1461,23 @@ ApplicationImp::setup(boost::program_options::variables_map const& cmdline)
     //
     // Execute start up rpc commands.
     //
-    for (auto const& cmd : config_->section(Sections::kRpcStartup).lines())
+    auto const& startupCommands = config_->section(Sections::kRpcStartup).lines();
+    for (auto i = 0uz; i < startupCommands.size(); ++i)
     {
         json::Reader jrReader;
         json::Value jvCommand;
 
-        if (!jrReader.parse(cmd, jvCommand))
+        // A line that does not parse has no field to mask, so the line is reported by position
+        // only and no command runs for it.
+        if (!jrReader.parse(startupCommands[i], jvCommand))
         {
             JLOG(journal_.fatal())
-                << "Couldn't parse entry in [" << Sections::kRpcStartup << "]: '" << cmd;
+                << "Couldn't parse entry " << (i + 1) << " in [" << Sections::kRpcStartup << "]";
+            continue;
         }
+
+        // The log lines below and the handler receive the command with its secrets marked.
+        json::markSecretMembers(jvCommand, json::SecretOrigin::Request);
 
         if (!config_->quiet())
         {

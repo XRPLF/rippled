@@ -43,6 +43,7 @@
 #include <memory>
 #include <optional>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace xrpl::test {
@@ -121,22 +122,24 @@ public:
         resource::Charge loadType = resource::kFeeReferenceRpc;
         resource::Consumer c;
 
-        rpc::JsonContext context{
-            {
-                .j = env.journal,
-                .app = app,
-                .loadType = loadType,
-                .netOps = app.getOPs(),
-                .ledgerMaster = app.getLedgerMaster(),
-                .consumer = c,
-                .role = Role::USER,
-                .coro = {},
-                .infoSub = {},
-                .apiVersion = rpc::kApiVersionIfUnspecified,
-            },
-            {},
-            // NOLINTNEXTLINE(readability-trailing-comma) fix-it drops comma after `{}`
-            {},
+        auto const makeContext = [&](json::Value params, auto const& coro) {
+            return rpc::JsonContext{
+                {
+                    .j = env.journal,
+                    .app = app,
+                    .loadType = loadType,
+                    .netOps = app.getOPs(),
+                    .ledgerMaster = app.getLedgerMaster(),
+                    .consumer = c,
+                    .role = Role::USER,
+                    .coro = coro,
+                    .infoSub = {},
+                    .apiVersion = rpc::kApiVersionIfUnspecified,
+                },
+                std::move(params),
+                // NOLINTNEXTLINE(readability-trailing-comma) fix-it drops comma after `{}`
+                {},
+            };
         };
         json::Value result;
         Gate g;
@@ -146,8 +149,7 @@ public:
         for (std::uint8_t i = 0; i < rpc::tuning::kMaxSrcCur; ++i)
             numSrc.push_back(makeMptID(i, bob));
         app.getJobQueue().postCoro(JtClient, "RPC-Client", [&](auto const& coro) {
-            context.params = xrpl::test::detail::rpf(alice, bob, usd, numSrc);
-            context.coro = coro;
+            auto context = makeContext(xrpl::test::detail::rpf(alice, bob, usd, numSrc), coro);
             rpc::doCommand(context, result);
             g.signal();
         });
@@ -157,8 +159,7 @@ public:
         // Test more than rpc::tuning::max_src_cur source currencies.
         numSrc.push_back(makeMptID(rpc::tuning::kMaxSrcCur, bob));
         app.getJobQueue().postCoro(JtClient, "RPC-Client", [&](auto const& coro) {
-            context.params = xrpl::test::detail::rpf(alice, bob, usd, numSrc);
-            context.coro = coro;
+            auto context = makeContext(xrpl::test::detail::rpf(alice, bob, usd, numSrc), coro);
             rpc::doCommand(context, result);
             g.signal();
         });
@@ -175,8 +176,7 @@ public:
             numSrc.push_back(curm.issuanceID());
         }
         app.getJobQueue().postCoro(JtClient, "RPC-Client", [&](auto const& coro) {
-            context.params = xrpl::test::detail::rpf(alice, bob, usd, {});
-            context.coro = coro;
+            auto context = makeContext(xrpl::test::detail::rpf(alice, bob, usd, {}), coro);
             rpc::doCommand(context, result);
             g.signal();
         });
@@ -186,8 +186,7 @@ public:
         // Test more than rpc::tuning::max_auto_src_cur source currencies.
         auto const curm = MPTTester({.env = env, .issuer = alice, .holders = {bob}});
         app.getJobQueue().postCoro(JtClient, "RPC-Client", [&](auto const& coro) {
-            context.params = xrpl::test::detail::rpf(alice, bob, usd, {});
-            context.coro = coro;
+            auto context = makeContext(xrpl::test::detail::rpf(alice, bob, usd, {}), coro);
             rpc::doCommand(context, result);
             g.signal();
         });

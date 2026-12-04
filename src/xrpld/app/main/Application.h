@@ -111,6 +111,17 @@ public:
 public:
     Application();
 
+    /**
+     * Prepares the application to run: opens the databases, loads the ledger,
+     * starts the services and runs the commands of `[rpc_startup]`.
+     *
+     * Each `[rpc_startup]` command and its result are logged with their
+     * secrets masked. A line of that section that does not parse is
+     * reported by its position, and no command runs for it.
+     *
+     * @param options The command line options.
+     * @return true if the application is ready to run.
+     */
     virtual bool
     setup(boost::program_options::variables_map const& options) = 0;
 

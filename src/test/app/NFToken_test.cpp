@@ -5007,6 +5007,10 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             auto& app = env.app();
             resource::Charge loadType = resource::kFeeReferenceRpc;
             resource::Consumer c;
+            json::Value params;
+            params[jss::command] = request;
+            params[jss::nft_id] = to_string(nftID);
+            params[jss::limit] = limit;
             rpc::JsonContext context{
                 {
                     .j = env.journal,
@@ -5020,21 +5024,15 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
                     .infoSub = {},
                     .apiVersion = rpc::kApiVersionIfUnspecified,
                 },
-                {},
+                std::move(params),
                 // NOLINTNEXTLINE(readability-trailing-comma) fix-it drops comma after `{}`
                 {},
             };
-
-            json::Value params;
-            params[jss::command] = request;
-            params[jss::nft_id] = to_string(nftID);
-            params[jss::limit] = limit;
 
             json::Value result;
             Gate g;
             auto const job =
                 app.getJobQueue().postCoro(JtClient, "RPC-Client", [&](auto const& coro) {
-                    context.params = std::move(params);
                     context.coro = coro;
                     rpc::doCommand(context, result);
                     g.signal();
