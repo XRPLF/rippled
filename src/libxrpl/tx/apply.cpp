@@ -130,11 +130,12 @@ checkValidity(
     }
 
     // A canonical SetManifest envelope cannot verify before OnChainManifests is
-    // enabled: it has no account signature. Its ID can verify once the
+    // enabled: it has no account signature. Nor can one whose manifest holds a
+    // uov key form before QuantumUOV is enabled. Its ID can verify once the
     // amendment is enabled, so the verdict is not cached, in the same way as
     // the era-scoped slots below. Any other SetManifest takes the ordinary path.
     if (isSetManifestBeforeActivation(tx, rules, networkID))
-        return {Validity::SigBad, "OnChainManifests is not enabled."};
+        return {Validity::SigBad, "An amendment this SetManifest needs is not enabled."};
 
     // Pick the cache slot for this call's era; see kSfSiggoodOldPrefix above.
     // Only a transaction that carries a role signature, and only while the fix

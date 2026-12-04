@@ -3218,10 +3218,11 @@ PeerImp::checkTransaction(
                 }
 
                 // A canonical SetManifest envelope relayed before
-                // OnChainManifests is enabled on this node can verify once it
-                // is. Do not mark it bad, and do not charge the peer, which may
-                // already run with the amendment. Any other SetManifest is
-                // handled as an invalid signature below.
+                // OnChainManifests is enabled on this node, or before
+                // QuantumUOV when its manifest holds a uov key form, can
+                // verify once the amendment is. Do not mark it bad, and do not charge the peer,
+                // which may already run with the amendment. Any other SetManifest is handled as an
+                // invalid signature below.
                 if (isSetManifestBeforeActivation(
                         *stx, validatedRules, app_.getNetworkIDService().getNetworkID()))
                 {

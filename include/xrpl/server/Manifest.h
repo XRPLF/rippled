@@ -373,17 +373,19 @@ deserializeManifest(
  *
  * @param st The manifest object, as carried in sfManifest
  * @param journal Journal for logging
+ * @param maxBytes Largest manifest accepted, as for the serialized form
  *
  * @return `std::nullopt` if the object is not a valid manifest
  */
 inline std::optional<Manifest>
 deserializeManifest(
     STObject const& st,
-    beast::Journal journal = beast::Journal(beast::Journal::getNullSink()))
+    beast::Journal journal = beast::Journal(beast::Journal::getNullSink()),
+    std::size_t maxBytes = kMaxManifestBytes)
 {
     Serializer s;
     st.add(s);
-    return deserializeManifest(makeSlice(s.peekData()), journal);
+    return deserializeManifest(makeSlice(s.peekData()), journal, maxBytes);
 }
 /** @} */
 
