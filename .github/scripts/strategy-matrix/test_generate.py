@@ -64,7 +64,7 @@ def build_names(event: g.Event) -> list[str]:
 def linux_config(**overrides: Any) -> g.LinuxConfig:
     fields: dict[str, Any] = {
         "compiler": ["gcc"],
-        "build_type": ["Debug"],
+        "build_type": ["Release"],
         "arch": ["amd64"],
         "events": [g.Event.PUSH],
     }
@@ -141,6 +141,9 @@ def test_package_map_is_checked() -> None:
     assert rejected(
         package={**package, "type": "msi"}, events=[g.Event.TAG], **WITH_VALIDATOR_KEYS
     )
+    assert rejected(
+        package=package, build_type=["Debug", "Release"], **WITH_VALIDATOR_KEYS
+    )
 
 
 def test_packaged_config_builds_validator_keys() -> None:
@@ -172,23 +175,19 @@ def test_sanitizer_build_packages_as_its_own_variant() -> None:
     package = {"type": g.PACKAGE_DEB, "image": "debian:trixie"}
     sanitized = {
         "compiler": ["gcc", "clang"],
-        "build_type": ["Debug", "Release"],
         "events": [g.Event.TAG],
         "sanitizers": ["address", "thread"],
         "extra_cmake_args": f"{g.VALIDATOR_KEYS_ARG} {g.SANITIZER_DIR_ARG}",
     }
     assert rejected(package={**package, "variant": "asan"}, **sanitized)
+    assert rejected(sanitizers=["bogus"])
     linux = g.LinuxFile(
         image_tag="tag",
         configs={"debian": [linux_config(package=package, **sanitized)]},
     )
     assert [e.package_name for e in g.expand_linux_packaging(linux, g.Event.TAG)] == [
-        "xrpld-gcc-debug-asan",
-        "xrpld-gcc-debug-tsan",
         "xrpld-gcc-release-asan",
         "xrpld-gcc-release-tsan",
-        "xrpld-clang-debug-asan",
-        "xrpld-clang-debug-tsan",
         "xrpld-clang-release-asan",
         "xrpld-clang-release-tsan",
     ]
@@ -231,10 +230,9 @@ def test_build_pkg_accepts_every_generated_variant() -> None:
     assert g.BASE_NAME == build_pkg.BASE_NAME
     assert g.SANITIZER_DIR_ARG == build_pkg.SANITIZER_DIR_ARG
     assert {
-        g.sanitizer_variant(compiler, build_type, sanitizer)
+        g.sanitizer_variant(compiler, "Release", sanitizer)
         for compiler in ("gcc", "clang")
-        for build_type in ("Debug", "Release")
-        for sanitizer in ("address", "undefinedbehavior", "thread")
+        for sanitizer in g._SANITIZER_SUFFIX
     } == set(build_pkg.SANITIZER_VARIANTS)
     for event in EVENTS:
         for entry in g.expand_linux_packaging(LINUX, event):
@@ -373,8 +371,8 @@ def test_disabled_config_is_still_checked() -> None:
 def test_disabled_config_is_named_by_its_entries() -> None:
     linux = linux_config(compiler=["gcc", "clang"], disabled="a reason")
     assert g.entry_names("ubuntu", linux) == [
-        "ubuntu-gcc-debug-amd64",
-        "ubuntu-clang-debug-amd64",
+        "ubuntu-gcc-release-amd64",
+        "ubuntu-clang-release-amd64",
     ]
     platform = g.PlatformConfig(
         build_type=["Release"], events=[g.Event.PUSH], toolchain="nix"
@@ -478,12 +476,11 @@ def test_packaging_events_build_a_plain_deb_and_every_format() -> None:
             assert any(e.package_type == package_type for e in entries), event
 
 
-def test_tag_packages_only_what_push_packages() -> None:
-    def names(event: g.Event) -> set[str]:
-        return {e.package_name for e in g.expand_linux_packaging(LINUX, event)}
-
-    assert names(g.Event.TAG)
-    assert names(g.Event.TAG) <= names(g.Event.PUSH)
+def test_tag_packages_what_push_publishes() -> None:
+    tag = {e.package_name for e in g.expand_linux_packaging(LINUX, g.Event.TAG)}
+    push = g.expand_linux_packaging(LINUX, g.Event.PUSH)
+    assert tag
+    assert tag == {e.package_name for e in push if e.publish}
 
 
 def main() -> int:
@@ -497,7 +494,7 @@ def main() -> int:
         try:
             fn()
             print(f"PASS {name}")
-        except AssertionError as exc:
+        except Exception as exc:  # noqa: BLE001
             failed += 1
             print(f"FAIL {name}: {exc!r}")
     print(f"\n{len(tests) - failed}/{len(tests)} passed")
