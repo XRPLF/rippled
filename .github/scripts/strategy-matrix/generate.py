@@ -135,8 +135,9 @@ def matrix_event(event: Event, labels: list[str], ref_type: RefType) -> Event:
 
 def _read_events(events: Sequence[str]) -> list[Event]:
     """Check a config's 'events' list and convert it to Event members."""
+    # 'str in Event' raises TypeError before Python 3.12.
     assert events and all(
-        e in Event for e in events
+        e in tuple(Event) for e in events
     ), f"unsupported events {events!r}: list one or more of {', '.join(Event)}."
     return [Event(e) for e in events]
 
