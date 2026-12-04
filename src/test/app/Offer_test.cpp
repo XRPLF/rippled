@@ -5235,8 +5235,6 @@ public:
         testcase("Persistent delete: fill or kill");
         using namespace jtx;
 
-        bool const fixEnabled = features[fixCleanup3_6_0];
-
         Env env{*this, features};
         Account const gw{"gw"};
         Account const alice{"alice"};
@@ -5256,30 +5254,18 @@ public:
         auto const acctKey = keylet::account(alice.id());
         auto const before = env.current()->read(acctKey);
         OpenView view(*env.current());
-        auto const seqUsed = [&] {
-            return (*view.read(acctKey))[sfSequence] - (*before)[sfSequence];
-        };
-        auto const feePaid = [&] {
-            return (*before)[sfBalance].xrp() - (*view.read(acctKey))[sfBalance].xrp();
-        };
 
-        // With the amendment, the retry pass changes nothing. Before it, the retry pass applies
-        // the failure.
+        // A tecKILLED result is applied on the retry pass, so the final pass fails and the
+        // effects happen once.
         auto const retry = xrpl::apply(env.app(), view, *jt.stx, TapRetry, env.journal);
         BEAST_EXPECT(retry.ter == tecKILLED);
-        BEAST_EXPECT(retry.applied != fixEnabled);
-        BEAST_EXPECT(view.exists(bobOffer) == fixEnabled);
-        BEAST_EXPECT(seqUsed() == (fixEnabled ? 0 : 1));
-        BEAST_EXPECT(feePaid() == (fixEnabled ? XRPAmount{0} : fee));
-
-        // With the amendment, the final pass applies the failure. Before it, the transaction
-        // was already applied, so the final pass fails. Either way, the effects happen once.
-        auto const last = xrpl::apply(env.app(), view, *jt.stx, TapNone, env.journal);
-        BEAST_EXPECT(last.applied == fixEnabled);
-        BEAST_EXPECT(fixEnabled ? last.ter == tecKILLED : isTefFailure(last.ter));
+        BEAST_EXPECT(retry.applied);
         BEAST_EXPECT(!view.exists(bobOffer));
-        BEAST_EXPECT(seqUsed() == 1);
-        BEAST_EXPECT(feePaid() == fee);
+        auto const last = xrpl::apply(env.app(), view, *jt.stx, TapNone, env.journal);
+        BEAST_EXPECT(!last.applied);
+        BEAST_EXPECT(isTefFailure(last.ter));
+        BEAST_EXPECT((*view.read(acctKey))[sfSequence] == (*before)[sfSequence] + 1);
+        BEAST_EXPECT((*before)[sfBalance].xrp() - (*view.read(acctKey))[sfBalance].xrp() == fee);
 
         env(offer(alice, eur(10), usd(10)), Txflags(tfFillOrKill), Ter(tecKILLED));
         env.close();

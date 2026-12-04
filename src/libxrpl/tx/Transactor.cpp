@@ -1713,12 +1713,7 @@ Transactor::operator()()
         bool canApplyTmp = isTesSuccess(result);
 
         if (ctx_.size() > kOversizeMetaDataCap)
-        {
             result = tecOVERSIZE;
-            // The tentative effects must not be applied with this result. On a retry pass under
-            // fixCleanup3_6_0, no branch below resets the view.
-            canApplyTmp = false;
-        }
 
         if (isTecClaim(result) && ((view().flags() & TapFailHard) != 0u))
         {
@@ -1728,12 +1723,8 @@ Transactor::operator()()
             canApplyTmp = false;
         }
         else if (
-            isTecClaimHardFail(result, view().flags()) ||
-            // Before fixCleanup3_6_0, these results are applied even when the
-            // transaction could be retried, so that their deletions are kept.
-            (!view().rules().enabled(fixCleanup3_6_0) &&
-             ((result == tecOVERSIZE) || (result == tecKILLED) || (result == tecINCOMPLETE) ||
-              (result == tecEXPIRED))))
+            (result == tecOVERSIZE) || (result == tecKILLED) || (result == tecINCOMPLETE) ||
+            (result == tecEXPIRED) || isTecClaimHardFail(result, view().flags()))
         {
             // This is and must remain the only place where `canApplyTmp` can change from false to
             // true. Changing from true to false is no problem.
