@@ -16,6 +16,7 @@
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
+#include <xrpl/protocol/JsonRpc.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/resource/Charge.h>
 #include <xrpl/resource/Consumer.h>
@@ -275,6 +276,67 @@ expectLegacyEntryError(
             "{}: expected the error {} '{}', got {}", label, code, message, to_string(entry)),
         location.file_name(),
         static_cast<int>(location.line()));
+}
+
+/**
+ * The reply at API version 3 to a request with an `id` that the JSON-RPC 2.0
+ * specification does not allow.
+ */
+inline constexpr std::string_view kUnusableIdReply =
+    R"({"error":{"code":-32600,"data":"id is not a string, a number or null",)"
+    R"("message":"Invalid Request"},"id":null,"jsonrpc":"2.0"})";
+
+/**
+ * Checks that a reply is the JSON-RPC 2.0 error object of a request that is
+ * rejected before it reaches a handler, with no member of the request but
+ * `id`.
+ *
+ * For the two codes with a fixed message, `message` is that text and `data`
+ * is @p reason. For each other code, `message` is @p reason and the error
+ * has no `data`.
+ *
+ * @param suite The suite that records the check.
+ * @param reply One reply, or one element of a batch reply.
+ * @param code The `error.code` expected.
+ * @param reason The reason expected.
+ * @param label Names the case in a failure.
+ * @param location The caller, which a failed check reports.
+ */
+inline void
+expectSpecError(
+    beast::unit_test::Suite& suite,
+    json::Value const& reply,
+    json::Int code,
+    std::string_view reason,
+    std::string_view label = {},
+    std::source_location const location = std::source_location::current())
+{
+    auto const text = std::format(
+        "{}: expected the error {} '{}', got {}", label, code, reason, to_string(reply));
+    auto const check = [&](bool condition) {
+        return suite.expect(
+            condition, text, location.file_name(), static_cast<int>(location.line()));
+    };
+    if (!check(reply.isObject()))
+        return;
+
+    auto const& error = errorObject(reply);
+    check(reply[jss::jsonrpc] == rpc::kJsonRpcVersion && reply.isMember(jss::id));
+    check(reply.size() == 3);
+    check(memberOf(error, jss::code) == code);
+    if (code == rpc::kJsonRpcInvalidRequest || code == rpc::kJsonRpcInvalidParams)
+    {
+        check(
+            memberOf(error, jss::message) ==
+            (code == rpc::kJsonRpcInvalidRequest ? rpc::kJsonRpcInvalidRequestMessage
+                                                 : rpc::kJsonRpcInvalidParamsMessage));
+        check(memberOf(error, jss::data) == std::string{reason});
+    }
+    else
+    {
+        check(memberOf(error, jss::message) == std::string{reason});
+        check(!error.isMember(jss::data));
+    }
 }
 
 /**

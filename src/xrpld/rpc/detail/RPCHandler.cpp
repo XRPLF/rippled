@@ -38,6 +38,8 @@ namespace {
  * This code is called from both the HTTP RPC handler and Websockets.
  *
  * The form of the Json returned is somewhat different between the two services.
+ * The shapes below are those of API versions 1 and 2. From API version 3 the
+ * HTTP transport answers with the JSON-RPC 2.0 envelope.
  *
  * HTML:
  *   Success:

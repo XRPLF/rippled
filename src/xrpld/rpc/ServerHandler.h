@@ -233,7 +233,8 @@ private:
      * entry by entry through rpc::doCommand, and writes the reply with its
      * HTTP status.
      *
-     * A rejection before dispatch gets plain text, and a rejected batch entry
+     * A rejection before dispatch gets plain text below API version 3 and a
+     * JSON-RPC 2.0 error object from version 3, and a rejected batch entry
      * gets an error object in the reply array. On a handler error only the
      * `ripplerpc` 1.0 envelope echoes the masked request.
      *

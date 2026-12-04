@@ -40,10 +40,24 @@ static constexpr auto kApiBetaVersion = kApiVersion<3>;
 static constexpr auto kApiMaximumValidVersion = kApiBetaVersion;
 
 /**
- * The first API version that a JSON-RPC request names at its top level. It is
- * not kApiBetaVersion, which is the version that needs [beta_rpc_api].
+ * The first API version that a JSON-RPC request names at its top level. From
+ * this version a reply follows the JSON-RPC 2.0 specification. It is not
+ * kApiBetaVersion, which is the version that needs [beta_rpc_api].
  */
 static constexpr auto kApiMinimumSpecVersion = kApiVersion<3>;
+
+/**
+ * Returns whether a reply at @p apiVersion follows the JSON-RPC 2.0
+ * specification.
+ *
+ * @param apiVersion The version that a request is served at.
+ * @return True for kApiMinimumSpecVersion and above.
+ */
+[[nodiscard]] constexpr bool
+isSpecVersion(unsigned apiVersion) noexcept
+{
+    return apiVersion >= kApiMinimumSpecVersion;
+}
 
 static_assert(kApiInvalidVersion < kApiMinimumSupportedVersion);
 static_assert(
