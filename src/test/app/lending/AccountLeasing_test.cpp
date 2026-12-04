@@ -529,7 +529,8 @@ class AccountLeasing_test : public LoanTestBase
         env.memoize(user2);
         env.memoize(user3);
         createLeased(env, lease, user1, XRP(1));
-        createLeased(env, lease, user2, XRP(1));
+        // Half of the default 1 XRP base reserve, so that user2 can be reaped below.
+        createLeased(env, lease, user2, drops(500'000));
         createLeased(env, lease, user3, XRP(1));
 
         // Recovery before default: refused.
@@ -597,7 +598,7 @@ class AccountLeasing_test : public LoanTestBase
         BEAST_EXPECT(!env.le(keylet::account(user3)));
         BEAST_EXPECT(leaseCount(env, lease) == 1);
 
-        // The broker owner reaps the last, abandoned account (1 XRP, below its
+        // The broker owner reaps the last, abandoned account (0.5 XRP, below its
         // own reserve); then the recovery and the delete complete.
         env(sponsor::transfer(lease.lender, tfSponsorshipReap),
             sponsor::SponseeAcc(user2),
@@ -650,12 +651,12 @@ class AccountLeasing_test : public LoanTestBase
         testcase("A rise of the base reserve stops new leased accounts");
         using namespace jtx;
 
-        // A genesis base reserve of 2 XRP; the fee vote at the first flag
-        // ledger raises it to the default of 10 XRP.
+        // A genesis base reserve of 0.5 XRP; the fee vote at the first flag
+        // ledger raises it to the default of 1 XRP.
         Env env{
             *this,
             envconfig([](std::unique_ptr<Config> cfg) {
-                cfg->fees.accountReserve = XRP(2).value().xrp().drops();
+                cfg->fees.accountReserve = XRPAmount{500'000};
                 return cfg;
             }),
             features};
@@ -696,7 +697,7 @@ class AccountLeasing_test : public LoanTestBase
         using namespace loan;
 
         // A genesis base reserve of 50 XRP; the fee vote at the first flag
-        // ledger lowers it to the default of 10 XRP.
+        // ledger lowers it to the default of 1 XRP.
         Env env{
             *this,
             envconfig([](std::unique_ptr<Config> cfg) {
