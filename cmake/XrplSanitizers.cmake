@@ -130,6 +130,15 @@ set(sanitizer_suppressions_dir
     CACHE PATH
     "Directory of the sanitizer suppression files at run time"
 )
+# The path is written between single quotes in the options of a sanitizer, and
+# it is an item of a CMake list.
+if(sanitizer_suppressions_dir MATCHES "[';]")
+    message(
+        FATAL_ERROR
+        "sanitizer_suppressions_dir cannot contain a single quote or a "
+        "semicolon: ${sanitizer_suppressions_dir}"
+    )
+endif()
 
 #[=[
 Append the hook that gives one sanitizer its default options to
@@ -142,6 +151,9 @@ Arguments:
                  suppression file: asan, lsan, tsan or ubsan.
     description: The name of the sanitizer for the comment of the hook.
     option:      Options to add after those of the option file.
+
+The path of the suppression file is quoted, because a sanitizer ends an
+unquoted value at a space.
 ]=]
 function(add_sanitizer_default_hook name description)
     set(options_file
@@ -156,9 +168,12 @@ function(add_sanitizer_default_hook name description)
     list(
         APPEND options
         ${ARGN}
-        "suppressions=${sanitizer_suppressions_dir}/${name}.supp"
+        "suppressions='${sanitizer_suppressions_dir}/${name}.supp'"
     )
     list(JOIN options ":" options)
+    # The options become a C++ string literal.
+    string(REPLACE "\\" "\\\\" options "${options}")
+    string(REPLACE "\"" "\\\"" options "${options}")
     string(
         APPEND sanitizer_default_hooks
         "\n"

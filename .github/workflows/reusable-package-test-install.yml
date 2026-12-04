@@ -168,8 +168,17 @@ jobs:
               echo "A sanitizer variable is set, so this does not test the package." >&2
               exit 1
           fi
-          if xrpld --version 2>&1 | grep -E 'SUMMARY: [A-Za-z]+Sanitizer'; then
+          # The output is read after the command, so that the status of the
+          # command cannot hide a report.
+          status=0
+          version="$(xrpld --version 2>&1)" || status=$?
+          echo "${version}"
+          if grep -E 'SUMMARY: [A-Za-z]+Sanitizer' <<<"${version}"; then
               echo "xrpld --version printed a sanitizer report." >&2
+              exit 1
+          fi
+          if ((status != 0)); then
+              echo "xrpld --version stopped with status ${status}." >&2
               exit 1
           fi
 
@@ -178,7 +187,9 @@ jobs:
           while ((SECONDS < 240)) && kill -0 "${server}" 2>/dev/null; do
               output="$(xrpld --conf /etc/xrpld/xrpld.cfg server_info 2>/dev/null || true)"
               if [[ "${output}" == *'"status" : "success"'* ]]; then
-                  kill "${server}"
+                  # The server can stop before the signal, and 'wait' still
+                  # returns its status.
+                  kill "${server}" 2>/dev/null || true
                   status=0
                   wait "${server}" || status=$?
                   allowed=0
