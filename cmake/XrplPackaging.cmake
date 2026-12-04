@@ -44,8 +44,8 @@ else()
     set(pkg_type rpm)
 endif()
 
-# A build with one sanitizer packages as the variant that names its compiler,
-# build type and sanitizer, asserts or not. Unquoted below, so an empty value
+# A Release build with one sanitizer packages as the variant that names its
+# compiler and sanitizer, asserts or not. Unquoted below, so an empty value
 # adds no argument at all.
 set(pkg_variant_option "")
 set(pkg_sanitizer "")
@@ -66,9 +66,14 @@ elseif(assert)
 endif()
 
 if(pkg_sanitizer)
-    set(pkg_variant_option
-        --variant=${compiler_name}-$<LOWER_CASE:$<CONFIG>>-${pkg_sanitizer}
-    )
+    if(NOT CMAKE_BUILD_TYPE STREQUAL "Release")
+        message(
+            STATUS
+            "only a Release sanitizer build is packaged; 'package' target not available"
+        )
+        return()
+    endif()
+    set(pkg_variant_option --variant=${compiler_name}-release-${pkg_sanitizer})
 endif()
 
 add_custom_target(
