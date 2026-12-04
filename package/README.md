@@ -252,16 +252,17 @@ release defaults to 1 and is overridable with `-Dpkg_release=N`.
 A Release build with one sanitizer passes its compiler, build type and
 sanitizer as the variant, such as `--variant clang-release-asan`, and otherwise
 `-Dassert=ON` passes `--variant assert`, so such a build packages under its own
-name without anything else being asked for. A Debug build with a sanitizer, or
-a build with two sanitizers, has no variant, so it gets no `package` target. A sanitizer variant
-drops the build metadata that the sanitizer adds to the version its binary
-reports, since its name already carries the sanitizer and the stable channel
-would reject the metadata. The metadata of a tag stays. `build_pkg.py` fails
-when the sanitizer at the end of that version is not the one the variant names,
-or when a plain or `assert` package gets a sanitizer binary. Configure a
-sanitizer build that is to be packaged with
-`-Dsanitizer_suppressions_dir=/usr/share/xrpld/sanitizers`, or `build_pkg.py`
-refuses its binary.
+name without anything else being asked for. A build with two sanitizers has no
+variant, so it gets no `package` target, and neither does a Debug sanitizer
+build of a single-config generator. In a multi-config build, `build_pkg.py`
+refuses the Debug variant. A sanitizer variant drops the build metadata that the
+sanitizer adds to the version its binary reports, since its name already
+carries the sanitizer and the stable channel would reject the metadata. The
+metadata of a tag stays. `build_pkg.py` fails when the sanitizer at the end of
+that version is not the one the variant names, or when a plain or `assert`
+package gets a sanitizer binary. Configure a sanitizer build that is to be
+packaged with `-Dsanitizer_suppressions_dir=/usr/share/xrpld/sanitizers`, or
+`build_pkg.py` refuses its binary.
 
 ## Publishing packages
 
