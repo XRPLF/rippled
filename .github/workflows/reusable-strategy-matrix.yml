@@ -8,7 +8,7 @@ on:
         required: false
         type: string
       event:
-        description: "The matrix event to generate for, in place of the GitHub event that triggered the run."
+        description: "The GitHub event name to generate for, in place of the event that triggered the run."
         required: false
         type: string
     outputs:
