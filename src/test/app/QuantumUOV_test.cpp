@@ -1,6 +1,5 @@
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
-#include <test/jtx/TestHelpers.h>
 #include <test/jtx/TrustedPublisherServer.h>
 #include <test/jtx/UOVValidatorKey.h>
 #include <test/jtx/amount.h>
@@ -20,8 +19,8 @@
 #include <xrpld/app/main/Application.h>
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/core/Config.h>
+#include <xrpld/overlay/Message.h>
 
-#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
@@ -34,17 +33,15 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STObject.h>
-#include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Serializer.h>
-#include <xrpl/protocol/TER.h>
-#include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/resource/Fees.h>
@@ -54,6 +51,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -73,12 +71,12 @@ class QuantumUOV_test : public beast::unit_test::Suite
         bool uov;
     };
 
-    static constexpr std::array<State, 4> kStates{{
-        {.quantum = false, .uov = false},
-        {.quantum = true, .uov = false},
-        {.quantum = false, .uov = true},
-        {.quantum = true, .uov = true},
-    }};
+    static constexpr std::array<State, 4> kStates{
+        State{.quantum = false, .uov = false},
+        State{.quantum = true, .uov = false},
+        State{.quantum = false, .uov = true},
+        State{.quantum = true, .uov = true},
+    };
 
     static FeatureBitset
     features(State s)
@@ -188,57 +186,71 @@ class QuantumUOV_test : public beast::unit_test::Suite
         };
         std::array const cases{
             Case{
-                "secp256k1 over secp256k1",
-                classical(secp, secpSigning),
-                Kind::Classical,
-                Kind::Classical},
+                .what = "secp256k1 over secp256k1",
+                .manifest = classical(secp, secpSigning),
+                .master = Kind::Classical,
+                .signing = Kind::Classical,
+            },
             Case{
-                "Ed25519 over secp256k1",
-                classical(ed, secpSigning),
-                Kind::Classical,
-                Kind::Classical},
+                .what = "Ed25519 over secp256k1",
+                .manifest = classical(ed, secpSigning),
+                .master = Kind::Classical,
+                .signing = Kind::Classical,
+            },
             Case{
-                "secp256k1 over Dilithium",
-                classical(secp, dilithiumSigning),
-                Kind::Classical,
-                Kind::Dilithium},
+                .what = "secp256k1 over Dilithium",
+                .manifest = classical(secp, dilithiumSigning),
+                .master = Kind::Classical,
+                .signing = Kind::Dilithium,
+            },
             Case{
-                "secp256k1 over uov",
-                uovValidatorManifest(secp, uovSigning, 1),
-                Kind::Classical,
-                Kind::Uov},
+                .what = "secp256k1 over uov",
+                .manifest = uovValidatorManifest(secp, uovSigning, 1),
+                .master = Kind::Classical,
+                .signing = Kind::Uov,
+            },
             Case{
-                "Dilithium over secp256k1",
-                classical(dilithium, secpSigning),
-                Kind::Dilithium,
-                Kind::Classical},
+                .what = "Dilithium over secp256k1",
+                .manifest = classical(dilithium, secpSigning),
+                .master = Kind::Dilithium,
+                .signing = Kind::Classical,
+            },
             Case{
-                "Dilithium over Dilithium",
-                classical(dilithium, dilithiumSigning),
-                Kind::Dilithium,
-                Kind::Dilithium},
+                .what = "Dilithium over Dilithium",
+                .manifest = classical(dilithium, dilithiumSigning),
+                .master = Kind::Dilithium,
+                .signing = Kind::Dilithium,
+            },
             Case{
-                "Dilithium over uov",
-                uovValidatorManifest(dilithium, uovSigning, 1),
-                Kind::Dilithium,
-                Kind::Uov},
+                .what = "Dilithium over uov",
+                .manifest = uovValidatorManifest(dilithium, uovSigning, 1),
+                .master = Kind::Dilithium,
+                .signing = Kind::Uov,
+            },
             Case{
-                "uov over secp256k1",
-                uovMasterManifest(uovMaster, secpSigning, 1),
-                Kind::Uov,
-                Kind::Classical},
+                .what = "uov over secp256k1",
+                .manifest = uovMasterManifest(uovMaster, secpSigning, 1),
+                .master = Kind::Uov,
+                .signing = Kind::Classical,
+            },
             Case{
-                "uov over Dilithium",
-                uovMasterManifest(uovMaster, dilithiumSigning, 1),
-                Kind::Uov,
-                Kind::Dilithium},
-            Case{"uov over uov", uovMasterManifest(uovMaster, uovSigning, 1), Kind::Uov, Kind::Uov},
+                .what = "uov over Dilithium",
+                .manifest = uovMasterManifest(uovMaster, dilithiumSigning, 1),
+                .master = Kind::Uov,
+                .signing = Kind::Dilithium,
+            },
+            Case{
+                .what = "uov over uov",
+                .manifest = uovMasterManifest(uovMaster, uovSigning, 1),
+                .master = Kind::Uov,
+                .signing = Kind::Uov,
+            },
         };
 
         for (auto const s : kStates)
         {
             testcase << "Validator and publisher manifest keys, " << name(s);
-            Env env{*this, features(s)};
+            Env const env{*this, features(s)};
             Rules const& rules = env.current()->rules();
 
             auto const enabled = [s](Kind k) {
@@ -274,13 +286,19 @@ class QuantumUOV_test : public beast::unit_test::Suite
         for (auto const s : kStates)
         {
             testcase << "Manifest bounds, " << name(s);
-            jtx::Env env{*this, features(s)};
+            jtx::Env const env{*this, features(s)};
             Rules const& rules = env.current()->rules();
 
             // A peer's manifest.
-            auto const peerBound = s.uov ? kMaxManifestBytes
-                : s.quantum              ? kMaxDilithiumManifestBytes
-                                         : kMaxClassicalManifestBytes;
+            std::size_t peerBound = kMaxClassicalManifestBytes;
+            if (s.uov)
+            {
+                peerBound = kMaxManifestBytes;
+            }
+            else if (s.quantum)
+            {
+                peerBound = kMaxDilithiumManifestBytes;
+            }
             BEAST_EXPECTS(
                 maxManifestBytes(rules) == peerBound, std::to_string(maxManifestBytes(rules)));
 

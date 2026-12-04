@@ -66,10 +66,10 @@ parseNodePublicText(std::string const& s)
 {
     if (auto const blob = strUnHex(s); blob && pq::isValidatorReference(makeSlice(*blob)))
         return PublicKey(makeSlice(*blob));
-    auto const pk = parseBase58<PublicKey>(TokenType::NodePublic, s);
-    if (!pk || publicKeyType(*pk) == KeyType::UOV)
-        return std::nullopt;
-    return pk;
+    if (auto pk = parseBase58<PublicKey>(TokenType::NodePublic, s);
+        pk && publicKeyType(*pk) != KeyType::UOV)
+        return pk;
+    return std::nullopt;
 }
 
 template <>
