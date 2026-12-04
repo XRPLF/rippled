@@ -275,7 +275,7 @@ class CollectorRef
 
 public:
     template <class T>
-    CollectorRef(T& t) : impl_{new Any<T>(t)}
+    CollectorRef(T& t) : impl_{std::make_unique<Any<T>>(t)}
     {
     }
 

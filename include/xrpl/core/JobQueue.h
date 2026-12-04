@@ -419,7 +419,7 @@ private:
 
 }  // namespace xrpl
 
-#include <xrpl/core/Coro.ipp>  // IWYU pragma: keep
+#include <xrpl/core/detail/Coro.ipp>  // IWYU pragma: keep
 
 namespace xrpl {
 

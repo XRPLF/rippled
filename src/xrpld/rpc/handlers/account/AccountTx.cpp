@@ -409,7 +409,7 @@ populateJsonResponse(
         }
         else
         {
-            XRPL_ASSERT(args.binary, "xrpl::populateJsonResponse : binary is set");
+            XRPL_ASSERT(args.binary, "xrpl::populateJsonResponse(AccountTxResult) : binary is set");
 
             for (auto const& binaryData : std::get<TxnsDataBinary>(result.transactions))
             {

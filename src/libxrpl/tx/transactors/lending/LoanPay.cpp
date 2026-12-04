@@ -769,7 +769,7 @@ LoanPay::doApply()
         }
         if (exponents.empty())
         {
-            UNREACHABLE("xrpl::LoanPay::doApply : all zeroes");
+            UNREACHABLE("xrpl::LoanPay::doApply : all zeroes");  // LCOV_EXCL_LINE
             return 0;
         }
         auto const [minItr, maxItr] = std::ranges::minmax_element(exponents);

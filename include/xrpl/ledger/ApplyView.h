@@ -251,7 +251,7 @@ public:
         STAmount const& amount,
         STAmount const& preCreditBalance)
     {
-        XRPL_ASSERT(amount.holds<Issue>(), "creditHookIOU: amount is for Issue");
+        XRPL_ASSERT(amount.holds<Issue>(), "xrpl::ApplyView::creditHookIOU : amount is for Issue");
     }
 
     virtual void
@@ -262,7 +262,8 @@ public:
         std::uint64_t preCreditBalanceHolder,
         std::int64_t preCreditBalanceIssuer)
     {
-        XRPL_ASSERT(amount.holds<MPTIssue>(), "creditHookMPT: amount is for MPTIssue");
+        XRPL_ASSERT(
+            amount.holds<MPTIssue>(), "xrpl::ApplyView::creditHookMPT : amount is for MPTIssue");
     }
 
     /**

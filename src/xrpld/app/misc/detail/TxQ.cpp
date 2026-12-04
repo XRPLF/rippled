@@ -473,8 +473,8 @@ TxQApplyImpl::calcSpendAndFee() const
 
     if (!prevTxs_)
     {
-        UNREACHABLE("xrpl::TxQApplyImpl::calcSpendAndFee !prevTxs_");  // LCOV_EXCL_LINE
-        return {potentialSpend, totalFee};                             // LCOV_EXCL_LINE
+        UNREACHABLE("xrpl::TxQApplyImpl::calcSpendAndFee : !prevTxs_");  // LCOV_EXCL_LINE
+        return {potentialSpend, totalFee};                               // LCOV_EXCL_LINE
     }
 
     for (auto iter = prevTxs_->first, end = prevTxs_->second; iter != end; ++iter)
@@ -534,8 +534,8 @@ TxQApplyImpl::processAccountTxs()
     // transaction, if one does.
     if (!prevTxs_)
     {
-        UNREACHABLE("xrpl::TxQApplyImpl::processAccountTxs !prevTxs_");  // LCOV_EXCL_LINE
-        return ApplyResult{tefINTERNAL, false};                          // LCOV_EXCL_LINE
+        UNREACHABLE("xrpl::TxQApplyImpl::processAccountTxs : !prevTxs_");  // LCOV_EXCL_LINE
+        return ApplyResult{tefINTERNAL, false};                            // LCOV_EXCL_LINE
     }
     TxQ::TxQAccount const& txQAcct = byAccountIter_->second;
     if (auto const err = checkFrontTx(txQAcct.getPrevTx(txSeq_), prevTxs_->second); err.has_value())

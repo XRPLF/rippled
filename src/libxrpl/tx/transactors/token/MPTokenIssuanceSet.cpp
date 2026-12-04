@@ -375,7 +375,7 @@ MPTokenIssuanceSet::doApply()
         // this invariant is ever broken by a future change.
         XRPL_ASSERT(
             sle->getType() == ltMPTOKEN_ISSUANCE,
-            "MPTokenIssuanceSet::doApply : modifying MPTokenIssuance");
+            "xrpl::MPTokenIssuanceSet::doApply : modifying MPTokenIssuance");
 
         if (sle->getType() != ltMPTOKEN_ISSUANCE)
             return tecINTERNAL;  // LCOV_EXCL_LINE
@@ -416,7 +416,7 @@ MPTokenIssuanceSet::doApply()
         // This is enforced in preflight.
         XRPL_ASSERT(
             sle->getType() == ltMPTOKEN_ISSUANCE,
-            "MPTokenIssuanceSet::doApply : modifying MPTokenIssuance");
+            "xrpl::MPTokenIssuanceSet::doApply : domain set on MPTokenIssuance");
 
         if (*domainID != beast::kZero)
         {
@@ -444,7 +444,7 @@ MPTokenIssuanceSet::doApply()
         // both sfHolder and an encryption key.
         XRPL_ASSERT(
             sle->getType() == ltMPTOKEN_ISSUANCE,
-            "MPTokenIssuanceSet::doApply : modifying MPTokenIssuance");
+            "xrpl::MPTokenIssuanceSet::doApply::setEncryptionKey : modifying MPTokenIssuance");
 
         // Add sanity check under the amendment ConfidentialMPTKeyRotation.
         // Pre-confidentialMPTKeyRotation did not return tecINTERNAL so
