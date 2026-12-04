@@ -741,7 +741,7 @@ public:
      * @return The constructed ledger entry wrapper.
      */
     VaultManager
-    build(uint256 const& index)
+    build(UInt256 const& index)
     {
         return VaultManager{std::make_shared<SLE>(std::move(object_), index)};
     }

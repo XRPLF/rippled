@@ -562,6 +562,54 @@ public:
     {
         return this->sle_->isFieldPresent(sfLoanScale);
     }
+
+    /**
+     * @brief Get sfLastAccrualTime (SoeDefault)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT32::type::value_type>
+    getLastAccrualTime() const
+    {
+        if (hasLastAccrualTime())
+            return this->sle_->at(sfLastAccrualTime);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfLastAccrualTime is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasLastAccrualTime() const
+    {
+        return this->sle_->isFieldPresent(sfLastAccrualTime);
+    }
+
+    /**
+     * @brief Get sfAccruedInterest (SoeDefault)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_NUMBER::type::value_type>
+    getAccruedInterest() const
+    {
+        if (hasAccruedInterest())
+            return this->sle_->at(sfAccruedInterest);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfAccruedInterest is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasAccruedInterest() const
+    {
+        return this->sle_->isFieldPresent(sfAccruedInterest);
+    }
 };
 
 /**
@@ -918,12 +966,34 @@ public:
     }
 
     /**
+     * @brief Set sfLastAccrualTime (SoeDefault)
+     * @return Reference to this builder for method chaining.
+     */
+    LoanBuilder&
+    setLastAccrualTime(std::decay_t<typename SF_UINT32::type::value_type> const& value)
+    {
+        object_[sfLastAccrualTime] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfAccruedInterest (SoeDefault)
+     * @return Reference to this builder for method chaining.
+     */
+    LoanBuilder&
+    setAccruedInterest(std::decay_t<typename SF_NUMBER::type::value_type> const& value)
+    {
+        object_[sfAccruedInterest] = value;
+        return *this;
+    }
+
+    /**
      * @brief Build and return the completed Loan wrapper.
      * @param index The ledger entry index.
      * @return The constructed ledger entry wrapper.
      */
     Loan
-    build(uint256 const& index)
+    build(UInt256 const& index)
     {
         return Loan{std::make_shared<SLE>(std::move(object_), index)};
     }

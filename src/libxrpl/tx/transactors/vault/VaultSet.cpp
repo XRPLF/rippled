@@ -1,12 +1,15 @@
 #include <xrpl/tx/transactors/vault/VaultSet.h>
 
 #include <xrpl/basics/Log.h>
+#include <xrpl/basics/Number.h>
 #include <xrpl/beast/utility/Zero.h>
+#include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STNumber.h>  // IWYU pragma: keep
 #include <xrpl/protocol/STTakesAsset.h>
@@ -20,6 +23,11 @@ namespace xrpl {
 bool
 VaultSet::checkExtraFeatures(PreflightContext const& ctx)
 {
+    if (!ctx.rules.enabled(featureVaultContinuousAccrual) &&
+        (ctx.tx.isFieldPresent(sfDepositFee) || ctx.tx.isFieldPresent(sfRedemptionFee) ||
+         ctx.tx.isFieldPresent(sfRedemptionPeriod)))
+        return false;
+
     return !ctx.tx.isFieldPresent(sfDomainID) || ctx.rules.enabled(featurePermissionedDomains);
 }
 
@@ -50,8 +58,16 @@ VaultSet::preflight(PreflightContext const& ctx)
         }
     }
 
+    if (ctx.tx[~sfDepositFee].value_or(0) > kMaxVaultFee ||
+        ctx.tx[~sfRedemptionFee].value_or(0) > kMaxVaultFee)
+    {
+        JLOG(ctx.j.debug()) << "VaultSet: fee above the maximum.";
+        return temMALFORMED;
+    }
+
     if (!ctx.tx.isFieldPresent(sfDomainID) && !ctx.tx.isFieldPresent(sfAssetsMaximum) &&
-        !ctx.tx.isFieldPresent(sfData))
+        !ctx.tx.isFieldPresent(sfData) && !ctx.tx.isFieldPresent(sfDepositFee) &&
+        !ctx.tx.isFieldPresent(sfRedemptionFee) && !ctx.tx.isFieldPresent(sfRedemptionPeriod))
     {
         JLOG(ctx.j.debug()) << "VaultSet: nothing is being updated.";
         return temMALFORMED;
@@ -74,6 +90,16 @@ VaultSet::preclaim(PreclaimContext const& ctx)
         return tecNO_PERMISSION;
     }
 
+    // An AssetsMaximum out of range for the vault asset, e.g. XRP above
+    // STAmount::kMaxNativeN, would throw when rounded to the asset.
+    if (auto const assetMax = ctx.tx[~sfAssetsMaximum]; assetMax &&
+        ctx.view.rules().enabled(fixCleanup3_5_0) &&
+        !isRepresentable(vault->at(sfAsset), *assetMax))
+    {
+        JLOG(ctx.j.debug()) << "VaultSet: max assets out of range for the asset.";
+        return tecPRECISION_LOSS;
+    }
+
     auto const mptIssuanceID = (*vault)[sfShareMPTID];
     auto const sleIssuance = ctx.view.read(keylet::mptokenIssuance(mptIssuanceID));
     if (!sleIssuance)
@@ -82,6 +108,17 @@ VaultSet::preclaim(PreclaimContext const& ctx)
         JLOG(ctx.j.error()) << "VaultSet: missing issuance of vault shares.";
         return tefINTERNAL;
         // LCOV_EXCL_STOP
+    }
+
+    // Holders bought their shares, and depositors signed their deposits, under
+    // the fees in force; a raise applies to neither, so it is refused while any
+    // share is outstanding. Lowering a fee is always allowed.
+    if (sleIssuance->at(sfOutstandingAmount) != 0 &&
+        (ctx.tx[~sfDepositFee].value_or(0) > vault->at(sfDepositFee) ||
+         ctx.tx[~sfRedemptionFee].value_or(0) > vault->at(sfRedemptionFee)))
+    {
+        JLOG(ctx.j.debug()) << "VaultSet: fee raised while shares are outstanding.";
+        return tecNO_PERMISSION;
     }
 
     if (auto const domain = ctx.tx[~sfDomainID])
@@ -110,6 +147,21 @@ VaultSet::preclaim(PreclaimContext const& ctx)
         }
     }
 
+    // With featureLendingProtocolV1_2, AssetsMaximum must be exactly
+    // representable at the Vault's scale (the base grid on FixedPrecision
+    // Vaults, the live scale on existing Legacy/CashBasis Vaults), otherwise
+    // associateAsset would silently round the cap the owner asked for.
+    if (auto const assetMax = ctx.tx[~sfAssetsMaximum];
+        assetMax && ctx.view.rules().enabled(featureLendingProtocolV1_2))
+    {
+        if (auto const ter = checkAssetsMaximum(vault, *assetMax); !isTesSuccess(ter))
+        {
+            JLOG(ctx.j.debug()) << "VaultSet: AssetsMaximum " << *assetMax
+                                << " is not representable at the Vault scale.";
+            return ter;
+        }
+    }
+
     return tesSUCCESS;
 }
 
@@ -123,7 +175,7 @@ VaultSet::doApply()
     auto const& tx = ctx_.tx;
 
     // Update existing object.
-    auto vault = view().peek(keylet::vault(tx[sfVaultID]));
+    auto const vault = view().peek(keylet::vault(tx[sfVaultID]));
     if (!vault)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
@@ -144,10 +196,19 @@ VaultSet::doApply()
         vault->at(sfData) = tx[sfData];
     if (tx.isFieldPresent(sfAssetsMaximum))
     {
-        if (tx[sfAssetsMaximum] != 0 && tx[sfAssetsMaximum] < *vault->at(sfAssetsTotal))
+        if (tx[sfAssetsMaximum] != 0 && tx[sfAssetsMaximum] < getAssetsTotal(vault))
             return tecLIMIT_EXCEEDED;
         vault->at(sfAssetsMaximum) = tx[sfAssetsMaximum];
     }
+
+    // A holder's sfRedemptionAfter was stamped at their deposit and is left
+    // alone, so a new period never reprices shares already held.
+    if (auto const fee = tx[~sfDepositFee])
+        vault->at(sfDepositFee) = *fee;
+    if (auto const fee = tx[~sfRedemptionFee])
+        vault->at(sfRedemptionFee) = *fee;
+    if (auto const period = tx[~sfRedemptionPeriod])
+        vault->at(sfRedemptionPeriod) = *period;
 
     if (auto const domainId = tx[~sfDomainID]; domainId)
     {
@@ -178,7 +239,7 @@ VaultSet::doApply()
 }
 
 void
-VaultSet::visitInvariantEntry(bool, SLE::const_ref, SLE::const_ref)
+VaultSet::visitInvariantEntry(bool, SLE::ConstRef, SLE::ConstRef)
 {
     // No transaction-specific invariants yet (future work).
 }

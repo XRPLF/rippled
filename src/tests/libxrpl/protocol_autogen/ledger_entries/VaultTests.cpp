@@ -18,7 +18,7 @@ namespace xrpl::ledger_entries {
 // builder's STObject and the wrapper's SLE.
 TEST(VaultTests, BuilderSettersRoundTrip)
 {
-    uint256 const index{1u};
+    UInt256 const index{1u};
 
     auto const previousTxnIDValue = canonical_UINT256();
     auto const previousTxnLgrSeqValue = canonical_UINT32();
@@ -32,9 +32,11 @@ TEST(VaultTests, BuilderSettersRoundTrip)
     auto const assetsAvailableValue = canonical_NUMBER();
     auto const assetsMaximumValue = canonical_NUMBER();
     auto const lossUnrealizedValue = canonical_NUMBER();
+    auto const yieldUnrealizedValue = canonical_NUMBER();
+    auto const assetsDeployedValue = canonical_NUMBER();
     auto const unearnedInterestValue = canonical_NUMBER();
     auto const accrualRateValue = canonical_NUMBER();
-    auto const lastAccrualTimeValue = canonical_UINT32();
+    auto const accrualAnchorValue = canonical_NUMBER();
     auto const shareMPTIDValue = canonical_UINT192();
     auto const withdrawalPolicyValue = canonical_UINT8();
     auto const accountingMethodValue = canonical_UINT8();
@@ -46,6 +48,7 @@ TEST(VaultTests, BuilderSettersRoundTrip)
     auto const dealingIntervalValue = canonical_UINT32();
     auto const dealingWindowValue = canonical_UINT32();
     auto const struckPriceValue = canonical_NUMBER();
+    auto const struckDepositPriceValue = canonical_NUMBER();
     auto const struckUntilValue = canonical_UINT32();
     auto const depositFeeValue = canonical_UINT32();
     auto const redemptionFeeValue = canonical_UINT32();
@@ -70,9 +73,11 @@ TEST(VaultTests, BuilderSettersRoundTrip)
     builder.setAssetsAvailable(assetsAvailableValue);
     builder.setAssetsMaximum(assetsMaximumValue);
     builder.setLossUnrealized(lossUnrealizedValue);
+    builder.setYieldUnrealized(yieldUnrealizedValue);
+    builder.setAssetsDeployed(assetsDeployedValue);
     builder.setUnearnedInterest(unearnedInterestValue);
     builder.setAccrualRate(accrualRateValue);
-    builder.setLastAccrualTime(lastAccrualTimeValue);
+    builder.setAccrualAnchor(accrualAnchorValue);
     builder.setAccountingMethod(accountingMethodValue);
     builder.setScale(scaleValue);
     builder.setLEVersion(lEVersionValue);
@@ -82,6 +87,7 @@ TEST(VaultTests, BuilderSettersRoundTrip)
     builder.setDealingInterval(dealingIntervalValue);
     builder.setDealingWindow(dealingWindowValue);
     builder.setStruckPrice(struckPriceValue);
+    builder.setStruckDepositPrice(struckDepositPriceValue);
     builder.setStruckUntil(struckUntilValue);
     builder.setDepositFee(depositFeeValue);
     builder.setRedemptionFee(redemptionFeeValue);
@@ -193,6 +199,22 @@ TEST(VaultTests, BuilderSettersRoundTrip)
     }
 
     {
+        auto const& expected = yieldUnrealizedValue;
+        auto const actualOpt = entry.getYieldUnrealized();
+        ASSERT_TRUE(actualOpt.has_value());
+        expectEqualField(expected, *actualOpt, "sfYieldUnrealized");
+        EXPECT_TRUE(entry.hasYieldUnrealized());
+    }
+
+    {
+        auto const& expected = assetsDeployedValue;
+        auto const actualOpt = entry.getAssetsDeployed();
+        ASSERT_TRUE(actualOpt.has_value());
+        expectEqualField(expected, *actualOpt, "sfAssetsDeployed");
+        EXPECT_TRUE(entry.hasAssetsDeployed());
+    }
+
+    {
         auto const& expected = unearnedInterestValue;
         auto const actualOpt = entry.getUnearnedInterest();
         ASSERT_TRUE(actualOpt.has_value());
@@ -209,11 +231,11 @@ TEST(VaultTests, BuilderSettersRoundTrip)
     }
 
     {
-        auto const& expected = lastAccrualTimeValue;
-        auto const actualOpt = entry.getLastAccrualTime();
+        auto const& expected = accrualAnchorValue;
+        auto const actualOpt = entry.getAccrualAnchor();
         ASSERT_TRUE(actualOpt.has_value());
-        expectEqualField(expected, *actualOpt, "sfLastAccrualTime");
-        EXPECT_TRUE(entry.hasLastAccrualTime());
+        expectEqualField(expected, *actualOpt, "sfAccrualAnchor");
+        EXPECT_TRUE(entry.hasAccrualAnchor());
     }
 
     {
@@ -289,6 +311,14 @@ TEST(VaultTests, BuilderSettersRoundTrip)
     }
 
     {
+        auto const& expected = struckDepositPriceValue;
+        auto const actualOpt = entry.getStruckDepositPrice();
+        ASSERT_TRUE(actualOpt.has_value());
+        expectEqualField(expected, *actualOpt, "sfStruckDepositPrice");
+        EXPECT_TRUE(entry.hasStruckDepositPrice());
+    }
+
+    {
         auto const& expected = struckUntilValue;
         auto const actualOpt = entry.getStruckUntil();
         ASSERT_TRUE(actualOpt.has_value());
@@ -347,7 +377,7 @@ TEST(VaultTests, BuilderSettersRoundTrip)
 // from that SLE, build a new wrapper, and verify all fields (and validate()).
 TEST(VaultTests, BuilderFromSleRoundTrip)
 {
-    uint256 const index{2u};
+    UInt256 const index{2u};
 
     auto const previousTxnIDValue = canonical_UINT256();
     auto const previousTxnLgrSeqValue = canonical_UINT32();
@@ -361,9 +391,11 @@ TEST(VaultTests, BuilderFromSleRoundTrip)
     auto const assetsAvailableValue = canonical_NUMBER();
     auto const assetsMaximumValue = canonical_NUMBER();
     auto const lossUnrealizedValue = canonical_NUMBER();
+    auto const yieldUnrealizedValue = canonical_NUMBER();
+    auto const assetsDeployedValue = canonical_NUMBER();
     auto const unearnedInterestValue = canonical_NUMBER();
     auto const accrualRateValue = canonical_NUMBER();
-    auto const lastAccrualTimeValue = canonical_UINT32();
+    auto const accrualAnchorValue = canonical_NUMBER();
     auto const shareMPTIDValue = canonical_UINT192();
     auto const withdrawalPolicyValue = canonical_UINT8();
     auto const accountingMethodValue = canonical_UINT8();
@@ -375,6 +407,7 @@ TEST(VaultTests, BuilderFromSleRoundTrip)
     auto const dealingIntervalValue = canonical_UINT32();
     auto const dealingWindowValue = canonical_UINT32();
     auto const struckPriceValue = canonical_NUMBER();
+    auto const struckDepositPriceValue = canonical_NUMBER();
     auto const struckUntilValue = canonical_UINT32();
     auto const depositFeeValue = canonical_UINT32();
     auto const redemptionFeeValue = canonical_UINT32();
@@ -396,9 +429,11 @@ TEST(VaultTests, BuilderFromSleRoundTrip)
     sle->at(sfAssetsAvailable) = assetsAvailableValue;
     sle->at(sfAssetsMaximum) = assetsMaximumValue;
     sle->at(sfLossUnrealized) = lossUnrealizedValue;
+    sle->at(sfYieldUnrealized) = yieldUnrealizedValue;
+    sle->at(sfAssetsDeployed) = assetsDeployedValue;
     sle->at(sfUnearnedInterest) = unearnedInterestValue;
     sle->at(sfAccrualRate) = accrualRateValue;
-    sle->at(sfLastAccrualTime) = lastAccrualTimeValue;
+    sle->at(sfAccrualAnchor) = accrualAnchorValue;
     sle->at(sfShareMPTID) = shareMPTIDValue;
     sle->at(sfWithdrawalPolicy) = withdrawalPolicyValue;
     sle->at(sfAccountingMethod) = accountingMethodValue;
@@ -410,6 +445,7 @@ TEST(VaultTests, BuilderFromSleRoundTrip)
     sle->at(sfDealingInterval) = dealingIntervalValue;
     sle->at(sfDealingWindow) = dealingWindowValue;
     sle->at(sfStruckPrice) = struckPriceValue;
+    sle->at(sfStruckDepositPrice) = struckDepositPriceValue;
     sle->at(sfStruckUntil) = struckUntilValue;
     sle->at(sfDepositFee) = depositFeeValue;
     sle->at(sfRedemptionFee) = redemptionFeeValue;
@@ -582,6 +618,32 @@ TEST(VaultTests, BuilderFromSleRoundTrip)
     }
 
     {
+        auto const& expected = yieldUnrealizedValue;
+
+        auto const fromSleOpt = entryFromSle.getYieldUnrealized();
+        auto const fromBuilderOpt = entryFromBuilder.getYieldUnrealized();
+
+        ASSERT_TRUE(fromSleOpt.has_value());
+        ASSERT_TRUE(fromBuilderOpt.has_value());
+
+        expectEqualField(expected, *fromSleOpt, "sfYieldUnrealized");
+        expectEqualField(expected, *fromBuilderOpt, "sfYieldUnrealized");
+    }
+
+    {
+        auto const& expected = assetsDeployedValue;
+
+        auto const fromSleOpt = entryFromSle.getAssetsDeployed();
+        auto const fromBuilderOpt = entryFromBuilder.getAssetsDeployed();
+
+        ASSERT_TRUE(fromSleOpt.has_value());
+        ASSERT_TRUE(fromBuilderOpt.has_value());
+
+        expectEqualField(expected, *fromSleOpt, "sfAssetsDeployed");
+        expectEqualField(expected, *fromBuilderOpt, "sfAssetsDeployed");
+    }
+
+    {
         auto const& expected = unearnedInterestValue;
 
         auto const fromSleOpt = entryFromSle.getUnearnedInterest();
@@ -608,16 +670,16 @@ TEST(VaultTests, BuilderFromSleRoundTrip)
     }
 
     {
-        auto const& expected = lastAccrualTimeValue;
+        auto const& expected = accrualAnchorValue;
 
-        auto const fromSleOpt = entryFromSle.getLastAccrualTime();
-        auto const fromBuilderOpt = entryFromBuilder.getLastAccrualTime();
+        auto const fromSleOpt = entryFromSle.getAccrualAnchor();
+        auto const fromBuilderOpt = entryFromBuilder.getAccrualAnchor();
 
         ASSERT_TRUE(fromSleOpt.has_value());
         ASSERT_TRUE(fromBuilderOpt.has_value());
 
-        expectEqualField(expected, *fromSleOpt, "sfLastAccrualTime");
-        expectEqualField(expected, *fromBuilderOpt, "sfLastAccrualTime");
+        expectEqualField(expected, *fromSleOpt, "sfAccrualAnchor");
+        expectEqualField(expected, *fromBuilderOpt, "sfAccrualAnchor");
     }
 
     {
@@ -738,6 +800,19 @@ TEST(VaultTests, BuilderFromSleRoundTrip)
     }
 
     {
+        auto const& expected = struckDepositPriceValue;
+
+        auto const fromSleOpt = entryFromSle.getStruckDepositPrice();
+        auto const fromBuilderOpt = entryFromBuilder.getStruckDepositPrice();
+
+        ASSERT_TRUE(fromSleOpt.has_value());
+        ASSERT_TRUE(fromBuilderOpt.has_value());
+
+        expectEqualField(expected, *fromSleOpt, "sfStruckDepositPrice");
+        expectEqualField(expected, *fromBuilderOpt, "sfStruckDepositPrice");
+    }
+
+    {
         auto const& expected = struckUntilValue;
 
         auto const fromSleOpt = entryFromSle.getStruckUntil();
@@ -822,7 +897,7 @@ TEST(VaultTests, BuilderFromSleRoundTrip)
 // 3) Verify wrapper throws when constructed from wrong ledger entry type.
 TEST(VaultTests, WrapperThrowsOnWrongEntryType)
 {
-    uint256 const index{3u};
+    UInt256 const index{3u};
 
     // Build a valid ledger entry of a different type
     // Ticket requires: Account, OwnerNode, TicketSequence, PreviousTxnID, PreviousTxnLgrSeq
@@ -841,7 +916,7 @@ TEST(VaultTests, WrapperThrowsOnWrongEntryType)
 // 4) Verify builder throws when constructed from wrong ledger entry type.
 TEST(VaultTests, BuilderThrowsOnWrongEntryType)
 {
-    uint256 const index{4u};
+    UInt256 const index{4u};
 
     // Build a valid ledger entry of a different type
     TicketBuilder wrongBuilder{
@@ -858,7 +933,7 @@ TEST(VaultTests, BuilderThrowsOnWrongEntryType)
 // 5) Build with only required fields and verify optional fields return nullopt.
 TEST(VaultTests, OptionalFieldsReturnNullopt)
 {
-    uint256 const index{3u};
+    UInt256 const index{3u};
 
     auto const previousTxnIDValue = canonical_UINT256();
     auto const previousTxnLgrSeqValue = canonical_UINT32();
@@ -895,12 +970,16 @@ TEST(VaultTests, OptionalFieldsReturnNullopt)
     EXPECT_FALSE(entry.getAssetsMaximum().has_value());
     EXPECT_FALSE(entry.hasLossUnrealized());
     EXPECT_FALSE(entry.getLossUnrealized().has_value());
+    EXPECT_FALSE(entry.hasYieldUnrealized());
+    EXPECT_FALSE(entry.getYieldUnrealized().has_value());
+    EXPECT_FALSE(entry.hasAssetsDeployed());
+    EXPECT_FALSE(entry.getAssetsDeployed().has_value());
     EXPECT_FALSE(entry.hasUnearnedInterest());
     EXPECT_FALSE(entry.getUnearnedInterest().has_value());
     EXPECT_FALSE(entry.hasAccrualRate());
     EXPECT_FALSE(entry.getAccrualRate().has_value());
-    EXPECT_FALSE(entry.hasLastAccrualTime());
-    EXPECT_FALSE(entry.getLastAccrualTime().has_value());
+    EXPECT_FALSE(entry.hasAccrualAnchor());
+    EXPECT_FALSE(entry.getAccrualAnchor().has_value());
     EXPECT_FALSE(entry.hasAccountingMethod());
     EXPECT_FALSE(entry.getAccountingMethod().has_value());
     EXPECT_FALSE(entry.hasScale());
@@ -919,6 +998,8 @@ TEST(VaultTests, OptionalFieldsReturnNullopt)
     EXPECT_FALSE(entry.getDealingWindow().has_value());
     EXPECT_FALSE(entry.hasStruckPrice());
     EXPECT_FALSE(entry.getStruckPrice().has_value());
+    EXPECT_FALSE(entry.hasStruckDepositPrice());
+    EXPECT_FALSE(entry.getStruckDepositPrice().has_value());
     EXPECT_FALSE(entry.hasStruckUntil());
     EXPECT_FALSE(entry.getStruckUntil().has_value());
     EXPECT_FALSE(entry.hasDepositFee());
