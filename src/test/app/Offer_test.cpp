@@ -6,6 +6,7 @@
 #include <test/jtx/acctdelete.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/balance.h>
+#include <test/jtx/delivermin.h>
 #include <test/jtx/fee.h>
 #include <test/jtx/flags.h>
 #include <test/jtx/jtx_json.h>
@@ -5408,6 +5409,189 @@ public:
     }
 
     void
+    testPersistentDeleteSelfCrossKilled(FeatureBitset features)
+    {
+        // A killed fill-or-kill offer that only crosses the taker's own offer
+        // keeps that removal before fixCleanup3_6_0, and not after it.
+        testcase("Persistent delete: self cross, fill or kill");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const gw{"gw"};
+        Account const alice{"alice"};
+        auto const usd = gw["USD"];
+        auto const eur = gw["EUR"];
+        env.fund(XRP(10000), gw, alice);
+        env.close();
+        env(trust(alice, usd(100)));
+        env(trust(alice, eur(100)));
+        env(pay(gw, alice, usd(100)));
+        env(pay(gw, alice, eur(100)));
+        env.close();
+
+        auto const aliceOffer = keylet::offer(alice, SeqProxy::rawSequence(env.seq(alice)));
+        env(offer(alice, usd(10), eur(10)));
+        env.close();
+
+        env(offer(alice, eur(10), usd(10)), Txflags(tfFillOrKill), Ter(tecKILLED));
+        env.close();
+        BEAST_EXPECT(static_cast<bool>(env.le(aliceOffer)) == features[fixCleanup3_6_0]);
+    }
+
+    void
+    testPersistentDeleteOwnDeadOffer(FeatureBitset features)
+    {
+        // The taker's own expired or unfunded offer is not live after the
+        // reset, so a killed offer keeps its removal, with or without
+        // fixCleanup3_6_0.
+        testcase("Persistent delete: taker's own dead offer");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const gw{"gw"};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        auto const usd = gw["USD"];
+        auto const eur = gw["EUR"];
+        env.fund(XRP(10000), gw, alice, bob);
+        env.close();
+        env(trust(alice, usd(100)));
+        env(trust(alice, eur(100)));
+        env(trust(bob, eur(100)));
+        env(pay(gw, alice, usd(100)));
+        env(pay(gw, alice, eur(10)));
+        env(pay(gw, bob, eur(10)));
+        env.close();
+
+        // alice's expired offer sells EUR at the best quality.
+        auto const expiredOffer = keylet::offer(alice, SeqProxy::rawSequence(env.seq(alice)));
+        env(offer(alice, usd(1), eur(10)), Json(sfExpiration.fieldName, lastClose(env) + 1));
+        // alice's unfunded offer sells EUR at the next quality.
+        auto const unfundedOffer = keylet::offer(alice, SeqProxy::rawSequence(env.seq(alice)));
+        env(offer(alice, usd(2), eur(10)));
+        env(offer(bob, usd(10), eur(10)));
+        env.close();
+        env.close();
+        env(pay(alice, gw, eur(10)));
+        env.close();
+
+        // The new offer needs more EUR than bob sells, so it is killed.
+        env(offer(alice, eur(20), usd(20)), Txflags(tfFillOrKill), Ter(tecKILLED));
+        env.close();
+        BEAST_EXPECT(!env.le(expiredOffer));
+        BEAST_EXPECT(!env.le(unfundedOffer));
+    }
+
+    void
+    testPersistentDeleteExpiredAfterFundsChange(FeatureBitset features)
+    {
+        // An expired offer does not depend on funds. Its removal is kept even
+        // when an earlier iteration changed the owner's funds.
+        testcase("Persistent delete: expired offer after a funds change");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const gw{"gw"};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        Account const ed{"ed"};
+        auto const usd = gw["USD"];
+        auto const eur = gw["EUR"];
+        env.fund(XRP(10000), gw, alice, bob, ed);
+        env.close();
+        env(trust(alice, usd(100)));
+        env(trust(alice, eur(100)));
+        env(trust(bob, usd(100)));
+        env(trust(bob, eur(100)));
+        env(trust(ed, usd(100)));
+        env(pay(gw, alice, usd(100)));
+        env(pay(gw, bob, eur(20)));
+        env.close();
+
+        // As in testPersistentDeleteEarlierIteration, flow takes the direct
+        // offer first, then finds the bridged offer expired.
+        auto const directOffer = keylet::offer(bob, SeqProxy::rawSequence(env.seq(bob)));
+        env(offer(bob, usd(9), eur(10)));
+        auto const bridgedOffer = keylet::offer(bob, SeqProxy::rawSequence(env.seq(bob)));
+        env(offer(bob, XRP(10), eur(10)), Json(sfExpiration.fieldName, lastClose(env) + 1));
+        env(offer(ed, usd(10), XRP(10)));
+        env.close();
+        env.close();
+
+        env(offer(alice, eur(20), usd(20)), Txflags(tfFillOrKill), Ter(tecKILLED));
+        env.close();
+        BEAST_EXPECT(env.le(directOffer));
+        BEAST_EXPECT(!env.le(bridgedOffer));
+    }
+
+    void
+    testPersistentDeletePaymentDeliverMin(FeatureBitset features)
+    {
+        // A payment that misses DeliverMin applies flow's sandbox and then
+        // fails with tecPATH_PARTIAL. With fixCleanup3_6_0, the replay keeps
+        // flow's removal of a third party's unfunded offer, but not of an
+        // offer that only looked unfunded after an earlier iteration. A
+        // payment that fails inside flow keeps no removals.
+        testcase("Persistent delete: payment that misses DeliverMin");
+        using namespace jtx;
+
+        bool const fix360Enabled = features[fixCleanup3_6_0];
+
+        Env env{*this, features};
+        Account const gw{"gw"};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        Account const carol{"carol"};
+        Account const dan{"dan"};
+        Account const ed{"ed"};
+        auto const usd = gw["USD"];
+        auto const eur = gw["EUR"];
+        env.fund(XRP(10000), gw, alice, bob, carol, dan, ed);
+        env.close();
+        env(trust(alice, usd(100)));
+        env(trust(bob, usd(100)));
+        env(trust(bob, eur(100)));
+        env(trust(carol, eur(100)));
+        env(trust(ed, usd(100)));
+        env(pay(gw, alice, usd(100)));
+        env(pay(gw, bob, eur(10)));
+        env.close();
+
+        auto const directOffer = keylet::offer(bob, SeqProxy::rawSequence(env.seq(bob)));
+        env(offer(bob, usd(9), eur(10)));
+        auto const bridgedOffer = keylet::offer(bob, SeqProxy::rawSequence(env.seq(bob)));
+        env(offer(bob, XRP(10), eur(10)));
+        env(offer(ed, usd(10), XRP(10)));
+        auto const danOffer = createUnfundedOffer(env, gw, dan, usd, eur);
+
+        // The payment fails inside flow, so flow's sandbox and its removals
+        // are dropped.
+        env(pay(alice, carol, eur(20)),
+            Path(~eur),
+            Path(~XRP, ~eur),
+            Sendmax(usd(20)),
+            Ter(tecPATH_PARTIAL));
+        env.close();
+        BEAST_EXPECT(env.le(directOffer));
+        BEAST_EXPECT(env.le(bridgedOffer));
+        BEAST_EXPECT(env.le(danOffer));
+
+        // A partial payment succeeds in flow with 10 EUR, then misses
+        // DeliverMin.
+        env(pay(alice, carol, eur(20)),
+            Path(~eur),
+            Path(~XRP, ~eur),
+            Sendmax(usd(20)),
+            Txflags(tfPartialPayment),
+            DeliverMin(eur(15)),
+            Ter(tecPATH_PARTIAL));
+        env.close();
+        BEAST_EXPECT(env.le(directOffer));
+        BEAST_EXPECT(env.le(bridgedOffer));
+        BEAST_EXPECT(static_cast<bool>(env.le(danOffer)) != fix360Enabled);
+    }
+
+    void
     testPersistentDeleteLimit(FeatureBitset features)
     {
         // With fixCleanup3_6_0, a tec keeps at most kMaxPersistentDeletes
@@ -5699,6 +5883,10 @@ public:
             testPersistentDeleteInsufficientReserve(features);
             testPersistentDeleteSelfCross(features);
             testPersistentDeleteEarlierIteration(features);
+            testPersistentDeleteSelfCrossKilled(features);
+            testPersistentDeleteOwnDeadOffer(features);
+            testPersistentDeleteExpiredAfterFundsChange(features);
+            testPersistentDeletePaymentDeliverMin(features);
             testPersistentDeleteLimit(features);
         }
     }

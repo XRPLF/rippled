@@ -10,6 +10,7 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/PaymentSandbox.h>
 #include <xrpl/ledger/helpers/AMMHelpers.h>
+#include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/ledger/helpers/OfferHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/Concepts.h>
@@ -782,7 +783,7 @@ flow(
         best.reset();  // view in best must be destroyed before modifying base view
         if (!ofrsToRm.empty())
         {
-            bool const fixEnabled = sb.rules().enabled(fixCleanup3_6_0);
+            bool const fix360Enabled = sb.rules().enabled(fixCleanup3_6_0);
             for (auto const& o : ofrsToRm)
             {
                 // With fixCleanup3_6_0, an offer removed after this flow
@@ -791,7 +792,7 @@ flow(
                 // not depend on funds. The cleanup is best-effort, so a later
                 // transaction can still remove the other offers.
                 bool const dependsOnFlow =
-                    fixEnabled && std::invoke([&] {
+                    fix360Enabled && std::invoke([&] {
                         auto const before = baseView.read(keylet::offer(o));
                         if (!before)
                             return true;  // LCOV_EXCL_LINE
@@ -800,7 +801,11 @@ flow(
                             return false;
                         auto const owner = (*before)[sfAccount];
                         auto const& gets = (*before)[sfTakerGets];
+                        // Match the offer stream: an MPT issuer's funds count
+                        // the MPT it already sold to itself.
                         auto const funds = [&](ReadView const& v) {
+                            if (gets.holds<MPTIssue>() && gets.asset().getIssuer() == owner)
+                                return issuerFundsToSelfIssue(v, gets.get<MPTIssue>());
                             return accountFunds(
                                 v,
                                 owner,
