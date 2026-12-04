@@ -42,8 +42,7 @@ jobs:
       # TSan re-executes itself with ASLR disabled when the kernel's address
       # layout does not suit it, which Docker's default seccomp profile blocks.
       options: ${{ endsWith(matrix.package_name, '-tsan') && '--security-opt seccomp=unconfined' || '' }}
-    # A sanitizer package also installs its debug symbols and LLVM.
-    timeout-minutes: ${{ (endsWith(matrix.package_name, '-asan') || endsWith(matrix.package_name, '-ubsan') || endsWith(matrix.package_name, '-tsan')) && 20 || 10 }}
+    timeout-minutes: 10
 
     steps:
       # Every package lands in one directory; the step below picks its own,

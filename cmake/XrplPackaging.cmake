@@ -66,13 +66,8 @@ elseif(assert)
 endif()
 
 if(pkg_sanitizer)
-    if(is_gcc)
-        set(pkg_compiler gcc)
-    else()
-        set(pkg_compiler clang)
-    endif()
     set(pkg_variant_option
-        --variant=${pkg_compiler}-$<LOWER_CASE:$<CONFIG>>-${pkg_sanitizer}
+        --variant=${compiler_name}-$<LOWER_CASE:$<CONFIG>>-${pkg_sanitizer}
     )
 endif()
 

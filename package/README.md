@@ -39,7 +39,9 @@ builds in `type`, which CI passes to `build_pkg.py` as `--package-type`; the two
 have to stay in step. An optional `variant` names a flavour of the package (see
 [Package variants](#package-variants)), and CI passes it as `--variant`. A
 config with a sanitizer has no `variant`: the generator names it after the
-compiler, the build type and the sanitizer of the build.
+compiler, the build type and the sanitizer of the build. The generator fails
+when two configs build the same package name in one format, since the jobs
+that install and publish the packages download them all into one directory.
 
 | Package type | Image (`configs.<distro>[].package.image` in `linux.json`) | Tools required                                                 |
 | ------------ | ---------------------------------------------------------- | -------------------------------------------------------------- |
@@ -290,8 +292,10 @@ under its own name without anything else being asked for. A build with two
 sanitizers has no variant, so it gets no `package` target. A sanitizer variant
 drops the build metadata that the sanitizer adds to the version its binary
 reports, since its name already carries the sanitizer and the stable channel
-would reject the metadata. The metadata of a tag stays. Configure a sanitizer
-build that is to be packaged with
+would reject the metadata. The metadata of a tag stays. `build_pkg.py` fails
+when the sanitizer at the end of that version is not the one the variant names,
+or when a plain or `assert` package gets a sanitizer binary. Configure a
+sanitizer build that is to be packaged with
 `-Dsanitizer_suppressions_dir=/usr/share/xrpld/sanitizers`, or `build_pkg.py`
 refuses its binary.
 
