@@ -720,7 +720,8 @@ Ledger::negativeUNL() const
             {
                 auto const d = n.getFieldVL(sfPublicKey);
                 auto const s = makeSlice(d);
-                if (!validatorMasterKeyEnabled(s, rules()))
+                // A P-256 key is kept whatever the rules, as xrplf/p256 has it.
+                if (!validatorMasterKeyEnabled(s, rules()) && publicKeyType(s) != KeyType::P256)
                 {
                     continue;
                 }
@@ -739,7 +740,7 @@ Ledger::validatorToDisable() const
     {
         auto const d = sle->getFieldVL(sfValidatorToDisable);
         auto const s = makeSlice(d);
-        if (validatorMasterKeyEnabled(s, rules()))
+        if (validatorMasterKeyEnabled(s, rules()) || publicKeyType(s) == KeyType::P256)
             return PublicKey(s);
     }
 
@@ -754,7 +755,7 @@ Ledger::validatorToReEnable() const
     {
         auto const d = sle->getFieldVL(sfValidatorToReEnable);
         auto const s = makeSlice(d);
-        if (validatorMasterKeyEnabled(s, rules()))
+        if (validatorMasterKeyEnabled(s, rules()) || publicKeyType(s) == KeyType::P256)
             return PublicKey(s);
     }
 

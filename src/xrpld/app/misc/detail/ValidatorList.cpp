@@ -21,6 +21,7 @@
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
@@ -77,13 +78,15 @@ listSignatureValid(
 
 // Replaces `list` with the sorted validator keys of a list's `validators` array and appends their
 // manifests to `manifests`. A key or a manifest whose key types the amendments do not accept is
-// left out: a Dilithium key waits for featureQuantum and a uov reference for featureQuantumUOV. A
-// manifest over the bound of a listed manifest is left out too.
+// left out: a Dilithium key waits for featureQuantum, a uov reference for featureQuantumUOV and a
+// P-256 key for `passkey` (featurePasskey). A manifest over the bound of a listed manifest is left
+// out too.
 void
 parseListEntries(
     json::Value const& validators,
     bool quantum,
     bool uov,
+    bool passkey,
     std::vector<PublicKey>& list,
     std::vector<std::string>& manifests,
     beast::Journal j)
@@ -97,7 +100,9 @@ parseListEntries(
         {
             std::optional<Blob> const ret = strUnHex(val[jss::validation_public_key].asString());
 
-            if (!ret || !validatorMasterKeyEnabled(makeSlice(*ret), quantum, uov))
+            if (!ret ||
+                !(validatorMasterKeyEnabled(makeSlice(*ret), quantum, uov) ||
+                  (passkey && publicKeyType(makeSlice(*ret)) == KeyType::P256)))
             {
                 JLOG(j.error()) << "Invalid node identity: "
                                 << val[jss::validation_public_key].asString();
@@ -971,6 +976,7 @@ ValidatorList::applyLists(
     std::scoped_lock const lock{mutex_};
 
     // Once updateTrusted has seen an amendment enabled, lists are parsed with it enabled.
+    passkeyListsEnabled_ = rules.enabled(featurePasskey);
     return applyLists(
         manifest,
         version,
@@ -1293,7 +1299,8 @@ ValidatorList::applyList(
         // Copy the old validator list
         oldList = std::move(publisher.list);
         // Build the new validator list from "newList"
-        parseListEntries(newList, quantum, uov, publisher.list, publisher.manifests, j_);
+        parseListEntries(
+            newList, quantum, uov, passkeyListsEnabled_, publisher.list, publisher.manifests, j_);
     }
     // If this publisher has ever sent a more updated version than the one
     // in this file, keep it. This scenario is unlikely, but legal.
@@ -1331,7 +1338,14 @@ ValidatorList::rebuildListsForQuantum(
             return false;
         std::vector<PublicKey> keys;
         std::vector<std::string> manifests;
-        parseListEntries(list[jss::validators], true, uovListsRebuilt_, keys, manifests, j_);
+        parseListEntries(
+            list[jss::validators],
+            true,
+            uovListsRebuilt_,
+            passkeyListsEnabled_,
+            keys,
+            manifests,
+            j_);
         publisher.list = std::move(keys);
         publisher.manifests = std::move(manifests);
         return true;
