@@ -25,6 +25,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -67,11 +68,15 @@ extern "C" {
 // with (cmake/deps/dilithium.cmake), so a future mode change that isn't
 // propagated to this translation unit fails the build instead of corrupting
 // SecretKey's fixed-size buffer at runtime.
-static_assert(CRYPTO_PUBLICKEYBYTES == 1312, "Dilithium public key size mismatch");
+static_assert(
+    CRYPTO_PUBLICKEYBYTES == xrpl::PublicKey::kDilithiumSize,
+    "Dilithium public key size mismatch");
 static_assert(
     CRYPTO_SECRETKEYBYTES == xrpl::SecretKey::kDilithiumSize,
     "Dilithium secret key size mismatch");
-static_assert(CRYPTO_BYTES == xrpl::kDilithiumSignatureSize, "Dilithium signature size mismatch");
+static_assert(
+    CRYPTO_BYTES == xrpl::PublicKey::kDilithiumSignatureSize,
+    "Dilithium signature size mismatch");
 
 #ifndef crypto_sign_keypair
 #define crypto_sign_keypair pqcrystals_dilithium2_ref_keypair
@@ -89,27 +94,93 @@ randombytes(uint8_t* buf, size_t size)
 
 namespace xrpl {
 
+void
+SecretKey::SecureDelete::operator()(std::uint8_t* p) const noexcept
+{
+    secureErase(p, kDilithiumSize);
+    delete[] p;
+}
+
+SecretKey::DilithiumBytes
+SecretKey::makeDilithium(std::uint8_t const* bytes)
+{
+    DilithiumBytes result(new std::uint8_t[kDilithiumSize]);
+    std::memcpy(result.get(), bytes, kDilithiumSize);
+    return result;
+}
+
+SecretKey::SecretKey(std::array<std::uint8_t, kSize> const& key)
+{
+    std::memcpy(buf_, key.data(), key.size());
+}
+
+SecretKey::SecretKey(std::array<std::uint8_t, kDilithiumSize> const& key)
+    : dilithium_(makeDilithium(key.data()))
+{
+}
+
+SecretKey::SecretKey(Slice const& slice)
+{
+    if (slice.size() == kSize)
+    {
+        std::memcpy(buf_, slice.data(), kSize);
+    }
+    else if (slice.size() == kDilithiumSize)
+    {
+        dilithium_ = makeDilithium(slice.data());
+    }
+    else
+    {
+        logicError("SecretKey::SecretKey: invalid size");
+    }
+}
+
 SecretKey::~SecretKey()
 {
     secureErase(buf_, sizeof(buf_));
 }
 
-SecretKey::SecretKey(std::array<std::uint8_t, kSize> const& key) : size_(kSize)
+SecretKey::SecretKey(SecretKey const& other)
+    : dilithium_(other.dilithium_ ? makeDilithium(other.dilithium_.get()) : nullptr)
 {
-    std::memcpy(buf_, key.data(), key.size());
+    std::memcpy(buf_, other.buf_, kSize);
 }
 
-SecretKey::SecretKey(std::array<std::uint8_t, kDilithiumSize> const& key) : size_(kDilithiumSize)
+SecretKey&
+SecretKey::operator=(SecretKey const& other)
 {
-    std::memcpy(buf_, key.data(), key.size());
+    // The copy is made first, so a failed allocation leaves this key unchanged.
+    SecretKey copy(other);
+    swap(copy);
+    return *this;
 }
 
-SecretKey::SecretKey(Slice const& slice)
+SecretKey::SecretKey(SecretKey&& other) noexcept : dilithium_(std::move(other.dilithium_))
 {
-    if (slice.size() != kSize && slice.size() != kDilithiumSize)
-        logicError("SecretKey::SecretKey: invalid size");
-    size_ = slice.size();
-    std::memcpy(buf_, slice.data(), size_);
+    std::memcpy(buf_, other.buf_, kSize);
+    secureErase(other.buf_, kSize);
+}
+
+SecretKey&
+SecretKey::operator=(SecretKey&& other) noexcept
+{
+    if (this == &other)
+        return *this;
+
+    // The unique_ptr assignment frees the old Dilithium block through SecureDelete and leaves
+    // other.dilithium_ null.
+    dilithium_ = std::move(other.dilithium_);
+    secureErase(buf_, kSize);
+    std::memcpy(buf_, other.buf_, kSize);
+    secureErase(other.buf_, kSize);
+    return *this;
+}
+
+void
+SecretKey::swap(SecretKey& other) noexcept
+{
+    dilithium_.swap(other.dilithium_);
+    std::swap_ranges(std::begin(buf_), std::end(buf_), std::begin(other.buf_));
 }
 
 std::string

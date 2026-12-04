@@ -21,9 +21,11 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <ostream>
 #include <string>
+#include <utility>
 
 extern "C" {
 #include <api.h>
@@ -35,6 +37,10 @@ extern "C" {
 #ifndef CRYPTO_PUBLICKEYBYTES
 #define CRYPTO_PUBLICKEYBYTES pqcrystals_dilithium2_PUBLICKEYBYTES
 #endif
+
+static_assert(
+    CRYPTO_PUBLICKEYBYTES == xrpl::PublicKey::kDilithiumSize,
+    "Dilithium public key size mismatch");
 
 namespace xrpl {
 
@@ -195,30 +201,23 @@ PublicKey::PublicKey(Slice const& slice)
             "buffer");
     }
 
-    if (slice.size() > sizeof(buf_))
-        logicError("PublicKey::PublicKey - Input slice exceeds buffer");
+    if (slice.size() > kDilithiumSize)
+        logicError("PublicKey::PublicKey - Input slice exceeds the largest key size");
 
     if (!publicKeyType(slice))
         logicError("PublicKey::PublicKey invalid type");
-    size_ = slice.size();
-    std::memcpy(buf_, slice.data(), size_);
-}
 
-PublicKey::PublicKey(PublicKey const& other) : size_(other.size_)
-{
-    std::memcpy(buf_, other.buf_, size_);
-}
-
-PublicKey&
-PublicKey::operator=(PublicKey const& other)
-{
-    if (this != &other)
+    // publicKeyType accepts only 33 or kDilithiumSize bytes.
+    if (slice.size() == kDilithiumSize)
     {
-        size_ = other.size_;
-        std::memcpy(buf_, other.buf_, size_);
+        auto bytes = std::make_shared<std::uint8_t[]>(kDilithiumSize);
+        std::memcpy(bytes.get(), slice.data(), kDilithiumSize);
+        dilithium_ = std::move(bytes);
     }
-
-    return *this;
+    else
+    {
+        std::memcpy(buf_, slice.data(), kSize);
+    }
 }
 
 //------------------------------------------------------------------------------

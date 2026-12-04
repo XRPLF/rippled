@@ -23,13 +23,9 @@
 #include <ostream>
 #include <sstream>
 #include <string>
+#include <type_traits>
 
 namespace xrpl {
-
-/**
- * The size of every ML-DSA-44 (Dilithium) signature (FIPS 204 Table 2).
- */
-inline constexpr std::size_t kDilithiumSignatureSize = 2420;
 
 /**
  * A public key.
@@ -60,22 +56,35 @@ inline constexpr std::size_t kDilithiumSignatureSize = 2420;
 class PublicKey
 {
 protected:
-    // Minimum / standard public key size (secp256k1, ed25519).
+    // Size of a secp256k1 or Ed25519 public key.
     static constexpr std::size_t kSize = 33;
-    // Buffer sized for the largest supported key (dilithium = 1312 bytes).
-    // Actual length is tracked in size_.
-    std::uint8_t buf_[1312]{};
-    std::size_t size_ = 0;
+    // The bytes of a Dilithium key, shared by every copy, or null for a 33-byte key. They are
+    // on the heap so that a PublicKey stays small on the stack and in containers.
+    std::shared_ptr<std::uint8_t const[]> dilithium_;
+    // The bytes of a secp256k1 or Ed25519 key; all zero for a Dilithium key.
+    std::uint8_t buf_[kSize]{};
 
 public:
     using const_iterator = std::uint8_t const*;
 
+    /**
+     * Size in bytes of every Dilithium (ML-DSA-44) public key.
+     */
+    static constexpr std::size_t kDilithiumSize = 1312;
+
+    /**
+     * Size in bytes of every Dilithium (ML-DSA-44) signature.
+     */
+    static constexpr std::size_t kDilithiumSignatureSize = 2420;
+
 public:
     PublicKey() = delete;
 
-    PublicKey(PublicKey const& other);
+    // A copy shares the Dilithium bytes, which never change. No move members are declared, so a
+    // move copies and a moved-from key keeps its value.
+    PublicKey(PublicKey const& other) noexcept = default;
     PublicKey&
-    operator=(PublicKey const& other);
+    operator=(PublicKey const& other) noexcept = default;
 
     /**
      * Create a public key.
@@ -88,43 +97,43 @@ public:
     [[nodiscard]] std::uint8_t const*
     data() const noexcept
     {
-        return buf_;
+        return dilithium_ ? dilithium_.get() : buf_;
     }
 
     [[nodiscard]] std::size_t
     size() const noexcept
     {
-        return size_;
+        return dilithium_ ? kDilithiumSize : kSize;
     }
 
     [[nodiscard]] const_iterator
     begin() const noexcept
     {
-        return buf_;
+        return data();
     }
 
     [[nodiscard]] const_iterator
     cbegin() const noexcept
     {
-        return buf_;
+        return data();
     }
 
     [[nodiscard]] const_iterator
     end() const noexcept
     {
-        return buf_ + size_;
+        return data() + size();
     }
 
     [[nodiscard]] const_iterator
     cend() const noexcept
     {
-        return buf_ + size_;
+        return data() + size();
     }
 
     [[nodiscard]] Slice
     slice() const noexcept
     {
-        return {buf_, size_};
+        return {data(), size()};
     }
 
     operator Slice() const noexcept
@@ -132,6 +141,10 @@ public:
         return slice();
     }
 };
+
+// A PublicKey of any type is a pointer and 33 bytes, and a copy cannot throw.
+static_assert(sizeof(PublicKey) <= 64, "PublicKey must stay small");
+static_assert(std::is_nothrow_copy_constructible_v<PublicKey>, "PublicKey copy must not throw");
 
 /**
  * Print the public key to a stream.

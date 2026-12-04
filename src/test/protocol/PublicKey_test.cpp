@@ -1,4 +1,6 @@
 #include <xrpl/basics/Slice.h>
+#include <xrpl/basics/hardened_hash.h>
+#include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -14,6 +16,8 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace xrpl {
@@ -359,8 +363,9 @@ public:
         std::vector<PublicKey> keys;
         keys.reserve(32);
 
-        for (auto& key : keys)
-            key = derivePublicKey(keyType, randomSecretKey(keyType));
+        for (std::size_t i = 0; i < 32; ++i)
+            keys.emplace_back(derivePublicKey(keyType, randomSecretKey(keyType)));
+        BEAST_EXPECT(keys.size() == 32);
 
         for (std::size_t i = 0; i != keys.size(); ++i)
         {
@@ -511,12 +516,65 @@ public:
     }
 
     void
+    testCopyAcrossSizes()
+    {
+        testcase("Copy, assignment and move across key sizes");
+
+        static_assert(std::is_nothrow_copy_constructible_v<PublicKey>);
+        static_assert(std::is_nothrow_copy_assignable_v<PublicKey>);
+        static_assert(std::is_nothrow_move_constructible_v<PublicKey>);
+        static_assert(sizeof(PublicKey) <= 64);
+
+        auto const dil = randomKeyPair(KeyType::Dilithium).first;
+        auto const secp = randomKeyPair(KeyType::Secp256k1).first;
+        auto const dilHex = strHex(dil);
+        auto const secpHex = strHex(secp);
+        HardenedHash<> const hasher;
+
+        // A copy of either size has the same bytes, compares equal and hashes the same.
+        for (auto const& key : {dil, secp})
+        {
+            PublicKey const copy{key};
+            BEAST_EXPECT(copy == key);
+            BEAST_EXPECT(copy.size() == key.size());
+            BEAST_EXPECT(strHex(copy) == strHex(key));
+            BEAST_EXPECT(hasher(copy) == hasher(key));
+        }
+
+        // A 33-byte key assigned over a Dilithium key, and back.
+        PublicKey key{dil};
+        key = secp;
+        BEAST_EXPECTS(key.size() == 33, std::to_string(key.size()));
+        BEAST_EXPECT(strHex(key) == secpHex);
+        BEAST_EXPECT(key == secp);
+        BEAST_EXPECT(hasher(key) == hasher(secp));
+        key = dil;
+        BEAST_EXPECTS(key.size() == 1312, std::to_string(key.size()));
+        BEAST_EXPECT(strHex(key) == dilHex);
+        BEAST_EXPECT(key == dil);
+        BEAST_EXPECT(hasher(key) == hasher(dil));
+
+        // PublicKey declares no move members, so a move copies and the source keeps its value.
+        for (auto const& original : {dil, secp})
+        {
+            // NOLINTNEXTLINE(misc-const-correctness) the test moves from source below
+            PublicKey source{original};
+            // NOLINTNEXTLINE(performance-move-const-arg) the test checks what a move does
+            PublicKey const target{std::move(source)};
+            BEAST_EXPECT(target == original);
+            // NOLINTNEXTLINE(bugprone-use-after-move) the test checks the moved-from value
+            BEAST_EXPECT(source == original);
+        }
+    }
+
+    void
     run() override
     {
         testBase58();
         testCanonical();
         testMiscOperations();
         testEqualityAcrossSizes();
+        testCopyAcrossSizes();
     }
 };
 

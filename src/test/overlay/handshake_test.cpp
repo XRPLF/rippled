@@ -59,7 +59,7 @@ public:
         // Create a shared value (simulating SSL session data)
         uint256 sharedValue;
         for (size_t i = 0; i < sharedValue.size(); ++i)
-            sharedValue.data()[i] = randInt<std::uint8_t>(0, 255);
+            sharedValue.data()[i] = static_cast<std::uint8_t>(randInt<unsigned>(0, 255));
 
         // Build handshake headers
         boost::beast::http::fields headers;
@@ -100,7 +100,7 @@ public:
 
         uint256 sharedValue;
         for (size_t i = 0; i < sharedValue.size(); ++i)
-            sharedValue.data()[i] = randInt<std::uint8_t>(0, 255);
+            sharedValue.data()[i] = static_cast<std::uint8_t>(randInt<unsigned>(0, 255));
 
         boost::beast::http::fields headers;
         auto const localIP = boost::asio::ip::make_address("127.0.0.1");
@@ -128,7 +128,7 @@ public:
 
         uint256 sharedValue;
         for (size_t i = 0; i < sharedValue.size(); ++i)
-            sharedValue.data()[i] = randInt<std::uint8_t>(0, 255);
+            sharedValue.data()[i] = static_cast<std::uint8_t>(randInt<unsigned>(0, 255));
 
         auto const localIP = boost::asio::ip::make_address("127.0.0.1");
         auto const remoteIP = boost::asio::ip::make_address("192.168.1.100");
@@ -181,7 +181,7 @@ public:
 
         uint256 sharedValue;
         for (size_t i = 0; i < sharedValue.size(); ++i)
-            sharedValue.data()[i] = randInt<std::uint8_t>(0, 255);
+            sharedValue.data()[i] = static_cast<std::uint8_t>(randInt<unsigned>(0, 255));
 
         boost::beast::http::fields headers;
         auto const localIP = boost::asio::ip::make_address("127.0.0.1");
@@ -208,7 +208,7 @@ public:
 
             uint256 sharedValue;
             for (size_t i = 0; i < sharedValue.size(); ++i)
-                sharedValue.data()[i] = randInt<std::uint8_t>(0, 255);
+                sharedValue.data()[i] = static_cast<std::uint8_t>(randInt<unsigned>(0, 255));
 
             boost::beast::http::fields headers;
             auto const localIP = boost::asio::ip::make_address("127.0.0.1");
@@ -253,7 +253,7 @@ public:
 
         UInt256 sharedValue;
         for (size_t i = 0; i < sharedValue.size(); ++i)
-            sharedValue.data()[i] = randInt<std::uint8_t>(0, 255);
+            sharedValue.data()[i] = static_cast<std::uint8_t>(randInt<unsigned>(0, 255));
         auto const localIP = boost::asio::ip::make_address("127.0.0.1");
         auto const remoteIP = boost::asio::ip::make_address("192.168.1.100");
 

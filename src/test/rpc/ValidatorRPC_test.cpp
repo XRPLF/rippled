@@ -592,6 +592,16 @@ public:
             auto const result = create(std::string("bogus"));
             BEAST_EXPECT(result[jss::error] == "badKeyType");
         }
+        // a key_type that is not a string
+        for (auto const type : {json::ValueType::Object, json::ValueType::Array})
+        {
+            json::Value params;
+            params[jss::secret] = secret;
+            params[jss::key_type] = json::Value(type);
+            auto const result =
+                env.rpc("json", "validation_create", to_string(params))[jss::result];
+            BEAST_EXPECTS(result[jss::error] == "invalidParams", to_string(result));
+        }
     }
 
     void

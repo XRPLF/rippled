@@ -52,30 +52,33 @@ class Wallet_test : public beast::unit_test::Suite
         ensureDir();
         std::string const dbName = "wallet_" + label + ".sqlite";
 
-        jtx::Env const env(*this);
-        DatabaseCon::Setup setup;
-        setup.dataDir = dbDir();
-        auto dbCon = makeTestWalletDB(setup, dbName, env.journal);
-
-        auto const seed = randomSeed();
-        auto const sk = generateSecretKey(kt, seed);
-        auto const pk = derivePublicKey(kt, sk);
-        auto const pkB58 = toBase58(TokenType::NodePublic, pk);
-        auto const skB58 = toBase58(TokenType::NodePrivate, sk);
-
         {
+            jtx::Env const env(*this);
+            DatabaseCon::Setup setup;
+            setup.dataDir = dbDir();
+            auto dbCon = makeTestWalletDB(setup, dbName, env.journal);
+
+            auto const seed = randomSeed();
+            auto const sk = generateSecretKey(kt, seed);
+            auto const pk = derivePublicKey(kt, sk);
+            auto const pkB58 = toBase58(TokenType::NodePublic, pk);
+            auto const skB58 = toBase58(TokenType::NodePrivate, sk);
+
+            {
+                auto session = dbCon->checkoutDb();
+                insertIdentity(*session, pkB58, skB58);
+            }
+
             auto session = dbCon->checkoutDb();
-            insertIdentity(*session, pkB58, skB58);
+            auto const [returnedPk, returnedSk] = getNodeIdentity(*session, KeyType::Dilithium);
+
+            BEAST_EXPECT(returnedPk == pk);
+            BEAST_EXPECT(returnedSk.toString() == sk.toString());
+            BEAST_EXPECT(publicKeyType(returnedPk.slice()) == kt);
         }
 
-        auto session = dbCon->checkoutDb();
-        auto const [returnedPk, returnedSk] = getNodeIdentity(*session, KeyType::Dilithium);
-
-        BEAST_EXPECT(returnedPk == pk);
-        BEAST_EXPECT(returnedSk.toString() == sk.toString());
-        BEAST_EXPECT(publicKeyType(returnedPk.slice()) == kt);
-
-        // Tidy up so successive runs / keytypes don't collide.
+        // Tidy up so successive runs / keytypes don't collide. The session, the database and the
+        // Env are closed first: Windows does not remove a file that is still open.
         std::filesystem::remove(dbDir() / dbName);
     }
 
@@ -89,20 +92,22 @@ class Wallet_test : public beast::unit_test::Suite
         ensureDir();
         std::string const dbName = "wallet_new_" + label + ".sqlite";
 
-        jtx::Env const env(*this);
-        DatabaseCon::Setup setup;
-        setup.dataDir = dbDir();
-        auto dbCon = makeTestWalletDB(setup, dbName, env.journal);
+        {
+            jtx::Env const env(*this);
+            DatabaseCon::Setup setup;
+            setup.dataDir = dbDir();
+            auto dbCon = makeTestWalletDB(setup, dbName, env.journal);
 
-        auto session = dbCon->checkoutDb();
-        auto const [pk1, sk1] = getNodeIdentity(*session, kt);
-        BEAST_EXPECT(publicKeyType(pk1.slice()) == kt);
+            auto session = dbCon->checkoutDb();
+            auto const [pk1, sk1] = getNodeIdentity(*session, kt);
+            BEAST_EXPECT(publicKeyType(pk1.slice()) == kt);
 
-        // A second call returns the same keypair, whatever type it asks for.
-        auto const [pk2, sk2] = getNodeIdentity(
-            *session, kt == KeyType::Secp256k1 ? KeyType::Dilithium : KeyType::Secp256k1);
-        BEAST_EXPECT(pk1 == pk2);
-        BEAST_EXPECT(sk1.toString() == sk2.toString());
+            // A second call returns the same keypair, whatever type it asks for.
+            auto const [pk2, sk2] = getNodeIdentity(
+                *session, kt == KeyType::Secp256k1 ? KeyType::Dilithium : KeyType::Secp256k1);
+            BEAST_EXPECT(pk1 == pk2);
+            BEAST_EXPECT(sk1.toString() == sk2.toString());
+        }
 
         std::filesystem::remove(dbDir() / dbName);
     }
@@ -118,34 +123,36 @@ class Wallet_test : public beast::unit_test::Suite
         ensureDir();
         std::string const dbName = "wallet_corrupt.sqlite";
 
-        jtx::Env const env(*this);
-        DatabaseCon::Setup setup;
-        setup.dataDir = dbDir();
-        auto dbCon = makeTestWalletDB(setup, dbName, env.journal);
-
-        auto const sk1 = generateSecretKey(KeyType::Secp256k1, randomSeed());
-        auto const sk2 = generateSecretKey(KeyType::Secp256k1, randomSeed());
-        auto const pkMismatched = derivePublicKey(KeyType::Secp256k1, sk2);
-
         {
+            jtx::Env const env(*this);
+            DatabaseCon::Setup setup;
+            setup.dataDir = dbDir();
+            auto dbCon = makeTestWalletDB(setup, dbName, env.journal);
+
+            auto const sk1 = generateSecretKey(KeyType::Secp256k1, randomSeed());
+            auto const sk2 = generateSecretKey(KeyType::Secp256k1, randomSeed());
+            auto const pkMismatched = derivePublicKey(KeyType::Secp256k1, sk2);
+
+            {
+                auto session = dbCon->checkoutDb();
+                insertIdentity(
+                    *session,
+                    toBase58(TokenType::NodePublic, pkMismatched),
+                    toBase58(TokenType::NodePrivate, sk1));
+            }
+
             auto session = dbCon->checkoutDb();
-            insertIdentity(
-                *session,
-                toBase58(TokenType::NodePublic, pkMismatched),
-                toBase58(TokenType::NodePrivate, sk1));
+            auto const [pk, sk] = getNodeIdentity(*session, KeyType::Secp256k1);
+
+            // Returned pair must be self-consistent, regardless of keytype.
+            auto const kt = publicKeyType(pk.slice());
+            BEAST_EXPECT(kt.has_value());
+            if (kt)
+                BEAST_EXPECT(pk == derivePublicKey(*kt, sk));
+
+            // And must not be the corrupted stored pair.
+            BEAST_EXPECT(pk != pkMismatched);
         }
-
-        auto session = dbCon->checkoutDb();
-        auto const [pk, sk] = getNodeIdentity(*session, KeyType::Secp256k1);
-
-        // Returned pair must be self-consistent, regardless of keytype.
-        auto const kt = publicKeyType(pk.slice());
-        BEAST_EXPECT(kt.has_value());
-        if (kt)
-            BEAST_EXPECT(pk == derivePublicKey(*kt, sk));
-
-        // And must not be the corrupted stored pair.
-        BEAST_EXPECT(pk != pkMismatched);
 
         std::filesystem::remove(dbDir() / dbName);
     }
@@ -160,28 +167,30 @@ class Wallet_test : public beast::unit_test::Suite
         ensureDir();
         std::string const dbName = "wallet_ed25519.sqlite";
 
-        jtx::Env const env(*this);
-        DatabaseCon::Setup setup;
-        setup.dataDir = dbDir();
-        auto dbCon = makeTestWalletDB(setup, dbName, env.journal);
-
-        auto const seed = randomSeed();
-        auto const sk = generateSecretKey(KeyType::Ed25519, seed);
-        auto const pk = derivePublicKey(KeyType::Ed25519, sk);
-
         {
+            jtx::Env const env(*this);
+            DatabaseCon::Setup setup;
+            setup.dataDir = dbDir();
+            auto dbCon = makeTestWalletDB(setup, dbName, env.journal);
+
+            auto const seed = randomSeed();
+            auto const sk = generateSecretKey(KeyType::Ed25519, seed);
+            auto const pk = derivePublicKey(KeyType::Ed25519, sk);
+
+            {
+                auto session = dbCon->checkoutDb();
+                insertIdentity(
+                    *session,
+                    toBase58(TokenType::NodePublic, pk),
+                    toBase58(TokenType::NodePrivate, sk));
+            }
+
             auto session = dbCon->checkoutDb();
-            insertIdentity(
-                *session,
-                toBase58(TokenType::NodePublic, pk),
-                toBase58(TokenType::NodePrivate, sk));
+            auto const [returnedPk, returnedSk] = getNodeIdentity(*session, KeyType::Secp256k1);
+
+            BEAST_EXPECT(returnedPk != pk);
+            BEAST_EXPECT(publicKeyType(returnedPk.slice()) == KeyType::Secp256k1);
         }
-
-        auto session = dbCon->checkoutDb();
-        auto const [returnedPk, returnedSk] = getNodeIdentity(*session, KeyType::Secp256k1);
-
-        BEAST_EXPECT(returnedPk != pk);
-        BEAST_EXPECT(publicKeyType(returnedPk.slice()) == KeyType::Secp256k1);
 
         std::filesystem::remove(dbDir() / dbName);
     }
@@ -196,30 +205,33 @@ class Wallet_test : public beast::unit_test::Suite
         ensureDir();
         std::string const dbName = "wallet_unparsable.sqlite";
 
-        jtx::Env const env(*this);
-        DatabaseCon::Setup setup;
-        setup.dataDir = dbDir();
-        auto dbCon = makeTestWalletDB(setup, dbName, env.journal);
-
-        auto const sk = generateSecretKey(KeyType::Secp256k1, randomSeed());
-        auto const pkB58 = toBase58(TokenType::NodePublic, derivePublicKey(KeyType::Secp256k1, sk));
-        auto const skB58 = toBase58(TokenType::NodePrivate, sk);
-
-        for (auto const& [storedPk, storedSk] : {
-                 std::pair<std::string, std::string>{"not a key", skB58},
-                 std::pair<std::string, std::string>{pkB58, "not a key"},
-             })
         {
+            jtx::Env const env(*this);
+            DatabaseCon::Setup setup;
+            setup.dataDir = dbDir();
+            auto dbCon = makeTestWalletDB(setup, dbName, env.journal);
+
+            auto const sk = generateSecretKey(KeyType::Secp256k1, randomSeed());
+            auto const pkB58 =
+                toBase58(TokenType::NodePublic, derivePublicKey(KeyType::Secp256k1, sk));
+            auto const skB58 = toBase58(TokenType::NodePrivate, sk);
+
+            for (auto const& [storedPk, storedSk] : {
+                     std::pair<std::string, std::string>{"not a key", skB58},
+                     std::pair<std::string, std::string>{pkB58, "not a key"},
+                 })
             {
+                {
+                    auto session = dbCon->checkoutDb();
+                    insertIdentity(*session, storedPk, storedSk);
+                }
+
                 auto session = dbCon->checkoutDb();
-                insertIdentity(*session, storedPk, storedSk);
+                auto const [returnedPk, returnedSk] = getNodeIdentity(*session, KeyType::Secp256k1);
+
+                BEAST_EXPECT(toBase58(TokenType::NodePublic, returnedPk) != pkB58);
+                BEAST_EXPECT(returnedPk == derivePublicKey(KeyType::Secp256k1, returnedSk));
             }
-
-            auto session = dbCon->checkoutDb();
-            auto const [returnedPk, returnedSk] = getNodeIdentity(*session, KeyType::Secp256k1);
-
-            BEAST_EXPECT(toBase58(TokenType::NodePublic, returnedPk) != pkB58);
-            BEAST_EXPECT(returnedPk == derivePublicKey(KeyType::Secp256k1, returnedSk));
         }
 
         std::filesystem::remove(dbDir() / dbName);

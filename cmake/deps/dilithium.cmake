@@ -5,14 +5,14 @@ include(FetchContent)
 # here. 3032292 is pq-crystals/dilithium@444cdcc84eb36b66fe27b3a2529ee48f6d8150c2
 # plus one commit that touches only ref/Makefile; every file this build
 # compiles is byte-identical to upstream.
-#   https://github.com/Transia-RnD/dilithium/commit/3032292cfd4d94e0df9bd49a0098669ca9166aa1
+#   https://github.com/XRPLF/dilithium/commit/3032292cfd4d94e0df9bd49a0098669ca9166aa1
 #
 # Only the sources are fetched (SOURCE_SUBDIR names a directory that does not
 # exist, so the project's own CMakeLists.txt is not added). CMake compiles them
 # below, so the build needs no make and works with MSVC.
 FetchContent_Declare(
     dilithium_src
-    GIT_REPOSITORY https://github.com/Transia-RnD/dilithium.git
+    GIT_REPOSITORY https://github.com/XRPLF/dilithium.git
     GIT_TAG 3032292cfd4d94e0df9bd49a0098669ca9166aa1
     SOURCE_SUBDIR none
 )
@@ -27,8 +27,13 @@ set(dilithium_ref_dir "${dilithium_src_SOURCE_DIR}/ref")
 
 # The same objects the pinned ref/Makefile puts in libfips202_ref.a and
 # libdilithium2_ref.a, with fips202.c built once and linked from the second.
-# Both targets take their compiler flags from Xrpl::common.
-add_library(dilithium_fips202_ref STATIC "${dilithium_ref_dir}/fips202.c")
+# Both targets take their compiler flags from Xrpl::common. They are OBJECT
+# libraries, as the libxrpl modules are: cmake/XrplCore.cmake adds their
+# objects to xrpl.libxrpl, so the installed libxrpl carries the pqcrystals_*
+# symbols for a consumer that links it. A target that links these libraries
+# gets their include directories and definitions, not a second copy of the
+# objects.
+add_library(dilithium_fips202_ref OBJECT "${dilithium_ref_dir}/fips202.c")
 # SYSTEM: the reference headers follow their own style, so warnings and
 # clang-tidy findings in them are not reported against xrpld.
 target_include_directories(
@@ -39,7 +44,7 @@ target_include_directories(
 
 add_library(
     dilithium_dilithium2_ref
-    STATIC
+    OBJECT
     "${dilithium_ref_dir}/sign.c"
     "${dilithium_ref_dir}/packing.c"
     "${dilithium_ref_dir}/polyvec.c"

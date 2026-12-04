@@ -11,6 +11,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -31,39 +32,79 @@ public:
     static constexpr std::size_t kDilithiumSize = 2560;
 
 private:
-    // Buffer sized for the largest supported key; actual length in size_.
-    std::uint8_t buf_[kDilithiumSize]{};
-    std::size_t size_ = 0;
+    // Erases the kDilithiumSize bytes of a Dilithium key, then frees them.
+    struct SecureDelete
+    {
+        void
+        operator()(std::uint8_t* p) const noexcept;
+    };
+
+    using DilithiumBytes = std::unique_ptr<std::uint8_t[], SecureDelete>;
+
+    // The bytes of a Dilithium key, owned by this key alone, or null for a 32-byte key. They are
+    // on the heap so that a SecretKey stays small on the stack.
+    DilithiumBytes dilithium_;
+    // The bytes of a secp256k1 or Ed25519 key; all zero for a Dilithium key and after a move.
+    std::uint8_t buf_[kSize]{};
 
 public:
     using const_iterator = std::uint8_t const*;
 
     SecretKey() = delete;
-    SecretKey(SecretKey const&) = default;
+
+    SecretKey(std::array<std::uint8_t, kSize> const& data);
+    SecretKey(std::array<std::uint8_t, kDilithiumSize> const& data);
+    SecretKey(Slice const& slice);
+
+    ~SecretKey();
+
+    SecretKey(SecretKey const& other);
     SecretKey&
-    operator=(SecretKey const&) = default;
+    operator=(SecretKey const& other);
+
+    /**
+     * Move a key, leaving the source as 32 zero bytes.
+     *
+     * A moved-from key may only be assigned to or destroyed.
+     *
+     * @param other the key to move from
+     */
+    SecretKey(SecretKey&& other) noexcept;
+
+    /**
+     * Move-assign a key, leaving the source as 32 zero bytes.
+     *
+     * The old bytes of this key are erased. Assigning a key to itself does nothing.
+     *
+     * @param other the key to move from
+     * @return this key
+     */
+    SecretKey&
+    operator=(SecretKey&& other) noexcept;
 
     bool
     operator==(SecretKey const&) = delete;
     bool
     operator!=(SecretKey const&) = delete;
 
-    ~SecretKey();
-
-    SecretKey(std::array<std::uint8_t, kSize> const& data);
-    SecretKey(std::array<std::uint8_t, kDilithiumSize> const& data);
-    SecretKey(Slice const& slice);
+    /**
+     * Exchange the bytes of two keys.
+     *
+     * @param other the key to exchange with
+     */
+    void
+    swap(SecretKey& other) noexcept;
 
     [[nodiscard]] std::uint8_t const*
     data() const
     {
-        return buf_;
+        return dilithium_ ? dilithium_.get() : buf_;
     }
 
     [[nodiscard]] std::size_t
     size() const
     {
-        return size_;
+        return dilithium_ ? kDilithiumSize : kSize;
     }
 
     /**
@@ -78,27 +119,35 @@ public:
     [[nodiscard]] const_iterator
     begin() const noexcept
     {
-        return buf_;
+        return data();
     }
 
     [[nodiscard]] const_iterator
     cbegin() const noexcept
     {
-        return buf_;
+        return data();
     }
 
     [[nodiscard]] const_iterator
     end() const noexcept
     {
-        return buf_ + size_;
+        return data() + size();
     }
 
     [[nodiscard]] const_iterator
     cend() const noexcept
     {
-        return buf_ + size_;
+        return data() + size();
     }
+
+private:
+    // Copies kDilithiumSize bytes into a new heap block.
+    static DilithiumBytes
+    makeDilithium(std::uint8_t const* bytes);
 };
+
+// A SecretKey of any type is a pointer and 32 bytes.
+static_assert(sizeof(SecretKey) <= 48, "SecretKey must stay small");
 
 bool
 operator==(SecretKey const& lhs, SecretKey const& rhs) = delete;
@@ -135,6 +184,15 @@ randomSecretKey(KeyType type);
 
 /**
  * Generate a new secret key deterministically.
+ *
+ * A Dilithium key takes its 32-byte ML-DSA seed from the SHA-512 half of the
+ * 16-byte Seed, so it has at most 128 bits of seed entropy: NIST category 1
+ * against Grover search, below the category 2 of ML-DSA-44. A key from
+ * randomSecretKey(KeyType::Dilithium) has the full 256 bits.
+ *
+ * @param type the type of key to generate
+ * @param seed the seed the key is derived from
+ * @return the secret key
  */
 SecretKey
 generateSecretKey(KeyType type, Seed const& seed);

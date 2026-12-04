@@ -101,7 +101,7 @@ private:
     PublicKey publicKey_;
     UInt256 suppression_;
     Proposal proposal_;
-    boost::container::static_vector<std::uint8_t, kDilithiumSignatureSize> signature_;
+    boost::container::static_vector<std::uint8_t, PublicKey::kDilithiumSignatureSize> signature_;
 
     template <class Hasher>
     void

@@ -10,6 +10,7 @@
 #include <expected>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace xrpl {
 
@@ -42,8 +43,8 @@ public:
         SecretKey secretKey;
 
         Keys() = delete;
-        Keys(PublicKey const& masterPublic, PublicKey const& pub, SecretKey const& secret)
-            : masterPublicKey(masterPublic), publicKey(pub), secretKey(secret)
+        Keys(PublicKey const& masterPublic, PublicKey const& pub, SecretKey secret)
+            : masterPublicKey(masterPublic), publicKey(pub), secretKey(std::move(secret))
         {
         }
     };
