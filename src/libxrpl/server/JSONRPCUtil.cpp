@@ -9,8 +9,11 @@
 #include <xrpl/protocol/BuildInfo.h>
 #include <xrpl/protocol/SystemParameters.h>
 
+#include <boost/beast/http/status.hpp>
+
 #include <cstddef>
 #include <ctime>
+#include <format>
 #include <string>
 #include <string_view>
 
@@ -38,75 +41,27 @@ getHTTPHeaderTimestamp()
 void
 writeHttpReply(int status, std::string_view body, json::Output const& output)
 {
-    if (body.empty() && status == 401)
-    {
-        output("HTTP/1.0 401 Authorization Required\r\n");
-        output(getHTTPHeaderTimestamp());
-
-        // CHECKME this returns a different version than the replies below. Is
-        //         this by design or an accident or should it be using
-        //         build_info::getFullVersionString () as well?
-        output("Server: " + systemName() + "-json-rpc/v1");
-        output("\r\n");
-
-        // Be careful in modifying this! If you change the contents you MUST
-        // update the Content-Length header as well to indicate the correct
-        // size of the data.
-        output(
-            "WWW-Authenticate: Basic realm=\"jsonrpc\"\r\n"
-            "Content-Type: text/html\r\n"
-            "Content-Length: 296\r\n"
-            "\r\n"
-            "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01 "
-            "Transitional//EN\"\r\n"
-            "\"http://www.w3.org/TR/1999/REC-html401-19991224/loose.dtd"
-            "\">\r\n"
-            "<HTML>\r\n"
-            "<HEAD>\r\n"
-            "<TITLE>Error</TITLE>\r\n"
-            "<META HTTP-EQUIV='Content-Type' "
-            "CONTENT='text/html; charset=ISO-8859-1'>\r\n"
-            "</HEAD>\r\n"
-            "<BODY><H1>401 Unauthorized.</H1></BODY>\r\n");
-
-        return;
-    }
-
-    // NOLINTNEXTLINE(bugprone-switch-missing-default-case)
     switch (status)
     {
+        // The status of each successful reply, with no lookup.
         case 200:
             output("HTTP/1.1 200 OK\r\n");
             break;
-        case 202:
-            output("HTTP/1.1 202 Accepted\r\n");
-            break;
-        case 400:
-            output("HTTP/1.1 400 Bad Request\r\n");
-            break;
+        // The phrases of this server for 401 and 503.
         case 401:
             output("HTTP/1.1 401 Authorization Required\r\n");
             break;
-        case 403:
-            output("HTTP/1.1 403 Forbidden\r\n");
-            break;
-        case 404:
-            output("HTTP/1.1 404 Not Found\r\n");
-            break;
-        case 405:
-            output("HTTP/1.1 405 Method Not Allowed\r\n");
-            break;
-        case 429:
-            output("HTTP/1.1 429 Too Many Requests\r\n");
-            break;
-        case 500:
-            output("HTTP/1.1 500 Internal Server Error\r\n");
-            break;
-        case 501:
-            output("HTTP/1.1 501 Not Implemented\r\n");
-            break;
         case 503:
             output("HTTP/1.1 503 Server is overloaded\r\n");
+            break;
+        // The phrase of the Beast registry.
+        default:
+            output(
+                std::format(
+                    "HTTP/1.1 {} {}\r\n",
+                    status,
+                    boost::beast::http::obsolete_reason(
+                        static_cast<boost::beast::http::status>(status))));
             break;
     }
 

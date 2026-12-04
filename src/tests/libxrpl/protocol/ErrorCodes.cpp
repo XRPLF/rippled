@@ -85,6 +85,8 @@ TEST(ErrorCodes, every_code_names_an_http_status)
     EXPECT_EQ(rpc::errorCodeHttpStatus(RpcActNotFound), 404);
     EXPECT_EQ(rpc::errorCodeHttpStatus(RpcAlreadyMultisig), 400);
     EXPECT_EQ(rpc::errorCodeHttpStatus(RpcAlreadySingleSig), 400);
+    EXPECT_EQ(rpc::errorCodeHttpStatus(RpcHighFee), 402);
+    EXPECT_EQ(rpc::errorCodeHttpStatus(RpcDbDeserialization), 502);
 
     // Every row names a status of its own. A code with no row reports the placeholder's, which the
     // default constructor fixes at 200.

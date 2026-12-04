@@ -6,12 +6,14 @@
 #include <xrpl/json/Secret.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
+#include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/jss.h>
 
 #include <gtest/gtest.h>
 #include <helpers/CaptureSink.h>
 
 #include <format>
+#include <set>
 #include <string>
 #include <string_view>
 
@@ -63,6 +65,33 @@ twoWallets(std::string_view first, std::string_view second)
         reply.append(entry);
     }
     return reply;
+}
+
+/**
+ * Writes a reply with httpTextReply() and returns its bytes.
+ *
+ * @param status The HTTP status of the reply.
+ * @return The header and the body of the reply.
+ */
+[[nodiscard]] std::string
+reply(int status)
+{
+    std::string written;
+    httpTextReply(
+        status, "{}", json::stringOutput(written), beast::Journal{beast::Journal::getNullSink()});
+    return written;
+}
+
+/**
+ * Returns the status line of an HTTP reply, without its line end.
+ *
+ * @param reply The bytes of the reply.
+ * @return The first line, or the whole text when it has no line end.
+ */
+[[nodiscard]] std::string_view
+statusLine(std::string_view reply)
+{
+    return reply.substr(0, reply.find("\r\n"));
 }
 
 }  // namespace
@@ -178,6 +207,48 @@ TEST_F(JSONRPCUtilTest, json_reply_keeps_a_request_secret_masked_for_the_client)
             "{}200 {}\n",
             kReplyLine,
             R"({"result":{"master_seed":"<masked>","request":{"passphrase":"<masked>"}}})"));
+}
+
+TEST_F(JSONRPCUtilTest, status_line_names_the_status)
+{
+    // The three arms of the writer: 200 as a literal, and the phrases of this server.
+    EXPECT_EQ(statusLine(reply(200)), "HTTP/1.1 200 OK");
+    EXPECT_EQ(statusLine(reply(401)), "HTTP/1.1 401 Authorization Required");
+    EXPECT_EQ(statusLine(reply(503)), "HTTP/1.1 503 Server is overloaded");
+
+    // Each other status has the phrase of the Beast registry.
+    EXPECT_EQ(statusLine(reply(402)), "HTTP/1.1 402 Payment Required");
+
+    // A number that is not a status has the placeholder phrase of the registry.
+    EXPECT_EQ(statusLine(reply(999)), "HTTP/1.1 999 <unknown-status>");
+
+    // A 401 with an empty body has the header of each other reply.
+    writeHttpReply(401, "", json::stringOutput(written));
+    EXPECT_EQ(statusLine(written), "HTTP/1.1 401 Authorization Required");
+    EXPECT_TRUE(written.contains("Content-Type: application/json; charset=UTF-8\r\n"));
+    EXPECT_EQ(bodyOf(written), "\r\n");
+}
+
+TEST_F(JSONRPCUtilTest, each_status_of_the_error_table_has_a_status_line)
+{
+    std::set<int> statuses;
+    for (int code = RpcBadSyntax; code <= RpcLast; ++code)
+    {
+        // A number with no row reports the status of the placeholder row.
+        statuses.insert(rpc::getErrorInfo(static_cast<ErrorCodeI>(code)).httpStatus);
+    }
+    EXPECT_GT(statuses.size(), 1u);
+
+    for (int const status : statuses)
+    {
+        auto const line = std::string{statusLine(reply(status))};
+        auto const prefix = std::format("HTTP/1.1 {} ", status);
+        EXPECT_TRUE(line.starts_with(prefix)) << "status " << status << ", line " << line;
+
+        // The registry has a phrase for each status of the table.
+        EXPECT_GT(line.size(), prefix.size()) << "status " << status;
+        EXPECT_FALSE(line.contains("unknown-status")) << "status " << status;
+    }
 }
 
 }  // namespace xrpl

@@ -47,6 +47,7 @@ Version 3.6.0 is not yet released.
   - `rpc` has the arguments as typed, with `<masked>` in place of an argument that is a secret of the request and of each secret field of an argument that is JSON text. When the client refuses the command line, `rpc` has `<masked>` in place of each argument.
   - The client prints the keys that `wallet_propose` and `validation_create` return.
 - `simulate`: a `tx_json` that has a member named `error` is handled as each other `tx_json` with an unknown field, at every API version: the reply is `invalidParams` with the message `Field 'tx_json.error' is unknown.`. ([#8499](https://github.com/XRPLF/rippled/pull/8499))
+- A reply with the HTTP status 402 or 502 has a status line. A request that sends `ripplerpc: "3.0"` gets 402 with `highFee` from `sign` or `submit`, and 502 with `dbDeserialization` from `tx`. ([#8492](https://github.com/XRPLF/rippled/pull/8492))
 
 ## XRP Ledger server version 3.5.0
 
