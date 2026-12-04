@@ -30,6 +30,10 @@ Version 3.6.0 is not yet released.
 
 - A WebSocket frame that does not parse, exceeds the request size limit or is not a JSON object is answered `{"type": "error", "error": "jsonInvalid", "size": <bytes>}`, at every API version. The reply has the size of the frame in `size`, where it had the text of the frame in `value`. ([#8778](https://github.com/XRPLF/rippled/pull/8778))
 
+### Additions in 3.6.0
+
+- API version 3 (beta, needs `[beta_rpc_api]`): `transaction_entry` answers `invalidParams` with the message `Command 'transaction_entry' needs a closed ledger.` for a request on the open ledger. API versions 1 and 2 answer `notYetImplemented`. ([#8491](https://github.com/XRPLF/rippled/pull/8491))
+
 ### Bugfixes in 3.6.0
 
 - `log_level`: The `severity` and `partition` parameters now return `invalidParams` when supplied with non-string values, instead of causing an internal error. ([#7595](https://github.com/XRPLF/rippled/pull/7595))

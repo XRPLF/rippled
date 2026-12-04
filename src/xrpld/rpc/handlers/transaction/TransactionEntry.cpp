@@ -9,6 +9,7 @@
 #include <xrpl/basics/chrono.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/jss.h>
 
 #include <rpcspec/Errors.hpp>
@@ -20,13 +21,20 @@
 
 namespace xrpl::rpc {
 
+namespace {
+
+// The message of `invalidParams` for a request on the open ledger.
+constexpr auto kClosedLedgerIsNeeded = "Command 'transaction_entry' needs a closed ledger.";
+
+}  // namespace
+
 TransactionEntryHandler::TransactionEntryHandler(JsonContext& context) : context_(context)
 {
 }
 
 // With no ledger specified, this uses the current ledger, as every other method
-// does. An open ledger is refused with notYetImplemented, so a request with no
-// ledger fails the same way as one that asks for "current".
+// does. An open ledger is refused, so a request with no ledger fails the same
+// way as one that asks for "current".
 std::expected<TransactionEntryHandler::Output, ::rpc::Status>
 TransactionEntryHandler::process(Input const& input) const
 {
@@ -38,22 +46,25 @@ TransactionEntryHandler::process(Input const& input) const
     if (!input.txHash &&
         input.txHash.error() == ::rpc::spec::handlers::transaction_entry::TxHashError::Missing)
     {
-        output.error = "fieldNotFoundTransaction";
+        output.error = ::rpc::Status{
+            RpcFieldNotFoundTransaction, missingFieldMessage(std::string{jss::tx_hash.cStr()})};
     }
     else if (output.ledger->open())
     {
         // We don't work on ledger current.
-        output.error = "notYetImplemented";
+        output.error = context_.get().apiVersion < 3u
+            ? ::rpc::Status{RpcNotYetImplemented}
+            : ::rpc::Status{RpcInvalidParams, kClosedLedgerIsNeeded};
     }
     else if (!input.txHash)
     {
-        output.error = "malformedRequest";
+        output.error = ::rpc::Status{RpcMalformedRequest};
     }
     else
     {
         std::tie(output.tx, output.meta) = output.ledger->txRead(*input.txHash);
         if (!output.tx)
-            output.error = "transactionNotFound";
+            output.error = ::rpc::Status{RpcTransactionNotFound};
     }
 
     return output;
@@ -69,7 +80,16 @@ TransactionEntryHandler::writeResult(json::Value& value, Output const& output) c
 
     if (output.error)
     {
-        value[jss::error] = std::string{*output.error};
+        // The error travels in the Output, not as a failed process(), so the reply keeps the
+        // ledger fields written above beside the error.
+        if (context.apiVersion < 3u)
+        {
+            value[jss::error] = getErrorInfo(std::get<ErrorCodeI>(output.error->code)).token;
+        }
+        else
+        {
+            injectSpecError(value, *output.error);
+        }
         return;
     }
 

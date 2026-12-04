@@ -37,10 +37,6 @@ getFailHard(rpc::JsonContext const& context)
         context.params.isMember(jss::fail_hard) && context.params[jss::fail_hard].asBool());
 }
 
-// {
-//   tx_blob: <string> XOR tx_json: <object>,
-//   secret: <secret>
-// }
 json::Value
 doSubmit(rpc::JsonContext& context)
 {
@@ -90,7 +86,7 @@ doSubmit(rpc::JsonContext& context)
     }
     catch (std::exception& e)
     {
-        jvResult[jss::error] = "invalidTransaction";
+        rpc::injectVersionedError(RpcInvalidTransaction, context.apiVersion, jvResult);
         jvResult[jss::error_exception] = e.what();
 
         return jvResult;
@@ -106,22 +102,16 @@ doSubmit(rpc::JsonContext& context)
             context.app.getHashRouter(), *stTx, context.ledgerMaster.getCurrentLedger()->rules());
         if (validity != Validity::Valid)
         {
-            jvResult[jss::error] = "invalidTransaction";
+            rpc::injectVersionedError(RpcInvalidTransaction, context.apiVersion, jvResult);
             jvResult[jss::error_exception] = "fails local checks: " + reason;
 
             return jvResult;
         }
     }
 
+    // `reason` stays empty, because STTx::getTransactionID returns a stored ID.
     std::string reason;
     auto transaction = std::make_shared<Transaction>(stTx, reason, context.app);
-    if (transaction->getStatus() != TransStatus::NEW)
-    {
-        jvResult[jss::error] = "invalidTransaction";
-        jvResult[jss::error_exception] = "fails local checks: " + reason;
-
-        return jvResult;
-    }
 
     try
     {
@@ -133,7 +123,7 @@ doSubmit(rpc::JsonContext& context)
     }
     catch (std::exception& e)
     {
-        jvResult[jss::error] = "internalSubmit";
+        rpc::injectVersionedError(RpcInternalSubmit, context.apiVersion, jvResult);
         jvResult[jss::error_exception] = e.what();
 
         return jvResult;
@@ -177,13 +167,16 @@ doSubmit(rpc::JsonContext& context)
 
         return jvResult;
     }
+    // Only a failed allocation makes the block above throw.
+    // LCOV_EXCL_START
     catch (std::exception& e)
     {
-        jvResult[jss::error] = "internalJson";
+        rpc::injectVersionedError(RpcInternalJson, context.apiVersion, jvResult);
         jvResult[jss::error_exception] = e.what();
 
         return jvResult;
     }
+    // LCOV_EXCL_STOP
 }
 
 }  // namespace xrpl
