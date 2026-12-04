@@ -47,9 +47,19 @@ public:
     {
     }
 
-    // Get the AMM pool and LP token balances. If both optAsset1 and optAsset2
-    // are set, they are used as the AMM token pair assets. Otherwise the
-    // missing assets are read from this AMM.
+    /**
+     * Get the AMM pool and LP token balances. If both optAsset1 and optAsset2
+     * are set, they are used as the AMM token pair assets. Otherwise the
+     * missing assets are read from this AMM.
+     *
+     * @param optAsset1 The first asset, or nullopt to use this AMM's assets.
+     * @param optAsset2 The second asset, or nullopt to use this AMM's assets.
+     * @param freezeHandling Whether a frozen balance is reported as zero.
+     * @param authHandling Whether an unauthorized MPT balance is reported as
+     *        zero.
+     * @return The balances of both pool assets and the LP token balance, or
+     *         tecAMM_INVALID_TOKENS if the given assets do not match this AMM.
+     */
     [[nodiscard]] std::expected<std::tuple<STAmount, STAmount, STAmount>, TER>
     holds(
         std::optional<Asset> const& optAsset1,
@@ -57,17 +67,36 @@ public:
         FreezeHandling freezeHandling,
         AuthHandling authHandling) const;
 
-    // Get the LP token balance that lpAccount holds in this AMM.
+    /**
+     * Get the LP token balance that lpAccount holds in this AMM.
+     *
+     * @param lpAccount The liquidity provider account.
+     * @return The LP token balance of lpAccount. Zero if there is no trust
+     *         line or the trust line is frozen.
+     */
     [[nodiscard]] STAmount
     lpHolds(AccountID const& lpAccount) const;
 
-    // Get the trading fee for account. The fee is discounted if account is
-    // the auction slot owner or one of the slot's authorized accounts.
+    /**
+     * Get the trading fee for account. The fee is discounted if account is
+     * the auction slot owner or one of the slot's authorized accounts.
+     *
+     * @param account The account that trades against the AMM.
+     * @return The trading fee in basis points.
+     */
     [[nodiscard]] std::uint16_t
     tradingFee(AccountID const& account) const;
 
-    // Initialize the auction and voting slots and set the trading and
-    // discounted fees. account gets the voting slot and the auction slot.
+    /**
+     * Initialize the auction and voting slots and set the trading and
+     * discounted fees. The caller must still insert or update this entry in
+     * the view.
+     *
+     * @param account The account that gets the first vote slot and the
+     *        auction slot.
+     * @param lptAsset The LP token asset of the AMM.
+     * @param tfee The trading fee in basis points.
+     */
     void
     initializeFeeAuctionVote(AccountID const& account, Asset const& lptAsset, std::uint16_t tfee)
         requires Base::kIsWritable;

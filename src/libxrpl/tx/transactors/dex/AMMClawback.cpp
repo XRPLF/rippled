@@ -178,7 +178,7 @@ AMMClawback::applyGuts(Sandbox& sb)
     if (!ammSle)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
-    auto const ammAccount = (*ammSle)[sfAccount];
+    auto const ammAccount = ammSle->at(sfAccount);
     auto const accountSle = sb.read(keylet::account(ammAccount));
     if (!accountSle)
         return tecINTERNAL;  // LCOV_EXCL_LINE

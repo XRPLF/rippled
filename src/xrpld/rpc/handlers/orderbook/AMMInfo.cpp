@@ -77,7 +77,7 @@ doAMMInfo(rpc::JsonContext& context)
         std::optional<AccountID> accountID;
         Asset asset1;
         Asset asset2;
-        SLE::const_pointer amm;
+        AMMEntryR amm;
     };
 
     auto const getValuesFromContextParams =
@@ -160,13 +160,13 @@ doAMMInfo(rpc::JsonContext& context)
             XRPL_ASSERT(ammID, "xrpl::doAMMInfo::ammKeylet : ammID is set");
             return keylet::amm(*ammID);
         }();
-        auto const amm = ledger->read(ammKeylet);
+        AMMEntryR const amm(ammKeylet, *ledger, context.j);
         if (!amm)
             return std::unexpected(RpcActNotFound);
         if (!asset1 && !asset2)
         {
-            asset1 = (*amm)[sfAsset];
-            asset2 = (*amm)[sfAsset2];
+            asset1 = amm->at(sfAsset);
+            asset2 = amm->at(sfAsset2);
         }
 
         return ValuesFromContextParams{
@@ -186,7 +186,7 @@ doAMMInfo(rpc::JsonContext& context)
 
     auto const& [accountID, asset1, asset2, amm] = *r;
 
-    auto const ammAccountID = amm->getAccountID(sfAccount);
+    auto const ammAccountID = amm->at(sfAccount);
 
     // provide funds if frozen, specify asset_frozen flag
     auto const [asset1Balance, asset2Balance] = ammPoolHolds(
@@ -197,14 +197,13 @@ doAMMInfo(rpc::JsonContext& context)
         FreezeHandling::IgnoreFreeze,
         AuthHandling::IgnoreAuth,
         context.j);
-    auto const lptAMMBalance = accountID ? AMMEntryR(amm, *ledger, context.j).lpHolds(*accountID)
-                                         : (*amm)[sfLPTokenBalance];
+    auto const lptAMMBalance = accountID ? amm.lpHolds(*accountID) : amm->at(sfLPTokenBalance);
 
     json::Value ammResult;
     asset1Balance.setJson(ammResult[jss::amount]);
     asset2Balance.setJson(ammResult[jss::amount2]);
     lptAMMBalance.setJson(ammResult[jss::lp_token]);
-    ammResult[jss::trading_fee] = (*amm)[sfTradingFee];
+    ammResult[jss::trading_fee] = amm->at(sfTradingFee);
     ammResult[jss::account] = to_string(ammAccountID);
     json::Value voteSlots(json::ValueType::Array);
     if (amm->isFieldPresent(sfVoteSlots))

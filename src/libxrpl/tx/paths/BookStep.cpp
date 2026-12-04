@@ -117,11 +117,11 @@ private:
         }
 
         if (AMMEntryR const ammSle(in, out, ctx.view);
-            ammSle && ammSle->getFieldAmount(sfLPTokenBalance) != beast::kZero)
+            ammSle && ammSle->at(sfLPTokenBalance) != beast::kZero)
         {
             ammLiquidity_.emplace(
                 ctx.view,
-                (*ammSle)[sfAccount],
+                ammSle->at(sfAccount),
                 ammSle.tradingFee(ctx.ammContext.account()),
                 in,
                 out,
