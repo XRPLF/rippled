@@ -630,6 +630,13 @@ derivePublicKey(KeyType type, SecretKey const& sk)
 std::optional<PublicKey>
 tryDerivePublicKey(KeyType type, SecretKey const& sk)
 {
+    // derivePublicKey calls logicError, which aborts, for a secp256k1 secret that is not a valid
+    // scalar (zero, or not below the group order), so refuse that secret first.
+    if (type == KeyType::Secp256k1 &&
+        secp256k1_ec_seckey_verify(
+            secp256k1Context(), reinterpret_cast<unsigned char const*>(sk.data())) != 1)
+        return std::nullopt;
+
     try
     {
         return derivePublicKey(type, sk);
