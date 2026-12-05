@@ -630,6 +630,16 @@ LEDGER_ENTRY(ltTRANSACTION_PROPOSAL, 0x0091, TransactionProposal, transaction_pr
     {sfOwnerNode,            SoeRequired},
 }))
 
+/** A validator manifest published by SetManifest.
+
+    It is stored twice, under the master key and under the signing key;
+    sfManifestID of each copy names the other. Each copy holds the signed
+    manifest bytes in sfManifestData, which is not copied into transaction
+    metadata, and names its keys by their 33-byte forms. A revocation has the
+    master copy only.
+
+    \sa keylet::manifest
+ */
 LEDGER_ENTRY(ltMANIFEST, 0x004D, Manifest, manifest_entry, ({
     {sfAccount,             SoeRequired},
     {sfPublicKey,           SoeRequired}, /* the 33-byte form of the master key */

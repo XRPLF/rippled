@@ -98,19 +98,11 @@ doSubmit(rpc::JsonContext& context)
         // it into the transaction that carries it.
         auto const view = context.app.getOpenLedger().current();
 
-        // The transaction built below carries no account signature; its
-        // authority is the manifest's own master and ephemeral signatures,
-        // which checkValidity() only accepts once the amendment is active.
-        // Without this the submitter is told their transaction is unsigned,
-        // which reads as their mistake. It isn't -- the feature is not live
-        // yet -- so say so before touching the manifest at all.
+        // The envelope has no account signature; checkValidity() accepts it
+        // only with OnChainManifests.
         if (!view->rules().enabled(featureOnChainManifests))
         {
-            return rpc::makeError(
-                RpcNotEnabled,
-                "The OnChainManifests amendment is not enabled on this "
-                "network. Manifest submission will work once it activates; "
-                "nothing is wrong with this request.");
+            return rpc::makeError(RpcNotEnabled, "The OnChainManifests amendment is not enabled.");
         }
 
         if (!context.params[jss::manifest].isString())

@@ -1693,8 +1693,7 @@ class InvariantsMisc_test : public InvariantsBase
             {tesSUCCESS, tesSUCCESS});
 
         // The two cases below start from a ledger that holds a manifest of
-        // the first account. A SetManifest is unsigned, so the network must
-        // require NetworkID.
+        // the first account. The network has the ID of the manifest helpers.
         auto const makeNetworkEnv = [this]() {
             return Env{*this, envconfig(networkID, kManifestTestNetworkID)};
         };

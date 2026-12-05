@@ -1084,9 +1084,7 @@ TRANSACTION(ttTRANSACTION_PROPOSAL_CANCEL, 94, TransactionProposalCancel,
 
 /** This transaction publishes a validator manifest in the ledger. It carries
     no account signature: its authority is the manifest's own master and
-    ephemeral signatures. sfAccount is supplied by TxFormats::commonFields;
-    listing it here as well makes the SOTemplate reject the format at
-    construction. */
+    ephemeral signatures. */
 #if TRANSACTION_INCLUDE
 #   include <xrpl/tx/transactors/system/SetManifest.h>
 #endif
