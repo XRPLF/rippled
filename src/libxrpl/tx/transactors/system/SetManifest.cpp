@@ -457,20 +457,6 @@ SetManifest::doApply()
     return tesSUCCESS;
 }
 
-XRPAmount
-SetManifest::calculateBaseFee(ReadView const& view, STTx const& tx)
-{
-    XRPAmount manifestFee{0};
-    if (tx.isFieldPresent(sfManifest))
-    {
-        // one drop per byte
-        manifestFee = XRPAmount{
-            static_cast<std::int64_t>(manifestObject(tx).getSerializer().getDataLength())};
-    }
-
-    return Transactor::calculateBaseFee(view, tx) + manifestFee;
-}
-
 TER
 SetManifest::checkFee(PreclaimContext const& ctx, XRPAmount baseFee)
 {

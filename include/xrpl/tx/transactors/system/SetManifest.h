@@ -144,9 +144,6 @@ public:
     {
     }
 
-    static XRPAmount
-    calculateBaseFee(ReadView const& view, STTx const& tx);
-
     // Hides Transactor::checkSeqProxy; applySteps dispatches this as
     // T::checkSeqProxy.
     static NotTEC

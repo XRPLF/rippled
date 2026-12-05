@@ -62,6 +62,7 @@
 #include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/resource/Fees.h>
+#include <xrpl/server/LoadFeeTrack.h>
 #include <xrpl/server/Manifest.h>
 #include <xrpl/server/NetworkOPs.h>
 #include <xrpl/tx/apply.h>
@@ -1295,12 +1296,23 @@ class SetManifest_test : public beast::unit_test::Suite
             auto const emptyFee = canonicalSetManifestFee(XRPAmount{10}, STObject{sfManifest});
             BEAST_EXPECTS(!emptyFee, feeText(emptyFee));
 
-            // The minimum fee of the transaction is the base fee of 10 drops
-            // and 1 drop for each of the 208 bytes of the manifest.
+            // The base fee of the transaction is the base fee of the ledger.
             auto const baseFee = xrpl::calculateBaseFee(*ordinary.current(), *ordinaryTx);
             BEAST_EXPECTS(
-                baseFee == XRPAmount{218},
+                baseFee == XRPAmount{10},
                 baseFee ? to_string(*baseFee) : transToken(baseFee.error()));
+        }
+
+        // At a load factor of 1000 the open ledger asks for 10 * 1000 = 10'000
+        // drops, and the fixed fee of 21'800 drops is above that.
+        {
+            Env loaded{*this, makeConfig(10), features};
+            loaded.fund(XRP(1000), master);
+            loaded.close();
+            loaded.app().getFeeTrack().setRemoteFee(256 * 1000);
+            expectEngineResult(submit(loaded, manifest), "tesSUCCESS");
+            loaded.close();
+            loaded.require(Balance(master, XRP(1000) - drops(21'800)));
         }
 
         // A different fee setting maps the same manifest to exactly one
