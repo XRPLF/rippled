@@ -30,6 +30,7 @@
 #include <limits>
 #include <map>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -68,7 +69,7 @@ protected:
     loadError(json::Value const& jv)
     {
         writeKeyFile(jv);
-        return errorOf([&] { loadKeyFile(keyFile_); });
+        return errorOf([&] { std::ignore = loadKeyFile(keyFile_); });
     }
 
     json::Value
@@ -199,17 +200,18 @@ TEST_F(SigningKeysTest, ignores_previous_signing_keys)
 TEST_F(SigningKeysTest, key_file_fields)
 {
     EXPECT_EQ(
-        errorOf([&] { loadKeyFile(keyFile_); }), "Failed to open key file: " + keyFile_.string());
+        errorOf([&] { std::ignore = loadKeyFile(keyFile_); }),
+        "Failed to open key file: " + keyFile_.string());
 
     writeFile(keyFile_, "{{}");
     EXPECT_EQ(
-        errorOf([&] { loadKeyFile(keyFile_); }),
+        errorOf([&] { std::ignore = loadKeyFile(keyFile_); }),
         "Unable to parse json key file: " + keyFile_.string());
 
     // JSON that is not an object
     writeFile(keyFile_, "[]");
     EXPECT_EQ(
-        errorOf([&] { loadKeyFile(keyFile_); }),
+        errorOf([&] { std::ignore = loadKeyFile(keyFile_); }),
         "Unable to parse json key file: " + keyFile_.string());
 
     json::Value jv;

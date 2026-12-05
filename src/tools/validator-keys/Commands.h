@@ -8,7 +8,9 @@
 #include <filesystem>
 #include <optional>
 #include <ostream>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace xrpl::tools {
@@ -43,6 +45,31 @@ struct ToolOptions
     // Master key a published list must be signed under.
     std::optional<PublicKey> expectedKey;
 };
+
+/**
+ * A command line the tool refuses before it runs a command: an unknown
+ * command, a wrong number of arguments, or an option the command does not
+ * take or cannot parse. The process exits with 2 for it.
+ */
+class UsageError : public std::runtime_error
+{
+public:
+    using std::runtime_error::runtime_error;
+};
+
+/**
+ * Whether @p command takes the option whose long name is @p option.
+ *
+ * @throws UsageError if the command is unknown
+ */
+[[nodiscard]] bool
+takesOption(std::string_view command, std::string_view option);
+
+/**
+ * Writes every command with its arguments and its help.
+ */
+void
+printCommands(std::ostream& out);
 
 /**
  * Parses a public key given as base58 (`nHB...`), hex or base64: the
@@ -91,13 +118,12 @@ createKeyFile(std::filesystem::path const& keyFile, SigningKeys const& keys);
 
 /**
  * Runs one command. Results go to @p out, warnings and notes to @p err.
- * An option the command does not read is refused before anything runs.
- * A command that updates the key file holds an exclusive lock on the key
- * file's directory for its whole run, so concurrent runs are serialized.
+ * The caller refuses an option the command does not take (`takesOption`).
  *
  * @return The process exit code
  *
- * @throws std::runtime_error naming what went wrong. Nothing has been
+ * @throws UsageError for an unknown command or a wrong number of arguments
+ * @throws std::runtime_error naming what else went wrong. Nothing has been
  *         written to a key file or an output file when it throws before
  *         that write. A failed write to @p out is thrown after the key
  *         file was updated: the undelivered token is not recoverable and

@@ -266,3 +266,11 @@ every blob must verify, not only the best one. `--validators` requires every
 blob to list exactly the keys in the unsigned list, and `--expected-key`
 requires the master key to be the one given. The result is printed as JSON and
 the exit code is 0 only if every check passed.
+
+## Exit Codes
+
+Every command exits with 0 when it succeeds and with 1 when it fails, which
+includes a `verify_list` report with a failed check. A command line the tool
+refuses before it runs a command exits with 2: an unknown command or option, a
+wrong number of arguments, an option the command does not take, an option
+value that does not parse, or no command at all.

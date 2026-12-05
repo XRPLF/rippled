@@ -1,3 +1,4 @@
+#include <xrpl/basics/contract.h>
 #include <xrpl/protocol/BuildInfo.h>
 #include <xrpl/protocol/KeyType.h>
 
@@ -9,66 +10,83 @@
 #include <exception>
 #include <filesystem>
 #include <iostream>
-#include <stdexcept>
+#include <ostream>
 #include <string>
 #include <vector>
 
-// LCOV_EXCL_START
+namespace xrpl::tools {
 namespace {
 
-std::string
-getEnvVar(char const* name)
-{
-    auto const v = std::getenv(name);
-    return v == nullptr ? std::string() : std::string(v);
-}
+// The exit code of a command line the tool refuses.
+constexpr int kUsageExit = 2;
 
 void
-printHelp(boost::program_options::options_description const& desc)
+printHelp(std::ostream& out, boost::program_options::options_description const& desc)
 {
-    std::cerr << "validator-keys [options] <command> [<argument> ...]\n"
-              << desc << std::endl
-              << "Commands: \n"
-                 "     create_keys                   Generate validator keys.\n"
-                 "     create_token                  Generate validator token.\n"
-                 "     revoke_keys                   Revoke validator keys.\n"
-                 "     sign <data>                   Sign string with validator "
-                 "key.\n"
-                 "     sign_hex <data>               Decode and sign hex string with "
-                 "validator key.\n"
-                 "     show_manifest [hex|base64]    Displays the last generated "
-                 "manifest\n"
-                 "     set_domain <domain>           Associate a domain with the "
-                 "validator key.\n"
-                 "     clear_domain                  Disassociate a domain from a "
-                 "validator key.\n"
-                 "     attest_domain                 Produce the attestation string "
-                 "for a domain.\n"
-                 "Commands for signing externally: \n"
-                 "     create_external <public key>  Generate validator keys without "
-                 "a secret.\n"
-                 "     start_token                   Print the bytes a token's "
-                 "signatures cover; --signing-key delegates to an external key.\n"
-                 "     finish_token <master sig> [<signing sig>]\n"
-                 "                                   Finish the token with the "
-                 "external signature(s).\n"
-                 "     start_revoke_keys             Print the bytes a revocation's "
-                 "signature covers.\n"
-                 "     finish_revoke_keys <sig>      Finish the revocation with the "
-                 "external signature.\n"
-                 "Commands for validator lists: \n"
-                 "     sign_list <unsigned list>     Sign a list with --token-file.\n"
-                 "     start_sign_list <unsigned list>\n"
-                 "                                   Print the bytes to sign with an "
-                 "external signing key; needs --manifest-file.\n"
-                 "     finish_sign_list <sig> <unsigned list>\n"
-                 "                                   Assemble the signed list from an "
-                 "external signature; needs --manifest-file.\n"
-                 "     verify_list <list>            Check a published list; "
-                 "--validators and --expected-key add checks.\n";
+    out << "validator-keys [options] <command> [<argument> ...]\n" << desc << "\nCommands:\n";
+    printCommands(out);
+}
+
+PublicKey
+publicKeyOption(boost::program_options::variables_map const& vm, char const* name)
+{
+    try
+    {
+        return parsePublicKey(vm[name].as<std::string>());
+    }
+    catch (std::runtime_error const& e)
+    {
+        Throw<UsageError>(e.what());
+    }
+}
+
+// The options of a command line whose option names the command takes.
+ToolOptions
+toolOptions(boost::program_options::variables_map const& vm, std::string const& command)
+{
+    ToolOptions options;
+    if (takesOption(command, "keyfile"))
+    {
+        if (vm.contains("keyfile"))
+        {
+            options.keyFile = vm["keyfile"].as<std::string>();
+        }
+        else
+        {
+            auto const* home = std::getenv("HOME");
+            if (home == nullptr || *home == '\0')
+                Throw<UsageError>("HOME is not set; give --keyfile");
+            options.keyFile = defaultKeyFile(home);
+        }
+    }
+    if (vm.contains("token-key-type"))
+    {
+        auto const name = vm["token-key-type"].as<std::string>();
+        options.tokenKeyType = keyTypeFromString(name);
+        if (!options.tokenKeyType)
+            Throw<UsageError>("Unknown key type: " + name);
+    }
+    if (vm.contains("signing-key"))
+        options.signingKey = publicKeyOption(vm, "signing-key");
+    if (vm.contains("token-file"))
+        options.tokenFile = vm["token-file"].as<std::string>();
+    if (vm.contains("manifest-file"))
+        options.manifestFile = vm["manifest-file"].as<std::string>();
+    if (vm.contains("out"))
+        options.outFile = vm["out"].as<std::string>();
+    if (vm.contains("list-version"))
+        options.listVersion = vm["list-version"].as<unsigned>();
+    if (vm.contains("append"))
+        options.appendFile = vm["append"].as<std::string>();
+    if (vm.contains("validators"))
+        options.validatorsFile = vm["validators"].as<std::string>();
+    if (vm.contains("expected-key"))
+        options.expectedKey = publicKeyOption(vm, "expected-key");
+    return options;
 }
 
 }  // namespace
+}  // namespace xrpl::tools
 
 int
 main(int argc, char* const* argv)
@@ -76,8 +94,9 @@ main(int argc, char* const* argv)
     namespace po = boost::program_options;
     using namespace xrpl::tools;
 
-    po::options_description general("General Options");
+    po::options_description general("Options");
     general.add_options()("help,h", "Display this message.")(
+        "version", "Display the build version.")(
         "keyfile",
         po::value<std::string>(),
         "Specify the key file (default: ~/.xrpld/validator-keys.json, or "
@@ -102,14 +121,11 @@ main(int argc, char* const* argv)
         "Unsigned list whose validators a published list must carry (verify_list).")(
         "expected-key",
         po::value<std::string>(),
-        "Master key a published list must be signed under (verify_list).")(
-        "version", "Display the build version.");
+        "Master key a published list must be signed under (verify_list).");
 
-    po::options_description hidden("Hidden options");
-    hidden.add_options()("command", po::value<std::string>(), "Command.")(
-        "arguments",
-        po::value<std::vector<std::string>>()->default_value(std::vector<std::string>(), "empty"),
-        "Arguments.");
+    po::options_description hidden;
+    hidden.add_options()("command", po::value<std::string>())(
+        "arguments", po::value<std::vector<std::string>>());
     po::positional_options_description positional;
     positional.add("command", 1).add("arguments", -1);
 
@@ -123,68 +139,45 @@ main(int argc, char* const* argv)
             po::command_line_parser(argc, argv).options(all).positional(positional).run(), vm);
         po::notify(vm);
     }
-    catch (std::exception const&)
+    catch (std::exception const& e)
     {
-        std::cerr << "validator-keys: Incorrect command line syntax." << std::endl;
-        std::cerr << "Use '--help' for a list of options." << std::endl;
-        return EXIT_FAILURE;
+        std::cerr << "validator-keys: " << e.what() << "\nUse '--help' for a list of options.\n";
+        return kUsageExit;
     }
 
     if (vm.contains("version"))
     {
-        std::cout << "validator-keys version " << xrpl::build_info::getVersionString() << std::endl;
+        std::cout << "validator-keys version " << xrpl::build_info::getVersionString() << "\n";
         return EXIT_SUCCESS;
     }
-
-    if (vm.contains("help") || !vm.contains("command"))
+    if (vm.contains("help"))
     {
-        printHelp(general);
+        printHelp(std::cout, general);
         return EXIT_SUCCESS;
+    }
+    if (!vm.contains("command"))
+    {
+        printHelp(std::cerr, general);
+        return kUsageExit;
     }
 
     try
     {
-        std::string const homeDir = getEnvVar("HOME");
-        ToolOptions options;
-        options.keyFile = vm.contains("keyfile")
-            ? std::filesystem::path(vm["keyfile"].as<std::string>())
-            : defaultKeyFile(
-                  homeDir.empty() ? std::filesystem::current_path()
-                                  : std::filesystem::path(homeDir));
-
-        if (vm.contains("token-key-type"))
+        auto const command = vm["command"].as<std::string>();
+        for (auto const& [name, value] : vm)
         {
-            auto const keyType = xrpl::keyTypeFromString(vm["token-key-type"].as<std::string>());
-            if (!keyType)
-            {
-                throw std::runtime_error(
-                    "Unknown key type: " + vm["token-key-type"].as<std::string>());
-            }
-            options.tokenKeyType = keyType;
+            if (name != "command" && name != "arguments" && !takesOption(command, name))
+                xrpl::Throw<UsageError>(
+                    "Syntax error: --" + name + " does not apply to " + command);
         }
-        if (vm.contains("signing-key"))
-            options.signingKey = parsePublicKey(vm["signing-key"].as<std::string>());
-        if (vm.contains("token-file"))
-            options.tokenFile = vm["token-file"].as<std::string>();
-        if (vm.contains("manifest-file"))
-            options.manifestFile = vm["manifest-file"].as<std::string>();
-        if (vm.contains("out"))
-            options.outFile = vm["out"].as<std::string>();
-        if (vm.contains("list-version"))
-            options.listVersion = vm["list-version"].as<unsigned>();
-        if (vm.contains("append"))
-            options.appendFile = vm["append"].as<std::string>();
-        if (vm.contains("validators"))
-            options.validatorsFile = vm["validators"].as<std::string>();
-        if (vm.contains("expected-key"))
-            options.expectedKey = parsePublicKey(vm["expected-key"].as<std::string>());
-
-        return runCommand(
-            vm["command"].as<std::string>(),
-            vm["arguments"].as<std::vector<std::string>>(),
-            options,
-            std::cout,
-            std::cerr);
+        auto const args = vm.contains("arguments") ? vm["arguments"].as<std::vector<std::string>>()
+                                                   : std::vector<std::string>();
+        return runCommand(command, args, toolOptions(vm, command), std::cout, std::cerr);
+    }
+    catch (UsageError const& e)
+    {
+        std::cerr << e.what() << "\n";
+        return kUsageExit;
     }
     catch (std::exception const& e)
     {
@@ -192,4 +185,3 @@ main(int argc, char* const* argv)
         return EXIT_FAILURE;
     }
 }
-// LCOV_EXCL_STOP

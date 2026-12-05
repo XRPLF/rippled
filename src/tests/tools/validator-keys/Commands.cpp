@@ -1124,41 +1124,6 @@ TEST_F(CommandsTest, list_commands)
     }
 }
 
-TEST_F(CommandsTest, unused_options_refused)
-{
-    run("create_keys", {}, options_);
-    auto const sequence = keys(options_).sequence();
-
-    ToolOptions withSigningKey = options_;
-    withSigningKey.signingKey = SigningKeys(KeyType::Ed25519).publicKey();
-    EXPECT_EQ(
-        commandError("create_token", {}, withSigningKey),
-        "Syntax error: --signing-key does not apply to create_token");
-    EXPECT_EQ(keys(options_).sequence(), sequence);
-
-    ToolOptions withOut = options_;
-    withOut.outFile = file("out.txt");
-    EXPECT_EQ(
-        commandError("start_token", {}, withOut),
-        "Syntax error: --out does not apply to start_token");
-    EXPECT_EQ(
-        commandError("attest_domain", {}, withOut),
-        "Syntax error: --out does not apply to attest_domain");
-
-    ToolOptions withTokenFile = options_;
-    withTokenFile.tokenFile = file("token.txt");
-    EXPECT_EQ(
-        commandError("verify_list", {file("vl.json").string()}, withTokenFile),
-        "Syntax error: --token-file does not apply to verify_list");
-
-    ToolOptions withKeyType = optionsFor(file("other.json"));
-    withKeyType.tokenKeyType = KeyType::Secp256k1;
-    EXPECT_EQ(
-        commandError("create_keys", {}, withKeyType),
-        "Syntax error: --token-key-type does not apply to create_keys");
-    EXPECT_FALSE(std::filesystem::exists(withKeyType.keyFile));
-}
-
 TEST_F(CommandsTest, sign_list_refuses_expired_list)
 {
     std::string const expired =
@@ -1324,26 +1289,69 @@ TEST_F(CommandsTest, external_list_signing)
 
 TEST_F(CommandsTest, cli)
 {
+    constexpr int kUsage = 2;
     auto const version = runBinary(dir_, {"--version"});
     EXPECT_EQ(version.rc, EXIT_SUCCESS);
     EXPECT_NE(version.out.find("validator-keys version"), std::string::npos);
 
     auto const help = runBinary(dir_, {"--help"});
     EXPECT_EQ(help.rc, EXIT_SUCCESS);
-    EXPECT_NE(help.err.find("Commands:"), std::string::npos);
+    EXPECT_NE(help.out.find("Commands:"), std::string::npos);
+    EXPECT_NE(help.out.find("  finish_token <master sig> [<signing sig>]\n"), std::string::npos);
 
     auto const noCommand = runBinary(dir_, {});
-    EXPECT_EQ(noCommand.rc, EXIT_SUCCESS);
+    EXPECT_EQ(noCommand.rc, kUsage);
     EXPECT_NE(noCommand.err.find("Commands:"), std::string::npos);
 
     auto const bogus = runBinary(dir_, {"--bogus"});
-    EXPECT_EQ(bogus.rc, EXIT_FAILURE);
-    EXPECT_NE(bogus.err.find("validator-keys: Incorrect command line syntax."), std::string::npos);
+    EXPECT_EQ(bogus.rc, kUsage);
+    EXPECT_NE(bogus.err.find("validator-keys: unrecognised option '--bogus'"), std::string::npos)
+        << bogus.err;
 
-    auto const keyType = runBinary(
-        dir_, {"--keyfile", options_.keyFile.string(), "--token-key-type", "foo", "create_token"});
-    EXPECT_EQ(keyType.rc, EXIT_FAILURE);
-    EXPECT_NE(keyType.err.find("Unknown key type: foo"), std::string::npos);
+    auto const badNumber = runBinary(dir_, {"--list-version", "x", "sign_list", "l"});
+    EXPECT_EQ(badNumber.rc, kUsage);
+    EXPECT_NE(badNumber.err.find("list-version"), std::string::npos) << badNumber.err;
+
+    auto const usage = [&](std::vector<std::string> const& args, std::string const& message) {
+        auto const r = runBinary(dir_, args);
+        EXPECT_EQ(r.rc, kUsage) << r.err;
+        EXPECT_EQ(r.err, message + "\n");
+    };
+    std::string const key = options_.keyFile.string();
+    usage({"--keyfile", key, "unknown"}, "Unknown command: unknown");
+    usage({"--keyfile", key, "create_keys", "x"}, "Syntax error: Wrong number of arguments");
+    usage({"--keyfile", key, "--token-key-type", "foo", "create_token"}, "Unknown key type: foo");
+    usage(
+        {"--keyfile", key, "start_token", "--signing-key", "nope"},
+        "Unable to parse public key: nope");
+    usage(
+        {"--keyfile",
+         key,
+         "create_token",
+         "--signing-key",
+         strHex(randomKeyPair(KeyType::Ed25519).first)},
+        "Syntax error: --signing-key does not apply to create_token");
+    usage(
+        {"--keyfile", key, "start_token", "--out", "o"},
+        "Syntax error: --out does not apply to start_token");
+    usage(
+        {"--keyfile", key, "attest_domain", "--out", "o"},
+        "Syntax error: --out does not apply to attest_domain");
+    usage(
+        {"verify_list", "l", "--token-file", "t"},
+        "Syntax error: --token-file does not apply to verify_list");
+    usage(
+        {"verify_list", "l", "--keyfile", key},
+        "Syntax error: --keyfile does not apply to verify_list");
+    usage(
+        {"--keyfile", key, "--token-key-type", "secp256k1", "create_keys"},
+        "Syntax error: --token-key-type does not apply to create_keys");
+    EXPECT_FALSE(std::filesystem::exists(options_.keyFile));
+
+    // A refused command exits 1
+    auto const missing = runBinary(dir_, {"--keyfile", key, "create_token"});
+    EXPECT_EQ(missing.rc, EXIT_FAILURE);
+    EXPECT_EQ(missing.err, "Failed to open key file: " + key + "\n");
 }
 
 // Every call xrpld-publisher makes, in its argument order, and the output it

@@ -46,6 +46,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -798,91 +799,16 @@ cmdVerifyList(Args const& args, Context const& ctx)
     return report["ok"].asBool() ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
-// The options a command reads, as bits of Command::options.
-enum class Option : unsigned {
-    TokenKeyType = 1U << 0,
-    SigningKey = 1U << 1,
-    TokenFile = 1U << 2,
-    ManifestFile = 1U << 3,
-    Out = 1U << 4,
-    ListVersion = 1U << 5,
-    Append = 1U << 6,
-    Validators = 1U << 7,
-    ExpectedKey = 1U << 8,
-};
-
-// The Command::options mask of the given options.
-template <std::same_as<Option>... Options>
-constexpr unsigned
-optionMask(Options... options)
-{
-    return (0U | ... | static_cast<unsigned>(options));
-}
-
-struct OptionFlag
-{
-    Option option;
-    char const* flag;
-    bool (*isSet)(ToolOptions const&);
-};
-
-constexpr std::array<OptionFlag, 9> kOptionFlags{
-    {
-        {
-            .option = Option::TokenKeyType,
-            .flag = "--token-key-type",
-            .isSet = [](ToolOptions const& o) { return o.tokenKeyType.has_value(); },
-        },
-        {
-            .option = Option::SigningKey,
-            .flag = "--signing-key",
-            .isSet = [](ToolOptions const& o) { return o.signingKey.has_value(); },
-        },
-        {
-            .option = Option::TokenFile,
-            .flag = "--token-file",
-            .isSet = [](ToolOptions const& o) { return o.tokenFile.has_value(); },
-        },
-        {
-            .option = Option::ManifestFile,
-            .flag = "--manifest-file",
-            .isSet = [](ToolOptions const& o) { return o.manifestFile.has_value(); },
-        },
-        {
-            .option = Option::Out,
-            .flag = "--out",
-            .isSet = [](ToolOptions const& o) { return o.outFile.has_value(); },
-        },
-        {
-            .option = Option::ListVersion,
-            .flag = "--list-version",
-            .isSet = [](ToolOptions const& o) { return o.listVersion.has_value(); },
-        },
-        {
-            .option = Option::Append,
-            .flag = "--append",
-            .isSet = [](ToolOptions const& o) { return o.appendFile.has_value(); },
-        },
-        {
-            .option = Option::Validators,
-            .flag = "--validators",
-            .isSet = [](ToolOptions const& o) { return o.validatorsFile.has_value(); },
-        },
-        {
-            .option = Option::ExpectedKey,
-            .flag = "--expected-key",
-            .isSet = [](ToolOptions const& o) { return o.expectedKey.has_value(); },
-        },
-    },
-};
-
 struct Command
 {
-    char const* name;
+    std::string_view name;
+    // The arguments after the name, for the help.
+    std::string_view synopsis;
+    std::string_view help;
     std::size_t minArgs;
     std::size_t maxArgs;
-    // The Option bits of the options the command reads; any other is refused.
-    unsigned options;
+    // The long names of the options the command takes; any other is refused.
+    std::array<std::string_view, 4> options;
     int (*run)(Args const&, Context const&);
 };
 
@@ -890,134 +816,178 @@ constexpr std::array<Command, 18> kCommands{
     {
         {
             .name = "create_keys",
+            .synopsis = "",
+            .help = "Generate validator keys.",
             .minArgs = 0,
             .maxArgs = 0,
-            .options = optionMask(),
+            .options = {"keyfile"},
             .run = cmdCreateKeys,
         },
         {
             .name = "create_external",
+            .synopsis = "<public key>",
+            .help = "Generate validator keys whose master key an external signer holds.",
             .minArgs = 1,
             .maxArgs = 1,
-            .options = optionMask(),
+            .options = {"keyfile"},
             .run = cmdCreateExternal,
         },
         {
             .name = "create_token",
+            .synopsis = "",
+            .help = "Generate validator token.",
             .minArgs = 0,
             .maxArgs = 0,
-            .options = optionMask(Option::TokenKeyType, Option::Out),
+            .options = {"keyfile", "token-key-type", "out"},
             .run = cmdCreateToken,
         },
         {
             .name = "start_token",
+            .synopsis = "",
+            .help = "Print the bytes a token's signatures cover; --signing-key names an external "
+                    "signing key.",
             .minArgs = 0,
             .maxArgs = 0,
-            .options = optionMask(Option::TokenKeyType, Option::SigningKey),
+            .options = {"keyfile", "token-key-type", "signing-key"},
             .run = cmdStartToken,
         },
         {
             .name = "finish_token",
+            .synopsis = "<master sig> [<signing sig>]",
+            .help = "Finish the token with the external signature(s).",
             .minArgs = 1,
             .maxArgs = 2,
-            .options = optionMask(Option::Out),
+            .options = {"keyfile", "out"},
             .run = cmdFinishToken,
         },
         {
             .name = "revoke_keys",
+            .synopsis = "",
+            .help = "Revoke validator keys.",
             .minArgs = 0,
             .maxArgs = 0,
-            .options = optionMask(Option::Out),
+            .options = {"keyfile", "out"},
             .run = cmdRevokeKeys,
         },
         {
             .name = "start_revoke_keys",
+            .synopsis = "",
+            .help = "Print the bytes a revocation's signature covers.",
             .minArgs = 0,
             .maxArgs = 0,
-            .options = optionMask(),
+            .options = {"keyfile"},
             .run = cmdStartRevokeKeys,
         },
         {
             .name = "finish_revoke_keys",
+            .synopsis = "<sig>",
+            .help = "Finish the revocation with the external signature.",
             .minArgs = 1,
             .maxArgs = 1,
-            .options = optionMask(Option::Out),
+            .options = {"keyfile", "out"},
             .run = cmdFinishRevokeKeys,
         },
         {
             .name = "set_domain",
+            .synopsis = "<domain>",
+            .help = "Associate a domain with the validator key.",
             .minArgs = 1,
             .maxArgs = 1,
-            .options = optionMask(Option::TokenKeyType, Option::Out),
+            .options = {"keyfile", "token-key-type", "out"},
             .run = cmdSetDomain,
         },
         {
             .name = "clear_domain",
+            .synopsis = "",
+            .help = "Disassociate a domain from a validator key.",
             .minArgs = 0,
             .maxArgs = 0,
-            .options = optionMask(Option::TokenKeyType, Option::Out),
+            .options = {"keyfile", "token-key-type", "out"},
             .run = cmdClearDomain,
         },
         {
             .name = "attest_domain",
+            .synopsis = "",
+            .help = "Produce the attestation string for a domain.",
             .minArgs = 0,
             .maxArgs = 0,
-            .options = optionMask(),
+            .options = {"keyfile"},
             .run = cmdAttestDomain,
         },
         {
             .name = "sign",
+            .synopsis = "<data>",
+            .help = "Sign string with validator key.",
             .minArgs = 1,
             .maxArgs = 1,
-            .options = optionMask(),
+            .options = {"keyfile"},
             .run = cmdSign,
         },
         {
             .name = "sign_hex",
+            .synopsis = "<data>",
+            .help = "Decode and sign hex string with validator key.",
             .minArgs = 1,
             .maxArgs = 1,
-            .options = optionMask(),
+            .options = {"keyfile"},
             .run = cmdSignHex,
         },
         {
             .name = "show_manifest",
+            .synopsis = "[hex|base64]",
+            .help = "Display the last generated manifest.",
             .minArgs = 0,
             .maxArgs = 1,
-            .options = optionMask(),
+            .options = {"keyfile"},
             .run = cmdShowManifest,
         },
         {
             .name = "sign_list",
+            .synopsis = "<unsigned list>",
+            .help = "Sign a list with --token-file.",
             .minArgs = 1,
             .maxArgs = 1,
-            .options =
-                optionMask(Option::TokenFile, Option::Out, Option::ListVersion, Option::Append),
+            .options = {"token-file", "out", "list-version", "append"},
             .run = cmdSignList,
         },
         {
             .name = "start_sign_list",
+            .synopsis = "<unsigned list>",
+            .help = "Print the bytes to sign with an external signing key; needs --manifest-file.",
             .minArgs = 1,
             .maxArgs = 1,
-            .options = optionMask(Option::ManifestFile),
+            .options = {"manifest-file"},
             .run = cmdStartSignList,
         },
         {
             .name = "finish_sign_list",
+            .synopsis = "<sig> <unsigned list>",
+            .help = "Assemble the signed list from an external signature; needs --manifest-file.",
             .minArgs = 2,
             .maxArgs = 2,
-            .options =
-                optionMask(Option::ManifestFile, Option::Out, Option::ListVersion, Option::Append),
+            .options = {"manifest-file", "out", "list-version", "append"},
             .run = cmdFinishSignList,
         },
         {
             .name = "verify_list",
+            .synopsis = "<list>",
+            .help = "Check a published list; --validators and --expected-key add checks.",
             .minArgs = 1,
             .maxArgs = 1,
-            .options = optionMask(Option::Validators, Option::ExpectedKey),
+            .options = {"validators", "expected-key"},
             .run = cmdVerifyList,
         },
     },
 };
+
+Command const&
+findCommand(std::string_view name)
+{
+    auto const it = std::ranges::find(kCommands, name, &Command::name);
+    if (it == kCommands.end())
+        Throw<UsageError>("Unknown command: " + std::string(name));
+    return *it;
+}
 
 }  // namespace
 
@@ -1097,6 +1067,24 @@ defaultKeyFile(std::filesystem::path const& home)
     return keyFile;
 }
 
+bool
+takesOption(std::string_view command, std::string_view option)
+{
+    return std::ranges::contains(findCommand(command).options, option);
+}
+
+void
+printCommands(std::ostream& out)
+{
+    for (auto const& c : kCommands)
+    {
+        std::string usage(c.name);
+        if (!c.synopsis.empty())
+            usage.append(" ").append(c.synopsis);
+        out << "  " << usage << "\n      " << c.help << "\n";
+    }
+}
+
 int
 runCommand(
     std::string const& command,
@@ -1105,23 +1093,12 @@ runCommand(
     std::ostream& out,
     std::ostream& err)
 {
-    auto const it =
-        std::ranges::find_if(kCommands, [&](Command const& c) { return command == c.name; });
-    if (it == kCommands.end())
-        throw std::runtime_error("Unknown command: " + command);
-    if (args.size() < it->minArgs || args.size() > it->maxArgs)
-        throw std::runtime_error("Syntax error: Wrong number of arguments");
-    for (auto const& o : kOptionFlags)
-    {
-        if (o.isSet(options) && (it->options & optionMask(o.option)) == 0)
-        {
-            throw std::runtime_error(
-                std::string("Syntax error: ") + o.flag + " does not apply to " + command);
-        }
-    }
+    auto const& c = findCommand(command);
+    if (args.size() < c.minArgs || args.size() > c.maxArgs)
+        Throw<UsageError>("Syntax error: Wrong number of arguments");
 
     Context const ctx{.options = options, .out = out, .err = err};
-    int const rc = it->run(args, ctx);
+    int const rc = c.run(args, ctx);
     // A result that never reached the caller, such as a token, is a failure.
     out.flush();
     if (!out)
