@@ -707,10 +707,12 @@ trancheCoverageBreached(
 /**
  * Returns a class's value for a withdrawal or clawback: the waterfall over
  * sfAssetsTotal less sfLossUnrealized (unless waived), or that amount itself for
- * a vault without tranches.
+ * a vault without tranches. The view adds the interest accrued since each loan
+ * last settled, as assetsTotalForWithdrawal does.
  */
 [[nodiscard]] Number
 classTotalForWithdrawal(
+    ReadView const& view,
     SLE::ConstRef vault,
     VaultClass const& vaultClass,
     NetClock::time_point now,
