@@ -45,39 +45,17 @@ tokenToBase64(ValidatorToken const& token);
 class SigningKeys
 {
 private:
-    struct Keys
-    {
-        PublicKey publicKey;
-        // Unset when the master key is held by an external signer.
-        std::optional<SecretKey> secretKey;
-
-        Keys() = delete;
-        explicit Keys(std::pair<PublicKey, SecretKey> const& p)
-            : publicKey(p.first), secretKey(p.second)
-        {
-        }
-        explicit Keys(PublicKey const& pub) : publicKey(pub), secretKey(std::nullopt)
-        {
-        }
-    };
-
-    // A signing key generated here, kept until its token is finished.
-    struct GeneratedKey
-    {
-        KeyType keyType;
-        SecretKey secretKey;
-    };
-
     // A token started and not yet finished: its signing key and, unless an
-    // external signer holds that key, the key generated here.
+    // external signer holds that key, the secret generated here.
     struct Pending
     {
         PublicKey signingKey;
-        std::optional<GeneratedKey> generated;
+        std::optional<SecretKey> secret;
     };
 
-    KeyType const keyType_;
-    Keys const keys_;
+    PublicKey const publicKey_;
+    // Unset when the master key is held by an external signer.
+    std::optional<SecretKey> const secretKey_;
     std::vector<std::uint8_t> manifest_;
     std::uint32_t tokenSequence_;
     bool revoked_;
@@ -269,7 +247,7 @@ public:
     [[nodiscard]] PublicKey const&
     publicKey() const
     {
-        return keys_.publicKey;
+        return publicKey_;
     }
 
     /**
@@ -343,15 +321,9 @@ private:
     Blob
     startPending(Pending const& pending);
 
-    /**
-     * Assembles and stores the manifest of @p pending from its signatures and
-     * returns it as base64.
-     */
-    std::string
-    finishPending(
-        Pending const& pending,
-        Blob const& masterSig,
-        std::optional<Blob> const& signingSig);
+    // Reads the `pending_*` fields of a key file; nothing if it has none.
+    [[nodiscard]] static std::optional<Pending>
+    pendingFromJson(json::Value const& jKeys, std::string const& keyFile);
 
     /**
      * Signs bytes with the master key.
