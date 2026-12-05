@@ -8,6 +8,7 @@
 #include <xrpl/beast/utility/rngfill.h>
 #include <xrpl/crypto/csprng.h>
 #include <xrpl/crypto/secure_erase.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -18,7 +19,6 @@
 
 #include <boost/utility/string_view.hpp>
 
-#include <ed25519.h>
 #include <secp256k1.h>
 
 #include <algorithm>
@@ -208,86 +208,31 @@ public:
 Buffer
 signDigest(PublicKey const& pk, SecretKey const& sk, UInt256 const& digest)
 {
-    if (pq::isValidatorReference(pk.slice()))
-    {
-        // A validator reference names a UovIp key, the only uov type; `sk`
-        // holds its 32 byte seed.
-        auto const sig = pq::sign(
-            pq::KeyType::UovIp, Slice(sk.data(), sk.size()), Slice(digest.data(), digest.size()));
-        if (!sig)
-            logicError("signDigest: uov signing failed");
-        return Buffer{sig->data(), sig->size()};
-    }
-
-    if (publicKeyType(pk.slice()) != KeyType::Secp256k1)
+    auto const* const algorithm = keyAlgorithmOf(pk);
+    if (algorithm == nullptr || keyOperations(*algorithm).signDigest == nullptr)
         logicError("sign: secp256k1 required for digest signing");
 
-    BOOST_ASSERT(sk.size() == 32);
-    secp256k1_ecdsa_signature sigImp;
-    if (secp256k1_ecdsa_sign(
-            secp256k1Context(),
-            &sigImp,
-            reinterpret_cast<unsigned char const*>(digest.data()),
-            reinterpret_cast<unsigned char const*>(sk.data()),
-            secp256k1_nonce_function_rfc6979,
-            nullptr) != 1)
-        logicError("sign: secp256k1_ecdsa_sign failed");
-
-    unsigned char sig[72];
-    size_t len = sizeof(sig);
-    if (secp256k1_ecdsa_signature_serialize_der(secp256k1Context(), sig, &len, &sigImp) != 1)
-        logicError("sign: secp256k1_ecdsa_signature_serialize_der failed");
-
-    return Buffer{sig, len};
+    return keyOperations(*algorithm).signDigest(sk, digest);
 }
 
 Buffer
 sign(PublicKey const& pk, SecretKey const& sk, Slice const& m)
 {
-    auto const type = publicKeyType(pk.slice());
-    if (!type)
-        logicError("sign: invalid type");
-    switch (*type)
+    // The account reference of a uov key has no row of the table. It names a
+    // UovIp key, the only uov type; `sk` holds its 32 byte seed.
+    if (pq::isKeyReference(pk.slice()))
     {
-        case KeyType::Ed25519: {
-            Buffer b(64);
-            ed25519_sign(m.data(), m.size(), sk.data(), pk.data() + 1, b.data());
-            return b;
-        }
-        case KeyType::Secp256k1: {
-            Sha512HalfHasher h;
-            h(m.data(), m.size());
-            auto const digest = Sha512HalfHasher::result_type(h);
-
-            secp256k1_ecdsa_signature sigImp;
-            if (secp256k1_ecdsa_sign(
-                    secp256k1Context(),
-                    &sigImp,
-                    reinterpret_cast<unsigned char const*>(digest.data()),
-                    reinterpret_cast<unsigned char const*>(sk.data()),
-                    secp256k1_nonce_function_rfc6979,
-                    nullptr) != 1)
-                logicError("sign: secp256k1_ecdsa_sign failed");
-
-            unsigned char sig[72];
-            size_t len = sizeof(sig);
-            if (secp256k1_ecdsa_signature_serialize_der(secp256k1Context(), sig, &len, &sigImp) !=
-                1)
-                logicError("sign: secp256k1_ecdsa_signature_serialize_der failed");
-
-            return Buffer{sig, len};
-        }
-        case KeyType::UOV: {
-            // A uov reference names a UovIp key, the only uov type; `sk`
-            // holds its 32 byte seed.
-            auto const sig = pq::sign(pq::KeyType::UovIp, Slice(sk.data(), sk.size()), m);
-            if (!sig)
-                logicError("sign: uov signing failed");
-            return Buffer{sig->data(), sig->size()};
-        }
-        default:
-            logicError("sign: invalid type");
+        auto const sig = pq::sign(pq::KeyType::UovIp, Slice(sk.data(), sk.size()), m);
+        if (!sig)
+            logicError("sign: uov signing failed");
+        return Buffer{sig->data(), sig->size()};
     }
+
+    auto const* const algorithm = keyAlgorithmOf(pk);
+    if (algorithm == nullptr)
+        logicError("sign: invalid type");
+
+    return keyOperations(*algorithm).signMessage(pk, sk, m);
 }
 
 SecretKey
@@ -325,33 +270,11 @@ generateSecretKey(KeyType type, Seed const& seed)
 PublicKey
 derivePublicKey(KeyType type, SecretKey const& sk)
 {
-    switch (type)
-    {
-        case KeyType::Secp256k1: {
-            secp256k1_pubkey pubkeyImp;
-            if (secp256k1_ec_pubkey_create(
-                    secp256k1Context(),
-                    &pubkeyImp,
-                    reinterpret_cast<unsigned char const*>(sk.data())) != 1)
-                logicError("derivePublicKey: secp256k1_ec_pubkey_create failed");
+    auto const* const algorithm = keyAlgorithm(type);
+    if (algorithm == nullptr || keyOperations(*algorithm).derivePublic == nullptr)
+        logicError("derivePublicKey: bad key type");
 
-            unsigned char pubkey[33];
-            std::size_t len = sizeof(pubkey);
-            if (secp256k1_ec_pubkey_serialize(
-                    secp256k1Context(), pubkey, &len, &pubkeyImp, SECP256K1_EC_COMPRESSED) != 1)
-                logicError("derivePublicKey: secp256k1_ec_pubkey_serialize failed");
-
-            return PublicKey{Slice{pubkey, len}};
-        }
-        case KeyType::Ed25519: {
-            unsigned char buf[33];
-            buf[0] = 0xED;
-            ed25519_publickey(sk.data(), &buf[1]);
-            return PublicKey(Slice{buf, sizeof(buf)});
-        }
-        default:
-            logicError("derivePublicKey: bad key type");
-    };
+    return keyOperations(*algorithm).derivePublic(sk);
 }
 
 std::pair<PublicKey, SecretKey>

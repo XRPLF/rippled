@@ -13,6 +13,7 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/PQPublicKey.h>
@@ -242,7 +243,8 @@ SetManifest::preflight(PreflightContext const& ctx)
 
     // sfManifest must match the manifest template, within the bound of a
     // manifest from a peer under these rules, and be validly signed.
-    auto const manifest = deserializeManifest(manifestObj, j, maxManifestBytes(ctx.rules));
+    auto const manifest =
+        deserializeManifest(manifestObj, EnabledAlgorithms::fromRules(ctx.rules), j);
 
     if (!manifest.has_value())
     {
@@ -285,7 +287,8 @@ SetManifest::preclaim(PreclaimContext const& ctx)
     if (!sle)
         return terNO_ACCOUNT;
 
-    auto const newManifest = deserializeManifest(manifestObject(ctx.tx), ctx.j);
+    auto const newManifest =
+        deserializeManifest(manifestObject(ctx.tx), EnabledAlgorithms::compiled(), ctx.j);
     if (!newManifest)
         return tefINTERNAL;  // LCOV_EXCL_LINE preflight already parsed this successfully
 
@@ -378,7 +381,7 @@ SetManifest::doApply()
 
     STObject const& obj = manifestObject(ctx_.tx);
 
-    auto const manifest = deserializeManifest(obj, j_);
+    auto const manifest = deserializeManifest(obj, EnabledAlgorithms::compiled(), j_);
 
     // Both of these were established in preflight.
     if (!manifest || calcAccountID(manifest->masterKey) != accountID_)
@@ -543,7 +546,7 @@ makeSetManifestTx(
 {
     try
     {
-        auto const man = deserializeManifest(manifest, j);
+        auto const man = deserializeManifest(manifest, EnabledAlgorithms::compiled(), j);
         if (!man || !man->verify())
             return std::nullopt;
 

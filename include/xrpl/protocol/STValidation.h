@@ -9,7 +9,7 @@
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/beast/utility/instrumentation.h>
-#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
@@ -267,8 +267,9 @@ STValidation::STValidation(
         // its validator reference. Mixed sets are expected during the rolling
         // upgrade. Ed25519 has never been valid for validations and is still
         // rejected.
-        if (publicKeyType(makeSlice(spk)) != KeyType::Secp256k1 &&
-            !pq::isValidatorReference(makeSlice(spk)))
+        if (keyAlgorithmFor(
+                makeSlice(spk), KeyRole::ValidatorSigning, EnabledAlgorithms::compiled()) ==
+            nullptr)
             Throw<std::runtime_error>("Invalid public key in validation");
 
         return PublicKey{makeSlice(spk)};
@@ -333,7 +334,7 @@ STValidation::STValidation(
     // First, set our own public key. Only secp256k1 and a uov validator
     // reference are valid for signing validations; Ed25519 has never been
     // supported here.
-    if (publicKeyType(pk) != KeyType::Secp256k1 && !pq::isValidatorReference(pk.slice()))
+    if (keyAlgorithmFor(pk, KeyRole::ValidatorSigning, EnabledAlgorithms::compiled()) == nullptr)
         logicError("Validation signing requires a secp256k1 or uov key");
 
     setFieldVL(sfSigningPubKey, pk.slice());

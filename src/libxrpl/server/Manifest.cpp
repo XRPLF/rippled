@@ -14,6 +14,7 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -85,14 +86,14 @@ manifestKey(Blob field)
 }  // namespace
 
 std::optional<Manifest>
-deserializeManifest(Slice s, beast::Journal journal, std::size_t maxBytes)
+deserializeManifest(Slice s, EnabledAlgorithms const& enabled, beast::Journal journal)
 {
     if (s.empty())
         return std::nullopt;
 
     // A valid manifest has a fixed maximum size, so reject anything larger
     // before parsing it.
-    if (s.size() > maxBytes)
+    if (s.size() > maxManifestBytes(enabled))
         return std::nullopt;
 
     static SOTemplate const kManifestFormat{
@@ -224,12 +225,6 @@ bool
 validatorKeysEnabled(Manifest const& m, Rules const& rules)
 {
     return manifestKeysEnabled(m, pq::isEnabled(rules));
-}
-
-std::size_t
-maxManifestBytes(Rules const& rules)
-{
-    return pq::isEnabled(rules) ? kMaxManifestBytes : kMaxClassicalManifestBytes;
 }
 
 template <class Stream>
@@ -395,6 +390,20 @@ loadValidatorToken(std::vector<std::string> const& blob, beast::Journal journal)
     }
 }
 
+std::size_t
+ManifestCache::untrustedKeyCount() const
+{
+    std::shared_lock const lock{mutex_};
+    return untrustedKeys_.size();
+}
+
+std::size_t
+ManifestCache::uncappedKeyCount() const
+{
+    std::shared_lock const lock{mutex_};
+    return map_.size() - untrustedKeys_.size();
+}
+
 std::optional<PublicKey>
 ManifestCache::getSigningKey(PublicKey const& pk) const
 {
@@ -513,7 +522,7 @@ manifestFromLedgerEntry(STLedgerEntry const& sle, beast::Journal j)
     if (sle.isFieldPresent(sfVersion))
         st.setFieldU16(sfVersion, sle.getFieldU16(sfVersion));
 
-    return deserializeManifest(st, j);
+    return deserializeManifest(st, EnabledAlgorithms::compiled(), j);
 }
 
 std::size_t
@@ -910,7 +919,7 @@ ManifestCache::load(
 
     if (!configManifest.empty())
     {
-        auto mo = deserializeManifest(base64Decode(configManifest));
+        auto mo = deserializeManifest(base64Decode(configManifest), EnabledAlgorithms::compiled());
         if (!mo)
         {
             JLOG(j_.error()) << "Malformed validator_token in config";
@@ -943,7 +952,7 @@ ManifestCache::load(
         for (auto const& line : configRevocation)
             revocationStr += trimWhitespace(line);
 
-        auto mo = deserializeManifest(base64Decode(revocationStr));
+        auto mo = deserializeManifest(base64Decode(revocationStr), EnabledAlgorithms::compiled());
 
         if (!mo || !mo->revoked() ||
             applyManifest(std::move(*mo), ManifestRateLimitCapPolicy::Uncapped) ==

@@ -11,6 +11,7 @@
 #include <xrpl/config/Constants.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -115,7 +116,8 @@ public:
             Env env{*this};
             auto const master = randomKeyPair(keyType);
             auto const signing = randomUOVValidatorKey();
-            auto m = deserializeManifest(uovValidatorManifest(master, signing, 1));
+            auto m = deserializeManifest(
+                uovValidatorManifest(master, signing, 1), EnabledAlgorithms::compiled());
             BEAST_EXPECT(m);
             if (!m)
                 return;
@@ -143,7 +145,8 @@ public:
         Env env{*this};
         auto const master = randomUOVValidatorKey();
         auto const signing = randomUOVValidatorKey();
-        auto m = deserializeManifest(uovMasterManifest(master, signing, 1));
+        auto m = deserializeManifest(
+            uovMasterManifest(master, signing, 1), EnabledAlgorithms::compiled());
         BEAST_EXPECT(m);
         if (!m)
             return;

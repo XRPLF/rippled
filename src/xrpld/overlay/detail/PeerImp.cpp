@@ -47,6 +47,7 @@
 #include <xrpl/ledger/Ledger.h>
 #include <xrpl/peerfinder/Slot.h>
 #include <xrpl/peerfinder/Types.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/LedgerHeader.h>
 #include <xrpl/protocol/PQPublicKey.h>
@@ -1574,7 +1575,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetLedger> const& m)
                     peer->charge(resource::kFeeInvalidData, "TMGetLedger: Invalid node ID");
                     return;
                 }
-                nodeIDs.push_back(std::move(*parsed));
+                nodeIDs.push_back(*parsed);
             }
         }
 

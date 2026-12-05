@@ -40,6 +40,7 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -1633,7 +1634,8 @@ struct SetManifest_test : public beast::unit_test::Suite
 
         // The cache gets a newer manifest than the ledger holds, as from a
         // peer or a validator list.
-        auto newer = deserializeManifest(makeManifest(master, eph2, 2));
+        auto newer =
+            deserializeManifest(makeManifest(master, eph2, 2), EnabledAlgorithms::compiled());
         if (!BEAST_EXPECT(newer))
             return;
         auto const disposition = env.app().getValidatorManifests().applyManifest(
@@ -1674,7 +1676,8 @@ struct SetManifest_test : public beast::unit_test::Suite
         trust(env, master.pk());
         env.close();
 
-        auto manifest = deserializeManifest(makeManifest(master, eph1, 1));
+        auto manifest =
+            deserializeManifest(makeManifest(master, eph1, 1), EnabledAlgorithms::compiled());
         if (!BEAST_EXPECT(manifest))
             return;
         auto const disposition = env.app().getValidatorManifests().applyManifest(
@@ -1715,7 +1718,8 @@ struct SetManifest_test : public beast::unit_test::Suite
         env.close();
         env.require(Balance(master, drops(100)));
 
-        auto newer = deserializeManifest(makeManifest(master, eph2, 2));
+        auto newer =
+            deserializeManifest(makeManifest(master, eph2, 2), EnabledAlgorithms::compiled());
         if (!BEAST_EXPECT(newer))
             return;
         auto const disposition = env.app().getValidatorManifests().applyManifest(

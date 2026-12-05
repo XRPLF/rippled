@@ -17,6 +17,7 @@
 #include <xrpl/config/Constants.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/HashPrefix.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -178,10 +179,11 @@ public:
         st.add(s);
 
         std::string const m(static_cast<char const*>(s.data()), s.size());
-        if (auto r = deserializeManifest(m))
+        if (auto r = deserializeManifest(m, EnabledAlgorithms::alwaysEnabled()))
             return std::move(*r);
         Throw<std::runtime_error>("Could not create a revocation manifest");
-        return *deserializeManifest(std::string{});  // Silence compiler warning.
+        return *deserializeManifest(
+            std::string{}, EnabledAlgorithms::alwaysEnabled());  // Silence compiler warning.
     }
 
     Manifest
@@ -212,10 +214,11 @@ public:
         st.add(s);
 
         std::string const m(static_cast<char const*>(s.data()), s.size());
-        if (auto r = deserializeManifest(m))
+        if (auto r = deserializeManifest(m, EnabledAlgorithms::alwaysEnabled()))
             return std::move(*r);
         Throw<std::runtime_error>("Could not create a manifest");
-        return *deserializeManifest(std::string{});  // Silence compiler warning.
+        return *deserializeManifest(
+            std::string{}, EnabledAlgorithms::alwaysEnabled());  // Silence compiler warning.
     }
 
     static Manifest
@@ -396,6 +399,34 @@ public:
     }
 
     void
+    testLoadMalformed()
+    {
+        testcase("load skips a malformed manifest");
+
+        std::string const dbName("ManifestMalformedTestDB");
+        {
+            jtx::Env env(*this);
+            DatabaseCon::Setup setup;
+            setup.dataDir = getDatabasePath();
+            assert(!setup.useGlobalPragma);
+
+            auto dbCon = makeTestWalletDB(setup, dbName, env.journal);
+            {
+                auto db = dbCon->checkoutDb();
+                *db << "INSERT INTO ValidatorManifests (RawData) VALUES (X'00010203');";
+            }
+
+            ManifestCache loaded;
+            loaded.load(*dbCon, "ValidatorManifests");
+
+            std::size_t count = 0;
+            loaded.forEachManifest([&count](Manifest const&) { ++count; });
+            BEAST_EXPECTS(count == 0, std::to_string(count));
+        }
+        std::filesystem::remove(getDatabasePath() / std::filesystem::path(dbName));
+    }
+
+    void
     testGetSignature()
     {
         testcase("getSignature");
@@ -558,11 +589,14 @@ public:
         };
 
         // We understand version 0 manifests:
-        BEAST_EXPECT(deserializeManifest(buildManifestObject(0)));
+        BEAST_EXPECT(
+            deserializeManifest(buildManifestObject(0), EnabledAlgorithms::alwaysEnabled()));
 
         // We don't understand any other versions:
-        BEAST_EXPECT(!deserializeManifest(buildManifestObject(1)));
-        BEAST_EXPECT(!deserializeManifest(buildManifestObject(2001)));
+        BEAST_EXPECT(
+            !deserializeManifest(buildManifestObject(1), EnabledAlgorithms::alwaysEnabled()));
+        BEAST_EXPECT(
+            !deserializeManifest(buildManifestObject(2001), EnabledAlgorithms::alwaysEnabled()));
     }
 
     void
@@ -646,7 +680,8 @@ public:
                         auto const st = buildManifestObject(++sequence, std::nullopt);
 
                         auto const m = toString(st);
-                        auto const manifest = deserializeManifest(m);
+                        auto const manifest =
+                            deserializeManifest(m, EnabledAlgorithms::alwaysEnabled());
 
                         BEAST_EXPECT(manifest);
                         // NOLINTBEGIN(bugprone-unchecked-optional-access)
@@ -662,22 +697,26 @@ public:
                     {  // invalid manifest (empty domain)
                         auto const st = buildManifestObject(++sequence, std::string{});
 
-                        BEAST_EXPECT(!deserializeManifest(toString(st)));
+                        BEAST_EXPECT(
+                            !deserializeManifest(toString(st), EnabledAlgorithms::alwaysEnabled()));
                     }
 
                     {  // invalid manifest (domain too short)
                         auto const st = buildManifestObject(++sequence, std::string{"a.b"});
-                        BEAST_EXPECT(!deserializeManifest(toString(st)));
+                        BEAST_EXPECT(
+                            !deserializeManifest(toString(st), EnabledAlgorithms::alwaysEnabled()));
                     }
                     {  // invalid manifest (domain too long)
                         std::string const s(254, 'a');
                         auto const st = buildManifestObject(++sequence, s + ".example.com");
-                        BEAST_EXPECT(!deserializeManifest(toString(st)));
+                        BEAST_EXPECT(
+                            !deserializeManifest(toString(st), EnabledAlgorithms::alwaysEnabled()));
                     }
                     {  // invalid manifest (domain component too long)
                         std::string const s(72, 'a');
                         auto const st = buildManifestObject(++sequence, s + ".example.com");
-                        BEAST_EXPECT(!deserializeManifest(toString(st)));
+                        BEAST_EXPECT(
+                            !deserializeManifest(toString(st), EnabledAlgorithms::alwaysEnabled()));
                     }
 
                     auto const st = buildManifestObject(++sequence, std::string{"example.com"});
@@ -685,7 +724,8 @@ public:
                     {
                         // valid manifest with domain
                         auto const m = toString(st);
-                        auto const manifest = deserializeManifest(m);
+                        auto const manifest =
+                            deserializeManifest(m, EnabledAlgorithms::alwaysEnabled());
 
                         BEAST_EXPECT(manifest);
                         // NOLINTBEGIN(bugprone-unchecked-optional-access)
@@ -703,7 +743,8 @@ public:
                         badSigSt[sfSequence] = sequence + 1;
 
                         auto const m = toString(badSigSt);
-                        auto const manifest = deserializeManifest(m);
+                        auto const manifest =
+                            deserializeManifest(m, EnabledAlgorithms::alwaysEnabled());
 
                         BEAST_EXPECT(manifest);
                         // NOLINTBEGIN(bugprone-unchecked-optional-access)
@@ -719,55 +760,64 @@ public:
                         // reject missing sequence
                         auto badSt = st;
                         BEAST_EXPECT(badSt.delField(sfSequence));
-                        BEAST_EXPECT(!deserializeManifest(toString(badSt)));
+                        BEAST_EXPECT(!deserializeManifest(
+                            toString(badSt), EnabledAlgorithms::alwaysEnabled()));
                     }
                     {
                         // reject missing public key
                         auto badSt = st;
                         BEAST_EXPECT(badSt.delField(sfPublicKey));
-                        BEAST_EXPECT(!deserializeManifest(toString(badSt)));
+                        BEAST_EXPECT(!deserializeManifest(
+                            toString(badSt), EnabledAlgorithms::alwaysEnabled()));
                     }
                     {
                         // reject invalid public key type
                         auto badSt = st;
                         badSt[sfPublicKey] = makeSlice(badKey);
-                        BEAST_EXPECT(!deserializeManifest(toString(badSt)));
+                        BEAST_EXPECT(!deserializeManifest(
+                            toString(badSt), EnabledAlgorithms::alwaysEnabled()));
                     }
                     {
                         // reject short public key
                         auto badSt = st;
                         badSt[sfPublicKey] = makeSlice(shortKey);
-                        BEAST_EXPECT(!deserializeManifest(toString(badSt)));
+                        BEAST_EXPECT(!deserializeManifest(
+                            toString(badSt), EnabledAlgorithms::alwaysEnabled()));
                     }
                     {
                         // reject missing signing public key
                         auto badSt = st;
                         BEAST_EXPECT(badSt.delField(sfSigningPubKey));
-                        BEAST_EXPECT(!deserializeManifest(toString(badSt)));
+                        BEAST_EXPECT(!deserializeManifest(
+                            toString(badSt), EnabledAlgorithms::alwaysEnabled()));
                     }
                     {
                         // reject invalid signing public key type
                         auto badSt = st;
                         badSt[sfSigningPubKey] = makeSlice(badKey);
-                        BEAST_EXPECT(!deserializeManifest(toString(badSt)));
+                        BEAST_EXPECT(!deserializeManifest(
+                            toString(badSt), EnabledAlgorithms::alwaysEnabled()));
                     }
                     {
                         // reject short signing public key
                         auto badSt = st;
                         badSt[sfSigningPubKey] = makeSlice(shortKey);
-                        BEAST_EXPECT(!deserializeManifest(toString(badSt)));
+                        BEAST_EXPECT(!deserializeManifest(
+                            toString(badSt), EnabledAlgorithms::alwaysEnabled()));
                     }
                     {
                         // reject missing signature
                         auto badSt = st;
                         BEAST_EXPECT(badSt.delField(sfMasterSignature));
-                        BEAST_EXPECT(!deserializeManifest(toString(badSt)));
+                        BEAST_EXPECT(!deserializeManifest(
+                            toString(badSt), EnabledAlgorithms::alwaysEnabled()));
                     }
                     {
                         // reject missing signing key signature
                         auto badSt = st;
                         BEAST_EXPECT(badSt.delField(sfSignature));
-                        BEAST_EXPECT(!deserializeManifest(toString(badSt)));
+                        BEAST_EXPECT(!deserializeManifest(
+                            toString(badSt), EnabledAlgorithms::alwaysEnabled()));
                     }
                     {
                         // reject matching master & ephemeral keys
@@ -780,7 +830,8 @@ public:
 
                         sign(st, HashPrefix::Manifest, sKeyType, sk);
 
-                        BEAST_EXPECT(!deserializeManifest(toString(st)));
+                        BEAST_EXPECT(
+                            !deserializeManifest(toString(st), EnabledAlgorithms::alwaysEnabled()));
                     }
                 }
 
@@ -794,7 +845,8 @@ public:
                             std::numeric_limits<std::uint32_t>::max(), std::nullopt, true, true);
 
                         auto const m = toString(st);
-                        auto const manifest = deserializeManifest(m);
+                        auto const manifest =
+                            deserializeManifest(m, EnabledAlgorithms::alwaysEnabled());
 
                         BEAST_EXPECT(manifest);
                         // NOLINTBEGIN(bugprone-unchecked-optional-access)
@@ -813,19 +865,22 @@ public:
                         auto const st = buildManifestObject(
                             std::numeric_limits<std::uint32_t>::max(), std::nullopt, true, false);
 
-                        BEAST_EXPECT(!deserializeManifest(toString(st)));
+                        BEAST_EXPECT(
+                            !deserializeManifest(toString(st), EnabledAlgorithms::alwaysEnabled()));
                     }
                     {  // can't specify an ephemeral signature
                         auto const st = buildManifestObject(
                             std::numeric_limits<std::uint32_t>::max(), std::nullopt, false, true);
 
-                        BEAST_EXPECT(!deserializeManifest(toString(st)));
+                        BEAST_EXPECT(
+                            !deserializeManifest(toString(st), EnabledAlgorithms::alwaysEnabled()));
                     }
                     {  // can't specify an ephemeral key & signature
                         auto const st = buildManifestObject(
                             std::numeric_limits<std::uint32_t>::max(), std::nullopt, false, false);
 
-                        BEAST_EXPECT(!deserializeManifest(toString(st)));
+                        BEAST_EXPECT(
+                            !deserializeManifest(toString(st), EnabledAlgorithms::alwaysEnabled()));
                     }
                 }
             }
@@ -873,9 +928,9 @@ public:
 
         // Within a peer's manifest bound, and above the bound of a manifest in a list.
         BEAST_EXPECT(validator.size() <= kMaxManifestBytes);
-        BEAST_EXPECT(!deserializeManifest(validator, journal, kMaxListedValidatorManifestBytes));
+        BEAST_EXPECT(!deserializeManifest(validator, EnabledAlgorithms::alwaysEnabled(), journal));
         {
-            auto const m = deserializeManifest(validator);
+            auto const m = deserializeManifest(validator, EnabledAlgorithms::compiled());
             BEAST_EXPECT(m && m->verify());
             BEAST_EXPECT(m && m->masterKey == master.first && !m->masterKeyForm);
             BEAST_EXPECT(m && m->signingKey == referenceOf(signingForm));
@@ -888,7 +943,8 @@ public:
             auto sig = tampered.getFieldVL(sfSignature);
             sig.front() ^= 0x01;
             tampered[sfSignature] = makeSlice(sig);
-            auto const m = deserializeManifest(serialize(tampered), journal, kMaxManifestBytes);
+            auto const m =
+                deserializeManifest(serialize(tampered), EnabledAlgorithms::compiled(), journal);
             BEAST_EXPECT(m && !m->verify());
         }
 
@@ -904,10 +960,10 @@ public:
         uovSign(pub, masterSeed, sfMasterSignature);
         auto const publisher = serialize(pub);
         BEAST_EXPECT(publisher.size() <= kMaxManifestBytes);
-        BEAST_EXPECT(deserializeManifest(publisher));
-        BEAST_EXPECT(!deserializeManifest(publisher, journal, kMaxClassicalManifestBytes));
+        BEAST_EXPECT(deserializeManifest(publisher, EnabledAlgorithms::compiled()));
+        BEAST_EXPECT(!deserializeManifest(publisher, EnabledAlgorithms::alwaysEnabled(), journal));
         {
-            auto const m = deserializeManifest(publisher, journal, kMaxManifestBytes);
+            auto const m = deserializeManifest(publisher, EnabledAlgorithms::compiled(), journal);
             BEAST_EXPECT(m && m->verify());
             BEAST_EXPECT(m && m->masterKey == referenceOf(masterForm));
             BEAST_EXPECT(m && m->masterKeyForm && *m->masterKeyForm == masterForm);
@@ -918,7 +974,8 @@ public:
         {
             STObject wrongMaster = pub;
             uovSign(wrongMaster, signingSeed, sfMasterSignature);
-            auto const m = deserializeManifest(serialize(wrongMaster), journal, kMaxManifestBytes);
+            auto const m =
+                deserializeManifest(serialize(wrongMaster), EnabledAlgorithms::compiled(), journal);
             BEAST_EXPECT(m && !m->verify());
         }
 
@@ -928,7 +985,8 @@ public:
             revocation[sfSequence] = std::numeric_limits<std::uint32_t>::max();
             revocation[sfPublicKey] = makeSlice(masterForm);
             uovSign(revocation, masterSeed, sfMasterSignature);
-            auto const m = deserializeManifest(serialize(revocation), journal, kMaxManifestBytes);
+            auto const m =
+                deserializeManifest(serialize(revocation), EnabledAlgorithms::compiled(), journal);
             BEAST_EXPECT(m && m->revoked() && m->verify());
         }
     }
@@ -947,7 +1005,8 @@ public:
         auto const signing = jtx::randomUOVValidatorKey();
         auto const keysEnabled = [&signing](KeyType masterType, Rules const& rules) {
             auto const m = deserializeManifest(
-                jtx::uovValidatorManifest(randomKeyPair(masterType), signing, 1));
+                jtx::uovValidatorManifest(randomKeyPair(masterType), signing, 1),
+                EnabledAlgorithms::compiled());
             return m && validatorKeysEnabled(*m, rules);
         };
 
@@ -962,7 +1021,8 @@ public:
         // classical signing key under it gains nothing from it. A revocation needs QuantumUOV.
         {
             auto const master = jtx::randomUOVValidatorKey();
-            auto const uovSigned = deserializeManifest(jtx::uovMasterManifest(master, signing, 1));
+            auto const uovSigned = deserializeManifest(
+                jtx::uovMasterManifest(master, signing, 1), EnabledAlgorithms::compiled());
             BEAST_EXPECT(uovSigned && uovSigned->masterKey == master.reference);
             BEAST_EXPECT(uovSigned && validatorKeysEnabled(*uovSigned, uov));
             BEAST_EXPECT(uovSigned && !validatorKeysEnabled(*uovSigned, off));
@@ -970,7 +1030,8 @@ public:
             for (auto const signingType : {KeyType::Secp256k1, KeyType::Ed25519})
             {
                 auto const m = deserializeManifest(
-                    jtx::uovMasterManifest(master, randomKeyPair(signingType), 1));
+                    jtx::uovMasterManifest(master, randomKeyPair(signingType), 1),
+                    EnabledAlgorithms::compiled());
                 BEAST_EXPECT(m && m->masterKeyForm && m->verify());
                 BEAST_EXPECT(m && !validatorKeysEnabled(*m, uov));
             }
@@ -985,7 +1046,8 @@ public:
             Serializer serialized;
             revocation.add(serialized);
             auto const revoked = deserializeManifest(
-                std::string(static_cast<char const*>(serialized.data()), serialized.size()));
+                std::string(static_cast<char const*>(serialized.data()), serialized.size()),
+                EnabledAlgorithms::compiled());
             BEAST_EXPECT(revoked && revoked->revoked() && revoked->verify());
             BEAST_EXPECT(revoked && validatorKeysEnabled(*revoked, uov));
             BEAST_EXPECT(revoked && !validatorKeysEnabled(*revoked, off));
@@ -995,8 +1057,10 @@ public:
         {
             auto const master = randomKeyPair(KeyType::Secp256k1);
             auto const secp = randomKeyPair(KeyType::Secp256k1);
-            auto const m = deserializeManifest(base64Decode(
-                makeManifestString(master.first, master.second, secp.first, secp.second, 1)));
+            auto const m = deserializeManifest(
+                base64Decode(
+                    makeManifestString(master.first, master.second, secp.first, secp.second, 1)),
+                EnabledAlgorithms::compiled());
             BEAST_EXPECT(m && validatorKeysEnabled(*m, Rules{none}));
         }
 
@@ -1022,7 +1086,7 @@ public:
             sign(asMaster, HashPrefix::Manifest, KeyType::Secp256k1, secp.second);
             asMaster[sfMasterSignature] = makeSlice(noSignature);
             {
-                auto const m = deserializeManifest(asMaster);
+                auto const m = deserializeManifest(asMaster, EnabledAlgorithms::compiled());
                 BEAST_EXPECT(m);
                 if (!m)
                     return;
@@ -1043,7 +1107,7 @@ public:
                 secp.second,
                 sfMasterSignature);
             {
-                auto const m = deserializeManifest(asSigning);
+                auto const m = deserializeManifest(asSigning, EnabledAlgorithms::compiled());
                 BEAST_EXPECT(m && m->signingKey);
                 if (!m || !m->signingKey)
                     return;
@@ -1062,7 +1126,8 @@ public:
             if (!seed1)
                 return;
             auto const master = jtx::uovValidatorKey(SecretKey{makeSlice(*seed1)});
-            auto const m = deserializeManifest(jtx::uovMasterManifest(master, signing, 1));
+            auto const m = deserializeManifest(
+                jtx::uovMasterManifest(master, signing, 1), EnabledAlgorithms::compiled());
             BEAST_EXPECT(m);
             if (!m)
                 return;
@@ -1082,8 +1147,8 @@ public:
         Rules const uov{uovSet};
         Rules const off{none};
 
-        BEAST_EXPECT(maxManifestBytes(uov) == kMaxManifestBytes);
-        BEAST_EXPECT(maxManifestBytes(off) == kMaxClassicalManifestBytes);
+        BEAST_EXPECT(maxManifestBytes(EnabledAlgorithms::fromRules(uov)) == kMaxManifestBytes);
+        BEAST_EXPECT(maxManifestBytes(EnabledAlgorithms::fromRules(off)) == 358);
 
         // A uov master and a uov signing key with a 128 byte domain: the largest manifest. It
         // has no sfVersion: only version 0 is read, and a default field is not serialized.
@@ -1107,9 +1172,13 @@ public:
         BEAST_EXPECT(s.size() <= kMaxManifestBytes);
 
         BEAST_EXPECT(deserializeManifest(
-            s.slice(), beast::Journal{beast::Journal::getNullSink()}, maxManifestBytes(uov)));
+            s.slice(),
+            EnabledAlgorithms::fromRules(uov),
+            beast::Journal{beast::Journal::getNullSink()}));
         BEAST_EXPECT(!deserializeManifest(
-            s.slice(), beast::Journal{beast::Journal::getNullSink()}, maxManifestBytes(off)));
+            s.slice(),
+            EnabledAlgorithms::fromRules(off),
+            beast::Journal{beast::Journal::getNullSink()}));
     }
 
     void
@@ -1122,7 +1191,7 @@ public:
         auto const second = jtx::randomUOVValidatorKey();
 
         auto const apply = [&cache](std::string const& serialized) {
-            auto m = deserializeManifest(serialized);
+            auto m = deserializeManifest(serialized, EnabledAlgorithms::compiled());
             if (!m)
                 return ManifestDisposition::Invalid;
             return cache.applyManifest(std::move(*m), ManifestRateLimitCapPolicy::Uncapped);
@@ -1132,7 +1201,8 @@ public:
 
         // The log text names the reference in hex, its only text form.
         {
-            auto const m = deserializeManifest(jtx::uovValidatorManifest(master, first, 1));
+            auto const m = deserializeManifest(
+                jtx::uovValidatorManifest(master, first, 1), EnabledAlgorithms::compiled());
             BEAST_EXPECT(m);
             if (!m)
                 return;
@@ -1186,7 +1256,7 @@ public:
         testcase("ManifestCache: uov key of an unlisted validator");
         ManifestCache cache;
         auto const apply = [&cache](std::string const& serialized) {
-            auto m = deserializeManifest(serialized);
+            auto m = deserializeManifest(serialized, EnabledAlgorithms::compiled());
             if (!m)
                 return ManifestDisposition::Invalid;
             return cache.applyManifest(std::move(*m), ManifestRateLimitCapPolicy::Capped);
@@ -1237,7 +1307,9 @@ public:
             Serializer s;
             st.add(s);
 
-            return deserializeManifest(std::string(static_cast<char const*>(s.data()), s.size()));
+            return deserializeManifest(
+                std::string(static_cast<char const*>(s.data()), s.size()),
+                EnabledAlgorithms::alwaysEnabled());
         };
 
         BEAST_EXPECT(test("example.com"));
@@ -1412,7 +1484,7 @@ public:
         // A manifest that is not a revocation and has no signing key does
         // not verify.
         {
-            auto const parsed = deserializeManifest(tokenManifest());
+            auto const parsed = deserializeManifest(tokenManifest(), EnabledAlgorithms::compiled());
             BEAST_EXPECT(parsed);
             if (!parsed)
                 return;
@@ -1450,7 +1522,7 @@ public:
         }
 
         // No bytes are no manifest.
-        BEAST_EXPECT(!deserializeManifest(std::string{}));
+        BEAST_EXPECT(!deserializeManifest(std::string{}, EnabledAlgorithms::compiled()));
 
         // A manifest of version 1 is not read.
         {
@@ -1463,7 +1535,7 @@ public:
             st[sfSigningPubKey] = signing.first;
             sign(st, HashPrefix::Manifest, KeyType::Secp256k1, signing.second);
             sign(st, HashPrefix::Manifest, KeyType::Ed25519, master.second, sfMasterSignature);
-            BEAST_EXPECT(!deserializeManifest(st));
+            BEAST_EXPECT(!deserializeManifest(st, EnabledAlgorithms::compiled()));
         }
     }
 
@@ -1474,7 +1546,7 @@ public:
         std::string const master = "nHBt9fsb4849WmZiCds4r5TXyBeQjqnH5kzPtqgMAQMgi39YZRPa";
         std::string const signing = "n9KsDYGKhABVc4wK5u3MnVhgPinyJimyKGpr9VJYuBaY8EnJXR2x";
 
-        auto const parsed = deserializeManifest(tokenManifest());
+        auto const parsed = deserializeManifest(tokenManifest(), EnabledAlgorithms::compiled());
         BEAST_EXPECT(parsed);
         if (!parsed)
             return;
@@ -1517,7 +1589,8 @@ public:
         };
 
         // An uncapped manifest holds the expansions of its uov keys.
-        auto m = deserializeManifest(jtx::uovMasterManifest(master, signing, 1));
+        auto m = deserializeManifest(
+            jtx::uovMasterManifest(master, signing, 1), EnabledAlgorithms::compiled());
         BEAST_EXPECT(m);
         if (!m)
             return;
@@ -1551,7 +1624,7 @@ public:
     testManifestHash()
     {
         testcase("Manifest: hash");
-        auto const m = deserializeManifest(tokenManifest());
+        auto const m = deserializeManifest(tokenManifest(), EnabledAlgorithms::compiled());
         BEAST_EXPECT(m);
         if (!m)
             return;
@@ -1580,6 +1653,70 @@ public:
         // A value that names no disposition. 7 is the largest value the type holds.
         // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
         expectText(static_cast<ManifestDisposition>(7), "unknown");
+    }
+
+    void
+    testManifestVectors()
+    {
+        testcase("Fixed manifests");
+
+        // Ed25519 signatures and RFC 6979 secp256k1 signatures are functions
+        // of the key and the message alone, so a manifest made from fixed
+        // seeds has fixed bytes.
+        struct Vector
+        {
+            KeyType master;
+            KeyType signing;
+            char const* manifest;
+        };
+        static constexpr Vector kVectors[] = {
+            {.master = KeyType::Ed25519,
+             .signing = KeyType::Secp256k1,
+             .manifest = "24000000077121ED26F62287F876990BAFAE69073F8A9FA8781E4B8C66A0C22649ACE1242"
+                         "D4EC4D673210267A5B3274C5498221B80D49160CB7D9BF4195DDF6521D7FC5B7A58E1328D"
+                         "16C57646304402206FD66CE957C13291654333D05A4BBDC8C43A5BB769136914EC92C1380"
+                         "833E35402206B852BEA18AFD5683EEBEC0D421C5CFC3B684B95F98A2C952D4736188D9B1E"
+                         "2E701240F0D6CD6A3F41ABC8986CCCEA039AB4ADF046C8433936AE66AB09AD3B5C849DB94"
+                         "9FE36C09BC53E642A90C6C779F1A4D1091D18B5C3B026B2524E082EEC9D0C0D"},
+            {.master = KeyType::Secp256k1,
+             .signing = KeyType::Ed25519,
+             .manifest = "2400000007712103DBAA74EDD06C6EC6ADF541D1D4557CF0E61B85BEF35F46CD16CD40EBC"
+                         "05DF0CE7321ED1E085173E7DE46E9ECCD0895CA552BA167BE8F87428F250A4CC6DBF01A00"
+                         "AB2476406B0F19026AFC3DBF7EC34F8A22F72C675EAE4919575E1AA970F170DA7A985973A"
+                         "DA550AE9617E5378FECBFE762E53108123C72A7E364551F66EEBE56109C23027012473045"
+                         "022100D44001529B0BE5EE640510B5533903A68C5F74A499117C66B9EF334EF8E192F1022"
+                         "04AD9DB283CAF969BE441CDE56734B949AC195D3DED8D63F9CAD0BF54AB2894B0"},
+        };
+
+        for (auto const& vector : kVectors)
+        {
+            auto const sk = generateSecretKey(vector.master, generateSeed("master"));
+            auto const ssk = generateSecretKey(vector.signing, generateSeed("signing"));
+            auto const m = makeManifest(sk, vector.master, ssk, vector.signing, 7);
+
+            auto const hex = strHex(m.serialized);
+            BEAST_EXPECTS(hex == vector.manifest, hex);
+            BEAST_EXPECT(m.verify());
+
+            // A changed byte in either signature fails verification.
+            for (auto const* field : {&sfSignature, &sfMasterSignature})
+            {
+                STObject st(sfGeneric);
+                SerialIter sit(m.serialized.data(), m.serialized.size());
+                st.set(sit);
+                auto sig = st.getFieldVL(*field);
+                sig.back() ^= 1;
+                st.setFieldVL(*field, sig);
+
+                Serializer s;
+                st.add(s);
+                auto const changed = deserializeManifest(
+                    std::string(static_cast<char const*>(s.data()), s.size()),
+                    EnabledAlgorithms::alwaysEnabled());
+                if (BEAST_EXPECT(changed))
+                    BEAST_EXPECT(!changed->verify());
+            }
+        }
     }
 
     void
@@ -1671,7 +1808,7 @@ public:
             BEAST_EXPECT(
                 cache.applyManifest(clone(sB0), ManifestRateLimitCapPolicy::Capped) ==
                 ManifestDisposition::Stale);
-            BEAST_EXPECT(!deserializeManifest(fake));
+            BEAST_EXPECT(!deserializeManifest(fake, EnabledAlgorithms::alwaysEnabled()));
             BEAST_EXPECT(
                 cache.applyManifest(clone(sB1), ManifestRateLimitCapPolicy::Capped) ==
                 ManifestDisposition::Invalid);
@@ -1687,6 +1824,7 @@ public:
         }
 
         testLoadStore(cache);
+        testLoadMalformed();
         testGetSignature();
         testGetKeys();
         testValidatorToken();
@@ -1705,6 +1843,7 @@ public:
         testPromoteToTrusted();
         testManifestHash();
         testManifestDispositionText();
+        testManifestVectors();
     }
 };
 

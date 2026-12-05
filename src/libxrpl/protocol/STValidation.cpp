@@ -7,6 +7,7 @@
 #include <xrpl/basics/chrono.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/protocol/HashPrefix.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>  // IWYU pragma: keep
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -104,8 +105,9 @@ STValidation::isValid() const noexcept
     if (!valid_)
     {
         XRPL_ASSERT(
-            (publicKeyType(getSignerPublic()) == KeyType::Secp256k1 ||
-             pq::isValidatorReference(getSignerPublic().slice())),
+            keyAlgorithmFor(
+                getSignerPublic(), KeyRole::ValidatorSigning, EnabledAlgorithms::compiled()) !=
+                nullptr,
             "xrpl::STValidation::isValid : valid key type");
 
         // Log that the signature was never checked, so an operator does not

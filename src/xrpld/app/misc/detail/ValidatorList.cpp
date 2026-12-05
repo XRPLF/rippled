@@ -20,6 +20,7 @@
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/STValidation.h>
@@ -197,7 +198,9 @@ ValidatorList::load(
         auto const ret = strUnHex(key);
 
         // A publisher key is classical or, for a uov master, its 0xF2 reference.
-        if (!ret || !validatorMasterKeyEnabled(makeSlice(*ret), true))
+        if (!ret ||
+            keyAlgorithmFor(
+                makeSlice(*ret), KeyRole::PublisherKey, EnabledAlgorithms::compiled()) == nullptr)
         {
             JLOG(j_.error()) << "Invalid validator list publisher key: " << key;
             return false;
@@ -1012,7 +1015,7 @@ ValidatorList::updatePublisherList(
     for (auto const& valManifest : manifests)
     {
         auto m =
-            deserializeManifest(base64Decode(valManifest), j_, kMaxListedValidatorManifestBytes);
+            deserializeManifest(base64Decode(valManifest), EnabledAlgorithms::alwaysEnabled(), j_);
 
         if (!m || !keyListings_.contains(m->masterKey))
         {
@@ -1055,7 +1058,7 @@ ValidatorList::applyList(
         JLOG(j_.warn()) << "UNL manifest exceeds maximum size";
         return PublisherListStats{ListDisposition::Invalid};
     }
-    auto m = deserializeManifest(base64Decode(manifest), j_);
+    auto m = deserializeManifest(base64Decode(manifest), EnabledAlgorithms::compiled(), j_);
     if (!m)
     {
         JLOG(j_.warn()) << "UNL manifest cannot be deserialized";
@@ -1076,7 +1079,8 @@ ValidatorList::applyList(
         return PublisherListStats{result};
     }
 
-    if (!publicKeyType(*pubKeyOpt))
+    if (keyAlgorithmFor(*pubKeyOpt, KeyRole::PublisherKey, EnabledAlgorithms::compiled()) ==
+        nullptr)
     {
         // This is an impossible situation because we will never load an
         // invalid public key type (see checks in `ValidatorList::load`) however
@@ -1176,7 +1180,10 @@ ValidatorList::applyList(
 
                 // A list names a master by a secp256k1 or Ed25519 key or by a uov validator
                 // reference; updateTrusted decides whether a reference is trusted.
-                if (!ret || !validatorMasterKeyEnabled(makeSlice(*ret), true))
+                if (!ret ||
+                    keyAlgorithmFor(
+                        makeSlice(*ret), KeyRole::ValidatorMaster, EnabledAlgorithms::compiled()) ==
+                        nullptr)
                 {
                     JLOG(j_.error())
                         << "Invalid node identity: " << val[jss::validation_public_key].asString();
@@ -1725,7 +1732,9 @@ ValidatorList::getAvailable(
     auto const keyBlob = strUnHex(pubKey);
 
     // The key of a configured publisher: classical or a 0xF2 reference.
-    if (!keyBlob || !validatorMasterKeyEnabled(makeSlice(*keyBlob), true))
+    if (!keyBlob ||
+        keyAlgorithmFor(
+            makeSlice(*keyBlob), KeyRole::PublisherKey, EnabledAlgorithms::compiled()) == nullptr)
     {
         JLOG(j_.warn()) << "Invalid requested validator list publisher key: " << pubKey;
         return {};

@@ -6,6 +6,8 @@
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -207,28 +209,6 @@ std::string
 to_string(Manifest const& m);
 
 /**
- * Largest manifest with no uov key, in decoded bytes.
- *
- *   A manifest has a fixed set of fields. Each is serialized as a field header
- *   (1-2 bytes), an optional length prefix (1 byte up to 192 bytes of body,
- *   2 bytes up to 12480, 3 bytes above), and the field body. Taking every
- *   field of a secp256k1 or Ed25519 manifest at its largest gives the maximum
- *   below.
- *
- *       Field                 header + length + body = bytes
- *       sfVersion   (U16)        2          0     2     4
- *       sfSequence  (U32)        1          0     4     5
- *       sfPublicKey (33)         1          1    33    35
- *       sfSigningPubKey (33)     1          1    33    35
- *       sfSignature (72)         1          1    72    74
- *       sfMasterSignature (72)   2          1    72    75
- *       sfDomain    (128)        1          1   128   130
- *                                                    -----
- *                                                      358
- */
-constexpr std::size_t kMaxClassicalManifestBytes = 358;
-
-/**
  * Largest manifest, in decoded bytes.
  *
  *   The largest manifest has a uov master key and a uov signing key, each a
@@ -251,12 +231,57 @@ constexpr std::size_t kMaxClassicalManifestBytes = 358;
  */
 constexpr std::size_t kMaxManifestBytes = 96000;
 
+static_assert(kMaxManifestBytes >= 93'608);
+
 /**
- * Largest validator manifest a validator list carries, in decoded bytes.
+ * Largest a valid manifest can be, in decoded bytes.
  *
- *   A list carries no manifest with a uov key: a validator's peers relay it.
+ *   A manifest has a fixed set of fields. Each is serialized as a field header
+ *   (1-2 bytes), an optional length prefix (1 byte up to 192 bytes of body,
+ *   2 bytes up to 12480, 3 bytes above), and the field body. Taking every
+ *   field at its largest gives the maximum, so anything larger cannot be a
+ *   valid manifest. For a set with no uov algorithm, the largest public key
+ *   and the largest signature are those of the algorithms in `enabled`. With
+ *   the algorithms that need no amendment:
+ *
+ *       Field                 header + length + body = bytes
+ *       sfVersion   (U16)        2          0     2     4
+ *       sfSequence  (U32)        1          0     4     5
+ *       sfPublicKey (33)         1          1    33    35
+ *       sfSigningPubKey (33)     1          1    33    35
+ *       sfSignature (72)         1          1    72    74
+ *       sfMasterSignature (72)   2          1    72    75
+ *       sfDomain    (128)        1          1   128   130
+ *                                                    -----
+ *                                                      358
+ *
+ *   A manifest holds a uov key as its key form, which is larger than the
+ *   validator reference the table has, so a set with the uov algorithm gives
+ *   @ref kMaxManifestBytes.
+ *
+ * @param enabled The algorithms a key of the manifest can have.
+ * @return The size in bytes.
  */
-constexpr std::size_t kMaxListedValidatorManifestBytes = kMaxClassicalManifestBytes;
+[[nodiscard]] constexpr std::size_t
+maxManifestBytes(EnabledAlgorithms enabled)
+{
+    for (auto const& algorithm : kKeyAlgorithms)
+    {
+        if (algorithm.type == KeyType::UOV && enabled.contains(algorithm))
+            return kMaxManifestBytes;
+    }
+
+    auto const publicKey = maxPublicKeyBytes(enabled);
+    auto const signature = maxSignatureBytes(enabled);
+    return 4 + 5 + 2 * (2 + publicKey) + (2 + signature) + (3 + signature) + 130;
+}
+
+static_assert(maxManifestBytes(EnabledAlgorithms::alwaysEnabled()) == 358);
+
+// A length prefix is 1 byte for a body of 192 bytes or fewer.
+static_assert(
+    maxPublicKeyBytes(EnabledAlgorithms::compiled()) <= 192 &&
+    maxSignatureBytes(EnabledAlgorithms::compiled()) <= 192);
 
 /**
  * Largest a valid manifest can be, in base64 characters.
@@ -266,7 +291,8 @@ constexpr std::size_t kMaxListedValidatorManifestBytes = kMaxClassicalManifestBy
  *   reject anything longer than this before decoding, to avoid allocating
  *   memory for an oversized input.
  */
-constexpr std::size_t kMaxManifestBase64 = base64::encodedSize(kMaxManifestBytes);
+constexpr std::size_t kMaxManifestBase64 =
+    base64::encodedSize(maxManifestBytes(EnabledAlgorithms::compiled()));
 
 /**
  * Default number of untrusted manifests to store in cache and allowed
@@ -334,9 +360,10 @@ trustedManifestCount(std::optional<std::size_t> const& configured)
  * signingKeyForm.
  *
  * @param s Serialized manifest string
+ * @param enabled Selects the largest manifest accepted:
+ *        maxManifestBytes(enabled). It is not a test of the keys:
+ *        manifestKeysEnabled() is.
  * @param journal Where a parse error is logged
- * @param maxBytes Largest manifest accepted: @ref kMaxManifestBytes, or
- *        a smaller bound such as maxManifestBytes gives
  *
  * @return `std::nullopt` if string is invalid
  *
@@ -345,46 +372,47 @@ trustedManifestCount(std::optional<std::size_t> const& configured)
  */
 /** @{ */
 std::optional<Manifest>
-deserializeManifest(Slice s, beast::Journal journal, std::size_t maxBytes = kMaxManifestBytes);
+deserializeManifest(Slice s, EnabledAlgorithms const& enabled, beast::Journal journal);
 
 inline std::optional<Manifest>
 deserializeManifest(
     std::string const& s,
-    beast::Journal journal = beast::Journal(beast::Journal::getNullSink()),
-    std::size_t maxBytes = kMaxManifestBytes)
+    EnabledAlgorithms const& enabled,
+    beast::Journal journal = beast::Journal(beast::Journal::getNullSink()))
 {
-    return deserializeManifest(makeSlice(s), journal, maxBytes);
+    return deserializeManifest(makeSlice(s), enabled, journal);
 }
 
 template <class T>
 std::optional<Manifest>
 deserializeManifest(
     std::vector<T> const& v,
-    beast::Journal journal = beast::Journal(beast::Journal::getNullSink()),
-    std::size_t maxBytes = kMaxManifestBytes)
+    EnabledAlgorithms const& enabled,
+    beast::Journal journal = beast::Journal(beast::Journal::getNullSink()))
     requires(std::is_same_v<T, char> || std::is_same_v<T, unsigned char>)
 {
-    return deserializeManifest(makeSlice(v), journal, maxBytes);
+    return deserializeManifest(makeSlice(v), enabled, journal);
 }
 
 /**
  * Constructs Manifest from an STObject holding its fields.
  *
  * @param st The manifest object, as carried in sfManifest
+ * @param enabled Selects the largest manifest accepted, as for the
+ *        serialized form
  * @param journal Journal for logging
- * @param maxBytes Largest manifest accepted, as for the serialized form
  *
  * @return `std::nullopt` if the object is not a valid manifest
  */
 inline std::optional<Manifest>
 deserializeManifest(
     STObject const& st,
-    beast::Journal journal = beast::Journal(beast::Journal::getNullSink()),
-    std::size_t maxBytes = kMaxManifestBytes)
+    EnabledAlgorithms const& enabled,
+    beast::Journal journal = beast::Journal(beast::Journal::getNullSink()))
 {
     Serializer s;
     st.add(s);
-    return deserializeManifest(makeSlice(s.peekData()), journal, maxBytes);
+    return deserializeManifest(makeSlice(s.peekData()), enabled, journal);
 }
 /** @} */
 
@@ -432,15 +460,6 @@ validatorKeysEnabled(Manifest const& m, Rules const& rules);
  */
 [[nodiscard]] bool
 manifestKeysEnabled(Manifest const& m, bool uovEnabled);
-
-/**
- * Largest manifest a peer may send under the rules, in decoded bytes.
- *
- * @param rules The rules of the last validated ledger.
- * @return The bound.
- */
-[[nodiscard]] std::size_t
-maxManifestBytes(Rules const& rules);
 
 inline bool
 operator==(Manifest const& lhs, Manifest const& rhs)
@@ -634,6 +653,42 @@ public:
     sequence() const
     {
         return seq_.load();
+    }
+
+    /**
+     * @return The number of cached master keys counted against the untrusted cap.
+     *
+     * @par Thread Safety
+     *
+     * May be called concurrently
+     */
+    [[nodiscard]] std::size_t
+    untrustedKeyCount() const;
+
+    /**
+     * A key becomes exempt when it is listed (see `promoteToTrusted`) or when an
+     * uncapped manifest for it is accepted, and stays exempt afterwards. A
+     * rejected manifest, for example a stale or invalid one, exempts nothing. Every key
+     * in `untrustedKeys_` is also in `map_`, so this never underflows.
+     *
+     * @return The number of cached master keys exempt from the untrusted cap.
+     *
+     * @par Thread Safety
+     *
+     * May be called concurrently
+     */
+    [[nodiscard]] std::size_t
+    uncappedKeyCount() const;
+
+    /**
+     * @return The cap on untrusted master keys this cache enforces: the value
+     *   passed to the constructor, which is the configured cap in production
+     *   and defaults to `kMaxUntrustedCount`.
+     */
+    [[nodiscard]] std::size_t
+    maxUntrustedCount() const
+    {
+        return maxUntrustedCount_;
     }
 
     /**

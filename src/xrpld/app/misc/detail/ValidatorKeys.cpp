@@ -10,6 +10,7 @@
 #include <xrpl/basics/contract.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -105,7 +106,8 @@ ValidatorKeys::ValidatorKeys(Config const& config, beast::Journal j)
 
         auto const pk = uovEphemeral ? uovValidatorReference(token->validationSecret)
                                      : derivePublicKey(KeyType::Secp256k1, token->validationSecret);
-        auto const m = deserializeManifest(base64Decode(token->manifest));
+        auto const m =
+            deserializeManifest(base64Decode(token->manifest), EnabledAlgorithms::compiled());
         // The keys must be a pair that a manifest may carry once QuantumUOV is enabled: a uov
         // master key signs only for a uov signing key.
         if (!m || !pk || *pk != m->signingKey || !manifestKeysEnabled(*m, true))
