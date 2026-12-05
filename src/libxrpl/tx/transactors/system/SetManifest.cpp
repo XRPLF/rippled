@@ -63,16 +63,11 @@ namespace xrpl {
 bool
 hasManifestAuthorityMarkers(STTx const& tx) noexcept
 {
-    try
-    {
-        return tx.getTxnType() == ttMANIFEST_SET && tx.isFieldPresent(sfSigningPubKey) &&
-            tx.getSigningPubKey().empty() && tx.isFieldPresent(sfTxnSignature) &&
-            tx.getFieldVL(sfTxnSignature).empty();
-    }
-    catch (std::exception const&)
-    {
-        return false;
-    }
+    // Each field is read only when it is present, and as a Slice, so no read
+    // throws and none allocates.
+    return tx.getTxnType() == ttMANIFEST_SET && tx.isFieldPresent(sfSigningPubKey) &&
+        tx[sfSigningPubKey].empty() && tx.isFieldPresent(sfTxnSignature) &&
+        tx[sfTxnSignature].empty();
 }
 
 bool
