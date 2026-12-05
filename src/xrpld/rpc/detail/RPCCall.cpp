@@ -24,6 +24,7 @@
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/JsonRpc.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/RPCErr.h>
@@ -240,7 +241,8 @@ private:
             return false;
 
         // A uov reference is not a key these commands take.
-        if (!enabledPublicKeyType(makeSlice(*pkHex)))
+        if (keyAlgorithmFor(
+                makeSlice(*pkHex), KeyRole::Account, EnabledAlgorithms::alwaysEnabled()) == nullptr)
             return false;
 
         return true;

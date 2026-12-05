@@ -7,6 +7,7 @@
 #include <xrpl/beast/net/IPEndpoint.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STBlob.h>
@@ -269,16 +270,23 @@ publicKeyType(PublicKey const& publicKey)
 }
 /** @} */
 
+class Rules;
+
 /**
- * The key type of `slice` when it is a secp256k1 or Ed25519 key.
+ * Returns the type of a public key that signs for an account under the rules
+ * of a ledger.
  *
- * Secp256k1 or Ed25519 only; nullopt for a uov reference; no amendment check.
- * A uov reference is resolved and verified with the functions of
- * PQPublicKey.h, not as a PublicKey, each behind its own featureQuantumUOV
- * check.
+ * @param slice The bytes of a public key.
+ * @param rules The rules of the ledger.
+ * @return std::nullopt if the public key does not represent a known type, if
+ *         its type signs for no account, or if its type needs an amendment
+ *         that `rules` does not enable. A uov reference gives std::nullopt
+ *         under any rules: it is resolved and verified with the functions of
+ *         PQPublicKey.h, not as a PublicKey, each behind its own
+ *         featureQuantumUOV check.
  */
 [[nodiscard]] std::optional<KeyType>
-enabledPublicKeyType(Slice const& slice);
+publicKeyType(Slice const& slice, Rules const& rules);
 
 /**
  * Verify a secp256k1 signature on the digest of a message.
@@ -345,8 +353,10 @@ getOrThrow(json::Value const& v, xrpl::SField const& field)
     using namespace xrpl;
     std::string const b58 = getOrThrow<std::string>(v, field);
     // A classical key only: no caller takes a uov reference.
-    if (auto pubKeyBlob = strUnHex(b58);
-        pubKeyBlob.has_value() && enabledPublicKeyType(makeSlice(*pubKeyBlob)))
+    if (auto pubKeyBlob = strUnHex(b58); pubKeyBlob.has_value() &&
+        keyAlgorithmFor(
+            makeSlice(*pubKeyBlob), KeyRole::Account, EnabledAlgorithms::alwaysEnabled()) !=
+            nullptr)
     {
         return PublicKey{makeSlice(*pubKeyBlob)};
     }

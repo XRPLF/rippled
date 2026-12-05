@@ -463,7 +463,7 @@ verifyAnyKey(
     if (!signer)
         return std::string("Invalid signature.");
 
-    if (enabledPublicKeyType(key))
+    if (publicKeyType(key, rules))
     {
         if (scope == STTx::SignatureScope::References)
             return std::nullopt;

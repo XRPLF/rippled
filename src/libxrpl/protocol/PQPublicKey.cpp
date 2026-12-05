@@ -402,7 +402,7 @@ referenceAccountID(Slice const& ref) noexcept
 std::optional<AccountID>
 signingKeyAccountID(Slice const& key, Rules const& rules)
 {
-    if (xrpl::enabledPublicKeyType(key))
+    if (xrpl::publicKeyType(key, rules))
         return xrpl::calcAccountID(PublicKey(key));
 
     if (isEnabled(rules) && isKeyReference(key))

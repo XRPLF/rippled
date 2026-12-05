@@ -205,12 +205,13 @@ publicKeyType(Slice const& slice)
 }
 
 std::optional<KeyType>
-enabledPublicKeyType(Slice const& slice)
+publicKeyType(Slice const& slice, Rules const& rules)
 {
-    auto const type = publicKeyType(slice);
-    if (type == KeyType::UOV)
-        return std::nullopt;
-    return type;
+    if (auto const* const algorithm =
+            keyAlgorithmFor(slice, KeyRole::Account, EnabledAlgorithms::fromRules(rules)))
+        return algorithm->type;
+
+    return std::nullopt;
 }
 
 bool

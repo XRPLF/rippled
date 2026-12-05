@@ -209,7 +209,11 @@ deserializeManifest(Slice s, EnabledAlgorithms const& enabled, beast::Journal jo
 bool
 manifestKeysEnabled(Manifest const& m, bool uovEnabled)
 {
-    if (m.masterKeyForm ? !uovEnabled : !enabledPublicKeyType(m.masterKey.slice()))
+    if (m.masterKeyForm ? !uovEnabled
+                        : keyAlgorithmFor(
+                              m.masterKey.slice(),
+                              KeyRole::ValidatorMaster | KeyRole::PublisherKey,
+                              EnabledAlgorithms::alwaysEnabled()) == nullptr)
         return false;
 
     if (!m.signingKey)
@@ -218,7 +222,11 @@ manifestKeysEnabled(Manifest const& m, bool uovEnabled)
     if (m.signingKeyForm)
         return uovEnabled;
 
-    return !m.masterKeyForm && enabledPublicKeyType(m.signingKey->slice());
+    return !m.masterKeyForm &&
+        keyAlgorithmFor(
+            m.signingKey->slice(),
+            KeyRole::ValidatorSigning | KeyRole::PublisherKey,
+            EnabledAlgorithms::alwaysEnabled()) != nullptr;
 }
 
 bool
