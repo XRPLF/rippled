@@ -223,8 +223,7 @@ public:
         std::vector<std::filesystem::path> read{options.keyFile};
         if (input)
             read.push_back(*input);
-        for (auto const* file :
-             {&options.tokenFile, &options.manifestFile, &options.validatorsFile})
+        for (auto const* file : {&options.tokenFile, &options.manifestFile})
         {
             if (*file)
                 read.push_back(**file);
