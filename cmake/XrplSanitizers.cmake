@@ -11,22 +11,16 @@
    The flags are applied to the 'common' interface library which is linked to all targets in the project.
 
    The module also generates a source file with the default runtime options of each active sanitizer,
-   which add_sanitizer_defaults() adds to an executable. The options come from the files in
-   sanitizers/suppressions, and they name the suppression file in 'sanitizer_suppressions_dir'.
+   which add_sanitizer_defaults() adds to an executable.
 #]===================================================================]
 
 include_guard(GLOBAL)
 include(CompilationEnv)
 
 #[=[
-Compile the default runtime options of the active sanitizers into an
-executable, so that it runs with them without an environment variable.
-Does nothing for a build without a sanitizer.
+Compile the default runtime options of the active sanitizers into an executable.
 
     add_sanitizer_defaults(<target>)
-
-Arguments:
-    target: The executable to add the generated source file to.
 ]=]
 function(add_sanitizer_defaults target)
     if(SANITIZERS_ENABLED)
@@ -122,16 +116,12 @@ if(sanitizers_list)
     target_compile_definitions(common INTERFACE SANITIZERS=${sanitizers_str})
 endif()
 
-# The directory that a sanitizer build reads its suppression files from at run
-# time. A build that is packaged sets it to the directory that the package
-# installs them in.
 set(sanitizer_suppressions_dir
     "${CMAKE_SOURCE_DIR}/sanitizers/suppressions"
     CACHE PATH
     "Directory of the sanitizer suppression files at run time"
 )
-# The path is written between single quotes in the options of a sanitizer, and
-# it is an item of a CMake list.
+# The path is single-quoted in the sanitizer options, and is a CMake list item.
 if(sanitizer_suppressions_dir MATCHES "[';]")
     message(
         FATAL_ERROR
@@ -141,21 +131,16 @@ if(sanitizer_suppressions_dir MATCHES "[';]")
 endif()
 
 #[=[
-Append the hook that gives one sanitizer its default options to
-'sanitizer_default_hooks' in the caller's scope.
+Append the default-options hook of one sanitizer to 'sanitizer_default_hooks'
+in the caller's scope.
 
-    add_sanitizer_default_hook(<name> <description> [<option>...])
+    add_sanitizer_default_hook(<name> [<option>...])
 
 Arguments:
-    name:        The name of the sanitizer in its hook, option file and
-                 suppression file: asan, lsan, tsan or ubsan.
-    description: The name of the sanitizer for the comment of the hook.
-    option:      Options to add after those of the option file.
-
-The path of the suppression file is quoted, because a sanitizer ends an
-unquoted value at a space.
+    name:   asan, lsan, tsan or ubsan, as in the hook and file names.
+    option: Options to add after those of the option file.
 ]=]
-function(add_sanitizer_default_hook name description)
+function(add_sanitizer_default_hook name)
     set(options_file
         "${CMAKE_SOURCE_DIR}/sanitizers/suppressions/runtime-${name}-options.txt"
     )
@@ -165,6 +150,7 @@ function(add_sanitizer_default_hook name description)
         PROPERTY CMAKE_CONFIGURE_DEPENDS "${options_file}"
     )
     file(STRINGS "${options_file}" options)
+    # Quoted, because a sanitizer ends an unquoted value at a space.
     list(
         APPEND options
         ${ARGN}
@@ -177,10 +163,6 @@ function(add_sanitizer_default_hook name description)
     string(
         APPEND sanitizer_default_hooks
         "\n"
-        "/** Give ${description} its default options.\n"
-        " *\n"
-        " * @return The options, in the format of the environment variable.\n"
-        " */\n"
         "// NOLINTNEXTLINE(bugprone-reserved-identifier, readability-identifier-naming)\n"
         "[[gnu::used, gnu::visibility(\"default\")]] char const*\n"
         "__${name}_default_options()\n"
@@ -191,8 +173,8 @@ function(add_sanitizer_default_hook name description)
     set(sanitizer_default_hooks "${sanitizer_default_hooks}" PARENT_SCOPE)
 endfunction()
 
-# Only the active sanitizers get a hook: the clang runtimes of ASan and TSan
-# also read the hook of UBSan, and stop when its suppression file is missing.
+# Only for the active sanitizers: the clang ASan and TSan runtimes also call
+# the UBSan hook, and stop when its suppression file is missing.
 set(sanitizer_default_hooks "")
 if(enable_asan)
     # GCC reports a mismatch between the allocation functions of its runtime.
@@ -200,15 +182,15 @@ if(enable_asan)
     if(is_gcc)
         set(asan_extra_options "alloc_dealloc_mismatch=0")
     endif()
-    add_sanitizer_default_hook(asan AddressSanitizer ${asan_extra_options})
+    add_sanitizer_default_hook(asan ${asan_extra_options})
     # An ASan build runs LeakSanitizer as well.
-    add_sanitizer_default_hook(lsan LeakSanitizer)
+    add_sanitizer_default_hook(lsan)
 endif()
 if(enable_tsan)
-    add_sanitizer_default_hook(tsan ThreadSanitizer)
+    add_sanitizer_default_hook(tsan)
 endif()
 if(enable_ubsan)
-    add_sanitizer_default_hook(ubsan UndefinedBehaviorSanitizer)
+    add_sanitizer_default_hook(ubsan)
 endif()
 
 set(sanitizer_defaults_source

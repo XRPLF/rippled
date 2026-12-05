@@ -88,9 +88,7 @@ def test_variant_names_the_sanitizer_of_the_binary() -> None:
 
 
 def test_sanitizer_package_ships_the_suppressions_that_ci_tests_with() -> None:
-    # The build job passes each sanitizer its suppression file in one
-    # 'include=...:suppressions=...' value. The package has to ship the same
-    # files, all of them, under the same variables.
+    # The build job sets each variable to 'include=...:suppressions=...'.
     pattern = r"(\w+)_OPTS?(?:IONS)?=\"?include=\$\{SUPP\}/[\w.-]+:suppressions=\$\{SUPP\}/([\w.-]+)"
     in_ci = {
         (f"{sanitizer}_OPTIONS", suppressions)
@@ -104,15 +102,12 @@ def test_sanitizer_package_ships_the_suppressions_that_ci_tests_with() -> None:
 
 
 def test_sanitizer_package_ships_the_suppressions_that_the_build_names() -> None:
-    # cmake/XrplSanitizers.cmake compiles "suppressions='<directory>/<name>.supp'"
-    # into the binary for each hook, with the directory from this argument. The
-    # quotes keep a directory with a space in one value.
     cmake = SANITIZERS_CMAKE.read_text()
     variable = b.SANITIZER_DIR_ARG.removeprefix("-D").partition("=")[0]
     assert f"set({variable}" in cmake
     assert f"suppressions='${{{variable}}}/${{name}}.supp'" in cmake
     hooks = set(
-        re.findall(r"^\s*add_sanitizer_default_hook\((\w+) ", cmake, re.MULTILINE)
+        re.findall(r"^\s*add_sanitizer_default_hook\((\w+)", cmake, re.MULTILINE)
     )
     shipped = {
         name.removesuffix(".supp")
@@ -130,8 +125,7 @@ def test_sanitizer_files_are_staged_and_named_for_the_version_probe() -> None:
             staged = {path.name for path in (Path(directory) / "sanitizers").iterdir()}
         assert staged == names, variant
 
-        # The probe runs before the package is installed, so each variable names
-        # the file in the source tree.
+        # The probe runs before the install, so each variable names a source file.
         for variable, value in b.sanitizer_environment(variant).items():
             key, _, quoted = value.partition("=")
             assert key == "suppressions", (variant, variable)
@@ -151,8 +145,7 @@ def test_sanitizer_binary_must_read_the_installed_files() -> None:
         binary.write_bytes(b"\0".join(option.encode() for option in options))
         b.check_sanitizer_dir(binary, variant)
 
-        # A binary that was built for another directory, and one that names
-        # only one of its two files.
+        # Built for another directory, and with only one of the two files.
         for content in (
             "\0".join(options).replace(b.SANITIZER_DIR, "/src/sanitizers/suppressions"),
             options[0],

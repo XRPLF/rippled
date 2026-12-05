@@ -189,8 +189,6 @@ def test_images_name_the_distro() -> None:
 
 
 def test_packaged_sanitizer_config_builds_for_the_installed_files() -> None:
-    # A sanitizer binary reads its suppression files from a directory that is
-    # fixed at build time, so a packaged one is built for the install path.
     sanitized = {
         "compiler": ["clang"],
         "events": [g.Event.PUSH],

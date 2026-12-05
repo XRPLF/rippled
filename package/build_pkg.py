@@ -50,10 +50,7 @@ SANITIZER_VARIANTS = {
 VARIANTS = ("", "assert", *SANITIZER_VARIANTS)
 
 # The suppression file of each sanitizer in sanitizers/suppressions, keyed by
-# the build metadata of that sanitizer, under its environment variable. These
-# are the files that CI runs the tests with (reusable-build-test-config.yml). A
-# sanitizer build has its default options compiled in, and they name the
-# suppression file (cmake/XrplSanitizers.cmake). An ASan build runs
+# its build metadata and its environment variable. An ASan build runs
 # LeakSanitizer too.
 SANITIZER_SUPPRESSIONS = {
     "ASAN": {"ASAN_OPTIONS": "asan.supp", "LSAN_OPTIONS": "lsan.supp"},
@@ -235,10 +232,8 @@ def sanitizer_suppressions(variant: str) -> dict[str, str]:
 
 
 def suppressions_option(path: Path | str) -> str:
-    """The sanitizer option that names a suppression file, as
-    cmake/XrplSanitizers.cmake compiles it into a binary.
-
-    The path is quoted, because a sanitizer ends an unquoted value at a space.
+    """The sanitizer option that names a suppression file. The path is quoted,
+    because a sanitizer ends an unquoted value at a space.
 
     @param path The path of the suppression file.
     @return The option, in the format of the environment variable.
@@ -250,9 +245,8 @@ def suppressions_option(path: Path | str) -> str:
 def sanitizer_environment(variant: str) -> dict[str, str]:
     """The environment that lets the binary of a sanitizer variant run here.
 
-    The binary reads its suppression files from SANITIZER_DIR, where they are
-    only once the package is installed. Each variable names the same file in
-    the source tree, which replaces the compiled-in path.
+    The compiled-in paths exist only once the package is installed, so each
+    variable names the file in the source tree.
 
     @param variant The sanitizer variant that the package is built as.
     @return The option that names the suppression file, by environment variable.
@@ -267,8 +261,7 @@ def sanitizer_environment(variant: str) -> dict[str, str]:
 def check_sanitizer_dir(xrpld: Path, variant: str) -> None:
     """Fail unless the binary reads its suppression files from SANITIZER_DIR.
 
-    A binary built with another directory would not start once its package is
-    installed, because the sanitizer stops when it cannot read the file.
+    Otherwise the installed binary would stop at startup.
 
     @param xrpld The binary that is about to be packaged.
     @param variant The sanitizer variant that the package is built as.
@@ -504,8 +497,6 @@ def main() -> None:
         "packaging, or point --build-dir at the directory holding them."
     )
 
-    # The spec does not install the suppression files of a sanitizer, and no
-    # sanitizer build is packaged as an RPM.
     assert package_type == "deb" or variant not in SANITIZER_VARIANTS, (
         f"the {variant} variant can only be packaged as a DEB: "
         "xrpld.spec does not install the suppression files of a sanitizer."

@@ -112,7 +112,7 @@ endfunction()
 function(add_sanitizer_defaults target)
 endfunction()
 
-function(add_sanitizer_default_hook name description)
+function(add_sanitizer_default_hook name)
 endfunction()
 
 function(rpcspec_generate_instantiations)
