@@ -1,6 +1,6 @@
 # Install one package format on every distro family it targets, one job per
-# package name and image, and run the binaries there. Called once per format by
-# reusable-package.yml, which owns the names and the image lists.
+# package and image, and run the binaries there. Called once per format by
+# reusable-package.yml, which owns the packages and the image lists.
 name: Install packages
 
 on:
@@ -10,8 +10,8 @@ on:
         description: 'The package format to install ("deb" or "rpm").'
         required: true
         type: string
-      package_names:
-        description: "JSON array of package names built for this format."
+      packages:
+        description: 'JSON array of the packages built for this format, each with its "package_name" and its "sanitizer" ("asan", "ubsan", "tsan" or empty).'
         required: true
         type: string
       images:
@@ -31,9 +31,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package_name: ${{ fromJson(inputs.package_names) }}
+        package: ${{ fromJson(inputs.packages) }}
         image: ${{ fromJson(inputs.images) }}
-    name: "${{ matrix.package_name }} on ${{ matrix.image }}"
+    name: "${{ matrix.package.package_name }} on ${{ matrix.image }}"
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -41,7 +41,7 @@ jobs:
       image: ${{ matrix.image }}
       # TSan re-executes itself with ASLR disabled when the kernel's address
       # layout does not suit it, which Docker's default seccomp profile blocks.
-      options: ${{ endsWith(matrix.package_name, '-tsan') && '--security-opt seccomp=unconfined' || '' }}
+      options: ${{ matrix.package.sanitizer == 'tsan' && '--security-opt seccomp=unconfined' || '' }}
     timeout-minutes: 10
 
     steps:
@@ -54,11 +54,23 @@ jobs:
           merge-multiple: true
           path: ${{ env.PACKAGE_DIR }}
 
+      # A sanitizer package depends on its debug symbols, at its own version.
+      # They are in no repository here, so they are installed from the file.
+      # The artifact of a sanitizer config ends with the name of its sanitizer.
+      - name: Download the debug symbols of a sanitizer package
+        if: ${{ matrix.package.sanitizer != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "*-${{ matrix.package.sanitizer }}-pkg-debug"
+          merge-multiple: true
+          path: ${{ env.PACKAGE_DIR }}
+
       - name: Find the package
         id: find
         env:
-          PACKAGE_NAME: ${{ matrix.package_name }}
+          PACKAGE_NAME: ${{ matrix.package.package_name }}
           PACKAGE_TYPE: ${{ inputs.package_type }}
+          SANITIZER: ${{ matrix.package.sanitizer }}
         run: |
           # The version follows the name, separated by '_' in a DEB and '-' in an
           # RPM. Requiring a digit after it is what keeps 'xrpld' from picking up
@@ -70,6 +82,16 @@ jobs:
               exit 1
           }
           echo "package=${package}" >>"${GITHUB_OUTPUT}"
+
+          if [[ -n "${SANITIZER}" ]]; then
+              pattern="${PACKAGE_NAME}-dbgsym_[0-9]*.*deb"
+              debug_package="$(find "${PACKAGE_DIR}" -type f -name "${pattern}" -print -quit)"
+              test -n "${debug_package}" || {
+                  echo "no ${pattern} found in ${PACKAGE_DIR}" >&2
+                  exit 1
+              }
+              echo "debug_package=${debug_package}" >>"${GITHUB_OUTPUT}"
+          fi
 
       - name: Make apt retry failed downloads
         if: ${{ inputs.package_type == 'deb' }}
@@ -90,25 +112,32 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
           IMAGE: ${{ matrix.image }}
           PACKAGE: ${{ steps.find.outputs.package }}
+          DEBUG_PACKAGE: ${{ steps.find.outputs.debug_package }}
         run: |
+          # The debug symbols of a sanitizer package are installed with it.
+          packages=("./${PACKAGE}")
+          if [[ -n "${DEBUG_PACKAGE}" ]]; then
+              packages+=("./${DEBUG_PACKAGE}")
+          fi
+
           fetch_deps() {
               # Fail on fetch errors here, not later with "unmet dependencies".
               apt-get update -qq --error-on=any
-              apt-get install -y -qq --download-only "./${PACKAGE}"
+              apt-get install -y -qq --download-only "$@"
           }
           export -f fetch_deps
 
           # Canonical's mirrors sometimes hang; fall back to Azure's on Ubuntu.
           # Only downloads are time-limited, so dpkg is never interrupted.
           if [[ "${IMAGE}" != ubuntu:* ]]; then
-              fetch_deps
-          elif ! timeout 60 bash -e -c fetch_deps; then
+              fetch_deps "${packages[@]}"
+          elif ! timeout 60 bash -e -c 'fetch_deps "$@"' bash "${packages[@]}"; then
               echo "::warning::Fetch failed or timed out; retrying from azure.archive.ubuntu.com"
               grep -rlE '(archive|security)\.ubuntu\.com' /etc/apt/sources.list /etc/apt/sources.list.d |
                   xargs sed -i -E 's#http://(archive|security)\.ubuntu\.com/#http://azure.archive.ubuntu.com/#'
-              fetch_deps
+              fetch_deps "${packages[@]}"
           fi
-          apt-get install -y "./${PACKAGE}"
+          apt-get install -y "${packages[@]}"
 
       # Rocky Linux and AlmaLinux pick a mirror from a mirrorlist, and now and
       # then get one that serves the repository metadata at a few hundred kB/s,
@@ -134,9 +163,9 @@ jobs:
       # 'DEADLYSIGNAL' line. So the output of the server goes to a file, and
       # that line fails the step for every sanitizer.
       - name: Run the server of a sanitizer package
-        if: ${{ endsWith(matrix.package_name, '-asan') || endsWith(matrix.package_name, '-ubsan') || endsWith(matrix.package_name, '-tsan') }}
+        if: ${{ matrix.package.sanitizer != '' }}
         env:
-          PACKAGE_NAME: ${{ matrix.package_name }}
+          SANITIZER: ${{ matrix.package.sanitizer }}
         run: |
           if env | grep -E '^[A-Z]+SAN_OPTIONS='; then
               echo "A sanitizer variable is set, so this does not test the package." >&2
@@ -177,7 +206,7 @@ jobs:
                       exit 1
                   fi
                   allowed=0
-                  if [[ "${PACKAGE_NAME}" == *-tsan ]]; then
+                  if [[ "${SANITIZER}" == tsan ]]; then
                       allowed=66
                   fi
                   if ((status != 0 && status != allowed)); then
@@ -191,6 +220,71 @@ jobs:
           done
           echo "The server did not answer." >&2
           exit 1
+
+      # A sanitizer can only match a suppression that names a function or a
+      # source file when it can name them itself. For that, the package depends
+      # on its debug symbols and on LLVM, which installs llvm-symbolizer. The
+      # binary of a sanitizer build has the option --sanitizer, which causes
+      # one finding of its sanitizer in a known function of
+      # src/xrpld/app/main/SanitizerSelfTest.cpp, and this uses it:
+      # - The report must have a frame with that function, that file and a
+      #   line. Only the debug symbols of this package can give all three.
+      # - With a suppression that names the function there must be no report,
+      #   and with one that names the file.
+      # A suppression file in the variable of a sanitizer replaces the one
+      # that is compiled in, so the suppression is added to a copy of the
+      # packaged file.
+      - name: Check the symbols of a sanitizer package
+        if: ${{ matrix.package.sanitizer != '' }}
+        env:
+          SANITIZER: ${{ matrix.package.sanitizer }}
+        run: |
+          source_file=src/xrpld/app/main/SanitizerSelfTest.cpp
+          # The function of the finding, the type of its suppression, and the
+          # variable and the packaged file that hold the suppressions.
+          show_stack=()
+          case "${SANITIZER}" in
+              asan) function=sanitizerSelfTestLeak type=leak variable=LSAN_OPTIONS packaged=lsan.supp ;;
+              tsan) function=sanitizerSelfTestRace type=race variable=TSAN_OPTIONS packaged=tsan.supp ;;
+              ubsan)
+                  function=sanitizerSelfTestOverflow type=signed-integer-overflow variable=UBSAN_OPTIONS packaged=ubsan.supp
+                  # UBSan only prints the stack of a finding with this option.
+                  show_stack=(UBSAN_OPTIONS=print_stacktrace=1)
+                  ;;
+          esac
+          work="$(mktemp -d)"
+
+          # A frame with the function and the source file, as
+          # "#1 0x1 in f() /a.cpp:1" (ASan, UBSan) or "#1 f() /a.cpp:1 (xrpld+0x1)" (TSan).
+          frame="^ +#[0-9]+ .*${function}.* /[^ ]*${source_file}:[0-9]+"
+          # ThreadSanitizer missed the race in 2 of about 30000 runs when this was
+          # written, so a run without the frame is repeated twice at most.
+          found=false
+          for attempt in 1 2 3; do
+              env "${show_stack[@]}" xrpld --sanitizer >"${work}/report.log" 2>&1 || true
+              if grep -E "${frame}" "${work}/report.log"; then
+                  found=true
+                  break
+              fi
+              cat "${work}/report.log"
+              echo "Run ${attempt}: no frame of the report names ${function} with ${source_file}." >&2
+          done
+          if [[ "${found}" == false ]]; then
+              exit 1
+          fi
+
+          for template in "${function}" "${source_file}"; do
+              cp "/usr/share/xrpld/sanitizers/${packaged}" "${work}/test.supp"
+              printf '\n%s:%s\n' "${type}" "${template}" >>"${work}/test.supp"
+              status=0
+              env "${variable}=suppressions=${work}/test.supp" xrpld --sanitizer >"${work}/suppressed.log" 2>&1 || status=$?
+              if ((status != 0)) || grep -E 'SUMMARY: [A-Za-z]+Sanitizer|runtime error:' "${work}/suppressed.log"; then
+                  cat "${work}/suppressed.log"
+                  echo "The suppression ${type}:${template} did not match (status ${status})." >&2
+                  exit 1
+              fi
+              echo "The suppression ${type}:${template} matched."
+          done
 
       - name: Run validator-keys
         run: validator-keys --version

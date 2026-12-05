@@ -118,6 +118,45 @@ cannot read that file, so three things have to agree, and each has a check:
   prints a `DEADLYSIGNAL` line, and can also exit with 66. The test reads the
   output of the server, and that line fails it for every sanitizer.
 
+Most entries of `tsan.supp` and both entries of `lsan.supp` name a function or
+a source file. A sanitizer can only match them when it can name the functions
+and the source files of a report itself, which takes the debug info of the
+binary and a symbolizer program. `dh_strip` moves the debug info out of the
+binary into the `-dbgsym` package. So a sanitizer package depends on two more
+packages, which `build_pkg.py` renders into `@SANITIZER_DEPENDS@` of
+`debian/control.in`:
+
+- Its own `-dbgsym` package, at its own version. The debug file is installed
+  under `/usr/lib/debug/.build-id`, where `llvm-symbolizer` finds it.
+- `llvm`, which installs `llvm-symbolizer` on `PATH` on every distribution
+  that the install test covers. Every sanitizer uses it without an option. A
+  versioned package, such as `llvm-19`, only installs `llvm-symbolizer-19`,
+  which a sanitizer does not find. `addr2line` of binutils is not sufficient:
+  on Debian 11, Ubuntu 20.04 and Ubuntu 22.04 it cannot read the line tables
+  that clang writes, so a suppression with a source file does not match there,
+  and ASan and LSan only use it with `allow_addr2line=1`.
+
+The install test installs the `-dbgsym` package from the `<config>-pkg-debug`
+artifact together with the package, and then checks the symbols with
+`xrpld --sanitizer`. Only a sanitizer build has that option. It causes one
+finding of the sanitizer in a known function of
+`src/xrpld/app/main/SanitizerSelfTest.cpp`: a leak for ASan, a data race for
+TSan and a signed integer overflow for UBSan (see
+[the sanitizer documentation](../docs/build/sanitizers.md#self-test-of-a-sanitizer-build)).
+For each sanitizer package:
+
+- The report must have a frame with that function, that source file and a
+  line. The test repeats a run without that frame twice at most, because
+  ThreadSanitizer did not report the race in 2 of about 30000 runs when the test
+  was written.
+- With a suppression that names the function there must be no report, and
+  with one that names the source file. The test adds the suppression to a copy
+  of the packaged suppression file, because a file in the environment variable
+  replaces the one that is compiled in.
+
+`test_generate.py` checks that the names in the install test are those of the
+source file, and that no suppression file and no ignorelist entry matches them.
+
 `build_pkg.py` itself runs the binary before the package is installed, so it
 names the suppression files of the source tree in the environment for that
 probe. An operator changes an option the same way: the environment variable of
@@ -430,9 +469,11 @@ the flavours in `VARIANTS`; see [Package variants](#package-variants). The RPM
 path passes it to the spec as the `pkg_variant` macro, which suffixes `Name` and
 adds the `Conflicts`/`Provides` pair. Debian control files have no conditionals, so the DEB path renders
 `debian/control.in` and `debian/lintian-overrides.in` instead, substituting
-`@PKG@` with the package name and `@VARIANT_FIELDS@` with the
-`Conflicts`/`Replaces`/`Provides` block, empty for the plain package; a token
-with no value fails the build rather than reaching dpkg. The files debhelper
+`@PKG@` with the package name, `@VARIANT_FIELDS@` with the
+`Conflicts`/`Replaces`/`Provides` block, empty for the plain package, and
+`@SANITIZER_DEPENDS@` with the dependencies that only a sanitizer variant has;
+a token with no value fails the build rather than reaching dpkg, and a token
+with an empty value that is alone on its line leaves no line. The files debhelper
 keys by package name (`docs`, `links`, and the units) are staged under that same
 name. The paths inside the package are unchanged either way, so `debian/rules`
 reads its package name from `dh_listpackages` and names the unit, sysusers,
