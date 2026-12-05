@@ -8,10 +8,12 @@
 
 #include <boost/program_options.hpp>
 
+#include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <format>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <ostream>
 #include <stdexcept>
@@ -68,6 +70,19 @@ optionsDescription(ToolOptions& options)
         sets(options.keyFile),
         "Specify the key file (default: ~/.xrpld/validator-keys.json, or "
         "~/.ripple/validator-keys.json when only that one exists).")(
+        "token-sequence",
+        po::value<std::uint32_t>()->notifier([&options](std::uint32_t sequence) {
+            // One token must still fit below the revocation sequence.
+            if (sequence > std::numeric_limits<std::uint32_t>::max() - 2)
+            {
+                Throw<UsageError>(
+                    "The token sequence is too high for another token: " +
+                    std::to_string(sequence));
+            }
+            options.tokenSequence = sequence;
+        }),
+        "Sequence of the manifest in use for a master key made elsewhere; the first token "
+        "follows it (create_keys, create_external).")(
         "token-key-type",
         po::value<std::string>()->notifier([&options](std::string const& name) {
             options.tokenKeyType = keyTypeFromString(name);
@@ -86,7 +101,11 @@ optionsDescription(ToolOptions& options)
         "Write the token, manifest, revocation or signed list to this file; a signed list "
         "is readable by everyone, the rest by the owner only.")(
         "list-version",
-        po::value<unsigned>()->notifier([&options](unsigned v) { options.listVersion = v; }),
+        po::value<unsigned>()->notifier([&options](unsigned version) {
+            if (version != 1 && version != 2)
+                Throw<UsageError>("Unknown list version: " + std::to_string(version));
+            options.listVersion = version;
+        }),
         "Signed list version: 1 (default) or 2.")(
         "append", sets(options.appendFile), "Version 2 list to add the new blob to.")(
         "validators",

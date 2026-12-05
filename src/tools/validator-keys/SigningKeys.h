@@ -69,6 +69,7 @@ public:
     struct Finished
     {
         std::string manifest;
+        PublicKey signingKey;
         std::optional<SecretKey> secret;
     };
 
@@ -76,8 +77,9 @@ public:
      * Generates a new master key.
      *
      * @param keyType The master key's type
+     * @param tokenSequence The sequence the first token follows
      */
-    explicit SigningKeys(KeyType keyType);
+    explicit SigningKeys(KeyType keyType, std::uint32_t tokenSequence = 0);
 
     /**
      * Holds a master key whose secret this key file stores.
@@ -166,6 +168,15 @@ public:
      */
     Finished
     finishToken(Blob const& masterSig, std::optional<Blob> const& signingSig = std::nullopt);
+
+    /**
+     * Abandons the pending token. Its sequence is not used again, since the
+     * signer may hold a signature for it.
+     *
+     * @throws std::runtime_error if no token is pending
+     */
+    void
+    discardToken();
 
     /**
      * Makes a token signed with the master secret in this key file.

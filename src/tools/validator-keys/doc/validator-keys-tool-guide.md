@@ -36,8 +36,11 @@ Without `--keyfile` the tool uses `~/.xrpld/validator-keys.json`. A key file
 left at `~/.ripple/validator-keys.json` by an earlier version is still used
 when `~/.xrpld/validator-keys.json` does not exist.
 
-The tool writes the key file readable by its owner only. A filesystem that
-keeps no file modes, such as FAT or exFAT, does not keep that restriction.
+The tool writes the key file readable by its owner only, and makes a missing
+directory for it that only its owner can open. A new key file is put in place
+with a hard link, so the tool cannot create one on a filesystem that has none,
+such as FAT or exFAT. Such a filesystem keeps no file modes either, so a key
+file copied there loses that restriction.
 Copy the key file to a secure but recoverable location, such as an encrypted USB
 flash drive. Do not modify its contents.
 
@@ -54,7 +57,7 @@ validator token:
 Sample output:
 
 ```
-  Update xrpld.cfg file with these values:
+  Update xrpld.cfg file with these values and restart xrpld:
 
   # validator public key: nHUtNnLVx7odrz5dnfb2xpIgbEeJPbzJWfdicSkGyVw1eE5GpjQr
 
@@ -96,6 +99,28 @@ Sample output:
 Add the `[validator_key_revocation]` value to this validator's config and
 restart xrpld. Rename the old key file and generate new [validator keys](#validator-keys) and
 a corresponding [validator token](#validator-token).
+
+## Domain
+
+A validator can name the domain that runs it. The domain goes into the
+manifest, so setting it makes a new token:
+
+```
+  $ validator-keys set_domain example.com
+```
+
+The output is the attestation for the domain's `xrp-ledger.toml` file and the
+new `[validator_token]` for `xrpld.cfg`. `clear_domain` removes the domain the
+same way, and `attest_domain` prints the attestation again.
+
+## Showing the Manifest
+
+```
+  $ validator-keys show_manifest [hex|base64]
+```
+
+prints the last manifest the key file made, with its sequence, as base64 (the
+default) or hex. After a revocation it is the revocation, whose sequence is 4294967295.
 
 ## Signing
 
@@ -154,6 +179,16 @@ manifest that names the signing key of the one it already holds, and
   $ validator-keys finish_token <master signature> <signing signature> --out manifest.txt
 ```
 
+A token that was started stays pending in the key file until `finish_token`
+gets its signature, and no other token can start. When the signature will not
+come, abandon the token:
+
+```
+  $ validator-keys discard_token
+```
+
+Its sequence is not used again, since the signer may hold a signature for it.
+
 A secp256k1 signature from an external signer must be in the fully canonical
 form a server accepts (a low `S` value in the DER encoding); the tool rejects
 any other form. An ed25519 signature has one form.
@@ -177,10 +212,17 @@ publisher's signing key only, since xrpld loads secp256k1 tokens from
 `[validator_token]` and no other. `--out` writes the token to a file readable
 only by its owner instead of printing it.
 
-The manifest's sequence is `token_sequence` in the key file. A server keeps
-the highest sequence it has seen for a master key, so a key migrated from
-another tool must start `token_sequence` above the sequence of the manifest
-currently published.
+Each token's manifest has the next sequence after `token_sequence` in the key
+file. A server keeps the highest sequence it has seen for a master key, so a
+key that already has a manifest in use, made by another tool or held in
+hardware, starts from that manifest's sequence:
+
+```
+  $ validator-keys create_external <public key> --token-sequence <sequence in use>
+```
+
+`create_keys` takes the option too. The first token then has the next
+sequence.
 
 ### Signing a list
 

@@ -35,7 +35,6 @@ namespace xrpl::test {
 using tools::makeSignedList;
 using tools::parseUnsignedList;
 using tools::SigningKeys;
-using tools::signList;
 using tools::tokenToBase64;
 using tools::UnsignedList;
 using tools::verifyList;
@@ -163,7 +162,7 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
         return makeSignedList(
             required(deserializeManifest(base64Decode(signer.manifest))),
             list,
-            signList(list, signer.signingKey, signer.signingSecret),
+            signText(list.bytes, signer),
             version,
             append,
             now);

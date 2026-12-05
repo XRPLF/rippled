@@ -2,7 +2,6 @@
 
 #include <tools/validator-keys/Files.h>
 
-#include <xrpl/basics/FileUtilities.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base64.h>
@@ -15,7 +14,6 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/PublicKey.h>
-#include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/server/Manifest.h>
 
@@ -31,7 +29,6 @@
 #include <set>
 #include <stdexcept>
 #include <string>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -592,12 +589,6 @@ requireUnexpired(UnsignedList const& list, std::uint32_t now)
         Throw<std::runtime_error>(
             R"(The list's "expiration" is not after now; a server would take it as expired)");
     }
-}
-
-std::string
-signList(UnsignedList const& list, PublicKey const& signingKey, SecretKey const& signingSecret)
-{
-    return strHex(sign(signingKey, signingSecret, makeSlice(list.bytes)));
 }
 
 json::Value

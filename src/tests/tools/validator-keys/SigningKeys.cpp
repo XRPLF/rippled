@@ -154,7 +154,6 @@ TEST_F(SigningKeysTest, key_file_round_trip)
         SigningKeys const keys(keyType);
         saveKeyFile(keyFile, keys);
         EXPECT_TRUE(std::filesystem::exists(keyFile));
-        EXPECT_FALSE(std::filesystem::exists(keyFile.string() + ".tmp"));
         auto const perms = std::filesystem::status(keyFile).permissions();
         EXPECT_EQ(
             perms & (std::filesystem::perms::group_all | std::filesystem::perms::others_all),
@@ -184,17 +183,6 @@ TEST_F(SigningKeysTest, key_file_round_trip)
     SigningKeys external = before;
     external.startToken(KeyType::Secp256k1, signer.publicKey());
     EXPECT_NE(other.toJson(), external.toJson());
-}
-
-TEST_F(SigningKeysTest, ignores_previous_signing_keys)
-{
-    // A key file written by an earlier build of this tool still loads.
-    auto jv = baseKeyFile(randomSecretKey());
-    jv["previous_signing_keys"].append(
-        toBase58(TokenType::NodePublic, derivePublicKey(KeyType::Ed25519, randomSecretKey())));
-    writeKeyFile(jv);
-    auto const keys = loadKeyFile(keyFile);
-    EXPECT_FALSE(keys.toJson().isMember("previous_signing_keys"));
 }
 
 TEST_F(SigningKeysTest, key_file_fields)

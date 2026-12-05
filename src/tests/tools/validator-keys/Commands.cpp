@@ -12,7 +12,6 @@
 #include <xrpl/json/Secret.h>
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
-#include <xrpl/json/to_string.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -804,33 +803,24 @@ TEST_F(CommandsTest, ed25519_token_file_is_for_publishers)
     EXPECT_NE(readFile(*toFile.outFile).find("[validator_token]"), std::string::npos);
 }
 
-TEST_F(CommandsTest, external_ed25519_token_is_for_publishers)
+TEST_F(CommandsTest, finish_token_names_what_the_token_is_for)
 {
     // The signer stands in for the hardware holding the master key
     SigningKeys const signer(KeyType::Ed25519);
-    run("create_external", {toBase58(TokenType::NodePublic, signer.publicKey())}, options);
-    ToolOptions ed25519 = options;
-    ed25519.tokenKeyType = KeyType::Ed25519;
-    auto const start = run("start_token", {}, ed25519).out;
-    auto const finish =
-        run("finish_token", {signHex(signer, start.substr(0, start.find('\n')))}, options).out;
-    EXPECT_NE(finish.find(kForPublishers), std::string::npos) << finish;
-    EXPECT_EQ(finish.find(kUpdateConfig), std::string::npos) << finish;
-    EXPECT_NE(finish.find("[validator_token]"), std::string::npos) << finish;
-}
-
-TEST_F(CommandsTest, external_secp256k1_token_updates_config)
-{
-    // The signer stands in for the hardware holding the master key
-    SigningKeys const signer(KeyType::Ed25519);
-    run("create_external", {toBase58(TokenType::NodePublic, signer.publicKey())}, options);
-    ToolOptions secp256k1 = options;
-    secp256k1.tokenKeyType = KeyType::Secp256k1;
-    auto const start = run("start_token", {}, secp256k1).out;
-    auto const finish =
-        run("finish_token", {signHex(signer, start.substr(0, start.find('\n')))}, options).out;
-    EXPECT_NE(finish.find(kUpdateConfig), std::string::npos) << finish;
-    EXPECT_EQ(finish.find(kForPublishers), std::string::npos) << finish;
+    for (auto const keyType : {KeyType::Ed25519, KeyType::Secp256k1})
+    {
+        auto const external = optionsFor(file(std::string(to_string(keyType)) + ".json"));
+        run("create_external", {toBase58(TokenType::NodePublic, signer.publicKey())}, external);
+        ToolOptions typed = external;
+        typed.tokenKeyType = keyType;
+        auto const start = run("start_token", {}, typed).out;
+        auto const finish =
+            run("finish_token", {signHex(signer, start.substr(0, start.find('\n')))}, external).out;
+        bool const forPublishers = keyType == KeyType::Ed25519;
+        EXPECT_EQ(finish.find(kForPublishers) != std::string::npos, forPublishers) << finish;
+        EXPECT_EQ(finish.find(kUpdateConfig) != std::string::npos, !forPublishers) << finish;
+        EXPECT_NE(finish.find("[validator_token]"), std::string::npos) << finish;
+    }
 }
 
 TEST_F(CommandsTest, sign)
@@ -840,6 +830,85 @@ TEST_F(CommandsTest, sign)
         commandError("sign", {""}, options), "Syntax error: Must specify data string to sign");
     auto const loaded = keys(options);
     EXPECT_EQ(run("sign", {"data"}, options).out, loaded.sign("data") + "\n");
+}
+
+TEST_F(CommandsTest, token_sequence_of_a_new_key_file)
+{
+    // The last sequence that leaves room for one token below the revocation
+    auto last = options;
+    last.tokenSequence = std::numeric_limits<std::uint32_t>::max() - 2;
+    run("create_keys", {}, last);
+    EXPECT_EQ(keys(last).sequence(), std::numeric_limits<std::uint32_t>::max() - 2);
+    run("create_token", {}, last);
+    EXPECT_EQ(keys(last).sequence(), std::numeric_limits<std::uint32_t>::max() - 1);
+
+    auto external = optionsFor(file("external.json"));
+    external.tokenSequence = 7;
+    run("create_external", {strHex(randomKeyPair(KeyType::Ed25519).first)}, external);
+    EXPECT_EQ(keys(external).sequence(), 7u);
+}
+
+TEST_F(CommandsTest, show_manifest_names_the_manifests_sequence)
+{
+    run("create_keys", {}, options);
+    // The encoding is checked before the key file has a manifest
+    EXPECT_EQ(commandError("show_manifest", {"other"}, options), "Unknown encoding 'other'");
+
+    run("create_token", {}, options);
+    EXPECT_TRUE(run("show_manifest", {}, options).out.starts_with("Manifest #1 (Base64):\n"));
+    run("revoke_keys", {}, options);
+    EXPECT_TRUE(
+        run("show_manifest", {"hex"}, options).out.starts_with("Manifest #4294967295 (Hex):\n"));
+}
+
+TEST_F(CommandsTest, discard_token)
+{
+    EXPECT_EQ(
+        commandError("discard_token", {}, optionsFor(file("none.json"))),
+        "Failed to open key file: " + file("none.json").string());
+    run("create_keys", {}, options);
+    EXPECT_EQ(commandError("discard_token", {}, options), "No pending token to discard");
+
+    auto const first = run("start_token", {}, options).out;
+    EXPECT_EQ(
+        run("discard_token", {}, options).out,
+        "The pending token is discarded. The next token has sequence 2.\n");
+    EXPECT_EQ(keys(options).sequence(), 1u);
+    // Nothing is pending, and the next token signs other bytes
+    EXPECT_EQ(commandError("finish_token", {"00"}, options), "No pending token to finish");
+    EXPECT_NE(run("start_token", {}, options).out, first);
+    run("discard_token", {}, options);
+    run("create_token", {}, options);
+    EXPECT_TRUE(run("show_manifest", {}, options).out.starts_with("Manifest #3 "));
+}
+
+TEST_F(CommandsTest, sign_list_refuses_a_document_verify_list_cannot_read)
+{
+    run("create_keys", {}, options);
+    auto signer = options;
+    signer.tokenKeyType = KeyType::Ed25519;
+    signer.outFile = file("token.txt");
+    run("create_token", {}, signer);
+
+    // Keys without manifests, so the list fits the read limit and its
+    // base64 blob does not
+    std::string entries;
+    for (int i = 0; i < 40000; ++i)
+    {
+        entries += std::string(i == 0 ? "" : ",") + R"({"validation_public_key":")" +
+            strHex(randomKeyPair(KeyType::Ed25519).first) + "\"}";
+    }
+    auto const list = file("large.json");
+    writeFile(
+        list,
+        R"({"sequence":1,"expiration":)" + std::to_string(netClockNow() + 3600) +
+            R"(,"validators":[)" + entries + "]}");
+    auto large = optionsFor(options.keyFile);
+    large.tokenFile = file("token.txt");
+    large.outFile = file("large-signed.json");
+    EXPECT_EQ(
+        commandError("sign_list", {list}, large), "The signed list is larger than 4194304 bytes");
+    EXPECT_FALSE(std::filesystem::exists(*large.outFile));
 }
 
 TEST_F(CommandsTest, list_commands)
@@ -1230,6 +1299,13 @@ TEST_F(CommandsTest, cli)
     usage({"--keyfile", key, "unknown"}, "Unknown command: unknown");
     usage({"--keyfile", key, "create_keys", "x"}, "Syntax error: Wrong number of arguments");
     usage({"--keyfile", key, "--token-key-type", "foo", "create_token"}, "Unknown key type: foo");
+    usage({"--list-version", "3", "sign_list", "l"}, "Unknown list version: 3");
+    usage(
+        {"--keyfile", key, "--token-sequence", "4294967294", "create_keys"},
+        "The token sequence is too high for another token: 4294967294");
+    usage(
+        {"--keyfile", key, "--token-sequence", "1", "create_token"},
+        "Syntax error: --token-sequence does not apply to create_token");
     usage(
         {"--keyfile", key, "start_token", "--signing-key", "nope"},
         "Unable to parse public key: nope");
@@ -1318,27 +1394,19 @@ TEST_F(CommandsTest, publisher_contract)
     auto const attest = call({"--keyfile", key, "attest_domain"}).out;
     EXPECT_NE(attest.find("attestation=\""), std::string::npos) << attest;
 
-    // The publisher rewrites token_sequence itself, with two-space indentation
-    auto keyJson = parseJson(readFile(key));
-    std::string rewritten = "{\n";
-    for (auto const& name : keyJson.getMemberNames())
-    {
-        auto const value = name == "token_sequence" ? json::Value(10) : keyJson[name];
-        rewritten +=
-            "  \"" + name + "\": " + json::to_string(value, json::SecretPolicy::RevealAll) + ",\n";
-    }
-    rewritten.erase(rewritten.size() - 2);
-    writeFile(key, rewritten + "\n}");
+    // A key made elsewhere whose manifest in use has sequence 10
+    std::string const migrated = file("migrated.json");
+    call({"--keyfile", migrated, "--token-sequence", "10", "create_keys"});
     call({
         "--keyfile",
-        key,
+        migrated,
         "create_token",
         "--token-key-type",
         "ed25519",
         "--out",
-        file("token.txt"),
+        file("migrated-token.txt"),
     });
-    EXPECT_EQ(shownManifest(key).substr(0, 13), "Manifest #11 ");
+    EXPECT_EQ(shownManifest(migrated).substr(0, 13), "Manifest #11 ");
 
     // sign and verify with the token file
     auto const validators = makeValidators(2);

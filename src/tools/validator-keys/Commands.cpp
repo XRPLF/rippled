@@ -12,13 +12,9 @@
 #include <xrpl/basics/strHex.h>
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
-#include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
-#include <xrpl/protocol/SField.h>
-#include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/SecretKey.h>
-#include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Manifest.h>
 
@@ -28,14 +24,11 @@
 #include <array>
 #include <cerrno>
 #include <cstddef>
-#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <exception>
 #include <filesystem>
 #include <optional>
 #include <ostream>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -163,12 +156,19 @@ public:
     void
     json(json::Value const& jv)
     {
+        auto const text = jv.toStyledString();
+        // verify_list and --append read at most this much.
+        if (text.size() > kMaxFileBytes)
+        {
+            Throw<std::runtime_error>(
+                "The signed list is larger than " + std::to_string(kMaxFileBytes) + " bytes");
+        }
         if (!file_)
         {
-            out_ << jv.toStyledString() << std::endl;
+            out_ << text << std::endl;
             return;
         }
-        write(*file_, jv.toStyledString(), "The list");
+        write(*file_, text, "The list");
     }
 
 private:
@@ -244,10 +244,6 @@ emitFinished(SigningKeys const& keys, SigningKeys::Finished const& finished, Out
 {
     if (finished.secret)
     {
-        auto const keyType =
-            deserializeManifest(keys.manifest())
-                .and_then([](Manifest const& m) { return m.signingKey; })
-                .and_then([](PublicKey const& signingKey) { return publicKeyType(signingKey); });
         output.block(
             "validator_token",
             nodePublic(keys),
@@ -256,7 +252,7 @@ emitFinished(SigningKeys const& keys, SigningKeys::Finished const& finished, Out
                     .manifest = finished.manifest,
                     .validationSecret = *finished.secret,
                 }),
-            keyType);
+            publicKeyType(finished.signingKey));
     }
     else
     {
@@ -283,7 +279,7 @@ emitAttestation(SigningKeys const& keys, Context const& ctx)
 int
 cmdCreateKeys(Args const&, Context const& ctx)
 {
-    SigningKeys const keys(KeyType::Ed25519);
+    SigningKeys const keys(KeyType::Ed25519, ctx.options.tokenSequence.value_or(0));
     createKeyFile(ctx.options.keyFile, keys);
     storedNotice(ctx.options.keyFile, ctx.out);
     return EXIT_SUCCESS;
@@ -292,7 +288,7 @@ cmdCreateKeys(Args const&, Context const& ctx)
 int
 cmdCreateExternal(Args const& args, Context const& ctx)
 {
-    SigningKeys const keys(parsePublicKey(args[0]));
+    SigningKeys const keys(parsePublicKey(args[0]), ctx.options.tokenSequence.value_or(0));
     createKeyFile(ctx.options.keyFile, keys);
     storedNotice(ctx.options.keyFile, ctx.out);
     return EXIT_SUCCESS;
@@ -442,31 +438,37 @@ cmdSign(Args const& args, Context const& ctx)
 int
 cmdShowManifest(Args const& args, Context const& ctx)
 {
-    auto const keys = loadKeyFile(ctx.options.keyFile);
-    auto const& m = keys.manifest();
     // The encoding is optional; base64 is what a list's "manifest" field and
     // --manifest-file take.
-    std::string encoding = "base64";
-    if (!args.empty())
-        encoding = args[0];
-    if (m.empty())
+    std::string const encoding = args.empty() ? "base64" : args[0];
+    if (encoding != "base64" && encoding != "hex")
+        Throw<std::runtime_error>("Unknown encoding '" + encoding + "'");
+
+    auto const keys = loadKeyFile(ctx.options.keyFile);
+    auto const& m = keys.manifest();
+    auto const stored = deserializeManifest(m);
+    if (!stored)
     {
         ctx.out << "The last manifest generated is unavailable. You can\n"
                    "generate a new one.\n\n";
         return EXIT_SUCCESS;
     }
-    if (encoding == "base64")
-    {
-        ctx.out << "Manifest #" << keys.sequence() << " (Base64):\n"
-                << base64Encode(m.data(), m.size()) << "\n\n";
-        return EXIT_SUCCESS;
-    }
-    if (encoding == "hex")
-    {
-        ctx.out << "Manifest #" << keys.sequence() << " (Hex):\n" << strHex(makeSlice(m)) << "\n\n";
-        return EXIT_SUCCESS;
-    }
-    Throw<std::runtime_error>("Unknown encoding '" + encoding + "'");
+    ctx.out << "Manifest #" << stored->sequence
+            << (encoding == "hex" ? " (Hex):\n" + strHex(makeSlice(m))
+                                  : " (Base64):\n" + base64Encode(m.data(), m.size()))
+            << "\n\n";
+    return EXIT_SUCCESS;
+}
+
+int
+cmdDiscardToken(Args const&, Context const& ctx)
+{
+    auto keys = loadKeyFile(ctx.options.keyFile);
+    keys.discardToken();
+    saveKeyFile(ctx.options.keyFile, keys);
+    ctx.out << "The pending token is discarded. The next token has sequence " << keys.sequence() + 1
+            << ".\n";
+    return EXIT_SUCCESS;
 }
 
 // The key a manifest delegates to.
@@ -513,7 +515,7 @@ cmdSignList(Args const& args, Context const& ctx)
         Throw<std::runtime_error>("The token's secret does not match its manifest");
 
     auto const list = loadUnsignedList(args[0]);
-    auto const signature = signList(list, signingKey, token.validationSecret);
+    auto const signature = strHex(sign(signingKey, token.validationSecret, makeSlice(list.bytes)));
     emitSignedList(*manifest, list, signature, ctx, output);
     return EXIT_SUCCESS;
 }
@@ -583,7 +585,7 @@ constexpr auto kCommands = std::to_array<Command>({
         .help = "Generate validator keys.",
         .minArgs = 0,
         .maxArgs = 0,
-        .options = {"keyfile"},
+        .options = {"keyfile", "token-sequence"},
         .run = cmdCreateKeys,
     },
     {
@@ -592,7 +594,7 @@ constexpr auto kCommands = std::to_array<Command>({
         .help = "Generate validator keys whose master key an external signer holds.",
         .minArgs = 1,
         .maxArgs = 1,
-        .options = {"keyfile"},
+        .options = {"keyfile", "token-sequence"},
         .run = cmdCreateExternal,
     },
     {
@@ -622,6 +624,15 @@ constexpr auto kCommands = std::to_array<Command>({
         .maxArgs = 2,
         .options = {"keyfile", "out"},
         .run = cmdFinishToken,
+    },
+    {
+        .name = "discard_token",
+        .synopsis = "",
+        .help = "Abandon the token start_token began; its sequence is not used again.",
+        .minArgs = 0,
+        .maxArgs = 0,
+        .options = {"keyfile"},
+        .run = cmdDiscardToken,
     },
     {
         .name = "revoke_keys",

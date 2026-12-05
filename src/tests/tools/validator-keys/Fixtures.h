@@ -1,6 +1,7 @@
 #pragma once
 
 #include <tools/validator-keys/Commands.h>
+#include <tools/validator-keys/ListSigning.h>
 #include <tools/validator-keys/SigningKeys.h>
 
 #include <xrpl/protocol/KeyType.h>
@@ -74,6 +75,14 @@ required(std::optional<T> value)
  */
 std::string
 signHex(SigningKeys const& signer, std::string const& hex);
+
+/**
+ * Signs a list's bytes, as `sign_list` does with a token's signing key.
+ *
+ * @return The signature as hex
+ */
+std::string
+signList(UnsignedList const& list, PublicKey const& signingKey, SecretKey const& signingSecret);
 
 /**
  * Returns a manifest signed with both secrets, serialized. The tests build

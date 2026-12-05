@@ -1,9 +1,12 @@
 #include <Fixtures.h>
 
 #include <tools/validator-keys/Commands.h>
+#include <tools/validator-keys/ListSigning.h>
 #include <tools/validator-keys/SigningKeys.h>
 
 #include <xrpl/basics/FileUtilities.h>
+#include <xrpl/basics/Slice.h>
+#include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/protocol/HashPrefix.h>
@@ -99,6 +102,12 @@ signHex(SigningKeys const& signer, std::string const& hex)
 {
     auto const bytes = required(strUnHex(hex));
     return signer.sign(std::string(bytes.begin(), bytes.end()));
+}
+
+std::string
+signList(UnsignedList const& list, PublicKey const& signingKey, SecretKey const& signingSecret)
+{
+    return strHex(sign(signingKey, signingSecret, makeSlice(list.bytes)));
 }
 
 std::string

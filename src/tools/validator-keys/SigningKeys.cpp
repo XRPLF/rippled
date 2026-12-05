@@ -84,8 +84,8 @@ tokenToBase64(ValidatorToken const& token)
     return base64Encode(to_string(jv));
 }
 
-SigningKeys::SigningKeys(KeyType keyType)
-    : SigningKeys(keyType, generateKeyPair(keyType, randomSeed()).second, 0)
+SigningKeys::SigningKeys(KeyType keyType, std::uint32_t tokenSequence)
+    : SigningKeys(keyType, generateKeyPair(keyType, randomSeed()).second, tokenSequence)
 {
 }
 
@@ -403,8 +403,18 @@ SigningKeys::finishToken(Blob const& masterSig, std::optional<Blob> const& signi
 
     return Finished{
         .manifest = base64Encode(manifest_.data(), manifest_.size()),
+        .signingKey = pending.signingKey,
         .secret = pending.secret,
     };
+}
+
+void
+SigningKeys::discardToken()
+{
+    if (!pending_)
+        Throw<std::runtime_error>("No pending token to discard");
+    pending_.reset();
+    ++tokenSequence_;
 }
 
 ValidatorToken

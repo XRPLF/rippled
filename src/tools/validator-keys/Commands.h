@@ -3,6 +3,7 @@
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <ostream>
@@ -20,6 +21,11 @@ namespace xrpl::tools {
 struct ToolOptions
 {
     std::filesystem::path keyFile;  ///< The master key file.
+    /**
+     * Sequence of the manifest in use for a master key made elsewhere, so the
+     * first token of a new key file follows it. Unset is 0.
+     */
+    std::optional<std::uint32_t> tokenSequence;
     /**
      * Key type of a token's signing key. xrpld loads only secp256k1
      * validator tokens; ed25519 is for a publisher's signing key. Unset is

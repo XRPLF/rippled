@@ -2,7 +2,6 @@
 
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/PublicKey.h>
-#include <xrpl/protocol/SecretKey.h>
 #include <xrpl/server/Manifest.h>
 
 #include <cstdint>
@@ -122,17 +121,6 @@ loadUnsignedList(std::filesystem::path const& file);
  */
 void
 requireUnexpired(UnsignedList const& list, std::uint32_t now);
-
-/**
- * Signs the list's bytes.
- *
- * @param list The list to sign
- * @param signingKey The public key of @p signingSecret
- * @param signingSecret The token's signing secret
- * @return The signature as hex
- */
-[[nodiscard]] std::string
-signList(UnsignedList const& list, PublicKey const& signingKey, SecretKey const& signingSecret);
 
 /**
  * Builds the document a publisher serves.
