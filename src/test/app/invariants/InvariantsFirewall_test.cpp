@@ -1100,6 +1100,20 @@ class InvariantsFirewall_test : public InvariantsBase
         return sle && sle->isFieldPresent(sfDestinationLimits);
     }
 
+    // A firewall for the first account, with the second as counterparty and a
+    // separate backup, and the second preauthorized with no limit.
+    static bool
+    createPreauthorizedFirewall(jtx::Account const& a1, jtx::Account const& a2, jtx::Env& env)
+    {
+        using namespace jtx;
+        if (!createBareFirewall(a1, a2, env))
+            return false;
+        env(firewall::authorize(a1.id(), keylet::firewall(a1.id()).key, a2.id()),
+            Sig(sfCounterpartySignature, a2),
+            Fee(STAmount{env.current()->fees().base * 2}));
+        return env.le(keylet::withdrawPreauth(a1.id(), a2.id(), 0)) != nullptr;
+    }
+
     // As createDestinationLimitedFirewall, with an account limit of 100 XRP a
     // day as well.
     static bool
@@ -1332,6 +1346,74 @@ class InvariantsFirewall_test : public InvariantsBase
             ownerTx(ttACCOUNT_SET),
             {tesSUCCESS, tesSUCCESS},
             createLimitedFirewall);
+
+        // An empty DestinationLimits array.
+        doInvariantCheck(
+            {"Invariant failed: a destination's limits are empty, too many or not one per asset"},
+            [](Account const& a1, Account const& a2, ApplyContext& ac) {
+                auto const sle = ac.view().peek(keylet::withdrawPreauth(a1.id(), a2.id(), 0));
+                if (!sle)
+                    return false;
+                sle->setFieldArray(sfDestinationLimits, STArray{sfDestinationLimits});
+                ac.view().update(sle);
+                return true;
+            },
+            XRPAmount{},
+            destinationLimitSetTx(xrpIssue()),
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            createDestinationLimitedFirewall);
+
+        // An update that changes what was spent.
+        doInvariantCheck(
+            {"Invariant failed: a destination limit was set with a wrong spent"},
+            [](Account const& a1, Account const& a2, ApplyContext& ac) {
+                return setDestinationSpent(ac, a1.id(), a2.id(), XRP(5));
+            },
+            XRPAmount{},
+            destinationLimitSetTx(xrpIssue()),
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            createDestinationLimitedFirewall);
+
+        // A routed transaction gives a destination with no limits a limit.
+        doInvariantCheck(
+            {"Invariant failed: a destination's limits changed other than by a charge"},
+            [](Account const& a1, Account const& a2, ApplyContext& ac) {
+                auto const sle = ac.view().peek(keylet::withdrawPreauth(a1.id(), a2.id(), 0));
+                if (!sle)
+                    return false;
+                STObject limit = STObject::makeInnerObject(sfFirewallLimit);
+                limit.setFieldAmount(sfLimitAmount, XRP(10));
+                limit.setFieldU32(sfPeriod, kDay);
+                limit.setFieldAmount(sfSpent, XRP(0));
+                limit.setFieldU32(sfStartDate, 0);
+                STArray limits{sfDestinationLimits};
+                limits.push_back(std::move(limit));
+                sle->setFieldArray(sfDestinationLimits, limits);
+                ac.view().update(sle);
+                return true;
+            },
+            XRPAmount{},
+            routedTx(),
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            createPreauthorizedFirewall);
+
+        // A routed transaction to a destination with no preauthorization moves
+        // an asset with no account limit.
+        doInvariantCheck(
+            {"Invariant failed: an asset with no firewall limit left an account that refuses "
+             "unlisted assets"},
+            [](Account const& a1, Account const& a2, ApplyContext& ac) {
+                moveXrp(ac, a1.id(), a2.id(), XRP(5));
+                return true;
+            },
+            XRPAmount{},
+            ownerTx(
+                ttPAYMENT,
+                [](STObject& tx) { tx.setAccountID(sfDestination, jtx::Account{"A3"}.id()); }),
+            // Outflow is checked only on success, so the second pass, fed a
+            // tec result, does not escalate.
+            {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+            createBareFirewall);
 
         // A new limit set with a Spent above zero.
         doInvariantCheck(

@@ -853,18 +853,27 @@ destinationLimitSet(
     AccountID const& account,
     AccountID const& destination,
     STAmount const& limitAmount,
-    std::uint32_t period)
+    std::uint32_t period,
+    std::optional<std::uint32_t> tag)
 {
     json::Value jv = limitSet(account, limitAmount, period);
     jv[sfDestination] = to_string(destination);
+    if (tag)
+        jv[sfDestinationTag] = *tag;
     return jv;
 }
 
 json::Value
-destinationLimitDelete(AccountID const& account, AccountID const& destination, Asset const& asset)
+destinationLimitDelete(
+    AccountID const& account,
+    AccountID const& destination,
+    Asset const& asset,
+    std::optional<std::uint32_t> tag)
 {
     json::Value jv = limitDelete(account, asset);
     jv[sfDestination] = to_string(destination);
+    if (tag)
+        jv[sfDestinationTag] = *tag;
     return jv;
 }
 

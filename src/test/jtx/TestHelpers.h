@@ -915,13 +915,18 @@ destinationLimitSet(
     AccountID const& account,
     AccountID const& destination,
     STAmount const& limitAmount,
-    std::uint32_t period);
+    std::uint32_t period,
+    std::optional<std::uint32_t> tag = std::nullopt);
 
 /**
  * Delete a preauthorized destination's limit on an asset.
  */
 json::Value
-destinationLimitDelete(AccountID const& account, AccountID const& destination, Asset const& asset);
+destinationLimitDelete(
+    AccountID const& account,
+    AccountID const& destination,
+    Asset const& asset,
+    std::optional<std::uint32_t> tag = std::nullopt);
 
 /**
  * Preauthorize a destination with one limit. Needs a counterparty signature.

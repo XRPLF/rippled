@@ -2318,6 +2318,25 @@ class FirewallLimits_test : public beast::unit_test::Suite
             env(pay(alice, bob, XRP(500)));
             env.close();
         }
+
+        // Neither amendment: the protocol before XLS-86.
+        {
+            Env env{*this, features - featureFirewall - featureFirewallLimits};
+            Account const alice{"alice"};
+            Account const bob{"bob"};
+            Account const carol{"carol"};
+            env.fund(XRP(10000), alice, bob, carol);
+            env.close();
+            env(firewall::destinationLimitSet(alice.id(), bob.id(), XRP(10), kDay),
+                Ter(temDISABLED));
+            env(firewall::authorizeWithLimit(
+                    alice.id(), keylet::firewall(alice.id()).key, bob.id(), XRP(10), kDay),
+                Sig(sfCounterpartySignature, carol),
+                signedFee(env),
+                Ter(temDISABLED));
+            env(pay(alice, bob, XRP(500)));
+            env.close();
+        }
     }
 
     void
@@ -2404,11 +2423,7 @@ class FirewallLimits_test : public beast::unit_test::Suite
             jv[sfDestinationTag.jsonName] = 7;
             env(jv, Sig(sfCounterpartySignature, carol), signedFee(env));
         }
-        {
-            auto jv = firewall::destinationLimitSet(alice.id(), bob.id(), XRP(10), kDay);
-            jv[sfDestinationTag.jsonName] = 7;
-            env(jv);
-        }
+        env(firewall::destinationLimitSet(alice.id(), bob.id(), XRP(10), kDay, 7));
         env.close();
 
         // The limit is on tag 7 alone; bob with no tag stays unbounded.
@@ -2418,9 +2433,72 @@ class FirewallLimits_test : public beast::unit_test::Suite
         env(pay(alice, bob, XRP(10)), Dtag(7));
         env(pay(alice, bob, XRP(500)));
         env.close();
+        env(firewall::destinationLimitDelete(alice.id(), bob.id(), xrpIssue(), 7),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
+        env.close();
+        BEAST_EXPECT(destinationLimits(env, alice, bob, 7).empty());
 
         // A channel fund needs an existing channel.
         env(paychan::fund(alice, uint256{1}, XRP(1)), Ter(tefFIREWALL_BLOCK));
+    }
+
+    void
+    testDestinationLimitMeasured(FeatureBitset features)
+    {
+        testcase("destination limit charged what was measured");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const gw{"gw"};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        Account const carol{"carol"};
+        Account const backup{"backup"};
+        MPTTester mpt(env, gw, {.holders = {alice}});
+        mpt.create({.ownerCount = 1, .flags = tfMPTCanTransfer});
+        mpt.authorize({.account = alice});
+        auto const token = mpt["MPT"];
+        env.fund(XRP(10000), bob, carol, backup);
+        env.close();
+        auto const usd = gw["USD"];
+        env(rate(gw, 1.5));
+        env(trust(alice, usd(1000), tfSetNoRipple));
+        env(trust(bob, usd(1000), tfSetNoRipple));
+        env.close();
+        env(pay(gw, alice, usd(30)));
+        env(pay(gw, alice, token(100)));
+        env.close();
+        makeFirewall(env, alice, carol, backup, {bob, gw});
+        env(firewall::destinationLimitSet(alice.id(), bob.id(), usd(50), kDay));
+        env(firewall::destinationLimitSet(alice.id(), gw.id(), token(50), kDay));
+        env.close();
+
+        // Refusing unlisted assets does not touch a preauthorized destination:
+        // its own limits apply.
+        {
+            auto jv = firewall::set(alice.id(), firewallID(alice));
+            jv[sfUnlistedAssets.jsonName] = 1;
+            env(jv);
+        }
+        env.close();
+
+        // A transfer fee is charged to bob's limit with the rest of what left.
+        env(pay(alice, bob, usd(4)), Sendmax(usd(6)));
+        env.close();
+        BEAST_EXPECT(destinationSpent(env, alice, bob, usd.issue()) == usd(6));
+
+        // A partial payment is charged what left, not its SendMax.
+        env(pay(alice, bob, usd(100)), Sendmax(usd(40)), Txflags(tfPartialPayment));
+        env.close();
+        BEAST_EXPECT(env.balance(alice, usd) == usd(0));
+        BEAST_EXPECT(destinationSpent(env, alice, bob, usd.issue()) == usd(30));
+
+        // An MPT paid back to its issuer is measured on alice's MPToken.
+        env(pay(alice, gw, token(30)));
+        env.close();
+        BEAST_EXPECT(destinationSpent(env, alice, gw, token(1).value().asset()) == token(30));
+        env(pay(alice, gw, token(21)), Ter(tefFIREWALL_LIMIT));
     }
 
     void
@@ -2523,6 +2601,7 @@ public:
         testDestinationLimitsAmendments(all);
         testDestinationRoutedTypes(all);
         testDestinationTag(all);
+        testDestinationLimitMeasured(all);
     }
 };
 
