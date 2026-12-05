@@ -2,6 +2,7 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/UOVValidatorKey.h>
 #include <test/jtx/envconfig.h>
+#include <test/unit_test/FileDirGuard.h>
 #include <test/unit_test/SuiteJournal.h>
 
 #include <xrpld/app/misc/ValidatorList.h>
@@ -50,6 +51,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <limits>
 #include <map>
@@ -73,16 +76,30 @@ private:
         std::string manifest;
     };
 
-    static PublicKey
-    randomNode()
+    // The type of every validator key the tests make; unset keeps the defaults (ed25519 master
+    // keys, secp256k1 node and signing keys).
+    std::optional<KeyType> validatorKeyType_;
+
+    [[nodiscard]] PublicKey
+    randomNode() const
     {
-        return derivePublicKey(KeyType::Secp256k1, randomSecretKey());
+        auto const type = validatorKeyType_.value_or(KeyType::Secp256k1);
+        return derivePublicKey(type, randomSecretKey(type));
     }
 
-    static PublicKey
-    randomMasterKey()
+    // Whether the validators of this pass have Dilithium keys: updateTrusted is then told that
+    // featureQuantum is enabled, without which it trusts no Dilithium master key.
+    [[nodiscard]] bool
+    quantumEnabled() const
     {
-        return derivePublicKey(KeyType::Ed25519, randomSecretKey());
+        return validatorKeyType_ == KeyType::Dilithium;
+    }
+
+    [[nodiscard]] PublicKey
+    randomMasterKey() const
+    {
+        auto const type = validatorKeyType_.value_or(KeyType::Ed25519);
+        return derivePublicKey(type, randomSecretKey(type));
     }
 
     static std::string
@@ -129,12 +146,13 @@ private:
         return std::string(static_cast<char const*>(s.data()), s.size());
     }
 
-    static Validator
-    randomValidator()
+    [[nodiscard]] Validator
+    randomValidator() const
     {
-        auto const secret = randomSecretKey();
-        auto const masterPublic = derivePublicKey(KeyType::Ed25519, secret);
-        auto const signingKeys = randomKeyPair(KeyType::Secp256k1);
+        auto const masterType = validatorKeyType_.value_or(KeyType::Ed25519);
+        auto const secret = randomSecretKey(masterType);
+        auto const masterPublic = derivePublicKey(masterType, secret);
+        auto const signingKeys = randomKeyPair(validatorKeyType_.value_or(KeyType::Secp256k1));
         return {
             .masterPublic = masterPublic,
             .signingPublic = signingKeys.first,
@@ -631,7 +649,7 @@ private:
 
         BEAST_EXPECT(trustedKeys->load({}, emptyCfgKeys, cfgPublisherKeys));
 
-        std::map<std::size_t, std::vector<Validator>> const lists = [] {
+        std::map<std::size_t, std::vector<Validator>> const lists = [this] {
             static constexpr auto kListSize = 20;
             static constexpr auto kNumLists = 9;
             std::map<std::size_t, std::vector<Validator>> lists;
@@ -805,8 +823,14 @@ private:
             ListDisposition::Invalid);
 
         // do not use list from untrusted publisher
+        auto const untrustedType = validatorKeyType_.value_or(KeyType::Ed25519);
+        auto const untrustedSecret = randomSecretKey(untrustedType);
         auto const untrustedManifest = base64Encode(makeManifestString(
-            randomMasterKey(), publisherSecret, pubSigningKeys1.first, pubSigningKeys1.second, 1));
+            derivePublicKey(untrustedType, untrustedSecret),
+            untrustedSecret,
+            pubSigningKeys1.first,
+            pubSigningKeys1.second,
+            1));
 
         checkResult(
             trustedKeys->applyLists(
@@ -958,7 +982,8 @@ private:
             effective6 + 1s,
             env.app().getOPs(),
             env.app().getOverlay(),
-            env.app().getHashRouter());
+            env.app().getHashRouter(),
+            quantumEnabled());
 
         expectUntrusted(lists.at(3));
         expectTrusted(lists.at(6));
@@ -976,7 +1001,8 @@ private:
             effective8 + 1s,
             env.app().getOPs(),
             env.app().getOverlay(),
-            env.app().getHashRouter());
+            env.app().getHashRouter(),
+            quantumEnabled());
 
         expectUntrusted(lists.at(6));
         expectUntrusted(lists.at(7));
@@ -1069,7 +1095,7 @@ private:
 
         BEAST_EXPECT(trustedKeys->load({}, emptyCfgKeys, cfgPublisherKeys));
 
-        std::vector<Validator> const list = [] {
+        std::vector<Validator> const list = [this] {
             static constexpr auto kListSize = 20;
             std::vector<Validator> list;
             list.reserve(kListSize);
@@ -1220,7 +1246,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
 
             for (auto const& val : unseenValidators)
                 activeValidatorsOuter.emplace(val);
@@ -1246,7 +1273,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(changes.added.empty());
             BEAST_EXPECT(changes.removed.empty());
             BEAST_EXPECT(trustedKeysOuter->quorum() == std::ceil(cfgKeys.size() * 0.8f));
@@ -1270,7 +1298,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(changes.added == asNodeIDs({masterPublic}));
             BEAST_EXPECT(changes.removed.empty());
             BEAST_EXPECT(trustedKeysOuter->quorum() == std::ceil((maxKeys + 1) * 0.8f));
@@ -1334,7 +1363,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(changes.removed == asNodeIDs({masterPublic}));
             BEAST_EXPECT(changes.added.empty());
             BEAST_EXPECT(trustedKeysOuter->quorum() == std::ceil(maxKeys * 0.8f));
@@ -1369,7 +1399,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(changes.removed.empty());
             BEAST_EXPECT(changes.added.empty());
             BEAST_EXPECT(trustedKeys->quorum() == std::numeric_limits<std::size_t>::max());
@@ -1401,7 +1432,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(changes.removed.empty());
             BEAST_EXPECT(changes.added.size() == 1);
             BEAST_EXPECT(trustedKeys->listed(masterPublic));
@@ -1448,7 +1480,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(changes.removed.empty());
             BEAST_EXPECT(changes.added == expectedTrusted);
             BEAST_EXPECT(trustedKeys->quorum() == minQuorum);
@@ -1460,7 +1493,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(changes.removed.empty());
             BEAST_EXPECT(changes.added.empty());
             BEAST_EXPECT(trustedKeys->quorum() == minQuorum);
@@ -1512,7 +1546,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(changes.removed.empty());
             BEAST_EXPECT(changes.added == activeValidators);
             for (Validator const& val : list)
@@ -1528,7 +1563,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(changes.removed == activeValidators);
             BEAST_EXPECT(changes.added.empty());
             BEAST_EXPECT(!trustedKeys->trusted(list[0].masterPublic));
@@ -1555,7 +1591,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(changes.removed.empty());
             BEAST_EXPECT(
                 changes.added == asNodeIDs({list2[0].masterPublic, list2[1].masterPublic}));
@@ -1596,7 +1633,8 @@ private:
                     env.timeKeeper().now(),
                     env.app().getOPs(),
                     env.app().getOverlay(),
-                    env.app().getHashRouter());
+                    env.app().getHashRouter(),
+                    quantumEnabled());
                 BEAST_EXPECT(changes.removed.empty());
                 BEAST_EXPECT(changes.added == asNodeIDs({valKey}));
                 BEAST_EXPECT(trustedKeys->quorum() == std::ceil(cfgKeys.size() * 0.8f));
@@ -1633,7 +1671,8 @@ private:
                     env.timeKeeper().now(),
                     env.app().getOPs(),
                     env.app().getOverlay(),
-                    env.app().getHashRouter());
+                    env.app().getHashRouter(),
+                    quantumEnabled());
                 BEAST_EXPECT(changes.removed.empty());
                 if (cfgKeys.size() > 2)
                 {
@@ -1727,7 +1766,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
 
             BEAST_EXPECT(trustedKeys->quorum() == std::ceil(valKeys.size() * 0.8f));
 
@@ -1845,7 +1885,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
 
             BEAST_EXPECT(trustedKeys->quorum() == std::ceil((valKeys.size() - 3) * 0.8f));
 
@@ -1876,7 +1917,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
 
             BEAST_EXPECT(trustedKeys->quorum() == std::ceil((valKeys.size() - 6) * 0.8f));
 
@@ -1909,7 +1951,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
 
             BEAST_EXPECT(trustedKeys->quorum() == std::numeric_limits<std::size_t>::max());
 
@@ -2084,7 +2127,8 @@ private:
                     env.timeKeeper().now(),
                     env.app().getOPs(),
                     env.app().getOverlay(),
-                    env.app().getHashRouter());
+                    env.app().getHashRouter(),
+                    quantumEnabled());
                 BEAST_EXPECT(
                     trustedKeys->expires() &&
                     trustedKeys->expires().value() == prep1.expirations.back());
@@ -2101,7 +2145,8 @@ private:
                     env.timeKeeper().now(),
                     env.app().getOPs(),
                     env.app().getOverlay(),
-                    env.app().getHashRouter());
+                    env.app().getHashRouter(),
+                    quantumEnabled());
                 BEAST_EXPECT(
                     trustedKeys->expires() &&
                     trustedKeys->expires().value() == prep1.expirations.back());
@@ -2146,7 +2191,8 @@ private:
                     env.timeKeeper().now(),
                     env.app().getOPs(),
                     env.app().getOverlay(),
-                    env.app().getHashRouter());
+                    env.app().getHashRouter(),
+                    quantumEnabled());
                 if (minimumQuorum == trustedKeys->quorum() ||
                     trustedKeys->quorum() == std::ceil(cfgKeys.size() * 0.8f))
                     return trustedKeys;
@@ -2196,7 +2242,8 @@ private:
                             env.timeKeeper().now(),
                             env.app().getOPs(),
                             env.app().getOverlay(),
-                            env.app().getHashRouter());
+                            env.app().getHashRouter(),
+                            quantumEnabled());
                         BEAST_EXPECT(
                             validators->quorum() ==
                             static_cast<std::size_t>(
@@ -2241,7 +2288,8 @@ private:
                                 env.timeKeeper().now(),
                                 env.app().getOPs(),
                                 env.app().getOverlay(),
-                                env.app().getHashRouter());
+                                env.app().getHashRouter(),
+                                quantumEnabled());
                             return validators->quorum() == quorum;
                         }
                         return false;
@@ -2272,7 +2320,8 @@ private:
                         env.timeKeeper().now(),
                         env.app().getOPs(),
                         env.app().getOverlay(),
-                        env.app().getHashRouter());
+                        env.app().getHashRouter(),
+                        quantumEnabled());
                     BEAST_EXPECT(validators->quorum() == 39);
                 }
             }
@@ -2299,7 +2348,8 @@ private:
                     env.timeKeeper().now(),
                     env.app().getOPs(),
                     env.app().getOverlay(),
-                    env.app().getHashRouter());
+                    env.app().getHashRouter(),
+                    quantumEnabled());
                 BEAST_EXPECT(validators->quorum() == 30);
                 HashSet<PublicKey> nUnl;
                 it = unl.begin();
@@ -2314,7 +2364,8 @@ private:
                     env.timeKeeper().now(),
                     env.app().getOPs(),
                     env.app().getOverlay(),
-                    env.app().getHashRouter());
+                    env.app().getHashRouter(),
+                    quantumEnabled());
                 BEAST_EXPECT(validators->quorum() == 30);
             }
         }
@@ -2687,7 +2738,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
@@ -2708,7 +2760,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == 1);
 
@@ -2746,7 +2799,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
@@ -2766,7 +2820,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().empty());
 
@@ -2811,7 +2866,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
@@ -2831,7 +2887,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == 1);
 
@@ -2880,7 +2937,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
@@ -2901,7 +2959,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == 1);
 
@@ -2947,7 +3006,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
@@ -2967,7 +3027,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == 1);
 
@@ -3014,7 +3075,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
@@ -3034,7 +3096,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().empty());
 
@@ -3079,7 +3142,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
@@ -3100,7 +3164,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
@@ -3138,7 +3203,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
@@ -3159,7 +3225,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
@@ -3197,7 +3264,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
@@ -3217,7 +3285,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
@@ -3253,7 +3322,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
@@ -3273,7 +3343,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
@@ -3318,7 +3389,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
@@ -3339,7 +3411,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == 1);
 
@@ -3385,7 +3458,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
@@ -3405,7 +3479,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == 1);
 
@@ -3452,7 +3527,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
@@ -3472,7 +3548,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().empty());
 
@@ -3511,7 +3588,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
@@ -3532,7 +3610,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == 1);
 
@@ -3572,7 +3651,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
@@ -3593,7 +3673,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == 1);
 
@@ -3634,7 +3715,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
@@ -3654,7 +3736,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().empty());
 
@@ -3695,7 +3778,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
@@ -3716,7 +3800,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == 1);
 
@@ -3758,7 +3843,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
@@ -3796,7 +3882,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
@@ -3842,7 +3929,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
@@ -3863,7 +3951,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == 1);
 
@@ -3911,7 +4000,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
 
@@ -3931,7 +4021,8 @@ private:
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
-                env.app().getHashRouter());
+                env.app().getHashRouter(),
+                quantumEnabled());
             BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == 1);
 
@@ -3949,6 +4040,402 @@ private:
             BEAST_EXPECT(changes.added.empty());
             BEAST_EXPECT(changes.removed == removed);
         }
+    }
+
+    void
+    testQuantumGate()
+    {
+        testcase("Dilithium keys in lists need featureQuantum");
+        using namespace std::chrono_literals;
+
+        auto const validator = [](KeyType type) {
+            auto const secret = randomSecretKey(type);
+            auto const master = derivePublicKey(type, secret);
+            auto const signing = randomKeyPair(type);
+            return Validator{
+                .masterPublic = master,
+                .signingPublic = signing.first,
+                .manifest = base64Encode(
+                    makeManifestString(master, secret, signing.first, signing.second, 1)),
+            };
+        };
+
+        for (bool const quantum : {false, true})
+        {
+            auto const all = jtx::testableAmendments();
+            jtx::Env env(*this, quantum ? all : all - featureQuantum);
+            auto const validUntil = env.timeKeeper().now() + 3600s;
+            std::vector<std::string> const noKeys;
+
+            auto const apply = [&](KeyType signingType, KeyType validatorType) {
+                ManifestCache manifests;
+                auto trustedKeys = std::make_unique<ValidatorList>(
+                    manifests,
+                    manifests,
+                    env.app().getTimeKeeper(),
+                    env.app().config().legacy("database_path"),
+                    env.journal);
+                auto const publisherSecret = randomSecretKey(KeyType::Secp256k1);
+                auto const publisherPublic = derivePublicKey(KeyType::Secp256k1, publisherSecret);
+                auto const signingKeys = randomKeyPair(signingType);
+                auto const manifest = base64Encode(makeManifestString(
+                    publisherPublic, publisherSecret, signingKeys.first, signingKeys.second, 1));
+                std::vector<std::string> const publisherKeys{strHex(publisherPublic)};
+                BEAST_EXPECT(trustedKeys->load({}, noKeys, publisherKeys));
+
+                std::vector<Validator> const list{validator(validatorType)};
+                auto const blob = makeList(list, 1, validUntil.time_since_epoch().count());
+                auto const result = trustedKeys->applyLists(
+                    env.current()->rules(),
+                    manifest,
+                    1,
+                    {{.blob = blob, .signature = signList(blob, signingKeys), .manifest = {}}},
+                    "quantum.test");
+                return std::make_pair(
+                    result.bestDisposition(), trustedKeys->listed(list[0].masterPublic));
+            };
+
+            // a publisher whose signing key is Dilithium
+            auto const [dilPublisher, _] = apply(KeyType::Dilithium, KeyType::Secp256k1);
+            BEAST_EXPECT((dilPublisher == ListDisposition::Accepted) == quantum);
+
+            // a secp256k1 publisher listing a Dilithium validator
+            auto const [secpPublisher, listed] = apply(KeyType::Secp256k1, KeyType::Dilithium);
+            BEAST_EXPECT(secpPublisher == ListDisposition::Accepted);
+            BEAST_EXPECT(listed == quantum);
+        }
+    }
+
+    void
+    testQuantumActivation()
+    {
+        testcase("Lists stored before featureQuantum are rebuilt when it is enabled");
+        using namespace std::chrono_literals;
+
+        auto const all = jtx::testableAmendments();
+        jtx::Env env(*this, all - featureQuantum);
+        Rules const rules = env.current()->rules();
+        std::vector<std::string> const noKeys;
+        auto const now = env.timeKeeper().now();
+        auto const expiration = (now + 3600s).time_since_epoch().count();
+
+        auto const makeValidator = [](KeyType masterType, KeyType signingType) {
+            auto const secret = randomSecretKey(masterType);
+            auto const master = derivePublicKey(masterType, secret);
+            auto const signing = randomKeyPair(signingType);
+            return Validator{
+                .masterPublic = master,
+                .signingPublic = signing.first,
+                .manifest = base64Encode(
+                    makeManifestString(master, secret, signing.first, signing.second, 1)),
+            };
+        };
+
+        // A secp256k1 publisher whose manifest names a signing key of `signingType`.
+        struct Publisher
+        {
+            PublicKey masterPublic;
+            std::pair<PublicKey, SecretKey> signingKeys;
+            std::string manifest;
+        };
+        auto const makePublisher = [](KeyType signingType) {
+            auto const secret = randomSecretKey(KeyType::Secp256k1);
+            auto const master = derivePublicKey(KeyType::Secp256k1, secret);
+            auto signingKeys = randomKeyPair(signingType);
+            auto manifest = base64Encode(
+                makeManifestString(master, secret, signingKeys.first, signingKeys.second, 1));
+            return Publisher{
+                .masterPublic = master,
+                .signingKeys = std::move(signingKeys),
+                .manifest = std::move(manifest),
+            };
+        };
+
+        auto const makeValidatorList = [&](ManifestCache& manifests, Publisher const& publisher) {
+            auto trustedKeys = std::make_unique<ValidatorList>(
+                manifests,
+                manifests,
+                env.app().getTimeKeeper(),
+                env.app().config().legacy("database_path"),
+                env.journal);
+            BEAST_EXPECT(trustedKeys->load({}, noKeys, {strHex(publisher.masterPublic)}));
+            return trustedKeys;
+        };
+        auto const apply =
+            [&](ValidatorList& trustedKeys, Publisher const& publisher, std::string const& blob) {
+                return trustedKeys
+                    .applyLists(
+                        rules,
+                        publisher.manifest,
+                        1,
+                        {
+                            {
+                                .blob = blob,
+                                .signature = signList(blob, publisher.signingKeys),
+                                .manifest = {},
+                            },
+                        },
+                        "activation.test")
+                    .bestDisposition();
+            };
+        auto const updateTrusted =
+            [&](ValidatorList& trustedKeys, NetClock::time_point closeTime, bool quantum) {
+                return trustedKeys.updateTrusted(
+                    {},
+                    closeTime,
+                    env.app().getOPs(),
+                    env.app().getOverlay(),
+                    env.app().getHashRouter(),
+                    quantum);
+            };
+
+        {
+            // (1) a Dilithium validator in the current list is listed and trusted once Quantum
+            // is enabled, with no new sequence from the publisher
+            ManifestCache manifests;
+            auto const publisher = makePublisher(KeyType::Secp256k1);
+            auto const trustedKeys = makeValidatorList(manifests, publisher);
+            auto const validator = makeValidator(KeyType::Dilithium, KeyType::Dilithium);
+            auto const blob = makeList({validator}, 1, expiration);
+
+            BEAST_EXPECT(apply(*trustedKeys, publisher, blob) == ListDisposition::Accepted);
+            BEAST_EXPECT(!trustedKeys->listed(validator.masterPublic));
+            updateTrusted(*trustedKeys, now, false);
+            BEAST_EXPECT(!trustedKeys->trusted(validator.masterPublic));
+
+            auto const changes = updateTrusted(*trustedKeys, now, true);
+            BEAST_EXPECT(trustedKeys->listed(validator.masterPublic));
+            BEAST_EXPECT(trustedKeys->trusted(validator.masterPublic));
+            BEAST_EXPECT(changes.added.contains(calcNodeID(validator.masterPublic)));
+            BEAST_EXPECT(trustedKeys->getQuorumKeys().second.contains(validator.signingPublic));
+
+            // the same blob again is the same sequence and changes nothing
+            BEAST_EXPECT(apply(*trustedKeys, publisher, blob) == ListDisposition::SameSequence);
+            BEAST_EXPECT(trustedKeys->listed(validator.masterPublic));
+            BEAST_EXPECT(trustedKeys->trusted(validator.masterPublic));
+        }
+        {
+            // (2) a trusted Ed25519 master whose manifest names a Dilithium signing key signs
+            // with that key once Quantum is enabled
+            ManifestCache manifests;
+            auto const publisher = makePublisher(KeyType::Secp256k1);
+            auto const trustedKeys = makeValidatorList(manifests, publisher);
+            auto const validator = makeValidator(KeyType::Ed25519, KeyType::Dilithium);
+            auto const blob = makeList({validator}, 1, expiration);
+
+            BEAST_EXPECT(apply(*trustedKeys, publisher, blob) == ListDisposition::Accepted);
+            updateTrusted(*trustedKeys, now, false);
+            BEAST_EXPECT(trustedKeys->trusted(validator.masterPublic));
+            BEAST_EXPECT(trustedKeys->getQuorumKeys().second.contains(validator.masterPublic));
+
+            auto const changes = updateTrusted(*trustedKeys, now, true);
+            BEAST_EXPECT(changes.added.empty() && changes.removed.empty());
+            auto const signingKeys = trustedKeys->getQuorumKeys().second;
+            BEAST_EXPECT(signingKeys.contains(validator.signingPublic));
+            BEAST_EXPECT(!signingKeys.contains(validator.masterPublic));
+        }
+        {
+            // (3) a Dilithium validator in a pending list stored before Quantum is listed when
+            // that list becomes current
+            ManifestCache manifests;
+            auto const publisher = makePublisher(KeyType::Secp256k1);
+            auto const trustedKeys = makeValidatorList(manifests, publisher);
+            auto const current = makeValidator(KeyType::Ed25519, KeyType::Secp256k1);
+            auto const validator = makeValidator(KeyType::Dilithium, KeyType::Dilithium);
+            auto const validFrom = now + 600s;
+            auto const currentBlob = makeList({current}, 1, expiration);
+            auto const pendingBlob =
+                makeList({current, validator}, 2, expiration, validFrom.time_since_epoch().count());
+
+            BEAST_EXPECT(apply(*trustedKeys, publisher, currentBlob) == ListDisposition::Accepted);
+            BEAST_EXPECT(apply(*trustedKeys, publisher, pendingBlob) == ListDisposition::Pending);
+
+            updateTrusted(*trustedKeys, now, true);
+            BEAST_EXPECT(!trustedKeys->listed(validator.masterPublic));
+            updateTrusted(*trustedKeys, validFrom + 1s, true);
+            BEAST_EXPECT(trustedKeys->listed(validator.masterPublic));
+            BEAST_EXPECT(trustedKeys->trusted(validator.masterPublic));
+        }
+        {
+            // (4) a list that expired before Quantum is not restored by the rebuild
+            ManifestCache manifests;
+            auto const publisher = makePublisher(KeyType::Secp256k1);
+            auto const trustedKeys = makeValidatorList(manifests, publisher);
+            auto const legacy = makeValidator(KeyType::Ed25519, KeyType::Secp256k1);
+            auto const validator = makeValidator(KeyType::Dilithium, KeyType::Dilithium);
+            auto const validUntil = now + 60s;
+            auto const blob =
+                makeList({legacy, validator}, 1, validUntil.time_since_epoch().count());
+
+            BEAST_EXPECT(apply(*trustedKeys, publisher, blob) == ListDisposition::Accepted);
+            BEAST_EXPECT(trustedKeys->listed(legacy.masterPublic));
+            updateTrusted(*trustedKeys, validUntil + 60s, false);
+            BEAST_EXPECT(!trustedKeys->listed(legacy.masterPublic));
+
+            updateTrusted(*trustedKeys, validUntil + 60s, true);
+            BEAST_EXPECT(!trustedKeys->listed(legacy.masterPublic));
+            BEAST_EXPECT(!trustedKeys->listed(validator.masterPublic));
+        }
+        {
+            // (5) a list from a publisher with a Dilithium signing key is invalid before Quantum
+            // and accepted once it is enabled
+            ManifestCache manifests;
+            auto const publisher = makePublisher(KeyType::Dilithium);
+            auto const trustedKeys = makeValidatorList(manifests, publisher);
+            auto const validator = makeValidator(KeyType::Ed25519, KeyType::Secp256k1);
+            auto const blob = makeList({validator}, 1, expiration);
+
+            BEAST_EXPECT(apply(*trustedKeys, publisher, blob) == ListDisposition::Invalid);
+            updateTrusted(*trustedKeys, now, true);
+            BEAST_EXPECT(apply(*trustedKeys, publisher, blob) == ListDisposition::Accepted);
+            BEAST_EXPECT(trustedKeys->listed(validator.masterPublic));
+        }
+        for (bool const expiredBeforeQuantum : {true, false})
+        {
+            // (6) a Dilithium validator in a pending list stored before Quantum is listed when
+            // that list becomes current, though the current list expired before the first round
+            // with Quantum (expiredBeforeQuantum) or expires in that round
+            ManifestCache manifests;
+            auto const publisher = makePublisher(KeyType::Secp256k1);
+            auto const trustedKeys = makeValidatorList(manifests, publisher);
+            auto const legacy = makeValidator(KeyType::Ed25519, KeyType::Secp256k1);
+            auto const validator = makeValidator(KeyType::Dilithium, KeyType::Dilithium);
+            auto const validUntil = now + 60s;
+            auto const validFrom = now + 600s;
+            auto const currentBlob = makeList({legacy}, 1, validUntil.time_since_epoch().count());
+            auto const pendingBlob =
+                makeList({legacy, validator}, 2, expiration, validFrom.time_since_epoch().count());
+
+            BEAST_EXPECT(apply(*trustedKeys, publisher, currentBlob) == ListDisposition::Accepted);
+            BEAST_EXPECT(apply(*trustedKeys, publisher, pendingBlob) == ListDisposition::Pending);
+            if (expiredBeforeQuantum)
+            {
+                updateTrusted(*trustedKeys, validUntil + 1s, false);
+                BEAST_EXPECT(!trustedKeys->listed(legacy.masterPublic));
+            }
+
+            updateTrusted(*trustedKeys, validFrom + 1s, true);
+            BEAST_EXPECT(trustedKeys->listed(legacy.masterPublic));
+            BEAST_EXPECT(trustedKeys->listed(validator.masterPublic));
+            BEAST_EXPECT(trustedKeys->trusted(validator.masterPublic));
+        }
+    }
+
+    void
+    testCacheFileName()
+    {
+        testcase("Publisher cache file names");
+        using namespace std::chrono_literals;
+
+        jtx::Env env(*this);
+        detail::DirGuard const dir(*this, "test_cache_name");
+        std::vector<std::string> const noKeys;
+
+        auto const makeValidatorList = [&](ManifestCache& manifests) {
+            return std::make_unique<ValidatorList>(
+                manifests,
+                manifests,
+                env.app().getTimeKeeper(),
+                dir.subdir().string(),
+                env.journal);
+        };
+        // the sites a fresh ValidatorList finds in the cache directory for `publisher`
+        auto const cachedSites = [&](PublicKey const& publisher) {
+            ManifestCache manifests;
+            auto const trustedKeys = makeValidatorList(manifests);
+            BEAST_EXPECT(trustedKeys->load({}, noKeys, {strHex(publisher)}));
+            return trustedKeys->loadLists();
+        };
+
+        {
+            // a cache file written under the name a 33-byte key had before Dilithium still loads
+            auto const publisher = randomKeyPair(KeyType::Ed25519).first;
+            auto const name = std::string("cache.") + strHex(publisher);
+            std::ofstream(dir.subdir() / name) << "{}";
+            auto const sites = cachedSites(publisher);
+            BEAST_EXPECTS(sites.size() == 1 && sites[0].ends_with(name), name);
+            std::filesystem::remove(dir.subdir() / name);
+        }
+        {
+            // a Dilithium key is too long for a file name, so its cache file is named by its hash
+            auto const publisherSecret = randomSecretKey(KeyType::Dilithium);
+            auto const publisher = derivePublicKey(KeyType::Dilithium, publisherSecret);
+            auto const signingKeys = randomKeyPair(KeyType::Dilithium);
+            auto const manifest = base64Encode(makeManifestString(
+                publisher, publisherSecret, signingKeys.first, signingKeys.second, 1));
+
+            ManifestCache manifests;
+            auto const trustedKeys = makeValidatorList(manifests);
+            BEAST_EXPECT(trustedKeys->load({}, noKeys, {strHex(publisher)}));
+            auto const expiration = (env.timeKeeper().now() + 3600s).time_since_epoch().count();
+            auto const blob = makeList({randomValidator()}, 1, expiration);
+            auto const result = trustedKeys->applyLists(
+                env.current()->rules(),
+                manifest,
+                1,
+                {{.blob = blob, .signature = signList(blob, signingKeys), .manifest = {}}},
+                "cache.test");
+            BEAST_EXPECT(result.bestDisposition() == ListDisposition::Accepted);
+
+            Sha256Hasher h;
+            h(publisher.data(), publisher.size());
+            auto const name = std::string("cache.") + strHex(Sha256Hasher::result_type(h));
+            BEAST_EXPECT(std::filesystem::exists(dir.subdir() / name));
+            auto const sites = cachedSites(publisher);
+            BEAST_EXPECTS(sites.size() == 1 && sites[0].ends_with(name), name);
+            std::filesystem::remove(dir.subdir() / name);
+        }
+    }
+
+    void
+    testMalformedLists()
+    {
+        testcase("Lists with malformed signatures, JSON and entries");
+        using namespace std::chrono_literals;
+
+        jtx::Env env(*this);
+        ManifestCache manifests;
+        auto trustedKeys = std::make_unique<ValidatorList>(
+            manifests,
+            manifests,
+            env.app().getTimeKeeper(),
+            env.app().config().legacy("database_path"),
+            env.journal);
+        auto const publisherSecret = randomSecretKey(KeyType::Secp256k1);
+        auto const publisherPublic = derivePublicKey(KeyType::Secp256k1, publisherSecret);
+        auto const signingKeys = randomKeyPair(KeyType::Secp256k1);
+        auto const manifest = base64Encode(makeManifestString(
+            publisherPublic, publisherSecret, signingKeys.first, signingKeys.second, 1));
+        std::vector<std::string> const noKeys;
+        BEAST_EXPECT(trustedKeys->load({}, noKeys, {strHex(publisherPublic)}));
+
+        auto const expiration = (env.timeKeeper().now() + 3600s).time_since_epoch().count();
+        auto const apply = [&](std::string const& blob, std::string const& sig) {
+            return trustedKeys
+                ->applyLists(
+                    env.current()->rules(),
+                    manifest,
+                    1,
+                    {{.blob = blob, .signature = sig, .manifest = {}}},
+                    "malformed.test")
+                .bestDisposition();
+        };
+
+        // a signature that is not hex, and a signed blob that is not JSON
+        auto const goodBlob = makeList({randomValidator()}, 1, expiration);
+        BEAST_EXPECT(apply(goodBlob, "not hex") == ListDisposition::Invalid);
+        auto const notJson = base64Encode("not json");
+        BEAST_EXPECT(apply(notJson, signList(notJson, signingKeys)) == ListDisposition::Invalid);
+
+        // an entry whose key is not hex is skipped, and an entry whose manifest does not decode
+        // is still listed
+        auto const listedKey = randomNode();
+        std::string const data = R"({"sequence":2,"expiration":)" + std::to_string(expiration) +
+            R"(,"validators":[{"validation_public_key":"not hex"},{"validation_public_key":")" +
+            strHex(listedKey) + R"(","manifest":")" + base64Encode("not a manifest") + R"("}]})";
+        auto const blob = base64Encode(data);
+        BEAST_EXPECT(apply(blob, signList(blob, signingKeys)) == ListDisposition::Accepted);
+        BEAST_EXPECT(trustedKeys->listed(listedKey));
     }
 
 public:
@@ -4130,6 +4617,7 @@ public:
                     env.app().getOPs(),
                     env.app().getOverlay(),
                     env.app().getHashRouter(),
+                    false,
                     uovEnabled);
             };
 
@@ -4224,6 +4712,7 @@ public:
                 env.app().getOPs(),
                 env.app().getOverlay(),
                 env.app().getHashRouter(),
+                false,
                 true);
         };
 
@@ -4273,6 +4762,7 @@ public:
                 env.app().getOPs(),
                 env.app().getOverlay(),
                 env.app().getHashRouter(),
+                false,
                 uov);
         };
         auto const form = makeSlice(signing.keyForm);
@@ -4330,6 +4820,7 @@ public:
                 env.app().getOPs(),
                 env.app().getOverlay(),
                 env.app().getHashRouter(),
+                false,
                 uovEnabled);
 
             BEAST_EXPECT(trustedKeys.listed(configured.reference));
@@ -4425,6 +4916,245 @@ public:
             .signing = std::move(signing),
             .manifest = std::move(manifest),
         };
+    }
+
+    void
+    testQuantumUovLists()
+    {
+        using namespace std::chrono_literals;
+        std::vector<std::string> const noKeys;
+
+        // A publisher with Dilithium master and signing keys.
+        struct DilithiumPublisher
+        {
+            std::pair<PublicKey, SecretKey> master;
+            std::pair<PublicKey, SecretKey> signing;
+            std::string manifest;
+        };
+        auto const makeDilithiumPublisher = [] {
+            auto master = randomKeyPair(KeyType::Dilithium);
+            auto signing = randomKeyPair(KeyType::Dilithium);
+            auto manifest = base64Encode(
+                makeManifestString(master.first, master.second, signing.first, signing.second, 1));
+            return DilithiumPublisher{
+                .master = std::move(master),
+                .signing = std::move(signing),
+                .manifest = std::move(manifest),
+            };
+        };
+        // A validator with Dilithium master and signing keys.
+        auto const makeDilithiumValidator = [] {
+            auto const master = randomKeyPair(KeyType::Dilithium);
+            auto const signing = randomKeyPair(KeyType::Dilithium);
+            return Validator{
+                .masterPublic = master.first,
+                .signingPublic = signing.first,
+                .manifest = base64Encode(makeManifestString(
+                    master.first, master.second, signing.first, signing.second, 1)),
+            };
+        };
+        auto const classicalValidator = [] {
+            auto const secret = randomSecretKey();
+            auto const master = derivePublicKey(KeyType::Ed25519, secret);
+            auto const signing = randomKeyPair(KeyType::Secp256k1);
+            return Validator{
+                .masterPublic = master,
+                .signingPublic = signing.first,
+                .manifest = base64Encode(
+                    makeManifestString(master, secret, signing.first, signing.second, 1)),
+            };
+        };
+
+        for (bool const quantum : {false, true})
+        {
+            for (bool const uov : {false, true})
+            {
+                testcase << "Lists with Quantum " << (quantum ? "on" : "off") << " and QuantumUOV "
+                         << (uov ? "on" : "off");
+                auto features = jtx::testableAmendments();
+                if (!quantum)
+                    features = features - featureQuantum;
+                if (!uov)
+                    features = features - featureQuantumUOV;
+                jtx::Env env(*this, features);
+                auto const now = env.timeKeeper().now();
+                auto const expiration = (now + 3600s).time_since_epoch().count();
+
+                auto const makeValidatorList = [&](ManifestCache& manifests,
+                                                   PublicKey const& publisher) {
+                    auto trustedKeys = std::make_unique<ValidatorList>(
+                        manifests,
+                        manifests,
+                        env.app().getTimeKeeper(),
+                        env.app().config().legacy(Sections::kDatabasePath),
+                        env.journal);
+                    BEAST_EXPECT(trustedKeys->load({}, noKeys, {strHex(publisher)}));
+                    return trustedKeys;
+                };
+                auto const apply = [&](ValidatorList& trustedKeys,
+                                       std::string const& manifest,
+                                       std::string const& blob,
+                                       std::string const& signature) {
+                    return trustedKeys
+                        .applyLists(
+                            env.current()->rules(),
+                            manifest,
+                            1,
+                            {{.blob = blob, .signature = signature, .manifest = {}}},
+                            "quantum-uov.test")
+                        .bestDisposition();
+                };
+
+                {
+                    // A Dilithium publisher manifest is accepted with Quantum.
+                    ManifestCache manifests;
+                    auto const publisher = makeDilithiumPublisher();
+                    auto const trustedKeys = makeValidatorList(manifests, publisher.master.first);
+                    auto const validator = classicalValidator();
+                    auto const blob = makeList({validator}, 1, expiration);
+                    BEAST_EXPECT(
+                        apply(
+                            *trustedKeys,
+                            publisher.manifest,
+                            blob,
+                            signList(blob, publisher.signing)) ==
+                        (quantum ? ListDisposition::Accepted : ListDisposition::Invalid));
+                    BEAST_EXPECT(trustedKeys->listed(validator.masterPublic) == quantum);
+                }
+                {
+                    // A uov publisher's list is accepted with QuantumUOV and kept before it.
+                    ManifestCache manifests;
+                    auto const publisher = makeUovPublisher();
+                    auto const trustedKeys =
+                        makeValidatorList(manifests, publisher.master.reference);
+                    auto const validator = classicalValidator();
+                    auto const blob = makeList({validator}, 1, expiration);
+                    BEAST_EXPECT(
+                        apply(*trustedKeys, publisher.manifest, blob, publisher.sign(blob)) ==
+                        (uov ? ListDisposition::Accepted : ListDisposition::Kept));
+                    BEAST_EXPECT(trustedKeys->listed(validator.masterPublic) == uov);
+                }
+                {
+                    // A listed Dilithium validator and its manifest count with Quantum; a uov
+                    // validator reference is listed with QuantumUOV.
+                    ManifestCache manifests;
+                    auto const publisher = randomKeyPair(KeyType::Secp256k1);
+                    auto const publisherSigning = randomKeyPair(KeyType::Secp256k1);
+                    auto const publisherManifest = base64Encode(makeManifestString(
+                        publisher.first,
+                        publisher.second,
+                        publisherSigning.first,
+                        publisherSigning.second,
+                        1));
+                    auto const trustedKeys = makeValidatorList(manifests, publisher.first);
+                    auto const dilithium = makeDilithiumValidator();
+                    auto const reference = jtx::randomUOVValidatorKey().reference;
+                    auto const blob = makeList(
+                        {dilithium,
+                         Validator{
+                             .masterPublic = reference,
+                             .signingPublic = reference,
+                             .manifest = {},
+                         }},
+                        1,
+                        expiration);
+                    BEAST_EXPECT(
+                        apply(
+                            *trustedKeys,
+                            publisherManifest,
+                            blob,
+                            signList(blob, publisherSigning)) == ListDisposition::Accepted);
+                    BEAST_EXPECT(trustedKeys->listed(dilithium.masterPublic) == quantum);
+                    BEAST_EXPECT(
+                        (manifests.getSigningKey(dilithium.masterPublic) ==
+                         dilithium.signingPublic) == quantum);
+                    BEAST_EXPECT(trustedKeys->listed(reference) == uov);
+                }
+            }
+        }
+
+        {
+            testcase("List rebuilds at activation, each on its own amendment");
+            jtx::Env env(*this, jtx::testableAmendments() - featureQuantum - featureQuantumUOV);
+            auto const now = env.timeKeeper().now();
+            auto const expiration = (now + 3600s).time_since_epoch().count();
+            ManifestCache manifests;
+            auto const secpPublisher = randomKeyPair(KeyType::Secp256k1);
+            auto const secpSigning = randomKeyPair(KeyType::Secp256k1);
+            auto const secpManifest = base64Encode(makeManifestString(
+                secpPublisher.first,
+                secpPublisher.second,
+                secpSigning.first,
+                secpSigning.second,
+                1));
+            auto const uovPublisher = makeUovPublisher();
+            auto trustedKeys = std::make_unique<ValidatorList>(
+                manifests,
+                manifests,
+                env.app().getTimeKeeper(),
+                env.app().config().legacy(Sections::kDatabasePath),
+                env.journal);
+            BEAST_EXPECT(trustedKeys->load(
+                {}, noKeys, {strHex(secpPublisher.first), strHex(uovPublisher.master.reference)}));
+
+            auto const dilithium = makeDilithiumValidator();
+            auto const reference = jtx::randomUOVValidatorKey().reference;
+            auto const secpBlob = makeList(
+                {dilithium,
+                 Validator{.masterPublic = reference, .signingPublic = reference, .manifest = {}}},
+                1,
+                expiration);
+            auto const kept = classicalValidator();
+            auto const uovBlob = makeList({kept}, 1, expiration);
+            auto const rules = env.current()->rules();
+            auto const apply = [&](std::string const& manifest,
+                                   std::string const& blob,
+                                   std::string const& signature) {
+                return trustedKeys
+                    ->applyLists(
+                        rules,
+                        manifest,
+                        1,
+                        {{.blob = blob, .signature = signature, .manifest = {}}},
+                        "rebuild.test")
+                    .bestDisposition();
+            };
+            auto const updateTrusted = [&](bool quantum, bool uov) {
+                return trustedKeys->updateTrusted(
+                    {},
+                    now,
+                    env.app().getOPs(),
+                    env.app().getOverlay(),
+                    env.app().getHashRouter(),
+                    quantum,
+                    uov);
+            };
+
+            BEAST_EXPECT(
+                apply(secpManifest, secpBlob, signList(secpBlob, secpSigning)) ==
+                ListDisposition::Accepted);
+            BEAST_EXPECT(
+                apply(uovPublisher.manifest, uovBlob, uovPublisher.sign(uovBlob)) ==
+                ListDisposition::Kept);
+            updateTrusted(false, false);
+            BEAST_EXPECT(!trustedKeys->listed(dilithium.masterPublic));
+            BEAST_EXPECT(!trustedKeys->listed(kept.masterPublic));
+
+            // Quantum re-parses the stored lists: the Dilithium validator counts, the uov
+            // reference does not, and the kept list waits.
+            updateTrusted(true, false);
+            BEAST_EXPECT(trustedKeys->trusted(dilithium.masterPublic));
+            BEAST_EXPECT(trustedKeys->getQuorumKeys().second.contains(dilithium.signingPublic));
+            BEAST_EXPECT(!trustedKeys->listed(reference));
+            BEAST_EXPECT(!trustedKeys->listed(kept.masterPublic));
+
+            // QuantumUOV applies the kept list; a reference listed before it waits for the
+            // publisher's next list.
+            updateTrusted(true, true);
+            BEAST_EXPECT(trustedKeys->trusted(kept.masterPublic));
+            BEAST_EXPECT(trustedKeys->trusted(dilithium.masterPublic));
+            BEAST_EXPECT(!trustedKeys->listed(reference));
+        }
     }
 
     void
@@ -4606,6 +5336,7 @@ public:
                 env.app().getOPs(),
                 env.app().getOverlay(),
                 env.app().getHashRouter(),
+                false,
                 uov);
         };
 
@@ -4779,16 +5510,27 @@ public:
     void
     run() override
     {
-        testGenesisQuorum();
-        testConfigLoad();
-        testApplyLists();
-        testGetAvailable();
-        testUpdateTrusted();
-        testExpires();
-        testNegativeUNL();
-        testSha512Hash();
-        testBuildMessages();
-        testQuorumDisabled();
+        for (auto const keyType : {std::optional<KeyType>{}, std::optional{KeyType::Dilithium}})
+        {
+            validatorKeyType_ = keyType;
+            testGenesisQuorum();
+            testConfigLoad();
+            testApplyLists();
+            testGetAvailable();
+            testUpdateTrusted();
+            testExpires();
+            testNegativeUNL();
+            testSha512Hash();
+            testBuildMessages();
+            testQuorumDisabled();
+        }
+        testQuantumGate();
+        testQuantumActivation();
+        testCacheFileName();
+        testMalformedLists();
+        // The uov tests below make validators with the default key types.
+        validatorKeyType_ = std::nullopt;
+        testQuantumUovLists();
         testUovValidatorManifestInList();
         testUovValidatorMaster();
         testUovListingGate();

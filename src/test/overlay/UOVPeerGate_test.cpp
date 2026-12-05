@@ -489,11 +489,11 @@ class UOVPeerGate_test : public beast::unit_test::Suite
                 *this,
                 uov ? jtx::testableAmendments() : jtx::testableAmendments() - featureQuantumUOV};
             auto const peer = createPeer(env);
-            // Without QuantumUOV, develop's bound: the configured counts of manifests with no
-            // uov key; with it, the bound that holds the largest manifest.
+            // Without QuantumUOV, the configured counts of manifests with no uov key (Quantum is
+            // enabled, so Dilithium keys); with it, the bound that holds the largest manifest.
             auto const expected = uov ? kMaxManifestsMessageBytes
                                       : (kMaxTrustedCount + kMaxUntrustedCount) *
-                    (kMaxClassicalManifestBytes + kManifestFramingBytes);
+                    (kMaxDilithiumManifestBytes + kManifestFramingBytes);
             BEAST_EXPECTS(
                 peer->maxManifestsMessageSize() == expected,
                 std::to_string(peer->maxManifestsMessageSize()));
@@ -855,6 +855,7 @@ class UOVPeerGate_test : public beast::unit_test::Suite
             env.app().getOPs(),
             env.app().getOverlay(),
             env.app().getHashRouter(),
+            true,
             true);
     }
 

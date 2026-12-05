@@ -76,8 +76,9 @@ class RCLConsensus
         // The timestamp of the last validation we used
         NetClock::time_point lastValidationTime_;
 
-        // Whether the server logged that its uov validator key waits for QuantumUOV.
-        bool uovKeyWaitLogged_ = false;
+        // Whether the server logged that its Dilithium or uov validator key waits for its
+        // amendment.
+        bool pqKeyWaitLogged_ = false;
 
         // These members are queried via public accessors and are atomic for
         // thread safety.

@@ -69,15 +69,17 @@ namespace detail {
 
 /**
  * Whether a proposal's node key and signature have a shape the rules accept: a secp256k1 key with a
- * 64 to 72 byte signature, or, with featureQuantumUOV, a uov validator reference with a 135 byte
- * signature.
+ * 64 to 72 byte signature; with featureQuantum, a Dilithium key with a signature of exactly
+ * PublicKey::kDilithiumSignatureSize (2420) bytes; or, with featureQuantumUOV, a uov validator
+ * reference with a 135 byte signature.
  */
 [[nodiscard]] bool
 proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules const& rules);
 
 /**
- * Whether a TMSquelch names its validator by a key the rules accept: a public key, or a uov
- * validator reference while featureQuantumUOV is enabled.
+ * Whether a TMSquelch names its validator by a key the rules accept: a secp256k1 or Ed25519 key,
+ * a Dilithium key while featureQuantum is enabled, or a uov validator reference while
+ * featureQuantumUOV is enabled.
  *
  * @param key The validatorPubKey of the message.
  * @param rules The rules of the last validated ledger.
@@ -494,9 +496,10 @@ public:
     }
 
     /**
-     * Largest TMManifests message this node accepts, in bytes: develop's bound
-     * from the configured counts while QuantumUOV is not enabled in the last
-     * validated ledger, and @ref kMaxManifestsMessageBytes once it is.
+     * Largest TMManifests message this node accepts, in bytes: the bound from
+     * the configured counts and maxManifestBytes while QuantumUOV is not
+     * enabled in the last validated ledger, and @ref kMaxManifestsMessageBytes
+     * once it is.
      *
      * Read by invokeProtocolMessage to drop oversized messages before
      * parsing. Not part of the Peer interface: the message handler is a
@@ -512,6 +515,13 @@ public:
     }
 
 private:
+    /**
+     * Raise the socket's send and receive buffers for the larger Dilithium proposals and
+     * validations; a failure is logged and the connection goes on with the buffers it has.
+     */
+    void
+    raiseSocketBuffers();
+
     void
     close();
 
@@ -849,6 +859,7 @@ PeerImp::PeerImp(
           peerFeatureEnabled(headers_, kFeatureLedgerReplay, app_.config().ledgerReplay))
     , ledgerReplayMsgHandler_(app, app.getLedgerReplayer())
 {
+    raiseSocketBuffers();
     readBuffer_.commit(
         boost::asio::buffer_copy(readBuffer_.prepare(boost::asio::buffer_size(buffers)), buffers));
     JLOG(journal_.info())

@@ -5,9 +5,11 @@
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/basics/strHex.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Protocol.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/detail/secp256k1.h>
 #include <xrpl/protocol/digest.h>
@@ -21,9 +23,26 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <ostream>
 #include <string>
+#include <utility>
+
+extern "C" {
+#include <api.h>
+}
+
+// api.h declares every mode; this unit is bound to mode 2 (ML-DSA-44) by the
+// pqcrystals_dilithium2_* names. An archive built for another DILITHIUM_MODE
+// exports no pqcrystals_dilithium2_ref_verify, so the link fails.
+#ifndef CRYPTO_PUBLICKEYBYTES
+#define CRYPTO_PUBLICKEYBYTES pqcrystals_dilithium2_PUBLICKEYBYTES
+#endif
+
+static_assert(
+    CRYPTO_PUBLICKEYBYTES == xrpl::PublicKey::kDilithiumSize,
+    "Dilithium public key size mismatch");
 
 namespace xrpl {
 
@@ -60,7 +79,7 @@ parseBase58(TokenType type, std::string const& s)
     auto const result = decodeBase58Token(s, type);
     auto const pks = makeSlice(result);
     // A uov reference has no Base58 form.
-    if (!enabledPublicKeyType(pks))
+    if (auto const type = publicKeyType(pks); !type || *type == KeyType::UOV)
         return std::nullopt;
     return PublicKey(pks);
 }
@@ -204,12 +223,24 @@ PublicKey::PublicKey(Slice const& slice)
             "buffer");
     }
 
+    if (slice.size() > kDilithiumSize)
+        logicError("PublicKey::PublicKey - Input slice exceeds the largest key size");
+
     if (!publicKeyType(slice))
         logicError("PublicKey::PublicKey invalid type");
 
-    // publicKeyType accepts only 33 bytes, or 21 for a uov account reference.
-    std::memcpy(buf_, slice.data(), slice.size());
-    size_ = static_cast<std::uint8_t>(slice.size());
+    // publicKeyType accepts only 33 or kDilithiumSize bytes, or 21 for a uov account reference.
+    if (slice.size() == kDilithiumSize)
+    {
+        auto bytes = std::make_shared<std::uint8_t[]>(kDilithiumSize);
+        std::memcpy(bytes.get(), slice.data(), kDilithiumSize);
+        dilithium_ = std::move(bytes);
+    }
+    else
+    {
+        std::memcpy(buf_, slice.data(), slice.size());
+        size_ = static_cast<std::uint8_t>(slice.size());
+    }
 }
 
 //------------------------------------------------------------------------------
@@ -232,23 +263,45 @@ publicKeyType(Slice const& slice)
     {
         return KeyType::UOV;
     }
+    else if (slice.size() == CRYPTO_PUBLICKEYBYTES)
+    {
+        return KeyType::Dilithium;
+    }
 
     return std::nullopt;
+}
+
+std::optional<KeyType>
+enabledPublicKeyType(Slice const& slice, Rules const& rules)
+{
+    auto const type = publicKeyType(slice);
+    if (type == KeyType::UOV || (type == KeyType::Dilithium && !rules.enabled(featureQuantum)))
+        return std::nullopt;
+    return type;
 }
 
 std::optional<KeyType>
 enabledPublicKeyType(Slice const& slice)
 {
     auto const type = publicKeyType(slice);
-    if (type == KeyType::UOV)
+    if (type == KeyType::UOV || type == KeyType::Dilithium)
         return std::nullopt;
     return type;
 }
 
 bool
-validatorMasterKeyEnabled(Slice const& slice, bool uovEnabled)
+validatorMasterKeyEnabled(Slice const& slice, bool quantumEnabled, bool uovEnabled)
 {
+    auto const type = publicKeyType(slice);
+    if (type == KeyType::Dilithium)
+        return quantumEnabled;
     return enabledPublicKeyType(slice) || (uovEnabled && pq::isValidatorReference(slice));
+}
+
+bool
+validatorMasterKeyEnabled(Slice const& slice, Rules const& rules)
+{
+    return validatorMasterKeyEnabled(slice, rules.enabled(featureQuantum), pq::isEnabled(rules));
 }
 
 bool
@@ -259,6 +312,18 @@ verifyDigest(
     bool mustBeFullyCanonical) noexcept
 {
     auto const type = publicKeyType(publicKey);
+    if (type == KeyType::Dilithium)
+    {
+        // Verify the digest data directly, with an empty context string
+        return pqcrystals_dilithium2_ref_verify(
+                   sig.data(),
+                   sig.size(),
+                   reinterpret_cast<unsigned char const*>(digest.data()),
+                   digest.size(),
+                   nullptr,
+                   0,
+                   publicKey.data()) == 0;
+    }
     if (type != KeyType::Secp256k1)
         return false;
 
@@ -320,6 +385,12 @@ verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept
             // so when verifying the signature, we need to
             // first strip that prefix.
             return ed25519_sign_open(m.data(), m.size(), publicKey.data() + 1, sig.data()) == 0;
+        }
+        if (*type == KeyType::Dilithium)
+        {
+            return pqcrystals_dilithium2_ref_verify(
+                       sig.data(), sig.size(), m.data(), m.size(), nullptr, 0, publicKey.data()) ==
+                0;
         }
     }
     return false;

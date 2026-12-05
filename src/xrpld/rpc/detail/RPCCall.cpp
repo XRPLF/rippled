@@ -240,10 +240,8 @@ private:
             return false;
 
         // A uov reference is not a key these commands take.
-        if (!enabledPublicKeyType(makeSlice(*pkHex)))
-            return false;
-
-        return true;
+        auto const keyType = publicKeyType(makeSlice(*pkHex));
+        return keyType && *keyType != KeyType::UOV;
     }
 
 private:

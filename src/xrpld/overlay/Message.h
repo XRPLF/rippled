@@ -44,21 +44,28 @@ static_assert(kMaxManifestBytes + kManifestFramingBytes <= kMaxManifestsMessageB
 
 /**
  * Upper bound on the wire size of a TMManifests message while QuantumUOV is
- * not enabled, as on develop: both counts' worth of manifests with no uov key,
- * plus framing per entry.
+ * not enabled: both counts' worth of manifests of `manifestBytes` each, plus
+ * framing per entry.
  *
  * @param trustedCount Trusted manifests per message.
  * @param untrustedCount Untrusted manifests per message.
+ * @param manifestBytes Largest manifest the rules accept: @ref
+ *        kMaxClassicalManifestBytes, or @ref kMaxDilithiumManifestBytes
+ *        with Quantum (maxManifestBytes).
  * @return The bound in bytes.
  */
 constexpr std::size_t
-maximumManifestsMessageSize(std::size_t const trustedCount, std::size_t const untrustedCount)
+maximumManifestsMessageSize(
+    std::size_t const trustedCount,
+    std::size_t const untrustedCount,
+    std::size_t const manifestBytes)
 {
-    return (trustedCount + untrustedCount) * (kMaxClassicalManifestBytes + kManifestFramingBytes);
+    return (trustedCount + untrustedCount) * (manifestBytes + kManifestFramingBytes);
 }
 
 static_assert(
-    maximumManifestsMessageSize(kMaxTrustedCount, kMaxUntrustedCount) < kMaximumMessageSize);
+    maximumManifestsMessageSize(kMaxTrustedCount, kMaxUntrustedCount, kMaxDilithiumManifestBytes) <
+    kMaximumMessageSize);
 
 // VFALCO NOTE If we forward declare Message and write out shared_ptr
 //             instead of using the in-class type alias, we can remove the

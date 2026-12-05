@@ -976,18 +976,22 @@ RCLConsensus::Adaptor::preStartRound(RCLCxLedger const& prevLgr, HashSet<NodeID>
     validating_ = validatorKeys_.keys && prevLgr.seq() >= app_.getMaxDisallowedLedger() &&
         !app_.getOPs().isBlocked();
 
-    // A uov validator key signs no validation or proposal until QuantumUOV is enabled: peers
-    // refuse them before then.
+    // A Dilithium validator key signs no validation or proposal until Quantum is enabled, and a
+    // uov validator key none until QuantumUOV is: peers refuse them before then.
     auto const& keys = validatorKeys_.keys;
-    if (validating_ && keys && !pq::isEnabled(prevLgr.ledger->rules()) &&
-        (pq::isValidatorReference(keys->publicKey) ||
-         pq::isValidatorReference(keys->masterPublicKey)))
+    auto const& rules = prevLgr.ledger->rules();
+    if (validating_ && keys &&
+        (!validatorMasterKeyEnabled(keys->publicKey, rules) ||
+         !validatorMasterKeyEnabled(keys->masterPublicKey, rules)))
     {
-        if (!uovKeyWaitLogged_)
+        if (!pqKeyWaitLogged_)
         {
-            JLOG(j_.warn()) << "Not validating: the uov validator key "
-                            << toNodePublicText(keys->publicKey) << " waits for QuantumUOV";
-            uovKeyWaitLogged_ = true;
+            bool const uov = pq::isValidatorReference(keys->publicKey) ||
+                pq::isValidatorReference(keys->masterPublicKey);
+            JLOG(j_.warn()) << "Not validating: the " << (uov ? "uov" : "Dilithium")
+                            << " validator key " << toNodePublicText(keys->publicKey)
+                            << " waits for " << (uov ? "QuantumUOV" : "Quantum");
+            pqKeyWaitLogged_ = true;
         }
         validating_ = false;
     }
@@ -997,12 +1001,39 @@ RCLConsensus::Adaptor::preStartRound(RCLCxLedger const& prevLgr, HashSet<NodeID>
     if (validating_ && !app_.config().standalone() && (app_.getValidators().count() != 0u))
     {
         auto const when = app_.getValidators().expires();
+        auto const now = app_.getTimeKeeper().now();
 
-        if (!when || *when < app_.getTimeKeeper().now())
+        if (when)
         {
+            JLOG(j_.debug())
+                << "Validator list expires at: " << when->time_since_epoch().count()
+                << ", time_until_expiry="
+                << std::chrono::duration_cast<std::chrono::seconds>(*when - now).count()
+                << " seconds";
+        }
+
+        if (!when || *when < now)
+        {
+            if (!when)
+            {
+                JLOG(j_.debug()) << "Validator list has no expiration time set";
+            }
+            else
+            {
+                JLOG(j_.debug())
+                    << "Validator list has expired. "
+                    << "Expired "
+                    << std::chrono::duration_cast<std::chrono::seconds>(now - *when).count()
+                    << " seconds ago";
+            }
+
             JLOG(j_.error()) << "Voluntarily bowing out of consensus process "
                                 "because of an expired validator list.";
             validating_ = false;
+        }
+        else
+        {
+            JLOG(j_.debug()) << "Validator list is valid and not expired";
         }
     }
 

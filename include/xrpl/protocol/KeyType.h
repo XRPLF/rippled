@@ -8,6 +8,7 @@ namespace xrpl {
 enum class KeyType {
     Secp256k1 = 0,
     Ed25519 = 1,
+    Dilithium = 3,
     UOV = 4,
 };
 
@@ -20,6 +21,8 @@ keyTypeFromString(std::string const& s)
     if (s == "ed25519")
         return KeyType::Ed25519;
 
+    if (s == "dilithium")
+        return KeyType::Dilithium;
     if (s == "uov")
         return KeyType::UOV;
 
@@ -35,6 +38,8 @@ to_string(KeyType type)
     if (type == KeyType::Ed25519)
         return "ed25519";
 
+    if (type == KeyType::Dilithium)
+        return "dilithium";
     if (type == KeyType::UOV)
         return "uov";
 

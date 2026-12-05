@@ -79,8 +79,10 @@ splitManifests(std::vector<std::string_view> const& manifests, std::size_t budge
 // within the overall protocol message limit. The same check for the defaults
 // lives in Message.h.
 static_assert(
-    maximumManifestsMessageSize(Config::kMaxManifestCount, Config::kMaxManifestCount) <
-    kMaximumMessageSize);
+    maximumManifestsMessageSize(
+        Config::kMaxManifestCount,
+        Config::kMaxManifestCount,
+        kMaxDilithiumManifestBytes) < kMaximumMessageSize);
 
 class PeerImp;
 class BasicConfig;

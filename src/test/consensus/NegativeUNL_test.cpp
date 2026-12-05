@@ -516,6 +516,34 @@ class NegativeUNL_test : public beast::unit_test::Suite
     }
 
     void
+    testUNLModifyDilithium()
+    {
+        testcase("UNLModify with a Dilithium validator key");
+        for (bool const quantum : {false, true})
+        {
+            auto const all = jtx::testableAmendments();
+            jtx::Env env(*this, quantum ? all : all - featureQuantum);
+            auto const validator = randomKeyPair(KeyType::Dilithium).first;
+            auto l = std::make_shared<Ledger>(
+                kCreateGenesis,
+                Rules{env.app().config().features},
+                env.app().config().fees.toFees(),
+                std::vector<UInt256>{},
+                env.app().getNodeFamily());
+            for (auto i = 0; i < 256 - 1; ++i)
+                l = std::make_shared<Ledger>(*l, env.app().getTimeKeeper().closeTime());
+            BEAST_EXPECT(l->isFlagLedger());
+            l->updateNegativeUNL();
+
+            OpenView accum(&*l);
+            BEAST_EXPECT(
+                applyAndTestResult(env, accum, createTx(true, l->seq(), validator), quantum));
+            accum.apply(*l);
+            BEAST_EXPECT(l->validatorToDisable().has_value() == quantum);
+        }
+    }
+
+    void
     testUNLModifyUOV()
     {
         testcase("UNLModify with a uov validator reference");
@@ -573,10 +601,67 @@ class NegativeUNL_test : public beast::unit_test::Suite
     }
 
     void
+    testUNLModifyQuantumUOV()
+    {
+        // The validator keys UNLModify takes in each state of Quantum and QuantumUOV: a Dilithium
+        // key with Quantum, a uov validator reference with QuantumUOV.
+        Blob const seed(pq::kSeedBytes, 0x5B);
+        auto const reference =
+            pq::makeValidatorReference(makeSlice(jtx::uovKeyForm(makeSlice(seed))));
+        auto const dilithium = randomKeyPair(KeyType::Dilithium).first;
+        for (bool const quantum : {false, true})
+        {
+            for (bool const uov : {false, true})
+            {
+                testcase << "UNLModify with Quantum " << (quantum ? "on" : "off")
+                         << " and QuantumUOV " << (uov ? "on" : "off");
+                auto features = jtx::testableAmendments();
+                if (!quantum)
+                    features = features - featureQuantum;
+                if (!uov)
+                    features = features - featureQuantumUOV;
+                jtx::Env env(*this, features);
+                for (auto const& [validator, enabled] :
+                     {std::pair{Blob(dilithium.begin(), dilithium.end()), quantum},
+                      std::pair{reference, uov}})
+                {
+                    auto l = std::make_shared<Ledger>(
+                        kCreateGenesis,
+                        Rules{env.app().config().features},
+                        env.app().config().fees.toFees(),
+                        std::vector<UInt256>{},
+                        env.app().getNodeFamily());
+                    for (auto i = 0; i < 256 - 1; ++i)
+                        l = std::make_shared<Ledger>(*l, env.app().getTimeKeeper().closeTime());
+                    l->updateNegativeUNL();
+
+                    auto const tx = STTx(ttUNL_MODIFY, [&](auto& obj) {
+                        obj.setFieldU8(sfUNLModifyDisabling, 1);
+                        obj.setFieldU32(sfLedgerSequence, l->seq());
+                        obj.setFieldVL(sfUNLModifyValidator, validator);
+                    });
+                    OpenView accum(&*l);
+                    BEAST_EXPECT(applyAndTestResult(env, accum, tx, enabled));
+                    accum.apply(*l);
+                    BEAST_EXPECT(l->validatorToDisable().has_value() == enabled);
+
+                    for (auto i = 0; i < 256; ++i)
+                        l = std::make_shared<Ledger>(*l, env.app().getTimeKeeper().closeTime());
+                    l->updateNegativeUNL();
+                    BEAST_EXPECT(
+                        l->negativeUNL().contains(PublicKey(makeSlice(validator))) == enabled);
+                }
+            }
+        }
+    }
+
+    void
     run() override
     {
         testNegativeUNL();
+        testUNLModifyDilithium();
         testUNLModifyUOV();
+        testUNLModifyQuantumUOV();
     }
 };
 
@@ -799,8 +884,10 @@ class NegativeUNLVoteInternal_test : public beast::unit_test::Suite
         // one add, one remove
         auto const txSet =
             std::make_shared<SHAMap>(SHAMapType::TRANSACTION, env.app().getNodeFamily());
-        PublicKey const toDisableKey(derivePublicKey(KeyType::Ed25519, randomSecretKey()));
-        PublicKey const toReEnableKey(derivePublicKey(KeyType::Ed25519, randomSecretKey()));
+        PublicKey const toDisableKey(
+            derivePublicKey(KeyType::Dilithium, randomSecretKey(KeyType::Dilithium)));
+        PublicKey const toReEnableKey(
+            derivePublicKey(KeyType::Dilithium, randomSecretKey(KeyType::Dilithium)));
         LedgerIndex const seq(1234);
         BEAST_EXPECT(countTx(txSet) == 0);
         vote.addTx(seq, toDisableKey, NegativeUNLVote::NegativeUNLModify::ToDisable, txSet);

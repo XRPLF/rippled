@@ -121,14 +121,21 @@ proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules co
     if (pq::isValidatorReference(nodePubKey))
         return pq::isEnabled(rules) && sig.size() == pq::signatureBytes(pq::KeyType::UovIp);
 
-    return publicKeyType(nodePubKey) == KeyType::Secp256k1 &&
-        std::clamp<std::size_t>(sig.size(), 64, 72) == sig.size();
+    switch (enabledPublicKeyType(nodePubKey, rules).value_or(KeyType::Ed25519))
+    {
+        case KeyType::Secp256k1:
+            return std::clamp<std::size_t>(sig.size(), 64, 72) == sig.size();
+        case KeyType::Dilithium:
+            return sig.size() == PublicKey::kDilithiumSignatureSize;
+        default:
+            return false;
+    }
 }
 
 bool
 squelchValidatorKeyValid(Slice const& key, Rules const& rules)
 {
-    return validatorMasterKeyEnabled(key, pq::isEnabled(rules));
+    return validatorMasterKeyEnabled(key, rules);
 }
 
 }  // namespace detail
@@ -198,6 +205,8 @@ PeerImp::PeerImp(
           peerFeatureEnabled(headers_, kFeatureLedgerReplay, app_.config().ledgerReplay))
     , ledgerReplayMsgHandler_(app, app.getLedgerReplayer())
 {
+    raiseSocketBuffers();
+
     JLOG(journal_.info())
         << "compression enabled " << (compressionEnabled_ == Compressed::On)
         << " vp reduce-relay base squelch enabled "
@@ -205,14 +214,34 @@ PeerImp::PeerImp(
         << " tx reduce-relay enabled " << txReduceRelayEnabled_;
 }
 
+void
+PeerImp::raiseSocketBuffers()
+{
+    // Increase TCP buffer sizes for quantum signature support
+    // Default macOS buffers are only 128KB, which can cause "stream truncated"
+    // errors when multiple validators send large quantum signatures simultaneously
+    try
+    {
+        constexpr int kBufferSize = 1024 * 1024;  // 1 MB
+        socket_.set_option(boost::asio::socket_base::send_buffer_size(kBufferSize));
+        socket_.set_option(boost::asio::socket_base::receive_buffer_size(kBufferSize));
+    }
+    catch (std::exception const& e)
+    {
+        JLOG(journal_.warn()) << "Failed to set socket buffer sizes: " << e.what();
+    }
+}
+
 std::size_t
 PeerImp::maxManifestsMessageSize() const
 {
-    if (pq::isEnabled(app_.getLedgerMaster().getValidatedRules()))
+    auto const rules = app_.getLedgerMaster().getValidatedRules();
+    if (pq::isEnabled(rules))
         return kMaxManifestsMessageBytes;
     return maximumManifestsMessageSize(
         trustedManifestCount(app_.config().maxTrustedCount),
-        untrustedManifestCount(app_.config().maxUntrustedCount));
+        untrustedManifestCount(app_.config().maxUntrustedCount),
+        maxManifestBytes(rules));
 }
 
 PeerImp::~PeerImp()
@@ -1404,9 +1433,10 @@ PeerImp::handleTransaction(
         JLOG(pJournal_.debug()) << "Got tx " << txID;
 
         bool checkSignature = true;
-        // A cluster peer is known by its secp256k1 node key, which stands in for no uov
-        // signature: a transaction that signs with a uov reference is checked whatever the peer.
-        if (cluster() && stx->pqKeyReferences().empty())
+        // A cluster peer is known by its node key, which stands in for no post-quantum
+        // signature: a transaction that signs with a Dilithium key or a uov reference is checked
+        // whatever the peer.
+        if (cluster() && !pq::hasPostQuantumSignature(*stx))
         {
             if (!m->has_deferred() || !m->deferred())
             {
@@ -2580,9 +2610,10 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
         }
 
         auto const& signer = val->getSignerPublic();
+        auto const validatedRules = app_.getLedgerMaster().getValidatedRules();
         if (pq::isValidatorReference(signer.slice()))
         {
-            if (!pq::isEnabled(app_.getLedgerMaster().getValidatedRules()))
+            if (!pq::isEnabled(validatedRules))
             {
                 JLOG(pJournal_.debug()) << "Validation: uov reference before featureQuantumUOV";
                 fee_.update(resource::kFeeInvalidData, "uov validation");
@@ -2596,6 +2627,12 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
                 JLOG(pJournal_.debug()) << "Validation: no current manifest for the uov reference";
                 return;
             }
+        }
+        else if (!enabledPublicKeyType(signer.slice(), validatedRules))
+        {
+            JLOG(pJournal_.debug()) << "Validation: Dilithium key before featureQuantum";
+            fee_.update(resource::kFeeInvalidData, "dilithium validation");
+            return;
         }
 
         if (!isCurrent(
@@ -3249,9 +3286,10 @@ PeerImp::checkTransaction(
                 }
 
                 // Cache BAD only for a verdict that cannot flip under later rules: not
-                // for a role-signature transaction before fixCleanup3_4_0, and not
-                // for one that signs with a UOV reference before QuantumUOV. Until
-                // then checkValidity's own era-scoped cache handles repeat lookups.
+                // for a role-signature transaction before fixCleanup3_4_0, not for one
+                // that signs with a UOV reference before QuantumUOV, and not for one
+                // that quantumGatesSignature names before Quantum. Until then
+                // checkValidity's own era-scoped cache handles repeat lookups.
                 if (sigBadIsFinal(*stx, validatedRules))
                 {
                     app_.getHashRouter().setFlags(stx->getTransactionID(), HashRouterFlags::BAD);
@@ -3302,10 +3340,12 @@ PeerImp::checkPropose(
 
     XRPL_ASSERT(packet, "xrpl::PeerImp::checkPropose : non-null packet");
 
-    // A cluster peer is known by its secp256k1 node key, which stands in for no uov signature:
-    // a proposal by a uov validator reference is checked whatever the peer.
-    if ((!cluster() || pq::isValidatorReference(peerPos.publicKey().slice())) &&
-        !peerPos.checkSign())
+    // A cluster peer is known by its node key, which stands in for no post-quantum signature:
+    // a proposal by a Dilithium key or a uov validator reference is checked whatever the peer.
+    auto const proposalKeyType = publicKeyType(peerPos.publicKey());
+    bool const postQuantum =
+        proposalKeyType == KeyType::Dilithium || proposalKeyType == KeyType::UOV;
+    if ((!cluster() || postQuantum) && !peerPos.checkSign())
     {
         std::string const desc{"Proposal fails sig check"};
         JLOG(pJournal_.warn()) << desc;

@@ -12,8 +12,10 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -23,6 +25,7 @@
 #include <xrpl/protocol/STExchange.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
+#include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/Sign.h>
 #include <xrpl/protocol/tokens.h>
@@ -206,9 +209,15 @@ deserializeManifest(Slice s, beast::Journal journal, std::size_t maxBytes)
 }
 
 bool
-manifestKeysEnabled(Manifest const& m, bool uovEnabled)
+manifestKeysEnabled(Manifest const& m, bool quantumEnabled, bool uovEnabled)
 {
-    if (m.masterKeyForm ? !uovEnabled : !enabledPublicKeyType(m.masterKey.slice()))
+    // A key held as a PublicKey: secp256k1 or Ed25519, or dilithium with Quantum.
+    auto const keyEnabled = [quantumEnabled](PublicKey const& key) {
+        return enabledPublicKeyType(key.slice()) ||
+            (quantumEnabled && publicKeyType(key) == KeyType::Dilithium);
+    };
+
+    if (m.masterKeyForm ? !uovEnabled : !keyEnabled(m.masterKey))
         return false;
 
     if (!m.signingKey)
@@ -217,7 +226,7 @@ manifestKeysEnabled(Manifest const& m, bool uovEnabled)
     if (m.signingKeyForm)
         return uovEnabled;
 
-    return !m.masterKeyForm && enabledPublicKeyType(m.signingKey->slice());
+    return !m.masterKeyForm && keyEnabled(*m.signingKey);
 }
 
 std::optional<PublicKey>
@@ -254,13 +263,15 @@ manifestMasterReference(Slice const& serialized)
 bool
 validatorKeysEnabled(Manifest const& m, Rules const& rules)
 {
-    return manifestKeysEnabled(m, pq::isEnabled(rules));
+    return manifestKeysEnabled(m, rules.enabled(featureQuantum), pq::isEnabled(rules));
 }
 
 std::size_t
 maxManifestBytes(Rules const& rules)
 {
-    return pq::isEnabled(rules) ? kMaxManifestBytes : kMaxClassicalManifestBytes;
+    if (pq::isEnabled(rules))
+        return kMaxManifestBytes;
+    return rules.enabled(featureQuantum) ? kMaxDilithiumManifestBytes : kMaxClassicalManifestBytes;
 }
 
 template <class Stream>
@@ -407,7 +418,8 @@ loadValidatorToken(std::vector<std::string> const& blob, beast::Journal journal)
             {
                 auto const key = strUnHex(k.asString());
 
-                if (key && key->size() == 32)
+                if (key &&
+                    (key->size() == SecretKey::kSize || key->size() == SecretKey::kDilithiumSize))
                 {
                     return ValidatorToken{
                         .manifest = m.asString(),
@@ -921,20 +933,21 @@ ManifestCache::releaseExpandedKey(PublicKey const& pk)
 }
 
 void
-ManifestCache::load(DatabaseCon& dbCon, std::string const& dbTable)
+ManifestCache::load(DatabaseCon& dbCon, std::string const& dbTable, Rules const& rules)
 {
     auto db = dbCon.checkoutDb();
-    xrpl::getManifests(*db, dbTable, *this, j_);
+    xrpl::getManifests(*db, dbTable, *this, rules, j_);
 }
 
 bool
 ManifestCache::load(
     DatabaseCon& dbCon,
     std::string const& dbTable,
+    Rules const& rules,
     std::string const& configManifest,
     std::vector<std::string> const& configRevocation)
 {
-    load(dbCon, dbTable);
+    load(dbCon, dbTable, rules);
 
     if (!configManifest.empty())
     {

@@ -266,6 +266,11 @@ class ValidatorList
     // Minimum number of lists on which a trusted validator must appear on
     std::size_t listThreshold_{1};
 
+    // Set by the first updateTrusted call that reports featureQuantum enabled. From then on lists
+    // are parsed with Quantum enabled whatever rules applyLists receives: the fetch and peer paths
+    // pass getValidatedRules(), which can lag the ledger, and an amendment never turns off.
+    bool quantumListsRebuilt_ = false;
+
     // Set by the first updateTrusted call that reports QuantumUOV enabled. From then on a list
     // whose publisher manifest has a uov key is accepted whatever rules applyLists receives: the
     // fetch and peer paths pass getValidatedRules(), which can lag the ledger, and an amendment
@@ -527,6 +532,8 @@ public:
      *
      * @param hashRouter router that suppresses a relayed list
      *
+     * @param quantumEnabled whether featureQuantum is enabled in that ledger; the first call that
+     * passes true re-parses the stored lists, whose Dilithium entries were dropped before
      * @param uovEnabled whether QuantumUOV is enabled in that ledger; the first call
      * that passes true applies the lists kept from publishers with a uov key
      *
@@ -544,6 +551,7 @@ public:
         NetworkOPs& ops,
         Overlay& overlay,
         HashRouter& hashRouter,
+        bool quantumEnabled = false,
         bool uovEnabled = false);
 
     /**
@@ -845,6 +853,9 @@ private:
      * @param hash Optional hash of the data parameters.
      *     Defaults to uninitialized
      *
+     * @param quantum Whether a Dilithium key is accepted, in the publisher manifest and in the
+     *     list's entries
+     *
      * @param uov Whether a publisher manifest with a uov key is accepted; without it the list is
      *     kept for rebuildListsForUov
      *
@@ -864,6 +875,7 @@ private:
         std::uint32_t version,
         std::string siteUri,
         std::optional<UInt256> const& hash,
+        bool quantum,
         bool uov,
         ScopedLock const&);
 
@@ -875,6 +887,7 @@ private:
         std::vector<ValidatorBlobInfo> const& blobs,
         std::string siteUri,
         std::optional<UInt256> const& hash,
+        bool quantum,
         bool uov,
         ScopedLock const& lock);
 
@@ -897,6 +910,12 @@ private:
         PublisherList const& current,
         std::vector<PublicKey> const& oldList,
         ScopedLock const&);
+
+    // Re-parses each available, unexpired publisher's current and pending lists from their stored
+    // blobs with featureQuantum enabled, applies the current lists, and sets quantumListsRebuilt_.
+    // A uov reference in a list is accepted as it was before the rebuild: uovListsRebuilt_.
+    void
+    rebuildListsForQuantum(ScopedLock const& lock, NetClock::time_point closeTime);
 
     static void
     buildBlobInfos(

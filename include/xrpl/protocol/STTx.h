@@ -358,6 +358,34 @@ sterilize(STTx const& stx);
 bool
 isPseudoTx(STObject const& tx);
 
+namespace pq {
+
+/**
+ * Whether the transaction signs with a dilithium key: a SigningPubKey, as
+ * STTx::pqKeyReferences walks them, that is one.
+ *
+ * @param tx The transaction.
+ * @return true when any of its signing keys is a dilithium key.
+ */
+[[nodiscard]] bool
+signsWithDilithium(STTx const& tx);
+
+/**
+ * Whether the transaction signs with a post-quantum key: a SigningPubKey, as
+ * STTx::pqKeyReferences walks them, that is a dilithium key or a uov account
+ * reference.
+ *
+ * A cluster peer is known by its secp256k1 node key, which stands in for no
+ * post-quantum signature, so such a transaction is checked whatever the peer.
+ *
+ * @param tx The transaction.
+ * @return true when any of its signing keys is post-quantum.
+ */
+[[nodiscard]] bool
+hasPostQuantumSignature(STTx const& tx);
+
+}  // namespace pq
+
 inline STTx::STTx(SerialIter&& sit)  // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
     : STTx(sit)
 {

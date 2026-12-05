@@ -1,6 +1,7 @@
 #include <xrpl/tx/apply.h>
 
 #include <xrpl/basics/Log.h>
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/instrumentation.h>
@@ -11,9 +12,12 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PQPublicKey.h>
+#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
@@ -28,6 +32,7 @@
 #include <cstdint>
 #include <exception>
 #include <expected>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <utility>
@@ -137,6 +142,13 @@ checkValidity(
     if (isSetManifestBeforeActivation(tx, rules, networkID))
         return {Validity::SigBad, "An amendment this SetManifest needs is not enabled."};
 
+    // A transaction refused only because featureQuantum is disabled gets no cached verdict, so it
+    // is judged again once the amendment is enabled, and a good verdict reached with the amendment
+    // is not read without it. enabledPublicKeyType refuses its Dilithium key, so no signature is
+    // verified.
+    if (quantumGatesSignature(tx, rules))
+        return {Validity::SigBad, "Invalid signature."};
+
     // Pick the cache slot for this call's era; see kSfSiggoodOldPrefix above.
     // Only a transaction that carries a role signature, and only while the fix
     // is disabled, uses the separate slot. Every other transaction, and every
@@ -235,7 +247,44 @@ sigBadIsFinal(STTx const& tx, Rules const& rules)
     if (!rules.enabled(fixCleanup3_4_0) &&
         (tx.isFieldPresent(sfSponsorSignature) || tx.isFieldPresent(sfCounterpartySignature)))
         return false;
-    return pq::isEnabled(rules) || tx.pqKeyReferences().empty();
+    return (pq::isEnabled(rules) || tx.pqKeyReferences().empty()) &&
+        !quantumGatesSignature(tx, rules);
+}
+
+bool
+quantumGatesSignature(STTx const& tx, Rules const& rules)
+{
+    if (rules.enabled(featureQuantum))
+        return false;
+
+    auto const hasDilithiumKey = [](STObject const& sigObject) {
+        return sigObject.isFieldPresent(sfSigningPubKey) &&
+            publicKeyType(makeSlice(sigObject.getFieldVL(sfSigningPubKey))) == KeyType::Dilithium;
+    };
+    // A signature object signs with its own key or through its Signers.
+    auto const signsWithDilithium = [&hasDilithiumKey](STObject const& sigObject) {
+        if (hasDilithiumKey(sigObject))
+            return true;
+        return sigObject.isFieldPresent(sfSigners) &&
+            std::ranges::any_of(sigObject.getFieldArray(sfSigners), hasDilithiumKey);
+    };
+
+    if (signsWithDilithium(tx))
+        return true;
+    for (auto const* field : {&sfCounterpartySignature, &sfSponsorSignature})
+    {
+        if (tx.isFieldPresent(*field) && signsWithDilithium(tx.getFieldObject(*field)))
+            return true;
+    }
+    if (tx.isFieldPresent(sfBatchSigners))
+    {
+        for (auto const& batchSigner : tx.getFieldArray(sfBatchSigners))
+        {
+            if (signsWithDilithium(batchSigner))
+                return true;
+        }
+    }
+    return false;
 }
 
 void

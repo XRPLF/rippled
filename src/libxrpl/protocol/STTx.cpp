@@ -13,6 +13,7 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Batch.h>
 #include <xrpl/protocol/HashPrefix.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Protocol.h>
@@ -384,16 +385,18 @@ STTx::checkBatchSign(
     }
 }
 
-std::vector<AccountID>
-STTx::pqKeyReferences() const
+namespace {
+
+// Calls `f` with each SigningPubKey of `tx`: its own, each Signers entry's, those of the
+// CounterpartySignature and SponsorSignature and their Signers, and those of each BatchSigners
+// entry and its Signers.
+template <class F>
+void
+forEachSigningPubKey(STTx const& tx, F&& f)
 {
-    std::vector<AccountID> ids;
-    auto const addKey = [&ids](STObject const& object) {
-        if (!object.isFieldPresent(sfSigningPubKey))
-            return;
-        auto const key = object.getFieldVL(sfSigningPubKey);
-        if (pq::isKeyReference(makeSlice(key)))
-            ids.push_back(pq::referenceAccountID(makeSlice(key)));
+    auto const addKey = [&f](STObject const& object) {
+        if (object.isFieldPresent(sfSigningPubKey))
+            f(object.getFieldVL(sfSigningPubKey));
     };
     auto const addSignatureObject = [&addKey](STObject const& object) {
         addKey(object);
@@ -404,18 +407,46 @@ STTx::pqKeyReferences() const
         }
     };
 
-    addSignatureObject(*this);
+    addSignatureObject(tx);
     for (auto const* const field : {&sfCounterpartySignature, &sfSponsorSignature})
     {
-        if (isFieldPresent(*field))
-            addSignatureObject(getFieldObject(*field));
+        if (tx.isFieldPresent(*field))
+            addSignatureObject(tx.getFieldObject(*field));
     }
-    if (isFieldPresent(sfBatchSigners))
+    if (tx.isFieldPresent(sfBatchSigners))
     {
-        for (auto const& batchSigner : getFieldArray(sfBatchSigners))
+        for (auto const& batchSigner : tx.getFieldArray(sfBatchSigners))
             addSignatureObject(batchSigner);
     }
+}
+
+}  // namespace
+
+std::vector<AccountID>
+STTx::pqKeyReferences() const
+{
+    std::vector<AccountID> ids;
+    forEachSigningPubKey(*this, [&ids](Blob const& key) {
+        if (pq::isKeyReference(makeSlice(key)))
+            ids.push_back(pq::referenceAccountID(makeSlice(key)));
+    });
     return ids;
+}
+
+bool
+pq::signsWithDilithium(STTx const& tx)
+{
+    bool found = false;
+    forEachSigningPubKey(tx, [&found](Blob const& key) {
+        found = found || publicKeyType(makeSlice(key)) == xrpl::KeyType::Dilithium;
+    });
+    return found;
+}
+
+bool
+pq::hasPostQuantumSignature(STTx const& tx)
+{
+    return signsWithDilithium(tx) || !tx.pqKeyReferences().empty();
 }
 
 std::optional<AccountID>
@@ -432,8 +463,9 @@ STTx::publishedPQKeyID() const
 namespace {
 
 /**
- * Verify one signature with a SigningPubKey: a key of an enabled type, or a
- * UOV account reference while UOV is enabled. The UOV key form is not a
+ * Verify one signature with a SigningPubKey: a key of an enabled type (a
+ * Dilithium key while Quantum is enabled), or a UOV account reference while
+ * UOV is enabled. The UOV key form is not a
  * SigningPubKey: only PQKeySet.PQPublicKey carries it.
  *
  * A reference resolves through `lookup` to a PQPublicKey ledger entry,
@@ -457,13 +489,13 @@ verifyAnyKey(
 {
     auto const key = makeSlice(spk);
 
-    // The same rule as signer resolution: a classical key, or an account reference while
-    // QuantumUOV is enabled.
+    // The same rule as signer resolution: a classical key, a Dilithium key while Quantum is
+    // enabled, or an account reference while QuantumUOV is enabled.
     auto const signer = pq::signingKeyAccountID(key, rules);
     if (!signer)
         return std::string("Invalid signature.");
 
-    if (enabledPublicKeyType(key))
+    if (enabledPublicKeyType(key, rules))
     {
         if (scope == STTx::SignatureScope::References)
             return std::nullopt;

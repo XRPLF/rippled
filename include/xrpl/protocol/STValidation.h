@@ -263,11 +263,13 @@ STValidation::STValidation(
     , signingPubKey_([this] {
         auto const spk = getFieldVL(sfSigningPubKey);
 
-        // Validations are signed with a secp256k1 key or a uov key named by
-        // its validator reference. Mixed sets are expected during the rolling
-        // upgrade. Ed25519 has never been valid for validations and is still
-        // rejected.
-        if (publicKeyType(makeSlice(spk)) != KeyType::Secp256k1 &&
+        // Validations are signed with a secp256k1 key, a dilithium key
+        // (with Quantum), or a uov key named by its validator reference (with
+        // QuantumUOV). Mixed sets are expected during the rolling upgrade.
+        // Ed25519 has never been valid for validations and is still rejected.
+        // The amendment gates are applied where validations are received.
+        auto const kt = publicKeyType(makeSlice(spk));
+        if (kt != KeyType::Secp256k1 && kt != KeyType::Dilithium &&
             !pq::isValidatorReference(makeSlice(spk)))
             Throw<std::runtime_error>("Invalid public key in validation");
 
@@ -330,11 +332,12 @@ STValidation::STValidation(
         "xrpl::STValidation::STValidation(PublicKey, SecretKey) : nonzero "
         "node");
 
-    // First, set our own public key. Only secp256k1 and a uov validator
-    // reference are valid for signing validations; Ed25519 has never been
-    // supported here.
-    if (publicKeyType(pk) != KeyType::Secp256k1 && !pq::isValidatorReference(pk.slice()))
-        logicError("Validation signing requires a secp256k1 or uov key");
+    // First, set our own public key. Only secp256k1, dilithium and a uov
+    // validator reference are valid for signing validations; Ed25519 has never
+    // been supported here.
+    if (auto const kt = publicKeyType(pk); kt != KeyType::Secp256k1 && kt != KeyType::Dilithium &&
+        !pq::isValidatorReference(pk.slice()))
+        logicError("Validation signing requires a secp256k1, dilithium or uov key");
 
     setFieldVL(sfSigningPubKey, pk.slice());
     setFieldU32(sfSigningTime, signTime.time_since_epoch().count());

@@ -217,13 +217,21 @@ TEST(UOVForms, node_id_of_a_validator_reference)
 TEST(UOVForms, validator_master_key)
 {
     auto const reference = bytesStartingWith(33, 0xF2);
-    EXPECT_TRUE(validatorMasterKeyEnabled(makeSlice(reference), true));
-    EXPECT_FALSE(validatorMasterKeyEnabled(makeSlice(reference), false));
-    EXPECT_FALSE(validatorMasterKeyEnabled(makeSlice(bytesStartingWith(21, 0xF1)), true));
-    for (bool const uov : {false, true})
+    auto const dilithium = bytesStartingWith(PublicKey::kDilithiumSize, 0x5A);
+    for (bool const quantum : {false, true})
     {
-        EXPECT_TRUE(validatorMasterKeyEnabled(makeSlice(bytesStartingWith(33, 0x02)), uov));
-        EXPECT_TRUE(validatorMasterKeyEnabled(makeSlice(bytesStartingWith(33, 0xED)), uov));
+        EXPECT_TRUE(validatorMasterKeyEnabled(makeSlice(reference), quantum, true));
+        EXPECT_FALSE(validatorMasterKeyEnabled(makeSlice(reference), quantum, false));
+        EXPECT_FALSE(
+            validatorMasterKeyEnabled(makeSlice(bytesStartingWith(21, 0xF1)), quantum, true));
+        for (bool const uov : {false, true})
+        {
+            EXPECT_TRUE(
+                validatorMasterKeyEnabled(makeSlice(bytesStartingWith(33, 0x02)), quantum, uov));
+            EXPECT_TRUE(
+                validatorMasterKeyEnabled(makeSlice(bytesStartingWith(33, 0xED)), quantum, uov));
+            EXPECT_EQ(validatorMasterKeyEnabled(makeSlice(dilithium), quantum, uov), quantum);
+        }
     }
 }
 

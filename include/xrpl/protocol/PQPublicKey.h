@@ -199,9 +199,10 @@ referenceAccountID(Slice const& ref) noexcept;
 
 /**
  * The account that a transaction's signing key names: the account of a
- * secp256k1 or ed25519 key, or, while QuantumUOV is enabled, the key id of an
- * account reference. Any other key, a validator reference among them, names
- * none. Transaction signature checks and signer resolution both use this rule.
+ * secp256k1 or ed25519 key, of a dilithium key while Quantum is enabled, or,
+ * while QuantumUOV is enabled, the key id of an account reference. Any other key, a validator
+ * reference among them, names none. Transaction signature checks and signer resolution both use
+ * this rule.
  *
  * @param key The signing key: SigningPubKey of a transaction or of a signer.
  * @param rules The rules of the ledger that the transaction applies to.

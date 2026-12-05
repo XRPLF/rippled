@@ -69,6 +69,7 @@ words:
   - Britto
   - Btrfs
   - Buildx
+  - caddq
   - canonicality
   - canonicalised
   - cctools
@@ -92,6 +93,7 @@ words:
   - coros
   - cowid
   - cpack
+  - CRHBYTES
   - cryptocondition
   - cryptoconditional
   - cryptoconditions
@@ -101,6 +103,7 @@ words:
   - currenttxhash
   - daria
   - dcmake
+  - DDILITHIUM
   - dearmor
   - decryptor
   - dedented
@@ -111,6 +114,7 @@ words:
   - desync
   - desynced
   - determ
+  - dilithium
   - disablerepo
   - distro
   - doxyfile
@@ -129,6 +133,7 @@ words:
   - firewalled
   - fmtdur
   - fsanitize
+  - fstack
   - funclets
   - Gamal
   - gcov
@@ -148,6 +153,7 @@ words:
   - insuf
   - insuff
   - invasively
+  - invntt
   - iou
   - ious
   - isrdc
@@ -242,7 +248,10 @@ words:
   - perminute
   - permissioned
   - pointee
+  - polyveck
+  - polyvecl
   - populator
+  - pqcrystals
   - pqkey
   - preauth
   - preauthorization
@@ -333,6 +342,7 @@ words:
   - TMEndpointv2
   - toolchain
   - tparam
+  - TRBYTES
   - trixie
   - tx
   - txid

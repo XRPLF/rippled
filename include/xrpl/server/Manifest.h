@@ -9,6 +9,7 @@
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -198,7 +199,7 @@ std::string
 to_string(Manifest const& m);
 
 /**
- * Largest manifest with no uov key, in decoded bytes.
+ * Largest manifest with no dilithium or uov key, in decoded bytes.
  *
  *   A manifest has a fixed set of fields. Each is serialized as a field header
  *   (1-2 bytes), an optional length prefix (1 byte up to 192 bytes of body,
@@ -225,6 +226,34 @@ constexpr std::size_t kMaxClassicalManifestBytes = 358;
 constexpr std::size_t kMaxClassicalManifestBase64 = base64::encodedSize(kMaxClassicalManifestBytes);
 
 /**
+ * Largest manifest with no uov key, in decoded bytes.
+ *
+ *   Taking every field at its largest, a dilithium master and signing key
+ *   (1312 bytes each) with dilithium signatures (2420 bytes each), gives the
+ *   maximum below.
+ *
+ *       Field                    header + length + body = bytes
+ *       sfVersion   (U16)           2          0      2      4
+ *       sfSequence  (U32)           1          0      4      5
+ *       sfPublicKey (1312)          1          2   1312   1315
+ *       sfSigningPubKey (1312)      1          2   1312   1315
+ *       sfSignature (2420)          1          2   2420   2423
+ *       sfMasterSignature (2420)    2          2   2420   2424
+ *       sfDomain    (128)           1          1    128    130
+ *                                                        -----
+ *                                                         7616
+ *
+ *   A manifest is held to it while Quantum is enabled and QuantumUOV is not:
+ *   see maxManifestBytes.
+ */
+constexpr std::size_t kMaxDilithiumManifestBytes = 7616;
+
+/**
+ * The encoded form of @ref kMaxDilithiumManifestBytes, in base64 characters.
+ */
+constexpr std::size_t kMaxDilithiumManifestBase64 = base64::encodedSize(kMaxDilithiumManifestBytes);
+
+/**
  * Largest manifest, in decoded bytes.
  *
  *   The largest manifest has a uov master key and a uov signing key, each a
@@ -244,8 +273,7 @@ constexpr std::size_t kMaxClassicalManifestBase64 = base64::encodedSize(kMaxClas
  *
  *   This bound leaves room above that; anything larger is refused before it
  *   is parsed. A peer's manifest is held to it only while QuantumUOV is
- *   enabled, and to @ref kMaxClassicalManifestBytes before: see
- *   maxManifestBytes.
+ *   enabled, and to a smaller bound before: see maxManifestBytes.
  */
 constexpr std::size_t kMaxManifestBytes = 96000;
 
@@ -253,8 +281,17 @@ constexpr std::size_t kMaxManifestBytes = 96000;
  * Largest validator manifest a validator list carries, in decoded bytes.
  *
  *   A list carries no manifest with a uov key: a validator's peers relay it.
+ *   A manifest with a dilithium key is listed only while Quantum is enabled.
+ *
+ * @param quantumEnabled Whether Quantum is enabled.
+ * @return @ref kMaxDilithiumManifestBytes with Quantum, else
+ *         @ref kMaxClassicalManifestBytes.
  */
-constexpr std::size_t kMaxListedValidatorManifestBytes = kMaxClassicalManifestBytes;
+[[nodiscard]] constexpr std::size_t
+maxListedValidatorManifestBytes(bool quantumEnabled)
+{
+    return quantumEnabled ? kMaxDilithiumManifestBytes : kMaxClassicalManifestBytes;
+}
 
 /**
  * Largest a valid manifest can be, in base64 characters.
@@ -407,15 +444,15 @@ deserializeManifest(
 std::optional<Manifest>
 manifestFromLedgerEntry(STLedgerEntry const& sle, beast::Journal journal);
 
-class Rules;
-
 /**
  * Whether the rules accept the keys of a validator's manifest.
  *
- * Without QuantumUOV both keys are secp256k1 or Ed25519 keys. With it, a
- * secp256k1 or Ed25519 master may sign for a uov signing key, and a uov
- * master signs only for a uov signing key: it gives a classical signing key
- * nothing.
+ * Without either amendment both keys are secp256k1 or Ed25519 keys. Quantum
+ * adds dilithium keys: a dilithium master may sign for a secp256k1, Ed25519
+ * or dilithium signing key, and a secp256k1 or Ed25519 master for a dilithium
+ * signing key. QuantumUOV adds uov keys: a secp256k1, Ed25519 or dilithium
+ * master may sign for a uov signing key, and a uov master signs only for a uov
+ * signing key: it gives a classical signing key nothing.
  *
  * @param m The manifest.
  * @param rules The rules in force for manifests.
@@ -428,11 +465,12 @@ validatorKeysEnabled(Manifest const& m, Rules const& rules);
  * Whether the keys of a manifest are accepted, as validatorKeysEnabled.
  *
  * @param m The manifest.
+ * @param quantumEnabled Whether Quantum is enabled.
  * @param uovEnabled Whether QuantumUOV is enabled.
  * @return false when a key is of a type that is not accepted.
  */
 [[nodiscard]] bool
-manifestKeysEnabled(Manifest const& m, bool uovEnabled);
+manifestKeysEnabled(Manifest const& m, bool quantumEnabled, bool uovEnabled);
 
 /**
  * The validator reference of a manifest's uov master key, read from its first
@@ -454,7 +492,9 @@ manifestMasterReference(Slice const& serialized);
  * Largest manifest a peer may send under the rules, in decoded bytes.
  *
  * @param rules The rules of the last validated ledger.
- * @return The bound.
+ * @return @ref kMaxManifestBytes with QuantumUOV, else
+ *         @ref kMaxDilithiumManifestBytes with Quantum, else
+ *         @ref kMaxClassicalManifestBytes.
  */
 [[nodiscard]] std::size_t
 maxManifestBytes(Rules const& rules);
@@ -880,6 +920,9 @@ public:
      *
      * @param dbTable Database table
      *
+     * @param rules The rules in force: a stored manifest is applied only when its keys are enabled
+     *     under them
+     *
      * @param configManifest Base64 encoded manifest for local node's
      *     validator keys
      *
@@ -894,6 +937,7 @@ public:
     load(
         DatabaseCon& dbCon,
         std::string const& dbTable,
+        Rules const& rules,
         std::string const& configManifest,
         std::vector<std::string> const& configRevocation);
 
@@ -904,12 +948,15 @@ public:
      *
      * @param dbTable Database table
      *
+     * @param rules The rules in force: a stored manifest is applied only when its keys are enabled
+     *     under them
+     *
      * @par Thread Safety
      *
      * May be called concurrently
      */
     void
-    load(DatabaseCon& dbCon, std::string const& dbTable);
+    load(DatabaseCon& dbCon, std::string const& dbTable, Rules const& rules);
 
     /**
      * Save cached manifests to database.

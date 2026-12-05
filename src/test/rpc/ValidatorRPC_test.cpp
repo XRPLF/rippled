@@ -140,8 +140,8 @@ public:
         // Negative UNL update
         {
             HashSet<PublicKey> disabledKeys;
-            auto const k1 = randomKeyPair(KeyType::Ed25519).first;
-            auto const k2 = randomKeyPair(KeyType::Ed25519).first;
+            auto const k1 = randomKeyPair(KeyType::Dilithium).first;
+            auto const k2 = randomKeyPair(KeyType::Dilithium).first;
             disabledKeys.insert(k1);
             disabledKeys.insert(k2);
             env.app().getValidators().setNegativeUNL(disabledKeys);
@@ -583,8 +583,9 @@ public:
             BEAST_EXPECT(result[jss::key_type] == "secp256k1");
         }
         {
-            auto const result = create(std::string("ed25519"));
-            BEAST_EXPECT(result[jss::error] == "badKeyType");
+            auto const result = create(std::string("dilithium"));
+            BEAST_EXPECT(keyTypeOf(result) == KeyType::Dilithium);
+            BEAST_EXPECT(result[jss::key_type] == "dilithium");
         }
         {
             // A uov key has no Base58 form: the public key is the validator

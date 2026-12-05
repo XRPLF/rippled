@@ -29,7 +29,7 @@ validationSeed(json::Value const& params)
 
 // {
 //   secret:   <string>  // optional
-//   key_type: <string>  // optional: "secp256k1" (default) or "uov"
+//   key_type: <string>  // optional: "secp256k1" (default), "dilithium" or "uov"
 // }
 //
 // This command requires Role::ADMIN access because it makes
@@ -44,15 +44,16 @@ doValidationCreate(rpc::JsonContext const& context)
     if (!seed)
         return rpcError(RpcBadSeed);
 
-    // A validator key is secp256k1 unless the caller asks for uov; an Ed25519 key cannot sign
-    // validations, and a [validation_seed] is secp256k1.
+    // A validator key is secp256k1 unless the caller asks for dilithium or uov; an Ed25519 key
+    // cannot sign validations, and [validator_key_type] defaults to secp256k1 for the returned
+    // seed.
     KeyType keyType = KeyType::Secp256k1;
     if (context.params.isMember(jss::key_type))
     {
         if (!context.params[jss::key_type].isString())
             return rpc::expectedFieldError(jss::key_type, "string");
         auto const parsed = keyTypeFromString(context.params[jss::key_type].asString());
-        if (parsed != KeyType::Secp256k1 && parsed != KeyType::UOV)
+        if (parsed != KeyType::Secp256k1 && parsed != KeyType::Dilithium && parsed != KeyType::UOV)
             return rpcError(RpcBadKeyType);
         keyType = *parsed;
     }
@@ -81,10 +82,10 @@ doValidationCreate(rpc::JsonContext const& context)
         return obj;
     }
 
-    auto const privateKey = generateSecretKey(KeyType::Secp256k1, *seed);
+    auto const privateKey = generateSecretKey(keyType, *seed);
 
     obj[jss::validation_public_key] =
-        toBase58(TokenType::NodePublic, derivePublicKey(KeyType::Secp256k1, privateKey));
+        toBase58(TokenType::NodePublic, derivePublicKey(keyType, privateKey));
 
     obj[jss::validation_private_key] = toBase58(TokenType::NodePrivate, privateKey);
 
