@@ -290,9 +290,11 @@ public:
     /**
      * Visit every key, one map partition at a time.
      *
-     * The mutex is held only while one partition's keys are copied out, and
-     * `f` runs with the mutex released. So the longest hold is one partition,
-     * not the whole cache. getKeys() holds the mutex across every entry, and
+     * The mutex is held once, briefly, to read the cache size. It is then
+     * held while each partition's keys are copied out. `f` runs with the
+     * mutex released. So the longest hold is one partition, not the whole
+     * cache. getKeys()
+     * holds the mutex across every entry, and
      * on a cache of tens of millions of entries that hold lasts seconds, during
      * which every other user of the cache waits.
      *

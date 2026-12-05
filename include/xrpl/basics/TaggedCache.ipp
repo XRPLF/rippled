@@ -725,7 +725,23 @@ inline void
 TaggedCache<Key, T, IsKeyCache, SharedWeakUnionPointer, SharedPointerType, Hash, KeyEqual, Mutex>::
     forEachKeyPartition(F&& f) const
 {
+    // Slack over the average partition size, as a divisor: 8 adds 1/8. Hash
+    // keys spread evenly over the partitions, so the spread needs little of
+    // it. The rest absorbs keys inserted while the walk runs. The cost is 1/8
+    // more buffer memory.
+    constexpr std::size_t partitionSlackDivisor = 8;
+
+    // One buffer for the whole walk. clear() keeps the capacity, so it only
+    // reallocates for a partition larger than the buffer. That normally does
+    // not happen, so the buffer normally does not regrow while the mutex is
+    // held.
     std::vector<key_type> keys;
+    auto const perPartition = size() / cache_.partitions();
+    // Memory fresh from the OS is mapped only when it is first written.
+    // resize() writes every element, so those page faults normally happen
+    // here, with the mutex released, and not in the copies below. The loop
+    // clears the buffer before each copy.
+    keys.resize(perPartition + (perPartition / partitionSlackDivisor));
     for (std::size_t p = 0; p < cache_.partitions(); ++p)
     {
         keys.clear();
