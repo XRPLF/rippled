@@ -116,7 +116,7 @@ enum class LedgerNameSpace : std::uint16_t {
     Loan = 'L',
     Sponsorship = '>',
     TransactionProposal = 'y',
-    Manifest = 'M',
+    Manifest = '&',
     PQPublicKey = '8',
 
     // No longer used or supported. Left here to reserve the space to avoid accidental reuse.

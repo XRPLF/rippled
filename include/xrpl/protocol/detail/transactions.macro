@@ -1103,7 +1103,7 @@ TRANSACTION(ttPQ_KEY_SET, 242, PQKeySet,
 #if TRANSACTION_INCLUDE
 #   include <xrpl/tx/transactors/system/SetManifest.h>
 #endif
-TRANSACTION(ttMANIFEST_SET, 97, SetManifest,
+TRANSACTION(ttMANIFEST_SET, 253, SetManifest,
     ({.delegable = Delegation::NotDelegable, .amendment = featureOnChainManifests}),
     ({
     {sfManifest, SoeRequired},

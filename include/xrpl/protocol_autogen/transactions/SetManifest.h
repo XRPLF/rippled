@@ -18,7 +18,7 @@ class SetManifestBuilder;
 /**
  * @brief Transaction: SetManifest
  *
- * Type: ttMANIFEST_SET (97)
+ * Type: ttMANIFEST_SET (253)
  * Delegable: Delegation::NotDelegable
  * Amendment: featureOnChainManifests
  * Privileges: Privilege::NoPriv
