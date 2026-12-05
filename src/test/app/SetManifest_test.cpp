@@ -347,6 +347,8 @@ class SetManifest_test : public beast::unit_test::Suite
         env.fund(XRP(1000), master);
         env.close();
 
+        auto const seqBefore = env.seq(master);
+
         expectEngineResult(submit(env, makeManifest(master, ephemeral, 1)), "tesSUCCESS");
         env.close();
 
@@ -392,9 +394,7 @@ class SetManifest_test : public beast::unit_test::Suite
         // and pinned to sequence 0, so consuming a sequence would let a third
         // party burn the validator's sequence numbers -- and writing seq + 1
         // would reset the account to 1.
-        BEAST_EXPECTS(
-            sleAcct->getFieldU32(sfSequence) == env.seq(master),
-            std::to_string(sleAcct->getFieldU32(sfSequence)));
+        BEAST_EXPECTS(env.seq(master) == seqBefore, std::to_string(env.seq(master)));
     }
 
     void
@@ -411,6 +411,8 @@ class SetManifest_test : public beast::unit_test::Suite
         env.fund(XRP(1000), master);
         env.close();
 
+        auto const seqBefore = env.seq(master);
+
         submit(env, makeManifest(master, eph1, 1));
         env.close();
 
@@ -419,6 +421,7 @@ class SetManifest_test : public beast::unit_test::Suite
         expectEngineResult(submit(env, makeManifest(master, eph2, 2)), "tesSUCCESS");
         env.close();
 
+        BEAST_EXPECTS(env.seq(master) == seqBefore, std::to_string(env.seq(master)));
         BEAST_EXPECT(!env.le(keylet::manifest(eph1.pk())));
         if (!BEAST_EXPECT(env.le(keylet::manifest(eph2.pk()))))
             return;
@@ -433,6 +436,7 @@ class SetManifest_test : public beast::unit_test::Suite
         // is unsigned, so nothing else would.
         expectEngineResult(submit(env, makeManifest(master, eph2, 2)), "tefPAST_MANIFEST_SEQ");
         expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tefPAST_MANIFEST_SEQ");
+        BEAST_EXPECTS(env.seq(master) == seqBefore, std::to_string(env.seq(master)));
     }
 
     void
