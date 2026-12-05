@@ -399,13 +399,6 @@ emitAttestation(SigningKeys const& keys, Context const& ctx)
                    "you should remove it at this time.\n";
         return;
     }
-    if (!keys.hasSecret())
-    {
-        ctx.err << "Sign these bytes with the master key; the hex signature is the\n"
-                   "attestation for xrp-ledger.toml.\n\n";
-        ctx.out << strHex(makeSlice(keys.attestationData())) << std::endl;
-        return;
-    }
     ctx.out << "The domain attestation for validator " << nodePublic(keys) << " is:\n\n"
             << "attestation=\"" << keys.sign(keys.attestationData()) << "\"\n\n"
             << "You should include it in your xrp-ledger.toml file in the\n"
@@ -522,23 +515,7 @@ setDomain(std::string const& domain, Context const& ctx)
     }
 
     keys.domain(domain);
-    if (!keys.hasSecret())
-    {
-        saveKeyFile(ctx.options.keyFile, keys);
-        if (domain.empty())
-        {
-            ctx.out << "The domain name has been cleared.\n";
-        }
-        else
-        {
-            ctx.out << "The domain name has been set to: " << domain << "\n";
-        }
-        ctx.out << "The next token carries it: run start_token and finish_token.\n";
-        return EXIT_SUCCESS;
-    }
-
-    auto const keyType = ctx.options.tokenKeyType.value_or(kDefaultTokenKeyType);
-    auto const token = keys.createToken(keyType);
+    auto const token = keys.createToken(kDefaultTokenKeyType);
     saveKeyFile(ctx.options.keyFile, keys);
 
     if (domain.empty())
@@ -550,13 +527,10 @@ setDomain(std::string const& domain, Context const& ctx)
         ctx.out << "The domain name has been set to: " << domain << "\n\n";
     }
     emitAttestation(keys, ctx);
-    ctx.out << "\n";
-    if (keyType == KeyType::Secp256k1)
-    {
-        ctx.out << "You also need to update the xrpld.cfg file to add a new\n"
-                   "validator token and restart xrpld:\n\n";
-    }
-    output.block("validator_token", nodePublic(keys), tokenToBase64(token), keyType);
+    ctx.out << "\n"
+            << "You also need to update the xrpld.cfg file to add a new\n"
+               "validator token and restart xrpld:\n\n";
+    output.block("validator_token", nodePublic(keys), tokenToBase64(token), kDefaultTokenKeyType);
     return EXIT_SUCCESS;
 }
 
@@ -885,7 +859,7 @@ constexpr std::array<Command, 18> kCommands{
             .help = "Associate a domain with the validator key.",
             .minArgs = 1,
             .maxArgs = 1,
-            .options = {"keyfile", "token-key-type", "out"},
+            .options = {"keyfile", "out"},
             .run = cmdSetDomain,
         },
         {
@@ -894,7 +868,7 @@ constexpr std::array<Command, 18> kCommands{
             .help = "Disassociate a domain from a validator key.",
             .minArgs = 0,
             .maxArgs = 0,
-            .options = {"keyfile", "token-key-type", "out"},
+            .options = {"keyfile", "out"},
             .run = cmdClearDomain,
         },
         {

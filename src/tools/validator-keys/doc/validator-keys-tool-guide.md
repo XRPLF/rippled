@@ -158,10 +158,8 @@ A secp256k1 signature from an external signer must be in the fully canonical
 form a server accepts (a low `S` value in the DER encoding); the tool rejects
 any other form. An ed25519 signature has one form.
 
-`set_domain` on an external master key stores the domain for the next token
-made with `start_token` and `finish_token`, and `attest_domain` then prints the
-bytes of the attestation for the external signer; the hex signature is the
-attestation.
+`set_domain`, `clear_domain` and `attest_domain` need the master secret, so
+they refuse a key file made with `create_external`.
 
 For testing without a hardware signer, a second key file can stand in for it:
 

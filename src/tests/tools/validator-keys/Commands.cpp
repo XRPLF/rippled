@@ -402,28 +402,12 @@ TEST_F(CommandsTest, external_token)
     EXPECT_EQ(manifest.sequence, 5u);
     EXPECT_EQ(readFile(*manifestOut.outFile), base64Encode(manifest.serialized) + "\n");
 
-    // The domain is stored for the next token; the attestation bytes are printed
-    // for the external signer
+    // An external master key cannot sign the token set_domain makes
     EXPECT_EQ(run("attest_domain", {}, options_).out.find("No attestation is necessary"), 0u);
-    auto const domain = run("set_domain", {"validator.example.com"}, options_);
-    EXPECT_NE(domain.out.find("run start_token and finish_token"), std::string::npos);
-    EXPECT_EQ(keys(options_).domain(), "validator.example.com");
-    auto const attest = run("attest_domain", {}, options_);
     EXPECT_EQ(
-        attest.out.substr(0, attest.out.find('\n')),
-        strHex(makeSlice(keys(options_).attestationData())));
-    EXPECT_NE(attest.err.find("Sign these bytes"), std::string::npos);
-    auto const next = run("start_token", {}, options_);
-    auto const nextBytes = next.out.substr(0, next.out.find('\n'));
-    // The pending manifest is fixed, so its domain cannot change before finish_token
-    EXPECT_EQ(
-        commandError("set_domain", {"other.example.com"}, options_),
-        "A token is pending: finish it with finish_token before changing the domain");
-    EXPECT_EQ(keys(options_).domain(), "validator.example.com");
-    auto const finished = run("finish_token", {signer.signHex(nextBytes)}, options_);
-    auto const token = required(loadValidatorToken({blockBody(finished.out, "validator_token")}));
-    auto const m = required(deserializeManifest(base64Decode(token.manifest)));
-    EXPECT_EQ(m.domain, "validator.example.com");
+        commandError("set_domain", {"validator.example.com"}, options_),
+        "This key file cannot be used to sign tokens.");
+    EXPECT_EQ(keys(options_).domain(), "");
 
     // Revocation in two steps
     auto const startRevoke = run("start_revoke_keys", {}, options_);
@@ -655,28 +639,6 @@ TEST_F(CommandsTest, domain)
     EXPECT_EQ(commandError("set_domain", {"other.example.com"}, options_), kExhausted);
 }
 
-TEST_F(CommandsTest, external_domain_cleared)
-{
-    // A key file without the master secret records the domain for the next token
-    SigningKeys const signer(KeyType::Ed25519);
-    run("create_external", {toBase58(TokenType::NodePublic, signer.publicKey())}, options_);
-
-    auto const set = run("set_domain", {"validator.example.com"}, options_);
-    EXPECT_EQ(set.rc, EXIT_SUCCESS);
-    EXPECT_NE(
-        set.out.find("The domain name has been set to: validator.example.com\n"), std::string::npos)
-        << set.out;
-    EXPECT_EQ(keys(options_).domain(), "validator.example.com");
-
-    auto const cleared = run("clear_domain", {}, options_);
-    EXPECT_EQ(cleared.rc, EXIT_SUCCESS);
-    EXPECT_EQ(
-        cleared.out,
-        "The domain name has been cleared.\n"
-        "The next token carries it: run start_token and finish_token.\n");
-    EXPECT_EQ(keys(options_).domain(), "");
-}
-
 TEST_F(CommandsTest, ed25519_token_is_for_publishers)
 {
     run("create_keys", {}, options_);
@@ -688,11 +650,6 @@ TEST_F(CommandsTest, ed25519_token_is_for_publishers)
     EXPECT_NE(created.find(kForPublishers), std::string::npos) << created;
     EXPECT_NE(created.find("[validator_token]"), std::string::npos) << created;
 
-    auto const domain = run("set_domain", {"validator.example.com"}, ed25519).out;
-    EXPECT_EQ(domain.find(kUpdateConfig), std::string::npos) << domain;
-    EXPECT_EQ(domain.find(kAlsoUpdateConfig), std::string::npos) << domain;
-    EXPECT_NE(domain.find(kForPublishers), std::string::npos) << domain;
-
     // A secp256k1 token keeps the xrpld.cfg instructions
     ToolOptions secp256k1 = options_;
     secp256k1.tokenKeyType = KeyType::Secp256k1;
@@ -700,7 +657,8 @@ TEST_F(CommandsTest, ed25519_token_is_for_publishers)
     EXPECT_NE(createdSecp.find(kUpdateConfig), std::string::npos) << createdSecp;
     EXPECT_EQ(createdSecp.find(kForPublishers), std::string::npos) << createdSecp;
 
-    auto const domainSecp = run("set_domain", {"other.example.com"}, secp256k1).out;
+    // set_domain makes a secp256k1 token, as create_token does by default
+    auto const domainSecp = run("set_domain", {"other.example.com"}, options_).out;
     EXPECT_NE(domainSecp.find(kUpdateConfig), std::string::npos) << domainSecp;
     EXPECT_NE(domainSecp.find(kAlsoUpdateConfig), std::string::npos) << domainSecp;
     EXPECT_EQ(domainSecp.find(kForPublishers), std::string::npos) << domainSecp;
