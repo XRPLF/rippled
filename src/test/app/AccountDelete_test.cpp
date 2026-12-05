@@ -9,6 +9,7 @@
 #include <test/jtx/credentials.h>
 #include <test/jtx/deposit.h>
 #include <test/jtx/did.h>
+#include <test/jtx/envconfig.h>
 #include <test/jtx/escrow.h>
 #include <test/jtx/fee.h>
 #include <test/jtx/flags.h>
@@ -19,11 +20,14 @@
 #include <test/jtx/pay.h>
 #include <test/jtx/regkey.h>
 #include <test/jtx/sig.h>
+#include <test/jtx/tag.h>
 #include <test/jtx/ter.h>
 #include <test/jtx/ticket.h>
 #include <test/jtx/trust.h>
 #include <test/jtx/txflags.h>
 #include <test/jtx/vault.h>
+
+#include <xrpld/core/Config.h>
 
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
@@ -1135,6 +1139,118 @@ public:
     }
 
     void
+    testRequireDestTag()
+    {
+        testcase("Destination requires a tag");
+
+        using namespace jtx;
+
+        Account const alice{"alice"};
+        Account const dest{"dest"};
+
+        // The reference fee is held at 10 drops, so the base fee below does not
+        // depend on UNIT_TEST_REFERENCE_FEE.
+        Env env{*this, envconfig([](std::unique_ptr<Config> cfg) {
+                    cfg->fees.referenceFee = 10;
+                    return cfg;
+                })};
+        env.fund(XRP(10'000), alice, dest);
+        env.close();
+
+        // dest requires a destination tag. The AccountSet costs dest the base
+        // fee of 10 drops.
+        env(fset(dest, asfRequireDest));
+        env.close();
+
+        // Close enough ledgers to be able to delete alice's account.
+        incLgrSeqForAccDel(env, alice);
+
+        // The fee of an AccountDelete is the owner reserve that the ledger
+        // holds at this point: 200'000 drops.
+        auto const acctDelFee{drops(env.current()->fees().increment)};
+        BEAST_EXPECTS(acctDelFee == drops(200'000), acctDelFee.value().getText());
+
+        // Without a destination tag the delete fails and alice pays the fee.
+        env(acctdelete(alice, dest), Fee(acctDelFee), Ter(tecDST_TAG_NEEDED));
+        env.close();
+        BEAST_EXPECT(env.closed()->exists(keylet::account(alice.id())));
+        // 10'000 XRP less one delete fee.
+        env.require(Balance(alice, XRP(10'000) - drops(200'000)));
+        env.require(Balance(dest, XRP(10'000) - drops(10)));
+
+        // The failed delete advanced alice's sequence.
+        incLgrSeqForAccDel(env, alice);
+
+        // With a destination tag the delete succeeds, and dest receives what
+        // alice has left after the fee.
+        env(acctdelete(alice, dest), Dtag(1), Fee(acctDelFee));
+        env.close();
+        BEAST_EXPECT(!env.closed()->exists(keylet::account(alice.id())));
+        // dest's 10'000 XRP less its AccountSet fee, plus alice's 10'000 XRP
+        // less two delete fees.
+        env.require(Balance(dest, XRP(10'000 + 10'000) - drops(10 + 2 * 200'000)));
+    }
+
+    void
+    testEmptyOwnerDirectory()
+    {
+        testcase("Empty owner directory");
+
+        using namespace jtx;
+
+        Account const alice{"alice"};
+        Account const becky{"becky"};
+
+        // The reference fee is held at 10 drops, so the base fee below does not
+        // depend on UNIT_TEST_REFERENCE_FEE.
+        Env env{*this, envconfig([](std::unique_ptr<Config> cfg) {
+                    cfg->fees.referenceFee = 10;
+                    return cfg;
+                })};
+        env.fund(XRP(10'000), alice, becky);
+        env.close();
+
+        // alice creates one ticket and uses it. Each of the two transactions
+        // costs her the base fee of 10 drops.
+        std::uint32_t const ticketSeq{env.seq(alice) + 1};
+        env(ticket::create(alice, 1));
+        env.close();
+        env(noop(alice), ticket::Use(ticketSeq));
+        env.close();
+
+        // The ticket is gone, and the root page of alice's owner directory
+        // stays in the ledger with no entry.
+        Keylet const aliceOwnerDirKey{keylet::ownerDir(alice.id())};
+        BEAST_EXPECT(
+            !env.closed()->exists(keylet::ticket(alice.id(), SeqProxy::rawTicket(ticketSeq))));
+        {
+            auto const sleDir = env.closed()->read(aliceOwnerDirKey);
+            if (!BEAST_EXPECT(sleDir))
+                return;
+            auto const entryCount = sleDir->getFieldV256(sfIndexes).size();
+            BEAST_EXPECTS(entryCount == 0, std::to_string(entryCount));
+        }
+
+        // Close enough ledgers to be able to delete alice's account.
+        incLgrSeqForAccDel(env, alice);
+
+        // The fee of an AccountDelete is the owner reserve that the ledger
+        // holds at this point: 200'000 drops.
+        auto const acctDelFee{drops(env.current()->fees().increment)};
+        BEAST_EXPECTS(acctDelFee == drops(200'000), acctDelFee.value().getText());
+        env(acctdelete(alice, becky), Fee(acctDelFee));
+        env.close();
+
+        // alice's account and her directory are gone, and becky has what
+        // alice had left after the fee.
+        BEAST_EXPECT(!env.closed()->exists(keylet::account(alice.id())));
+        BEAST_EXPECT(!env.closed()->exists(aliceOwnerDirKey));
+        // becky's 10'000 XRP, plus alice's 10'000 XRP less her two base fees
+        // and one delete fee.
+        env.require(Balance(becky, XRP(10'000 + 10'000) - drops(2 * 10 + 200'000)));
+    }
+
+    void
     run() override
     {
         auto const all{jtx::testableAmendments()};
@@ -1149,6 +1265,8 @@ public:
         testDest(all - fixCleanup3_3_0);
         testDestinationDepositAuthCredentials();
         testDeleteCredentialsOwner();
+        testRequireDestTag();
+        testEmptyOwnerDirectory();
     }
 };
 

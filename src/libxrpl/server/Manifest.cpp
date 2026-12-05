@@ -4,6 +4,7 @@
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/StringUtilities.h>
+#include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
@@ -12,10 +13,14 @@
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/HashPrefix.h>
+#include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/Keylet.h>
+#include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/SOTemplate.h>
 #include <xrpl/protocol/STExchange.h>
+#include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/Sign.h>
@@ -35,6 +40,7 @@
 #include <shared_mutex>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -169,6 +175,14 @@ deserializeManifest(Slice s, beast::Journal journal)
         JLOG(journal.error()) << "Exception in " << __func__ << ": " << ex.what();
         return std::nullopt;
     }
+}
+
+std::optional<Manifest>
+deserializeManifest(STObject const& st, beast::Journal journal)
+{
+    Serializer s;
+    st.add(s);
+    return deserializeManifest(makeSlice(s.peekData()), journal);
 }
 
 template <class Stream>
@@ -394,6 +408,139 @@ ManifestCache::revoked(PublicKey const& pk) const
         return iter->second.revoked();
 
     return false;
+}
+
+std::optional<std::pair<std::uint32_t, std::string>>
+ManifestCache::getRawManifest(PublicKey const& pk) const
+{
+    std::shared_lock const lock{mutex_};
+
+    if (auto const iter = map_.find(pk); iter != map_.end())
+        return std::make_pair(iter->second.sequence, iter->second.serialized);
+
+    return std::nullopt;
+}
+
+namespace {
+
+// The manifest that a ltMANIFEST entry holds, or nullopt when its
+// sfManifestData does not parse. The caller verifies it.
+std::optional<Manifest>
+manifestFromSLE(SLE const& sle, beast::Journal j)
+{
+    return deserializeManifest(sle.at(sfManifestData), j);
+}
+
+}  // namespace
+
+LedgerManifests
+ManifestCache::applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> const& masterKeys)
+{
+    LedgerManifests found;
+
+    for (auto const& pk : masterKeys)
+    {
+        auto const sle = read(keylet::manifest(pk));
+        if (!sle || sle->getType() != ltMANIFEST)
+            continue;
+
+        auto const ledgerSeq = sle->at(sfSequence);
+        {
+            std::shared_lock const lock{mutex_};
+
+            // Cheap reject before parsing: applyManifest() would call this
+            // stale anyway, and the signature check is the expensive part. A
+            // revoked manifest counts here, which getSequence() leaves out.
+            if (auto const held = map_.find(pk); held != map_.end())
+            {
+                if (held->second.sequence > ledgerSeq)
+                    found.heldNewer.push_back(pk);
+                if (held->second.sequence >= ledgerSeq)
+                    continue;
+            }
+
+            if (auto const declined = declined_.find(pk);
+                declined != declined_.end() && declined->second == ledgerSeq)
+                continue;
+        }
+
+        auto mo = manifestFromSLE(*sle, j_);
+
+        // A ledger that is not validated can hold an entry under a key that
+        // did not sign it. Only the manifest of the key that was asked for is
+        // applied.
+        if (!mo || mo->masterKey != pk)
+            continue;
+
+        auto const disposition =
+            applyManifest(std::move(*mo), ManifestRateLimitCapPolicy::Uncapped);
+        if (disposition == ManifestDisposition::Accepted)
+        {
+            ++found.accepted;
+        }
+        else if (disposition != ManifestDisposition::Stale)
+        {
+            std::scoped_lock const lock{mutex_};
+            declined_[pk] = ledgerSeq;
+        }
+    }
+
+    return found;
+}
+
+std::optional<PublicKey>
+ManifestCache::applyLedgerSigningKey(
+    ManifestLedgerReader const& read,
+    std::uint32_t ledgerSeq,
+    PublicKey const& signingKey)
+{
+    auto const held = [this, &signingKey]() -> std::optional<PublicKey> {
+        std::shared_lock const lock{mutex_};
+
+        if (auto const iter = signingToMasterKeys_.find(signingKey);
+            iter != signingToMasterKeys_.end())
+            return iter->second;
+
+        return std::nullopt;
+    };
+
+    // A manifest for this key may have arrived by gossip or in a published
+    // list while the caller was deciding to ask.
+    if (auto const known = held())
+        return known;
+
+    {
+        std::scoped_lock const lock{probedMutex_};
+
+        if (probed_.size() >= kProbeLimit)
+            probed_.clear();
+
+        // One read per key per ledger. Reaching here already cost the sender a
+        // signature and this node a verification, so the read is not the
+        // cheapest thing an unknown key can ask for; the cap is to stop
+        // repeating it, not to stop anyone.
+        auto const [iter, inserted] = probed_.try_emplace(signingKey, ledgerSeq);
+        if (!inserted && iter->second == ledgerSeq)
+            return std::nullopt;
+
+        iter->second = ledgerSeq;
+    }
+
+    auto const sle = read(keylet::manifest(signingKey));
+    if (!sle || sle->getType() != ltMANIFEST)
+        return std::nullopt;
+
+    // Every manifest is written at both its master and its ephemeral keylet,
+    // so an object here is either the manifest naming signingKey as its
+    // ephemeral key -- the case worth having -- or the manifest of a master
+    // key that is what was asked about. Ingesting either is correct, and
+    // applyManifest() verifies both signatures, so nothing found here can
+    // assert a binding its key holder did not sign for.
+    if (auto mo = manifestFromSLE(*sle, j_))
+        std::ignore = applyManifest(std::move(*mo), ManifestRateLimitCapPolicy::Capped);
+
+    // Only a signing key resolves: a master key is its own master.
+    return held();
 }
 
 ManifestDisposition

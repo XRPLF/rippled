@@ -73,6 +73,12 @@ TEST(ProposalHelpers, pseudo_tx_is_rejected)
     EXPECT_FALSE(proposal::isValidProposalTxnType(txOfType(ttUNL_MODIFY)));
 }
 
+// A SetManifest has no account signature, so no account can propose it.
+TEST(ProposalHelpers, set_manifest_is_rejected)
+{
+    EXPECT_FALSE(proposal::isValidProposalTxnType(txOfType(ttMANIFEST_SET)));
+}
+
 // tfInnerBatchTxn marks a transaction as an inner leg of an enclosing Batch,
 // so it must never stand on its own as a proposed transaction. preflight0
 // rejects the standalone case with temINVALID_INNER_BATCH before we get
@@ -111,6 +117,13 @@ TEST(ProposalHelpers, batch_with_nested_proposal_inner_is_rejected)
 TEST(ProposalHelpers, batch_with_pseudo_inner_is_rejected)
 {
     EXPECT_FALSE(proposal::isValidProposalTxnType(batchWrapping(txOfType(ttAMENDMENT))));
+}
+
+// A Batch whose inner is a SetManifest must be rejected: a SetManifest
+// carries no account signature, so no account can propose it for cosigning.
+TEST(ProposalHelpers, batch_with_set_manifest_inner_is_rejected)
+{
+    EXPECT_FALSE(proposal::isValidProposalTxnType(batchWrapping(txOfType(ttMANIFEST_SET))));
 }
 
 // A Batch with no sfRawTransactions field skips the inner-loop entirely.

@@ -52,6 +52,7 @@ enum TELcodes : TERUnderlyingType {
     telREQUIRES_NETWORK_ID,
     telNETWORK_ID_MAKES_TX_NON_CANONICAL,
     telENV_RPC_FAILED,
+    telMANIFEST_FEE_MISMATCH,
 };
 
 //------------------------------------------------------------------------------
@@ -185,6 +186,9 @@ enum TEFcodes : TERUnderlyingType {
     tefBYTECODE_NOT_INCLUDED,
     tefTEMP_DISABLED,
     tefEXCEEDS_LIMIT,
+    tefPAST_MANIFEST_SEQ,
+    tefREVOKED_MANIFEST,
+    tefMANIFEST_KEY_IN_USE,
 };
 
 //------------------------------------------------------------------------------
@@ -234,6 +238,8 @@ enum TERcodes : TERUnderlyingType {
     terNO_PERMISSION,           // No permission but retry
     terTICKET_RESERVED,         // Ticket is reserved and cannot be consumed
                                 // until the reservation is released
+    terINSUF_RESERVE,           // The account cannot hold the reserve of the
+                                // entry; it may succeed once it holds more XRP
 };
 
 //------------------------------------------------------------------------------

@@ -4,19 +4,23 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
+#include <test/jtx/envconfig.h>
 #include <test/jtx/escrow.h>
+#include <test/jtx/manifest.h>
 #include <test/jtx/pay.h>
 #include <test/jtx/token.h>
 #include <test/jtx/trust.h>
 #include <test/jtx/vault.h>
 #include <test/unit_test/SuiteJournal.h>
 
+#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
+#include <xrpl/json/json_value.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/ledger/ReadView.h>
@@ -41,6 +45,7 @@
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/XRPAmount.h>
+#include <xrpl/protocol/jss.h>
 #include <xrpl/tx/ApplyContext.h>
 #include <xrpl/tx/Transactor.h>
 #include <xrpl/tx/applySteps.h>
@@ -50,6 +55,7 @@
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -1650,6 +1656,310 @@ class InvariantsMisc_test : public InvariantsBase
     }
 
     void
+    testValidManifestEntry()
+    {
+        testcase("ValidManifestEntry");
+        using namespace jtx;
+
+        // A transaction other than SetManifest that writes a Manifest entry
+        // breaks the invariant.
+        doInvariantCheck(
+            {{"a Manifest entry was changed by a transaction other than SetManifest"}},
+            [](Account const& a1, Account const&, ApplyContext& ac) {
+                auto const sle = std::make_shared<SLE>(keylet::manifest(a1.pk()));
+                sle->setAccountID(sfAccount, a1.id());
+                sle->setFieldVL(sfPublicKey, a1.pk().slice());
+                sle->setFieldU32(sfSequence, 1);
+                sle->setFieldVL(sfManifestData, Blob{0x01});
+                ac.view().insert(sle);
+                return true;
+            });
+
+        // Without OnChainManifests the invariant does not run, so the same
+        // write breaks nothing.
+        doInvariantCheck(
+            makeEnv(testableAmendments() - featureOnChainManifests),
+            {},
+            [](Account const& a1, Account const&, ApplyContext& ac) {
+                auto const sle = std::make_shared<SLE>(keylet::manifest(a1.pk()));
+                sle->setAccountID(sfAccount, a1.id());
+                sle->setFieldVL(sfPublicKey, a1.pk().slice());
+                sle->setFieldU32(sfSequence, 1);
+                sle->setFieldVL(sfManifestData, Blob{0x01});
+                ac.view().insert(sle);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttACCOUNT_SET, [](STObject&) {}},
+            {tesSUCCESS, tesSUCCESS});
+
+        // The two cases below start from a ledger that holds a manifest of
+        // the first account. The network has the ID of the manifest helpers.
+        auto const makeNetworkEnv = [this]() {
+            return Env{*this, envconfig(networkID, kManifestTestNetworkID)};
+        };
+        Preclose const publishManifest = [this](Account const& a1, Account const&, Env& env) {
+            Account const ephemeral{"ephemeral"};
+            auto const result = submitManifest(env, makeManifest(a1, ephemeral, 1));
+            return BEAST_EXPECTS(
+                result[jss::engine_result] == "tesSUCCESS", result.toStyledString());
+        };
+
+        // A transaction other than SetManifest that changes a Manifest entry
+        // breaks the invariant.
+        doInvariantCheck(
+            makeNetworkEnv(),
+            {{"a Manifest entry was changed by a transaction other than SetManifest"}},
+            [](Account const& a1, Account const&, ApplyContext& ac) {
+                auto const sle = ac.view().peek(keylet::manifest(a1.pk()));
+                if (!sle)
+                    return false;
+                sle->setFieldU32(sfSequence, 2);
+                ac.view().update(sle);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttACCOUNT_SET, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            publishManifest);
+
+        // A transaction other than SetManifest that deletes a Manifest entry
+        // breaks the invariant.
+        doInvariantCheck(
+            makeNetworkEnv(),
+            {{"a Manifest entry was changed by a transaction other than SetManifest"}},
+            [](Account const& a1, Account const&, ApplyContext& ac) {
+                auto const sle = ac.view().peek(keylet::manifest(a1.pk()));
+                if (!sle)
+                    return false;
+                ac.view().erase(sle);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttACCOUNT_SET, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            publishManifest);
+    }
+
+    void
+    testSetManifestEntryPair()
+    {
+        testcase("SetManifest entry pair");
+        using namespace test::jtx;
+
+        // Writes a master copy for the first account and names it in the
+        // AccountRoot, as a SetManifest does. `partner` is the sfManifestID of
+        // the copy.
+        auto const writeMasterCopy =
+            [](Account const& a1, ApplyContext& ac, std::optional<UInt256> const& partner) {
+                auto const sleAccount = ac.view().peek(keylet::account(a1.id()));
+                if (!sleAccount)
+                    return false;
+                auto const sle = std::make_shared<SLE>(keylet::manifest(a1.pk()));
+                sle->setAccountID(sfAccount, a1.id());
+                sle->setFieldVL(sfPublicKey, a1.pk().slice());
+                sle->setFieldU32(sfSequence, 1);
+                sle->setFieldVL(sfManifestData, Blob{0x01});
+                if (partner)
+                    sle->setFieldH256(sfManifestID, *partner);
+                ac.view().insert(sle);
+                sleAccount->setFieldH256(sfManifestID, sle->key());
+                ac.view().update(sleAccount);
+                return true;
+            };
+
+        // A master copy that names a signing copy which is not in the ledger
+        // breaks the invariant of the transaction.
+        doInvariantCheck(
+            {{"Invariant failed: SetManifest left a Manifest entry whose partner is missing"}},
+            [&](Account const& a1, Account const& a2, ApplyContext& ac) {
+                return writeMasterCopy(a1, ac, keylet::manifest(a2.pk()).key);
+            },
+            XRPAmount{},
+            STTx{ttMANIFEST_SET, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            {},
+            TxAccount::A1);
+
+        // Only a revocation has no signing copy. A master copy with the
+        // sequence 1 and no partner breaks the invariant of the transaction.
+        doInvariantCheck(
+            {{"Invariant failed: SetManifest left a Manifest entry with no partner that is not a "
+              "revocation"}},
+            [&](Account const& a1, Account const&, ApplyContext& ac) {
+                return writeMasterCopy(a1, ac, std::nullopt);
+            },
+            XRPAmount{},
+            STTx{ttMANIFEST_SET, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            {},
+            TxAccount::A1);
+
+        // Writes a Manifest entry of the first account at `key`. The
+        // AccountRoot does not change.
+        auto const writeCopy = [](Account const& a1,
+                                  ApplyContext& ac,
+                                  Keylet const& key,
+                                  std::uint32_t sequence,
+                                  std::optional<UInt256> const& partner) {
+            auto const sle = std::make_shared<SLE>(key);
+            sle->setAccountID(sfAccount, a1.id());
+            sle->setFieldVL(sfPublicKey, a1.pk().slice());
+            sle->setFieldU32(sfSequence, sequence);
+            sle->setFieldVL(sfManifestData, Blob{0x01});
+            if (partner)
+                sle->setFieldH256(sfManifestID, *partner);
+            ac.view().insert(sle);
+        };
+
+        // A SetManifest that succeeds leaves an account that names its
+        // master copy. A master copy that the AccountRoot does not name
+        // breaks the invariant of the transaction.
+        doInvariantCheck(
+            {{"Invariant failed: SetManifest left an account that names no Manifest entry of its "
+              "own"}},
+            [&](Account const& a1, Account const&, ApplyContext& ac) {
+                writeCopy(a1, ac, keylet::manifest(a1.pk()), 1, std::nullopt);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttMANIFEST_SET, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            {},
+            TxAccount::A1);
+
+        // A master copy and a signing copy that name each other, and a third
+        // entry of the account that neither of them names. The third entry
+        // breaks the invariant of the transaction.
+        doInvariantCheck(
+            {{"Invariant failed: SetManifest wrote a Manifest entry that the account does not "
+              "name"}},
+            [&](Account const& a1, Account const& a2, ApplyContext& ac) {
+                Account const third{"third"};
+                auto const master = keylet::manifest(a1.pk());
+                auto const signing = keylet::manifest(a2.pk());
+                if (!writeMasterCopy(a1, ac, signing.key))
+                    return false;
+                writeCopy(a1, ac, signing, 1, master.key);
+                writeCopy(a1, ac, keylet::manifest(third.pk()), 1, std::nullopt);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttMANIFEST_SET, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            {},
+            TxAccount::A1);
+
+        // The ledger holds a manifest of the first account: a master copy and
+        // a signing copy. The transaction erases the master copy and names a
+        // revocation at another key. The signing copy that stays in the
+        // ledger breaks the invariant of the transaction.
+        doInvariantCheck(
+            {{"Invariant failed: SetManifest erased a Manifest entry and left its partner"}},
+            [&](Account const& a1, Account const& a2, ApplyContext& ac) {
+                auto const sleAccount = ac.view().peek(keylet::account(a1.id()));
+                auto const sleMaster = ac.view().peek(keylet::manifest(a1.pk()));
+                if (!sleAccount || !sleMaster)
+                    return false;
+                ac.view().erase(sleMaster);
+                auto const revocation = keylet::manifest(a2.pk());
+                writeCopy(
+                    a1, ac, revocation, std::numeric_limits<std::uint32_t>::max(), std::nullopt);
+                sleAccount->setFieldH256(sfManifestID, revocation.key);
+                ac.view().update(sleAccount);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttMANIFEST_SET, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            [this](Account const& a1, Account const&, Env& env) {
+                Account const ephemeral{"ephemeral"};
+                auto const result = submitManifest(env, makeManifest(a1, ephemeral, 1));
+                return BEAST_EXPECTS(
+                    result[jss::engine_result] == "tesSUCCESS", result.toStyledString());
+            },
+            TxAccount::A1);
+    }
+
+    void
+    testSetManifestOwnerCount()
+    {
+        testcase("SetManifest owner count");
+        using namespace test::jtx;
+
+        // Writes a revocation of the first account, names it in the
+        // AccountRoot, and adds `owned` to the owner count of the account.
+        auto const writeRevocation = [](Account const& a1, ApplyContext& ac, std::uint32_t owned) {
+            auto const sleAccount = ac.view().peek(keylet::account(a1.id()));
+            if (!sleAccount)
+                return false;
+            auto const sle = std::make_shared<SLE>(keylet::manifest(a1.pk()));
+            sle->setAccountID(sfAccount, a1.id());
+            sle->setFieldVL(sfPublicKey, a1.pk().slice());
+            sle->setFieldU32(sfSequence, std::numeric_limits<std::uint32_t>::max());
+            sle->setFieldVL(sfManifestData, Blob{0x01});
+            ac.view().insert(sle);
+            sleAccount->setFieldH256(sfManifestID, sle->key());
+            sleAccount->setFieldU32(sfOwnerCount, sleAccount->getFieldU32(sfOwnerCount) + owned);
+            ac.view().update(sleAccount);
+            return true;
+        };
+
+        // A SetManifest that creates one Manifest entry and leaves the owner
+        // count as it was breaks the invariant of the transaction.
+        doInvariantCheck(
+            {{"Invariant failed: SetManifest left an owner count that does not match the Manifest "
+              "entries it created and deleted"}},
+            [&](Account const& a1, Account const&, ApplyContext& ac) {
+                return writeRevocation(a1, ac, 0);
+            },
+            XRPAmount{},
+            STTx{ttMANIFEST_SET, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            {},
+            TxAccount::A1);
+
+        // The same entry with one more in the owner count breaks nothing.
+        doInvariantCheck(
+            {},
+            [&](Account const& a1, Account const&, ApplyContext& ac) {
+                return writeRevocation(a1, ac, 1);
+            },
+            XRPAmount{},
+            STTx{ttMANIFEST_SET, [](STObject&) {}},
+            {tesSUCCESS, tesSUCCESS},
+            {},
+            TxAccount::A1);
+    }
+
+    void
+    testSetManifestForeignEntry()
+    {
+        testcase("SetManifest foreign entry");
+        using namespace test::jtx;
+
+        // A SetManifest of the first account that writes a Manifest entry
+        // which names the second account breaks the invariant of the
+        // transaction.
+        doInvariantCheck(
+            {{"SetManifest wrote a Manifest entry for another account"}},
+            [](Account const&, Account const& a2, ApplyContext& ac) {
+                auto const sle = std::make_shared<SLE>(keylet::manifest(a2.pk()));
+                sle->setAccountID(sfAccount, a2.id());
+                sle->setFieldVL(sfPublicKey, a2.pk().slice());
+                sle->setFieldU32(sfSequence, 1);
+                sle->setFieldVL(sfManifestData, Blob{0x01});
+                ac.view().insert(sle);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttMANIFEST_SET, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            {},
+            TxAccount::A1);
+    }
+
+    void
     run() override
     {
         testXRPNotCreated();
@@ -1667,6 +1977,10 @@ class InvariantsMisc_test : public InvariantsBase
         testSponsorship();
         testTxCheckException();
         testTxCheckFinalizeFalse();
+        testValidManifestEntry();
+        testSetManifestForeignEntry();
+        testSetManifestEntryPair();
+        testSetManifestOwnerCount();
     }
 };
 
