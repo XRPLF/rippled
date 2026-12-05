@@ -1,3 +1,4 @@
+#include <test/jtx/AMM.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/JTx.h>
@@ -18,10 +19,15 @@
 #include <test/jtx/sig.h>
 #include <test/jtx/sponsor.h>
 #include <test/jtx/ter.h>
+#include <test/jtx/txflags.h>
 #include <test/jtx/utility.h>
 #include <test/overlay/CapturePeer.h>
 
+#include <xrpld/app/ledger/LedgerMaster.h>
+#include <xrpld/app/ledger/OpenLedger.h>
 #include <xrpld/core/Config.h>
+#include <xrpld/overlay/Compression.h>
+#include <xrpld/overlay/Message.h>
 
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
@@ -30,6 +36,7 @@
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/hash/uhash.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
 #include <xrpl/core/HashRouter.h>
 #include <xrpl/core/JobQueue.h>
@@ -39,6 +46,7 @@
 #include <xrpl/json/to_string.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
+#include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Batch.h>
 #include <xrpl/protocol/Feature.h>
@@ -51,6 +59,7 @@
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -58,11 +67,13 @@
 #include <xrpl/protocol/Sign.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
+#include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/resource/Fees.h>
 #include <xrpl/server/NetworkOPs.h>
+#include <xrpl/tx/PQKeyLedger.h>
 #include <xrpl/tx/apply.h>
 #include <xrpl/tx/applySteps.h>
 
@@ -1179,6 +1190,29 @@ class UOVKey_test : public beast::unit_test::Suite
             checkValidity(router, *second.stx, on, networkID, env.current()).first ==
             Validity::Valid);
         BEAST_EXPECT(checkValidity(router, *second.stx, off, networkID).first == Validity::SigBad);
+
+        // A bad verdict on a reference is final only with QuantumUOV.
+        BEAST_EXPECT(!sigBadIsFinal(*first.stx, off));
+        BEAST_EXPECT(sigBadIsFinal(*first.stx, on));
+
+        // A bad verdict on a role signature is final only with fixCleanup3_4_0, which `off`
+        // does not hold.
+        Account const alice{"alice"};
+        Account const other{"other"};
+        env.fund(XRP(10'000), alice, other);
+        env.close();
+        auto const sponsored =
+            env.jt(noop(alice), sponsor::As(other, spfSponsorFee), Sig(sfSponsorSignature, other));
+        BEAST_EXPECT(!sigBadIsFinal(*sponsored.stx, off));
+        BEAST_EXPECT(sigBadIsFinal(*sponsored.stx, on));
+        auto loanSet = loan::set(alice, UInt256{1}, Number{100});
+        loanSet[sfCounterparty.jsonName] = other.human();
+        auto const countersigned =
+            env.jt(loanSet, Sig(sfCounterpartySignature, other), Fee(drops(baseFee(env) * 2)));
+        BEAST_EXPECT(!sigBadIsFinal(*countersigned.stx, off));
+
+        // A bad verdict on a classical signature is final under any rules.
+        BEAST_EXPECT(sigBadIsFinal(*env.jt(noop(alice)).stx, off));
     }
 
     void
@@ -1728,10 +1762,391 @@ class UOVKey_test : public beast::unit_test::Suite
         BEAST_EXPECT(env.seq(alice) == seq + 1);
     }
 
+    void
+    testSimulateByReference()
+    {
+        testcase("simulate of a transaction signed by reference");
+        using namespace jtx;
+
+        Env env{*this};
+        auto const key = key0();
+        auto const account = fundAndPublish(env, key);
+        Account const bob{"bob"};
+        env.fund(XRP(10'000), bob);
+        env.close();
+        // bob's regular key is a UOV key that nobody published.
+        env(regkey(bob, Account{"regular", key2().keyID}));
+        env.close();
+
+        // A simulation carries the reference and no signature.
+        auto const simulate = [&env](Account const& from, std::string const& reference) {
+            json::Value params;
+            params[jss::tx_json] = noop(from);
+            params[jss::tx_json][jss::SigningPubKey] = reference;
+            return env.rpc("json", "simulate", to_string(params))[jss::result];
+        };
+
+        auto const seq = env.seq(account);
+        auto const published = simulate(account, "F16CC356BC0F87F99450C66C29043BC4EC314B4CDD");
+        BEAST_EXPECTS(published[jss::engine_result] == "tesSUCCESS", to_string(published));
+        BEAST_EXPECTS(published[jss::applied] == false, to_string(published));
+        env.close();
+        BEAST_EXPECTS(env.seq(account) == seq, std::to_string(env.seq(account)));
+
+        auto const missing = simulate(bob, "F15A66A1F04CD0EAA38D098A5A5CE68AF152D2300C");
+        BEAST_EXPECTS(missing[jss::engine_result] == "terNO_PQ_KEY", to_string(missing));
+        BEAST_EXPECTS(missing[jss::applied] == false, to_string(missing));
+    }
+
+    void
+    testReferencesAtApplyWithoutQuantumUOV()
+    {
+        testcase("simulate of a role or multi-signer reference without QuantumUOV");
+        using namespace jtx;
+
+        // A simulation runs no signature check before the signer check, so a reference in
+        // SponsorSignature or in Signers reaches the signer check as a key of unknown type.
+        Env env{*this, testableAmendments() - featureQuantumUOV};
+        AccountID keyID;
+        if (!BEAST_EXPECT(keyID.parseHex("6CC356BC0F87F99450C66C29043BC4EC314B4CDD")))
+            return;
+        Account const uov{"uovSigner", keyID};
+        Account const alice{"alice"};
+        Account const other{"other"};
+        env.fund(XRP(10'000), alice, other);
+        env.close();
+        env(signers(alice, 1, {{uov, 1}}));
+        env.close();
+
+        std::string const reference = "F16CC356BC0F87F99450C66C29043BC4EC314B4CDD";
+        auto const seq = env.seq(alice);
+        auto const simulate = [&env](json::Value const& tx) {
+            json::Value params;
+            params[jss::tx_json] = tx;
+            return env.rpc("json", "simulate", to_string(params))[jss::result];
+        };
+
+        // The sponsor signs by the reference; alice names her own key.
+        auto sponsored = noop(alice);
+        sponsored[jss::SigningPubKey] = strHex(alice.pk().slice());
+        sponsored[sfSponsor.jsonName] = other.human();
+        sponsored[sfSponsorFlags.jsonName] = spfSponsorFee;
+        sponsored[sfSponsorSignature.jsonName][jss::SigningPubKey] = reference;
+        sponsored[jss::Fee] = to_string(baseFee(env));
+        auto const sponsoredResult = simulate(sponsored);
+        BEAST_EXPECTS(
+            sponsoredResult[jss::engine_result] == "tefBAD_AUTH", to_string(sponsoredResult));
+        BEAST_EXPECTS(sponsoredResult[jss::applied] == false, to_string(sponsoredResult));
+
+        // A signer of alice's signer list signs by the reference.
+        auto multiSigned = noop(alice);
+        auto& signer = multiSigned[sfSigners.jsonName][0u][sfSigner.jsonName];
+        signer[jss::Account] = uov.human();
+        signer[jss::SigningPubKey] = reference;
+        multiSigned[jss::Fee] = to_string(baseFee(env) * 2);
+        auto const multiSignedResult = simulate(multiSigned);
+        BEAST_EXPECTS(
+            multiSignedResult[jss::engine_result] == "tefBAD_SIGNATURE",
+            to_string(multiSignedResult));
+        BEAST_EXPECTS(multiSignedResult[jss::applied] == false, to_string(multiSignedResult));
+
+        env.close();
+        BEAST_EXPECTS(env.seq(alice) == seq, std::to_string(env.seq(alice)));
+    }
+
+    void
+    testVerdictReadsTheLedger()
+    {
+        testcase("A signature verdict reads the lookup ledger it is given");
+        using namespace jtx;
+
+        Env env{*this};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        auto const key = key2();
+        env.fund(XRP(10'000), alice, bob);
+        env.close();
+        env(regkey(bob, Account{"regular", key.keyID}));
+        env.close();
+        auto const beforePublish = env.closed();
+        env(publish(alice, key.keyForm), PQKeySig(key), publishFee(env));
+        env.close();
+
+        auto& router = env.app().getHashRouter();
+        auto const networkID = env.app().getNetworkIDService().getNetworkID();
+        auto const rules = env.current()->rules();
+        auto const good = env.jt(noop(bob), UOVSig(key));
+        // Signed with another seed under the key's reference.
+        auto const bad = env.jt(noop(bob), UOVSig(key).signedWith(Blob(32, 0x5C)));
+
+        // The ledger before the publication does not resolve the reference: the signature is
+        // left to apply, and no verdict is kept.
+        for (auto const* const jt : {&good, &bad})
+        {
+            auto const [validity, reason] =
+                checkValidity(router, *jt->stx, rules, networkID, beforePublish);
+            BEAST_EXPECTS(validity == Validity::Valid && reason.empty(), reason);
+        }
+
+        // The ledger that holds the entry verifies both.
+        auto const [goodValidity, goodReason] =
+            checkValidity(router, *good.stx, rules, networkID, env.closed());
+        BEAST_EXPECTS(goodValidity == Validity::Valid && goodReason.empty(), goodReason);
+        auto const [badValidity, badReason] =
+            checkValidity(router, *bad.stx, rules, networkID, env.closed());
+        BEAST_EXPECTS(
+            badValidity == Validity::SigBad && badReason == "Invalid signature.", badReason);
+    }
+
+    void
+    testSimulatePublish()
+    {
+        testcase("simulate of a publishing PQKeySet");
+        using namespace jtx;
+
+        Env env{*this};
+        Account const alice{"alice"};
+        env.fund(XRP(10'000), alice);
+        env.close();
+
+        // A simulation does not verify PQKeySignature: 135 zero bytes pass.
+        auto const key = key1();
+        json::Value params;
+        auto& tx = params[jss::tx_json];
+        tx = publish(alice, key.keyForm);
+        tx[sfPQKeySignature.jsonName] = std::string(2 * 135, '0');
+        tx[jss::Fee] = to_string(baseFee(env) + XRPAmount{kKeyFormBytes});
+        auto const result = env.rpc("json", "simulate", to_string(params))[jss::result];
+        BEAST_EXPECTS(result[jss::engine_result] == "tesSUCCESS", to_string(result));
+        BEAST_EXPECTS(result[jss::applied] == false, to_string(result));
+
+        env.close();
+        BEAST_EXPECT(!env.le(keylet::pqPublicKey(key.keyID)));
+        BEAST_EXPECTS(env.ownerCount(alice) == 0, std::to_string(env.ownerCount(alice)));
+    }
+
+    void
+    testSetRegularKeyFee(FeatureBitset features)
+    {
+        using namespace jtx;
+
+        bool const uovEnabled = features[featureQuantumUOV];
+        testcase << "SetRegularKey fee of a master key reference "
+                 << (uovEnabled ? "with" : "without") << " QuantumUOV";
+
+        Env env{*this, features};
+        auto const key = key0();
+        auto const account = fundKeyAccount(env, key);
+        Account const bob{"bob"};
+        env.fund(XRP(10'000), bob);
+        env.close();
+
+        // The base fee of a SetRegularKey that the reference of the master key signs.
+        auto const referenceFee = [&]() -> std::optional<XRPAmount> {
+            auto const jt = env.jt(regkey(account, bob), UOVSig(key));
+            auto const fee = calculateBaseFee(*env.current(), *jt.stx);
+            if (!BEAST_EXPECT(fee))
+                return std::nullopt;
+            return *fee;
+        };
+
+        if (!uovEnabled)
+        {
+            // The reference is a key of unknown type, so it is not the master key.
+            auto const fee = referenceFee();
+            BEAST_EXPECTS(fee == baseFee(env), fee ? to_string(*fee) : "no fee");
+            return;
+        }
+
+        env(publish(account, key.keyForm), UOVSig(key), publishFee(env));
+        env.close();
+
+        // The first SetRegularKey that the master key signs is free.
+        auto const firstFee = referenceFee();
+        BEAST_EXPECTS(firstFee == XRPAmount{0}, firstFee ? to_string(*firstFee) : "no fee");
+        auto const before = env.balance(account).value();
+        env(regkey(account, bob), UOVSig(key), Fee(drops(0)));
+        env.close();
+        env.require(Balance(account, before));
+        BEAST_EXPECT(env.le(account)->isFlag(lsfPasswordSpent));
+
+        // The second one pays the base fee.
+        auto const secondFee = referenceFee();
+        BEAST_EXPECTS(secondFee == baseFee(env), secondFee ? to_string(*secondFee) : "no fee");
+        env(regkey(account, bob), UOVSig(key), Fee(drops(0)), Ter(telINSUF_FEE_P));
+        env(regkey(account, bob), UOVSig(key));
+        env.close();
+        env.require(Balance(account, before - drops(baseFee(env)).value()));
+    }
+
+    void
+    testRecoveredRelayScreen()
+    {
+        testcase("Relay screen of the transactions a new open ledger recovers");
+        using namespace jtx;
+
+        Env env{*this};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        env.fund(XRP(10'000), alice, bob);
+        env.close();
+        auto const peer = makeCapturePeer(env);
+
+        // Applied to the open ledger without a submission, so that nothing relayed them: two
+        // publishing PQKeySets of alice, and a transaction that publishes no key.
+        auto const firstKey = key0();
+        auto const secondKey = key1();
+        std::vector<UInt256> ids;
+        auto const applyToOpenLedger = [&](JTx const& jt) {
+            auto const ter = applyDirect(env, jt);
+            BEAST_EXPECTS(ter == tesSUCCESS, transToken(ter));
+            ids.push_back(jt.stx->getTransactionID());
+        };
+        applyToOpenLedger(
+            env.jt(publish(alice, firstKey.keyForm), PQKeySig(firstKey), publishFee(env)));
+        applyToOpenLedger(
+            env.jt(publish(alice, secondKey.keyForm), PQKeySig(secondKey), publishFee(env)));
+        applyToOpenLedger(env.jt(noop(bob)));
+
+        // Rebuild the open ledger on the same parent, as after a consensus round that left the
+        // three out.
+        auto const sentBefore = peer->sent().size();
+        OrderedTxs retries{UInt256{}};
+        env.app().getOpenLedger().accept(
+            env.app(),
+            env.current()->rules(),
+            env.app().getLedgerMaster().getClosedLedger(),
+            OrderedTxs{UInt256{}},
+            false,
+            retries,
+            TapNone,
+            "test");
+        BEAST_EXPECT(retries.empty());
+        for (auto const& id : ids)
+            BEAST_EXPECTS(env.current()->txExists(id), to_string(id));
+
+        // One publishing PQKeySet of an account is relayed for each ledger.
+        std::size_t publications = 0;
+        std::size_t others = 0;
+        for (auto i = sentBefore; i < peer->sent().size(); ++i)
+        {
+            auto const& buffer = peer->sent()[i]->getBuffer(compression::Compressed::Off);
+            // The message header is 6 bytes: 4 of size and 2 of type.
+            protocol::TMTransaction message;
+            if (!BEAST_EXPECT(
+                    buffer.size() > 6 &&
+                    ((buffer[4] << 8) | buffer[5]) == protocol::mtTRANSACTION &&
+                    message.ParseFromArray(buffer.data() + 6, buffer.size() - 6)))
+                continue;
+            SerialIter sit{makeSlice(message.rawtransaction())};
+            STTx const tx{sit};
+            if (tx.getTxnType() == ttPQ_KEY_SET && tx[sfAccount] == alice.id())
+            {
+                ++publications;
+            }
+            else if (tx.getTransactionID() == ids.back())
+            {
+                ++others;
+            }
+        }
+        BEAST_EXPECTS(peer->sent().size() == sentBefore + 2, std::to_string(peer->sent().size()));
+        BEAST_EXPECTS(publications == 1, std::to_string(publications));
+        BEAST_EXPECTS(others == 1, std::to_string(others));
+    }
+
+    void
+    testPreflightFeeAndAccount()
+    {
+        testcase("PQKeySet with a zero Account or a malformed Fee");
+        using namespace jtx;
+
+        Env env{*this};
+        Account const alice{"alice"};
+        env.fund(XRP(10'000), alice);
+        env.close();
+
+        // A publishing PQKeySet with every field well formed.
+        auto const key = key1();
+        auto wellFormed = publish(alice, key.keyForm);
+        wellFormed[sfPQKeySignature.jsonName] = std::string(2 * 135, 'A');
+        wellFormed[jss::Sequence] = env.seq(alice);
+        wellFormed[jss::Fee] = to_string(baseFee(env) + XRPAmount{kKeyFormBytes});
+        wellFormed[jss::SigningPubKey] = strHex(alice.pk().slice());
+
+        auto const preflightOf = [&env](json::Value const& jv) -> TER {
+            STTx const tx{parse(jv)};
+            return preflight(env.app(), env.current()->rules(), tx, TapNone, env.journal).ter;
+        };
+
+        auto zeroAccount = wellFormed;
+        zeroAccount[jss::Account] = toBase58(AccountID{});
+        auto const zeroAccountResult = preflightOf(zeroAccount);
+        BEAST_EXPECTS(zeroAccountResult == temBAD_SRC_ACCOUNT, transToken(zeroAccountResult));
+
+        auto issuedFee = wellFormed;
+        issuedFee[jss::Fee] = alice["USD"](1).value().getJson(JsonOptions::Values::None);
+        auto const issuedFeeResult = preflightOf(issuedFee);
+        BEAST_EXPECTS(issuedFeeResult == temBAD_FEE, transToken(issuedFeeResult));
+
+        auto negativeFee = wellFormed;
+        negativeFee[jss::Fee] = "-1";
+        auto const negativeFeeResult = preflightOf(negativeFee);
+        BEAST_EXPECTS(negativeFeeResult == temBAD_FEE, transToken(negativeFeeResult));
+    }
+
+    void
+    testInnerBatchFlagWithoutBatch(FeatureBitset features)
+    {
+        using namespace jtx;
+
+        bool const batchEnabled = features[featureBatchV1_1];
+        testcase << "tfInnerBatchTxn on a transaction of no Batch, "
+                 << (batchEnabled ? "with" : "without") << " BatchV1_1";
+
+        Env env{*this, features};
+        auto const key = key0();
+        auto const account = fundKeyAccount(env, key);
+
+        TER const ter =
+            preflightResult(env, env.jt(noop(account), UOVSig(key), Txflags(tfInnerBatchTxn)));
+        TER const expected = batchEnabled ? TER{temINVALID_INNER_BATCH} : TER{temINVALID_FLAG};
+        BEAST_EXPECTS(ter == expected, transToken(ter));
+    }
+
+    void
+    testPseudoAccountSigner(FeatureBitset features)
+    {
+        testcase << "A reference does not sign for a pseudo-account, "
+                 << (features[fixCleanup3_3_0] ? "with" : "without") << " fixCleanup3_3_0";
+        using namespace jtx;
+
+        Env env{*this, features};
+        auto const key = key0();
+        fundAndPublish(env, key);
+        Account const alice{"alice"};
+        Account const gw{"gw"};
+        auto const usd = gw["USD"];
+        env.fund(XRP(10'000), alice, gw);
+        env.close();
+        env.trust(usd(10'000), alice);
+        env.close();
+        env(pay(gw, alice, usd(1'000)));
+        env.close();
+        AMM const amm(env, alice, XRP(1'000), usd(1'000), Ter(tesSUCCESS));
+        Account const pseudo{"amm", amm.ammAccount()};
+
+        auto const seq = env.seq(pseudo);
+        env(noop(pseudo), UOVSig(key), Ter(tefBAD_AUTH));
+        env.close();
+        BEAST_EXPECTS(env.seq(pseudo) == seq, std::to_string(env.seq(pseudo)));
+    }
+
 public:
     void
     run() override
     {
+        auto const all = jtx::testableAmendments();
+
         testPublishSelfSigned();
         testPublishWithKeySignature();
         testCopiedKey();
@@ -1765,6 +2180,18 @@ public:
         testRPCEndToEnd();
         testRPCSignWritesReference();
         testRPCSignFor();
+        testSimulateByReference();
+        testReferencesAtApplyWithoutQuantumUOV();
+        testVerdictReadsTheLedger();
+        testSimulatePublish();
+        testSetRegularKeyFee(all);
+        testSetRegularKeyFee(all - featureQuantumUOV);
+        testRecoveredRelayScreen();
+        testPreflightFeeAndAccount();
+        testInnerBatchFlagWithoutBatch(all);
+        testInnerBatchFlagWithoutBatch(all - featureBatchV1_1);
+        testPseudoAccountSigner(all);
+        testPseudoAccountSigner(all - fixCleanup3_3_0);
     }
 };
 

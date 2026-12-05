@@ -1,5 +1,8 @@
+#include <test/jtx/Account.h>
+#include <test/jtx/CaptureLogs.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/UOVValidatorKey.h>
+#include <test/jtx/WSClient.h>
 #include <test/jtx/envconfig.h>
 #include <test/jtx/manifest.h>
 #include <test/overlay/CapturePeer.h>
@@ -10,6 +13,7 @@
 #include <xrpld/app/main/Application.h>
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/core/Config.h>
+#include <xrpld/overlay/Compression.h>
 #include <xrpld/overlay/Message.h>
 #include <xrpld/overlay/Slot.h>
 #include <xrpld/overlay/detail/ManifestLookup.h>
@@ -17,7 +21,9 @@
 #include <xrpld/overlay/detail/PeerImp.h>
 #include <xrpld/overlay/detail/ProtocolVersion.h>
 
+#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
+#include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
@@ -25,14 +31,21 @@
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/hash/uhash.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
 #include <xrpl/core/HashRouter.h>
+#include <xrpl/core/JobQueue.h>
+#include <xrpl/json/json_value.h>
+#include <xrpl/json/to_string.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/Keylet.h>
+#include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
@@ -46,15 +59,21 @@
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/tokens.h>
+#include <xrpl/resource/Charge.h>
 #include <xrpl/resource/Fees.h>
+#include <xrpl/server/InfoSub.h>
 #include <xrpl/server/Manifest.h>
+#include <xrpl/server/NetworkOPs.h>
 
 #include <xrpl.pb.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <future>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -90,6 +109,68 @@ class UOVPeerGate_test : public beast::unit_test::Suite
     {
         auto const all = jtx::testableAmendments();
         return uov ? all : all - featureQuantumUOV;
+    }
+
+    // The uov key of one of two fixed seeds, made once for the suite: a uov key is slow to make.
+    static jtx::UOVValidatorKey const&
+    fixedKey(std::size_t index)
+    {
+        static auto const make = [](std::string_view seedHex) {
+            auto const seed = strUnHex(seedHex);
+            if (!seed)
+                Throw<std::runtime_error>("fixedKey: the seed is not hex");
+            return jtx::uovValidatorKey(SecretKey{makeSlice(*seed)});
+        };
+        static std::array<jtx::UOVValidatorKey, 2> const kKeys{
+            make("000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F"),
+            make("FFFEFDFCFBFAF9F8F7F6F5F4F3F2F1F0EFEEEDECEBEAE9E8E7E6E5E4E3E2E1E0"),
+        };
+        return kKeys.at(index);
+    }
+
+    // A validator reference that names no key: the prefix byte, then a hash of `i`.
+    static PublicKey
+    unknownReference(std::size_t i)
+    {
+        Blob bytes(pq::kValidatorReferenceBytes);
+        bytes[0] = pq::kValidatorReferencePrefix;
+        auto const hash = sha512Half(i);
+        std::copy(hash.begin(), hash.end(), bytes.begin() + 1);
+        return PublicKey(makeSlice(bytes));
+    }
+
+    // The TMManifests that `message` carries.
+    static std::optional<protocol::TMManifests>
+    manifestsOf(std::shared_ptr<Message> const& message)
+    {
+        auto const& buffer = message->getBuffer(compression::Compressed::Off);
+        if (buffer.size() < compression::kHeaderBytes)
+            return std::nullopt;
+        protocol::TMManifests manifests;
+        if (!manifests.ParseFromArray(
+                buffer.data() + compression::kHeaderBytes,
+                static_cast<int>(buffer.size() - compression::kHeaderBytes)))
+            return std::nullopt;
+        return manifests;
+    }
+
+    // Whether `manifests` holds an entry with the bytes of `manifest`.
+    static bool
+    holds(protocol::TMManifests const& manifests, std::string const& manifest)
+    {
+        return std::ranges::any_of(
+            manifests.list(), [&manifest](auto const& e) { return e.stobject() == manifest; });
+    }
+
+    // A server that keeps at most 50 untrusted manifests and lists `trusted` in [validators].
+    static std::unique_ptr<Config>
+    cappedConfig(PublicKey const& trusted)
+    {
+        return jtx::envconfig([&trusted](std::unique_ptr<Config> cfg) {
+            cfg->maxUntrustedCount = 50;
+            cfg->section(Sections::kValidators).append(toBase58(TokenType::NodePublic, trusted));
+            return cfg;
+        });
     }
 
     // Whether `peer` was sent a message relayed for the validator key `validator`, once the jobs
@@ -440,6 +521,15 @@ class UOVPeerGate_test : public beast::unit_test::Suite
 
             handler.squelch(secp, peer->id(), 300);
             BEAST_EXPECT(peer->sent().size() == before + (uov ? 3 : 1));
+
+            // A peer id the overlay does not hold: no squelch is sent, for any key.
+            auto const unknown = peer->id() + 1;
+            auto const sent = peer->sent().size();
+            handler.squelch(signing.reference, unknown, 300);
+            handler.unsquelch(signing.reference, unknown);
+            handler.squelch(secp, unknown, 300);
+            handler.unsquelch(secp, unknown);
+            BEAST_EXPECTS(peer->sent().size() == sent, std::to_string(peer->sent().size()));
         }
     }
 
@@ -700,14 +790,21 @@ class UOVPeerGate_test : public beast::unit_test::Suite
     }
 
     // A ledger that records the keys of the entries read from it. With `seq`, it reports that
-    // ledger sequence, as a later validated ledger with the same entries would.
+    // ledger sequence, as a later validated ledger with the same entries would. With `gate`, each
+    // read waits until the gate is ready. With `substitute`, a read at the key of that entry
+    // returns it, whatever the type the reader asks for.
     class ReadRecordingView final : public ReadView
     {
     public:
         explicit ReadRecordingView(
             ReadView const& base,
-            std::optional<LedgerIndex> seq = std::nullopt)
-            : base_(base), header_(base.header())
+            std::optional<LedgerIndex> seq = std::nullopt,
+            std::shared_future<void> gate = {},
+            SLE::const_pointer substitute = nullptr)
+            : base_(base)
+            , header_(base.header())
+            , gate_(std::move(gate))
+            , substitute_(std::move(substitute))
         {
             if (seq)
                 header_.seq = *seq;
@@ -723,6 +820,13 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         readCount() const
         {
             return reads_.size();
+        }
+
+        // The number of calls of read(), which counts a key again each time it is read.
+        [[nodiscard]] std::size_t
+        readCalls() const
+        {
+            return readCalls_;
         }
 
         [[nodiscard]] LedgerHeader const&
@@ -765,6 +869,11 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         read(Keylet const& k) const override
         {
             reads_.insert(k.key);
+            ++readCalls_;
+            if (gate_.valid())
+                gate_.wait();
+            if (substitute_ && substitute_->key() == k.key)
+                return substitute_;
             return base_.read(k);
         }
 
@@ -813,7 +922,10 @@ class UOVPeerGate_test : public beast::unit_test::Suite
     private:
         ReadView const& base_;
         LedgerHeader header_;
+        std::shared_future<void> gate_;
+        SLE::const_pointer substitute_;
         mutable std::unordered_set<uint256, beast::Uhash<>> reads_;
+        mutable std::size_t readCalls_ = 0;
     };
 
     // A server on a network whose id requires sfNetworkID, as an unsigned SetManifest does.
@@ -822,6 +934,8 @@ class UOVPeerGate_test : public beast::unit_test::Suite
     {
         return jtx::envconfig([](std::unique_ptr<Config> cfg) {
             cfg->networkId = 21337;
+            // The amount fundMasterAccount gives pays for three uov manifests at this fee only.
+            cfg->fees.referenceFee = 10;
             return cfg;
         });
     }
@@ -870,7 +984,10 @@ class UOVPeerGate_test : public beast::unit_test::Suite
             auto const master = jtx::randomUOVValidatorKey();
             auto const signing = jtx::randomUOVValidatorKey();
             fundMasterAccount(env, master.reference);
-            BEAST_EXPECT(publish(env, jtx::uovMasterManifest(master, signing, 1)) == "tesSUCCESS");
+            {
+                auto const result = publish(env, jtx::uovMasterManifest(master, signing, 1));
+                BEAST_EXPECTS(result == "tesSUCCESS", result);
+            }
             env.close();
 
             // Trusted after the closes, and no manifest is gossiped: the key form is only in the
@@ -925,7 +1042,10 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         trust(env, master.reference);
 
         // In the open ledger only.
-        BEAST_EXPECT(publish(env, jtx::uovMasterManifest(master, signing, 1)) == "tesSUCCESS");
+        {
+            auto const result = publish(env, jtx::uovMasterManifest(master, signing, 1));
+            BEAST_EXPECTS(result == "tesSUCCESS", result);
+        }
 
         auto const s = uovValidation(env, signing, calcNodeID(master.reference));
         auto const m = std::make_shared<protocol::TMValidation>();
@@ -997,11 +1117,16 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         auto const untrustedSigning = jtx::randomUOVValidatorKey();
         fundMasterAccount(env, trustedMaster.reference);
         fundMasterAccount(env, untrustedMaster.first);
-        BEAST_EXPECT(
-            publish(env, jtx::uovMasterManifest(trustedMaster, trustedSigning, 1)) == "tesSUCCESS");
-        BEAST_EXPECT(
-            publish(env, jtx::uovValidatorManifest(untrustedMaster, untrustedSigning, 1)) ==
-            "tesSUCCESS");
+        {
+            auto const result =
+                publish(env, jtx::uovMasterManifest(trustedMaster, trustedSigning, 1));
+            BEAST_EXPECTS(result == "tesSUCCESS", result);
+        }
+        {
+            auto const result =
+                publish(env, jtx::uovValidatorManifest(untrustedMaster, untrustedSigning, 1));
+            BEAST_EXPECTS(result == "tesSUCCESS", result);
+        }
         env.close();
         trust(env, trustedMaster.reference);
 
@@ -1124,13 +1249,7 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         {
             ManifestCache cache;
             ManifestLookup lookup{env.journal};
-            auto const reference = [](std::size_t i) {
-                Blob bytes(pq::kValidatorReferenceBytes);
-                bytes[0] = pq::kValidatorReferencePrefix;
-                auto const hash = sha512Half(i);
-                std::copy(hash.begin(), hash.end(), bytes.begin() + 1);
-                return PublicKey(makeSlice(bytes));
-            };
+            auto const reference = [](std::size_t i) { return unknownReference(i); };
             // The first miss adds the job; a miss is recorded once the job has run.
             std::ignore =
                 lookup.keyFromLedger(reference(0), validated, cache, validators, jobQueue);
@@ -1171,11 +1290,17 @@ class UOVPeerGate_test : public beast::unit_test::Suite
                 cache);
         };
 
-        BEAST_EXPECT(publish(env, jtx::uovMasterManifest(master, first, 1)) == "tesSUCCESS");
+        {
+            auto const result = publish(env, jtx::uovMasterManifest(master, first, 1));
+            BEAST_EXPECTS(result == "tesSUCCESS", result);
+        }
         env.close();
         BEAST_EXPECT(keyForm(first));
 
-        BEAST_EXPECT(publish(env, jtx::uovMasterManifest(master, second, 2)) == "tesSUCCESS");
+        {
+            auto const result = publish(env, jtx::uovMasterManifest(master, second, 2));
+            BEAST_EXPECTS(result == "tesSUCCESS", result);
+        }
         env.close();
         BEAST_EXPECT(keyForm(second));
         BEAST_EXPECT(!keyForm(first));
@@ -1183,7 +1308,10 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         // The lookup reads the ledger only on a miss. A revocation reaches the server's cache when
         // the next round applies the trusted manifests of the ledger it builds on; trust in the
         // master key then ends, and no key form is found for its signing reference.
-        BEAST_EXPECT(publish(env, jtx::uovMasterRevocation(master)) == "tesSUCCESS");
+        {
+            auto const result = publish(env, jtx::uovMasterRevocation(master));
+            BEAST_EXPECTS(result == "tesSUCCESS", result);
+        }
         env.close();
         env.close();
         auto& manifests = env.app().getValidatorManifests();
@@ -1220,6 +1348,544 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         }
     }
 
+    void
+    testLookupNotAReference()
+    {
+        testcase("ManifestLookup looks up no key that is not a validator reference");
+        jtx::Env env{*this, uovFeatures(true)};
+        env.close();
+        auto const validated = env.app().getLedgerMaster().getValidatedLedger();
+        if (!BEAST_EXPECT(validated))
+            return;
+        auto& jobQueue = env.app().getJobQueue();
+
+        ManifestCache cache;
+        ManifestLookup lookup{env.journal};
+        auto const view = std::make_shared<ReadRecordingView const>(*validated);
+        BEAST_EXPECT(!lookup.keyFromLedger(
+            randomKeyPair(KeyType::Secp256k1).first,
+            view,
+            cache,
+            env.app().getValidators(),
+            jobQueue));
+        jobQueue.rendezvous();
+        BEAST_EXPECTS(view->readCount() == 0, std::to_string(view->readCount()));
+        BEAST_EXPECTS(lookup.missCount() == 0, std::to_string(lookup.missCount()));
+    }
+
+    void
+    testLookupNoValidatedLedger()
+    {
+        testcase("ManifestLookup without a validated ledger finds no key and records no miss");
+        jtx::Env env{*this, uovFeatures(true)};
+        auto& jobQueue = env.app().getJobQueue();
+
+        ManifestCache cache;
+        ManifestLookup lookup{env.journal};
+        BEAST_EXPECT(!lookup.keyFromLedger(
+            unknownReference(0), nullptr, cache, env.app().getValidators(), jobQueue));
+        jobQueue.rendezvous();
+        BEAST_EXPECTS(lookup.missCount() == 0, std::to_string(lookup.missCount()));
+    }
+
+    void
+    testLookupOneJobPerLedger()
+    {
+        testcase("ManifestLookup adds one job for a validated ledger");
+        auto const& master = fixedKey(1);
+        auto const& signing = fixedKey(0);
+        jtx::Env env{*this, uovFeatures(true)};
+        env.close();
+        trust(env, master.reference);
+        auto const validated = env.app().getLedgerMaster().getValidatedLedger();
+        if (!BEAST_EXPECT(validated))
+            return;
+        auto const& validators = env.app().getValidators();
+        auto& jobQueue = env.app().getJobQueue();
+
+        // The validated ledger with the manifest of the trusted master, as SetManifest stores it.
+        OpenView stored{&*validated};
+        stored.rawInsert(manifestEntry(
+            keylet::manifest(master.reference),
+            calcAccountID(master.reference),
+            jtx::uovMasterManifest(master, signing, 1)));
+
+        // The job of the first look waits in its read, so the second look comes while that job
+        // is still added for the ledger.
+        std::promise<void> release;
+        auto const view = std::make_shared<ReadRecordingView const>(
+            stored, std::nullopt, release.get_future().share());
+
+        StreamSink sink{beast::Severity::Trace};
+        ManifestCache cache;
+        ManifestLookup lookup{beast::Journal{sink}};
+        BEAST_EXPECT(!lookup.keyFromLedger(signing.reference, view, cache, validators, jobQueue));
+        BEAST_EXPECT(!lookup.keyFromLedger(signing.reference, view, cache, validators, jobQueue));
+        release.set_value();
+        jobQueue.rendezvous();
+        BEAST_EXPECTS(view->readCalls() == 1, std::to_string(view->readCalls()));
+
+        auto const form =
+            lookup.keyFromLedger(signing.reference, view, cache, validators, jobQueue);
+        BEAST_EXPECT(form && *form == signing.keyForm);
+        BEAST_EXPECTS(view->readCalls() == 1, std::to_string(view->readCalls()));
+    }
+
+    void
+    testLookupQueueStopped()
+    {
+        testcase("ManifestLookup with a stopped job queue reads nothing and records no miss");
+        jtx::Env env{*this, uovFeatures(true)};
+        env.close();
+        auto const validated = env.app().getLedgerMaster().getValidatedLedger();
+        if (!BEAST_EXPECT(validated))
+            return;
+        auto const& validators = env.app().getValidators();
+        auto& jobQueue = env.app().getJobQueue();
+        jobQueue.stop();
+
+        ManifestCache cache;
+        ManifestLookup lookup{env.journal};
+        auto const view = std::make_shared<ReadRecordingView const>(*validated);
+        auto const reference = unknownReference(0);
+        // The queue takes no job, so each look tries to add one again.
+        BEAST_EXPECT(!lookup.keyFromLedger(reference, view, cache, validators, jobQueue));
+        BEAST_EXPECT(!lookup.keyFromLedger(reference, view, cache, validators, jobQueue));
+        BEAST_EXPECTS(view->readCount() == 0, std::to_string(view->readCount()));
+        BEAST_EXPECTS(lookup.missCount() == 0, std::to_string(lookup.missCount()));
+    }
+
+    void
+    testLookupCopyOfAnotherType()
+    {
+        testcase("ManifestLookup skips an entry of another type at the manifest key");
+        jtx::Account const master{"lookupMaster", KeyType::Ed25519};
+        jtx::Env env{*this, uovFeatures(true)};
+        env.close();
+        trust(env, master.pk());
+        auto const validated = env.app().getLedgerMaster().getValidatedLedger();
+        if (!BEAST_EXPECT(validated))
+            return;
+
+        // A ticket at the key where the manifest of the trusted master is stored.
+        auto const key = keylet::manifest(master.pk());
+        auto const view = std::make_shared<ReadRecordingView const>(
+            *validated,
+            std::nullopt,
+            std::shared_future<void>{},
+            std::make_shared<SLE const>(Keylet{ltTICKET, key.key}));
+
+        ManifestCache cache;
+        ManifestLookup lookup{env.journal};
+        BEAST_EXPECT(!lookUp(env, lookup, unknownReference(0), view, cache));
+        BEAST_EXPECT(view->wasRead(key));
+        BEAST_EXPECT(!cache.getSequence(master.pk()));
+        BEAST_EXPECTS(lookup.missCount() == 1, std::to_string(lookup.missCount()));
+    }
+
+    void
+    testLookupRevokedMaster()
+    {
+        testcase("ManifestLookup applies no ledger copy of a revoked master key");
+        auto const& master = fixedKey(1);
+        auto const& signing = fixedKey(0);
+        jtx::Env env{*this, uovFeatures(true)};
+        env.close();
+        trust(env, master.reference);
+        auto const validated = env.app().getLedgerMaster().getValidatedLedger();
+        if (!BEAST_EXPECT(validated))
+            return;
+
+        // The cache holds the revocation; the ledger holds an earlier manifest.
+        ManifestCache cache;
+        auto revocation = deserializeManifest(jtx::uovMasterRevocation(master));
+        if (!BEAST_EXPECT(revocation))
+            return;
+        BEAST_EXPECT(
+            cache.applyManifest(std::move(*revocation), ManifestRateLimitCapPolicy::Uncapped) ==
+            ManifestDisposition::Accepted);
+
+        OpenView stored{&*validated};
+        stored.rawInsert(manifestEntry(
+            keylet::manifest(master.reference),
+            calcAccountID(master.reference),
+            jtx::uovMasterManifest(master, signing, 1)));
+        auto const view = std::make_shared<ReadRecordingView const>(stored);
+
+        StreamSink sink{beast::Severity::Trace};
+        ManifestLookup lookup{beast::Journal{sink}};
+        BEAST_EXPECT(!lookUp(env, lookup, signing.reference, view, cache));
+        BEAST_EXPECT(view->wasRead(keylet::manifest(master.reference)));
+        BEAST_EXPECT(cache.revoked(master.reference));
+        BEAST_EXPECT(!cache.getSigningKeyForm(signing.reference));
+    }
+
+    void
+    testLookupRefusedSameSequence()
+    {
+        testcase("ManifestLookup does not check again a copy with a refused sequence");
+        auto const& master = fixedKey(1);
+        auto const& signing = fixedKey(0);
+        jtx::Env env{*this, uovFeatures(true)};
+        env.close();
+        trust(env, master.reference);
+        auto const validated = env.app().getLedgerMaster().getValidatedLedger();
+        if (!BEAST_EXPECT(validated))
+            return;
+        auto const key = keylet::manifest(master.reference);
+        auto const manifest = jtx::uovMasterManifest(master, signing, 2);
+
+        StreamSink sink{beast::Severity::Trace};
+        ManifestCache cache;
+        ManifestLookup lookup{beast::Journal{sink}};
+
+        // A copy with sequence 2 whose master signature does not verify: refused.
+        auto forgedEntry = manifestEntry(key, calcAccountID(master.reference), manifest);
+        auto signature = forgedEntry->getFieldVL(sfMasterSignature);
+        signature[signature.size() / 2] ^= 0xff;
+        forgedEntry->setFieldVL(sfMasterSignature, signature);
+        OpenView forged{&*validated};
+        forged.rawInsert(forgedEntry);
+        BEAST_EXPECT(!lookUp(
+            env,
+            lookup,
+            signing.reference,
+            std::make_shared<ReadRecordingView const>(forged),
+            cache));
+        BEAST_EXPECT(!cache.getSequence(master.reference));
+
+        // The next validated ledger holds a copy with the same sequence that verifies. It is
+        // read, and it is not applied.
+        OpenView valid{&*validated};
+        valid.rawInsert(manifestEntry(key, calcAccountID(master.reference), manifest));
+        auto const next =
+            std::make_shared<ReadRecordingView const>(valid, validated->header().seq + 1);
+        BEAST_EXPECT(!lookUp(env, lookup, signing.reference, next, cache));
+        BEAST_EXPECT(next->wasRead(key));
+        BEAST_EXPECT(!cache.getSequence(master.reference));
+    }
+
+    void
+    testLookupCopyDoesNotParse()
+    {
+        testcase("ManifestLookup refuses a copy that does not parse");
+        jtx::Account const master{"lookupMaster", KeyType::Ed25519};
+        jtx::Account const signing{"lookupSigning", KeyType::Ed25519};
+        jtx::Env env{*this, uovFeatures(true)};
+        env.close();
+        trust(env, master.pk());
+        auto const validated = env.app().getLedgerMaster().getValidatedLedger();
+        if (!BEAST_EXPECT(validated))
+            return;
+
+        // A copy whose sfPublicKey is 33 bytes that are a key of no type.
+        auto const key = keylet::manifest(master.pk());
+        auto entry = manifestEntry(key, master.id(), jtx::makeManifest(master, signing, 1));
+        Blob notAKey(33, 0x00);
+        notAKey[0] = 0x05;
+        entry->setFieldVL(sfPublicKey, notAKey);
+        OpenView stored{&*validated};
+        stored.rawInsert(entry);
+        auto const view = std::make_shared<ReadRecordingView const>(stored);
+
+        StreamSink sink{beast::Severity::Trace};
+        ManifestCache cache;
+        ManifestLookup lookup{beast::Journal{sink}};
+        BEAST_EXPECT(!lookUp(env, lookup, unknownReference(0), view, cache));
+        BEAST_EXPECT(view->wasRead(key));
+        BEAST_EXPECT(!cache.getSequence(master.pk()));
+    }
+
+    void
+    testLookupCopyKeyNotEnabled()
+    {
+        testcase("ManifestLookup refuses a copy with a key the rules do not accept");
+        auto const& master = fixedKey(1);
+        auto const signing = randomKeyPair(KeyType::Secp256k1);
+        jtx::Env env{*this, uovFeatures(true)};
+        env.close();
+        trust(env, master.reference);
+        auto const validated = env.app().getLedgerMaster().getValidatedLedger();
+        if (!BEAST_EXPECT(validated))
+            return;
+
+        // A uov master key over a secp256k1 signing key.
+        auto const key = keylet::manifest(master.reference);
+        OpenView stored{&*validated};
+        stored.rawInsert(manifestEntry(
+            key, calcAccountID(master.reference), jtx::uovMasterManifest(master, signing, 2)));
+        auto const view = std::make_shared<ReadRecordingView const>(stored);
+
+        StreamSink sink{beast::Severity::Trace};
+        ManifestCache cache;
+        ManifestLookup lookup{beast::Journal{sink}};
+        BEAST_EXPECT(!lookUp(env, lookup, unknownReference(0), view, cache));
+        BEAST_EXPECT(view->wasRead(key));
+        BEAST_EXPECT(!cache.getSequence(master.reference));
+    }
+
+    void
+    testManifestStream()
+    {
+        testcase("The manifests stream sends each accepted manifest to its live subscribers");
+        using namespace std::chrono_literals;
+        auto const& master = fixedKey(1);
+        auto const& signing = fixedKey(0);
+        std::string const masterText{
+            "F26BB522B78F04B7E2DBEFE83145400073D10DD4231360F2DE0B7713B332CE9CE4"};
+        std::string const signingText{
+            "F2F10881923F92FF762D348289F532EEA5EA4E74CA885EFE128E40040BDC100DA7"};
+
+        jtx::Env env{*this, uovFeatures(true)};
+        auto const peer = createPeer(env);
+        auto& overlay = dynamic_cast<OverlayImpl&>(env.app().getOverlay());
+        auto const send = [&](std::string const& manifest) {
+            auto const m = std::make_shared<protocol::TMManifests>();
+            m->add_list()->set_stobject(manifest);
+            overlay.onManifests(m, peer);
+        };
+
+        auto const wsc = makeWSClient(env.app().config());
+        {
+            json::Value stream;
+            stream[jss::streams] = json::ValueType::Array;
+            stream[jss::streams].append("manifests");
+            auto const jv = wsc->invoke("subscribe", stream);
+            BEAST_EXPECTS(jv[jss::status] == "success", to_string(jv));
+        }
+        // The stream message of the manifest with sequence `seq`.
+        auto const received = [&wsc](std::uint32_t seq) {
+            return wsc->findMsg(5s, [seq](json::Value const& jv) {
+                return jv[jss::type] == "manifestReceived" && jv[jss::seq].asUInt() == seq;
+            });
+        };
+
+        // A manifest of a uov master key over a uov signing key, with a domain.
+        {
+            std::string const domain{"example.com"};
+            STObject st(sfGeneric);
+            st[sfSequence] = 1;
+            st[sfPublicKey] = makeSlice(master.keyForm);
+            st[sfDomain] = makeSlice(domain);
+            st[sfSigningPubKey] = makeSlice(signing.keyForm);
+            Serializer data;
+            data.add32(HashPrefix::Manifest);
+            st.addWithoutSigningFields(data);
+            st[sfSignature] = makeSlice(jtx::uovSign(signing, data.slice()));
+            st[sfMasterSignature] = makeSlice(jtx::uovSign(master, data.slice()));
+            Serializer s;
+            st.add(s);
+            send(std::string(static_cast<char const*>(s.data()), s.size()));
+
+            auto const jv = received(1);
+            BEAST_EXPECT(jv);
+            if (!jv)
+                return;
+            BEAST_EXPECTS((*jv)[jss::master_key] == masterText, to_string(*jv));
+            BEAST_EXPECTS((*jv)[jss::signing_key] == signingText, to_string(*jv));
+            BEAST_EXPECTS((*jv)[jss::domain] == "example.com", to_string(*jv));
+        }
+
+        // A revocation names no signing key and carries no signature of one.
+        {
+            send(jtx::uovMasterRevocation(master));
+            auto const jv = received(std::numeric_limits<std::uint32_t>::max());
+            BEAST_EXPECT(jv);
+            if (!jv)
+                return;
+            BEAST_EXPECTS((*jv)[jss::master_key] == masterText, to_string(*jv));
+            BEAST_EXPECT(!jv->isMember(jss::signing_key));
+            BEAST_EXPECT(!jv->isMember(jss::signature));
+        }
+
+        // A subscriber whose last reference is gone while the stream still holds its entry:
+        // the next manifest erases the entry, and the live client still gets the manifest.
+        {
+            struct SilentSubscriber final : InfoSub
+            {
+                using InfoSub::InfoSub;
+
+                void
+                send(json::Value const&, bool) override
+                {
+                }
+            };
+
+            jtx::Account const classical{"streamMaster", KeyType::Ed25519};
+            jtx::Account const classicalSigning{"streamSigning", KeyType::Ed25519};
+            auto& ops = env.app().getOPs();
+            std::optional<bool> heldAfterSend;
+            {
+                auto owned = std::make_unique<SilentSubscriber>(ops);
+                auto const seq = owned->getSeq();
+                // The deleter runs when the last reference is gone, before the subscriber
+                // removes its own entries.
+                std::shared_ptr<InfoSub> const subscriber{
+                    owned.release(), [&](InfoSub* expired) {
+                        std::unique_ptr<InfoSub> const owner{expired};
+                        send(jtx::makeManifest(classical, classicalSigning, 1));
+                        heldAfterSend = ops.unsubManifests(seq);
+                    }};
+                BEAST_EXPECT(ops.subManifests(subscriber));
+            }
+            BEAST_EXPECT(heldAfterSend == false);
+
+            auto const classicalText = toBase58(TokenType::NodePublic, classical.pk());
+            BEAST_EXPECT(wsc->findMsg(5s, [&classicalText](json::Value const& jv) {
+                return jv[jss::type] == "manifestReceived" && jv[jss::master_key] == classicalText;
+            }));
+        }
+    }
+
+    void
+    testManifestsUntrustedCap()
+    {
+        testcase("TMManifests applies at most the configured count of untrusted manifests");
+        jtx::Account const trusted{"trusted", KeyType::Ed25519};
+        jtx::Account const trustedSigning{"trustedSigning", KeyType::Ed25519};
+        // The log is captured at trace severity so that each line of the handler is written.
+        // Its text is not checked.
+        std::string logs;
+        jtx::Env env{
+            *this,
+            cappedConfig(trusted.pk()),
+            uovFeatures(true),
+            std::make_unique<CaptureLogs>(&logs),
+            beast::Severity::Trace};
+        auto const peer = createPeer(env);
+        auto const other = createPeer(env);
+        auto& overlay = dynamic_cast<OverlayImpl&>(env.app().getOverlay());
+        auto const& manifests = env.app().getValidatorManifests();
+
+        // A manifest with no uov key whose signature does not verify: not applied, not
+        // charged, not relayed.
+        {
+            jtx::Account const master{"forgedMaster", KeyType::Ed25519};
+            jtx::Account const signing{"forgedSigning", KeyType::Ed25519};
+            auto const manifest = jtx::makeManifest(master, signing, 1);
+            STObject st(sfGeneric);
+            SerialIter sit(manifest.data(), manifest.size());
+            st.set(sit);
+            auto sig = st.getFieldVL(sfSignature);
+            sig[0] ^= 0xFF;
+            st.setFieldVL(sfSignature, sig);
+            Serializer s;
+            st.add(s);
+
+            auto const m = std::make_shared<protocol::TMManifests>();
+            m->add_list()->set_stobject(std::string(s.slice().begin(), s.slice().end()));
+            overlay.onManifests(m, peer);
+            BEAST_EXPECT(!manifests.getSequence(master.pk()));
+            BEAST_EXPECTS(peer->charges().empty(), std::to_string(peer->charges().size()));
+            BEAST_EXPECTS(other->sent().empty(), std::to_string(other->sent().size()));
+        }
+
+        // One message: 51 untrusted manifests, then the manifest of the listed validator.
+        std::vector<jtx::Account> masters;
+        auto const m = std::make_shared<protocol::TMManifests>();
+        for (int i = 0; i < 51; ++i)
+        {
+            masters.emplace_back("capMaster" + std::to_string(i), KeyType::Ed25519);
+            jtx::Account const signing{"capSigning" + std::to_string(i), KeyType::Ed25519};
+            m->add_list()->set_stobject(jtx::makeManifest(masters.back(), signing, 1));
+        }
+        auto const trustedManifest = jtx::makeManifest(trusted, trustedSigning, 1);
+        m->add_list()->set_stobject(trustedManifest);
+        overlay.onManifests(m, peer);
+
+        // The first 50 untrusted manifests and the listed one are applied; the sender is
+        // charged once for the untrusted manifest past the count.
+        BEAST_EXPECTS(
+            peer->charges() == std::vector<resource::Charge>{resource::kFeeMalformedRequest},
+            std::to_string(peer->charges().size()));
+        auto const applied = std::ranges::count_if(
+            masters.begin(), masters.begin() + 50, [&manifests](jtx::Account const& master) {
+                return manifests.getSequence(master.pk()) == 1u;
+            });
+        BEAST_EXPECTS(applied == 50, std::to_string(applied));
+        BEAST_EXPECT(!manifests.getSequence(masters[50].pk()));
+        BEAST_EXPECT(manifests.getSequence(trusted.pk()) == 1u);
+
+        // The other peer gets the applied manifests in one message.
+        if (!BEAST_EXPECTS(other->sent().size() == 1, std::to_string(other->sent().size())))
+            return;
+        auto const relayed = manifestsOf(other->sent().front());
+        BEAST_EXPECT(relayed);
+        if (!relayed)
+            return;
+        BEAST_EXPECTS(relayed->list_size() == 51, std::to_string(relayed->list_size()));
+        BEAST_EXPECT(holds(*relayed, trustedManifest));
+        BEAST_EXPECT(!holds(*relayed, m->list(50).stobject()));
+    }
+
+    void
+    testGetManifestsMessages()
+    {
+        testcase("The manifests sent to a peer hold each listed one and a bounded count of others");
+        jtx::Account const trusted{"trusted", KeyType::Ed25519};
+        jtx::Account const trustedSigning{"trustedSigning", KeyType::Ed25519};
+        jtx::Account const trustedNext{"trustedNext", KeyType::Ed25519};
+        jtx::Env env{*this, cappedConfig(trusted.pk()), uovFeatures(true)};
+        auto& overlay = dynamic_cast<OverlayImpl&>(env.app().getOverlay());
+        auto const apply = [&](std::string const& manifest) {
+            auto m = deserializeManifest(manifest);
+            if (!m)
+                return ManifestDisposition::Invalid;
+            return env.app().getValidatorManifests().applyManifest(
+                std::move(*m), ManifestRateLimitCapPolicy::Uncapped);
+        };
+
+        // An empty cache: no message.
+        BEAST_EXPECT(overlay.getManifestsMessages().empty());
+
+        // The listed validator's manifest and 51 others: one message with the listed one and
+        // 50 of the others, each made known to the HashRouter.
+        auto const trustedManifest = jtx::makeManifest(trusted, trustedSigning, 1);
+        BEAST_EXPECT(apply(trustedManifest) == ManifestDisposition::Accepted);
+        for (int i = 0; i < 51; ++i)
+        {
+            jtx::Account const master{"capMaster" + std::to_string(i), KeyType::Ed25519};
+            jtx::Account const signing{"capSigning" + std::to_string(i), KeyType::Ed25519};
+            BEAST_EXPECT(
+                apply(jtx::makeManifest(master, signing, 1)) == ManifestDisposition::Accepted);
+        }
+        auto const first = overlay.getManifestsMessages();
+        if (!BEAST_EXPECTS(first.size() == 1, std::to_string(first.size())))
+            return;
+        {
+            auto const sent = manifestsOf(first.front());
+            BEAST_EXPECT(sent);
+            if (!sent)
+                return;
+            BEAST_EXPECTS(sent->list_size() == 51, std::to_string(sent->list_size()));
+            BEAST_EXPECT(holds(*sent, trustedManifest));
+            auto const parsed = deserializeManifest(trustedManifest);
+            BEAST_EXPECT(parsed);
+            if (!parsed)
+                return;
+            BEAST_EXPECT(suppressed(env, parsed->hash()));
+        }
+
+        // No manifest changed: the same message object.
+        auto const second = overlay.getManifestsMessages();
+        BEAST_EXPECT(second.size() == 1 && second.front() == first.front());
+
+        // A new manifest of the listed validator: a new message that holds it.
+        auto const nextManifest = jtx::makeManifest(trusted, trustedNext, 2);
+        BEAST_EXPECT(apply(nextManifest) == ManifestDisposition::Accepted);
+        auto const third = overlay.getManifestsMessages();
+        if (!BEAST_EXPECTS(third.size() == 1, std::to_string(third.size())))
+            return;
+        BEAST_EXPECT(third.front() != first.front());
+        auto const sent = manifestsOf(third.front());
+        BEAST_EXPECT(sent);
+        if (!sent)
+            return;
+        BEAST_EXPECTS(sent->list_size() == 51, std::to_string(sent->list_size()));
+        BEAST_EXPECT(holds(*sent, nextManifest));
+        BEAST_EXPECT(!holds(*sent, trustedManifest));
+    }
+
 public:
     void
     run() override
@@ -1241,6 +1907,18 @@ public:
         testManifestLookup();
         testManifestLookupRotation();
         testManifestLookupGate();
+        testLookupNotAReference();
+        testLookupNoValidatedLedger();
+        testLookupOneJobPerLedger();
+        testLookupQueueStopped();
+        testLookupCopyOfAnotherType();
+        testLookupRevokedMaster();
+        testLookupRefusedSameSequence();
+        testLookupCopyDoesNotParse();
+        testLookupCopyKeyNotEnabled();
+        testManifestStream();
+        testManifestsUntrustedCap();
+        testGetManifestsMessages();
     }
 };
 

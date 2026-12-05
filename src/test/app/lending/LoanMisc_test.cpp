@@ -3,6 +3,7 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
+#include <test/jtx/balance.h>
 #include <test/jtx/fee.h>
 #include <test/jtx/mpt.h>
 #include <test/jtx/noop.h>
@@ -14,6 +15,7 @@
 #include <test/jtx/ter.h>
 
 #include <xrpl/basics/Number.h>
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/xor_shift_engine.h>
 #include <xrpl/json/json_value.h>
@@ -411,9 +413,70 @@ private:
     }
 
     void
+    testLoanSetPreflightEdges()
+    {
+        testcase("LoanSet preflight edges");
+        using namespace jtx;
+        using namespace loan;
+
+        Env env(*this, all_);
+
+        Account const lender{"lender"};
+        Account const borrower{"borrower"};
+
+        env.fund(XRP(10'000), lender, borrower);
+        env.close();
+
+        // preflight does not read the ledger, so the LoanBrokerID does not
+        // have to name a ledger entry.
+        UInt256 const brokerID{1};
+        Number const principal{1'000};
+        auto const loanSetFee = Fee(env.current()->fees().base * 2);
+
+        auto const lenderSeq = env.seq(lender);
+        auto const borrowerSeq = env.seq(borrower);
+
+        // Each fee below zero
+        env(set(borrower, brokerID, principal),
+            Sig(sfCounterpartySignature, lender),
+            kLoanServiceFee(Number{-1}),
+            loanSetFee,
+            Ter(temINVALID));
+        env(set(borrower, brokerID, principal),
+            Sig(sfCounterpartySignature, lender),
+            kLatePaymentFee(Number{-1}),
+            loanSetFee,
+            Ter(temINVALID));
+        env(set(borrower, brokerID, principal),
+            Sig(sfCounterpartySignature, lender),
+            kClosePaymentFee(Number{-1}),
+            loanSetFee,
+            Ter(temINVALID));
+
+        // PrincipalRequested must be above zero
+        env(set(borrower, brokerID, Number{0}),
+            Sig(sfCounterpartySignature, lender),
+            loanSetFee,
+            Ter(temINVALID));
+        env(set(borrower, brokerID, Number{-1}),
+            Sig(sfCounterpartySignature, lender),
+            loanSetFee,
+            Ter(temINVALID));
+        env.close();
+
+        // None of the transactions reached the ledger
+        BEAST_EXPECTS(env.seq(lender) == lenderSeq, std::to_string(env.seq(lender)));
+        BEAST_EXPECTS(env.seq(borrower) == borrowerSeq, std::to_string(env.seq(borrower)));
+        BEAST_EXPECTS(env.ownerCount(borrower) == 0, std::to_string(env.ownerCount(borrower)));
+        env.require(Balance(lender, XRP(10'000)));
+        env.require(Balance(borrower, XRP(10'000)));
+    }
+
+    void
     runAmendmentIndependent()
     {
         testLendingCanTradeDisabledNoImpact();
+        testLoanSetPreflightEdges();
     }
 
     // Tests run under each entry in amendmentCombinations().

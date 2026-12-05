@@ -6,18 +6,28 @@
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/hash/uhash.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STArray.h>
+#include <xrpl/protocol/STObject.h>
+#include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
+#include <xrpl/protocol/Sign.h>
+#include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/detail/pqov.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/json_get_or_throw.h>
 #include <xrpl/protocol/tokens.h>
+#include <xrpl/protocol_autogen/transactions/AccountSet.h>
+#include <xrpl/protocol_autogen/transactions/PQKeySet.h>
 
 #include <gtest/gtest.h>
 
@@ -128,6 +138,130 @@ bytesStartingWith(std::size_t size, std::uint8_t first)
     Blob b(size, 0xAB);
     b[0] = first;
     return b;
+}
+
+// The key form of the first vector, made once for the cases that share it.
+Blob const&
+firstVectorKeyForm()
+{
+    static Blob const kKeyForm = keyFormFromSeed(kVectors[0].seed);
+    return kKeyForm;
+}
+
+// A key that no other test and no earlier run in this process has used, for
+// the cases that read the process-wide key caches.
+struct NewKey
+{
+    Blob seed;
+    Blob keyForm;
+};
+
+NewKey
+newKey()
+{
+    auto const secret = randomSecretKey();
+    Blob seed(secret.data(), secret.data() + secret.size());
+    auto keyForm = keyFormFromSeed(strHex(seed));
+    return {.seed = std::move(seed), .keyForm = std::move(keyForm)};
+}
+
+// A wallet's UOV key, from pqov fac2ec1: its 32 byte seed, its account
+// reference and the address of the key id that the reference carries.
+constexpr std::string_view kWalletSeed =
+    "77AAED2698D56D6676323629160F4EEF21CFD9EE3D0745CC78FA291461F98278";
+constexpr std::string_view kWalletReference = "F1B828679F57F8DD6C7B3AC9672C7BACF3985CD473";
+
+// The key form of the wallet key, made once for the cases that share it.
+Blob const&
+walletKeyForm()
+{
+    static Blob const kKeyForm = keyFormFromSeed(kWalletSeed);
+    return kKeyForm;
+}
+
+// The secp256k1 keys of the account that sends every transaction below.
+std::pair<PublicKey, SecretKey> const&
+senderKeys()
+{
+    static auto const kKeys = generateKeyPair(
+        KeyType::Secp256k1, Seed{makeSlice(unhex("BE6A670A19B209E112146D0A7ED2AAD7"))});
+    return kKeys;
+}
+
+// Rules with QuantumUOV as the only amendment. Rules keeps a reference to its
+// presets, so they are static too.
+Rules const&
+uovRules()
+{
+    static std::unordered_set<uint256, beast::Uhash<>> const kPresets{featureQuantumUOV};
+    static Rules const kRules{kPresets};
+    return kRules;
+}
+
+// The fields of an AccountSet without a signature, as a free object that the
+// caller adds signature fields to.
+STObject
+accountSetFields()
+{
+    return transactions::AccountSetBuilder{
+        calcAccountID(senderKeys().first), 1u, STAmount{XRPAmount{10}}}
+        .getSTObject();
+}
+
+// An AccountSet whose SigningPubKey is the account reference of the second
+// vector. No case that uses it reaches the verification of its signature.
+STTx
+referenceSigned()
+{
+    auto fields = accountSetFields();
+    fields.setFieldVL(sfSigningPubKey, unhex(kVectors[1].accountReference));
+    fields.setFieldVL(sfTxnSignature, Blob(135, 0));
+    return STTx{std::move(fields)};
+}
+
+// The transaction of `fields`, multi-signed by the wallet key alone: an empty
+// SigningPubKey and one Signers entry that holds the wallet's account, its
+// account reference and its signature.
+STTx
+walletMultiSigned(STObject fields)
+{
+    auto const reference = unhex(kWalletReference);
+    auto const account = pq::referenceAccountID(makeSlice(reference));
+    fields.setFieldVL(sfSigningPubKey, Slice{});
+    auto const data = buildMultiSigningData(fields, account, HashPrefix::TxMultiSign);
+    auto const signature =
+        pq::sign(pq::KeyType::UovIp, makeSlice(unhex(kWalletSeed)), data.slice());
+    if (!signature)
+        Throw<std::runtime_error>("pq::sign failed");
+
+    auto signer = STObject::makeInnerObject(sfSigner);
+    signer.setAccountID(sfAccount, account);
+    signer.setFieldVL(sfSigningPubKey, reference);
+    signer.setFieldVL(sfTxnSignature, *signature);
+    STArray signers{sfSigners};
+    signers.push_back(std::move(signer));
+    fields.setFieldArray(sfSigners, signers);
+    return STTx{std::move(fields)};
+}
+
+// The error checkSign() gives, or std::nullopt when every signature passes.
+std::optional<std::string>
+signatureError(
+    STTx const& tx,
+    STTx::PQKeyLookup const& lookup = {},
+    STTx::PQReferencePolicy policy = STTx::PQReferencePolicy::Reject)
+{
+    auto const result = tx.checkSign(uovRules(), lookup, policy);
+    if (result)
+        return std::nullopt;
+    return result.error();
+}
+
+// A lookup that fails, as a ledger that cannot be read does.
+std::optional<Blob>
+failingLookup(AccountID const&)
+{
+    Throw<std::runtime_error>("lookup failed");
 }
 
 // The SIMD pqov variant this host runs, the one pq::implementationName()
@@ -627,4 +761,296 @@ TEST(UOVImplementations, portable_and_simd_refuse_a_changed_signature)
         EXPECT_NE(portableVerify(changed), 0);
         EXPECT_NE(simdVerify(changed), 0);
     }
+}
+
+TEST(UOVForms, form_predicates)
+{
+    auto keyForm = bytesStartingWith(46'593, 0xF0);
+    keyForm[1] = 0x01;
+    EXPECT_TRUE(pq::isInlineKey(makeSlice(keyForm)));
+    keyForm[1] = 0x02;
+    EXPECT_FALSE(pq::isInlineKey(makeSlice(keyForm)));
+    keyForm[0] = 0xF1;
+    keyForm[1] = 0x01;
+    EXPECT_FALSE(pq::isInlineKey(makeSlice(keyForm)));
+    auto shortForm = bytesStartingWith(46'592, 0xF0);
+    shortForm[1] = 0x01;
+    EXPECT_FALSE(pq::isInlineKey(makeSlice(shortForm)));
+
+    // Fewer bytes than the prefix and the type byte.
+    Blob const prefixOnly{0xF0};
+    EXPECT_EQ(pq::inlineKeyType(Slice{}), std::nullopt);
+    EXPECT_EQ(pq::inlineKeyType(makeSlice(prefixOnly)), std::nullopt);
+    EXPECT_FALSE(pq::isInlineKey(Slice{}));
+    EXPECT_FALSE(pq::isInlineKey(makeSlice(prefixOnly)));
+
+    EXPECT_TRUE(pq::isKeyReference(makeSlice(bytesStartingWith(21, 0xF1))));
+    EXPECT_FALSE(pq::isKeyReference(makeSlice(bytesStartingWith(21, 0xF0))));
+    EXPECT_FALSE(pq::isKeyReference(makeSlice(bytesStartingWith(20, 0xF1))));
+    EXPECT_FALSE(pq::isKeyReference(makeSlice(bytesStartingWith(22, 0xF1))));
+    EXPECT_FALSE(pq::isKeyReference(makeSlice(bytesStartingWith(33, 0xF2))));
+
+    EXPECT_TRUE(pq::isValidatorReference(makeSlice(bytesStartingWith(33, 0xF2))));
+    EXPECT_FALSE(pq::isValidatorReference(makeSlice(bytesStartingWith(33, 0xF1))));
+    EXPECT_FALSE(pq::isValidatorReference(makeSlice(bytesStartingWith(32, 0xF2))));
+    EXPECT_FALSE(pq::isValidatorReference(makeSlice(bytesStartingWith(34, 0xF2))));
+    EXPECT_FALSE(pq::isValidatorReference(makeSlice(bytesStartingWith(21, 0xF1))));
+}
+
+TEST(UOVForms, sizes_of_ov_ip)
+{
+    EXPECT_EQ(pq::publicKeyBytes(pq::KeyType::UovIp), 46'591u);
+    EXPECT_EQ(pq::signatureBytes(pq::KeyType::UovIp), 135u);
+    EXPECT_EQ(pq::expandedPublicKeyBytes(pq::KeyType::UovIp), 321'300u);
+}
+
+TEST(UOVForms, sizes_of_an_unknown_type)
+{
+    // No key type has the byte 0x02. The size functions give 0 for it.
+    auto const unknown = static_cast<pq::KeyType>(0x02);
+    EXPECT_EQ(pq::publicKeyBytes(unknown), 0u);
+    EXPECT_EQ(pq::signatureBytes(unknown), 0u);
+    EXPECT_EQ(pq::expandedPublicKeyBytes(unknown), 0u);
+}
+
+TEST(UOVForms, key_type_text)
+{
+    EXPECT_STREQ(to_string(KeyType::UOV), "uov");
+    // A value that names no key type.
+    EXPECT_STREQ(to_string(static_cast<KeyType>(99)), "INVALID");
+}
+
+TEST(UOVSign, seed_of_another_size_or_type)
+{
+    auto const message = unhex(kVectors[0].message);
+
+    // A seed has 32 bytes: one byte fewer and one byte more make no key.
+    Blob const shortSeed(31, 0);
+    Blob const longSeed(33, 0);
+    EXPECT_FALSE(pq::publicKeyFromSeed(pq::KeyType::UovIp, makeSlice(shortSeed)).has_value());
+    EXPECT_FALSE(
+        pq::sign(pq::KeyType::UovIp, makeSlice(shortSeed), makeSlice(message)).has_value());
+    EXPECT_EQ(pq::expandSecretKey(pq::KeyType::UovIp, makeSlice(longSeed)).get(), nullptr);
+
+    // A seed of the right size makes no key of a type that does not exist.
+    auto const unknown = static_cast<pq::KeyType>(0x02);
+    auto const seed = unhex(kVectors[0].seed);
+    EXPECT_FALSE(pq::publicKeyFromSeed(unknown, makeSlice(seed)).has_value());
+    EXPECT_FALSE(pq::sign(unknown, makeSlice(seed), makeSlice(message)).has_value());
+    EXPECT_EQ(pq::expandSecretKey(unknown, makeSlice(seed)).get(), nullptr);
+}
+
+TEST(UOVSign, verify_expanded)
+{
+    auto const& keyForm = firstVectorKeyForm();
+    auto const message = unhex(kVectors[0].message);
+    auto const signature = unhex(kVectors[0].signature);
+
+    auto const expanded =
+        pq::verifyExpanded(makeSlice(keyForm), makeSlice(message), makeSlice(signature));
+    ASSERT_NE(expanded, nullptr);
+    EXPECT_EQ(expanded->size(), 321'300u);
+
+    // A signature that is one byte short, and one with a changed byte.
+    Blob const shortSignature(signature.begin(), signature.end() - 1);
+    EXPECT_EQ(
+        pq::verifyExpanded(makeSlice(keyForm), makeSlice(message), makeSlice(shortSignature)),
+        nullptr);
+    auto changed = signature;
+    changed[7] ^= 0x01;
+    EXPECT_EQ(
+        pq::verifyExpanded(makeSlice(keyForm), makeSlice(message), makeSlice(changed)), nullptr);
+
+    // Bytes that are not a key form verify nothing.
+    auto const notAKeyForm = bytesStartingWith(46'593, 0xF1);
+    EXPECT_EQ(
+        pq::verifyExpanded(makeSlice(notAKeyForm), makeSlice(message), makeSlice(signature)),
+        nullptr);
+    EXPECT_FALSE(pq::verify(makeSlice(notAKeyForm), makeSlice(message), makeSlice(signature)));
+}
+
+TEST(UOVCache, ledger_key_refuses_a_bad_form_or_size)
+{
+    auto const message = unhex(kVectors[0].message);
+    auto const signature = unhex(kVectors[0].signature);
+
+    auto const notAKeyForm = bytesStartingWith(46'593, 0xF1);
+    EXPECT_FALSE(
+        pq::verifyLedgerKey(makeSlice(notAKeyForm), makeSlice(message), makeSlice(signature)));
+
+    Blob const shortSignature(signature.begin(), signature.end() - 1);
+    EXPECT_FALSE(
+        pq::verifyLedgerKey(
+            makeSlice(firstVectorKeyForm()), makeSlice(message), makeSlice(shortSignature)));
+}
+
+TEST(UOVCache, cached_ledger_key_refuses_a_changed_signature)
+{
+    auto const key = newKey();
+    SCOPED_TRACE(strHex(key.seed));
+    Blob const message{1, 2, 3};
+    auto const signature = pq::sign(pq::KeyType::UovIp, makeSlice(key.seed), makeSlice(message));
+    ASSERT_TRUE(signature.has_value());
+    EXPECT_TRUE(
+        pq::verifyLedgerKey(makeSlice(key.keyForm), makeSlice(message), makeSlice(*signature)));
+
+    // The key is cached now. A changed signature still fails, and the key stays cached.
+    auto changed = *signature;
+    changed[7] ^= 0x01;
+    EXPECT_FALSE(
+        pq::verifyLedgerKey(makeSlice(key.keyForm), makeSlice(message), makeSlice(changed)));
+    EXPECT_TRUE(pq::isExpansionCached(makeSlice(key.keyForm)));
+}
+
+TEST(UOVCache, not_a_key_form_is_never_cached)
+{
+    EXPECT_FALSE(pq::isExpansionCached(Slice{}));
+    EXPECT_FALSE(pq::isExpansionCached(makeSlice(bytesStartingWith(46'593, 0xF1))));
+}
+
+TEST(UOVRetain, retained_entry_ends_with_its_holder)
+{
+    auto const first = newKey();
+    auto const second = newKey();
+    SCOPED_TRACE(strHex(first.seed));
+    SCOPED_TRACE(strHex(second.seed));
+
+    // The first holder lets go, then a second key is retained.
+    auto firstHeld = pq::retainExpandedKey(makeSlice(first.keyForm));
+    ASSERT_NE(firstHeld, nullptr);
+    firstHeld.reset();
+    auto secondHeld = pq::retainExpandedKey(makeSlice(second.keyForm));
+    ASSERT_NE(secondHeld, nullptr);
+    EXPECT_FALSE(pq::isExpansionCached(makeSlice(first.keyForm)));
+    EXPECT_TRUE(pq::isExpansionCached(makeSlice(second.keyForm)));
+
+    // The second holder lets go, and no other key is retained after it.
+    secondHeld.reset();
+    EXPECT_FALSE(pq::isExpansionCached(makeSlice(second.keyForm)));
+
+    // A key whose entry ended is expanded again.
+    auto const again = pq::retainExpandedKey(makeSlice(second.keyForm));
+    ASSERT_NE(again, nullptr);
+    EXPECT_EQ(again->size(), 321'300u);
+}
+
+TEST(UOVRetain, retained_and_manifest_caches_share_one_expansion)
+{
+    auto const first = newKey();
+    auto const second = newKey();
+    SCOPED_TRACE(strHex(first.seed));
+    SCOPED_TRACE(strHex(second.seed));
+
+    // Retaining a key that the manifest cache holds gives the cached expansion.
+    auto const cached = pq::cacheManifestKey(makeSlice(first.keyForm));
+    ASSERT_NE(cached, nullptr);
+    EXPECT_EQ(pq::retainExpandedKey(makeSlice(first.keyForm)).get(), cached.get());
+
+    // Caching a key that a caller retains gives the retained expansion.
+    auto const retained = pq::retainExpandedKey(makeSlice(second.keyForm));
+    ASSERT_NE(retained, nullptr);
+    EXPECT_EQ(pq::cacheManifestKey(makeSlice(second.keyForm)).get(), retained.get());
+}
+
+TEST(UOVSign, sttx_unresolved_reference)
+{
+    auto const tx = referenceSigned();
+    STTx::PQKeyLookup const noKey = [](AccountID const&) -> std::optional<Blob> {
+        return std::nullopt;
+    };
+
+    // With no lookup the reference fails, or is left for a later check.
+    EXPECT_EQ(signatureError(tx), "Unknown PQ key reference.");
+    EXPECT_EQ(signatureError(tx, {}, STTx::PQReferencePolicy::Defer), std::nullopt);
+    // A lookup that holds no key for the reference.
+    EXPECT_EQ(signatureError(tx, noKey), "Unknown PQ key reference.");
+}
+
+TEST(UOVSign, sttx_reference_to_another_key)
+{
+    auto const tx = referenceSigned();
+
+    // The lookup answers with the key of another key id.
+    STTx::PQKeyLookup const otherKey = [](AccountID const&) -> std::optional<Blob> {
+        return firstVectorKeyForm();
+    };
+    EXPECT_EQ(signatureError(tx, otherKey), "PQ key reference does not match key.");
+
+    // The lookup answers with bytes that are not a key form.
+    STTx::PQKeyLookup const notAKeyForm = [](AccountID const&) -> std::optional<Blob> {
+        return bytesStartingWith(21, 0xF1);
+    };
+    EXPECT_EQ(signatureError(tx, notAKeyForm), "PQ key reference does not match key.");
+}
+
+TEST(UOVSign, sttx_lookup_failure_is_a_bad_signature)
+{
+    EXPECT_EQ(signatureError(referenceSigned(), failingLookup), "Invalid signature.");
+}
+
+TEST(UOVSign, sttx_multi_signer_reference_errors)
+{
+    auto const tx = walletMultiSigned(accountSetFields());
+
+    EXPECT_EQ(
+        signatureError(tx),
+        "Unknown PQ key reference. Account rH8jjCiBBEQ3ud1ZM1gQRHgscKZWqKWmi7.");
+    EXPECT_EQ(
+        signatureError(tx, failingLookup),
+        "Invalid signature on account rH8jjCiBBEQ3ud1ZM1gQRHgscKZWqKWmi7: lookup failed.");
+
+    STTx::PQKeyLookup const walletKey = [](AccountID const&) -> std::optional<Blob> {
+        return walletKeyForm();
+    };
+    EXPECT_EQ(signatureError(tx, walletKey), std::nullopt);
+}
+
+TEST(UOVSign, sttx_published_key_resolves_only_its_own_id)
+{
+    // A PQKeySet that publishes the key of the first vector, and that the
+    // wallet key signs. The published key is not the signer's key.
+    auto const tx = walletMultiSigned(
+        transactions::PQKeySetBuilder{
+            calcAccountID(senderKeys().first), 1u, STAmount{XRPAmount{10}}}
+            .setPQPublicKey(makeSlice(firstVectorKeyForm()))
+            .getSTObject());
+
+    // The signer's reference goes to the caller's lookup.
+    STTx::PQKeyLookup const walletKey = [](AccountID const&) -> std::optional<Blob> {
+        return walletKeyForm();
+    };
+    EXPECT_EQ(signatureError(tx, walletKey), std::nullopt);
+
+    // With no lookup the signer's reference does not resolve.
+    EXPECT_EQ(signatureError(tx, {}, STTx::PQReferencePolicy::Defer), std::nullopt);
+    EXPECT_EQ(
+        signatureError(tx),
+        "Unknown PQ key reference. Account rH8jjCiBBEQ3ud1ZM1gQRHgscKZWqKWmi7.");
+}
+
+TEST(UOVSign, sttx_role_object_without_signing_key)
+{
+    auto const& publicKey = senderKeys().first;
+    auto const& secretKey = senderKeys().second;
+
+    // An AccountSet that its account signs, with a sponsor and the given
+    // SponsorSignature. SponsorSignature is not a signing field.
+    auto const sponsored = [&](STObject const& sponsorSignature) {
+        auto fields = accountSetFields();
+        fields.setAccountID(sfSponsor, calcAccountID(publicKey));
+        fields.setFieldU32(sfSponsorFlags, 0);
+        fields.setFieldVL(sfSigningPubKey, publicKey.slice());
+        fields.setFieldObject(sfSponsorSignature, sponsorSignature);
+        STTx tx{std::move(fields)};
+        tx.sign(publicKey, secretKey);
+        return tx;
+    };
+
+    // A SponsorSignature that holds only a signature reads as a multi-signature
+    // with no signers.
+    STObject onlySignature{sfSponsorSignature};
+    onlySignature.setFieldVL(sfTxnSignature, Blob(135, 0));
+    auto const withOnlySignature = sponsored(onlySignature);
+    EXPECT_EQ(signatureError(withOnlySignature), "Sponsor: Empty SigningPubKey.");
+    EXPECT_EQ(withOnlySignature.pqKeyReferences().size(), 0u);
 }

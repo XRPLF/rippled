@@ -4430,6 +4430,52 @@ public:
         BEAST_EXPECT(sponsoringOwnerCount(env, sponsor2) == 0);
     }
 
+    void
+    testTransferOwnerChecks()
+    {
+        testcase("SponsorshipTransfer of an object the account does not own");
+        using namespace test::jtx;
+
+        Env env{*this, testableAmendments()};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        Account const sponsor{"sponsor"};
+        env.fund(XRP(10'000), alice, bob, sponsor);
+        env.close();
+
+        // A signer list is owned by the account it signs for: bob holds one, and alice holds
+        // none.
+        env(signers(bob, 1, {{alice, 1}}));
+        env.close();
+        auto const signerListKeylet = keylet::signerList(bob);
+        env(sponsor::transfer(alice, tfSponsorshipCreate, signerListKeylet.key),
+            sponsor::As(sponsor, spfSponsorReserve),
+            Sig(sfSponsorSignature, sponsor),
+            Ter(tecNO_PERMISSION));
+        env.close();
+        BEAST_EXPECT(!env.le(signerListKeylet)->isFieldPresent(sfSponsor));
+
+        // A credential that its subject did not accept is owned by its issuer: bob issues one
+        // to alice, and alice is not its owner.
+        auto const credType = std::string("test");
+        env(credentials::create(alice, bob, credType));
+        env.close();
+        auto const credKeylet = credentials::keylet(alice, bob, credType);
+        if (!BEAST_EXPECT(env.le(credKeylet)))
+            return;
+        BEAST_EXPECT(!env.le(credKeylet)->isFlag(lsfAccepted));
+        env(sponsor::transfer(alice, tfSponsorshipCreate, credKeylet.key),
+            sponsor::As(sponsor, spfSponsorReserve),
+            Sig(sfSponsorSignature, sponsor),
+            Ter(tecNO_PERMISSION));
+        env.close();
+        BEAST_EXPECT(!env.le(credKeylet)->isFieldPresent(sfSponsor));
+
+        BEAST_EXPECTS(
+            sponsoringOwnerCount(env, sponsor) == 0,
+            std::to_string(sponsoringOwnerCount(env, sponsor)));
+    }
+
     // Legacy (pre-MultiSignReserve) SignerLists lack lsfOneOwnerCount and cost
     // 2 + signer_count owner units, whereas modern lists cost 1.
     void
@@ -5968,6 +6014,7 @@ protected:
 
         testTransferSponsor(jtx::testableAmendments());
         testTransferSponsor(jtx::testableAmendments() - fixCleanup3_4_0);
+        testTransferOwnerChecks();
         testLegacySignerListReserve();
         testBytecodeEscrowReserve();
         testSponsorFee();

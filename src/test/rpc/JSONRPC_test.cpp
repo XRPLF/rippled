@@ -16,6 +16,7 @@
 #include <xrpld/rpc/detail/TransactionSign.h>
 
 #include <xrpl/basics/contract.h>
+#include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/config/Constants.h>
 #include <xrpl/json/json_reader.h>
@@ -23,6 +24,7 @@
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/server/LoadFeeTrack.h>
@@ -34,6 +36,7 @@
 #include <memory>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 
 namespace xrpl::rpc {
@@ -3492,6 +3495,203 @@ public:
         }
     }
 
+    void
+    testSignWithoutSigChecks()
+    {
+        testcase("sign without signature checks");
+        using namespace test::jtx;
+
+        Env env{*this};
+        Account const a{"a"};
+        env.fund(XRP(100'000), a);
+        env.close();
+
+        // A server that does not check signatures still signs.
+        env.disableSigs();
+        json::Value toSign;
+        toSign[jss::secret] = "masterpassphrase";
+        toSign[jss::tx_json] = pay(env.master, a, XRP(1'000));
+        auto const result = env.rpc("json", "sign", to_string(toSign))[jss::result];
+
+        BEAST_EXPECTS(!rpc::containsError(result), to_string(result));
+        BEAST_EXPECTS(result.isMember(jss::tx_blob), to_string(result));
+        BEAST_EXPECTS(result[jss::tx_json].isMember(jss::TxnSignature), to_string(result));
+    }
+
+    // Check that `result` is the error with this token, code and message.
+    void
+    expectError(
+        json::Value const& result,
+        std::string const& token,
+        ErrorCodeI code,
+        std::string const& message)
+    {
+        BEAST_EXPECTS(result[jss::error] == token, to_string(result));
+        BEAST_EXPECTS(result[jss::error_code] == code, to_string(result));
+        BEAST_EXPECTS(result[jss::error_message] == message, to_string(result));
+    }
+
+    void
+    testTransactionPreProcessErrors()
+    {
+        testcase("sign pre-processing");
+        using namespace std::chrono_literals;
+        using namespace test::jtx;
+
+        auto const sign = [](Env& env, json::Value const& request) {
+            return transactionSign(
+                request, 1, NetworkOPs::FailHard::Yes, Role::ADMIN, 1s, env.app());
+        };
+
+        {
+            Env env{*this};
+            Account const a{"a"};
+            // Not in the ledger.
+            Account const b{"b"};
+            env.fund(XRP(100'000), a);
+            env.close();
+
+            // A payment of the master account, to sign with its key.
+            auto const payment = [&env, &a] {
+                json::Value request;
+                request[jss::secret] = "masterpassphrase";
+                request[jss::tx_json] = pay(env.master, a, XRP(1'000));
+                return request;
+            };
+            // The same with its fee and sequence set, so that the server
+            // fills in neither.
+            auto const filledPayment = [&env, &payment] {
+                auto request = payment();
+                request[jss::tx_json][jss::Fee] = "10";
+                request[jss::tx_json][jss::Sequence] = env.seq(env.master);
+                return request;
+            };
+
+            {
+                // An account address is not a secret.
+                auto request = payment();
+                request[jss::secret] = env.master.human();
+                expectError(sign(env, request), "badSeed", RpcBadSeed, "Invalid field 'secret'.");
+            }
+            {
+                // A signature target must be a field that holds a transaction
+                // signature. Memo is an inner object that holds none, and the
+                // other name is no field at all. The message is the name of
+                // the field, which is empty for a name that is not a field.
+                auto request = payment();
+                request[jss::signature_target] = "Memo";
+                expectError(sign(env, request), "invalidParams", RpcInvalidParams, "Memo");
+
+                request[jss::signature_target] = "NotAField";
+                expectError(sign(env, request), "invalidParams", RpcInvalidParams, "");
+            }
+            {
+                // The account is not in the ledger, so the server has no
+                // sequence to fill in.
+                json::Value request;
+                request[jss::secret] = b.name();
+                request[jss::tx_json] = pay(b, a, XRP(1'000));
+                expectError(
+                    sign(env, request),
+                    "srcActNotFound",
+                    RpcSrcActNotFound,
+                    "Source account not found.");
+            }
+            {
+                // With a TicketSequence and no Sequence, the Sequence is 0.
+                auto request = payment();
+                request[jss::tx_json][sfTicketSequence] = 1;
+                auto const result = sign(env, request);
+                BEAST_EXPECTS(!rpc::containsError(result), to_string(result));
+                BEAST_EXPECTS(result[jss::tx_json][jss::Sequence] == 0, to_string(result));
+                BEAST_EXPECTS(result[jss::tx_json][sfTicketSequence] == 1, to_string(result));
+            }
+            {
+                // A Delegate that is not a string is no address.
+                auto request = filledPayment();
+                request[jss::tx_json][sfDelegate] = 5;
+                expectError(
+                    sign(env, request),
+                    "srcActMalformed",
+                    RpcSrcActMalformed,
+                    "Invalid field 'tx_json.Delegate'.");
+            }
+            {
+                // A transaction with no SponsorSignature gets one when that
+                // field is the signature target. It holds the key and the
+                // signature of the second signer.
+                auto const signedPayment = sign(env, filledPayment());
+                BEAST_EXPECTS(!rpc::containsError(signedPayment), to_string(signedPayment));
+                BEAST_EXPECTS(
+                    !signedPayment[jss::tx_json].isMember(sfSponsorSignature),
+                    to_string(signedPayment));
+
+                json::Value request;
+                request[jss::secret] = a.name();
+                request[jss::signature_target] = sfSponsorSignature.jsonName;
+                request[jss::tx_json] = signedPayment[jss::tx_json];
+                auto const result = sign(env, request);
+                BEAST_EXPECTS(!rpc::containsError(result), to_string(result));
+                auto const& sponsorSignature = result[jss::tx_json][sfSponsorSignature];
+                BEAST_EXPECTS(
+                    sponsorSignature[jss::SigningPubKey] == strHex(a.pk()), to_string(result));
+                BEAST_EXPECTS(sponsorSignature.isMember(jss::TxnSignature), to_string(result));
+                BEAST_EXPECTS(
+                    result[jss::tx_json][jss::TxnSignature] ==
+                        signedPayment[jss::tx_json][jss::TxnSignature],
+                    to_string(result));
+            }
+            {
+                // An OfferCancel without its required OfferSequence.
+                json::Value request;
+                request[jss::secret] = "masterpassphrase";
+                request[jss::tx_json][jss::TransactionType] = jss::OfferCancel;
+                request[jss::tx_json][jss::Account] = env.master.human();
+                request[jss::tx_json][jss::Fee] = "10";
+                request[jss::tx_json][jss::Sequence] = env.seq(env.master);
+                expectError(
+                    sign(env, request),
+                    "invalidParams",
+                    RpcInvalidParams,
+                    "Field 'OfferSequence' is required but missing.");
+            }
+            {
+                // A number that is no transaction type.
+                auto request = filledPayment();
+                request[jss::tx_json][jss::TransactionType] = 9999;
+                expectError(
+                    sign(env, request),
+                    "internal",
+                    RpcInternal,
+                    "Exception occurred constructing serialized transaction");
+            }
+        }
+        {
+            // On a network with an id above 1024, the server fills in a
+            // NetworkID that is absent and keeps one that is given.
+            Env env{*this, envconfig([](std::unique_ptr<Config> cfg) {
+                        cfg->networkId = 21337;
+                        return cfg;
+                    })};
+
+            json::Value request;
+            request[jss::secret] = "masterpassphrase";
+            request[jss::tx_json] = noop(env.master);
+            {
+                auto const result = sign(env, request);
+                BEAST_EXPECTS(!rpc::containsError(result), to_string(result));
+                BEAST_EXPECTS(result[jss::tx_json][jss::NetworkID] == 21337, to_string(result));
+            }
+
+            request[jss::tx_json][jss::NetworkID] = 21337;
+            {
+                auto const result = sign(env, request);
+                BEAST_EXPECTS(!rpc::containsError(result), to_string(result));
+                BEAST_EXPECTS(result[jss::tx_json][jss::NetworkID] == 21337, to_string(result));
+            }
+        }
+    }
+
     // A function that can be called as though it would process a transaction.
     static void
     fakeProcessTransaction(std::shared_ptr<Transaction>&, bool, bool, NetworkOPs::FailHard)
@@ -3630,6 +3830,8 @@ public:
         testAutoFillFees();
         testAutoFillEscalatedFees();
         testAutoFillNetworkID();
+        testSignWithoutSigChecks();
+        testTransactionPreProcessErrors();
         testTransactionRPC();
     }
 };

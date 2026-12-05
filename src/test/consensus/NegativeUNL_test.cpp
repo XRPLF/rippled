@@ -8,6 +8,7 @@
 
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
+#include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/unit_test/suite.h>
@@ -21,6 +22,9 @@
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STArray.h>
+#include <xrpl/protocol/STLedgerEntry.h>
+#include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/STValidation.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -38,6 +42,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -573,10 +578,125 @@ class NegativeUNL_test : public beast::unit_test::Suite
     }
 
     void
+    testNegativeUNLEntryByReference()
+    {
+        testcase("Negative UNL entry with a UOV validator reference");
+
+        auto const reference =
+            strUnHex("F2F10881923F92FF762D348289F532EEA5EA4E74CA885EFE128E40040BDC100DA7");
+        if (!BEAST_EXPECT(reference))
+            return;
+        PublicKey const key{makeSlice(*reference)};
+
+        for (bool const uov : {false, true})
+        {
+            auto const all = jtx::testableAmendments();
+            jtx::Env env(*this, uov ? all : all - featureQuantumUOV);
+            auto l = std::make_shared<Ledger>(
+                kCreateGenesis,
+                Rules{env.app().config().features},
+                env.app().config().fees.toFees(),
+                std::vector<UInt256>{},
+                env.app().getNodeFamily());
+            // The genesis ledger is immutable: the entry goes into the
+            // ledger after it.
+            l = std::make_shared<Ledger>(*l, env.app().getTimeKeeper().closeTime());
+
+            // The reference is disabled, to disable and to re-enable.
+            STArray disabled(sfDisabledValidators);
+            disabled.pushBack(STObject::makeInnerObject(sfDisabledValidator));
+            disabled.back().setFieldVL(sfPublicKey, *reference);
+            disabled.back().setFieldU32(sfFirstLedgerSequence, 1);
+            auto const sle = std::make_shared<SLE>(keylet::negativeUNL());
+            sle->setFieldArray(sfDisabledValidators, disabled);
+            sle->setFieldVL(sfValidatorToDisable, *reference);
+            sle->setFieldVL(sfValidatorToReEnable, *reference);
+            l->rawInsert(sle);
+
+            // The ledger gives the reference only with QuantumUOV.
+            auto const negUnl = l->negativeUNL();
+            BEAST_EXPECTS(negUnl.size() == (uov ? 1u : 0u), std::to_string(negUnl.size()));
+            BEAST_EXPECT(negUnl.contains(key) == uov);
+            auto const expected = uov ? std::optional<PublicKey>(key) : std::nullopt;
+            BEAST_EXPECT(l->validatorToDisable() == expected);
+            BEAST_EXPECT(l->validatorToReEnable() == expected);
+        }
+    }
+
+    void
+    testUNLModifyEdges()
+    {
+        testcase("UNLModify that does not apply");
+
+        jtx::Env env(*this, jtx::testableAmendments());
+        std::vector<PublicKey> const publicKeys = createPublicKeys(2);
+        auto l = std::make_shared<Ledger>(
+            kCreateGenesis,
+            Rules{env.app().config().features},
+            env.app().config().fees.toFees(),
+            std::vector<UInt256>{},
+            env.app().getNodeFamily());
+
+        // At the first flag ledger the first key is to disable; at the
+        // second it is in the negative UNL.
+        for (auto i = 0; i < 256 - 1; ++i)
+            l = std::make_shared<Ledger>(*l, env.app().getTimeKeeper().closeTime());
+        BEAST_EXPECT(l->isFlagLedger());
+        l->updateNegativeUNL();
+        {
+            OpenView accum(&*l);
+            BEAST_EXPECT(
+                applyAndTestResult(env, accum, createTx(true, l->seq(), publicKeys[0]), true));
+            accum.apply(*l);
+        }
+        for (auto i = 0; i < 256; ++i)
+            l = std::make_shared<Ledger>(*l, env.app().getTimeKeeper().closeTime());
+        BEAST_EXPECT(l->isFlagLedger());
+        l->updateNegativeUNL();
+        BEAST_EXPECT(negUnlSizeTest(l, 1, false, false));
+
+        // The transaction fails with tefFAILURE and leaves no change.
+        auto const expectFailure = [&](STTx const& tx) {
+            OpenView accum(&*l);
+            auto const res = apply(env.app(), accum, tx, ApplyFlags::TapNone, env.journal);
+            BEAST_EXPECTS(res.ter == tefFAILURE, transToken(res.ter));
+            BEAST_EXPECT(!res.applied);
+            BEAST_EXPECTS(accum.txCount() == 0, std::to_string(accum.txCount()));
+            accum.apply(*l);
+        };
+
+        // UNLModifyDisabling is neither 0 nor 1.
+        expectFailure(STTx(ttUNL_MODIFY, [&](auto& obj) {
+            obj.setFieldU8(sfUNLModifyDisabling, 2);
+            obj.setFieldU32(sfLedgerSequence, l->seq());
+            obj.setFieldVL(sfUNLModifyValidator, publicKeys[1]);
+        }));
+        // LedgerSequence is not the sequence of the ledger.
+        expectFailure(createTx(true, l->seq() + 1, publicKeys[1]));
+        // The validator to disable is in the negative UNL already.
+        expectFailure(createTx(true, l->seq(), publicKeys[0]));
+        BEAST_EXPECT(negUnlSizeTest(l, 1, false, false));
+
+        // The ledger has a validator to re-enable already.
+        {
+            OpenView accum(&*l);
+            BEAST_EXPECT(
+                applyAndTestResult(env, accum, createTx(false, l->seq(), publicKeys[0]), true));
+            accum.apply(*l);
+        }
+        expectFailure(createTx(false, l->seq(), publicKeys[0]));
+        BEAST_EXPECT(negUnlSizeTest(l, 1, false, true));
+        BEAST_EXPECT(l->negativeUNL().contains(publicKeys[0]));
+        BEAST_EXPECT(l->validatorToReEnable() == publicKeys[0]);
+    }
+
+    void
     run() override
     {
         testNegativeUNL();
         testUNLModifyUOV();
+        testNegativeUNLEntryByReference();
+        testUNLModifyEdges();
     }
 };
 

@@ -1,5 +1,6 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/UOVValidatorKey.h>
+#include <test/unit_test/SuiteJournal.h>
 #include <test/unit_test/utils.h>
 
 #include <xrpld/app/misc/ValidatorList.h>
@@ -12,6 +13,7 @@
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/hash/uhash.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/HashPrefix.h>
@@ -38,6 +40,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <source_location>
 #include <stdexcept>
 #include <string>
 #include <unordered_set>
@@ -220,6 +223,36 @@ public:
     {
         Manifest m2(m.serialized, m.masterKey, m.signingKey, m.sequence, m.domain);
         return m2;
+    }
+
+    // The manifest of the validator token in testValidatorToken: an Ed25519
+    // master key, a secp256k1 signing key and sequence 1.
+    static std::string
+    tokenManifest()
+    {
+        return base64Decode(
+            "JAAAAAFxIe1FtwmimvGtH2iCcMJqC9gVFKilGfw1/vCxHXXLplc2GnMhAkE1agqXxBwD"
+            "wDbID6OMSYuM0FDAlpAgNk8SKFn7MO2fdkcwRQIhAOngu9sAKqXYouJ+l2V0W+sAOkVB"
+            "+ZRS6PShlJAfUsXfAiBsVJGesaadOJc/aAZokS1vymGmVrlHPKWX3Yywu6in8HASQKPu"
+            "gBD67kMaRFGvmpATHlGKJdvDFlWPYy5AqDedFv5TJa2w0i21eq3MYywLVJZnFOr7C0kw"
+            "2AiTzSCjIzditQ8=");
+    }
+
+    // Applies a copy of the classical manifest `m`, and fails with the
+    // disposition found and the line of the caller when it is not `expected`.
+    void
+    expectApply(
+        ManifestCache& cache,
+        Manifest const& m,
+        ManifestRateLimitCapPolicy cap,
+        ManifestDisposition expected,
+        std::source_location const location = std::source_location::current())
+    {
+        auto const actual = cache.applyManifest(clone(m), cap);
+        BEAST_EXPECTS(
+            actual == expected,
+            to_string(actual) + ", expected " + to_string(expected) + ", at line " +
+                std::to_string(location.line()));
     }
 
     void
@@ -966,6 +999,136 @@ public:
                 makeManifestString(master.first, master.second, secp.first, secp.second, 1)));
             BEAST_EXPECT(m && validatorKeysEnabled(*m, Rules{none}));
         }
+
+        // A key field that holds a 33 byte uov validator reference holds no
+        // key form: QuantumUOV does not enable it as a master key or as a
+        // signing key.
+        {
+            auto const reference0 =
+                strUnHex("F2F10881923F92FF762D348289F532EEA5EA4E74CA885EFE128E40040BDC100DA7");
+            auto const reference1 =
+                strUnHex("F26BB522B78F04B7E2DBEFE83145400073D10DD4231360F2DE0B7713B332CE9CE4");
+            BEAST_EXPECT(reference0 && reference1);
+            if (!reference0 || !reference1)
+                return;
+            auto const secp = randomKeyPair(KeyType::Secp256k1);
+            // No key signs for a reference: its signature field holds 64 zero bytes.
+            Blob const noSignature(64);
+
+            STObject asMaster(sfGeneric);
+            asMaster[sfSequence] = 1;
+            asMaster[sfPublicKey] = makeSlice(*reference1);
+            asMaster[sfSigningPubKey] = secp.first;
+            sign(asMaster, HashPrefix::Manifest, KeyType::Secp256k1, secp.second);
+            asMaster[sfMasterSignature] = makeSlice(noSignature);
+            {
+                auto const m = deserializeManifest(asMaster);
+                BEAST_EXPECT(m);
+                if (!m)
+                    return;
+                BEAST_EXPECTS(m->masterKey.slice() == makeSlice(*reference1), strHex(m->masterKey));
+                BEAST_EXPECT(!m->masterKeyForm);
+                BEAST_EXPECT(!manifestKeysEnabled(*m, true));
+            }
+
+            STObject asSigning(sfGeneric);
+            asSigning[sfSequence] = 1;
+            asSigning[sfPublicKey] = secp.first;
+            asSigning[sfSigningPubKey] = makeSlice(*reference0);
+            asSigning[sfSignature] = makeSlice(noSignature);
+            sign(
+                asSigning,
+                HashPrefix::Manifest,
+                KeyType::Secp256k1,
+                secp.second,
+                sfMasterSignature);
+            {
+                auto const m = deserializeManifest(asSigning);
+                BEAST_EXPECT(m && m->signingKey);
+                if (!m || !m->signingKey)
+                    return;
+                // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+                BEAST_EXPECTS(m->signingKey->slice() == makeSlice(*reference0), to_string(*m));
+                BEAST_EXPECT(!m->signingKeyForm);
+                BEAST_EXPECT(!manifestKeysEnabled(*m, true));
+            }
+        }
+
+        // manifestMasterReference reads a uov master key from the first
+        // fields of a serialized manifest: sfVersion when present, sfSequence
+        // and sfPublicKey.
+        {
+            auto const seed1 =
+                strUnHex("FFFEFDFCFBFAF9F8F7F6F5F4F3F2F1F0EFEEEDECEBEAE9E8E7E6E5E4E3E2E1E0");
+            BEAST_EXPECT(seed1);
+            if (!seed1)
+                return;
+            auto const master = jtx::uovValidatorKey(SecretKey{makeSlice(*seed1)});
+            std::string const reference1 =
+                "F26BB522B78F04B7E2DBEFE83145400073D10DD4231360F2DE0B7713B332CE9CE4";
+            auto const referenceText = [](std::string const& serialized) -> std::string {
+                auto const reference = manifestMasterReference(makeSlice(serialized));
+                return reference ? strHex(*reference) : "none";
+            };
+
+            // A signed manifest of the uov master key.
+            auto const signedManifest = jtx::uovMasterManifest(master, signing, 1);
+            BEAST_EXPECTS(
+                referenceText(signedManifest) == reference1, referenceText(signedManifest));
+            {
+                auto const m = deserializeManifest(signedManifest);
+                BEAST_EXPECT(m);
+                if (!m)
+                    return;
+                BEAST_EXPECT(manifestKeysEnabled(*m, true));
+                BEAST_EXPECT(!manifestKeysEnabled(*m, false));
+            }
+
+            // The first fields of a manifest of the uov master key, unsigned:
+            // the function reads no field after sfPublicKey.
+            auto const fieldsOf = [&](bool version, bool sequence, bool publicKey) {
+                STObject st(sfGeneric);
+                if (version)
+                    st[sfVersion] = std::uint16_t{1};
+                if (sequence)
+                    st[sfSequence] = 1;
+                if (publicKey)
+                    st[sfPublicKey] = makeSlice(master.keyForm);
+                st[sfSigningPubKey] = makeSlice(signing.keyForm);
+                Serializer s;
+                st.add(s);
+                return std::string(static_cast<char const*>(s.data()), s.size());
+            };
+
+            // sfVersion is passed over.
+            auto const versioned = fieldsOf(true, true, true);
+            BEAST_EXPECTS(referenceText(versioned) == reference1, referenceText(versioned));
+
+            // No sfSequence, and sfSequence with no sfPublicKey after it.
+            BEAST_EXPECTS(
+                referenceText(fieldsOf(false, false, true)) == "none",
+                referenceText(fieldsOf(false, false, true)));
+            BEAST_EXPECTS(
+                referenceText(fieldsOf(false, true, false)) == "none",
+                referenceText(fieldsOf(false, true, false)));
+
+            // No bytes, and bytes that end where the length of sfPublicKey starts.
+            BEAST_EXPECTS(referenceText(std::string{}) == "none", referenceText(std::string{}));
+            BEAST_EXPECTS(
+                referenceText(versioned.substr(0, 10)) == "none",
+                referenceText(versioned.substr(0, 10)));
+
+            // A master key that is not a uov key form has no reference.
+            auto const classicalMaster = randomKeyPair(KeyType::Secp256k1);
+            auto const classicalSigning = randomKeyPair(KeyType::Secp256k1);
+            auto const classical = base64Decode(makeManifestString(
+                classicalMaster.first,
+                classicalMaster.second,
+                classicalSigning.first,
+                classicalSigning.second,
+                1));
+            BEAST_EXPECTS(referenceText(classical) == "none", referenceText(classical));
+        }
     }
 
     void
@@ -1189,6 +1352,297 @@ public:
     }
 
     void
+    testManifestCacheLogs()
+    {
+        testcase("ManifestCache: each disposition with a log sink");
+        using D = ManifestDisposition;
+        auto const capped = ManifestRateLimitCapPolicy::Capped;
+
+        // The cache writes a log line for each disposition. The sink takes
+        // every severity, so each of those lines is written.
+        test::StreamSink sink{beast::Severity::Trace};
+        ManifestCache cache{beast::Journal{sink}};
+
+        auto const skA = randomSecretKey();
+        auto const pkA = derivePublicKey(KeyType::Ed25519, skA);
+        auto const kpA0 = randomKeyPair(KeyType::Secp256k1);
+        auto const kpA1 = randomKeyPair(KeyType::Secp256k1);
+        auto const a0 = makeManifest(skA, KeyType::Ed25519, kpA0.second, KeyType::Secp256k1, 0);
+        auto const a1 = makeManifest(skA, KeyType::Ed25519, kpA1.second, KeyType::Secp256k1, 1);
+
+        // A new master key, the same manifest again, and a new signing key.
+        expectApply(cache, a0, capped, D::Accepted);
+        expectApply(cache, a0, capped, D::Stale);
+        expectApply(cache, a1, capped, D::Accepted);
+
+        // A master signature that does not verify.
+        expectApply(
+            cache,
+            makeManifest(
+                randomSecretKey(),
+                KeyType::Ed25519,
+                randomSecretKey(),
+                KeyType::Secp256k1,
+                1,
+                true),  // invalidSig
+            capped,
+            D::Invalid);
+
+        // A master key that is the current signing key of another master key.
+        expectApply(
+            cache,
+            makeManifest(kpA1.second, KeyType::Secp256k1, randomSecretKey(), KeyType::Ed25519, 47),
+            capped,
+            D::BadMasterKey);
+
+        // A revocation.
+        expectApply(cache, makeRevocation(skA, KeyType::Ed25519), capped, D::Accepted);
+        BEAST_EXPECT(cache.revoked(pkA));
+
+        // A signing key that is the master key of a cached manifest.
+        auto const skE = randomSecretKey();
+        expectApply(
+            cache,
+            makeManifest(skE, KeyType::Ed25519, randomSecretKey(), KeyType::Secp256k1, 1),
+            capped,
+            D::Accepted);
+        expectApply(
+            cache,
+            makeManifest(randomSecretKey(), KeyType::Ed25519, skE, KeyType::Ed25519, 1),
+            capped,
+            D::BadEphemeralKey);
+    }
+
+    void
+    testUntrustedCap()
+    {
+        testcase("ManifestCache: cap of untrusted master keys");
+        using D = ManifestDisposition;
+        auto const capped = ManifestRateLimitCapPolicy::Capped;
+        auto const uncapped = ManifestRateLimitCapPolicy::Uncapped;
+
+        // A cache that keeps one untrusted master key. The sink takes every
+        // severity, so the log lines of a refusal are written.
+        test::StreamSink sink{beast::Severity::Trace};
+        ManifestCache cache{beast::Journal{sink}, 1};
+
+        // A manifest of `master` with a new signing key.
+        auto const manifestOf = [this](SecretKey const& master, int seq) {
+            return makeManifest(
+                master, KeyType::Ed25519, randomSecretKey(), KeyType::Secp256k1, seq);
+        };
+        auto const sk1 = randomSecretKey();
+        auto const sk2 = randomSecretKey();
+        auto const pk2 = derivePublicKey(KeyType::Ed25519, sk2);
+        auto const second = manifestOf(sk2, 1);
+
+        // The first untrusted key takes the one place; a second is refused.
+        expectApply(cache, manifestOf(sk1, 1), capped, D::Accepted);
+        expectApply(cache, second, capped, D::UntrustedCapacity);
+        BEAST_EXPECT(!cache.getSequence(pk2));
+
+        // An uncapped manifest and a newer manifest of a cached key pass.
+        expectApply(cache, second, uncapped, D::Accepted);
+        BEAST_EXPECT(cache.getSequence(pk2) == 1U);
+        expectApply(cache, manifestOf(sk1, 2), capped, D::Accepted);
+
+        // An uncapped manifest of the counted key frees its place for one
+        // new key, and no more.
+        expectApply(cache, manifestOf(sk1, 3), uncapped, D::Accepted);
+        expectApply(cache, manifestOf(randomSecretKey(), 1), capped, D::Accepted);
+        expectApply(cache, manifestOf(randomSecretKey(), 1), capped, D::UntrustedCapacity);
+
+        // With the two refusals above, 9'998 more make 10'000: the count at
+        // which the cache warns of the refusals.
+        auto const refusedManifest = manifestOf(randomSecretKey(), 1);
+        int refused = 0;
+        for (int i = 0; i < 9'998; ++i)
+        {
+            if (cache.applyManifest(clone(refusedManifest), capped) == D::UntrustedCapacity)
+                ++refused;
+        }
+        BEAST_EXPECTS(refused == 9'998, std::to_string(refused));
+    }
+
+    void
+    testManifestEdges()
+    {
+        testcase("Manifest: verify and deserialize edges");
+
+        // A manifest that is not a revocation and has no signing key does
+        // not verify.
+        {
+            auto const parsed = deserializeManifest(tokenManifest());
+            BEAST_EXPECT(parsed);
+            if (!parsed)
+                return;
+            BEAST_EXPECT(parsed->verify());
+            Manifest const m(tokenManifest(), parsed->masterKey, std::nullopt, 1, "");
+            BEAST_EXPECT(!m.verify());
+        }
+
+        // A uov signing key with no sfSignature does not verify.
+        {
+            auto const seed0 =
+                strUnHex("000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F");
+            BEAST_EXPECT(seed0);
+            if (!seed0)
+                return;
+            auto const signing = jtx::uovValidatorKey(SecretKey{makeSlice(*seed0)});
+            auto const master = randomKeyPair(KeyType::Secp256k1);
+
+            STObject st(sfGeneric);
+            st[sfSequence] = 1;
+            st[sfPublicKey] = master.first;
+            st[sfSigningPubKey] = makeSlice(signing.keyForm);
+            sign(st, HashPrefix::Manifest, KeyType::Secp256k1, master.second, sfMasterSignature);
+            Serializer s;
+            st.add(s);
+
+            Manifest m(
+                std::string(static_cast<char const*>(s.data()), s.size()),
+                master.first,
+                signing.reference,
+                1,
+                "");
+            m.signingKeyForm = std::make_shared<Blob const>(signing.keyForm);
+            BEAST_EXPECT(!m.verify());
+        }
+
+        // No bytes are no manifest.
+        BEAST_EXPECT(!deserializeManifest(std::string{}));
+
+        // A manifest of version 1 is not read.
+        {
+            auto const master = randomKeyPair(KeyType::Ed25519);
+            auto const signing = randomKeyPair(KeyType::Secp256k1);
+            STObject st(sfGeneric);
+            st[sfVersion] = std::uint16_t{1};
+            st[sfSequence] = 1;
+            st[sfPublicKey] = master.first;
+            st[sfSigningPubKey] = signing.first;
+            sign(st, HashPrefix::Manifest, KeyType::Secp256k1, signing.second);
+            sign(st, HashPrefix::Manifest, KeyType::Ed25519, master.second, sfMasterSignature);
+            BEAST_EXPECT(!deserializeManifest(st));
+        }
+    }
+
+    void
+    testManifestToString()
+    {
+        testcase("Manifest: text of a manifest");
+        std::string const master = "nHBt9fsb4849WmZiCds4r5TXyBeQjqnH5kzPtqgMAQMgi39YZRPa";
+        std::string const signing = "n9KsDYGKhABVc4wK5u3MnVhgPinyJimyKGpr9VJYuBaY8EnJXR2x";
+
+        auto const parsed = deserializeManifest(tokenManifest());
+        BEAST_EXPECT(parsed);
+        if (!parsed)
+            return;
+        BEAST_EXPECTS(
+            to_string(*parsed) == "Manifest " + master + " (1: " + signing + ")",
+            to_string(*parsed));
+
+        // The text of a revocation has the master key only.
+        Manifest const revocation(
+            tokenManifest(),
+            parsed->masterKey,
+            std::nullopt,
+            std::numeric_limits<std::uint32_t>::max(),
+            "");
+        BEAST_EXPECTS(
+            to_string(revocation) == "Revocation Manifest " + master, to_string(revocation));
+
+        // A manifest that is not a revocation and has no signing key has no text.
+        Manifest const noSigningKey(tokenManifest(), parsed->masterKey, std::nullopt, 1, "");
+        try
+        {
+            auto const text = to_string(noSigningKey);
+            BEAST_EXPECTS(false, text);
+        }
+        catch (std::runtime_error const& e)
+        {
+            BEAST_EXPECTS(std::string{e.what()} == "No SigningKey in manifest " + master, e.what());
+        }
+    }
+
+    void
+    testPromoteToTrusted()
+    {
+        testcase("ManifestCache: promoteToTrusted holds the uov keys again");
+        ManifestCache cache;
+        auto const master = jtx::randomUOVValidatorKey();
+        auto const signing = jtx::randomUOVValidatorKey();
+        auto const held = [](jtx::UOVValidatorKey const& key) {
+            return pq::isExpansionCached(makeSlice(key.keyForm));
+        };
+
+        // An uncapped manifest holds the expansions of its uov keys.
+        auto m = deserializeManifest(jtx::uovMasterManifest(master, signing, 1));
+        BEAST_EXPECT(m);
+        if (!m)
+            return;
+        auto const disposition =
+            cache.applyManifest(std::move(*m), ManifestRateLimitCapPolicy::Uncapped);
+        BEAST_EXPECTS(disposition == ManifestDisposition::Accepted, to_string(disposition));
+        BEAST_EXPECT(held(signing));
+        BEAST_EXPECT(held(master));
+
+        cache.releaseExpandedKey(master.reference);
+        BEAST_EXPECT(!held(signing));
+        BEAST_EXPECT(!held(master));
+
+        // A master key with no manifest in the cache: nothing is held.
+        auto const unknown =
+            strUnHex("F2F10881923F92FF762D348289F532EEA5EA4E74CA885EFE128E40040BDC100DA7");
+        BEAST_EXPECT(unknown);
+        if (!unknown)
+            return;
+        cache.promoteToTrusted(PublicKey{makeSlice(*unknown)});
+        BEAST_EXPECT(!held(signing));
+        BEAST_EXPECT(!held(master));
+
+        // The master key of the cached manifest: both keys are held again.
+        cache.promoteToTrusted(master.reference);
+        BEAST_EXPECT(held(signing));
+        BEAST_EXPECT(held(master));
+    }
+
+    void
+    testManifestHash()
+    {
+        testcase("Manifest: hash");
+        auto const m = deserializeManifest(tokenManifest());
+        BEAST_EXPECT(m);
+        if (!m)
+            return;
+        // The first half of the SHA-512 of the bytes "MAN\0" and the 215
+        // bytes of the manifest.
+        BEAST_EXPECTS(
+            to_string(m->hash()) ==
+                "EA2F2BE37F4B80F7AAF0FD1261C86590B17FE5F1CC0B468018014699C141D304",
+            to_string(m->hash()));
+    }
+
+    void
+    testManifestDispositionText()
+    {
+        testcase("ManifestDisposition: text");
+        using D = ManifestDisposition;
+        auto const expectText = [this](ManifestDisposition disposition, std::string const& text) {
+            BEAST_EXPECTS(to_string(disposition) == text, to_string(disposition));
+        };
+        expectText(D::Accepted, "accepted");
+        expectText(D::Stale, "stale");
+        expectText(D::BadMasterKey, "badMasterKey");
+        expectText(D::BadEphemeralKey, "badEphemeralKey");
+        expectText(D::Invalid, "invalid");
+        expectText(D::UntrustedCapacity, "untrustedCapacity");
+        // A value that names no disposition. 7 is the largest value the type holds.
+        // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+        expectText(static_cast<ManifestDisposition>(7), "unknown");
+    }
+
+    void
     run() override
     {
         ManifestCache cache;
@@ -1304,6 +1758,13 @@ public:
         testUovManifestBound();
         testUovSigningKeyForm();
         testUnlistedUovKeyCache();
+        testManifestCacheLogs();
+        testUntrustedCap();
+        testManifestEdges();
+        testManifestToString();
+        testPromoteToTrusted();
+        testManifestHash();
+        testManifestDispositionText();
     }
 };
 

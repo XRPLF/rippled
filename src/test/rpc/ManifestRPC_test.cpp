@@ -78,6 +78,31 @@ public:
     }
 
     void
+    testManifestUnknownKey()
+    {
+        testcase("Manifest of an unknown key");
+
+        using namespace jtx;
+        // No manifest names this key. The cache answers a key that it does
+        // not hold with the key itself, so the reply gives the key as its own
+        // master and ephemeral key, and no manifest, sequence or domain.
+        std::string const key = "n949f75evCHwgyP4fPVgaHqNHxUVN15PsJEZ3B3HnXPcPjcZAoy7";
+        Env env{*this};
+        auto const result =
+            env.rpc("json", "manifest", R"({ "public_key": ")" + key + R"("})")[jss::result];
+        BEAST_EXPECTS(result[jss::status] == "success", to_string(result));
+        BEAST_EXPECTS(result[jss::requested] == key, to_string(result));
+        BEAST_EXPECTS(!result.isMember(jss::manifest), to_string(result));
+        if (!BEAST_EXPECTS(result.isMember(jss::details), to_string(result)))
+            return;
+        auto const& details = result[jss::details];
+        BEAST_EXPECTS(details[jss::master_key] == key, to_string(result));
+        BEAST_EXPECTS(details[jss::ephemeral_key] == key, to_string(result));
+        BEAST_EXPECTS(!details.isMember(jss::seq), to_string(result));
+        BEAST_EXPECTS(!details.isMember(jss::domain), to_string(result));
+    }
+
+    void
     testUovEphemeralKey()
     {
         testcase("uov ephemeral key");
@@ -153,6 +178,7 @@ public:
     {
         testErrors();
         testLookup();
+        testManifestUnknownKey();
         testUovEphemeralKey();
         testUovMasterKey();
     }

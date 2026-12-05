@@ -1,3 +1,4 @@
+#include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/WSClient.h>
@@ -20,11 +21,14 @@
 #include <test/jtx/token.h>
 #include <test/jtx/txflags.h>
 
+#include <xrpld/app/main/Application.h>
 #include <xrpld/app/main/LoadManager.h>
 #include <xrpld/core/Config.h>
+#include <xrpld/core/TimeKeeper.h>
 
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/basics/chrono.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/config/Constants.h>
@@ -39,6 +43,7 @@
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STValidation.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
@@ -48,6 +53,7 @@
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/tokens.h>
+#include <xrpl/server/InfoSub.h>
 #include <xrpl/server/LoadFeeTrack.h>
 #include <xrpl/server/NetworkOPs.h>
 
@@ -56,6 +62,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
 #include <iterator>
 #include <memory>
@@ -564,6 +571,221 @@ public:
             BEAST_EXPECT(jv.isMember(jss::id) && jv[jss::id] == 5);
         }
         BEAST_EXPECT(jv[jss::status] == "success");
+    }
+
+    // A full validation of ledger `seq`, signed with `keys` and marked
+    // untrusted as one from a peer is. `fill` sets the other fields.
+    static std::shared_ptr<STValidation>
+    makeValidation(
+        std::pair<PublicKey, SecretKey> const& keys,
+        NetClock::time_point signTime,
+        std::uint32_t seq,
+        std::function<void(STValidation&)> const& fill)
+    {
+        auto val = std::make_shared<STValidation>(
+            signTime, keys.first, keys.second, calcNodeID(keys.first), [&](STValidation& v) {
+                v.setFieldU32(sfLedgerSequence, seq);
+                v.setFieldH256(sfLedgerHash, uint256{seq});
+                v.setFlag(kVfFullValidation);
+                fill(v);
+            });
+        val->setUntrusted();
+        return val;
+    }
+
+    void
+    testValidationStreamFields()
+    {
+        testcase("Validation stream fields");
+
+        using namespace std::chrono_literals;
+        using namespace jtx;
+        Env env{*this, singleThreadIo(envconfig())};
+
+        // One subscriber for each API version.
+        auto const subscribe = [this, &env](unsigned apiVersion) {
+            auto wsc = makeWSClient(env.app().config());
+            json::Value request{json::ValueType::Object};
+            request[jss::api_version] = apiVersion;
+            request[jss::streams] = json::ValueType::Array;
+            request[jss::streams].append("validations");
+            auto const reply = wsc->invoke("subscribe", request);
+            BEAST_EXPECTS(reply[jss::status] == "success", to_string(reply));
+            return wsc;
+        };
+        auto const wsc1 = subscribe(1);
+        auto const wsc2 = subscribe(2);
+
+        auto const keys = randomKeyPair(KeyType::Secp256k1);
+        auto const signTime = env.app().getTimeKeeper().closeTime();
+
+        // Publish a validation of ledger `seq` and check what each subscriber
+        // gets. `check` looks at the fields that differ from one validation
+        // to the next.
+        auto const publish = [&](std::uint32_t seq,
+                                 std::function<void(STValidation&)> const& fill,
+                                 std::function<void(json::Value const&)> const& check) {
+            env.app().getOPs().recvValidation(makeValidation(keys, signTime, seq, fill), "test");
+
+            for (auto* const wsc : {wsc1.get(), wsc2.get()})
+            {
+                auto const msg = wsc->findMsg(5s, [](json::Value const& jv) {
+                    return jv[jss::type] == "validationReceived";
+                });
+                if (!BEAST_EXPECT(msg))
+                    continue;
+                auto const& jv = *msg;
+
+                BEAST_EXPECTS(
+                    jv[jss::validation_public_key] == toBase58(TokenType::NodePublic, keys.first),
+                    to_string(jv));
+                BEAST_EXPECTS(jv[jss::ledger_hash] == to_string(uint256{seq}), to_string(jv));
+                BEAST_EXPECTS(jv[jss::full] == true, to_string(jv));
+                BEAST_EXPECTS(
+                    jv[jss::signing_time] == signTime.time_since_epoch().count(), to_string(jv));
+                BEAST_EXPECTS(!jv.isMember(jss::master_key), to_string(jv));
+                BEAST_EXPECTS(!jv.isMember(jss::server_version), to_string(jv));
+                BEAST_EXPECTS(!jv.isMember(jss::amendments), to_string(jv));
+
+                // API version 1 gives the ledger index as a string.
+                if (wsc == wsc1.get())
+                {
+                    BEAST_EXPECTS(jv[jss::ledger_index] == std::to_string(seq), to_string(jv));
+                }
+                else
+                {
+                    BEAST_EXPECTS(
+                        jv[jss::ledger_index].isIntegral() && jv[jss::ledger_index] == seq,
+                        to_string(jv));
+                }
+
+                check(jv);
+            }
+        };
+
+        // A validation with only its required fields. The cookie is a field
+        // with a default, so it is shown as 0 when the validation has none.
+        publish(
+            3,
+            [](STValidation&) {},
+            [this](json::Value const& jv) {
+                BEAST_EXPECTS(jv[jss::cookie] == "0", to_string(jv));
+                for (auto const& field :
+                     {jss::validated_hash,
+                      jss::close_time,
+                      jss::load_fee,
+                      jss::base_fee,
+                      jss::reserve_base,
+                      jss::reserve_inc})
+                {
+                    BEAST_EXPECTS(!jv.isMember(field), to_string(jv));
+                }
+            });
+
+        // The close time, the load fee and the fee votes.
+        auto const setTimeAndLoad = [](STValidation& v) {
+            v.setFieldU32(sfCloseTime, 1'000);
+            v.setFieldU32(sfLoadFee, 512);
+        };
+        auto const checkTimeAndLoad = [this](json::Value const& jv) {
+            BEAST_EXPECTS(jv[jss::close_time] == 1'000, to_string(jv));
+            BEAST_EXPECTS(jv[jss::load_fee] == 512, to_string(jv));
+        };
+        publish(
+            4,
+            [&](STValidation& v) {
+                setTimeAndLoad(v);
+                v.setFieldAmount(sfBaseFeeDrops, STAmount{XRPAmount{10}});
+                v.setFieldAmount(sfReserveBaseDrops, STAmount{XRPAmount{1'000'000}});
+                v.setFieldAmount(sfReserveIncrementDrops, STAmount{XRPAmount{200'000}});
+            },
+            [&](json::Value const& jv) {
+                checkTimeAndLoad(jv);
+                BEAST_EXPECTS(jv[jss::base_fee] == 10, to_string(jv));
+                BEAST_EXPECTS(jv[jss::reserve_base] == 1'000'000, to_string(jv));
+                BEAST_EXPECTS(jv[jss::reserve_inc] == 200'000, to_string(jv));
+            });
+
+        // A fee vote that is not an XRP amount is not shown.
+        Account const gw{"gw"};
+        auto const usd = gw["USD"];
+        publish(
+            5,
+            [&](STValidation& v) {
+                setTimeAndLoad(v);
+                v.setFieldAmount(sfBaseFeeDrops, usd(10).value());
+                v.setFieldAmount(sfReserveBaseDrops, usd(1'000'000).value());
+                v.setFieldAmount(sfReserveIncrementDrops, usd(200'000).value());
+            },
+            [&](json::Value const& jv) {
+                checkTimeAndLoad(jv);
+                BEAST_EXPECTS(!jv.isMember(jss::base_fee), to_string(jv));
+                BEAST_EXPECTS(!jv.isMember(jss::reserve_base), to_string(jv));
+                BEAST_EXPECTS(!jv.isMember(jss::reserve_inc), to_string(jv));
+            });
+    }
+
+    void
+    testValidationStreamSubscriberGone()
+    {
+        testcase("Validation stream subscriber gone");
+
+        using namespace jtx;
+
+        // A subscriber that keeps what it is sent.
+        class Listener : public InfoSub
+        {
+        private:
+            std::vector<json::Value> received_;
+
+        public:
+            explicit Listener(Source& source) : InfoSub(source)
+            {
+                setApiVersion(2);
+            }
+
+            void
+            send(json::Value const& jv, bool) override
+            {
+                received_.push_back(jv);
+            }
+
+            [[nodiscard]] std::vector<json::Value> const&
+            received() const
+            {
+                return received_;
+            }
+        };
+
+        Env env{*this};
+        // A subscriber removes itself from its own server when it goes. One
+        // that belongs to a second server leaves its entry behind in the
+        // first, as a subscriber does that goes while a validation is
+        // published.
+        Env other{*this};
+        auto& ops = env.app().getOPs();
+
+        auto const live = std::make_shared<Listener>(ops);
+        BEAST_EXPECT(ops.subValidations(live));
+        std::uint64_t goneSeq = 0;
+        {
+            auto const gone = std::make_shared<Listener>(other.app().getOPs());
+            goneSeq = gone->getSeq();
+            BEAST_EXPECT(ops.subValidations(gone));
+        }
+
+        // The subscriber that is left gets the validation, and the entry of
+        // the one that is gone is dropped: there is nothing more to remove.
+        ops.recvValidation(
+            makeValidation(
+                randomKeyPair(KeyType::Secp256k1),
+                env.app().getTimeKeeper().closeTime(),
+                3,
+                [](STValidation&) {}),
+            "test");
+        BEAST_EXPECTS(live->received().size() == 1, std::to_string(live->received().size()));
+        BEAST_EXPECT(!ops.unsubValidations(goneSeq));
+        BEAST_EXPECT(ops.unsubValidations(live->getSeq()));
     }
 
     void
@@ -2524,6 +2746,8 @@ public:
         testManifests();
         testValidations(all - featureSmartEscrow);
         testValidations(all);
+        testValidationStreamFields();
+        testValidationStreamSubscriberGone();
         testSubErrors(true);
         testSubErrors(false);
         testSubByUrl();

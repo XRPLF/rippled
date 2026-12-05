@@ -2367,6 +2367,44 @@ static RPCCallTestData const kRpcCallTestArray[] = {
     ]
     })",
     },
+    {
+        "manifest: too few arguments.",
+        __LINE__,
+        {
+            "manifest",
+        },
+        RPCCallTestData::Exception::NoException,
+        R"({
+    "method" : "manifest",
+    "params" : [
+      {
+         "error" : "badSyntax",
+         "error_code" : 1,
+         "error_message" : "Syntax error."
+      }
+    ]
+    })",
+    },
+    {
+        "manifest: too many arguments.",
+        __LINE__,
+        {
+            "manifest",
+            "F22222222222222222222222222222222222222222222222222222222222222222",
+            "extra",
+        },
+        RPCCallTestData::Exception::NoException,
+        R"({
+    "method" : "manifest",
+    "params" : [
+      {
+         "error" : "badSyntax",
+         "error_code" : 1,
+         "error_message" : "Syntax error."
+      }
+    ]
+    })",
+    },
     // channel_verify
     // --------------------------------------------------------------
     {

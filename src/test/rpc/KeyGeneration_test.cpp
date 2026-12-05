@@ -871,6 +871,60 @@ public:
     }
 
     void
+    testXrplLibSeed()
+    {
+        testcase("wallet_propose with an XrplLib encoded Ed25519 seed");
+
+        // A seed in the XrplLib encoding makes an Ed25519 wallet, as a
+        // passphrase or as a seed, and gets no passphrase warning.
+        auto const propose = [](json::StaticString const& field,
+                                char const* seed,
+                                std::optional<std::string> const& keyType) {
+            json::Value params;
+            params[field] = seed;
+            if (keyType)
+                params[jss::key_type] = *keyType;
+            return walletPropose(params);
+        };
+
+        struct Wallet
+        {
+            json::StaticString field;
+            char const* seed;
+            char const* accountId;
+        };
+        Wallet const wallets[] = {
+            {.field = jss::passphrase,
+             .seed = "sEdVWZmeUDgQdMEFKTK9kYVX71FKB7o",
+             .accountId = "r34XnDB2zS11NZ1wKJzpU1mjWExGVugTaQ"},
+            {.field = jss::seed,
+             .seed = "sEd7zJoVnqg1FxB9EuaHC1AB5UPfHWz",
+             .accountId = "rDw51qRrBEeMw7Na1Nh79LN7HYZDo7nZFE"},
+        };
+
+        for (auto const& wallet : wallets)
+        {
+            {
+                auto const result = propose(wallet.field, wallet.seed, std::nullopt);
+                BEAST_EXPECTS(!containsError(result), to_string(result));
+                expectEquals(result[jss::key_type], "ed25519");
+                expectEquals(result[jss::account_id], wallet.accountId);
+                BEAST_EXPECTS(!result.isMember(jss::warning), to_string(result));
+            }
+
+            // The seed is for an Ed25519 wallet, so a request for another
+            // key type is refused.
+            for (std::string const keyType : {"secp256k1", "uov"})
+            {
+                auto const result = propose(wallet.field, wallet.seed, keyType);
+                BEAST_EXPECTS(result[jss::error] == "badSeed", to_string(result));
+                BEAST_EXPECTS(result[jss::error_code] == RpcBadSeed, to_string(result));
+                BEAST_EXPECTS(!result.isMember(jss::account_id), to_string(result));
+            }
+        }
+    }
+
+    void
     run() override
     {
         testKeyType(std::nullopt, kSecP256K1Strings);
@@ -887,6 +941,7 @@ public:
         testKeypairForSignature(std::string("secp256k1"), kStrongBrainStrings);
 
         testXrplLibEd25519();
+        testXrplLibSeed();
 
         testKeypairForSignatureErrors();
     }
