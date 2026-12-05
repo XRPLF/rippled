@@ -199,7 +199,7 @@ ValidatorList::load(
 
         // A publisher key is classical or, for a uov master, its 0xF2 reference.
         if (!ret ||
-            !isKeyFor(KeyRole::PublisherKey, EnabledAlgorithms::compiled(), makeSlice(*ret)))
+            !isKeyAllowed(makeSlice(*ret), KeyRole::PublisherKey, EnabledAlgorithms::compiled()))
         {
             JLOG(j_.error()) << "Invalid validator list publisher key: " << key;
             return false;
@@ -1080,7 +1080,7 @@ ValidatorList::applyList(
         return PublisherListStats{result};
     }
 
-    if (!isKeyFor(KeyRole::PublisherKey, EnabledAlgorithms::compiled(), *pubKeyOpt))
+    if (!isKeyAllowed(*pubKeyOpt, KeyRole::PublisherKey, EnabledAlgorithms::compiled()))
     {
         // This is an impossible situation because we will never load an
         // invalid public key type (see checks in `ValidatorList::load`) however
@@ -1181,8 +1181,8 @@ ValidatorList::applyList(
                 // A list names a master by a secp256k1 or Ed25519 key or by a uov validator
                 // reference; updateTrusted decides whether a reference is trusted.
                 if (!ret ||
-                    !isKeyFor(
-                        KeyRole::ValidatorMaster, EnabledAlgorithms::compiled(), makeSlice(*ret)))
+                    !isKeyAllowed(
+                        makeSlice(*ret), KeyRole::ValidatorMaster, EnabledAlgorithms::compiled()))
                 {
                     JLOG(j_.error())
                         << "Invalid node identity: " << val[jss::validation_public_key].asString();
@@ -1732,7 +1732,7 @@ ValidatorList::getAvailable(
 
     // The key of a configured publisher: classical or a 0xF2 reference.
     if (!keyBlob ||
-        !isKeyFor(KeyRole::PublisherKey, EnabledAlgorithms::compiled(), makeSlice(*keyBlob)))
+        !isKeyAllowed(makeSlice(*keyBlob), KeyRole::PublisherKey, EnabledAlgorithms::compiled()))
     {
         JLOG(j_.warn()) << "Invalid requested validator list publisher key: " << pubKey;
         return {};
@@ -1941,7 +1941,7 @@ ValidatorList::updateTrusted(
     auto const algorithms =
         uovMastersTrusted ? EnabledAlgorithms::compiled() : EnabledAlgorithms::alwaysEnabled();
     auto const enabled = [&algorithms](PublicKey const& key) {
-        return isKeyFor(KeyRole::ValidatorMaster, algorithms, key.slice());
+        return isKeyAllowed(key.slice(), KeyRole::ValidatorMaster, algorithms);
     };
 
     auto it = trustedMasterKeys_.cbegin();

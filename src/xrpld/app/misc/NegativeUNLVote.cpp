@@ -52,10 +52,10 @@ NegativeUNLVote::doVoting(
     HashSet<NodeID> unlNodeIDs;
     HashMap<NodeID, PublicKey> nidToKeyMap;
     // A validator named by a uov reference is voted on only with QuantumUOV.
-    auto const enabled = EnabledAlgorithms::fromRules(prevLedger->rules());
+    auto const enabled = EnabledAlgorithms{prevLedger->rules()};
     for (auto const& k : unlKeys)
     {
-        if (!isKeyFor(KeyRole::ValidatorMaster, enabled, k.slice()))
+        if (!isKeyAllowed(k.slice(), KeyRole::ValidatorMaster, enabled))
             continue;
         auto nid = calcNodeID(k);
         nidToKeyMap.emplace(nid, k);

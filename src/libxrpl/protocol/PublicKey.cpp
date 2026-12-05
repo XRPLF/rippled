@@ -54,11 +54,11 @@ parseBase58(TokenType type, std::string const& s)
 {
     auto const result = decodeBase58Token(s, type);
     auto const pks = makeSlice(result);
-    auto const roles = type == TokenType::NodePublic
-        ? KeyRole::ValidatorMaster | KeyRole::ValidatorSigning | KeyRole::NodeIdentity
-        : KeyRole::Account;
+    auto roles = KeyRole::Account;
+    if (type == TokenType::NodePublic)
+        roles = KeyRole::ValidatorMaster | KeyRole::ValidatorSigning | KeyRole::NodeIdentity;
     // A uov reference has no Base58 form.
-    if (!isKeyFor(roles, EnabledAlgorithms::alwaysEnabled(), pks))
+    if (!isKeyAllowed(pks, roles, EnabledAlgorithms::alwaysEnabled()))
         return std::nullopt;
     return PublicKey(pks);
 }
@@ -207,8 +207,7 @@ publicKeyType(Slice const& slice)
 std::optional<KeyType>
 publicKeyType(Slice const& slice, Rules const& rules)
 {
-    if (auto const* const algorithm =
-            keyAlgorithmFor(KeyRole::Account, EnabledAlgorithms::fromRules(rules), slice))
+    if (auto const* const algorithm = keyAlgorithmFor(slice, KeyRole::Account, rules))
         return algorithm->type;
 
     return std::nullopt;

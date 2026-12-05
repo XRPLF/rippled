@@ -489,7 +489,7 @@ class UOVPeerGate_test : public beast::unit_test::Suite
 
         // A reference names a validator only where uov keys are accepted.
         auto const isMasterKey = [](Slice const& key, EnabledAlgorithms enabled) {
-            return isKeyFor(KeyRole::ValidatorMaster, enabled, key);
+            return isKeyAllowed(key, KeyRole::ValidatorMaster, enabled);
         };
         BEAST_EXPECT(isMasterKey(signing.reference.slice(), EnabledAlgorithms::compiled()));
         BEAST_EXPECT(!isMasterKey(signing.reference.slice(), EnabledAlgorithms::alwaysEnabled()));

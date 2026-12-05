@@ -119,7 +119,7 @@ bool
 proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig)
 {
     auto const* const algorithm =
-        keyAlgorithmFor(KeyRole::ValidatorSigning, EnabledAlgorithms::compiled(), nodePubKey);
+        keyAlgorithmFor(nodePubKey, KeyRole::ValidatorSigning, EnabledAlgorithms::compiled());
     return algorithm != nullptr && sig.size() >= algorithm->minSignatureSize &&
         sig.size() <= algorithm->maxSignatureSize;
 }
@@ -2955,10 +2955,10 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMSquelch> const& m)
         return;
     }
     // A squelch names a validator by a secp256k1 or Ed25519 key or by a uov validator reference.
-    if (!isKeyFor(
+    if (!isKeyAllowed(
+            makeSlice(m->validatorpubkey()),
             KeyRole::ValidatorMaster,
-            EnabledAlgorithms::compiled(),
-            makeSlice(m->validatorpubkey())))
+            EnabledAlgorithms::compiled()))
     {
         fee_.update(resource::kFeeInvalidData, "squelch bad pubkey");
         return;

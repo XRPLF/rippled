@@ -1114,8 +1114,8 @@ public:
         Rules const uov{uovSet};
         Rules const off{none};
 
-        BEAST_EXPECT(maxManifestBytes(EnabledAlgorithms::fromRules(uov)) == kMaxManifestBytes);
-        BEAST_EXPECT(maxManifestBytes(EnabledAlgorithms::fromRules(off)) == 358);
+        BEAST_EXPECT(maxManifestBytes(uov) == kMaxManifestBytes);
+        BEAST_EXPECT(maxManifestBytes(off) == 358);
 
         // A uov master and a uov signing key with a 128 byte domain: the largest manifest. It
         // has no sfVersion: only version 0 is read, and a default field is not serialized.
@@ -1138,14 +1138,10 @@ public:
         BEAST_EXPECTS(s.size() == 93604, std::to_string(s.size()));
         BEAST_EXPECT(s.size() <= kMaxManifestBytes);
 
-        BEAST_EXPECT(deserializeManifest(
-            s.slice(),
-            EnabledAlgorithms::fromRules(uov),
-            beast::Journal{beast::Journal::getNullSink()}));
-        BEAST_EXPECT(!deserializeManifest(
-            s.slice(),
-            EnabledAlgorithms::fromRules(off),
-            beast::Journal{beast::Journal::getNullSink()}));
+        BEAST_EXPECT(
+            deserializeManifest(s.slice(), uov, beast::Journal{beast::Journal::getNullSink()}));
+        BEAST_EXPECT(
+            !deserializeManifest(s.slice(), off, beast::Journal{beast::Journal::getNullSink()}));
     }
 
     void

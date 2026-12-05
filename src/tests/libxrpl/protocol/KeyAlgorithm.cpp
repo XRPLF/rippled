@@ -186,10 +186,9 @@ TEST(KeyAlgorithm, enabled_sets)
 {
     auto const always = EnabledAlgorithms::alwaysEnabled();
     auto const compiled = EnabledAlgorithms::compiled();
-    auto const fromRules =
-        EnabledAlgorithms::fromRules(Rules{std::unordered_set<UInt256, beast::Uhash<>>{}});
-    auto const fromUovRules = EnabledAlgorithms::fromRules(
-        Rules{std::unordered_set<UInt256, beast::Uhash<>>{featureQuantumUOV}});
+    auto const fromRules = EnabledAlgorithms{Rules{std::unordered_set<UInt256, beast::Uhash<>>{}}};
+    auto const fromUovRules =
+        EnabledAlgorithms{Rules{std::unordered_set<UInt256, beast::Uhash<>>{featureQuantumUOV}}};
 
     for (auto const& row : kKeyAlgorithms)
     {
@@ -243,59 +242,59 @@ TEST(KeyAlgorithm, gate_checks_role_and_set)
              KeyRole::NodeIdentity,
          })
     {
-        EXPECT_EQ(keyAlgorithmFor(role, compiled, secp256k1), keyAlgorithm(KeyType::Secp256k1));
+        EXPECT_EQ(keyAlgorithmFor(secp256k1, role, compiled), keyAlgorithm(KeyType::Secp256k1));
     }
 
     // Ed25519 does not sign validations or proposals, and is not a node identity.
     for (auto const role : {KeyRole::Account, KeyRole::ValidatorMaster, KeyRole::PublisherKey})
-        EXPECT_EQ(keyAlgorithmFor(role, compiled, ed25519), keyAlgorithm(KeyType::Ed25519));
+        EXPECT_EQ(keyAlgorithmFor(ed25519, role, compiled), keyAlgorithm(KeyType::Ed25519));
     for (auto const role : {KeyRole::ValidatorSigning, KeyRole::NodeIdentity})
-        EXPECT_EQ(keyAlgorithmFor(role, compiled, ed25519), nullptr);
+        EXPECT_EQ(keyAlgorithmFor(ed25519, role, compiled), nullptr);
     EXPECT_EQ(
-        keyAlgorithmFor(KeyRole::ValidatorSigning | KeyRole::NodeIdentity, compiled, ed25519),
+        keyAlgorithmFor(ed25519, KeyRole::ValidatorSigning | KeyRole::NodeIdentity, compiled),
         nullptr);
 
     // One role of the set is enough.
     EXPECT_EQ(
-        keyAlgorithmFor(KeyRole::ValidatorSigning | KeyRole::PublisherKey, compiled, ed25519),
+        keyAlgorithmFor(ed25519, KeyRole::ValidatorSigning | KeyRole::PublisherKey, compiled),
         keyAlgorithm(KeyType::Ed25519));
 
     // A set without the row refuses the key.
-    EXPECT_EQ(keyAlgorithmFor(kEveryRole, EnabledAlgorithms{}, secp256k1), nullptr);
-    EXPECT_EQ(keyAlgorithmFor(kEveryRole, EnabledAlgorithms{}, ed25519), nullptr);
+    EXPECT_EQ(keyAlgorithmFor(secp256k1, kEveryRole, EnabledAlgorithms{}), nullptr);
+    EXPECT_EQ(keyAlgorithmFor(ed25519, kEveryRole, EnabledAlgorithms{}), nullptr);
 
     // Bytes that no row matches.
     std::array<std::uint8_t, 33> const unknown{0x04};
-    EXPECT_EQ(keyAlgorithmFor(kEveryRole, compiled, makeSlice(unknown)), nullptr);
+    EXPECT_EQ(keyAlgorithmFor(makeSlice(unknown), kEveryRole, compiled), nullptr);
 
     // The query is true exactly when there is an algorithm.
-    EXPECT_TRUE(isKeyFor(KeyRole::ValidatorSigning, compiled, secp256k1));
-    EXPECT_FALSE(isKeyFor(KeyRole::ValidatorSigning, compiled, ed25519));
-    EXPECT_FALSE(isKeyFor(kEveryRole, compiled, makeSlice(unknown)));
+    EXPECT_TRUE(isKeyAllowed(secp256k1, KeyRole::ValidatorSigning, compiled));
+    EXPECT_FALSE(isKeyAllowed(ed25519, KeyRole::ValidatorSigning, compiled));
+    EXPECT_FALSE(isKeyAllowed(makeSlice(unknown), kEveryRole, compiled));
 
     // A uov validator reference is a validator master key, a validator signing
     // key and a publisher key, in a set that has its row.
     std::array<std::uint8_t, 33> const uovBytes{0xF2};
     auto const uov = makeSlice(uovBytes);
-    auto const withUov = EnabledAlgorithms::fromRules(
-        Rules{std::unordered_set<UInt256, beast::Uhash<>>{featureQuantumUOV}});
+    auto const withUov =
+        EnabledAlgorithms{Rules{std::unordered_set<UInt256, beast::Uhash<>>{featureQuantumUOV}}};
     auto const withoutAmendments =
-        EnabledAlgorithms::fromRules(Rules{std::unordered_set<UInt256, beast::Uhash<>>{}});
+        EnabledAlgorithms{Rules{std::unordered_set<UInt256, beast::Uhash<>>{}}};
     for (auto const role :
          {KeyRole::ValidatorMaster, KeyRole::ValidatorSigning, KeyRole::PublisherKey})
     {
-        EXPECT_EQ(keyAlgorithmFor(role, compiled, uov), keyAlgorithm(KeyType::UOV));
-        EXPECT_EQ(keyAlgorithmFor(role, withUov, uov), keyAlgorithm(KeyType::UOV));
-        EXPECT_EQ(keyAlgorithmFor(role, withoutAmendments, uov), nullptr);
-        EXPECT_EQ(keyAlgorithmFor(role, EnabledAlgorithms::alwaysEnabled(), uov), nullptr);
+        EXPECT_EQ(keyAlgorithmFor(uov, role, compiled), keyAlgorithm(KeyType::UOV));
+        EXPECT_EQ(keyAlgorithmFor(uov, role, withUov), keyAlgorithm(KeyType::UOV));
+        EXPECT_EQ(keyAlgorithmFor(uov, role, withoutAmendments), nullptr);
+        EXPECT_EQ(keyAlgorithmFor(uov, role, EnabledAlgorithms::alwaysEnabled()), nullptr);
     }
     for (auto const role : {KeyRole::Account, KeyRole::NodeIdentity})
-        EXPECT_EQ(keyAlgorithmFor(role, compiled, uov), nullptr);
-    EXPECT_EQ(keyAlgorithmFor(KeyRole::Account | KeyRole::NodeIdentity, compiled, uov), nullptr);
+        EXPECT_EQ(keyAlgorithmFor(uov, role, compiled), nullptr);
+    EXPECT_EQ(keyAlgorithmFor(uov, KeyRole::Account | KeyRole::NodeIdentity, compiled), nullptr);
 
     // The 21 byte account reference of a uov key matches no row.
     std::array<std::uint8_t, 21> const accountReference{0xF1};
-    EXPECT_EQ(keyAlgorithmFor(kEveryRole, compiled, makeSlice(accountReference)), nullptr);
+    EXPECT_EQ(keyAlgorithmFor(makeSlice(accountReference), kEveryRole, compiled), nullptr);
 }
 
 TEST(KeyAlgorithm, base58_round_trip_per_row)

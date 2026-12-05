@@ -11,17 +11,14 @@
 
 namespace xrpl {
 
-EnabledAlgorithms
-EnabledAlgorithms::fromRules(Rules const& rules)
+EnabledAlgorithms::EnabledAlgorithms(Rules const& rules)
 {
-    EnabledAlgorithms result;
     for (std::size_t i = 0; i != kKeyAlgorithms.size(); ++i)
     {
         auto const* const amendment = kKeyAlgorithms[i].amendment;
         if (amendment == nullptr || rules.enabled(*amendment))
-            result.rows_ |= std::uint32_t{1} << i;
+            rows_ |= std::uint32_t{1} << i;
     }
-    return result;
 }
 
 KeyAlgorithm const*
@@ -45,7 +42,7 @@ keyAlgorithmOf(Slice const& publicKey)
 }
 
 KeyAlgorithm const*
-keyAlgorithmFor(KeyRole roles, EnabledAlgorithms enabled, Slice const& publicKey)
+keyAlgorithmFor(Slice const& publicKey, KeyRole roles, EnabledAlgorithms enabled)
 {
     auto const* const algorithm = keyAlgorithmOf(publicKey);
     if (algorithm == nullptr || !intersects(algorithm->roles, roles) ||

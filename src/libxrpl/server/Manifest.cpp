@@ -217,10 +217,10 @@ bool
 manifestKeysEnabled(Manifest const& m, bool uovEnabled)
 {
     if (m.masterKeyForm ? !uovEnabled
-                        : !isKeyFor(
+                        : !isKeyAllowed(
+                              m.masterKey.slice(),
                               KeyRole::ValidatorMaster | KeyRole::PublisherKey,
-                              EnabledAlgorithms::alwaysEnabled(),
-                              m.masterKey.slice()))
+                              EnabledAlgorithms::alwaysEnabled()))
         return false;
 
     if (!m.signingKey)
@@ -230,10 +230,10 @@ manifestKeysEnabled(Manifest const& m, bool uovEnabled)
         return uovEnabled;
 
     return !m.masterKeyForm &&
-        isKeyFor(
+        isKeyAllowed(
+            m.signingKey->slice(),
             KeyRole::ValidatorSigning | KeyRole::PublisherKey,
-            EnabledAlgorithms::alwaysEnabled(),
-            m.signingKey->slice());
+            EnabledAlgorithms::alwaysEnabled());
 }
 
 bool

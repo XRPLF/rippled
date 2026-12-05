@@ -352,7 +352,7 @@ TEST(UOVForms, node_id_of_a_validator_reference)
 TEST(UOVForms, validator_master_key)
 {
     auto const isMasterKey = [](Blob const& key, EnabledAlgorithms enabled) {
-        return isKeyFor(KeyRole::ValidatorMaster, enabled, makeSlice(key));
+        return isKeyAllowed(makeSlice(key), KeyRole::ValidatorMaster, enabled);
     };
     auto const reference = bytesStartingWith(33, 0xF2);
     EXPECT_TRUE(isMasterKey(reference, EnabledAlgorithms::compiled()));

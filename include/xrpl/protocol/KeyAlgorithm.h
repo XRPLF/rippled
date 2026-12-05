@@ -209,7 +209,7 @@ inline constexpr std::array kKeyAlgorithms{
  *
  * A site that takes a key names the set of algorithms it accepts: the ones
  * that need no amendment, every one this build has, or the ones the rules of
- * a ledger enable.
+ * a ledger enable. A site with a ledger passes its rules as the set.
  */
 class EnabledAlgorithms
 {
@@ -218,6 +218,21 @@ class EnabledAlgorithms
     static_assert(kKeyAlgorithms.size() <= 32);
 
 public:
+    /**
+     * A set with no algorithm.
+     */
+    constexpr EnabledAlgorithms() = default;
+
+    /**
+     * The algorithms a ledger accepts: those that need no amendment and
+     * those whose amendment `rules` enables.
+     *
+     * @param rules The rules of the ledger.
+     */
+    // Implicit, so that a site with a ledger passes its rules as the set.
+    // NOLINTNEXTLINE(google-explicit-constructor)
+    EnabledAlgorithms(Rules const& rules);
+
     /**
      * The algorithms that need no amendment.
      *
@@ -248,16 +263,6 @@ public:
             result.rows_ |= std::uint32_t{1} << i;
         return result;
     }
-
-    /**
-     * The algorithms a ledger accepts.
-     *
-     * @param rules The rules of the ledger.
-     * @return The set of the algorithms that need no amendment and of those
-     *         whose amendment `rules` enables.
-     */
-    [[nodiscard]] static EnabledAlgorithms
-    fromRules(Rules const& rules);
 
     /**
      * Check whether the set has an algorithm.
@@ -336,28 +341,28 @@ keyAlgorithmOf(Slice const& publicKey);
 /**
  * Returns the algorithm of `publicKey` if a site accepts the key.
  *
+ * @param publicKey The bytes of a public key.
  * @param roles The roles the site accepts: the algorithm needs one of them.
  * @param enabled The algorithms the site accepts.
- * @param publicKey The bytes of a public key.
  * @return null if no algorithm has such keys, if the algorithm has none of
  *         `roles`, or if `enabled` does not have the algorithm.
  */
 [[nodiscard]] KeyAlgorithm const*
-keyAlgorithmFor(KeyRole roles, EnabledAlgorithms enabled, Slice const& publicKey);
+keyAlgorithmFor(Slice const& publicKey, KeyRole roles, EnabledAlgorithms enabled);
 
 /**
  * Check whether a site accepts a public key.
  *
+ * @param publicKey The bytes of a public key.
  * @param roles The roles the site accepts: the algorithm needs one of them.
  * @param enabled The algorithms the site accepts.
- * @param publicKey The bytes of a public key.
  * @return `true` if an algorithm of `enabled` has such keys and has one of
  *         `roles`.
  */
 [[nodiscard]] inline bool
-isKeyFor(KeyRole roles, EnabledAlgorithms enabled, Slice const& publicKey)
+isKeyAllowed(Slice const& publicKey, KeyRole roles, EnabledAlgorithms enabled)
 {
-    return keyAlgorithmFor(roles, enabled, publicKey) != nullptr;
+    return keyAlgorithmFor(publicKey, roles, enabled) != nullptr;
 }
 
 }  // namespace xrpl

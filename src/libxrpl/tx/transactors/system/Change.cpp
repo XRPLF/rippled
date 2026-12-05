@@ -321,10 +321,7 @@ Change::applyUNLModify()
     }
 
     Blob const validator = ctx_.tx.getFieldVL(sfUNLModifyValidator);
-    if (!isKeyFor(
-            KeyRole::ValidatorMaster,
-            EnabledAlgorithms::fromRules(view().rules()),
-            makeSlice(validator)))
+    if (!isKeyAllowed(makeSlice(validator), KeyRole::ValidatorMaster, view().rules()))
     {
         JLOG(j_.warn()) << "N-UNL: applyUNLModify, bad validator key";
         return tefFAILURE;

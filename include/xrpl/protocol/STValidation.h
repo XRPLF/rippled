@@ -267,7 +267,7 @@ STValidation::STValidation(
         // its validator reference. Mixed sets are expected during the rolling
         // upgrade. Ed25519 has never been valid for validations and is still
         // rejected.
-        if (!isKeyFor(KeyRole::ValidatorSigning, EnabledAlgorithms::compiled(), makeSlice(spk)))
+        if (!isKeyAllowed(makeSlice(spk), KeyRole::ValidatorSigning, EnabledAlgorithms::compiled()))
             Throw<std::runtime_error>("Invalid public key in validation");
 
         return PublicKey{makeSlice(spk)};
@@ -332,7 +332,7 @@ STValidation::STValidation(
     // First, set our own public key. Only secp256k1 and a uov validator
     // reference are valid for signing validations; Ed25519 has never been
     // supported here.
-    if (!isKeyFor(KeyRole::ValidatorSigning, EnabledAlgorithms::compiled(), pk))
+    if (!isKeyAllowed(pk, KeyRole::ValidatorSigning, EnabledAlgorithms::compiled()))
         logicError("Validation signing requires a secp256k1 or uov key");
 
     setFieldVL(sfSigningPubKey, pk.slice());

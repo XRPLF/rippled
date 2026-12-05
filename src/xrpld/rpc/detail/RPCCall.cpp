@@ -241,7 +241,7 @@ private:
             return false;
 
         // A uov reference is not a key these commands take.
-        if (!isKeyFor(KeyRole::Account, EnabledAlgorithms::alwaysEnabled(), makeSlice(*pkHex)))
+        if (!isKeyAllowed(makeSlice(*pkHex), KeyRole::Account, EnabledAlgorithms::alwaysEnabled()))
             return false;
 
         return true;
