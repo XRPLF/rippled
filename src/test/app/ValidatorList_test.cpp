@@ -15,6 +15,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
 #include <xrpl/protocol/HashPrefix.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
@@ -1064,6 +1065,16 @@ private:
             // list unavailable
             auto const available = trustedKeys->getAvailable(hexPublic);
             BEAST_EXPECT(!available);
+        }
+
+        {
+            // a manifest longer than the base64 of the largest manifest is
+            // refused before it is decoded
+            std::string const oversized(
+                base64::encodedSize(maxManifestBytes(EnabledAlgorithms::alwaysEnabled())) + 1, 'A');
+            BEAST_EXPECT(
+                trustedKeys->applyLists(oversized, 1, {{blob, sig, {}}}, siteUri)
+                    .bestDisposition() == ListDisposition::Invalid);
         }
 
         BEAST_EXPECT(
