@@ -630,7 +630,7 @@ LEDGER_ENTRY(ltTRANSACTION_PROPOSAL, 0x0091, TransactionProposal, transaction_pr
     {sfOwnerNode,            SoeRequired},
 }))
 
-LEDGER_ENTRY(ltMANIFEST, 0x004D, Manifest, manifest_entry, ({
+LEDGER_ENTRY(ltMANIFEST, 0x021A, Manifest, manifest_entry, ({
     {sfAccount,             SoeRequired},
     {sfPublicKey,           SoeRequired},
     {sfSigningPubKey,       SoeOptional}, /* may be absent if the master is revoked */

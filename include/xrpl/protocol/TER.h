@@ -52,7 +52,7 @@ enum TELcodes : TERUnderlyingType {
     telREQUIRES_NETWORK_ID,
     telNETWORK_ID_MAKES_TX_NON_CANONICAL,
     telENV_RPC_FAILED,
-    telMANIFEST_FEE_MISMATCH,
+    telMANIFEST_FEE_MISMATCH = -301,
 };
 
 //------------------------------------------------------------------------------
@@ -186,9 +186,9 @@ enum TEFcodes : TERUnderlyingType {
     tefBYTECODE_NOT_INCLUDED,
     tefTEMP_DISABLED,
     tefEXCEEDS_LIMIT,
-    tefPAST_MANIFEST_SEQ,
-    tefREVOKED_MANIFEST,
-    tefMANIFEST_KEY_IN_USE,
+    tefPAST_MANIFEST_SEQ = -103,
+    tefREVOKED_MANIFEST = -104,
+    tefMANIFEST_KEY_IN_USE = -105,
 };
 
 //------------------------------------------------------------------------------

@@ -18,7 +18,7 @@ class ManifestBuilder;
 /**
  * @brief Ledger Entry: Manifest
  *
- * Type: ltMANIFEST (0x004D)
+ * Type: ltMANIFEST (0x021A)
  * RPC Name: manifest_entry
  *
  * Immutable wrapper around SLE providing type-safe field access.
