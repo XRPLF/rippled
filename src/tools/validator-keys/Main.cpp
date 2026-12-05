@@ -45,23 +45,18 @@ publicKeyOption(std::string const& value)
     }
 }
 
-}  // namespace
-}  // namespace xrpl::tools
-
-int
-main(int argc, char* const* argv)
+// The options, each declared with the field of @p options it sets. The fields
+// are set by po::notify, after the command is known to take every option
+// given.
+boost::program_options::options_description
+optionsDescription(ToolOptions& options)
 {
     namespace po = boost::program_options;
-    using namespace xrpl::tools;
-
-    // Each option is declared with the field it sets. The fields are set by
-    // po::notify, after the command is known to take every option given.
-    ToolOptions options;
     auto const sets = [](auto& field) {
         return po::value<std::string>()->notifier(
             [&field](std::string const& value) { field = value; });
     };
-    auto const setsKey = [](std::optional<xrpl::PublicKey>& field) {
+    auto const setsKey = [](std::optional<PublicKey>& field) {
         return po::value<std::string>()->notifier(
             [&field](std::string const& value) { field = publicKeyOption(value); });
     };
@@ -75,9 +70,9 @@ main(int argc, char* const* argv)
         "~/.ripple/validator-keys.json when only that one exists).")(
         "token-key-type",
         po::value<std::string>()->notifier([&options](std::string const& name) {
-            options.tokenKeyType = xrpl::keyTypeFromString(name);
+            options.tokenKeyType = keyTypeFromString(name);
             if (!options.tokenKeyType)
-                xrpl::Throw<UsageError>("Unknown key type: " + name);
+                Throw<UsageError>("Unknown key type: " + name);
         }),
         "Key type of a token's signing key: secp256k1 (default; the only type xrpld loads "
         "from [validator_token]) or ed25519 (for a publisher's signing key).")(
@@ -100,6 +95,20 @@ main(int argc, char* const* argv)
         "expected-key",
         setsKey(options.expectedKey),
         "Master key a published list must be signed under (verify_list).");
+    return general;
+}
+
+}  // namespace
+}  // namespace xrpl::tools
+
+int
+main(int argc, char* const* argv)
+{
+    namespace po = boost::program_options;
+    using namespace xrpl::tools;
+
+    ToolOptions options;
+    auto const general = optionsDescription(options);
 
     po::options_description hidden;
     hidden.add_options()("command", po::value<std::string>())(
