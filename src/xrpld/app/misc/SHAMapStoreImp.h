@@ -322,26 +322,22 @@ private:
         RotationPhase phase(*this, ns::phase::freshenFetch, lv::freshenFetch, cacheName);
         auto const copiedBefore = dbRotating_->duplicateCopyForwardTotal();
 
-        // Keys are copied one map partition at a time, and each fetch runs with
-        // the cache mutex released. getKeys() held the mutex across the whole
-        // cache, which on a large tree-node cache stalls every job for seconds
-        // and can drop the node out of sync. Once healthWait() says stop, the
-        // remaining partitions are still copied (cheap) but no longer fetched.
+        // Perf control: the unfixed freshen. getKeys() copies every key of the
+        // cache under one hold of the cache mutex. The fetches then run with
+        // the mutex released. Once healthWait() says stop, the remaining keys
+        // are not fetched.
+        auto const keys = cache.getKeys();
         std::uint64_t fetched = 0;
         bool stop = false;
-        cache.forEachKeyPartition([&](auto const& keys) {
-            if (stop)
-                return;
-            for (auto const& key : keys)
+        for (auto const& key : keys)
+        {
+            dbRotating_->fetchNodeObject(key, 0, node_store::FetchType::Synchronous, true);
+            if (!(++fetched % checkHealthInterval_) && healthWait() != HealthResult::KeepGoing)
             {
-                dbRotating_->fetchNodeObject(key, 0, node_store::FetchType::Synchronous, true);
-                if (!(++fetched % checkHealthInterval_) && healthWait() != HealthResult::KeepGoing)
-                {
-                    stop = true;
-                    return;
-                }
+                stop = true;
+                break;
             }
-        });
+        }
         auto const copied = dbRotating_->duplicateCopyForwardTotal() - copiedBefore;
         phase.setAttribute(ns::attr::keyCount, static_cast<std::int64_t>(fetched));
         phase.setAttribute(ns::attr::keysCopied, static_cast<std::int64_t>(copied));
