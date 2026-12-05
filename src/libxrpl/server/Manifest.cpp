@@ -14,6 +14,7 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
@@ -174,6 +175,14 @@ deserializeManifest(Slice s, beast::Journal journal)
         JLOG(journal.error()) << "Exception in " << __func__ << ": " << ex.what();
         return std::nullopt;
     }
+}
+
+std::optional<Manifest>
+deserializeManifest(STObject const& st, beast::Journal journal)
+{
+    Serializer s;
+    st.add(s);
+    return deserializeManifest(makeSlice(s.peekData()), journal);
 }
 
 template <class Stream>

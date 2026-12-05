@@ -6,12 +6,8 @@
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
-#include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/PublicKey.h>
-#include <xrpl/protocol/STLedgerEntry.h>
-#include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/SecretKey.h>
-#include <xrpl/protocol/Serializer.h>
 
 #include <atomic>
 #include <cstddef>
@@ -26,6 +22,10 @@
 #include <vector>
 
 namespace xrpl {
+
+struct Keylet;
+class STLedgerEntry;
+class STObject;
 
 /*
     Validator key manifests
@@ -308,15 +308,10 @@ deserializeManifest(
  *
  * @return `std::nullopt` if the object is not a valid manifest
  */
-inline std::optional<Manifest>
+std::optional<Manifest>
 deserializeManifest(
     STObject const& st,
-    beast::Journal journal = beast::Journal(beast::Journal::getNullSink()))
-{
-    Serializer s;
-    st.add(s);
-    return deserializeManifest(makeSlice(s.peekData()), journal);
-}
+    beast::Journal journal = beast::Journal(beast::Journal::getNullSink()));
 /** @} */
 
 inline bool
