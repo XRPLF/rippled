@@ -17,6 +17,7 @@
 #include <xrpl/protocol/SOTemplate.h>
 #include <xrpl/protocol/STExchange.h>
 #include <xrpl/protocol/STObject.h>
+#include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/Sign.h>
 #include <xrpl/protocol/tokens.h>
@@ -292,7 +293,8 @@ loadValidatorToken(std::vector<std::string> const& blob, beast::Journal journal)
             {
                 auto const key = strUnHex(k.asString());
 
-                if (key && key->size() == 32)
+                if (key &&
+                    (key->size() == SecretKey::kSize || key->size() == SecretKey::kFalconSize))
                 {
                     return ValidatorToken{
                         .manifest = m.asString(),
@@ -620,20 +622,21 @@ ManifestCache::promoteToTrusted(PublicKey const& pk)
 }
 
 void
-ManifestCache::load(DatabaseCon& dbCon, std::string const& dbTable)
+ManifestCache::load(DatabaseCon& dbCon, std::string const& dbTable, Rules const& rules)
 {
     auto db = dbCon.checkoutDb();
-    xrpl::getManifests(*db, dbTable, *this, j_);
+    xrpl::getManifests(*db, dbTable, *this, rules, j_);
 }
 
 bool
 ManifestCache::load(
     DatabaseCon& dbCon,
     std::string const& dbTable,
+    Rules const& rules,
     std::string const& configManifest,
     std::vector<std::string> const& configRevocation)
 {
-    load(dbCon, dbTable);
+    load(dbCon, dbTable, rules);
 
     if (!configManifest.empty())
     {

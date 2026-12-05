@@ -9,6 +9,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/server/Manifest.h>
 
@@ -259,6 +260,12 @@ class ValidatorList
     // Minimum number of lists on which a trusted validator must appear on
     std::size_t listThreshold_{1};
 
+    // Set by the first updateTrusted call that reports featureQuantumFalcon enabled. From then on
+    // lists are parsed with QuantumFalcon enabled whatever rules applyLists receives: the fetch and
+    // peer paths pass getValidatedRules(), which can lag the ledger, and an amendment never turns
+    // off.
+    bool falconListsRebuilt_ = false;
+
     // The current list of trusted signing keys. For those validators using
     // a manifest, the signing key is the ephemeral key. For the ones using
     // a seed, the signing key is the same as the master key.
@@ -427,6 +434,7 @@ public:
      */
     PublisherListStats
     applyListsAndBroadcast(
+        Rules const& rules,
         std::string const& manifest,
         std::uint32_t version,
         std::vector<ValidatorBlobInfo> const& blobs,
@@ -459,6 +467,7 @@ public:
      */
     PublisherListStats
     applyLists(
+        Rules const& rules,
         std::string const& manifest,
         std::uint32_t version,
         std::vector<ValidatorBlobInfo> const& blobs,
@@ -487,6 +496,17 @@ public:
      * @param seenValidators Set of NodeIDs of validators that have signed
      * recently received validations
      *
+     * @param closeTime close time of the ledger the round builds on
+     *
+     * @param ops network operations, told when the lists block or unblock the UNL
+     *
+     * @param overlay overlay that relays a pending list when it becomes current
+     *
+     * @param hashRouter router that suppresses a relayed list
+     *
+     * @param falconEnabled whether featureQuantumFalcon is enabled in that ledger; the first call
+     * that passes true re-parses the stored lists, whose Falcon entries were dropped before
+     *
      * @return TrustedKeyChanges instance with newly trusted or untrusted
      * node identities.
      *
@@ -500,7 +520,8 @@ public:
         NetClock::time_point closeTime,
         NetworkOPs& ops,
         Overlay& overlay,
-        HashRouter& hashRouter);
+        HashRouter& hashRouter,
+        bool falconEnabled = false);
 
     /**
      * Get quorum value for current trusted key set
@@ -817,6 +838,7 @@ private:
         std::uint32_t version,
         std::string siteUri,
         std::optional<UInt256> const& hash,
+        Rules const& rules,
         ScopedLock const&);
 
     // This function updates the keyListings_ counts for all the trusted
@@ -827,6 +849,12 @@ private:
         PublisherList const& current,
         std::vector<PublicKey> const& oldList,
         ScopedLock const&);
+
+    // Re-parses each available, unexpired publisher's current and pending lists from their stored
+    // blobs with featureQuantumFalcon enabled, applies the current lists, and sets
+    // falconListsRebuilt_.
+    void
+    rebuildListsForFalcon(ScopedLock const& lock, NetClock::time_point closeTime);
 
     static void
     buildBlobInfos(

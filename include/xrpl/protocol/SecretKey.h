@@ -11,6 +11,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -23,39 +24,84 @@ namespace xrpl {
 class SecretKey
 {
 public:
+    // ed25519 and secp256k1 secret keys are 32 bytes.
     static constexpr std::size_t kSize = 32;
+    // Falcon-512 secret keys are 1281 bytes: the header byte 0x59, f, g and F.
+    static constexpr std::size_t kFalconSize = 1281;
 
 private:
+    // Erases the kFalconSize bytes of a Falcon key, then frees them.
+    struct SecureDelete
+    {
+        void
+        operator()(std::uint8_t* p) const noexcept;
+    };
+
+    using FalconBytes = std::unique_ptr<std::uint8_t[], SecureDelete>;
+
+    // The bytes of a Falcon key, owned by this key alone, or null for a 32-byte key. They are on
+    // the heap so that a SecretKey stays small on the stack.
+    FalconBytes falcon_;
+    // The bytes of a secp256k1 or Ed25519 key; all zero for a Falcon key and after a move.
     std::uint8_t buf_[kSize]{};
 
 public:
     using const_iterator = std::uint8_t const*;
 
     SecretKey() = delete;
-    SecretKey(SecretKey const&) = default;
+
+    SecretKey(std::array<std::uint8_t, kSize> const& data);
+    SecretKey(Slice const& slice);
+
+    ~SecretKey();
+
+    SecretKey(SecretKey const& other);
     SecretKey&
-    operator=(SecretKey const&) = default;
+    operator=(SecretKey const& other);
+
+    /**
+     * Move a key, leaving the source as 32 zero bytes.
+     *
+     * A moved-from key may only be assigned to or destroyed.
+     *
+     * @param other the key to move from
+     */
+    SecretKey(SecretKey&& other) noexcept;
+
+    /**
+     * Move-assign a key, leaving the source as 32 zero bytes.
+     *
+     * The old bytes of this key are erased. Assigning a key to itself does nothing.
+     *
+     * @param other the key to move from
+     * @return this key
+     */
+    SecretKey&
+    operator=(SecretKey&& other) noexcept;
 
     bool
     operator==(SecretKey const&) = delete;
     bool
     operator!=(SecretKey const&) = delete;
 
-    ~SecretKey();
-
-    SecretKey(std::array<std::uint8_t, kSize> const& data);
-    SecretKey(Slice const& slice);
+    /**
+     * Exchange the bytes of two keys.
+     *
+     * @param other the key to exchange with
+     */
+    void
+    swap(SecretKey& other) noexcept;
 
     [[nodiscard]] std::uint8_t const*
     data() const
     {
-        return buf_;
+        return falcon_ ? falcon_.get() : buf_;
     }
 
     [[nodiscard]] std::size_t
     size() const
     {
-        return sizeof(buf_);
+        return falcon_ ? kFalconSize : kSize;
     }
 
     /**
@@ -70,27 +116,35 @@ public:
     [[nodiscard]] const_iterator
     begin() const noexcept
     {
-        return buf_;
+        return data();
     }
 
     [[nodiscard]] const_iterator
     cbegin() const noexcept
     {
-        return buf_;
+        return data();
     }
 
     [[nodiscard]] const_iterator
     end() const noexcept
     {
-        return buf_ + sizeof(buf_);
+        return data() + size();
     }
 
     [[nodiscard]] const_iterator
     cend() const noexcept
     {
-        return buf_ + sizeof(buf_);
+        return data() + size();
     }
+
+private:
+    // Copies kFalconSize bytes into a new heap block.
+    static FalconBytes
+    makeFalcon(std::uint8_t const* bytes);
 };
+
+// A SecretKey of any type is a pointer and 32 bytes.
+static_assert(sizeof(SecretKey) <= 48, "SecretKey must stay small");
 
 bool
 operator==(SecretKey const& lhs, SecretKey const& rhs) = delete;
@@ -120,16 +174,46 @@ SecretKey
 randomSecretKey();
 
 /**
+ * Create a secret key of a type using secure random numbers.
+ *
+ * @param type the type of key to create
+ * @return the secret key
+ */
+SecretKey
+randomSecretKey(KeyType type);
+
+/**
  * Generate a new secret key deterministically.
+ *
+ * A Falcon key is generated from a SHAKE256 stream that absorbs the ASCII domain
+ * "XRPL Falcon-512 key" and the 16 seed bytes, so it has at most 128 bits of seed entropy. A key
+ * from randomSecretKey(KeyType::Falcon) draws 48 random bytes.
+ *
+ * @param type the type of key to generate
+ * @param seed the seed the key is derived from
+ * @return the secret key
  */
 SecretKey
 generateSecretKey(KeyType type, Seed const& seed);
 
 /**
  * Derive the public key from a secret key.
+ *
+ * @throws std::invalid_argument for a Falcon secret key that is not 1281 bytes or is not a
+ *     Falcon-512 secret key.
  */
 PublicKey
 derivePublicKey(KeyType type, SecretKey const& sk);
+
+/**
+ * Derive the public key from a secret key that was read from configuration or storage.
+ *
+ * @param type The key type.
+ * @param sk The secret key.
+ * @return The public key, or nullopt for a secret key derivePublicKey refuses.
+ */
+[[nodiscard]] std::optional<PublicKey>
+tryDerivePublicKey(KeyType type, SecretKey const& sk);
 
 /**
  * Generate a key pair deterministically.
@@ -151,9 +235,12 @@ randomKeyPair(KeyType type);
 
 /**
  * Generate a signature for a message digest.
- * This can only be used with secp256k1 since Ed25519's
- * security properties come, in part, from how the message
- * is hashed.
+ * This can be used with secp256k1, and with Falcon, which signs
+ * the 32 digest bytes as its message. It cannot be used with
+ * Ed25519, since Ed25519's security properties come, in part,
+ * from how the message is hashed.
+ *
+ * @throws std::invalid_argument for a Falcon key with a secret key that is not 1281 bytes.
  */
 /** @{ */
 Buffer
@@ -170,6 +257,9 @@ signDigest(KeyType type, SecretKey const& sk, UInt256 const& digest)
  * Generate a signature for a message.
  * With secp256k1 signatures, the data is first hashed with
  * SHA512-Half, and the resulting digest is signed.
+ * A Falcon signature is the padded form, PublicKey::kFalconSignatureSize bytes.
+ *
+ * @throws std::invalid_argument for a Falcon key with a secret key that is not 1281 bytes.
  */
 /** @{ */
 Buffer

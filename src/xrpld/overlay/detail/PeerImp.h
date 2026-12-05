@@ -12,6 +12,7 @@
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Number.h>
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/UptimeClock.h>
 #include <xrpl/basics/base_uint.h>
@@ -62,6 +63,19 @@ namespace xrpl {
 
 struct ValidatorBlobInfo;
 class SHAMap;
+class Rules;
+
+namespace detail {
+
+/**
+ * Whether a proposal's node key and signature have a shape the rules accept: a secp256k1 key with a
+ * 64 to 72 byte signature, or, with featureQuantumFalcon, a Falcon key with a signature of exactly
+ * PublicKey::kFalconSignatureSize (666) bytes.
+ */
+[[nodiscard]] bool
+proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules const& rules);
+
+}  // namespace detail
 
 class PeerImp : public Peer, public std::enable_shared_from_this<PeerImp>, public OverlayImpl::Child
 {

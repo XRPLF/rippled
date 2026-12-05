@@ -26,6 +26,11 @@ This version is supported by all `xrpld` versions. For WebSocket and HTTP JSON-R
 
 Version 3.6.0 is not yet released.
 
+### Additions in 3.6.0
+
+- `validation_create`: Accepts an optional `key_type`, `secp256k1` (the default) or `falcon`, and returns the `key_type` it used. `ed25519` and unknown types return `badKeyType`, since an Ed25519 key cannot sign validations. A `key_type` that is not a string returns `invalidParams`.
+- `wallet_propose`, `sign`, `channel_authorize`: Accept `key_type` `falcon` (Falcon-512). A Falcon key is accepted by the ledger once the `QuantumFalcon` amendment is enabled.
+
 ### Bugfixes in 3.6.0
 
 - `log_level`: The `severity` and `partition` parameters now return `invalidParams` when supplied with non-string values, instead of causing an internal error. ([#7595](https://github.com/XRPLF/rippled/pull/7595))

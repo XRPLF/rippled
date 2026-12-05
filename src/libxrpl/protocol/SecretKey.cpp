@@ -11,6 +11,7 @@
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Seed.h>
+#include <xrpl/protocol/detail/falcon.h>
 #include <xrpl/protocol/detail/secp256k1.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
@@ -22,17 +23,56 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <optional>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
+
+// The PQClean header declares C functions without extern "C".
+extern "C" {
+#include <pqclean_falcon-padded-512_clean/api.h>
+}
+
+static_assert(
+    PQCLEAN_FALCONPADDED512_CLEAN_CRYPTO_PUBLICKEYBYTES == XRPL_FALCON_PUBLIC_KEY_BYTES &&
+        XRPL_FALCON_PUBLIC_KEY_BYTES == xrpl::PublicKey::kFalconSize,
+    "Falcon public key size mismatch");
+static_assert(
+    PQCLEAN_FALCONPADDED512_CLEAN_CRYPTO_SECRETKEYBYTES == XRPL_FALCON_SECRET_KEY_BYTES &&
+        XRPL_FALCON_SECRET_KEY_BYTES == xrpl::SecretKey::kFalconSize,
+    "Falcon secret key size mismatch");
+static_assert(
+    PQCLEAN_FALCONPADDED512_CLEAN_CRYPTO_BYTES == XRPL_FALCON_SIGNATURE_BYTES &&
+        XRPL_FALCON_SIGNATURE_BYTES == xrpl::PublicKey::kFalconSignatureSize,
+    "Falcon signature size mismatch");
+
+// The random source of the Falcon code (cmake/deps/falcon_shims/randombytes.h): its key
+// generation seed, signing nonce and sampler seed.
+extern "C" void
+xrpl_falcon_randombytes(std::uint8_t* output, std::size_t n)
+{
+    beast::rngfill(output, n, xrpl::cryptoPrng());
+}
 
 namespace xrpl {
 
-SecretKey::~SecretKey()
+void
+SecretKey::SecureDelete::operator()(std::uint8_t* p) const noexcept
 {
-    secureErase(buf_, sizeof(buf_));
+    secureErase(p, kFalconSize);
+    delete[] p;
+}
+
+SecretKey::FalconBytes
+SecretKey::makeFalcon(std::uint8_t const* bytes)
+{
+    FalconBytes result(new std::uint8_t[kFalconSize]);
+    std::memcpy(result.get(), bytes, kFalconSize);
+    return result;
 }
 
 SecretKey::SecretKey(std::array<std::uint8_t, kSize> const& key)
@@ -42,9 +82,66 @@ SecretKey::SecretKey(std::array<std::uint8_t, kSize> const& key)
 
 SecretKey::SecretKey(Slice const& slice)
 {
-    if (slice.size() != sizeof(buf_))
+    if (slice.size() == kSize)
+    {
+        std::memcpy(buf_, slice.data(), kSize);
+    }
+    else if (slice.size() == kFalconSize)
+    {
+        falcon_ = makeFalcon(slice.data());
+    }
+    else
+    {
         logicError("SecretKey::SecretKey: invalid size");
-    std::memcpy(buf_, slice.data(), sizeof(buf_));
+    }
+}
+
+SecretKey::~SecretKey()
+{
+    secureErase(buf_, sizeof(buf_));
+}
+
+SecretKey::SecretKey(SecretKey const& other)
+    : falcon_(other.falcon_ ? makeFalcon(other.falcon_.get()) : nullptr)
+{
+    std::memcpy(buf_, other.buf_, kSize);
+}
+
+SecretKey&
+SecretKey::operator=(SecretKey const& other)
+{
+    // The copy is made first, so a failed allocation leaves this key unchanged.
+    SecretKey copy(other);
+    swap(copy);
+    return *this;
+}
+
+SecretKey::SecretKey(SecretKey&& other) noexcept : falcon_(std::move(other.falcon_))
+{
+    std::memcpy(buf_, other.buf_, kSize);
+    secureErase(other.buf_, kSize);
+}
+
+SecretKey&
+SecretKey::operator=(SecretKey&& other) noexcept
+{
+    if (this == &other)
+        return *this;
+
+    // The unique_ptr assignment frees the old Falcon block through SecureDelete and leaves
+    // other.falcon_ null.
+    falcon_ = std::move(other.falcon_);
+    secureErase(buf_, kSize);
+    std::memcpy(buf_, other.buf_, kSize);
+    secureErase(other.buf_, kSize);
+    return *this;
+}
+
+void
+SecretKey::swap(SecretKey& other) noexcept
+{
+    falcon_.swap(other.falcon_);
+    std::swap_ranges(std::begin(buf_), std::end(buf_), std::begin(other.buf_));
 }
 
 std::string
@@ -204,9 +301,33 @@ public:
 
 }  // namespace detail
 
+namespace {
+
+// Signs `m` with a Falcon secret key: the padded form, PublicKey::kFalconSignatureSize bytes.
+Buffer
+signFalcon(SecretKey const& sk, Slice const& m)
+{
+    if (sk.size() != SecretKey::kFalconSize)
+        Throw<std::invalid_argument>("sign: a Falcon key needs a 1281-byte secret key");
+
+    Buffer sig(PublicKey::kFalconSignatureSize);
+    std::size_t len = 0;
+    if (PQCLEAN_FALCONPADDED512_CLEAN_crypto_sign_signature(
+            sig.data(), &len, m.data(), m.size(), sk.data()) != 0)
+        Throw<std::invalid_argument>("sign: the Falcon secret key does not decode");
+    if (len != PublicKey::kFalconSignatureSize)
+        logicError("sign: a padded Falcon signature is not 666 bytes");
+    return sig;
+}
+
+}  // namespace
+
 Buffer
 signDigest(PublicKey const& pk, SecretKey const& sk, UInt256 const& digest)
 {
+    if (publicKeyType(pk.slice()) == KeyType::Falcon)
+        return signFalcon(sk, Slice{digest.data(), digest.size()});
+
     if (publicKeyType(pk.slice()) != KeyType::Secp256k1)
         logicError("sign: secp256k1 required for digest signing");
 
@@ -265,6 +386,8 @@ sign(PublicKey const& pk, SecretKey const& sk, Slice const& m)
 
             return Buffer{sig, len};
         }
+        case KeyType::Falcon:
+            return signFalcon(sk, m);
         default:
             logicError("sign: invalid type");
     }
@@ -279,6 +402,31 @@ randomSecretKey()
     secureErase(buf, sizeof(buf));
     return sk;
 }
+
+SecretKey
+randomSecretKey(KeyType type)
+{
+    if (type != KeyType::Falcon)
+        return randomSecretKey();
+
+    std::uint8_t pk[PublicKey::kFalconSize];
+    std::uint8_t buf[SecretKey::kFalconSize];
+    if (PQCLEAN_FALCONPADDED512_CLEAN_crypto_sign_keypair(pk, buf) != 0)
+        logicError("randomSecretKey: Falcon key generation failed");
+    SecretKey const sk(Slice{buf, sizeof(buf)});
+    secureErase(buf, sizeof(buf));
+    return sk;
+}
+
+namespace {
+
+// Domain of a seeded Falcon key: absorbed by SHAKE256 before the seed bytes.
+constexpr std::string_view kFalconSeedDomain = "XRPL Falcon-512 key";
+
+// Size in bytes of a Seed.
+constexpr std::size_t kSeedBytes = 16;
+
+}  // namespace
 
 SecretKey
 generateSecretKey(KeyType type, Seed const& seed)
@@ -296,6 +444,26 @@ generateSecretKey(KeyType type, Seed const& seed)
         auto key = detail::deriveDeterministicRootKey(seed);
         SecretKey const sk{Slice{key.data(), key.size()}};
         secureErase(key.data(), key.size());
+        return sk;
+    }
+
+    if (type == KeyType::Falcon)
+    {
+        std::array<std::uint8_t, kFalconSeedDomain.size() + kSeedBytes> input{};
+        std::memcpy(input.data(), kFalconSeedDomain.data(), kFalconSeedDomain.size());
+        std::memcpy(input.data() + kFalconSeedDomain.size(), seed.data(), kSeedBytes);
+
+        std::uint8_t pk[PublicKey::kFalconSize];
+        std::uint8_t buf[SecretKey::kFalconSize];
+        int const result = xrpl_falcon_keypair_from_seed(pk, buf, input.data(), input.size());
+        secureErase(input.data(), input.size());
+        if (result != 0)
+        {
+            secureErase(buf, sizeof(buf));
+            logicError("generateSecretKey: Falcon key generation failed");
+        }
+        SecretKey const sk{Slice{buf, sizeof(buf)}};
+        secureErase(buf, sizeof(buf));
         return sk;
     }
 
@@ -329,9 +497,46 @@ derivePublicKey(KeyType type, SecretKey const& sk)
             ed25519_publickey(sk.data(), &buf[1]);
             return PublicKey(Slice{buf, sizeof(buf)});
         }
+        case KeyType::Falcon: {
+            if (sk.size() != SecretKey::kFalconSize)
+            {
+                Throw<std::invalid_argument>(
+                    "derivePublicKey: a Falcon key needs a 1281-byte secret key");
+            }
+
+            std::uint8_t pk[PublicKey::kFalconSize];
+            if (xrpl_falcon_public_from_secret(pk, sk.data()) != 0)
+            {
+                Throw<std::invalid_argument>("derivePublicKey: not a Falcon-512 secret key");
+            }
+            return PublicKey{Slice{pk, sizeof(pk)}};
+        }
         default:
             logicError("derivePublicKey: bad key type");
     };
+}
+
+std::optional<PublicKey>
+tryDerivePublicKey(KeyType type, SecretKey const& sk)
+{
+    // derivePublicKey calls logicError, which aborts, for a secp256k1 secret that is not a valid
+    // scalar (zero, or not below the group order), and for a secret of the wrong size; refuse
+    // those first.
+    if (type != KeyType::Falcon && sk.size() != SecretKey::kSize)
+        return std::nullopt;
+    if (type == KeyType::Secp256k1 &&
+        secp256k1_ec_seckey_verify(
+            secp256k1Context(), reinterpret_cast<unsigned char const*>(sk.data())) != 1)
+        return std::nullopt;
+
+    try
+    {
+        return derivePublicKey(type, sk);
+    }
+    catch (std::invalid_argument const&)
+    {
+        return std::nullopt;
+    }
 }
 
 std::pair<PublicKey, SecretKey>
@@ -354,7 +559,7 @@ generateKeyPair(KeyType type, Seed const& seed)
 std::pair<PublicKey, SecretKey>
 randomKeyPair(KeyType type)
 {
-    auto const sk = randomSecretKey();
+    auto const sk = randomSecretKey(type);
     return {derivePublicKey(type, sk), sk};
 }
 
@@ -362,12 +567,17 @@ template <>
 std::optional<SecretKey>
 parseBase58(TokenType type, std::string const& s)
 {
-    auto const result = decodeBase58Token(s, type);
+    auto result = decodeBase58Token(s, type);
     if (result.empty())
         return std::nullopt;
-    if (result.size() != 32)
+    if (result.size() != SecretKey::kSize && result.size() != SecretKey::kFalconSize)
+    {
+        secureErase(result.data(), result.size());
         return std::nullopt;
-    return SecretKey(makeSlice(result));
+    }
+    SecretKey sk(makeSlice(result));
+    secureErase(result.data(), result.size());
+    return sk;
 }
 
 }  // namespace xrpl

@@ -1,6 +1,7 @@
 #include <xrpl/tx/apply.h>
 
 #include <xrpl/basics/Log.h>
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/instrumentation.h>
@@ -9,8 +10,11 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
@@ -18,7 +22,9 @@
 #include <xrpl/protocol/TxFormats.h>
 #include <xrpl/tx/applySteps.h>
 
+#include <algorithm>
 #include <exception>
+#include <initializer_list>
 #include <string>
 #include <utility>
 
@@ -73,6 +79,13 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules)
         router.setFlags(id, kSfSigbad);
         return {Validity::SigBad, "Batch inner transactions are never considered validly signed."};
     }
+
+    // A transaction refused only because featureQuantumFalcon is disabled gets no cached verdict,
+    // so it is judged again once the amendment is enabled, and a good verdict reached with the
+    // amendment is not read without it. enabledPublicKeyType refuses its Falcon key, so no
+    // signature is verified.
+    if (falconGatesSignature(tx, rules))
+        return {Validity::SigBad, "Invalid signature."};
 
     // Pick the cache slot for this call's era; see kSfSiggoodOldPrefix above.
     // Only a transaction that carries a role signature, and only while the fix
@@ -135,6 +148,42 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules)
     }
     router.setFlags(id, kSfLocalgood);
     return {Validity::Valid, ""};
+}
+
+bool
+falconGatesSignature(STTx const& tx, Rules const& rules)
+{
+    if (rules.enabled(featureQuantumFalcon))
+        return false;
+
+    auto const hasFalconKey = [](STObject const& sigObject) {
+        return sigObject.isFieldPresent(sfSigningPubKey) &&
+            publicKeyType(makeSlice(sigObject.getFieldVL(sfSigningPubKey))) == KeyType::Falcon;
+    };
+    // A signature object signs with its own key or through its Signers.
+    auto const signsWithFalcon = [&hasFalconKey](STObject const& sigObject) {
+        if (hasFalconKey(sigObject))
+            return true;
+        return sigObject.isFieldPresent(sfSigners) &&
+            std::ranges::any_of(sigObject.getFieldArray(sfSigners), hasFalconKey);
+    };
+
+    if (signsWithFalcon(tx))
+        return true;
+    for (auto const* field : {&sfCounterpartySignature, &sfSponsorSignature})
+    {
+        if (tx.isFieldPresent(*field) && signsWithFalcon(tx.getFieldObject(*field)))
+            return true;
+    }
+    if (tx.isFieldPresent(sfBatchSigners))
+    {
+        for (auto const& batchSigner : tx.getFieldArray(sfBatchSigners))
+        {
+            if (signsWithFalcon(batchSigner))
+                return true;
+        }
+    }
+    return false;
 }
 
 void

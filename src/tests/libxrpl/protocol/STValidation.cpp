@@ -37,10 +37,9 @@ namespace {
  * @return The deserialized validation.
  */
 std::unique_ptr<STValidation>
-makeRoundTrippedValidation()
+makeRoundTrippedValidation(KeyType keyType = KeyType::Secp256k1)
 {
-    auto const [publicKey, secretKey] =
-        generateKeyPair(KeyType::Secp256k1, generateSeed("STValidation test"));
+    auto const [publicKey, secretKey] = generateKeyPair(keyType, generateSeed("STValidation test"));
 
     STValidation const original(
         NetClock::time_point{NetClock::duration{1000}},
@@ -68,6 +67,16 @@ makeRoundTrippedValidation()
 TEST(STValidation, is_valid_accepts_a_correctly_signed_validation)
 {
     auto const val = makeRoundTrippedValidation();
+    EXPECT_TRUE(val->isValid());
+}
+
+// A validation signed with a Falcon key round-trips and verifies: the whole
+// 666-byte signature and 897-byte key are kept, and verifyDigest checks it.
+TEST(STValidation, is_valid_accepts_a_falcon_signed_validation)
+{
+    auto const val = makeRoundTrippedValidation(KeyType::Falcon);
+    EXPECT_EQ(publicKeyType(val->getSignerPublic()), KeyType::Falcon);
+    EXPECT_EQ(val->getSignature().size(), PublicKey::kFalconSignatureSize);
     EXPECT_TRUE(val->isValid());
 }
 

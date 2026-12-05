@@ -101,7 +101,7 @@ private:
     PublicKey publicKey_;
     UInt256 suppression_;
     Proposal proposal_;
-    boost::container::static_vector<std::uint8_t, 72> signature_;
+    boost::container::static_vector<std::uint8_t, PublicKey::kFalconSignatureSize> signature_;
 
     template <class Hasher>
     void

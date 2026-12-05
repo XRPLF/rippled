@@ -24,7 +24,8 @@ validationSeed(json::Value const& params)
 }
 
 // {
-//   secret: <string>   // optional
+//   secret:   <string>  // optional
+//   key_type: <string>  // optional: "secp256k1" (default) or "falcon"
 // }
 //
 // This command requires Role::ADMIN access because it makes
@@ -39,15 +40,29 @@ doValidationCreate(rpc::JsonContext const& context)
     if (!seed)
         return rpcError(RpcBadSeed);
 
-    auto const privateKey = generateSecretKey(KeyType::Secp256k1, *seed);
+    // A validator key is secp256k1 unless the caller asks for falcon; an Ed25519 key cannot
+    // sign validations, and [validator_key_type] defaults to secp256k1 for the returned seed.
+    KeyType keyType = KeyType::Secp256k1;
+    if (context.params.isMember(jss::key_type))
+    {
+        if (!context.params[jss::key_type].isString())
+            return rpc::expectedFieldError(jss::key_type, "string");
+        auto const parsed = keyTypeFromString(context.params[jss::key_type].asString());
+        if (parsed != KeyType::Secp256k1 && parsed != KeyType::Falcon)
+            return rpcError(RpcBadKeyType);
+        keyType = *parsed;
+    }
+
+    auto const privateKey = generateSecretKey(keyType, *seed);
 
     obj[jss::validation_public_key] =
-        toBase58(TokenType::NodePublic, derivePublicKey(KeyType::Secp256k1, privateKey));
+        toBase58(TokenType::NodePublic, derivePublicKey(keyType, privateKey));
 
     obj[jss::validation_private_key] = toBase58(TokenType::NodePrivate, privateKey);
 
     obj[jss::validation_seed] = toBase58(*seed);
     obj[jss::validation_key] = seedAs1751(*seed);
+    obj[jss::key_type] = to_string(keyType);
 
     return obj;
 }

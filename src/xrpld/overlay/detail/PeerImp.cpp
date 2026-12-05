@@ -49,6 +49,7 @@
 #include <xrpl/protocol/LedgerHeader.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/Serializer.h>
@@ -107,6 +108,24 @@
 using namespace std::chrono_literals;
 
 namespace xrpl {
+
+namespace detail {
+
+bool
+proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules const& rules)
+{
+    switch (enabledPublicKeyType(nodePubKey, rules).value_or(KeyType::Ed25519))
+    {
+        case KeyType::Secp256k1:
+            return std::clamp<std::size_t>(sig.size(), 64, 72) == sig.size();
+        case KeyType::Falcon:
+            return sig.size() == PublicKey::kFalconSignatureSize;
+        default:
+            return false;
+    }
+}
+
+}  // namespace detail
 
 namespace {
 /**
@@ -1902,13 +1921,11 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
 
     auto const sig = makeSlice(set.signature());
 
-    // Preliminary check for the validity of the signature: A DER encoded
-    // signature can't be longer than 72 bytes.
-    if ((std::clamp<std::size_t>(sig.size(), 64, 72) != sig.size()) ||
-        (publicKeyType(makeSlice(set.nodepubkey())) != KeyType::Secp256k1))
+    if (!detail::proposalKeyAndSignatureValid(
+            makeSlice(set.nodepubkey()), sig, app_.getLedgerMaster().getValidatedRules()))
     {
         JLOG(pJournal_.warn()) << "Proposal: malformed";
-        fee_.update(resource::kFeeInvalidSignature, " signature can't be longer than 72 bytes");
+        fee_.update(resource::kFeeInvalidSignature, " invalid signature size for key type");
         return;
     }
 
@@ -2270,6 +2287,7 @@ PeerImp::onValidatorListMessage(
     }
 
     auto const applyResult = app_.getValidators().applyListsAndBroadcast(
+        app_.getLedgerMaster().getValidatedRules(),
         manifest,
         version,
         blobs,
@@ -2495,6 +2513,14 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
                 return;
             }
             val->setSeen(closeTime);
+        }
+
+        if (!enabledPublicKeyType(
+                val->getSignerPublic().slice(), app_.getLedgerMaster().getValidatedRules()))
+        {
+            JLOG(pJournal_.debug()) << "Validation: Falcon key before featureQuantumFalcon";
+            fee_.update(resource::kFeeInvalidData, "falcon validation");
+            return;
         }
 
         if (!isCurrent(
@@ -3121,10 +3147,12 @@ PeerImp::checkTransaction(
                 // era-scoped cache handles the repeat lookups; setting BAD
                 // would block a correctly new-prefix-signed transaction until
                 // the router entry ages out. Remove the guard together with
-                // the amendment.
-                if (validatedRules.enabled(fixCleanup3_4_0) ||
-                    (!stx->isFieldPresent(sfSponsorSignature) &&
-                     !stx->isFieldPresent(sfCounterpartySignature)))
+                // the amendment. A verdict falconGatesSignature names flips
+                // when featureQuantumFalcon is enabled, so it is never cached.
+                if (!falconGatesSignature(*stx, validatedRules) &&
+                    (validatedRules.enabled(fixCleanup3_4_0) ||
+                     (!stx->isFieldPresent(sfSponsorSignature) &&
+                      !stx->isFieldPresent(sfCounterpartySignature))))
                 {
                     app_.getHashRouter().setFlags(stx->getTransactionID(), HashRouterFlags::BAD);
                 }

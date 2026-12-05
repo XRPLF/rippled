@@ -68,6 +68,34 @@ encodeBase58(void const* message, std::size_t size, void* temp, std::size_t temp
 
 std::string
 decodeBase58(std::string const& s);
+
+/**
+ * The largest payload of a token of `type` that the reference codec carries for the fast one: a
+ * Falcon public key (897 bytes) or secret key (1281 bytes); 0 for every other type.
+ */
+[[nodiscard]] std::size_t
+maxTokenPayload(TokenType type);
+
+/**
+ * The longest Base58 text of a token of `type` carrying a Falcon payload: 1232 characters for a
+ * public key, 1757 for a secret key; 0 for every other type.
+ */
+[[nodiscard]] std::size_t
+maxTokenChars(TokenType type);
+
+/**
+ * Whether a decode the fast codec declined with `error` runs again in the reference codec: only
+ * an input of at most `maxTokenChars(type)` characters.
+ */
+[[nodiscard]] bool
+decodeFallbackAllowed(TokenType type, std::error_code const& error, std::size_t chars);
+
+/**
+ * Whether an encode the fast codec declined with `error` runs again in the reference codec: only
+ * a payload of at most `maxTokenPayload(type)` bytes.
+ */
+[[nodiscard]] bool
+encodeFallbackAllowed(TokenType type, std::error_code const& error, std::size_t bytes);
 }  // namespace detail
 }  // namespace b58_ref
 

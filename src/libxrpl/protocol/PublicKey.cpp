@@ -4,8 +4,10 @@
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/basics/strHex.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/Protocol.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/detail/secp256k1.h>
 #include <xrpl/protocol/digest.h>
@@ -19,9 +21,23 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <ostream>
 #include <string>
+#include <utility>
+
+// The PQClean header declares C functions without extern "C".
+extern "C" {
+#include <pqclean_falcon-padded-512_clean/api.h>
+}
+
+static_assert(
+    PQCLEAN_FALCONPADDED512_CLEAN_CRYPTO_PUBLICKEYBYTES == xrpl::PublicKey::kFalconSize,
+    "Falcon public key size mismatch");
+static_assert(
+    PQCLEAN_FALCONPADDED512_CLEAN_CRYPTO_BYTES == xrpl::PublicKey::kFalconSignatureSize,
+    "Falcon signature size mismatch");
 
 namespace xrpl {
 
@@ -182,25 +198,23 @@ PublicKey::PublicKey(Slice const& slice)
             "buffer");
     }
 
+    if (slice.size() > kFalconSize)
+        logicError("PublicKey::PublicKey - Input slice exceeds the largest key size");
+
     if (!publicKeyType(slice))
         logicError("PublicKey::PublicKey invalid type");
-    std::memcpy(buf_, slice.data(), kSize);
-}
 
-PublicKey::PublicKey(PublicKey const& other)
-{
-    std::memcpy(buf_, other.buf_, kSize);
-}
-
-PublicKey&
-PublicKey::operator=(PublicKey const& other)
-{
-    if (this != &other)
+    // publicKeyType accepts only 33 or kFalconSize bytes.
+    if (slice.size() == kFalconSize)
     {
-        std::memcpy(buf_, other.buf_, kSize);
+        auto bytes = std::make_shared<std::uint8_t[]>(kFalconSize);
+        std::memcpy(bytes.get(), slice.data(), kFalconSize);
+        falcon_ = std::move(bytes);
     }
-
-    return *this;
+    else
+    {
+        std::memcpy(buf_, slice.data(), kSize);
+    }
 }
 
 //------------------------------------------------------------------------------
@@ -216,9 +230,38 @@ publicKeyType(Slice const& slice)
         if (slice[0] == kEcCompressedPrefixEvenY || slice[0] == kEcCompressedPrefixOddY)
             return KeyType::Secp256k1;
     }
+    else if (slice.size() == PublicKey::kFalconSize && slice[0] == kFalconPublicKeyHeader)
+    {
+        return KeyType::Falcon;
+    }
 
     return std::nullopt;
 }
+
+std::optional<KeyType>
+enabledPublicKeyType(Slice const& slice, Rules const& rules)
+{
+    auto const type = publicKeyType(slice);
+    if (type == KeyType::Falcon && !rules.enabled(featureQuantumFalcon))
+        return std::nullopt;
+    return type;
+}
+
+namespace {
+
+// Verifies a Falcon signature on `m`. Only the padded form, exactly kFalconSignatureSize bytes, is
+// accepted: liboqs also accepts the compressed form of the same signature, and a second encoding
+// would let anyone change a transaction's ID.
+bool
+verifyFalcon(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept
+{
+    if (sig.size() != PublicKey::kFalconSignatureSize)
+        return false;
+    return PQCLEAN_FALCONPADDED512_CLEAN_crypto_sign_verify(
+               sig.data(), sig.size(), m.data(), m.size(), publicKey.data()) == 0;
+}
+
+}  // namespace
 
 bool
 verifyDigest(
@@ -227,8 +270,12 @@ verifyDigest(
     Slice const& sig,
     bool mustBeFullyCanonical) noexcept
 {
-    if (publicKeyType(publicKey) != KeyType::Secp256k1)
-        logicError("sign: secp256k1 required for digest signing");
+    auto const type = publicKeyType(publicKey);
+    if (type == KeyType::Falcon)
+        return verifyFalcon(publicKey, Slice{digest.data(), digest.size()}, sig);
+    if (type != KeyType::Secp256k1)
+        return false;
+
     auto const canonicality = ecdsaCanonicality(sig);
     if (!canonicality)
         return false;
@@ -288,6 +335,8 @@ verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept
             // first strip that prefix.
             return ed25519_sign_open(m.data(), m.size(), publicKey.data() + 1, sig.data()) == 0;
         }
+        if (*type == KeyType::Falcon)
+            return verifyFalcon(publicKey, m, sig);
     }
     return false;
 }

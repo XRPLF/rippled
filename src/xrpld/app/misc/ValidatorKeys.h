@@ -1,17 +1,32 @@
 #pragma once
 
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/UintTypes.h>
 
 #include <cstdint>
+#include <expected>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace xrpl {
 
 class Config;
+
+/**
+ * The [validator_key_type] of `config`, which also sets the node identity's key type: secp256k1
+ * when the section is absent. The section is invalid when it is empty, names a type other than
+ * secp256k1 or falcon (an Ed25519 key cannot sign validations, proposals or handshakes), or
+ * names two types that differ (the validators file's section is appended to the main file's).
+ *
+ * @param config The server's configuration.
+ * @return The key type, or the error message that says why the section is invalid.
+ */
+[[nodiscard]] std::expected<KeyType, std::string>
+configuredValidatorKeyType(Config const& config);
 
 /**
  * Validator keys and manifest as set in configuration file.  Values will be
@@ -28,8 +43,8 @@ public:
         SecretKey secretKey;
 
         Keys() = delete;
-        Keys(PublicKey const& masterPublic, PublicKey const& pub, SecretKey const& secret)
-            : masterPublicKey(masterPublic), publicKey(pub), secretKey(secret)
+        Keys(PublicKey const& masterPublic, PublicKey const& pub, SecretKey secret)
+            : masterPublicKey(masterPublic), publicKey(pub), secretKey(std::move(secret))
         {
         }
     };
