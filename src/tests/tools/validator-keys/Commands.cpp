@@ -610,6 +610,21 @@ TEST_F(CommandsTest, create_key_file)
         EXPECT_FALSE(temp.commitNew());
         EXPECT_EQ(readFile(raced), "taken");
     }
+
+    // A link that fails for another reason than a taken name is reported:
+    // here the temporary file is gone
+    {
+        auto const lost = fs::path(file("lost/key.json"));
+        fs::create_directory(lost.parent_path());
+        TempFile temp(lost, "key file", FileMode::OwnerOnly);
+        temp.write("new");
+        fs::remove(*fs::directory_iterator(lost.parent_path()));
+        EXPECT_EQ(
+            errorOf([&] { std::ignore = temp.commitNew(); }),
+            "Cannot write key file: " + lost.string() + ": " +
+                std::generic_category().message(ENOENT));
+        EXPECT_FALSE(fs::exists(lost));
+    }
     EXPECT_EQ(
         std::distance(fs::directory_iterator(keyFile.parent_path()), fs::directory_iterator()), 3);
 
@@ -1352,6 +1367,12 @@ TEST_F(CommandsTest, cli)
     usage({"--keyfile", key, "create_keys", "x"}, "Syntax error: Wrong number of arguments");
     usage({"--keyfile", key, "--token-key-type", "foo", "create_token"}, "Unknown key type: foo");
     usage({"--list-version", "3", "sign_list", "l"}, "Unknown list version: 3");
+    for (auto const* version : {"1", "2"})
+    {
+        auto const known = runBinary(dir, {"--list-version", version, "sign_list", "l"});
+        EXPECT_EQ(known.rc, EXIT_FAILURE);
+        EXPECT_EQ(known.err, "sign_list needs --token-file\n");
+    }
     usage(
         {"--keyfile", key, "--token-sequence", "4294967294", "create_keys"},
         "The token sequence is too high for another token: 4294967294");
