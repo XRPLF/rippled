@@ -188,6 +188,7 @@ JSS(changes);                     // out: BookChanges
 JSS(channel_id);                  // out: AccountChannels
 JSS(channels);                    // out: AccountChannels
 JSS(check_nodes);                 // in: LedgerCleaner
+JSS(claim);                       // out: VaultInfo
 JSS(clear);                       // in/out: FetchInfo
 JSS(close);                       // out: BookChanges
 JSS(close_flags);                 // out: LedgerToJson
@@ -269,6 +270,7 @@ JSS(entry_price);                    // out: perpetual futures RPC
 JSS(ephemeral_key);                  // out: ValidatorInfo
 JSS(equity);                         // out: perpetual futures RPC
                                      // in/out: Manifest
+JSS(equity_value);                   // out: VaultInfo
 JSS(error);                          // out: error
 JSS(errored);                        //
 JSS(estimated_liquidation_price);    // out: perpetual futures RPC
@@ -672,6 +674,7 @@ JSS(total_bytes_recv);            // out: Peers
 JSS(total_bytes_sent);            // out: Peers
 JSS(total_coins);                 // out: LedgerToJson
 JSS(trading_fee);                 // out: amm_info
+JSS(tranches);                    // out: VaultInfo
 JSS(transTreeHash);               // out: ledger/Ledger.cpp
 JSS(transaction);                 // in: Tx
                                   // out: NetworkOPs, AcceptedLedgerTx,

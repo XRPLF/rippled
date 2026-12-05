@@ -175,3 +175,4 @@ XRPL_FEATURE(PerpetualFutures,            Supported::Yes, VoteBehavior::DefaultN
 // Requires Sponsor, LendingProtocol and SingleAssetVault.
 XRPL_FEATURE(AccountLeasing,              Supported::No,  VoteBehavior::DefaultNo)
 XRPL_FEATURE(SmartContract,               Supported::Yes, VoteBehavior::DefaultNo)
+XRPL_FEATURE(StructuredCredit,            Supported::No,  VoteBehavior::DefaultNo)
