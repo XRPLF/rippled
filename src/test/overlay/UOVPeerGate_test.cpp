@@ -87,8 +87,9 @@
 
 namespace xrpl::test {
 
-// Proposals, validations, manifests and squelches that carry a uov key are dropped while
-// featureQuantumUOV is disabled in the validated ledger.
+// A server accepts proposals, validations, manifests and squelches that carry a uov key with and
+// without featureQuantumUOV. It sends a squelch by reference and a manifest with a uov key only
+// while featureQuantumUOV is in the validated ledger.
 class UOVPeerGate_test : public beast::unit_test::Suite
 {
     static std::shared_ptr<CapturePeer>
@@ -261,36 +262,35 @@ class UOVPeerGate_test : public beast::unit_test::Suite
     testUOVProposalShape()
     {
         testcase("Proposal key and signature shape");
-        // Rules keeps a reference to its presets, so they outlive it.
-        using Amendments = std::unordered_set<UInt256, beast::Uhash<>>;
-        Amendments const onSet{featureQuantumUOV};
-        Amendments const offSet;
-        Rules const on{onSet};
-        Rules const off{offSet};
-
         auto const secp = randomKeyPair(KeyType::Secp256k1).first;
         auto const ed = randomKeyPair(KeyType::Ed25519).first;
         auto const reference = jtx::randomUOVValidatorKey().reference;
         auto const accountReference = pq::makeReference(calcAccountID(reference));
         std::string const s64(64, 'x'), s72(72, 'x'), s73(73, 'x'), s134(134, 'x'), s135(135, 'x'),
             s136(136, 'x');
-        auto const valid = [](Slice const& key, std::string const& sig, Rules const& rules) {
-            return xrpl::detail::proposalKeyAndSignatureValid(key, makeSlice(sig), rules);
+        auto const valid = [](Slice const& key, std::string const& sig) {
+            return xrpl::detail::proposalKeyAndSignatureValid(key, makeSlice(sig));
         };
 
-        BEAST_EXPECT(valid(secp.slice(), s64, off));
-        BEAST_EXPECT(valid(secp.slice(), s72, off));
-        BEAST_EXPECT(!valid(secp.slice(), s73, off));
-        BEAST_EXPECT(!valid(ed.slice(), s64, on));
+        // A secp256k1 key, with a signature of 64 to 72 bytes.
+        BEAST_EXPECT(!valid(secp.slice(), s135));
+        BEAST_EXPECT(valid(secp.slice(), s64));
+        BEAST_EXPECT(valid(secp.slice(), s72));
+        BEAST_EXPECT(!valid(secp.slice(), s73));
 
-        // A validator reference, with a signature of exactly 135 bytes, only with
-        // featureQuantumUOV.
-        BEAST_EXPECT(valid(reference.slice(), s135, on));
-        BEAST_EXPECT(!valid(reference.slice(), s135, off));
-        BEAST_EXPECT(!valid(reference.slice(), s134, on));
-        BEAST_EXPECT(!valid(reference.slice(), s136, on));
-        BEAST_EXPECT(!valid(reference.slice(), s64, on));
-        BEAST_EXPECT(!valid(makeSlice(accountReference), s135, on));
+        // An Ed25519 key signs no proposal.
+        BEAST_EXPECT(!valid(ed.slice(), s64));
+        BEAST_EXPECT(!valid(ed.slice(), s135));
+
+        // A validator reference, with a signature of exactly 135 bytes.
+        BEAST_EXPECT(valid(reference.slice(), s135));
+        BEAST_EXPECT(!valid(reference.slice(), s134));
+        BEAST_EXPECT(!valid(reference.slice(), s136));
+        BEAST_EXPECT(!valid(reference.slice(), s64));
+
+        // An account reference signs no proposal.
+        BEAST_EXPECT(!valid(makeSlice(accountReference), s135));
+        BEAST_EXPECT(!valid(makeSlice(accountReference), s64));
     }
 
     void
@@ -314,15 +314,16 @@ class UOVPeerGate_test : public beast::unit_test::Suite
                 overlay.onManifests(m, peer);
             };
 
-            // A secp256k1 or Ed25519 master over a uov signing key: accepted and relayed
-            // with featureQuantumUOV.
+            // A secp256k1 or Ed25519 master over a uov signing key: applied in both states,
+            // and relayed only with featureQuantumUOV.
             for (auto const type : {KeyType::Secp256k1, KeyType::Ed25519})
             {
                 auto const master = randomKeyPair(type);
                 auto const signing = jtx::randomUOVValidatorKey();
                 auto const manifest = jtx::uovValidatorManifest(master, signing, 1);
                 send(manifest);
-                BEAST_EXPECT((manifests.getSigningKey(master.first) == signing.reference) == uov);
+                BEAST_EXPECT(manifests.getSequence(master.first) == 1);
+                BEAST_EXPECT(manifests.getSigningKey(master.first) == signing.reference);
                 BEAST_EXPECT(sentManifest(*other, manifest) == uov);
             }
 
@@ -348,16 +349,15 @@ class UOVPeerGate_test : public beast::unit_test::Suite
                 overlay.onManifests(m, peer);
             };
 
-            // A uov master over a uov signing key, about 93.5 KB: accepted with
-            // featureQuantumUOV, and the validator is known by its reference.
+            // A uov master over a uov signing key, about 93.5 KB: applied in both states,
+            // and the validator is known by its reference.
             auto const master = jtx::randomUOVValidatorKey();
             auto const signing = jtx::randomUOVValidatorKey();
             auto const manifest = jtx::uovMasterManifest(master, signing, 1);
             BEAST_EXPECTS(manifest.size() > 93000, std::to_string(manifest.size()));
             send(manifest);
-            BEAST_EXPECT((manifests.getSigningKey(master.reference) == signing.reference) == uov);
+            BEAST_EXPECT(manifests.getSigningKey(master.reference) == signing.reference);
 
-            if (uov)
             {
                 auto const s = uovValidation(env, signing, calcNodeID(master.reference));
                 auto const m = std::make_shared<protocol::TMValidation>();
@@ -384,9 +384,11 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         auto const master = randomKeyPair(KeyType::Secp256k1);
         auto const nodeID = calcNodeID(master.first);
 
-        // A current manifest: the validation reaches the HashRouter and is relayed.
+        // A current manifest: the validation reaches the HashRouter and is relayed, with and
+        // without featureQuantumUOV.
+        for (bool const uov : {false, true})
         {
-            jtx::Env env{*this, uovFeatures(true)};
+            jtx::Env env{*this, uovFeatures(uov)};
             auto const peer = createPeer(env);
             auto const other = createPeer(env);
             auto const signing = jtx::randomUOVValidatorKey();
@@ -422,21 +424,6 @@ class UOVPeerGate_test : public beast::unit_test::Suite
             BEAST_EXPECT(!suppressed(env, sha512Half(s.slice())));
             BEAST_EXPECT(peer->feeCharge() == resource::kFeeTrivialPeer);
         }
-
-        // Without featureQuantumUOV the reference is a key of unknown type.
-        {
-            jtx::Env env{*this, uovFeatures(false)};
-            auto const peer = createPeer(env);
-            auto const signing = jtx::randomUOVValidatorKey();
-            applyUOVManifest(env, master, signing, 1);
-
-            auto const s = uovValidation(env, signing, nodeID);
-            auto const m = std::make_shared<protocol::TMValidation>();
-            m->set_validation(s.data(), s.size());
-            peer->onMessage(m);
-            BEAST_EXPECT(!suppressed(env, sha512Half(s.slice())));
-            BEAST_EXPECT(peer->feeCharge() == resource::kFeeInvalidData);
-        }
     }
 
     void
@@ -453,9 +440,11 @@ class UOVPeerGate_test : public beast::unit_test::Suite
             });
         };
 
-        // A current manifest: the proposal reaches the HashRouter and is relayed.
+        // A current manifest: the proposal reaches the HashRouter and is relayed, with and
+        // without featureQuantumUOV.
+        for (bool const uov : {false, true})
         {
-            jtx::Env env{*this, relayUntrusted(), uovFeatures(true)};
+            jtx::Env env{*this, relayUntrusted(), uovFeatures(uov)};
             auto const peer = createPeer(env);
             auto const other = createPeer(env);
             auto const signing = jtx::randomUOVValidatorKey();
@@ -487,40 +476,21 @@ class UOVPeerGate_test : public beast::unit_test::Suite
             BEAST_EXPECT(!suppressed(env, key));
             BEAST_EXPECT(peer->feeCharge() == resource::kFeeTrivialPeer);
         }
-
-        // Without featureQuantumUOV the reference is a key of unknown type.
-        {
-            jtx::Env env{*this, uovFeatures(false)};
-            auto const peer = createPeer(env);
-            auto const signing = jtx::randomUOVValidatorKey();
-            applyUOVManifest(env, master, signing, 1);
-
-            auto const [m, key] = uovProposal(env, signing);
-            peer->onMessage(m);
-            BEAST_EXPECT(!suppressed(env, key));
-            BEAST_EXPECT(peer->feeCharge() == resource::kFeeInvalidSignature);
-        }
     }
 
     void
     testUOVSquelch()
     {
         testcase("Squelch by a uov validator reference");
-        // Rules keeps a reference to its presets, so they outlive it.
-        using Amendments = std::unordered_set<UInt256, beast::Uhash<>>;
-        Amendments const onSet{featureQuantumUOV};
-        Amendments const offSet;
-        Rules const on{onSet};
-        Rules const off{offSet};
         auto const signing = jtx::randomUOVValidatorKey();
         auto const accountReference = pq::makeReference(calcAccountID(signing.reference));
         auto const secp = randomKeyPair(KeyType::Secp256k1).first;
 
-        // Receiving: a reference only with featureQuantumUOV.
-        BEAST_EXPECT(xrpl::detail::squelchValidatorKeyValid(signing.reference.slice(), on));
-        BEAST_EXPECT(!xrpl::detail::squelchValidatorKeyValid(signing.reference.slice(), off));
-        BEAST_EXPECT(!xrpl::detail::squelchValidatorKeyValid(makeSlice(accountReference), on));
-        BEAST_EXPECT(xrpl::detail::squelchValidatorKeyValid(secp.slice(), off));
+        // A reference names a validator only where uov keys are accepted.
+        BEAST_EXPECT(validatorMasterKeyEnabled(signing.reference.slice(), true));
+        BEAST_EXPECT(!validatorMasterKeyEnabled(signing.reference.slice(), false));
+        BEAST_EXPECT(!validatorMasterKeyEnabled(makeSlice(accountReference), true));
+        BEAST_EXPECT(validatorMasterKeyEnabled(secp.slice(), false));
 
         // Sending: a reference only with featureQuantumUOV in the validated ledger. The Env
         // adds its amendments after its first ledger is validated, so one more is closed.
@@ -548,6 +518,42 @@ class UOVPeerGate_test : public beast::unit_test::Suite
             handler.squelch(secp, unknown, 300);
             handler.unsquelch(secp, unknown);
             BEAST_EXPECTS(peer->sent().size() == sent, std::to_string(peer->sent().size()));
+        }
+    }
+
+    void
+    testSquelchKeyForms()
+    {
+        testcase("A squelch names a validator by a key or a validator reference");
+        auto const reference = fixedKey(0).reference;
+        auto const accountReference = pq::makeReference(calcAccountID(reference));
+
+        for (bool const uov : {false, true})
+        {
+            jtx::Env env{*this, uovFeatures(uov)};
+            auto const squelch = [&env](Slice const& validator) {
+                auto const peer = createPeer(env);
+                auto const m = std::make_shared<protocol::TMSquelch>();
+                m->set_squelch(true);
+                m->set_validatorpubkey(validator.data(), validator.size());
+                m->set_squelchduration(300);
+                peer->onMessage(m);
+                return peer->feeCharge();
+            };
+
+            // A validator reference: no charge.
+            auto const byReference = squelch(reference.slice());
+            BEAST_EXPECTS(byReference == resource::kFeeTrivialPeer, byReference.label());
+
+            // A 21-byte account reference names no validator: charged.
+            auto const byAccount = squelch(makeSlice(accountReference));
+            BEAST_EXPECTS(byAccount == resource::kFeeInvalidData, byAccount.label());
+
+            // No validator key: charged.
+            auto const peer = createPeer(env);
+            peer->onMessage(std::make_shared<protocol::TMSquelch>());
+            BEAST_EXPECTS(
+                peer->feeCharge() == resource::kFeeInvalidData, peer->feeCharge().label());
         }
     }
 
@@ -585,27 +591,6 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         peer->onMessage(m);
         BEAST_EXPECTS(peer->feeCharge() == resource::kFeeTrivialPeer, peer->feeCharge().label());
         BEAST_EXPECT(!env.app().getValidators().listed(validator));
-    }
-
-    void
-    testManifestsReceiveBound()
-    {
-        testcase("TMManifests receive bound follows QuantumUOV");
-        for (bool const uov : {false, true})
-        {
-            jtx::Env env{
-                *this,
-                uov ? jtx::testableAmendments() : jtx::testableAmendments() - featureQuantumUOV};
-            auto const peer = createPeer(env);
-            // Without QuantumUOV, develop's bound: the configured counts of manifests with no
-            // uov key; with it, the bound that holds the largest manifest.
-            auto const expected = uov ? kMaxManifestsMessageBytes
-                                      : (kMaxTrustedCount + kMaxUntrustedCount) *
-                    (kMaxClassicalManifestBytes + kManifestFramingBytes);
-            BEAST_EXPECTS(
-                peer->maxManifestsMessageSize() == expected,
-                std::to_string(peer->maxManifestsMessageSize()));
-        }
     }
 
     void
@@ -1965,9 +1950,9 @@ public:
         testUOVValidation();
         testUOVProposal();
         testUOVSquelch();
+        testSquelchKeyForms();
         testManifestsSplit();
         testUovListKeptUncharged();
-        testManifestsReceiveBound();
         testUovManifestCost();
         testClusterUovProposal();
         testUovMasterKeyCached();

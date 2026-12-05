@@ -1990,7 +1990,7 @@ ValidatorList::updateTrusted(
     NetworkOPs& ops,
     Overlay& overlay,
     HashRouter& hashRouter,
-    bool uovEnabled)
+    bool uovMastersTrusted)
 {
     using namespace std::chrono_literals;
     if (timeKeeper_.now() > closeTime + 30s)
@@ -2000,7 +2000,7 @@ ValidatorList::updateTrusted(
 
     // The first round with QuantumUOV enabled applies the lists kept from publishers with a uov
     // key.
-    bool const rebuiltForUov = uovEnabled && !uovListsRebuilt_;
+    bool const rebuiltForUov = uovMastersTrusted && !uovListsRebuilt_;
     if (rebuiltForUov)
         rebuildListsForUov(lock);
 
@@ -2085,8 +2085,8 @@ ValidatorList::updateTrusted(
 
     // A uov reference listed in [validators], or the master key of a local uov token, is
     // trusted only while QuantumUOV is enabled; a publisher's list leaves it out before then.
-    auto const enabled = [uovEnabled](PublicKey const& key) {
-        return validatorMasterKeyEnabled(key.slice(), uovEnabled);
+    auto const enabled = [uovMastersTrusted](PublicKey const& key) {
+        return validatorMasterKeyEnabled(key.slice(), uovMastersTrusted);
     };
 
     auto it = trustedMasterKeys_.cbegin();

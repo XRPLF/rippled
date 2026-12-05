@@ -694,19 +694,18 @@ OverlayImpl::onManifests(
     bool skippedUntrusted = false;
 
     std::vector<std::string_view> relay;
-    auto const rules = app_.getLedgerMaster().getValidatedRules();
     bool const uovEnabled = app_.getLedgerMaster().isUovEnabled();
 
     for (std::size_t i = 0; i < total; ++i)
     {
         auto& s = m->list().Get(i).stobject();
 
-        if (auto mo = deserializeManifest(s, journal, maxManifestBytes(rules)))
+        if (auto mo = deserializeManifest(s, journal, kMaxManifestBytes))
         {
-            // A uov key waits for featureQuantumUOV.
-            if (!validatorKeysEnabled(*mo, rules))
+            // A uov master key signs only for a uov signing key.
+            if (!manifestKeysEnabled(*mo, true))
             {
-                JLOG(journal.debug()) << "Manifest: a key the rules do not accept";
+                JLOG(journal.debug()) << "Manifest: a key of a type that is not accepted";
                 continue;
             }
 

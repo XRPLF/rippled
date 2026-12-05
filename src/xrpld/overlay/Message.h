@@ -42,24 +42,6 @@ constexpr std::size_t kMaxManifestsMessageBytes = megabytes(32);
 static_assert(kMaxManifestsMessageBytes < kMaximumMessageSize);
 static_assert(kMaxManifestBytes + kManifestFramingBytes <= kMaxManifestsMessageBytes);
 
-/**
- * Upper bound on the wire size of a TMManifests message while QuantumUOV is
- * not enabled, as on develop: both counts' worth of manifests with no uov key,
- * plus framing per entry.
- *
- * @param trustedCount Trusted manifests per message.
- * @param untrustedCount Untrusted manifests per message.
- * @return The bound in bytes.
- */
-constexpr std::size_t
-maximumManifestsMessageSize(std::size_t const trustedCount, std::size_t const untrustedCount)
-{
-    return (trustedCount + untrustedCount) * (kMaxClassicalManifestBytes + kManifestFramingBytes);
-}
-
-static_assert(
-    maximumManifestsMessageSize(kMaxTrustedCount, kMaxUntrustedCount) < kMaximumMessageSize);
-
 // VFALCO NOTE If we forward declare Message and write out shared_ptr
 //             instead of using the in-class type alias, we can remove the
 //             entire ripple.pb.h from the main headers.

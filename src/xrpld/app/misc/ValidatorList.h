@@ -527,8 +527,9 @@ public:
      *
      * @param hashRouter router that suppresses a relayed list
      *
-     * @param uovEnabled whether QuantumUOV is enabled in that ledger; the first call
-     * that passes true applies the lists kept from publishers with a uov key
+     * @param uovMastersTrusted whether a uov master key is trusted:
+     * LedgerMaster::uovMastersTrusted(); the first call that passes true applies the lists
+     * kept from publishers with a uov key
      *
      * @return TrustedKeyChanges instance with newly trusted or untrusted
      * node identities.
@@ -544,7 +545,7 @@ public:
         NetworkOPs& ops,
         Overlay& overlay,
         HashRouter& hashRouter,
-        bool uovEnabled = false);
+        bool uovMastersTrusted = false);
 
     /**
      * Get quorum value for current trusted key set
