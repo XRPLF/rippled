@@ -1,4 +1,7 @@
 
+#include <test/jtx/ReorderFields.h>
+
+#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/random.h>
 #include <xrpl/beast/unit_test/suite.h>
@@ -151,6 +154,67 @@ class STValidation_test : public beast::unit_test::Suite
     };
 
 public:
+    void
+    testCanonicalOrder()
+    {
+        testcase("Deserialization: Canonical Field Order");
+
+        auto const lookup = [](PublicKey const& pk) { return calcNodeID(pk); };
+
+        // Parse a known-good, canonically ordered validation, then rebuild it
+        // with its fields reversed on the wire.
+        SerialIter sit{kPayload8};
+        auto const canonical = std::make_shared<STValidation>(
+            sit,
+            lookup,
+            STValidation::DeserializeOptions{
+                .checkSignature = false,
+                .requireCanonicalOrder = false,
+            });
+        Blob const reordered = test::jtx::reverseFieldOrder(*canonical);
+
+        // Sanity: the reordered encoding is genuinely different bytes.
+        BEAST_EXPECT(makeSlice(reordered) != makeSlice(canonical->getSerialized()));
+
+        // Accepted when canonical order is not required.
+        try
+        {
+            SerialIter sitReordered{makeSlice(reordered)};
+            auto const val = std::make_shared<STValidation>(
+                sitReordered,
+                lookup,
+                STValidation::DeserializeOptions{
+                    .checkSignature = false,
+                    .requireCanonicalOrder = false,
+                });
+            // STObject::add writes fields sorted by field code, so the parsed
+            // object serializes back to the canonical bytes.
+            BEAST_EXPECT(val->getSerialized() == canonical->getSerialized());
+        }
+        catch (std::exception const& ex)
+        {
+            fail(std::string("Unexpected exception thrown: ") + ex.what());
+        }
+
+        // Rejected when canonical order is required.
+        try
+        {
+            SerialIter sitReordered{makeSlice(reordered)};
+            auto const val = std::make_shared<STValidation>(
+                sitReordered,
+                lookup,
+                STValidation::DeserializeOptions{
+                    .checkSignature = false,
+                    .requireCanonicalOrder = true,
+                });
+            fail("Expected exception not thrown from reordered validation");
+        }
+        catch (std::exception const& ex)
+        {
+            BEAST_EXPECT(strcmp(ex.what(), "Fields in object are not in canonical order") == 0);
+        }
+    }
+
     void
     testDeserialization()
     {
@@ -347,6 +411,7 @@ public:
     run() override
     {
         testDeserialization();
+        testCanonicalOrder();
     }
 };
 
