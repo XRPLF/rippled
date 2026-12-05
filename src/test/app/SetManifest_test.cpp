@@ -2819,14 +2819,14 @@ class SetManifest_test : public beast::unit_test::Suite
         };
         {
             auto const accepted =
-                cache.applyLedger(uovReader, HashSet<PublicKey>{uovOther.reference});
+                cache.applyLedger(uovReader, HashSet<PublicKey>{uovOther.reference}).accepted;
             BEAST_EXPECTS(accepted == 0, std::to_string(accepted));
         }
         BEAST_EXPECT(!cache.getSequence(uovMaster.reference));
         BEAST_EXPECT(!cache.getSequence(uovOther.reference));
         {
             auto const accepted =
-                cache.applyLedger(uovReader, HashSet<PublicKey>{uovMaster.reference});
+                cache.applyLedger(uovReader, HashSet<PublicKey>{uovMaster.reference}).accepted;
             BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
         }
     }
@@ -3433,18 +3433,24 @@ class SetManifest_test : public beast::unit_test::Suite
         BEAST_EXPECT(bytes > 2 * 46'593);
         BEAST_EXPECT(fee == XRPAmount{base.drops() * (100 + (10 * bytes))});
 
-        BEAST_EXPECT(engineResult(submit(env, manifest)) == "tesSUCCESS");
+        auto const result = submit(env, manifest);
+        BEAST_EXPECT(engineResult(result) == "tesSUCCESS");
         env.close();
         BEAST_EXPECT(balance() == before - *fee);
+        // The key forms are in no node of the metadata.
+        expectMetadataWithoutManifest(env, result);
 
-        // Both copies are keyed by the 33 byte references and hold the key
-        // forms, so either copy rebuilds the manifest both keys signed.
+        // Both copies are keyed by the 33 byte references and name the keys
+        // by them. sfManifestData holds the key forms, so either copy gives
+        // the manifest both keys signed.
         auto const byMaster = env.le(keylet::manifest(master.reference));
         auto const bySigning = env.le(keylet::manifest(signing.reference));
         if (!BEAST_EXPECT(byMaster && bySigning))
             return;
-        BEAST_EXPECT(byMaster->getFieldVL(sfPublicKey) == master.keyForm);
-        BEAST_EXPECT(bySigning->getFieldVL(sfSigningPubKey) == signing.keyForm);
+        BEAST_EXPECT(makeSlice(byMaster->getFieldVL(sfPublicKey)) == master.reference.slice());
+        BEAST_EXPECT(
+            makeSlice(bySigning->getFieldVL(sfSigningPubKey)) == signing.reference.slice());
+        BEAST_EXPECT(makeSlice(bySigning->getFieldVL(sfManifestData)) == makeSlice(manifest));
         BEAST_EXPECT(
             byMaster->getFieldH256(sfManifestID) == keylet::manifest(signing.reference).key);
         BEAST_EXPECT(

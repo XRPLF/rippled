@@ -1081,22 +1081,36 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         BEAST_EXPECT(peer->feeCharge() == resource::kFeeTrivialPeer);
     }
 
-    // A ledger entry at `kl` that mirrors `manifest`, as SetManifest writes one.
+    // A ledger entry at `kl` that holds `manifest`, as SetManifest writes one.
     static std::shared_ptr<SLE>
     manifestEntry(Keylet const& kl, AccountID const& account, std::string const& manifest)
     {
-        SerialIter sit{makeSlice(manifest)};
-        STObject const st{sit, sfGeneric};
+        auto const parsed = deserializeManifest(manifest);
         auto sle = std::make_shared<SLE>(kl);
         sle->setAccountID(sfAccount, account);
-        sle->setFieldU32(sfSequence, st.getFieldU32(sfSequence));
-        sle->setFieldVL(sfPublicKey, st.getFieldVL(sfPublicKey));
-        sle->setFieldVL(sfMasterSignature, st.getFieldVL(sfMasterSignature));
-        sle->setFieldVL(sfSigningPubKey, st.getFieldVL(sfSigningPubKey));
-        sle->setFieldVL(sfSignature, st.getFieldVL(sfSignature));
+        sle->setFieldU32(sfSequence, parsed->sequence);
+        sle->setFieldVL(sfPublicKey, parsed->masterKey.slice());
+        if (parsed->signingKey)
+            sle->setFieldVL(sfSigningPubKey, parsed->signingKey->slice());
+        sle->setFieldVL(sfManifestData, makeSlice(manifest));
+        sle->setFieldU64(sfOwnerNode, 0);
         sle->setFieldH256(sfPreviousTxnID, uint256{});
         sle->setFieldU32(sfPreviousTxnLgrSeq, 0);
         return sle;
+    }
+
+    // `manifest` with one bit of its master signature changed.
+    static std::string
+    forgeMasterSignature(std::string const& manifest)
+    {
+        SerialIter sit{makeSlice(manifest)};
+        STObject st{sit, sfGeneric};
+        auto signature = st.getFieldVL(sfMasterSignature);
+        signature[signature.size() / 2] ^= 0xff;
+        st.setFieldVL(sfMasterSignature, signature);
+        Serializer s;
+        st.add(s);
+        return std::string{static_cast<char const*>(s.data()), s.size()};
     }
 
     // Looks `reference` up as a peer message does. On a miss, runs the job the miss added and
@@ -1220,13 +1234,10 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         // A trusted copy whose signature does not verify is refused once: the next validated
         // ledger with the same copy reads it but does not verify it again.
         {
-            auto entry = manifestEntry(
+            auto const entry = manifestEntry(
                 keylet::manifest(trustedMaster.reference),
                 calcAccountID(trustedMaster.reference),
-                jtx::uovMasterManifest(trustedMaster, trustedSigning, 2));
-            auto signature = entry->getFieldVL(sfMasterSignature);
-            signature[signature.size() / 2] ^= 0xff;
-            entry->setFieldVL(sfMasterSignature, signature);
+                forgeMasterSignature(jtx::uovMasterManifest(trustedMaster, trustedSigning, 2)));
             OpenView forged{&*validated};
             forged.rawReplace(entry);
 
@@ -1554,10 +1565,8 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         ManifestLookup lookup{beast::Journal{sink}};
 
         // A copy with sequence 2 whose master signature does not verify: refused.
-        auto forgedEntry = manifestEntry(key, calcAccountID(master.reference), manifest);
-        auto signature = forgedEntry->getFieldVL(sfMasterSignature);
-        signature[signature.size() / 2] ^= 0xff;
-        forgedEntry->setFieldVL(sfMasterSignature, signature);
+        auto const forgedEntry =
+            manifestEntry(key, calcAccountID(master.reference), forgeMasterSignature(manifest));
         OpenView forged{&*validated};
         forged.rawInsert(forgedEntry);
         BEAST_EXPECT(!lookUp(
@@ -1592,12 +1601,19 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         if (!BEAST_EXPECT(validated))
             return;
 
-        // A copy whose sfPublicKey is 33 bytes that are a key of no type.
+        // A copy whose manifest has a master key of 33 bytes that are a key of
+        // no type.
         auto const key = keylet::manifest(master.pk());
-        auto entry = manifestEntry(key, master.id(), jtx::makeManifest(master, signing, 1));
+        auto const manifest = jtx::makeManifest(master, signing, 1);
+        auto entry = manifestEntry(key, master.id(), manifest);
+        SerialIter sit{makeSlice(manifest)};
+        STObject st{sit, sfGeneric};
         Blob notAKey(33, 0x00);
         notAKey[0] = 0x05;
-        entry->setFieldVL(sfPublicKey, notAKey);
+        st.setFieldVL(sfPublicKey, notAKey);
+        Serializer unparseable;
+        st.add(unparseable);
+        entry->setFieldVL(sfManifestData, unparseable.slice());
         OpenView stored{&*validated};
         stored.rawInsert(entry);
         auto const view = std::make_shared<ReadRecordingView const>(stored);
