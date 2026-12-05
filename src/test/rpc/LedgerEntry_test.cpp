@@ -3,13 +3,13 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/Oracle.h>
 #include <test/jtx/TestHelpers.h>
-#include <test/jtx/TrustedPublisherServer.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/credentials.h>
 #include <test/jtx/delegate.h>
 #include <test/jtx/deposit.h>
 #include <test/jtx/envconfig.h>
 #include <test/jtx/flags.h>
+#include <test/jtx/manifest.h>
 #include <test/jtx/mpt.h>
 #include <test/jtx/multisign.h>
 #include <test/jtx/offer.h>
@@ -21,11 +21,8 @@
 #include <test/jtx/token.h>
 #include <test/jtx/txflags.h>
 
-#include <xrpld/core/Config.h>
-
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/StringUtilities.h>
-#include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/contract.h>
@@ -2366,10 +2363,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
         using namespace test::jtx;
 
         // A SetManifest is unsigned, so the network must require NetworkID.
-        Env env{*this, envconfig([](std::unique_ptr<Config> cfg) {
-                    cfg->networkId = 21337;
-                    return cfg;
-                })};
+        Env env{*this, envconfig(networkID, kManifestTestNetworkID)};
 
         Account const master{"master", KeyType::Ed25519};
         Account const ephemeral{"ephemeral", KeyType::Ed25519};
@@ -2377,13 +2371,9 @@ class LedgerEntry_test : public beast::unit_test::Suite
         env.fund(XRP(10000), master);
         env.close();
 
-        auto const manifest = base64Decode(
-            TrustedPublisherServer::makeManifestString(
-                master.pk(), master.sk(), ephemeral.pk(), ephemeral.sk(), 1));
+        auto const manifest = makeManifest(master, ephemeral, 1);
         {
-            json::Value submitParams;
-            submitParams[jss::manifest] = strHex(manifest);
-            auto const submitted = env.rpc("json", "submit", to_string(submitParams))[jss::result];
+            auto const submitted = submitManifest(env, manifest);
             BEAST_EXPECTS(
                 submitted[jss::engine_result] == "tesSUCCESS", submitted.toStyledString());
         }

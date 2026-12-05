@@ -13,8 +13,6 @@
 #include <test/jtx/vault.h>
 #include <test/unit_test/SuiteJournal.h>
 
-#include <xrpld/core/Config.h>
-
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/base_uint.h>
@@ -1680,10 +1678,7 @@ class InvariantsMisc_test : public InvariantsBase
         // the first account. A SetManifest is unsigned, so the network must
         // require NetworkID.
         auto const makeNetworkEnv = [this]() {
-            return Env{*this, envconfig([](std::unique_ptr<Config> cfg) {
-                           cfg->networkId = 21337;
-                           return cfg;
-                       })};
+            return Env{*this, envconfig(networkID, kManifestTestNetworkID)};
         };
         Preclose const publishManifest = [this](Account const& a1, Account const&, Env& env) {
             Account const ephemeral{"ephemeral"};

@@ -21,6 +21,10 @@
 
 namespace xrpl::test::jtx {
 
+// The network ID of the manifest tests. A network with an ID above 1024
+// requires sfNetworkID in each transaction.
+inline constexpr std::uint32_t kManifestTestNetworkID = 21'337;
+
 /**
  * Submit a manifest through the `manifest` parameter of the submit RPC.
  *

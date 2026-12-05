@@ -93,7 +93,7 @@ struct SetManifest_test : public beast::unit_test::Suite
     makeConfig(std::int64_t fee = 10)
     {
         return jtx::envconfig([fee](std::unique_ptr<Config> cfg) {
-            cfg->networkId = 21337;
+            cfg = jtx::networkID(std::move(cfg), jtx::kManifestTestNetworkID);
             cfg->fees.referenceFee = XRPAmount{fee};
             return cfg;
         });
@@ -191,7 +191,7 @@ struct SetManifest_test : public beast::unit_test::Suite
         AccountID const& account,
         std::function<void(STObject&)> const& tweak = {})
     {
-        auto const build = [&](XRPAmount fee, bool tweaked) {
+        auto const build = [&](XRPAmount fee) {
             return std::make_shared<STTx const>(ttMANIFEST_SET, [&](STObject& obj) {
                 obj.setAccountID(sfAccount, account);
                 obj.setFieldU32(sfSequence, 0);
@@ -203,7 +203,7 @@ struct SetManifest_test : public beast::unit_test::Suite
                 SerialIter mit{makeSlice(manifest)};
                 obj.peekFieldObject(sfManifest).set(mit);
 
-                if (tweaked && tweak)
+                if (tweak)
                     tweak(obj);
             });
         };
@@ -211,10 +211,8 @@ struct SetManifest_test : public beast::unit_test::Suite
         // The canonical Fee makeSetManifestTx() uses for the open ledger.
         SerialIter mit{makeSlice(manifest)};
         STObject const manifestObject{mit, sfManifest};
-        return build(
-            canonicalSetManifestFee(env.current()->fees().base, manifestObject)
-                .value_or(XRPAmount{0}),
-            true);
+        return build(canonicalSetManifestFee(env.current()->fees().base, manifestObject)
+                         .value_or(XRPAmount{0}));
     }
 
     /**
