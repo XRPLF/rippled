@@ -1079,7 +1079,8 @@ TEST_F(CommandsTest, sign_list_refuses_a_document_verify_list_cannot_read)
     large.tokenFile = file("token.txt");
     large.outFile = file("large-signed.json");
     EXPECT_EQ(
-        commandError("sign_list", {list}, large), "The signed list is larger than 4194304 bytes");
+        commandError("sign_list", {list.string()}, large),
+        "The signed list is larger than 4194304 bytes");
     EXPECT_FALSE(std::filesystem::exists(*large.outFile));
 }
 
