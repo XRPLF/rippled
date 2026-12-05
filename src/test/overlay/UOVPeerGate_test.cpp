@@ -15,6 +15,7 @@
 #include <xrpld/core/Config.h>
 #include <xrpld/overlay/Compression.h>
 #include <xrpld/overlay/Message.h>
+#include <xrpld/overlay/Peer.h>
 #include <xrpld/overlay/Slot.h>
 #include <xrpld/overlay/detail/ManifestLookup.h>
 #include <xrpld/overlay/detail/OverlayImpl.h>
@@ -669,6 +670,56 @@ class UOVPeerGate_test : public beast::unit_test::Suite
                 peer->charges().size() == charged + 1 &&
                 peer->charges().back() == resource::kFeeInvalidSignature);
         }
+    }
+
+    void
+    testManifestGossipOff()
+    {
+        testcase("[manifest_gossip] 0 drops each received TMManifests message");
+
+        Config config;
+        BEAST_EXPECT(config.manifestGossip);
+        config.loadFromString(std::string("[") + Sections::kManifestGossip + "]\n0\n");
+        BEAST_EXPECT(!config.manifestGossip);
+
+        auto const master = jtx::randomUOVValidatorKey();
+        auto const manifest = jtx::uovMasterManifest(master, jtx::randomUOVValidatorKey(), 1);
+        auto const message = std::make_shared<protocol::TMManifests>();
+        message->add_list()->set_stobject(manifest);
+
+        // With the default, the same message applies the manifest.
+        {
+            jtx::Env env{*this};
+            auto& overlay = dynamic_cast<OverlayImpl&>(env.app().getOverlay());
+            overlay.onManifests(message, createPeer(env));
+            BEAST_EXPECT(env.app().getValidatorManifests().getSequence(master.reference) == 1);
+        }
+
+        std::string logs;
+        Peer::ID peerID = 0;
+        {
+            jtx::Env env{
+                *this,
+                jtx::envconfig([](std::unique_ptr<Config> cfg) {
+                    cfg->manifestGossip = false;
+                    return cfg;
+                }),
+                std::make_unique<CaptureLogs>(&logs),
+                beast::Severity::Warning};
+            auto const peer = createPeer(env);
+            auto const other = createPeer(env);
+            peerID = peer->id();
+            auto& overlay = dynamic_cast<OverlayImpl&>(env.app().getOverlay());
+            overlay.onManifests(message, peer);
+            env.app().getJobQueue().rendezvous();
+
+            BEAST_EXPECT(!env.app().getValidatorManifests().getSequence(master.reference));
+            BEAST_EXPECTS(peer->charges().empty(), std::to_string(peer->charges().size()));
+            BEAST_EXPECTS(other->sent().empty(), std::to_string(other->sent().size()));
+        }
+        auto const line =
+            "Manifest gossip off: dropped 1 manifests from peer " + std::to_string(peerID);
+        BEAST_EXPECTS(logs.find(line) != std::string::npos, logs);
     }
 
     void
@@ -1975,6 +2026,7 @@ public:
         testUovManifestCost();
         testClusterUovProposal();
         testUovMasterKeyCached();
+        testManifestGossipOff();
         testLedgerKeyForm();
         testLedgerKeyFormBeforePublication();
         testManifestLookup();
