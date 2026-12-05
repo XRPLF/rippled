@@ -148,6 +148,41 @@ class SetManifest_test : public beast::unit_test::Suite
         return sequence ? std::to_string(*sequence) : std::string{"no sequence"};
     }
 
+    // Checks the metadata of the transaction of `result` in the last closed
+    // ledger: it holds no signed manifest bytes, and it is small. The
+    // transaction carries the manifest, so the metadata does not repeat it.
+    void
+    expectMetadataWithoutManifest(
+        jtx::Env& env,
+        json::Value const& result,
+        std::source_location const location = std::source_location::current())
+    {
+        UInt256 id;
+        if (!id.parseHex(result[jss::tx_json][jss::hash].asString()))
+        {
+            expect(false, result.toStyledString(), location.file_name(), location.line());
+            return;
+        }
+        auto const meta = env.closed()->txRead(id).second;
+        if (!meta)
+        {
+            expect(false, "no metadata", location.file_name(), location.line());
+            return;
+        }
+        auto const text = to_string(meta->getJson(JsonOptions::Values::None));
+        for (std::string const name : {"ManifestData", "MasterSignature", "Signature"})
+        {
+            expect(
+                !text.contains('"' + name + '"'),
+                name + ": " + text,
+                location.file_name(),
+                location.line());
+        }
+        Serializer s;
+        meta->add(s);
+        expect(s.size() < 2'000, std::to_string(s.size()), location.file_name(), location.line());
+    }
+
     // The manifest object that `tx` carries.
     static STObject const&
     manifestOf(STTx const& tx)
@@ -383,6 +418,7 @@ class SetManifest_test : public beast::unit_test::Suite
         expectEngineResult(result, "tesSUCCESS");
         BEAST_EXPECTS(result[jss::tx_json][jss::NetworkID] == 21337, result.toStyledString());
         env.close();
+        expectMetadataWithoutManifest(env, result);
 
         // 10 * (100 + 10 * 208)
         env.require(Balance(master, XRP(1000) - drops(21'800)));
@@ -423,18 +459,12 @@ class SetManifest_test : public beast::unit_test::Suite
             makeSlice(byEphemeral->getFieldVL(sfSigningPubKey)) == ephemeral.pk().slice(),
             strHex(byEphemeral->getFieldVL(sfSigningPubKey)));
 
-        // Both signatures are mirrored so the object can be verified, and
-        // re-served, by any node that reads it.
-        SerialIter manifestIter{makeSlice(manifest)};
-        STObject const submitted{manifestIter, sfGeneric};
+        // Each copy holds the bytes that the keys signed, so any node that
+        // reads it can verify it and serve it.
         for (auto const& copy : {byMaster, byEphemeral})
         {
-            BEAST_EXPECTS(
-                copy->getFieldVL(sfMasterSignature) == submitted.getFieldVL(sfMasterSignature),
-                strHex(copy->getFieldVL(sfMasterSignature)));
-            BEAST_EXPECTS(
-                copy->getFieldVL(sfSignature) == submitted.getFieldVL(sfSignature),
-                strHex(copy->getFieldVL(sfSignature)));
+            auto const stored = copy->getFieldVL(sfManifestData);
+            BEAST_EXPECTS(makeSlice(stored) == makeSlice(manifest), strHex(stored));
         }
 
         // The entries have no owner and hold no reserve.
@@ -476,8 +506,12 @@ class SetManifest_test : public beast::unit_test::Suite
 
         // Rotating the ephemeral key erases both old copies and writes two
         // new ones, so the two can never drift apart.
-        expectEngineResult(submit(env, makeManifest(master, eph2, 2)), "tesSUCCESS");
-        env.close();
+        {
+            auto const result = submit(env, makeManifest(master, eph2, 2));
+            expectEngineResult(result, "tesSUCCESS");
+            env.close();
+            expectMetadataWithoutManifest(env, result);
+        }
 
         BEAST_EXPECTS(env.seq(master) == seqBefore, std::to_string(env.seq(master)));
         BEAST_EXPECT(!env.le(keylet::manifest(eph1.pk())));
@@ -546,10 +580,13 @@ class SetManifest_test : public beast::unit_test::Suite
         expectEngineResult(submit(env, makeManifest(master, ephemeral, 1)), "tesSUCCESS");
         env.close();
 
-        expectEngineResult(
-            submit(env, makeManifest(master, ephemeral, std::numeric_limits<std::uint32_t>::max())),
-            "tesSUCCESS");
-        env.close();
+        {
+            auto const result = submit(
+                env, makeManifest(master, ephemeral, std::numeric_limits<std::uint32_t>::max()));
+            expectEngineResult(result, "tesSUCCESS");
+            env.close();
+            expectMetadataWithoutManifest(env, result);
+        }
 
         // The first manifest has 208 bytes and the revocation has 107 bytes:
         // 10 * (100 + 10 * 208) and 10 * (100 + 10 * 107).
@@ -2422,14 +2459,14 @@ class SetManifest_test : public beast::unit_test::Suite
             auto const sle = env.le(keylet::manifest(key));
             if (!BEAST_EXPECT(sle))
                 return;
-            if (!BEAST_EXPECT(sle->isFieldPresent(sfDomain)))
-                return;
-            auto const stored = sle->getFieldVL(sfDomain);
-            BEAST_EXPECTS(makeSlice(stored) == makeSlice(domain), strHex(stored));
+            // The domain is in the signed bytes only.
+            BEAST_EXPECT(!sle->isFieldPresent(sfDomain));
+            auto const stored = sle->getFieldVL(sfManifestData);
+            BEAST_EXPECTS(makeSlice(stored) == makeSlice(manifest), strHex(stored));
         }
 
-        // The manifest that is rebuilt from the entry verifies, so the entry
-        // keeps the domain that the master key signed.
+        // The manifest that the entry holds verifies, so the entry keeps the
+        // domain that the master key signed.
         ManifestCache cache;
         auto const accepted = applyLedgerManifests(cache, *env.closed(), {master.pk()}).accepted;
         BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
@@ -2618,16 +2655,17 @@ class SetManifest_test : public beast::unit_test::Suite
         expectNotApplied(rootReader, "account root");
         BEAST_EXPECT(!cache.applyLedgerSigningKey(rootReader, 5, ephemeral.pk()));
 
-        // A Manifest entry with no signing key and no signature rebuilds no
+        // A Manifest entry whose sfManifestData does not parse holds no
         // manifest.
         auto const partial = std::make_shared<SLE>(keylet::manifest(master.pk()));
         partial->setAccountID(sfAccount, master.id());
         partial->setFieldVL(sfPublicKey, master.pk().slice());
         partial->setFieldU32(sfSequence, 1);
+        partial->setFieldVL(sfManifestData, Blob{0x01});
         ManifestLedgerReader const partialReader = [&](Keylet const&) {
             return std::shared_ptr<SLE const>{partial};
         };
-        expectNotApplied(partialReader, "entry without signatures");
+        expectNotApplied(partialReader, "entry without a manifest");
         // Another ledger sequence, so that the key is read again.
         BEAST_EXPECT(!cache.applyLedgerSigningKey(partialReader, 6, ephemeral.pk()));
 

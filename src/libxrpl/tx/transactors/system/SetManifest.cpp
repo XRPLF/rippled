@@ -423,25 +423,18 @@ SetManifest::doApply()
         return tefBAD_LEDGER;
     }
 
-    // Mirror the manifest losslessly, signatures included, so any node can
-    // reconstruct and independently verify it (ManifestCache::applyLedger).
-    // Field *presence* is copied faithfully: sfVersion is soeDEFAULT in the
-    // manifest format, so adding an absent one would alter the signed
-    // payload and break verification.
+    // Each copy holds the signed bytes of the manifest, so any node can
+    // verify it (ManifestCache::applyLedger), and names the keys and the
+    // sequence that the ledger logic reads.
+    auto const manifestData = obj.getSerializer();
     auto const write = [&](Keylet const& kl, std::optional<UInt256> const& other) {
         auto sleMan = std::make_shared<SLE>(kl);
         sleMan->setAccountID(sfAccount, accountID_);
-        sleMan->setFieldU32(sfSequence, obj.getFieldU32(sfSequence));
-        sleMan->setFieldVL(sfPublicKey, obj.getFieldVL(sfPublicKey));
-        sleMan->setFieldVL(sfMasterSignature, obj.getFieldVL(sfMasterSignature));
-        if (obj.isFieldPresent(sfVersion))
-            sleMan->setFieldU16(sfVersion, obj.getFieldU16(sfVersion));
-        if (obj.isFieldPresent(sfSigningPubKey))
-            sleMan->setFieldVL(sfSigningPubKey, obj.getFieldVL(sfSigningPubKey));
-        if (obj.isFieldPresent(sfSignature))
-            sleMan->setFieldVL(sfSignature, obj.getFieldVL(sfSignature));
-        if (obj.isFieldPresent(sfDomain))
-            sleMan->setFieldVL(sfDomain, obj.getFieldVL(sfDomain));
+        sleMan->setFieldVL(sfPublicKey, manifest.masterKey.slice());
+        if (manifest.signingKey)
+            sleMan->setFieldVL(sfSigningPubKey, manifest.signingKey->slice());
+        sleMan->setFieldU32(sfSequence, manifest.sequence);
+        sleMan->setFieldVL(sfManifestData, manifestData.slice());
         if (other)
             sleMan->setFieldH256(sfManifestID, *other);
         view().insert(sleMan);

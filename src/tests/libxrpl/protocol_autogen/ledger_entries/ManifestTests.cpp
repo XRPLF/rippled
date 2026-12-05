@@ -24,10 +24,7 @@ TEST(ManifestTests, BuilderSettersRoundTrip)
     auto const publicKeyValue = canonical_VL();
     auto const signingPubKeyValue = canonical_VL();
     auto const sequenceValue = canonical_UINT32();
-    auto const versionValue = canonical_UINT16();
-    auto const domainValue = canonical_VL();
-    auto const masterSignatureValue = canonical_VL();
-    auto const signatureValue = canonical_VL();
+    auto const manifestDataValue = canonical_VL();
     auto const manifestIDValue = canonical_UINT256();
     auto const previousTxnIDValue = canonical_UINT256();
     auto const previousTxnLgrSeqValue = canonical_UINT32();
@@ -36,15 +33,12 @@ TEST(ManifestTests, BuilderSettersRoundTrip)
         accountValue,
         publicKeyValue,
         sequenceValue,
-        masterSignatureValue,
+        manifestDataValue,
         previousTxnIDValue,
         previousTxnLgrSeqValue
     };
 
     builder.setSigningPubKey(signingPubKeyValue);
-    builder.setVersion(versionValue);
-    builder.setDomain(domainValue);
-    builder.setSignature(signatureValue);
     builder.setManifestID(manifestIDValue);
 
     builder.setLedgerIndex(index);
@@ -75,9 +69,9 @@ TEST(ManifestTests, BuilderSettersRoundTrip)
     }
 
     {
-        auto const& expected = masterSignatureValue;
-        auto const actual = entry.getMasterSignature();
-        expectEqualField(expected, actual, "sfMasterSignature");
+        auto const& expected = manifestDataValue;
+        auto const actual = entry.getManifestData();
+        expectEqualField(expected, actual, "sfManifestData");
     }
 
     {
@@ -98,30 +92,6 @@ TEST(ManifestTests, BuilderSettersRoundTrip)
         ASSERT_TRUE(actualOpt.has_value());
         expectEqualField(expected, *actualOpt, "sfSigningPubKey");
         EXPECT_TRUE(entry.hasSigningPubKey());
-    }
-
-    {
-        auto const& expected = versionValue;
-        auto const actualOpt = entry.getVersion();
-        ASSERT_TRUE(actualOpt.has_value());
-        expectEqualField(expected, *actualOpt, "sfVersion");
-        EXPECT_TRUE(entry.hasVersion());
-    }
-
-    {
-        auto const& expected = domainValue;
-        auto const actualOpt = entry.getDomain();
-        ASSERT_TRUE(actualOpt.has_value());
-        expectEqualField(expected, *actualOpt, "sfDomain");
-        EXPECT_TRUE(entry.hasDomain());
-    }
-
-    {
-        auto const& expected = signatureValue;
-        auto const actualOpt = entry.getSignature();
-        ASSERT_TRUE(actualOpt.has_value());
-        expectEqualField(expected, *actualOpt, "sfSignature");
-        EXPECT_TRUE(entry.hasSignature());
     }
 
     {
@@ -149,10 +119,7 @@ TEST(ManifestTests, BuilderFromSleRoundTrip)
     auto const publicKeyValue = canonical_VL();
     auto const signingPubKeyValue = canonical_VL();
     auto const sequenceValue = canonical_UINT32();
-    auto const versionValue = canonical_UINT16();
-    auto const domainValue = canonical_VL();
-    auto const masterSignatureValue = canonical_VL();
-    auto const signatureValue = canonical_VL();
+    auto const manifestDataValue = canonical_VL();
     auto const manifestIDValue = canonical_UINT256();
     auto const previousTxnIDValue = canonical_UINT256();
     auto const previousTxnLgrSeqValue = canonical_UINT32();
@@ -163,10 +130,7 @@ TEST(ManifestTests, BuilderFromSleRoundTrip)
     sle->at(sfPublicKey) = publicKeyValue;
     sle->at(sfSigningPubKey) = signingPubKeyValue;
     sle->at(sfSequence) = sequenceValue;
-    sle->at(sfVersion) = versionValue;
-    sle->at(sfDomain) = domainValue;
-    sle->at(sfMasterSignature) = masterSignatureValue;
-    sle->at(sfSignature) = signatureValue;
+    sle->at(sfManifestData) = manifestDataValue;
     sle->at(sfManifestID) = manifestIDValue;
     sle->at(sfPreviousTxnID) = previousTxnIDValue;
     sle->at(sfPreviousTxnLgrSeq) = previousTxnLgrSeqValue;
@@ -211,13 +175,13 @@ TEST(ManifestTests, BuilderFromSleRoundTrip)
     }
 
     {
-        auto const& expected = masterSignatureValue;
+        auto const& expected = manifestDataValue;
 
-        auto const fromSle = entryFromSle.getMasterSignature();
-        auto const fromBuilder = entryFromBuilder.getMasterSignature();
+        auto const fromSle = entryFromSle.getManifestData();
+        auto const fromBuilder = entryFromBuilder.getManifestData();
 
-        expectEqualField(expected, fromSle, "sfMasterSignature");
-        expectEqualField(expected, fromBuilder, "sfMasterSignature");
+        expectEqualField(expected, fromSle, "sfManifestData");
+        expectEqualField(expected, fromBuilder, "sfManifestData");
     }
 
     {
@@ -251,45 +215,6 @@ TEST(ManifestTests, BuilderFromSleRoundTrip)
 
         expectEqualField(expected, *fromSleOpt, "sfSigningPubKey");
         expectEqualField(expected, *fromBuilderOpt, "sfSigningPubKey");
-    }
-
-    {
-        auto const& expected = versionValue;
-
-        auto const fromSleOpt = entryFromSle.getVersion();
-        auto const fromBuilderOpt = entryFromBuilder.getVersion();
-
-        ASSERT_TRUE(fromSleOpt.has_value());
-        ASSERT_TRUE(fromBuilderOpt.has_value());
-
-        expectEqualField(expected, *fromSleOpt, "sfVersion");
-        expectEqualField(expected, *fromBuilderOpt, "sfVersion");
-    }
-
-    {
-        auto const& expected = domainValue;
-
-        auto const fromSleOpt = entryFromSle.getDomain();
-        auto const fromBuilderOpt = entryFromBuilder.getDomain();
-
-        ASSERT_TRUE(fromSleOpt.has_value());
-        ASSERT_TRUE(fromBuilderOpt.has_value());
-
-        expectEqualField(expected, *fromSleOpt, "sfDomain");
-        expectEqualField(expected, *fromBuilderOpt, "sfDomain");
-    }
-
-    {
-        auto const& expected = signatureValue;
-
-        auto const fromSleOpt = entryFromSle.getSignature();
-        auto const fromBuilderOpt = entryFromBuilder.getSignature();
-
-        ASSERT_TRUE(fromSleOpt.has_value());
-        ASSERT_TRUE(fromBuilderOpt.has_value());
-
-        expectEqualField(expected, *fromSleOpt, "sfSignature");
-        expectEqualField(expected, *fromBuilderOpt, "sfSignature");
     }
 
     {
@@ -353,7 +278,7 @@ TEST(ManifestTests, OptionalFieldsReturnNullopt)
     auto const accountValue = canonical_ACCOUNT();
     auto const publicKeyValue = canonical_VL();
     auto const sequenceValue = canonical_UINT32();
-    auto const masterSignatureValue = canonical_VL();
+    auto const manifestDataValue = canonical_VL();
     auto const previousTxnIDValue = canonical_UINT256();
     auto const previousTxnLgrSeqValue = canonical_UINT32();
 
@@ -361,7 +286,7 @@ TEST(ManifestTests, OptionalFieldsReturnNullopt)
         accountValue,
         publicKeyValue,
         sequenceValue,
-        masterSignatureValue,
+        manifestDataValue,
         previousTxnIDValue,
         previousTxnLgrSeqValue
     };
@@ -371,12 +296,6 @@ TEST(ManifestTests, OptionalFieldsReturnNullopt)
     // Verify optional fields are not present
     EXPECT_FALSE(entry.hasSigningPubKey());
     EXPECT_FALSE(entry.getSigningPubKey().has_value());
-    EXPECT_FALSE(entry.hasVersion());
-    EXPECT_FALSE(entry.getVersion().has_value());
-    EXPECT_FALSE(entry.hasDomain());
-    EXPECT_FALSE(entry.getDomain().has_value());
-    EXPECT_FALSE(entry.hasSignature());
-    EXPECT_FALSE(entry.getSignature().has_value());
     EXPECT_FALSE(entry.hasManifestID());
     EXPECT_FALSE(entry.getManifestID().has_value());
 }

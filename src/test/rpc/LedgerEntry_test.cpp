@@ -2400,6 +2400,9 @@ class LedgerEntry_test : public beast::unit_test::Suite
             BEAST_EXPECTS(
                 jrr[jss::index] == to_string(keylet::manifest(master.pk()).key),
                 jrr.toStyledString());
+            // The entry holds the signed manifest.
+            BEAST_EXPECTS(
+                jrr[jss::node][sfManifestData.jsonName] == strHex(manifest), jrr.toStyledString());
         }
         {
             // The ephemeral key's copy, by its key in hex.
@@ -2409,6 +2412,8 @@ class LedgerEntry_test : public beast::unit_test::Suite
             BEAST_EXPECTS(
                 jrr[jss::index] == to_string(keylet::manifest(ephemeral.pk()).key),
                 jrr.toStyledString());
+            BEAST_EXPECTS(
+                jrr[jss::node][sfManifestData.jsonName] == strHex(manifest), jrr.toStyledString());
         }
         {
             // By object index.

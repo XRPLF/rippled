@@ -632,20 +632,14 @@ LEDGER_ENTRY(ltTRANSACTION_PROPOSAL, 0x0091, TransactionProposal, transaction_pr
 
 LEDGER_ENTRY(ltMANIFEST, 0x004D, Manifest, manifest_entry, ({
     {sfAccount,             SoeRequired},
-    {sfPublicKey,           SoeRequired},
-    {sfSigningPubKey,       SoeOptional}, /* may be absent if the master is revoked */
+    {sfPublicKey,           SoeRequired}, /* the 33-byte form of the master key */
+    {sfSigningPubKey,       SoeOptional}, /* absent if the master is revoked */
     {sfSequence,            SoeRequired},
-    /* sfVersion defaults to 0 and is omitted from the signed payload when
-       absent. Storing it unconditionally would change the bytes and break
-       signature verification when the manifest is reconstructed. */
-    {sfVersion,             SoeOptional},
-    {sfDomain,              SoeOptional},
-    /* The signatures are mirrored so the object is a lossless copy of the
-       manifest and can be independently verified, and re-served to peers,
-       by any node reading it (see ManifestCache::applyLedger). */
-    {sfMasterSignature,     SoeRequired},
-    {sfSignature,           SoeOptional}, /* absent if the master is revoked */
-    {sfManifestID,          SoeOptional}, /* pointer to the identical other copy on the other key */
+    /* The serialized manifest, exactly the bytes that the keys signed, so
+       that any node can verify it and serve it to peers (see
+       ManifestCache::applyLedger). */
+    {sfManifestData,        SoeRequired},
+    {sfManifestID,          SoeOptional}, /* the other copy, at the other key */
     {sfPreviousTxnID,       SoeRequired},
     {sfPreviousTxnLgrSeq,   SoeRequired},
 }))

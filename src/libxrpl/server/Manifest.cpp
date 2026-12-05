@@ -409,30 +409,12 @@ ManifestCache::getRawManifest(PublicKey const& pk) const
 
 namespace {
 
-/**
- * Rebuild the manifest a ltMANIFEST object was written from.
- *
- * The object is a lossless mirror written by SetManifest::doApply, so this
- * round-trip is byte-identical to the blob the master key signed and verify()
- * succeeds, or the manifest is discarded. Presence matters: sfVersion is
- * SoeDefault in the manifest format and must not be added when absent.
- */
+// The manifest that a ltMANIFEST entry holds, or nullopt when its
+// sfManifestData does not parse. The caller verifies it.
 std::optional<Manifest>
 manifestFromSLE(SLE const& sle, beast::Journal j)
 {
-    STObject st{sfGeneric};
-    st.setFieldU32(sfSequence, sle.getFieldU32(sfSequence));
-    st.setFieldVL(sfPublicKey, sle.getFieldVL(sfPublicKey));
-    st.setFieldVL(sfMasterSignature, sle.getFieldVL(sfMasterSignature));
-    for (auto const& sf : {std::cref(sfSigningPubKey), std::cref(sfSignature), std::cref(sfDomain)})
-    {
-        if (sle.isFieldPresent(sf.get()))
-            st.setFieldVL(sf.get(), sle.getFieldVL(sf.get()));
-    }
-    if (sle.isFieldPresent(sfVersion))
-        st.setFieldU16(sfVersion, sle.getFieldU16(sfVersion));
-
-    return deserializeManifest(st, j);
+    return deserializeManifest(makeSlice(sle.getFieldVL(sfManifestData)), j);
 }
 
 }  // namespace
@@ -452,7 +434,7 @@ ManifestCache::applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> 
         {
             std::shared_lock const lock{mutex_};
 
-            // Cheap reject before rebuilding: applyManifest() would call this
+            // Cheap reject before parsing: applyManifest() would call this
             // stale anyway, and the signature check is the expensive part. A
             // revoked manifest counts here, which getSequence() leaves out.
             if (auto const held = map_.find(pk); held != map_.end())
