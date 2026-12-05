@@ -212,9 +212,13 @@ runBinary(
             }
         };
         readLine();
+        // A tool that printed no bytes line reads no signature: it has
+        // refused, and a write to it could find the pipe closed.
         auto const bytes = piped.substr(0, piped.find('\n'));
         for (auto const& answer : answers)
         {
+            if (bytes.empty())
+                break;
             auto const line = answer(bytes) + "\n";
             std::ignore = ::write(toTool[1], line.data(), line.size());
         }
@@ -466,11 +470,16 @@ TEST_F(CommandsTest, external_token)
     typed.tokenKeyType = KeyType::Ed25519;
     EXPECT_EQ(
         commandError("create_token", {}, typed),
-        "--token-key-type does not apply with --signing-key");
+        "Syntax error: --token-key-type does not apply with --signing-key");
 
-    // With --out the manifest goes to the file as the base64 alone
+    // With --out the manifest goes to the file as the base64 alone, and a
+    // refused signature leaves no file
     ToolOptions manifestOut = withSigningKey;
     manifestOut.outFile = file("manifest.txt");
+    EXPECT_EQ(
+        commandError("create_token", {}, manifestOut, {signedBy(holder), signedBy(holder)}),
+        "Manifest is not properly signed");
+    EXPECT_FALSE(std::filesystem::exists(*manifestOut.outFile));
     EXPECT_NE(
         run("create_token", {}, manifestOut, {signedBy(holder), signedBy(signingKey2)})
             .out.find("The manifest written to"),
@@ -502,6 +511,8 @@ TEST_F(CommandsTest, external_token)
     EXPECT_FALSE(keys(options).isRevoked());
     ToolOptions toFile = options;
     toFile.outFile = file("revocation.txt");
+    EXPECT_EQ(commandError("revoke_keys", {}, toFile), "No signature given");
+    EXPECT_FALSE(std::filesystem::exists(*toFile.outFile));
     auto const revoked = run("revoke_keys", {}, toFile, {signedBy(holder)});
     EXPECT_NE(revoked.err.find("This will revoke"), std::string::npos);
     EXPECT_NE(revoked.out.find("written to"), std::string::npos);
@@ -1091,7 +1102,7 @@ TEST_F(CommandsTest, list_commands)
 
     EXPECT_EQ(
         commandError("sign_list", {unsignedList.string()}, publisher),
-        "sign_list needs --token-file or --manifest-file, and not both");
+        "Syntax error: sign_list needs --token-file or --manifest-file, and not both");
 
     // Sign to a file readable by everyone, then verify with every check on
     ToolOptions signer = listSigner;
@@ -1347,7 +1358,7 @@ TEST_F(CommandsTest, external_list_signing)
     both.tokenFile = file("token.txt");
     EXPECT_EQ(
         commandError("sign_list", {unsignedList.string()}, both),
-        "sign_list needs --token-file or --manifest-file, and not both");
+        "Syntax error: sign_list needs --token-file or --manifest-file, and not both");
 
     // The bytes the tool asks a signature for are the list's
     hardware.outFile = file("vl.json");
@@ -1460,8 +1471,10 @@ TEST_F(CommandsTest, cli)
     for (auto const* version : {"1", "2"})
     {
         auto const known = runBinary(dir, {"--list-version", version, "sign_list", "l"});
-        EXPECT_EQ(known.rc, EXIT_FAILURE);
-        EXPECT_EQ(known.err, "sign_list needs --token-file or --manifest-file, and not both\n");
+        EXPECT_EQ(known.rc, kUsage);
+        EXPECT_EQ(
+            known.err,
+            "Syntax error: sign_list needs --token-file or --manifest-file, and not both\n");
     }
     usage(
         {"--keyfile", key, "--token-sequence", "4294967294", "create_keys"},
@@ -1482,6 +1495,20 @@ TEST_F(CommandsTest, cli)
         },
         "Syntax error: --signing-key does not apply to create_keys");
     usage({"--keyfile", key, "--key-type", "uov", "create_keys"}, "Unknown key type: uov");
+    usage(
+        {
+            "--keyfile",
+            key,
+            "--token-key-type",
+            "ed25519",
+            "create_token",
+            "--signing-key",
+            strHex(randomKeyPair(KeyType::Ed25519).first),
+        },
+        "Syntax error: --token-key-type does not apply with --signing-key");
+    usage(
+        {"sign_list", "l"},
+        "Syntax error: sign_list needs --token-file or --manifest-file, and not both");
     usage(
         {"--keyfile", key, "--key-type", "ed25519", "create_token"},
         "Syntax error: --key-type does not apply to create_token");

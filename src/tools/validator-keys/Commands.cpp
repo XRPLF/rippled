@@ -296,6 +296,8 @@ cmdCreateExternal(Args const& args, Context const& ctx)
 int
 cmdCreateToken(Args const&, Context const& ctx)
 {
+    if (ctx.options.signingKey && ctx.options.tokenKeyType)
+        Throw<UsageError>("Syntax error: --token-key-type does not apply with --signing-key");
     Output output(ctx);
     auto keys = loadKeyFile(ctx.options.keyFile);
     bool asked = false;
@@ -303,8 +305,6 @@ cmdCreateToken(Args const&, Context const& ctx)
 
     if (ctx.options.signingKey)
     {
-        if (ctx.options.tokenKeyType)
-            Throw<std::runtime_error>("--token-key-type does not apply with --signing-key");
         auto const manifest = keys.createManifest(
             *ctx.options.signingKey, externalSigner(ctx, "signing key", asked), master);
         saveKeyFile(ctx.options.keyFile, keys);
@@ -456,7 +456,10 @@ int
 cmdSignList(Args const& args, Context const& ctx)
 {
     if (ctx.options.tokenFile.has_value() == ctx.options.manifestFile.has_value())
-        Throw<std::runtime_error>("sign_list needs --token-file or --manifest-file, and not both");
+    {
+        Throw<UsageError>(
+            "Syntax error: sign_list needs --token-file or --manifest-file, and not both");
+    }
     Output output(ctx, args[0], FileMode::Published);
 
     if (ctx.options.tokenFile)
