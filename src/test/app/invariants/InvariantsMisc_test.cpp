@@ -1658,7 +1658,7 @@ class InvariantsMisc_test : public InvariantsBase
     testValidManifestEntry()
     {
         testcase("ValidManifestEntry");
-        using namespace test::jtx;
+        using namespace jtx;
 
         // A transaction other than SetManifest that writes a Manifest entry
         // breaks the invariant.

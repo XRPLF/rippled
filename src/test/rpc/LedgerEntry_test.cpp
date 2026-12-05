@@ -2360,7 +2360,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
     testManifest()
     {
         testcase("Manifest");
-        using namespace test::jtx;
+        using namespace jtx;
 
         // A SetManifest is unsigned, so the network must require NetworkID.
         Env env{*this, envconfig(networkID, kManifestTestNetworkID)};
@@ -2368,7 +2368,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
         Account const master{"master", KeyType::Ed25519};
         Account const ephemeral{"ephemeral", KeyType::Ed25519};
         Account const unlisted{"unlisted", KeyType::Ed25519};
-        env.fund(XRP(10000), master);
+        env.fund(XRP(10'000), master);
         env.close();
 
         auto const manifest = makeManifest(master, ephemeral, 1);
@@ -2395,20 +2395,28 @@ class LedgerEntry_test : public beast::unit_test::Suite
         {
             // The master key's copy, by its key in base58.
             auto const jrr = byKey(toBase58(TokenType::NodePublic, master.pk()));
-            BEAST_EXPECT(jrr[jss::node][sfLedgerEntryType.jsonName] == jss::Manifest);
-            BEAST_EXPECT(jrr[jss::index] == to_string(keylet::manifest(master.pk()).key));
+            BEAST_EXPECTS(
+                jrr[jss::node][sfLedgerEntryType.jsonName] == jss::Manifest, jrr.toStyledString());
+            BEAST_EXPECTS(
+                jrr[jss::index] == to_string(keylet::manifest(master.pk()).key),
+                jrr.toStyledString());
         }
         {
             // The ephemeral key's copy, by its key in hex.
             auto const jrr = byKey(strHex(ephemeral.pk()));
-            BEAST_EXPECT(jrr[jss::node][sfLedgerEntryType.jsonName] == jss::Manifest);
-            BEAST_EXPECT(jrr[jss::index] == to_string(keylet::manifest(ephemeral.pk()).key));
+            BEAST_EXPECTS(
+                jrr[jss::node][sfLedgerEntryType.jsonName] == jss::Manifest, jrr.toStyledString());
+            BEAST_EXPECTS(
+                jrr[jss::index] == to_string(keylet::manifest(ephemeral.pk()).key),
+                jrr.toStyledString());
         }
         {
             // By object index.
             auto const index = to_string(keylet::manifest(master.pk()).key);
             auto const jrr = request(index);
-            BEAST_EXPECT(jrr[jss::index] == index);
+            BEAST_EXPECTS(
+                jrr[jss::node][sfLedgerEntryType.jsonName] == jss::Manifest, jrr.toStyledString());
+            BEAST_EXPECTS(jrr[jss::index] == index, jrr.toStyledString());
         }
         {
             // A valid key with no manifest in the ledger.
