@@ -129,7 +129,10 @@ jobs:
       # report, and the server must start and stop without one. A sanitizer
       # that cannot read its suppression file stops the process at startup.
       # A ThreadSanitizer finding cannot fail a job yet, and that sanitizer
-      # exits with 66 when it reported one.
+      # exits with 66 when it reported one. It exits with the same status
+      # when it catches a fatal signal. A sanitizer that catches one prints a
+      # 'DEADLYSIGNAL' line. So the output of the server goes to a file, and
+      # that line fails the step for every sanitizer.
       - name: Run the server of a sanitizer package
         if: ${{ endsWith(matrix.package_name, '-asan') || endsWith(matrix.package_name, '-ubsan') || endsWith(matrix.package_name, '-tsan') }}
         env:
@@ -153,16 +156,26 @@ jobs:
               exit 1
           fi
 
-          xrpld --standalone --silent --conf /etc/xrpld/xrpld.cfg &
+          config=/etc/xrpld/xrpld.cfg
+          log="$(mktemp)"
+          # Print the output of the server on every path that ends the step.
+          trap 'echo "Output of the server:"; cat "${log}"' EXIT
+          xrpld --standalone --silent --conf "${config}" >"${log}" 2>&1 &
           server=$!
           while ((SECONDS < 240)) && kill -0 "${server}" 2>/dev/null; do
-              output="$(xrpld --conf /etc/xrpld/xrpld.cfg server_info 2>/dev/null || true)"
+              output="$(xrpld --conf "${config}" server_info 2>/dev/null || true)"
               if [[ "${output}" == *'"status" : "success"'* ]]; then
                   # The server can stop before the signal, and 'wait' still
                   # returns its status.
                   kill "${server}" 2>/dev/null || true
                   status=0
                   wait "${server}" || status=$?
+                  # A sanitizer that catches a fatal signal can exit with the
+                  # status of a finding, so the output decides first.
+                  if grep -E '[A-Za-z]+Sanitizer:DEADLYSIGNAL' "${log}" >/dev/null; then
+                      echo "The server crashed, and stopped with status ${status}." >&2
+                      exit 1
+                  fi
                   allowed=0
                   if [[ "${PACKAGE_NAME}" == *-tsan ]]; then
                       allowed=66

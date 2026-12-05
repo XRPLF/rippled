@@ -114,7 +114,9 @@ cannot read that file, so three things have to agree, and each has a check:
 - The install test runs `xrpld --version` and starts the server of each
   sanitizer package with no sanitizer variable set. A command must print no
   report, and the server must stop with status 0, or with 66 for TSan, whose
-  findings cannot fail a job yet.
+  findings cannot fail a job yet. A sanitizer that catches a fatal signal
+  prints a `DEADLYSIGNAL` line, and can also exit with 66. The test reads the
+  output of the server, and that line fails it for every sanitizer.
 
 `build_pkg.py` itself runs the binary before the package is installed, so it
 names the suppression files of the source tree in the environment for that
