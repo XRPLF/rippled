@@ -52,7 +52,9 @@ syncDirectory(std::filesystem::path const& file)
     if (dir.empty())
         dir = ".";
     std::unique_ptr<DIR, DirCloser> const d(::opendir(dir.c_str()));
-    if (d)
+    // No test that also runs as root makes a directory the tool has just
+    // written in fail to open.
+    if (d)  // LCOV_EXCL_BR_LINE
         std::ignore = ::fsync(::dirfd(d.get()));
 }
 
@@ -158,14 +160,15 @@ TempFile::sync()
 {
     // Synced before it gets its name: a file put in place with its data
     // still in the page cache can survive a crash empty.
-    bool written =
-        ::fsync(fd_) == 0 && (mode_ == FileMode::OwnerOnly || ::fchmod(fd_, kPublishedMode) == 0);
-    written = ::close(fd_) == 0 && written;
-    fd_ = -1;
     // These calls fail on a file the tool has just written only when the disk
-    // does; no test makes one fail.
-    if (!written)
-        fail();  // LCOV_EXCL_LINE
+    // does; no test makes one fail, so their failure branches are not judged.
+    bool written = ::fsync(fd_) == 0;  // LCOV_EXCL_BR_LINE
+    if (mode_ == FileMode::Published)
+        written = ::fchmod(fd_, kPublishedMode) == 0 && written;  // LCOV_EXCL_BR_LINE
+    written = ::close(fd_) == 0 && written;                       // LCOV_EXCL_BR_LINE
+    fd_ = -1;
+    if (!written)  // LCOV_EXCL_BR_LINE
+        fail();    // LCOV_EXCL_LINE
 }
 
 void
@@ -193,8 +196,8 @@ TempFile::commitNew()
     // The file must keep one name only: a second one would be a copy of a
     // key file that nobody knows about.
     // No test makes the removal of the name just linked from fail.
-    if (::unlink(temp_.c_str()) != 0)
-        fail();  // LCOV_EXCL_LINE
+    if (::unlink(temp_.c_str()) != 0)  // LCOV_EXCL_BR_LINE
+        fail();                        // LCOV_EXCL_LINE
     committed_ = true;
     syncDirectory(target_);
     return true;
