@@ -67,6 +67,16 @@ declare -A expect=(
     [msan]=$'libc++ use passed\nuse-of-uninitialized-value'
 )
 
+declare -A expect_rc=(
+    [regular]=0
+
+    [asan]=nonzero
+    [tsan]=nonzero
+    [ubsan]=nonzero
+    [ubsan_suppressions]=0
+    [msan]=nonzero
+)
+
 for compiler in g++ clang++ msan-clang++; do
     names=(regular asan tsan ubsan ubsan_suppressions)
     # msan-clang++ is the clang++ that uses the MSan-instrumented libc++.
@@ -85,12 +95,7 @@ for compiler in g++ clang++ msan-clang++; do
             continue
         fi
 
-        if [ "${name}" = "regular" ] || [ "${name}" = "ubsan_suppressions" ]; then
-            expected_rc=0
-        else
-            expected_rc=nonzero
-        fi
-        run "${binary}" "${expect[$name]}" "${expected_rc}"
+        run "${binary}" "${expect[${name}]}" "${expect_rc[${name}]}"
     done
 done
 
