@@ -1285,8 +1285,16 @@ struct SetManifest_test : public beast::unit_test::Suite
         using namespace jtx;
 
         // The network ID of this configuration is 0, so the envelope must not
-        // carry sfNetworkID.
-        Env env{*this, envconfig(), features};
+        // carry sfNetworkID. The reference fee is held at 10 drops, as
+        // makeConfig holds it, so the fee below does not depend on
+        // UNIT_TEST_REFERENCE_FEE.
+        Env env{
+            *this,
+            envconfig([](std::unique_ptr<Config> cfg) {
+                cfg->fees.referenceFee = 10;
+                return cfg;
+            }),
+            features};
 
         Account const master{"master", KeyType::Ed25519};
         Account const ephemeral{"ephemeral", KeyType::Ed25519};

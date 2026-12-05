@@ -1747,7 +1747,15 @@ struct TransactionProposalReservedTicket_test : public beast::unit_test::Suite
 
         using namespace jtx;
 
-        Env env{*this, features - featureCosign};
+        // The reference fee is held at 10 drops, so the base fee below does not
+        // depend on UNIT_TEST_REFERENCE_FEE.
+        Env env{
+            *this,
+            envconfig([](std::unique_ptr<Config> cfg) {
+                cfg->fees.referenceFee = 10;
+                return cfg;
+            }),
+            features - featureCosign};
 
         Account const target{"target"};
         env.fund(XRP(10'000), target);

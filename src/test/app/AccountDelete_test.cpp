@@ -9,6 +9,7 @@
 #include <test/jtx/credentials.h>
 #include <test/jtx/deposit.h>
 #include <test/jtx/did.h>
+#include <test/jtx/envconfig.h>
 #include <test/jtx/escrow.h>
 #include <test/jtx/fee.h>
 #include <test/jtx/flags.h>
@@ -25,6 +26,8 @@
 #include <test/jtx/trust.h>
 #include <test/jtx/txflags.h>
 #include <test/jtx/vault.h>
+
+#include <xrpld/core/Config.h>
 
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
@@ -1145,7 +1148,12 @@ public:
         Account const alice{"alice"};
         Account const dest{"dest"};
 
-        Env env{*this};
+        // The reference fee is held at 10 drops, so the base fee below does not
+        // depend on UNIT_TEST_REFERENCE_FEE.
+        Env env{*this, envconfig([](std::unique_ptr<Config> cfg) {
+                    cfg->fees.referenceFee = 10;
+                    return cfg;
+                })};
         env.fund(XRP(10'000), alice, dest);
         env.close();
 
@@ -1193,7 +1201,12 @@ public:
         Account const alice{"alice"};
         Account const becky{"becky"};
 
-        Env env{*this};
+        // The reference fee is held at 10 drops, so the base fee below does not
+        // depend on UNIT_TEST_REFERENCE_FEE.
+        Env env{*this, envconfig([](std::unique_ptr<Config> cfg) {
+                    cfg->fees.referenceFee = 10;
+                    return cfg;
+                })};
         env.fund(XRP(10'000), alice, becky);
         env.close();
 

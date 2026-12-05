@@ -7,6 +7,8 @@
 #include <test/jtx/pay.h>
 #include <test/jtx/seq.h>
 
+#include <xrpld/core/Config.h>
+
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/json/json_value.h>
@@ -15,6 +17,7 @@
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/jss.h>
 
+#include <memory>
 #include <string>
 
 namespace xrpl::test {
@@ -162,7 +165,12 @@ public:
 
         {
             // A signed Payment from an account that is not in the ledger.
-            Env env{*this};
+            // The reference fee is held at 10 drops, so open_ledger_cost
+            // below does not depend on UNIT_TEST_REFERENCE_FEE.
+            Env env{*this, envconfig([](std::unique_ptr<Config> cfg) {
+                        cfg->fees.referenceFee = 10;
+                        return cfg;
+                    })};
             Account const bob{"bob"};
             Account const carol{"carol"};
             env.fund(XRP(10'000), bob);
