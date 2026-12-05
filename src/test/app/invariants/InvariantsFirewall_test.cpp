@@ -24,6 +24,7 @@
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STArray.h>
+#include <xrpl/protocol/STIssue.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
@@ -1150,6 +1151,16 @@ class InvariantsFirewall_test : public InvariantsBase
         });
     }
 
+    // A FirewallLimitSet sent by A1 that sets A2's limit in the asset.
+    static STTx
+    destinationLimitSetTx(Asset const& asset)
+    {
+        return ownerTx(ttFIREWALL_LIMIT_SET, [&asset](STObject& tx) {
+            tx.setAccountID(sfDestination, jtx::Account{"A2"}.id());
+            tx.setFieldIssue(sfAsset, STIssue{sfAsset, asset});
+        });
+    }
+
     // A Payment sent by A1 to A2.
     static STTx
     routedTx()
@@ -1274,6 +1285,54 @@ class InvariantsFirewall_test : public InvariantsBase
             {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
             createDestinationLimitedFirewall);
 
+        // A FirewallLimitSet that sets the USD limit changes the XRP one.
+        doInvariantCheck(
+            {"Invariant failed: a destination limit was set with a wrong spent"},
+            [](Account const& a1, Account const& a2, ApplyContext& ac) {
+                return editDestinationLimits(ac, a1.id(), a2.id(), [](STArray& limits) {
+                    limits[0].setFieldAmount(sfLimitAmount, XRP(1000));
+                });
+            },
+            XRPAmount{},
+            destinationLimitSetTx(Issue{toCurrency("USD"), Account{"A2"}.id()}),
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            createDestinationLimitedFirewall);
+
+        // Nine limits on one destination.
+        doInvariantCheck(
+            {"Invariant failed: a destination's limits are empty, too many or not one per asset"},
+            [](Account const& a1, Account const& a2, ApplyContext& ac) {
+                return editDestinationLimits(ac, a1.id(), a2.id(), [&a2](STArray& limits) {
+                    for (int i = 0; i < 8; ++i)
+                    {
+                        Issue const issue{toCurrency("C0" + std::to_string(i)), a2.id()};
+                        STObject limit = STObject::makeInnerObject(sfFirewallLimit);
+                        limit.setFieldAmount(sfLimitAmount, STAmount{issue, 10});
+                        limit.setFieldU32(sfPeriod, kDay);
+                        limit.setFieldAmount(sfSpent, STAmount{issue, 0});
+                        limit.setFieldU32(sfStartDate, 0);
+                        limits.push_back(std::move(limit));
+                    }
+                });
+            },
+            XRPAmount{},
+            destinationLimitSetTx(xrpIssue()),
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            createDestinationLimitedFirewall);
+
+        // An outflow that is not routed is charged to the account limits, less
+        // what the backup received.
+        doInvariantCheck(
+            {},
+            [](Account const& a1, Account const&, ApplyContext& ac) {
+                moveXrp(ac, a1.id(), Account{"backup"}.id(), XRP(50));
+                return true;
+            },
+            XRPAmount{},
+            ownerTx(ttACCOUNT_SET),
+            {tesSUCCESS, tesSUCCESS},
+            createLimitedFirewall);
+
         // A new limit set with a Spent above zero.
         doInvariantCheck(
             {"Invariant failed: a destination limit was set with a wrong spent"},
@@ -1289,7 +1348,7 @@ class InvariantsFirewall_test : public InvariantsBase
                 });
             },
             XRPAmount{},
-            ownerTx(ttFIREWALL_LIMIT_SET),
+            destinationLimitSetTx(Issue{toCurrency("USD"), Account{"A2"}.id()}),
             {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
             createDestinationLimitedFirewall);
     }
