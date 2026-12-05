@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ReadView.h>
@@ -32,6 +33,8 @@
 
 #include <cstdint>
 #include <optional>
+#include <utility>
+#include <vector>
 
 namespace xrpl {
 
@@ -180,6 +183,17 @@ private:
      * Set when a Manifest entry this transaction writes names another account.
      */
     bool foreignManifestEntry_ = false;
+
+    /**
+     * The key of each Manifest entry this transaction inserts or changes.
+     */
+    std::vector<UInt256> writtenManifests_;
+
+    /**
+     * Each Manifest entry this transaction erases: its key, and the
+     * sfManifestID that it had.
+     */
+    std::vector<std::pair<UInt256, std::optional<UInt256>>> erasedManifests_;
 };
 
 }  // namespace xrpl

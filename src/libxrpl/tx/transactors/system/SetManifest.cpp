@@ -50,6 +50,7 @@
 #include <xrpl/server/Manifest.h>
 #include <xrpl/tx/Transactor.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <exception>
 #include <limits>
@@ -489,19 +490,29 @@ SetManifest::checkFee(PreclaimContext const& ctx, XRPAmount baseFee)
 }
 
 void
-SetManifest::visitInvariantEntry(bool isDelete, SLE::ConstRef, SLE::ConstRef after)
+SetManifest::visitInvariantEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
 {
-    if (!isDelete && after && after->getType() == ltMANIFEST &&
-        after->getAccountID(sfAccount) != accountID_)
+    if (isDelete)
+    {
+        if (before && before->getType() == ltMANIFEST)
+            erasedManifests_.emplace_back(before->key(), before->at(~sfManifestID));
+        return;
+    }
+
+    if (!after || after->getType() != ltMANIFEST)
+        return;
+
+    if (after->at(sfAccount) != accountID_)
         foreignManifestEntry_ = true;
+    writtenManifests_.push_back(after->key());
 }
 
 bool
 SetManifest::finalizeInvariants(
     STTx const&,
-    TER,
+    TER result,
     XRPAmount,
-    ReadView const&,
+    ReadView const& view,
     beast::Journal const& j)
 {
     // Every Manifest entry SetManifest writes belongs to the master key's
@@ -512,6 +523,77 @@ SetManifest::finalizeInvariants(
                            "account";
         return false;
     }
+
+    // The checks below are of what doApply leaves. A result that is not a
+    // success keeps no change of a Manifest entry, so it has nothing to
+    // check.
+    if (!isTesSuccess(result) && writtenManifests_.empty() && erasedManifests_.empty())
+        return true;
+
+    // A Manifest entry of this account, or null.
+    auto const readOwn = [&](UInt256 const& key) -> std::shared_ptr<SLE const> {
+        auto sle = view.read(keylet::unchecked(key));
+        if (!sle || sle->getType() != ltMANIFEST || sle->at(sfAccount) != accountID_)
+            return nullptr;
+        return sle;
+    };
+
+    // The account names its master copy.
+    auto const sleAccount = view.read(keylet::account(accountID_));
+    auto const masterID = sleAccount ? sleAccount->at(~sfManifestID) : std::nullopt;
+    auto const sleMaster = masterID ? readOwn(*masterID) : nullptr;
+    if (!sleMaster)
+    {
+        JLOG(j.fatal()) << "Invariant failed: SetManifest left an account that names no Manifest "
+                           "entry of its own";
+        return false;
+    }
+
+    // The master copy and the signing copy name each other. Only a
+    // revocation has no signing copy.
+    auto const partnerID = sleMaster->at(~sfManifestID);
+    if (partnerID)
+    {
+        auto const slePartner = readOwn(*partnerID);
+        if (*partnerID == *masterID || !slePartner || slePartner->at(~sfManifestID) != masterID)
+        {
+            JLOG(j.fatal()) << "Invariant failed: SetManifest left a Manifest entry whose partner "
+                               "is missing";
+            return false;
+        }
+    }
+    else if (sleMaster->at(sfSequence) != std::numeric_limits<std::uint32_t>::max())
+    {
+        JLOG(j.fatal()) << "Invariant failed: SetManifest left a Manifest entry with no partner "
+                           "that is not a revocation";
+        return false;
+    }
+
+    auto const isCurrent = [&](UInt256 const& key) { return key == *masterID || key == partnerID; };
+
+    if (!std::ranges::all_of(writtenManifests_, isCurrent))
+    {
+        JLOG(j.fatal()) << "Invariant failed: SetManifest wrote a Manifest entry that the account "
+                           "does not name";
+        return false;
+    }
+
+    // An erased copy does not leave its partner in the ledger, unless the
+    // partner is a copy of the manifest that is now current.
+    auto const isErased = [&](UInt256 const& key) {
+        return std::ranges::any_of(
+            erasedManifests_, [&](auto const& erased) { return erased.first == key; });
+    };
+    for (auto const& [key, partner] : erasedManifests_)
+    {
+        if (partner && !isCurrent(*partner) && !isErased(*partner))
+        {
+            JLOG(j.fatal()) << "Invariant failed: SetManifest erased a Manifest entry and left "
+                               "its partner";
+            return false;
+        }
+    }
+
     return true;
 }
 

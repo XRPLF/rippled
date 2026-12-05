@@ -1742,6 +1742,61 @@ class InvariantsMisc_test : public InvariantsBase
     }
 
     void
+    testSetManifestEntryPair()
+    {
+        testcase("SetManifest entry pair");
+        using namespace test::jtx;
+
+        // Writes a master copy for the first account and names it in the
+        // AccountRoot, as a SetManifest does. `partner` is the sfManifestID of
+        // the copy.
+        auto const writeMasterCopy =
+            [](Account const& a1, ApplyContext& ac, std::optional<UInt256> const& partner) {
+                auto const sleAccount = ac.view().peek(keylet::account(a1.id()));
+                if (!sleAccount)
+                    return false;
+                auto const sle = std::make_shared<SLE>(keylet::manifest(a1.pk()));
+                sle->setAccountID(sfAccount, a1.id());
+                sle->setFieldVL(sfPublicKey, a1.pk().slice());
+                sle->setFieldU32(sfSequence, 1);
+                sle->setFieldVL(sfMasterSignature, Blob{0x01});
+                if (partner)
+                    sle->setFieldH256(sfManifestID, *partner);
+                ac.view().insert(sle);
+                sleAccount->setFieldH256(sfManifestID, sle->key());
+                ac.view().update(sleAccount);
+                return true;
+            };
+
+        // A master copy that names a signing copy which is not in the ledger
+        // breaks the invariant of the transaction.
+        doInvariantCheck(
+            {{"Invariant failed: SetManifest left a Manifest entry whose partner is missing"}},
+            [&](Account const& a1, Account const& a2, ApplyContext& ac) {
+                return writeMasterCopy(a1, ac, keylet::manifest(a2.pk()).key);
+            },
+            XRPAmount{},
+            STTx{ttMANIFEST_SET, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            {},
+            TxAccount::A1);
+
+        // Only a revocation has no signing copy. A master copy with the
+        // sequence 1 and no partner breaks the invariant of the transaction.
+        doInvariantCheck(
+            {{"Invariant failed: SetManifest left a Manifest entry with no partner that is not a "
+              "revocation"}},
+            [&](Account const& a1, Account const&, ApplyContext& ac) {
+                return writeMasterCopy(a1, ac, std::nullopt);
+            },
+            XRPAmount{},
+            STTx{ttMANIFEST_SET, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            {},
+            TxAccount::A1);
+    }
+
+    void
     testSetManifestForeignEntry()
     {
         testcase("SetManifest foreign entry");
@@ -1788,6 +1843,7 @@ class InvariantsMisc_test : public InvariantsBase
         testTxCheckFinalizeFalse();
         testValidManifestEntry();
         testSetManifestForeignEntry();
+        testSetManifestEntryPair();
     }
 };
 
