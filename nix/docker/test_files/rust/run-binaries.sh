@@ -57,15 +57,16 @@ declare -A expect=(
     [proc_macro]="proc-macro answer = 42"
 )
 
+declare -A expect_rc=(
+    [hello]=0
+    [panic]=nonzero
+    [overflow]=nonzero
+    [proc_macro]=0
+)
+
 for name in hello panic overflow proc_macro; do
     binary="${bins_dir}/${name}"
-
-    if [ "${name}" = "hello" ] || [ "${name}" = "proc_macro" ]; then
-        expected_rc=0
-    else
-        expected_rc=nonzero
-    fi
-    run "${binary}" "${expect[$name]}" "${expected_rc}"
+    run "${binary}" "${expect[${name}]}" "${expect_rc[${name}]}"
 done
 
 if [ "${#failed_binaries[@]}" -gt 0 ]; then
