@@ -10,7 +10,7 @@ name: Build `nix` MSan Docker images
 
 on:
   # The plain images of a develop commit were pushed. Build its MSan images
-  # now, so they exist before linux.json's image_tag moves to that commit.
+  # now, so they exist before linux.json's build image moves to that commit.
   workflow_run:
     workflows:
       - Build `nix` Docker images
@@ -18,7 +18,7 @@ on:
       - completed
     branches:
       - develop
-  # A change to linux.json can enable an MSan config for an image_tag whose
+  # A change to linux.json can enable an MSan config for a build image whose
   # MSan images were never built.
   push:
     branches:
@@ -42,7 +42,7 @@ on:
   workflow_dispatch:
     inputs:
       image_tag:
-        description: "Tag of the plain images to build on. Defaults to linux.json's image_tag."
+        description: "Tag of the plain images to build on. Defaults to the tag of linux.json's build image."
         required: false
         type: string
 
@@ -146,7 +146,7 @@ jobs:
           IMAGE_TAG: ${{ needs.plan.outputs.image_tag }}
         run: |
           if [ ! -f nix/docker/msan.Dockerfile ]; then
-              echo "::error::Image tag ${IMAGE_TAG} names commit ${COMMIT}, which predates the MSan image. Point image_tag at a later develop commit."
+              echo "::error::Image tag ${IMAGE_TAG} names commit ${COMMIT}, which predates the MSan image. Point linux.json's build image at a later develop commit."
               exit 1
           fi
 

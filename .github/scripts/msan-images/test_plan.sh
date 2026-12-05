@@ -57,10 +57,11 @@ fi
 EOF
 chmod +x "${work}/bin/gh" "${work}/bin/docker"
 
-registry="ghcr.io/xrplf/xrpld"
-tag="$(jq -r .image_tag "${real_linux_json}")"
-base="${registry}/nix-ubuntu:${tag}"
-image="${registry}/nix-ubuntu-msan:${tag}"
+# linux.json's build image for ubuntu, and the MSan image on it.
+base="$(jq -r '.image.build | sub("[{]distro[}]"; "ubuntu")' "${real_linux_json}")"
+repository="${base%:*}"
+tag="${base##*:}"
+image="${repository}-msan:${tag}"
 pr_head="abcdef0123456789abcdef0123456789abcdef01"
 run_head="0123456789abcdef0123456789abcdef01234567"
 msan_config='{"compiler": ["clang"], "build_type": ["Debug"], "arch": ["amd64"],
@@ -188,7 +189,7 @@ expect "a failed lock read stops the plan" "$(stopped_with "")" stopped
 
 use_configs "[${msan_config}]"
 plan EVENT=workflow_run RUN_HEAD_SHA="${run_head}" \
-    STUB_EXISTING="${registry}/nix-ubuntu:sha-${run_head:0:7}"
+    STUB_EXISTING="${repository}:sha-${run_head:0:7}"
 expect "workflow_run takes the tag of its commit" "$(field image_tag)" "sha-${run_head:0:7}"
 expect "workflow_run pushes" "$(field push)" true
 

@@ -102,8 +102,9 @@ An MSan image adds one. `ghcr.io/xrplf/xrpld/nix-<distro>-msan:<tag>` is the pla
 [`msan.Dockerfile`](./msan.Dockerfile) builds it. [`build-nix-msan-images.yml`](../../.github/workflows/build-nix-msan-images.yml) runs that, and [`plan.sh`](../../.github/scripts/msan-images/plan.sh) decides what it builds.
 
 - **Same tag, same commit.** The MSan image on the plain images tagged `T` is tagged `T` too. It is built from the commit `T` names. So libc++ and the image's `clang` come from the same nix files and the same `flake.lock`.
+- **Image names.** `linux.json`'s `image.build` names the plain image, for example `ghcr.io/xrplf/xrpld/nix-{distro}:<tag>`. A `memory` config builds in that repository plus `-msan`, with the same tag.
 - **Pause switch.** Only the distros and archs of the enabled configs in [`linux.json`](../../.github/scripts/strategy-matrix/linux.json) that list the `memory` sanitizer get an image. Give those configs a `disabled` reason, and no MSan image is built. An image that exists is not built again, and one whose plain image is missing is skipped.
-- **When.** After the plain images of a develop commit are pushed, so the MSan images exist before `image_tag` moves to that commit. Also after a develop change to `linux.json`, which can enable an MSan config for an existing `image_tag`.
+- **When.** After the plain images of a develop commit are pushed, so the MSan images exist before `linux.json`'s build image moves to that commit. Also after a develop change to `linux.json`, which can enable an MSan config for an existing build image.
 - **Pull requests** build without pushing. A pull request that edits the MSan image builds it from its own head, even while paused. It does so only if its `flake.lock` is that of the commit `T` names, so that its libc++ is of the image's `clang`. Otherwise the edit is not built before it merges.
 - **By hand.** `gh workflow run build-nix-msan-images.yml --ref develop -f image_tag=<tag>` builds and pushes the image even if it exists or no config needs it. Use it to provide the image before a pull request enables an MSan config.
 

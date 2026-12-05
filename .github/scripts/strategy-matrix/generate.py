@@ -35,31 +35,33 @@ _BASE_CMAKE_ARGS = [
     "-Drust=ON",
 ]
 
-# The package formats a config can be packaged as, each with its own
-# install-test job in reusable-package.yml.
-PACKAGE_DEB = "deb"
-PACKAGE_RPM = "rpm"
-PACKAGE_TYPES = (PACKAGE_DEB, PACKAGE_RPM)
+VALIDATOR_KEYS_ARG = "-Dvalidator_keys=ON"
+
+# The package format that the configs of each packaged distro build, each with
+# its own install-test job in reusable-package.yml.
+PACKAGE_TYPES = {"debian": "deb", "rhel": "rpm"}
 
 # The package name a variant suffixes, as build_pkg.py's BASE_NAME spells it:
 # the two have to agree, or the artifact globs miss what was built.
 BASE_NAME = "xrpld"
-
-# Maps sanitizer names (as used in cmake) to short config-name suffixes.
-_SANITIZER_SUFFIX: dict[str, str] = {
-    "address": "asan",
-    "undefinedbehavior": "ubsan",
-    "thread": "tsan",
-}
 
 # The sanitizer whose builds need a C++ standard library instrumented with it.
 # Its configs build in an MSan image: a plain nix image plus that library, as
 # nix/docker/msan.Dockerfile builds it.
 MEMORY_SANITIZER = "memory"
 
-# Where the nix images are pushed, and the suffix of an MSan image's name.
-NIX_IMAGE_REPO = "ghcr.io/xrplf/xrpld"
-MSAN_IMAGE_SUFFIX = "msan"
+# Maps sanitizer names (as used in cmake) to short config-name suffixes.
+_SANITIZER_SUFFIX: dict[str, str] = {
+    "address": "asan",
+    "undefinedbehavior": "ubsan",
+    "thread": "tsan",
+    MEMORY_SANITIZER: "msan",
+}
+
+# The sanitizers whose builds can be packaged. build_pkg.py and
+# cmake/XrplPackaging.cmake name no MemorySanitizer variant, so an MSan build
+# is only built and tested.
+PACKAGED_SANITIZERS = tuple(s for s in _SANITIZER_SUFFIX if s != MEMORY_SANITIZER)
 
 # The tag the image workflows give the images of a commit, as Docker's metadata
 # action spells it: this prefix and the first characters of the commit hash.
@@ -67,12 +69,32 @@ IMAGE_TAG_PREFIX = "sha-"
 IMAGE_TAG_HASH_LENGTH = 7
 
 
-def nix_image(distro: str, image_tag: str, sanitizer: str = "") -> str:
-    """Name the nix image a config of 'distro' with 'sanitizer' builds in."""
-    name = f"nix-{distro}"
-    if sanitizer == MEMORY_SANITIZER:
-        name += f"-{MSAN_IMAGE_SUFFIX}"
-    return f"{NIX_IMAGE_REPO}/{name}:{image_tag}"
+def _split_tag(image: str) -> tuple[str, str]:
+    """Split an image reference into its repository and its tag, which is empty
+    when it has none. A colon before the last slash is a registry port."""
+    repository, colon, tag = image.rpartition(":")
+    if not colon or "/" in tag:
+        return image, ""
+    return repository, tag
+
+
+def tag_of(image: str) -> str:
+    """The tag of an image reference, or empty if it has none."""
+    return _split_tag(image)[1]
+
+
+def with_tag(image: str, tag: str) -> str:
+    """'image' with 'tag' in place of its own tag."""
+    return f"{_split_tag(image)[0]}:{tag}"
+
+
+def msan_image(image: str) -> str:
+    """The MSan image of the plain nix image 'image': its repository gets the
+    MemorySanitizer suffix, so nix-<distro> becomes nix-<distro>-msan, and the
+    tag stays."""
+    repository, tag = _split_tag(image)
+    name = f"{repository}-{_SANITIZER_SUFFIX[MEMORY_SANITIZER]}"
+    return f"{name}:{tag}" if tag else name
 
 
 def image_tag_of_commit(commit: str) -> str:
@@ -100,6 +122,11 @@ def config_name(
     """Name a config. Its artifacts are named after it, so packaging reuses this."""
     parts = [s for s in [suffix, _SANITIZER_SUFFIX.get(sanitizer, "")] if s]
     return "-".join([f"{distro}-{compiler}-{build_type.lower()}-{arch}", *parts])
+
+
+def sanitizer_variant(compiler: str, build_type: str, sanitizer: str) -> str:
+    """Name the package variant of a sanitizer build, as XrplPackaging.cmake does."""
+    return f"{compiler}-{build_type.lower()}-{_SANITIZER_SUFFIX[sanitizer]}"
 
 
 def get_cmake_args(build_type: str, extra_args: str) -> str:
@@ -185,9 +212,9 @@ def _check_disabled(disabled: object) -> None:
 # 'workflow_dispatch', so the nightly run and a manual run build every config.
 #
 # Configs may also opt into 'benchmark' to smoke-run the benchmarks, or carry a
-# 'package' map to be packaged as well. Note that either applies to every entry
-# a config expands into, so only set them on configs that expand to a single
-# combination.
+# 'package' map to be packaged as well. Either applies to every entry a config
+# expands into. Each entry of a packaged config must build a package name of
+# its own, which the generator checks.
 #
 # A config with a 'disabled' reason is built by no event until the field is
 # removed. The reason says why, since JSON has no comments. Its other fields
@@ -198,20 +225,16 @@ def _check_disabled(disabled: object) -> None:
 class PackageConfig:
     """The 'package' map of a config whose binaries are also packaged."""
 
-    type: str  # Has to match what the image provides.
-    # The packaging container image: a vanilla distro image, not the nix image
-    # the config itself builds in.
-    image: str
     # A flavour of the package, named xrpld-<variant>, for a config whose
-    # binaries are not the plain release build. A variant needs no counterpart
-    # in the other format.
+    # binaries are not the plain release build. A variant can exist as a DEB
+    # only or as an RPM only. A config with a sanitizer leaves it empty,
+    # because the compiler, the build type and the sanitizer of an entry name
+    # its variant.
     variant: str = ""
-
-    def __post_init__(self) -> None:
-        assert self.type in PACKAGE_TYPES, (
-            f"unsupported package type {self.type!r}: "
-            f"use one of {', '.join(PACKAGE_TYPES)}."
-        )
+    # If false, the publish job only lists the uploads it would make, on every
+    # event. Such a config cannot list 'tag', which builds only what it
+    # publishes.
+    publish: bool = True
 
 
 @dataclasses.dataclass
@@ -237,32 +260,71 @@ class LinuxConfig:
 
     def __post_init__(self) -> None:
         _check_disabled(self.disabled)
-        if isinstance(self.package, dict):
-            self.package = PackageConfig(**self.package)
-        assert self.package is None or Event.TAG in self.events, (
-            f"a config with a 'package' map must list the '{Event.TAG}' event; "
-            f"got {self.events}."
+        assert all(s in _SANITIZER_SUFFIX for s in self.sanitizers), (
+            f"unsupported sanitizers {self.sanitizers!r}: "
+            f"use one or more of {', '.join(_SANITIZER_SUFFIX)}."
         )
         self.events = _read_events(self.events)
+        if isinstance(self.package, dict):
+            self.package = PackageConfig(**self.package)
+        if self.package is None:
+            return
+        assert (
+            "Debug" not in self.build_type
+        ), "a config with a 'package' map cannot list the Debug build type."
+        assert MEMORY_SANITIZER not in self.sanitizers, (
+            f"a config with a 'package' map cannot list {MEMORY_SANITIZER!r}: "
+            f"no package variant builds it."
+        )
+        assert not (self.sanitizers and self.package.variant), (
+            f"a config with a sanitizer gets its package variant from its "
+            f"compiler, build type and sanitizer; remove {self.package.variant!r}."
+        )
+        assert VALIDATOR_KEYS_ARG in self.extra_cmake_args.split(), (
+            f"a config with a 'package' map must pass {VALIDATOR_KEYS_ARG}; "
+            f"got {self.extra_cmake_args!r}."
+        )
+        assert (
+            self.package.publish or Event.TAG not in self.events
+        ), "a config whose package is not published cannot list 'tag'."
+
+
+@dataclasses.dataclass
+class LinuxImages:
+    """The 'image' map of linux.json, with '{distro}' standing for the distro."""
+
+    build: str  # The nix image that the configs build in.
+    package: str  # The image that packages them.
+
+    def __post_init__(self) -> None:
+        for image in (self.build, self.package):
+            assert "{distro}" in image, f"image {image!r} does not name a {{distro}}."
 
 
 @dataclasses.dataclass
 class LinuxFile:
     """Shape of linux.json."""
 
-    image_tag: str
+    image: LinuxImages
     configs: dict[str, list[LinuxConfig]]  # Maps each distro to its configs.
 
     @classmethod
     def load(cls, path: Path) -> "LinuxFile":
         data = json.loads(path.read_text())
         return cls(
-            image_tag=data["image_tag"],
+            image=LinuxImages(**data["image"]),
             configs={
                 distro: [LinuxConfig(**c) for c in cfgs]
                 for distro, cfgs in data["configs"].items()
             },
         )
+
+    def __post_init__(self) -> None:
+        for distro, configs in self.configs.items():
+            assert distro in PACKAGE_TYPES or all(c.package is None for c in configs), (
+                f"cannot package {distro}: only {', '.join(PACKAGE_TYPES)} configs "
+                f"have a packaging image."
+            )
 
 
 @dataclasses.dataclass
@@ -339,9 +401,10 @@ class PackagingEntry:
     xrpld_artifact_name: str
     validator_keys_artifact_name: str
     image: str
-    package_type: str  # One of PACKAGE_TYPES; drives the format-specific steps.
+    package_type: str  # A value of PACKAGE_TYPES; drives the format-specific steps.
     package_variant: str  # Passed to build_pkg.py --variant; empty for xrpld.
     package_name: str  # The name it builds under, which the artifact globs use.
+    publish: bool  # If false, the publish job is a dry run on every event.
 
 
 @dataclasses.dataclass
@@ -381,6 +444,13 @@ _IMAGE_RUNNERS: dict[str, str] = {AMD64: "ubuntu-latest", ARM64: "ubuntu-24.04-a
 MSAN_DEFAULT_IMAGE = ("ubuntu", AMD64)
 
 
+def build_image(linux: LinuxFile, distro: str, sanitizer: str = "") -> str:
+    """The image a config of 'distro' with 'sanitizer' builds in: linux.json's
+    build image, or its MSan image for the MemorySanitizer."""
+    image = linux.image.build.replace("{distro}", distro)
+    return msan_image(image) if sanitizer == MEMORY_SANITIZER else image
+
+
 def expand_linux_matrix(linux: LinuxFile, event: Event) -> list[MatrixEntry]:
     """Expand a LinuxFile into the flat matrix 'event' builds.
 
@@ -408,7 +478,7 @@ def expand_linux_matrix(linux: LinuxFile, event: Event) -> list[MatrixEntry]:
                 entries.append(
                     MatrixEntry(
                         config_name=name,
-                        image=nix_image(distro, linux.image_tag, sanitizer),
+                        image=build_image(linux, distro, sanitizer),
                         cmake_args=get_cmake_args(build_type, cfg.extra_cmake_args),
                         cmake_target="all",
                         build_only=False,
@@ -428,38 +498,57 @@ def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntr
     and list 'event'.
 
     Packaging consumes the binaries that config's build job uploaded, so the
-    artifact names come from the same config name, and a packaged config is one
-    that passes -Dvalidator_keys=ON.
+    artifact names come from the same config name, sanitizer included.
 
     Packaging itself runs in vanilla distro images (debian:trixie, almalinux:10)
     instead of the nix-based build images, because deb/rpm tooling (debhelper,
     rpm-build) is taken from the distro's archive rather than from nixpkgs.
+
+    Two entries of one package type must not build the same package name. The
+    install-test and publish jobs download every package into one directory,
+    so one package would silently replace the other.
+
+    @param linux The parsed linux.json.
+    @param event The event to generate the packaging matrix for.
+    @return One entry per package that 'event' builds.
     """
     entries = []
+    # The artifact of the config that builds each (type, name), to name both
+    # configs of a collision.
+    built_by: dict[tuple[str, str], str] = {}
     for distro, configs in linux.configs.items():
         for cfg in configs:
             if cfg.disabled or cfg.package is None or event not in cfg.events:
                 continue
-            for compiler, build_type, arch in itertools.product(
-                cfg.compiler, cfg.build_type, cfg.arch
+            for compiler, build_type, sanitizer, arch in itertools.product(
+                cfg.compiler, cfg.build_type, cfg.sanitizer_entries(), cfg.arch
             ):
                 # The packaging workflow hardcodes an amd64 runner.
                 assert arch == AMD64, f"cannot package {distro} on {arch}"
-                name = config_name(distro, compiler, build_type, arch, cfg.suffix)
-                entries.append(
-                    PackagingEntry(
-                        xrpld_artifact_name=f"xrpld-{name}",
-                        validator_keys_artifact_name=f"validator-keys-{name}",
-                        image=cfg.package.image,
-                        package_type=cfg.package.type,
-                        package_variant=cfg.package.variant,
-                        package_name=(
-                            f"{BASE_NAME}-{cfg.package.variant}"
-                            if cfg.package.variant
-                            else BASE_NAME
-                        ),
-                    )
+                name = config_name(
+                    distro, compiler, build_type, arch, cfg.suffix, sanitizer
                 )
+                variant = (
+                    sanitizer_variant(compiler, build_type, sanitizer)
+                    if sanitizer
+                    else cfg.package.variant
+                )
+                entry = PackagingEntry(
+                    xrpld_artifact_name=f"xrpld-{name}",
+                    validator_keys_artifact_name=f"validator-keys-{name}",
+                    image=linux.image.package.replace("{distro}", distro),
+                    package_type=PACKAGE_TYPES[distro],
+                    package_variant=variant,
+                    package_name=f"{BASE_NAME}-{variant}" if variant else BASE_NAME,
+                    publish=cfg.package.publish,
+                )
+                key = (entry.package_type, entry.package_name)
+                assert key not in built_by, (
+                    f"{built_by.get(key)} and {entry.xrpld_artifact_name} both "
+                    f"build the {entry.package_type} package {entry.package_name}"
+                )
+                built_by[key] = entry.xrpld_artifact_name
+                entries.append(entry)
 
     return entries
 
@@ -468,7 +557,7 @@ def expand_msan_images(
     linux: LinuxFile, image_tag: str, force: bool = False
 ) -> list[MsanImageEntry]:
     """The MSan images the enabled MemorySanitizer configs build in, one per
-    distro and arch, on the plain images tagged 'image_tag'.
+    distro and arch, on linux.json's build images tagged 'image_tag'.
 
     Every config lists an event, so some event builds every config that is not
     disabled. With no such config there are no images, which pauses them. With
@@ -487,14 +576,15 @@ def expand_msan_images(
         targets = [MSAN_DEFAULT_IMAGE]
     entries = []
     for distro, arch in targets:
-        image = nix_image(distro, image_tag, MEMORY_SANITIZER)
+        base_image = with_tag(linux.image.build.replace("{distro}", distro), image_tag)
+        image = msan_image(base_image)
         entries.append(
             MsanImageEntry(
                 distro=distro,
                 arch=arch,
                 platform=_ARCHS[arch].platform,
                 runner=_IMAGE_RUNNERS[arch],
-                base_image=nix_image(distro, image_tag),
+                base_image=base_image,
                 image=image,
                 arch_image=f"{image}-{arch}",
             )
@@ -512,7 +602,7 @@ def package_names_by_type(entries: list[PackagingEntry]) -> dict[str, list[str]]
         package_type: sorted(
             {e.package_name for e in entries if e.package_type == package_type}
         )
-        for package_type in PACKAGE_TYPES
+        for package_type in PACKAGE_TYPES.values()
     }
 
 
@@ -557,7 +647,8 @@ def entry_names(where: str, cfg: LinuxConfig | PlatformConfig) -> list[str]:
     enabled = dataclasses.replace(cfg, disabled=None)
     entries: list[MatrixEntry]
     if isinstance(enabled, LinuxConfig):
-        linux = LinuxFile(image_tag="", configs={where: [enabled]})
+        images = LinuxImages(build="{distro}", package="{distro}")
+        linux = LinuxFile(image=images, configs={where: [enabled]})
         entries = expand_linux_matrix(linux, enabled.events[0])
     else:
         pf = PlatformFile(platform=where, runner=[], configs=[enabled])
@@ -597,7 +688,7 @@ if __name__ == "__main__":
     msan_base.add_argument(
         "--image-tag",
         help="With --msan-images: the tag of the plain images to build on. "
-        "Defaults to linux.json's image_tag.",
+        "Defaults to the tag of linux.json's build image.",
     )
     msan_base.add_argument(
         "--commit",
@@ -634,7 +725,7 @@ if __name__ == "__main__":
         if args.commit:
             image_tag = image_tag_of_commit(args.commit)
         else:
-            image_tag = args.image_tag or linux.image_tag
+            image_tag = args.image_tag or tag_of(linux.image.build)
         msan_images = expand_msan_images(linux, image_tag, args.force)
         print(f"image_tag={image_tag}")
         # The image workflow builds from the commit the tag names.
