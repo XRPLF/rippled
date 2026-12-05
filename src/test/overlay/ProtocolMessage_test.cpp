@@ -12,7 +12,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -68,12 +67,6 @@ class ProtocolMessage_test : public beast::unit_test::Suite
         onMessageEnd(std::uint16_t, std::shared_ptr<::google::protobuf::Message> const&)
         {
             ++endCount;
-        }
-
-        [[nodiscard]] static std::size_t
-        maxManifestsMessageSize()
-        {
-            return std::numeric_limits<std::size_t>::max();
         }
     };
 
@@ -282,8 +275,52 @@ class ProtocolMessage_test : public beast::unit_test::Suite
     }
 
     void
+    testManifestsReceiveBound()
+    {
+        testcase("TMManifests above 32 MiB is dropped before dispatch");
+
+        // A TMManifests with one entry. The entry's tag and length and those of its stobject
+        // take 10 bytes of the payload when the stobject is over 2 MiB.
+        auto const makeManifestsBuffer = [](std::size_t payloadBytes) {
+            protocol::TMManifests manifests;
+            manifests.add_list()->set_stobject(std::string(payloadBytes - 10, 'x'));
+            auto m = Message{manifests, protocol::mtMANIFESTS};
+            return m.getBuffer(compression::Compressed::Off);
+        };
+        constexpr std::size_t kBound = 33'554'432;
+
+        // A payload of exactly the bound is dispatched.
+        {
+            auto const buffer = makeManifestsBuffer(kBound);
+            BEAST_EXPECTS(
+                buffer.size() == compression::kHeaderBytes + kBound, std::to_string(buffer.size()));
+            auto handler = TestHandler{};
+            auto const [bytes, ec] = invoke(buffer, handler);
+            BEAST_EXPECT(!ec);
+            BEAST_EXPECT(bytes == buffer.size());
+            BEAST_EXPECT(handler.messageCount == 1);
+        }
+
+        // One byte more: the bytes are consumed with no error and no dispatch.
+        {
+            auto const buffer = makeManifestsBuffer(kBound + 1);
+            BEAST_EXPECTS(
+                buffer.size() == compression::kHeaderBytes + kBound + 1,
+                std::to_string(buffer.size()));
+            auto handler = TestHandler{};
+            auto const [bytes, ec] = invoke(buffer, handler);
+            BEAST_EXPECT(!ec);
+            BEAST_EXPECT(bytes == buffer.size());
+            BEAST_EXPECT(handler.beginCount == 0);
+            BEAST_EXPECT(handler.messageCount == 0);
+            BEAST_EXPECT(handler.endCount == 0);
+        }
+    }
+
+    void
     run() override
     {
+        testManifestsReceiveBound();
         testOversizedPingRejected();
         testOversizedPingRejectedFromHeaderAlone();
         testNormalPingDispatched();

@@ -115,19 +115,13 @@ namespace xrpl {
 namespace detail {
 
 bool
-proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules const& rules)
+proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig)
 {
     if (pq::isValidatorReference(nodePubKey))
-        return pq::isEnabled(rules) && sig.size() == pq::signatureBytes(pq::KeyType::UovIp);
+        return sig.size() == pq::signatureBytes(pq::KeyType::UovIp);
 
     return publicKeyType(nodePubKey) == KeyType::Secp256k1 &&
         std::clamp<std::size_t>(sig.size(), 64, 72) == sig.size();
-}
-
-bool
-squelchValidatorKeyValid(Slice const& key, Rules const& rules)
-{
-    return validatorMasterKeyEnabled(key, pq::isEnabled(rules));
 }
 
 }  // namespace detail
@@ -202,16 +196,6 @@ PeerImp::PeerImp(
         << " vp reduce-relay base squelch enabled "
         << peerFeatureEnabled(headers_, kFeatureVprr, app_.config().vpReduceRelayBaseSquelchEnable)
         << " tx reduce-relay enabled " << txReduceRelayEnabled_;
-}
-
-std::size_t
-PeerImp::maxManifestsMessageSize() const
-{
-    if (pq::isEnabled(app_.getLedgerMaster().getValidatedRules()))
-        return kMaxManifestsMessageBytes;
-    return maximumManifestsMessageSize(
-        trustedManifestCount(app_.config().maxTrustedCount),
-        untrustedManifestCount(app_.config().maxUntrustedCount));
 }
 
 PeerImp::~PeerImp()
@@ -1938,8 +1922,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
 
     auto const sig = makeSlice(set.signature());
 
-    if (!detail::proposalKeyAndSignatureValid(
-            makeSlice(set.nodepubkey()), sig, app_.getLedgerMaster().getValidatedRules()))
+    if (!detail::proposalKeyAndSignatureValid(makeSlice(set.nodepubkey()), sig))
     {
         JLOG(pJournal_.warn()) << "Proposal: malformed";
         fee_.update(resource::kFeeInvalidSignature, " invalid signature size for key type");
@@ -2581,13 +2564,6 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
         auto const& signer = val->getSignerPublic();
         if (pq::isValidatorReference(signer.slice()))
         {
-            if (!pq::isEnabled(app_.getLedgerMaster().getValidatedRules()))
-            {
-                JLOG(pJournal_.debug()) << "Validation: uov reference before featureQuantumUOV";
-                fee_.update(resource::kFeeInvalidData, "uov validation");
-                return;
-            }
-
             // The reference can arrive before the manifest that resolves it,
             // so it is dropped without a charge and is not relayed.
             if (!val->getSigningKeyForm())
@@ -2982,20 +2958,20 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMTransactions> const& m)
 void
 PeerImp::onMessage(std::shared_ptr<protocol::TMSquelch> const& m)
 {
+    if (!m->has_validatorpubkey())
+    {
+        fee_.update(resource::kFeeInvalidData, "squelch no pubkey");
+        return;
+    }
+    // A squelch names a validator by a secp256k1 or Ed25519 key or by a uov validator reference.
+    if (!validatorMasterKeyEnabled(makeSlice(m->validatorpubkey()), true))
+    {
+        fee_.update(resource::kFeeInvalidData, "squelch bad pubkey");
+        return;
+    }
+
     dispatch(strand_, [self = shared_from_this(), m] {
-        if (!m->has_validatorpubkey())
-        {
-            self->fee_.update(resource::kFeeInvalidData, "squelch no pubkey");
-            return;
-        }
-        auto const validator = m->validatorpubkey();
-        auto const slice{makeSlice(validator)};
-        if (!detail::squelchValidatorKeyValid(
-                slice, self->app_.getLedgerMaster().getValidatedRules()))
-        {
-            self->fee_.update(resource::kFeeInvalidData, "squelch bad pubkey");
-            return;
-        }
+        auto const slice{makeSlice(m->validatorpubkey())};
         PublicKey const key(slice);
 
         // Ignore the squelch for validator's own messages.

@@ -253,9 +253,7 @@ constexpr std::size_t kMaxClassicalManifestBase64 = base64::encodedSize(kMaxClas
  *                                                        93608
  *
  *   This bound leaves room above that; anything larger is refused before it
- *   is parsed. A peer's manifest is held to it only while QuantumUOV is
- *   enabled, and to @ref kMaxClassicalManifestBytes before: see
- *   maxManifestBytes.
+ *   is parsed. A peer's manifest is held to it with and without QuantumUOV.
  */
 constexpr std::size_t kMaxManifestBytes = 96000;
 
@@ -293,9 +291,7 @@ constexpr std::size_t kMaxUntrustedCount = 300;
 
 /**
  * Default number of trusted manifests allowed in a Manifest message.
- * Not used atm while creating the message, but used to calculate the higher limit on
- * received message size. Introduced to maintain consistency. Future implementation
- * will use this limit.
+ * Not used while creating the message or to bound a received one.
  *
  * Trusted manifests are never dropped: every one this node holds is sent, and
  * every one received is processed, since dropping one would delay a validator
@@ -326,7 +322,6 @@ untrustedManifestCount(std::optional<std::size_t> const& configured)
  * Number of trusted manifests allowed in a Manifest message.
  *
  * Not a cap on how many are sent or processed; see @ref kMaxTrustedCount.
- * but used to calculate the higher limit on received message size.
  *
  * @param configured The value from `[overlay] max_trusted_count`, or
  *     `std::nullopt` when the operator did not set it.

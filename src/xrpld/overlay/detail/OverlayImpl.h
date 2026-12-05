@@ -75,13 +75,6 @@ splitManifests(std::vector<std::string_view> const& manifests, std::size_t budge
 
 }  // namespace detail
 
-// The largest counts an operator can configure must still imply a message size
-// within the overall protocol message limit. The same check for the defaults
-// lives in Message.h.
-static_assert(
-    maximumManifestsMessageSize(Config::kMaxManifestCount, Config::kMaxManifestCount) <
-    kMaximumMessageSize);
-
 class PeerImp;
 class BasicConfig;
 
@@ -514,9 +507,9 @@ private:
     unsquelch(PublicKey const& validator, Peer::ID id) const override;
 
     /**
-     * Whether a TMSquelch may name `validator`: a uov validator reference
-     * only while featureQuantumUOV is enabled in the last validated ledger,
-     * since a peer without it refuses it.
+     * Whether the server sends a TMSquelch that names `validator`: a uov
+     * validator reference only while featureQuantumUOV is enabled in the last
+     * validated ledger.
      */
     [[nodiscard]] bool
     maySquelch(PublicKey const& validator) const;

@@ -4343,6 +4343,42 @@ public:
                 (uovEnabled ? asNodeIDs({secp.masterPublic, configured.reference, local.reference})
                             : asNodeIDs({secp.masterPublic})));
         }
+
+        // 5 secp256k1 keys and 30 references in [validators]: the quorum is 80% of the 35
+        // while uov master keys are trusted, and 80% of the 5 while they are not.
+        std::vector<std::string> listed;
+        for (int i = 0; i < 5; ++i)
+            listed.push_back(toBase58(TokenType::NodePublic, randomValidator().masterPublic));
+        for (std::size_t i = 0; i < 30; ++i)
+        {
+            Blob reference(pq::kValidatorReferenceBytes);
+            reference[0] = pq::kValidatorReferencePrefix;
+            auto const hash = sha512Half(i);
+            std::copy(hash.begin(), hash.end(), reference.begin() + 1);
+            listed.push_back(strHex(reference));
+        }
+        for (bool const uovMastersTrusted : {true, false})
+        {
+            ManifestCache validatorManifests;
+            ManifestCache publisherManifests;
+            ValidatorList trustedKeys(
+                validatorManifests,
+                publisherManifests,
+                env.app().getTimeKeeper(),
+                env.app().config().legacy(Sections::kDatabasePath),
+                env.journal);
+            BEAST_EXPECT(trustedKeys.load({}, listed, {}));
+            trustedKeys.updateTrusted(
+                {},
+                env.timeKeeper().now(),
+                env.app().getOPs(),
+                env.app().getOverlay(),
+                env.app().getHashRouter(),
+                uovMastersTrusted);
+            BEAST_EXPECTS(
+                trustedKeys.quorum() == (uovMastersTrusted ? 28 : 4),
+                std::to_string(trustedKeys.quorum()));
+        }
     }
 
     void

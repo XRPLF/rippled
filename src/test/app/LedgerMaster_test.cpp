@@ -6,11 +6,14 @@
 #include <test/jtx/noop.h>
 
 #include <xrpld/app/ledger/LedgerMaster.h>
+#include <xrpld/app/main/Application.h>
+#include <xrpld/app/main/CollectorManager.h>
 #include <xrpld/app/misc/SHAMapStore.h>
 #include <xrpld/core/Config.h>
 
 #include <xrpl/basics/ToString.h>
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/basics/chrono.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/JobQueue.h>
@@ -352,6 +355,33 @@ class LedgerMaster_test : public beast::unit_test::Suite
         BEAST_EXPECT(!ops.isAmendmentWarned());
     }
 
+    void
+    testUovMastersTrusted()
+    {
+        testcase("A uov master key is trusted with QuantumUOV or with no validated ledger");
+
+        using namespace test::jtx;
+
+        // The validated ledger has no QuantumUOV.
+        {
+            Env env{*this, testableAmendments() - featureQuantumUOV};
+            env.close();
+            BEAST_EXPECT(!env.app().getLedgerMaster().uovMastersTrusted());
+
+            // A server that holds no validated ledger does not know the state.
+            LedgerMaster const noLedger{
+                env.app(), stopwatch(), env.app().getCollectorManager().collector(), env.journal};
+            BEAST_EXPECT(noLedger.uovMastersTrusted());
+        }
+
+        // The validated ledger has QuantumUOV.
+        {
+            Env env{*this, testableAmendments()};
+            env.close();
+            BEAST_EXPECT(env.app().getLedgerMaster().uovMastersTrusted());
+        }
+    }
+
 public:
     void
     run() override
@@ -360,6 +390,7 @@ public:
         FeatureBitset const all{testableAmendments()};
         testWithFeats(all);
         testUnsupportedAmendmentWarning();
+        testUovMastersTrusted();
     }
 
     void

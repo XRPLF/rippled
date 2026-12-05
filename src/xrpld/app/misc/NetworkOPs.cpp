@@ -2449,8 +2449,10 @@ NetworkOPsImp::beginConsensus(
         *this,
         registry_.get().getOverlay(),
         registry_.get().getHashRouter(),
-        // List trust follows QuantumUOV in the last validated ledger, as list fetches do.
-        pq::isEnabled(ledgerMaster_.getValidatedRules()));
+        // List trust in a uov master follows QuantumUOV in the last validated ledger. With no
+        // validated ledger every listed master counts, so the quorum is the quorum of the
+        // whole list.
+        ledgerMaster_.uovMastersTrusted());
 
     if (!changes.added.empty() || !changes.removed.empty())
     {

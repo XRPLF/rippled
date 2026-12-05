@@ -222,6 +222,17 @@ public:
     isUovEnabled() const;
 
     /**
+     * Whether a list's uov master keys are trusted: QuantumUOV is in the last
+     * validated ledger, or the server holds no validated ledger and so does
+     * not know the state.
+     */
+    [[nodiscard]] bool
+    uovMastersTrusted() const
+    {
+        return validLedgerSeq_ == 0 || uovEnabled_.load();
+    }
+
+    /**
      * This is the last ledger we published to clients and can lag the validated
      * ledger.
      *

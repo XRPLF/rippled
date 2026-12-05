@@ -63,28 +63,16 @@ namespace xrpl {
 
 struct ValidatorBlobInfo;
 class SHAMap;
-class Rules;
 
 namespace detail {
 
 /**
- * Whether a proposal's node key and signature have a shape the rules accept: a secp256k1 key with a
- * 64 to 72 byte signature, or, with featureQuantumUOV, a uov validator reference with a 135 byte
- * signature.
+ * Whether a proposal's node key and signature have a shape a peer may send: a secp256k1 key with a
+ * 64 to 72 byte signature, or a uov validator reference with a signature of
+ * pq::signatureBytes(pq::KeyType::UovIp) bytes.
  */
 [[nodiscard]] bool
-proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules const& rules);
-
-/**
- * Whether a TMSquelch names its validator by a key the rules accept: a public key, or a uov
- * validator reference while featureQuantumUOV is enabled.
- *
- * @param key The validatorPubKey of the message.
- * @param rules The rules of the last validated ledger.
- * @return false for any other bytes, a uov account reference included.
- */
-[[nodiscard]] bool
-squelchValidatorKeyValid(Slice const& key, Rules const& rules);
+proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig);
 
 }  // namespace detail
 
@@ -492,18 +480,6 @@ public:
     {
         return compressionEnabled_ == Compressed::On;
     }
-
-    /**
-     * Largest TMManifests message this node accepts, in bytes: develop's bound
-     * from the configured counts while QuantumUOV is not enabled in the last
-     * validated ledger, and @ref kMaxManifestsMessageBytes once it is.
-     *
-     * Read by invokeProtocolMessage to drop oversized messages before
-     * parsing. Not part of the Peer interface: the message handler is a
-     * template parameter, so only PeerImp needs to provide this.
-     */
-    [[nodiscard]] std::size_t
-    maxManifestsMessageSize() const;
 
     bool
     txReduceRelayEnabled() const override
