@@ -2956,7 +2956,10 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMSquelch> const& m)
         return;
     }
     // A squelch names a validator by a secp256k1 or Ed25519 key or by a uov validator reference.
-    if (!validatorMasterKeyEnabled(makeSlice(m->validatorpubkey()), true))
+    if (keyAlgorithmFor(
+            makeSlice(m->validatorpubkey()),
+            KeyRole::ValidatorMaster,
+            EnabledAlgorithms::compiled()) == nullptr)
     {
         fee_.update(resource::kFeeInvalidData, "squelch bad pubkey");
         return;

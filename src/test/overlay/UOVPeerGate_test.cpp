@@ -489,10 +489,13 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         auto const secp = randomKeyPair(KeyType::Secp256k1).first;
 
         // A reference names a validator only where uov keys are accepted.
-        BEAST_EXPECT(validatorMasterKeyEnabled(signing.reference.slice(), true));
-        BEAST_EXPECT(!validatorMasterKeyEnabled(signing.reference.slice(), false));
-        BEAST_EXPECT(!validatorMasterKeyEnabled(makeSlice(accountReference), true));
-        BEAST_EXPECT(validatorMasterKeyEnabled(secp.slice(), false));
+        auto const isMasterKey = [](Slice const& key, EnabledAlgorithms const& enabled) {
+            return keyAlgorithmFor(key, KeyRole::ValidatorMaster, enabled) != nullptr;
+        };
+        BEAST_EXPECT(isMasterKey(signing.reference.slice(), EnabledAlgorithms::compiled()));
+        BEAST_EXPECT(!isMasterKey(signing.reference.slice(), EnabledAlgorithms::alwaysEnabled()));
+        BEAST_EXPECT(!isMasterKey(makeSlice(accountReference), EnabledAlgorithms::compiled()));
+        BEAST_EXPECT(isMasterKey(secp.slice(), EnabledAlgorithms::alwaysEnabled()));
 
         // Sending: a reference only with featureQuantumUOV in the validated ledger. The Env
         // adds its amendments after its first ledger is validated, so one more is closed.

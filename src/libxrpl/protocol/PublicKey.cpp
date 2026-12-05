@@ -214,12 +214,6 @@ enabledPublicKeyType(Slice const& slice)
 }
 
 bool
-validatorMasterKeyEnabled(Slice const& slice, bool uovEnabled)
-{
-    return enabledPublicKeyType(slice) || (uovEnabled && pq::isValidatorReference(slice));
-}
-
-bool
 verifyDigest(
     PublicKey const& publicKey,
     UInt256 const& digest,

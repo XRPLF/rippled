@@ -281,17 +281,6 @@ publicKeyType(PublicKey const& publicKey)
 enabledPublicKeyType(Slice const& slice);
 
 /**
- * Whether `slice` is a validator master key: a secp256k1 or Ed25519 key, or,
- * while QuantumUOV is enabled, a uov validator reference.
- *
- * @param slice The key.
- * @param uovEnabled Whether QuantumUOV is enabled.
- * @return true when `slice` is such a key.
- */
-[[nodiscard]] bool
-validatorMasterKeyEnabled(Slice const& slice, bool uovEnabled);
-
-/**
  * Verify a secp256k1 signature on the digest of a message.
  */
 [[nodiscard]] bool

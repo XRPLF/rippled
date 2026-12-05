@@ -9,6 +9,7 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/HashPrefix.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -350,14 +351,17 @@ TEST(UOVForms, node_id_of_a_validator_reference)
 
 TEST(UOVForms, validator_master_key)
 {
+    auto const isMasterKey = [](Blob const& key, EnabledAlgorithms const& enabled) {
+        return keyAlgorithmFor(makeSlice(key), KeyRole::ValidatorMaster, enabled) != nullptr;
+    };
     auto const reference = bytesStartingWith(33, 0xF2);
-    EXPECT_TRUE(validatorMasterKeyEnabled(makeSlice(reference), true));
-    EXPECT_FALSE(validatorMasterKeyEnabled(makeSlice(reference), false));
-    EXPECT_FALSE(validatorMasterKeyEnabled(makeSlice(bytesStartingWith(21, 0xF1)), true));
-    for (bool const uov : {false, true})
+    EXPECT_TRUE(isMasterKey(reference, EnabledAlgorithms::compiled()));
+    EXPECT_FALSE(isMasterKey(reference, EnabledAlgorithms::alwaysEnabled()));
+    EXPECT_FALSE(isMasterKey(bytesStartingWith(21, 0xF1), EnabledAlgorithms::compiled()));
+    for (auto const& enabled : {EnabledAlgorithms::alwaysEnabled(), EnabledAlgorithms::compiled()})
     {
-        EXPECT_TRUE(validatorMasterKeyEnabled(makeSlice(bytesStartingWith(33, 0x02)), uov));
-        EXPECT_TRUE(validatorMasterKeyEnabled(makeSlice(bytesStartingWith(33, 0xED)), uov));
+        EXPECT_TRUE(isMasterKey(bytesStartingWith(33, 0x02), enabled));
+        EXPECT_TRUE(isMasterKey(bytesStartingWith(33, 0xED), enabled));
     }
 }
 

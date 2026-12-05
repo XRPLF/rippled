@@ -1940,8 +1940,10 @@ ValidatorList::updateTrusted(
 
     // A uov reference that a list or [validators] names, or the master key of a local uov
     // token, is trusted only while uov master keys are trusted.
-    auto const enabled = [uovMastersTrusted](PublicKey const& key) {
-        return validatorMasterKeyEnabled(key.slice(), uovMastersTrusted);
+    auto const algorithms =
+        uovMastersTrusted ? EnabledAlgorithms::compiled() : EnabledAlgorithms::alwaysEnabled();
+    auto const enabled = [&algorithms](PublicKey const& key) {
+        return keyAlgorithmFor(key.slice(), KeyRole::ValidatorMaster, algorithms) != nullptr;
     };
 
     auto it = trustedMasterKeys_.cbegin();
