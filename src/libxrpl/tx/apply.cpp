@@ -69,8 +69,8 @@ namespace {
  *
  * Structural nonsense must not buy manifest signature checks, so the envelope
  * shape is checked first. The Fee depends on ledger fee state, which
- * checkValidity does not have; ingress callers pin it first with
- * checkManifestIngressFee(), and the transactor pins it against the applying
+ * checkValidity does not have; ingress callers pin it first through
+ * checkIngressValidity(), and the transactor pins it against the applying
  * view in checkFee().
  */
 std::expected<void, std::string>

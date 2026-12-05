@@ -1437,6 +1437,14 @@ class SetManifest_test : public beast::unit_test::Suite
             BEAST_EXPECTS(ingressFee == ManifestIngressFee::Refused, ingressFeeText(ingressFee));
         }
         {
+            auto const refusal =
+                checkIngressValidity(expensive.app(), *ordinaryTx, expensive.current()->rules())
+                    .refusal;
+            BEAST_EXPECTS(
+                refusal == IngressRefusal::FeeMismatch,
+                std::to_string(std::to_underlying(refusal)));
+        }
+        {
             auto const result = submit(expensive, ordinaryTx);
             BEAST_EXPECTS(result[jss::error] == "invalidTransaction", result.toStyledString());
         }
@@ -1472,7 +1480,8 @@ class SetManifest_test : public beast::unit_test::Suite
         Account const eph1{"eph1", KeyType::Ed25519};
 
         // An amendment-blocked server has no base fee it can trust, so ingress
-        // refuses even the canonical transaction rather than verify it.
+        // refuses even the canonical transaction rather than verify it. The
+        // refusal names the state of the server, not a wrong Fee.
         Env blocked{*this, makeConfig(10), features};
         auto const blockedTx = canonicalTx(blocked, makeManifest(master, eph1, 1));
         if (!BEAST_EXPECT(blockedTx))
@@ -1491,7 +1500,15 @@ class SetManifest_test : public beast::unit_test::Suite
         {
             auto const after = ingressFee();
             BEAST_EXPECTS(
-                after == ManifestIngressFee::Refused, std::to_string(std::to_underlying(after)));
+                after == ManifestIngressFee::NoTrustedFee,
+                std::to_string(std::to_underlying(after)));
+        }
+        {
+            auto const refusal =
+                checkIngressValidity(blocked.app(), *blockedTx, blocked.current()->rules()).refusal;
+            BEAST_EXPECTS(
+                refusal == IngressRefusal::NoTrustedFee,
+                std::to_string(std::to_underlying(refusal)));
         }
     }
 
@@ -2292,7 +2309,7 @@ class SetManifest_test : public beast::unit_test::Suite
     void
     testPeerRelayBeforeActivation(FeatureBitset features)
     {
-        testcase("A relayed envelope before activation is not charged");
+        testcase("A relayed envelope before activation is not marked bad");
         using namespace jtx;
 
         Env env{*this, makeConfig(), features - featureOnChainManifests};
@@ -2309,21 +2326,51 @@ class SetManifest_test : public beast::unit_test::Suite
         auto& router = env.app().getHashRouter();
         auto const peer = makeCapturePeer(env);
 
-        // The canonical envelope can verify after activation, so the peer is
-        // not charged and the ID is not marked bad.
+        // The canonical envelope can verify after activation, so the ID is
+        // not marked bad. This server cannot use it, so the peer gets the
+        // charge for useless data.
         relay(env, *peer, *tx);
-        BEAST_EXPECTS(peer->charges().empty(), std::to_string(peer->charges().size()));
+        if (!BEAST_EXPECTS(peer->charges().size() == 1, std::to_string(peer->charges().size())))
+            return;
+        BEAST_EXPECTS(
+            peer->charges().back() == resource::kFeeUselessData, peer->charges().back().toString());
         BEAST_EXPECT(!any(router.getFlags(tx->getTransactionID()) & HashRouterFlags::BAD));
 
         // An envelope that is not canonical can never verify, so it is an
         // invalid signature.
         relay(env, *peer, *junk);
-        if (!BEAST_EXPECTS(peer->charges().size() == 1, std::to_string(peer->charges().size())))
+        if (!BEAST_EXPECTS(peer->charges().size() == 2, std::to_string(peer->charges().size())))
             return;
         BEAST_EXPECTS(
             peer->charges().back() == resource::kFeeInvalidSignature,
             peer->charges().back().toString());
         BEAST_EXPECT(any(router.getFlags(junk->getTransactionID()) & HashRouterFlags::BAD));
+    }
+
+    void
+    testPeerRelayBlocked(FeatureBitset features)
+    {
+        testcase("A relayed envelope on an amendment blocked server is not charged");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+        env.fund(XRP(1000), master);
+        env.close();
+
+        auto const tx = envelope(env, makeManifest(master, ephemeral, 1), master.id());
+        auto const peer = makeCapturePeer(env);
+        env.app().getOPs().setAmendmentBlocked();
+
+        // The server has no base fee that it can trust, so it cannot judge
+        // the Fee. That is the state of this server, not a fault of the peer.
+        relay(env, *peer, *tx);
+        BEAST_EXPECTS(peer->charges().empty(), std::to_string(peer->charges().size()));
+        BEAST_EXPECT(!any(
+            env.app().getHashRouter().getFlags(tx->getTransactionID()) & HashRouterFlags::BAD));
+        BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
     }
 
     void
@@ -2909,6 +2956,19 @@ class SetManifest_test : public beast::unit_test::Suite
             });
         BEAST_EXPECT(!isSetManifestBeforeActivation(*junk, env.current()->rules(), networkID));
         {
+            auto const refusal =
+                checkIngressValidity(env.app(), *tx, env.current()->rules()).refusal;
+            BEAST_EXPECTS(
+                refusal == IngressRefusal::BeforeActivation,
+                std::to_string(std::to_underlying(refusal)));
+        }
+        {
+            auto const refusal =
+                checkIngressValidity(env.app(), *junk, env.current()->rules()).refusal;
+            BEAST_EXPECTS(
+                refusal == IngressRefusal::Invalid, std::to_string(std::to_underlying(refusal)));
+        }
+        {
             auto const junkValidity =
                 checkValidity(router, *junk, env.current()->rules(), networkID).first;
             BEAST_EXPECTS(junkValidity == Validity::SigBad, validityText(junkValidity));
@@ -2971,6 +3031,7 @@ public:
         testPublishOnce(all);
         testValidationResolvesSigningKey(all);
         testPeerRelayBeforeActivation(all);
+        testPeerRelayBlocked(all);
         testPeerRelayFeeMiss(all);
         testDomain(all);
         testRevocationFirst(all);

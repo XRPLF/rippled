@@ -1434,35 +1434,33 @@ NetworkOPsImp::submitTransaction(std::shared_ptr<STTx const> const& iTrans)
 
     try
     {
-        // Not a bad signature: this server may not have reached the fee
-        // setting the transaction was built for. Drop without marking it bad.
-        auto const& validatedRules = ledgerMaster_.getValidatedRules();
-        if (auto const [fee, feeReason] =
-                checkManifestIngressFee(registry_.get(), *trans, validatedRules);
-            fee == ManifestIngressFee::Refused)
-        {
-            JLOG(journal_.debug()) << "Submitted manifest-authorized tx dropped: " << feeReason;
-            return;
-        }
-
-        auto const [validity, reason] = checkValidity(
-            registry_.get().getHashRouter(),
-            *trans,
-            validatedRules,
-            registry_.get().getNetworkIDService().getNetworkID());
+        auto const [validity, reason, refusal] =
+            checkIngressValidity(registry_.get(), *trans, ledgerMaster_.getValidatedRules());
 
         if (validity != Validity::Valid)
         {
-            JLOG(journal_.warn()) << "Submitted transaction invalid: " << reason;
+            // Only IngressRefusal::Invalid is a fault of the transaction. The
+            // others follow from the fee setting or the amendments of this
+            // server.
+            if (refusal == IngressRefusal::Invalid)
+            {
+                JLOG(journal_.warn()) << "Submitted transaction invalid: " << reason;
+            }
+            else
+            {
+                JLOG(journal_.debug()) << "Submitted transaction dropped: " << reason;
+            }
             return;
         }
     }
+    // LCOV_EXCL_START no check throws for a transaction that was constructed
     catch (std::exception const& ex)
     {
         JLOG(journal_.warn()) << "Exception checking transaction " << txid << ": " << ex.what();
 
         return;
     }
+    // LCOV_EXCL_STOP
 
     std::string reason;
 
@@ -1574,37 +1572,28 @@ NetworkOPsImp::preProcessTransaction(std::shared_ptr<Transaction>& transaction)
     // verdict to the rules that reached it, so this call can verify the
     // signature again and come to a different answer. SigBad is therefore
     // reachable, and the handler below is the correct response to it.
-    // Before checkValidity(), which verifies the manifest: a fee miss is local
-    // and must not mark the transaction bad.
     auto const& viewRules = view->rules();
-    if (auto const [fee, feeReason] = checkManifestIngressFee(registry_.get(), sttx, viewRules);
-        fee == ManifestIngressFee::Refused)
-    {
-        JLOG(journal_.debug()) << "Manifest-authorized tx dropped: " << feeReason;
-        transaction->setStatus(TransStatus::INVALID);
-        transaction->setResult(telMANIFEST_FEE_MISMATCH);
-        return false;
-    }
-
-    auto const [validity, reason] = checkValidity(
-        registry_.get().getHashRouter(),
-        sttx,
-        viewRules,
-        registry_.get().getNetworkIDService().getNetworkID());
+    auto const [validity, reason, refusal] = checkIngressValidity(registry_.get(), sttx, viewRules);
 
     // Not concerned with local checks at this point.
     if (validity == Validity::SigBad)
     {
-        JLOG(journal_.info()) << "Transaction has bad signature: " << reason;
+        bool const feeRefusal =
+            refusal == IngressRefusal::FeeMismatch || refusal == IngressRefusal::NoTrustedFee;
+        if (feeRefusal)
+        {
+            JLOG(journal_.debug()) << "Manifest-authorized tx dropped: " << reason;
+        }
+        else
+        {
+            JLOG(journal_.info()) << "Transaction has bad signature: " << reason;
+        }
         transaction->setStatus(TransStatus::INVALID);
-        transaction->setResult(temBAD_SIGNATURE);
-        // See the matching guards in PeerImp::checkTransaction: only cache
-        // BAD for a role-signature transaction once fixCleanup3_4_0 is
-        // enabled on this node, and never for a canonical SetManifest envelope before
-        // OnChainManifests is enabled. Remove the first together with the
-        // amendment.
-        if (!isSetManifestBeforeActivation(
-                sttx, viewRules, registry_.get().getNetworkIDService().getNetworkID()) &&
+        transaction->setResult(feeRefusal ? TER{telMANIFEST_FEE_MISMATCH} : TER{temBAD_SIGNATURE});
+        // Only a final verdict is cached as BAD. See the matching guard in
+        // PeerImp::checkTransaction for a role-signature transaction; remove
+        // it together with fixCleanup3_4_0.
+        if (refusal == IngressRefusal::Invalid &&
             (viewRules.enabled(fixCleanup3_4_0) ||
              (!sttx.isFieldPresent(sfSponsorSignature) &&
               !sttx.isFieldPresent(sfCounterpartySignature))))

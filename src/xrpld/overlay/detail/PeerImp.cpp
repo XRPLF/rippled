@@ -39,7 +39,6 @@
 #include <xrpl/consensus/Validations.h>
 #include <xrpl/core/HashRouter.h>
 #include <xrpl/core/Job.h>
-#include <xrpl/core/NetworkIDService.h>
 #include <xrpl/core/PerfLog.h>
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_value.h>
@@ -3104,33 +3103,15 @@ PeerImp::checkTransaction(
             }
         }
 
-        // The ingress fee check and checkValidity use the same rules, so they
-        // agree on whether OnChainManifests is enabled.
-        auto const& validatedRules = app_.getLedgerMaster().getValidatedRules();
-
-        // A manifest-authorized SetManifest's Fee follows the voted base fee,
-        // so a miss may be a fee setting this server has not reached yet.
-        // Drop it before any manifest signature work, but do not mark it bad:
-        // the same bytes can become canonical here.
-        if (auto const [fee, feeReason] = checkManifestIngressFee(app_, *stx, validatedRules);
-            fee == ManifestIngressFee::Refused)
-        {
-            JLOG(pJournal_.trace()) << "Dropping manifest-authorized tx " << stx->getTransactionID()
-                                    << ": " << feeReason;
-            charge(resource::kFeeUselessData, "manifest fee miss");
-            return;
-        }
-
         // No verdict is forced for a SetManifest: only checkValidity() verifies
         // the signatures of its manifest.
         if (checkSignature || hasManifestAuthorityMarkers(*stx))
         {
+            auto const& validatedRules = app_.getLedgerMaster().getValidatedRules();
+
             // Check the signature before handing off to the job queue.
-            if (auto [valid, validReason] = checkValidity(
-                    app_.getHashRouter(),
-                    *stx,
-                    validatedRules,
-                    app_.getNetworkIDService().getNetworkID());
+            if (auto const [valid, validReason, refusal] =
+                    checkIngressValidity(app_, *stx, validatedRules);
                 valid != Validity::Valid)
             {
                 if (!validReason.empty())
@@ -3138,15 +3119,23 @@ PeerImp::checkTransaction(
                     JLOG(pJournal_.debug()) << "Exception checking transaction: " << validReason;
                 }
 
-                // A canonical SetManifest envelope relayed before
-                // OnChainManifests is enabled on this node can verify once it
-                // is. Do not mark it bad, and do not charge the peer, which may
-                // already run with the amendment. Any other SetManifest is
-                // handled as an invalid signature below.
-                if (isSetManifestBeforeActivation(
-                        *stx, validatedRules, app_.getNetworkIDService().getNetworkID()))
+                // Only IngressRefusal::Invalid is final. The same transaction
+                // ID can be valid on another server, or on this server later,
+                // for each other refusal, so none of them marks it bad.
+                switch (refusal)
                 {
-                    return;
+                    case IngressRefusal::NoTrustedFee:
+                        // The cause is the state of this server.
+                        return;
+                    case IngressRefusal::FeeMismatch:
+                        charge(resource::kFeeUselessData, "manifest fee miss");
+                        return;
+                    case IngressRefusal::BeforeActivation:
+                        charge(resource::kFeeUselessData, "manifest before activation");
+                        return;
+                    case IngressRefusal::None:
+                    case IngressRefusal::Invalid:
+                        break;
                 }
 
                 // For a role-signature transaction, only cache BAD once
@@ -3175,6 +3164,7 @@ PeerImp::checkTransaction(
         std::string reason;
         auto tx = std::make_shared<Transaction>(stx, reason, app_);
 
+        // LCOV_EXCL_START the constructor fails only when the transaction has no ID
         if (tx->getStatus() == TransStatus::INVALID)
         {
             if (!reason.empty())
@@ -3185,10 +3175,12 @@ PeerImp::checkTransaction(
             charge(resource::kFeeInvalidSignature, "tx (impossible)");
             return;
         }
+        // LCOV_EXCL_STOP
 
         bool const trusted = any(flags & HashRouterFlags::TRUSTED);
         app_.getOPs().processTransaction(tx, trusted, false, NetworkOPs::FailHard::No);
     }
+    // LCOV_EXCL_START the try block throws only when an allocation fails
     catch (std::exception const& ex)
     {
         JLOG(pJournal_.warn()) << "Exception in " << __func__ << ": " << ex.what();
@@ -3196,6 +3188,7 @@ PeerImp::checkTransaction(
         using namespace std::string_literals;
         charge(resource::kFeeInvalidData, "tx "s + ex.what());
     }
+    // LCOV_EXCL_STOP
 }
 
 // Called from our JobQueue

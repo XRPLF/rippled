@@ -6,6 +6,7 @@
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/server/Manifest.h>
+#include <xrpl/tx/apply.h>
 
 #include <cstddef>
 #include <optional>
@@ -64,12 +65,18 @@ enum class ManifestIngressFee {
      */
     Canonical,
     /**
-     * A canonically shaped envelope whose Fee cannot be confirmed here. Drop
-     * without verifying the manifest. Not a bad signature: the same bytes
-     * may be canonical on another node, or here once this node reaches the
-     * fee setting they were built for.
+     * A canonically shaped envelope whose Fee is not the canonical Fee for
+     * this server's open ledger. Drop without verifying the manifest. Not a
+     * bad signature: the same bytes may be canonical on another node, or
+     * here once this node reaches the fee setting they were built for.
      */
-    Refused
+    Refused,
+    /**
+     * A canonically shaped envelope whose Fee this server cannot judge: the
+     * server is amendment blocked or has no validated ledger. Drop without
+     * verifying the manifest. The cause is the state of this server.
+     */
+    NoTrustedFee
 };
 
 /**
@@ -82,19 +89,69 @@ enum class ManifestIngressFee {
  * server with no validated ledger, or one that is amendment blocked, has no
  * trustworthy base and refuses.
  *
- * Every ingress caller runs this before checkValidity(), which does not check
- * the Fee because the transactor engine calls it without a ledger. A Refused
- * result must be dropped without marking the transaction bad or charging for
- * an invalid signature.
- *
  * @param registry The service registry of this server
  * @param tx The transaction received
- * @param rules The rules the caller passes to checkValidity(); they decide
- *     whether OnChainManifests is enabled, so both checks agree
+ * @param rules The rules that decide whether OnChainManifests is enabled
  *
- * @return the outcome and, if Refused, a reason
+ * @return the outcome and, if Refused or NoTrustedFee, a reason
  */
 [[nodiscard]] std::pair<ManifestIngressFee, std::string>
 checkManifestIngressFee(ServiceRegistry& registry, STTx const& tx, Rules const& rules);
+
+/**
+ * Why checkIngressValidity refused a transaction.
+ */
+enum class IngressRefusal {
+    /**
+     * Not refused.
+     */
+    None,
+    /**
+     * The signature or the local checks failed. This verdict is final.
+     */
+    Invalid,
+    /**
+     * ManifestIngressFee::Refused.
+     */
+    FeeMismatch,
+    /**
+     * ManifestIngressFee::NoTrustedFee.
+     */
+    NoTrustedFee,
+    /**
+     * A canonical SetManifest envelope while OnChainManifests is not enabled.
+     * The same transaction ID can verify once the amendment is enabled.
+     */
+    BeforeActivation
+};
+
+/**
+ * The verdict of checkIngressValidity.
+ */
+struct IngressValidity
+{
+    Validity validity;       ///< Validity::SigBad for each refusal but a failed local check.
+    std::string reason;      ///< Empty when `validity` is Validity::Valid.
+    IngressRefusal refusal;  ///< IngressRefusal::None only when `validity` is Validity::Valid.
+};
+
+/**
+ * Checks a transaction received from a client or a peer.
+ *
+ * Runs checkManifestIngressFee() before checkValidity(), which does not check
+ * the Fee because the transactor engine calls it without a ledger. Only a
+ * refusal of IngressRefusal::Invalid is a reason to mark the transaction bad
+ * or to charge for an invalid signature. No signature is verified for any
+ * other refusal.
+ *
+ * @param registry The service registry of this server
+ * @param tx The transaction received
+ * @param rules The rules for both checks, so they agree on whether
+ *     OnChainManifests is enabled
+ *
+ * @return the validity, the reason for a refusal, and its cause
+ */
+[[nodiscard]] IngressValidity
+checkIngressValidity(ServiceRegistry& registry, STTx const& tx, Rules const& rules);
 
 }  // namespace xrpl

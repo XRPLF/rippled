@@ -158,18 +158,6 @@ doSubmit(rpc::JsonContext& context)
     }
 
     {
-        // Before any manifest signature work. Not a bad signature, so the
-        // transaction is not marked bad.
-        if (auto const [fee, feeReason] = checkManifestIngressFee(
-                context.app, *stTx, context.ledgerMaster.getCurrentLedger()->rules());
-            fee == ManifestIngressFee::Refused)
-        {
-            jvResult[jss::error] = "invalidTransaction";
-            jvResult[jss::error_exception] = "fails local checks: " + feeReason;
-
-            return jvResult;
-        }
-
         // No verdict is forced for a SetManifest: only checkValidity() verifies
         // the signatures of its manifest.
         if (!context.app.checkSigs() && !hasManifestAuthorityMarkers(*stTx))
@@ -177,15 +165,12 @@ doSubmit(rpc::JsonContext& context)
             forceValidity(
                 context.app.getHashRouter(), stTx->getTransactionID(), Validity::SigGoodOnly);
         }
-        auto [validity, reason] = checkValidity(
-            context.app.getHashRouter(),
-            *stTx,
-            context.ledgerMaster.getCurrentLedger()->rules(),
-            context.app.getNetworkIDService().getNetworkID());
-        if (validity != Validity::Valid)
+        auto const ingress = checkIngressValidity(
+            context.app, *stTx, context.ledgerMaster.getCurrentLedger()->rules());
+        if (ingress.validity != Validity::Valid)
         {
             jvResult[jss::error] = "invalidTransaction";
-            jvResult[jss::error_exception] = "fails local checks: " + reason;
+            jvResult[jss::error_exception] = "fails local checks: " + ingress.reason;
 
             return jvResult;
         }
@@ -193,6 +178,7 @@ doSubmit(rpc::JsonContext& context)
 
     std::string reason;
     auto transaction = std::make_shared<Transaction>(stTx, reason, context.app);
+    // LCOV_EXCL_START the constructor fails only when the transaction has no ID
     if (transaction->getStatus() != TransStatus::NEW)
     {
         jvResult[jss::error] = "invalidTransaction";
@@ -200,6 +186,7 @@ doSubmit(rpc::JsonContext& context)
 
         return jvResult;
     }
+    // LCOV_EXCL_STOP
 
     try
     {
@@ -209,6 +196,7 @@ doSubmit(rpc::JsonContext& context)
 
         context.netOps.processTransaction(transaction, isUnlimited(context.role), true, *failType);
     }
+    // LCOV_EXCL_START processTransaction throws only when an allocation fails
     catch (std::exception& e)
     {
         jvResult[jss::error] = "internalSubmit";
@@ -216,6 +204,7 @@ doSubmit(rpc::JsonContext& context)
 
         return jvResult;
     }
+    // LCOV_EXCL_STOP
 
     try
     {
@@ -255,6 +244,7 @@ doSubmit(rpc::JsonContext& context)
 
         return jvResult;
     }
+    // LCOV_EXCL_START the JSON build throws only when an allocation fails
     catch (std::exception& e)
     {
         jvResult[jss::error] = "internalJson";
@@ -262,6 +252,7 @@ doSubmit(rpc::JsonContext& context)
 
         return jvResult;
     }
+    // LCOV_EXCL_STOP
 }
 
 }  // namespace xrpl
