@@ -115,6 +115,8 @@ SigningKeys::fromJson(json::Value const& jKeys, std::string const& keyFile)
             Throw<std::runtime_error>(missingField(keyFile, field));
     }
 
+    if (!jKeys["key_type"].isString())
+        Throw<std::runtime_error>(invalidField(keyFile, "key_type"));
     auto const keyType = keyTypeFromString(jKeys["key_type"].asString());
     if (!keyType)
         Throw<std::runtime_error>(invalidField(keyFile, "key_type"));
@@ -129,10 +131,14 @@ SigningKeys::fromJson(json::Value const& jKeys, std::string const& keyFile)
     auto const revoked = jKeys["revoked"].asBool() ? Revoked::Yes : Revoked::No;
 
     auto keys = [&] {
+        if (!jKeys["secret_key"].isString())
+            Throw<std::runtime_error>(invalidField(keyFile, "secret_key"));
         if (jKeys["secret_key"].asString() == "external")
         {
             if (!jKeys.isMember("public_key"))
                 Throw<std::runtime_error>(missingField(keyFile, "public_key"));
+            if (!jKeys["public_key"].isString())
+                Throw<std::runtime_error>(invalidField(keyFile, "public_key"));
             auto const pubKey =
                 parseBase58<PublicKey>(TokenType::NodePublic, jKeys["public_key"].asString());
             if (!pubKey)
@@ -189,6 +195,8 @@ SigningKeys::pendingFromJson(json::Value const& jKeys, std::string const& keyFil
     {
         if (!jKeys.isMember("pending_key_type"))
             Throw<std::runtime_error>(missingField(keyFile, "pending_key_type"));
+        if (!jKeys["pending_key_type"].isString())
+            Throw<std::runtime_error>(invalidField(keyFile, "pending_key_type"));
         auto const keyType = keyTypeFromString(jKeys["pending_key_type"].asString());
         if (!keyType)
             Throw<std::runtime_error>(invalidField(keyFile, "pending_key_type"));

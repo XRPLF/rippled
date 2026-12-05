@@ -255,6 +255,17 @@ TEST_F(SigningKeysTest, key_file_fields)
         }
         EXPECT_EQ(loadError(bad), invalidField(field)) << field;
     }
+    // A JSON array has no text form, so it is an invalid text field
+    for (auto const* field : {"key_type", "secret_key", "pending_key_type"})
+    {
+        auto bad = baseKeyFile(kp.second);
+        bad[field] = json::Value(json::ValueType::Array);
+        if (field == std::string("pending_key_type"))
+        {
+            bad["pending_token_secret"] = toBase58(TokenType::NodePrivate, kp.second);
+        }
+        EXPECT_EQ(loadError(bad), invalidField(field)) << field;
+    }
     for (auto const* field : {"manifest", "pending_token_secret", "pending_signing_key"})
     {
         auto bad = baseKeyFile(kp.second);
@@ -301,6 +312,8 @@ TEST_F(SigningKeysTest, external_key_file_fields)
     jv["revoked"] = false;
     EXPECT_EQ(loadError(jv), "Key file '" + keyFile.string() + "' is missing \"public_key\" field");
     jv["public_key"] = "dummy public";
+    EXPECT_EQ(loadError(jv), invalidField("public_key"));
+    jv["public_key"] = json::Value(json::ValueType::Array);
     EXPECT_EQ(loadError(jv), invalidField("public_key"));
     jv["public_key"] = toBase58(TokenType::NodePublic, kp.first);
     jv["key_type"] = "secp256k1";
