@@ -62,8 +62,7 @@ repos:
         entry: ./bin/pre-commit/fix_gtest_names.py
         language: python
         types_or: [c++, c]
-      # Each hook runs the tests of a script when the script, its tests or a
-      # file that the tests read is part of the commit.
+      # Each hook runs the tests of a script when a file that they cover changes.
       - id: test-check-doxygen-style
         name: test check_doxygen_style.py
         entry: ./bin/pre-commit/test_check_doxygen_style.py
@@ -123,8 +122,6 @@ repos:
       - id: prettier
         args: [--end-of-line=auto]
 
-  # The ruff and mypy hooks check every Python file, except that mypy skips the
-  # Conan recipes, whose base class has no type information.
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: 25bcf95026b96e2dd3c0aec3090c3d6ef6ca2e6c # frozen: v0.17.3
     hooks:
@@ -141,7 +138,8 @@ repos:
     hooks:
       - id: mypy
         args: [--strict, --ignore-missing-imports, --python-version, "3.13"]
-        # Two files named generate.py cannot share a mypy run.
+        # Two files named generate.py cannot share a mypy run, and the base
+        # class of the Conan recipes has no type information.
         exclude: |
           (?x)^(
             \.github/scripts/levelization/generate\.py|
