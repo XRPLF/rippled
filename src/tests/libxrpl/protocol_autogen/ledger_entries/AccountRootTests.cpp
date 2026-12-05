@@ -51,6 +51,7 @@ TEST(AccountRootTests, BuilderSettersRoundTrip)
     auto const manifestIDValue = canonical_UINT256();
     auto const perpExchangeIDValue = canonical_UINT256();
     auto const loanIDValue = canonical_UINT256();
+    auto const contractIDValue = canonical_UINT256();
 
     AccountRootBuilder builder{
         accountValue,
@@ -86,6 +87,7 @@ TEST(AccountRootTests, BuilderSettersRoundTrip)
     builder.setManifestID(manifestIDValue);
     builder.setPerpExchangeID(perpExchangeIDValue);
     builder.setLoanID(loanIDValue);
+    builder.setContractID(contractIDValue);
 
     builder.setLedgerIndex(index);
     builder.setFlags(0x1u);
@@ -332,6 +334,14 @@ TEST(AccountRootTests, BuilderSettersRoundTrip)
         EXPECT_TRUE(entry.hasLoanID());
     }
 
+    {
+        auto const& expected = contractIDValue;
+        auto const actualOpt = entry.getContractID();
+        ASSERT_TRUE(actualOpt.has_value());
+        expectEqualField(expected, *actualOpt, "sfContractID");
+        EXPECT_TRUE(entry.hasContractID());
+    }
+
     EXPECT_TRUE(entry.hasLedgerIndex());
     auto const ledgerIndex = entry.getLedgerIndex();
     ASSERT_TRUE(ledgerIndex.has_value());
@@ -376,6 +386,7 @@ TEST(AccountRootTests, BuilderFromSleRoundTrip)
     auto const manifestIDValue = canonical_UINT256();
     auto const perpExchangeIDValue = canonical_UINT256();
     auto const loanIDValue = canonical_UINT256();
+    auto const contractIDValue = canonical_UINT256();
 
     auto sle = std::make_shared<SLE>(AccountRoot::entryType, index);
 
@@ -410,6 +421,7 @@ TEST(AccountRootTests, BuilderFromSleRoundTrip)
     sle->at(sfManifestID) = manifestIDValue;
     sle->at(sfPerpExchangeID) = perpExchangeIDValue;
     sle->at(sfLoanID) = loanIDValue;
+    sle->at(sfContractID) = contractIDValue;
 
     AccountRootBuilder builderFromSle{sle};
     EXPECT_TRUE(builderFromSle.validate());
@@ -805,6 +817,19 @@ TEST(AccountRootTests, BuilderFromSleRoundTrip)
         expectEqualField(expected, *fromBuilderOpt, "sfLoanID");
     }
 
+    {
+        auto const& expected = contractIDValue;
+
+        auto const fromSleOpt = entryFromSle.getContractID();
+        auto const fromBuilderOpt = entryFromBuilder.getContractID();
+
+        ASSERT_TRUE(fromSleOpt.has_value());
+        ASSERT_TRUE(fromBuilderOpt.has_value());
+
+        expectEqualField(expected, *fromSleOpt, "sfContractID");
+        expectEqualField(expected, *fromBuilderOpt, "sfContractID");
+    }
+
     EXPECT_EQ(entryFromSle.getKey(), index);
     EXPECT_EQ(entryFromBuilder.getKey(), index);
 }
@@ -919,5 +944,7 @@ TEST(AccountRootTests, OptionalFieldsReturnNullopt)
     EXPECT_FALSE(entry.getPerpExchangeID().has_value());
     EXPECT_FALSE(entry.hasLoanID());
     EXPECT_FALSE(entry.getLoanID().has_value());
+    EXPECT_FALSE(entry.hasContractID());
+    EXPECT_FALSE(entry.getContractID().has_value());
 }
 }
