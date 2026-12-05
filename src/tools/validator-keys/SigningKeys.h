@@ -115,14 +115,13 @@ public:
      * Returns SigningKeys read from the JSON of a key file.
      *
      * @param jKeys The key file's JSON object
-     * @param keyFile The key file's name, for error messages
      * @return The keys
      *
      * @throws std::runtime_error if a field is missing or invalid, or the
      *         stored manifest is not a valid manifest for this key
      */
     [[nodiscard]] static SigningKeys
-    fromJson(json::Value const& jKeys, std::string const& keyFile);
+    fromJson(json::Value const& jKeys);
 
     /**
      * Returns the JSON object of the key file.
@@ -328,7 +327,7 @@ private:
 
     // Reads the `pending_*` fields of a key file; nothing if it has none.
     [[nodiscard]] static std::optional<Pending>
-    pendingFromJson(json::Value const& jKeys, std::string const& keyFile);
+    pendingFromJson(json::Value const& jKeys);
 
     // Signs bytes with the master key. Throws if the master key is external.
     [[nodiscard]] Blob

@@ -203,17 +203,18 @@ TempFile::commitNew()
 SigningKeys
 loadKeyFile(std::filesystem::path const& keyFile)
 {
-    std::error_code ec;
-    auto const text = getFileContents(ec, keyFile);
-    if (ec)
-    {
-        Throw<std::runtime_error>(
-            "Failed to open key file: " + keyFile.string() + ": " + ec.message());
-    }
+    auto const text = readFile(keyFile);
     json::Value jKeys;
     if (!json::Reader().parse(text, jKeys) || !jKeys.isObject())
         Throw<std::runtime_error>("Unable to parse json key file: " + keyFile.string());
-    return SigningKeys::fromJson(jKeys, keyFile.string());
+    try
+    {
+        return SigningKeys::fromJson(jKeys);
+    }
+    catch (std::runtime_error const& e)
+    {
+        Throw<std::runtime_error>("Key file '" + keyFile.string() + "': " + e.what());
+    }
 }
 
 void

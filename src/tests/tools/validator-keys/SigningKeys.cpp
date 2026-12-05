@@ -83,10 +83,17 @@ struct SigningKeysTest : ::testing::Test
         return jv;
     }
 
+    // The error loadKeyFile gives for a problem fromJson reports.
+    [[nodiscard]] std::string
+    inKeyFile(std::string_view problem) const
+    {
+        return "Key file '" + keyFile.string() + "': " + std::string(problem);
+    }
+
     [[nodiscard]] std::string
     invalidField(std::string const& field) const
     {
-        return "Key file '" + keyFile.string() + "' contains invalid \"" + field + "\" field";
+        return "Key file '" + keyFile.string() + "': invalid \"" + field + "\" field";
     }
 
     static json::Value
@@ -191,7 +198,7 @@ TEST_F(SigningKeysTest, key_file_fields)
 {
     EXPECT_EQ(
         errorOf([&] { std::ignore = loadKeyFile(keyFile); }),
-        "Failed to open key file: " + keyFile.string() + ": " +
+        "Failed to open file: " + keyFile.string() + ": " +
             std::generic_category().message(ENOENT));
 
     writeFile(keyFile, "{{}");
@@ -210,8 +217,7 @@ TEST_F(SigningKeysTest, key_file_fields)
     for (auto const* field : {"key_type", "secret_key", "token_sequence", "revoked"})
     {
         EXPECT_EQ(
-            loadError(jv),
-            "Key file '" + keyFile.string() + "' is missing \"" + field + "\" field");
+            loadError(jv), "Key file '" + keyFile.string() + "': missing \"" + field + "\" field");
         jv[field] = "dummy";
     }
     EXPECT_EQ(loadError(jv), invalidField("key_type"));
@@ -273,7 +279,8 @@ TEST_F(SigningKeysTest, key_file_fields)
         auto bad = baseKeyFile(kp.second);
         bad["domain"] = "-bad.example";
         EXPECT_EQ(
-            loadError(bad), "The domain field must use the '[host.][subdomain.]domain.tld' format");
+            loadError(bad),
+            inKeyFile("The domain field must use the '[host.][subdomain.]domain.tld' format"));
     }
     {
         // Pending fields need a key type and exclude each other
@@ -281,7 +288,7 @@ TEST_F(SigningKeysTest, key_file_fields)
         bad["pending_token_secret"] = toBase58(TokenType::NodePrivate, kp.second);
         EXPECT_EQ(
             loadError(bad),
-            "Key file '" + keyFile.string() + "' is missing \"pending_key_type\" field");
+            "Key file '" + keyFile.string() + "': missing \"pending_key_type\" field");
         bad["pending_key_type"] = "dummy";
         EXPECT_EQ(loadError(bad), invalidField("pending_key_type"));
         bad["pending_key_type"] = "ed25519";
@@ -289,7 +296,7 @@ TEST_F(SigningKeysTest, key_file_fields)
         EXPECT_EQ(
             loadError(bad),
             "Key file '" + keyFile.string() +
-                "' has both \"pending_token_secret\" and \"pending_signing_key\"");
+                "': both \"pending_token_secret\" and \"pending_signing_key\"");
     }
 }
 
@@ -301,7 +308,7 @@ TEST_F(SigningKeysTest, external_key_file_fields)
     jv["secret_key"] = "external";
     jv["token_sequence"] = 0;
     jv["revoked"] = false;
-    EXPECT_EQ(loadError(jv), "Key file '" + keyFile.string() + "' is missing \"public_key\" field");
+    EXPECT_EQ(loadError(jv), "Key file '" + keyFile.string() + "': missing \"public_key\" field");
     jv["public_key"] = "dummy public";
     EXPECT_EQ(loadError(jv), invalidField("public_key"));
     jv["public_key"] = json::Value(json::ValueType::Array);
@@ -310,8 +317,7 @@ TEST_F(SigningKeysTest, external_key_file_fields)
     jv["key_type"] = "secp256k1";
     EXPECT_EQ(
         loadError(jv),
-        "Key file '" + keyFile.string() +
-            "' has a \"key_type\" that does not match \"public_key\"");
+        "Key file '" + keyFile.string() + "': \"key_type\" does not match \"public_key\"");
     jv["key_type"] = "ed25519";
     EXPECT_EQ(loadError(jv), "");
 
@@ -590,25 +596,25 @@ TEST_F(SigningKeysTest, stored_manifest_is_checked)
     // Hex that is not a manifest
     auto jv = good;
     jv["manifest"] = "00";
-    EXPECT_EQ(loadError(jv), kBadManifest);
+    EXPECT_EQ(loadError(jv), inKeyFile(kBadManifest));
 
     // A token manifest on revoked keys
     jv = good;
     jv["revoked"] = true;
-    EXPECT_EQ(loadError(jv), kBadManifest);
+    EXPECT_EQ(loadError(jv), inKeyFile(kBadManifest));
 
     // A revocation manifest on keys that are not revoked
     SigningKeys revoked(KeyType::Ed25519);
     revoked.revoke();
     jv = good;
     jv["manifest"] = strHex(makeSlice(revoked.manifest()));
-    EXPECT_EQ(loadError(jv), kBadManifest);
+    EXPECT_EQ(loadError(jv), inKeyFile(kBadManifest));
 
     // A manifest of another key
     jv = good;
     jv["secret_key"] =
         toBase58(TokenType::NodePrivate, generateKeyPair(KeyType::Ed25519, randomSeed()).second);
-    EXPECT_EQ(loadError(jv), kBadManifest);
+    EXPECT_EQ(loadError(jv), inKeyFile(kBadManifest));
 
     // A manifest above token_sequence loads, so the keys can still be revoked,
     // but makes no token: the next one would not be newer than it

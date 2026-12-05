@@ -269,13 +269,13 @@ TEST_F(CommandsTest, create_token)
 {
     EXPECT_EQ(
         commandError("create_token", {}, options),
-        "Failed to open key file: " + options.keyFile.string() + ": " +
+        "Failed to open file: " + options.keyFile.string() + ": " +
             std::generic_category().message(ENOENT));
     // A missing directory is reported as the missing key file, not as a lock failure
     auto const inMissingDir = file("missing") / "k.json";
     EXPECT_EQ(
         commandError("create_token", {}, optionsFor(inMissingDir)),
-        "Failed to open key file: " + inMissingDir.string() + ": " +
+        "Failed to open file: " + inMissingDir.string() + ": " +
             std::generic_category().message(ENOENT));
     run("create_keys", {}, options);
 
@@ -931,7 +931,7 @@ TEST_F(CommandsTest, discard_token)
 {
     EXPECT_EQ(
         commandError("discard_token", {}, optionsFor(file("none.json"))),
-        "Failed to open key file: " + file("none.json").string() + ": " +
+        "Failed to open file: " + file("none.json").string() + ": " +
             std::generic_category().message(ENOENT));
     run("create_keys", {}, options);
     EXPECT_EQ(commandError("discard_token", {}, options), "No pending token to discard");
@@ -1433,7 +1433,7 @@ TEST_F(CommandsTest, cli)
     EXPECT_EQ(missing.rc, EXIT_FAILURE);
     EXPECT_EQ(
         missing.err,
-        "Failed to open key file: " + key + ": " + std::generic_category().message(ENOENT) + "\n");
+        "Failed to open file: " + key + ": " + std::generic_category().message(ENOENT) + "\n");
 }
 
 // Every call xrpld-publisher makes, in its argument order, and the output it
