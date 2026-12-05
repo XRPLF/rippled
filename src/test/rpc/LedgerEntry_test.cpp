@@ -2362,7 +2362,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
         testcase("Manifest");
         using namespace jtx;
 
-        // A SetManifest is unsigned, so the network must require NetworkID.
+        // A network with an ID above 1024, so the envelope carries sfNetworkID.
         Env env{*this, envconfig(networkID, kManifestTestNetworkID)};
 
         Account const master{"master", KeyType::Ed25519};

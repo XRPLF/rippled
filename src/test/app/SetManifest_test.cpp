@@ -86,8 +86,8 @@ namespace xrpl::test {
 // of the ledger into the manifest cache.
 class SetManifest_test : public beast::unit_test::Suite
 {
-    // A manifest transaction is unsigned, so the network id is mandatory and
-    // the network must be one that requires it (id > 1024).
+    // The suite runs on a network whose ID is above 1024, so each envelope
+    // carries sfNetworkID. testLegacyNetwork covers the other form.
     static std::unique_ptr<Config>
     makeConfig(std::int64_t fee = 10)
     {
@@ -198,6 +198,8 @@ class SetManifest_test : public beast::unit_test::Suite
     // out, so several of the transactor's own rejections cannot be provoked
     // through the submit RPC at all. Building the envelope here and applying
     // it straight to the open view reaches them.
+    //
+    // For a network ID above 1024 only: it always sets sfNetworkID.
     static std::shared_ptr<STTx const>
     envelope(
         jtx::Env& env,
@@ -349,7 +351,9 @@ class SetManifest_test : public beast::unit_test::Suite
         auto const seqBefore = env.seq(master);
 
         auto const manifest = makeManifest(master, ephemeral, 1);
-        expectEngineResult(submit(env, manifest), "tesSUCCESS");
+        auto const result = submit(env, manifest);
+        expectEngineResult(result, "tesSUCCESS");
+        BEAST_EXPECTS(result[jss::tx_json][jss::NetworkID] == 21337, result.toStyledString());
         env.close();
 
         // 10 * (100 + 10 * 208)
