@@ -125,6 +125,8 @@ dilithiumKeypairFromSeed(uint8_t* pk, uint8_t* sk, uint8_t const* xi)
     secureErase(&t1, sizeof(t1));
 }
 
+namespace {
+
 // Recomputes the public key of a packed ML-DSA-44 secret key, t1 = Power2Round(A s1 + s2), and
 // returns whether the secret's tr is H(pk, 64), as FIPS 204 Algorithm 6 line 9 makes it.
 bool
@@ -162,6 +164,8 @@ dilithiumPublicKeyFromSecret(uint8_t* pk, uint8_t const* sk)
     secureErase(&t0, sizeof(t0));
     return trMatches;
 }
+
+}  // namespace
 
 void
 dilithiumRandomKeypair(uint8_t* pk, uint8_t* sk)

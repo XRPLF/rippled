@@ -31,17 +31,6 @@ void
 dilithiumKeypairFromSeed(std::uint8_t* pk, std::uint8_t* sk, std::uint8_t const* xi);
 
 /**
- * Compute the public key of a packed ML-DSA-44 secret key.
- *
- * @param pk Receives the public key: PublicKey::kDilithiumSize bytes.
- * @param sk The secret key: SecretKey::kDilithiumSize bytes.
- * @return `true` if the hash of the public key that the secret key holds is
- *         the hash of `pk`.
- */
-[[nodiscard]] bool
-dilithiumPublicKeyFromSecret(std::uint8_t* pk, std::uint8_t const* sk);
-
-/**
  * Make an ML-DSA-44 key pair from the bytes of xrpl::cryptoPrng().
  *
  * @param pk Receives the public key: PublicKey::kDilithiumSize bytes.
