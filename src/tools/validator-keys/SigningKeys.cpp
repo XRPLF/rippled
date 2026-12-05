@@ -1,13 +1,11 @@
 #include <tools/validator-keys/SigningKeys.h>
 
 #include <xrpl/basics/Blob.h>
-#include <xrpl/basics/FileUtilities.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/json/json_forwards.h>
-#include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/HashPrefix.h>
@@ -24,32 +22,20 @@
 
 #include <boost/algorithm/string.hpp>
 
-#include <sys/stat.h>
-#include <tools/validator-keys/OwnerOnlyFile.h>
-
 #include <algorithm>
 #include <array>
-#include <cerrno>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <system_error>
 #include <utility>
 #include <vector>
 
 namespace xrpl {
 
 namespace {
-
-// Key files are small; anything larger is not one.
-constexpr std::size_t kMaxKeyFileBytes = 64 * 1024;
-
-// The mode of each directory created for a key file: rwx for the owner only.
-constexpr int kOwnerOnlyDirectory = 0700;
 
 char const* const kRevokedError = "Validator keys have been revoked.";
 char const* const kExhaustedError =
@@ -124,18 +110,8 @@ SigningKeys::operator==(SigningKeys const& rhs) const
 }
 
 SigningKeys
-SigningKeys::makeSigningKeys(std::filesystem::path const& keyFile)
+SigningKeys::fromJson(json::Value const& jKeys, std::string const& keyFile)
 {
-    std::error_code ec;
-    auto const text = getFileContents(ec, keyFile, kMaxKeyFileBytes);
-    if (ec)
-        throw std::runtime_error("Failed to open key file: " + keyFile.string());
-
-    json::Reader reader;
-    json::Value jKeys;
-    if (!reader.parse(text, jKeys) || !jKeys.isObject())
-        throw std::runtime_error("Unable to parse json key file: " + keyFile.string());
-
     static constexpr std::array<char const*, 4> kRequiredFields{
         {"key_type", "secret_key", "token_sequence", "revoked"},
     };
@@ -145,14 +121,14 @@ SigningKeys::makeSigningKeys(std::filesystem::path const& keyFile)
         if (!jKeys.isMember(field))
         {
             throw std::runtime_error(
-                "Key file '" + keyFile.string() + "' is missing \"" + field + "\" field");
+                "Key file '" + keyFile + "' is missing \"" + field + "\" field");
         }
     }
 
     // The value is not repeated: it may be a secret.
     auto const invalidField = [&keyFile](std::string const& field) {
         return std::runtime_error(
-            "Key file '" + keyFile.string() + "' contains invalid \"" + field + "\" field");
+            "Key file '" + keyFile + "' contains invalid \"" + field + "\" field");
     };
 
     auto const keyType = keyTypeFromString(jKeys["key_type"].asString());
@@ -174,7 +150,7 @@ SigningKeys::makeSigningKeys(std::filesystem::path const& keyFile)
             if (!jKeys.isMember("public_key"))
             {
                 throw std::runtime_error(
-                    "Key file '" + keyFile.string() + "' is missing \"public_key\" field");
+                    "Key file '" + keyFile + "' is missing \"public_key\" field");
             }
             auto const pubKey =
                 parseBase58<PublicKey>(TokenType::NodePublic, jKeys["public_key"].asString());
@@ -183,7 +159,7 @@ SigningKeys::makeSigningKeys(std::filesystem::path const& keyFile)
             if (publicKeyType(*pubKey) != keyType)
             {
                 throw std::runtime_error(
-                    "Key file '" + keyFile.string() +
+                    "Key file '" + keyFile +
                     R"(' has a "key_type" that does not match "public_key")");
             }
             return SigningKeys(*keyType, *pubKey, tokenSequence, revoked);
@@ -236,7 +212,7 @@ SigningKeys::makeSigningKeys(std::filesystem::path const& keyFile)
         if (hasSecret && hasSigningKey)
         {
             throw std::runtime_error(
-                "Key file '" + keyFile.string() +
+                "Key file '" + keyFile +
                 R"(' has both "pending_token_secret" and "pending_signing_key")");
         }
         if (hasSecret)
@@ -244,7 +220,7 @@ SigningKeys::makeSigningKeys(std::filesystem::path const& keyFile)
             if (!jKeys.isMember("pending_key_type"))
             {
                 throw std::runtime_error(
-                    "Key file '" + keyFile.string() + "' is missing \"pending_key_type\" field");
+                    "Key file '" + keyFile + "' is missing \"pending_key_type\" field");
             }
             auto const pendingKeyType = keyTypeFromString(jKeys["pending_key_type"].asString());
             if (!pendingKeyType)
@@ -275,12 +251,9 @@ SigningKeys::makeSigningKeys(std::filesystem::path const& keyFile)
     return keys;
 }
 
-void
-SigningKeys::writeToFile(std::filesystem::path const& keyFile, OwnerOnlyFile::Existing existing)
-    const
+json::Value
+SigningKeys::toJson() const
 {
-    namespace fs = std::filesystem;
-
     json::Value jv;
     jv["key_type"] = to_string(keyType_);
     jv["public_key"] = toBase58(TokenType::NodePublic, keys_.publicKey);
@@ -318,25 +291,7 @@ SigningKeys::writeToFile(std::filesystem::path const& keyFile, OwnerOnlyFile::Ex
         }
     }
 
-    if (auto const parent = keyFile.parent_path(); !parent.empty())
-    {
-        // Each missing directory is made owner-only by mkdir itself; existing ones stay as
-        // they are.
-        fs::path made;
-        for (auto const& component : parent)
-        {
-            made /= component;
-            if (::mkdir(made.c_str(), kOwnerOnlyDirectory) != 0 && errno != EEXIST)
-                throw std::runtime_error("Cannot create directory: " + parent.string());
-        }
-        std::error_code ec;
-        if (!fs::is_directory(parent, ec))
-            throw std::runtime_error("Cannot create directory: " + parent.string());
-    }
-
-    OwnerOnlyFile file(keyFile, "key file", existing);
-    file.write(jv.toStyledString());
-    file.commit();
+    return jv;
 }
 
 STObject

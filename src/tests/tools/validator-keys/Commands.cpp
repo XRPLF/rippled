@@ -91,7 +91,7 @@ protected:
     [[nodiscard]] static SigningKeys
     keys(ToolOptions const& opts)
     {
-        return SigningKeys::makeSigningKeys(opts.keyFile);
+        return loadKeyFile(opts.keyFile);
     }
 
     // The base64 inside a [validator_token] or [validator_key_revocation] block.
@@ -344,8 +344,10 @@ TEST_F(CommandsTest, create_token)
 
     {
         auto const kp = generateKeyPair(KeyType::Ed25519, randomSeed());
-        SigningKeys(KeyType::Ed25519, kp.second, std::numeric_limits<std::uint32_t>::max() - 1)
-            .writeToFile(options_.keyFile);
+        saveKeyFile(
+            options_.keyFile,
+            SigningKeys(
+                KeyType::Ed25519, kp.second, std::numeric_limits<std::uint32_t>::max() - 1));
         EXPECT_EQ(commandError("create_token", {}, options_), kExhausted);
     }
     run("revoke_keys", {}, options_);
@@ -607,6 +609,98 @@ TEST_F(CommandsTest, key_file_lock_retries_after_signal)
     EXPECT_EQ(keys(options_).sequence(), 1u);
 }
 
+TEST_F(CommandsTest, save_key_file)
+{
+    namespace fs = std::filesystem;
+    auto const ownerOnly = [](fs::path const& f) {
+        return (fs::status(f).permissions() & (fs::perms::group_all | fs::perms::others_all)) ==
+            fs::perms::none;
+    };
+    auto const entries = [](fs::path const& dir) {
+        return std::distance(fs::directory_iterator(dir), fs::directory_iterator());
+    };
+    SigningKeys const first(KeyType::Ed25519);
+    SigningKeys const second(KeyType::Ed25519);
+
+    // Missing directories are made; the file is owner-only and reads back
+    auto const nested = fs::path(file("a/b/validator_keys.json"));
+    saveKeyFile(nested, first);
+    EXPECT_TRUE(ownerOnly(nested));
+    EXPECT_EQ(loadKeyFile(nested).toJson(), first.toJson());
+    saveKeyFile(nested, second);
+    EXPECT_EQ(loadKeyFile(nested).toJson(), second.toJson());
+    EXPECT_EQ(entries(nested.parent_path()), 1);
+
+    // The parent path is a file
+    auto const blocked = fs::path(nested.string() + "/keys.json");
+    EXPECT_EQ(
+        errorOf([&] { saveKeyFile(blocked, first); }),
+        "Cannot create directory: " + blocked.parent_path().string());
+
+    // The target is a directory
+    auto const directory = fs::path(file("dir"));
+    fs::create_directory(directory);
+    EXPECT_EQ(
+        errorOf([&] { saveKeyFile(directory, first); }),
+        "Cannot write key file: " + directory.string());
+
+    // The target is a symlink: rename would leave the linked file unchanged
+    auto const linked = fs::path(file("linked.json"));
+    fs::create_symlink(nested, linked);
+    EXPECT_EQ(
+        errorOf([&] { saveKeyFile(linked, first); }),
+        "Refusing to write through a symlink: " + linked.string());
+
+    // A write that fails leaves the previous file and no temporary file;
+    // skipped as root, which writes into a 0500 directory regardless.
+    if (::geteuid() != 0)
+    {
+        fs::permissions(nested.parent_path(), fs::perms::owner_read | fs::perms::owner_exec);
+        EXPECT_EQ(
+            errorOf([&] { saveKeyFile(nested, first); }),
+            "Cannot write key file: " + nested.string());
+        fs::permissions(nested.parent_path(), fs::perms::owner_all);
+        EXPECT_EQ(loadKeyFile(nested).toJson(), second.toJson());
+        EXPECT_EQ(entries(nested.parent_path()), 1);
+    }
+}
+
+TEST_F(CommandsTest, create_key_file)
+{
+    namespace fs = std::filesystem;
+    SigningKeys const first(KeyType::Ed25519);
+    SigningKeys const second(KeyType::Ed25519);
+
+    auto const keyFile = fs::path(file("new/validator_keys.json"));
+    createKeyFile(keyFile, first);
+    EXPECT_EQ(
+        fs::status(keyFile).permissions() & (fs::perms::group_all | fs::perms::others_all),
+        fs::perms::none);
+    EXPECT_EQ(
+        errorOf([&] { createKeyFile(keyFile, second); }),
+        "Refusing to overwrite existing key file: " + keyFile.string());
+    EXPECT_EQ(loadKeyFile(keyFile).toJson(), first.toJson());
+
+    // A symlink at the path is refused, even one to no file
+    auto const dangling = fs::path(file("dangling.json"));
+    fs::create_symlink(file("nowhere.json"), dangling);
+    EXPECT_EQ(
+        errorOf([&] { createKeyFile(dangling, first); }),
+        "Refusing to overwrite existing key file: " + dangling.string());
+    EXPECT_FALSE(fs::exists(file("nowhere.json")));
+
+    if (::geteuid() != 0)
+    {
+        auto const sealed = fs::path(file("sealed"));
+        fs::create_directory(sealed);
+        fs::permissions(sealed, fs::perms::owner_read | fs::perms::owner_exec);
+        EXPECT_EQ(
+            errorOf([&] { createKeyFile(sealed / "keys.json", first); }),
+            "Cannot write key file: " + (sealed / "keys.json").string());
+        fs::permissions(sealed, fs::perms::owner_all);
+    }
+}
+
 TEST_F(CommandsTest, default_key_file)
 {
     std::filesystem::path const home = dir_.path();
@@ -708,8 +802,9 @@ TEST_F(CommandsTest, domain)
         "The domain field must use the '[host.][subdomain.]domain.tld' format");
 
     auto const kp = generateKeyPair(KeyType::Ed25519, randomSeed());
-    SigningKeys(KeyType::Ed25519, kp.second, std::numeric_limits<std::uint32_t>::max() - 1)
-        .writeToFile(options_.keyFile);
+    saveKeyFile(
+        options_.keyFile,
+        SigningKeys(KeyType::Ed25519, kp.second, std::numeric_limits<std::uint32_t>::max() - 1));
     EXPECT_EQ(commandError("set_domain", {"other.example.com"}, options_), kExhausted);
 }
 
@@ -1501,7 +1596,7 @@ TEST_F(CommandsTest, publisher_contract)
          "--out",
          file("signed-v2b.json")});
 
-    auto const master = SigningKeys::makeSigningKeys(key).publicKey();
+    auto const master = loadKeyFile(key).publicKey();
     auto const roster = file("roster.json");
     writeFile(
         roster,

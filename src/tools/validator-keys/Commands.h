@@ -3,6 +3,8 @@
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 
+#include <tools/validator-keys/SigningKeys.h>
+
 #include <filesystem>
 #include <optional>
 #include <ostream>
@@ -59,6 +61,33 @@ parsePublicKey(std::string const& data);
  */
 std::filesystem::path
 defaultKeyFile(std::filesystem::path const& home);
+
+/**
+ * Reads a key file.
+ *
+ * @throws std::runtime_error if the file cannot be read, is not a JSON
+ *         object, or `SigningKeys::fromJson` refuses it
+ */
+[[nodiscard]] SigningKeys
+loadKeyFile(std::filesystem::path const& keyFile);
+
+/**
+ * Replaces a key file whole, readable by its owner only, creating its
+ * directory when missing. A failed write leaves the previous file.
+ *
+ * @throws std::runtime_error if the file cannot be written or is a symlink
+ */
+void
+saveKeyFile(std::filesystem::path const& keyFile, SigningKeys const& keys);
+
+/**
+ * Creates a key file readable by its owner only, creating its directory when
+ * missing.
+ *
+ * @throws std::runtime_error if the file exists or cannot be written
+ */
+void
+createKeyFile(std::filesystem::path const& keyFile, SigningKeys const& keys);
 
 /**
  * Runs one command. Results go to @p out, warnings and notes to @p err.

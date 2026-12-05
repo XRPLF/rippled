@@ -2,16 +2,14 @@
 
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
+#include <xrpl/json/json_value.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/server/Manifest.h>
 
-#include <tools/validator-keys/OwnerOnlyFile.h>
-
 #include <cstdint>
-#include <filesystem>
 #include <optional>
 #include <string>
 #include <utility>
@@ -120,15 +118,16 @@ public:
         bool revoked = false);
 
     /**
-     * Returns SigningKeys constructed from a JSON key file.
+     * Returns SigningKeys read from the JSON of a key file.
      *
-     * @param keyFile Path to JSON key file
+     * @param jKeys The key file's JSON object
+     * @param keyFile The key file's name, for error messages
      *
-     * @throws std::runtime_error if file content is invalid or the stored
-     *         manifest is not a valid manifest for this key
+     * @throws std::runtime_error if a field is missing or invalid, or the
+     *         stored manifest is not a valid manifest for this key
      */
-    static SigningKeys
-    makeSigningKeys(std::filesystem::path const& keyFile);
+    [[nodiscard]] static SigningKeys
+    fromJson(json::Value const& jKeys, std::string const& keyFile);
 
     ~SigningKeys() = default;
     SigningKeys(SigningKeys const&) = default;
@@ -139,19 +138,10 @@ public:
     operator==(SigningKeys const& rhs) const;
 
     /**
-     * Writes the keys to a JSON key file readable by its owner only. The file
-     * is replaced whole, so a failed write leaves the previous content.
-     *
-     * @param keyFile Path to file to write
-     * @param existing `Refuse` to create a new key file only
-     *
-     * @throws std::runtime_error if the file cannot be written, or with
-     *         `Existing::Refuse` it exists
+     * The JSON object of the key file.
      */
-    void
-    writeToFile(
-        std::filesystem::path const& keyFile,
-        OwnerOnlyFile::Existing existing = OwnerOnlyFile::Existing::Replace) const;
+    [[nodiscard]] json::Value
+    toJson() const;
 
     /**
      * Starts a token: fixes the next manifest's contents and returns the

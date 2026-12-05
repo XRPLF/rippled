@@ -5,6 +5,7 @@
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base64.h>
+#include <xrpl/basics/contract.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
@@ -21,11 +22,12 @@
 #include <boost/algorithm/string/trim.hpp>
 
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <tools/validator-keys/ListSigning.h>
-#include <tools/validator-keys/OwnerOnlyFile.h>
 #include <tools/validator-keys/SigningKeys.h>
 
 #include <dirent.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -33,6 +35,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
@@ -113,6 +116,128 @@ public:
     operator=(KeyFileLock const&) = delete;
 };
 
+constexpr mode_t kOwnerOnly = 0600;
+constexpr mode_t kPublished = 0644;
+
+// Syncs the directory holding @p file, so a rename or create in it reaches
+// the disk. Best effort: some filesystems refuse fsync on a directory.
+void
+syncDirectory(std::filesystem::path const& file)
+{
+    auto dir = file.parent_path();
+    if (dir.empty())
+        dir = ".";
+    std::unique_ptr<DIR, decltype(&::closedir)> const d(::opendir(dir.c_str()), &::closedir);
+    if (d)
+        std::ignore = ::fsync(::dirfd(d.get()));
+}
+
+/**
+ * A file written whole. The text goes to a temporary file beside the target,
+ * readable by its owner only, and `commit` renames it over the target. The
+ * destructor removes a temporary file that was not committed, so a failed
+ * command leaves the target as it was.
+ */
+class TempFile
+{
+private:
+    std::filesystem::path target_;
+    std::string what_;
+    std::string temp_;
+    mode_t mode_;
+    int fd_ = -1;
+    bool committed_ = false;
+
+public:
+    /**
+     * @param what Names the file in errors: "key file", "output file"
+     * @param mode The target's mode: `kOwnerOnly`, or `kPublished` for a
+     *        signed list
+     *
+     * @throws std::runtime_error if the target is a symlink or the temporary
+     *         file cannot be created
+     */
+    TempFile(std::filesystem::path target, std::string what, mode_t mode)
+        : target_(std::move(target))
+        , what_(std::move(what))
+        , temp_(target_.string() + ".XXXXXX")
+        , mode_(mode)
+    {
+        // rename would replace the link with a regular file and leave the
+        // linked file unchanged.
+        if (std::filesystem::is_symlink(target_))
+            Throw<std::runtime_error>("Refusing to write through a symlink: " + target_.string());
+        // mkstemp creates the file with mode 0600.
+        fd_ = ::mkstemp(temp_.data());
+        if (fd_ < 0)
+            Throw<std::runtime_error>("Cannot write " + what_ + ": " + target_.string());
+    }
+
+    ~TempFile()
+    {
+        if (fd_ >= 0)
+            ::close(fd_);
+        if (!committed_)
+        {
+            std::error_code ec;
+            std::filesystem::remove(temp_, ec);
+        }
+    }
+
+    TempFile(TempFile const&) = delete;
+    TempFile&
+    operator=(TempFile const&) = delete;
+    TempFile(TempFile&&) = delete;
+    TempFile&
+    operator=(TempFile&&) = delete;
+
+    void
+    write(std::string_view text)
+    {
+        while (!text.empty())
+        {
+            auto const n = ::write(fd_, text.data(), text.size());
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n <= 0)
+                Throw<std::runtime_error>("Cannot write " + what_ + ": " + target_.string());
+            text.remove_prefix(static_cast<std::size_t>(n));
+        }
+    }
+
+    void
+    commit()
+    {
+        // Synced before the rename: a file renamed into place with its data
+        // still in the page cache can survive a crash empty.
+        bool written = ::fsync(fd_) == 0 && (mode_ == kOwnerOnly || ::fchmod(fd_, mode_) == 0);
+        written = ::close(fd_) == 0 && written;
+        fd_ = -1;
+        if (!written || ::rename(temp_.c_str(), target_.c_str()) != 0)
+            Throw<std::runtime_error>("Cannot write " + what_ + ": " + target_.string());
+        committed_ = true;
+        syncDirectory(target_);
+    }
+
+    [[nodiscard]] std::filesystem::path const&
+    target() const
+    {
+        return target_;
+    }
+};
+
+void
+createParentDirectory(std::filesystem::path const& file)
+{
+    auto const parent = file.parent_path();
+    if (parent.empty())
+        return;
+    std::error_code ec;
+    std::filesystem::create_directories(parent, ec);
+    if (!std::filesystem::is_directory(parent, ec))
+        Throw<std::runtime_error>("Cannot create directory: " + parent.string());
+}
+
 /**
  * Where a command's result goes: the file named by `--out`, replaced whole
  * once the command has succeeded, or the output stream. The file is prepared
@@ -120,8 +245,8 @@ public:
  */
 class Output
 {
-    // Null when the result goes to the output stream.
-    std::unique_ptr<OwnerOnlyFile> file_;
+    // Unset when the result goes to the output stream.
+    std::optional<TempFile> file_;
     std::ostream& out_;
 
 public:
@@ -129,12 +254,12 @@ public:
      * @param input A file the command reads besides those in the options;
      *        `--out` may not name any input except `--append`, whose document
      *        the output replaces once it is complete.
-     * @param mode The file's mode: `OwnerOnlyFile::kPublished` for a list
+     * @param mode The file's mode: `kPublished` for a list
      */
     Output(
         Context const& ctx,
         std::optional<std::filesystem::path> const& input = std::nullopt,
-        int mode = OwnerOnlyFile::kOwnerOnly)
+        mode_t mode = kOwnerOnly)
         : out_(ctx.out)
     {
         auto const& options = ctx.options;
@@ -157,8 +282,7 @@ public:
                 throw std::runtime_error("--out names an input file: " + options.outFile->string());
         }
 
-        file_ = std::make_unique<OwnerOnlyFile>(
-            *options.outFile, "output file", OwnerOnlyFile::Existing::Replace, mode);
+        file_.emplace(*options.outFile, "output file", mode);
     }
 
     // A config block in 72-character lines; an ed25519 token is for list
@@ -272,7 +396,7 @@ storedNotice(std::filesystem::path const& keyFile, std::ostream& out)
 SigningKeys
 loadUnrevoked(std::filesystem::path const& keyFile)
 {
-    auto const keys = SigningKeys::makeSigningKeys(keyFile);
+    auto const keys = loadKeyFile(keyFile);
     if (keys.revoked())
         throw std::runtime_error("Operation error: The specified master key has been revoked!");
     return keys;
@@ -343,7 +467,7 @@ int
 cmdCreateKeys(Args const&, Context const& ctx)
 {
     SigningKeys const keys(KeyType::Ed25519);
-    keys.writeToFile(ctx.options.keyFile, OwnerOnlyFile::Existing::Refuse);
+    createKeyFile(ctx.options.keyFile, keys);
     storedNotice(ctx.options.keyFile, ctx.out);
     return EXIT_SUCCESS;
 }
@@ -354,7 +478,7 @@ cmdCreateExternal(Args const& args, Context const& ctx)
     auto const publicKey = parsePublicKey(args[0]);
     // Every PublicKey has a type, so value_or never falls back.
     SigningKeys const keys(publicKeyType(publicKey).value_or(KeyType::Secp256k1), publicKey);
-    keys.writeToFile(ctx.options.keyFile, OwnerOnlyFile::Existing::Refuse);
+    createKeyFile(ctx.options.keyFile, keys);
     storedNotice(ctx.options.keyFile, ctx.out);
     return EXIT_SUCCESS;
 }
@@ -363,10 +487,10 @@ int
 cmdCreateToken(Args const&, Context const& ctx)
 {
     Output output(ctx);
-    auto keys = SigningKeys::makeSigningKeys(ctx.options.keyFile);
+    auto keys = loadKeyFile(ctx.options.keyFile);
     auto const keyType = ctx.options.tokenKeyType.value_or(KeyType::Secp256k1);
     auto const token = keys.createToken(keyType);
-    keys.writeToFile(ctx.options.keyFile);
+    saveKeyFile(ctx.options.keyFile, keys);
     output.block("validator_token", nodePublic(keys), tokenToBase64(token), keyType);
     return EXIT_SUCCESS;
 }
@@ -374,10 +498,10 @@ cmdCreateToken(Args const&, Context const& ctx)
 int
 cmdStartToken(Args const&, Context const& ctx)
 {
-    auto keys = SigningKeys::makeSigningKeys(ctx.options.keyFile);
+    auto keys = loadKeyFile(ctx.options.keyFile);
     auto const data = keys.startToken(
         ctx.options.tokenKeyType.value_or(KeyType::Secp256k1), ctx.options.signingKey);
-    keys.writeToFile(ctx.options.keyFile);
+    saveKeyFile(ctx.options.keyFile, keys);
     ctx.out << data << std::endl;
     return EXIT_SUCCESS;
 }
@@ -386,12 +510,12 @@ int
 cmdFinishToken(Args const& args, Context const& ctx)
 {
     Output output(ctx);
-    auto keys = SigningKeys::makeSigningKeys(ctx.options.keyFile);
+    auto keys = loadKeyFile(ctx.options.keyFile);
     std::optional<Blob> signingSig;
     if (args.size() == 2)
         signingSig = decodeSignature(args[1]);
     auto const finished = keys.finishToken(decodeSignature(args[0]), signingSig);
-    keys.writeToFile(ctx.options.keyFile);
+    saveKeyFile(ctx.options.keyFile, keys);
     emitFinished(keys, finished, output);
     return EXIT_SUCCESS;
 }
@@ -400,10 +524,10 @@ int
 cmdRevokeKeys(Args const&, Context const& ctx)
 {
     Output output(ctx);
-    auto keys = SigningKeys::makeSigningKeys(ctx.options.keyFile);
+    auto keys = loadKeyFile(ctx.options.keyFile);
     warnRevocation(keys, ctx.err);
     auto const revocation = keys.revoke();
-    keys.writeToFile(ctx.options.keyFile);
+    saveKeyFile(ctx.options.keyFile, keys);
     output.block("validator_key_revocation", nodePublic(keys), revocation, std::nullopt);
     return EXIT_SUCCESS;
 }
@@ -411,7 +535,7 @@ cmdRevokeKeys(Args const&, Context const& ctx)
 int
 cmdStartRevokeKeys(Args const&, Context const& ctx)
 {
-    auto const keys = SigningKeys::makeSigningKeys(ctx.options.keyFile);
+    auto const keys = loadKeyFile(ctx.options.keyFile);
     warnRevocation(keys, ctx.err);
     ctx.out << keys.startRevoke() << std::endl;
     return EXIT_SUCCESS;
@@ -421,10 +545,10 @@ int
 cmdFinishRevokeKeys(Args const& args, Context const& ctx)
 {
     Output output(ctx);
-    auto keys = SigningKeys::makeSigningKeys(ctx.options.keyFile);
+    auto keys = loadKeyFile(ctx.options.keyFile);
     warnRevocation(keys, ctx.err);
     auto const revocation = keys.finishRevoke(decodeSignature(args[0]));
-    keys.writeToFile(ctx.options.keyFile);
+    saveKeyFile(ctx.options.keyFile, keys);
     output.block("validator_key_revocation", nodePublic(keys), revocation, std::nullopt);
     return EXIT_SUCCESS;
 }
@@ -451,7 +575,7 @@ setDomain(std::string const& domain, Context const& ctx)
     keys.domain(domain);
     if (!keys.hasSecret())
     {
-        keys.writeToFile(ctx.options.keyFile);
+        saveKeyFile(ctx.options.keyFile, keys);
         if (domain.empty())
         {
             ctx.out << "The domain name has been cleared.\n";
@@ -466,7 +590,7 @@ setDomain(std::string const& domain, Context const& ctx)
 
     auto const keyType = ctx.options.tokenKeyType.value_or(KeyType::Secp256k1);
     auto const token = keys.createToken(keyType);
-    keys.writeToFile(ctx.options.keyFile);
+    saveKeyFile(ctx.options.keyFile, keys);
 
     if (domain.empty())
     {
@@ -512,7 +636,7 @@ cmdSign(Args const& args, Context const& ctx)
     auto const& data = args[0];
     if (data.empty())
         throw std::runtime_error("Syntax error: Must specify data string to sign");
-    auto const keys = SigningKeys::makeSigningKeys(ctx.options.keyFile);
+    auto const keys = loadKeyFile(ctx.options.keyFile);
     if (keys.revoked())
         ctx.err << "WARNING: Validator keys have been revoked!\n\n";
     ctx.out << keys.sign(data) << std::endl;
@@ -583,7 +707,7 @@ cmdSignHex(Args const& args, Context const& ctx)
     auto const bytes = strUnHex(data);
     if (!bytes)
         throw std::runtime_error("Could not decode hex string: " + data);
-    auto const keys = SigningKeys::makeSigningKeys(ctx.options.keyFile);
+    auto const keys = loadKeyFile(ctx.options.keyFile);
     if (keys.revoked())
         ctx.err << "WARNING: Validator keys have been revoked!\n\n";
     describeManifestSigningData(*bytes, ctx.err);
@@ -594,7 +718,7 @@ cmdSignHex(Args const& args, Context const& ctx)
 int
 cmdShowManifest(Args const& args, Context const& ctx)
 {
-    auto const keys = SigningKeys::makeSigningKeys(ctx.options.keyFile);
+    auto const keys = loadKeyFile(ctx.options.keyFile);
     auto const& m = keys.manifest();
     // The encoding is optional; base64 is what a list's "manifest" field and
     // --manifest-file take.
@@ -662,7 +786,7 @@ cmdSignList(Args const& args, Context const& ctx)
 {
     if (!ctx.options.tokenFile)
         throw std::runtime_error("sign_list needs --token-file");
-    Output output(ctx, args[0], OwnerOnlyFile::kPublished);
+    Output output(ctx, args[0], kPublished);
 
     auto const token = loadTokenFile(*ctx.options.tokenFile);
     auto const manifest = deserializeManifest(base64Decode(token.manifest));
@@ -697,7 +821,7 @@ int
 cmdFinishSignList(Args const& args, Context const& ctx)
 {
     auto const [manifest, signingKey] = loadSigningManifest(ctx, "finish_sign_list");
-    Output output(ctx, args[1], OwnerOnlyFile::kPublished);
+    Output output(ctx, args[1], kPublished);
 
     auto const list = loadUnsignedList(args[1]);
     auto const sig = decodeSignature(args[0]);
@@ -975,6 +1099,60 @@ parsePublicKey(std::string const& data)
     if (auto const bytes = decodeBase64Exact(data); bytes && publicKeyType(makeSlice(*bytes)))
         return PublicKey(makeSlice(*bytes));
     throw std::runtime_error("Unable to parse public key: " + data);
+}
+
+SigningKeys
+loadKeyFile(std::filesystem::path const& keyFile)
+{
+    std::error_code ec;
+    auto const text = getFileContents(ec, keyFile);
+    if (ec)
+        Throw<std::runtime_error>("Failed to open key file: " + keyFile.string());
+    json::Value jKeys;
+    if (!json::Reader().parse(text, jKeys) || !jKeys.isObject())
+        Throw<std::runtime_error>("Unable to parse json key file: " + keyFile.string());
+    return SigningKeys::fromJson(jKeys, keyFile.string());
+}
+
+void
+saveKeyFile(std::filesystem::path const& keyFile, SigningKeys const& keys)
+{
+    createParentDirectory(keyFile);
+    TempFile file(keyFile, "key file", kOwnerOnly);
+    file.write(keys.toJson().toStyledString());
+    file.commit();
+}
+
+void
+createKeyFile(std::filesystem::path const& keyFile, SigningKeys const& keys)
+{
+    createParentDirectory(keyFile);
+    auto const text = keys.toJson().toStyledString();
+    // The umask makes fopen create the file readable by its owner only, and
+    // "x" refuses a file or symlink that exists.
+    auto const mask = ::umask(077);
+    std::unique_ptr<FILE, decltype(&std::fclose)> file(
+        std::fopen(keyFile.c_str(), "wx"), &std::fclose);
+    int const openError = errno;
+    ::umask(mask);
+    if (!file)
+    {
+        if (openError == EEXIST)
+            Throw<std::runtime_error>(
+                "Refusing to overwrite existing key file: " + keyFile.string());
+        Throw<std::runtime_error>("Cannot write key file: " + keyFile.string());
+    }
+    bool const written = std::fwrite(text.data(), 1, text.size(), file.get()) == text.size() &&
+        std::fflush(file.get()) == 0 && ::fsync(::fileno(file.get())) == 0;
+    if (written && std::fclose(file.release()) == 0)
+    {
+        syncDirectory(keyFile);
+        return;
+    }
+    // The new file holds a key nobody has used, so removing it loses nothing.
+    std::error_code ec;
+    std::filesystem::remove(keyFile, ec);
+    Throw<std::runtime_error>("Cannot write key file: " + keyFile.string());
 }
 
 std::filesystem::path

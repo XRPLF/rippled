@@ -17,20 +17,8 @@
 #include <xrpl/server/Manifest.h>
 
 #include <gtest/gtest.h>
-#include <sys/resource.h>
-#include <sys/stat.h>
-#include <sys/types.h>
-#include <tools/validator-keys/OwnerOnlyFile.h>
 
 #include <Fixtures.h>
-#include <dirent.h>
-#include <unistd.h>
-
-#ifdef __linux__
-#include <sys/wait.h>
-
-#include <spawn.h>
-#endif
 
 #include <algorithm>
 #include <array>
@@ -80,7 +68,7 @@ protected:
     loadError(json::Value const& jv)
     {
         writeKeyFile(jv);
-        return errorOf([&] { SigningKeys::makeSigningKeys(keyFile_); });
+        return errorOf([&] { loadKeyFile(keyFile_); });
     }
 
     json::Value
@@ -184,15 +172,12 @@ TEST_F(SigningKeysTest, equality_compares_every_field)
     // The same key file with and without its manifest
     SigningKeys withManifest(KeyType::Ed25519);
     withManifest.createToken(KeyType::Ed25519);
-    withManifest.writeToFile(keyFile_);
+    saveKeyFile(keyFile_, withManifest);
     auto withoutManifest = keyFileJson();
     withoutManifest.removeMember("manifest");
     auto const withoutManifestFile = dir_.file("without_manifest.json");
     writeFile(withoutManifestFile, withoutManifest.toStyledString());
-    expectUnequal(
-        SigningKeys::makeSigningKeys(keyFile_),
-        SigningKeys::makeSigningKeys(withoutManifestFile),
-        "manifest");
+    expectUnequal(loadKeyFile(keyFile_), loadKeyFile(withoutManifestFile), "manifest");
 
     SigningKeys const signerA(KeyType::Ed25519);
     SigningKeys const signerB(KeyType::Ed25519);
@@ -207,7 +192,7 @@ TEST_F(SigningKeysTest, equality_compares_every_field)
     // A pending generated key, and an external pending key with its public key
     SigningKeys generated = base;
     generated.startToken(KeyType::Secp256k1);
-    generated.writeToFile(keyFile_);
+    saveKeyFile(keyFile_, generated);
     auto const secret = required(
         parseBase58<SecretKey>(
             TokenType::NodePrivate, keyFileJson()["pending_token_secret"].asString()));
@@ -226,15 +211,12 @@ TEST_F(SigningKeysTest, equality_compares_every_field)
         rotated.finishToken(
             required(strUnHex(master.signHex(data))), required(strUnHex(signer->signHex(data))));
     }
-    rotated.writeToFile(keyFile_);
+    saveKeyFile(keyFile_, rotated);
     auto withoutPrevious = keyFileJson();
     withoutPrevious.removeMember("previous_signing_keys");
     auto const withoutPreviousFile = dir_.file("without_previous.json");
     writeFile(withoutPreviousFile, withoutPrevious.toStyledString());
-    expectUnequal(
-        SigningKeys::makeSigningKeys(keyFile_),
-        SigningKeys::makeSigningKeys(withoutPreviousFile),
-        "previous signing keys");
+    expectUnequal(loadKeyFile(keyFile_), loadKeyFile(withoutPreviousFile), "previous signing keys");
 }
 
 TEST_F(SigningKeysTest, key_file_round_trip)
@@ -242,14 +224,14 @@ TEST_F(SigningKeysTest, key_file_round_trip)
     for (auto const keyType : kKeyTypes)
     {
         SigningKeys const keys(keyType);
-        keys.writeToFile(keyFile_);
+        saveKeyFile(keyFile_, keys);
         EXPECT_TRUE(std::filesystem::exists(keyFile_));
         EXPECT_FALSE(std::filesystem::exists(keyFile_.string() + ".tmp"));
         auto const perms = std::filesystem::status(keyFile_).permissions();
         EXPECT_EQ(
             perms & (std::filesystem::perms::group_all | std::filesystem::perms::others_all),
             std::filesystem::perms::none);
-        EXPECT_TRUE(keys == SigningKeys::makeSigningKeys(keyFile_));
+        EXPECT_TRUE(keys == loadKeyFile(keyFile_));
     }
 
     // A token, a domain and a pending external token all survive the round trip
@@ -258,15 +240,15 @@ TEST_F(SigningKeysTest, key_file_round_trip)
     keys.createToken(KeyType::Secp256k1);
     SigningKeys const signer(KeyType::Ed25519);
     keys.startToken(KeyType::Ed25519, signer.publicKey());
-    keys.writeToFile(keyFile_);
-    EXPECT_TRUE(keys == SigningKeys::makeSigningKeys(keyFile_));
+    saveKeyFile(keyFile_, keys);
+    EXPECT_TRUE(keys == loadKeyFile(keyFile_));
 
     // So does a pending token with a generated signing key
     SigningKeys other(KeyType::Secp256k1);
     SigningKeys const before = other;
     other.startToken(KeyType::Secp256k1);
-    other.writeToFile(keyFile_);
-    EXPECT_TRUE(other == SigningKeys::makeSigningKeys(keyFile_));
+    saveKeyFile(keyFile_, other);
+    EXPECT_TRUE(other == loadKeyFile(keyFile_));
     EXPECT_FALSE(other == keys);
     EXPECT_FALSE(other == before);
 
@@ -276,427 +258,20 @@ TEST_F(SigningKeysTest, key_file_round_trip)
     EXPECT_FALSE(other == external);
 }
 
-TEST_F(SigningKeysTest, write_to_file_errors)
-{
-    SigningKeys const keys(KeyType::Ed25519);
-
-    auto const nested = dir_.file("a/b/c/validator_keys.json");
-    keys.writeToFile(nested);
-    EXPECT_TRUE(keys == SigningKeys::makeSigningKeys(nested));
-    // Every directory made on the way is owner-only, not just the last one
-    for (auto const* made : {"a", "a/b", "a/b/c"})
-    {
-        EXPECT_EQ(
-            std::filesystem::status(dir_.file(made)).permissions() &
-                (std::filesystem::perms::group_all | std::filesystem::perms::others_all),
-            std::filesystem::perms::none)
-            << made;
-    }
-
-    // The parent path is a file
-    auto const blocked = std::filesystem::path(keyFile_.string() + "/keys.json");
-    keys.writeToFile(keyFile_);
-    EXPECT_EQ(
-        errorOf([&] { keys.writeToFile(blocked); }),
-        "Cannot create directory: " + blocked.parent_path().string());
-
-    // A directory below the file: mkdir fails with ENOTDIR, as root too
-    auto const underFile = std::filesystem::path(keyFile_.string() + "/sub/keys.json");
-    EXPECT_EQ(
-        errorOf([&] { keys.writeToFile(underFile); }),
-        "Cannot create directory: " + underFile.parent_path().string());
-
-    // The target is a directory
-    auto const directory = std::filesystem::path(dir_.file("dir"));
-    std::filesystem::create_directory(directory);
-    EXPECT_EQ(
-        errorOf([&] { keys.writeToFile(directory); }),
-        "Cannot write key file: " + directory.string());
-
-    // The directory cannot be written to; skipped as root, which writes into
-    // a 0500 directory regardless of its mode.
-    if (::geteuid() != 0)
-    {
-        auto const sealed = std::filesystem::path(dir_.file("sealed"));
-        std::filesystem::create_directory(sealed);
-        std::filesystem::permissions(
-            sealed, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
-        auto const inSealed = sealed / "keys.json";
-        EXPECT_EQ(
-            errorOf([&] { keys.writeToFile(inSealed); }),
-            "Cannot write key file: " + inSealed.string());
-        std::filesystem::permissions(sealed, std::filesystem::perms::owner_all);
-    }
-
-    // A stale file at the old fixed ".tmp" sibling name is neither followed
-    // nor removed: the temporary now gets a random suffix in the same
-    // directory, so that name plays no part in the write.
-    auto const linked = std::filesystem::path(dir_.file("linked.json"));
-    auto const stale = linked.string() + ".tmp";
-    std::filesystem::create_symlink(dir_.file("elsewhere.json"), stale);
-    keys.writeToFile(linked);
-    EXPECT_TRUE(keys == SigningKeys::makeSigningKeys(linked));
-    EXPECT_TRUE(std::filesystem::is_symlink(stale));
-}
-
-TEST_F(SigningKeysTest, owner_only_file_edges)
-{
-    // A one-byte write commits
-    {
-        OwnerOnlyFile file(keyFile_, "key file");
-        file.write("x");
-        EXPECT_EQ(errorOf([&] { file.commit(); }), "");
-    }
-    EXPECT_EQ(readFile(keyFile_), "x");
-
-    // Each missing directory on the way is made with mode 0700
-    SigningKeys const keys(KeyType::Ed25519);
-    auto const nested = std::filesystem::path(dir_.file("a/b/key.json"));
-    keys.writeToFile(nested);
-    EXPECT_TRUE(keys == SigningKeys::makeSigningKeys(nested));
-    for (auto const* made : {"a", "a/b"})
-    {
-        EXPECT_EQ(
-            std::filesystem::status(dir_.file(made)).permissions() & std::filesystem::perms::mask,
-            std::filesystem::perms::owner_all)
-            << made;
-    }
-
-    // A relative path whose first mkdir succeeds with errno 0 left from before
-    {
-        WorkingDirectory const cwd(dir_.path());
-        errno = 0;
-        EXPECT_EQ(errorOf([&] { keys.writeToFile("c/key.json"); }), "");
-    }
-    EXPECT_TRUE(keys == SigningKeys::makeSigningKeys(dir_.file("c/key.json")));
-}
-
-TEST_F(SigningKeysTest, create_refuses_existing)
-{
-    SigningKeys const first(KeyType::Ed25519);
-    SigningKeys const second(KeyType::Ed25519);
-
-    // A second creator that passed the same missing-file state commits after the first
-    OwnerOnlyFile late(keyFile_, "key file", OwnerOnlyFile::Existing::Refuse);
-    late.write("{}");
-    first.writeToFile(keyFile_, OwnerOnlyFile::Existing::Refuse);
-    EXPECT_EQ(
-        errorOf([&] { late.commit(); }),
-        "Refusing to overwrite existing key file: " + keyFile_.string());
-    EXPECT_TRUE(first == SigningKeys::makeSigningKeys(keyFile_));
-
-    EXPECT_EQ(
-        errorOf([&] { second.writeToFile(keyFile_, OwnerOnlyFile::Existing::Refuse); }),
-        "Refusing to overwrite existing key file: " + keyFile_.string());
-    EXPECT_TRUE(first == SigningKeys::makeSigningKeys(keyFile_));
-
-    // Only the target is left in the directory: no temporary survives either path
-    std::size_t entries = 0;
-    for ([[maybe_unused]] auto const& entry :
-         std::filesystem::directory_iterator(keyFile_.parent_path()))
-    {
-        ++entries;
-    }
-    EXPECT_EQ(entries, 1u);
-}
-
-TEST_F(SigningKeysTest, write_past_file_size_limit)
-{
-    OwnerOnlyFile file(keyFile_, "key file");
-
-    // A file size limit of 0 with SIGXFSZ ignored makes write fail with EFBIG;
-    // both are restored before any expectation.
-    auto const previousHandler = ::signal(SIGXFSZ, SIG_IGN);
-    bool const ignored = previousHandler != SIG_ERR;
-    struct rlimit previousLimit = {};
-    bool const gotLimit = ::getrlimit(RLIMIT_FSIZE, &previousLimit) == 0;
-    struct rlimit zero = previousLimit;
-    zero.rlim_cur = 0;
-    bool const limited = gotLimit && ::setrlimit(RLIMIT_FSIZE, &zero) == 0;
-    file.write("{}");
-    bool const restored = !limited || ::setrlimit(RLIMIT_FSIZE, &previousLimit) == 0;
-    if (ignored)
-        ::signal(SIGXFSZ, previousHandler);
-
-    ASSERT_TRUE(ignored);
-    ASSERT_TRUE(limited);
-    ASSERT_TRUE(restored);
-    EXPECT_EQ(errorOf([&] { file.commit(); }), "Cannot write key file: " + keyFile_.string());
-
-    // Neither the target nor the temporary is left in the directory
-    std::size_t entries = 0;
-    for ([[maybe_unused]] auto const& entry :
-         std::filesystem::directory_iterator(keyFile_.parent_path()))
-    {
-        ++entries;
-    }
-    EXPECT_EQ(entries, 0u);
-}
-
-TEST_F(SigningKeysTest, commit_in_unreadable_directory)
-{
-    if (::geteuid() == 0)
-        GTEST_SKIP() << "root reads a directory of any mode";
-
-    // A directory that can be written and searched but not read: the commit
-    // succeeds although the directory cannot be opened to sync it.
-    auto const unreadable = std::filesystem::path(dir_.file("unreadable"));
-    std::filesystem::create_directory(unreadable);
-    std::filesystem::permissions(
-        unreadable, std::filesystem::perms::owner_write | std::filesystem::perms::owner_exec);
-    auto const target = unreadable / "validator_keys.json";
-    std::string error;
-    {
-        OwnerOnlyFile file(target, "key file");
-        file.write("{}");
-        error = errorOf([&] { file.commit(); });
-    }
-    std::filesystem::permissions(unreadable, std::filesystem::perms::owner_all);
-    std::string const text = readFile(target);
-
-    EXPECT_EQ(error, "");
-    EXPECT_EQ(text, "{}");
-}
-
-namespace {
-
-// Closes descriptor 0 for its lifetime and puts the original back, so mkstemp
-// returns 0; the restore runs when an assertion fails too.
-class StdinClosed
-{
-public:
-    StdinClosed() : saved_(::dup(0))
-    {
-        if (saved_ >= 0)
-            ::close(0);
-    }
-
-    ~StdinClosed()
-    {
-        if (saved_ >= 0)
-        {
-            ::dup2(saved_, 0);
-            ::close(saved_);
-        }
-    }
-
-    StdinClosed(StdinClosed const&) = delete;
-    StdinClosed&
-    operator=(StdinClosed const&) = delete;
-
-    [[nodiscard]] bool
-    ok() const
-    {
-        return saved_ >= 0;
-    }
-
-private:
-    int saved_;
-};
-
-// Lowers the soft limit on open descriptors to @p limit for its lifetime.
-class DescriptorLimit
-{
-public:
-    explicit DescriptorLimit(rlim_t limit)
-        : got_(::getrlimit(RLIMIT_NOFILE, &previous_) == 0), set_(got_ && lower(previous_, limit))
-    {
-    }
-
-    ~DescriptorLimit()
-    {
-        if (set_)
-            ::setrlimit(RLIMIT_NOFILE, &previous_);
-    }
-
-    DescriptorLimit(DescriptorLimit const&) = delete;
-    DescriptorLimit&
-    operator=(DescriptorLimit const&) = delete;
-
-    [[nodiscard]] bool
-    ok() const
-    {
-        return set_;
-    }
-
-private:
-    static bool
-    lower(struct rlimit const& previous, rlim_t limit)
-    {
-        struct rlimit lowered = previous;
-        lowered.rlim_cur = limit;
-        return ::setrlimit(RLIMIT_NOFILE, &lowered) == 0;
-    }
-
-    struct rlimit previous_ = {};
-    bool got_;
-    bool set_;
-};
-
-#ifdef __linux__
-// Runs `chattr @p flag @p file`; false when chattr is missing or fails.
-bool
-chattr(std::string flag, std::string file)
-{
-    std::string program = "chattr";
-    std::vector<char*> argv{program.data(), flag.data(), file.data(), nullptr};
-    pid_t pid = 0;
-    if (::posix_spawnp(&pid, program.c_str(), nullptr, nullptr, argv.data(), environ) != 0)
-        return false;
-    int status = 0;
-    return ::waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
-}
-#endif
-
-// Sets or clears the immutable flag of @p file; false where the OS has none or
-// the call is refused. On Linux it runs chattr, which needs root and a
-// filesystem that has the flag.
-bool
-setImmutable(std::filesystem::path const& file, bool immutable)
-{
-#ifdef __APPLE__
-    return ::chflags(file.c_str(), immutable ? UF_IMMUTABLE : 0) == 0;
-#elifdef __linux__
-    return chattr(immutable ? "+i" : "-i", file.string());
-#else
-    return false;
-#endif
-}
-
-// Makes @p file immutable, which a hard link to it cannot be made of, and
-// clears the flag on destruction so the file can be removed.
-class ImmutableFile
-{
-public:
-    explicit ImmutableFile(std::filesystem::path file)
-        : file_(std::move(file)), set_(setImmutable(file_, true))
-    {
-    }
-
-    ~ImmutableFile()
-    {
-        if (set_)
-            setImmutable(file_, false);
-    }
-
-    ImmutableFile(ImmutableFile const&) = delete;
-    ImmutableFile&
-    operator=(ImmutableFile const&) = delete;
-
-    [[nodiscard]] bool
-    ok() const
-    {
-        return set_;
-    }
-
-private:
-    std::filesystem::path file_;
-    bool set_;
-};
-
-}  // namespace
-
-TEST_F(SigningKeysTest, commit_without_a_descriptor_for_the_directory)
-{
-    // With no descriptor left, opendir fails with EMFILE after the file is in
-    // place: the commit still succeeds, as for an unreadable directory.
-    std::string error;
-    {
-        OwnerOnlyFile file(keyFile_, "key file");
-        file.write("{}");
-        DescriptorLimit const limit(3);
-        ASSERT_TRUE(limit.ok());
-        // The directory open that commit makes after the link fails here
-        DIR* const probe = ::opendir(keyFile_.parent_path().c_str());
-        int const probeErrno = errno;
-        if (probe != nullptr)
-            ::closedir(probe);
-        ASSERT_EQ(probe, nullptr);
-        ASSERT_EQ(probeErrno, EMFILE);
-        error = errorOf([&] { file.commit(); });
-    }
-    EXPECT_EQ(error, "");
-    EXPECT_EQ(readFile(keyFile_), "{}");
-}
-
-TEST_F(SigningKeysTest, create_where_link_is_refused)
-{
-    OwnerOnlyFile file(keyFile_, "key file", OwnerOnlyFile::Existing::Refuse);
-    file.write("{}");
-    std::vector<std::filesystem::path> entries;
-    for (auto const& entry : std::filesystem::directory_iterator(keyFile_.parent_path()))
-        entries.push_back(entry.path());
-    ASSERT_EQ(entries.size(), 1u);
-    std::filesystem::path const temp = entries.front();
-
-    ImmutableFile const immutable(temp);
-    if (!immutable.ok())
-    {
-        GTEST_SKIP() << "cannot make a file immutable here (needs chattr, root and a filesystem "
-                        "with the flag on Linux)";
-    }
-
-    EXPECT_EQ(
-        errorOf([&] { file.commit(); }),
-        "Cannot create key file on a filesystem without hard links: " + keyFile_.string() +
-            "; create it on a local filesystem and copy it");
-    EXPECT_FALSE(std::filesystem::exists(keyFile_));
-}
-
-TEST_F(SigningKeysTest, commit_on_descriptor_zero)
-{
-    StdinClosed const closed;
-    if (!closed.ok())
-    {
-        GTEST_SKIP() << "descriptor 0 is already closed";
-    }
-
-    OwnerOnlyFile file(keyFile_, "key file");
-    file.write("{}");
-    EXPECT_EQ(errorOf([&] { file.commit(); }), "");
-    EXPECT_EQ(readFile(keyFile_), "{}");
-}
-
-TEST_F(SigningKeysTest, discard_on_descriptor_zero)
-{
-    StdinClosed const closed;
-    if (!closed.ok())
-    {
-        GTEST_SKIP() << "descriptor 0 is already closed";
-    }
-
-    {
-        OwnerOnlyFile file(keyFile_, "key file");
-        file.write("{}");
-    }
-    // The destructor closed descriptor 0 and removed the temporary
-    struct stat st = {};
-    EXPECT_TRUE(::fstat(0, &st) == -1 && errno == EBADF);
-    EXPECT_FALSE(std::filesystem::exists(keyFile_));
-    std::size_t entries = 0;
-    for ([[maybe_unused]] auto const& entry :
-         std::filesystem::directory_iterator(keyFile_.parent_path()))
-    {
-        ++entries;
-    }
-    EXPECT_EQ(entries, 0u);
-}
-
 TEST_F(SigningKeysTest, key_file_fields)
 {
     EXPECT_EQ(
-        errorOf([&] { SigningKeys::makeSigningKeys(keyFile_); }),
-        "Failed to open key file: " + keyFile_.string());
+        errorOf([&] { loadKeyFile(keyFile_); }), "Failed to open key file: " + keyFile_.string());
 
     writeFile(keyFile_, "{{}");
     EXPECT_EQ(
-        errorOf([&] { SigningKeys::makeSigningKeys(keyFile_); }),
+        errorOf([&] { loadKeyFile(keyFile_); }),
         "Unable to parse json key file: " + keyFile_.string());
 
     // JSON that is not an object
     writeFile(keyFile_, "[]");
     EXPECT_EQ(
-        errorOf([&] { SigningKeys::makeSigningKeys(keyFile_); }),
+        errorOf([&] { loadKeyFile(keyFile_); }),
         "Unable to parse json key file: " + keyFile_.string());
 
     json::Value jv;
@@ -797,7 +372,7 @@ TEST_F(SigningKeysTest, external_key_file_fields)
     jv["key_type"] = "ed25519";
     EXPECT_EQ(loadError(jv), "");
 
-    auto const keys = SigningKeys::makeSigningKeys(keyFile_);
+    auto const keys = loadKeyFile(keyFile_);
     EXPECT_FALSE(keys.hasSecret());
     EXPECT_EQ(keys.publicKey(), kp.first);
     EXPECT_TRUE(keys == SigningKeys(KeyType::Ed25519, kp.first));
@@ -940,8 +515,8 @@ TEST_F(SigningKeysTest, external_master)
         for (auto const tokenKeyType : kKeyTypes)
         {
             auto const data = keys.startToken(tokenKeyType);
-            keys.writeToFile(keyFile_);
-            auto fileKeys = SigningKeys::makeSigningKeys(keyFile_);
+            saveKeyFile(keyFile_, keys);
+            auto fileKeys = loadKeyFile(keyFile_);
             EXPECT_TRUE(keys == fileKeys);
 
             auto const finished = fileKeys.finishToken(required(strUnHex(signer.signHex(data))));
@@ -998,8 +573,8 @@ TEST_F(SigningKeysTest, external_signing_key)
         "The signing key must differ from the master key");
 
     auto const data = keys.startToken(KeyType::Ed25519, signer.publicKey());
-    keys.writeToFile(keyFile_);
-    auto fileKeys = SigningKeys::makeSigningKeys(keyFile_);
+    saveKeyFile(keyFile_, keys);
+    auto fileKeys = loadKeyFile(keyFile_);
     EXPECT_TRUE(keys == fileKeys);
 
     auto const masterSig = required(strUnHex(keys.signHex(data)));
@@ -1040,8 +615,8 @@ TEST_F(SigningKeysTest, pending_token_is_kept)
     // the key file too, and another request is refused
     auto const data = keys.startToken(KeyType::Secp256k1);
     EXPECT_EQ(keys.startToken(KeyType::Secp256k1), data);
-    keys.writeToFile(keyFile_);
-    auto fileKeys = SigningKeys::makeSigningKeys(keyFile_);
+    saveKeyFile(keyFile_, keys);
+    auto fileKeys = loadKeyFile(keyFile_);
     EXPECT_EQ(fileKeys.startToken(KeyType::Secp256k1), data);
     EXPECT_TRUE(keys == fileKeys);
     EXPECT_EQ(errorOf([&] { keys.startToken(KeyType::Ed25519); }), pendingError);
@@ -1093,13 +668,13 @@ TEST_F(SigningKeysTest, earlier_signing_key_refused)
     EXPECT_EQ(keys.sequence(), 2u);
 
     // The key file keeps the earlier signing keys
-    keys.writeToFile(keyFile_);
+    saveKeyFile(keyFile_, keys);
     auto const jv = keyFileJson();
     ASSERT_TRUE(jv["previous_signing_keys"].isArray());
     ASSERT_EQ(jv["previous_signing_keys"].size(), 1u);
     EXPECT_EQ(
         jv["previous_signing_keys"][0u].asString(), toBase58(TokenType::NodePublic, a.publicKey()));
-    auto fileKeys = SigningKeys::makeSigningKeys(keyFile_);
+    auto fileKeys = loadKeyFile(keyFile_);
     EXPECT_TRUE(keys == fileKeys);
     EXPECT_EQ(errorOf([&] { fileKeys.startToken(KeyType::Secp256k1, a.publicKey()); }), earlierKey);
 
@@ -1115,22 +690,22 @@ TEST_F(SigningKeysTest, earlier_signing_key_refused)
         auto badFile = jv;
         badFile["previous_signing_keys"] = bad;
         writeKeyFile(badFile);
-        EXPECT_EQ(errorOf([&] { SigningKeys::makeSigningKeys(keyFile_); }), invalidPrevious);
+        EXPECT_EQ(errorOf([&] { loadKeyFile(keyFile_); }), invalidPrevious);
     }
 
     // A key file without previous_signing_keys loads
     auto withoutField = jv;
     withoutField.removeMember("previous_signing_keys");
     writeKeyFile(withoutField);
-    EXPECT_EQ(errorOf([&] { SigningKeys::makeSigningKeys(keyFile_); }), "");
-    EXPECT_EQ(SigningKeys::makeSigningKeys(keyFile_).sequence(), 2u);
+    EXPECT_EQ(errorOf([&] { loadKeyFile(keyFile_); }), "");
+    EXPECT_EQ(loadKeyFile(keyFile_).sequence(), 2u);
 }
 
 TEST_F(SigningKeysTest, stored_manifest_is_checked)
 {
     SigningKeys keys(KeyType::Ed25519);
     keys.createToken(KeyType::Ed25519);
-    keys.writeToFile(keyFile_);
+    saveKeyFile(keyFile_, keys);
     auto const good = keyFileJson();
     EXPECT_EQ(loadError(good), "");
 
@@ -1163,7 +738,7 @@ TEST_F(SigningKeysTest, stored_manifest_is_checked)
     jv["token_sequence"] = 0;
     EXPECT_EQ(loadError(jv), "");
     {
-        auto loaded = SigningKeys::makeSigningKeys(keyFile_);
+        auto loaded = loadKeyFile(keyFile_);
         std::string const stale =
             "The stored manifest has sequence 1, above token_sequence 0; a server would reject "
             "the next token as stale";
@@ -1179,28 +754,9 @@ TEST_F(SigningKeysTest, stored_manifest_is_checked)
     jv["token_sequence"] = 5;
     EXPECT_EQ(loadError(jv), "");
     {
-        auto loaded = SigningKeys::makeSigningKeys(keyFile_);
+        auto loaded = loadKeyFile(keyFile_);
         EXPECT_EQ(manifestOf(loaded.createToken(KeyType::Secp256k1).manifest, loaded).sequence, 6u);
     }
-}
-
-TEST_F(SigningKeysTest, key_file_too_large)
-{
-    SigningKeys const keys(KeyType::Ed25519);
-    keys.writeToFile(keyFile_);
-    auto text = readFile(keyFile_);
-    ASSERT_LT(text.size(), 65536u);
-
-    // Trailing whitespace keeps the JSON valid, so only the size is refused
-    text.resize(65536, ' ');
-    writeFile(keyFile_, text);
-    EXPECT_EQ(errorOf([&] { SigningKeys::makeSigningKeys(keyFile_); }), "");
-
-    text.push_back(' ');
-    writeFile(keyFile_, text);
-    EXPECT_EQ(
-        errorOf([&] { SigningKeys::makeSigningKeys(keyFile_); }),
-        "Failed to open key file: " + keyFile_.string());
 }
 
 TEST_F(SigningKeysTest, non_canonical_signature_refused)
@@ -1235,7 +791,7 @@ TEST_F(SigningKeysTest, revoke_discards_pending)
             keys.startToken(KeyType::Secp256k1);
         }
         keys.revoke();
-        keys.writeToFile(keyFile_);
+        saveKeyFile(keyFile_, keys);
 
         auto const jv = keyFileJson();
         EXPECT_TRUE(jv["revoked"].asBool()) << externalSigningKey;
