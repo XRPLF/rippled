@@ -682,6 +682,102 @@ public:
     {
         return this->sle_->isFieldPresent(sfLeaseClaimCover);
     }
+
+    /**
+     * @brief Get sfCollateralAmount (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_AMOUNT::type::value_type>
+    getCollateralAmount() const
+    {
+        if (hasCollateralAmount())
+            return this->sle_->at(sfCollateralAmount);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfCollateralAmount is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasCollateralAmount() const
+    {
+        return this->sle_->isFieldPresent(sfCollateralAmount);
+    }
+
+    /**
+     * @brief Get sfMarginCallTime (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT32::type::value_type>
+    getMarginCallTime() const
+    {
+        if (hasMarginCallTime())
+            return this->sle_->at(sfMarginCallTime);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfMarginCallTime is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasMarginCallTime() const
+    {
+        return this->sle_->isFieldPresent(sfMarginCallTime);
+    }
+
+    /**
+     * @brief Get sfRecoveryVault (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_NUMBER::type::value_type>
+    getRecoveryVault() const
+    {
+        if (hasRecoveryVault())
+            return this->sle_->at(sfRecoveryVault);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfRecoveryVault is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasRecoveryVault() const
+    {
+        return this->sle_->isFieldPresent(sfRecoveryVault);
+    }
+
+    /**
+     * @brief Get sfRecoveryCover (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_NUMBER::type::value_type>
+    getRecoveryCover() const
+    {
+        if (hasRecoveryCover())
+            return this->sle_->at(sfRecoveryCover);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfRecoveryCover is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasRecoveryCover() const
+    {
+        return this->sle_->isFieldPresent(sfRecoveryCover);
+    }
 };
 
 /**
@@ -1089,6 +1185,50 @@ public:
     setLeaseClaimCover(std::decay_t<typename SF_NUMBER::type::value_type> const& value)
     {
         object_[sfLeaseClaimCover] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfCollateralAmount (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    LoanBuilder&
+    setCollateralAmount(std::decay_t<typename SF_AMOUNT::type::value_type> const& value)
+    {
+        object_[sfCollateralAmount] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfMarginCallTime (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    LoanBuilder&
+    setMarginCallTime(std::decay_t<typename SF_UINT32::type::value_type> const& value)
+    {
+        object_[sfMarginCallTime] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfRecoveryVault (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    LoanBuilder&
+    setRecoveryVault(std::decay_t<typename SF_NUMBER::type::value_type> const& value)
+    {
+        object_[sfRecoveryVault] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfRecoveryCover (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    LoanBuilder&
+    setRecoveryCover(std::decay_t<typename SF_NUMBER::type::value_type> const& value)
+    {
+        object_[sfRecoveryCover] = value;
         return *this;
     }
 

@@ -3,6 +3,7 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/JTx.h>
 #include <test/jtx/TestHelpers.h>
+#include <test/jtx/acctdelete.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/batch.h>
 #include <test/jtx/fee.h>
@@ -833,6 +834,52 @@ private:
 
 public:
     void
+    testIndependentLoanSetDeletedBorrower(FeatureBitset features)
+    {
+        // An earlier inner deletes the Borrower that the BatchSigners verified, so the LoanSet
+        // inner finds no Borrower in preclaim.
+        testcase("independent batch: LoanSet after the Borrower's AccountDelete");
+
+        using namespace jtx;
+
+        Env env(*this, features);
+
+        Account const lender{"lender"};
+        Account const borrower{"borrower"};
+        env.fund(XRP(100'000'000), lender, borrower);
+        env.close();
+
+        PrettyAsset const xrpAsset{xrpIssue(), 1'000'000};
+        auto const broker = createVaultAndBroker(env, xrpAsset, lender);
+        auto const loanKeylet = nextLoanKeylet(env, broker);
+        incLgrSeqForAccDel(env, borrower);
+
+        auto const lenderSeq = env.seq(lender);
+        auto const batchFee = batch::calcBatchFee(env, 1, 2) + env.current()->fees().increment;
+        auto const batchTx = env.jt(
+            batch::outer(lender, lenderSeq, batchFee, tfIndependent),
+            batch::Inner(acctdelete(borrower, lender), env.seq(borrower)),
+            batch::Inner(
+                loanSetInner(env, lender, broker.brokerID, borrower, xrpAsset(1'000), 2),
+                lenderSeq + 1),
+            batch::Sig(borrower));
+        env(batchTx, Ter(tesSUCCESS));
+        env.close();
+
+        auto const& innerIDs = batchTx.stx->getBatchTransactionIDs();
+        if (!BEAST_EXPECT(innerIDs.size() == 2))
+            return;
+        batch::validateInnerTxn(
+            env,
+            strHex(batchTx.stx->getTransactionID()),
+            strHex(innerIDs[0]),
+            "AccountDelete",
+            "tesSUCCESS");
+        BEAST_EXPECT(!env.le(keylet::account(borrower.id())));
+        BEAST_EXPECT(!env.le(loanKeylet));
+    }
+
+    void
     run() override
     {
         // Batch rejects Vault and Lending inners before LendingProtocolV1_2.
@@ -846,6 +893,7 @@ public:
             testDefaultAndCoverWithdraw(features);
             testIndependentVaultChain(features);
             testIndependentLoanChain(features);
+            testIndependentLoanSetDeletedBorrower(features);
         }
         testClosedEndedVaultLifecycle(lendingBatch | featureLendingProtocolV1_1);
         testLoanLifecycleOpenEndedVault(lendingBatch);

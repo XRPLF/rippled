@@ -31,6 +31,7 @@ TEST(TransactionsLoanPayTests, BuilderSettersRoundTrip)
     // Transaction-specific field values
     auto const loanIDValue = canonical_UINT256();
     auto const amountValue = canonical_AMOUNT();
+    auto const deliverMinValue = canonical_AMOUNT();
 
     LoanPayBuilder builder{
         accountValue,
@@ -41,6 +42,7 @@ TEST(TransactionsLoanPayTests, BuilderSettersRoundTrip)
     };
 
     // Set optional fields
+    builder.setDeliverMin(deliverMinValue);
 
     auto tx = builder.build(publicKey, secretKey);
 
@@ -70,6 +72,14 @@ TEST(TransactionsLoanPayTests, BuilderSettersRoundTrip)
     }
 
     // Verify optional fields
+    {
+        auto const& expected = deliverMinValue;
+        auto const actualOpt = tx.getDeliverMin();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfDeliverMin should be present";
+        expectEqualField(expected, *actualOpt, "sfDeliverMin");
+        EXPECT_TRUE(tx.hasDeliverMin());
+    }
+
 }
 
 // 2 & 4) Start from an STTx, construct a builder from it, build a new wrapper,
@@ -88,6 +98,7 @@ TEST(TransactionsLoanPayTests, BuilderFromStTxRoundTrip)
     // Transaction-specific field values
     auto const loanIDValue = canonical_UINT256();
     auto const amountValue = canonical_AMOUNT();
+    auto const deliverMinValue = canonical_AMOUNT();
 
     // Build an initial transaction
     LoanPayBuilder initialBuilder{
@@ -98,6 +109,7 @@ TEST(TransactionsLoanPayTests, BuilderFromStTxRoundTrip)
         feeValue
     };
 
+    initialBuilder.setDeliverMin(deliverMinValue);
 
     auto initialTx = initialBuilder.build(publicKey, secretKey);
 
@@ -128,6 +140,13 @@ TEST(TransactionsLoanPayTests, BuilderFromStTxRoundTrip)
     }
 
     // Verify optional fields
+    {
+        auto const& expected = deliverMinValue;
+        auto const actualOpt = rebuiltTx.getDeliverMin();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfDeliverMin should be present";
+        expectEqualField(expected, *actualOpt, "sfDeliverMin");
+    }
+
 }
 
 // 3) Verify wrapper throws when constructed from wrong transaction type.
@@ -158,5 +177,37 @@ TEST(TransactionsLoanPayTests, BuilderThrowsOnWrongTxType)
     EXPECT_THROW(LoanPayBuilder{wrongTx.getSTTx()}, std::runtime_error);
 }
 
+// 5) Build with only required fields and verify optional fields return nullopt.
+TEST(TransactionsLoanPayTests, OptionalFieldsReturnNullopt)
+{
+    // Generate a deterministic keypair for signing
+    auto const [publicKey, secretKey] =
+        generateKeyPair(KeyType::Secp256k1, generateSeed("testLoanPayNullopt"));
+
+    // Common transaction fields
+    auto const accountValue = calcAccountID(publicKey);
+    std::uint32_t const sequenceValue = 3;
+    auto const feeValue = canonical_AMOUNT();
+
+    // Transaction-specific required field values
+    auto const loanIDValue = canonical_UINT256();
+    auto const amountValue = canonical_AMOUNT();
+
+    LoanPayBuilder builder{
+        accountValue,
+        loanIDValue,
+        amountValue,
+        sequenceValue,
+        feeValue
+    };
+
+    // Do NOT set optional fields
+
+    auto tx = builder.build(publicKey, secretKey);
+
+    // Verify optional fields are not present
+    EXPECT_FALSE(tx.hasDeliverMin());
+    EXPECT_FALSE(tx.getDeliverMin().has_value());
+}
 
 }

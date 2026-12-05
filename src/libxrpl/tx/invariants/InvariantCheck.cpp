@@ -1187,8 +1187,11 @@ isOwnedByPseudoAccount(ReadView const& view, SLE const& pseudo, SLE const& entry
             return entry.key() == pseudo[sfAMMID];
 
         auto const amm = view.read(keylet::amm(pseudo[sfAMMID]));
+        // An AMM is erased only together with its pseudo-account.
+        // LCOV_EXCL_START
         if (!amm)
-            return false;  // LCOV_EXCL_LINE
+            return false;
+        // LCOV_EXCL_STOP
         if (isHolding(entry, (*amm)[sfAsset], pseudoAcctID) ||
             isHolding(entry, (*amm)[sfAsset2], pseudoAcctID))
             return true;
@@ -1239,10 +1242,21 @@ isOwnedByPseudoAccount(ReadView const& view, SLE const& pseudo, SLE const& entry
             return entry[sfLoanBrokerID] == pseudo[sfLoanBrokerID];
 
         auto const broker = view.read(keylet::loanBroker(pseudo[sfLoanBrokerID]));
+        // A LoanBroker is erased only together with its pseudo-account.
+        // LCOV_EXCL_START
         if (!broker)
-            return false;  // LCOV_EXCL_LINE
+            return false;
+        // LCOV_EXCL_STOP
+        if (auto const collateralAsset = (*broker)[~sfCollateralAsset];
+            collateralAsset && isHolding(entry, *collateralAsset, pseudoAcctID))
+            return true;
         auto const vault = view.read(keylet::vault((*broker)[sfVaultID]));
-        return vault && isHolding(entry, (*vault)[sfAsset], pseudoAcctID);
+        // VaultDelete refuses a Vault whose pseudo-account directory still links a LoanBroker.
+        // LCOV_EXCL_START
+        if (!vault)
+            return false;
+        // LCOV_EXCL_STOP
+        return isHolding(entry, (*vault)[sfAsset], pseudoAcctID);
     }
 
     if (pseudo.isFieldPresent(sfPerpExchangeID))

@@ -2,8 +2,10 @@
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Number.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/core/ServiceRegistry.h>
+#include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/View.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/LendingHelpers.h>
@@ -13,29 +15,271 @@
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STArray.h>
+#include <xrpl/protocol/STCurrency.h>
+#include <xrpl/protocol/STIssue.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STNumber.h>
+#include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTakesAsset.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
+#include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <memory>
+#include <set>
+#include <utility>
 #include <vector>
 
 namespace xrpl {
+
+namespace {
+
+// True when the transaction carries any of the broker's collateral terms other than its Oracles
+// and their maximum age.
+bool
+hasFixedCollateralTerms(STTx const& tx)
+{
+    static std::array<SField const*, 6> const kFixedTermFields{
+        &sfCollateralAsset,
+        &sfLTVInitial,
+        &sfLTVMaintenance,
+        &sfLTVLiquidation,
+        &sfMarginCallPeriod,
+        &sfLiquidationBonus,
+    };
+    return std::ranges::any_of(
+        kFixedTermFields, [&tx](SField const* field) { return tx.isFieldPresent(*field); });
+}
+
+// True when the transaction carries any of the broker's collateral terms.
+bool
+hasCollateralTerms(STTx const& tx)
+{
+    return hasFixedCollateralTerms(tx) || tx.isFieldPresent(sfPriceOracles) ||
+        tx.isFieldPresent(sfPriceMaxAge);
+}
+
+/* sfPriceOracles and sfPriceMaxAge come together, with an age above 0, which only a quote dated
+ * ahead of the ledger could meet, and each listed Oracle is a distinct sfPriceOracle, at most
+ * kMaxPriceOracles of them.
+ */
+NotTEC
+checkPriceOracles(STTx const& tx)
+{
+    using namespace lending;
+
+    bool const hasOracles = tx.isFieldPresent(sfPriceOracles);
+    if (hasOracles != tx.isFieldPresent(sfPriceMaxAge))
+        return temMALFORMED;
+    if (!hasOracles)
+        return tesSUCCESS;
+    if (tx[sfPriceMaxAge] == 0)
+        return temMALFORMED;
+
+    auto const& oracles = tx.getFieldArray(sfPriceOracles);
+    if (oracles.empty() || oracles.size() > kMaxPriceOracles)
+        return temMALFORMED;
+    std::set<std::pair<AccountID, std::uint32_t>> listed;
+    // The sfPriceOracle template requires sfOwner and sfOracleDocumentID.
+    for (auto const& oracle : oracles)
+    {
+        if (oracle.getFName() != sfPriceOracle ||
+            !listed.emplace(oracle[sfOwner], oracle[sfOracleDocumentID]).second)
+            return temMALFORMED;
+    }
+    return tesSUCCESS;
+}
+
+/* Checks the collateral terms of a new LoanBroker that need no ledger state.
+ * Terms without sfCollateralAsset are malformed. With it, the loan-to-value
+ * levels must satisfy 0 < initial < maintenance < liquidation and
+ * liquidation × (1 + bonus) < 1, so a liquidation at any level up to
+ * liquidation lowers the loan-to-value, and the bonus is at most
+ * kMaxLiquidationBonus. The Oracles pass checkPriceOracles; they name
+ * currencies only, so they cannot price an MPT.
+ */
+NotTEC
+checkCollateralTerms(STTx const& tx)
+{
+    using namespace lending;
+
+    auto const collateralAsset = tx[~sfCollateralAsset];
+    if (!collateralAsset)
+        return hasCollateralTerms(tx) ? NotTEC{temMALFORMED} : NotTEC{tesSUCCESS};
+
+    std::uint64_t const unity = kTenthBipsPerUnity.value();
+    std::uint64_t const initial = tx[~sfLTVInitial].value_or(0);
+    std::uint64_t const maintenance = tx[~sfLTVMaintenance].value_or(0);
+    std::uint64_t const liquidation = tx[~sfLTVLiquidation].value_or(0);
+    std::uint64_t const bonus = tx[~sfLiquidationBonus].value_or(0);
+    if (bonus > kMaxLiquidationBonus.value())
+        return temMALFORMED;
+    if (initial == 0 || initial >= maintenance || maintenance >= liquidation ||
+        liquidation * (unity + bonus) >= unity * unity)
+        return temMALFORMED;
+
+    if (auto const ret = checkPriceOracles(tx))
+        return ret;
+    if (tx.isFieldPresent(sfPriceOracles) && collateralAsset->holds<MPTIssue>())
+        return temMALFORMED;
+    return tesSUCCESS;
+}
+
+/* Returns tecNO_PERMISSION when the issuer of asset can claw it back: an IOU
+ * issuer with lsfAllowTrustLineClawback or an MPT issuance with
+ * lsfMPTCanClawback. The issuer or issuance exists, as canAddHolding or the
+ * Vault holding the asset has established.
+ */
+TER
+checkCollateralClawback(ReadView const& view, Asset const& asset)
+{
+    if (asset.holds<MPTIssue>())
+    {
+        auto const sle = view.read(keylet::mptokenIssuance(asset.get<MPTIssue>().getMptID()));
+        if (!sle)                // LCOV_EXCL_LINE
+            return tecINTERNAL;  // LCOV_EXCL_LINE
+        return sle->isFlag(lsfMPTCanClawback) ? TER{tecNO_PERMISSION} : TER{tesSUCCESS};
+    }
+    auto const& issue = asset.get<Issue>();
+    if (isXRP(issue))
+        return tesSUCCESS;
+    auto const sle = view.read(keylet::account(issue.account));
+    if (!sle)                // LCOV_EXCL_LINE
+        return tecINTERNAL;  // LCOV_EXCL_LINE
+    return sle->isFlag(lsfAllowTrustLineClawback) ? TER{tecNO_PERMISSION} : TER{tesSUCCESS};
+}
+
+/* Each Oracle tx lists must exist and carry a PriceData for the collateral's currency in the
+ * vault asset's.
+ */
+TER
+checkListedOracles(
+    ReadView const& view,
+    STTx const& tx,
+    Asset const& collateralAsset,
+    Asset const& vaultAsset,
+    beast::Journal j)
+{
+    Currency const& baseAsset = collateralAsset.get<Issue>().currency;
+    Currency const& quoteAsset = vaultAsset.get<Issue>().currency;
+    for (auto const& listed : tx.getFieldArray(sfPriceOracles))
+    {
+        auto const oracle = view.read(keylet::oracle(listed[sfOwner], listed[sfOracleDocumentID]));
+        if (!oracle)
+        {
+            JLOG(j.warn()) << "Listed Oracle does not exist.";
+            return tecNO_ENTRY;
+        }
+        auto const& series = oracle->getFieldArray(sfPriceDataSeries);
+        if (std::ranges::none_of(series, [&](STObject const& data) {
+                return data.getFieldCurrency(sfBaseAsset).currency() == baseAsset &&
+                    data.getFieldCurrency(sfQuoteAsset).currency() == quoteAsset;
+            }))
+        {
+            JLOG(j.warn()) << "Listed Oracle does not price the collateral in the vault asset.";
+            return tecNO_ENTRY;
+        }
+    }
+    return tesSUCCESS;
+}
+
+/* Checks the collateral terms of a new LoanBroker against its Vault's asset
+ * and the listed Oracles. Collateral in the vault asset takes no oracles and
+ * no bonus. Other collateral needs oracles, a vault asset an oracle can name
+ * (XRP or IOU), and a holding the broker pseudo-account can open. Collateral
+ * its issuer can claw back is refused. The listed Oracles pass
+ * checkListedOracles.
+ */
+TER
+checkCollateralSources(
+    ReadView const& view,
+    STTx const& tx,
+    Asset const& vaultAsset,
+    beast::Journal j)
+{
+    auto const collateralAsset = tx[~sfCollateralAsset];
+    if (!collateralAsset)
+        return tesSUCCESS;
+
+    bool const hasOracles = tx.isFieldPresent(sfPriceOracles);
+    if (*collateralAsset == vaultAsset)
+    {
+        if (hasOracles || tx[~sfLiquidationBonus].value_or(0) != 0)
+        {
+            JLOG(j.warn()) << "Collateral in the vault asset takes no oracles and no bonus.";
+            return tecNO_PERMISSION;
+        }
+    }
+    else
+    {
+        if (!hasOracles || !vaultAsset.holds<Issue>())
+        {
+            JLOG(j.warn()) << "Collateral in another asset needs oracles and an XRP or IOU vault.";
+            return tecNO_PERMISSION;
+        }
+        if (auto const ter = canAddHolding(view, *collateralAsset))
+            return ter;
+    }
+
+    if (auto const ter = checkCollateralClawback(view, *collateralAsset))
+    {
+        JLOG(j.warn()) << "Collateral asset can be clawed back.";
+        return ter;
+    }
+
+    if (!hasOracles)
+        return tesSUCCESS;
+    return checkListedOracles(view, tx, *collateralAsset, vaultAsset, j);
+}
+
+/* An existing LoanBroker's Oracles may be replaced only once none of them exists on the ledger,
+ * when no price can come from them again; the new ones pass checkListedOracles.
+ */
+TER
+checkOracleReplacement(
+    ReadView const& view,
+    STTx const& tx,
+    SLE const& broker,
+    Asset const& vaultAsset,
+    beast::Journal j)
+{
+    if (!broker.isFieldPresent(sfPriceOracles))
+    {
+        JLOG(j.warn()) << "LoanBroker does not price collateral by Oracle.";
+        return tecNO_PERMISSION;
+    }
+    for (auto const& listed : broker.getFieldArray(sfPriceOracles))
+    {
+        if (view.exists(keylet::oracle(listed[sfOwner], listed[sfOracleDocumentID])))
+        {
+            JLOG(j.warn()) << "A listed Oracle of the LoanBroker still exists.";
+            return tecNO_PERMISSION;
+        }
+    }
+    return checkListedOracles(view, tx, broker[sfCollateralAsset], vaultAsset, j);
+}
+
+}  // namespace
 
 bool
 LoanBrokerSet::checkExtraFeatures(PreflightContext const& ctx)
 {
     if (!ctx.rules.enabled(featureLendingProtocolV1_2) && ctx.tx.isFieldPresent(sfDomainID))
+        return false;
+    if (!ctx.rules.enabled(featureLoanCollateral) && hasCollateralTerms(ctx.tx))
         return false;
     return checkLendingProtocolDependencies(ctx.rules, ctx.tx);
 }
@@ -75,6 +319,14 @@ LoanBrokerSet::preflight(PreflightContext const& ctx)
         {
             return temINVALID;
         }
+
+        // Collateral terms are fixed at creation, except that the Oracles and their maximum age
+        // replace dead Oracles together.
+        if (hasFixedCollateralTerms(tx) ||
+            tx.isFieldPresent(sfPriceOracles) != tx.isFieldPresent(sfPriceMaxAge))
+            return temINVALID;
+        if (auto const ret = checkPriceOracles(tx))
+            return ret;
     }
     else
     {
@@ -92,13 +344,13 @@ LoanBrokerSet::preflight(PreflightContext const& ctx)
                 return temINVALID;
             }
         }
+
+        if (auto const ret = checkCollateralTerms(tx))
+            return ret;
     }
 
-    if (auto const vaultID = tx.at(~sfVaultID))
-    {
-        if (*vaultID == beast::kZero)
-            return temINVALID;
-    }
+    if (tx[sfVaultID] == beast::kZero)
+        return temINVALID;
 
     {
         auto const minimumZero = tx[~sfCoverRateMinimum].value_or(0) == 0;
@@ -168,11 +420,15 @@ LoanBrokerSet::preclaim(PreclaimContext const& ctx)
             JLOG(ctx.j.warn()) << "Can not change VaultID on an existing LoanBroker.";
             return tecNO_PERMISSION;
         }
+        // The Account owns the Vault, the LoanBroker is on it, and only the Vault owner creates
+        // LoanBrokers on a Vault.
+        // LCOV_EXCL_START
         if (account != sleBroker->at(sfOwner))
         {
             JLOG(ctx.j.warn()) << "Account is not the owner of the LoanBroker.";
             return tecNO_PERMISSION;
         }
+        // LCOV_EXCL_STOP
 
         if (auto const debtMax = tx[~sfDebtMaximum])
         {
@@ -187,6 +443,12 @@ LoanBrokerSet::preclaim(PreclaimContext const& ctx)
 
         if (!sleBroker->isFlag(lsfLoanBrokerPrivate) && tx.isFieldPresent(sfDomainID))
             return tecNO_PERMISSION;
+
+        if (tx.isFieldPresent(sfPriceOracles))
+        {
+            if (auto const ter = checkOracleReplacement(ctx.view, tx, *sleBroker, asset, ctx.j))
+                return ter;
+        }
     }
     else
     {
@@ -219,6 +481,9 @@ LoanBrokerSet::preclaim(PreclaimContext const& ctx)
             JLOG(ctx.j.warn()) << "Vault pseudo-account is frozen.";
             return ter;
         }
+
+        if (auto const ter = checkCollateralSources(ctx.view, tx, asset, ctx.j))
+            return ter;
     }
 
     if (auto const domainID = tx[~sfDomainID]; domainID && *domainID != beast::kZero)
@@ -235,11 +500,12 @@ LoanBrokerSet::preclaim(PreclaimContext const& ctx)
     // fixCleanup3_5_0 also rejects out-of-range values, e.g. XRP above
     // STAmount::kMaxNativeN, which would otherwise throw.
     bool const fix350Enabled = ctx.view.rules().enabled(fixCleanup3_5_0);
+    // Whether value converts to an amount of asset unchanged.
+    auto const exact = [&asset](Number const& value) { return STAmount{asset, value} == value; };
     for (auto const& field : getValueFields())
     {
         if (auto const value = tx[field]; value &&
-            ((fix350Enabled && !isRepresentable(asset, *value)) ||
-             STAmount{asset, *value} != *value ||
+            ((fix350Enabled && !isRepresentable(asset, *value)) || !exact(*value) ||
              (getVaultVersion(sleVault) == VaultVersion::FixedPrecision &&
               !isOnVaultBaseGrid(asset, *value, getVaultBaseScale(sleVault)))))
         {
@@ -262,7 +528,7 @@ LoanBrokerSet::doApply()
     {
         // Modify an existing LoanBroker
         auto const broker = view.peek(keylet::loanBroker(*brokerID));
-        if (!broker)
+        if (!broker)  // LCOV_EXCL_LINE
         {
             // This should be impossible
             // LCOV_EXCL_START
@@ -272,7 +538,7 @@ LoanBrokerSet::doApply()
         }
 
         auto const vault = view.read(keylet::vault(broker->at(sfVaultID)));
-        if (!vault)
+        if (!vault)              // LCOV_EXCL_LINE
             return tecINTERNAL;  // LCOV_EXCL_LINE
 
         auto const vaultAsset = vault->at(sfAsset);
@@ -281,6 +547,11 @@ LoanBrokerSet::doApply()
             broker->at(sfData) = *data;
         if (auto const debtMax = tx[~sfDebtMaximum])
             broker->at(sfDebtMaximum) = *debtMax;
+        if (tx.isFieldPresent(sfPriceOracles))
+        {
+            broker->setFieldArray(sfPriceOracles, tx.getFieldArray(sfPriceOracles));
+            broker->at(sfPriceMaxAge) = tx[sfPriceMaxAge];
+        }
 
         if (auto const domainID = tx[~sfDomainID])
         {
@@ -303,7 +574,7 @@ LoanBrokerSet::doApply()
         // Create a new LoanBroker pointing back to the given Vault
         auto const vaultID = tx[sfVaultID];
         auto const sleVault = view.read(keylet::vault(vaultID));
-        if (!sleVault)
+        if (!sleVault)  // LCOV_EXCL_LINE
         {
             // This should be impossible
             // LCOV_EXCL_START
@@ -316,7 +587,7 @@ LoanBrokerSet::doApply()
         auto const sequence = tx.getSeqProxy();
 
         auto const owner = view.peek(keylet::account(accountID_));
-        if (!owner)
+        if (!owner)  // LCOV_EXCL_LINE
         {
             // This should be impossible
             // LCOV_EXCL_START
@@ -326,10 +597,13 @@ LoanBrokerSet::doApply()
         }
         auto const broker = std::make_shared<SLE>(keylet::loanBroker(accountID_, sequence));
 
+        // dirLink fails only on a directory at its maximum page count.
+        // LCOV_EXCL_START
         if (auto const ter = dirLink(view, accountID_, broker))
-            return ter;  // LCOV_EXCL_LINE
+            return ter;
         if (auto const ter = dirLink(view, vaultPseudoID, broker, sfVaultNode))
-            return ter;  // LCOV_EXCL_LINE
+            return ter;
+        // LCOV_EXCL_STOP
 
         // Increases the owner count by two: one for the LoanBroker object, and
         // one for the pseudo-account.
@@ -338,14 +612,27 @@ LoanBrokerSet::doApply()
             return tecINSUFFICIENT_RESERVE;
 
         auto maybePseudo = createPseudoAccount(view, broker->key(), sfLoanBrokerID);
-        if (!maybePseudo)
+        if (!maybePseudo)                // LCOV_EXCL_LINE
             return maybePseudo.error();  // LCOV_EXCL_LINE
         auto const& pseudo = *maybePseudo;
         AccountID const pseudoId = pseudo->at(sfAccount);
 
+        // Preclaim's canAddHolding and checkFrozen of the Vault asset, and the owner's reserve
+        // checked above, leave the new pseudo-account's holding no failure.
+        // LCOV_EXCL_START
         if (auto ter = addEmptyHolding(
                 ctx_.getApplyViewContext(), pseudoId, preFeeBalance_, sleVault->at(sfAsset), j_))
             return ter;
+        // LCOV_EXCL_STOP
+
+        // The pseudo-account holds collateral in another asset on its own holding.
+        auto const collateralAsset = tx[~sfCollateralAsset];
+        if (collateralAsset && *collateralAsset != vaultAsset)
+        {
+            if (auto ter = addEmptyHolding(
+                    ctx_.getApplyViewContext(), pseudoId, preFeeBalance_, *collateralAsset, j_))
+                return ter;
+        }
 
         // Initialize data fields:
         broker->at(sfSequence) = sequence.value();
@@ -364,6 +651,25 @@ LoanBrokerSet::doApply()
             broker->at(sfCoverRateMinimum) = *coverMin;
         if (auto const coverLiq = tx[~sfCoverRateLiquidation])
             broker->at(sfCoverRateLiquidation) = *coverLiq;
+        if (collateralAsset)
+        {
+            broker->setFieldIssue(sfCollateralAsset, STIssue{sfCollateralAsset, *collateralAsset});
+            if (tx.isFieldPresent(sfPriceOracles))
+                broker->setFieldArray(sfPriceOracles, tx.getFieldArray(sfPriceOracles));
+            // A term of 0 is left absent; readers take an absent term as 0.
+            for (auto const* field : {
+                     &sfPriceMaxAge,
+                     &sfLTVInitial,
+                     &sfLTVMaintenance,
+                     &sfLTVLiquidation,
+                     &sfMarginCallPeriod,
+                     &sfLiquidationBonus,
+                 })
+            {
+                if (auto const value = tx[~*field]; value && *value != 0)
+                    broker->at(*field) = *value;
+            }
+        }
 
         if (tx.isFlag(tfLoanBrokerPrivate))
         {

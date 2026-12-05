@@ -2,10 +2,12 @@
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Number.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ApplyView.h>
+#include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/View.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
@@ -33,6 +35,7 @@
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -49,9 +52,60 @@ namespace xrpl {
 // strictly-later StartDate) is required to fit in kMinInvestmentPeriod.
 static_assert(kMinInvestmentPeriod >= LoanSet::kMinPaymentInterval + kLoanRedemptionBuffer + 1);
 
+namespace {
+
+/* Checks sfCollateralAmount against the LoanBroker's terms and the Borrower's
+ * ability to post it. A broker with sfCollateralAsset requires the field
+ * (tecINSUFFICIENT_COLLATERAL) and one without refuses it (tecNO_PERMISSION);
+ * the amount must be in sfCollateralAsset, and the
+ * Borrower must be able to send that much of it, unfrozen and authorized, to
+ * the broker pseudo-account, whose line must be able to take some of it.
+ */
+TER
+checkCollateral(
+    ReadView const& view,
+    STTx const& tx,
+    SLE::ConstRef broker,
+    AccountID const& borrower,
+    beast::Journal j)
+{
+    auto const collateralAsset = broker->at(~sfCollateralAsset);
+    auto const collateral = tx[~sfCollateralAmount];
+    if (!collateralAsset)
+    {
+        if (!collateral)
+            return tesSUCCESS;
+        JLOG(j.warn()) << "LoanBroker takes no collateral.";
+        return tecNO_PERMISSION;
+    }
+    if (!collateral)
+    {
+        JLOG(j.warn()) << "LoanBroker requires CollateralAmount.";
+        return tecINSUFFICIENT_COLLATERAL;
+    }
+    if (collateral->asset() != *collateralAsset)
+    {
+        JLOG(j.warn()) << "CollateralAmount is not in the LoanBroker's CollateralAsset.";
+        return tecWRONG_ASSET;
+    }
+
+    if (auto const ter = canPostCollateral(view, borrower, broker->at(sfAccount), *collateral, j))
+        return ter;
+    if (loanLineMoveAmount(view, broker->at(sfAccount), *collateral, true) <= beast::kZero)
+    {
+        JLOG(j.warn()) << "CollateralAmount is below the last digit of the pseudo-account's line.";
+        return tecPRECISION_LOSS;
+    }
+    return tesSUCCESS;
+}
+
+}  // namespace
+
 bool
 LoanSet::checkExtraFeatures(PreflightContext const& ctx)
 {
+    if (!ctx.rules.enabled(featureLoanCollateral) && ctx.tx.isFieldPresent(sfCollateralAmount))
+        return false;
     return checkLendingProtocolDependencies(ctx.rules, ctx.tx);
 }
 
@@ -71,14 +125,19 @@ LoanSet::preflight(PreflightContext const& ctx)
 
     auto const& tx = ctx.tx;
 
+    // preflight1 refuses spfSponsorReserve on every transaction type outside
+    // isReserveSponsorAllowed, which does not list LoanSet.
+    // LCOV_EXCL_START
     if (tx.isFieldPresent(sfSponsorFlags) && isReserveSponsored(tx))
     {
         JLOG(ctx.j.debug()) << "LoanSet: reserve sponsorship is not allowed.";
         return temINVALID_FLAG;
     }
+    // LCOV_EXCL_STOP
 
-    // Special case for Batch inner transactions
-    if (tx.isFlag(tfInnerBatchTxn) && ctx.rules.enabled(featureBatchV1_1) &&
+    // Special case for Batch inner transactions. preflight1 refuses tfInnerBatchTxn while
+    // featureBatchV1_1 is disabled.
+    if (tx.isFlag(tfInnerBatchTxn) && ctx.rules.enabled(featureBatchV1_1) &&  // LCOV_EXCL_LINE
         !tx.isFieldPresent(sfCounterparty))
     {
         auto const parentBatchId = ctx.parentBatchId.value_or(UInt256{0});
@@ -156,8 +215,11 @@ LoanSet::preflight(PreflightContext const& ctx)
             return *ret;
     }
 
-    if (auto const brokerID = ctx.tx[~sfLoanBrokerID]; brokerID && *brokerID == beast::kZero)
+    if (ctx.tx[sfLoanBrokerID] == beast::kZero)
         return temINVALID;
+
+    if (auto const collateral = tx[~sfCollateralAmount]; collateral && *collateral <= beast::kZero)
+        return temBAD_AMOUNT;
 
     return tesSUCCESS;
 }
@@ -311,16 +373,19 @@ LoanSet::preclaim(PreclaimContext const& ctx)
     auto const brokerPseudo = brokerSle->at(sfAccount);
 
     auto const borrower = counterparty == brokerOwner ? account : counterparty;
+    // A Batch verifies its BatchSigners before any inner applies, so an earlier inner of a
+    // tfIndependent Batch can delete the Borrower.
     if (auto const borrowerSle = ctx.view.read(keylet::account(borrower)); !borrowerSle)
     {
-        // It may not be possible to hit this case, because it'll fail the
-        // signature check with terNO_ACCOUNT.
         JLOG(ctx.j.warn()) << "Borrower does not exist.";
         return terNO_ACCOUNT;
     }
 
+    if (auto const ter = checkCollateral(ctx.view, tx, brokerSle, borrower, ctx.j))
+        return ter;
+
     auto const vault = ctx.view.read(keylet::vault(brokerSle->at(sfVaultID)));
-    if (!vault)
+    if (!vault)  // LCOV_EXCL_LINE
     {
         // Should be impossible
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
@@ -387,11 +452,12 @@ LoanSet::preclaim(PreclaimContext const& ctx)
     // integral (non-IOU) types. fixCleanup3_5_0 also rejects out-of-range
     // values, e.g. XRP above STAmount::kMaxNativeN, which would otherwise throw.
     bool const fix350Enabled = ctx.view.rules().enabled(fixCleanup3_5_0);
+    // Whether value converts to an amount of asset unchanged.
+    auto const exact = [&asset](Number const& value) { return STAmount{asset, value} == value; };
     for (auto const& field : getValueFields())
     {
-        if (auto const value = tx[field]; value &&
-            ((fix350Enabled && !isRepresentable(asset, *value)) ||
-             STAmount{asset, *value} != *value))
+        if (auto const value = tx[field];
+            value && ((fix350Enabled && !isRepresentable(asset, *value)) || !exact(*value)))
         {
             JLOG(ctx.j.warn()) << field.f->getName() << " (" << *value
                                << ") can not be represented as a(n) " << to_string(asset) << ".";
@@ -480,15 +546,15 @@ LoanSet::doApply()
     auto const brokerID = tx[sfLoanBrokerID];
 
     auto const brokerSle = view.peek(keylet::loanBroker(brokerID));
-    if (!brokerSle)
+    if (!brokerSle)            // LCOV_EXCL_LINE
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     auto const brokerOwner = brokerSle->at(sfOwner);
     auto const brokerOwnerSle = view.peek(keylet::account(brokerOwner));
-    if (!brokerOwnerSle)
+    if (!brokerOwnerSle)       // LCOV_EXCL_LINE
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
 
     auto const vaultSle = view.peek(keylet::vault(brokerSle->at(sfVaultID)));
-    if (!vaultSle)
+    if (!vaultSle)             // LCOV_EXCL_LINE
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     auto const vaultPseudo = vaultSle->at(sfAccount);
     Asset const vaultAsset = vaultSle->at(sfAsset);
@@ -497,17 +563,13 @@ LoanSet::doApply()
     auto const counterparty = tx[~sfCounterparty].value_or(brokerOwner);
     auto const borrower = counterparty == brokerOwner ? accountID_ : counterparty;
     auto const borrowerSle = view.peek(keylet::account(borrower));
-    if (!borrowerSle)
-    {
+    if (!borrowerSle)          // LCOV_EXCL_LINE
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
-    }
 
     auto const brokerPseudo = brokerSle->at(sfAccount);
     auto const brokerPseudoSle = view.peek(keylet::account(brokerPseudo));
-    if (!brokerPseudoSle)
-    {
+    if (!brokerPseudoSle)      // LCOV_EXCL_LINE
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
-    }
 
     if (brokerSle->isFlag(lsfLoanBrokerPrivate))
     {
@@ -596,10 +658,10 @@ LoanSet::doApply()
         return ret;
 
     // Check that the other computed values are valid
+    // LCOV_EXCL_START
     if (properties.loanState.managementFeeDue < 0 || properties.loanState.valueOutstanding <= 0 ||
         properties.periodicPayment <= 0)
     {
-        // LCOV_EXCL_START
         JLOG(j_.warn()) << "Computed loan properties are invalid. Does not compute."
                         << " Management fee: " << properties.loanState.managementFeeDue
                         << ". Total Value: " << properties.loanState.valueOutstanding
@@ -660,10 +722,19 @@ LoanSet::doApply()
     bool const isLease = tx.isFlag(tfLoanLease);
     increaseOwnerCount(view, borrowerSle, {}, isLease ? 2 : 1, j_);
 
+    auto const collateral = tx[~sfCollateralAmount];
     {
         auto const balance =
-            accountID_ == borrower ? preFeeBalance_ : borrowerSle->at(sfBalance).value().xrp();
-        if (balance < accountReserve(view, borrowerSle, j_))
+            accountID_ == borrower ? preFeeBalance_ : borrowerSle->getFieldAmount(sfBalance).xrp();
+        // XRP collateral leaves the Borrower's balance, which must still meet the reserve, or the
+        // fee when the Borrower paid it, as a Payment's source must.
+        auto const collateralXrp =
+            collateral && collateral->native() ? collateral->xrp() : XRPAmount{0};
+        auto const reserve = accountReserve(view, borrowerSle, j_);
+        bool const borrowerPaysFee = accountID_ == borrower && tx.getFeePayerID() == accountID_;
+        auto const minimum =
+            borrowerPaysFee ? std::max(reserve, tx.getFieldAmount(sfFee).xrp()) : reserve;
+        if (balance < minimum + collateralXrp)
             return tecINSUFFICIENT_RESERVE;
     }
 
@@ -739,6 +810,9 @@ LoanSet::doApply()
         loan->at(~sfAccount) = principalReceiver;
     }
 
+    // The Vault pseudo-account holds AssetsAvailable, at least the principal, and both
+    // holdings exist and are authorized above.
+    // LCOV_EXCL_START
     if (auto const ter = accountSendMulti(
             view,
             vaultPseudo,
@@ -747,6 +821,7 @@ LoanSet::doApply()
             j_,
             WaiveTransferFee::Yes))
         return ter;
+    // LCOV_EXCL_STOP
 
     // Prevent copy/paste errors
     auto const setLoanField = [&loan, &tx](auto const& field, std::uint32_t const defValue = 0) {
@@ -794,11 +869,40 @@ LoanSet::doApply()
         vaultSle->at(sfUnearnedInterest) += state.interestDue;
         adjustAccrualRate(view, vaultSle, loanAccrualRate(loan, brokerSle));
     }
+
+    // The collateral the Loan records must keep LTV(priceLow) after disbursement within
+    // sfLTVInitial.
+    if (collateral)
+    {
+        auto const price = collateralPrice(view, brokerSle, vaultAsset);
+        if (!price)
+            return price.error();
+        // Preclaim's canPostCollateral checked the Borrower can post the collateral, and the
+        // reserve check above that XRP collateral is left after the fee.
+        // LCOV_EXCL_START
+        if (auto const ter =
+                loanCollateralTransfer(view, loan, brokerSle, borrower, *collateral, true, j_))
+            return ter;
+        // LCOV_EXCL_STOP
+        Number const debt = loanCollateralDebt(view, loan, brokerSle, vaultAsset);
+        if (loanLTVAbove(
+                debt,
+                loan->at(sfCollateralAmount),
+                price->low,
+                TenthBips32{brokerSle->at(sfLTVInitial)}))
+        {
+            JLOG(j_.warn()) << "Collateral leaves the loan above its initial loan-to-value.";
+            return tecINSUFFICIENT_COLLATERAL;
+        }
+    }
+
     view.insert(loan);
 
     // Update the balances in the vault
     if (vaultVersion == VaultVersion::FixedPrecision)
     {
+        // AssetsAvailable covers the principal and LossUnrealized is unchanged.
+        // LCOV_EXCL_START
         if (auto const ter = adjustVaultBalances(
                 vaultSle,
                 {
@@ -808,7 +912,8 @@ LoanSet::doApply()
                 },
                 j_);
             !isTesSuccess(ter))
-            return ter;  // LCOV_EXCL_LINE
+            return ter;
+        // LCOV_EXCL_STOP
     }
     else
     {
@@ -827,16 +932,22 @@ LoanSet::doApply()
     loanSequenceProxy += 1;
     // The sequence should be extremely unlikely to roll over, but fail if it
     // does
+    // Wrapping needs 2^32 Loans from one LoanBroker.
+    // LCOV_EXCL_START
     if (loanSequenceProxy == 0)
         return tecMAX_SEQUENCE_REACHED;
+    // LCOV_EXCL_STOP
     view.update(brokerSle);
 
     // Put the loan into the pseudo-account's directory
+    // dirLink fails only on a directory at its maximum page count.
+    // LCOV_EXCL_START
     if (auto const ter = dirLink(view, brokerPseudo, loan, sfLoanBrokerNode))
         return ter;
     // Borrower is the owner of the loan
     if (auto const ter = dirLink(view, borrower, loan, sfOwnerNode))
         return ter;
+    // LCOV_EXCL_STOP
 
     associateAsset(*vaultSle, vaultAsset);
     associateAsset(*brokerSle, vaultAsset);
