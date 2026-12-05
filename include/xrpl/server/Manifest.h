@@ -3,9 +3,9 @@
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/UnorderedContainers.h>
-#include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
 
@@ -174,8 +174,10 @@ to_string(Manifest const& m);
  *
  *   A manifest has a fixed set of fields. Each is serialized as a field header
  *   (1-2 bytes), an optional length prefix (1 byte for these sizes), and the
- *   field body. Taking every field at its largest gives the maximum below, so
- *   anything larger cannot be a valid manifest.
+ *   field body. Taking every field at its largest gives the maximum, so
+ *   anything larger cannot be a valid manifest. The largest public key and the
+ *   largest signature are those of the algorithms in `enabled`. With the
+ *   algorithms that need no amendment:
  *
  *       Field                 header + length + body = bytes
  *       sfVersion   (U16)        2          0     2     4
@@ -187,18 +189,24 @@ to_string(Manifest const& m);
  *       sfDomain    (128)        1          1   128   130
  *                                                    -----
  *                                                      358
- */
-constexpr std::size_t kMaxManifestBytes = 358;
-
-/**
- * Largest a valid manifest can be, in base64 characters.
  *
- *   base64 encodes 3 bytes as 4 characters, so this is the encoded form of
- *   @ref kMaxManifestBytes. Callers that receive a base64 manifest should
- *   reject anything longer than this before decoding, to avoid allocating
- *   memory for an oversized input.
+ * @param enabled The algorithms a key of the manifest can have.
+ * @return The size in bytes.
  */
-constexpr std::size_t kMaxManifestBase64 = base64::encodedSize(kMaxManifestBytes);
+[[nodiscard]] constexpr std::size_t
+maxManifestBytes(EnabledAlgorithms enabled)
+{
+    auto const publicKey = maxPublicKeySize(enabled);
+    auto const signature = maxSignatureSize(enabled);
+    return 4 + 5 + (2 * (2 + publicKey)) + (2 + signature) + (3 + signature) + 130;
+}
+
+static_assert(maxManifestBytes(EnabledAlgorithms::alwaysEnabled()) == 358);
+
+// A length prefix is 1 byte for a body of 192 bytes or fewer.
+static_assert(
+    maxPublicKeySize(EnabledAlgorithms::compiled()) <= 192 &&
+    maxSignatureSize(EnabledAlgorithms::compiled()) <= 192);
 
 /**
  * Default number of untrusted manifests to store in cache and allowed
@@ -267,6 +275,7 @@ trustedManifestCount(std::optional<std::size_t> const& configured)
  * Constructs Manifest from serialized string
  *
  * @param s Serialized manifest string
+ * @param enabled The algorithms a key of the manifest can have
  *
  * @return `std::nullopt` if string is invalid
  *

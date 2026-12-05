@@ -45,7 +45,7 @@
 #include <xrpl/peerfinder/Slot.h>
 #include <xrpl/peerfinder/Types.h>
 #include <xrpl/protocol/Feature.h>
-#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/LedgerHeader.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -1905,7 +1905,10 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
     // Preliminary check for the validity of the signature: A DER encoded
     // signature can't be longer than 72 bytes.
     if ((std::clamp<std::size_t>(sig.size(), 64, 72) != sig.size()) ||
-        (publicKeyType(makeSlice(set.nodepubkey())) != KeyType::Secp256k1))
+        (!isKeyAllowed(
+            makeSlice(set.nodepubkey()),
+            KeyRole::ValidatorSigning,
+            EnabledAlgorithms::alwaysEnabled())))
     {
         JLOG(pJournal_.warn()) << "Proposal: malformed";
         fee_.update(resource::kFeeInvalidSignature, " signature can't be longer than 72 bytes");
@@ -2890,7 +2893,10 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMSquelch> const& m)
         }
         auto const validator = m->validatorpubkey();
         auto const slice{makeSlice(validator)};
-        if (!publicKeyType(slice))
+        if (!isKeyAllowed(
+                slice,
+                KeyRole::ValidatorMaster | KeyRole::ValidatorSigning,
+                EnabledAlgorithms::alwaysEnabled()))
         {
             self->fee_.update(resource::kFeeInvalidData, "squelch bad pubkey");
             return;
