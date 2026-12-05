@@ -980,8 +980,10 @@ LedgerMaster::readManifestsBelowQuorum(std::shared_ptr<Ledger const> const& ledg
 
     // mutex_ is held, and the signature checks of the manifests are slow.
     auto const posted = app_.getJobQueue().addJob(JtManifest, "ReadManifests", [this, ledger] {
-        auto const accepted = applyLedgerManifests(
-            app_.getValidatorManifests(), *ledger, app_.getValidators().getTrustedMasterKeys());
+        auto const accepted =
+            applyLedgerManifests(
+                app_.getValidatorManifests(), *ledger, app_.getValidators().getTrustedMasterKeys())
+                .accepted;
         if (accepted > 0)
         {
             JLOG(journal_.info()) << "Read " << accepted << " manifests from ledger "
