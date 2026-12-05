@@ -2489,6 +2489,71 @@ class SetManifest_test : public beast::unit_test::Suite
     }
 
     void
+    testSecp256k1Keys(FeatureBitset features)
+    {
+        testcase("secp256k1 keys");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+
+        Account const master{"master", KeyType::Secp256k1};
+        Account const ephemeral{"ephemeral", KeyType::Secp256k1};
+        env.fund(XRP(1000), master);
+        env.close();
+
+        expectEngineResult(submit(env, makeManifest(master, ephemeral, 1)), "tesSUCCESS");
+        env.close();
+
+        // Each copy points at the other.
+        auto const byMaster = env.le(keylet::manifest(master.pk()));
+        auto const byEphemeral = env.le(keylet::manifest(ephemeral.pk()));
+        if (!BEAST_EXPECT(byMaster))
+            return;
+        if (!BEAST_EXPECT(byEphemeral))
+            return;
+        BEAST_EXPECTS(
+            byMaster->getFieldH256(sfManifestID) == keylet::manifest(ephemeral.pk()).key,
+            to_string(byMaster->getFieldH256(sfManifestID)));
+        BEAST_EXPECTS(
+            byEphemeral->getFieldH256(sfManifestID) == keylet::manifest(master.pk()).key,
+            to_string(byEphemeral->getFieldH256(sfManifestID)));
+
+        // The manifest built from the entry passes both signature checks.
+        auto& cache = env.app().getValidatorManifests();
+        {
+            auto const accepted = applyLedgerManifests(cache, *env.closed(), {master.pk()});
+            BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
+        }
+        BEAST_EXPECTS(
+            cache.getSigningKey(master.pk()) == ephemeral.pk(),
+            keyText(cache.getSigningKey(master.pk())));
+    }
+
+    void
+    testReplayInOpenLedger(FeatureBitset features)
+    {
+        testcase("Replay in the same open ledger");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+        env.fund(XRP(1000), master);
+        env.close();
+
+        // The second copy has the transaction ID of the first, which is
+        // already in the open ledger.
+        auto const manifest = makeManifest(master, ephemeral, 1);
+        expectEngineResult(submit(env, manifest), "tesSUCCESS");
+        expectEngineResult(submit(env, manifest), "tefALREADY");
+        env.close();
+
+        // The fee is paid one time: 10 * (100 + 10 * 208)
+        env.require(Balance(master, XRP(1000) - drops(21'800)));
+    }
+
+    void
     testVerdictAcrossActivation(FeatureBitset features)
     {
         testcase("Verdict before activation is not cached");
@@ -2610,6 +2675,8 @@ public:
         testZeroBaseFee(all);
         testLedgerReaderEdges(all);
         testAuthorityMarkers(all);
+        testSecp256k1Keys(all);
+        testReplayInOpenLedger(all);
         testVerdictAcrossActivation(all);
     }
 };
