@@ -229,6 +229,7 @@ words:
   - nunl
   - Nyffenegger
   - onlatest
+  - oqsconfig
   - ostr
   - otool
   - oxalica
@@ -242,6 +243,8 @@ words:
   - permissioned
   - pointee
   - populator
+  - pqclean
+  - PQCLEAN
   - preauth
   - preauthorization
   - preauthorize

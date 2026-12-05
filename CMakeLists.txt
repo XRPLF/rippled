@@ -115,6 +115,9 @@ find_package(SQLite3 REQUIRED)
 find_package(xxHash REQUIRED)
 find_package(xrpl-rpc-spec REQUIRED)
 
+# After find_package(OpenSSL): Falcon takes SHAKE256 from OpenSSL.
+include(deps/liboqs)
+
 target_link_libraries(
     xrpl_libs
     INTERFACE
