@@ -104,53 +104,6 @@ protected:
 
 }  // namespace
 
-TEST_F(ListSigningTest, canonical_json)
-{
-    // Whitespace outside strings goes, one space follows each comma and
-    // colon, key order and string contents stay.
-    EXPECT_EQ(
-        canonicalJson("{ \"b\" :1,\r\n\t\"a\": [ 1 , 2 ] , \"s\":\"x, y: z\" }"),
-        "{\"b\": 1, \"a\": [1, 2], \"s\": \"x, y: z\"}");
-    EXPECT_EQ(canonicalJson("{\"e\": \"a\\\"b\"}"), "{\"e\": \"a\\\"b\"}");
-    EXPECT_EQ(canonicalJson("{\"u\": \"http://x\"}"), "{\"u\": \"http://x\"}");
-
-    // A comment is refused: a server would read the list without it
-    std::string const comment = "Comments are not allowed in a list";
-    EXPECT_EQ(errorOf([] { std::ignore = canonicalJson("{\"a\": 1 // c\n}"); }), comment);
-    EXPECT_EQ(errorOf([] { std::ignore = canonicalJson("{\"a\": /* c */ 1}"); }), comment);
-
-    // Whitespace inside a value is not dropped into one value
-    for (auto const* text :
-         {"[1 2]",
-          "[tr ue]",
-          "[1 .5]",
-          "[1 +2]",
-          "[1 -2]",
-          "[1 E5]",
-          "[1. 2]",
-          "[1+ 2]",
-          "[1- 2]",
-          "[1E 2]"})
-    {
-        EXPECT_EQ(errorOf([&] { std::ignore = canonicalJson(text); }), "Values run together")
-            << text;
-    }
-
-    EXPECT_EQ(errorOf([] { std::ignore = canonicalJson("[1, 2]"); }), kNotObject);
-    EXPECT_EQ(errorOf([] { std::ignore = canonicalJson("{\"a\": "); }), kNotObject);
-    EXPECT_EQ(errorOf([] { std::ignore = canonicalJson(" 5"); }), kNotObject);
-
-    // Only whitespace may follow the object
-    std::string const trailing = "Content after the JSON object";
-    EXPECT_EQ(errorOf([] { std::ignore = canonicalJson("{\"a\": 1} \n"); }), "");
-    EXPECT_EQ(errorOf([] { std::ignore = canonicalJson("{\"a\": 1} x"); }), trailing);
-    EXPECT_EQ(errorOf([] { std::ignore = canonicalJson("{\"a\": 1} \"x"); }), trailing);
-    EXPECT_EQ(errorOf([] { std::ignore = canonicalJson("{\"a\": 1} {\"b\": 2}"); }), trailing);
-    EXPECT_EQ(errorOf([] { std::ignore = canonicalJson("{\"a\": [1]} 2"); }), trailing);
-    // A closing bracket with nothing open does not end the object
-    EXPECT_EQ(errorOf([] { std::ignore = canonicalJson("]{} 1"); }), trailing);
-}
-
 TEST_F(ListSigningTest, parse_unsigned_list)
 {
     {
@@ -164,10 +117,22 @@ TEST_F(ListSigningTest, parse_unsigned_list)
             required(deserializeManifest(base64Decode(validators_[0].manifest))).masterKey);
     }
     {
-        auto const l = parseUnsignedList(unsignedListText(validators_, 5, 1000));
+        // The signed bytes are the list as json::to_string writes it, so the
+        // layout and comments of the file do not reach the blob
+        auto const text = unsignedListText(validators_, 5, 1000);
+        auto const l = parseUnsignedList(text);
         EXPECT_FALSE(l.effective);
-        EXPECT_TRUE(l.canonical.starts_with("{\"sequence\": 5, \"expiration\": 1000, "));
+        EXPECT_TRUE(l.bytes.starts_with(R"({"expiration":1000,"sequence":5,"validators":[{)"))
+            << l.bytes;
+
+        std::string crlf = "// list\r\n";
+        for (char const c : text)
+            crlf += c == '\n' ? std::string("\r\n") : std::string(1, c);
+        EXPECT_EQ(parseUnsignedList(crlf).bytes, l.bytes);
     }
+
+    EXPECT_EQ(errorOfParse("[1, 2]"), kNotObject);
+    EXPECT_EQ(errorOfParse("{\"sequence\": "), kNotObject);
 
     std::string const sequenceError = "\"sequence\" must be an integer from 1 to 2147483647";
     std::string const expirationError = "\"expiration\" must be an integer from 1 to 2147483647";
@@ -318,7 +283,7 @@ TEST_F(ListSigningTest, sign_and_verify_version_1)
     EXPECT_EQ(v1[jss::version].asUInt(), 1u);
     EXPECT_EQ(v1[jss::public_key].asString(), strHex(publisher_.manifest.masterKey));
     EXPECT_EQ(v1[jss::manifest].asString(), publisher_.token.manifest);
-    EXPECT_EQ(base64Decode(v1[jss::blob].asString()), list_.canonical);
+    EXPECT_EQ(base64Decode(v1[jss::blob].asString()), list_.bytes);
     EXPECT_EQ(v1[jss::signature].asString(), signature_);
 
     auto const report = verifyList(v1, list_, publisher_.manifest.masterKey, now_);
@@ -416,12 +381,12 @@ TEST_F(ListSigningTest, sign_and_verify_version_2)
     EXPECT_EQ(
         errorOf([&] {
             std::ignore = makeSignedList(
-                token2.manifest, manifest2.masterKey, third, sign2(third.canonical), 2, v2b, now_);
+                token2.manifest, manifest2.masterKey, third, sign2(third.bytes), 2, v2b, now_);
         }),
         "The list to append to holds a blob under an older manifest; sign its lists again with "
         "this token, without --append");
     auto const v2c = makeSignedList(
-        token2.manifest, manifest2.masterKey, third, sign2(third.canonical), 2, std::nullopt, now_);
+        token2.manifest, manifest2.masterKey, third, sign2(third.bytes), 2, std::nullopt, now_);
     {
         auto const report = verifyList(v2c, std::nullopt, std::nullopt, now_);
         EXPECT_TRUE(report["ok"].asBool()) << to_string(report);
@@ -577,7 +542,7 @@ TEST_F(ListSigningTest, append_checks_entries)
     }
     {
         auto doc = v2;
-        doc[jss::blobs_v2][0u][jss::blob] = base64Encode(later.canonical);
+        doc[jss::blobs_v2][0u][jss::blob] = base64Encode(later.bytes);
         EXPECT_EQ(appendError(doc), badSignature);
     }
 
@@ -671,7 +636,7 @@ TEST_F(ListSigningTest, append_drops_expired_blobs)
         v2,
         at);
     ASSERT_EQ(appended[jss::blobs_v2].size(), 1u);
-    EXPECT_EQ(appended[jss::blobs_v2][0u][jss::blob].asString(), base64Encode(later.canonical));
+    EXPECT_EQ(appended[jss::blobs_v2][0u][jss::blob].asString(), base64Encode(later.bytes));
     auto const report = verifyList(appended, std::nullopt, std::nullopt, at);
     EXPECT_TRUE(report["ok"].asBool()) << to_string(report);
 
@@ -728,12 +693,12 @@ TEST_F(ListSigningTest, append_counts_only_unexpired_blobs)
     // Five expired blobs leave room for the appended one
     auto const fromExpired = append(documentOf(5, 0));
     EXPECT_EQ(fromExpired[jss::blobs_v2].size(), 1u);
-    EXPECT_EQ(fromExpired[jss::blobs_v2][0u][jss::blob].asString(), base64Encode(next.canonical));
+    EXPECT_EQ(fromExpired[jss::blobs_v2][0u][jss::blob].asString(), base64Encode(next.bytes));
 
     // Four blobs kept and the appended one fill the document
     auto const filled = append(documentOf(1, 4));
     EXPECT_EQ(filled[jss::blobs_v2].size(), 5u);
-    EXPECT_EQ(filled[jss::blobs_v2][4u][jss::blob].asString(), base64Encode(next.canonical));
+    EXPECT_EQ(filled[jss::blobs_v2][4u][jss::blob].asString(), base64Encode(next.bytes));
 
     // Five blobs kept leave no room
     EXPECT_EQ(
@@ -887,7 +852,7 @@ TEST_F(ListSigningTest, append_refuses_malformed_documents)
         doc[jss::manifest] = manifestA;
         doc[jss::blobs_v2] = json::Value(json::ValueType::Array);
         json::Value entry(json::ValueType::Object);
-        entry[jss::blob] = base64Encode(list_.canonical);
+        entry[jss::blob] = base64Encode(list_.bytes);
         entry[jss::signature] = signList(list_, k2.first, k2.second);
         entry[jss::manifest] = manifestB;
         doc[jss::blobs_v2].append(entry);
@@ -927,13 +892,7 @@ TEST_F(ListSigningTest, append_refuses_blobs_under_an_older_manifest)
     auto const appendError = [&](json::Value const& existing) {
         return errorOf([&] {
             std::ignore = makeSignedList(
-                token2.manifest,
-                manifest2.masterKey,
-                later,
-                sign2(later.canonical),
-                2,
-                existing,
-                now_);
+                token2.manifest, manifest2.masterKey, later, sign2(later.bytes), 2, existing, now_);
         });
     };
 
@@ -974,8 +933,8 @@ TEST_F(ListSigningTest, append_reads_entry_manifests)
     {
         auto doc = v2;
         json::Value entry(json::ValueType::Object);
-        entry[jss::blob] = base64Encode(later.canonical);
-        entry[jss::signature] = sign2(later.canonical);
+        entry[jss::blob] = base64Encode(later.bytes);
+        entry[jss::signature] = sign2(later.bytes);
         entry[jss::manifest] = token2.manifest;
         doc[jss::blobs_v2].append(entry);
         EXPECT_EQ(
@@ -994,13 +953,7 @@ TEST_F(ListSigningTest, append_reads_entry_manifests)
         EXPECT_EQ(
             errorOf([&] {
                 std::ignore = makeSignedList(
-                    token2.manifest,
-                    manifest2.masterKey,
-                    third,
-                    sign2(third.canonical),
-                    2,
-                    doc,
-                    now_);
+                    token2.manifest, manifest2.masterKey, third, sign2(third.bytes), 2, doc, now_);
             }),
             olderManifest);
     }
@@ -1017,19 +970,13 @@ TEST_F(ListSigningTest, append_reads_entry_manifests)
         first[jss::manifest] = publisher_.token.manifest;
         doc[jss::blobs_v2].append(first);
         json::Value second(json::ValueType::Object);
-        second[jss::blob] = base64Encode(later.canonical);
-        second[jss::signature] = sign2(later.canonical);
+        second[jss::blob] = base64Encode(later.bytes);
+        second[jss::signature] = sign2(later.bytes);
         doc[jss::blobs_v2].append(second);
         EXPECT_EQ(
             errorOf([&] {
                 std::ignore = makeSignedList(
-                    token2.manifest,
-                    manifest2.masterKey,
-                    third,
-                    sign2(third.canonical),
-                    2,
-                    doc,
-                    now_);
+                    token2.manifest, manifest2.masterKey, third, sign2(third.bytes), 2, doc, now_);
             }),
             olderManifest);
     }
@@ -1076,7 +1023,7 @@ TEST_F(ListSigningTest, append_verifies_blob_signatures)
                 token2.manifest,
                 manifest2.masterKey,
                 third,
-                strHex(sign(signingKey2, token2.validationSecret, makeSlice(third.canonical))),
+                strHex(sign(signingKey2, token2.validationSecret, makeSlice(third.bytes))),
                 2,
                 doc,
                 now_);
@@ -1100,13 +1047,7 @@ TEST_F(ListSigningTest, append_refuses_manifest_of_another_master_key)
     auto const appendError = [&](json::Value const& existing) {
         return errorOf([&] {
             std::ignore = makeSignedList(
-                token2.manifest,
-                manifest2.masterKey,
-                later,
-                sign2(later.canonical),
-                2,
-                existing,
-                now_);
+                token2.manifest, manifest2.masterKey, later, sign2(later.bytes), 2, existing, now_);
         });
     };
 
@@ -1133,7 +1074,7 @@ TEST_F(ListSigningTest, append_refuses_manifest_of_another_master_key)
                 other.token.manifest,
                 publisher_.manifest.masterKey,
                 later,
-                sign2(later.canonical),
+                sign2(later.bytes),
                 2,
                 signed2(),
                 now_);
@@ -1147,7 +1088,7 @@ TEST_F(ListSigningTest, append_refuses_manifest_of_another_master_key)
                     other.token.manifest,
                     publisher_.manifest.masterKey,
                     later,
-                    sign2(later.canonical),
+                    sign2(later.bytes),
                     version,
                     std::nullopt,
                     now_);
@@ -1170,8 +1111,8 @@ TEST_F(ListSigningTest, verify_rejects)
 
     {
         auto tampered = good;
-        auto text = list_.canonical;
-        text.replace(text.find("\"sequence\": 7"), 13, "\"sequence\": 9");
+        auto text = list_.bytes;
+        text.replace(text.find("\"sequence\":7"), 12, "\"sequence\":9");
         tampered[jss::blob] = base64Encode(text);
         expectError(tampered, "blob 0: the signature does not verify under the signing key");
     }
@@ -1268,7 +1209,7 @@ TEST_F(ListSigningTest, verify_rejects)
         auto const manifest2 = required(deserializeManifest(base64Decode(token2.manifest)));
         auto const later = parseUnsignedList(unsignedListText(validators_, 8, now_ + 300));
         json::Value entry(json::ValueType::Object);
-        entry[jss::blob] = base64Encode(later.canonical);
+        entry[jss::blob] = base64Encode(later.bytes);
         entry[jss::signature] =
             signList(later, required(manifest2.signingKey), token2.validationSecret);
         entry[jss::manifest] = token2.manifest;
@@ -1317,19 +1258,19 @@ TEST_F(ListSigningTest, verify_rejects)
         // The blob is parsed as a server parses it: trailing text after the object is
         // ignored, a comment between a name and its colon is not
         auto trailing = list_;
-        trailing.canonical += " x";
+        trailing.bytes += " x";
         auto ok = good;
-        ok[jss::blob] = base64Encode(trailing.canonical);
+        ok[jss::blob] = base64Encode(trailing.bytes);
         ok[jss::signature] =
             signList(trailing, publisher_.signingKey, publisher_.token.validationSecret);
         expectOk(ok);
 
         auto commented = list_;
-        auto const colon = commented.canonical.find(':');
+        auto const colon = commented.bytes.find(':');
         ASSERT_NE(colon, std::string::npos);
-        commented.canonical.insert(colon, "/* c */");
+        commented.bytes.insert(colon, "/* c */");
         auto bad = good;
-        bad[jss::blob] = base64Encode(commented.canonical);
+        bad[jss::blob] = base64Encode(commented.bytes);
         bad[jss::signature] =
             signList(commented, publisher_.signingKey, publisher_.token.validationSecret);
         expectError(bad, "blob 0: Not a JSON object");
@@ -1453,7 +1394,7 @@ TEST_F(ListSigningTest, verify_reports_order)
     // Blob sequences 8 then 7 are out of order
     {
         json::Value entry(json::ValueType::Object);
-        entry[jss::blob] = base64Encode(later.canonical);
+        entry[jss::blob] = base64Encode(later.bytes);
         entry[jss::signature] = laterSig;
         auto reversed = v2;
         reversed[jss::blobs_v2] = json::Value(json::ValueType::Array);
@@ -1523,11 +1464,11 @@ TEST_F(ListSigningTest, boundaries)
         doc[jss::manifest] = manifestA;
         doc[jss::blobs_v2] = json::Value(json::ValueType::Array);
         json::Value first(json::ValueType::Object);
-        first[jss::blob] = base64Encode(list_.canonical);
+        first[jss::blob] = base64Encode(list_.bytes);
         first[jss::signature] = signList(list_, k1.first, k1.second);
         doc[jss::blobs_v2].append(first);
         json::Value second(json::ValueType::Object);
-        second[jss::blob] = base64Encode(later.canonical);
+        second[jss::blob] = base64Encode(later.bytes);
         second[jss::signature] = signList(later, k1.first, k1.second);
         second[jss::manifest] = manifestB;
         doc[jss::blobs_v2].append(second);
@@ -1542,7 +1483,7 @@ TEST_F(ListSigningTest, boundaries)
         auto const v2 = signed2();
         ASSERT_TRUE(v2[jss::blobs_v2].isArray());
         ASSERT_EQ(v2[jss::blobs_v2].size(), 1u);
-        EXPECT_EQ(v2[jss::blobs_v2][0u][jss::blob].asString(), base64Encode(list_.canonical));
+        EXPECT_EQ(v2[jss::blobs_v2][0u][jss::blob].asString(), base64Encode(list_.bytes));
         EXPECT_EQ(v2[jss::blobs_v2][0u][jss::signature].asString(), signature_);
         EXPECT_FALSE(v2[jss::blobs_v2][0u].isMember(jss::manifest));
     }

@@ -732,7 +732,7 @@ cmdStartSignList(Args const& args, Context const& ctx)
     loadSigningManifest(ctx, "start_sign_list");
     auto const list = loadUnsignedList(args[0]);
     requireUnexpired(list, netClockNow());
-    ctx.out << strHex(makeSlice(list.canonical)) << std::endl;
+    ctx.out << strHex(makeSlice(list.bytes)) << std::endl;
     return EXIT_SUCCESS;
 }
 
@@ -744,7 +744,7 @@ cmdFinishSignList(Args const& args, Context const& ctx)
 
     auto const list = loadUnsignedList(args[1]);
     auto const sig = decodeSignature(args[0]);
-    if (!verify(signingKey, makeSlice(list.canonical), makeSlice(sig)))
+    if (!verify(signingKey, makeSlice(list.bytes), makeSlice(sig)))
         Throw<std::runtime_error>("The signature does not verify under the manifest's signing key");
 
     emitSignedList(

@@ -1159,7 +1159,7 @@ TEST_F(CommandsTest, sign_list_refuses_expired_list)
     hardware.manifestFile = manifestOut.outFile;
     EXPECT_EQ(commandError("start_sign_list", {stale.string()}, hardware), expired);
     hardware.outFile = file("vl-external.json");
-    auto const staleSig = external.signHex(strHex(makeSlice(loadUnsignedList(stale).canonical)));
+    auto const staleSig = external.signHex(strHex(makeSlice(loadUnsignedList(stale).bytes)));
     EXPECT_EQ(commandError("finish_sign_list", {staleSig, stale.string()}, hardware), expired);
     EXPECT_FALSE(std::filesystem::exists(*hardware.outFile));
 
@@ -1198,7 +1198,7 @@ TEST_F(CommandsTest, external_list_signing)
     writeFile(unsignedList2, unsignedListText(validators, 2026091302, now + 3600));
     writeFile(unsignedList3, unsignedListText(validators, 2026091303, now + 3600));
     auto const signExternally = [&](std::filesystem::path const& list) {
-        return external.signHex(strHex(makeSlice(loadUnsignedList(list).canonical)));
+        return external.signHex(strHex(makeSlice(loadUnsignedList(list).bytes)));
     };
 
     ToolOptions hardware = publisher;
@@ -1212,7 +1212,7 @@ TEST_F(CommandsTest, external_list_signing)
 
     auto const toSign = run("start_sign_list", {unsignedList.string()}, hardware);
     auto const listBytes = toSign.out.substr(0, toSign.out.find('\n'));
-    EXPECT_EQ(listBytes, strHex(makeSlice(loadUnsignedList(unsignedList).canonical)));
+    EXPECT_EQ(listBytes, strHex(makeSlice(loadUnsignedList(unsignedList).bytes)));
 
     hardware.outFile = file("vl.json");
     EXPECT_EQ(

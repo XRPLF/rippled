@@ -10,6 +10,7 @@
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/json/to_string.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/jss.h>
@@ -39,14 +40,6 @@ constexpr std::size_t kMaxBlobs = 5;
 // The largest value a server reads for sequence, expiration and effective.
 constexpr std::int64_t kMaxListInteger = 2147483647;
 constexpr std::size_t kMaxListBytes = 4 * 1024 * 1024;
-
-// A character of a number, `true`, `false` or `null` outside a string.
-bool
-scalarChar(char c)
-{
-    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.' ||
-        c == '+' || c == '-';
-}
 
 // The base64 lines of a config-style block, without its section header or
 // comment lines.
@@ -79,12 +72,12 @@ integerError(char const* name, std::int64_t least)
         " to " + std::to_string(kMaxListInteger);
 }
 
-// Field checks over parsed text whose canonical form is already known.
+// Field checks over a parsed list; @p bytes are the bytes signed for it.
 UnsignedList
-checkedList(std::string canonical, json::Value const& jv)
+checkedList(std::string bytes, json::Value const& jv)
 {
     UnsignedList list;
-    list.canonical = std::move(canonical);
+    list.bytes = std::move(bytes);
 
     auto const sequence = listInteger(jv, jss::sequence);
     if (!sequence || *sequence == 0)
@@ -231,90 +224,11 @@ loadManifestFile(std::filesystem::path const& manifestFile)
     return std::move(*m);
 }
 
-std::string
-canonicalJson(std::string const& text)
-{
-    std::string out;
-    out.reserve(text.size());
-    bool inString = false;
-    bool escaped = false;
-    // Bracket depth outside strings; json::Reader::parse ignores text after
-    // the root value, so once the depth returns to 0 only whitespace may
-    // follow.
-    std::size_t depth = 0;
-    bool closed = false;
-    // Whitespace was skipped since the last emitted character; dropping it
-    // between two scalar characters would merge two tokens.
-    bool separated = false;
-    for (char const c : text)
-    {
-        if (inString)
-        {
-            out += c;
-            if (escaped)
-            {
-                escaped = false;
-            }
-            else if (c == '\\')
-            {
-                escaped = true;
-            }
-            else if (c == '"')
-            {
-                inString = false;
-            }
-            continue;
-        }
-        // json::Reader accepts comments, which a signed blob must not carry.
-        if (c == '/')
-            Throw<std::runtime_error>("Comments are not allowed in a list");
-        if (c == ' ' || c == '\t' || c == '\n' || c == '\r')
-        {
-            separated = true;
-            continue;
-        }
-        if (closed)
-            Throw<std::runtime_error>("Content after the JSON object");
-        if (separated && scalarChar(c) && !out.empty() && scalarChar(out.back()))
-            Throw<std::runtime_error>("Values run together");
-        separated = false;
-        switch (c)
-        {
-            case '"':
-                inString = true;
-                out += c;
-                break;
-            case ',':
-                out += ", ";
-                break;
-            case ':':
-                out += ": ";
-                break;
-            case '{':
-            case '[':
-                ++depth;
-                out += c;
-                break;
-            case '}':
-            case ']':
-                if (depth > 0)
-                    closed = --depth == 0;
-                out += c;
-                break;
-            default:
-                out += c;
-        }
-    }
-    parseObject(out);
-    return out;
-}
-
 UnsignedList
 parseUnsignedList(std::string const& text)
 {
-    auto canonical = canonicalJson(text);
-    auto const jv = parseObject(canonical);
-    return checkedList(std::move(canonical), jv);
+    auto const jv = parseObject(text);
+    return checkedList(to_string(jv), jv);
 }
 
 UnsignedList
@@ -336,7 +250,7 @@ requireUnexpired(UnsignedList const& list, std::uint32_t now)
 std::string
 signList(UnsignedList const& list, PublicKey const& signingKey, SecretKey const& signingSecret)
 {
-    return strHex(sign(signingKey, signingSecret, makeSlice(list.canonical)));
+    return strHex(sign(signingKey, signingSecret, makeSlice(list.bytes)));
 }
 
 json::Value
@@ -459,7 +373,7 @@ makeSignedList(
     jv[jss::public_key] = strHex(masterKey);
     jv[jss::version] = static_cast<int>(version);
 
-    auto const blob = base64Encode(list.canonical);
+    auto const blob = base64Encode(list.bytes);
     if (version == 1)
     {
         jv[jss::blob] = blob;

@@ -291,9 +291,8 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
             auto const finished = keys.finishToken(
                 required(strUnHex(keys.signHex(bytes))), strUnHex(external.signHex(bytes)));
             auto const manifest = required(deserializeManifest(base64Decode(finished.manifest)));
-            auto const sig =
-                required(strUnHex(external.signHex(strHex(makeSlice(list1.canonical)))));
-            BEAST_EXPECT(verify(external.publicKey(), makeSlice(list1.canonical), makeSlice(sig)));
+            auto const sig = required(strUnHex(external.signHex(strHex(makeSlice(list1.bytes)))));
+            BEAST_EXPECT(verify(external.publicKey(), makeSlice(list1.bytes), makeSlice(sig)));
             auto const doc = makeSignedList(
                 base64Encode(manifest.serialized),
                 manifest.masterKey,
@@ -332,7 +331,7 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
         auto const entryUnderOlder = [&](Signer const& by) {
             auto doc = base2;
             doc[jss::blobs_v2][0u][jss::manifest] = older.manifest;
-            doc[jss::blobs_v2][0u][jss::signature] = signText(list1.canonical, by);
+            doc[jss::blobs_v2][0u][jss::signature] = signText(list1.bytes, by);
             return doc;
         };
 
@@ -358,7 +357,7 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
         }
         corpus.emplace_back("older entry manifest, newer key", entryUnderOlder(signer));
         corpus.emplace_back("older entry manifest, older key", entryUnderOlder(older));
-        auto const trailing = withBlob(good1, list1.canonical + " x", signer);
+        auto const trailing = withBlob(good1, list1.bytes + " x", signer);
         corpus.emplace_back("blob with trailing x", trailing);
 
         // Documents both sides accept
@@ -384,8 +383,8 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
         {
             auto doc = base2;
             json::Value entry(json::ValueType::Object);
-            entry[jss::blob] = base64Encode(list2.canonical);
-            entry[jss::signature] = signText(list2.canonical, older);
+            entry[jss::blob] = base64Encode(list2.bytes);
+            entry[jss::signature] = signText(list2.bytes, older);
             doc[jss::blobs_v2].append(entry);
             stricter.emplace_back("second blob with a bad signature", doc);
         }

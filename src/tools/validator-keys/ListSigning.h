@@ -63,33 +63,19 @@ loadTokenFile(std::filesystem::path const& tokenFile);
 loadManifestFile(std::filesystem::path const& manifestFile);
 
 /**
- * A validator list before it is signed: the canonical bytes the signing key
- * signs, and the fields checked before signing.
+ * A validator list before it is signed: the bytes the signing key signs, and
+ * the fields checked before signing.
  */
 struct UnsignedList
 {
-    // Canonical JSON text: compact, `, ` and `: ` separators, key order as
-    // written.
-    std::string canonical;
+    // The list as json::to_string writes it: one line, keys in sorted order.
+    std::string bytes;
     std::uint32_t sequence = 0;
     std::optional<std::uint32_t> effective;
     std::uint32_t expiration = 0;
     // Master keys of the listed validators.
     std::vector<PublicKey> validators;
 };
-
-/**
- * Returns the canonical form of a JSON document: whitespace outside strings
- * removed, one space after each `,` and `:`, key order preserved. This is
- * the blob encoding of the lists XRPLF publishes.
- *
- * @throws std::runtime_error if the text is not a JSON object, has a comment,
- *         has anything but whitespace after the object, or has whitespace
- *         inside a number or a literal (`1 2`, `tr ue`), which removing it
- *         would merge into one value
- */
-[[nodiscard]] std::string
-canonicalJson(std::string const& text);
 
 /**
  * Parses an unsigned list and checks its fields the way a server does:
@@ -123,7 +109,7 @@ void
 requireUnexpired(UnsignedList const& list, std::uint32_t now);
 
 /**
- * Returns the hex signature of the list's canonical bytes.
+ * Returns the hex signature of the list's bytes.
  */
 [[nodiscard]] std::string
 signList(UnsignedList const& list, PublicKey const& signingKey, SecretKey const& signingSecret);
