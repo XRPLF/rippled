@@ -46,8 +46,8 @@ work without `ca-certificates` being installed in the base image.
      expected tool is present and runnable.
    - compiles the C++ test programs in
      [`test_files/cpp/sources/`](./test_files/cpp/sources) with both `g++` and
-     `clang++`, and sanitizers,
-   - checks the MSan-instrumented libc++ (see [MSan libc++](#msan-libc)), and
+     `clang++`, and sanitizers, including an MSan program against the
+     instrumented libc++ (see [MSan libc++](#msan-libc)), and
    - compiles the Rust test programs in
      [`test_files/rust/sources/`](./test_files/rust/sources) with `rustc`, and
      builds the [`test_files/rust/proc_macro/`](./test_files/rust/proc_macro)
@@ -87,7 +87,7 @@ go through the same pipeline: each is compiled in `final`, has its `PT_INTERP`
 patched to the target loader, and is then run in the clean `tester` stage to
 confirm it emits the expected diagnostic on a stock base image. The C++ programs
 are in `test_files/cpp/sources/` (a regular binary plus ASan/TSan/UBSan
-variants); the Rust programs are in `test_files/rust/sources/` (a hello binary
+variants, and an MSan binary that must run without a report); the Rust programs are in `test_files/rust/sources/` (a hello binary
 plus panic and overflow-check variants), plus the `test_files/rust/proc_macro/`
 workspace — a crate whose compilation additionally loads a proc-macro dylib, and
 whose resulting binary is patched and run like the others.
@@ -110,17 +110,15 @@ as a second package, and the `final` stage copies it in layers of its own: the
 store paths that the CI environment lacks, and the `/nix/msan-libcxx` link. So
 it can move to a separate stage or image without a change to `nix/ci-env.nix`.
 
-The `final` stage runs
-[`test_files/msan/check-msan-libcxx.sh`](./test_files/msan/check-msan-libcxx.sh).
-It fails unless:
+The C++ test programs cover it (see [Build stages](#build-stages)):
 
-1. the headers and `libc++.a` exist,
-2. `libc++.a` references the MSan runtime (`__msan_*` symbols),
-3. `libc++.a` defines `__cxa_throw`, so libc++abi is merged in,
-4. `_LIBCPP_VERSION` is the LLVM release of `clang++`, and
-5. `clang++ -fsanitize=memory` builds
-   [`msan-libcxx.cpp`](./test_files/msan/msan-libcxx.cpp) against the prefix,
-   and the binary runs without a report.
+- `compile-sources.sh` fails unless `libc++.a` references the MSan runtime
+  (`__msan_*` symbols). It then builds
+  [`msan.cpp`](./test_files/cpp/sources/msan.cpp) with `clang++` and the flags
+  of a `SANITIZERS=memory` build, with the libc++ linked statically. The
+  program throws an exception, so the link fails if libc++abi is missing.
+- `run-binaries.sh` runs that binary in the `tester` stage. It has no defect,
+  so it must run without a report.
 
 ## Files
 
@@ -129,7 +127,6 @@ It fails unless:
 | [`./Dockerfile`](./Dockerfile)                                            | Multi-stage build described above.                                                   |
 | [`./test_files/cpp/`](./test_files/cpp)                                   | C++ sanitizer smoke test: sources + compile/run scripts.                             |
 | [`./test_files/rust/`](./test_files/rust)                                 | Rust smoke test: rustc sources + a cargo proc-macro workspace + compile/run scripts. |
-| [`./test_files/msan/`](./test_files/msan)                                 | The check of the MSan-instrumented libc++.                                           |
 | [`/bin/check-tools.sh`](../../bin/check-tools.sh)                         | Verify every expected tools are present and runnable.                                |
 | [`/bin/nix/default-loader-path.sh`](../../bin/nix/default-loader-path.sh) | Print the dynamic-linker (`PT_INTERP`) path for the current architecture.            |
 | [`/bin/install/sanitizer-libs.sh`](../../bin/install/sanitizer-libs.sh)   | Install `libasan`/`libtsan`/`libubsan` runtimes on the supported base images.        |

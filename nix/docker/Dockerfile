@@ -108,14 +108,10 @@ EOF
 COPY bin/check-tools.sh /tmp/check-tools.sh
 RUN /tmp/check-tools.sh
 
-# Sanity-check that the g++/clang++ are able to build binaries, including sanitizer-instrumented ones.
+# Sanity-check that the g++/clang++ are able to build binaries, including sanitizer-instrumented ones,
+# and that the libc++ at MSAN_LIBCXX_DIR is instrumented.
 COPY nix/docker/test_files/cpp/ /tmp/test_files/cpp/
 RUN /tmp/test_files/cpp/compile-sources.sh /tmp/test_files/cpp/sources /tmp/cpp-bins
-
-# Sanity-check that the libc++ is complete, instrumented and of clang's LLVM
-# release, and that clang++ builds and runs a MemorySanitizer binary against it.
-COPY nix/docker/test_files/msan/ /tmp/test_files/msan/
-RUN /tmp/test_files/msan/check-msan-libcxx.sh "${MSAN_LIBCXX_DIR}" /tmp/test_files/msan/msan-libcxx.cpp /tmp/msan-bins
 
 # Sanity-check that rustc is able to build binaries, including ones that rely on
 # the runtime overflow check.

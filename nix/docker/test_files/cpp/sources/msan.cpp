@@ -9,8 +9,8 @@
 // That is not certain, because MSan's interceptors (memcpy, snprintf, ...)
 // update the shadow of some of those bytes.
 //
-// check-msan-libcxx.sh defines MSAN_LIBCXX_PASS_MARKER. A clean run prints it
-// and exits with EXIT_SUCCESS.
+// A clean run prints kPassMarker, which run-binaries.sh expects, and exits
+// with EXIT_SUCCESS.
 
 #include <cstdlib>
 #include <iostream>
@@ -25,7 +25,7 @@ constexpr int kNumber = 99;
 constexpr std::string_view kPrefix = "word-";
 // kPrefix followed by kNumber, as std::ostringstream must format it.
 constexpr std::string_view kExpected = "word-99";
-constexpr std::string_view kPassMarker = MSAN_LIBCXX_PASS_MARKER;
+constexpr std::string_view kPassMarker = "MSan libc++ check passed";
 
 std::string
 format(int number)
