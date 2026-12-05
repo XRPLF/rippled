@@ -1674,14 +1674,26 @@ class Firewall_test : public ConfidentialTransferTestBase
         env(fset(alice, asfDisableMaster), Sig(alice), Ter(tefFIREWALL_BLOCK));
 
         // A new regular key or signer list needs the counterparty's consent.
+        // Dave, alice's regular key, signs the transaction and cannot also
+        // sign for the counterparty.
         env(regkey(alice, newKey), Ter(tefFIREWALL_BLOCK));
         env(regkey(alice, newKey),
             Sig(sfCounterpartySignature, dave),
             signedFee(env),
-            Ter(tefBAD_AUTH));
+            Ter(temMALFORMED));
         env(signers(alice, 1, {{dave, 1}}), Ter(tefFIREWALL_BLOCK));
         env(signers(alice, 1, {{dave, 1}}),
             Sig(sfCounterpartySignature, dave),
+            signedFee(env),
+            Ter(temMALFORMED));
+
+        // Newkey is not carol and holds no key of alice.
+        env(regkey(alice, newKey),
+            Sig(sfCounterpartySignature, newKey),
+            signedFee(env),
+            Ter(tefBAD_AUTH));
+        env(signers(alice, 1, {{dave, 1}}),
+            Sig(sfCounterpartySignature, newKey),
             signedFee(env),
             Ter(tefBAD_AUTH));
         env.close();
@@ -2001,6 +2013,277 @@ class Firewall_test : public ConfidentialTransferTestBase
         BEAST_EXPECT(mpt.getBalance(backup) == 10);
     }
 
+    // The five transaction types that carry a firewall counterparty signature.
+    static std::vector<json::Value>
+    counterpartySignedTxs(jtx::Account const& account, jtx::Account const& target)
+    {
+        using namespace jtx;
+        auto const fwID = firewallID(account);
+        auto raiseCap = firewall::set(account.id(), fwID);
+        raiseCap[sfMaxFee.jsonName] = to_string(XRP(1).value());
+        return {
+            firewall::authorize(account.id(), fwID, target.id()),
+            raiseCap,
+            firewall::del(account.id(), fwID),
+            regkey(account, target),
+            signers(account, 1, {{target, 1}}),
+        };
+    }
+
+    void
+    testOwnerOnCounterpartySignerList(FeatureBitset features)
+    {
+        testcase("Owner on the counterparty's signer list");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const alice{"alice"};
+        Account const carol{"carol"};
+        Account const backup{"backup"};
+        Account const dave{"dave"};
+        Account const aliceKey{"aliceKey"};
+        Account const target{"target"};
+        Account const control{"control"};
+        env.fund(XRP(10000), alice, carol, backup, dave, aliceKey, target, control);
+        env.close();
+        env(regkey(alice, aliceKey));
+        env(signers(carol, 1, {{alice, 1}, {dave, 1}}));
+        env(firewall::set(alice.id(), carol.id(), backup.id()));
+        env.close();
+
+        // Alice signs with her regular key, and signs for carol with her
+        // master key as a signer on carol's list.
+        for (auto const& jv : counterpartySignedTxs(alice, target))
+        {
+            env(jv,
+                Sig(aliceKey),
+                Msig(sfCounterpartySignature, alice),
+                signedFee(env),
+                Ter(temMALFORMED));
+        }
+
+        // Alice's master key signs both.
+        env(firewall::del(alice.id(), firewallID(alice)),
+            Sig(alice),
+            Msig(sfCounterpartySignature, alice),
+            signedFee(env),
+            Ter(temMALFORMED));
+
+        // Another signer on carol's list approves.
+        env(firewall::authorize(alice.id(), firewallID(alice), control.id()),
+            Msig(sfCounterpartySignature, dave),
+            signedFee(env));
+        env.close();
+
+        BEAST_EXPECT(hasFirewall(env, alice));
+        BEAST_EXPECT(env.le(keylet::withdrawPreauth(alice.id(), control.id(), 0)));
+        BEAST_EXPECT(!env.le(keylet::withdrawPreauth(alice.id(), target.id(), 0)));
+    }
+
+    void
+    testOwnerAsCounterpartyRegularKey(FeatureBitset features)
+    {
+        testcase("Owner as the counterparty's regular key");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const alice{"alice"};
+        Account const carol{"carol"};
+        Account const backup{"backup"};
+        Account const aliceKey{"aliceKey"};
+        Account const target{"target"};
+        env.fund(XRP(10000), alice, carol, backup, aliceKey, target);
+        env.close();
+        env(regkey(alice, aliceKey));
+        env(regkey(carol, alice));
+        env(firewall::set(alice.id(), carol.id(), backup.id()));
+        env.close();
+
+        // Alice signs with her regular key, and signs for carol with her
+        // master key, which is carol's regular key.
+        for (auto const& jv : counterpartySignedTxs(alice, target))
+        {
+            env(jv,
+                Sig(aliceKey),
+                Sig(sfCounterpartySignature, alice),
+                signedFee(env),
+                Ter(temMALFORMED));
+        }
+        env.close();
+
+        BEAST_EXPECT(hasFirewall(env, alice));
+        BEAST_EXPECT(!env.le(keylet::withdrawPreauth(alice.id(), target.id(), 0)));
+    }
+
+    void
+    testSharedCounterpartyKey(FeatureBitset features)
+    {
+        testcase("Regular key shared by the owner and the counterparty");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const alice{"alice"};
+        Account const carol{"carol"};
+        Account const backup{"backup"};
+        Account const shared{"shared"};
+        Account const target{"target"};
+        env.fund(XRP(10000), alice, carol, backup, shared, target);
+        env.close();
+        env(regkey(alice, shared));
+        env(regkey(carol, shared));
+        env(firewall::set(alice.id(), carol.id(), backup.id()));
+        env.close();
+
+        env(firewall::authorize(alice.id(), firewallID(alice), target.id()),
+            Sig(shared),
+            Sig(sfCounterpartySignature, shared),
+            signedFee(env),
+            Ter(temMALFORMED));
+        env.close();
+
+        BEAST_EXPECT(!env.le(keylet::withdrawPreauth(alice.id(), target.id(), 0)));
+    }
+
+    void
+    testSharedCounterpartyMultiSigner(FeatureBitset features)
+    {
+        testcase("Multi-signer shared by the owner and the counterparty");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const alice{"alice"};
+        Account const carol{"carol"};
+        Account const backup{"backup"};
+        Account const dave{"dave"};
+        Account const erin{"erin"};
+        Account const target{"target"};
+        Account const control{"control"};
+        env.fund(XRP(10000), alice, carol, backup, dave, erin, target, control);
+        env.close();
+        env(signers(alice, 1, {{dave, 1}}));
+        env(signers(carol, 1, {{dave, 1}, {erin, 1}}));
+        env(firewall::set(alice.id(), carol.id(), backup.id()));
+        env.close();
+
+        // One outer signer and one counterparty signer, each a base fee.
+        Fee const fee{drops(env.current()->fees().base * 3)};
+        env(firewall::authorize(alice.id(), firewallID(alice), target.id()),
+            Msig(dave),
+            Msig(sfCounterpartySignature, dave),
+            fee,
+            Ter(temMALFORMED));
+        env(firewall::authorize(alice.id(), firewallID(alice), control.id()),
+            Msig(dave),
+            Msig(sfCounterpartySignature, erin),
+            fee);
+        env.close();
+
+        BEAST_EXPECT(env.le(keylet::withdrawPreauth(alice.id(), control.id(), 0)));
+        BEAST_EXPECT(!env.le(keylet::withdrawPreauth(alice.id(), target.id(), 0)));
+    }
+
+    void
+    testSharedMultiSignerTwoKeys(FeatureBitset features)
+    {
+        testcase("Multi-signer on both sides signing with two keys");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const alice{"alice"};
+        Account const carol{"carol"};
+        Account const backup{"backup"};
+        Account const dave{"dave"};
+        Account const erin{"erin"};
+        Account const daveKey{"daveKey"};
+        Account const target{"target"};
+        env.fund(XRP(10000), alice, carol, backup, dave, erin, daveKey, target);
+        env.close();
+        env(signers(alice, 1, {{dave, 1}}));
+        env(signers(carol, 1, {{dave, 1}, {erin, 1}}));
+        env(firewall::set(alice.id(), carol.id(), backup.id()));
+        env.close();
+
+        // Whoever holds dave's master key can give dave a second key.
+        env(regkey(dave, daveKey));
+        env.close();
+
+        env(firewall::authorize(alice.id(), firewallID(alice), target.id()),
+            Msig(Reg{dave, daveKey}),
+            Msig(sfCounterpartySignature, dave),
+            Fee(drops(env.current()->fees().base * 3)),
+            Ter(temMALFORMED));
+        env.close();
+
+        BEAST_EXPECT(!env.le(keylet::withdrawPreauth(alice.id(), target.id(), 0)));
+    }
+
+    void
+    testRegularKeyAccountOnBothSides(FeatureBitset features)
+    {
+        testcase("Owner's regular key account as a counterparty multi-signer");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const alice{"alice"};
+        Account const carol{"carol"};
+        Account const backup{"backup"};
+        Account const rk{"rk"};
+        Account const rkKey{"rkKey"};
+        Account const target{"target"};
+        env.fund(XRP(10000), alice, carol, backup, rk, rkKey, target);
+        env.close();
+        env(regkey(alice, rk));
+        env(signers(carol, 1, {{rk, 1}}));
+        env(regkey(rk, rkKey));
+        env(firewall::set(alice.id(), carol.id(), backup.id()));
+        env.close();
+
+        // Rk's master key signs for alice; rk's regular key signs for carol.
+        env(firewall::authorize(alice.id(), firewallID(alice), target.id()),
+            Sig(rk),
+            Msig(sfCounterpartySignature, Reg{rk, rkKey}),
+            signedFee(env),
+            Ter(temMALFORMED));
+        env.close();
+
+        BEAST_EXPECT(!env.le(keylet::withdrawPreauth(alice.id(), target.id(), 0)));
+    }
+
+    void
+    testSignerKeyAccountOnBothSides(FeatureBitset features)
+    {
+        testcase("Owner's multi-signer key account as a counterparty multi-signer");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const alice{"alice"};
+        Account const carol{"carol"};
+        Account const backup{"backup"};
+        Account const dave{"dave"};
+        Account const eve{"eve"};
+        Account const eveKey{"eveKey"};
+        Account const target{"target"};
+        env.fund(XRP(10000), alice, carol, backup, dave, eve, eveKey, target);
+        env.close();
+        env(signers(alice, 1, {{dave, 1}}));
+        env(signers(carol, 1, {{eve, 1}}));
+        env(regkey(dave, eve));
+        env(regkey(eve, eveKey));
+        env(firewall::set(alice.id(), carol.id(), backup.id()));
+        env.close();
+
+        // Eve's master key signs for dave on alice's side; eve's regular key
+        // signs for eve on carol's side.
+        env(firewall::authorize(alice.id(), firewallID(alice), target.id()),
+            Msig(Reg{dave, eve}),
+            Msig(sfCounterpartySignature, Reg{eve, eveKey}),
+            Fee(drops(env.current()->fees().base * 3)),
+            Ter(temMALFORMED));
+        env.close();
+
+        BEAST_EXPECT(!env.le(keylet::withdrawPreauth(alice.id(), target.id(), 0)));
+    }
+
 public:
     void
     run() override
@@ -2050,6 +2333,13 @@ public:
         testRipplingSides(all);
         testChannelChecks(all);
         testMptPayment(all);
+        testOwnerOnCounterpartySignerList(all);
+        testOwnerAsCounterpartyRegularKey(all);
+        testSharedCounterpartyKey(all);
+        testSharedCounterpartyMultiSigner(all);
+        testSharedMultiSignerTwoKeys(all);
+        testRegularKeyAccountOnBothSides(all);
+        testSignerKeyAccountOnBothSides(all);
     }
 };
 
