@@ -21,6 +21,7 @@
 #include <xrpl/server/Manifest.h>
 
 #include <gtest/gtest.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 
 #ifdef __APPLE__
@@ -35,6 +36,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <csignal>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -527,6 +529,35 @@ TEST_F(CommandsTest, save_key_file)
         errorOf([&] { saveKeyFile(linked, first); }),
         "Refusing to write through a symlink: " + linked.string());
 
+    // A bare file name is written in the working directory
+    {
+        auto const cwd = fs::current_path();
+        fs::current_path(dir.path());
+        auto const error = errorOf([&] { saveKeyFile("bare.json", first); });
+        fs::current_path(cwd);
+        EXPECT_EQ(error, "");
+        EXPECT_EQ(loadKeyFile(file("bare.json")).toJson(), first.toJson());
+    }
+
+    // A write the file size limit stops fails with its reason, as root too,
+    // and leaves the previous file and no temporary file
+    {
+        rlimit before{};
+        ASSERT_EQ(::getrlimit(RLIMIT_FSIZE, &before), 0);
+        auto const handler = std::signal(SIGXFSZ, SIG_IGN);
+        rlimit const limited{.rlim_cur = 1, .rlim_max = before.rlim_max};
+        ASSERT_EQ(::setrlimit(RLIMIT_FSIZE, &limited), 0);
+        auto const error = errorOf([&] { saveKeyFile(nested, first); });
+        ::setrlimit(RLIMIT_FSIZE, &before);
+        std::signal(SIGXFSZ, handler);
+        EXPECT_EQ(
+            error,
+            "Cannot write key file: " + nested.string() + ": " +
+                std::generic_category().message(EFBIG));
+        EXPECT_EQ(loadKeyFile(nested).toJson(), second.toJson());
+        EXPECT_EQ(entries(nested.parent_path()), 1);
+    }
+
     // A write that fails leaves the previous file and no temporary file;
     // skipped as root, which writes into a 0500 directory regardless.
     if (::geteuid() != 0)
@@ -589,6 +620,15 @@ TEST_F(CommandsTest, create_key_file)
         errorOf([&] { createKeyFile(dangling, first); }),
         "Refusing to overwrite existing key file: " + dangling.string());
     EXPECT_FALSE(fs::exists(file("nowhere.json")));
+
+    // A name the file system holds but the temporary name beside it exceeds
+    // fails with its reason, as root too, and creates no file
+    auto const longName = fs::path(file(std::string(250, 'k')));
+    EXPECT_EQ(
+        errorOf([&] { createKeyFile(longName, first); }),
+        "Cannot write key file: " + longName.string() + ": " +
+            std::generic_category().message(ENAMETOOLONG));
+    EXPECT_FALSE(fs::exists(longName));
 
     if (::geteuid() != 0)
     {
@@ -703,6 +743,15 @@ TEST_F(CommandsTest, domain)
     EXPECT_EQ(
         commandError("set_domain", {"-bad.example"}, options),
         "The domain field must use the '[host.][subdomain.]domain.tld' format");
+
+    // The domain does not change while a token is pending
+    run("start_token", {}, options);
+    auto const pending = readFile(options.keyFile);
+    EXPECT_EQ(
+        commandError("set_domain", {"other.example.com"}, options),
+        "A token is pending: finish it with finish_token before changing the domain");
+    EXPECT_EQ(readFile(options.keyFile), pending);
+    EXPECT_EQ(run("discard_token", {}, options).rc, EXIT_SUCCESS);
 
     auto const kp = generateKeyPair(KeyType::Ed25519, randomSeed());
     saveKeyFile(
@@ -1342,6 +1391,21 @@ TEST_F(CommandsTest, cli)
     auto const noHome = runBinary(dir, {"create_keys"}, std::vector<std::string>{"PATH=/usr/bin"});
     EXPECT_EQ(noHome.rc, kUsage);
     EXPECT_EQ(noHome.err, "HOME is not set; give --keyfile\n");
+    auto const emptyHome =
+        runBinary(dir, {"create_keys"}, std::vector<std::string>{"PATH=/usr/bin", "HOME="});
+    EXPECT_EQ(emptyHome.rc, kUsage);
+    EXPECT_EQ(emptyHome.err, "HOME is not set; give --keyfile\n");
+
+    // Without --keyfile the key file is the default one under HOME
+    auto const home = std::filesystem::path(file("home"));
+    auto const withHome = runBinary(
+        dir, {"create_keys"}, std::vector<std::string>{"PATH=/usr/bin", "HOME=" + home.string()});
+    EXPECT_EQ(withHome.rc, EXIT_SUCCESS) << withHome.err;
+    EXPECT_EQ(
+        withHome.out.find(
+            "Validator keys stored in " + (home / ".xrpld" / "validator-keys.json").string()),
+        0u);
+    EXPECT_FALSE(loadKeyFile(home / ".xrpld" / "validator-keys.json").isRevoked());
 
     // A refused command exits 1
     auto const missing = runBinary(dir, {"--keyfile", key, "create_token"});
