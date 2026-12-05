@@ -1,5 +1,6 @@
 #pragma once
 
+#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
@@ -13,6 +14,7 @@
 #include <boost/container/static_vector.hpp>
 
 #include <cstdint>
+#include <memory>
 #include <string>
 
 namespace xrpl {
@@ -38,13 +40,16 @@ public:
      * @param signature Signature provided with the proposal
      * @param suppress Unique id used for hash router suppression
      * @param proposal The consensus proposal
+     * @param keyForm The uov key form that a validator reference in
+     *        `publicKey` names; null for every other key
      */
 
     RCLCxPeerPos(
         PublicKey const& publicKey,
         Slice const& signature,
         UInt256 const& suppress,
-        Proposal const& proposal);  // trivially copyable
+        Proposal const& proposal,  // trivially copyable
+        std::shared_ptr<Blob const> keyForm = {});
 
     /**
      * Verify the signing hash of the proposal
@@ -99,9 +104,14 @@ public:
 
 private:
     PublicKey publicKey_;
+    // Shared by the copies of this position, so a 46,593 byte key form is
+    // not copied with it.
+    std::shared_ptr<Blob const> keyForm_;
     UInt256 suppression_;
     Proposal proposal_;
-    boost::container::static_vector<std::uint8_t, 72> signature_;
+    // A dilithium signature, the longest: a uov signature takes 135 bytes and a secp256k1
+    // signature at most 72.
+    boost::container::static_vector<std::uint8_t, PublicKey::kDilithiumSignatureSize> signature_;
 
     template <class Hasher>
     void

@@ -6,13 +6,20 @@
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/protocol/Keylet.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/Rules.h>
+#include <xrpl/protocol/STLedgerEntry.h>
+#include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/SecretKey.h>
+#include <xrpl/protocol/Serializer.h>
 
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <shared_mutex>
 #include <string>
@@ -101,6 +108,21 @@ struct Manifest
      */
     std::string domain;
 
+    /**
+     * The key form of a uov master key; null for every other key type.
+     *
+     * A PublicKey holds a uov key as its 33 byte validator reference, so
+     * masterKey is that reference and the key form, which verifies the
+     * master signature, is kept here. It is shared, so a caller that needs
+     * the 46,593 byte form holds it without a copy.
+     */
+    std::shared_ptr<Blob const> masterKeyForm;
+
+    /**
+     * The key form of a uov signing key; null for every other key type.
+     */
+    std::shared_ptr<Blob const> signingKeyForm;
+
     Manifest() = delete;
 
     Manifest(
@@ -126,9 +148,16 @@ struct Manifest
 
     /**
      * Returns `true` if manifest signature is valid
+     *
+     * @param signingKeyExpanded When not null and the signing key is a uov
+     *        key form, receives the expansion its check used, so the caller
+     *        can keep the key without expanding it again.
+     * @param masterKeyExpanded The same for the master key.
      */
     [[nodiscard]] bool
-    verify() const;
+    verify(
+        pq::ExpandedKey* signingKeyExpanded = nullptr,
+        pq::ExpandedKey* masterKeyExpanded = nullptr) const;
 
     /**
      * Returns hash of serialized manifest data
@@ -170,12 +199,13 @@ std::string
 to_string(Manifest const& m);
 
 /**
- * Largest a valid manifest can be, in decoded bytes.
+ * Largest manifest with no dilithium or uov key, in decoded bytes.
  *
  *   A manifest has a fixed set of fields. Each is serialized as a field header
- *   (1-2 bytes), an optional length prefix (1 byte for these sizes), and the
- *   field body. Taking every field at its largest gives the maximum below, so
- *   anything larger cannot be a valid manifest.
+ *   (1-2 bytes), an optional length prefix (1 byte up to 192 bytes of body,
+ *   2 bytes up to 12480, 3 bytes above), and the field body. Taking every
+ *   field of a secp256k1 or Ed25519 manifest at its largest gives the maximum
+ *   below.
  *
  *       Field                 header + length + body = bytes
  *       sfVersion   (U16)        2          0     2     4
@@ -188,7 +218,80 @@ to_string(Manifest const& m);
  *                                                    -----
  *                                                      358
  */
-constexpr std::size_t kMaxManifestBytes = 358;
+constexpr std::size_t kMaxClassicalManifestBytes = 358;
+
+/**
+ * The encoded form of @ref kMaxClassicalManifestBytes, in base64 characters.
+ */
+constexpr std::size_t kMaxClassicalManifestBase64 = base64::encodedSize(kMaxClassicalManifestBytes);
+
+/**
+ * Largest manifest with no uov key, in decoded bytes.
+ *
+ *   Taking every field at its largest, a dilithium master and signing key
+ *   (1312 bytes each) with dilithium signatures (2420 bytes each), gives the
+ *   maximum below.
+ *
+ *       Field                    header + length + body = bytes
+ *       sfVersion   (U16)           2          0      2      4
+ *       sfSequence  (U32)           1          0      4      5
+ *       sfPublicKey (1312)          1          2   1312   1315
+ *       sfSigningPubKey (1312)      1          2   1312   1315
+ *       sfSignature (2420)          1          2   2420   2423
+ *       sfMasterSignature (2420)    2          2   2420   2424
+ *       sfDomain    (128)           1          1    128    130
+ *                                                        -----
+ *                                                         7616
+ *
+ *   A manifest is held to it while Quantum is enabled and QuantumUOV is not:
+ *   see maxManifestBytes.
+ */
+constexpr std::size_t kMaxDilithiumManifestBytes = 7616;
+
+/**
+ * The encoded form of @ref kMaxDilithiumManifestBytes, in base64 characters.
+ */
+constexpr std::size_t kMaxDilithiumManifestBase64 = base64::encodedSize(kMaxDilithiumManifestBytes);
+
+/**
+ * Largest manifest, in decoded bytes.
+ *
+ *   The largest manifest has a uov master key and a uov signing key, each a
+ *   46,593 byte key form with a 3 byte length prefix, and two 135 byte
+ *   signatures:
+ *
+ *       Field                    header + length + body = bytes
+ *       sfVersion   (U16)           2          0      2      4
+ *       sfSequence  (U32)           1          0      4      5
+ *       sfPublicKey (46593)         1          3  46593  46597
+ *       sfSigningPubKey (46593)     1          3  46593  46597
+ *       sfSignature (135)           1          1    135    137
+ *       sfMasterSignature (135)     2          1    135    138
+ *       sfDomain    (128)           1          1    128    130
+ *                                                        -----
+ *                                                        93608
+ *
+ *   This bound leaves room above that; anything larger is refused before it
+ *   is parsed. A peer's manifest is held to it only while QuantumUOV is
+ *   enabled, and to a smaller bound before: see maxManifestBytes.
+ */
+constexpr std::size_t kMaxManifestBytes = 96000;
+
+/**
+ * Largest validator manifest a validator list carries, in decoded bytes.
+ *
+ *   A list carries no manifest with a uov key: a validator's peers relay it.
+ *   A manifest with a dilithium key is listed only while Quantum is enabled.
+ *
+ * @param quantumEnabled Whether Quantum is enabled.
+ * @return @ref kMaxDilithiumManifestBytes with Quantum, else
+ *         @ref kMaxClassicalManifestBytes.
+ */
+[[nodiscard]] constexpr std::size_t
+maxListedValidatorManifestBytes(bool quantumEnabled)
+{
+    return quantumEnabled ? kMaxDilithiumManifestBytes : kMaxClassicalManifestBytes;
+}
 
 /**
  * Largest a valid manifest can be, in base64 characters.
@@ -223,10 +326,8 @@ constexpr std::size_t kMaxUntrustedCount = 300;
  *
  * Trusted manifests are never dropped: every one this node holds is sent, and
  * every one received is processed, since dropping one would delay a validator
- * key rotation. This count only sizes the largest message accepted, so it must
- * stay above any realistic validator list. Cap can be increased in the config
- * file if messages get rejected with actual trusted manifest count crossing
- * configured(or else default) value.
+ * key rotation. A TMManifests message is bounded by its bytes, not by this
+ * count: a sender splits its manifests over several messages.
  * Operators can override this with `[overlay] max_trusted_count`.
  */
 constexpr std::size_t kMaxTrustedCount = 300;
@@ -266,7 +367,14 @@ trustedManifestCount(std::optional<std::size_t> const& configured)
 /**
  * Constructs Manifest from serialized string
  *
+ * A key field holds a key a PublicKey holds, or a uov key form, which the
+ * manifest names by its validator reference and keeps in masterKeyForm or
+ * signingKeyForm.
+ *
  * @param s Serialized manifest string
+ * @param journal Where a parse error is logged
+ * @param maxBytes Largest manifest accepted: @ref kMaxManifestBytes, or
+ *        a smaller bound such as maxManifestBytes gives
  *
  * @return `std::nullopt` if string is invalid
  *
@@ -275,26 +383,121 @@ trustedManifestCount(std::optional<std::size_t> const& configured)
  */
 /** @{ */
 std::optional<Manifest>
-deserializeManifest(Slice s, beast::Journal journal);
+deserializeManifest(Slice s, beast::Journal journal, std::size_t maxBytes = kMaxManifestBytes);
 
 inline std::optional<Manifest>
 deserializeManifest(
     std::string const& s,
-    beast::Journal journal = beast::Journal(beast::Journal::getNullSink()))
+    beast::Journal journal = beast::Journal(beast::Journal::getNullSink()),
+    std::size_t maxBytes = kMaxManifestBytes)
 {
-    return deserializeManifest(makeSlice(s), journal);
+    return deserializeManifest(makeSlice(s), journal, maxBytes);
 }
 
 template <class T>
 std::optional<Manifest>
 deserializeManifest(
     std::vector<T> const& v,
-    beast::Journal journal = beast::Journal(beast::Journal::getNullSink()))
+    beast::Journal journal = beast::Journal(beast::Journal::getNullSink()),
+    std::size_t maxBytes = kMaxManifestBytes)
     requires(std::is_same_v<T, char> || std::is_same_v<T, unsigned char>)
 {
-    return deserializeManifest(makeSlice(v), journal);
+    return deserializeManifest(makeSlice(v), journal, maxBytes);
+}
+
+/**
+ * Constructs Manifest from an STObject holding its fields.
+ *
+ * @param st The manifest object, as carried in sfManifest
+ * @param journal Journal for logging
+ * @param maxBytes Largest manifest accepted, as for the serialized form
+ *
+ * @return `std::nullopt` if the object is not a valid manifest
+ */
+inline std::optional<Manifest>
+deserializeManifest(
+    STObject const& st,
+    beast::Journal journal = beast::Journal(beast::Journal::getNullSink()),
+    std::size_t maxBytes = kMaxManifestBytes)
+{
+    Serializer s;
+    st.add(s);
+    return deserializeManifest(makeSlice(s.peekData()), journal, maxBytes);
 }
 /** @} */
+
+/**
+ * Rebuild the manifest a ltMANIFEST ledger entry mirrors.
+ *
+ * SetManifest writes the manifest's fields, signatures included, into the
+ * entry, so the rebuilt manifest is the one its keys signed. A uov key is
+ * held there as its key form, and the manifest names it by its validator
+ * reference, as deserializeManifest does.
+ *
+ * @param sle The ltMANIFEST entry
+ * @param journal Journal for logging
+ *
+ * @return `std::nullopt` if the entry does not hold a valid manifest
+ *
+ * @note This does not verify manifest signatures.
+ */
+std::optional<Manifest>
+manifestFromLedgerEntry(STLedgerEntry const& sle, beast::Journal journal);
+
+/**
+ * Whether the rules accept the keys of a validator's manifest.
+ *
+ * Without either amendment both keys are secp256k1 or Ed25519 keys. Quantum
+ * adds dilithium keys: a dilithium master may sign for a secp256k1, Ed25519
+ * or dilithium signing key, and a secp256k1 or Ed25519 master for a dilithium
+ * signing key. QuantumUOV adds uov keys: a secp256k1, Ed25519 or dilithium
+ * master may sign for a uov signing key, and a uov master signs only for a uov
+ * signing key: it gives a classical signing key nothing.
+ *
+ * @param m The manifest.
+ * @param rules The rules in force for manifests.
+ * @return false when a key is of a type the rules do not accept.
+ */
+[[nodiscard]] bool
+validatorKeysEnabled(Manifest const& m, Rules const& rules);
+
+/**
+ * Whether the keys of a manifest are accepted, as validatorKeysEnabled.
+ *
+ * @param m The manifest.
+ * @param quantumEnabled Whether Quantum is enabled.
+ * @param uovEnabled Whether QuantumUOV is enabled.
+ * @return false when a key is of a type that is not accepted.
+ */
+[[nodiscard]] bool
+manifestKeysEnabled(Manifest const& m, bool quantumEnabled, bool uovEnabled);
+
+/**
+ * The validator reference of a manifest's uov master key, read from its first
+ * fields without parsing the rest: sfSequence (after sfVersion, when present),
+ * then sfPublicKey.
+ *
+ * Lets a caller refuse a long manifest that cannot be a configured uov
+ * publisher's before it parses up to @ref kMaxManifestBytes.
+ *
+ * @param serialized The serialized manifest.
+ * @return The reference of the master key form, or std::nullopt when the
+ *         master key is not a uov key form or the bytes do not start as a
+ *         manifest's do.
+ */
+[[nodiscard]] std::optional<PublicKey>
+manifestMasterReference(Slice const& serialized);
+
+/**
+ * Largest manifest a peer may send under the rules, in decoded bytes.
+ *
+ * @param rules The rules of the last validated ledger.
+ * @return @ref kMaxManifestBytes with QuantumUOV, else
+ *         @ref kMaxDilithiumManifestBytes with Quantum, else
+ *         @ref kMaxClassicalManifestBytes.
+ */
+[[nodiscard]] std::size_t
+maxManifestBytes(Rules const& rules);
 
 inline bool
 operator==(Manifest const& lhs, Manifest const& rhs)
@@ -368,6 +571,15 @@ enum class ManifestRateLimitCapPolicy : std::uint8_t {
 class DatabaseCon;
 
 /**
+ * Reads one ledger entry by keylet.
+ *
+ * ManifestCache reads manifests stored in the ledger through this function,
+ * so this module does not depend on the ledger module. A caller passes a
+ * function that calls ReadView::read on the ledger it means.
+ */
+using ManifestLedgerReader = std::function<std::shared_ptr<STLedgerEntry const>(Keylet const&)>;
+
+/**
  * Remembers manifests with the highest sequence number.
  */
 class ManifestCache
@@ -387,6 +599,22 @@ private:
     HashMap<PublicKey, PublicKey> signingToMasterKeys_;
 
     std::atomic<std::uint32_t> seq_{0};
+
+    /**
+     * Expanded uov signing keys of current manifests, by master public key.
+     *
+     * Held for keys not counted against the untrusted cap, so the keys of
+     * listed and configured validators stay expanded while their manifests
+     * are current (pq::retainExpandedKey).
+     */
+    HashMap<PublicKey, pq::ExpandedKey> expandedKeys_;
+
+    /**
+     * Expanded uov master keys of current manifests, by master public key:
+     * held as @ref expandedKeys_ is, so a listed validator's next manifest
+     * does not expand its master key again.
+     */
+    HashMap<PublicKey, pq::ExpandedKey> expandedMasterKeys_;
 
     /**
      * Master keys of cached manifests for validators this node does not list.
@@ -421,7 +649,27 @@ private:
      */
     static constexpr std::uint64_t kUntrustedRejectCount = 10000;
 
+    /**
+     * Ephemeral keys already probed against the ledger, and at which ledger.
+     *
+     * Bounds the reads driven by incoming validations to one per key per
+     * ledger. A key that resolves does not come back here: the mapping then
+     * lives in signingToMasterKeys_ and applyLedgerSigningKey() answers from
+     * it before reaching this map.
+     *
+     * Guarded by mutex_ in exclusive mode.
+     */
+    HashMap<PublicKey, std::uint32_t> probed_;
+
 public:
+    /**
+     * Ceiling on remembered ephemeral key probes before they are dropped.
+     *
+     * A cache of negatives, so dropping it costs at most one extra ledger
+     * read per key.
+     */
+    static constexpr std::size_t kProbeLimit = 4096;
+
     /**
      * @param j Journal for logging.
      *
@@ -472,6 +720,22 @@ public:
      */
     PublicKey
     getMasterKey(PublicKey const& pk) const;
+
+    /**
+     * Returns the uov key form that a validator reference names.
+     *
+     * @param pk A signing key: a validator reference, or any other key
+     *
+     * @return The key form the current manifest whose signing key is `pk`
+     *     holds, shared and not copied; null when no current manifest has
+     *     that signing key, or when it is not a uov key.
+     *
+     * @par Thread Safety
+     *
+     * May be called concurrently
+     */
+    std::shared_ptr<Blob const>
+    getSigningKeyForm(PublicKey const& pk) const;
 
     /**
      * Returns master key's current manifest sequence.
@@ -555,11 +819,109 @@ public:
     promoteToTrusted(PublicKey const& pk);
 
     /**
+     * Returns the sequence and serialized form of a held manifest.
+     *
+     * Unlike getManifest() and getSequence(), a revoked master key is
+     * reported rather than skipped. Those two answer "what should I trust",
+     * for which a revocation is correctly nothing; a caller republishing what
+     * it holds needs the revocation most of all.
+     *
+     * @param pk Master public key
+     *
+     * @return the sequence and the serialized manifest, or nullopt if no
+     *     manifest is held for `pk`
+     *
+     * @par Thread Safety
+     *
+     * May be called concurrently
+     */
+    std::optional<std::pair<std::uint32_t, std::string>>
+    getRawManifest(PublicKey const& pk) const;
+
+    /**
+     * Ingest manifests published on-ledger.
+     *
+     * Reads keylet::manifest() for each supplied master key, reconstructs any
+     * manifest found and feeds it through applyManifest(), so an on-chain
+     * manifest is subject to exactly the same staleness, revocation and
+     * key-reuse rules -- and the same signature check -- as one arriving by
+     * peer gossip or in a published list. It is a third source of manifests,
+     * not a more trusted one.
+     *
+     * Probes a known key set rather than scanning the ledger's transactions:
+     * this costs one SHAMap read per key, and picks up manifests published in
+     * ledgers this node never saw.
+     *
+     * The keys are the caller's trusted master keys, so the manifests found
+     * are applied `Uncapped`.
+     *
+     * @param read Reads an entry from the ledger to probe
+     * @param masterKeys Master public keys to probe for
+     *
+     * @return the number of manifests newly accepted
+     *
+     * @par Thread Safety
+     *
+     * May be called concurrently
+     */
+    std::size_t
+    applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> const& masterKeys);
+
+    /**
+     * Resolve an ephemeral signing key against a manifest published on-ledger.
+     *
+     * applyLedger() probes a known master key set, which cannot help a key
+     * this node has no manifest for: the master key is exactly what is
+     * missing. SetManifest writes a second copy of every manifest keyed by
+     * its ephemeral key, so that case is one read rather than a search.
+     *
+     * Anything found is fed through applyManifest() `Capped`, so an on-chain
+     * manifest faces the same signature check, the same staleness,
+     * revocation and key-reuse rules, and the same untrusted cap as one
+     * arriving by gossip. The ledger is a transport here, not an authority:
+     * the answer is read back out of the cache rather than taken from the
+     * ledger object, because applyManifest() may decline it.
+     *
+     * A key is probed at most once per ledger, and a key that resolves is
+     * answered from the cache thereafter without any ledger read.
+     *
+     * @param read Reads an entry from the ledger to probe
+     * @param ledgerSeq Sequence of the ledger `read` reads
+     * @param signingKey Ephemeral public key to resolve
+     *
+     * @return the master key now associated with signingKey, if any
+     *
+     * @par Thread Safety
+     *
+     * May be called concurrently
+     */
+    std::optional<PublicKey>
+    applyLedgerSigningKey(
+        ManifestLedgerReader const& read,
+        std::uint32_t ledgerSeq,
+        PublicKey const& signingKey);
+
+    /**
+     * Stop keeping a master key's uov signing key expanded.
+     *
+     * Called when a validator stops being trusted, so the expansion of a
+     * de-listed validator's key is freed. Its proposals and validations then
+     * expand the key for each check. Idempotent.
+     *
+     * @param pk Master public key that is no longer trusted
+     */
+    void
+    releaseExpandedKey(PublicKey const& pk);
+
+    /**
      * Populate manifest cache with manifests in database and config.
      *
      * @param dbCon Database connection with dbTable
      *
      * @param dbTable Database table
+     *
+     * @param rules The rules in force: a stored manifest is applied only when its keys are enabled
+     *     under them
      *
      * @param configManifest Base64 encoded manifest for local node's
      *     validator keys
@@ -575,6 +937,7 @@ public:
     load(
         DatabaseCon& dbCon,
         std::string const& dbTable,
+        Rules const& rules,
         std::string const& configManifest,
         std::vector<std::string> const& configRevocation);
 
@@ -585,12 +948,15 @@ public:
      *
      * @param dbTable Database table
      *
+     * @param rules The rules in force: a stored manifest is applied only when its keys are enabled
+     *     under them
+     *
      * @par Thread Safety
      *
      * May be called concurrently
      */
     void
-    load(DatabaseCon& dbCon, std::string const& dbTable);
+    load(DatabaseCon& dbCon, std::string const& dbTable, Rules const& rules);
 
     /**
      * Save cached manifests to database.

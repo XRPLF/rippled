@@ -1,10 +1,10 @@
 ignorePaths:
   - build/**
   - src/libxrpl/crypto
+  - cmake/CodeCoverage.cmake # vendored from https://github.com/bilke/cmake-modules
   - CMakeUserPresets.json
   - Doxyfile
   - docs/**/*.puml
-  - cmake/**
   - LICENSE.md
   - .clang-tidy
   - nix/check-tools/*.txt # generated, and full of Nix store hashes
@@ -45,6 +45,7 @@ suggestWords:
 words:
   - cusip
   - abempty
+  - aesni
   - AMMID
   - AMMMPT
   - AMMMPToken
@@ -69,6 +70,7 @@ words:
   - Britto
   - Btrfs
   - Buildx
+  - caddq
   - canonicalised
   - canonicality
   - cctools
@@ -93,6 +95,7 @@ words:
   - coros
   - cowid
   - cpack
+  - CRHBYTES
   - cryptocondition
   - cryptoconditional
   - cryptoconditions
@@ -102,6 +105,7 @@ words:
   - currenttxhash
   - daria
   - dcmake
+  - DDILITHIUM
   - dearmor
   - decryptor
   - dedented
@@ -112,6 +116,7 @@ words:
   - desync
   - desynced
   - determ
+  - dilithium
   - disablerepo
   - distro
   - doxyfile
@@ -130,6 +135,7 @@ words:
   - firewalled
   - fmtdur
   - fsanitize
+  - fstack
   - funclets
   - Gamal
   - gcov
@@ -149,6 +155,7 @@ words:
   - insuf
   - insuff
   - invasively
+  - invntt
   - iou
   - ious
   - isrdc
@@ -160,6 +167,7 @@ words:
   - keylet
   - keylets
   - keyvadb
+  - kuznetsss
   - kwarg
   - kwargs
   - ledgerentry
@@ -205,6 +213,7 @@ words:
   - multisign
   - multisigned
   - Nakamoto
+  - nbougalis
   - nftid
   - nftoffer
   - nftoken
@@ -241,7 +250,11 @@ words:
   - perminute
   - permissioned
   - pointee
+  - polyveck
+  - polyvecl
   - populator
+  - pqcrystals
+  - pqkey
   - preauth
   - preauthorization
   - preauthorize
@@ -331,6 +344,7 @@ words:
   - TMEndpointv2
   - toolchain
   - tparam
+  - TRBYTES
   - trixie
   - tx
   - txid
@@ -376,12 +390,15 @@ words:
   - vfalco
   - vinnie
   - wasmi
+  - werror
   - wextra
   - wptr
   - writeme
   - wsrch
   - wthread
   - Xahau
+  - xahau
+  - xahaud
   - xbridge
   - xchain
   - xcrun

@@ -9,6 +9,7 @@
 #include <xrpl/crypto/csprng.h>
 #include <xrpl/crypto/secure_erase.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/detail/secp256k1.h>
@@ -30,28 +31,163 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <utility>
 
+#pragma push_macro("L")
+#pragma push_macro("K")
+#pragma push_macro("N")
+#pragma push_macro("S")
+#pragma push_macro("U")
+#pragma push_macro("D")
+#undef L
+#undef K
+#undef N
+#undef S
+#undef U
+#undef D
+
+extern "C" {
+#include <fips202.h>
+#include <packing.h>
+#include <params.h>
+#include <polyvec.h>
+#include <sign.h>
+}
+
+// Define the dilithium functions and sizes with respect to functions named here
+#ifndef CRYPTO_PUBLICKEYBYTES
+#define CRYPTO_PUBLICKEYBYTES pqcrystals_dilithium2_PUBLICKEYBYTES
+#endif
+
+#ifndef CRYPTO_SECRETKEYBYTES
+#define CRYPTO_SECRETKEYBYTES pqcrystals_dilithium2_SECRETKEYBYTES
+#endif
+
+#ifndef CRYPTO_BYTES
+#define CRYPTO_BYTES pqcrystals_dilithium2_BYTES
+#endif
+
+// Ties params.h's resolved size to the mode the archive was actually compiled
+// with (cmake/deps/dilithium.cmake), so a future mode change that isn't
+// propagated to this translation unit fails the build instead of corrupting
+// SecretKey's fixed-size buffer at runtime.
+static_assert(
+    CRYPTO_PUBLICKEYBYTES == xrpl::PublicKey::kDilithiumSize,
+    "Dilithium public key size mismatch");
+static_assert(
+    CRYPTO_SECRETKEYBYTES == xrpl::SecretKey::kDilithiumSize,
+    "Dilithium secret key size mismatch");
+static_assert(
+    CRYPTO_BYTES == xrpl::PublicKey::kDilithiumSignatureSize,
+    "Dilithium signature size mismatch");
+
+#ifndef crypto_sign_keypair
+#define crypto_sign_keypair pqcrystals_dilithium2_ref_keypair
+#endif
+
+#ifndef crypto_sign_signature
+#define crypto_sign_signature pqcrystals_dilithium2_ref_signature
+#endif
+
+extern "C" void
+randombytes(uint8_t* buf, size_t size)
+{
+    beast::rngfill(buf, size, xrpl::cryptoPrng());
+}
+
 namespace xrpl {
+
+void
+SecretKey::SecureDelete::operator()(std::uint8_t* p) const noexcept
+{
+    secureErase(p, kDilithiumSize);
+    delete[] p;
+}
+
+SecretKey::DilithiumBytes
+SecretKey::makeDilithium(std::uint8_t const* bytes)
+{
+    DilithiumBytes result(new std::uint8_t[kDilithiumSize]);
+    std::memcpy(result.get(), bytes, kDilithiumSize);
+    return result;
+}
+
+SecretKey::SecretKey(std::array<std::uint8_t, kSize> const& key)
+{
+    std::memcpy(buf_, key.data(), key.size());
+}
+
+SecretKey::SecretKey(std::array<std::uint8_t, kDilithiumSize> const& key)
+    : dilithium_(makeDilithium(key.data()))
+{
+}
+
+SecretKey::SecretKey(Slice const& slice)
+{
+    if (slice.size() == kSize)
+    {
+        std::memcpy(buf_, slice.data(), kSize);
+    }
+    else if (slice.size() == kDilithiumSize)
+    {
+        dilithium_ = makeDilithium(slice.data());
+    }
+    else
+    {
+        logicError("SecretKey::SecretKey: invalid size");
+    }
+}
 
 SecretKey::~SecretKey()
 {
     secureErase(buf_, sizeof(buf_));
 }
 
-SecretKey::SecretKey(std::array<std::uint8_t, 32> const& key)
+SecretKey::SecretKey(SecretKey const& other)
+    : dilithium_(other.dilithium_ ? makeDilithium(other.dilithium_.get()) : nullptr)
 {
-    std::memcpy(buf_, key.data(), key.size());
+    std::memcpy(buf_, other.buf_, kSize);
 }
 
-SecretKey::SecretKey(Slice const& slice)
+SecretKey&
+SecretKey::operator=(SecretKey const& other)
 {
-    if (slice.size() != sizeof(buf_))
-        logicError("SecretKey::SecretKey: invalid size");
-    std::memcpy(buf_, slice.data(), sizeof(buf_));
+    // The copy is made first, so a failed allocation leaves this key unchanged.
+    SecretKey copy(other);
+    swap(copy);
+    return *this;
+}
+
+SecretKey::SecretKey(SecretKey&& other) noexcept : dilithium_(std::move(other.dilithium_))
+{
+    std::memcpy(buf_, other.buf_, kSize);
+    secureErase(other.buf_, kSize);
+}
+
+SecretKey&
+SecretKey::operator=(SecretKey&& other) noexcept
+{
+    if (this == &other)
+        return *this;
+
+    // The unique_ptr assignment frees the old Dilithium block through SecureDelete and leaves
+    // other.dilithium_ null.
+    dilithium_ = std::move(other.dilithium_);
+    secureErase(buf_, kSize);
+    std::memcpy(buf_, other.buf_, kSize);
+    secureErase(other.buf_, kSize);
+    return *this;
+}
+
+void
+SecretKey::swap(SecretKey& other) noexcept
+{
+    dilithium_.swap(other.dilithium_);
+    std::swap_ranges(std::begin(buf_), std::end(buf_), std::begin(other.buf_));
 }
 
 std::string
@@ -267,6 +403,40 @@ normalizeLowS(ECDSA_SIG& sig, EC_KEY const& key)
 Buffer
 signDigest(PublicKey const& pk, SecretKey const& sk, UInt256 const& digest)
 {
+    if (publicKeyType(pk.slice()) == KeyType::Dilithium)
+    {
+        if (sk.size() != SecretKey::kDilithiumSize)
+        {
+            Throw<std::invalid_argument>(
+                "signDigest: a Dilithium key needs a 2560-byte secret key");
+        }
+
+        uint8_t sig[CRYPTO_BYTES];
+        size_t len = 0;
+        // Sign the digest data directly, with an empty context string
+        if (crypto_sign_signature(
+                sig,
+                &len,
+                reinterpret_cast<unsigned char const*>(digest.data()),
+                digest.size(),
+                nullptr,
+                0,
+                sk.data()) != 0)
+            logicError("signDigest: crypto_sign_signature failed");
+        return Buffer{sig, len};
+    }
+
+    if (pq::isValidatorReference(pk.slice()))
+    {
+        // A validator reference names a UovIp key, the only uov type; `sk`
+        // holds its 32 byte seed.
+        auto const sig = pq::sign(
+            pq::KeyType::UovIp, Slice(sk.data(), sk.size()), Slice(digest.data(), digest.size()));
+        if (!sig)
+            logicError("signDigest: uov signing failed");
+        return Buffer{sig->data(), sig->size()};
+    }
+
     if (publicKeyType(pk.slice()) != KeyType::Secp256k1)
         logicError("sign: secp256k1 required for digest signing");
 
@@ -352,6 +522,24 @@ sign(PublicKey const& pk, SecretKey const& sk, Slice const& m)
             // LCOV_EXCL_STOP
             return Buffer{der.data(), static_cast<std::size_t>(len)};
         }
+        case KeyType::Dilithium: {
+            if (sk.size() != SecretKey::kDilithiumSize)
+                Throw<std::invalid_argument>("sign: a Dilithium key needs a 2560-byte secret key");
+
+            uint8_t sig[CRYPTO_BYTES];
+            size_t len = 0;
+            if (crypto_sign_signature(sig, &len, m.data(), m.size(), nullptr, 0, sk.data()) != 0)
+                logicError("sign: crypto_sign_signature failed");
+            return Buffer{sig, len};
+        }
+        case KeyType::UOV: {
+            // A uov reference names a UovIp key, the only uov type; `sk`
+            // holds its 32 byte seed.
+            auto const sig = pq::sign(pq::KeyType::UovIp, Slice(sk.data(), sk.size()), m);
+            if (!sig)
+                logicError("sign: uov signing failed");
+            return Buffer{sig->data(), sig->size()};
+        }
         default:
             logicError("sign: invalid type");
     }
@@ -366,6 +554,106 @@ randomSecretKey()
     secureErase(buf, sizeof(buf));
     return sk;
 }
+
+SecretKey
+randomSecretKey(KeyType type)
+{
+    if (type != KeyType::Dilithium)
+        return randomSecretKey();
+
+    uint8_t pk[CRYPTO_PUBLICKEYBYTES];
+    uint8_t buf[CRYPTO_SECRETKEYBYTES];
+    crypto_sign_keypair(pk, buf);
+    SecretKey const sk(Slice{buf, CRYPTO_SECRETKEYBYTES});
+    secureErase(buf, sizeof(buf));
+    return sk;
+}
+
+namespace detail {
+
+// FIPS 204 ML-DSA.KeyGen_internal(xi): the steps of the library's crypto_sign_keypair with xi
+// supplied instead of drawn from randombytes.
+void
+dilithiumKeypairFromSeed(uint8_t* pk, uint8_t* sk, uint8_t const* xi)
+{
+    uint8_t seedbuf[(2 * SEEDBYTES) + CRHBYTES];
+    uint8_t tr[TRBYTES];
+    polyvecl mat[K], s1, s1hat;
+    polyveck t1, t0, s2;
+
+    std::memcpy(seedbuf, xi, SEEDBYTES);
+    seedbuf[SEEDBYTES + 0] = K;
+    seedbuf[SEEDBYTES + 1] = L;
+    shake256(seedbuf, (2 * SEEDBYTES) + CRHBYTES, seedbuf, SEEDBYTES + 2);
+    uint8_t const* rho = seedbuf;
+    uint8_t const* rhoprime = rho + SEEDBYTES;
+    uint8_t const* key = rhoprime + CRHBYTES;
+
+    polyvec_matrix_expand(mat, rho);
+    polyvecl_uniform_eta(&s1, rhoprime, 0);
+    polyveck_uniform_eta(&s2, rhoprime, L);
+
+    s1hat = s1;
+    polyvecl_ntt(&s1hat);
+    polyvec_matrix_pointwise_montgomery(&t1, mat, &s1hat);
+    polyveck_reduce(&t1);
+    polyveck_invntt_tomont(&t1);
+    polyveck_add(&t1, &t1, &s2);
+
+    polyveck_caddq(&t1);
+    polyveck_power2round(&t1, &t0, &t1);
+    pack_pk(pk, rho, &t1);
+
+    shake256(tr, TRBYTES, pk, CRYPTO_PUBLICKEYBYTES);
+    pack_sk(sk, rho, tr, key, &t0, &s1, &s2);
+
+    secureErase(seedbuf, sizeof(seedbuf));
+    secureErase(&s1, sizeof(s1));
+    secureErase(&s1hat, sizeof(s1hat));
+    secureErase(&s2, sizeof(s2));
+    secureErase(&t0, sizeof(t0));
+    secureErase(&t1, sizeof(t1));
+}
+
+// Recomputes the public key of a packed ML-DSA-44 secret key, t1 = Power2Round(A s1 + s2), and
+// returns whether the secret's tr is H(pk, 64), as FIPS 204 Algorithm 6 line 9 makes it.
+bool
+dilithiumPublicKeyFromSecret(uint8_t* pk, uint8_t const* sk)
+{
+    uint8_t seedbuf[(2 * SEEDBYTES) + TRBYTES];
+    uint8_t* rho = seedbuf;
+    uint8_t* tr = rho + SEEDBYTES;
+    uint8_t* key = tr + TRBYTES;
+    polyvecl mat[K], s1, s1hat;
+    polyveck t0, t1, s2;
+
+    unpack_sk(rho, tr, key, &t0, &s1, &s2, sk);
+
+    polyvec_matrix_expand(mat, rho);
+    s1hat = s1;
+    polyvecl_ntt(&s1hat);
+    polyvec_matrix_pointwise_montgomery(&t1, mat, &s1hat);
+    polyveck_reduce(&t1);
+    polyveck_invntt_tomont(&t1);
+    polyveck_add(&t1, &t1, &s2);
+
+    polyveck_caddq(&t1);
+    polyveck_power2round(&t1, &t0, &t1);
+    pack_pk(pk, rho, &t1);
+
+    uint8_t trOfPk[TRBYTES];
+    shake256(trOfPk, TRBYTES, pk, CRYPTO_PUBLICKEYBYTES);
+    bool const trMatches = std::equal(trOfPk, trOfPk + TRBYTES, tr);
+
+    secureErase(seedbuf, sizeof(seedbuf));
+    secureErase(&s1, sizeof(s1));
+    secureErase(&s1hat, sizeof(s1hat));
+    secureErase(&s2, sizeof(s2));
+    secureErase(&t0, sizeof(t0));
+    return trMatches;
+}
+
+}  // namespace detail
 
 SecretKey
 generateSecretKey(KeyType type, Seed const& seed)
@@ -390,6 +678,18 @@ generateSecretKey(KeyType type, Seed const& seed)
     {
         auto key = detail::deriveDeterministicRootKey(seed);
         SecretKey const sk{Slice{key.data(), key.size()}};
+        secureErase(key.data(), key.size());
+        return sk;
+    }
+
+    if (type == KeyType::Dilithium)
+    {
+        uint8_t pk[CRYPTO_PUBLICKEYBYTES];
+        uint8_t buf[CRYPTO_SECRETKEYBYTES];
+        auto key = sha512HalfS(Slice(seed.data(), seed.size()));
+        detail::dilithiumKeypairFromSeed(pk, buf, key.data());
+        SecretKey const sk{Slice{buf, CRYPTO_SECRETKEYBYTES}};
+        secureErase(buf, CRYPTO_SECRETKEYBYTES);
         secureErase(key.data(), key.size());
         return sk;
     }
@@ -454,9 +754,45 @@ derivePublicKey(KeyType type, SecretKey const& sk)
             // LCOV_EXCL_STOP
             return PublicKey{Slice{buf.data(), buf.size()}};
         }
+        case KeyType::Dilithium: {
+            if (sk.size() != SecretKey::kDilithiumSize)
+            {
+                Throw<std::invalid_argument>(
+                    "derivePublicKey: a Dilithium key needs a 2560-byte secret key");
+            }
+
+            uint8_t pkData[CRYPTO_PUBLICKEYBYTES];
+            if (!detail::dilithiumPublicKeyFromSecret(pkData, sk.data()))
+            {
+                Throw<std::invalid_argument>(
+                    "derivePublicKey: Dilithium secret key does not match its public key");
+            }
+
+            return PublicKey{Slice{pkData, CRYPTO_PUBLICKEYBYTES}};
+        }
         default:
             logicError("derivePublicKey: bad key type");
     };
+}
+
+std::optional<PublicKey>
+tryDerivePublicKey(KeyType type, SecretKey const& sk)
+{
+    // derivePublicKey calls logicError, which aborts, for a secp256k1 secret that is not a valid
+    // scalar (zero, or not below the group order), so refuse that secret first.
+    if (type == KeyType::Secp256k1 &&
+        secp256k1_ec_seckey_verify(
+            secp256k1Context(), reinterpret_cast<unsigned char const*>(sk.data())) != 1)
+        return std::nullopt;
+
+    try
+    {
+        return derivePublicKey(type, sk);
+    }
+    catch (std::invalid_argument const&)
+    {
+        return std::nullopt;
+    }
 }
 
 std::pair<PublicKey, SecretKey>
@@ -472,6 +808,17 @@ generateKeyPair(KeyType type, Seed const& seed)
             auto const sk = generateSecretKey(type, seed);
             return {derivePublicKey(type, sk), sk};
         }
+        case KeyType::UOV: {
+            auto key = pq::seedFromFamilySeed(seed);
+            SecretKey const sk{Slice{key.data(), key.size()}};
+            secureErase(key.data(), key.size());
+            auto const form =
+                pq::publicKeyFromSeed(pq::KeyType::UovIp, Slice{sk.data(), sk.size()});
+            if (!form)
+                logicError("generateKeyPair: uov key derivation failed");
+            return {
+                PublicKey{makeSlice(pq::makeReference(pq::calcAccountID(makeSlice(*form))))}, sk};
+        }
         default:
         case KeyType::Ed25519: {
             auto const sk = generateSecretKey(type, seed);
@@ -483,7 +830,7 @@ generateKeyPair(KeyType type, Seed const& seed)
 std::pair<PublicKey, SecretKey>
 randomKeyPair(KeyType type)
 {
-    auto const sk = randomSecretKey();
+    auto const sk = randomSecretKey(type);
     return {derivePublicKey(type, sk), sk};
 }
 
@@ -491,12 +838,21 @@ template <>
 std::optional<SecretKey>
 parseBase58(TokenType type, std::string const& s)
 {
-    auto const result = decodeBase58Token(s, type);
+    auto result = decodeBase58Token(s, type);
     if (result.empty())
         return std::nullopt;
-    if (result.size() != 32)
+    if (result.size() != SecretKey::kSize && result.size() != SecretKey::kDilithiumSize)
         return std::nullopt;
-    return SecretKey(makeSlice(result));
+    SecretKey sk(makeSlice(result));
+    secureErase(result.data(), result.size());
+    return sk;
 }
 
 }  // namespace xrpl
+
+#pragma pop_macro("K")
+#pragma pop_macro("L")
+#pragma pop_macro("N")
+#pragma pop_macro("S")
+#pragma pop_macro("U")
+#pragma pop_macro("D")

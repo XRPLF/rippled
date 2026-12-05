@@ -4,6 +4,7 @@
 #include <xrpl/basics/spinlock.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
@@ -149,6 +150,9 @@ AccountID
 calcAccountID(PublicKey const& pk)
 {
     static_assert(AccountID::kBytes == sizeof(RipeshaHasher::result_type));
+
+    if (pq::isKeyReference(pk.slice()))
+        return pq::referenceAccountID(pk.slice());
 
     RipeshaHasher rsh;
     rsh(pk.data(), pk.size());

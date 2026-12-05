@@ -12,6 +12,7 @@
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Number.h>
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/UptimeClock.h>
 #include <xrpl/basics/base_uint.h>
@@ -62,6 +63,32 @@ namespace xrpl {
 
 struct ValidatorBlobInfo;
 class SHAMap;
+class Rules;
+
+namespace detail {
+
+/**
+ * Whether a proposal's node key and signature have a shape the rules accept: a secp256k1 key with a
+ * 64 to 72 byte signature; with featureQuantum, a Dilithium key with a signature of exactly
+ * PublicKey::kDilithiumSignatureSize (2420) bytes; or, with featureQuantumUOV, a uov validator
+ * reference with a 135 byte signature.
+ */
+[[nodiscard]] bool
+proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules const& rules);
+
+/**
+ * Whether a TMSquelch names its validator by a key the rules accept: a secp256k1 or Ed25519 key,
+ * a Dilithium key while featureQuantum is enabled, or a uov validator reference while
+ * featureQuantumUOV is enabled.
+ *
+ * @param key The validatorPubKey of the message.
+ * @param rules The rules of the last validated ledger.
+ * @return false for any other bytes, a uov account reference included.
+ */
+[[nodiscard]] bool
+squelchValidatorKeyValid(Slice const& key, Rules const& rules);
+
+}  // namespace detail
 
 class PeerImp : public Peer, public std::enable_shared_from_this<PeerImp>, public OverlayImpl::Child
 {
@@ -469,19 +496,17 @@ public:
     }
 
     /**
-     * Largest TMManifests message this node accepts, in bytes.
+     * Largest TMManifests message this node accepts, in bytes: the bound from
+     * the configured counts and maxManifestBytes while QuantumUOV is not
+     * enabled in the last validated ledger, and @ref kMaxManifestsMessageBytes
+     * once it is.
      *
      * Read by invokeProtocolMessage to drop oversized messages before
      * parsing. Not part of the Peer interface: the message handler is a
      * template parameter, so only PeerImp needs to provide this.
      */
     [[nodiscard]] std::size_t
-    maxManifestsMessageSize() const
-    {
-        return maximumManifestsMessageSize(
-            trustedManifestCount(app_.config().maxTrustedCount),
-            untrustedManifestCount(app_.config().maxUntrustedCount));
-    }
+    maxManifestsMessageSize() const;
 
     bool
     txReduceRelayEnabled() const override
@@ -490,6 +515,13 @@ public:
     }
 
 private:
+    /**
+     * Raise the socket's send and receive buffers for the larger Dilithium proposals and
+     * validations; a failure is logged and the connection goes on with the buffers it has.
+     */
+    void
+    raiseSocketBuffers();
+
     void
     close();
 
@@ -687,6 +719,21 @@ private:
         UInt256 const& key,
         std::shared_ptr<protocol::TMValidation> const& packet);
 
+    /**
+     * Returns the uov key form that a validation or proposal key names.
+     *
+     * Looks in the current manifests this server holds. On a miss under
+     * OnChainManifests, ManifestLookup adds a job that applies the manifests
+     * the last validated ledger stores for trusted validators, so a later
+     * message finds the key. Reads no ledger entry itself.
+     *
+     * @param pk The key of the validation or proposal
+     * @return The key form; null when `pk` is not a validator reference or no
+     *     current manifest names it.
+     */
+    std::shared_ptr<Blob const>
+    validatorKeyForm(PublicKey const& pk);
+
     void
     sendLedgerBase(std::shared_ptr<Ledger const> const& ledger, protocol::TMLedgerData& ledgerData);
 
@@ -812,6 +859,7 @@ PeerImp::PeerImp(
           peerFeatureEnabled(headers_, kFeatureLedgerReplay, app_.config().ledgerReplay))
     , ledgerReplayMsgHandler_(app, app.getLedgerReplayer())
 {
+    raiseSocketBuffers();
     readBuffer_.commit(
         boost::asio::buffer_copy(readBuffer_.prepare(boost::asio::buffer_size(buffers)), buffers));
     JLOG(journal_.info())

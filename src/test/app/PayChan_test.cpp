@@ -2,6 +2,7 @@
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
+#include <test/jtx/UOVValidatorKey.h>
 #include <test/jtx/acctdelete.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/balance.h>  // IWYU pragma: keep
@@ -18,6 +19,7 @@
 #include <xrpld/rpc/Role.h>
 #include <xrpld/rpc/handlers/Handlers.h>
 
+#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
@@ -28,7 +30,6 @@
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
-#include <xrpl/ledger/Dir.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
@@ -36,13 +37,17 @@
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/SecretKey.h>
+#include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/jss.h>
+#include <xrpl/protocol/tokens.h>
 #include <xrpl/resource/Charge.h>
 #include <xrpl/resource/Consumer.h>
 #include <xrpl/resource/Fees.h>
@@ -1993,13 +1998,13 @@ struct PayChan_test : public beast::unit_test::Suite
 
         auto const inOwnerDir =
             [](ReadView const& view, Account const& acc, SLE::ConstRef chan) -> bool {
-            xrpl::Dir const ownerDir(view, keylet::ownerDir(acc.id()));
+            auto const ownerDir = ownerDirEntries(view, acc);
             // NOLINTNEXTLINE(modernize-use-ranges)
             return std::find(ownerDir.begin(), ownerDir.end(), chan) != ownerDir.end();
         };
 
         auto const ownerDirCount = [](ReadView const& view, Account const& acc) -> std::size_t {
-            xrpl::Dir const ownerDir(view, keylet::ownerDir(acc.id()));
+            auto const ownerDir = ownerDirEntries(view, acc);
             return std::distance(ownerDir.begin(), ownerDir.end());
         };
 
@@ -2287,6 +2292,127 @@ struct PayChan_test : public beast::unit_test::Suite
     }
 
     void
+    testAuthVerifyRPCDilithium()
+    {
+        testcase("PayChan Channel_Auth and Channel_Verify RPC with a Dilithium key");
+        using namespace jtx;
+        Env env{*this};
+
+        std::string const passphrase = "dilithium channel key";
+        auto const keys = generateKeyPair(KeyType::Dilithium, generateSeed(passphrase));
+        std::string const chan = to_string(UInt256{7});
+
+        json::Value args{json::ValueType::Object};
+        args[jss::amount] = "1000";
+        args[jss::channel_id] = chan;
+        args[jss::key_type] = "dilithium";
+        args[jss::passphrase] = passphrase;
+        auto const rs = env.rpc("json", "channel_authorize", args.toStyledString())[jss::result];
+        if (!BEAST_EXPECT(rs.isMember(jss::signature)))
+            return;
+        auto const sig = rs[jss::signature].asString();
+
+        auto const pkStr = toBase58(TokenType::AccountPublic, keys.first);
+        BEAST_EXPECT(
+            env.rpc(
+                   "channel_verify", pkStr, chan, "1000", sig)[jss::result][jss::signature_verified]
+                .asBool());
+        BEAST_EXPECT(!env.rpc("channel_verify", pkStr, chan, "1001", sig)[jss::result]
+                                                                         [jss::signature_verified]
+                                                                             .asBool());
+    }
+
+    void
+    testAuthVerifyRPCRefusesUOV()
+    {
+        testcase("PayChan Channel_Auth and Channel_Verify RPC refuse a UOV key");
+        using namespace jtx;
+        Env env{*this};
+        std::string const chan = to_string(UInt256{7});
+
+        json::Value args{json::ValueType::Object};
+        args[jss::amount] = "1000";
+        args[jss::channel_id] = chan;
+        args[jss::key_type] = "uov";
+        args[jss::seed] = "snMwVWs2hZzfDUF3p2tHZ3EgmyhFs";
+        forAllApiVersions([&, this](unsigned apiVersion) {
+            args[jss::api_version] = apiVersion;
+            auto const rs =
+                env.rpc("json", "channel_authorize", args.toStyledString())[jss::result];
+            BEAST_EXPECTS(
+                rs[jss::error] == (apiVersion < 2u ? "invalidParams" : "badKeyType"),
+                to_string(rs));
+            BEAST_EXPECT(!rs.isMember(jss::signature));
+        });
+
+        // The account reference of that seed's key in hex and as a Base58
+        // AccountPublic token, and its validator reference.
+        std::string const sig(270, 'A');
+        for (auto const* const pk : {
+                 "F1B828679F57F8DD6C7B3AC9672C7BACF3985CD473",
+                 "paq2bdK8Qrx3yme65dZpMFwAsbb63k9123yj",
+                 "F24F4AB92DC0CFD20EFA6E75655861C6CAF9F7DFAF444ACC7E18308A112AE1D4F4",
+             })
+        {
+            // The command line parser refuses it, and so does the handler.
+            auto const parsed = env.rpc("channel_verify", pk, chan, "1000", sig);
+            BEAST_EXPECTS(parsed[jss::error] == "publicMalformed", to_string(parsed));
+
+            json::Value request{json::ValueType::Object};
+            request[jss::public_key] = pk;
+            request[jss::channel_id] = chan;
+            request[jss::amount] = "1000";
+            request[jss::signature] = sig;
+            auto const rs =
+                env.rpc("json", "channel_verify", request.toStyledString())[jss::result];
+            BEAST_EXPECTS(rs[jss::error] == "publicMalformed", to_string(rs));
+        }
+    }
+
+    void
+    testUOVPublicKey()
+    {
+        testcase("UOV key forms are refused as a channel PublicKey");
+        using namespace jtx;
+        using namespace std::literals::chrono_literals;
+        Env env{*this};
+        auto const alice = Account("alice");
+        auto const bob = Account("bob");
+        env.fund(XRP(10000), alice, bob);
+        env.close();
+
+        Blob const seed(pq::kSeedBytes, 0x5A);
+        auto const keyForm = jtx::uovKeyForm(makeSlice(seed));
+        auto const forms = {
+            pq::makeReference(pq::calcAccountID(makeSlice(keyForm))),
+            pq::makeValidatorReference(makeSlice(keyForm)),
+            keyForm,
+        };
+
+        auto jv = create(alice, bob, XRP(1000), 100s, alice.pk());
+        for (auto const& form : forms)
+        {
+            jv[sfPublicKey.jsonName] = strHex(form);
+            env(jv, Ter(temMALFORMED));
+        }
+
+        auto const chan = channel(alice, bob, env.seq(alice));
+        env(create(alice, bob, XRP(1000), 100s, alice.pk()));
+        env.close();
+
+        auto const authAmt = XRP(100);
+        auto const sig = signClaimAuth(alice.pk(), alice.sk(), chan, authAmt);
+        jv = claim(bob, chan, authAmt.value(), authAmt.value(), Slice(sig), alice.pk());
+        for (auto const& form : forms)
+        {
+            jv[sfPublicKey.jsonName] = strHex(form);
+            env(jv, Ter(temMALFORMED));
+        }
+        env.close();
+        BEAST_EXPECT(channelBalance(*env.current(), chan) == XRP(0));
+    }
+
+    void
     testWithFeats(FeatureBitset features)
     {
         testSimple(features);
@@ -2327,6 +2453,9 @@ public:
         testWithFeats(all - featureTokenPaychan);
         testDepositAuthCreds();
         testMetaAndOwnership(all - fixIncludeKeyletFields);
+        testAuthVerifyRPCDilithium();
+        testAuthVerifyRPCRefusesUOV();
+        testUOVPublicKey();
     }
 };
 

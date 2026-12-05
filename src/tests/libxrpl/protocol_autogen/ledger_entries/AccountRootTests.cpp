@@ -48,6 +48,7 @@ TEST(AccountRootTests, BuilderSettersRoundTrip)
     auto const loanBrokerIDValue = canonical_UINT256();
     auto const lastInteractionValue = canonical_UINT32();
     auto const firewallLimitValue = canonical_OBJECT();
+    auto const manifestIDValue = canonical_UINT256();
 
     AccountRootBuilder builder{
         accountValue,
@@ -80,6 +81,7 @@ TEST(AccountRootTests, BuilderSettersRoundTrip)
     builder.setLoanBrokerID(loanBrokerIDValue);
     builder.setLastInteraction(lastInteractionValue);
     builder.setFirewallLimit(firewallLimitValue);
+    builder.setManifestID(manifestIDValue);
 
     builder.setLedgerIndex(index);
     builder.setFlags(0x1u);
@@ -302,6 +304,14 @@ TEST(AccountRootTests, BuilderSettersRoundTrip)
         EXPECT_TRUE(entry.hasFirewallLimit());
     }
 
+    {
+        auto const& expected = manifestIDValue;
+        auto const actualOpt = entry.getManifestID();
+        ASSERT_TRUE(actualOpt.has_value());
+        expectEqualField(expected, *actualOpt, "sfManifestID");
+        EXPECT_TRUE(entry.hasManifestID());
+    }
+
     EXPECT_TRUE(entry.hasLedgerIndex());
     auto const ledgerIndex = entry.getLedgerIndex();
     ASSERT_TRUE(ledgerIndex.has_value());
@@ -343,6 +353,7 @@ TEST(AccountRootTests, BuilderFromSleRoundTrip)
     auto const loanBrokerIDValue = canonical_UINT256();
     auto const lastInteractionValue = canonical_UINT32();
     auto const firewallLimitValue = canonical_OBJECT();
+    auto const manifestIDValue = canonical_UINT256();
 
     auto sle = std::make_shared<SLE>(AccountRoot::entryType, index);
 
@@ -374,6 +385,7 @@ TEST(AccountRootTests, BuilderFromSleRoundTrip)
     sle->at(sfLoanBrokerID) = loanBrokerIDValue;
     sle->at(sfLastInteraction) = lastInteractionValue;
     sle->setFieldObject(sfFirewallLimit, firewallLimitValue);
+    sle->at(sfManifestID) = manifestIDValue;
 
     AccountRootBuilder builderFromSle{sle};
     EXPECT_TRUE(builderFromSle.validate());
@@ -730,6 +742,19 @@ TEST(AccountRootTests, BuilderFromSleRoundTrip)
         expectEqualField(expected, *fromBuilderOpt, "sfFirewallLimit");
     }
 
+    {
+        auto const& expected = manifestIDValue;
+
+        auto const fromSleOpt = entryFromSle.getManifestID();
+        auto const fromBuilderOpt = entryFromBuilder.getManifestID();
+
+        ASSERT_TRUE(fromSleOpt.has_value());
+        ASSERT_TRUE(fromBuilderOpt.has_value());
+
+        expectEqualField(expected, *fromSleOpt, "sfManifestID");
+        expectEqualField(expected, *fromBuilderOpt, "sfManifestID");
+    }
+
     EXPECT_EQ(entryFromSle.getKey(), index);
     EXPECT_EQ(entryFromBuilder.getKey(), index);
 }
@@ -838,5 +863,7 @@ TEST(AccountRootTests, OptionalFieldsReturnNullopt)
     EXPECT_FALSE(entry.getLastInteraction().has_value());
     EXPECT_FALSE(entry.hasFirewallLimit());
     EXPECT_FALSE(entry.getFirewallLimit().has_value());
+    EXPECT_FALSE(entry.hasManifestID());
+    EXPECT_FALSE(entry.getManifestID().has_value());
 }
 }

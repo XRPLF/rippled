@@ -13,6 +13,7 @@
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/StringUtilities.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/core/NetworkIDService.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STTx.h>
@@ -73,7 +74,10 @@ public:
         // state is what forceValidity writes.
         auto& router = preFix.app().getHashRouter();
         forceValidity(router, jt.stx->getTransactionID(), Validity::SigGoodOnly);
-        BEAST_EXPECT(checkValidity(router, *jt.stx, preFixRules).first != Validity::SigBad);
+        BEAST_EXPECT(
+            checkValidity(
+                router, *jt.stx, preFixRules, preFix.app().getNetworkIDService().getNetworkID())
+                .first != Validity::SigBad);
     }
 
     // A signature verdict reached under one prefix era must not be honored in
@@ -116,14 +120,25 @@ public:
                     return;
 
                 auto& router = preFix.app().getHashRouter();
-                BEAST_EXPECT(checkValidity(router, *jt.stx, preFixRules).first == Validity::Valid);
+                BEAST_EXPECT(
+                    checkValidity(
+                        router,
+                        *jt.stx,
+                        preFixRules,
+                        preFix.app().getNetworkIDService().getNetworkID())
+                        .first == Validity::Valid);
 
                 // Same router, asked again under the post-fix rules. The Valid
                 // verdict above was reached under the old prefix and must not
                 // be reused, or a signature moved between roles would survive
                 // the amendment.
                 BEAST_EXPECT(
-                    checkValidity(router, *jt.stx, postFixRules).first == Validity::SigBad);
+                    checkValidity(
+                        router,
+                        *jt.stx,
+                        postFixRules,
+                        postFix.app().getNetworkIDService().getNetworkID())
+                        .first == Validity::SigBad);
             }
 
             // Direction 2: a bad verdict under the old prefix must not condemn
@@ -138,8 +153,20 @@ public:
                     return;
 
                 auto& router = postFix.app().getHashRouter();
-                BEAST_EXPECT(checkValidity(router, *jt.stx, preFixRules).first == Validity::SigBad);
-                BEAST_EXPECT(checkValidity(router, *jt.stx, postFixRules).first == Validity::Valid);
+                BEAST_EXPECT(
+                    checkValidity(
+                        router,
+                        *jt.stx,
+                        preFixRules,
+                        preFix.app().getNetworkIDService().getNetworkID())
+                        .first == Validity::SigBad);
+                BEAST_EXPECT(
+                    checkValidity(
+                        router,
+                        *jt.stx,
+                        postFixRules,
+                        postFix.app().getNetworkIDService().getNetworkID())
+                        .first == Validity::Valid);
             }
         };
 
@@ -184,10 +211,12 @@ public:
         {
             test::jtx::Env fullyCanonical(*this, test::jtx::testableAmendments());
 
-            Validity const valid =
-                checkValidity(
-                    fullyCanonical.app().getHashRouter(), tx, fullyCanonical.current()->rules())
-                    .first;
+            Validity const valid = checkValidity(
+                                       fullyCanonical.app().getHashRouter(),
+                                       tx,
+                                       fullyCanonical.current()->rules(),
+                                       fullyCanonical.app().getNetworkIDService().getNetworkID())
+                                       .first;
             if (valid == Validity::Valid)
                 fail("Non-Fully canonical signature was permitted");
         }

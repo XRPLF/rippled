@@ -257,8 +257,33 @@ public:
     static TER
     checkFee(PreclaimContext const& ctx, XRPAmount baseFee);
 
+    /**
+     * Check that the transaction's signers may sign for its accounts.
+     *
+     * The UOV account references the transaction signs with are resolved
+     * and verified here, against ctx.view: checkValidity cannot verify them
+     * without a ledger. The other signatures are verified by checkValidity
+     * before this is called.
+     *
+     * @param ctx The preclaim context.
+     * @return terNO_PQ_KEY when a reference has no PQPublicKey entry,
+     *         tefBAD_SIGNATURE when a reference's signature does not verify,
+     *         otherwise the result of the signer checks.
+     */
     static NotTEC
     checkSign(PreclaimContext const& ctx);
+
+    /**
+     * The AccountID that a SigningPubKey stands for.
+     *
+     * @param key The SigningPubKey.
+     * @param rules The rules in force.
+     * @return The AccountID of a key of an enabled type, or the key id of a
+     *         UOV account reference while UOV is enabled; std::nullopt for
+     *         any other bytes, the UOV key form included.
+     */
+    [[nodiscard]] static std::optional<AccountID>
+    signingKeyAccountID(Slice const& key, Rules const& rules);
 
     // Returns the fee in fee units, not scaled for load.
     static XRPAmount

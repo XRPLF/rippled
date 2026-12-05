@@ -1,6 +1,7 @@
 #include <xrpl/tx/apply.h>
 
 #include <xrpl/basics/Log.h>
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/instrumentation.h>
@@ -8,19 +9,34 @@
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
+#include <xrpl/ledger/ReadView.h>
+#include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PQPublicKey.h>
+#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/TxFormats.h>
+#include <xrpl/server/Manifest.h>
+#include <xrpl/tx/PQKeyLedger.h>
 #include <xrpl/tx/applySteps.h>
+#include <xrpl/tx/transactors/system/SetManifest.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <exception>
+#include <expected>
+#include <initializer_list>
+#include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace xrpl {
 
@@ -58,8 +74,52 @@ constexpr HashRouterFlags kSfSiggoodOldPrefix = HashRouterFlags::PRIVATE8;
 
 //------------------------------------------------------------------------------
 
+namespace {
+
+/**
+ * Whether `tx` claims the manifest's own signatures as its authority.
+ *
+ * Such a SetManifest has empty SigningPubKey and TxnSignature, so the account
+ * signature check does not apply to it.
+ */
+bool
+isManifestAuthorized(STTx const& tx, Rules const& rules)
+{
+    return rules.enabled(featureOnChainManifests) && hasManifestAuthorityMarkers(tx) &&
+        tx.isFieldPresent(sfManifest);
+}
+
+/**
+ * The signature check of a manifest-authorized SetManifest.
+ *
+ * Structural nonsense must not buy manifest signature checks, so the envelope
+ * shape is checked first. The Fee depends on ledger fee state, which
+ * checkValidity does not have; ingress callers pin it first with
+ * checkManifestIngressFee(), and the transactor pins it against the applying
+ * view in checkFee().
+ */
+std::expected<void, std::string>
+checkManifestAuthority(STTx const& tx, std::uint32_t networkID)
+{
+    if (!hasCanonicalSetManifestShape(tx, networkID))
+        return std::unexpected("Manifest-authorized envelope is not canonical");
+
+    auto const manifest = deserializeManifest(tx.peekAtField(sfManifest).downcast<STObject>());
+    if (!manifest || !manifest->verify())
+        return std::unexpected("Manifest signature is bad");
+
+    return {};
+}
+
+}  // namespace
+
 std::pair<Validity, std::string>
-checkValidity(HashRouter& router, STTx const& tx, Rules const& rules)
+checkValidity(
+    HashRouter& router,
+    STTx const& tx,
+    Rules const& rules,
+    std::uint32_t networkID,
+    std::shared_ptr<ReadView const> const& pqKeyLedger)
 {
     auto const id = tx.getTransactionID();
     auto const flags = router.getFlags(id);
@@ -73,6 +133,21 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules)
         router.setFlags(id, kSfSigbad);
         return {Validity::SigBad, "Batch inner transactions are never considered validly signed."};
     }
+
+    // A canonical SetManifest envelope cannot verify before OnChainManifests is
+    // enabled: it has no account signature. Nor can one whose manifest holds a
+    // uov key form before QuantumUOV is enabled. Its ID can verify once the
+    // amendment is enabled, so the verdict is not cached, in the same way as
+    // the era-scoped slots below. Any other SetManifest takes the ordinary path.
+    if (isSetManifestBeforeActivation(tx, rules, networkID))
+        return {Validity::SigBad, "An amendment this SetManifest needs is not enabled."};
+
+    // A transaction refused only because featureQuantum is disabled gets no cached verdict, so it
+    // is judged again once the amendment is enabled, and a good verdict reached with the amendment
+    // is not read without it. enabledPublicKeyType refuses its Dilithium key, so no signature is
+    // verified.
+    if (quantumGatesSignature(tx, rules))
+        return {Validity::SigBad, "Invalid signature."};
 
     // Pick the cache slot for this call's era; see kSfSiggoodOldPrefix above.
     // Only a transaction that carries a role signature, and only while the fix
@@ -94,21 +169,50 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules)
     auto const sigbadFlag = oldPrefixSig ? kSfSigbadOldPrefix : kSfSigbad;
     auto const siggoodFlag = oldPrefixSig ? kSfSiggoodOldPrefix : kSfSiggood;
 
+    // Without QuantumUOV a UOV account reference is a key of unknown type, so a
+    // verdict on a transaction that signs with one holds only for the QuantumUOV
+    // value it was reached under. Without QuantumUOV no verdict on such a
+    // transaction is read or kept: every kept verdict on it was reached with
+    // QuantumUOV. Whether a transaction signs with a reference is fixed by its ID.
+    auto const references = tx.pqKeyReferences();
+    if (!references.empty() && !pq::isEnabled(rules))
+        return {Validity::SigBad, "Transaction signs with a UOV reference before QuantumUOV."};
+
     if (any(flags & sigbadFlag))
     {
         // Signature is known bad
         return {Validity::SigBad, "Transaction has bad signature."};
     }
 
+    // A UOV account reference is verified against the screening ledger. A
+    // good verdict is kept only when every reference resolved; a reference
+    // that does not resolve is left to Transactor::checkSign at apply, and
+    // the verdict is not kept. A bad verdict is kept: it comes from a key
+    // that resolved, and a key id binds its key.
     if (!any(flags & siggoodFlag))
     {
-        auto const sigVerify = tx.checkSign(rules);
+        STTx::PQKeyLookup lookup;
+        bool resolved = true;
+        if (!references.empty())
+        {
+            if (pqKeyLedger)
+                lookup = pqkey::makeLookup(*pqKeyLedger);
+            auto const ownKeyID = tx.publishedPQKeyID();
+            resolved = std::ranges::all_of(references, [&](AccountID const& keyID) {
+                return keyID == ownKeyID || (pqKeyLedger && pqkey::read(*pqKeyLedger, keyID));
+            });
+        }
+
+        auto const sigVerify = isManifestAuthorized(tx, rules)
+            ? checkManifestAuthority(tx, networkID)
+            : tx.checkSign(rules, lookup, STTx::PQReferencePolicy::Defer);
         if (!sigVerify)
         {
             router.setFlags(id, sigbadFlag);
             return {Validity::SigBad, sigVerify.error()};
         }
-        router.setFlags(id, siggoodFlag);
+        if (resolved)
+            router.setFlags(id, siggoodFlag);
     }
 
     // Signature is now known good
@@ -135,6 +239,52 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules)
     }
     router.setFlags(id, kSfLocalgood);
     return {Validity::Valid, ""};
+}
+
+bool
+sigBadIsFinal(STTx const& tx, Rules const& rules)
+{
+    if (!rules.enabled(fixCleanup3_4_0) &&
+        (tx.isFieldPresent(sfSponsorSignature) || tx.isFieldPresent(sfCounterpartySignature)))
+        return false;
+    return (pq::isEnabled(rules) || tx.pqKeyReferences().empty()) &&
+        !quantumGatesSignature(tx, rules);
+}
+
+bool
+quantumGatesSignature(STTx const& tx, Rules const& rules)
+{
+    if (rules.enabled(featureQuantum))
+        return false;
+
+    auto const hasDilithiumKey = [](STObject const& sigObject) {
+        return sigObject.isFieldPresent(sfSigningPubKey) &&
+            publicKeyType(makeSlice(sigObject.getFieldVL(sfSigningPubKey))) == KeyType::Dilithium;
+    };
+    // A signature object signs with its own key or through its Signers.
+    auto const signsWithDilithium = [&hasDilithiumKey](STObject const& sigObject) {
+        if (hasDilithiumKey(sigObject))
+            return true;
+        return sigObject.isFieldPresent(sfSigners) &&
+            std::ranges::any_of(sigObject.getFieldArray(sfSigners), hasDilithiumKey);
+    };
+
+    if (signsWithDilithium(tx))
+        return true;
+    for (auto const* field : {&sfCounterpartySignature, &sfSponsorSignature})
+    {
+        if (tx.isFieldPresent(*field) && signsWithDilithium(tx.getFieldObject(*field)))
+            return true;
+    }
+    if (tx.isFieldPresent(sfBatchSigners))
+    {
+        for (auto const& batchSigner : tx.getFieldArray(sfBatchSigners))
+        {
+            if (signsWithDilithium(batchSigner))
+                return true;
+        }
+    }
+    return false;
 }
 
 void

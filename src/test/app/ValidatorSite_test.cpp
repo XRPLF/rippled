@@ -5,16 +5,24 @@
 #include <test/unit_test/SuiteJournal.h>
 
 #include <xrpld/app/misc/ValidatorSite.h>
+#include <xrpld/overlay/Overlay.h>
 
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/jss.h>
+#include <xrpl/server/Handoff.h>
 
 #include <boost/algorithm/string/join.hpp>
+#include <boost/asio/buffer.hpp>
+#include <boost/beast/core/error.hpp>
+#include <boost/beast/http/parser.hpp>
+#include <boost/beast/http/string_body.hpp>
 #include <boost/range/adaptor/transformed.hpp>
 
 #include <date/date.h>
@@ -23,6 +31,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <sstream>
 #include <string>
@@ -53,6 +62,10 @@ class ValidatorSite_test : public beast::unit_test::Suite
 {
 private:
     using Validator = TrustedPublisherServer::Validator;
+
+    // The type of every publisher and validator key the fetch tests make; unset keeps the
+    // defaults (ed25519 master keys, secp256k1 signing keys).
+    std::optional<KeyType> validatorKeyType_;
 
     void
     testConfigLoad()
@@ -148,7 +161,10 @@ private:
         std::vector<FetchListConfig> const& paths,
         std::chrono::seconds requestTimeout = std::chrono::seconds{12})
     {
-        testcase << "Fetch list - "
+        testcase << "Fetch list"
+                 << (validatorKeyType_ ? std::string(" (") + to_string(*validatorKeyType_) + ")"
+                                       : std::string())
+                 << " - "
                  << boost::algorithm::join(
                         paths | boost::adaptors::transformed([](FetchListConfig const& cfg) {
                             return cfg.path + (cfg.ssl ? " [https] v" : " [http] v") +
@@ -194,7 +210,7 @@ private:
             item.isRetry = cfg.path == "/bad-resource";
             item.list.reserve(kListSize);
             while (item.list.size() < kListSize)
-                item.list.push_back(TrustedPublisherServer::randomValidator());
+                item.list.push_back(TrustedPublisherServer::randomValidator(validatorKeyType_));
 
             NetClock::time_point const expires = env.timeKeeper().now() + cfg.expiresFromNow;
             NetClock::time_point const effective2 = expires - cfg.effectiveOverlap;
@@ -205,7 +221,10 @@ private:
                 expires,
                 {{effective2, expires2}},
                 cfg.ssl,
-                cfg.serverVersion);
+                cfg.serverVersion,
+                true,
+                1,
+                validatorKeyType_);
             std::string const pubHex = strHex(item.server->publisherPublic());
             cfgPublishers.push_back(pubHex);
 
@@ -227,7 +246,10 @@ private:
         // Normally, tests will only need a fraction of the default timeout,
         // but sometimes DNS resolution takes an inordinate amount of time, so
         // the test will just wait.
-        auto sites = std::make_unique<ValidatorSite>(env.app(), journal, requestTimeout);
+        // A Dilithium list takes about 13 times as long to fetch; its pass waits 13 times as long.
+        auto const timeout =
+            validatorKeyType_ == KeyType::Dilithium ? 13 * requestTimeout : requestTimeout;
+        auto sites = std::make_unique<ValidatorSite>(env.app(), journal, timeout);
 
         std::vector<std::string> uris;
         for (auto const& u : servers)
@@ -378,6 +400,85 @@ private:
         }
     }
 
+    void
+    testUovPublisherSite(detail::DirGuard const& good)
+    {
+        testcase("A uov publisher's list, fetched and served by its reference");
+        using namespace jtx;
+        using namespace std::chrono_literals;
+
+        Env env(*this, [&] {
+            auto p = test::jtx::envconfig();
+            p->legacy("database_path", good.subdir().string());
+            return p;
+        }());
+        auto& trustedKeys = env.app().getValidators();
+        env.timeKeeper().set(env.timeKeeper().now() + 30s);
+
+        test::StreamSink sink;
+        beast::Journal const journal{sink};
+
+        std::vector<Validator> const list{
+            TrustedPublisherServer::randomValidator(),
+            TrustedPublisherServer::randomValidator(),
+        };
+        auto const server = makeTrustedPublisherServer(
+            env.app().getIOContext(),
+            list,
+            env.timeKeeper().now() + 3600s,
+            {},
+            false,
+            1,
+            true,
+            1,
+            KeyType::UOV);
+        auto const reference = strHex(server->publisherPublic());
+        BEAST_EXPECT(reference.size() == 66);
+        BEAST_EXPECT(trustedKeys.load({}, {}, {reference}));
+
+        // The status of a ValidatorSite that fetched `uri` once.
+        auto const fetch = [&](std::string const& uri) {
+            auto sites = std::make_unique<ValidatorSite>(env.app(), journal, 60s);
+            sites->load({uri});
+            sites->start();
+            sites->join();
+            return sites->getJson()[jss::validator_sites][0u];
+        };
+
+        std::stringstream uri;
+        uri << "http://" << server->localEndpoint() << "/validators";
+        auto const fetched = fetch(uri.str());
+        BEAST_EXPECTS(
+            fetched[jss::last_refresh_status] == "accepted",
+            to_string(fetched) + "\n" + sink.messages().str());
+        for (auto const& val : list)
+            BEAST_EXPECT(trustedKeys.listed(val.masterPublic));
+        BEAST_EXPECT(std::filesystem::exists(good.subdir() / ("cache." + reference)));
+
+        // The peer port's /vl/<reference> serves the list this server holds for the publisher.
+        HttpRequestType request;
+        request.version(11);
+        request.method(boost::beast::http::verb::get);
+        request.target("/vl/" + reference);
+        auto const handoff = env.app().getOverlay().onHandoff(
+            nullptr, std::move(request), boost::asio::ip::tcp::endpoint{});
+        if (!BEAST_EXPECT(handoff.response))
+            return;
+        std::string response;
+        for (auto const& buffer : handoff.response->data())
+            response.append(static_cast<char const*>(buffer.data()), buffer.size());
+        boost::beast::http::response_parser<boost::beast::http::string_body> parser;
+        parser.eager(true);
+        boost::beast::error_code ec;
+        parser.put(boost::asio::buffer(response), ec);
+        BEAST_EXPECTS(!ec && parser.is_done(), ec.message());
+        BEAST_EXPECT(parser.get().result() == boost::beast::http::status::ok);
+        json::Value served;
+        BEAST_EXPECT(json::Reader().parse(parser.get().body(), served));
+        BEAST_EXPECT(served[jss::public_key] == reference);
+        BEAST_EXPECT(served[jss::manifest].isString() && served[jss::blob].isString());
+    }
+
 public:
     void
     run() override
@@ -385,472 +486,483 @@ public:
         testConfigLoad();
 
         detail::DirGuard const good(*this, "test_fetch");
-        for (auto const ssl : {true, false})
+        for (auto const keyType : {std::optional<KeyType>{}, std::optional{KeyType::Dilithium}})
         {
-            // fetch single site
-            testFetchList(good, {{.path = "/validators", .msg = "", .ssl = ssl}});
-            testFetchList(good, {{.path = "/validators2", .msg = "", .ssl = ssl}});
-            // fetch multiple sites
-            testFetchList(
-                good,
-                {
-                    {.path = "/validators", .msg = "", .ssl = ssl},
-                    {.path = "/validators", .msg = "", .ssl = ssl},
-                });
-            testFetchList(
-                good,
-                {
-                    {.path = "/validators", .msg = "", .ssl = ssl},
-                    {.path = "/validators2", .msg = "", .ssl = ssl},
-                });
-            testFetchList(
-                good,
-                {
-                    {.path = "/validators2", .msg = "", .ssl = ssl},
-                    {.path = "/validators", .msg = "", .ssl = ssl},
-                });
-            testFetchList(
-                good,
-                {
-                    {.path = "/validators2", .msg = "", .ssl = ssl},
-                    {.path = "/validators2", .msg = "", .ssl = ssl},
-                });
-            // fetch single site with single redirects
-            testFetchList(good, {{.path = "/redirect_once/301", .msg = "", .ssl = ssl}});
-            testFetchList(good, {{.path = "/redirect_once/302", .msg = "", .ssl = ssl}});
-            testFetchList(good, {{.path = "/redirect_once/307", .msg = "", .ssl = ssl}});
-            testFetchList(good, {{.path = "/redirect_once/308", .msg = "", .ssl = ssl}});
-            // one redirect, one not
-            testFetchList(
-                good,
-                {
-                    {.path = "/validators", .msg = "", .ssl = ssl},
-                    {.path = "/redirect_once/302", .msg = "", .ssl = ssl},
-                });
-            testFetchList(
-                good,
-                {
-                    {.path = "/validators2", .msg = "", .ssl = ssl},
-                    {.path = "/redirect_once/302", .msg = "", .ssl = ssl},
-                });
-            // UNLs with a "gap" between validUntil of one and validFrom of the
-            // next
-            testFetchList(
-                good,
-                {
+            validatorKeyType_ = keyType;
+            for (auto const ssl : {true, false})
+            {
+                // fetch single site
+                testFetchList(good, {{.path = "/validators", .msg = "", .ssl = ssl}});
+                testFetchList(good, {{.path = "/validators2", .msg = "", .ssl = ssl}});
+                // fetch multiple sites
+                testFetchList(
+                    good,
                     {
-                        .path = "/validators2",
-                        .msg = "",
-                        .ssl = ssl,
-                        .failFetch = false,
-                        .failApply = false,
-                        .serverVersion = 1,
-                        .expiresFromNow = detail::kDefaultExpires,
-                        .effectiveOverlap = std::chrono::seconds{-90},
-                    },
-                });
-            // fetch single site with unending redirect (fails to load)
-            testFetchList(
-                good,
+                        {.path = "/validators", .msg = "", .ssl = ssl},
+                        {.path = "/validators", .msg = "", .ssl = ssl},
+                    });
+                testFetchList(
+                    good,
+                    {
+                        {.path = "/validators", .msg = "", .ssl = ssl},
+                        {.path = "/validators2", .msg = "", .ssl = ssl},
+                    });
+                testFetchList(
+                    good,
+                    {
+                        {.path = "/validators2", .msg = "", .ssl = ssl},
+                        {.path = "/validators", .msg = "", .ssl = ssl},
+                    });
+                testFetchList(
+                    good,
+                    {
+                        {.path = "/validators2", .msg = "", .ssl = ssl},
+                        {.path = "/validators2", .msg = "", .ssl = ssl},
+                    });
+                // fetch single site with single redirects
+                testFetchList(good, {{.path = "/redirect_once/301", .msg = "", .ssl = ssl}});
+                testFetchList(good, {{.path = "/redirect_once/302", .msg = "", .ssl = ssl}});
+                testFetchList(good, {{.path = "/redirect_once/307", .msg = "", .ssl = ssl}});
+                testFetchList(good, {{.path = "/redirect_once/308", .msg = "", .ssl = ssl}});
+                // one redirect, one not
+                testFetchList(
+                    good,
+                    {
+                        {.path = "/validators", .msg = "", .ssl = ssl},
+                        {.path = "/redirect_once/302", .msg = "", .ssl = ssl},
+                    });
+                testFetchList(
+                    good,
+                    {
+                        {.path = "/validators2", .msg = "", .ssl = ssl},
+                        {.path = "/redirect_once/302", .msg = "", .ssl = ssl},
+                    });
+                // UNLs with a "gap" between validUntil of one and validFrom of the
+                // next
+                testFetchList(
+                    good,
+                    {
+                        {
+                            .path = "/validators2",
+                            .msg = "",
+                            .ssl = ssl,
+                            .failFetch = false,
+                            .failApply = false,
+                            .serverVersion = 1,
+                            .expiresFromNow = detail::kDefaultExpires,
+                            .effectiveOverlap = std::chrono::seconds{-90},
+                        },
+                    });
+                // fetch single site with unending redirect (fails to load)
+                testFetchList(
+                    good,
+                    {
+                        {
+                            .path = "/redirect_forever/301",
+                            .msg = "Exceeded max redirects",
+                            .ssl = ssl,
+                            .failFetch = true,
+                            .failApply = true,
+                        },
+                    });
+                // two that redirect forever
+                testFetchList(
+                    good,
+                    {
+                        {
+                            .path = "/redirect_forever/307",
+                            .msg = "Exceeded max redirects",
+                            .ssl = ssl,
+                            .failFetch = true,
+                            .failApply = true,
+                        },
+                        {
+                            .path = "/redirect_forever/308",
+                            .msg = "Exceeded max redirects",
+                            .ssl = ssl,
+                            .failFetch = true,
+                            .failApply = true,
+                        },
+                    });
+                // one unending redirect, one not
+                testFetchList(
+                    good,
+                    {
+                        {.path = "/validators", .msg = "", .ssl = ssl},
+                        {
+                            .path = "/redirect_forever/302",
+                            .msg = "Exceeded max redirects",
+                            .ssl = ssl,
+                            .failFetch = true,
+                            .failApply = true,
+                        },
+                    });
+                // one unending redirect, one not
+                testFetchList(
+                    good,
+                    {
+                        {.path = "/validators2", .msg = "", .ssl = ssl},
+                        {
+                            .path = "/redirect_forever/302",
+                            .msg = "Exceeded max redirects",
+                            .ssl = ssl,
+                            .failFetch = true,
+                            .failApply = true,
+                        },
+                    });
+                // invalid redir Location
+                testFetchList(
+                    good,
+                    {
+                        {
+                            .path = "/redirect_to/ftp://invalid-url/302",
+                            .msg = "Invalid redirect location",
+                            .ssl = ssl,
+                            .failFetch = true,
+                            .failApply = true,
+                        },
+                    });
+                testFetchList(
+                    good,
+                    {
+                        {
+                            .path = "/redirect_to/file://invalid-url/302",
+                            .msg = "Invalid redirect location",
+                            .ssl = ssl,
+                            .failFetch = true,
+                            .failApply = true,
+                        },
+                    });
+                // invalid json
+                testFetchList(
+                    good,
+                    {
+                        {
+                            .path = "/validators/bad",
+                            .msg = "Unable to parse JSON response",
+                            .ssl = ssl,
+                            .failFetch = true,
+                            .failApply = true,
+                        },
+                    });
+                testFetchList(
+                    good,
+                    {
+                        {
+                            .path = "/validators2/bad",
+                            .msg = "Unable to parse JSON response",
+                            .ssl = ssl,
+                            .failFetch = true,
+                            .failApply = true,
+                        },
+                    });
+                // error status returned
+                testFetchList(
+                    good,
+                    {
+                        {
+                            .path = "/bad-resource",
+                            .msg = "returned bad status",
+                            .ssl = ssl,
+                            .failFetch = true,
+                            .failApply = true,
+                        },
+                    });
+                // location field missing
+                testFetchList(
+                    good,
+                    {
+                        {
+                            .path = "/redirect_nolo/308",
+                            .msg = "returned a redirect with no Location",
+                            .ssl = ssl,
+                            .failFetch = true,
+                            .failApply = true,
+                        },
+                    });
+                // json fields missing
+                testFetchList(
+                    good,
+                    {
+                        {
+                            .path = "/validators/missing",
+                            .msg = "Missing fields in JSON response",
+                            .ssl = ssl,
+                            .failFetch = true,
+                            .failApply = true,
+                        },
+                    });
+                testFetchList(
+                    good,
+                    {
+                        {
+                            .path = "/validators2/missing",
+                            .msg = "Missing fields in JSON response",
+                            .ssl = ssl,
+                            .failFetch = true,
+                            .failApply = true,
+                        },
+                    });
+                // timeout: the server answers 1s after the request times out; the Dilithium
+                // pass scales the timeout 13 times, which outlasts the 2 second sleep, so only
+                // the default pass runs it
+                if (!validatorKeyType_)
                 {
+                    testFetchList(
+                        good,
+                        {
+                            {
+                                .path = "/sleep/2",
+                                .msg = "took too long",
+                                .ssl = ssl,
+                                .failFetch = true,
+                                .failApply = true,
+                            },
+                        },
+                        std::chrono::seconds{1});
+                }
+                // bad manifest format using known versions
+                // * Retrieves a v1 formatted list claiming version 2
+                testFetchList(
+                    good,
                     {
-                        .path = "/redirect_forever/301",
-                        .msg = "Exceeded max redirects",
-                        .ssl = ssl,
-                        .failFetch = true,
-                        .failApply = true,
-                    },
-                });
-            // two that redirect forever
-            testFetchList(
-                good,
-                {
+                        {
+                            .path = "/validators",
+                            .msg = "Missing fields",
+                            .ssl = ssl,
+                            .failFetch = true,
+                            .failApply = true,
+                            .serverVersion = 2,
+                        },
+                    });
+                // * Retrieves a v2 formatted list claiming version 1
+                testFetchList(
+                    good,
                     {
-                        .path = "/redirect_forever/307",
-                        .msg = "Exceeded max redirects",
-                        .ssl = ssl,
-                        .failFetch = true,
-                        .failApply = true,
-                    },
+                        {
+                            .path = "/validators2",
+                            .msg = "Missing fields",
+                            .ssl = ssl,
+                            .failFetch = true,
+                            .failApply = true,
+                            .serverVersion = 0,
+                        },
+                    });
+                // bad manifest version
+                // Because versions other than 1 are treated as v2, the v1
+                // list won't have the blobs_v2 fields, and thus will claim to have
+                // missing fields
+                testFetchList(
+                    good,
                     {
-                        .path = "/redirect_forever/308",
-                        .msg = "Exceeded max redirects",
-                        .ssl = ssl,
-                        .failFetch = true,
-                        .failApply = true,
-                    },
-                });
-            // one unending redirect, one not
-            testFetchList(
-                good,
-                {
-                    {.path = "/validators", .msg = "", .ssl = ssl},
+                        {
+                            .path = "/validators",
+                            .msg = "Missing fields",
+                            .ssl = ssl,
+                            .failFetch = true,
+                            .failApply = true,
+                            .serverVersion = 4,
+                        },
+                    });
+                testFetchList(
+                    good,
                     {
-                        .path = "/redirect_forever/302",
-                        .msg = "Exceeded max redirects",
-                        .ssl = ssl,
-                        .failFetch = true,
-                        .failApply = true,
-                    },
-                });
-            // one unending redirect, one not
-            testFetchList(
-                good,
-                {
-                    {.path = "/validators2", .msg = "", .ssl = ssl},
+                        {
+                            .path = "/validators2",
+                            .msg = "1 unsupported version",
+                            .ssl = ssl,
+                            .failFetch = false,
+                            .failApply = true,
+                            .serverVersion = 4,
+                        },
+                    });
+                using namespace std::chrono_literals;
+                // get expired validator list
+                testFetchList(
+                    good,
                     {
-                        .path = "/redirect_forever/302",
-                        .msg = "Exceeded max redirects",
-                        .ssl = ssl,
-                        .failFetch = true,
-                        .failApply = true,
-                    },
-                });
-            // invalid redir Location
-            testFetchList(
-                good,
-                {
+                        {
+                            .path = "/validators",
+                            .msg = "Applied 1 expired validator list(s)",
+                            .ssl = ssl,
+                            .failFetch = false,
+                            .failApply = false,
+                            .serverVersion = 1,
+                            .expiresFromNow = 0s,
+                        },
+                    });
+                testFetchList(
+                    good,
                     {
-                        .path = "/redirect_to/ftp://invalid-url/302",
-                        .msg = "Invalid redirect location",
-                        .ssl = ssl,
-                        .failFetch = true,
-                        .failApply = true,
-                    },
-                });
-            testFetchList(
-                good,
-                {
+                        {
+                            .path = "/validators2",
+                            .msg = "Applied 1 expired validator list(s)",
+                            .ssl = ssl,
+                            .failFetch = false,
+                            .failApply = false,
+                            .serverVersion = 1,
+                            .expiresFromNow = 0s,
+                            .effectiveOverlap = -1s,
+                        },
+                    });
+                // force an out-of-range validUntil value
+                testFetchList(
+                    good,
                     {
-                        .path = "/redirect_to/file://invalid-url/302",
-                        .msg = "Invalid redirect location",
-                        .ssl = ssl,
-                        .failFetch = true,
-                        .failApply = true,
-                    },
-                });
-            // invalid json
-            testFetchList(
-                good,
-                {
+                        {
+                            .path = "/validators",
+                            .msg = "1 invalid validator list(s)",
+                            .ssl = ssl,
+                            .failFetch = false,
+                            .failApply = true,
+                            .serverVersion = 1,
+                            .expiresFromNow = std::chrono::seconds{json::Value::kMinInt},
+                        },
+                    });
+                // force an out-of-range validUntil value on the future list
+                // The first list is accepted. The second fails. The parser
+                // returns the "best" result, so this looks like a success.
+                testFetchList(
+                    good,
                     {
-                        .path = "/validators/bad",
-                        .msg = "Unable to parse JSON response",
-                        .ssl = ssl,
-                        .failFetch = true,
-                        .failApply = true,
-                    },
-                });
-            testFetchList(
-                good,
-                {
+                        {
+                            .path = "/validators2",
+                            .msg = "",
+                            .ssl = ssl,
+                            .failFetch = false,
+                            .failApply = false,
+                            .serverVersion = 1,
+                            .expiresFromNow = std::chrono::seconds{json::Value::kMaxInt - 300},
+                            .effectiveOverlap = 299s,
+                        },
+                    });
+                // force an out-of-range validFrom value
+                // The first list is accepted. The second fails. The parser
+                // returns the "best" result, so this looks like a success.
+                testFetchList(
+                    good,
                     {
-                        .path = "/validators2/bad",
-                        .msg = "Unable to parse JSON response",
-                        .ssl = ssl,
-                        .failFetch = true,
-                        .failApply = true,
-                    },
-                });
-            // error status returned
-            testFetchList(
-                good,
-                {
+                        {
+                            .path = "/validators2",
+                            .msg = "",
+                            .ssl = ssl,
+                            .failFetch = false,
+                            .failApply = false,
+                            .serverVersion = 1,
+                            .expiresFromNow = std::chrono::seconds{json::Value::kMaxInt - 300},
+                            .effectiveOverlap = 301s,
+                        },
+                    });
+                // force an out-of-range validUntil value on _both_ lists
+                testFetchList(
+                    good,
                     {
-                        .path = "/bad-resource",
-                        .msg = "returned bad status",
-                        .ssl = ssl,
-                        .failFetch = true,
-                        .failApply = true,
-                    },
-                });
-            // location field missing
-            testFetchList(
-                good,
-                {
+                        {
+                            .path = "/validators2",
+                            .msg = "2 invalid validator list(s)",
+                            .ssl = ssl,
+                            .failFetch = false,
+                            .failApply = true,
+                            .serverVersion = 1,
+                            .expiresFromNow = std::chrono::seconds{json::Value::kMinInt},
+                            .effectiveOverlap = std::chrono::seconds{json::Value::kMaxInt - 6000},
+                        },
+                    });
+                // verify refresh intervals are properly clamped
+                testFetchList(
+                    good,
                     {
-                        .path = "/redirect_nolo/308",
-                        .msg = "returned a redirect with no Location",
-                        .ssl = ssl,
-                        .failFetch = true,
-                        .failApply = true,
-                    },
-                });
-            // json fields missing
-            testFetchList(
-                good,
-                {
+                        {
+                            .path = "/validators/refresh/0",
+                            .msg = "",
+                            .ssl = ssl,
+                            .failFetch = false,
+                            .failApply = false,
+                            .serverVersion = 1,
+                            .expiresFromNow = detail::kDefaultExpires,
+                            .effectiveOverlap = detail::kDefaultEffectiveOverlap,
+                            .expectedRefreshMin = 1,  // minimum of 1 minute
+                        },
+                    });
+                testFetchList(
+                    good,
                     {
-                        .path = "/validators/missing",
-                        .msg = "Missing fields in JSON response",
-                        .ssl = ssl,
-                        .failFetch = true,
-                        .failApply = true,
-                    },
-                });
-            testFetchList(
-                good,
-                {
+                        {
+                            .path = "/validators2/refresh/0",
+                            .msg = "",
+                            .ssl = ssl,
+                            .failFetch = false,
+                            .failApply = false,
+                            .serverVersion = 1,
+                            .expiresFromNow = detail::kDefaultExpires,
+                            .effectiveOverlap = detail::kDefaultEffectiveOverlap,
+                            .expectedRefreshMin = 1,  // minimum of 1 minute
+                        },
+                    });
+                testFetchList(
+                    good,
                     {
-                        .path = "/validators2/missing",
-                        .msg = "Missing fields in JSON response",
-                        .ssl = ssl,
-                        .failFetch = true,
-                        .failApply = true,
-                    },
-                });
-            // timeout: the server answers 1s after the request times out
-            testFetchList(
-                good,
-                {
+                        {
+                            .path = "/validators/refresh/10",
+                            .msg = "",
+                            .ssl = ssl,
+                            .failFetch = false,
+                            .failApply = false,
+                            .serverVersion = 1,
+                            .expiresFromNow = detail::kDefaultExpires,
+                            .effectiveOverlap = detail::kDefaultEffectiveOverlap,
+                            .expectedRefreshMin = 10,  // 10 minutes is fine
+                        },
+                    });
+                testFetchList(
+                    good,
                     {
-                        .path = "/sleep/2",
-                        .msg = "took too long",
-                        .ssl = ssl,
-                        .failFetch = true,
-                        .failApply = true,
-                    },
-                },
-                std::chrono::seconds{1});
-            // bad manifest format using known versions
-            // * Retrieves a v1 formatted list claiming version 2
-            testFetchList(
-                good,
-                {
+                        {
+                            .path = "/validators2/refresh/10",
+                            .msg = "",
+                            .ssl = ssl,
+                            .failFetch = false,
+                            .failApply = false,
+                            .serverVersion = 1,
+                            .expiresFromNow = detail::kDefaultExpires,
+                            .effectiveOverlap = detail::kDefaultEffectiveOverlap,
+                            .expectedRefreshMin = 10,  // 10 minutes is fine
+                        },
+                    });
+                testFetchList(
+                    good,
                     {
-                        .path = "/validators",
-                        .msg = "Missing fields",
-                        .ssl = ssl,
-                        .failFetch = true,
-                        .failApply = true,
-                        .serverVersion = 2,
-                    },
-                });
-            // * Retrieves a v2 formatted list claiming version 1
-            testFetchList(
-                good,
-                {
+                        {
+                            .path = "/validators/refresh/2000",
+                            .msg = "",
+                            .ssl = ssl,
+                            .failFetch = false,
+                            .failApply = false,
+                            .serverVersion = 1,
+                            .expiresFromNow = detail::kDefaultExpires,
+                            .effectiveOverlap = detail::kDefaultEffectiveOverlap,
+                            .expectedRefreshMin = 60 * 24,  // max of 24 hours
+                        },
+                    });
+                testFetchList(
+                    good,
                     {
-                        .path = "/validators2",
-                        .msg = "Missing fields",
-                        .ssl = ssl,
-                        .failFetch = true,
-                        .failApply = true,
-                        .serverVersion = 0,
-                    },
-                });
-            // bad manifest version
-            // Because versions other than 1 are treated as v2, the v1
-            // list won't have the blobs_v2 fields, and thus will claim to have
-            // missing fields
-            testFetchList(
-                good,
-                {
-                    {
-                        .path = "/validators",
-                        .msg = "Missing fields",
-                        .ssl = ssl,
-                        .failFetch = true,
-                        .failApply = true,
-                        .serverVersion = 4,
-                    },
-                });
-            testFetchList(
-                good,
-                {
-                    {
-                        .path = "/validators2",
-                        .msg = "1 unsupported version",
-                        .ssl = ssl,
-                        .failFetch = false,
-                        .failApply = true,
-                        .serverVersion = 4,
-                    },
-                });
-            using namespace std::chrono_literals;
-            // get expired validator list
-            testFetchList(
-                good,
-                {
-                    {
-                        .path = "/validators",
-                        .msg = "Applied 1 expired validator list(s)",
-                        .ssl = ssl,
-                        .failFetch = false,
-                        .failApply = false,
-                        .serverVersion = 1,
-                        .expiresFromNow = 0s,
-                    },
-                });
-            testFetchList(
-                good,
-                {
-                    {
-                        .path = "/validators2",
-                        .msg = "Applied 1 expired validator list(s)",
-                        .ssl = ssl,
-                        .failFetch = false,
-                        .failApply = false,
-                        .serverVersion = 1,
-                        .expiresFromNow = 0s,
-                        .effectiveOverlap = -1s,
-                    },
-                });
-            // force an out-of-range validUntil value
-            testFetchList(
-                good,
-                {
-                    {
-                        .path = "/validators",
-                        .msg = "1 invalid validator list(s)",
-                        .ssl = ssl,
-                        .failFetch = false,
-                        .failApply = true,
-                        .serverVersion = 1,
-                        .expiresFromNow = std::chrono::seconds{json::Value::kMinInt},
-                    },
-                });
-            // force an out-of-range validUntil value on the future list
-            // The first list is accepted. The second fails. The parser
-            // returns the "best" result, so this looks like a success.
-            testFetchList(
-                good,
-                {
-                    {
-                        .path = "/validators2",
-                        .msg = "",
-                        .ssl = ssl,
-                        .failFetch = false,
-                        .failApply = false,
-                        .serverVersion = 1,
-                        .expiresFromNow = std::chrono::seconds{json::Value::kMaxInt - 300},
-                        .effectiveOverlap = 299s,
-                    },
-                });
-            // force an out-of-range validFrom value
-            // The first list is accepted. The second fails. The parser
-            // returns the "best" result, so this looks like a success.
-            testFetchList(
-                good,
-                {
-                    {
-                        .path = "/validators2",
-                        .msg = "",
-                        .ssl = ssl,
-                        .failFetch = false,
-                        .failApply = false,
-                        .serverVersion = 1,
-                        .expiresFromNow = std::chrono::seconds{json::Value::kMaxInt - 300},
-                        .effectiveOverlap = 301s,
-                    },
-                });
-            // force an out-of-range validUntil value on _both_ lists
-            testFetchList(
-                good,
-                {
-                    {
-                        .path = "/validators2",
-                        .msg = "2 invalid validator list(s)",
-                        .ssl = ssl,
-                        .failFetch = false,
-                        .failApply = true,
-                        .serverVersion = 1,
-                        .expiresFromNow = std::chrono::seconds{json::Value::kMinInt},
-                        .effectiveOverlap = std::chrono::seconds{json::Value::kMaxInt - 6000},
-                    },
-                });
-            // verify refresh intervals are properly clamped
-            testFetchList(
-                good,
-                {
-                    {
-                        .path = "/validators/refresh/0",
-                        .msg = "",
-                        .ssl = ssl,
-                        .failFetch = false,
-                        .failApply = false,
-                        .serverVersion = 1,
-                        .expiresFromNow = detail::kDefaultExpires,
-                        .effectiveOverlap = detail::kDefaultEffectiveOverlap,
-                        .expectedRefreshMin = 1,  // minimum of 1 minute
-                    },
-                });
-            testFetchList(
-                good,
-                {
-                    {
-                        .path = "/validators2/refresh/0",
-                        .msg = "",
-                        .ssl = ssl,
-                        .failFetch = false,
-                        .failApply = false,
-                        .serverVersion = 1,
-                        .expiresFromNow = detail::kDefaultExpires,
-                        .effectiveOverlap = detail::kDefaultEffectiveOverlap,
-                        .expectedRefreshMin = 1,  // minimum of 1 minute
-                    },
-                });
-            testFetchList(
-                good,
-                {
-                    {
-                        .path = "/validators/refresh/10",
-                        .msg = "",
-                        .ssl = ssl,
-                        .failFetch = false,
-                        .failApply = false,
-                        .serverVersion = 1,
-                        .expiresFromNow = detail::kDefaultExpires,
-                        .effectiveOverlap = detail::kDefaultEffectiveOverlap,
-                        .expectedRefreshMin = 10,  // 10 minutes is fine
-                    },
-                });
-            testFetchList(
-                good,
-                {
-                    {
-                        .path = "/validators2/refresh/10",
-                        .msg = "",
-                        .ssl = ssl,
-                        .failFetch = false,
-                        .failApply = false,
-                        .serverVersion = 1,
-                        .expiresFromNow = detail::kDefaultExpires,
-                        .effectiveOverlap = detail::kDefaultEffectiveOverlap,
-                        .expectedRefreshMin = 10,  // 10 minutes is fine
-                    },
-                });
-            testFetchList(
-                good,
-                {
-                    {
-                        .path = "/validators/refresh/2000",
-                        .msg = "",
-                        .ssl = ssl,
-                        .failFetch = false,
-                        .failApply = false,
-                        .serverVersion = 1,
-                        .expiresFromNow = detail::kDefaultExpires,
-                        .effectiveOverlap = detail::kDefaultEffectiveOverlap,
-                        .expectedRefreshMin = 60 * 24,  // max of 24 hours
-                    },
-                });
-            testFetchList(
-                good,
-                {
-                    {
-                        .path = "/validators2/refresh/2000",
-                        .msg = "",
-                        .ssl = ssl,
-                        .failFetch = false,
-                        .failApply = false,
-                        .serverVersion = 1,
-                        .expiresFromNow = detail::kDefaultExpires,
-                        .effectiveOverlap = detail::kDefaultEffectiveOverlap,
-                        .expectedRefreshMin = 60 * 24,  // max of 24 hours
-                    },
-                });
+                        {
+                            .path = "/validators2/refresh/2000",
+                            .msg = "",
+                            .ssl = ssl,
+                            .failFetch = false,
+                            .failApply = false,
+                            .serverVersion = 1,
+                            .expiresFromNow = detail::kDefaultExpires,
+                            .effectiveOverlap = detail::kDefaultEffectiveOverlap,
+                            .expectedRefreshMin = 60 * 24,  // max of 24 hours
+                        },
+                    });
+            }
         }
+        testUovPublisherSite(good);
+
         using namespace std::filesystem;
         for (auto const& file : directory_iterator(good.subdir()))
         {

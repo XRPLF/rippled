@@ -7,6 +7,7 @@
 #include <xrpld/overlay/Peer.h>
 #include <xrpld/overlay/Slot.h>
 #include <xrpld/overlay/detail/Handshake.h>
+#include <xrpld/overlay/detail/ManifestLookup.h>
 #include <xrpld/overlay/detail/TrafficCount.h>
 #include <xrpld/overlay/detail/TxMetrics.h>
 #include <xrpld/peerfinder/detail/StoreSqdb.h>
@@ -28,6 +29,7 @@
 #include <xrpl/peerfinder/Slot.h>
 #include <xrpl/resource/ResourceManager.h>
 #include <xrpl/server/Handoff.h>
+#include <xrpl/server/Manifest.h>
 #include <xrpl/server/Writer.h>
 
 #include <boost/algorithm/string/predicate.hpp>
@@ -50,18 +52,38 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace xrpl {
 
+namespace detail {
+
+/**
+ * Group serialized manifests into TMManifests messages of at most `budget`
+ * bytes of payload each.
+ *
+ * @param manifests Serialized manifests, each at most @ref kMaxManifestBytes.
+ * @param budget The largest payload of one message:
+ *        @ref kMaxManifestsMessageBytes between peers.
+ * @return The messages, holding `manifests` in their order; none for no
+ *         manifests.
+ */
+[[nodiscard]] std::vector<protocol::TMManifests>
+splitManifests(std::vector<std::string_view> const& manifests, std::size_t budget);
+
+}  // namespace detail
+
 // The largest counts an operator can configure must still imply a message size
 // within the overall protocol message limit. The same check for the defaults
 // lives in Message.h.
 static_assert(
-    maximumManifestsMessageSize(Config::kMaxManifestCount, Config::kMaxManifestCount) <
-    kMaximumMessageSize);
+    maximumManifestsMessageSize(
+        Config::kMaxManifestCount,
+        Config::kMaxManifestCount,
+        kMaxDilithiumManifestBytes) < kMaximumMessageSize);
 
 class PeerImp;
 class BasicConfig;
@@ -135,12 +157,15 @@ private:
     // Transaction reduce-relay metrics
     metrics::TxMetrics txMetrics_;
 
-    // A message with the list of manifests we send to peers
-    std::shared_ptr<Message> manifestMessage_;
+    // The messages with the list of manifests we send to peers
+    std::vector<std::shared_ptr<Message>> manifestMessages_;
     // Used to track whether we need to update the cached list of manifests
     std::optional<std::uint32_t> manifestListSeq_;
     // Protects the message and the sequence list of manifests
     std::mutex manifestLock_;
+
+    // Finds the uov key forms of validator references in the ledger
+    ManifestLookup manifestLookup_;
 
     //--------------------------------------------------------------------------
 
@@ -175,6 +200,15 @@ public:
     resourceManager()
     {
         return resourceManager_;
+    }
+
+    /**
+     * Returns the lookup of uov key forms in the last validated ledger.
+     */
+    ManifestLookup&
+    manifestLookup()
+    {
+        return manifestLookup_;
     }
 
     Setup const&
@@ -248,8 +282,18 @@ public:
         std::optional<std::reference_wrapper<protocol::TMTransaction>> m,
         std::set<Peer::ID> const& skip) override;
 
-    std::shared_ptr<Message>
-    getManifestsMessage();
+    void
+    relay(STTx const& tx, protocol::TMTransaction const& m, std::set<Peer::ID> const& toSkip)
+        override;
+
+    /**
+     * The manifests this node sends a peer, split so that no message is
+     * larger than @ref kMaxManifestsMessageBytes.
+     *
+     * @return The messages; none when the cache holds no manifest.
+     */
+    std::vector<std::shared_ptr<Message>>
+    getManifestsMessages();
 
     //--------------------------------------------------------------------------
     //
@@ -451,12 +495,30 @@ public:
     }
 
 private:
+    /**
+     * Relay `tx` if present, else only queue its hash for peers that have
+     * tx reduce-relay enabled. The caller has already excluded pseudo-txs.
+     */
+    void
+    relayChecked(
+        UInt256 const& hash,
+        std::optional<std::reference_wrapper<protocol::TMTransaction const>> tx,
+        std::set<Peer::ID> const& toSkip);
+
     void
     squelch(PublicKey const& validator, Peer::ID const id, std::uint32_t squelchDuration)
         const override;
 
     void
     unsquelch(PublicKey const& validator, Peer::ID id) const override;
+
+    /**
+     * Whether a TMSquelch may name `validator`: a uov validator reference
+     * only while featureQuantumUOV is enabled in the last validated ledger,
+     * since a peer without it refuses it.
+     */
+    [[nodiscard]] bool
+    maySquelch(PublicKey const& validator) const;
 
     std::shared_ptr<Writer>
     makeRedirectResponse(

@@ -15,6 +15,7 @@
 #include <xrpld/app/main/Tuning.h>
 #include <xrpld/app/misc/DeliverMax.h>
 #include <xrpld/app/misc/FeeVote.h>
+#include <xrpld/app/misc/OnChainManifests.h>
 #include <xrpld/app/misc/Transaction.h>
 #include <xrpld/app/misc/TxQ.h>
 #include <xrpld/app/misc/ValidatorKeys.h>
@@ -33,6 +34,8 @@
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Number.h>
+#include <xrpl/basics/Slice.h>
+#include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/ToString.h>
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/UptimeClock.h>
@@ -92,6 +95,7 @@
 #include <xrpl/protocol/MPTAmount.h>
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/MultiApiJson.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/RPCErr.h>
@@ -119,6 +123,7 @@
 #include <xrpl/server/Manifest.h>
 #include <xrpl/shamap/SHAMap.h>
 #include <xrpl/tx/apply.h>
+#include <xrpl/tx/transactors/system/SetManifest.h>
 
 #include <boost/asio/error.hpp>
 #include <boost/asio/io_context.hpp>
@@ -387,6 +392,9 @@ public:
     void
     processTransactionSet(CanonicalTXSet const& set) override;
 
+    bool
+    mayRelayPQKeySet(STTx const& tx, std::uint32_t ledgerSeq) override;
+
     /**
      * For transactions submitted directly by a client, apply batch of
      * transactions and wait for this transaction to complete.
@@ -476,6 +484,8 @@ private:
     switchLastClosedLedger(std::shared_ptr<Ledger const> const& newLCL);
     bool
     checkLastClosedLedger(Overlay::PeerSequence const&, UInt256& networkClosed);
+    void
+    publishNewerManifests(ReadView const& ledger);
 
 public:
     bool
@@ -1046,6 +1056,12 @@ private:
     std::set<UInt256> pendingValidations_;
     std::mutex validationsMutex_;
 
+    // The accounts that had a publishing PQKeySet relayed in the open ledger
+    // pqKeySetRelayLedger_.
+    std::mutex pqKeySetRelayMutex_;
+    std::uint32_t pqKeySetRelayLedger_ = 0;
+    HashSet<AccountID> pqKeySetRelayAccounts_;
+
 private:
     struct Stats
     {
@@ -1439,8 +1455,23 @@ NetworkOPsImp::submitTransaction(std::shared_ptr<STTx const> const& iTrans)
 
     try
     {
+        // Not a bad signature: this server may not have reached the fee
+        // setting the transaction was built for. Drop without marking it bad.
+        auto const& validatedRules = ledgerMaster_.getValidatedRules();
+        if (auto const [fee, feeReason] =
+                checkManifestIngressFee(registry_.get(), *trans, validatedRules);
+            fee == ManifestIngressFee::Refused)
+        {
+            JLOG(journal_.debug()) << "Submitted manifest-authorized tx dropped: " << feeReason;
+            return;
+        }
+
         auto const [validity, reason] = checkValidity(
-            registry_.get().getHashRouter(), *trans, ledgerMaster_.getValidatedRules());
+            registry_.get().getHashRouter(),
+            *trans,
+            validatedRules,
+            registry_.get().getNetworkIDService().getNetworkID(),
+            ledgerMaster_.getValidatedLedger());
 
         if (validity != Validity::Valid)
         {
@@ -1465,6 +1496,69 @@ NetworkOPsImp::submitTransaction(std::shared_ptr<STTx const> const& iTrans)
     });
 }
 
+void
+NetworkOPsImp::publishNewerManifests(ReadView const& ledger)
+{
+    for (auto const& pk : registry_.get().getValidators().getTrustedMasterKeys())
+    {
+        // Only for validators that have opted in by publishing on-ledger
+        // already. Submitting spends the master key account's balance, so an
+        // account that has never used the feature is left alone.
+        auto const sleMan = ledger.read(keylet::manifest(pk));
+        if (!sleMan)
+            continue;
+
+        auto const held = registry_.get().getValidatorManifests().getRawManifest(pk);
+        if (!held || held->first <= sleMan->getFieldU32(sfSequence))
+            continue;
+
+        auto const hex = makeSetManifestTx(
+            makeSlice(held->second),
+            registry_.get().getNetworkIDService().getNetworkID(),
+            *registry_.get().getOpenLedger().current(),
+            registry_.get().getJournal("Manifest"));
+
+        auto const blob = hex ? strUnHex(*hex) : std::nullopt;
+        if (!blob || blob->empty())
+            continue;
+
+        std::shared_ptr<STTx const> stTx;
+        std::string reason;
+        std::shared_ptr<Transaction> tx;
+        try
+        {
+            SerialIter sit{makeSlice(*blob)};
+            stTx = std::make_shared<STTx const>(std::ref(sit));
+            tx = std::make_shared<Transaction>(stTx, reason, registry_.get().getApp());
+        }
+        catch (std::exception const& e)
+        {
+            JLOG(journal_.warn()) << "publishNewerManifests: " << e.what() << " " << reason;
+            continue;
+        }
+
+        if (tx->getStatus() != TransStatus::NEW)
+            continue;
+
+        // The master key account pays. Skip rather than submit something that
+        // can only fail: this runs every ledger, so an unfunded validator
+        // would otherwise be retried forever.
+        auto const sleAcct = ledger.read(keylet::account(calcAccountID(pk)));
+        if (!sleAcct || sleAcct->getFieldAmount(sfBalance).xrp() < (*stTx)[sfFee].xrp())
+            continue;
+
+        JLOG(journal_.info()) << "publishNewerManifests: publishing manifest seq " << held->first
+                              << " for " << toNodePublicText(pk);
+
+        // Submitted from the job queue because this runs on the consensus
+        // thread, which must not block on transaction processing.
+        jobQueue_.addJob(JtTransaction, "publishManifest", [this, tx] {
+            auto t = tx;
+            processTransaction(t, false, false, FailHard::No);
+        });
+    }
+}
+
 bool
 NetworkOPsImp::preProcessTransaction(std::shared_ptr<Transaction>& transaction)
 {
@@ -1484,7 +1578,7 @@ NetworkOPsImp::preProcessTransaction(std::shared_ptr<Transaction>& transaction)
     // This function is called by several different parts of the codebase
     // under no circumstances will we ever accept an inner txn within a batch
     // txn from the network.
-    auto const sttx = *transaction->getSTransaction();
+    auto const& sttx = *transaction->getSTransaction();
     if (sttx.isFlag(tfInnerBatchTxn))
     {
         transaction->setStatus(TransStatus::INVALID);
@@ -1504,8 +1598,24 @@ NetworkOPsImp::preProcessTransaction(std::shared_ptr<Transaction>& transaction)
     // verdict to the rules that reached it, so this call can verify the
     // signature again and come to a different answer. SigBad is therefore
     // reachable, and the handler below is the correct response to it.
+    // Before checkValidity(), which verifies the manifest: a fee miss is local
+    // and must not mark the transaction bad.
     auto const& viewRules = view->rules();
-    auto const [validity, reason] = checkValidity(registry_.get().getHashRouter(), sttx, viewRules);
+    if (auto const [fee, feeReason] = checkManifestIngressFee(registry_.get(), sttx, viewRules);
+        fee == ManifestIngressFee::Refused)
+    {
+        JLOG(journal_.debug()) << "Manifest-authorized tx dropped: " << feeReason;
+        transaction->setStatus(TransStatus::INVALID);
+        transaction->setResult(telMANIFEST_FEE_MISMATCH);
+        return false;
+    }
+
+    auto const [validity, reason] = checkValidity(
+        registry_.get().getHashRouter(),
+        sttx,
+        viewRules,
+        registry_.get().getNetworkIDService().getNetworkID(),
+        view);
 
     // Not concerned with local checks at this point.
     if (validity == Validity::SigBad)
@@ -1513,12 +1623,14 @@ NetworkOPsImp::preProcessTransaction(std::shared_ptr<Transaction>& transaction)
         JLOG(journal_.info()) << "Transaction has bad signature: " << reason;
         transaction->setStatus(TransStatus::INVALID);
         transaction->setResult(temBAD_SIGNATURE);
-        // See the matching guard in PeerImp::checkTransaction: only cache
-        // BAD for a role-signature transaction once fixCleanup3_4_0 is
-        // enabled on this node. Remove together with the amendment.
-        if (viewRules.enabled(fixCleanup3_4_0) ||
-            (!sttx.isFieldPresent(sfSponsorSignature) &&
-             !sttx.isFieldPresent(sfCounterpartySignature)))
+        // See the matching guards in PeerImp::checkTransaction: never cache
+        // BAD for a canonical SetManifest envelope before OnChainManifests is
+        // enabled, or before QuantumUOV when its manifest holds a uov key
+        // form, nor for a verdict sigBadIsFinal says can flip (which includes
+        // a verdict quantumGatesSignature names).
+        if (!isSetManifestBeforeActivation(
+                sttx, viewRules, registry_.get().getNetworkIDService().getNetworkID()) &&
+            sigBadIsFinal(sttx, viewRules))
         {
             registry_.get().getHashRouter().setFlags(transaction->getID(), HashRouterFlags::BAD);
         }
@@ -1622,6 +1734,56 @@ NetworkOPsImp::doTransactionSyncBatch(
             }
         }
     } while (retryCallback(lock));
+}
+
+namespace {
+
+/**
+ * The accounts of the publishing PQKeySets that relaying `tx` relays: `tx`
+ * itself, or the inner transactions of a Batch.
+ */
+std::vector<AccountID>
+pqKeySetPublishers(STTx const& tx)
+{
+    std::vector<AccountID> accounts;
+    if (tx.publishedPQKeyID())
+        accounts.push_back(tx.getAccountID(sfAccount));
+    if (tx.getTxnType() == ttBATCH)
+    {
+        for (auto const& inner : tx.getBatchTransactions())
+        {
+            if (inner->publishedPQKeyID())
+                accounts.push_back(inner->getAccountID(sfAccount));
+        }
+    }
+    return accounts;
+}
+
+}  // namespace
+
+bool
+NetworkOPsImp::mayRelayPQKeySet(STTx const& tx, std::uint32_t ledgerSeq)
+{
+    auto accounts = pqKeySetPublishers(tx);
+    if (accounts.empty())
+        return true;
+
+    // Two in one Batch for one account exceed the limit as two relays would.
+    std::ranges::sort(accounts);
+    if (std::ranges::adjacent_find(accounts) != accounts.end())
+        return false;
+
+    std::scoped_lock const lock(pqKeySetRelayMutex_);
+    if (ledgerSeq > pqKeySetRelayLedger_)
+    {
+        pqKeySetRelayLedger_ = ledgerSeq;
+        pqKeySetRelayAccounts_.clear();
+    }
+    if (std::ranges::any_of(
+            accounts, [this](AccountID const& a) { return pqKeySetRelayAccounts_.contains(a); }))
+        return false;
+    pqKeySetRelayAccounts_.insert(accounts.begin(), accounts.end());
+    return true;
 }
 
 void
@@ -1769,18 +1931,6 @@ NetworkOPsImp::apply(std::unique_lock<std::mutex>& batchLock)
                     e.transaction->getID(), HashRouterFlags::BAD);
             }
 
-#ifdef DEBUG
-            if (!isTesSuccess(e.result))
-            {
-                std::string token, human;
-
-                if (transResultInfo(e.result, token, human))
-                {
-                    JLOG(journal_.info()) << "TransactionResult: " << token << ": " << human;
-                }
-            }
-#endif
-
             bool const addLocal = e.local;
 
             if (isTesSuccess(e.result))
@@ -1815,7 +1965,7 @@ NetworkOPsImp::apply(std::unique_lock<std::mutex>& batchLock)
             else if (e.result == tefPAST_SEQ)
             {
                 // duplicate or conflict
-                JLOG(journal_.info()) << "Transaction is obsolete";
+                JLOG(journal_.debug()) << "Transaction is obsolete";
                 e.transaction->setStatus(TransStatus::OBSOLETE);
             }
             else if (e.result == terQUEUED)
@@ -1891,19 +2041,26 @@ NetworkOPsImp::apply(std::unique_lock<std::mutex>& batchLock)
                 e.transaction->setKept();
             }
 
+            // A PQKeySet that publishes a key, alone or inside a Batch, is
+            // relayed only once it applied or was queued here: preflight and
+            // preclaim then checked its form, its possession signature and
+            // that its account can pay the base fee and the byte fee.
+            auto const& sttx = *e.transaction->getSTransaction();
+            bool const publishesPQKey = !pqKeySetPublishers(sttx).empty();
             if ((e.applied ||
-                 ((mode_ != OperatingMode::FULL) && (e.failType != FailHard::Yes) && e.local) ||
+                 (!publishesPQKey && (mode_ != OperatingMode::FULL) &&
+                  (e.failType != FailHard::Yes) && e.local) ||
                  (e.result == terQUEUED)) &&
                 !enforceFailHard)
             {
                 auto const toSkip =
                     registry_.get().getHashRouter().shouldRelay(e.transaction->getID());
-                if (auto const sttx = *e.transaction->getSTransaction(); toSkip &&
+                if (toSkip &&
                     // Skip relaying if it's an inner batch txn. The flag should
                     // only be set if the Batch feature is enabled. If Batch is
                     // not enabled, the flag is always invalid, so don't relay
                     // it regardless.
-                    !sttx.isFlag(tfInnerBatchTxn))
+                    !sttx.isFlag(tfInnerBatchTxn) && mayRelayPQKeySet(sttx, newOL->seq()))
                 {
                     protocol::TMTransaction tx;
                     Serializer s;
@@ -1911,11 +2068,9 @@ NetworkOPsImp::apply(std::unique_lock<std::mutex>& batchLock)
                     sttx.add(s);
                     tx.set_rawtransaction(s.data(), s.size());
                     tx.set_status(protocol::tsCURRENT);
-                    tx.set_receivetimestamp(
-                        registry_.get().getTimeKeeper().now().time_since_epoch().count());
                     tx.set_deferred(e.result == terQUEUED);
                     // FIXME: This should be when we received it
-                    registry_.get().getOverlay().relay(e.transaction->getID(), tx, *toSkip);
+                    registry_.get().getOverlay().relay(sttx, tx, *toSkip);
                     e.transaction->setBroadcast();
                 }
             }
@@ -2288,12 +2443,34 @@ NetworkOPsImp::beginConsensus(
         "hash");
 
     registry_.get().getValidators().setNegativeUNL(prevLedger->negativeUNL());
+    // Pull in any manifests published on-ledger before the trusted set is
+    // recomputed, so a validator that rotated its ephemeral key on-chain is
+    // resolved to the new signing key in this same round. The master keys come
+    // from the published lists, so this needs no bootstrap: only the ephemeral
+    // half of the mapping ever comes from a manifest.
+    if (prevLedger->rules().enabled(featureOnChainManifests))
+    {
+        std::ignore = applyLedgerManifests(
+            registry_.get().getValidatorManifests(),
+            *prevLedger,
+            registry_.get().getValidators().getTrustedMasterKeys());
+
+        // The reverse of applyLedger above. Manifests reach us by peer gossip
+        // and in published validator lists, both of which can arrive before
+        // the validator gets around to publishing on-chain, so the cache may
+        // hold something newer than the ledger does.
+        publishNewerManifests(*prevLedger);
+    }
+
     TrustChanges const changes = registry_.get().getValidators().updateTrusted(
         registry_.get().getValidations().getCurrentNodeIDs(),
         closingInfo.parentCloseTime,
         *this,
         registry_.get().getOverlay(),
-        registry_.get().getHashRouter());
+        registry_.get().getHashRouter(),
+        prevLedger->rules().enabled(featureQuantum),
+        // List trust follows QuantumUOV in the last validated ledger, as list fetches do.
+        pq::isEnabled(ledgerMaster_.getValidatedRules()));
 
     if (!changes.added.empty() || !changes.removed.empty())
     {
@@ -2444,9 +2621,9 @@ NetworkOPsImp::pubManifest(Manifest const& mo)
         json::Value jvObj(json::ValueType::Object);
 
         jvObj[jss::type] = "manifestReceived";
-        jvObj[jss::master_key] = toBase58(TokenType::NodePublic, mo.masterKey);
+        jvObj[jss::master_key] = toNodePublicText(mo.masterKey);
         if (mo.signingKey)
-            jvObj[jss::signing_key] = toBase58(TokenType::NodePublic, *mo.signingKey);
+            jvObj[jss::signing_key] = toNodePublicText(*mo.signingKey);
         jvObj[jss::seq] = json::UInt(mo.sequence);
         if (auto sig = mo.getSignature())
             jvObj[jss::signature] = strHex(*sig);
@@ -2629,7 +2806,7 @@ NetworkOPsImp::pubValidation(std::shared_ptr<STValidation> const& val)
         auto const signerPublic = val->getSignerPublic();
 
         jvObj[jss::type] = "validationReceived";
-        jvObj[jss::validation_public_key] = toBase58(TokenType::NodePublic, signerPublic);
+        jvObj[jss::validation_public_key] = toNodePublicText(signerPublic);
         jvObj[jss::ledger_hash] = to_string(val->getLedgerHash());
         jvObj[jss::signature] = strHex(val->getSignature());
         jvObj[jss::full] = val->isFull();
@@ -2650,7 +2827,7 @@ NetworkOPsImp::pubValidation(std::shared_ptr<STValidation> const& val)
         auto const masterKey = registry_.get().getValidatorManifests().getMasterKey(signerPublic);
 
         if (masterKey != signerPublic)
-            jvObj[jss::master_key] = toBase58(TokenType::NodePublic, masterKey);
+            jvObj[jss::master_key] = toNodePublicText(masterKey);
 
         // NOTE *seq is a number, but old API versions used string. We replace
         // number with a string using MultiApiJson near end of this function
@@ -2830,7 +3007,7 @@ NetworkOPsImp::recvValidation(std::shared_ptr<STValidation> const& val, std::str
         auto master = registry_.get().getValidators().getTrustedKey(val->getSignerPublic());
         if (master)
         {
-            ss << toBase58(TokenType::NodePublic, *master);
+            ss << toNodePublicText(*master);
         }
         else
         {
@@ -3018,7 +3195,7 @@ NetworkOPsImp::getServerInfo(bool human, bool admin, bool counters)
         if (auto const localPubKey = registry_.get().getValidators().localPublicKey();
             localPubKey && registry_.get().getApp().getValidationPublicKey())
         {
-            info[jss::pubkey_validator] = toBase58(TokenType::NodePublic, localPubKey.value());
+            info[jss::pubkey_validator] = toNodePublicText(localPubKey.value());
         }
         else
         {
@@ -3931,37 +4108,32 @@ NetworkOPsImp::pubProposedAccountTransaction(
     HashSet<InfoSub::pointer> notify;
     int iProposed = 0;
 
-    std::vector<SubAccountHistoryInfo> accountHistoryNotify;
-
     {
         std::scoped_lock const sl(accountLock_);
 
         if (subRTAccount_.empty())
             return;
 
-        if (!subAccount_.empty() || !subRTAccount_.empty() || !subAccountHistory_.empty())
+        for (auto const& affectedAccount : tx->getMentionedAccounts())
         {
-            for (auto const& affectedAccount : tx->getMentionedAccounts())
+            if (auto const simiIt = subRTAccount_.find(affectedAccount);
+                simiIt != subRTAccount_.end())
             {
-                if (auto const simiIt = subRTAccount_.find(affectedAccount);
-                    simiIt != subRTAccount_.end())
+                auto it = simiIt->second.begin();
+
+                while (it != simiIt->second.end())
                 {
-                    auto it = simiIt->second.begin();
+                    InfoSub::pointer const p = it->second.lock();
 
-                    while (it != simiIt->second.end())
+                    if (p)
                     {
-                        InfoSub::pointer const p = it->second.lock();
-
-                        if (p)
-                        {
-                            notify.insert(p);
-                            ++it;
-                            ++iProposed;
-                        }
-                        else
-                        {
-                            it = simiIt->second.erase(it);
-                        }
+                        notify.insert(p);
+                        ++it;
+                        ++iProposed;
+                    }
+                    else
+                    {
+                        it = simiIt->second.erase(it);
                     }
                 }
             }
@@ -3970,31 +4142,16 @@ NetworkOPsImp::pubProposedAccountTransaction(
 
     JLOG(journal_.trace()) << "pubProposedAccountTransaction: " << iProposed;
 
-    if (!notify.empty() || !accountHistoryNotify.empty())
+    if (!notify.empty())
     {
         // Create two different Json objects, for different API versions
-        MultiApiJson jvObj = transJson(tx, result, false, ledger, std::nullopt);
+        MultiApiJson const jvObj = transJson(tx, result, false, ledger, std::nullopt);
 
         for (InfoSub::Ref isrListener : notify)
         {
             jvObj.visit(
                 isrListener->getApiVersion(),  //
                 [&](json::Value const& jv) { isrListener->send(jv, true); });
-        }
-
-        XRPL_ASSERT(
-            jvObj.isMember(jss::account_history_tx_stream) == MultiApiJson::IsMemberResult::None,
-            "xrpl::NetworkOPs::pubProposedAccountTransaction : "
-            "account_history_tx_stream not set");
-        for (auto& info : accountHistoryNotify)
-        {
-            auto const& index = info.index;
-            if (index->forwardTxIndex == 0 && !index->haveHistorical)
-                jvObj.set(jss::account_history_tx_first, true);
-            jvObj.set(jss::account_history_tx_index, index->forwardTxIndex++);
-            jvObj.visit(
-                info.sink->getApiVersion(),  //
-                [&](json::Value const& jv) { info.sink->send(jv, true); });
         }
     }
 }

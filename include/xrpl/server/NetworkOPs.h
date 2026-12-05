@@ -158,6 +158,23 @@ public:
     virtual void
     processTransactionSet(CanonicalTXSet const& set) = 0;
 
+    /**
+     * The relay limit of a PQKeySet that publishes a key: at most one such
+     * transaction per account is relayed in each open ledger, alone or as an
+     * inner transaction of a Batch. A published key is 46.6 KB that every
+     * peer relays before the fee is charged.
+     *
+     * Records the relay when it allows it.
+     *
+     * @param tx The transaction about to be relayed.
+     * @param ledgerSeq The sequence of the open ledger it is relayed in.
+     * @return false when `tx` is or carries a publishing PQKeySet of an
+     *         account that already had one relayed in that ledger, or carries
+     *         two of one account; true for every other transaction.
+     */
+    virtual bool
+    mayRelayPQKeySet(STTx const& tx, std::uint32_t ledgerSeq) = 0;
+
     //--------------------------------------------------------------------------
     //
     // Owner functions

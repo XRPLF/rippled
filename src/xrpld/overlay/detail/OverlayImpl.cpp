@@ -1,8 +1,10 @@
 #include <xrpld/overlay/detail/OverlayImpl.h>
 
+#include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/app/misc/ValidatorSite.h>
 #include <xrpld/overlay/Cluster.h>
+#include <xrpld/overlay/Message.h>
 #include <xrpld/overlay/detail/ConnectAttempt.h>
 #include <xrpld/overlay/detail/Handshake.h>
 #include <xrpld/overlay/detail/PeerImp.h>
@@ -41,6 +43,8 @@
 #include <xrpl/peerfinder/Slot.h>
 #include <xrpl/peerfinder/make_Manager.h>
 #include <xrpl/protocol/BuildInfo.h>
+#include <xrpl/protocol/PQPublicKey.h>
+#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/SystemParameters.h>
@@ -95,6 +99,29 @@
 #include <vector>
 
 namespace xrpl {
+
+namespace detail {
+
+std::vector<protocol::TMManifests>
+splitManifests(std::vector<std::string_view> const& manifests, std::size_t budget)
+{
+    std::vector<protocol::TMManifests> messages;
+    std::size_t used = 0;
+    for (auto const& manifest : manifests)
+    {
+        auto const size = manifest.size() + kManifestFramingBytes;
+        if (messages.empty() || used + size > budget)
+        {
+            messages.emplace_back();
+            used = 0;
+        }
+        messages.back().add_list()->set_stobject(manifest.data(), manifest.size());
+        used += size;
+    }
+    return messages;
+}
+
+}  // namespace detail
 
 namespace crawl_options {
 static constexpr auto kDisabled = 0;
@@ -194,6 +221,7 @@ OverlayImpl::OverlayImpl(
     , resolver_(resolver)
     , nextId_(1)
     , slots_(app, *this, app.config())
+    , manifestLookup_(app_.getJournal("ManifestLookup"))
     , stats_(
           [this] { collectMetrics(); },
           collector,
@@ -511,7 +539,6 @@ OverlayImpl::remove(std::shared_ptr<peer_finder::Slot> const& slot)
 // Well-known high-capacity servers to bootstrap from when [ips] and [ips_fixed] are empty.
 static constexpr auto kDefaultBootstrapIps = std::to_array<std::string_view>({
     "r.ripple.com 51235",          // Ripple Labs Inc. - https://ripple.com
-    "sahyadri.isrdc.in 51235",     // ISRDC - https://isrdc.in
     "hubs.xrpkuwait.com 51235",    // @Xrpkuwait - https://xrpkuwait.com
     "hub.xrpl-commons.org 51235",  // XRPL Commons - https://xrpl-commons.org
 });
@@ -657,6 +684,14 @@ OverlayImpl::onManifests(
 {
     auto const& journal = from->pJournal();
 
+    // With [manifest_gossip] 0 no received manifest is applied or relayed.
+    if (!app_.config().manifestGossip)
+    {
+        JLOG(journal.warn()) << "Manifest gossip off: dropped " << m->list_size()
+                             << " manifests from peer " << from->id();
+        return;
+    }
+
     // Process every trusted manifest, but stop processing untrusted ones once
     // the configured untrusted count has been handled, so the work stays
     // bounded. Trusted manifests are always processed: dropping one would delay
@@ -666,15 +701,24 @@ OverlayImpl::onManifests(
     std::size_t untrusted = 0;
     bool skippedUntrusted = false;
 
-    protocol::TMManifests relay;
+    std::vector<std::string_view> relay;
+    auto const rules = app_.getLedgerMaster().getValidatedRules();
 
     for (std::size_t i = 0; i < total; ++i)
     {
         auto& s = m->list().Get(i).stobject();
 
-        if (auto mo = deserializeManifest(s))
+        if (auto mo = deserializeManifest(s, journal, maxManifestBytes(rules)))
         {
+            // A Dilithium key waits for featureQuantum and a uov key for featureQuantumUOV.
+            if (!validatorKeysEnabled(*mo, rules))
+            {
+                JLOG(journal.debug()) << "Manifest: a key the rules do not accept";
+                continue;
+            }
+
             auto const serialized = mo->serialized;
+            bool const hasUovKey = mo->masterKeyForm || mo->signingKeyForm;
             // Resolve trust before applyManifest takes the manifest-cache
             // lock: listed() takes the validator-list lock, so ordering it
             // first avoids holding the two locks in opposite orders.
@@ -698,6 +742,11 @@ OverlayImpl::onManifests(
                 isTrusted ? ManifestRateLimitCapPolicy::Uncapped
                           : ManifestRateLimitCapPolicy::Capped);
 
+            // Checking a uov signature expands its key, which costs far more than a check
+            // of another key: a sender of one that does not verify is charged.
+            if (result == ManifestDisposition::Invalid && hasUovKey)
+                from->charge(resource::kFeeInvalidSignature, "invalid uov manifest");
+
             if (result == ManifestDisposition::Accepted)
             {
                 // N.B.: this is important; the applyManifest call above moves
@@ -712,7 +761,7 @@ OverlayImpl::onManifests(
                 app_.getOPs().pubManifest(*mo);
                 // NOLINTEND(bugprone-unchecked-optional-access)
 
-                relay.add_list()->set_stobject(s);
+                relay.emplace_back(s);
 
                 // Persist to the wallet DB only for trusted keys, so untrusted
                 // gossip never survives a restart.
@@ -741,9 +790,9 @@ OverlayImpl::onManifests(
                              << " untrusted";
     }
 
-    if (!relay.list().empty())
+    for (auto const& message : detail::splitManifests(relay, kMaxManifestsMessageBytes))
     {
-        forEach([m2 = std::make_shared<Message>(relay, protocol::mtMANIFESTS)](
+        forEach([m2 = std::make_shared<Message>(message, protocol::mtMANIFESTS)](
                     std::shared_ptr<PeerImp> const& p) { p->send(m2); });
     }
 }
@@ -1237,8 +1286,8 @@ OverlayImpl::relay(protocol::TMValidation const& m, UInt256 const& uid, PublicKe
     return {};
 }
 
-std::shared_ptr<Message>
-OverlayImpl::getManifestsMessage()
+std::vector<std::shared_ptr<Message>>
+OverlayImpl::getManifestsMessages()
 {
     std::scoped_lock const g(manifestLock_);
 
@@ -1293,24 +1342,23 @@ OverlayImpl::getManifestsMessage()
         // Shuffle the order. Cryptographic randomness is not needed here.
         std::shuffle(selected.begin(), selected.end(), defaultPrng());
 
-        protocol::TMManifests tm;
+        std::vector<std::string_view> manifests;
         auto& hr = app_.getHashRouter();
-        tm.mutable_list()->Reserve(static_cast<int>(selected.size()));
+        manifests.reserve(selected.size());
         for (auto const* e : selected)
         {
-            tm.add_list()->set_stobject(e->serialized.data(), e->serialized.size());
+            manifests.emplace_back(e->serialized);
             hr.addSuppression(e->hash);
         }
 
-        manifestMessage_.reset();
-
-        if (tm.list_size() != 0)
-            manifestMessage_ = std::make_shared<Message>(tm, protocol::mtMANIFESTS);
+        manifestMessages_.clear();
+        for (auto const& tm : detail::splitManifests(manifests, kMaxManifestsMessageBytes))
+            manifestMessages_.push_back(std::make_shared<Message>(tm, protocol::mtMANIFESTS));
 
         manifestListSeq_ = seq;
     }
 
-    return manifestMessage_;
+    return manifestMessages_;
 }
 
 void
@@ -1319,14 +1367,14 @@ OverlayImpl::relay(
     std::optional<std::reference_wrapper<protocol::TMTransaction>> tx,
     std::set<Peer::ID> const& toSkip)
 {
-    bool relay = tx.has_value();
-    if (relay)
+    if (tx)
     {
         auto const& txn = tx->get();
         SerialIter sit(makeSlice(txn.rawtransaction()));
         try
         {
-            relay = !isPseudoTx(STTx{sit});
+            if (isPseudoTx(STTx{sit}))
+                tx.reset();
         }
         catch (std::exception const&)
         {
@@ -1335,6 +1383,33 @@ OverlayImpl::relay(
             return;
         }
     }
+
+    relayChecked(hash, tx, toSkip);
+}
+
+void
+OverlayImpl::relay(
+    STTx const& tx,
+    protocol::TMTransaction const& m,
+    std::set<Peer::ID> const& toSkip)
+{
+    if (isPseudoTx(tx))
+    {
+        relayChecked(tx.getTransactionID(), std::nullopt, toSkip);
+    }
+    else
+    {
+        relayChecked(tx.getTransactionID(), m, toSkip);
+    }
+}
+
+void
+OverlayImpl::relayChecked(
+    UInt256 const& hash,
+    std::optional<std::reference_wrapper<protocol::TMTransaction const>> tx,
+    std::set<Peer::ID> const& toSkip)
+{
+    bool const relay = tx.has_value();
 
     Overlay::PeerSequence peers = {};
     std::size_t total = 0;
@@ -1495,9 +1570,19 @@ makeSquelchMessage(PublicKey const& validator, bool squelch, uint32_t squelchDur
     return std::make_shared<Message>(m, protocol::mtSQUELCH);
 }
 
+bool
+OverlayImpl::maySquelch(PublicKey const& validator) const
+{
+    return !pq::isValidatorReference(validator.slice()) ||
+        pq::isEnabled(app_.getLedgerMaster().getValidatedRules());
+}
+
 void
 OverlayImpl::unsquelch(PublicKey const& validator, Peer::ID id) const
 {
+    if (!maySquelch(validator))
+        return;
+
     if (auto const peer = findPeerByShortID(id); peer)
     {
         // optimize - multiple message with different
@@ -1509,6 +1594,9 @@ OverlayImpl::unsquelch(PublicKey const& validator, Peer::ID id) const
 void
 OverlayImpl::squelch(PublicKey const& validator, Peer::ID id, uint32_t squelchDuration) const
 {
+    if (!maySquelch(validator))
+        return;
+
     if (auto const peer = findPeerByShortID(id); peer)
     {
         peer->send(makeSquelchMessage(validator, true, squelchDuration));

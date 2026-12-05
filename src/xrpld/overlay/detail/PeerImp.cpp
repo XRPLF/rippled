@@ -7,10 +7,12 @@
 #include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/ledger/LedgerNodeHelpers.h>
 #include <xrpld/app/ledger/TransactionMaster.h>
+#include <xrpld/app/misc/OnChainManifests.h>
 #include <xrpld/app/misc/Transaction.h>
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/overlay/Cluster.h>
 #include <xrpld/overlay/ClusterNode.h>
+#include <xrpld/overlay/Message.h>
 #include <xrpld/overlay/Peer.h>
 #include <xrpld/overlay/ReduceRelayCommon.h>
 #include <xrpld/overlay/detail/Handshake.h>
@@ -38,17 +40,19 @@
 #include <xrpl/consensus/Validations.h>
 #include <xrpl/core/HashRouter.h>
 #include <xrpl/core/Job.h>
+#include <xrpl/core/NetworkIDService.h>
 #include <xrpl/core/PerfLog.h>
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/ledger/Ledger.h>
 #include <xrpl/peerfinder/Slot.h>
 #include <xrpl/peerfinder/Types.h>
-#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/LedgerHeader.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/Serializer.h>
@@ -67,6 +71,7 @@
 #include <xrpl/shamap/SHAMap.h>
 #include <xrpl/shamap/SHAMapNodeID.h>
 #include <xrpl/tx/apply.h>
+#include <xrpl/tx/transactors/system/SetManifest.h>
 
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/asio/bind_executor.hpp>
@@ -107,6 +112,33 @@
 using namespace std::chrono_literals;
 
 namespace xrpl {
+
+namespace detail {
+
+bool
+proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules const& rules)
+{
+    if (pq::isValidatorReference(nodePubKey))
+        return pq::isEnabled(rules) && sig.size() == pq::signatureBytes(pq::KeyType::UovIp);
+
+    switch (enabledPublicKeyType(nodePubKey, rules).value_or(KeyType::Ed25519))
+    {
+        case KeyType::Secp256k1:
+            return std::clamp<std::size_t>(sig.size(), 64, 72) == sig.size();
+        case KeyType::Dilithium:
+            return sig.size() == PublicKey::kDilithiumSignatureSize;
+        default:
+            return false;
+    }
+}
+
+bool
+squelchValidatorKeyValid(Slice const& key, Rules const& rules)
+{
+    return validatorMasterKeyEnabled(key, rules);
+}
+
+}  // namespace detail
 
 namespace {
 /**
@@ -173,11 +205,43 @@ PeerImp::PeerImp(
           peerFeatureEnabled(headers_, kFeatureLedgerReplay, app_.config().ledgerReplay))
     , ledgerReplayMsgHandler_(app, app.getLedgerReplayer())
 {
+    raiseSocketBuffers();
+
     JLOG(journal_.info())
         << "compression enabled " << (compressionEnabled_ == Compressed::On)
         << " vp reduce-relay base squelch enabled "
         << peerFeatureEnabled(headers_, kFeatureVprr, app_.config().vpReduceRelayBaseSquelchEnable)
         << " tx reduce-relay enabled " << txReduceRelayEnabled_;
+}
+
+void
+PeerImp::raiseSocketBuffers()
+{
+    // Increase TCP buffer sizes for quantum signature support
+    // Default macOS buffers are only 128KB, which can cause "stream truncated"
+    // errors when multiple validators send large quantum signatures simultaneously
+    try
+    {
+        constexpr int kBufferSize = 1024 * 1024;  // 1 MB
+        socket_.set_option(boost::asio::socket_base::send_buffer_size(kBufferSize));
+        socket_.set_option(boost::asio::socket_base::receive_buffer_size(kBufferSize));
+    }
+    catch (std::exception const& e)
+    {
+        JLOG(journal_.warn()) << "Failed to set socket buffer sizes: " << e.what();
+    }
+}
+
+std::size_t
+PeerImp::maxManifestsMessageSize() const
+{
+    auto const rules = app_.getLedgerMaster().getValidatedRules();
+    if (pq::isEnabled(rules))
+        return kMaxManifestsMessageBytes;
+    return maximumManifestsMessageSize(
+        trustedManifestCount(app_.config().maxTrustedCount),
+        untrustedManifestCount(app_.config().maxUntrustedCount),
+        maxManifestBytes(rules));
 }
 
 PeerImp::~PeerImp()
@@ -906,7 +970,7 @@ PeerImp::doProtocolStart()
             });
     }
 
-    if (auto const m = overlay_.getManifestsMessage())
+    for (auto const& m : overlay_.getManifestsMessages())
         send(m);
 
     setTimer();
@@ -1369,7 +1433,10 @@ PeerImp::handleTransaction(
         JLOG(pJournal_.debug()) << "Got tx " << txID;
 
         bool checkSignature = true;
-        if (cluster())
+        // A cluster peer is known by its node key, which stands in for no post-quantum
+        // signature: a transaction that signs with a Dilithium key or a uov reference is checked
+        // whatever the peer.
+        if (cluster() && !pq::hasPostQuantumSignature(*stx))
         {
             if (!m->has_deferred() || !m->deferred())
             {
@@ -1902,13 +1969,11 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
 
     auto const sig = makeSlice(set.signature());
 
-    // Preliminary check for the validity of the signature: A DER encoded
-    // signature can't be longer than 72 bytes.
-    if ((std::clamp<std::size_t>(sig.size(), 64, 72) != sig.size()) ||
-        (publicKeyType(makeSlice(set.nodepubkey())) != KeyType::Secp256k1))
+    if (!detail::proposalKeyAndSignatureValid(
+            makeSlice(set.nodepubkey()), sig, app_.getLedgerMaster().getValidatedRules()))
     {
         JLOG(pJournal_.warn()) << "Proposal: malformed";
-        fee_.update(resource::kFeeInvalidSignature, " signature can't be longer than 72 bytes");
+        fee_.update(resource::kFeeInvalidSignature, " invalid signature size for key type");
         return;
     }
 
@@ -1919,10 +1984,27 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
         return;
     }
 
+    PublicKey const publicKey{makeSlice(set.nodepubkey())};
+
+    // A uov validator reference verifies with the key form of the manifest
+    // that names it, held by this server. It can arrive before that manifest,
+    // so a reference with no current manifest is dropped without a charge and
+    // is not relayed. When the manifest is stored in the last validated
+    // ledger, a job applies it and a later message verifies.
+    std::shared_ptr<Blob const> keyForm;
+    if (pq::isValidatorReference(publicKey.slice()))
+    {
+        keyForm = validatorKeyForm(publicKey);
+        if (!keyForm)
+        {
+            JLOG(pJournal_.debug()) << "Proposal: no current manifest for the uov reference";
+            return;
+        }
+    }
+
     // RH TODO: when isTrusted = false we should probably also cache a key
     // suppression for 30 seconds to avoid doing a relatively expensive lookup
     // every time a spam packet is received
-    PublicKey const publicKey{makeSlice(set.nodepubkey())};
     auto const isTrusted = app_.getValidators().trusted(publicKey);
 
     // If the operator has specified that untrusted proposals be dropped then
@@ -1990,7 +2072,8 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
             proposeHash,
             closeTime,
             app_.getTimeKeeper().closeTime(),
-            calcNodeID(app_.getValidatorManifests().getMasterKey(publicKey))});
+            calcNodeID(app_.getValidatorManifests().getMasterKey(publicKey))},
+        std::move(keyForm));
 
     std::weak_ptr<PeerImp> const weak = shared_from_this();
     app_.getJobQueue().addJob(
@@ -1998,6 +2081,25 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
             if (auto const peer = weak.lock())
                 peer->checkPropose(isTrusted, m, proposal);
         });
+}
+
+std::shared_ptr<Blob const>
+PeerImp::validatorKeyForm(PublicKey const& pk)
+{
+    auto& manifests = app_.getValidatorManifests();
+    if (!pq::isValidatorReference(pk.slice()))
+        return manifests.getSigningKeyForm(pk);
+
+    if (auto form = manifests.getSigningKeyForm(pk))
+        return form;
+
+    // On a miss the lookup adds a job that reads the ledger; this message is dropped.
+    return overlay_.manifestLookup().keyFromLedger(
+        pk,
+        app_.getLedgerMaster().getValidatedLedger(),
+        manifests,
+        app_.getValidators(),
+        app_.getJobQueue());
 }
 
 void
@@ -2270,6 +2372,7 @@ PeerImp::onValidatorListMessage(
     }
 
     auto const applyResult = app_.getValidators().applyListsAndBroadcast(
+        app_.getLedgerMaster().getValidatedRules(),
         manifest,
         version,
         blobs,
@@ -2331,6 +2434,7 @@ PeerImp::onValidatorListMessage(
 
         break;
         case ListDisposition::Stale:
+        case ListDisposition::Kept:
         case ListDisposition::Untrusted:
         case ListDisposition::Invalid:
         case ListDisposition::UnsupportedVersion:
@@ -2362,6 +2466,9 @@ PeerImp::onValidatorListMessage(
             // There are very few good reasons for a peer to send an
             // old list, particularly more than once.
             fee_.update(resource::kFeeInvalidData, "expired");
+            break;
+        case ListDisposition::Kept:
+            // A list a uov publisher signed, which a peer relays honestly before QuantumUOV.
             break;
         case ListDisposition::Untrusted:
             // Charging this fee here won't hurt the peer in the normal
@@ -2413,6 +2520,10 @@ PeerImp::onValidatorListMessage(
                 break;
             case ListDisposition::Stale:
                 JLOG(pJournal_.warn()) << "Ignored " << count << "stale " << messageType;
+                break;
+            case ListDisposition::Kept:
+                JLOG(pJournal_.info()) << "Kept " << count << " " << messageType
+                                       << "(s) of a uov publisher until QuantumUOV is enabled";
                 break;
             case ListDisposition::Untrusted:
                 JLOG(pJournal_.warn()) << "Ignored " << count << " untrusted " << messageType;
@@ -2483,6 +2594,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
                     [this](PublicKey const& pk) {
                         return calcNodeID(app_.getValidatorManifests().getMasterKey(pk));
                     },
+                    [this](PublicKey const& pk) { return validatorKeyForm(pk); },
                     STValidation::DeserializeOptions{
                         .checkSignature = false,
                         .requireCanonicalOrder = true,
@@ -2495,6 +2607,32 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
                 return;
             }
             val->setSeen(closeTime);
+        }
+
+        auto const& signer = val->getSignerPublic();
+        auto const validatedRules = app_.getLedgerMaster().getValidatedRules();
+        if (pq::isValidatorReference(signer.slice()))
+        {
+            if (!pq::isEnabled(validatedRules))
+            {
+                JLOG(pJournal_.debug()) << "Validation: uov reference before featureQuantumUOV";
+                fee_.update(resource::kFeeInvalidData, "uov validation");
+                return;
+            }
+
+            // The reference can arrive before the manifest that resolves it,
+            // so it is dropped without a charge and is not relayed.
+            if (!val->getSigningKeyForm())
+            {
+                JLOG(pJournal_.debug()) << "Validation: no current manifest for the uov reference";
+                return;
+            }
+        }
+        else if (!enabledPublicKeyType(signer.slice(), validatedRules))
+        {
+            JLOG(pJournal_.debug()) << "Validation: Dilithium key before featureQuantum";
+            fee_.update(resource::kFeeInvalidData, "dilithium validation");
+            return;
         }
 
         if (!isCurrent(
@@ -2767,8 +2905,6 @@ PeerImp::processGetObjectByHash(std::shared_ptr<protocol::TMGetObjectByHash> con
         newObj.set_hash(hash.begin(), hash.size());
         auto const& data = nodeObject->getData();
         newObj.set_data(data.data(), data.size());
-        if (obj.has_nodeid())
-            newObj.set_index(obj.nodeid());
         if (obj.has_ledgerseq())
             newObj.set_ledgerseq(obj.ledgerseq());
     }
@@ -2892,7 +3028,8 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMSquelch> const& m)
         }
         auto const validator = m->validatorpubkey();
         auto const slice{makeSlice(validator)};
-        if (!publicKeyType(slice))
+        if (!detail::squelchValidatorKeyValid(
+                slice, self->app_.getLedgerMaster().getValidatedRules()))
         {
             self->fee_.update(resource::kFeeInvalidData, "squelch bad pubkey");
             return;
@@ -3014,7 +3151,6 @@ PeerImp::doTransactions(std::shared_ptr<protocol::TMGetObjectByHash> const& pack
         tx->set_rawtransaction(s.data(), s.size());
         tx->set_status(
             txn->getStatus() == TransStatus::INCLUDED ? protocol::tsCURRENT : protocol::tsNEW);
-        tx->set_receivetimestamp(app_.getTimeKeeper().now().time_since_epoch().count());
         tx->set_deferred(txn->getSubmitResult().queued);
     }
 
@@ -3104,12 +3240,32 @@ PeerImp::checkTransaction(
             }
         }
 
+        // The ingress fee check and checkValidity use the same rules, so they
+        // agree on whether OnChainManifests is enabled.
+        auto const& validatedRules = app_.getLedgerMaster().getValidatedRules();
+
+        // A manifest-authorized SetManifest's Fee follows the voted base fee,
+        // so a miss may be a fee setting this server has not reached yet.
+        // Drop it before any manifest signature work, but do not mark it bad:
+        // the same bytes can become canonical here.
+        if (auto const [fee, feeReason] = checkManifestIngressFee(app_, *stx, validatedRules);
+            fee == ManifestIngressFee::Refused)
+        {
+            JLOG(pJournal_.trace()) << "Dropping manifest-authorized tx " << stx->getTransactionID()
+                                    << ": " << feeReason;
+            charge(resource::kFeeUselessData, "manifest fee miss");
+            return;
+        }
+
         if (checkSignature)
         {
             // Check the signature before handing off to the job queue.
-            auto const& validatedRules = app_.getLedgerMaster().getValidatedRules();
-            if (auto [valid, validReason] =
-                    checkValidity(app_.getHashRouter(), *stx, validatedRules);
+            if (auto [valid, validReason] = checkValidity(
+                    app_.getHashRouter(),
+                    *stx,
+                    validatedRules,
+                    app_.getNetworkIDService().getNetworkID(),
+                    app_.getLedgerMaster().getValidatedLedger());
                 valid != Validity::Valid)
             {
                 if (!validReason.empty())
@@ -3117,17 +3273,24 @@ PeerImp::checkTransaction(
                     JLOG(pJournal_.debug()) << "Exception checking transaction: " << validReason;
                 }
 
-                // For a role-signature transaction, only cache BAD once
-                // fixCleanup3_4_0 is enabled on this node: the SigBad verdict
-                // then covers the post-fix prefix and cannot flip back.
-                // Before the amendment activates, checkValidity's own
-                // era-scoped cache handles the repeat lookups; setting BAD
-                // would block a correctly new-prefix-signed transaction until
-                // the router entry ages out. Remove the guard together with
-                // the amendment.
-                if (validatedRules.enabled(fixCleanup3_4_0) ||
-                    (!stx->isFieldPresent(sfSponsorSignature) &&
-                     !stx->isFieldPresent(sfCounterpartySignature)))
+                // A canonical SetManifest envelope relayed before
+                // OnChainManifests is enabled on this node, or before
+                // QuantumUOV when its manifest holds a uov key form, can
+                // verify once the amendment is. Do not mark it bad, and do not charge the peer,
+                // which may already run with the amendment. Any other SetManifest is handled as an
+                // invalid signature below.
+                if (isSetManifestBeforeActivation(
+                        *stx, validatedRules, app_.getNetworkIDService().getNetworkID()))
+                {
+                    return;
+                }
+
+                // Cache BAD only for a verdict that cannot flip under later rules: not
+                // for a role-signature transaction before fixCleanup3_4_0, not for one
+                // that signs with a UOV reference before QuantumUOV, and not for one
+                // that quantumGatesSignature names before Quantum. Until then
+                // checkValidity's own era-scoped cache handles repeat lookups.
+                if (sigBadIsFinal(*stx, validatedRules))
                 {
                     app_.getHashRouter().setFlags(stx->getTransactionID(), HashRouterFlags::BAD);
                 }
@@ -3177,7 +3340,12 @@ PeerImp::checkPropose(
 
     XRPL_ASSERT(packet, "xrpl::PeerImp::checkPropose : non-null packet");
 
-    if (!cluster() && !peerPos.checkSign())
+    // A cluster peer is known by its node key, which stands in for no post-quantum signature:
+    // a proposal by a Dilithium key or a uov validator reference is checked whatever the peer.
+    auto const proposalKeyType = publicKeyType(peerPos.publicKey());
+    bool const postQuantum =
+        proposalKeyType == KeyType::Dilithium || proposalKeyType == KeyType::UOV;
+    if ((!cluster() || postQuantum) && !peerPos.checkSign())
     {
         std::string const desc{"Proposal fails sig check"};
         JLOG(pJournal_.warn()) << desc;
@@ -3634,9 +3802,9 @@ PeerImp::processLedgerRequest(
             }
         }
 
-        JLOG(pJournal_.info()) << "processLedgerRequest: Got request for " << m->nodeids_size()
-                               << " node IDs at depth " << queryDepth << ", return "
-                               << ledgerData.nodes_size() << " nodes";
+        JLOG(pJournal_.debug()) << "processLedgerRequest: Got request for " << m->nodeids_size()
+                                << " node IDs at depth " << queryDepth << ", return "
+                                << ledgerData.nodes_size() << " nodes";
     }
 
     if (ledgerData.nodes_size() == 0)
