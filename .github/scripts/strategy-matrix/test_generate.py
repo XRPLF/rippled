@@ -224,7 +224,7 @@ def test_build_pkg_accepts_every_generated_variant() -> None:
     assert {
         g.sanitizer_variant(compiler, "Release", sanitizer)
         for compiler in ("gcc", "clang")
-        for sanitizer in g.PACKAGED_SANITIZERS
+        for sanitizer in g._SANITIZER_SUFFIX
     } == set(build_pkg.SANITIZER_VARIANTS)
     for event in EVENTS:
         for entry in g.expand_linux_packaging(LINUX, event):
@@ -266,128 +266,7 @@ def test_disabled_config_is_named_by_its_entries() -> None:
     assert g.entry_names("macos/arm64", platform) == ["macos-arm64-release-nix"]
 
 
-# --- MSan images --------------------------------------------------------------
-
-MSAN_TAG = "sha-0123abc"
-MSAN_IMAGES = g.LinuxImages(
-    build=f"ghcr.io/xrplf/xrpld/nix-{{distro}}:{MSAN_TAG}", package=IMAGES.package
-)
-
-
-def msan_linux(*configs: g.LinuxConfig) -> g.LinuxFile:
-    return g.LinuxFile(image=MSAN_IMAGES, configs={"ubuntu": list(configs)})
-
-
-def msan_config(**overrides: Any) -> g.LinuxConfig:
-    fields: dict[str, Any] = {
-        "compiler": ["clang"],
-        "sanitizers": [g.MEMORY_SANITIZER],
-    }
-    return linux_config(**{**fields, **overrides})
-
-
-def test_memory_configs_build_in_the_msan_image() -> None:
-    linux = msan_linux(
-        msan_config(sanitizers=[g.MEMORY_SANITIZER, "undefinedbehavior"])
-    )
-    images = {e.sanitizers: e.image for e in g.expand_linux_matrix(linux, g.Event.PUSH)}
-    assert images == {
-        g.MEMORY_SANITIZER: f"ghcr.io/xrplf/xrpld/nix-ubuntu-msan:{MSAN_TAG}",
-        "undefinedbehavior": f"ghcr.io/xrplf/xrpld/nix-ubuntu:{MSAN_TAG}",
-    }
-
-
-def test_msan_images_are_those_of_enabled_memory_configs() -> None:
-    linux = msan_linux(
-        msan_config(arch=[g.AMD64, g.ARM64]),
-        # The same distro and arch again: still one image per arch.
-        msan_config(build_type=["Release"]),
-        linux_config(sanitizers=["address"], arch=[g.ARM64]),
-    )
-    assert g.expand_msan_images(linux, MSAN_TAG) == [
-        g.MsanImageEntry(
-            distro="ubuntu",
-            arch=g.AMD64,
-            platform="linux/amd64",
-            runner="ubuntu-latest",
-            base_image=f"ghcr.io/xrplf/xrpld/nix-ubuntu:{MSAN_TAG}",
-            image=f"ghcr.io/xrplf/xrpld/nix-ubuntu-msan:{MSAN_TAG}",
-            arch_image=f"ghcr.io/xrplf/xrpld/nix-ubuntu-msan:{MSAN_TAG}-amd64",
-        ),
-        g.MsanImageEntry(
-            distro="ubuntu",
-            arch=g.ARM64,
-            platform="linux/arm64",
-            runner="ubuntu-24.04-arm",
-            base_image=f"ghcr.io/xrplf/xrpld/nix-ubuntu:{MSAN_TAG}",
-            image=f"ghcr.io/xrplf/xrpld/nix-ubuntu-msan:{MSAN_TAG}",
-            arch_image=f"ghcr.io/xrplf/xrpld/nix-ubuntu-msan:{MSAN_TAG}-arm64",
-        ),
-    ]
-
-
-def test_msan_images_take_the_tag_asked_for() -> None:
-    # As for --commit or --image-tag: not the tag of linux.json's build image.
-    other_tag = "sha-9999999"
-    (entry,) = g.expand_msan_images(msan_linux(msan_config()), other_tag)
-    assert entry.base_image == f"ghcr.io/xrplf/xrpld/nix-ubuntu:{other_tag}"
-    assert entry.image == f"ghcr.io/xrplf/xrpld/nix-ubuntu-msan:{other_tag}"
-
-
-def test_msan_images_pause_without_an_enabled_memory_config() -> None:
-    paused = msan_linux(
-        msan_config(disabled="a reason"), linux_config(sanitizers=["address"])
-    )
-    assert g.expand_msan_images(paused, MSAN_TAG) == []
-    assert g.expand_msan_images(msan_linux(), MSAN_TAG) == []
-
-
-def test_forced_msan_images_default_only_when_none_is_named() -> None:
-    distro, arch = g.MSAN_DEFAULT_IMAGE
-    forced = g.expand_msan_images(msan_linux(), MSAN_TAG, force=True)
-    assert [(e.distro, e.arch) for e in forced] == [(distro, arch)]
-    named = msan_linux(msan_config(arch=[g.ARM64]))
-    forced = g.expand_msan_images(named, MSAN_TAG, force=True)
-    assert [(e.distro, e.arch) for e in forced] == [("ubuntu", g.ARM64)]
-
-
-def test_packaged_config_cannot_use_the_memory_sanitizer() -> None:
-    package = {"package": {}, **WITH_VALIDATOR_KEYS}
-    assert rejected(sanitizers=[g.MEMORY_SANITIZER], **package)
-    assert not rejected(sanitizers=["address"], **package)
-    assert not rejected(sanitizers=[g.MEMORY_SANITIZER])
-
-
-def test_msan_image_names() -> None:
-    assert (
-        g.msan_image("ghcr.io/o/nix-ubuntu:sha-1") == "ghcr.io/o/nix-ubuntu-msan:sha-1"
-    )
-    # A colon before the last slash is a registry port, not a tag.
-    assert g.msan_image("host:5000/nix-ubuntu") == "host:5000/nix-ubuntu-msan"
-    assert g.with_tag("host:5000/nix:old", "new") == "host:5000/nix:new"
-    assert g.tag_of("host:5000/nix") == ""
-    assert g.tag_of("ghcr.io/o/nix:sha-1") == "sha-1"
-
-
-def test_image_tags_name_commits() -> None:
-    commit = "0123abcdef" * 4
-    assert g.image_tag_of_commit(commit) == "sha-0123abc"
-    assert g.commit_of_image_tag("sha-0123abc") == "0123abc"
-    assert g.commit_of_image_tag(f"sha-{commit}") == commit
-    for tag in ("latest", "sha-0123ab", "sha-0123abg", "0123abc", "sha-0123abc-amd64"):
-        try:
-            g.commit_of_image_tag(tag)
-        except AssertionError:
-            continue
-        raise AssertionError(f"accepted {tag!r}")
-
-
 # --- invariants over the JSON files -------------------------------------------
-
-
-def test_image_tag_names_a_commit() -> None:
-    # The MSan image workflow builds from the commit the tag names.
-    assert g.commit_of_image_tag(g.tag_of(LINUX.image.build))
 
 
 def test_config_names_are_unique() -> None:

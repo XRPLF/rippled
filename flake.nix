@@ -35,7 +35,7 @@
       packages = forEachSystem (
         args:
         import ./nix/ci-env.nix args
-        # Imported only when asked for: nix/docker/Dockerfile does not copy it.
+        # A package of its own, so that the default package does not depend on it.
         // args.pkgs.lib.optionalAttrs args.pkgs.stdenv.hostPlatform.isLinux {
           msan-libcxx = import ./nix/msan-libcxx.nix args;
         }

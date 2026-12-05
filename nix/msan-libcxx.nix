@@ -2,7 +2,8 @@
 # `msan-libcxx`. SANITIZERS=memory builds link it instead of the uninstrumented
 # libstdc++: MSan reports a read of memory that uninstrumented code wrote, so
 # the C++ library must be instrumented too. Not part of the CI environment:
-# nix/docker/msan.Dockerfile adds it to a plain nix image.
+# nix/docker/Dockerfile builds it as a package of its own and adds it to the
+# image in separate layers.
 #
 # Built from the nixpkgs libc++ of the same llvmPackages as clang, so the LLVM
 # release matches, and with the custom-glibc clang, so it needs only the custom
