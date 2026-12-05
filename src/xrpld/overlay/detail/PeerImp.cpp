@@ -3121,7 +3121,9 @@ PeerImp::checkTransaction(
             return;
         }
 
-        if (checkSignature)
+        // No verdict is forced for a SetManifest: only checkValidity() verifies
+        // the signatures of its manifest.
+        if (checkSignature || hasManifestAuthorityMarkers(*stx))
         {
             // Check the signature before handing off to the job queue.
             if (auto [valid, validReason] = checkValidity(

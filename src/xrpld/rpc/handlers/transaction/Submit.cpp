@@ -167,7 +167,9 @@ doSubmit(rpc::JsonContext& context)
             return jvResult;
         }
 
-        if (!context.app.checkSigs())
+        // No verdict is forced for a SetManifest: only checkValidity() verifies
+        // the signatures of its manifest.
+        if (!context.app.checkSigs() && !hasManifestAuthorityMarkers(*stTx))
         {
             forceValidity(
                 context.app.getHashRouter(), stTx->getTransactionID(), Validity::SigGoodOnly);

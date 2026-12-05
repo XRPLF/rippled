@@ -1086,19 +1086,22 @@ class SetManifest_test : public beast::unit_test::Suite
         {
             auto const unsignedTx =
                 envelope(env, makeManifestWithoutMasterSignature(master), master.id());
-            expectMalformed(unsignedTx, "parseManifest failed", "no master signature");
+            expectMalformed(unsignedTx, "deserializeManifest failed", "no master signature");
             expectBadManifestSignature(*unsignedTx, "no master signature");
         }
 
-        // A manifest whose signatures do not check out. checkValidity() would
-        // stop this before preflight, so only a direct apply reaches the
-        // transactor's own verify() call.
+        // A manifest whose signatures do not check out. Only checkValidity()
+        // verifies them: it gives the reason once and keeps the verdict for
+        // the transaction ID, and the apply path refuses the transaction for
+        // that verdict.
         {
             auto bad = good;
             bad[bad.size() - 1] ^= 0xFF;
             auto const badTx = envelope(env, bad, master.id());
-            expectMalformed(badTx, "manifest.verify failed", "changed signature");
             expectBadManifestSignature(*badTx, "changed signature");
+            auto const [ter, logText] = applyDirectLog(env, badTx);
+            BEAST_EXPECTS(ter == temINVALID, transToken(ter));
+            BEAST_EXPECTS(logText.contains("preflight2: bad signature"), logText);
         }
 
         // Account is derived from the master key, so another account is a
@@ -1191,6 +1194,19 @@ class SetManifest_test : public beast::unit_test::Suite
         {
             auto const ter = applyDirect(env, priced);
             BEAST_EXPECTS(ter == tesSUCCESS, transToken(ter));
+        }
+
+        // A forced verdict does not cover the manifest signatures. A server
+        // that does not check signatures still verifies the manifest.
+        {
+            auto bad = makeManifest(other, ephemeral, 1);
+            bad[bad.size() - 1] ^= 0xFF;
+            env.app().checkSigs(false);
+            auto const result = submit(env, envelope(env, bad, other.id()));
+            env.app().checkSigs(true);
+            BEAST_EXPECTS(result[jss::error] == "invalidTransaction", to_string(result));
+            env.close();
+            BEAST_EXPECT(!env.le(keylet::manifest(other.pk())));
         }
     }
 

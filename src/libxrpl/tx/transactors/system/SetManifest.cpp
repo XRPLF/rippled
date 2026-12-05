@@ -125,6 +125,30 @@ manifestObject(STTx const& tx)
     return tx.peekAtField(sfManifest).downcast<STObject>();
 }
 
+// What the ledger logic reads from a manifest.
+struct ManifestKeys
+{
+    std::uint32_t sequence;
+    PublicKey masterKey;
+    // Absent for a revocation.
+    std::optional<PublicKey> signingKey;
+};
+
+// The keys and the sequence of the sfManifest object of a transaction.
+// preflight must have parsed `manifest`: a key of an unknown type is a
+// logic error here.
+ManifestKeys
+manifestKeys(STObject const& manifest)
+{
+    ManifestKeys keys{
+        .sequence = manifest.getFieldU32(sfSequence),
+        .masterKey = PublicKey{makeSlice(manifest.getFieldVL(sfPublicKey))},
+        .signingKey = std::nullopt};
+    if (manifest.isFieldPresent(sfSigningPubKey))
+        keys.signingKey.emplace(makeSlice(manifest.getFieldVL(sfSigningPubKey)));
+    return keys;
+}
+
 }  // namespace
 
 bool
@@ -147,7 +171,7 @@ hasCanonicalSetManifestShape(STTx const& tx, std::uint32_t networkID) noexcept
         auto const canonicalBytes = canonical.getSerializer();
         return actualBytes.slice() == canonicalBytes.slice();
     }
-    catch (std::exception const&)
+    catch (std::exception const&)  // LCOV_EXCL_LINE each throw here is a std::exception
     {
         return false;
     }
@@ -204,26 +228,13 @@ SetManifest::preflight(PreflightContext const& ctx)
         return temMALFORMED;
     }
 
-    // sfManifest must match the manifest template and be validly signed.
-    auto const manifest = deserializeManifest(manifestObject(tx), j);
-
-    if (!manifest.has_value())
+    // sfManifest must match the manifest template. checkValidity() verifies
+    // its signatures, and the shape check derived sfAccount from its master
+    // key. Whether the master key is already revoked depends on ledger state,
+    // so preclaim checks it.
+    if (!deserializeManifest(manifestObject(tx), j))
     {
-        JLOG(j.debug()) << "SetManifest: invalid manifest passed (parseManifest failed).";
-        return temMALFORMED;
-    }
-
-    if (!manifest->verify())
-    {
-        JLOG(j.debug()) << "SetManifest: invalid manifest passed (manifest.verify failed).";
-        return temMALFORMED;
-    }
-
-    // The master key must be the sfAccount. Whether the master key is already
-    // revoked depends on ledger state, so preclaim checks it.
-    if (tx.getAccountID(sfAccount) != calcAccountID(manifest->masterKey))
-    {
-        JLOG(j.debug()) << "SetManifest: master key must match sfAccount (r-address).";
+        JLOG(j.debug()) << "SetManifest: invalid manifest (deserializeManifest failed).";
         return temMALFORMED;
     }
 
@@ -256,12 +267,12 @@ SetManifest::preclaim(PreclaimContext const& ctx)
 
     // The account must exist: it pays the fee and anchors sfManifestID.
     auto const sle = ctx.view.read(keylet::account(id));
+    // LCOV_EXCL_START checkSeqProxy returned terNO_ACCOUNT for a missing account
     if (!sle)
         return terNO_ACCOUNT;
+    // LCOV_EXCL_STOP
 
-    auto const newManifest = deserializeManifest(manifestObject(ctx.tx), ctx.j);
-    if (!newManifest)
-        return tefINTERNAL;  // LCOV_EXCL_LINE preflight already parsed this successfully
+    auto const newManifest = manifestKeys(manifestObject(ctx.tx));
 
     // Replay protection. A byte-identical resubmission is rejected as
     // tefALREADY by checkPriorTxAndLastLedger, but the canonical Fee follows
@@ -287,7 +298,7 @@ SetManifest::preclaim(PreclaimContext const& ctx)
                 return tefREVOKED_MANIFEST;
             }
 
-            if (newManifest->sequence <= sleOld->getFieldU32(sfSequence))
+            if (newManifest.sequence <= sleOld->getFieldU32(sfSequence))
             {
                 JLOG(ctx.j.warn()) << "SetManifest: Manifest sequence already passed. " << id;
                 return tefPAST_MANIFEST_SEQ;
@@ -305,7 +316,7 @@ SetManifest::preclaim(PreclaimContext const& ctx)
     // keylet can be held as well: by another account's ephemeral copy, when
     // this master key is that account's ephemeral key. Left to doApply, that
     // would be reported as a corrupt ledger.
-    if (auto const sleMaster = ctx.view.read(keylet::manifest(newManifest->masterKey));
+    if (auto const sleMaster = ctx.view.read(keylet::manifest(newManifest.masterKey));
         sleMaster && sleMaster->getAccountID(sfAccount) != id)
     {
         JLOG(ctx.j.warn()) << "SetManifest: Master key already claimed as an ephemeral key "
@@ -314,9 +325,9 @@ SetManifest::preclaim(PreclaimContext const& ctx)
         return tefMANIFEST_KEY_IN_USE;
     }
 
-    if (newManifest->signingKey)
+    if (newManifest.signingKey)
     {
-        auto const sleEph = ctx.view.read(keylet::manifest(*newManifest->signingKey));
+        auto const sleEph = ctx.view.read(keylet::manifest(*newManifest.signingKey));
         if (sleEph && sleEph->getAccountID(sfAccount) != id)
         {
             JLOG(ctx.j.warn()) << "SetManifest: Ephemeral key already claimed by another "
@@ -351,12 +362,7 @@ SetManifest::doApply()
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
     STObject const& obj = manifestObject(ctx_.tx);
-
-    auto const manifest = deserializeManifest(obj, j_);
-
-    // Both of these were established in preflight.
-    if (!manifest || calcAccountID(manifest->masterKey) != accountID_)
-        return tefINTERNAL;  // LCOV_EXCL_LINE
+    auto const manifest = manifestKeys(obj);
 
     // A manifest is stored twice so it can be found from either key:
     //   keylet::manifest(masterKey)  -> obj1, sfManifestID -> obj2
@@ -394,10 +400,10 @@ SetManifest::doApply()
         view().erase(sleMan1);
     }
 
-    Keylet const klMan1 = keylet::manifest(manifest->masterKey);
+    Keylet const klMan1 = keylet::manifest(manifest.masterKey);
     std::optional<Keylet> klMan2;
-    if (!manifest->revoked() && manifest->signingKey)
-        klMan2 = keylet::manifest(*manifest->signingKey);
+    if (manifest.signingKey)
+        klMan2 = keylet::manifest(*manifest.signingKey);
 
     // Neither key may still be occupied: preclaim rejects a key held by another
     // account or by this account's current manifest, and the block above
