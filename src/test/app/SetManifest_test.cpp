@@ -352,6 +352,9 @@ class SetManifest_test : public beast::unit_test::Suite
         expectEngineResult(submit(env, makeManifest(master, ephemeral, 1)), "tesSUCCESS");
         env.close();
 
+        // 10 * (100 + 10 * 208)
+        env.require(Balance(master, XRP(1000) - drops(21'800)));
+
         // A manifest is written twice so it can be found from either key, and
         // each copy points at the other.
         auto const byMaster = env.le(keylet::manifest(master.pk()));
@@ -459,6 +462,10 @@ class SetManifest_test : public beast::unit_test::Suite
             submit(env, makeManifest(master, ephemeral, std::numeric_limits<std::uint32_t>::max())),
             "tesSUCCESS");
         env.close();
+
+        // The first manifest has 208 bytes and the revocation has 107 bytes:
+        // 10 * (100 + 10 * 208) and 10 * (100 + 10 * 107).
+        env.require(Balance(master, XRP(1000) - drops(21'800) - drops(11'700)));
 
         // A revocation has no signing key, so only the master key's copy
         // exists and it points at nothing.
@@ -1041,6 +1048,8 @@ class SetManifest_test : public beast::unit_test::Suite
         // transaction, and ingress drops it before manifest crypto.
         auto const priced = envelope(env, good, master.id());
         auto const canonicalFee = priced->getFieldAmount(sfFee).xrp();
+        // 10 * (100 + 10 * 208)
+        BEAST_EXPECTS(canonicalFee == XRPAmount{21'800}, to_string(canonicalFee));
         {
             auto const ingressFee =
                 checkManifestIngressFee(env.app(), *priced, env.current()->rules()).first;
@@ -1076,10 +1085,6 @@ class SetManifest_test : public beast::unit_test::Suite
 
         Account const master{"master", KeyType::Ed25519};
         Account const eph1{"eph1", KeyType::Ed25519};
-        auto const units = [](STObject const& manifestObject) {
-            return 100 +
-                (10 * static_cast<std::int64_t>(manifestObject.getSerializer().getDataLength()));
-        };
         auto const manifest = makeManifest(master, eph1, 1);
 
         // A sequence of 5 bytes, two keys of 35 bytes each, a signature of 66
@@ -1097,8 +1102,6 @@ class SetManifest_test : public beast::unit_test::Suite
             ordinaryTx = canonicalTx(ordinary, manifest);
             if (!BEAST_EXPECT(ordinaryTx))
                 return;
-            BEAST_EXPECT((*ordinaryTx)[sfFee].xrp().drops() == 10 * units(manifestOf(*ordinaryTx)));
-
             // 10 * (100 + 10 * 208)
             auto const ordinaryFee = (*ordinaryTx)[sfFee].xrp();
             BEAST_EXPECTS(ordinaryFee == XRPAmount{21'800}, to_string(ordinaryFee));
@@ -1144,9 +1147,6 @@ class SetManifest_test : public beast::unit_test::Suite
         auto const expensiveTx = canonicalTx(expensive, manifest);
         if (!BEAST_EXPECT(expensiveTx))
             return;
-        BEAST_EXPECT(
-            (*expensiveTx)[sfFee].xrp().drops() == 100'000 * units(manifestOf(*expensiveTx)));
-
         // 100'000 * (100 + 10 * 208)
         auto const expensiveFee = (*expensiveTx)[sfFee].xrp();
         BEAST_EXPECTS(expensiveFee == XRPAmount{218'000'000}, to_string(expensiveFee));
@@ -1215,6 +1215,9 @@ class SetManifest_test : public beast::unit_test::Suite
         expectEngineResult(submit(expensive, manifest), "tesSUCCESS");
         expensive.close();
         BEAST_EXPECT(expensive.le(keylet::manifest(master.pk())));
+
+        // 100'000 * (100 + 10 * 208)
+        expensive.require(Balance(master, XRP(10'000) - drops(218'000'000)));
     }
 
     void
