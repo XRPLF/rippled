@@ -386,11 +386,13 @@ documentEntries(json::Value const& list, std::uint32_t version, Report& report)
             report.fail(R"(a version 1 list needs "blob" and "signature" and no "blobs_v2")");
             return std::nullopt;
         }
-        return std::vector<BlobEntry>{{
-            .blob = list[jss::blob].asString(),
-            .signature = list[jss::signature].asString(),
-            .manifest = std::nullopt,
-        }};
+        return std::vector<BlobEntry>{
+            BlobEntry{
+                .blob = list[jss::blob].asString(),
+                .signature = list[jss::signature].asString(),
+                .manifest = std::nullopt,
+            },
+        };
     }
 
     if (!list.isMember(jss::blobs_v2) || !list[jss::blobs_v2].isArray() ||
