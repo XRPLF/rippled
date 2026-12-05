@@ -21,12 +21,14 @@
 #include <Fixtures.h>
 
 #include <cctype>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -63,6 +65,12 @@ struct ListSigningTest : ::testing::Test
     {
         return errorOf([&] { std::ignore = parseUnsignedList(text); });
     }
+
+    std::string const v2Shape =
+        R"(a version 2 list needs 1 to 5 "blobs_v2" entries and no top-level "blob")";
+    std::string const entryShape =
+        "every \"blobs_v2\" entry needs \"blob\" and \"signature\" strings and an optional "
+        "\"manifest\" string";
 
     // Verifies and expects @p error among the report's errors.
     void
@@ -251,7 +259,8 @@ TEST_F(ListSigningTest, files)
     auto const missing = std::filesystem::path(dir.file("missing.txt"));
     EXPECT_EQ(
         errorOf([&] { std::ignore = loadManifestFile(missing); }),
-        "Failed to open file: " + missing.string());
+        "Failed to open file: " + missing.string() + ": " +
+            std::generic_category().message(ENOENT));
 
     auto const listFile = std::filesystem::path(dir.file("unsigned.json"));
     writeFile(listFile, unsignedListText(validators, 3, 5000));
@@ -997,7 +1006,7 @@ TEST_F(ListSigningTest, append_refuses_manifest_of_another_master_key)
     }
 }
 
-TEST_F(ListSigningTest, verify_rejects)
+TEST_F(ListSigningTest, verify_rejects_version_1_documents)
 {
     auto const good = signed1();
 
@@ -1066,10 +1075,12 @@ TEST_F(ListSigningTest, verify_rejects)
         bad[jss::blobs_v2] = json::Value(json::ValueType::Array);
         expectError(bad, R"(a version 1 list needs "blob" and "signature" and no "blobs_v2")");
     }
+}
 
+TEST_F(ListSigningTest, verify_rejects_version_2_documents)
+{
+    auto const good = signed1();
     auto const v2 = signed2();
-    std::string const v2Shape =
-        R"(a version 2 list needs 1 to 5 "blobs_v2" entries and no top-level "blob")";
     {
         auto bad = v2;
         bad[jss::blobs_v2] = json::Value(json::ValueType::Array);
@@ -1078,9 +1089,6 @@ TEST_F(ListSigningTest, verify_rejects)
         bad[jss::blob] = "x";
         expectError(bad, v2Shape);
     }
-    std::string const entryShape =
-        "every \"blobs_v2\" entry needs \"blob\" and \"signature\" strings and an optional "
-        "\"manifest\" string";
     {
         auto bad = v2;
         bad[jss::blobs_v2][0u].removeMember(jss::signature);
@@ -1184,8 +1192,13 @@ TEST_F(ListSigningTest, verify_rejects)
             signList(commented, publisher.signingKey, publisher.token.validationSecret);
         expectError(bad, "blob 0: Not a JSON object");
     }
+}
 
-    // One case per operand of each shape check
+// One case per operand of each shape check
+TEST_F(ListSigningTest, verify_rejects_each_malformed_shape)
+{
+    auto const good = signed1();
+    auto const v2 = signed2();
     std::string const versionError = "\"version\" must be 1 or 2";
     std::string const stringsError = R"("public_key" and "manifest" must be strings)";
     std::string const v1Shape =

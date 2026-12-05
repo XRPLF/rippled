@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -31,6 +32,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -189,7 +191,8 @@ TEST_F(SigningKeysTest, key_file_fields)
 {
     EXPECT_EQ(
         errorOf([&] { std::ignore = loadKeyFile(keyFile); }),
-        "Failed to open key file: " + keyFile.string());
+        "Failed to open key file: " + keyFile.string() + ": " +
+            std::generic_category().message(ENOENT));
 
     writeFile(keyFile, "{{}");
     EXPECT_EQ(

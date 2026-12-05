@@ -466,8 +466,7 @@ cmdDiscardToken(Args const&, Context const& ctx)
     auto keys = loadKeyFile(ctx.options.keyFile);
     keys.discardToken();
     saveKeyFile(ctx.options.keyFile, keys);
-    ctx.out << "The pending token is discarded. The next token has sequence " << keys.sequence() + 1
-            << ".\n";
+    ctx.out << "The pending token is discarded.\n";
     return EXIT_SUCCESS;
 }
 

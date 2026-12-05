@@ -267,12 +267,14 @@ TEST_F(CommandsTest, create_token)
 {
     EXPECT_EQ(
         commandError("create_token", {}, options),
-        "Failed to open key file: " + options.keyFile.string());
+        "Failed to open key file: " + options.keyFile.string() + ": " +
+            std::generic_category().message(ENOENT));
     // A missing directory is reported as the missing key file, not as a lock failure
     auto const inMissingDir = file("missing") / "k.json";
     EXPECT_EQ(
         commandError("create_token", {}, optionsFor(inMissingDir)),
-        "Failed to open key file: " + inMissingDir.string());
+        "Failed to open key file: " + inMissingDir.string() + ": " +
+            std::generic_category().message(ENOENT));
     run("create_keys", {}, options);
 
     auto const r = run("create_token", {}, options);
@@ -865,14 +867,13 @@ TEST_F(CommandsTest, discard_token)
 {
     EXPECT_EQ(
         commandError("discard_token", {}, optionsFor(file("none.json"))),
-        "Failed to open key file: " + file("none.json").string());
+        "Failed to open key file: " + file("none.json").string() + ": " +
+            std::generic_category().message(ENOENT));
     run("create_keys", {}, options);
     EXPECT_EQ(commandError("discard_token", {}, options), "No pending token to discard");
 
     auto const first = run("start_token", {}, options).out;
-    EXPECT_EQ(
-        run("discard_token", {}, options).out,
-        "The pending token is discarded. The next token has sequence 2.\n");
+    EXPECT_EQ(run("discard_token", {}, options).out, "The pending token is discarded.\n");
     EXPECT_EQ(keys(options).sequence(), 1u);
     // Nothing is pending, and the next token signs other bytes
     EXPECT_EQ(commandError("finish_token", {"00"}, options), "No pending token to finish");
@@ -1026,7 +1027,8 @@ TEST_F(CommandsTest, list_commands)
         writeFile(*bad.outFile, "previous");
         EXPECT_EQ(
             commandError("sign_list", {file("missing.json").string()}, bad),
-            "Failed to open file: " + file("missing.json").string());
+            "Failed to open file: " + file("missing.json").string() + ": " +
+                std::generic_category().message(ENOENT));
         EXPECT_EQ(readFile(*bad.outFile), "previous");
         for (auto const& entry : std::filesystem::directory_iterator(bad.outFile->parent_path()))
         {
@@ -1042,7 +1044,8 @@ TEST_F(CommandsTest, list_commands)
     }
     EXPECT_EQ(
         commandError("verify_list", {file("missing.json").string()}, verifier),
-        "Failed to open file: " + file("missing.json").string());
+        "Failed to open file: " + file("missing.json").string() + ": " +
+            std::generic_category().message(ENOENT));
     writeFile(file("not.json"), "nope\n");
     EXPECT_EQ(
         commandError("verify_list", {file("not.json").string()}, verifier),
@@ -1343,7 +1346,9 @@ TEST_F(CommandsTest, cli)
     // A refused command exits 1
     auto const missing = runBinary(dir, {"--keyfile", key, "create_token"});
     EXPECT_EQ(missing.rc, EXIT_FAILURE);
-    EXPECT_EQ(missing.err, "Failed to open key file: " + key + "\n");
+    EXPECT_EQ(
+        missing.err,
+        "Failed to open key file: " + key + ": " + std::generic_category().message(ENOENT) + "\n");
 }
 
 // Every call xrpld-publisher makes, in its argument order, and the output it

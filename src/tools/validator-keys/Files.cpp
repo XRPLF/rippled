@@ -97,7 +97,7 @@ readFile(std::filesystem::path const& file)
             "File is larger than " + std::to_string(kMaxFileBytes) + " bytes: " + file.string());
     }
     if (ec)
-        Throw<std::runtime_error>("Failed to open file: " + file.string());
+        Throw<std::runtime_error>("Failed to open file: " + file.string() + ": " + ec.message());
     return text;
 }
 
@@ -184,7 +184,11 @@ TempFile::commitNew()
             return false;
         fail();
     }
-    // The destructor removes the temporary name.
+    // The file must keep one name only: a second one would be a copy of a
+    // key file that nobody knows about.
+    if (::unlink(temp_.c_str()) != 0)
+        fail();
+    committed_ = true;
     syncDirectory(target_);
     return true;
 }
@@ -195,7 +199,10 @@ loadKeyFile(std::filesystem::path const& keyFile)
     std::error_code ec;
     auto const text = getFileContents(ec, keyFile);
     if (ec)
-        Throw<std::runtime_error>("Failed to open key file: " + keyFile.string());
+    {
+        Throw<std::runtime_error>(
+            "Failed to open key file: " + keyFile.string() + ": " + ec.message());
+    }
     json::Value jKeys;
     if (!json::Reader().parse(text, jKeys) || !jKeys.isObject())
         Throw<std::runtime_error>("Unable to parse json key file: " + keyFile.string());
