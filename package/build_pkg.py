@@ -50,10 +50,7 @@ SANITIZER_VARIANTS = {
 VARIANTS = ("", "assert", *SANITIZER_VARIANTS)
 
 # The suppression file of each sanitizer in sanitizers/suppressions, keyed by
-# the build metadata of that sanitizer, under its environment variable. These
-# are the files that CI runs the tests with (reusable-build-test-config.yml). A
-# sanitizer build has its default options compiled in, and they name the
-# suppression file (cmake/XrplSanitizers.cmake). An ASan build runs
+# its build metadata and its environment variable. An ASan build runs
 # LeakSanitizer too.
 SANITIZER_SUPPRESSIONS = {
     "ASAN": {"ASAN_OPTIONS": "asan.supp", "LSAN_OPTIONS": "lsan.supp"},
@@ -66,12 +63,10 @@ SANITIZER_SUPPRESSIONS = {
 SANITIZER_DIR = f"/usr/share/{BASE_NAME}/sanitizers"
 SANITIZER_DIR_ARG = f"-Dsanitizer_suppressions_dir={SANITIZER_DIR}"
 
-# The package that installs llvm-symbolizer, which a sanitizer runs from PATH to
-# name the functions and the source files of a report. 'llvm' installs it under
-# that name on every distribution that the packages target. A versioned package
-# such as 'llvm-19' only installs 'llvm-symbolizer-19', which a sanitizer does
-# not find. addr2line of binutils cannot read the line tables that clang writes
-# on the older of those distributions.
+# The package with llvm-symbolizer, which a sanitizer needs to name functions
+# and source files. A versioned package such as 'llvm-19' installs only
+# 'llvm-symbolizer-19', which a sanitizer does not find, and addr2line cannot
+# read the line tables of clang on the older distributions.
 SANITIZER_SYMBOLIZER = "llvm"
 
 # Files both packaging systems consume, staged under the same names.
@@ -174,8 +169,7 @@ def render(template: Path, dest: Path, values: dict[str, str]) -> None:
     """
     text = template.read_text()
     for token, value in values.items():
-        # A line that holds only a token without a value is removed: a blank
-        # line ends a stanza.
+        # A blank line would end the stanza.
         if not value:
             text = re.sub(rf"^@{token}@\n", "", text, flags=re.MULTILINE)
         text = text.replace(f"@{token}@", value)
@@ -235,10 +229,8 @@ def sanitizer_suppressions(variant: str) -> dict[str, str]:
 
 
 def suppressions_option(path: Path | str) -> str:
-    """The sanitizer option that names a suppression file, as
-    cmake/XrplSanitizers.cmake compiles it into a binary.
-
-    The path is quoted, because a sanitizer ends an unquoted value at a space.
+    """The sanitizer option that names a suppression file. The path is quoted,
+    because a sanitizer ends an unquoted value at a space.
 
     @param path The path of the suppression file.
     @return The option, in the format of the environment variable.
@@ -250,9 +242,8 @@ def suppressions_option(path: Path | str) -> str:
 def sanitizer_environment(variant: str) -> dict[str, str]:
     """The environment that lets the binary of a sanitizer variant run here.
 
-    The binary reads its suppression files from SANITIZER_DIR, where they are
-    only once the package is installed. Each variable names the same file in
-    the source tree, which replaces the compiled-in path.
+    The compiled-in paths exist only once the package is installed, so each
+    variable names the file in the source tree.
 
     @param variant The sanitizer variant that the package is built as.
     @return The option that names the suppression file, by environment variable.
@@ -267,8 +258,7 @@ def sanitizer_environment(variant: str) -> dict[str, str]:
 def check_sanitizer_dir(xrpld: Path, variant: str) -> None:
     """Fail unless the binary reads its suppression files from SANITIZER_DIR.
 
-    A binary built with another directory would not start once its package is
-    installed, because the sanitizer stops when it cannot read the file.
+    Otherwise the installed binary would stop at startup.
 
     @param xrpld The binary that is about to be packaged.
     @param variant The sanitizer variant that the package is built as.
@@ -289,11 +279,11 @@ def check_sanitizer_dir(xrpld: Path, variant: str) -> None:
 def sanitizer_depends(name: str) -> str:
     """The lines that a sanitizer package adds to the Depends field of control.in.
 
-    A sanitizer can only name the functions and the source files of a report,
-    and match the suppressions that name them, with the debug symbols of the
-    binary and a symbolizer. dh_strip moves the symbols into the -dbgsym
-    package, so the package depends on that one, at its own version, and on
-    SANITIZER_SYMBOLIZER.
+    A sanitizer needs the debug symbols, which dh_strip moves into the -dbgsym
+    package, and a symbolizer to name functions and source files.
+
+    @param name The name of the package.
+    @return The lines for its -dbgsym package and SANITIZER_SYMBOLIZER.
     """
     return f" {name}-dbgsym (= ${{binary:Version}}),\n {SANITIZER_SYMBOLIZER},"
 
@@ -504,8 +494,6 @@ def main() -> None:
         "packaging, or point --build-dir at the directory holding them."
     )
 
-    # The spec does not install the suppression files of a sanitizer, and no
-    # sanitizer build is packaged as an RPM.
     assert package_type == "deb" or variant not in SANITIZER_VARIANTS, (
         f"the {variant} variant can only be packaged as a DEB: "
         "xrpld.spec does not install the suppression files of a sanitizer."

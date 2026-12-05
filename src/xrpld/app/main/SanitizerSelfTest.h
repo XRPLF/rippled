@@ -1,25 +1,20 @@
 #pragma once
 
-// The self-test exists only in a build with a sanitizer. The build defines
-// SANITIZERS for such a build, see cmake/XrplSanitizers.cmake.
+// cmake/XrplSanitizers.cmake defines SANITIZERS for a build with a sanitizer.
 #ifdef SANITIZERS
 
 namespace xrpl {
 
 /**
- * Cause one finding for each sanitizer of this build.
+ * Cause one finding for each sanitizer of this build: a data race
+ * (ThreadSanitizer), a memory leak (AddressSanitizer) and a signed integer
+ * overflow (UndefinedBehaviorSanitizer).
  *
- * An installed sanitizer build uses this to show that its reports name
- * functions and source files, and that its suppressions match them.
+ * The install test of a sanitizer package uses the reports to check that they
+ * name functions and source files, and that suppressions match them.
  *
- * - ThreadSanitizer: a data race in sanitizerSelfTestRace().
- * - AddressSanitizer: a memory leak in sanitizerSelfTestLeak(), which
- *   LeakSanitizer reports when the process exits.
- * - UndefinedBehaviorSanitizer: a signed integer overflow in
- *   sanitizerSelfTestOverflow().
- *
- * @note The overflow comes last, because the default options of
- *       UndefinedBehaviorSanitizer stop the process at a finding.
+ * @note The overflow comes last, because UndefinedBehaviorSanitizer stops the
+ *       process at a finding.
  */
 void
 runSanitizerSelfTest();
