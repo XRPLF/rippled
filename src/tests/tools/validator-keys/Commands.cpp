@@ -636,6 +636,20 @@ TEST_F(CommandsTest, create_key_file)
                 std::generic_category().message(ENOENT));
         EXPECT_FALSE(fs::exists(lost));
     }
+
+    // A rename that fails is reported the same way
+    {
+        auto const lost = fs::path(file("renamed/key.json"));
+        fs::create_directory(lost.parent_path());
+        TempFile temp(lost, "key file", FileMode::OwnerOnly);
+        temp.write("new");
+        fs::remove(*fs::directory_iterator(lost.parent_path()));
+        EXPECT_EQ(
+            errorOf([&] { temp.commit(); }),
+            "Cannot write key file: " + lost.string() + ": " +
+                std::generic_category().message(ENOENT));
+        EXPECT_FALSE(fs::exists(lost));
+    }
     EXPECT_EQ(
         std::distance(fs::directory_iterator(keyFile.parent_path()), fs::directory_iterator()), 3);
 
