@@ -714,12 +714,6 @@ Transactor::checkSeqProxy(ReadView const& view, STTx const& tx, beast::Journal j
         return terNO_ACCOUNT;
     }
 
-    // A manifest txn is derived deterministically from the manifest alone, so
-    // it cannot depend on account state: preflight pins sfSequence to 0 and the
-    // account sequence is neither checked here nor consumed below.
-    if (view.rules().enabled(featureOnChainManifests) && tx.getTxnType() == ttMANIFEST_SET)
-        return tesSUCCESS;
-
     SeqProxy const tSeqProx = tx.getSeqProxy();
     SeqProxy const aSeq = SeqProxy::rawSequence((*sle)[sfSequence]);
 
@@ -745,7 +739,7 @@ Transactor::checkSeqProxy(ReadView const& view, STTx const& tx, beast::Journal j
             return tefPAST_SEQ;
         }
     }
-    else if (tSeqProx.isTicket())
+    else if (tSeqProx.isTicket())  // LCOV_EXCL_LINE a SeqProxy is a sequence or a ticket
     {
         // Bypass the type comparison. Apples and oranges.
         if (aSeq.value() <= tSeqProx.value())
@@ -823,7 +817,7 @@ Transactor::consumeSeqProxy(SLE::pointer const& sleAccount)
     // seq-0 txn sets the account sequence to 1 and makes every previously used
     // sequence replayable. Handling it here rather than in apply() also covers
     // reset(), which re-consumes on the tec / failed-invariant path.
-    if (view().rules().enabled(featureOnChainManifests) && ctx_.tx.getTxnType() == ttMANIFEST_SET)
+    if (ctx_.tx.getTxnType() == ttMANIFEST_SET)
         return tesSUCCESS;
 
     SeqProxy const seqProxy = ctx_.tx.getSeqProxy();
@@ -1064,11 +1058,6 @@ Transactor::checkSign(
 NotTEC
 Transactor::checkSign(PreclaimContext const& ctx)
 {
-    // pass ttMANIFEST_SETs, their signatures are checked in preflight against
-    // the manifest's internal key logic
-    if (ctx.view.rules().enabled(featureOnChainManifests) && ctx.tx.getTxnType() == ttMANIFEST_SET)
-        return tesSUCCESS;
-
     auto const idAccount = ctx.tx.isFieldPresent(sfDelegate) ? ctx.tx.getAccountID(sfDelegate)
                                                              : ctx.tx.getAccountID(sfAccount);
     return checkSign(ctx.view, ctx.flags, ctx.parentBatchId, idAccount, ctx.tx, ctx.j);

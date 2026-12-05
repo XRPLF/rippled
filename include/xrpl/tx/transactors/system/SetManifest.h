@@ -147,6 +147,15 @@ public:
     static XRPAmount
     calculateBaseFee(ReadView const& view, STTx const& tx);
 
+    // Hides Transactor::checkSeqProxy; applySteps dispatches this as
+    // T::checkSeqProxy.
+    static NotTEC
+    checkSeqProxy(ReadView const& view, STTx const& tx, beast::Journal j);
+
+    // Hides Transactor::checkSign; applySteps dispatches this as T::checkSign.
+    static NotTEC
+    checkSign(PreclaimContext const& ctx);
+
     // Hides Transactor::checkFee; applySteps dispatches this as T::checkFee.
     static TER
     checkFee(PreclaimContext const& ctx, XRPAmount baseFee);

@@ -65,19 +65,6 @@ constexpr HashRouterFlags kSfSiggoodOldPrefix = HashRouterFlags::PRIVATE8;
 namespace {
 
 /**
- * Whether `tx` claims the manifest's own signatures as its authority.
- *
- * Such a SetManifest has empty SigningPubKey and TxnSignature, so the account
- * signature check does not apply to it.
- */
-bool
-isManifestAuthorized(STTx const& tx, Rules const& rules)
-{
-    return rules.enabled(featureOnChainManifests) && hasManifestAuthorityMarkers(tx) &&
-        tx.isFieldPresent(sfManifest);
-}
-
-/**
  * The signature check of a manifest-authorized SetManifest.
  *
  * Structural nonsense must not buy manifest signature checks, so the envelope
@@ -152,7 +139,11 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules, std::uint3
 
     if (!any(flags & siggoodFlag))
     {
-        auto const sigVerify = isManifestAuthorized(tx, rules)
+        // A SetManifest with empty SigningPubKey and TxnSignature claims the
+        // manifest's own signatures as its authority, so the account
+        // signature check does not apply to it.
+        auto const sigVerify =
+            rules.enabled(featureOnChainManifests) && hasManifestAuthorityMarkers(tx)
             ? checkManifestAuthority(tx, networkID)
             : tx.checkSign(rules);
         if (!sigVerify)

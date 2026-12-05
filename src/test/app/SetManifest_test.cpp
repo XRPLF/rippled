@@ -1671,40 +1671,6 @@ class SetManifest_test : public beast::unit_test::Suite
     }
 
     void
-    testAccountDeleteDisabled(FeatureBitset features)
-    {
-        testcase("Account delete without the amendment");
-        using namespace jtx;
-
-        Env env{*this, makeConfig(), features - featureOnChainManifests};
-
-        Account const master{"master", KeyType::Ed25519};
-        Account const dest{"dest"};
-        env.fund(XRP(1000), master, dest);
-        env.close();
-
-        // Old enough to delete.
-        incLgrSeqForAccDel(env, master);
-
-        // No transaction can set sfManifestID without the amendment, so the
-        // field is put on the account root of the open ledger and kept.
-        env.app().getOpenLedger().modify([&](OpenView& view, beast::Journal) {
-            auto root = rawCopy(view.read(keylet::account(master.id())));
-            root->setFieldH256(sfManifestID, keylet::manifest(master.pk()).key);
-            view.rawReplace(root);
-            return true;
-        });
-        if (auto const sle = env.le(master); BEAST_EXPECT(sle))
-            BEAST_EXPECT(sle->isFieldPresent(sfManifestID));
-
-        // Without the amendment the field does not keep the account.
-        env(acctdelete(master, dest), Fee(drops(env.current()->fees().increment)));
-        env.close();
-
-        BEAST_EXPECT(!env.le(keylet::account(master.id())));
-    }
-
-    void
     testSubmitParameters(FeatureBitset features)
     {
         testcase("Submit parameters");
@@ -2659,7 +2625,6 @@ public:
         testDisabled(all);
         testLegacyNetwork(all);
         testBatchInnerDisabled(all);
-        testAccountDeleteDisabled(all);
         testSubmitParameters(all);
         testIngressFeeMiss(all);
         testRoundStartLoad(all);

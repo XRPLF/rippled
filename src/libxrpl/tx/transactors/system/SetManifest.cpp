@@ -230,6 +230,25 @@ SetManifest::preflight(PreflightContext const& ctx)
     return tesSUCCESS;
 }
 
+NotTEC
+SetManifest::checkSeqProxy(ReadView const& view, STTx const& tx, beast::Journal)
+{
+    // The envelope is derived from the manifest alone, so it cannot depend on
+    // account state: preflight pins sfSequence to 0, and the account sequence
+    // is neither checked here nor consumed when the transaction applies.
+    if (!view.exists(keylet::account(tx[sfAccount])))
+        return terNO_ACCOUNT;
+    return tesSUCCESS;
+}
+
+NotTEC
+SetManifest::checkSign(PreclaimContext const&)
+{
+    // The manifest's own signatures are the authority; checkValidity()
+    // verifies them.
+    return tesSUCCESS;
+}
+
 TER
 SetManifest::preclaim(PreclaimContext const& ctx)
 {
