@@ -30,6 +30,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace xrpl {
@@ -164,31 +165,73 @@ isChargeOf(STArray const& before, STArray const& after)
     return true;
 }
 
-// Whether each limit a FirewallLimitSet or WithdrawPreauth leaves has Spent 0
-// when it is new, and the effective Spent and StartDate of its before value
-// when it was there.
+// Whether a FirewallLimitSet or WithdrawPreauth that sets the limit in
+// `setAsset` changed only that limit: a new one has Spent 0, an updated one
+// keeps the effective Spent and StartDate of its before value, and every other
+// limit is as it was.
 bool
-checkSetLimits(std::optional<STArray> const& before, STArray const& after, NetClock::time_point now)
+checkSetLimits(
+    std::optional<STArray> const& before,
+    std::optional<STArray> const& after,
+    Asset const& setAsset,
+    NetClock::time_point now)
 {
-    for (auto const& limit : after)
+    if (before)
+    {
+        for (auto const& limit : *before)
+        {
+            Asset const asset = limit.getFieldAmount(sfLimitAmount).asset();
+            if (asset != setAsset && (!after || !firewallDestinationLimit(*after, asset)))
+                return false;
+        }
+    }
+    if (!after)
+        return true;
+
+    for (auto const& limit : *after)
     {
         Asset const asset = limit.getFieldAmount(sfLimitAmount).asset();
         auto const index = before ? firewallDestinationLimit(*before, asset) : std::nullopt;
+        if (asset != setAsset)
+        {
+            if (!index || limit != (*before)[*index])
+                return false;
+            continue;
+        }
         if (!index)
         {
             if (limit.getFieldAmount(sfSpent) != beast::kZero)
                 return false;
             continue;
         }
-        // An element the transaction does not set stays as it was.
-        if (limit == (*before)[*index])
-            continue;
         auto const period = firewallLimitPeriod((*before)[*index], now);
         if (limit.getFieldAmount(sfSpent) != period.spent ||
             limit.getFieldU32(sfStartDate) != period.startDate)
             return false;
     }
     return true;
+}
+
+// The WithdrawPreauth entry a FirewallLimitSet with a Destination, or a
+// WithdrawPreauth that authorizes, names, and the asset of the limit it sets.
+std::optional<std::pair<uint256, Asset>>
+namedLimit(STTx const& tx, AccountID const& sender)
+{
+    std::uint32_t const tag = tx[~sfDestinationTag].value_or(0);
+    if (tx.getTxnType() == ttFIREWALL_LIMIT_SET && tx.isFieldPresent(sfDestination))
+    {
+        return std::pair{
+            keylet::withdrawPreauth(sender, tx.getAccountID(sfDestination), tag).key,
+            Asset{tx[sfAsset]}};
+    }
+    if (tx.getTxnType() == ttWITHDRAW_PREAUTH && tx.isFieldPresent(sfAuthorize) &&
+        tx.isFieldPresent(sfLimitAmount))
+    {
+        return std::pair{
+            keylet::withdrawPreauth(sender, tx.getAccountID(sfAuthorize), tag).key,
+            tx[sfLimitAmount].asset()};
+    }
+    return std::nullopt;
 }
 
 }  // namespace
@@ -324,8 +367,11 @@ ValidFirewallOutflow::checkDestinationLimitFields(
 
         if (setsLimits)
         {
-            // Removing the last limit leaves no field to check.
-            if (limitsAfter && !checkSetLimits(limitsBefore, *limitsAfter, now))
+            // Only the entry the transaction names changes, and only in the
+            // asset it sets.
+            auto const named = namedLimit(tx, *sender);
+            if (!named || named->first != sle.key() ||
+                !checkSetLimits(limitsBefore, limitsAfter, named->second, now))
             {
                 JLOG(j.fatal()) << "Invariant failed: a destination limit was set with a wrong "
                                    "spent";
@@ -370,7 +416,25 @@ ValidFirewallOutflow::checkDestinationCharges(
 
     AccountID const owner = tx.getAccountID(sfAccount);
     auto const now = view.parentCloseTime();
-    for (auto const& asset : firewallChargedAssets(entries_, tx, owner))
+    auto const charged = firewallChargedAssets(entries_, tx, owner);
+
+    // A limit in an asset the transaction does not charge stays as it was.
+    for (auto const& limit : *limitsBefore)
+    {
+        Asset const asset = limit.getFieldAmount(sfLimitAmount).asset();
+        if (std::ranges::find(charged, asset) != charged.end())
+            continue;
+        auto const index =
+            limitsAfter ? firewallDestinationLimit(*limitsAfter, asset) : std::nullopt;
+        if (!index || (*limitsAfter)[*index] != limit)
+        {
+            JLOG(j.fatal()) << "Invariant failed: a destination limit changed that the "
+                               "transaction does not charge";
+            return false;
+        }
+    }
+
+    for (auto const& asset : charged)
     {
         Number const charge = firewallRouteCharge(entries_, tx, owner, asset, fee);
         auto const index = firewallDestinationLimit(*limitsBefore, asset);
@@ -397,7 +461,8 @@ ValidFirewallOutflow::checkDestinationCharges(
         auto const indexAfter =
             limitsAfter ? firewallDestinationLimit(*limitsAfter, asset) : std::nullopt;
         if (!indexAfter ||
-            (*limitsAfter)[*indexAfter].getFieldAmount(sfSpent) != STAmount{asset, spent})
+            (*limitsAfter)[*indexAfter].getFieldAmount(sfSpent) != STAmount{asset, spent} ||
+            (*limitsAfter)[*indexAfter].getFieldU32(sfStartDate) != period.startDate)
         {
             JLOG(j.fatal()) << "Invariant failed: a destination limit's spent does not match its "
                                "charge";

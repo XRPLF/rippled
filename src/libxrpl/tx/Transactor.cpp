@@ -1295,8 +1295,10 @@ chargeFirewallLimits(ApplyContext& ctx)
             return chargeDestinationLimits(ctx, slePreauth);
     }
 
+    // A routed transaction with no preauthorization still needs an account
+    // limit for each asset it moves, so it is charged even with no limit set.
     bool const refusesUnlisted = (*sleFirewall)[~sfUnlistedAssets].value_or(0) == 1;
-    if (!refusesUnlisted && (*sleFirewall)[~sfLimitCount].value_or(0) == 0)
+    if (!route && !refusesUnlisted && (*sleFirewall)[~sfLimitCount].value_or(0) == 0)
         return tesSUCCESS;
 
     FirewallEntries entries;
