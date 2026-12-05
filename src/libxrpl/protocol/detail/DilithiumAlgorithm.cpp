@@ -204,6 +204,10 @@ signDigest(SecretKey const& sk, UInt256 const& digest)
 bool
 verifyDigest(PublicKey const& publicKey, UInt256 const& digest, Slice const& sig, bool) noexcept
 {
+    // api.h declares every mode; this unit is bound to mode 2 (ML-DSA-44) by
+    // the pqcrystals_dilithium2_* names. An archive built for another
+    // DILITHIUM_MODE exports no pqcrystals_dilithium2_ref_verify, so the link
+    // fails.
     // Verify the digest data directly, with an empty context string
     return pqcrystals_dilithium2_ref_verify(
                sig.data(),

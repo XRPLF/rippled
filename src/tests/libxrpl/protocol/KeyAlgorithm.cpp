@@ -28,7 +28,8 @@ namespace {
 
 /**
  * The rule that publicKeyType() had before the table: 33 bytes, and a first
- * byte of 0xED (Ed25519) or of 0x02 or 0x03 (secp256k1).
+ * byte of 0xED (Ed25519) or of 0x02 or 0x03 (secp256k1); or 1312 bytes with
+ * any first byte (ML-DSA).
  */
 std::optional<KeyType>
 typeBeforeTable(Slice const& slice)
@@ -39,6 +40,10 @@ typeBeforeTable(Slice const& slice)
             return KeyType::Ed25519;
         if (slice[0] == 0x02 || slice[0] == 0x03)
             return KeyType::Secp256k1;
+    }
+    else if (slice.size() == 1312)
+    {
+        return KeyType::Dilithium;
     }
     return std::nullopt;
 }
@@ -96,7 +101,7 @@ TEST(KeyAlgorithm, recognition_is_the_rule_before_the_table)
     EXPECT_EQ(keyAlgorithmOf(Slice{}), nullptr);
     EXPECT_FALSE(publicKeyType(Slice{}));
 
-    for (std::size_t const size : {1u, 32u, 33u, 34u, 64u, 65u})
+    for (std::size_t const size : {1u, 32u, 33u, 34u, 64u, 65u, 1311u, 1312u, 1313u})
     {
         for (unsigned first = 0; first != 256; ++first)
         {
