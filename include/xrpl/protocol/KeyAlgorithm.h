@@ -209,6 +209,27 @@ inline constexpr std::array kKeyAlgorithms{
 #pragma pop_macro("KEY_ALGORITHM")
 };
 
+// keyAlgorithmOf() matches at most one row to a key: no two rows share a
+// (publicKeyBytes, header) pair, and a row with no header shares its
+// publicKeyBytes with no other row.
+static_assert([] {
+    for (std::size_t i = 0; i != kKeyAlgorithms.size(); ++i)
+    {
+        for (std::size_t j = i + 1; j != kKeyAlgorithms.size(); ++j)
+        {
+            auto const& lhs = kKeyAlgorithms[i];
+            auto const& rhs = kKeyAlgorithms[j];
+            if (lhs.publicKeyBytes != rhs.publicKeyBytes)
+                continue;
+            if (lhs.headers.empty() || rhs.headers.empty())
+                return false;
+            if (std::ranges::find_first_of(lhs.headers, rhs.headers) != lhs.headers.end())
+                return false;
+        }
+    }
+    return true;
+}());
+
 /**
  * A set of rows of kKeyAlgorithms.
  *
