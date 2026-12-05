@@ -1259,6 +1259,14 @@ class UOVKey_test : public beast::unit_test::Suite
         peer->onMessage(message);
         env.app().getJobQueue().rendezvous();
 
+        // The peer can hold a newer validated ledger: it is charged as for useless data.
+        if (BEAST_EXPECTS(peer->charges().size() == 1, std::to_string(peer->charges().size())))
+        {
+            BEAST_EXPECTS(
+                peer->charges().back() == resource::kFeeUselessData,
+                peer->charges().back().label());
+        }
+
         auto& router = env.app().getHashRouter();
         for (auto const& [name, jt] : {std::pair{"submitted", &submitted}, {"relayed", &relayed}})
         {
