@@ -9,7 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
-#include <string_view>
+#include <type_traits>
 
 namespace xrpl {
 
@@ -23,7 +23,8 @@ class Slice;
  * A job that a public key does.
  *
  * A key algorithm names the roles its keys can have. A site that takes a key
- * names the roles it accepts.
+ * names the roles it accepts. A value holds one role, or more than one when
+ * roles are joined with `|`.
  */
 enum class KeyRole : std::uint8_t {
     /**
@@ -49,62 +50,70 @@ enum class KeyRole : std::uint8_t {
 };
 
 /**
- * A set of KeyRole values.
- */
-class KeyRoles
-{
-    std::uint8_t bits_;
-
-public:
-    /**
-     * A set of one role.
-     *
-     * @param role The role of the set.
-     */
-    // Implicit, so that a site can pass one KeyRole where a set is taken.
-    // NOLINTNEXTLINE(google-explicit-constructor)
-    constexpr KeyRoles(KeyRole role) : bits_(static_cast<std::uint8_t>(role))
-    {
-    }
-
-    /**
-     * The union of two sets.
-     *
-     * @param other The other set.
-     * @return A set with every role of both sets.
-     */
-    [[nodiscard]] constexpr KeyRoles
-    operator|(KeyRoles other) const
-    {
-        other.bits_ |= bits_;
-        return other;
-    }
-
-    /**
-     * Check whether the two sets share a role.
-     *
-     * @param other The other set.
-     * @return `true` if a role is in both sets.
-     */
-    [[nodiscard]] constexpr bool
-    intersects(KeyRoles other) const
-    {
-        return (bits_ & other.bits_) != 0;
-    }
-};
-
-/**
- * A set of two roles.
+ * The union of two sets of roles.
  *
- * @param lhs One role.
- * @param rhs The other role.
- * @return A set with both roles.
+ * @param lhs One set of roles.
+ * @param rhs The other set of roles.
+ * @return A value with every role of both sets.
  */
-[[nodiscard]] constexpr KeyRoles
+[[nodiscard]] constexpr KeyRole
 operator|(KeyRole lhs, KeyRole rhs)
 {
-    return KeyRoles{lhs} | KeyRoles{rhs};
+    return static_cast<KeyRole>(
+        static_cast<std::underlying_type_t<KeyRole>>(lhs) |
+        static_cast<std::underlying_type_t<KeyRole>>(rhs));
 }
+
+/**
+ * Check whether two sets of roles share a role.
+ *
+ * @param lhs One set of roles.
+ * @param rhs The other set of roles.
+ * @return `true` if a role is in both sets.
+ */
+[[nodiscard]] constexpr bool
+intersects(KeyRole lhs, KeyRole rhs)
+{
+    return (static_cast<std::underlying_type_t<KeyRole>>(lhs) &
+            static_cast<std::underlying_type_t<KeyRole>>(rhs)) != 0;
+}
+
+/**
+ * The cryptography of one signature algorithm.
+ *
+ * A pointer is null when the algorithm does not have the operation.
+ */
+struct KeyOperations
+{
+    /**
+     * Sign a digest.
+     */
+    Buffer (*signDigest)(SecretKey const& sk, UInt256 const& digest);
+
+    /**
+     * Verify a signature on a digest.
+     */
+    bool (*verifyDigest)(
+        PublicKey const& pk,
+        UInt256 const& digest,
+        Slice const& sig,
+        bool mustBeFullyCanonical) noexcept;
+
+    /**
+     * Sign a message.
+     */
+    Buffer (*signMessage)(PublicKey const& pk, SecretKey const& sk, Slice const& m);
+
+    /**
+     * Verify a signature on a message.
+     */
+    bool (*verifyMessage)(PublicKey const& pk, Slice const& m, Slice const& sig) noexcept;
+
+    /**
+     * Derive the public key of a secret key.
+     */
+    PublicKey (*derivePublic)(SecretKey const& sk);
+};
 
 /**
  * The data of one signature algorithm: a row of key_algorithms.macro.
@@ -116,13 +125,9 @@ struct KeyAlgorithm
      */
     KeyType type;
     /**
-     * The name keyTypeFromString() and to_string() use.
-     */
-    std::string_view name;
-    /**
      * The size of a public key, with its header byte.
      */
-    std::size_t publicKeyBytes;
+    std::size_t publicKeySize;
     /**
      * The first bytes a public key of this algorithm can have.
      */
@@ -130,19 +135,23 @@ struct KeyAlgorithm
     /**
      * The size of the smallest signature.
      */
-    std::size_t minSignatureBytes;
+    std::size_t minSignatureSize;
     /**
      * The size of the largest signature.
      */
-    std::size_t maxSignatureBytes;
+    std::size_t maxSignatureSize;
     /**
      * The roles a key of this algorithm can have.
      */
-    KeyRoles roles;
+    KeyRole roles;
     /**
      * The amendment that enables the algorithm, or null when it needs none.
      */
     UInt256 const* amendment;
+    /**
+     * The cryptography of the algorithm.
+     */
+    KeyOperations const* operations;
 };
 
 namespace detail {
@@ -153,8 +162,9 @@ namespace detail {
 #undef KEY_ALGORITHM_UNWRAP
 
 #define KEY_ALGORITHM_UNWRAP(...) __VA_ARGS__
-#define KEY_ALGORITHM(type, value, name, publicKeyBytes, headers, ...) \
-    inline constexpr std::uint8_t k##type##Headers[] = {KEY_ALGORITHM_UNWRAP headers};
+#define KEY_ALGORITHM(type, value, name, publicKeySize, headers, ...)                  \
+    inline constexpr std::uint8_t k##type##Headers[] = {KEY_ALGORITHM_UNWRAP headers}; \
+    extern KeyOperations const k##type##Operations;
 
 #include <xrpl/protocol/detail/key_algorithms.macro>
 
@@ -170,21 +180,21 @@ inline constexpr std::array kKeyAlgorithms{
     type,                         \
     value,                        \
     name,                         \
-    publicKeyBytes,               \
+    publicKeySize,                \
     headers,                      \
-    minSignatureBytes,            \
-    maxSignatureBytes,            \
+    minSignatureSize,             \
+    maxSignatureSize,             \
     roles,                        \
     amendment)                    \
     KeyAlgorithm{                 \
         KeyType::type,            \
-        name,                     \
-        publicKeyBytes,           \
+        publicKeySize,            \
         detail::k##type##Headers, \
-        minSignatureBytes,        \
-        maxSignatureBytes,        \
+        minSignatureSize,         \
+        maxSignatureSize,         \
         roles,                    \
-        amendment},
+        amendment,                \
+        &detail::k##type##Operations},
 
 #include <xrpl/protocol/detail/key_algorithms.macro>
 
@@ -253,12 +263,18 @@ public:
      * Check whether the set has an algorithm.
      *
      * @param algorithm An element of kKeyAlgorithms.
-     * @return `true` if the set has the algorithm.
+     * @return `true` if the set has the algorithm. `false` for an object
+     *         that is not an element of kKeyAlgorithms.
      */
     [[nodiscard]] constexpr bool
     contains(KeyAlgorithm const& algorithm) const
     {
-        return (rows_ & (std::uint32_t{1} << (&algorithm - kKeyAlgorithms.data()))) != 0;
+        for (std::size_t i = 0; i != kKeyAlgorithms.size(); ++i)
+        {
+            if (&kKeyAlgorithms[i] == &algorithm)
+                return (rows_ & (std::uint32_t{1} << i)) != 0;
+        }
+        return false;
     }
 };
 
@@ -269,13 +285,13 @@ public:
  * @return The size in bytes, or 0 for an empty set.
  */
 [[nodiscard]] constexpr std::size_t
-maxSignatureBytes(EnabledAlgorithms enabled)
+maxSignatureSize(EnabledAlgorithms enabled)
 {
     std::size_t result = 0;
     for (auto const& algorithm : kKeyAlgorithms)
     {
         if (enabled.contains(algorithm))
-            result = std::max(result, algorithm.maxSignatureBytes);
+            result = std::max(result, algorithm.maxSignatureSize);
     }
     return result;
 }
@@ -287,62 +303,16 @@ maxSignatureBytes(EnabledAlgorithms enabled)
  * @return The size in bytes, or 0 for an empty set.
  */
 [[nodiscard]] constexpr std::size_t
-maxPublicKeyBytes(EnabledAlgorithms enabled)
+maxPublicKeySize(EnabledAlgorithms enabled)
 {
     std::size_t result = 0;
     for (auto const& algorithm : kKeyAlgorithms)
     {
         if (enabled.contains(algorithm))
-            result = std::max(result, algorithm.publicKeyBytes);
+            result = std::max(result, algorithm.publicKeySize);
     }
     return result;
 }
-
-/**
- * The cryptography of one signature algorithm.
- *
- * A pointer is null when the algorithm does not have the operation.
- */
-struct KeyOperations
-{
-    /**
-     * Sign a digest.
-     */
-    Buffer (*signDigest)(SecretKey const& sk, UInt256 const& digest);
-
-    /**
-     * Verify a signature on a digest.
-     */
-    bool (*verifyDigest)(
-        PublicKey const& pk,
-        UInt256 const& digest,
-        Slice const& sig,
-        bool mustBeFullyCanonical) noexcept;
-
-    /**
-     * Sign a message.
-     */
-    Buffer (*signMessage)(PublicKey const& pk, SecretKey const& sk, Slice const& m);
-
-    /**
-     * Verify a signature on a message.
-     */
-    bool (*verifyMessage)(PublicKey const& pk, Slice const& m, Slice const& sig) noexcept;
-
-    /**
-     * Derive the public key of a secret key.
-     */
-    PublicKey (*derivePublic)(SecretKey const& sk);
-};
-
-/**
- * Returns the operations of an algorithm.
- *
- * @param algorithm An element of kKeyAlgorithms.
- * @return The operations of that row.
- */
-[[nodiscard]] KeyOperations const&
-keyOperations(KeyAlgorithm const& algorithm);
 
 /**
  * Returns the algorithm of a key type.
@@ -364,15 +334,30 @@ keyAlgorithm(KeyType type);
 keyAlgorithmOf(Slice const& publicKey);
 
 /**
- * Returns the algorithm of `publicKey` if a site may accept the key.
+ * Returns the algorithm of `publicKey` if a site accepts the key.
  *
- * @param publicKey The bytes of a public key.
  * @param roles The roles the site accepts: the algorithm needs one of them.
  * @param enabled The algorithms the site accepts.
+ * @param publicKey The bytes of a public key.
  * @return null if no algorithm has such keys, if the algorithm has none of
  *         `roles`, or if `enabled` does not have the algorithm.
  */
 [[nodiscard]] KeyAlgorithm const*
-keyAlgorithmFor(Slice const& publicKey, KeyRoles roles, EnabledAlgorithms const& enabled);
+keyAlgorithmFor(KeyRole roles, EnabledAlgorithms enabled, Slice const& publicKey);
+
+/**
+ * Check whether a site accepts a public key.
+ *
+ * @param roles The roles the site accepts: the algorithm needs one of them.
+ * @param enabled The algorithms the site accepts.
+ * @param publicKey The bytes of a public key.
+ * @return `true` if an algorithm of `enabled` has such keys and has one of
+ *         `roles`.
+ */
+[[nodiscard]] inline bool
+isKeyFor(KeyRole roles, EnabledAlgorithms enabled, Slice const& publicKey)
+{
+    return keyAlgorithmFor(roles, enabled, publicKey) != nullptr;
+}
 
 }  // namespace xrpl

@@ -43,7 +43,6 @@
 #include <xrpl/peerfinder/Slot.h>
 #include <xrpl/peerfinder/make_Manager.h>
 #include <xrpl/protocol/BuildInfo.h>
-#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/STTx.h>
@@ -701,7 +700,7 @@ OverlayImpl::onManifests(
     {
         auto& s = m->list().Get(i).stobject();
 
-        if (auto mo = deserializeManifest(s, EnabledAlgorithms::compiled(), journal))
+        if (auto mo = deserializeManifest(s, journal))
         {
             // A uov master key signs only for a uov signing key.
             if (!manifestKeysEnabled(*mo, true))
@@ -745,7 +744,7 @@ OverlayImpl::onManifests(
                 // N.B.: this is important; the applyManifest call above moves
                 //       the loaded Manifest out of the optional so we need to
                 //       reload it here.
-                mo = deserializeManifest(serialized, EnabledAlgorithms::compiled());
+                mo = deserializeManifest(serialized);
                 XRPL_ASSERT(
                     mo,
                     "xrpl::OverlayImpl::onManifests : manifest "

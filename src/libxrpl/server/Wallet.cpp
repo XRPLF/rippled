@@ -7,7 +7,6 @@
 #include <xrpl/beast/hash/uhash.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/PeerReservationTable.h>
-#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -71,7 +70,7 @@ getManifests(
     {
         std::string serialized;
         convert(sociRawData, serialized);
-        if (auto mo = deserializeManifest(serialized, EnabledAlgorithms::compiled()))
+        if (auto mo = deserializeManifest(serialized))
         {
             if (!mo->verify())
             {

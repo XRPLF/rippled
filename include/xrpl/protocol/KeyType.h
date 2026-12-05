@@ -9,12 +9,14 @@ enum class KeyType {
 #pragma push_macro("KEY_ALGORITHM")
 #undef KEY_ALGORITHM
 
+// NOLINTBEGIN(readability-trailing-comma) each row of the macro ends with a comma
 #define KEY_ALGORITHM(type, value, ...) type = value,
 
 #include <xrpl/protocol/detail/key_algorithms.macro>
 
 #undef KEY_ALGORITHM
 #pragma pop_macro("KEY_ALGORITHM")
+    // NOLINTEND(readability-trailing-comma)
 };
 
 inline std::optional<KeyType>

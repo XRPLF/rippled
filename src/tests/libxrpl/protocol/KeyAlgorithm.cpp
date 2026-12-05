@@ -92,21 +92,21 @@ TEST(KeyAlgorithm, each_header_is_in_one_row_only)
 {
     for (auto const& row : kKeyAlgorithms)
     {
-        SCOPED_TRACE(std::string{row.name});
+        SCOPED_TRACE(to_string(row.type));
         ASSERT_FALSE(row.headers.empty());
         for (auto const header : row.headers)
         {
             std::size_t matches = 0;
             for (auto const& other : kKeyAlgorithms)
             {
-                if (other.publicKeyBytes != row.publicKeyBytes)
+                if (other.publicKeySize != row.publicKeySize)
                     continue;
                 for (auto const otherHeader : other.headers)
                     matches += otherHeader == header ? 1 : 0;
             }
             EXPECT_EQ(matches, 1u);
 
-            std::vector<std::uint8_t> key(row.publicKeyBytes, 0);
+            std::vector<std::uint8_t> key(row.publicKeySize, 0);
             key[0] = header;
             EXPECT_EQ(keyAlgorithmOf(makeSlice(key)), &row);
         }
@@ -133,7 +133,7 @@ TEST(KeyAlgorithm, recognition_is_the_rule_before_the_table)
 
             auto const* const row = keyAlgorithmOf(slice);
             ASSERT_EQ(row != nullptr, expected.has_value());
-            if (row != nullptr)
+            if (row != nullptr && expected.has_value())
             {
                 EXPECT_EQ(row->type, *expected);
             }
@@ -145,26 +145,23 @@ TEST(KeyAlgorithm, row_data)
 {
     auto const* const secp256k1 = keyAlgorithm(KeyType::Secp256k1);
     ASSERT_NE(secp256k1, nullptr);
-    EXPECT_EQ(secp256k1->name, "secp256k1");
-    EXPECT_EQ(secp256k1->publicKeyBytes, 33u);
-    EXPECT_EQ(secp256k1->minSignatureBytes, 64u);
-    EXPECT_EQ(secp256k1->maxSignatureBytes, 72u);
+    EXPECT_EQ(secp256k1->publicKeySize, 33u);
+    EXPECT_EQ(secp256k1->minSignatureSize, 64u);
+    EXPECT_EQ(secp256k1->maxSignatureSize, 72u);
     EXPECT_EQ(secp256k1->amendment, nullptr);
 
     auto const* const ed25519 = keyAlgorithm(KeyType::Ed25519);
     ASSERT_NE(ed25519, nullptr);
-    EXPECT_EQ(ed25519->name, "ed25519");
-    EXPECT_EQ(ed25519->publicKeyBytes, 33u);
-    EXPECT_EQ(ed25519->minSignatureBytes, 64u);
-    EXPECT_EQ(ed25519->maxSignatureBytes, 64u);
+    EXPECT_EQ(ed25519->publicKeySize, 33u);
+    EXPECT_EQ(ed25519->minSignatureSize, 64u);
+    EXPECT_EQ(ed25519->maxSignatureSize, 64u);
     EXPECT_EQ(ed25519->amendment, nullptr);
 
     auto const* const uov = keyAlgorithm(KeyType::UOV);
     ASSERT_NE(uov, nullptr);
-    EXPECT_EQ(uov->name, "uov");
-    EXPECT_EQ(uov->publicKeyBytes, 33u);
-    EXPECT_EQ(uov->minSignatureBytes, 135u);
-    EXPECT_EQ(uov->maxSignatureBytes, 135u);
+    EXPECT_EQ(uov->publicKeySize, 33u);
+    EXPECT_EQ(uov->minSignatureSize, 135u);
+    EXPECT_EQ(uov->maxSignatureSize, 135u);
     EXPECT_EQ(uov->amendment, &featureQuantumUOV);
 
     EXPECT_EQ(keyAlgorithm(static_cast<KeyType>(99)), nullptr);
@@ -174,10 +171,11 @@ TEST(KeyAlgorithm, key_type_names)
 {
     for (auto const& row : kKeyAlgorithms)
     {
-        std::string const name{row.name};
-        EXPECT_EQ(keyTypeFromString(name), row.type);
-        EXPECT_EQ(to_string(row.type), name);
+        EXPECT_EQ(keyTypeFromString(to_string(row.type)), row.type);
     }
+    EXPECT_STREQ(to_string(KeyType::Secp256k1), "secp256k1");
+    EXPECT_STREQ(to_string(KeyType::Ed25519), "ed25519");
+    EXPECT_STREQ(to_string(KeyType::UOV), "uov");
     EXPECT_FALSE(keyTypeFromString(""));
     EXPECT_FALSE(keyTypeFromString("Secp256k1"));
     EXPECT_FALSE(keyTypeFromString("ed25519 "));
@@ -195,7 +193,7 @@ TEST(KeyAlgorithm, enabled_sets)
 
     for (auto const& row : kKeyAlgorithms)
     {
-        SCOPED_TRACE(std::string{row.name});
+        SCOPED_TRACE(to_string(row.type));
         EXPECT_EQ(always.contains(row), row.amendment == nullptr);
         EXPECT_TRUE(compiled.contains(row));
         EXPECT_EQ(fromRules.contains(row), row.amendment == nullptr);
@@ -210,19 +208,23 @@ TEST(KeyAlgorithm, enabled_sets)
     EXPECT_FALSE(always.contains(*uov));
     EXPECT_FALSE(fromRules.contains(*uov));
     EXPECT_TRUE(fromUovRules.contains(*uov));
-    EXPECT_EQ(maxSignatureBytes(fromRules), 72u);
-    EXPECT_EQ(maxPublicKeyBytes(fromRules), 33u);
-    EXPECT_EQ(maxSignatureBytes(fromUovRules), 135u);
-    EXPECT_EQ(maxPublicKeyBytes(fromUovRules), 33u);
+    EXPECT_EQ(maxSignatureSize(fromRules), 72u);
+    EXPECT_EQ(maxPublicKeySize(fromRules), 33u);
+    EXPECT_EQ(maxSignatureSize(fromUovRules), 135u);
+    EXPECT_EQ(maxPublicKeySize(fromUovRules), 33u);
 
     EXPECT_FALSE(EnabledAlgorithms{}.contains(kKeyAlgorithms[0]));
-    EXPECT_EQ(maxSignatureBytes(EnabledAlgorithms{}), 0u);
-    EXPECT_EQ(maxPublicKeyBytes(EnabledAlgorithms{}), 0u);
 
-    static_assert(maxSignatureBytes(EnabledAlgorithms::alwaysEnabled()) == 72);
-    static_assert(maxPublicKeyBytes(EnabledAlgorithms::alwaysEnabled()) == 33);
-    EXPECT_EQ(maxSignatureBytes(compiled), 135u);
-    EXPECT_EQ(maxPublicKeyBytes(compiled), 33u);
+    // A copy of a row is not an element of the table.
+    auto const copy = kKeyAlgorithms[0];
+    EXPECT_FALSE(compiled.contains(copy));
+    EXPECT_EQ(maxSignatureSize(EnabledAlgorithms{}), 0u);
+    EXPECT_EQ(maxPublicKeySize(EnabledAlgorithms{}), 0u);
+
+    static_assert(maxSignatureSize(EnabledAlgorithms::alwaysEnabled()) == 72);
+    static_assert(maxPublicKeySize(EnabledAlgorithms::alwaysEnabled()) == 33);
+    EXPECT_EQ(maxSignatureSize(compiled), 135u);
+    EXPECT_EQ(maxPublicKeySize(compiled), 33u);
 }
 
 TEST(KeyAlgorithm, gate_checks_role_and_set)
@@ -233,37 +235,43 @@ TEST(KeyAlgorithm, gate_checks_role_and_set)
     auto const compiled = EnabledAlgorithms::compiled();
 
     // secp256k1 has every role.
-    for (auto const role :
-         {KeyRole::Account,
-          KeyRole::ValidatorMaster,
-          KeyRole::ValidatorSigning,
-          KeyRole::PublisherKey,
-          KeyRole::NodeIdentity})
+    for (auto const role : {
+             KeyRole::Account,
+             KeyRole::ValidatorMaster,
+             KeyRole::ValidatorSigning,
+             KeyRole::PublisherKey,
+             KeyRole::NodeIdentity,
+         })
     {
-        EXPECT_EQ(keyAlgorithmFor(secp256k1, role, compiled), keyAlgorithm(KeyType::Secp256k1));
+        EXPECT_EQ(keyAlgorithmFor(role, compiled, secp256k1), keyAlgorithm(KeyType::Secp256k1));
     }
 
     // Ed25519 does not sign validations or proposals, and is not a node identity.
     for (auto const role : {KeyRole::Account, KeyRole::ValidatorMaster, KeyRole::PublisherKey})
-        EXPECT_EQ(keyAlgorithmFor(ed25519, role, compiled), keyAlgorithm(KeyType::Ed25519));
+        EXPECT_EQ(keyAlgorithmFor(role, compiled, ed25519), keyAlgorithm(KeyType::Ed25519));
     for (auto const role : {KeyRole::ValidatorSigning, KeyRole::NodeIdentity})
-        EXPECT_EQ(keyAlgorithmFor(ed25519, role, compiled), nullptr);
+        EXPECT_EQ(keyAlgorithmFor(role, compiled, ed25519), nullptr);
     EXPECT_EQ(
-        keyAlgorithmFor(ed25519, KeyRole::ValidatorSigning | KeyRole::NodeIdentity, compiled),
+        keyAlgorithmFor(KeyRole::ValidatorSigning | KeyRole::NodeIdentity, compiled, ed25519),
         nullptr);
 
     // One role of the set is enough.
     EXPECT_EQ(
-        keyAlgorithmFor(ed25519, KeyRole::ValidatorSigning | KeyRole::PublisherKey, compiled),
+        keyAlgorithmFor(KeyRole::ValidatorSigning | KeyRole::PublisherKey, compiled, ed25519),
         keyAlgorithm(KeyType::Ed25519));
 
     // A set without the row refuses the key.
-    EXPECT_EQ(keyAlgorithmFor(secp256k1, kEveryRole, EnabledAlgorithms{}), nullptr);
-    EXPECT_EQ(keyAlgorithmFor(ed25519, kEveryRole, EnabledAlgorithms{}), nullptr);
+    EXPECT_EQ(keyAlgorithmFor(kEveryRole, EnabledAlgorithms{}, secp256k1), nullptr);
+    EXPECT_EQ(keyAlgorithmFor(kEveryRole, EnabledAlgorithms{}, ed25519), nullptr);
 
     // Bytes that no row matches.
     std::array<std::uint8_t, 33> const unknown{0x04};
-    EXPECT_EQ(keyAlgorithmFor(makeSlice(unknown), kEveryRole, compiled), nullptr);
+    EXPECT_EQ(keyAlgorithmFor(kEveryRole, compiled, makeSlice(unknown)), nullptr);
+
+    // The query is true exactly when there is an algorithm.
+    EXPECT_TRUE(isKeyFor(KeyRole::ValidatorSigning, compiled, secp256k1));
+    EXPECT_FALSE(isKeyFor(KeyRole::ValidatorSigning, compiled, ed25519));
+    EXPECT_FALSE(isKeyFor(kEveryRole, compiled, makeSlice(unknown)));
 
     // A uov validator reference is a validator master key, a validator signing
     // key and a publisher key, in a set that has its row.
@@ -276,18 +284,18 @@ TEST(KeyAlgorithm, gate_checks_role_and_set)
     for (auto const role :
          {KeyRole::ValidatorMaster, KeyRole::ValidatorSigning, KeyRole::PublisherKey})
     {
-        EXPECT_EQ(keyAlgorithmFor(uov, role, compiled), keyAlgorithm(KeyType::UOV));
-        EXPECT_EQ(keyAlgorithmFor(uov, role, withUov), keyAlgorithm(KeyType::UOV));
-        EXPECT_EQ(keyAlgorithmFor(uov, role, withoutAmendments), nullptr);
-        EXPECT_EQ(keyAlgorithmFor(uov, role, EnabledAlgorithms::alwaysEnabled()), nullptr);
+        EXPECT_EQ(keyAlgorithmFor(role, compiled, uov), keyAlgorithm(KeyType::UOV));
+        EXPECT_EQ(keyAlgorithmFor(role, withUov, uov), keyAlgorithm(KeyType::UOV));
+        EXPECT_EQ(keyAlgorithmFor(role, withoutAmendments, uov), nullptr);
+        EXPECT_EQ(keyAlgorithmFor(role, EnabledAlgorithms::alwaysEnabled(), uov), nullptr);
     }
     for (auto const role : {KeyRole::Account, KeyRole::NodeIdentity})
-        EXPECT_EQ(keyAlgorithmFor(uov, role, compiled), nullptr);
-    EXPECT_EQ(keyAlgorithmFor(uov, KeyRole::Account | KeyRole::NodeIdentity, compiled), nullptr);
+        EXPECT_EQ(keyAlgorithmFor(role, compiled, uov), nullptr);
+    EXPECT_EQ(keyAlgorithmFor(KeyRole::Account | KeyRole::NodeIdentity, compiled, uov), nullptr);
 
     // The 21 byte account reference of a uov key matches no row.
     std::array<std::uint8_t, 21> const accountReference{0xF1};
-    EXPECT_EQ(keyAlgorithmFor(makeSlice(accountReference), kEveryRole, compiled), nullptr);
+    EXPECT_EQ(keyAlgorithmFor(kEveryRole, compiled, makeSlice(accountReference)), nullptr);
 }
 
 TEST(KeyAlgorithm, base58_round_trip_per_row)
@@ -295,7 +303,7 @@ TEST(KeyAlgorithm, base58_round_trip_per_row)
     auto const seed = generateSeed("masterpassphrase");
     for (auto const& row : kKeyAlgorithms)
     {
-        SCOPED_TRACE(std::string{row.name});
+        SCOPED_TRACE(to_string(row.type));
         if (row.type == KeyType::UOV)
         {
             // A uov validator reference has no Base58 form.
@@ -325,8 +333,8 @@ TEST(KeyAlgorithm, operations_sign_and_verify)
 
     for (auto const& row : kKeyAlgorithms)
     {
-        SCOPED_TRACE(std::string{row.name});
-        auto const& operations = keyOperations(row);
+        SCOPED_TRACE(to_string(row.type));
+        auto const& operations = *row.operations;
 
         // A row that verifies a digest also signs one.
         EXPECT_TRUE(operations.verifyDigest == nullptr || operations.signDigest != nullptr);
@@ -345,13 +353,13 @@ TEST(KeyAlgorithm, operations_sign_and_verify)
         auto const [pk, sk] = generateKeyPair(row.type, seed);
         auto const otherPk = generateKeyPair(row.type, otherSeed).first;
 
-        EXPECT_EQ(pk.size(), row.publicKeyBytes);
+        EXPECT_EQ(pk.size(), row.publicKeySize);
         EXPECT_EQ(operations.derivePublic(sk), pk);
         EXPECT_EQ(derivePublicKey(row.type, sk), pk);
 
         auto const sig = operations.signMessage(pk, sk, message);
-        EXPECT_GE(sig.size(), row.minSignatureBytes);
-        EXPECT_LE(sig.size(), row.maxSignatureBytes);
+        EXPECT_GE(sig.size(), row.minSignatureSize);
+        EXPECT_LE(sig.size(), row.maxSignatureSize);
         EXPECT_EQ(sig, sign(pk, sk, message));
         EXPECT_TRUE(operations.verifyMessage(pk, message, sig));
         EXPECT_TRUE(verify(pk, message, sig));
@@ -368,8 +376,8 @@ TEST(KeyAlgorithm, operations_sign_and_verify)
         if (operations.signDigest != nullptr)
         {
             auto const digestSig = operations.signDigest(sk, digest);
-            EXPECT_GE(digestSig.size(), row.minSignatureBytes);
-            EXPECT_LE(digestSig.size(), row.maxSignatureBytes);
+            EXPECT_GE(digestSig.size(), row.minSignatureSize);
+            EXPECT_LE(digestSig.size(), row.maxSignatureSize);
             EXPECT_EQ(digestSig, signDigest(pk, sk, digest));
             EXPECT_TRUE(operations.verifyDigest(pk, digest, digestSig, true));
             EXPECT_TRUE(verifyDigest(pk, digest, digestSig));
@@ -378,9 +386,9 @@ TEST(KeyAlgorithm, operations_sign_and_verify)
     }
 
     // secp256k1 and uov sign a digest; Ed25519 signs only a message.
-    EXPECT_NE(keyOperations(*keyAlgorithm(KeyType::Secp256k1)).signDigest, nullptr);
-    EXPECT_EQ(keyOperations(*keyAlgorithm(KeyType::Ed25519)).signDigest, nullptr);
-    EXPECT_NE(keyOperations(*keyAlgorithm(KeyType::UOV)).signDigest, nullptr);
+    EXPECT_NE(keyAlgorithm(KeyType::Secp256k1)->operations->signDigest, nullptr);
+    EXPECT_EQ(keyAlgorithm(KeyType::Ed25519)->operations->signDigest, nullptr);
+    EXPECT_NE(keyAlgorithm(KeyType::UOV)->operations->signDigest, nullptr);
 }
 
 TEST(KeyAlgorithm, uov_row_signs_and_verifies_nothing)
@@ -396,8 +404,8 @@ TEST(KeyAlgorithm, uov_row_signs_and_verifies_nothing)
     auto const* const row = keyAlgorithmOf(pk);
     ASSERT_NE(row, nullptr);
     EXPECT_EQ(row->type, KeyType::UOV);
-    EXPECT_EQ(pk.size(), row->publicKeyBytes);
-    auto const& operations = keyOperations(*row);
+    EXPECT_EQ(pk.size(), row->publicKeySize);
+    auto const& operations = *row->operations;
     ASSERT_NE(operations.signDigest, nullptr);
 
     // pq::verify() with the key form accepts each signature the row makes. A
@@ -406,8 +414,8 @@ TEST(KeyAlgorithm, uov_row_signs_and_verifies_nothing)
     for (auto const& sig :
          {operations.signMessage(pk, key.secret, message), sign(pk, key.secret, message)})
     {
-        EXPECT_EQ(sig.size(), row->minSignatureBytes);
-        EXPECT_EQ(sig.size(), row->maxSignatureBytes);
+        EXPECT_EQ(sig.size(), row->minSignatureSize);
+        EXPECT_EQ(sig.size(), row->maxSignatureSize);
         EXPECT_TRUE(pq::verify(makeSlice(key.keyForm), message, sig));
         EXPECT_FALSE(pq::verify(makeSlice(otherKey.keyForm), message, sig));
 
@@ -422,7 +430,7 @@ TEST(KeyAlgorithm, uov_row_signs_and_verifies_nothing)
     for (auto const& sig :
          {operations.signDigest(key.secret, digest), signDigest(pk, key.secret, digest)})
     {
-        EXPECT_EQ(sig.size(), row->maxSignatureBytes);
+        EXPECT_EQ(sig.size(), row->maxSignatureSize);
         EXPECT_TRUE(pq::verify(makeSlice(key.keyForm), digestSlice, sig));
         EXPECT_FALSE(pq::verify(makeSlice(otherKey.keyForm), digestSlice, sig));
 

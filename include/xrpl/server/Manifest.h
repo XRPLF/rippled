@@ -271,17 +271,17 @@ maxManifestBytes(EnabledAlgorithms enabled)
             return kMaxManifestBytes;
     }
 
-    auto const publicKey = maxPublicKeyBytes(enabled);
-    auto const signature = maxSignatureBytes(enabled);
-    return 4 + 5 + 2 * (2 + publicKey) + (2 + signature) + (3 + signature) + 130;
+    auto const publicKey = maxPublicKeySize(enabled);
+    auto const signature = maxSignatureSize(enabled);
+    return 4 + 5 + (2 * (2 + publicKey)) + (2 + signature) + (3 + signature) + 130;
 }
 
 static_assert(maxManifestBytes(EnabledAlgorithms::alwaysEnabled()) == 358);
 
 // A length prefix is 1 byte for a body of 192 bytes or fewer.
 static_assert(
-    maxPublicKeyBytes(EnabledAlgorithms::compiled()) <= 192 &&
-    maxSignatureBytes(EnabledAlgorithms::compiled()) <= 192);
+    maxPublicKeySize(EnabledAlgorithms::compiled()) <= 192 &&
+    maxSignatureSize(EnabledAlgorithms::compiled()) <= 192);
 
 /**
  * Largest a valid manifest can be, in base64 characters.
@@ -359,10 +359,10 @@ trustedManifestCount(std::optional<std::size_t> const& configured)
  * manifest names by its validator reference and keeps in masterKeyForm or
  * signingKeyForm.
  *
+ * The largest manifest accepted is maxManifestBytes() of every algorithm
+ * this build has. That is not a test of the keys: manifestKeysEnabled() is.
+ *
  * @param s Serialized manifest string
- * @param enabled Selects the largest manifest accepted:
- *        maxManifestBytes(enabled). It is not a test of the keys:
- *        manifestKeysEnabled() is.
  * @param journal Where a parse error is logged
  *
  * @return `std::nullopt` if string is invalid
@@ -372,34 +372,44 @@ trustedManifestCount(std::optional<std::size_t> const& configured)
  */
 /** @{ */
 std::optional<Manifest>
-deserializeManifest(Slice s, EnabledAlgorithms const& enabled, beast::Journal journal);
+deserializeManifest(Slice s, beast::Journal journal);
+
+/**
+ * Constructs Manifest from serialized string, with a chosen size limit.
+ *
+ * @param s Serialized manifest string
+ * @param enabled Selects the largest manifest accepted:
+ *        maxManifestBytes(enabled). It is not a test of the keys:
+ *        manifestKeysEnabled() is.
+ * @param journal Where a parse error is logged
+ *
+ * @return `std::nullopt` if string is invalid
+ */
+std::optional<Manifest>
+deserializeManifest(Slice s, EnabledAlgorithms enabled, beast::Journal journal);
 
 inline std::optional<Manifest>
 deserializeManifest(
     std::string const& s,
-    EnabledAlgorithms const& enabled,
     beast::Journal journal = beast::Journal(beast::Journal::getNullSink()))
 {
-    return deserializeManifest(makeSlice(s), enabled, journal);
+    return deserializeManifest(makeSlice(s), journal);
 }
 
 template <class T>
 std::optional<Manifest>
 deserializeManifest(
     std::vector<T> const& v,
-    EnabledAlgorithms const& enabled,
     beast::Journal journal = beast::Journal(beast::Journal::getNullSink()))
     requires(std::is_same_v<T, char> || std::is_same_v<T, unsigned char>)
 {
-    return deserializeManifest(makeSlice(v), enabled, journal);
+    return deserializeManifest(makeSlice(v), journal);
 }
 
 /**
  * Constructs Manifest from an STObject holding its fields.
  *
  * @param st The manifest object, as carried in sfManifest
- * @param enabled Selects the largest manifest accepted, as for the
- *        serialized form
  * @param journal Journal for logging
  *
  * @return `std::nullopt` if the object is not a valid manifest
@@ -407,12 +417,11 @@ deserializeManifest(
 inline std::optional<Manifest>
 deserializeManifest(
     STObject const& st,
-    EnabledAlgorithms const& enabled,
     beast::Journal journal = beast::Journal(beast::Journal::getNullSink()))
 {
     Serializer s;
     st.add(s);
-    return deserializeManifest(makeSlice(s.peekData()), enabled, journal);
+    return deserializeManifest(makeSlice(s.peekData()), journal);
 }
 /** @} */
 

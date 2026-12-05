@@ -354,9 +354,7 @@ getOrThrow(json::Value const& v, xrpl::SField const& field)
     std::string const b58 = getOrThrow<std::string>(v, field);
     // A classical key only: no caller takes a uov reference.
     if (auto pubKeyBlob = strUnHex(b58); pubKeyBlob.has_value() &&
-        keyAlgorithmFor(
-            makeSlice(*pubKeyBlob), KeyRole::Account, EnabledAlgorithms::alwaysEnabled()) !=
-            nullptr)
+        isKeyFor(KeyRole::Account, EnabledAlgorithms::alwaysEnabled(), makeSlice(*pubKeyBlob)))
     {
         return PublicKey{makeSlice(*pubKeyBlob)};
     }

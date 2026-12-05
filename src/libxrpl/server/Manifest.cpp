@@ -86,7 +86,14 @@ manifestKey(Blob field)
 }  // namespace
 
 std::optional<Manifest>
-deserializeManifest(Slice s, EnabledAlgorithms const& enabled, beast::Journal journal)
+deserializeManifest(Slice s, beast::Journal journal)
+{
+    // A manifest is parsed with no ledger, so no amendment is read here.
+    return deserializeManifest(s, EnabledAlgorithms::compiled(), journal);
+}
+
+std::optional<Manifest>
+deserializeManifest(Slice s, EnabledAlgorithms enabled, beast::Journal journal)
 {
     if (s.empty())
         return std::nullopt;
@@ -210,10 +217,10 @@ bool
 manifestKeysEnabled(Manifest const& m, bool uovEnabled)
 {
     if (m.masterKeyForm ? !uovEnabled
-                        : keyAlgorithmFor(
-                              m.masterKey.slice(),
+                        : !isKeyFor(
                               KeyRole::ValidatorMaster | KeyRole::PublisherKey,
-                              EnabledAlgorithms::alwaysEnabled()) == nullptr)
+                              EnabledAlgorithms::alwaysEnabled(),
+                              m.masterKey.slice()))
         return false;
 
     if (!m.signingKey)
@@ -223,10 +230,10 @@ manifestKeysEnabled(Manifest const& m, bool uovEnabled)
         return uovEnabled;
 
     return !m.masterKeyForm &&
-        keyAlgorithmFor(
-            m.signingKey->slice(),
+        isKeyFor(
             KeyRole::ValidatorSigning | KeyRole::PublisherKey,
-            EnabledAlgorithms::alwaysEnabled()) != nullptr;
+            EnabledAlgorithms::alwaysEnabled(),
+            m.signingKey->slice());
 }
 
 bool
@@ -530,7 +537,7 @@ manifestFromLedgerEntry(STLedgerEntry const& sle, beast::Journal j)
     if (sle.isFieldPresent(sfVersion))
         st.setFieldU16(sfVersion, sle.getFieldU16(sfVersion));
 
-    return deserializeManifest(st, EnabledAlgorithms::compiled(), j);
+    return deserializeManifest(st, j);
 }
 
 std::size_t
@@ -927,7 +934,7 @@ ManifestCache::load(
 
     if (!configManifest.empty())
     {
-        auto mo = deserializeManifest(base64Decode(configManifest), EnabledAlgorithms::compiled());
+        auto mo = deserializeManifest(base64Decode(configManifest));
         if (!mo)
         {
             JLOG(j_.error()) << "Malformed validator_token in config";
@@ -960,7 +967,7 @@ ManifestCache::load(
         for (auto const& line : configRevocation)
             revocationStr += trimWhitespace(line);
 
-        auto mo = deserializeManifest(base64Decode(revocationStr), EnabledAlgorithms::compiled());
+        auto mo = deserializeManifest(base64Decode(revocationStr));
 
         if (!mo || !mo->revoked() ||
             applyManifest(std::move(*mo), ManifestRateLimitCapPolicy::Uncapped) ==

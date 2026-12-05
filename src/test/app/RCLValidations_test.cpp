@@ -23,7 +23,6 @@
 #include <xrpl/core/JobQueue.h>
 #include <xrpl/ledger/Ledger.h>
 #include <xrpl/protocol/Indexes.h>
-#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
@@ -426,8 +425,7 @@ class RCLValidations_test : public beast::unit_test::Suite
             uovKey("FFFEFDFCFBFAF9F8F7F6F5F4F3F2F1F0EFEEEDECEBEAE9E8E7E6E5E4E3E2E1E0");
         auto const signing =
             uovKey("000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F");
-        auto manifest = deserializeManifest(
-            uovMasterManifest(master, signing, 1), EnabledAlgorithms::compiled());
+        auto manifest = deserializeManifest(uovMasterManifest(master, signing, 1));
         if (!BEAST_EXPECT(manifest))
             return;
         BEAST_EXPECT(

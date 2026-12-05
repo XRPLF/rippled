@@ -11,7 +11,6 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
-#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
@@ -100,8 +99,7 @@ checkManifestAuthority(STTx const& tx, std::uint32_t networkID)
     if (!hasCanonicalSetManifestShape(tx, networkID))
         return std::unexpected("Manifest-authorized envelope is not canonical");
 
-    auto const manifest = deserializeManifest(
-        tx.peekAtField(sfManifest).downcast<STObject>(), EnabledAlgorithms::compiled());
+    auto const manifest = deserializeManifest(tx.peekAtField(sfManifest).downcast<STObject>());
     if (!manifest || !manifest->verify())
         return std::unexpected("Manifest signature is bad");
 

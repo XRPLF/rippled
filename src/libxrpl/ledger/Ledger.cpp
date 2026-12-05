@@ -710,9 +710,7 @@ Ledger::negativeUNL() const
             {
                 auto const d = n.getFieldVL(sfPublicKey);
                 auto const s = makeSlice(d);
-                if (keyAlgorithmFor(
-                        s, KeyRole::ValidatorMaster, EnabledAlgorithms::fromRules(rules())) ==
-                    nullptr)
+                if (!isKeyFor(KeyRole::ValidatorMaster, EnabledAlgorithms::fromRules(rules()), s))
                 {
                     continue;
                 }
@@ -731,8 +729,7 @@ Ledger::validatorToDisable() const
     {
         auto const d = sle->getFieldVL(sfValidatorToDisable);
         auto const s = makeSlice(d);
-        if (keyAlgorithmFor(s, KeyRole::ValidatorMaster, EnabledAlgorithms::fromRules(rules())) !=
-            nullptr)
+        if (isKeyFor(KeyRole::ValidatorMaster, EnabledAlgorithms::fromRules(rules()), s))
             return PublicKey(s);
     }
 
@@ -747,8 +744,7 @@ Ledger::validatorToReEnable() const
     {
         auto const d = sle->getFieldVL(sfValidatorToReEnable);
         auto const s = makeSlice(d);
-        if (keyAlgorithmFor(s, KeyRole::ValidatorMaster, EnabledAlgorithms::fromRules(rules())) !=
-            nullptr)
+        if (isKeyFor(KeyRole::ValidatorMaster, EnabledAlgorithms::fromRules(rules()), s))
             return PublicKey(s);
     }
 

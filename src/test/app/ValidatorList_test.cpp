@@ -293,8 +293,7 @@ private:
 
             // NOLINTBEGIN(bugprone-unchecked-optional-access)
             manifests.applyManifest(
-                *deserializeManifest(cfgManifest, EnabledAlgorithms::alwaysEnabled()),
-                ManifestRateLimitCapPolicy::Capped);
+                *deserializeManifest(cfgManifest), ManifestRateLimitCapPolicy::Capped);
             // NOLINTEND(bugprone-unchecked-optional-access)
             BEAST_EXPECT(
                 trustedKeys->load(localSigningPublicOuter, emptyCfgKeys, emptyCfgPublishers));
@@ -387,8 +386,7 @@ private:
 
             // NOLINTBEGIN(bugprone-unchecked-optional-access)
             manifests.applyManifest(
-                *deserializeManifest(cfgManifest, EnabledAlgorithms::alwaysEnabled()),
-                ManifestRateLimitCapPolicy::Capped);
+                *deserializeManifest(cfgManifest), ManifestRateLimitCapPolicy::Capped);
             // NOLINTEND(bugprone-unchecked-optional-access)
 
             BEAST_EXPECT(trustedKeys->load(localSigningPublicOuter, cfgKeys, emptyCfgPublishers));
@@ -481,14 +479,12 @@ private:
             //  -- thus should not be loaded
             // NOLINTBEGIN(bugprone-unchecked-optional-access)
             pubManifests.applyManifest(
-                *deserializeManifest(
-                    makeManifestString(
-                        pubRevokedPublic,
-                        pubRevokedSecret,
-                        pubRevokedSigning.first,
-                        pubRevokedSigning.second,
-                        std::numeric_limits<std::uint32_t>::max()),
-                    EnabledAlgorithms::alwaysEnabled()),
+                *deserializeManifest(makeManifestString(
+                    pubRevokedPublic,
+                    pubRevokedSecret,
+                    pubRevokedSigning.first,
+                    pubRevokedSigning.second,
+                    std::numeric_limits<std::uint32_t>::max())),
                 ManifestRateLimitCapPolicy::Capped);
             // NOLINTEND(bugprone-unchecked-optional-access)
 
@@ -528,14 +524,12 @@ private:
             //  -- thus should not be loaded
             // NOLINTBEGIN(bugprone-unchecked-optional-access)
             pubManifests.applyManifest(
-                *deserializeManifest(
-                    makeManifestString(
-                        pubRevokedPublic,
-                        pubRevokedSecret,
-                        pubRevokedSigning.first,
-                        pubRevokedSigning.second,
-                        std::numeric_limits<std::uint32_t>::max()),
-                    EnabledAlgorithms::alwaysEnabled()),
+                *deserializeManifest(makeManifestString(
+                    pubRevokedPublic,
+                    pubRevokedSecret,
+                    pubRevokedSigning.first,
+                    pubRevokedSigning.second,
+                    std::numeric_limits<std::uint32_t>::max())),
                 ManifestRateLimitCapPolicy::Capped);
             // NOLINTEND(bugprone-unchecked-optional-access)
 
@@ -1182,12 +1176,12 @@ private:
             // A list entry whose key is not hex, or is hex of 33 bytes with a
             // first byte that no key has, is skipped; the other entries are
             // kept.
-            std::string const data = "{\"sequence\":2,\"expiration\":" +
+            std::string const data = R"({"sequence":2,"expiration":)" +
                 std::to_string(validUntil.time_since_epoch().count()) +
                 R"(,"validators":[{"validation_public_key":"NotHex"},)" +
                 R"({"validation_public_key":"04)" + std::string(64, '0') + R"("},)" +
                 R"({"validation_public_key":")" + strHex(list[0].masterPublic) +
-                R"(","manifest":")" + list[0].manifest + "\"}]}";
+                R"(","manifest":")" + list[0].manifest + R"("}]})";
             auto const blob2 = base64Encode(data);
             auto const sig2 = signList(blob2, pubSigningKeys1);
             BEAST_EXPECT(
@@ -1307,10 +1301,8 @@ private:
             BEAST_EXPECT(!trustedKeysOuter->trusted(signingPublic1));
 
             // Should trust the ephemeral signing key from the applied manifest
-            auto m1 = deserializeManifest(
-                makeManifestString(
-                    masterPublic, masterPrivate, signingPublic1, signingKeys1.second, 1),
-                EnabledAlgorithms::alwaysEnabled());
+            auto m1 = deserializeManifest(makeManifestString(
+                masterPublic, masterPrivate, signingPublic1, signingKeys1.second, 1));
 
             BEAST_EXPECT(
                 // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
@@ -1325,10 +1317,8 @@ private:
             // from the newest applied manifest
             auto const signingKeys2 = randomKeyPair(KeyType::Secp256k1);
             auto const signingPublic2 = signingKeys2.first;
-            auto m2 = deserializeManifest(
-                makeManifestString(
-                    masterPublic, masterPrivate, signingPublic2, signingKeys2.second, 2),
-                EnabledAlgorithms::alwaysEnabled());
+            auto m2 = deserializeManifest(makeManifestString(
+                masterPublic, masterPrivate, signingPublic2, signingKeys2.second, 2));
             BEAST_EXPECT(
                 // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
                 manifestsOuter.applyManifest(std::move(*m2), ManifestRateLimitCapPolicy::Capped) ==
@@ -1344,9 +1334,7 @@ private:
             auto const signingKeysMax = randomKeyPair(KeyType::Secp256k1);
             auto const signingPublicMax = signingKeysMax.first;
             activeValidatorsOuter.emplace(calcNodeID(signingPublicMax));
-            auto max = deserializeManifest(
-                makeRevocationString(masterPublic, masterPrivate),
-                EnabledAlgorithms::alwaysEnabled());
+            auto max = deserializeManifest(makeRevocationString(masterPublic, masterPrivate));
 
             // NOLINTBEGIN(bugprone-unchecked-optional-access)
             BEAST_EXPECT(max->revoked());
@@ -2648,8 +2636,7 @@ private:
             if (self)
             {
                 valManifests.applyManifest(
-                    *deserializeManifest(
-                        base64Decode(self->manifest), EnabledAlgorithms::alwaysEnabled()),
+                    *deserializeManifest(base64Decode(self->manifest)),
                     ManifestRateLimitCapPolicy::Capped);
                 BEAST_EXPECT(
                     result->load(self->signingPublic, emptyCfgKeys, cfgPublishers, threshold));
@@ -4245,8 +4232,7 @@ public:
             env.app().config().legacy(Sections::kDatabasePath),
             env.journal);
         BEAST_EXPECT(trustedKeys.load({}, {}, {strHex(publisher.first)}));
-        auto m = deserializeManifest(
-            jtx::uovValidatorManifest(master, signing, 1), EnabledAlgorithms::compiled());
+        auto m = deserializeManifest(jtx::uovValidatorManifest(master, signing, 1));
         BEAST_EXPECT(m);
         if (!m)
             return;
@@ -4310,8 +4296,7 @@ public:
             env.app().config().legacy(Sections::kDatabasePath),
             env.journal);
         BEAST_EXPECT(trustedKeys.load({}, {strHex(master.reference)}, {}));
-        auto m = deserializeManifest(
-            jtx::uovMasterManifest(master, signing, 1), EnabledAlgorithms::compiled());
+        auto m = deserializeManifest(jtx::uovMasterManifest(master, signing, 1));
         BEAST_EXPECT(m);
         if (!m)
             return;
@@ -4903,14 +4888,8 @@ public:
                 journal);
             auto const localMaster = randomKeyPair(KeyType::Ed25519);
             auto const localSigning = randomKeyPair(KeyType::Secp256k1);
-            auto m = deserializeManifest(
-                makeManifestString(
-                    localMaster.first,
-                    localMaster.second,
-                    localSigning.first,
-                    localSigning.second,
-                    1),
-                EnabledAlgorithms::compiled());
+            auto m = deserializeManifest(makeManifestString(
+                localMaster.first, localMaster.second, localSigning.first, localSigning.second, 1));
             BEAST_EXPECT(m);
             if (!m)
                 return;
@@ -5608,7 +5587,7 @@ public:
                  base64Decode(unlisted.manifest),
              })
         {
-            auto m = deserializeManifest(serialized, EnabledAlgorithms::compiled());
+            auto m = deserializeManifest(serialized);
             BEAST_EXPECT(m);
             if (!m)
                 return;

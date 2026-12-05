@@ -292,8 +292,7 @@ verifyHandshake(
 
             if (pk)
             {
-                if (keyAlgorithmFor(
-                        *pk, KeyRole::NodeIdentity, EnabledAlgorithms::alwaysEnabled()) == nullptr)
+                if (!isKeyFor(KeyRole::NodeIdentity, EnabledAlgorithms::alwaysEnabled(), *pk))
                     throw std::runtime_error("Unsupported public key type");
 
                 return *pk;

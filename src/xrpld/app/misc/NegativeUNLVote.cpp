@@ -55,7 +55,7 @@ NegativeUNLVote::doVoting(
     auto const enabled = EnabledAlgorithms::fromRules(prevLedger->rules());
     for (auto const& k : unlKeys)
     {
-        if (keyAlgorithmFor(k.slice(), KeyRole::ValidatorMaster, enabled) == nullptr)
+        if (!isKeyFor(KeyRole::ValidatorMaster, enabled, k.slice()))
             continue;
         auto nid = calcNodeID(k);
         nidToKeyMap.emplace(nid, k);

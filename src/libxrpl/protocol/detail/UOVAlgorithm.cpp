@@ -6,7 +6,6 @@
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
-#include <xrpl/protocol/detail/KeyOperations.h>
 
 namespace xrpl::detail {
 

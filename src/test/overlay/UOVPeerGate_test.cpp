@@ -203,8 +203,7 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         jtx::UOVValidatorKey const& signing,
         std::uint32_t sequence)
     {
-        auto m = deserializeManifest(
-            jtx::uovValidatorManifest(master, signing, sequence), EnabledAlgorithms::compiled());
+        auto m = deserializeManifest(jtx::uovValidatorManifest(master, signing, sequence));
         if (!m)
             Throw<std::runtime_error>("applyUOVManifest: manifest does not deserialize");
         auto const disposition = env.app().getValidatorManifests().applyManifest(
@@ -489,8 +488,8 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         auto const secp = randomKeyPair(KeyType::Secp256k1).first;
 
         // A reference names a validator only where uov keys are accepted.
-        auto const isMasterKey = [](Slice const& key, EnabledAlgorithms const& enabled) {
-            return keyAlgorithmFor(key, KeyRole::ValidatorMaster, enabled) != nullptr;
+        auto const isMasterKey = [](Slice const& key, EnabledAlgorithms enabled) {
+            return isKeyFor(KeyRole::ValidatorMaster, enabled, key);
         };
         BEAST_EXPECT(isMasterKey(signing.reference.slice(), EnabledAlgorithms::compiled()));
         BEAST_EXPECT(!isMasterKey(signing.reference.slice(), EnabledAlgorithms::alwaysEnabled()));
@@ -1175,9 +1174,8 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         // An untrusted reference: no read at its own keylets and no key expansion.
         {
             ManifestCache cache;
-            auto held = deserializeManifest(
-                jtx::uovMasterManifest(trustedMaster, trustedSigning, 1),
-                EnabledAlgorithms::compiled());
+            auto held =
+                deserializeManifest(jtx::uovMasterManifest(trustedMaster, trustedSigning, 1));
             if (!BEAST_EXPECT(held))
                 return;
             BEAST_EXPECT(
@@ -1518,8 +1516,7 @@ class UOVPeerGate_test : public beast::unit_test::Suite
 
         // The cache holds the revocation; the ledger holds an earlier manifest.
         ManifestCache cache;
-        auto revocation =
-            deserializeManifest(jtx::uovMasterRevocation(master), EnabledAlgorithms::compiled());
+        auto revocation = deserializeManifest(jtx::uovMasterRevocation(master));
         if (!BEAST_EXPECT(revocation))
             return;
         BEAST_EXPECT(
@@ -1849,7 +1846,7 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         jtx::Env env{*this, cappedConfig(trusted.pk()), uovFeatures(true)};
         auto& overlay = dynamic_cast<OverlayImpl&>(env.app().getOverlay());
         auto const apply = [&](std::string const& manifest) {
-            auto m = deserializeManifest(manifest, EnabledAlgorithms::compiled());
+            auto m = deserializeManifest(manifest);
             if (!m)
                 return ManifestDisposition::Invalid;
             return env.app().getValidatorManifests().applyManifest(
@@ -1880,7 +1877,7 @@ class UOVPeerGate_test : public beast::unit_test::Suite
                 return;
             BEAST_EXPECTS(sent->list_size() == 51, std::to_string(sent->list_size()));
             BEAST_EXPECT(holds(*sent, trustedManifest));
-            auto const parsed = deserializeManifest(trustedManifest, EnabledAlgorithms::compiled());
+            auto const parsed = deserializeManifest(trustedManifest);
             BEAST_EXPECT(parsed);
             if (!parsed)
                 return;
@@ -1921,7 +1918,7 @@ class UOVPeerGate_test : public beast::unit_test::Suite
             jtx::uovValidatorManifest(randomKeyPair(KeyType::Secp256k1), fixedKey(0), 1);
         for (auto const& manifest : {classical, uovManifest})
         {
-            auto parsed = deserializeManifest(manifest, EnabledAlgorithms::compiled());
+            auto parsed = deserializeManifest(manifest);
             if (!BEAST_EXPECT(parsed))
                 return;
             BEAST_EXPECT(
