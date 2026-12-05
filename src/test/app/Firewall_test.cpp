@@ -5,6 +5,7 @@
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/acctdelete.h>
 #include <test/jtx/amount.h>
+#include <test/jtx/balance.h>
 #include <test/jtx/batch.h>
 #include <test/jtx/envconfig.h>
 #include <test/jtx/escrow.h>
@@ -2284,6 +2285,161 @@ class Firewall_test : public ConfidentialTransferTestBase
         BEAST_EXPECT(!env.le(keylet::withdrawPreauth(alice.id(), target.id(), 0)));
     }
 
+    void
+    testMaxFeeBelowCounterpartyFee(FeatureBitset features)
+    {
+        testcase("MaxFee below the fee of a counterparty-signed transaction");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const alice{"alice"};
+        Account const carol{"carol"};
+        Account const backup{"backup"};
+        Account const target{"target"};
+        Account const newKey{"newKey"};
+        env.fund(XRP(10000), alice, carol, backup, target, newKey);
+        env.close();
+
+        auto const base = env.current()->fees().base;
+        auto const lowCap = drops(base.drops() * 3 / 2);
+        auto jv = firewall::set(alice.id(), carol.id(), backup.id());
+        jv[sfMaxFee.jsonName] = to_string(lowCap.value());
+        env(jv);
+        env.close();
+        auto const fwID = firewallID(alice);
+
+        env(pay(alice, backup, XRP(1)), Fee(drops(base)));
+        env(noop(alice), Fee(drops(base * 2)), Ter(tefFIREWALL_BLOCK));
+
+        // The counterparty signed these fees, so the cap does not hold them.
+        env(firewall::authorize(alice.id(), fwID, target.id()),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
+        env(regkey(alice, newKey), Sig(sfCounterpartySignature, carol), signedFee(env));
+        auto raiseCap = firewall::set(alice.id(), fwID);
+        raiseCap[sfMaxFee.jsonName] = to_string(XRP(1).value());
+        env(raiseCap, Sig(sfCounterpartySignature, carol), signedFee(env));
+        env.close();
+        auto sle = env.le(keylet::firewall(alice.id()));
+        if (!BEAST_EXPECT(sle))
+            return;
+        BEAST_EXPECT(sle->getFieldAmount(sfMaxFee) == XRP(1));
+
+        auto lowerCap = firewall::set(alice.id(), fwID);
+        lowerCap[sfMaxFee.jsonName] = to_string(lowCap.value());
+        env(lowerCap, Sig(sfCounterpartySignature, carol), signedFee(env));
+        env.close();
+
+        env(firewall::del(alice.id(), fwID), Sig(sfCounterpartySignature, carol), signedFee(env));
+        env.close();
+        BEAST_EXPECT(!hasFirewall(env, alice));
+    }
+
+    void
+    testMaxFeeExemptionNeedsCounterparty(FeatureBitset features)
+    {
+        testcase("MaxFee exemption needs the counterparty's signature");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const alice{"alice"};
+        Account const carol{"carol"};
+        Account const backup{"backup"};
+        Account const stranger{"stranger"};
+        env.fund(XRP(10000), alice, carol, backup, stranger);
+        env.close();
+
+        auto jv = firewall::set(alice.id(), carol.id(), backup.id());
+        jv[sfMaxFee.jsonName] = to_string(drops(15).value());
+        env(jv);
+        env.close();
+        auto const fwID = firewallID(alice);
+
+        // A type the exemption covers, without a counterparty signature.
+        env(regkey(alice, stranger), Fee(XRP(1)), Ter(tefFIREWALL_BLOCK));
+
+        // Both would reach a tec in preclaim, which charges the fee, before
+        // the transactor checks the counterparty's signature.
+        auto const balance = env.balance(alice);
+        auto const seq = env.seq(alice);
+        env(firewall::authorize(alice.id(), fwID, backup.id()),
+            Sig(sfCounterpartySignature, stranger),
+            Fee(XRP(1)),
+            Ter(tefBAD_AUTH));
+        auto sameCounterparty = firewall::set(alice.id(), fwID);
+        sameCounterparty[sfCounterparty.jsonName] = carol.human();
+        env(sameCounterparty,
+            Sig(sfCounterpartySignature, stranger),
+            Fee(XRP(1)),
+            Ter(tefBAD_AUTH));
+        env.close();
+
+        env.require(Balance(alice, balance));
+        BEAST_EXPECTS(env.seq(alice) == seq, std::to_string(env.seq(alice)));
+    }
+
+    void
+    testMaxFeeMultiSignedCounterparty(FeatureBitset features)
+    {
+        testcase("MaxFee below the fee of a multi-signed counterparty");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const alice{"alice"};
+        Account const carol{"carol"};
+        Account const backup{"backup"};
+        Account const dave{"dave"};
+        Account const erin{"erin"};
+        env.fund(XRP(10000), alice, carol, backup, dave, erin);
+        env.close();
+        env(signers(carol, 2, {{dave, 1}, {erin, 1}}));
+
+        auto jv = firewall::set(alice.id(), carol.id(), backup.id());
+        jv[sfMaxFee.jsonName] = to_string(drops(15).value());
+        env(jv);
+        env.close();
+
+        auto raiseCap = firewall::set(alice.id(), firewallID(alice));
+        raiseCap[sfMaxFee.jsonName] = to_string(XRP(1).value());
+        env(raiseCap, Msig(sfCounterpartySignature, dave, erin), multiSignedFee(env, 2));
+        env.close();
+
+        auto const sle = env.le(keylet::firewall(alice.id()));
+        if (!BEAST_EXPECT(sle))
+            return;
+        BEAST_EXPECT(sle->getFieldAmount(sfMaxFee) == XRP(1));
+    }
+
+    void
+    testMaxFeeSponsorKeepsCap(FeatureBitset features)
+    {
+        testcase("Sponsor's MaxFee holds a counterparty-signed transaction");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        Account const carol{"carol"};
+        Account const backup{"backup"};
+        Account const target{"target"};
+        env.fund(XRP(10000), alice, bob, carol, backup, target);
+        env.close();
+
+        auto jv = firewall::set(bob.id(), carol.id(), backup.id());
+        jv[sfMaxFee.jsonName] = to_string(drops(15).value());
+        env(jv);
+        env(firewall::set(alice.id(), carol.id(), backup.id()));
+        env.close();
+
+        // Carol approves alice's transaction, not the fee bob pays.
+        env(firewall::authorize(alice.id(), firewallID(alice), target.id()),
+            Sig(sfCounterpartySignature, carol),
+            sponsor::As(bob, spfSponsorFee),
+            Sig(sfSponsorSignature, bob),
+            Fee(XRP(1)),
+            Ter(tefFIREWALL_BLOCK));
+    }
+
 public:
     void
     run() override
@@ -2340,6 +2496,10 @@ public:
         testSharedMultiSignerTwoKeys(all);
         testRegularKeyAccountOnBothSides(all);
         testSignerKeyAccountOnBothSides(all);
+        testMaxFeeBelowCounterpartyFee(all);
+        testMaxFeeExemptionNeedsCounterparty(all);
+        testMaxFeeMultiSignedCounterparty(all);
+        testMaxFeeSponsorKeepsCap(all);
     }
 };
 
