@@ -1,6 +1,4 @@
-# This workflow builds and tests, once a week, the Linux configs that the
-# nightly run of the Trigger workflow does not build: the configs that list the
-# 'weekly' event.
+# Builds and tests, once a week, the Linux configs that list the 'weekly' event.
 name: Weekly
 
 on:
