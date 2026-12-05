@@ -1,10 +1,11 @@
 # Sanitizer Configuration for Xrpld
 
-This document explains how to properly configure and run sanitizers (`AddressSanitizer`, `UndefinedBehaviorSanitizer`, `ThreadSanitizer`) with the xrpld project.
+This document explains how to properly configure and run sanitizers (`AddressSanitizer`, `UndefinedBehaviorSanitizer`, `ThreadSanitizer`, `MemorySanitizer`) with the xrpld project.
 Corresponding suppression files are located in the `sanitizers/suppressions` directory.
 
 > [!CAUTION]
 > Do not mix Address and Thread sanitizers - they are incompatible.
+> Memory sanitizer cannot be mixed with either of them, and it needs Clang on Linux.
 > Also, we don't yet support MSVC sanitizers, so this is only for Clang/GCC builds.
 
 - [Sanitizer Configuration for Xrpld](#sanitizer-configuration-for-xrpld)
@@ -17,6 +18,7 @@ Corresponding suppression files are located in the `sanitizers/suppressions` dir
     - [ThreadSanitizer (TSan)](#threadsanitizer-tsan)
     - [LeakSanitizer (LSan)](#leaksanitizer-lsan)
     - [UndefinedBehaviorSanitizer (UBSan)](#undefinedbehaviorsanitizer-ubsan)
+    - [MemorySanitizer (MSan)](#memorysanitizer-msan)
     - [Self-test of a sanitizer build](#self-test-of-a-sanitizer-build)
   - [Suppression Files](#suppression-files)
     - [`asan.supp`](#asansupp)
@@ -150,8 +152,8 @@ More details [here](https://github.com/google/sanitizers/wiki/ThreadSanitizerCpp
 > though it does report races.
 
 > [!TIP]
-> The build defines `XRPL_ASAN`, `XRPL_TSAN` or `XRPL_UBSAN` per active
-> sanitizer (`address`, `thread` or `undefinedbehavior`). Test them with
+> The build defines `XRPL_ASAN`, `XRPL_TSAN`, `XRPL_UBSAN` or `XRPL_MSAN` per
+> active sanitizer (`address`, `thread`, `undefinedbehavior` or `memory`). Test them with
 > `#ifdef` inside a test body to skip a check that only applies under one
 > sanitizer, so every build still compiles the test.
 
@@ -175,6 +177,61 @@ export UBSAN_OPTIONS="include=sanitizers/suppressions/runtime-ubsan-options.txt:
 ```
 
 More details [here](https://clang.llvm.org/docs/undefinedbehaviorSanitizer.html).
+
+### MemorySanitizer (MSan)
+
+MSan reports a read of uninitialized memory. It works only with Clang on Linux. The profile rejects GCC, Apple Clang and other systems. It cannot be combined with `address` or `thread`. It can be combined with `undefinedbehavior`.
+
+MSan needs every library the program uses to be instrumented. A read of memory that uninstrumented code wrote is reported as uninitialized. That includes the C++ standard library. The Linux toolchain links Clang against GCC's libstdc++, which is not instrumented. So a trustworthy MSan build needs a libc++ built with MSan.
+
+The `sanitizers` profile handles the rest:
+
+- It instruments every Conan dependency, as for the other sanitizers.
+- It builds OpenSSL with `no-asm`. OpenSSL's assembly writes memory that MSan cannot see.
+- When `MSAN_LIBCXX_DIR` is set, it sets `compiler.libcxx=libc++` and points the C++ include and library paths at that libc++. When it is unset, the build keeps libstdc++, and reports from library code can be false.
+- It adds `-fsanitize-memory-track-origins=2`, so a report says where the uninitialized value came from.
+
+Build libc++ with MSan once, from the LLVM release of the Clang that builds xrpld. xrpld links the C++ library statically, so the static libc++ has to carry libc++abi as well:
+
+```bash
+CLANG_VERSION="$(clang -dumpversion)"
+git clone --depth=1 --branch "llvmorg-${CLANG_VERSION}" https://github.com/llvm/llvm-project.git
+cmake -G Ninja -S llvm-project/runtimes -B libcxx-msan \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+    -DLLVM_ENABLE_RUNTIMES="libcxx;libcxxabi;libunwind" \
+    -DLLVM_USE_SANITIZER=MemoryWithOrigins \
+    -DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON \
+    -DCMAKE_INSTALL_PREFIX="${HOME}/libcxx-msan"
+cmake --build libcxx-msan --target install
+```
+
+Then install the dependencies with it:
+
+```bash
+MSAN_LIBCXX_DIR="${HOME}/libcxx-msan" SANITIZERS=memory conan install .. --output-folder . --build missing --settings build_type=Debug --profile:all sanitizers
+```
+
+The profile fails if `MSAN_LIBCXX_DIR` is set but is not an absolute path, or has no `include/c++/v1`.
+
+MSan has no runtime suppressions file, and `MSAN_OPTIONS` needs no setting. By default, MSan stops at the first report and exits with an error. To skip instrumenting a file, add it under a `[memory]` section of [`sanitizer-ignorelist.txt`](#sanitizer-ignorelisttxt).
+
+```bash
+# Run tests
+./xrpld --unittest --unittest-jobs=5
+```
+
+More details [here](https://clang.llvm.org/docs/MemorySanitizer.html).
+
+> [!IMPORTANT]
+> The `ubuntu-clang-debug-amd64-msan` and `ubuntu-clang-release-amd64-msan` CI configs build where the `debian-clang-release-amd64-asan` package builds, except on a tag, which builds only packaged configs. They build against libstdc++ for now, because the nix CI images ship no MSan-instrumented libc++. So a report from them can be false. To make them trustworthy:
+>
+> - Provide such a libc++ in the images.
+> - Set `MSAN_LIBCXX_DIR` in both jobs that install the dependencies: `reusable-build-test-config.yml` and `upload-conan-deps.yml`.
+> - Deal with the Rust crate, as the note below says.
+
+> [!NOTE]
+> The `hello_world` Rust crate is not instrumented. The C++ test that reads the string it returns is likely to report under MSan. Build the crate with MSan, or pass `-Drust=OFF` to the MSan configs.
 
 ### Self-test of a sanitizer build
 
@@ -265,8 +322,8 @@ the pattern matches nothing.
 - **Usage**: Passed via `-fsanitize-ignorelist=absolute/path/to/sanitizer-ignorelist.txt`
 - **Format**: `<entity>:<glob>` (e.g. `src:*Workers.cpp`)
 - **Note**: An entry above the first section applies to every sanitizer. An
-  entry below a section header, such as `[address]`, applies to that sanitizer
-  only.
+  entry below a section header, such as `[address]` or `[memory]`, applies to
+  that sanitizer only.
 - **Note**: Not a suppressions file. Clang looks up only the entities `src`,
   `fun`, `global`, `type` and `mainfile`, so a `race:` or `deadlock:` entry
   parses but does nothing. Those belong in `tsan.supp`.
