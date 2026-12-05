@@ -21,6 +21,7 @@
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/resource/Fees.h>
+#include <xrpl/server/Manifest.h>
 #include <xrpl/tx/apply.h>
 #include <xrpl/tx/transactors/system/SetManifest.h>
 
@@ -89,13 +90,12 @@ doSubmit(rpc::JsonContext& context)
         return ret;
     }
 
-    std::string txBlob = hasTxBlob ? context.params[jss::tx_blob].asString() : "";
+    std::shared_ptr<STTx const> stTx;
 
     if (hasManifest)
     {
         // OnChainManifests amendment accepts a manifest submission here; turn
-        // it into the transaction that carries it and drop through to normal
-        // tx_blob processing below.
+        // it into the transaction that carries it.
         auto const view = context.app.getOpenLedger().current();
 
         // The transaction built below carries no account signature; its
@@ -120,41 +120,41 @@ doSubmit(rpc::JsonContext& context)
         if (!raw || raw->empty())
             return rpcError(RpcInvalidParams);
 
-        auto const hex = makeSetManifestTx(
-            makeSlice(*raw),
-            context.app.getNetworkIDService().getNetworkID(),
-            *view,
-            context.app.getJournal("Submit"));
+        auto const manifest = deserializeManifest(makeSlice(*raw), context.j);
+        auto tx = manifest && manifest->verify()
+            ? makeSetManifestTx(
+                  *manifest, context.app.getNetworkIDService().getNetworkID(), view->fees().base)
+            : std::nullopt;
 
-        if (!hex)
+        if (!tx)
         {
             return rpc::makeError(
                 RpcInvalidParams,
                 "The manifest does not parse or verify, or it has no canonical Fee.");
         }
 
-        txBlob = *hex;
+        stTx = std::make_shared<STTx const>(std::move(*tx));
     }
-
-    auto ret = strUnHex(txBlob);
-
-    if (!ret || ret->empty())
-        return rpcError(RpcInvalidParams);
-
-    SerialIter sitTrans(makeSlice(*ret));
-
-    std::shared_ptr<STTx const> stTx;
-
-    try
+    else
     {
-        stTx = std::make_shared<STTx const>(std::ref(sitTrans));
-    }
-    catch (std::exception& e)
-    {
-        jvResult[jss::error] = "invalidTransaction";
-        jvResult[jss::error_exception] = e.what();
+        auto ret = strUnHex(context.params[jss::tx_blob].asString());
 
-        return jvResult;
+        if (!ret || ret->empty())
+            return rpcError(RpcInvalidParams);
+
+        SerialIter sitTrans(makeSlice(*ret));
+
+        try
+        {
+            stTx = std::make_shared<STTx const>(std::ref(sitTrans));
+        }
+        catch (std::exception& e)
+        {
+            jvResult[jss::error] = "invalidTransaction";
+            jvResult[jss::error_exception] = e.what();
+
+            return jvResult;
+        }
     }
 
     {

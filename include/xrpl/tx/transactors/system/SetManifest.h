@@ -19,7 +19,6 @@
 
 #pragma once
 
-#include <xrpl/basics/Slice.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ReadView.h>
@@ -33,9 +32,10 @@
 
 #include <cstdint>
 #include <optional>
-#include <string>
 
 namespace xrpl {
+
+struct Manifest;
 
 /**
  * Return whether empty outer signatures nominate manifest-only authority.
@@ -102,29 +102,27 @@ hasCanonicalSetManifestShape(STTx const& tx, std::uint32_t networkID) noexcept;
 canonicalSetManifestFee(XRPAmount base, STObject const& manifest);
 
 /**
- * Encode the transaction that publishes `manifest` on-ledger.
+ * Build the transaction that publishes `manifest` on-ledger.
  *
  * A manifest transaction carries no account signature, so the whole envelope
  * is one exact transaction: Account is the manifest master key's account,
  * Sequence is 0, SigningPubKey and TxnSignature are empty, NetworkID is this
- * network's, and Fee is the canonical Fee for `openView`'s base fee. No other
- * field is allowed. SetManifest::preflight and SetManifest::checkFee reject
- * anything else, and every caller that submits a manifest builds it here.
+ * network's, and Fee is the canonical Fee for `base`. No other field is
+ * allowed. SetManifest::preflight and SetManifest::checkFee reject anything
+ * else, and every caller that submits a manifest builds it here.
  *
- * @param manifest Serialized manifest
+ * The signatures of `manifest` are not verified here: the caller verified
+ * `manifest`.
+ *
+ * @param manifest A parsed manifest
  * @param networkID Network the transaction is for
- * @param openView Open ledger the Fee is priced against
- * @param j Journal
+ * @param base The voted reference fee of the open ledger the Fee is priced
+ *     against
  *
- * @return the hex-encoded transaction, or nullopt if the manifest does not
- *     parse or does not verify, or there is no canonical Fee
+ * @return the transaction, or nullopt if there is no canonical Fee
  */
-[[nodiscard]] std::optional<std::string>
-makeSetManifestTx(
-    Slice const& manifest,
-    std::uint32_t networkID,
-    ReadView const& openView,
-    beast::Journal j);
+[[nodiscard]] std::optional<STTx>
+makeSetManifestTx(Manifest const& manifest, std::uint32_t networkID, XRPAmount base);
 
 /**
  * Publishes a validator manifest in the ledger (OnChainManifests).

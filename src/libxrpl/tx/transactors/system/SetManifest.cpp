@@ -47,7 +47,6 @@
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/XRPAmount.h>
-#include <xrpl/protocol/serialize.h>
 #include <xrpl/server/Manifest.h>
 #include <xrpl/tx/Transactor.h>
 
@@ -516,34 +515,18 @@ SetManifest::finalizeInvariants(
     return true;
 }
 
-std::optional<std::string>
-makeSetManifestTx(
-    Slice const& manifest,
-    std::uint32_t networkID,
-    ReadView const& openView,
-    beast::Journal j)
+std::optional<STTx>
+makeSetManifestTx(Manifest const& manifest, std::uint32_t networkID, XRPAmount base)
 {
-    try
-    {
-        auto const man = deserializeManifest(manifest, j);
-        if (!man || !man->verify())
-            return std::nullopt;
+    SerialIter manifestIter{makeSlice(manifest.serialized)};
+    STObject const manifestObj{manifestIter, sfManifest};
 
-        SerialIter manifestIter{manifest};
-        STObject const manifestObj{manifestIter, sfManifest};
-
-        auto const fee = canonicalSetManifestFee(openView.fees().base, manifestObj);
-        if (!fee)
-            return std::nullopt;
-
-        return serializeHex(canonicalSetManifest(
-            manifestObj, calcAccountID(man->masterKey), canonicalNetworkID(networkID), *fee));
-    }
-    catch (std::exception const& e)
-    {
-        JLOG(j.warn()) << "makeSetManifestTx: " << e.what();
+    auto const fee = canonicalSetManifestFee(base, manifestObj);
+    if (!fee)
         return std::nullopt;
-    }
+
+    return canonicalSetManifest(
+        manifestObj, calcAccountID(manifest.masterKey), canonicalNetworkID(networkID), *fee);
 }
 
 }  // namespace xrpl

@@ -27,7 +27,6 @@
 
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
-#include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/basics/strHex.h>
@@ -200,9 +199,9 @@ class SetManifest_test : public beast::unit_test::Suite
 
     // The envelope Submit would build for `manifest`, optionally tweaked.
     //
-    // makeSetManifestTx() rejects any manifest the transactor would reject,
-    // and checkValidity() rejects any envelope whose signatures do not check
-    // out, so several of the transactor's own rejections cannot be provoked
+    // The manifest parameter of submit refuses any manifest that does not
+    // parse or verify, and checkValidity() rejects any envelope whose
+    // signatures do not check out, so several of the transactor's own rejections cannot be provoked
     // through the submit RPC at all. Building the envelope here and applying
     // it straight to the open view reaches them.
     //
@@ -329,18 +328,14 @@ class SetManifest_test : public beast::unit_test::Suite
     static std::shared_ptr<STTx const>
     canonicalTx(jtx::Env& env, std::string const& manifest)
     {
-        auto const hex = makeSetManifestTx(
-            makeSlice(manifest),
-            env.app().getNetworkIDService().getNetworkID(),
-            *env.current(),
-            env.app().getJournal("SetManifest_test"));
-        if (!hex)
+        auto const parsed = deserializeManifest(manifest);
+        if (!parsed || !parsed->verify())
             return nullptr;
-        auto const bytes = strUnHex(*hex);
-        if (!bytes)
+        auto tx = makeSetManifestTx(
+            *parsed, env.app().getNetworkIDService().getNetworkID(), env.current()->fees().base);
+        if (!tx)
             return nullptr;
-        SerialIter txIter{makeSlice(*bytes)};
-        return std::make_shared<STTx const>(std::ref(txIter));
+        return std::make_shared<STTx const>(std::move(*tx));
     }
 
     // Lists `masterKey` as a validator of this server. The key is in the
@@ -2135,6 +2130,83 @@ class SetManifest_test : public beast::unit_test::Suite
     }
 
     void
+    testPublishOnce(FeatureBitset features)
+    {
+        testcase("A newer cached manifest is submitted one time");
+        using namespace jtx;
+
+        // The log is captured at info severity, which is the severity of the
+        // line that reports a publish. The capture gives its text when the
+        // Env is destroyed.
+        std::string logs;
+        {
+            Env env{
+                *this,
+                makeConfig(),
+                features,
+                std::make_unique<CaptureLogs>(&logs),
+                beast::Severity::Info};
+
+            Account const master{"master", KeyType::Ed25519};
+            Account const other{"other", KeyType::Ed25519};
+            Account const eph1{"eph1", KeyType::Ed25519};
+            Account const eph2{"eph2", KeyType::Ed25519};
+            env.fund(XRP(1000), master, other);
+            env.close();
+
+            expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tesSUCCESS");
+            expectEngineResult(submit(env, makeManifest(other, eph2, 1)), "tesSUCCESS");
+            env.close();
+            trust(env, master.pk());
+            env.close();
+
+            // The cache gets a newer manifest whose signing key is the signing
+            // key of `other` in the ledger, so the ledger refuses it in each
+            // round.
+            auto const newerBytes = makeManifest(master, eph2, 2);
+            auto newer = deserializeManifest(newerBytes);
+            if (!BEAST_EXPECT(newer))
+                return;
+            auto const disposition = env.app().getValidatorManifests().applyManifest(
+                std::move(*newer), ManifestRateLimitCapPolicy::Uncapped);
+            BEAST_EXPECTS(disposition == ManifestDisposition::Accepted, to_string(disposition));
+
+            auto const tx = canonicalTx(env, newerBytes);
+            if (!BEAST_EXPECT(tx))
+                return;
+
+            env.close();
+            env.app().getJobQueue().rendezvous();
+
+            // The transaction reached processTransaction, whose checkValidity
+            // stores a flag for the ID.
+            auto const flags = env.app().getHashRouter().getFlags(tx->getTransactionID());
+            BEAST_EXPECTS(
+                flags != HashRouterFlags::UNDEFINED, std::to_string(std::to_underlying(flags)));
+
+            for (int round = 0; round < 2; ++round)
+            {
+                env.close();
+                env.app().getJobQueue().rendezvous();
+            }
+
+            if (auto const sle = env.le(keylet::manifest(master.pk())); BEAST_EXPECT(sle))
+            {
+                BEAST_EXPECTS(
+                    sle->getFieldU32(sfSequence) == 1,
+                    std::to_string(sle->getFieldU32(sfSequence)));
+            }
+        }
+
+        std::string const publish{"publishing manifest seq 2"};
+        std::size_t publishes = 0;
+        for (auto at = logs.find(publish); at != std::string::npos;
+             at = logs.find(publish, at + publish.size()))
+            ++publishes;
+        BEAST_EXPECTS(publishes == 1, std::to_string(publishes));
+    }
+
+    void
     testValidationResolvesSigningKey(FeatureBitset features)
     {
         testcase("A validation resolves its signing key from the ledger");
@@ -2896,6 +2968,7 @@ public:
         testPublishNewer(all);
         testPublishNotOptedIn(all);
         testPublishCannotPay(all);
+        testPublishOnce(all);
         testValidationResolvesSigningKey(all);
         testPeerRelayBeforeActivation(all);
         testPeerRelayFeeMiss(all);
