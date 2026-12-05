@@ -18,7 +18,7 @@ mkdir -p "${dst_dir}"
 function compile() {
     local compiler="${1}"
     local name="${2}"
-    local san_flag="${3:-}"
+    local flags="${3:-}"
 
     local src="${src_dir}/${name}.cpp"
     local binary="${dst_dir}/${name}-${compiler}"
@@ -29,7 +29,7 @@ function compile() {
     local compile_cmd="${compiler} -std=c++23 -O1 -g \
         -pthread \
         -static-libstdc++ \
-        ${san_flag} \
+        ${flags} \
         ${src} -o ${binary}"
     echo "Compile cmd: ${compile_cmd}"
     eval "${compile_cmd}"
@@ -47,33 +47,31 @@ declare -A sanitize=(
     [tsan]="-fsanitize=thread"
     [ubsan]="-fsanitize=undefined -fno-sanitize-recover=all"
 
-    # The flags of a SANITIZERS=memory build, which replaces libstdc++ with the
-    # instrumented libc++. -nostdinc++ also makes the Nix clang wrapper drop
-    # its libstdc++ include paths.
+    # The flags of a SANITIZERS=memory build. -nostdinc++ also makes the Nix
+    # clang wrapper drop its libstdc++ include paths.
     [msan]="-fsanitize=memory -fsanitize-memory-track-origins=2 \
         -stdlib=libc++ -nostdinc++ -isystem ${msan_libcxx_dir}/include/c++/v1 \
         -L${msan_libcxx_dir}/lib"
 )
 
-for name in regular asan tsan ubsan; do
-    san_flag="${sanitize[${name}]}"
-    for compiler in g++ clang++; do
-        compile "${compiler}" "${name}" "${san_flag}"
-    done
-done
-
-# A clean run of the msan binary does not prove that libc++ is instrumented,
-# so check that libc++.a references the MemorySanitizer runtime. grep reads all
-# of its input, so that nm does not fail on a closed pipe.
-msan_libcxx="${msan_libcxx_dir}/lib/libc++.a"
-echo "=== Checking that ${msan_libcxx} is instrumented ==="
-if ! nm --undefined-only "${msan_libcxx}" | grep -c '__msan_' >/dev/null; then
-    echo "ERROR: ${msan_libcxx} has no references to the MemorySanitizer runtime" >&2
+# A clean run of the msan binary does not prove that libc++ is instrumented.
+# grep reads all of its input, so that nm does not fail on a closed pipe.
+msan_libcxx_archive="${msan_libcxx_dir}/lib/libc++.a"
+echo "=== Checking that ${msan_libcxx_archive} is instrumented ==="
+if ! nm --undefined-only "${msan_libcxx_archive}" | grep -c '__msan_' >/dev/null; then
+    echo "ERROR: ${msan_libcxx_archive} has no references to the MemorySanitizer runtime" >&2
     exit 1
 fi
 
-# Only clang implements MemorySanitizer.
-compile clang++ msan "${sanitize[msan]}"
+for compiler in g++ clang++; do
+    for name in regular asan tsan ubsan msan; do
+        # Only clang implements MemorySanitizer.
+        if [ "${name}" = "msan" ] && [ "${compiler}" != "clang++" ]; then
+            continue
+        fi
+        compile "${compiler}" "${name}" "${sanitize[${name}]}"
+    done
+done
 
 echo "=== All binaries compiled ==="
 

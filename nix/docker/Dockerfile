@@ -31,24 +31,20 @@ RUN nix \
 RUN mkdir /tmp/nix-store-closure && \
     cp -R $(nix-store -qR result/) /tmp/nix-store-closure
 
-# Build the MemorySanitizer-instrumented libc++. It is a package, a closure and
-# a pair of image layers of its own, so that it can move to a separate stage or
-# image without a change to the CI environment.
+# Build the MemorySanitizer-instrumented libc++ as a package of its own, so
+# that it can move to a separate stage or image later.
 RUN nix \
     --option filter-syscalls false \
     build .#msan-libcxx --out-link result-msan-libcxx
 
-# Copy the store paths of the libc++ closure that the CI environment lacks, and
-# make a link to the install prefix of the libc++.
+# Stage the libc++ as a tree that mirrors /nix: the store paths that the CI
+# environment lacks, and a link to the install prefix.
 RUN <<EOF
 set -eu
-mkdir -p /tmp/msan-libcxx/store /tmp/msan-libcxx/link
-nix-store -qR result/ | sort >/tmp/ci-env-paths
-nix-store -qR result-msan-libcxx/ | sort >/tmp/msan-libcxx-paths
-for path in $(comm -13 /tmp/ci-env-paths /tmp/msan-libcxx-paths); do
-    cp -R "${path}" /tmp/msan-libcxx/store/
-done
-ln -s "$(readlink -f result-msan-libcxx)" /tmp/msan-libcxx/link/msan-libcxx
+mkdir -p /tmp/msan-libcxx/store
+nix-store -qR result/ >/tmp/ci-env-paths
+cp -R $(nix-store -qR result-msan-libcxx/ | grep -vxFf /tmp/ci-env-paths) /tmp/msan-libcxx/store/
+ln -s "$(readlink -f result-msan-libcxx)" /tmp/msan-libcxx/msan-libcxx
 EOF
 
 # Final image
@@ -72,11 +68,9 @@ COPY --from=builder /tmp/build/result /nix/ci-env
 
 ENV PATH="/nix/ci-env/bin:${PATH}"
 
-# Copy the MemorySanitizer-instrumented libc++ and the link to its install
-# prefix, which has include/c++/v1 and lib/. A SANITIZERS=memory build reads
-# MSAN_LIBCXX_DIR to replace the uninstrumented libstdc++.
-COPY --from=builder /tmp/msan-libcxx/store /nix/store
-COPY --from=builder /tmp/msan-libcxx/link /nix
+# A SANITIZERS=memory build reads MSAN_LIBCXX_DIR to replace the
+# uninstrumented libstdc++ with this libc++.
+COPY --from=builder /tmp/msan-libcxx /nix
 ENV MSAN_LIBCXX_DIR="/nix/msan-libcxx"
 
 # Point HTTPS clients (git, curl, conan, ...) at the CA bundle shipped in the

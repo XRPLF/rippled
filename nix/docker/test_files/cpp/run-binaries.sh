@@ -10,7 +10,8 @@ bins_dir="${1:?usage: $0 <bins_dir>}"
 
 failed_binaries=()
 
-# Run a binary and verify its exit code and output.
+# Run a binary and verify its exit code and output. Each line of
+# <expected_output> must be in the output.
 # Usage: run <binary> <expected_output> <expected_rc>
 function run() {
     local binary="${1}"
@@ -39,14 +40,17 @@ function run() {
         failed=1
     fi
 
-    if ! grep -q "${expected_output}" "${out_file}"; then
-        echo "ERROR: expected '${expected_output}' from ${binary}" >&2
-        failed=1
-    fi
+    local expected
+    while IFS= read -r expected; do
+        if grep -q "${expected}" "${out_file}"; then
+            echo "OK: '${expected}' detected"
+        else
+            echo "ERROR: expected '${expected}' from ${binary}" >&2
+            failed=1
+        fi
+    done <<<"${expected_output}"
 
-    if [ "${failed}" -eq 0 ]; then
-        echo "OK: '${expected_output}' detected"
-    else
+    if [ "${failed}" -ne 0 ]; then
         failed_binaries+=("${binary}")
     fi
 }
@@ -58,19 +62,19 @@ declare -A expect=(
     [tsan]="data race"
     [ubsan]="signed integer overflow"
 
-    # The msan binary has no defect. It must run without a report, which
-    # proves that the instrumented libc++ causes no false report.
-    [msan]="MSan libc++ check passed"
+    # A false report in the libc++ part stops the msan binary before the
+    # first line.
+    [msan]=$'libc++ use passed\nuse-of-uninitialized-value'
 )
 
 for compiler in g++ clang++; do
     for name in regular asan tsan ubsan msan; do
-        binary="${bins_dir}/${name}-${compiler}"
-
         # Only clang implements MemorySanitizer.
         if [ "${name}" = "msan" ] && [ "${compiler}" != "clang++" ]; then
             continue
         fi
+
+        binary="${bins_dir}/${name}-${compiler}"
 
         if [ "${name}" = "tsan" ] && [ "${compiler}" = "g++" ] &&
             grep -qi 'debian' /etc/os-release 2>/dev/null &&
@@ -80,7 +84,7 @@ for compiler in g++ clang++; do
             continue
         fi
 
-        if [ "${name}" = "regular" ] || [ "${name}" = "msan" ]; then
+        if [ "${name}" = "regular" ]; then
             expected_rc=0
         else
             expected_rc=nonzero

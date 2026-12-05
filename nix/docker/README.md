@@ -87,38 +87,33 @@ go through the same pipeline: each is compiled in `final`, has its `PT_INTERP`
 patched to the target loader, and is then run in the clean `tester` stage to
 confirm it emits the expected diagnostic on a stock base image. The C++ programs
 are in `test_files/cpp/sources/` (a regular binary plus ASan/TSan/UBSan
-variants, and an MSan binary that must run without a report); the Rust programs are in `test_files/rust/sources/` (a hello binary
+variants, and an MSan variant that also uses the instrumented libc++); the Rust programs are in
+`test_files/rust/sources/` (a hello binary
 plus panic and overflow-check variants), plus the `test_files/rust/proc_macro/`
 workspace — a crate whose compilation additionally loads a proc-macro dylib, and
 whose resulting binary is patched and run like the others.
 
 ## MSan libc++
 
-MemorySanitizer (MSan) reports a read of memory that uninstrumented code wrote.
-So a `SANITIZERS=memory` build needs an instrumented C++ standard library, and
-the libstdc++ of the toolchain is not instrumented. Each image thus carries:
+MemorySanitizer (MSan) reports a read of memory that uninstrumented code wrote,
+so a `SANITIZERS=memory` build needs an instrumented C++ standard library. Each
+image has one: libc++ with libc++abi, from the `msan-libcxx` flake package
+([`nix/msan-libcxx.nix`](../msan-libcxx.nix)). `MSAN_LIBCXX_DIR=/nix/msan-libcxx`
+is its install prefix, with `include/c++/v1` and `lib/libc++.a`.
 
-- libc++ and libc++abi built with `-DLLVM_USE_SANITIZER=MemoryWithOrigins`, from
-  the `msan-libcxx` flake package ([`nix/msan-libcxx.nix`](../msan-libcxx.nix)).
-  It is the libc++ of the image's `clang`, built with that `clang`. libc++abi is
-  merged into `libc++.a`, so a static link needs no other library.
-- `MSAN_LIBCXX_DIR=/nix/msan-libcxx`, its install prefix, with `include/c++/v1`
-  and `lib/libc++.a`.
+The libc++ is a package of its own, not a part of the CI environment. The
+`builder` stage builds it and stages the store paths that the CI environment
+lacks, and the `final` stage adds them with one `COPY`. So it can move to a
+separate stage or image later.
 
-The libc++ is not a part of the CI environment. The `builder` stage builds it
-as a second package, and the `final` stage copies it in layers of its own: the
-store paths that the CI environment lacks, and the `/nix/msan-libcxx` link. So
-it can move to a separate stage or image without a change to `nix/ci-env.nix`.
-
-The C++ test programs cover it (see [Build stages](#build-stages)):
+The C++ test programs cover it:
 
 - `compile-sources.sh` fails unless `libc++.a` references the MSan runtime
   (`__msan_*` symbols). It then builds
-  [`msan.cpp`](./test_files/cpp/sources/msan.cpp) with `clang++` and the flags
-  of a `SANITIZERS=memory` build, with the libc++ linked statically. The
-  program throws an exception, so the link fails if libc++abi is missing.
-- `run-binaries.sh` runs that binary in the `tester` stage. It has no defect,
-  so it must run without a report.
+  [`msan.cpp`](./test_files/cpp/sources/msan.cpp) with `clang++` against it.
+- `run-binaries.sh` runs that binary in the `tester` stage. It expects the line
+  that the program prints after it used the library, and the
+  `use-of-uninitialized-value` report of MSan.
 
 ## Files
 
