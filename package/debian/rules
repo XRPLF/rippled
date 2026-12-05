@@ -21,9 +21,8 @@ BASE_NAME = xrpld
 BINARIES = $(BASE_NAME) validator-keys
 CONFIGS = $(BASE_NAME).cfg validators.txt
 
-# What build_pkg.py stages for a sanitizer variant only: the suppression files of
-# its sanitizer. They are installed where the binary reads them, which is
-# SANITIZER_DIR in build_pkg.py.
+# Staged by build_pkg.py for a sanitizer variant only, and installed to its
+# SANITIZER_DIR.
 SANITIZER_FILES = sanitizers
 
 %:

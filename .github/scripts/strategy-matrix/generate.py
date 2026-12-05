@@ -36,9 +36,8 @@ _BASE_CMAKE_ARGS = [
 
 VALIDATOR_KEYS_ARG = "-Dvalidator_keys=ON"
 
-# A sanitizer build reads its suppression files from a directory that is fixed
-# at build time. A packaged one has to read them from where its package
-# installs them, as build_pkg.py's SANITIZER_DIR_ARG spells it.
+# Makes a packaged sanitizer build read its suppression files from where its
+# package installs them. Has to match build_pkg.py's SANITIZER_DIR_ARG.
 SANITIZER_DIR_ARG = "-Dsanitizer_suppressions_dir=/usr/share/xrpld/sanitizers"
 
 # The package format that the configs of each packaged distro build, each with
@@ -411,11 +410,18 @@ def expand_linux_matrix(linux: LinuxFile, event: Event) -> list[MatrixEntry]:
 
 
 def publishes(cfg: LinuxConfig, event: Event) -> bool:
-    """Tell whether 'event' publishes the package of a packaged config.
+    """Tell whether 'event' can publish the package of a packaged config.
 
-    A push and a tag publish what they package. The nightly run publishes only
-    the packages that no push builds, so that each package has one event that
-    publishes it to the develop channel. No other event publishes anything.
+    A push and a tag can publish each package that they build. The nightly run
+    builds every package, but can publish only those that no push builds, so
+    that it does not publish a package again that a push published already.
+    For every other event the publish job is a dry run.
+
+    The calling workflow decides if the run publishes at all.
+
+    @param cfg The packaged config.
+    @param event The event that the packaging matrix is generated for.
+    @return True if the publish job of this run can upload the package.
     """
     if event == Event.SCHEDULE:
         return Event.PUSH not in cfg.events
