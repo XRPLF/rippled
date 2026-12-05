@@ -3,26 +3,32 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/envconfig.h>
+#include <test/jtx/manifest.h>
 #include <test/jtx/noop.h>
 
 #include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/main/Application.h>
 #include <xrpld/app/main/CollectorManager.h>
 #include <xrpld/app/misc/SHAMapStore.h>
+#include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/core/Config.h>
 
 #include <xrpl/basics/ToString.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
+#include <xrpl/basics/contract.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/JobQueue.h>
 #include <xrpl/ledger/AmendmentTable.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Protocol.h>
+#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
+#include <xrpl/protocol/jss.h>
+#include <xrpl/server/Manifest.h>
 #include <xrpl/server/NetworkOPs.h>
 
 #include <chrono>
@@ -31,7 +37,9 @@
 #include <optional>
 #include <ostream>
 #include <sstream>
+#include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace xrpl::test {
@@ -382,6 +390,87 @@ class LedgerMaster_test : public beast::unit_test::Suite
         }
     }
 
+    void
+    testReadManifestsBelowQuorum()
+    {
+        testcase("Manifests are read from a ledger that is not validated");
+
+        using namespace test::jtx;
+        using namespace std::chrono_literals;
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+
+        // Trust the validator after the closes, so no close reads its manifest.
+        auto const trust = [](Env& env, PublicKey const& masterKey) {
+            auto& validators = env.app().getValidators();
+            if (!validators.load(std::nullopt, {toNodePublicText(masterKey)}, {}))
+                Throw<std::runtime_error>("trust: the validator key does not load");
+            std::ignore = validators.updateTrusted(
+                {},
+                env.timeKeeper().now(),
+                env.app().getOPs(),
+                env.app().getOverlay(),
+                env.app().getHashRouter(),
+                true);
+        };
+
+        // The ledger holds the manifest of a trusted validator.
+        {
+            Env env{*this, makeNetworkConfig(21337)};
+            env.fund(XRP(1000), master);
+            env.close();
+            {
+                auto const result =
+                    submitManifest(env, makeManifest(master, ephemeral, 1))[jss::engine_result]
+                        .asString();
+                BEAST_EXPECTS(result == "tesSUCCESS", result);
+            }
+            env.close();
+            trust(env, master.pk());
+
+            auto& ledgerMaster = env.app().getLedgerMaster();
+            auto& manifests = env.app().getValidatorManifests();
+            auto const ledger = ledgerMaster.getClosedLedger();
+            auto const read = [&] {
+                ledgerMaster.readManifestsBelowQuorum(ledger);
+                env.app().getJobQueue().rendezvous();
+                return manifests.getSequence(master.pk());
+            };
+            BEAST_EXPECT(!manifests.getSequence(master.pk()));
+
+            // The validated ledger is 59 seconds old: no read.
+            auto const age = ledgerMaster.getValidatedLedgerAge();
+            if (!BEAST_EXPECTS(age < 59s, std::to_string(age.count())))
+                return;
+            env.timeKeeper().set(env.timeKeeper().now() + (59s - age));
+            BEAST_EXPECT(!read());
+
+            // It is 60 seconds old: the manifest is read.
+            env.timeKeeper().set(env.timeKeeper().now() + 1s);
+            {
+                auto const sequence = read();
+                BEAST_EXPECTS(
+                    sequence == 1u,
+                    sequence ? std::to_string(*sequence) : std::string{"no sequence"});
+            }
+        }
+
+        // A ledger without OnChainManifests is not read.
+        {
+            Env env{
+                *this, makeNetworkConfig(21337), testableAmendments() - featureOnChainManifests};
+            env.close();
+            trust(env, master.pk());
+
+            auto& ledgerMaster = env.app().getLedgerMaster();
+            env.timeKeeper().set(env.timeKeeper().now() + 60s);
+            ledgerMaster.readManifestsBelowQuorum(ledgerMaster.getClosedLedger());
+            env.app().getJobQueue().rendezvous();
+            BEAST_EXPECT(!env.app().getValidatorManifests().getSequence(master.pk()));
+        }
+    }
+
 public:
     void
     run() override
@@ -391,6 +480,7 @@ public:
         testWithFeats(all);
         testUnsupportedAmendmentWarning();
         testUovMastersTrusted();
+        testReadManifestsBelowQuorum();
     }
 
     void

@@ -970,6 +970,8 @@ LedgerMaster::readManifestsBelowQuorum(std::shared_ptr<Ledger const> const& ledg
 {
     using namespace std::chrono_literals;
 
+    std::scoped_lock const ml(mutex_);
+
     if (getValidatedLedgerAge() < 1min || !ledger->rules().enabled(featureOnChainManifests) ||
         ledger->header().hash == manifestsReadFrom_)
         return;
@@ -977,15 +979,20 @@ LedgerMaster::readManifestsBelowQuorum(std::shared_ptr<Ledger const> const& ledg
     manifestsReadFrom_ = ledger->header().hash;
 
     // mutex_ is held, and the signature checks of the manifests are slow.
-    app_.getJobQueue().addJob(JtManifest, "LedgerManifests", [this, ledger] {
+    auto const posted = app_.getJobQueue().addJob(JtManifest, "ReadManifests", [this, ledger] {
         auto const accepted = applyLedgerManifests(
             app_.getValidatorManifests(), *ledger, app_.getValidators().getTrustedMasterKeys());
         if (accepted > 0)
         {
             JLOG(journal_.info()) << "Read " << accepted << " manifests from ledger "
-                                  << ledger->header().seq << ", which is not validated";
+                                  << ledger->header().seq << " " << ledger->header().hash
+                                  << ", which is not validated";
         }
     });
+
+    // The job queue stops. A later call reads this ledger.
+    if (!posted)
+        manifestsReadFrom_ = UInt256{};
 }
 
 /**

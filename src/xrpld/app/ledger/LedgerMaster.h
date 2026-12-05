@@ -567,6 +567,26 @@ public:
     checkAccept(std::shared_ptr<Ledger const> const& ledger);
 
     /**
+     * Reads the trusted validators' manifests from a ledger that is not
+     * validated, when the last validated ledger is one minute old or older, or
+     * there is none.
+     *
+     * A server that holds no manifest of a validator cannot verify a validation
+     * that names its signing key by reference, so it counts none and validates
+     * no ledger. A complete ledger that it holds has the manifests. Each one
+     * carries the signatures of its master key, so the read needs no validated
+     * ledger. checkAccept() calls this for a ledger that has too few trusted
+     * validations. Does nothing when the ledger does not enable
+     * OnChainManifests, or is the ledger of the last call. The read runs in a
+     * job.
+     *
+     * @param ledger A complete ledger that is newer than the last validated
+     * ledger.
+     */
+    void
+    readManifestsBelowQuorum(std::shared_ptr<Ledger const> const& ledger);
+
+    /**
      * Check if the specified ledger can become the new last fully-validated
      * ledger, fetching it if it is not resident.
      *
@@ -821,23 +841,6 @@ private:
      */
     std::size_t
     getNeededValidations();
-
-    /**
-     * Reads the trusted validators' manifests from a ledger that has too few
-     * trusted validations, when the last validated ledger is one minute old or
-     * older, or there is none.
-     *
-     * A server that holds no manifest of a validator cannot verify a validation
-     * that names its signing key by reference, so it counts none and validates
-     * no ledger. A ledger that peers supplied holds the manifests. Each one
-     * carries the signatures of its master key, so the read needs no validated
-     * ledger. Posts one job for one ledger. The caller holds mutex_.
-     *
-     * @param ledger A complete ledger that is newer than the last validated
-     * ledger.
-     */
-    void
-    readManifestsBelowQuorum(std::shared_ptr<Ledger const> const& ledger);
 
     /**
      * Starts acquiring one missing historical ledger. If it is not local yet,
