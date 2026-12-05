@@ -209,6 +209,12 @@ TEST_F(ListSigningTest, unsigned_list_edges)
     ASSERT_EQ(l.validators.size(), 1u);
     EXPECT_EQ(l.validators[0], key);
 
+    // A key listed twice would count its publisher twice on a server
+    auto const entry = R"({"validation_public_key": ")" + strHex(key) + "\"}";
+    EXPECT_EQ(
+        errorOfParse(head + ", \"validators\": [" + entry + ", " + entry + "]}"),
+        "\"validators\" lists " + strHex(key) + " more than once");
+
     // A manifest of exactly the most base64 characters is read, one more is not
     auto const entryWith = [&](std::string const& manifest) {
         return head + R"(, "validators": [{"validation_public_key": ")" + strHex(key) +
@@ -956,6 +962,25 @@ TEST_F(ListSigningTest, append_reads_entry_manifests)
                     token2.manifest, manifest2.masterKey, third, sign2(third.bytes), 2, doc, now_);
             }),
             olderManifest);
+    }
+
+    // The token's manifest padded past the size a server reads is not taken
+    // as the token's
+    {
+        auto doc = v2;
+        doc[jss::manifest] = publisher_.token.manifest + std::string(400, '!');
+        EXPECT_EQ(
+            errorOf([&] {
+                std::ignore = makeSignedList(
+                    publisher_.token.manifest,
+                    publisher_.manifest.masterKey,
+                    later,
+                    signList(later, publisher_.signingKey, publisher_.token.validationSecret),
+                    2,
+                    doc,
+                    now_);
+            }),
+            "The list to append to holds an invalid manifest");
     }
 
     // The top-level manifest is the token's but one blob still carries the

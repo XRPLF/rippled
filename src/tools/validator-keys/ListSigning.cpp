@@ -117,6 +117,11 @@ checkedList(std::string bytes, json::Value const& jv)
             Throw<std::runtime_error>(
                 "\"validation_public_key\" is not a hex public key: " + keyText);
         }
+        // A server counts each entry toward the key's publisher count
+        // (ValidatorList::updatePublisherList), so a repeat would count one
+        // publisher twice against the list threshold.
+        if (std::ranges::find(list.validators, *key) != list.validators.end())
+            Throw<std::runtime_error>("\"validators\" lists " + keyText + " more than once");
 
         if (entry.isMember(jss::manifest))
         {
@@ -293,11 +298,11 @@ makeSignedList(
         // also verify for the list's master key, or its blobs were never the
         // publisher's.
         auto const isCurrent = [&](std::string const& base64) {
-            if (base64Decode(base64) == current->serialized)
-                return true;
             auto const published = parseManifest(base64);
             if (!published)
                 Throw<std::runtime_error>("The list to append to holds an invalid manifest");
+            if (published->serialized == current->serialized)
+                return true;
             if (published->masterKey != masterKey)
             {
                 Throw<std::runtime_error>(
