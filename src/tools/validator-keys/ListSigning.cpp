@@ -39,16 +39,6 @@ constexpr std::size_t kMaxBlobs = 5;
 constexpr std::int64_t kMaxListInteger = 2147483647;
 constexpr std::size_t kMaxListBytes = 4 * 1024 * 1024;
 
-std::string
-readFile(std::filesystem::path const& file)
-{
-    std::error_code ec;
-    auto text = getFileContents(ec, file, kMaxListBytes);
-    if (ec)
-        throw std::runtime_error("Failed to open file: " + file.string());
-    return text;
-}
-
 // A character of a number, `true`, `false` or `null` outside a string.
 bool
 scalarChar(char c)
@@ -70,17 +60,6 @@ base64Lines(std::string const& text)
         return line.empty() || line.front() == '#' || line.front() == '[';
     });
     return lines;
-}
-
-std::optional<Manifest>
-parseManifest(std::string const& base64)
-{
-    if (base64.size() > kMaxManifestBase64)
-        return std::nullopt;
-    auto m = deserializeManifest(base64Decode(base64));
-    if (!m || !m->verify())
-        return std::nullopt;
-    return m;
 }
 
 // An integer field as a server reads it: type Int, so at most 2147483647.
@@ -191,6 +170,27 @@ blobList(std::string const& blobBytes)
 }
 
 }  // namespace
+
+std::string
+readFile(std::filesystem::path const& file)
+{
+    std::error_code ec;
+    auto text = getFileContents(ec, file, kMaxListBytes);
+    if (ec)
+        throw std::runtime_error("Failed to open file: " + file.string());
+    return text;
+}
+
+std::optional<Manifest>
+parseManifest(std::string const& base64)
+{
+    if (base64.size() > kMaxManifestBase64)
+        return std::nullopt;
+    auto m = deserializeManifest(base64Decode(base64));
+    if (!m || !m->verify())
+        return std::nullopt;
+    return m;
+}
 
 std::optional<PublicKey>
 parseHexKey(std::string const& hex)

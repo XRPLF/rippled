@@ -54,8 +54,9 @@ namespace xrpl::tools {
 
 namespace {
 
-constexpr std::size_t kMaxDocumentBytes = 4 * 1024 * 1024;
 constexpr std::size_t kBlockLineLength = 72;
+// The signing key type of a token when --token-key-type is not given.
+constexpr KeyType kDefaultTokenKeyType = KeyType::Secp256k1;
 constexpr std::string_view kForPublishers =
     "This token's signing key is ed25519: it is for sign_list --token-file; "
     "xrpld loads only secp256k1 validator tokens";
@@ -322,14 +323,9 @@ decodeSignature(std::string const& data)
 json::Value
 readJsonFile(std::filesystem::path const& file)
 {
-    std::error_code ec;
-    auto const text = getFileContents(ec, file, kMaxDocumentBytes);
-    if (ec)
-        throw std::runtime_error("Failed to open file: " + file.string());
-    json::Reader reader;
     json::Value jv;
-    if (!reader.parse(text, jv))
-        throw std::runtime_error("Not a JSON document: " + file.string());
+    if (!json::Reader().parse(readFile(file), jv))
+        Throw<std::runtime_error>("Not a JSON document: " + file.string());
     return jv;
 }
 
@@ -441,7 +437,7 @@ cmdCreateToken(Args const&, Context const& ctx)
 {
     Output output(ctx);
     auto keys = loadKeyFile(ctx.options.keyFile);
-    auto const keyType = ctx.options.tokenKeyType.value_or(KeyType::Secp256k1);
+    auto const keyType = ctx.options.tokenKeyType.value_or(kDefaultTokenKeyType);
     auto const token = keys.createToken(keyType);
     saveKeyFile(ctx.options.keyFile, keys);
     output.block("validator_token", nodePublic(keys), tokenToBase64(token), keyType);
@@ -453,7 +449,7 @@ cmdStartToken(Args const&, Context const& ctx)
 {
     auto keys = loadKeyFile(ctx.options.keyFile);
     auto const data = keys.startToken(
-        ctx.options.tokenKeyType.value_or(KeyType::Secp256k1), ctx.options.signingKey);
+        ctx.options.tokenKeyType.value_or(kDefaultTokenKeyType), ctx.options.signingKey);
     saveKeyFile(ctx.options.keyFile, keys);
     ctx.out << data << std::endl;
     return EXIT_SUCCESS;
@@ -541,7 +537,7 @@ setDomain(std::string const& domain, Context const& ctx)
         return EXIT_SUCCESS;
     }
 
-    auto const keyType = ctx.options.tokenKeyType.value_or(KeyType::Secp256k1);
+    auto const keyType = ctx.options.tokenKeyType.value_or(kDefaultTokenKeyType);
     auto const token = keys.createToken(keyType);
     saveKeyFile(ctx.options.keyFile, keys);
 
@@ -654,17 +650,14 @@ describeManifestSigningData(Blob const& bytes, std::ostream& err)
 int
 cmdSignHex(Args const& args, Context const& ctx)
 {
-    auto const data = boost::algorithm::trim_copy(args[0]);
-    if (data.empty())
-        throw std::runtime_error("Syntax error: Must specify data string to sign");
-    auto const bytes = strUnHex(data);
-    if (!bytes)
-        throw std::runtime_error("Could not decode hex string: " + data);
     auto const keys = loadKeyFile(ctx.options.keyFile);
+    // signHex refuses empty or undecodable data, so the bytes decode here.
+    auto const signature = keys.signHex(args[0]);
     if (keys.revoked())
         ctx.err << "WARNING: Validator keys have been revoked!\n\n";
-    describeManifestSigningData(*bytes, ctx.err);
-    ctx.out << keys.signHex(data) << std::endl;
+    describeManifestSigningData(
+        strUnHex(boost::algorithm::trim_copy(args[0])).value_or(Blob()), ctx.err);
+    ctx.out << signature << std::endl;
     return EXIT_SUCCESS;
 }
 
@@ -742,9 +735,9 @@ cmdSignList(Args const& args, Context const& ctx)
     Output output(ctx, args[0], kPublished);
 
     auto const token = loadTokenFile(*ctx.options.tokenFile);
-    auto const manifest = deserializeManifest(base64Decode(token.manifest));
-    if (!manifest || !manifest->verify() || !manifest->signingKey)
-        throw std::runtime_error("The token's manifest is not valid");
+    auto const manifest = parseManifest(token.manifest);
+    if (!manifest || !manifest->signingKey)
+        Throw<std::runtime_error>("The token's manifest is not valid");
 
     auto const signingKey = *manifest->signingKey;
     // Every PublicKey has a type, so value_or never falls back.
@@ -754,8 +747,7 @@ cmdSignList(Args const& args, Context const& ctx)
         throw std::runtime_error("The token's secret does not match its manifest");
 
     auto const list = loadUnsignedList(args[0]);
-    auto const signature =
-        strHex(xrpl::sign(signingKey, token.validationSecret, makeSlice(list.canonical)));
+    auto const signature = signList(list, signingKey, token.validationSecret);
     emitSignedList(token.manifest, manifest->masterKey, list, signature, ctx, output);
     return EXIT_SUCCESS;
 }

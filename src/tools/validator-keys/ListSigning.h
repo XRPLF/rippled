@@ -14,6 +14,21 @@
 namespace xrpl {
 
 /**
+ * Reads a file of at most 4 MiB, the most a list document needs.
+ *
+ * @throws std::runtime_error if the file cannot be read or is larger
+ */
+[[nodiscard]] std::string
+readFile(std::filesystem::path const& file);
+
+/**
+ * Parses a base64 manifest the way a server reads one in a list: at most
+ * `kMaxManifestBase64` characters, and its signatures verify.
+ */
+[[nodiscard]] std::optional<Manifest>
+parseManifest(std::string const& base64);
+
+/**
  * Parses a public key given as hex: 33 bytes with a type byte a server
  * accepts.
  */
