@@ -5,6 +5,7 @@
 #include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/chrono.h>
+#include <xrpl/basics/contract.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_reader.h>
@@ -135,8 +136,6 @@ checkedList(std::string canonical, json::Value const& jv)
                 throw std::runtime_error("\"manifest\" belongs to another key than " + keyText);
         }
 
-        if (std::ranges::find(list.validators, *key) != list.validators.end())
-            throw std::runtime_error("\"validators\" lists " + keyText + " more than once");
         list.validators.push_back(*key);
     }
 
@@ -239,13 +238,13 @@ canonicalJson(std::string const& text)
     out.reserve(text.size());
     bool inString = false;
     bool escaped = false;
-    // Bracket depth outside strings and comments; json::Reader::parse ignores
-    // text after the root value, so once the depth returns to 0 only
-    // whitespace and comments may follow.
+    // Bracket depth outside strings; json::Reader::parse ignores text after
+    // the root value, so once the depth returns to 0 only whitespace may
+    // follow.
     std::size_t depth = 0;
     bool closed = false;
-    // Whitespace or a comment was skipped since the last emitted character;
-    // dropping it between two scalar characters would merge two tokens.
+    // Whitespace was skipped since the last emitted character; dropping it
+    // between two scalar characters would merge two tokens.
     bool separated = false;
     for (std::size_t i = 0; i < text.size(); ++i)
     {
@@ -267,24 +266,9 @@ canonicalJson(std::string const& text)
             }
             continue;
         }
-        if (c == '/' && i + 1 < text.size() && text[i + 1] == '/')
-        {
-            separated = true;
-            // json::Reader ends a line comment at CR or LF.
-            i = text.find_first_of("\r\n", i);
-            if (i == std::string::npos)
-                break;
-            continue;
-        }
-        if (c == '/' && i + 1 < text.size() && text[i + 1] == '*')
-        {
-            separated = true;
-            i = text.find("*/", i + 2);
-            if (i == std::string::npos)
-                throw std::runtime_error("Unterminated comment");
-            ++i;
-            continue;
-        }
+        // json::Reader accepts comments, which a signed blob must not carry.
+        if (c == '/')
+            Throw<std::runtime_error>("Comments are not allowed in a list");
         if (c == ' ' || c == '\t' || c == '\n' || c == '\r')
         {
             separated = true;
@@ -687,7 +671,6 @@ verifyList(
             found[jss::expiration] = parsed->expiration;
             found[jss::validators] = json::UInt(parsed->validators.size());
             found["expired"] = parsed->expiration <= now;
-            found["pending"] = parsed->effective && *parsed->effective > now;
 
             if (parsed->expiration <= now)
                 fail(where + ": expired");

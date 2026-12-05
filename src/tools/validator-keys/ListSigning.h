@@ -79,16 +79,14 @@ struct UnsignedList
 };
 
 /**
- * Returns the canonical form of a JSON document: comments and whitespace
- * outside strings removed, one space after each `,` and `:`, key order
- * preserved.
+ * Returns the canonical form of a JSON document: whitespace outside strings
+ * removed, one space after each `,` and `:`, key order preserved. This is
+ * the blob encoding of the lists XRPLF publishes.
  *
- * @throws std::runtime_error if the text is not a JSON object, has a block
- *         comment without its closing `*` `/`, has anything but whitespace
- *         and comments after the object, or has whitespace or a comment
- *         inside a number or a literal (`1 2`, `tr ue`, a block comment
- *         between the digits of `12`), which removing it would merge into
- *         one value
+ * @throws std::runtime_error if the text is not a JSON object, has a comment,
+ *         has anything but whitespace after the object, or has whitespace
+ *         inside a number or a literal (`1 2`, `tr ue`), which removing it
+ *         would merge into one value
  */
 std::string
 canonicalJson(std::string const& text);
@@ -182,8 +180,7 @@ netClockNow();
  * entry's own, else the top-level one; the first blob's manifest is held, a
  * later one replaces it only with a higher sequence, and each blob's
  * signature verifies under the held manifest's signing key. Each blob's
- * sequence must be above the previous parsed blob's, and a blob whose
- * effective time is after @p now is reported as pending.
+ * sequence must be above the previous parsed blob's.
  *
  * @param list The document as served
  * @param expectedRoster When set, every blob must list exactly these master

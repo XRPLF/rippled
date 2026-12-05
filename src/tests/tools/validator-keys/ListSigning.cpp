@@ -105,65 +105,48 @@ protected:
 
 TEST_F(ListSigningTest, canonical_json)
 {
-    // Whitespace and comments outside strings go, one space follows each comma
-    // and colon, key order and string contents stay.
+    // Whitespace outside strings goes, one space follows each comma and
+    // colon, key order and string contents stay.
     EXPECT_EQ(
-        canonicalJson("{ \"b\" :1,\n\t\"a\": [ 1 , 2 ] , \"s\":\"x, y: z\" }"),
+        canonicalJson("{ \"b\" :1,\r\n\t\"a\": [ 1 , 2 ] , \"s\":\"x, y: z\" }"),
         "{\"b\": 1, \"a\": [1, 2], \"s\": \"x, y: z\"}");
     EXPECT_EQ(canonicalJson("{\"e\": \"a\\\"b\"}"), "{\"e\": \"a\\\"b\"}");
-    EXPECT_EQ(
-        canonicalJson("{\"sequence\": 1, // reviewed\n \"x\": /* two */ 2}"),
-        "{\"sequence\": 1, \"x\": 2}");
     EXPECT_EQ(canonicalJson("{\"u\": \"http://x\"}"), "{\"u\": \"http://x\"}");
 
-    // Whitespace or a comment inside a value is not dropped into one value
-    std::string const runTogether = "Values run together";
-    EXPECT_EQ(canonicalJson("{\"a\": 1 /*c*/ , \"b\": 2}"), "{\"a\": 1, \"b\": 2}");
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1/*c*/2}"); }), runTogether);
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1 2}"); }), runTogether);
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": tr ue}"); }), runTogether);
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1 .5}"); }), runTogether);
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1 // c\n2}"); }), runTogether);
+    // A comment is refused: a server would read the list without it
+    std::string const comment = "Comments are not allowed in a list";
+    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1 // c\n}"); }), comment);
+    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": /* c */ 1}"); }), comment);
 
-    EXPECT_EQ(errorOf([] { canonicalJson("[1, 2]"); }), kNotObject);
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": "); }), kNotObject);
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1 /* open"); }), "Unterminated comment");
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1} /* open"); }), "Unterminated comment");
-
-    // Only whitespace and comments may follow the object
-    std::string const trailing = "Content after the JSON object";
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1} // note"); }), "");
-    // A line comment ends at CR as well as LF
-    EXPECT_EQ(canonicalJson("{\"a\": 1 // note\r}"), "{\"a\": 1}");
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1} // note\rx"); }), trailing);
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1} /* note */"); }), "");
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1} \n"); }), "");
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1} x"); }), trailing);
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1} \"x"); }), trailing);
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1} /"); }), trailing);
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1} {\"b\": 2}"); }), trailing);
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1} ]"); }), trailing);
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": [1]} 2"); }), trailing);
-    // A closing bracket with nothing open does not end the object
-    EXPECT_EQ(errorOf([] { canonicalJson("]{} 1"); }), trailing);
-}
-
-TEST_F(ListSigningTest, canonical_json_edges)
-{
-    // A carriage return is whitespace
-    EXPECT_EQ(canonicalJson("{\r\n\"a\": 1}"), "{\"a\": 1}");
-
-    // A slash that opens no comment, and text that is not an object
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1 /x}"); }), kNotObject);
-    EXPECT_EQ(errorOf([] { canonicalJson(" 5"); }), kNotObject);
-    EXPECT_EQ(errorOf([] { canonicalJson("]"); }), kNotObject);
-
-    // Each non-alphanumeric scalar character on either side of the separator
+    // Whitespace inside a value is not dropped into one value
     for (auto const* text :
-         {"[1 .5]", "[1 +2]", "[1 -2]", "[1 E5]", "[1. 2]", "[1+ 2]", "[1- 2]", "[1E 2]"})
+         {"[1 2]",
+          "[tr ue]",
+          "[1 .5]",
+          "[1 +2]",
+          "[1 -2]",
+          "[1 E5]",
+          "[1. 2]",
+          "[1+ 2]",
+          "[1- 2]",
+          "[1E 2]"})
     {
         EXPECT_EQ(errorOf([&] { canonicalJson(text); }), "Values run together") << text;
     }
+
+    EXPECT_EQ(errorOf([] { canonicalJson("[1, 2]"); }), kNotObject);
+    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": "); }), kNotObject);
+    EXPECT_EQ(errorOf([] { canonicalJson(" 5"); }), kNotObject);
+
+    // Only whitespace may follow the object
+    std::string const trailing = "Content after the JSON object";
+    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1} \n"); }), "");
+    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1} x"); }), trailing);
+    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1} \"x"); }), trailing);
+    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1} {\"b\": 2}"); }), trailing);
+    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": [1]} 2"); }), trailing);
+    // A closing bracket with nothing open does not end the object
+    EXPECT_EQ(errorOf([] { canonicalJson("]{} 1"); }), trailing);
 }
 
 TEST_F(ListSigningTest, parse_unsigned_list)
@@ -199,15 +182,6 @@ TEST_F(ListSigningTest, parse_unsigned_list)
         errorOfParse("{\"sequence\": 1, \"expiration\": -1, \"validators\": []}"), expirationError);
     EXPECT_EQ(
         errorOfParse("{\"sequence\": 1, \"expiration\": 0, \"validators\": []}"), expirationError);
-    {
-        auto twice = validators_;
-        twice.push_back(validators_[0]);
-        auto const key =
-            strHex(required(deserializeManifest(base64Decode(validators_[0].manifest))).masterKey);
-        EXPECT_EQ(
-            errorOfParse(unsignedListText(twice, 1, 1000)),
-            "\"validators\" lists " + key + " more than once");
-    }
     EXPECT_EQ(
         errorOfParse(
             "{\"sequence\": 1, \"effective\": 1000, \"expiration\": 1000, \"validators\": []}"),
@@ -1452,35 +1426,21 @@ TEST_F(ListSigningTest, verify_rejects)
     }
 }
 
-TEST_F(ListSigningTest, verify_reports_pending_and_order)
+TEST_F(ListSigningTest, verify_reports_order)
 {
     auto const v2 = signed2();
     auto const later = parseUnsignedList(unsignedListText(validators_, 8, now_ + 300, now_ + 50));
     auto const laterSig = signList(later, publisher_.signingKey, publisher_.token.validationSecret);
 
-    // A blob whose "effective" is after now is reported pending and still verifies
+    // A blob whose "effective" is after now still verifies, and the report
+    // carries its effective time
     {
         auto const pending = makeSignedList(
             publisher_.token.manifest, publisher_.manifest.masterKey, later, laterSig, 2, v2, now_);
         ASSERT_EQ(pending[jss::blobs_v2].size(), 2u);
         auto const report = verifyList(pending, std::nullopt, std::nullopt, now_);
         EXPECT_TRUE(report["ok"].asBool()) << to_string(report);
-        EXPECT_FALSE(report["blobs"][0u]["pending"].asBool()) << to_string(report);
-        EXPECT_TRUE(report["blobs"][1u]["pending"].asBool()) << to_string(report);
-    }
-
-    // A blob whose "effective" is at or before now is reported not pending
-    {
-        auto const past =
-            parseUnsignedList(unsignedListText(validators_, 8, now_ + 300, now_ - 10));
-        auto const pastSig =
-            signList(past, publisher_.signingKey, publisher_.token.validationSecret);
-        auto const signedPast = makeSignedList(
-            publisher_.token.manifest, publisher_.manifest.masterKey, past, pastSig, 2, v2, now_);
-        auto const report = verifyList(signedPast, std::nullopt, std::nullopt, now_);
-        EXPECT_TRUE(report["ok"].asBool()) << to_string(report);
-        EXPECT_EQ(report["blobs"][1u][jss::effective].asUInt(), now_ - 10);
-        EXPECT_FALSE(report["blobs"][1u]["pending"].asBool()) << to_string(report);
+        EXPECT_EQ(report["blobs"][1u][jss::effective].asUInt(), now_ + 50);
     }
 
     // Blob sequences 8 then 7 are out of order
