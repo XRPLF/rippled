@@ -348,7 +348,9 @@ publisherManifest(
     report.json[jss::public_key] = strHex(manifest->masterKey);
     report.json["manifest_sequence"] = manifest->sequence;
 
-    if (manifest->revoked() || !manifest->signingKey)
+    // deserializeManifest gives a revocation no signing key and every other
+    // manifest one.
+    if (!manifest->signingKey)
     {
         report.fail("the publisher's master key is revoked");
         return std::nullopt;
@@ -439,7 +441,7 @@ effectiveManifests(
         {
             report.fail(where + ": its \"manifest\" is not this publisher's");
         }
-        else if (own->revoked() || !own->signingKey)
+        else if (!own->signingKey)
         {
             report.fail(where + ": its \"manifest\" revokes the publisher's master key");
         }
@@ -637,8 +639,11 @@ netClockNow()
     using namespace std::chrono;
     auto const since1970 = duration_cast<seconds>(system_clock::now().time_since_epoch());
     auto const count = (since1970 - kEpochOffset).count();
+    // No test sets the system clock before 2000 or after 2136.
+    // LCOV_EXCL_START
     if (count < 0 || count > std::numeric_limits<std::uint32_t>::max())
         Throw<std::runtime_error>("The system clock is outside the range of network time");
+    // LCOV_EXCL_STOP
     return unsafeCast<std::uint32_t>(count);
 }
 

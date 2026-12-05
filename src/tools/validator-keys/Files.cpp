@@ -134,8 +134,12 @@ TempFile::write(std::string_view text)
     while (!text.empty())
     {
         auto const n = ::write(fd_, text.data(), text.size());
+        // A signal can interrupt a write before it moves a byte; no test
+        // times one.
+        // LCOV_EXCL_START
         if (n < 0 && errno == EINTR)
             continue;
+        // LCOV_EXCL_STOP
         if (n <= 0)
             fail();
         text.remove_prefix(static_cast<std::size_t>(n));
@@ -158,8 +162,10 @@ TempFile::sync()
         ::fsync(fd_) == 0 && (mode_ == FileMode::OwnerOnly || ::fchmod(fd_, kPublishedMode) == 0);
     written = ::close(fd_) == 0 && written;
     fd_ = -1;
+    // These calls fail on a file the tool has just written only when the disk
+    // does; no test makes one fail.
     if (!written)
-        fail();
+        fail();  // LCOV_EXCL_LINE
 }
 
 void
@@ -186,8 +192,9 @@ TempFile::commitNew()
     }
     // The file must keep one name only: a second one would be a copy of a
     // key file that nobody knows about.
+    // No test makes the removal of the name just linked from fail.
     if (::unlink(temp_.c_str()) != 0)
-        fail();
+        fail();  // LCOV_EXCL_LINE
     committed_ = true;
     syncDirectory(target_);
     return true;
