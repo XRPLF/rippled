@@ -28,6 +28,10 @@ class ServiceRegistry;
  * @return the number of manifests newly accepted, and the keys for which
  *     `cache` holds a newer manifest than `view`
  *
+ * @par Thread Safety
+ *
+ * May be called concurrently
+ *
  * @see ManifestCache::applyLedger
  */
 [[nodiscard]] LedgerManifests
@@ -50,6 +54,10 @@ applyLedgerManifests(
  * @param signingKey Ephemeral public key to resolve
  *
  * @return the master key now associated with `signingKey`, if any
+ *
+ * @par Thread Safety
+ *
+ * May be called concurrently
  *
  * @see ManifestCache::applyLedgerSigningKey
  */
@@ -104,6 +112,10 @@ enum class ManifestIngressFee {
  * @param rules The rules that decide whether OnChainManifests is enabled
  *
  * @return the outcome and, if Refused or NoTrustedFee, a reason
+ *
+ * @par Thread Safety
+ *
+ * May be called concurrently
  */
 [[nodiscard]] std::pair<ManifestIngressFee, std::string>
 checkManifestIngressFee(ServiceRegistry& registry, STTx const& tx, Rules const& rules);
@@ -160,6 +172,10 @@ struct IngressValidity
  *     OnChainManifests is enabled
  *
  * @return the validity, the reason for a refusal, and its cause
+ *
+ * @par Thread Safety
+ *
+ * May be called concurrently
  */
 [[nodiscard]] IngressValidity
 checkIngressValidity(ServiceRegistry& registry, STTx const& tx, Rules const& rules);

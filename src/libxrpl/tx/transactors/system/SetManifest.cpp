@@ -84,9 +84,7 @@ isSetManifestBeforeActivation(STTx const& tx, Rules const& rules, std::uint32_t 
 
 namespace {
 
-/**
- * Build the only permitted outer transaction for `manifest`.
- */
+// Build the only permitted outer transaction for `manifest`.
 STTx
 canonicalSetManifest(
     STObject const& manifest,
@@ -107,12 +105,10 @@ canonicalSetManifest(
     });
 }
 
-/**
- * The NetworkID a canonical envelope carries for this server's network.
- *
- * Networks above 1024 require the field and legacy networks forbid it
- * (preflight0), so the canonical envelope follows the same rule.
- */
+// The NetworkID a canonical envelope carries for this server's network.
+//
+// Networks above 1024 require the field and legacy networks forbid it
+// (preflight0), so the canonical envelope follows the same rule.
 std::optional<std::uint32_t>
 canonicalNetworkID(std::uint32_t networkID)
 {

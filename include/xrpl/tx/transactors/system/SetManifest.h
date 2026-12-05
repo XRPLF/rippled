@@ -179,20 +179,14 @@ public:
         beast::Journal const& j) override;
 
 private:
-    /**
-     * Set when a Manifest entry this transaction writes names another account.
-     */
+    // Set when a Manifest entry this transaction writes names another account.
     bool foreignManifestEntry_ = false;
 
-    /**
-     * The key of each Manifest entry this transaction inserts or changes.
-     */
+    // The key of each Manifest entry this transaction inserts or changes.
     std::vector<UInt256> writtenManifests_;
 
-    /**
-     * Each Manifest entry this transaction erases: its key, and the
-     * sfManifestID that it had.
-     */
+    // Each Manifest entry this transaction erases: its key, and the
+    // sfManifestID that it had.
     std::vector<std::pair<UInt256, std::optional<UInt256>>> erasedManifests_;
 };
 
