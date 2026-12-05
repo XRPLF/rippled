@@ -49,6 +49,9 @@ TEST(LoanTests, BuilderSettersRoundTrip)
     auto const loanScaleValue = canonical_INT32();
     auto const lastAccrualTimeValue = canonical_UINT32();
     auto const accruedInterestValue = canonical_NUMBER();
+    auto const accountValue = canonical_ACCOUNT();
+    auto const leaseClaimVaultValue = canonical_NUMBER();
+    auto const leaseClaimCoverValue = canonical_NUMBER();
 
     LoanBuilder builder{
         previousTxnIDValue,
@@ -82,6 +85,9 @@ TEST(LoanTests, BuilderSettersRoundTrip)
     builder.setLoanScale(loanScaleValue);
     builder.setLastAccrualTime(lastAccrualTimeValue);
     builder.setAccruedInterest(accruedInterestValue);
+    builder.setAccount(accountValue);
+    builder.setLeaseClaimVault(leaseClaimVaultValue);
+    builder.setLeaseClaimCover(leaseClaimCoverValue);
 
     builder.setLedgerIndex(index);
     builder.setFlags(0x1u);
@@ -304,6 +310,30 @@ TEST(LoanTests, BuilderSettersRoundTrip)
         EXPECT_TRUE(entry.hasAccruedInterest());
     }
 
+    {
+        auto const& expected = accountValue;
+        auto const actualOpt = entry.getAccount();
+        ASSERT_TRUE(actualOpt.has_value());
+        expectEqualField(expected, *actualOpt, "sfAccount");
+        EXPECT_TRUE(entry.hasAccount());
+    }
+
+    {
+        auto const& expected = leaseClaimVaultValue;
+        auto const actualOpt = entry.getLeaseClaimVault();
+        ASSERT_TRUE(actualOpt.has_value());
+        expectEqualField(expected, *actualOpt, "sfLeaseClaimVault");
+        EXPECT_TRUE(entry.hasLeaseClaimVault());
+    }
+
+    {
+        auto const& expected = leaseClaimCoverValue;
+        auto const actualOpt = entry.getLeaseClaimCover();
+        ASSERT_TRUE(actualOpt.has_value());
+        expectEqualField(expected, *actualOpt, "sfLeaseClaimCover");
+        EXPECT_TRUE(entry.hasLeaseClaimCover());
+    }
+
     EXPECT_TRUE(entry.hasLedgerIndex());
     auto const ledgerIndex = entry.getLedgerIndex();
     ASSERT_TRUE(ledgerIndex.has_value());
@@ -346,6 +376,9 @@ TEST(LoanTests, BuilderFromSleRoundTrip)
     auto const loanScaleValue = canonical_INT32();
     auto const lastAccrualTimeValue = canonical_UINT32();
     auto const accruedInterestValue = canonical_NUMBER();
+    auto const accountValue = canonical_ACCOUNT();
+    auto const leaseClaimVaultValue = canonical_NUMBER();
+    auto const leaseClaimCoverValue = canonical_NUMBER();
 
     auto sle = std::make_shared<SLE>(Loan::entryType, index);
 
@@ -378,6 +411,9 @@ TEST(LoanTests, BuilderFromSleRoundTrip)
     sle->at(sfLoanScale) = loanScaleValue;
     sle->at(sfLastAccrualTime) = lastAccrualTimeValue;
     sle->at(sfAccruedInterest) = accruedInterestValue;
+    sle->at(sfAccount) = accountValue;
+    sle->at(sfLeaseClaimVault) = leaseClaimVaultValue;
+    sle->at(sfLeaseClaimCover) = leaseClaimCoverValue;
 
     LoanBuilder builderFromSle{sle};
     EXPECT_TRUE(builderFromSle.validate());
@@ -735,6 +771,45 @@ TEST(LoanTests, BuilderFromSleRoundTrip)
         expectEqualField(expected, *fromBuilderOpt, "sfAccruedInterest");
     }
 
+    {
+        auto const& expected = accountValue;
+
+        auto const fromSleOpt = entryFromSle.getAccount();
+        auto const fromBuilderOpt = entryFromBuilder.getAccount();
+
+        ASSERT_TRUE(fromSleOpt.has_value());
+        ASSERT_TRUE(fromBuilderOpt.has_value());
+
+        expectEqualField(expected, *fromSleOpt, "sfAccount");
+        expectEqualField(expected, *fromBuilderOpt, "sfAccount");
+    }
+
+    {
+        auto const& expected = leaseClaimVaultValue;
+
+        auto const fromSleOpt = entryFromSle.getLeaseClaimVault();
+        auto const fromBuilderOpt = entryFromBuilder.getLeaseClaimVault();
+
+        ASSERT_TRUE(fromSleOpt.has_value());
+        ASSERT_TRUE(fromBuilderOpt.has_value());
+
+        expectEqualField(expected, *fromSleOpt, "sfLeaseClaimVault");
+        expectEqualField(expected, *fromBuilderOpt, "sfLeaseClaimVault");
+    }
+
+    {
+        auto const& expected = leaseClaimCoverValue;
+
+        auto const fromSleOpt = entryFromSle.getLeaseClaimCover();
+        auto const fromBuilderOpt = entryFromBuilder.getLeaseClaimCover();
+
+        ASSERT_TRUE(fromSleOpt.has_value());
+        ASSERT_TRUE(fromBuilderOpt.has_value());
+
+        expectEqualField(expected, *fromSleOpt, "sfLeaseClaimCover");
+        expectEqualField(expected, *fromBuilderOpt, "sfLeaseClaimCover");
+    }
+
     EXPECT_EQ(entryFromSle.getKey(), index);
     EXPECT_EQ(entryFromBuilder.getKey(), index);
 }
@@ -845,5 +920,11 @@ TEST(LoanTests, OptionalFieldsReturnNullopt)
     EXPECT_FALSE(entry.getLastAccrualTime().has_value());
     EXPECT_FALSE(entry.hasAccruedInterest());
     EXPECT_FALSE(entry.getAccruedInterest().has_value());
+    EXPECT_FALSE(entry.hasAccount());
+    EXPECT_FALSE(entry.getAccount().has_value());
+    EXPECT_FALSE(entry.hasLeaseClaimVault());
+    EXPECT_FALSE(entry.getLeaseClaimVault().has_value());
+    EXPECT_FALSE(entry.hasLeaseClaimCover());
+    EXPECT_FALSE(entry.getLeaseClaimCover().has_value());
 }
 }

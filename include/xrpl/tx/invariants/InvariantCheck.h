@@ -573,6 +573,7 @@ using InvariantChecks = std::tuple<
     ValidPseudoAccounts,
     ValidLoanBroker,
     ValidLoan,
+    ValidLease,
     ValidVault,
     ValidVaultAccrual,
     ValidSubscription,
