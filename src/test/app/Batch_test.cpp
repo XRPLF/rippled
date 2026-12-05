@@ -32,6 +32,7 @@
 #include <xrpld/app/misc/Transaction.h>
 #include <xrpld/app/misc/TxQ.h>
 
+#include <xrpl/basics/Number.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
@@ -39,6 +40,7 @@
 #include <xrpl/config/BasicConfig.h>
 #include <xrpl/config/Constants.h>
 #include <xrpl/core/HashRouter.h>
+#include <xrpl/core/NetworkIDService.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/ledger/ApplyView.h>
@@ -1608,8 +1610,11 @@ class Batch_test : public beast::unit_test::Suite
             // Regression (uncapped batch-signer verification): the relay
             // boundary (checkValidity) rejects the oversized signers array via
             // the checkBatchSign guard, BEFORE verifying a single signature.
-            auto const [valid, reason] =
-                xrpl::checkValidity(env.app().getHashRouter(), *jt.stx, env.current()->rules());
+            auto const [valid, reason] = xrpl::checkValidity(
+                env.app().getHashRouter(),
+                *jt.stx,
+                env.current()->rules(),
+                env.app().getNetworkIDService().getNetworkID());
             BEAST_EXPECT(valid == xrpl::Validity::SigBad);
             BEAST_EXPECT(reason == "BatchSigners array exceeds max entries.");
         }
@@ -6429,6 +6434,107 @@ class Batch_test : public beast::unit_test::Suite
     }
 
     void
+    testCounterpartySignatureFields(FeatureBitset features)
+    {
+        testcase("Inner LoanSet CounterpartySignature fields");
+
+        using namespace test::jtx;
+
+        Account const lender{"lender"};
+        Account const borrower{"borrower"};
+        Account const bob{"bob"};
+
+        // A CounterpartySignature that holds a signature. Batch::preflight
+        // finds the TxnSignature first.
+        json::Value signedFields{json::ValueType::Object};
+        signedFields[sfSigningPubKey.jsonName] = "";
+        signedFields[sfTxnSignature.jsonName] = "DEADBEEF";
+        {
+            auto& signer = signedFields[sfSigners.jsonName][0U][sfSigner.jsonName];
+            signer[sfAccount.jsonName] = borrower.human();
+            signer[sfSigningPubKey.jsonName] = strHex(borrower.pk());
+            signer[sfTxnSignature.jsonName] = "DEADBEEF";
+        }
+
+        // A CounterpartySignature that holds no signature. Batch::preflight
+        // accepts its fields, and the inner LoanSet then fails its own
+        // preflight because it names no Counterparty.
+        json::Value emptyFields{json::ValueType::Object};
+        emptyFields[sfSigningPubKey.jsonName] = "";
+
+        struct Case
+        {
+            json::Value counterpartySignature;
+            TER expected;
+        };
+
+        for (auto const& [counterpartySignature, expected] : {
+                 Case{signedFields, temBAD_SIGNATURE},
+                 Case{emptyFields, temINVALID_INNER_BATCH},
+             })
+        {
+            Env env{*this, features};
+            env.fund(XRP(10'000), lender, borrower, bob);
+            env.close();
+
+            // preflight does not read the ledger, so the LoanBrokerID does not
+            // have to name a ledger entry.
+            json::Value loanSet = loan::set(lender, UInt256{1}, Number{1});
+            loanSet[sfCounterpartySignature.jsonName] = counterpartySignature;
+
+            auto const seq = env.seq(lender);
+            auto const batchFee = batch::calcBatchFee(env, 0, 2);
+            env(batch::outer(lender, seq, batchFee, tfAllOrNothing),
+                batch::Inner(loanSet, seq + 1),
+                batch::Inner(pay(lender, bob, XRP(1)), seq + 2),
+                Ter(expected));
+            env.close();
+
+            BEAST_EXPECTS(env.seq(lender) == seq, std::to_string(env.seq(lender)));
+            env.require(Balance(lender, XRP(10'000)));
+            env.require(Balance(bob, XRP(10'000)));
+        }
+    }
+
+    void
+    testInnerFeeNotZero(FeatureBitset features)
+    {
+        testcase("Inner transaction Fee is not zero");
+
+        using namespace test::jtx;
+
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        Account const gw{"gw"};
+
+        for (json::Value const& innerFee : {
+                 // One drop of XRP.
+                 json::Value{"1"},
+                 // An amount that is not XRP.
+                 gw["USD"](1).value().getJson(JsonOptions::Values::None),
+             })
+        {
+            Env env{*this, features};
+            env.fund(XRP(10'000), alice, bob);
+            env.close();
+
+            auto const seq = env.seq(alice);
+            auto const batchFee = batch::calcBatchFee(env, 0, 2);
+            auto tx1 = batch::Inner(pay(alice, bob, XRP(1)), seq + 1);
+            tx1[jss::Fee] = innerFee;
+            env(batch::outer(alice, seq, batchFee, tfAllOrNothing),
+                tx1,
+                batch::Inner(pay(alice, bob, XRP(2)), seq + 2),
+                Ter(temBAD_FEE));
+            env.close();
+
+            BEAST_EXPECTS(env.seq(alice) == seq, std::to_string(env.seq(alice)));
+            env.require(Balance(alice, XRP(10'000)));
+            env.require(Balance(bob, XRP(10'000)));
+        }
+    }
+
+    void
     testWithFeats(FeatureBitset features)
     {
         testEnable(features);
@@ -6470,6 +6576,8 @@ class Batch_test : public beast::unit_test::Suite
         testUnsortedBatchSigners(features);
         testBatchSigCache(features);
         testWrappedInnerSubmission(features);
+        testCounterpartySignatureFields(features);
+        testInnerFeeNotZero(features);
     }
 
 public:

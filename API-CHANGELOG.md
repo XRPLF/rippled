@@ -26,6 +26,12 @@ This version is supported by all `xrpld` versions. For WebSocket and HTTP JSON-R
 
 Version 3.6.0 is not yet released.
 
+### Additions in 3.6.0
+
+- `submit`: Accepts a `manifest` parameter, the hex-encoded serialized validator manifest. The server builds the unsigned `SetManifest` transaction for it, with the canonical `Fee`, and submits it. Returns `notEnabled` while the `OnChainManifests` amendment is not enabled. Returns `invalidParams` when the request also has `tx_blob`, when `manifest` is not hex, or when the manifest does not parse or verify or has no canonical `Fee`. ([#8835](https://github.com/XRPLF/rippled/pull/8835))
+- `ledger_entry`: Accepts `manifest_entry`, either the index of the entry as a hex string, or an object with `public_key`: the master key or the current signing key of the manifest, as a node public key in base58 or in hex. Returns the `Manifest` entry that `SetManifest` wrote; its `ManifestData` holds the signed manifest. ([#8835](https://github.com/XRPLF/rippled/pull/8835))
+- New transaction results of `SetManifest`: `telMANIFEST_FEE_MISMATCH` (the `Fee` is not the fixed fee for this server's open ledger), `tefPAST_MANIFEST_SEQ`, `tefREVOKED_MANIFEST`, `tefMANIFEST_KEY_IN_USE`. ([#8835](https://github.com/XRPLF/rippled/pull/8835))
+
 ### Bugfixes in 3.6.0
 
 - `log_level`: The `severity` and `partition` parameters now return `invalidParams` when supplied with non-string values, instead of causing an internal error. ([#7595](https://github.com/XRPLF/rippled/pull/7595))
