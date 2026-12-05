@@ -238,6 +238,8 @@ enum TERcodes : TERUnderlyingType {
     terNO_PERMISSION,           // No permission but retry
     terTICKET_RESERVED,         // Ticket is reserved and cannot be consumed
                                 // until the reservation is released
+    terINSUF_RESERVE,           // The account cannot hold the reserve of the
+                                // entry; it may succeed once it holds more XRP
 };
 
 //------------------------------------------------------------------------------

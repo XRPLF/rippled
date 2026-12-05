@@ -138,6 +138,17 @@ public:
     }
 
     /**
+     * @brief Get sfOwnerNode (SoeRequired)
+     * @return The field value.
+     */
+    [[nodiscard]]
+    SF_UINT64::type::value_type
+    getOwnerNode() const
+    {
+        return this->sle_->at(sfOwnerNode);
+    }
+
+    /**
      * @brief Get sfPreviousTxnID (SoeRequired)
      * @return The field value.
      */
@@ -176,16 +187,18 @@ public:
      * @param publicKey The sfPublicKey field value.
      * @param sequence The sfSequence field value.
      * @param manifestData The sfManifestData field value.
+     * @param ownerNode The sfOwnerNode field value.
      * @param previousTxnID The sfPreviousTxnID field value.
      * @param previousTxnLgrSeq The sfPreviousTxnLgrSeq field value.
      */
-    ManifestBuilder(std::decay_t<typename SF_ACCOUNT::type::value_type> const& account,std::decay_t<typename SF_VL::type::value_type> const& publicKey,std::decay_t<typename SF_UINT32::type::value_type> const& sequence,std::decay_t<typename SF_VL::type::value_type> const& manifestData,std::decay_t<typename SF_UINT256::type::value_type> const& previousTxnID,std::decay_t<typename SF_UINT32::type::value_type> const& previousTxnLgrSeq)
+    ManifestBuilder(std::decay_t<typename SF_ACCOUNT::type::value_type> const& account,std::decay_t<typename SF_VL::type::value_type> const& publicKey,std::decay_t<typename SF_UINT32::type::value_type> const& sequence,std::decay_t<typename SF_VL::type::value_type> const& manifestData,std::decay_t<typename SF_UINT64::type::value_type> const& ownerNode,std::decay_t<typename SF_UINT256::type::value_type> const& previousTxnID,std::decay_t<typename SF_UINT32::type::value_type> const& previousTxnLgrSeq)
         : LedgerEntryBuilderBase<ManifestBuilder>(ltMANIFEST)
     {
         setAccount(account);
         setPublicKey(publicKey);
         setSequence(sequence);
         setManifestData(manifestData);
+        setOwnerNode(ownerNode);
         setPreviousTxnID(previousTxnID);
         setPreviousTxnLgrSeq(previousTxnLgrSeq);
     }
@@ -271,6 +284,17 @@ public:
     setManifestID(std::decay_t<typename SF_UINT256::type::value_type> const& value)
     {
         object_[sfManifestID] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfOwnerNode (SoeRequired)
+     * @return Reference to this builder for method chaining.
+     */
+    ManifestBuilder&
+    setOwnerNode(std::decay_t<typename SF_UINT64::type::value_type> const& value)
+    {
+        object_[sfOwnerNode] = value;
         return *this;
     }
 

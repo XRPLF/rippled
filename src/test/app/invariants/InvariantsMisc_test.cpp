@@ -1882,6 +1882,57 @@ class InvariantsMisc_test : public InvariantsBase
     }
 
     void
+    testSetManifestOwnerCount()
+    {
+        testcase("SetManifest owner count");
+        using namespace test::jtx;
+
+        // Writes a revocation of the first account, names it in the
+        // AccountRoot, and adds `owned` to the owner count of the account.
+        auto const writeRevocation = [](Account const& a1, ApplyContext& ac, std::uint32_t owned) {
+            auto const sleAccount = ac.view().peek(keylet::account(a1.id()));
+            if (!sleAccount)
+                return false;
+            auto const sle = std::make_shared<SLE>(keylet::manifest(a1.pk()));
+            sle->setAccountID(sfAccount, a1.id());
+            sle->setFieldVL(sfPublicKey, a1.pk().slice());
+            sle->setFieldU32(sfSequence, std::numeric_limits<std::uint32_t>::max());
+            sle->setFieldVL(sfManifestData, Blob{0x01});
+            ac.view().insert(sle);
+            sleAccount->setFieldH256(sfManifestID, sle->key());
+            sleAccount->setFieldU32(sfOwnerCount, sleAccount->getFieldU32(sfOwnerCount) + owned);
+            ac.view().update(sleAccount);
+            return true;
+        };
+
+        // A SetManifest that creates one Manifest entry and leaves the owner
+        // count as it was breaks the invariant of the transaction.
+        doInvariantCheck(
+            {{"Invariant failed: SetManifest left an owner count that does not match the Manifest "
+              "entries it created and deleted"}},
+            [&](Account const& a1, Account const&, ApplyContext& ac) {
+                return writeRevocation(a1, ac, 0);
+            },
+            XRPAmount{},
+            STTx{ttMANIFEST_SET, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            {},
+            TxAccount::A1);
+
+        // The same entry with one more in the owner count breaks nothing.
+        doInvariantCheck(
+            {},
+            [&](Account const& a1, Account const&, ApplyContext& ac) {
+                return writeRevocation(a1, ac, 1);
+            },
+            XRPAmount{},
+            STTx{ttMANIFEST_SET, [](STObject&) {}},
+            {tesSUCCESS, tesSUCCESS},
+            {},
+            TxAccount::A1);
+    }
+
+    void
     testSetManifestForeignEntry()
     {
         testcase("SetManifest foreign entry");
@@ -1929,6 +1980,7 @@ class InvariantsMisc_test : public InvariantsBase
         testValidManifestEntry();
         testSetManifestForeignEntry();
         testSetManifestEntryPair();
+        testSetManifestOwnerCount();
     }
 };
 

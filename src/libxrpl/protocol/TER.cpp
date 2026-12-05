@@ -234,6 +234,7 @@ transResults()
         MAKE_ERROR(terLOCKED,                 "Fund is locked."),
         MAKE_ERROR(terNO_PERMISSION,          "No permission to perform requested operation."),
         MAKE_ERROR(terTICKET_RESERVED,        "Ticket is reserved."),
+        MAKE_ERROR(terINSUF_RESERVE,          "The account cannot hold the reserve of this entry; it may succeed once it holds more XRP."),
 
         MAKE_ERROR(tesSUCCESS,                "The transaction was applied. Only final in a validated ledger."),
     };

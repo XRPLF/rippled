@@ -26,6 +26,7 @@ TEST(ManifestTests, BuilderSettersRoundTrip)
     auto const sequenceValue = canonical_UINT32();
     auto const manifestDataValue = canonical_VL();
     auto const manifestIDValue = canonical_UINT256();
+    auto const ownerNodeValue = canonical_UINT64();
     auto const previousTxnIDValue = canonical_UINT256();
     auto const previousTxnLgrSeqValue = canonical_UINT32();
 
@@ -34,6 +35,7 @@ TEST(ManifestTests, BuilderSettersRoundTrip)
         publicKeyValue,
         sequenceValue,
         manifestDataValue,
+        ownerNodeValue,
         previousTxnIDValue,
         previousTxnLgrSeqValue
     };
@@ -72,6 +74,12 @@ TEST(ManifestTests, BuilderSettersRoundTrip)
         auto const& expected = manifestDataValue;
         auto const actual = entry.getManifestData();
         expectEqualField(expected, actual, "sfManifestData");
+    }
+
+    {
+        auto const& expected = ownerNodeValue;
+        auto const actual = entry.getOwnerNode();
+        expectEqualField(expected, actual, "sfOwnerNode");
     }
 
     {
@@ -121,6 +129,7 @@ TEST(ManifestTests, BuilderFromSleRoundTrip)
     auto const sequenceValue = canonical_UINT32();
     auto const manifestDataValue = canonical_VL();
     auto const manifestIDValue = canonical_UINT256();
+    auto const ownerNodeValue = canonical_UINT64();
     auto const previousTxnIDValue = canonical_UINT256();
     auto const previousTxnLgrSeqValue = canonical_UINT32();
 
@@ -132,6 +141,7 @@ TEST(ManifestTests, BuilderFromSleRoundTrip)
     sle->at(sfSequence) = sequenceValue;
     sle->at(sfManifestData) = manifestDataValue;
     sle->at(sfManifestID) = manifestIDValue;
+    sle->at(sfOwnerNode) = ownerNodeValue;
     sle->at(sfPreviousTxnID) = previousTxnIDValue;
     sle->at(sfPreviousTxnLgrSeq) = previousTxnLgrSeqValue;
 
@@ -182,6 +192,16 @@ TEST(ManifestTests, BuilderFromSleRoundTrip)
 
         expectEqualField(expected, fromSle, "sfManifestData");
         expectEqualField(expected, fromBuilder, "sfManifestData");
+    }
+
+    {
+        auto const& expected = ownerNodeValue;
+
+        auto const fromSle = entryFromSle.getOwnerNode();
+        auto const fromBuilder = entryFromBuilder.getOwnerNode();
+
+        expectEqualField(expected, fromSle, "sfOwnerNode");
+        expectEqualField(expected, fromBuilder, "sfOwnerNode");
     }
 
     {
@@ -279,6 +299,7 @@ TEST(ManifestTests, OptionalFieldsReturnNullopt)
     auto const publicKeyValue = canonical_VL();
     auto const sequenceValue = canonical_UINT32();
     auto const manifestDataValue = canonical_VL();
+    auto const ownerNodeValue = canonical_UINT64();
     auto const previousTxnIDValue = canonical_UINT256();
     auto const previousTxnLgrSeqValue = canonical_UINT32();
 
@@ -287,6 +308,7 @@ TEST(ManifestTests, OptionalFieldsReturnNullopt)
         publicKeyValue,
         sequenceValue,
         manifestDataValue,
+        ownerNodeValue,
         previousTxnIDValue,
         previousTxnLgrSeqValue
     };

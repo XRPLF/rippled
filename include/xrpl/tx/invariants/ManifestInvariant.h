@@ -13,7 +13,8 @@ namespace xrpl {
  * @brief Invariant: only SetManifest creates, changes or deletes a Manifest
  * ledger entry.
  *
- * A Manifest entry has no owner and no reserve, and the ledger lookup of a
+ * SetManifest replaces a validator's Manifest entries with those of a newer
+ * manifest and never removes the last one, and the ledger lookup of a
  * validator key trusts its content after a signature check. No other
  * transaction type has a reason to touch one.
  */
