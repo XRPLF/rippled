@@ -284,6 +284,19 @@ public:
     bool
     retrieve(key_type const& key, T& data);
 
+    /**
+     * Copy every key in the cache.
+     *
+     * The keys are copied under the cache mutex, so the result is the key set
+     * at one instant. A cache of at least kParallelGetKeysMinSize keys is
+     * copied by one thread per partition, to shorten the time the mutex is
+     * held. The copy is recorded as one hold for takeLockHoldPeak().
+     *
+     * @return The keys, in no particular order.
+     *
+     * @note Thread-safe. Calls that take the cache mutex wait while the copy
+     *       runs.
+     */
     std::vector<key_type>
     getKeys() const;
 
@@ -292,9 +305,7 @@ public:
      *
      * The mutex is held only while one partition's keys are copied out, and
      * `f` runs with the mutex released. So the longest hold is one partition,
-     * not the whole cache. getKeys() holds the mutex across every entry, and
-     * on a cache of tens of millions of entries that hold lasts seconds, during
-     * which every other user of the cache waits.
+     * not the whole cache. getKeys() holds the mutex across every entry.
      *
      * `f` is called once per partition, in partition order, with that
      * partition's keys as they were when it was copied. A key inserted after
@@ -480,6 +491,13 @@ private:
     beast::Journal journal_;
     ClockType& clock_;
     Stats stats_;
+
+    /**
+     * Key count from which getKeys() copies on one thread per partition.
+     * A smaller cache is copied on the calling thread, where starting a
+     * thread per partition would cost more than the walk itself.
+     */
+    static constexpr std::size_t kParallelGetKeysMinSize = 100'000;
 
     MutexType mutable mutex_;
 
