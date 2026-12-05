@@ -411,6 +411,11 @@ private:
             for (auto const& key : keys)
                 BEAST_EXPECT(!trustedKeys->trustedPublisher(key));
 
+            // load should reject a validator list signing key that is hex of
+            // 33 bytes with a first byte that no key has
+            badPublishers = {"04" + std::string(64, '0')};
+            BEAST_EXPECT(!trustedKeys->load({}, emptyCfgKeys, badPublishers));
+
             // load should accept valid validator list publisher keys
             std::vector<std::string> cfgPublishers;
             cfgPublishers.reserve(keys.size());
@@ -1072,6 +1077,12 @@ private:
         }
 
         {
+            // hex of 33 bytes with a first byte that no key has
+            auto const available = trustedKeys->getAvailable("04" + std::string(64, '0'), 1);
+            BEAST_EXPECT(!available);
+        }
+
+        {
             // unknown public key
             auto const badSecret = randomSecretKey();
             auto const badPublic = derivePublicKey(KeyType::Ed25519, badSecret);
@@ -1139,6 +1150,25 @@ private:
                     BEAST_EXPECT(blobsV2[0u][jss::signature] == sig);
                 }
             }
+        }
+
+        {
+            // A list entry whose key is not hex, or is hex of 33 bytes with a
+            // first byte that no key has, is skipped; the other entries are
+            // kept.
+            std::string const data = R"({"sequence":2,"expiration":)" +
+                std::to_string(validUntil.time_since_epoch().count()) +
+                R"(,"validators":[{"validation_public_key":"NotHex"},)" +
+                R"({"validation_public_key":"04)" + std::string(64, '0') + R"("},)" +
+                R"({"validation_public_key":")" + strHex(list[0].masterPublic) +
+                R"(","manifest":")" + list[0].manifest + R"("}]})";
+            auto const blob2 = base64Encode(data);
+            auto const sig2 = signList(blob2, pubSigningKeys1);
+            BEAST_EXPECT(
+                trustedKeys->applyLists(manifest, 1, {{blob2, sig2, {}}}, siteUri)
+                    .bestDisposition() == ListDisposition::Accepted);
+            BEAST_EXPECT(trustedKeys->listed(list[0].masterPublic));
+            BEAST_EXPECT(!trustedKeys->listed(list[1].masterPublic));
         }
     }
 

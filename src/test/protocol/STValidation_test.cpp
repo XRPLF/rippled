@@ -3,13 +3,19 @@
 
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
+#include <xrpl/basics/base_uint.h>
+#include <xrpl/basics/chrono.h>
 #include <xrpl/basics/random.h>
+#include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/xor_shift_engine.h>
 #include <xrpl/json/to_string.h>  // IWYU pragma: keep
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STValidation.h>
+#include <xrpl/protocol/SecretKey.h>
+#include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/Serializer.h>
 
 #include <cstddef>
@@ -408,10 +414,64 @@ public:
     }
 
     void
+    testSigningVector()
+    {
+        testcase("Signing: fixed key and fields");
+
+        // RFC 6979 makes the signature a function of the key and the signing
+        // hash alone, so the whole serialized validation is fixed.
+        auto const [pk, sk] = generateKeyPair(KeyType::Secp256k1, generateSeed("masterpassphrase"));
+        UInt256 ledgerHash;
+        UInt256 consensusHash;
+        if (!BEAST_EXPECT(
+                ledgerHash.parseHex(
+                    "4BC50C1B9E3F6A2D7C8E5F1A0B9D8C7E6F5A4B3C2D1E0F9A8B7C6D5E4F3A2B1C") &&
+                consensusHash.parseHex(
+                    "00000000000000000000000000000000000000000000000000000000000000FF")))
+            return;
+
+        STValidation const val{
+            NetClock::time_point{NetClock::duration{800'000'000}},
+            pk,
+            sk,
+            calcNodeID(pk),
+            [&](STValidation& v) {
+                v.setFieldH256(sfLedgerHash, ledgerHash);
+                v.setFieldU32(sfLedgerSequence, 1'000);
+                v.setFieldH256(sfConsensusHash, consensusHash);
+                v.setFlag(kVfFullValidation);
+            }};
+
+        auto const hex = strHex(val.getSerialized());
+        BEAST_EXPECTS(
+            hex ==
+                "228000000126000003E8292FAF0800514BC50C1B9E3F6A2D7C8E5F1A0B9D8C7E6F5A4B3C2D1E0F9A8B"
+                "7C6D5E4F3A2B1C501700000000000000000000000000000000000000000000000000000000000000FF"
+                "73210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD020764730450221"
+                "00F1C281D789D65EC1F6A3AA4995627552AF889900CB04DF359253F0EDC51BA562022049D66847F4C4"
+                "F8B6384281625133C7487791A83792E8A6F83C39E7A544A2E9B8",
+            hex);
+        BEAST_EXPECT(val.isValid());
+
+        // A received copy of the same bytes verifies.
+        auto const blob = val.getSerialized();
+        SerialIter sit{makeSlice(blob)};
+        STValidation const received{
+            sit,
+            [](PublicKey const& key) { return calcNodeID(key); },
+            STValidation::DeserializeOptions{
+                .checkSignature = true,
+                .requireCanonicalOrder = true,
+            }};
+        BEAST_EXPECT(received.getSignerPublic() == pk);
+    }
+
+    void
     run() override
     {
         testDeserialization();
         testCanonicalOrder();
+        testSigningVector();
     }
 };
 
