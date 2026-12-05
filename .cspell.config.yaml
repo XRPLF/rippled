@@ -155,6 +155,7 @@ words:
   - jemalloc
   - jlog
   - jtnofill
+  - keyfile
   - keylet
   - keylets
   - keyvadb

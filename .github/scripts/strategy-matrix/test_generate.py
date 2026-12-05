@@ -287,6 +287,19 @@ def test_pull_request_builds_part_of_what_the_merge_events_build() -> None:
     )
 
 
+def test_pull_request_builds_validator_keys_with_each_merge_compiler() -> None:
+    # A compiler that builds validator-keys only on the merge events leaves its
+    # compile errors to the merge queue.
+    def compilers(event: g.Event) -> set[str]:
+        return {
+            e.compiler
+            for e in g.expand_linux_matrix(LINUX, event)
+            if g.VALIDATOR_KEYS_ARG in e.cmake_args.split()
+        }
+
+    assert compilers(g.Event.MERGE_GROUP) <= compilers(g.Event.PULL_REQUEST)
+
+
 def test_merge_events_build_the_same_matrix() -> None:
     for event in MERGE_EVENTS:
         assert set(build_names(event)) == set(build_names(g.Event.MERGE_GROUP)), event
