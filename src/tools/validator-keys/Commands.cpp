@@ -31,7 +31,6 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
-#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -233,7 +232,8 @@ public:
         {
             std::error_code ec;
             if (std::filesystem::equivalent(file, *options.outFile, ec))
-                throw std::runtime_error("--out names an input file: " + options.outFile->string());
+                Throw<std::runtime_error>(
+                    "--out names an input file: " + options.outFile->string());
         }
 
         file_.emplace(*options.outFile, "output file", mode);
@@ -317,7 +317,7 @@ decodeSignature(std::string const& data)
         return *bytes;
     if (auto const bytes = decodeBase64Exact(data))
         return Blob(bytes->begin(), bytes->end());
-    throw std::runtime_error("Invalid signature encoding");
+    Throw<std::runtime_error>("Invalid signature encoding");
 }
 
 json::Value
@@ -347,7 +347,7 @@ loadUnrevoked(std::filesystem::path const& keyFile)
 {
     auto const keys = loadKeyFile(keyFile);
     if (keys.revoked())
-        throw std::runtime_error("Operation error: The specified master key has been revoked!");
+        Throw<std::runtime_error>("Operation error: The specified master key has been revoked!");
     return keys;
 }
 
@@ -558,7 +558,7 @@ cmdSign(Args const& args, Context const& ctx)
 {
     auto const& data = args[0];
     if (data.empty())
-        throw std::runtime_error("Syntax error: Must specify data string to sign");
+        Throw<std::runtime_error>("Syntax error: Must specify data string to sign");
     auto const keys = loadKeyFile(ctx.options.keyFile);
     if (keys.revoked())
         ctx.err << "WARNING: Validator keys have been revoked!\n\n";
@@ -584,7 +584,7 @@ describeManifestSigningData(Blob const& bytes, std::ostream& err)
     auto const keyOf = [](STObject const& st, SField const& field) {
         auto const vl = st.getFieldVL(field);
         if (!publicKeyType(makeSlice(vl)))
-            throw std::runtime_error("not a public key");
+            Throw<std::runtime_error>("not a public key");
         return toBase58(TokenType::NodePublic, PublicKey(makeSlice(vl)));
     };
 
@@ -662,7 +662,7 @@ cmdShowManifest(Args const& args, Context const& ctx)
         ctx.out << "Manifest #" << keys.sequence() << " (Hex):\n" << strHex(makeSlice(m)) << "\n\n";
         return EXIT_SUCCESS;
     }
-    throw std::runtime_error("Unknown encoding '" + encoding + "'");
+    Throw<std::runtime_error>("Unknown encoding '" + encoding + "'");
 }
 
 // The manifest a list is signed under when the signing key is external, and
@@ -671,10 +671,10 @@ std::pair<Manifest, PublicKey>
 loadSigningManifest(Context const& ctx, char const* command)
 {
     if (!ctx.options.manifestFile)
-        throw std::runtime_error(std::string(command) + " needs --manifest-file");
+        Throw<std::runtime_error>(std::string(command) + " needs --manifest-file");
     auto manifest = loadManifestFile(*ctx.options.manifestFile);
     if (!manifest.signingKey)
-        throw std::runtime_error("The manifest is revoked");
+        Throw<std::runtime_error>("The manifest is revoked");
     auto const signingKey = *manifest.signingKey;
     return {std::move(manifest), signingKey};
 }
@@ -705,7 +705,7 @@ int
 cmdSignList(Args const& args, Context const& ctx)
 {
     if (!ctx.options.tokenFile)
-        throw std::runtime_error("sign_list needs --token-file");
+        Throw<std::runtime_error>("sign_list needs --token-file");
     Output output(ctx, args[0], kPublished);
 
     auto const token = loadTokenFile(*ctx.options.tokenFile);
@@ -718,7 +718,7 @@ cmdSignList(Args const& args, Context const& ctx)
     if (derivePublicKey(
             publicKeyType(signingKey).value_or(KeyType::Secp256k1), token.validationSecret) !=
         signingKey)
-        throw std::runtime_error("The token's secret does not match its manifest");
+        Throw<std::runtime_error>("The token's secret does not match its manifest");
 
     auto const list = loadUnsignedList(args[0]);
     auto const signature = signList(list, signingKey, token.validationSecret);
@@ -745,7 +745,7 @@ cmdFinishSignList(Args const& args, Context const& ctx)
     auto const list = loadUnsignedList(args[1]);
     auto const sig = decodeSignature(args[0]);
     if (!verify(signingKey, makeSlice(list.canonical), makeSlice(sig)))
-        throw std::runtime_error("The signature does not verify under the manifest's signing key");
+        Throw<std::runtime_error>("The signature does not verify under the manifest's signing key");
 
     emitSignedList(
         base64Encode(manifest.serialized), manifest.masterKey, list, strHex(sig), ctx, output);
@@ -966,7 +966,7 @@ parsePublicKey(std::string const& data)
         return *key;
     if (auto const bytes = decodeBase64Exact(data); bytes && publicKeyType(makeSlice(*bytes)))
         return PublicKey(makeSlice(*bytes));
-    throw std::runtime_error("Unable to parse public key: " + data);
+    Throw<std::runtime_error>("Unable to parse public key: " + data);
 }
 
 SigningKeys
@@ -1006,8 +1006,10 @@ createKeyFile(std::filesystem::path const& keyFile, SigningKeys const& keys)
     if (!file)
     {
         if (openError == EEXIST)
+        {
             Throw<std::runtime_error>(
                 "Refusing to overwrite existing key file: " + keyFile.string());
+        }
         Throw<std::runtime_error>("Cannot write key file: " + keyFile.string());
     }
     bool const written = std::fwrite(text.data(), 1, text.size(), file.get()) == text.size() &&
@@ -1068,7 +1070,7 @@ runCommand(
     // A result that never reached the caller, such as a token, is a failure.
     out.flush();
     if (!out)
-        throw std::runtime_error("Cannot write the output");
+        Throw<std::runtime_error>("Cannot write the output");
     return rc;
 }
 

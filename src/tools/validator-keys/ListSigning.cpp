@@ -30,7 +30,7 @@
 #include <utility>
 #include <vector>
 
-namespace xrpl {
+namespace xrpl::tools {
 
 namespace {
 
@@ -88,52 +88,52 @@ checkedList(std::string canonical, json::Value const& jv)
 
     auto const sequence = listInteger(jv, jss::sequence);
     if (!sequence || *sequence == 0)
-        throw std::runtime_error(integerError(jss::sequence, 1));
+        Throw<std::runtime_error>(integerError(jss::sequence, 1));
     list.sequence = *sequence;
 
     // A server takes a missing effective time as 0 and needs expiration after it.
     auto const expiration = listInteger(jv, jss::expiration);
     if (!expiration || *expiration == 0)
-        throw std::runtime_error(integerError(jss::expiration, 1));
+        Throw<std::runtime_error>(integerError(jss::expiration, 1));
     list.expiration = *expiration;
 
     if (jv.isMember(jss::effective))
     {
         auto const effective = listInteger(jv, jss::effective);
         if (!effective)
-            throw std::runtime_error(integerError(jss::effective, 0));
+            Throw<std::runtime_error>(integerError(jss::effective, 0));
         if (*effective >= list.expiration)
-            throw std::runtime_error(R"("effective" must be earlier than "expiration")");
+            Throw<std::runtime_error>(R"("effective" must be earlier than "expiration")");
         list.effective = effective;
     }
 
     if (!jv.isMember(jss::validators) || !jv[jss::validators].isArray() ||
         jv[jss::validators].size() == 0)
-        throw std::runtime_error("\"validators\" must be a non-empty array");
+        Throw<std::runtime_error>("\"validators\" must be a non-empty array");
 
     for (auto const& entry : jv[jss::validators])
     {
         if (!entry.isObject() || !entry.isMember(jss::validation_public_key) ||
             !entry[jss::validation_public_key].isString())
-            throw std::runtime_error("every validator needs a \"validation_public_key\" string");
+            Throw<std::runtime_error>("every validator needs a \"validation_public_key\" string");
 
         auto const keyText = entry[jss::validation_public_key].asString();
         auto const key = parseHexKey(keyText);
         if (!key)
         {
-            throw std::runtime_error(
+            Throw<std::runtime_error>(
                 "\"validation_public_key\" is not a hex public key: " + keyText);
         }
 
         if (entry.isMember(jss::manifest))
         {
             if (!entry[jss::manifest].isString())
-                throw std::runtime_error("\"manifest\" must be a base64 string for " + keyText);
+                Throw<std::runtime_error>("\"manifest\" must be a base64 string for " + keyText);
             auto const m = parseManifest(entry[jss::manifest].asString());
             if (!m)
-                throw std::runtime_error("\"manifest\" does not verify for " + keyText);
+                Throw<std::runtime_error>("\"manifest\" does not verify for " + keyText);
             if (m->masterKey != *key)
-                throw std::runtime_error("\"manifest\" belongs to another key than " + keyText);
+                Throw<std::runtime_error>("\"manifest\" belongs to another key than " + keyText);
         }
 
         list.validators.push_back(*key);
@@ -148,7 +148,7 @@ parseObject(std::string const& text)
     json::Reader reader;
     json::Value jv;
     if (!reader.parse(text, jv) || !jv.isObject())
-        throw std::runtime_error("Not a JSON object");
+        Throw<std::runtime_error>("Not a JSON object");
     return jv;
 }
 
@@ -163,7 +163,7 @@ blobList(std::string const& blobBytes)
     }
     catch (std::runtime_error const& e)
     {
-        throw std::runtime_error(
+        Throw<std::runtime_error>(
             "The list to append to holds an invalid blob: " + std::string(e.what()));
     }
 }
@@ -176,7 +176,7 @@ readFile(std::filesystem::path const& file)
     std::error_code ec;
     auto text = getFileContents(ec, file, kMaxListBytes);
     if (ec)
-        throw std::runtime_error("Failed to open file: " + file.string());
+        Throw<std::runtime_error>("Failed to open file: " + file.string());
     return text;
 }
 
@@ -217,7 +217,7 @@ loadTokenFile(std::filesystem::path const& tokenFile)
 {
     auto const token = loadValidatorToken(base64Lines(readFile(tokenFile)));
     if (!token)
-        throw std::runtime_error("Not a validator token: " + tokenFile.string());
+        Throw<std::runtime_error>("Not a validator token: " + tokenFile.string());
     return *token;
 }
 
@@ -227,7 +227,7 @@ loadManifestFile(std::filesystem::path const& manifestFile)
     auto const lines = base64Lines(readFile(manifestFile));
     auto m = parseManifest(boost::join(lines, ""));
     if (!m)
-        throw std::runtime_error("Not a valid manifest: " + manifestFile.string());
+        Throw<std::runtime_error>("Not a valid manifest: " + manifestFile.string());
     return std::move(*m);
 }
 
@@ -246,9 +246,8 @@ canonicalJson(std::string const& text)
     // Whitespace was skipped since the last emitted character; dropping it
     // between two scalar characters would merge two tokens.
     bool separated = false;
-    for (std::size_t i = 0; i < text.size(); ++i)
+    for (char const c : text)
     {
-        char const c = text[i];
         if (inString)
         {
             out += c;
@@ -275,9 +274,9 @@ canonicalJson(std::string const& text)
             continue;
         }
         if (closed)
-            throw std::runtime_error("Content after the JSON object");
+            Throw<std::runtime_error>("Content after the JSON object");
         if (separated && scalarChar(c) && !out.empty() && scalarChar(out.back()))
-            throw std::runtime_error("Values run together");
+            Throw<std::runtime_error>("Values run together");
         separated = false;
         switch (c)
         {
@@ -329,7 +328,7 @@ requireUnexpired(UnsignedList const& list, std::uint32_t now)
 {
     if (list.expiration <= now)
     {
-        throw std::runtime_error(
+        Throw<std::runtime_error>(
             R"(The list's "expiration" is not after now; a server would take it as expired)");
     }
 }
@@ -352,14 +351,14 @@ makeSignedList(
 {
     requireUnexpired(list, now);
     if (version != 1 && version != 2)
-        throw std::runtime_error("Unsupported list version");
+        Throw<std::runtime_error>("Unsupported list version");
     if (version == 1 && append)
-        throw std::runtime_error("A version 1 list holds one blob; use version 2 to append");
+        Throw<std::runtime_error>("A version 1 list holds one blob; use version 2 to append");
 
     // The token's manifest must verify and belong to the list's master key.
     auto const current = parseManifest(manifestBase64);
     if (!current || current->masterKey != masterKey || !current->signingKey)
-        throw std::runtime_error("The token holds an invalid manifest");
+        Throw<std::runtime_error>("The token holds an invalid manifest");
 
     json::Value jv(json::ValueType::Object);
     if (append)
@@ -369,10 +368,10 @@ makeSignedList(
             !existing[jss::version].isInt() || existing[jss::version].asInt() != 2 ||
             !existing.isMember(jss::blobs_v2) || !existing[jss::blobs_v2].isArray() ||
             !existing.isMember(jss::manifest) || !existing[jss::manifest].isString())
-            throw std::runtime_error("The list to append to is not a version 2 list");
+            Throw<std::runtime_error>("The list to append to is not a version 2 list");
         if (!existing.isMember(jss::public_key) || !existing[jss::public_key].isString() ||
             !boost::iequals(existing[jss::public_key].asString(), strHex(masterKey)))
-            throw std::runtime_error("The list to append to belongs to another master key");
+            Throw<std::runtime_error>("The list to append to belongs to another master key");
 
         // Whether a manifest in the document is the token's. A server that
         // applied a manifest rejects an older or equal one, and with it every
@@ -384,17 +383,17 @@ makeSignedList(
                 return true;
             auto const published = parseManifest(base64);
             if (!published)
-                throw std::runtime_error("The list to append to holds an invalid manifest");
+                Throw<std::runtime_error>("The list to append to holds an invalid manifest");
             if (published->masterKey != masterKey)
             {
-                throw std::runtime_error(
+                Throw<std::runtime_error>(
                     "The list to append to holds a manifest for another master key");
             }
             if (!published->signingKey)
-                throw std::runtime_error("The list to append to holds an invalid manifest");
+                Throw<std::runtime_error>("The list to append to holds an invalid manifest");
             if (published->sequence >= current->sequence)
             {
-                throw std::runtime_error(
+                Throw<std::runtime_error>(
                     "The list to append to was signed under manifest sequence " +
                     std::to_string(published->sequence) +
                     "; append with a token whose manifest sequence is higher");
@@ -412,28 +411,28 @@ makeSignedList(
         {
             if (!entry.isObject() || !entry.isMember(jss::blob) || !entry[jss::blob].isString() ||
                 !entry.isMember(jss::signature) || !entry[jss::signature].isString())
-                throw std::runtime_error("The list to append to holds an invalid blob");
+                Throw<std::runtime_error>("The list to append to holds an invalid blob");
             auto const bytes = decodeBase64Exact(entry[jss::blob].asString());
             auto const signature = strUnHex(entry[jss::signature].asString());
             if (!bytes || !signature)
-                throw std::runtime_error("The list to append to holds an invalid blob");
+                Throw<std::runtime_error>("The list to append to holds an invalid blob");
             auto entryCurrent = topCurrent;
             if (entry.isMember(jss::manifest))
             {
                 if (!entry[jss::manifest].isString())
-                    throw std::runtime_error("The list to append to holds an invalid manifest");
+                    Throw<std::runtime_error>("The list to append to holds an invalid manifest");
                 entryCurrent = isCurrent(entry[jss::manifest].asString());
             }
             // A server verifies every blob under the newest manifest it has seen.
             if (!entryCurrent)
             {
-                throw std::runtime_error(
+                Throw<std::runtime_error>(
                     "The list to append to holds a blob under an older manifest; sign its lists "
                     "again with this token, without --append");
             }
             if (!verify(*current->signingKey, makeSlice(*bytes), makeSlice(*signature)))
             {
-                throw std::runtime_error(
+                Throw<std::runtime_error>(
                     "The list to append to holds a blob whose signature does not verify");
             }
             auto const published = blobList(*bytes);
@@ -443,13 +442,13 @@ makeSignedList(
         }
         if (kept.size() >= kMaxBlobs)
         {
-            throw std::runtime_error(
+            Throw<std::runtime_error>(
                 "The list to append to already holds " + std::to_string(kMaxBlobs) + " blobs");
         }
         // A server ignores a blob whose sequence is not above the one it holds.
         if (list.sequence <= highest)
         {
-            throw std::runtime_error(
+            Throw<std::runtime_error>(
                 "The list to append has sequence " + std::to_string(list.sequence) +
                 "; the document already holds sequence " + std::to_string(highest));
         }
@@ -700,4 +699,4 @@ verifyList(
     return report;
 }
 
-}  // namespace xrpl
+}  // namespace xrpl::tools

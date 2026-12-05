@@ -5,6 +5,7 @@
 #include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/strHex.h>
+#include <xrpl/json/Secret.h>
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
@@ -17,7 +18,6 @@
 #include <xrpl/server/Manifest.h>
 
 #include <gtest/gtest.h>
-#include <sys/file.h>
 #include <sys/wait.h>
 #include <tools/validator-keys/ListSigning.h>
 #include <tools/validator-keys/SigningKeys.h>
@@ -28,26 +28,23 @@
 #include <sys/types.h>
 
 #include <Fixtures.h>
-#include <dirent.h>
 #include <fcntl.h>
 #include <spawn.h>
 #include <unistd.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <exception>
 #include <filesystem>
-#include <future>
 #include <ios>
+#include <iterator>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -187,7 +184,8 @@ TEST_F(CommandsTest, parse_public_key)
     EXPECT_EQ(parsePublicKey(toBase58(TokenType::NodePublic, key)), key);
     EXPECT_EQ(parsePublicKey(strHex(key)), key);
     EXPECT_EQ(parsePublicKey(base64Encode(key.data(), key.size())), key);
-    EXPECT_EQ(errorOf([] { parsePublicKey("abcd"); }), "Unable to parse public key: abcd");
+    EXPECT_EQ(
+        errorOf([] { std::ignore = parsePublicKey("abcd"); }), "Unable to parse public key: abcd");
 }
 
 TEST_F(CommandsTest, create_keys)

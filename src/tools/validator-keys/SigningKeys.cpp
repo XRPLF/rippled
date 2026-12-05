@@ -4,6 +4,7 @@
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base64.h>
+#include <xrpl/basics/contract.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_value.h>
@@ -22,7 +23,6 @@
 
 #include <boost/algorithm/string.hpp>
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -33,7 +33,7 @@
 #include <utility>
 #include <vector>
 
-namespace xrpl {
+namespace xrpl::tools {
 
 namespace {
 
@@ -72,7 +72,7 @@ SigningKeys::SigningKeys(
     std::uint32_t tokenSequence,
     bool revoked)
     : keyType_(keyType)
-    , keys_({derivePublicKey(keyType_, secretKey), secretKey})
+    , keys_(std::pair{derivePublicKey(keyType_, secretKey), secretKey})
     , tokenSequence_(tokenSequence)
     , revoked_(revoked)
 {
@@ -98,28 +98,27 @@ SigningKeys::fromJson(json::Value const& jKeys, std::string const& keyFile)
     {
         if (!jKeys.isMember(field))
         {
-            throw std::runtime_error(
+            Throw<std::runtime_error>(
                 "Key file '" + keyFile + "' is missing \"" + field + "\" field");
         }
     }
 
     // The value is not repeated: it may be a secret.
     auto const invalidField = [&keyFile](std::string const& field) {
-        return std::runtime_error(
-            "Key file '" + keyFile + "' contains invalid \"" + field + "\" field");
+        return "Key file '" + keyFile + "' contains invalid \"" + field + "\" field";
     };
 
     auto const keyType = keyTypeFromString(jKeys["key_type"].asString());
     if (!keyType)
-        throw invalidField("key_type");
+        Throw<std::runtime_error>(invalidField("key_type"));
 
     if (!jKeys["token_sequence"].isIntegral() || jKeys["token_sequence"].isBool() ||
         (jKeys["token_sequence"].isInt() && jKeys["token_sequence"].asInt() < 0))
-        throw invalidField("token_sequence");
+        Throw<std::runtime_error>(invalidField("token_sequence"));
     auto const tokenSequence = jKeys["token_sequence"].asUInt();
 
     if (!jKeys["revoked"].isBool())
-        throw invalidField("revoked");
+        Throw<std::runtime_error>(invalidField("revoked"));
     auto const revoked = jKeys["revoked"].asBool();
 
     auto keys = [&] {
@@ -127,16 +126,16 @@ SigningKeys::fromJson(json::Value const& jKeys, std::string const& keyFile)
         {
             if (!jKeys.isMember("public_key"))
             {
-                throw std::runtime_error(
+                Throw<std::runtime_error>(
                     "Key file '" + keyFile + "' is missing \"public_key\" field");
             }
             auto const pubKey =
                 parseBase58<PublicKey>(TokenType::NodePublic, jKeys["public_key"].asString());
             if (!pubKey)
-                throw invalidField("public_key");
+                Throw<std::runtime_error>(invalidField("public_key"));
             if (publicKeyType(*pubKey) != keyType)
             {
-                throw std::runtime_error(
+                Throw<std::runtime_error>(
                     "Key file '" + keyFile +
                     R"(' has a "key_type" that does not match "public_key")");
             }
@@ -145,26 +144,26 @@ SigningKeys::fromJson(json::Value const& jKeys, std::string const& keyFile)
         auto const secret =
             parseBase58<SecretKey>(TokenType::NodePrivate, jKeys["secret_key"].asString());
         if (!secret)
-            throw invalidField("secret_key");
+            Throw<std::runtime_error>(invalidField("secret_key"));
         return SigningKeys(*keyType, *secret, tokenSequence, revoked);
     }();
 
     if (jKeys.isMember("domain"))
     {
         if (!jKeys["domain"].isString())
-            throw invalidField("domain");
+            Throw<std::runtime_error>(invalidField("domain"));
         keys.domain(jKeys["domain"].asString());
     }
 
     if (jKeys.isMember("manifest"))
     {
         if (!jKeys["manifest"].isString())
-            throw invalidField("manifest");
+            Throw<std::runtime_error>(invalidField("manifest"));
         auto bytes = strUnHex(jKeys["manifest"].asString());
         if (!bytes || bytes->empty())
-            throw invalidField("manifest");
+            Throw<std::runtime_error>(invalidField("manifest"));
+        keys.checkManifest(*bytes, keys.revoked_);
         keys.manifest_ = std::move(*bytes);
-        keys.checkManifest();
     }
 
     bool const hasSecret = jKeys.isMember("pending_token_secret");
@@ -173,7 +172,7 @@ SigningKeys::fromJson(json::Value const& jKeys, std::string const& keyFile)
     {
         if (hasSecret && hasSigningKey)
         {
-            throw std::runtime_error(
+            Throw<std::runtime_error>(
                 "Key file '" + keyFile +
                 R"(' has both "pending_token_secret" and "pending_signing_key")");
         }
@@ -181,18 +180,18 @@ SigningKeys::fromJson(json::Value const& jKeys, std::string const& keyFile)
         {
             if (!jKeys.isMember("pending_key_type"))
             {
-                throw std::runtime_error(
+                Throw<std::runtime_error>(
                     "Key file '" + keyFile + "' is missing \"pending_key_type\" field");
             }
             auto const pendingKeyType = keyTypeFromString(jKeys["pending_key_type"].asString());
             if (!pendingKeyType)
-                throw invalidField("pending_key_type");
+                Throw<std::runtime_error>(invalidField("pending_key_type"));
             if (!jKeys["pending_token_secret"].isString())
-                throw invalidField("pending_token_secret");
+                Throw<std::runtime_error>(invalidField("pending_token_secret"));
             auto const secret = parseBase58<SecretKey>(
                 TokenType::NodePrivate, jKeys["pending_token_secret"].asString());
             if (!secret)
-                throw invalidField("pending_token_secret");
+                Throw<std::runtime_error>(invalidField("pending_token_secret"));
             keys.pending_ = Pending{
                 .signingKey = derivePublicKey(*pendingKeyType, *secret),
                 .generated = GeneratedKey{.keyType = *pendingKeyType, .secretKey = *secret},
@@ -201,11 +200,11 @@ SigningKeys::fromJson(json::Value const& jKeys, std::string const& keyFile)
         else
         {
             if (!jKeys["pending_signing_key"].isString())
-                throw invalidField("pending_signing_key");
+                Throw<std::runtime_error>(invalidField("pending_signing_key"));
             auto const signingKey = parseBase58<PublicKey>(
                 TokenType::NodePublic, jKeys["pending_signing_key"].asString());
             if (!signingKey)
-                throw invalidField("pending_signing_key");
+                Throw<std::runtime_error>(invalidField("pending_signing_key"));
             keys.pending_ = Pending{.signingKey = *signingKey, .generated = std::nullopt};
         }
     }
@@ -262,28 +261,22 @@ SigningKeys::partialRevocation() const
 }
 
 void
-SigningKeys::checkManifest() const
+SigningKeys::checkManifest(std::vector<std::uint8_t> const& bytes, bool revoked) const
 {
-    auto const m = deserializeManifest(manifest_);
-    if (!m || !m->verify() || m->masterKey != keys_.publicKey || m->revoked() != revoked_)
-        throw std::runtime_error(kBadManifestError);
+    auto const m = deserializeManifest(bytes);
+    if (!m || !m->verify() || m->masterKey != keys_.publicKey || m->revoked() != revoked)
+        Throw<std::runtime_error>(kBadManifestError);
 }
 
 void
-SigningKeys::storeManifest(STObject const& st)
+SigningKeys::storeManifest(STObject const& st, bool revoked)
 {
     Serializer s;
     st.add(s);
-    auto const previous = std::exchange(manifest_, std::vector<std::uint8_t>(s.begin(), s.end()));
-    try
-    {
-        checkManifest();
-    }
-    catch (std::runtime_error const&)
-    {
-        manifest_ = previous;
-        throw;
-    }
+    std::vector<std::uint8_t> bytes(s.begin(), s.end());
+    checkManifest(bytes, revoked);
+    manifest_ = std::move(bytes);
+    revoked_ = revoked;
 }
 
 std::optional<Manifest>
@@ -298,13 +291,13 @@ std::string
 SigningKeys::startToken(KeyType const& keyType, std::optional<PublicKey> const& externalSigningKey)
 {
     if (externalSigningKey && *externalSigningKey == keys_.publicKey)
-        throw std::runtime_error("The signing key must differ from the master key");
+        Throw<std::runtime_error>("The signing key must differ from the master key");
     // ManifestCache::applyManifest looks the signing key up before it erases
     // the previous manifest's entry, so a reused one is BadEphemeralKey.
     if (auto const stored = storedManifest();
         externalSigningKey && stored && stored->signingKey == *externalSigningKey)
     {
-        throw std::runtime_error(
+        Throw<std::runtime_error>(
             "The signing key is the current manifest's; a server rejects a manifest that "
             "reuses it");
     }
@@ -318,7 +311,7 @@ SigningKeys::startToken(KeyType const& keyType, std::optional<PublicKey> const& 
             ? !pending_->generated && pending_->signingKey == *externalSigningKey
             : pending_->generated && pending_->generated->keyType == keyType;
         if (!same)
-            throw std::runtime_error(kPendingError);
+            Throw<std::runtime_error>(kPendingError);
         auto const pending = *pending_;
         return strHex(startPending(pending));
     }
@@ -341,14 +334,14 @@ Blob
 SigningKeys::startPending(Pending const& pending)
 {
     if (revoked_)
-        throw std::runtime_error(kRevokedError);
+        Throw<std::runtime_error>(kRevokedError);
     if (tokenSequence_ >= std::numeric_limits<std::uint32_t>::max() - 1)
-        throw std::runtime_error(kExhaustedError);
+        Throw<std::runtime_error>(kExhaustedError);
     // A server keeps the highest sequence it has seen, so a token below the
     // stored manifest would be stale.
     if (auto const stored = storedManifest(); stored && stored->sequence > tokenSequence_)
     {
-        throw std::runtime_error(
+        Throw<std::runtime_error>(
             "The stored manifest has sequence " + std::to_string(stored->sequence) +
             ", above token_sequence " + std::to_string(tokenSequence_) +
             "; a server would reject the next token as stale");
@@ -362,9 +355,9 @@ SigningKeys::Finished
 SigningKeys::finishToken(Blob const& masterSig, std::optional<Blob> const& signingSig)
 {
     if (revoked_)
-        throw std::runtime_error(kRevokedError);
+        Throw<std::runtime_error>(kRevokedError);
     if (!pending_)
-        throw std::runtime_error("No pending token to finish");
+        Throw<std::runtime_error>("No pending token to finish");
 
     auto const pending = *pending_;
     std::optional<SecretKey> secret;
@@ -384,7 +377,7 @@ SigningKeys::finishPending(
     {
         if (signingSig)
         {
-            throw std::runtime_error(
+            Throw<std::runtime_error>(
                 "The pending token's signing key is in this key file; pass one signature");
         }
         xrpl::sign(st, HashPrefix::Manifest, generated->keyType, generated->secretKey);
@@ -393,14 +386,14 @@ SigningKeys::finishPending(
     {
         if (!signingSig)
         {
-            throw std::runtime_error(
+            Throw<std::runtime_error>(
                 "The pending token's signing key is external; pass its signature too");
         }
         st[sfSignature] = makeSlice(*signingSig);
     }
     st[sfMasterSignature] = makeSlice(masterSig);
 
-    storeManifest(st);
+    storeManifest(st, false);
     ++tokenSequence_;
     pending_.reset();
 
@@ -411,10 +404,10 @@ ValidatorToken
 SigningKeys::createToken(KeyType const& keyType)
 {
     if (!keys_.secretKey)
-        throw std::runtime_error("This key file cannot be used to sign tokens.");
+        Throw<std::runtime_error>("This key file cannot be used to sign tokens.");
     // Making a token would replace the pending one, discarding what its signer holds.
     if (pending_)
-        throw std::runtime_error(kPendingError);
+        Throw<std::runtime_error>(kPendingError);
 
     auto const secret = generateSecretKey(keyType, randomSeed());
     Pending const pending{
@@ -440,16 +433,7 @@ SigningKeys::finishRevoke(Blob const& masterSig)
     STObject st = partialRevocation();
     st[sfMasterSignature] = makeSlice(masterSig);
 
-    auto const wasRevoked = std::exchange(revoked_, true);
-    try
-    {
-        storeManifest(st);
-    }
-    catch (std::runtime_error const&)
-    {
-        revoked_ = wasRevoked;
-        throw;
-    }
+    storeManifest(st, true);
     pending_.reset();
 
     return base64Encode(manifest_.data(), manifest_.size());
@@ -460,7 +444,7 @@ SigningKeys::revoke()
 {
     if (!keys_.secretKey)
     {
-        throw std::runtime_error(
+        Throw<std::runtime_error>(
             "This key file cannot sign a revocation: the master key is external; use "
             "start_revoke_keys and finish_revoke_keys.");
     }
@@ -472,7 +456,7 @@ Blob
 SigningKeys::masterSign(Slice const& data) const
 {
     if (!keys_.secretKey)
-        throw std::runtime_error(kNoSecretError);
+        Throw<std::runtime_error>(kNoSecretError);
 
     auto const sig = xrpl::sign(keys_.publicKey, *keys_.secretKey, data);
     return Blob(sig.begin(), sig.end());
@@ -489,10 +473,10 @@ SigningKeys::signHex(std::string data) const
 {
     boost::algorithm::trim(data);
     if (data.empty())
-        throw std::runtime_error("Syntax error: Must specify data string to sign");
+        Throw<std::runtime_error>("Syntax error: Must specify data string to sign");
     auto const blob = strUnHex(data);
     if (!blob)
-        throw std::runtime_error("Could not decode hex string: " + data);
+        Throw<std::runtime_error>("Could not decode hex string: " + data);
     return strHex(masterSign(makeSlice(*blob)));
 }
 
@@ -508,16 +492,16 @@ SigningKeys::domain(std::string d)
 {
     if (pending_)
     {
-        throw std::runtime_error(
+        Throw<std::runtime_error>(
             "A token is pending: finish it with finish_token before changing the domain");
     }
     if (!d.empty() && !isProperlyFormedTomlDomain(d))
     {
-        throw std::runtime_error(
+        Throw<std::runtime_error>(
             "The domain field must use the '[host.][subdomain.]domain.tld' format");
     }
 
     domain_ = std::move(d);
 }
 
-}  // namespace xrpl
+}  // namespace xrpl::tools

@@ -15,12 +15,12 @@
 #include <utility>
 #include <vector>
 
-namespace xrpl {
+namespace xrpl::tools {
 
 /**
  * Returns the token as the base64 JSON object written to [validator_token].
  */
-std::string
+[[nodiscard]] std::string
 tokenToBase64(ValidatorToken const& token);
 
 /**
@@ -47,10 +47,11 @@ private:
         std::optional<SecretKey> secretKey;
 
         Keys() = delete;
-        Keys(std::pair<PublicKey, SecretKey> const& p) : publicKey(p.first), secretKey(p.second)
+        explicit Keys(std::pair<PublicKey, SecretKey> const& p)
+            : publicKey(p.first), secretKey(p.second)
         {
         }
-        Keys(PublicKey const& pub) : publicKey(pub), secretKey(std::nullopt)
+        explicit Keys(PublicKey const& pub) : publicKey(pub), secretKey(std::nullopt)
         {
         }
     };
@@ -318,11 +319,14 @@ private:
     [[nodiscard]] Blob
     masterSign(Slice const& data) const;
 
+    // Checks the manifest, then stores it and its revoked flag.
     void
-    storeManifest(STObject const& st);
+    storeManifest(STObject const& st, bool revoked);
 
+    // Throws unless @p bytes are a manifest of this master key that verifies
+    // and is revoked exactly when @p revoked is.
     void
-    checkManifest() const;
+    checkManifest(std::vector<std::uint8_t> const& bytes, bool revoked) const;
 };
 
-}  // namespace xrpl
+}  // namespace xrpl::tools

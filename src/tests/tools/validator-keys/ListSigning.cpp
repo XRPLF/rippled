@@ -25,6 +25,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -73,7 +74,7 @@ protected:
     static std::string
     errorOfParse(std::string const& text)
     {
-        return errorOf([&] { parseUnsignedList(text); });
+        return errorOf([&] { std::ignore = parseUnsignedList(text); });
     }
 
     // Verifies and expects @p error among the report's errors.
@@ -115,8 +116,8 @@ TEST_F(ListSigningTest, canonical_json)
 
     // A comment is refused: a server would read the list without it
     std::string const comment = "Comments are not allowed in a list";
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1 // c\n}"); }), comment);
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": /* c */ 1}"); }), comment);
+    EXPECT_EQ(errorOf([] { std::ignore = canonicalJson("{\"a\": 1 // c\n}"); }), comment);
+    EXPECT_EQ(errorOf([] { std::ignore = canonicalJson("{\"a\": /* c */ 1}"); }), comment);
 
     // Whitespace inside a value is not dropped into one value
     for (auto const* text :
@@ -131,22 +132,23 @@ TEST_F(ListSigningTest, canonical_json)
           "[1- 2]",
           "[1E 2]"})
     {
-        EXPECT_EQ(errorOf([&] { canonicalJson(text); }), "Values run together") << text;
+        EXPECT_EQ(errorOf([&] { std::ignore = canonicalJson(text); }), "Values run together")
+            << text;
     }
 
-    EXPECT_EQ(errorOf([] { canonicalJson("[1, 2]"); }), kNotObject);
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": "); }), kNotObject);
-    EXPECT_EQ(errorOf([] { canonicalJson(" 5"); }), kNotObject);
+    EXPECT_EQ(errorOf([] { std::ignore = canonicalJson("[1, 2]"); }), kNotObject);
+    EXPECT_EQ(errorOf([] { std::ignore = canonicalJson("{\"a\": "); }), kNotObject);
+    EXPECT_EQ(errorOf([] { std::ignore = canonicalJson(" 5"); }), kNotObject);
 
     // Only whitespace may follow the object
     std::string const trailing = "Content after the JSON object";
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1} \n"); }), "");
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1} x"); }), trailing);
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1} \"x"); }), trailing);
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": 1} {\"b\": 2}"); }), trailing);
-    EXPECT_EQ(errorOf([] { canonicalJson("{\"a\": [1]} 2"); }), trailing);
+    EXPECT_EQ(errorOf([] { std::ignore = canonicalJson("{\"a\": 1} \n"); }), "");
+    EXPECT_EQ(errorOf([] { std::ignore = canonicalJson("{\"a\": 1} x"); }), trailing);
+    EXPECT_EQ(errorOf([] { std::ignore = canonicalJson("{\"a\": 1} \"x"); }), trailing);
+    EXPECT_EQ(errorOf([] { std::ignore = canonicalJson("{\"a\": 1} {\"b\": 2}"); }), trailing);
+    EXPECT_EQ(errorOf([] { std::ignore = canonicalJson("{\"a\": [1]} 2"); }), trailing);
     // A closing bracket with nothing open does not end the object
-    EXPECT_EQ(errorOf([] { canonicalJson("]{} 1"); }), trailing);
+    EXPECT_EQ(errorOf([] { std::ignore = canonicalJson("]{} 1"); }), trailing);
 }
 
 TEST_F(ListSigningTest, parse_unsigned_list)
@@ -282,14 +284,17 @@ TEST_F(ListSigningTest, files)
     EXPECT_EQ(manifest.signingKey, publisher_.manifest.signingKey);
 
     EXPECT_EQ(
-        errorOf([&] { loadTokenFile(manifestFile); }),
+        errorOf([&] { std::ignore = loadTokenFile(manifestFile); }),
         "Not a validator token: " + manifestFile.string());
     auto const bad = std::filesystem::path(dir.file("bad-manifest.txt"));
     writeFile(bad, "AAAA\n");
-    EXPECT_EQ(errorOf([&] { loadManifestFile(bad); }), "Not a valid manifest: " + bad.string());
+    EXPECT_EQ(
+        errorOf([&] { std::ignore = loadManifestFile(bad); }),
+        "Not a valid manifest: " + bad.string());
     auto const missing = std::filesystem::path(dir.file("missing.txt"));
     EXPECT_EQ(
-        errorOf([&] { loadManifestFile(missing); }), "Failed to open file: " + missing.string());
+        errorOf([&] { std::ignore = loadManifestFile(missing); }),
+        "Failed to open file: " + missing.string());
 
     auto const listFile = std::filesystem::path(dir.file("unsigned.json"));
     writeFile(listFile, unsignedListText(validators_, 3, 5000));
@@ -303,7 +308,8 @@ TEST_F(ListSigningTest, oversized_files)
     auto const listFile = std::filesystem::path(dir.file("unsigned.json"));
     writeFile(listFile, std::string((4 * 1024 * 1024) + 1, ' '));
     EXPECT_EQ(
-        errorOf([&] { loadUnsignedList(listFile); }), "Failed to open file: " + listFile.string());
+        errorOf([&] { std::ignore = loadUnsignedList(listFile); }),
+        "Failed to open file: " + listFile.string());
 }
 
 TEST_F(ListSigningTest, sign_and_verify_version_1)
@@ -326,7 +332,7 @@ TEST_F(ListSigningTest, sign_and_verify_version_1)
 
     EXPECT_EQ(
         errorOf([&] {
-            makeSignedList(
+            std::ignore = makeSignedList(
                 publisher_.token.manifest,
                 publisher_.manifest.masterKey,
                 list_,
@@ -409,7 +415,7 @@ TEST_F(ListSigningTest, sign_and_verify_version_2)
     auto const third = parseUnsignedList(unsignedListText(validators_, 9, now_ + 400, now_ + 350));
     EXPECT_EQ(
         errorOf([&] {
-            makeSignedList(
+            std::ignore = makeSignedList(
                 token2.manifest, manifest2.masterKey, third, sign2(third.canonical), 2, v2b, now_);
         }),
         "The list to append to holds a blob under an older manifest; sign its lists again with "
@@ -427,7 +433,7 @@ TEST_F(ListSigningTest, sign_and_verify_version_2)
     auto const fourth = parseUnsignedList(unsignedListText(validators_, 10, now_ + 500));
     EXPECT_EQ(
         errorOf([&] {
-            makeSignedList(
+            std::ignore = makeSignedList(
                 publisher_.token.manifest,
                 publisher_.manifest.masterKey,
                 fourth,
@@ -442,7 +448,7 @@ TEST_F(ListSigningTest, sign_and_verify_version_2)
     // Append refuses the wrong shape, another publisher, a broken blob and a full list
     EXPECT_EQ(
         errorOf([&] {
-            makeSignedList(
+            std::ignore = makeSignedList(
                 publisher_.token.manifest,
                 publisher_.manifest.masterKey,
                 list_,
@@ -454,7 +460,7 @@ TEST_F(ListSigningTest, sign_and_verify_version_2)
         "A version 1 list holds one blob; use version 2 to append");
     EXPECT_EQ(
         errorOf([&] {
-            makeSignedList(
+            std::ignore = makeSignedList(
                 publisher_.token.manifest,
                 publisher_.manifest.masterKey,
                 list_,
@@ -468,7 +474,7 @@ TEST_F(ListSigningTest, sign_and_verify_version_2)
         Publisher const other;
         EXPECT_EQ(
             errorOf([&] {
-                makeSignedList(
+                std::ignore = makeSignedList(
                     other.token.manifest, other.manifest.masterKey, list_, signature_, 2, v2, now_);
             }),
             "The list to append to belongs to another master key");
@@ -478,7 +484,8 @@ TEST_F(ListSigningTest, sign_and_verify_version_2)
         broken[jss::blobs_v2][0u][jss::blob] = 5;
         EXPECT_EQ(
             errorOf([&] {
-                makeSignedList(token2.manifest, manifest2.masterKey, third, "00", 2, broken, now_);
+                std::ignore = makeSignedList(
+                    token2.manifest, manifest2.masterKey, third, "00", 2, broken, now_);
             }),
             "The list to append to holds an invalid blob");
     }
@@ -488,7 +495,7 @@ TEST_F(ListSigningTest, sign_and_verify_version_2)
             full[jss::blobs_v2].append(full[jss::blobs_v2][0u]);
         EXPECT_EQ(
             errorOf([&] {
-                makeSignedList(
+                std::ignore = makeSignedList(
                     publisher_.token.manifest,
                     publisher_.manifest.masterKey,
                     list_,
@@ -592,7 +599,7 @@ TEST_F(ListSigningTest, append_requires_higher_sequence)
     // so a list at or below any existing blob's sequence is refused.
     auto const appendError = [&](UnsignedList const& list, json::Value const& existing) {
         return errorOf([&] {
-            makeSignedList(
+            std::ignore = makeSignedList(
                 publisher_.token.manifest,
                 publisher_.manifest.masterKey,
                 list,
@@ -671,7 +678,7 @@ TEST_F(ListSigningTest, append_drops_expired_blobs)
     auto const again = parseUnsignedList(unsignedListText(validators_, 7, now_ + 500));
     EXPECT_EQ(
         errorOf([&] {
-            makeSignedList(
+            std::ignore = makeSignedList(
                 publisher_.token.manifest,
                 publisher_.manifest.masterKey,
                 again,
@@ -744,7 +751,7 @@ TEST_F(ListSigningTest, append_refuses_malformed_documents)
     auto const laterSig = signList(later, publisher_.signingKey, publisher_.token.validationSecret);
     auto const appendError = [&](json::Value const& existing) {
         return errorOf([&] {
-            makeSignedList(
+            std::ignore = makeSignedList(
                 publisher_.token.manifest,
                 publisher_.manifest.masterKey,
                 later,
@@ -759,13 +766,13 @@ TEST_F(ListSigningTest, append_refuses_malformed_documents)
     auto const master = generateKeyPair(KeyType::Ed25519, randomSeed());
     EXPECT_EQ(
         errorOf([&] {
-            makeSignedList(
+            std::ignore = makeSignedList(
                 "AAAA", publisher_.manifest.masterKey, list_, signature_, 2, std::nullopt, now_);
         }),
         invalidToken);
     EXPECT_EQ(
         errorOf([&] {
-            makeSignedList(
+            std::ignore = makeSignedList(
                 base64Encode(makeRevocation(master.first, master.second)),
                 master.first,
                 list_,
@@ -886,7 +893,7 @@ TEST_F(ListSigningTest, append_refuses_malformed_documents)
         doc[jss::blobs_v2].append(entry);
         EXPECT_EQ(
             errorOf([&] {
-                makeSignedList(
+                std::ignore = makeSignedList(
                     manifestA,
                     master.first,
                     later,
@@ -919,7 +926,7 @@ TEST_F(ListSigningTest, append_refuses_blobs_under_an_older_manifest)
     auto const later = parseUnsignedList(unsignedListText(validators_, 8, now_ + 300));
     auto const appendError = [&](json::Value const& existing) {
         return errorOf([&] {
-            makeSignedList(
+            std::ignore = makeSignedList(
                 token2.manifest,
                 manifest2.masterKey,
                 later,
@@ -973,7 +980,7 @@ TEST_F(ListSigningTest, append_reads_entry_manifests)
         doc[jss::blobs_v2].append(entry);
         EXPECT_EQ(
             errorOf([&] {
-                makeSignedList(
+                std::ignore = makeSignedList(
                     publisher_.token.manifest,
                     publisher_.manifest.masterKey,
                     third,
@@ -986,7 +993,7 @@ TEST_F(ListSigningTest, append_reads_entry_manifests)
             "whose manifest sequence is higher");
         EXPECT_EQ(
             errorOf([&] {
-                makeSignedList(
+                std::ignore = makeSignedList(
                     token2.manifest,
                     manifest2.masterKey,
                     third,
@@ -1015,7 +1022,7 @@ TEST_F(ListSigningTest, append_reads_entry_manifests)
         doc[jss::blobs_v2].append(second);
         EXPECT_EQ(
             errorOf([&] {
-                makeSignedList(
+                std::ignore = makeSignedList(
                     token2.manifest,
                     manifest2.masterKey,
                     third,
@@ -1047,7 +1054,7 @@ TEST_F(ListSigningTest, append_verifies_blob_signatures)
     auto const third = parseUnsignedList(unsignedListText(validators_, 9, now_ + 400));
     EXPECT_EQ(
         errorOf([&] {
-            makeSignedList(
+            std::ignore = makeSignedList(
                 publisher_.token.manifest,
                 publisher_.manifest.masterKey,
                 third,
@@ -1065,7 +1072,7 @@ TEST_F(ListSigningTest, append_verifies_blob_signatures)
     auto const signingKey2 = required(manifest2.signingKey);
     EXPECT_EQ(
         errorOf([&] {
-            makeSignedList(
+            std::ignore = makeSignedList(
                 token2.manifest,
                 manifest2.masterKey,
                 third,
@@ -1092,7 +1099,7 @@ TEST_F(ListSigningTest, append_refuses_manifest_of_another_master_key)
     auto const later = parseUnsignedList(unsignedListText(validators_, 8, now_ + 300));
     auto const appendError = [&](json::Value const& existing) {
         return errorOf([&] {
-            makeSignedList(
+            std::ignore = makeSignedList(
                 token2.manifest,
                 manifest2.masterKey,
                 later,
@@ -1122,7 +1129,7 @@ TEST_F(ListSigningTest, append_refuses_manifest_of_another_master_key)
     std::string const invalidToken = "The token holds an invalid manifest";
     EXPECT_EQ(
         errorOf([&] {
-            makeSignedList(
+            std::ignore = makeSignedList(
                 other.token.manifest,
                 publisher_.manifest.masterKey,
                 later,
@@ -1136,7 +1143,7 @@ TEST_F(ListSigningTest, append_refuses_manifest_of_another_master_key)
     {
         EXPECT_EQ(
             errorOf([&] {
-                makeSignedList(
+                std::ignore = makeSignedList(
                     other.token.manifest,
                     publisher_.manifest.masterKey,
                     later,

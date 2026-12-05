@@ -17,6 +17,7 @@
 #include <xrpl/server/Manifest.h>
 
 #include <gtest/gtest.h>
+#include <tools/validator-keys/Commands.h>
 
 #include <Fixtures.h>
 

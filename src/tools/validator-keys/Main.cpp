@@ -1,6 +1,7 @@
 #include <xrpl/basics/contract.h>
 #include <xrpl/protocol/BuildInfo.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PublicKey.h>
 
 #include <boost/program_options.hpp>
 
@@ -8,9 +9,10 @@
 
 #include <cstdlib>
 #include <exception>
-#include <filesystem>
+#include <format>
 #include <iostream>
 #include <ostream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -167,8 +169,10 @@ main(int argc, char* const* argv)
         for (auto const& [name, value] : vm)
         {
             if (name != "command" && name != "arguments" && !takesOption(command, name))
+            {
                 xrpl::Throw<UsageError>(
-                    "Syntax error: --" + name + " does not apply to " + command);
+                    std::format("Syntax error: --{} does not apply to {}", name, command));
+            }
         }
         auto const args = vm.contains("arguments") ? vm["arguments"].as<std::vector<std::string>>()
                                                    : std::vector<std::string>();

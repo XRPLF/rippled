@@ -77,7 +77,7 @@ printCommands(std::ostream& out);
  *
  * @throws std::runtime_error if none of the encodings yields a public key
  */
-PublicKey
+[[nodiscard]] PublicKey
 parsePublicKey(std::string const& data);
 
 /**
@@ -86,7 +86,7 @@ parsePublicKey(std::string const& data);
  * `<home>/.ripple/validator-keys.json` when only that one exists, the same
  * order xrpld reads its config file under its current and legacy names.
  */
-std::filesystem::path
+[[nodiscard]] std::filesystem::path
 defaultKeyFile(std::filesystem::path const& home);
 
 /**

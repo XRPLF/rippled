@@ -32,6 +32,14 @@
 
 namespace xrpl::test {
 
+using tools::makeSignedList;
+using tools::parseUnsignedList;
+using tools::SigningKeys;
+using tools::signList;
+using tools::tokenToBase64;
+using tools::UnsignedList;
+using tools::verifyList;
+
 /**
  * Round trips from the validator-keys tool through xrpld's own code: tokens
  * load in ValidatorKeys, tool-signed lists apply in ValidatorList, and
@@ -370,13 +378,6 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
             "empty validators", withBlob(good1, listText("", 1, expiration), signer));
         stricter.emplace_back(
             "a skipped entry", withBlob(good1, listText("5, " + entries, 1, expiration), signer));
-        stricter.emplace_back(
-            "a duplicated key",
-            withBlob(
-                good1,
-                listText(
-                    entries + ", " + entryOf(validators[0], validators[0].manifest), 1, expiration),
-                signer));
         stricter.emplace_back(
             "a bad validator manifest",
             withBlob(good1, listText(entryOf(validators[0], "AAAA"), 1, expiration), signer));

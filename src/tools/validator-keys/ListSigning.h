@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-namespace xrpl {
+namespace xrpl::tools {
 
 /**
  * Reads a file of at most 4 MiB, the most a list document needs.
@@ -32,14 +32,14 @@ parseManifest(std::string const& base64);
  * Parses a public key given as hex: 33 bytes with a type byte a server
  * accepts.
  */
-std::optional<PublicKey>
+[[nodiscard]] std::optional<PublicKey>
 parseHexKey(std::string const& hex);
 
 /**
  * Decodes canonical base64, or nothing. base64Decode returns partial data for
  * invalid input, so the decoded bytes must encode back to @p data.
  */
-std::optional<std::string>
+[[nodiscard]] std::optional<std::string>
 decodeBase64Exact(std::string const& data);
 
 /**
@@ -49,7 +49,7 @@ decodeBase64Exact(std::string const& data);
  *
  * @throws std::runtime_error if the file cannot be read or is not a token
  */
-ValidatorToken
+[[nodiscard]] ValidatorToken
 loadTokenFile(std::filesystem::path const& tokenFile);
 
 /**
@@ -59,7 +59,7 @@ loadTokenFile(std::filesystem::path const& tokenFile);
  * @throws std::runtime_error if the file cannot be read or the manifest does
  *         not deserialize and verify
  */
-Manifest
+[[nodiscard]] Manifest
 loadManifestFile(std::filesystem::path const& manifestFile);
 
 /**
@@ -88,7 +88,7 @@ struct UnsignedList
  *         inside a number or a literal (`1 2`, `tr ue`), which removing it
  *         would merge into one value
  */
-std::string
+[[nodiscard]] std::string
 canonicalJson(std::string const& text);
 
 /**
@@ -100,7 +100,7 @@ canonicalJson(std::string const& text);
  *
  * @throws std::runtime_error naming the first failed check
  */
-UnsignedList
+[[nodiscard]] UnsignedList
 parseUnsignedList(std::string const& text);
 
 /**
@@ -108,7 +108,7 @@ parseUnsignedList(std::string const& text);
  *
  * @throws std::runtime_error if the file cannot be read or fails a check
  */
-UnsignedList
+[[nodiscard]] UnsignedList
 loadUnsignedList(std::filesystem::path const& file);
 
 /**
@@ -125,7 +125,7 @@ requireUnexpired(UnsignedList const& list, std::uint32_t now);
 /**
  * Returns the hex signature of the list's canonical bytes.
  */
-std::string
+[[nodiscard]] std::string
 signList(UnsignedList const& list, PublicKey const& signingKey, SecretKey const& signingSecret);
 
 /**
@@ -157,7 +157,7 @@ signList(UnsignedList const& list, PublicKey const& signingKey, SecretKey const&
  *         or holds a blob whose `sequence` is not below @p list's; or if
  *         @p list's `expiration` is not after @p now
  */
-json::Value
+[[nodiscard]] json::Value
 makeSignedList(
     std::string const& manifestBase64,
     PublicKey const& masterKey,
@@ -170,7 +170,7 @@ makeSignedList(
 /**
  * Seconds since the XRP Ledger epoch, now.
  */
-std::uint32_t
+[[nodiscard]] std::uint32_t
 netClockNow();
 
 /**
@@ -191,11 +191,11 @@ netClockNow();
  * @return A report with `ok`, `errors`, the keys and sequences found, and one
  *         entry per blob
  */
-json::Value
+[[nodiscard]] json::Value
 verifyList(
     json::Value const& list,
     std::optional<UnsignedList> const& expectedRoster,
     std::optional<PublicKey> const& expectedKey,
     std::uint32_t now);
 
-}  // namespace xrpl
+}  // namespace xrpl::tools
