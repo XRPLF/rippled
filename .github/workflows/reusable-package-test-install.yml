@@ -123,16 +123,10 @@ jobs:
       - name: Run xrpld
         run: xrpld --version
 
-      # A sanitizer binary has the default options of its sanitizer compiled
-      # in, and they name the suppression files that its package installs. So
-      # with no sanitizer variable in the environment, a command must print no
-      # report, and the server must start and stop without one. A sanitizer
-      # that cannot read its suppression file stops the process at startup.
-      # A ThreadSanitizer finding cannot fail a job yet, and that sanitizer
-      # exits with 66 when it reported one. It exits with the same status
-      # when it catches a fatal signal. A sanitizer that catches one prints a
-      # 'DEADLYSIGNAL' line. So the output of the server goes to a file, and
-      # that line fails the step for every sanitizer.
+      # A sanitizer package has its options compiled in, so it must run with
+      # no sanitizer variable set. A TSan finding cannot fail a job yet, so
+      # status 66 passes for TSan. TSan exits with 66 after a crash too, so a
+      # 'DEADLYSIGNAL' line in the server output fails the step.
       - name: Run the server of a sanitizer package
         if: ${{ endsWith(matrix.package_name, '-asan') || endsWith(matrix.package_name, '-ubsan') || endsWith(matrix.package_name, '-tsan') }}
         env:
@@ -142,8 +136,7 @@ jobs:
               echo "A sanitizer variable is set, so this does not test the package." >&2
               exit 1
           fi
-          # The output is read after the command, so that the status of the
-          # command cannot hide a report.
+          # Not a pipeline: with pipefail, a failing xrpld would hide a report.
           status=0
           version="$(xrpld --version 2>&1)" || status=$?
           echo "${version}"
@@ -158,20 +151,16 @@ jobs:
 
           config=/etc/xrpld/xrpld.cfg
           log="$(mktemp)"
-          # Print the output of the server on every path that ends the step.
           trap 'echo "Output of the server:"; cat "${log}"' EXIT
           xrpld --standalone --silent --conf "${config}" >"${log}" 2>&1 &
           server=$!
           while ((SECONDS < 240)) && kill -0 "${server}" 2>/dev/null; do
               output="$(xrpld --conf "${config}" server_info 2>/dev/null || true)"
               if [[ "${output}" == *'"status" : "success"'* ]]; then
-                  # The server can stop before the signal, and 'wait' still
-                  # returns its status.
+                  # The server may have stopped already.
                   kill "${server}" 2>/dev/null || true
                   status=0
                   wait "${server}" || status=$?
-                  # A sanitizer that catches a fatal signal can exit with the
-                  # status of a finding, so the output decides first.
                   if grep -E '[A-Za-z]+Sanitizer:DEADLYSIGNAL' "${log}" >/dev/null; then
                       echo "The server crashed, and stopped with status ${status}." >&2
                       exit 1

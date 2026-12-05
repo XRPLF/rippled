@@ -289,8 +289,7 @@ jobs:
       # Docker Hub is public, so it only gets builds whose packages are public:
       # those of a public codebase, and stable releases.
       # The Antithesis registry is private, so it gets every build.
-      # Only a push publishes an image: the nightly run publishes one package
-      # and builds the commit that a push already published.
+      # The nightly run builds a commit whose image a push already published.
       - name: Decide whether to push
         env:
           PUSH: ${{ inputs.publish && github.event_name == 'push' && (matrix.target == 'voidstar' || github.event.repository.visibility == 'public' || steps.release_info.outputs.channel == 'stable') }}
