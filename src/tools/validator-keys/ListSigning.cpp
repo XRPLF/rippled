@@ -436,9 +436,10 @@ effectiveManifests(
     {
         auto const where = "blob " + std::to_string(i);
         effective.push_back(publisher.top);
-        if (!entries[i].manifest)
+        auto const& manifest = entries[i].manifest;
+        if (!manifest)
             continue;
-        auto const own = parseManifest(*entries[i].manifest);
+        auto const own = parseManifest(*manifest);
         if (!own || own->masterKey != publisher.masterKey)
         {
             report.fail(where + ": its \"manifest\" is not this publisher's");

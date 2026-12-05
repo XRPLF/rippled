@@ -894,8 +894,8 @@ TEST_F(CommandsTest, finish_token_names_what_the_token_is_for)
         auto const finish =
             run("finish_token", {signHex(signer, start.substr(0, start.find('\n')))}, external).out;
         bool const forPublishers = keyType == KeyType::Ed25519;
-        EXPECT_EQ(finish.find(kForPublishers) != std::string::npos, forPublishers) << finish;
-        EXPECT_EQ(finish.find(kUpdateConfig) != std::string::npos, !forPublishers) << finish;
+        EXPECT_EQ(finish.contains(kForPublishers), forPublishers) << finish;
+        EXPECT_EQ(finish.contains(kUpdateConfig), !forPublishers) << finish;
         EXPECT_NE(finish.find("[validator_token]"), std::string::npos) << finish;
     }
 }
