@@ -614,10 +614,23 @@ class SetManifest_test : public beast::unit_test::Suite
         BEAST_EXPECTS(
             cache.getMasterKey(eph1.pk()) == eph1.pk(), keyText(cache.getMasterKey(eph1.pk())));
 
-        // A key we never ask about is never read.
+        // applyLedger reads one entry for each key it is asked about, and no
+        // other.
         {
-            auto const accepted = applyLedgerManifests(cache, *env.closed(), {eph2.pk()});
-            BEAST_EXPECTS(accepted == 0, std::to_string(accepted));
+            std::vector<uint256> keysRead;
+            ManifestCache counted;
+            auto const accepted = counted.applyLedger(
+                [&](Keylet const& k) {
+                    keysRead.push_back(k.key);
+                    return env.closed()->read(k);
+                },
+                {master.pk()});
+            BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
+            if (BEAST_EXPECTS(keysRead.size() == 1, std::to_string(keysRead.size())))
+            {
+                BEAST_EXPECTS(
+                    keysRead[0] == keylet::manifest(master.pk()).key, to_string(keysRead[0]));
+            }
         }
 
         // A revocation reaches the cache too, and is the one thing that must
@@ -1504,9 +1517,11 @@ class SetManifest_test : public beast::unit_test::Suite
         for (int i = 0; i < 4; ++i)
             ephs.emplace_back("ge" + std::to_string(i), KeyType::Ed25519);
 
+        std::vector<std::string> manifests;
         for (int i = 0; i < 4; ++i)
         {
-            expectEngineResult(submit(env, makeManifest(masters[i], ephs[i], 1)), "tesSUCCESS");
+            manifests.push_back(makeManifest(masters[i], ephs[i], 1));
+            expectEngineResult(submit(env, manifests[i]), "tesSUCCESS");
             env.close();
         }
 
@@ -1523,11 +1538,13 @@ class SetManifest_test : public beast::unit_test::Suite
 
         // The raw form is what a republishing node needs: the exact bytes the
         // master key signed, plus the sequence to compare against the ledger.
-        auto const raw = cache.getRawManifest(masters[0].pk());
-        if (BEAST_EXPECT(raw))
+        for (int i = 0; i < 4; ++i)
         {
+            auto const raw = cache.getRawManifest(masters[i].pk());
+            if (!BEAST_EXPECT(raw))
+                continue;
             BEAST_EXPECTS(raw->first == 1, std::to_string(raw->first));
-            BEAST_EXPECT(!raw->second.empty());
+            BEAST_EXPECTS(raw->second == manifests[i], strHex(raw->second));
         }
         BEAST_EXPECT(!cache.getRawManifest(ephemeral.pk()));
     }
