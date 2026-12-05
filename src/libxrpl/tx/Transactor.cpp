@@ -3,6 +3,7 @@
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/basics/chrono.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
@@ -19,10 +20,12 @@
 #include <xrpl/ledger/helpers/ProposalHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
 #include <xrpl/ledger/helpers/SponsorHelpers.h>
+#include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Permissions.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -1494,6 +1497,27 @@ Transactor::trapTransaction(UInt256 txHash) const
     JLOG(j_.debug()) << "Transaction trapped: " << txHash;
 }
 
+// An offer is live if it is not expired and its owner has funds for it. An MPT
+// issuer's own offer is always funded, as in OfferCreate.
+static bool
+isLiveOffer(ReadView const& view, SLE const& offer, beast::Journal j)
+{
+    if (auto const exp = offer[~sfExpiration];
+        exp && NetClock::time_point{NetClock::duration{*exp}} <= view.parentCloseTime())
+        return false;
+    auto const owner = offer[sfAccount];
+    auto const& gets = offer[sfTakerGets];
+    if (gets.holds<MPTIssue>() && gets.getIssuer() == owner)
+        return true;
+    return accountFunds(
+               view,
+               owner,
+               gets,
+               FreezeHandling::ZeroIfFrozen,
+               AuthHandling::ZeroIfUnauthorized,
+               j) > beast::kZero;
+}
+
 std::tuple<TER, XRPAmount, bool>
 Transactor::replayPersistentDeletes(TER result, XRPAmount fee)
 {
@@ -1507,7 +1531,6 @@ Transactor::replayPersistentDeletes(TER result, XRPAmount fee)
     if (!isTecClaim(result))
         return {result, fee, false};
 
-    auto const typesToApply = typesForResult(result);
     std::size_t erased = 0;
     auto const viewJ = ctx_.registry.get().getJournal("View");
     for (auto const& key : keys)
@@ -1519,7 +1542,20 @@ Transactor::replayPersistentDeletes(TER result, XRPAmount fee)
         // A recorded entry can be missing from the reset view: the
         // transaction can create and then erase it.
         auto const sle = view().peek(keylet::unchecked(key));
-        if (!sle || !typesToApply.contains(sle->getType()))
+        if (!sle)
+            continue;
+
+        // The replay is best-effort cleanup. Skip the transaction account's own
+        // offers that are still live after the reset: offer crossing removes
+        // a live own offer only because of this transaction. An own offer that
+        // is expired or unfunded is removed, as for any other owner.
+        if (sle->getType() == ltOFFER && (*sle)[sfAccount] == accountID_ &&
+            isLiveOffer(view(), *sle, viewJ))
+            continue;
+
+        // An AMM trust line is deleted only by AMMDelete, which can return
+        // tecINCOMPLETE. Other tec results can follow a balance change.
+        if (sle->getType() == ltRIPPLE_STATE && result != tecINCOMPLETE)
             continue;
         ++erased;
 
