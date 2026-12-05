@@ -54,8 +54,8 @@ isValidProposalTxnType(STObject const& proposedTx)
     if (isPseudoTx(proposedTx))
         return false;
 
-    // A SetManifest carries no account signature: its authority is the
-    // manifest's own signatures, so no account can propose it for cosigning.
+    // A SetManifest carries no account signature, so no account can propose
+    // it. Other checks refuse it too; this one does not depend on their order.
     if (type == ttMANIFEST_SET)
         return false;
 

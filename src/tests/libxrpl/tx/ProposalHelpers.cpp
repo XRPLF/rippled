@@ -73,6 +73,12 @@ TEST(ProposalHelpers, pseudo_tx_is_rejected)
     EXPECT_FALSE(proposal::isValidProposalTxnType(txOfType(ttUNL_MODIFY)));
 }
 
+// A SetManifest has no account signature, so no account can propose it.
+TEST(ProposalHelpers, set_manifest_is_rejected)
+{
+    EXPECT_FALSE(proposal::isValidProposalTxnType(txOfType(ttMANIFEST_SET)));
+}
+
 // tfInnerBatchTxn marks a transaction as an inner leg of an enclosing Batch,
 // so it must never stand on its own as a proposed transaction. preflight0
 // rejects the standalone case with temINVALID_INNER_BATCH before we get
