@@ -414,7 +414,7 @@ namespace {
 std::optional<Manifest>
 manifestFromSLE(SLE const& sle, beast::Journal j)
 {
-    return deserializeManifest(makeSlice(sle.getFieldVL(sfManifestData)), j);
+    return deserializeManifest(sle.at(sfManifestData), j);
 }
 
 }  // namespace
@@ -430,7 +430,7 @@ ManifestCache::applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> 
         if (!sle || sle->getType() != ltMANIFEST)
             continue;
 
-        auto const ledgerSeq = sle->getFieldU32(sfSequence);
+        auto const ledgerSeq = sle->at(sfSequence);
         {
             std::shared_lock const lock{mutex_};
 

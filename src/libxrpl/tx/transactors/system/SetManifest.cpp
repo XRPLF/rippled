@@ -288,21 +288,22 @@ SetManifest::preclaim(PreclaimContext const& ctx)
     // relayed anyone can resubmit it, in every ledger, for as long as the
     // state it was refused on stays as it is. A tec would charge the master
     // account its fee each time.
-    if (sle->isFieldPresent(sfManifestID))
+    if (auto const manifestID = sle->at(~sfManifestID))
     {
         // A dangling sfManifestID is a corrupt ledger; doApply reports it.
-        if (auto const sleOld = ctx.view.read(Keylet{ltMANIFEST, sle->getFieldH256(sfManifestID)}))
+        if (auto const sleOld = ctx.view.read(Keylet{ltMANIFEST, *manifestID}))
         {
-            if (sleOld->getFieldU32(sfSequence) == std::numeric_limits<std::uint32_t>::max())
+            auto const oldSequence = sleOld->at(sfSequence);
+            if (oldSequence == std::numeric_limits<std::uint32_t>::max())
             {
-                JLOG(ctx.j.warn())
+                JLOG(ctx.j.debug())
                     << "SetManifest: New manifest submitted for revoked master. " << id;
                 return tefREVOKED_MANIFEST;
             }
 
-            if (newManifest.sequence <= sleOld->getFieldU32(sfSequence))
+            if (newManifest.sequence <= oldSequence)
             {
-                JLOG(ctx.j.warn()) << "SetManifest: Manifest sequence already passed. " << id;
+                JLOG(ctx.j.debug()) << "SetManifest: Manifest sequence already passed. " << id;
                 return tefPAST_MANIFEST_SEQ;
             }
 
@@ -336,22 +337,22 @@ SetManifest::preclaim(PreclaimContext const& ctx)
     // this master key is that account's ephemeral key. Left to doApply, that
     // would be reported as a corrupt ledger.
     if (auto const sleMaster = ctx.view.read(keylet::manifest(newManifest.masterKey));
-        sleMaster && sleMaster->getAccountID(sfAccount) != id)
+        sleMaster && sleMaster->at(sfAccount) != id)
     {
-        JLOG(ctx.j.warn()) << "SetManifest: Master key already claimed as an ephemeral key "
-                              "by another account. "
-                           << id;
+        JLOG(ctx.j.debug()) << "SetManifest: Master key already claimed as an ephemeral key "
+                               "by another account. "
+                            << id;
         return tefMANIFEST_KEY_IN_USE;
     }
 
     if (newManifest.signingKey)
     {
-        auto const sleEph = ctx.view.read(keylet::manifest(*newManifest.signingKey));
-        if (sleEph && sleEph->getAccountID(sfAccount) != id)
+        auto const sleEphemeral = ctx.view.read(keylet::manifest(*newManifest.signingKey));
+        if (sleEphemeral && sleEphemeral->at(sfAccount) != id)
         {
-            JLOG(ctx.j.warn()) << "SetManifest: Ephemeral key already claimed by another "
-                                  "account. "
-                               << id;
+            JLOG(ctx.j.debug()) << "SetManifest: Ephemeral key already claimed by another "
+                                   "account. "
+                                << id;
             return tefMANIFEST_KEY_IN_USE;
         }
 
@@ -361,11 +362,11 @@ SetManifest::preclaim(PreclaimContext const& ctx)
         // newer manifest that keeps the ephemeral key (badEphemeralKey), so
         // accepting one here would leave the ledger permanently ahead of what
         // any node believes. A rotation names a new key; a revocation none.
-        if (sleEph)
+        if (sleEphemeral)
         {
-            JLOG(ctx.j.warn()) << "SetManifest: Ephemeral key already used by this master "
-                                  "key's current manifest. "
-                               << id;
+            JLOG(ctx.j.debug()) << "SetManifest: Ephemeral key already used by this master "
+                                   "key's current manifest. "
+                                << id;
             return tefMANIFEST_KEY_IN_USE;
         }
     }
@@ -376,7 +377,7 @@ SetManifest::preclaim(PreclaimContext const& ctx)
 TER
 SetManifest::doApply()
 {
-    auto sle = view().peek(keylet::account(accountID_));
+    auto const sle = view().peek(keylet::account(accountID_));
     // LCOV_EXCL_START preclaim read the same account in the same view
     if (!sle)
     {
@@ -395,34 +396,32 @@ SetManifest::doApply()
     // A revoked manifest has no signing key, so it exists only as obj1 with no
     // sfManifestID. Both copies are erased and rewritten on every update so
     // they can never drift apart.
-    if (sle->isFieldPresent(sfManifestID))
+    if (std::optional<UInt256> const firstID = sle->at(~sfManifestID))
     {
-        UInt256 const firstID = sle->getFieldH256(sfManifestID);
-        auto const sleMan1 = view().peek(Keylet{ltMANIFEST, firstID});
-        if (!sleMan1 || sleMan1->getAccountID(sfAccount) != accountID_)
+        auto const sleMaster = view().peek(Keylet{ltMANIFEST, *firstID});
+        if (!sleMaster || sleMaster->at(sfAccount) != accountID_)
         {
             JLOG(j_.error()) << "SetManifest: Old manifest object missing or "
                                 "misowned (ID1) !! "
-                             << strHex(firstID);
+                             << strHex(*firstID);
             return tefBAD_LEDGER;
         }
 
         // Absent when the previous manifest was a revocation.
-        if (sleMan1->isFieldPresent(sfManifestID))
+        if (std::optional<UInt256> const secondID = sleMaster->at(~sfManifestID))
         {
-            UInt256 const secondID = sleMan1->getFieldH256(sfManifestID);
-            auto const sleMan2 = view().peek(Keylet{ltMANIFEST, secondID});
-            if (secondID == firstID || !sleMan2 || sleMan2->getAccountID(sfAccount) != accountID_)
+            auto const sleEphemeral = view().peek(Keylet{ltMANIFEST, *secondID});
+            if (secondID == firstID || !sleEphemeral || sleEphemeral->at(sfAccount) != accountID_)
             {
                 JLOG(j_.error()) << "SetManifest: Old manifest object missing, misowned or "
                                     "self-referential (ID2) !! "
-                                 << strHex(secondID);
+                                 << strHex(*secondID);
                 return tefBAD_LEDGER;
             }
-            view().erase(sleMan2);
+            view().erase(sleEphemeral);
         }
 
-        view().erase(sleMan1);
+        view().erase(sleMaster);
     }
 
     Keylet const klMan1 = keylet::manifest(manifest.masterKey);
@@ -445,23 +444,23 @@ SetManifest::doApply()
     // sequence that the ledger logic reads.
     auto const manifestData = obj.getSerializer();
     auto const write = [&](Keylet const& kl, std::optional<UInt256> const& other) {
-        auto sleMan = std::make_shared<SLE>(kl);
-        sleMan->setAccountID(sfAccount, accountID_);
-        sleMan->setFieldVL(sfPublicKey, manifest.masterKey.slice());
+        auto const sleManifest = std::make_shared<SLE>(kl);
+        sleManifest->at(sfAccount) = accountID_;
+        sleManifest->at(sfPublicKey) = manifest.masterKey.slice();
         if (manifest.signingKey)
-            sleMan->setFieldVL(sfSigningPubKey, manifest.signingKey->slice());
-        sleMan->setFieldU32(sfSequence, manifest.sequence);
-        sleMan->setFieldVL(sfManifestData, manifestData.slice());
+            sleManifest->at(sfSigningPubKey) = manifest.signingKey->slice();
+        sleManifest->at(sfSequence) = manifest.sequence;
+        sleManifest->at(sfManifestData) = manifestData.slice();
         if (other)
-            sleMan->setFieldH256(sfManifestID, *other);
-        view().insert(sleMan);
+            sleManifest->at(sfManifestID) = *other;
+        view().insert(sleManifest);
     };
 
     write(klMan1, klMan2 ? std::optional<UInt256>{klMan2->key} : std::nullopt);
     if (klMan2)
         write(*klMan2, klMan1.key);
 
-    sle->setFieldH256(sfManifestID, klMan1.key);
+    sle->at(sfManifestID) = klMan1.key;
     view().update(sle);
 
     return tesSUCCESS;

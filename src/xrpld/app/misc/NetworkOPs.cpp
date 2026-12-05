@@ -1510,8 +1510,8 @@ NetworkOPsImp::publishNewerManifests(
 
         // The master key account pays. Skip rather than submit something that
         // can only fail.
-        auto const sleAcct = ledger.read(keylet::account(calcAccountID(pk)));
-        if (!sleAcct || sleAcct->getFieldAmount(sfBalance).xrp() < (*stTx)[sfFee].xrp())
+        auto const sleAccount = ledger.read(keylet::account(calcAccountID(pk)));
+        if (!sleAccount || sleAccount->at(sfBalance).xrp() < (*stTx)[sfFee].xrp())
             continue;
 
         std::string reason;
