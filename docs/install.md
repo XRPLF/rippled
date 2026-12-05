@@ -204,7 +204,8 @@ sudo systemctl restart xrpld.service
 > [!NOTE]
 > The ThreadSanitizer build starts itself again with address space layout randomization
 > disabled when the kernel's address layout does not suit it.
-> A sandbox that blocks the `personality()` system call, such as Docker's default seccomp profile, stops it.
+> A sandbox that blocks the `personality()` system call, such as Docker's default seccomp profile,
+> stops it.
 > Run such a container with `--security-opt seccomp=unconfined`.
 
 ## The xrpld service
