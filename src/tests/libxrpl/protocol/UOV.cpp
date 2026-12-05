@@ -365,6 +365,30 @@ TEST(UOVForms, validator_master_key)
     }
 }
 
+TEST(UOVForms, public_key_type_takes_the_rules)
+{
+    // Rules keeps a reference to its presets, so they outlive it.
+    std::unordered_set<uint256, beast::Uhash<>> const none;
+    std::unordered_set<uint256, beast::Uhash<>> const uov{featureQuantumUOV};
+    Rules const off{none};
+    Rules const on{uov};
+
+    auto const secp = derivePublicKey(KeyType::Secp256k1, randomSecretKey());
+    auto const ed = derivePublicKey(KeyType::Ed25519, randomSecretKey());
+
+    // A classical key has its type under any rules. Neither uov reference is
+    // an account key under any rules.
+    for (auto const* rules : {&off, &on})
+    {
+        EXPECT_EQ(publicKeyType(secp.slice(), *rules), KeyType::Secp256k1);
+        EXPECT_EQ(publicKeyType(ed.slice(), *rules), KeyType::Ed25519);
+        EXPECT_EQ(publicKeyType(makeSlice(bytesStartingWith(33, 0xF2)), *rules), std::nullopt);
+        EXPECT_EQ(publicKeyType(makeSlice(bytesStartingWith(21, 0xF1)), *rules), std::nullopt);
+        EXPECT_EQ(publicKeyType(makeSlice(bytesStartingWith(33, 0x05)), *rules), std::nullopt);
+        EXPECT_EQ(publicKeyType(Slice{}, *rules), std::nullopt);
+    }
+}
+
 TEST(UOVForms, signing_key_account_id)
 {
     // Rules keeps a reference to its presets, so they outlive it.
@@ -524,6 +548,49 @@ TEST(UOVSign, signature_from_seed_verifies)
             makeSlice(keyFormFromSeed(kVectors[0].seed)),
             makeSlice(message),
             makeSlice(*signature)));
+}
+
+TEST(UOVSign, reference_verifies_no_signature)
+{
+    auto const keyForm = makeSlice(firstVectorKeyForm());
+    auto const message = unhex(kVectors[0].message);
+    auto const signature = unhex(kVectors[0].signature);
+    ASSERT_TRUE(pq::verify(keyForm, makeSlice(message), makeSlice(signature)));
+
+    // The signature of the key form is not one that either reference of the
+    // key verifies: verify() and verifyDigest() have no uov operation.
+    PublicKey const validatorReference{makeSlice(unhex(kVectors[0].validatorReference))};
+    PublicKey const accountReference{makeSlice(unhex(kVectors[0].accountReference))};
+    EXPECT_FALSE(verify(validatorReference, makeSlice(message), makeSlice(signature)));
+    EXPECT_FALSE(verify(accountReference, makeSlice(message), makeSlice(signature)));
+
+    auto const digest = sha512Half(makeSlice(message));
+    EXPECT_FALSE(verifyDigest(validatorReference, digest, makeSlice(signature)));
+    EXPECT_FALSE(verifyDigest(accountReference, digest, makeSlice(signature)));
+
+    // Ed25519 has no digest operation.
+    auto const ed = generateKeyPair(KeyType::Ed25519, generateSeed("masterpassphrase"));
+    auto const edSignature = sign(ed.first, ed.second, makeSlice(message));
+    EXPECT_TRUE(verify(ed.first, makeSlice(message), edSignature));
+    EXPECT_FALSE(verifyDigest(ed.first, digest, edSignature));
+}
+
+TEST(UOVSign, account_reference_signs_with_the_seed)
+{
+    auto const seed = unhex(kVectors[0].seed);
+    auto const message = unhex(kVectors[0].message);
+    PublicKey const accountReference{makeSlice(unhex(kVectors[0].accountReference))};
+    SecretKey const secretKey{makeSlice(seed)};
+
+    auto const signature = sign(accountReference, secretKey, makeSlice(message));
+    EXPECT_EQ(signature.size(), 135u);
+    EXPECT_TRUE(pq::verify(makeSlice(firstVectorKeyForm()), makeSlice(message), signature));
+}
+
+TEST(UOVSignDeathTest, derive_public_key_has_no_uov_operation)
+{
+    SecretKey const secretKey{makeSlice(unhex(kVectors[0].seed))};
+    EXPECT_DEATH((void)derivePublicKey(KeyType::UOV, secretKey), "derivePublicKey: bad key type");
 }
 
 TEST(UOVSign, signature_of_another_key_refused)
