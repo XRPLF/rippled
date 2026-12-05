@@ -40,6 +40,7 @@
 #include <ios>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -147,6 +148,7 @@ runBinary(
     argv.push_back(nullptr);
     std::vector<std::string> envStrings = environment.value_or(std::vector<std::string>());
     std::vector<char*> envp;
+    envp.reserve(envStrings.size() + 1);
     for (auto& str : envStrings)
         envp.push_back(str.data());
     envp.push_back(nullptr);
@@ -1318,11 +1320,13 @@ TEST_F(CommandsTest, cli)
         {"--keyfile", key, "start_token", "--signing-key", "nope"},
         "Unable to parse public key: nope");
     usage(
-        {"--keyfile",
-         key,
-         "create_token",
-         "--signing-key",
-         strHex(randomKeyPair(KeyType::Ed25519).first)},
+        {
+            "--keyfile",
+            key,
+            "create_token",
+            "--signing-key",
+            strHex(randomKeyPair(KeyType::Ed25519).first),
+        },
         "Syntax error: --signing-key does not apply to create_token");
     usage(
         {"--keyfile", key, "start_token", "--out", "o"},
@@ -1385,14 +1389,15 @@ TEST_F(CommandsTest, publisher_contract)
     // init and create-validator with a key file the tool keeps
     std::string const key = file("key.json");
     call({"--keyfile", key, "create_keys"});
-    call(
-        {"--keyfile",
-         key,
-         "create_token",
-         "--token-key-type",
-         "ed25519",
-         "--out",
-         file("token.txt")});
+    call({
+        "--keyfile",
+        key,
+        "create_token",
+        "--token-key-type",
+        "ed25519",
+        "--out",
+        file("token.txt"),
+    });
     EXPECT_NE(readFile(file("token.txt")).find("[validator_token]\n"), std::string::npos);
     EXPECT_EQ(shownManifest(key).substr(0, 12), "Manifest #1 ");
     call({"--keyfile", key, "set_domain", "example.com"});
@@ -1410,14 +1415,15 @@ TEST_F(CommandsTest, publisher_contract)
     }
     rewritten.erase(rewritten.size() - 2);
     writeFile(key, rewritten + "\n}");
-    call(
-        {"--keyfile",
-         key,
-         "create_token",
-         "--token-key-type",
-         "ed25519",
-         "--out",
-         file("token.txt")});
+    call({
+        "--keyfile",
+        key,
+        "create_token",
+        "--token-key-type",
+        "ed25519",
+        "--out",
+        file("token.txt"),
+    });
     EXPECT_EQ(shownManifest(key).substr(0, 13), "Manifest #11 ");
 
     // sign and verify with the token file
@@ -1428,26 +1434,28 @@ TEST_F(CommandsTest, publisher_contract)
     writeFile(blob, unsignedListText(validators, 2026120401, now + 3600));
     writeFile(blob2, unsignedListText(validators, 2026120402, now + 3600));
     call({"sign_list", blob, "--token-file", file("token.txt"), "--out", file("signed.json")});
-    call(
-        {"sign_list",
-         blob,
-         "--token-file",
-         file("token.txt"),
-         "--list-version",
-         "2",
-         "--out",
-         file("signed-v2.json")});
-    call(
-        {"sign_list",
-         blob2,
-         "--token-file",
-         file("token.txt"),
-         "--list-version",
-         "2",
-         "--append",
-         file("signed-v2.json"),
-         "--out",
-         file("signed-v2b.json")});
+    call({
+        "sign_list",
+        blob,
+        "--token-file",
+        file("token.txt"),
+        "--list-version",
+        "2",
+        "--out",
+        file("signed-v2.json"),
+    });
+    call({
+        "sign_list",
+        blob2,
+        "--token-file",
+        file("token.txt"),
+        "--list-version",
+        "2",
+        "--append",
+        file("signed-v2.json"),
+        "--out",
+        file("signed-v2b.json"),
+    });
 
     auto const master = loadKeyFile(key).publicKey();
     auto const roster = file("roster.json");
@@ -1464,12 +1472,14 @@ TEST_F(CommandsTest, publisher_contract)
     {
         auto const report = parseJson(runBinary(
                                           dir_,
-                                          {"verify_list",
-                                           signedFile,
-                                           "--validators",
-                                           roster,
-                                           "--expected-key",
-                                           strHex(master)})
+                                          {
+                                              "verify_list",
+                                              signedFile,
+                                              "--validators",
+                                              roster,
+                                              "--expected-key",
+                                              strHex(master),
+                                          })
                                           .out);
         EXPECT_TRUE(report["ok"].asBool()) << report.toStyledString();
         EXPECT_TRUE(report["errors"].isArray());
@@ -1487,10 +1497,12 @@ TEST_F(CommandsTest, publisher_contract)
     }
     auto const wrongKey = runBinary(
         dir_,
-        {"verify_list",
-         file("signed.json"),
-         "--expected-key",
-         strHex(derivePublicKey(KeyType::Ed25519, randomSecretKey()))});
+        {
+            "verify_list",
+            file("signed.json"),
+            "--expected-key",
+            strHex(derivePublicKey(KeyType::Ed25519, randomSecretKey())),
+        });
     EXPECT_FALSE(parseJson(wrongKey.out)["ok"].asBool());
 
     // init with a hardware master and a hardware signing key
@@ -1503,14 +1515,15 @@ TEST_F(CommandsTest, publisher_contract)
         toBase58(TokenType::NodePublic, hwMaster));
     auto const bytes = required(strUnHex(firstLine(
         call({"--keyfile", hwKey, "start_token", "--signing-key", strHex(hwSigning)}).out)));
-    call(
-        {"--keyfile",
-         hwKey,
-         "finish_token",
-         strHex(sign(hwMaster, hwMasterSecret, makeSlice(bytes))),
-         strHex(sign(hwSigning, hwSigningSecret, makeSlice(bytes))),
-         "--out",
-         file("manifest.txt")});
+    call({
+        "--keyfile",
+        hwKey,
+        "finish_token",
+        strHex(sign(hwMaster, hwMasterSecret, makeSlice(bytes))),
+        strHex(sign(hwSigning, hwSigningSecret, makeSlice(bytes))),
+        "--out",
+        file("manifest.txt"),
+    });
     auto const hwManifest =
         deserializeManifest(base64Decode(trimWhitespace(readFile(file("manifest.txt")))));
     ASSERT_TRUE(hwManifest);
@@ -1521,14 +1534,15 @@ TEST_F(CommandsTest, publisher_contract)
     auto const toSign = required(strUnHex(
         firstLine(call({"start_sign_list", blob, "--manifest-file", file("manifest.txt")}).out)));
     auto const listSig = sign(hwSigning, hwSigningSecret, makeSlice(toSign));
-    call(
-        {"finish_sign_list",
-         strHex(listSig),
-         blob,
-         "--manifest-file",
-         file("manifest.txt"),
-         "--out",
-         file("signed-hw.json")});
+    call({
+        "finish_sign_list",
+        strHex(listSig),
+        blob,
+        "--manifest-file",
+        file("manifest.txt"),
+        "--out",
+        file("signed-hw.json"),
+    });
     auto const hwReport = parseJson(
         runBinary(dir_, {"verify_list", file("signed-hw.json"), "--expected-key", strHex(hwMaster)})
             .out);
@@ -1539,13 +1553,14 @@ TEST_F(CommandsTest, publisher_contract)
     call({"--keyfile", hwKey2, "create_external", strHex(hwMaster)});
     auto const bytes2 = required(strUnHex(
         firstLine(call({"--keyfile", hwKey2, "--token-key-type", "ed25519", "start_token"}).out)));
-    call(
-        {"--keyfile",
-         hwKey2,
-         "finish_token",
-         strHex(sign(hwMaster, hwMasterSecret, makeSlice(bytes2))),
-         "--out",
-         file("token2.txt")});
+    call({
+        "--keyfile",
+        hwKey2,
+        "finish_token",
+        strHex(sign(hwMaster, hwMasterSecret, makeSlice(bytes2))),
+        "--out",
+        file("token2.txt"),
+    });
     EXPECT_NE(readFile(file("token2.txt")).find("[validator_token]\n"), std::string::npos);
 
     // revoke

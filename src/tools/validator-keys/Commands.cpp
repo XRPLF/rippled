@@ -22,6 +22,7 @@
 #include <boost/algorithm/string/trim.hpp>
 
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <tools/validator-keys/ListSigning.h>
 #include <tools/validator-keys/SigningKeys.h>
 
@@ -210,7 +211,7 @@ public:
      *        the output replaces once it is complete.
      * @param mode The file's mode: `kPublished` for a list
      */
-    Output(
+    explicit Output(
         Context const& ctx,
         std::optional<std::filesystem::path> const& input = std::nullopt,
         mode_t mode = kOwnerOnly)
@@ -232,8 +233,10 @@ public:
         {
             std::error_code ec;
             if (std::filesystem::equivalent(file, *options.outFile, ec))
+            {
                 Throw<std::runtime_error>(
                     "--out names an input file: " + options.outFile->string());
+            }
         }
 
         file_.emplace(*options.outFile, "output file", mode);
@@ -266,7 +269,7 @@ public:
             out_ << text << std::endl;
             return;
         }
-        write(text, "[" + section + "]");
+        write(*file_, text, "[" + section + "]");
         if (forPublishers)
             out_ << kForPublishers << "\n";
     }
@@ -282,7 +285,7 @@ public:
                  << base64 << std::endl;
             return;
         }
-        write(base64 + "\n", "The manifest");
+        write(*file_, base64 + "\n", "The manifest");
     }
 
     void
@@ -293,16 +296,16 @@ public:
             out_ << jv.toStyledString() << std::endl;
             return;
         }
-        write(jv.toStyledString(), "The list");
+        write(*file_, jv.toStyledString(), "The list");
     }
 
 private:
     void
-    write(std::string const& text, std::string const& what)
+    write(TempFile& file, std::string const& text, std::string const& what)
     {
-        file_->write(text);
-        file_->commit();
-        out_ << what << " written to " << file_->target().string() << "\n";
+        file.write(text);
+        file.commit();
+        out_ << what << " written to " << file.target().string() << "\n";
     }
 };
 
@@ -995,34 +998,34 @@ void
 createKeyFile(std::filesystem::path const& keyFile, SigningKeys const& keys)
 {
     createParentDirectory(keyFile);
-    auto const text = keys.toJson().toStyledString();
-    // The umask makes fopen create the file readable by its owner only, and
-    // "x" refuses a file or symlink that exists.
-    auto const mask = ::umask(077);
-    std::unique_ptr<FILE, decltype(&std::fclose)> file(
-        std::fopen(keyFile.c_str(), "wx"), &std::fclose);
-    int const openError = errno;
-    ::umask(mask);
-    if (!file)
+    // "x" refuses a file or symlink that exists, so the empty file reserves the
+    // name. The key is then written beside it and renamed over it.
     {
-        if (openError == EEXIST)
+        std::unique_ptr<FILE, decltype(&std::fclose)> const reserved(
+            std::fopen(keyFile.c_str(), "wx"), &std::fclose);
+        if (!reserved)
         {
-            Throw<std::runtime_error>(
-                "Refusing to overwrite existing key file: " + keyFile.string());
+            if (errno == EEXIST)
+            {
+                Throw<std::runtime_error>(
+                    "Refusing to overwrite existing key file: " + keyFile.string());
+            }
+            Throw<std::runtime_error>("Cannot write key file: " + keyFile.string());
         }
-        Throw<std::runtime_error>("Cannot write key file: " + keyFile.string());
     }
-    bool const written = std::fwrite(text.data(), 1, text.size(), file.get()) == text.size() &&
-        std::fflush(file.get()) == 0 && ::fsync(::fileno(file.get())) == 0;
-    if (written && std::fclose(file.release()) == 0)
+    try
     {
-        syncDirectory(keyFile);
-        return;
+        TempFile file(keyFile, "key file", kOwnerOnly);
+        file.write(keys.toJson().toStyledString());
+        file.commit();
     }
-    // The new file holds a key nobody has used, so removing it loses nothing.
-    std::error_code ec;
-    std::filesystem::remove(keyFile, ec);
-    Throw<std::runtime_error>("Cannot write key file: " + keyFile.string());
+    catch (std::exception const&)
+    {
+        // The new file holds a key nobody has used, so removing it loses nothing.
+        std::error_code ec;
+        std::filesystem::remove(keyFile, ec);
+        throw;
+    }
 }
 
 std::filesystem::path
