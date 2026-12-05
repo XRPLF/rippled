@@ -29,6 +29,8 @@ These changes are not yet in a release.
 ### Additions
 
 - `vault_info`: With `featureStructuredCredit`, a vault with tranches carries `tranches`, an array of `{mpt_issuance_id, claim, value, shares}` per debt class (most senior first, computed at the ledger's parent close time), and `equity_value`, the value left to the vault's own share.
+- `ledger_entry`: A vault's entry now carries `accrued_interest`, `nav` and `share_price` (the last while shares are outstanding), computed from the vault's fields. With `featureManagedVault`, a vault that has a manager entry also carries `positions_value`, `dealing_halted_until` and a `positions` array of `{asset, holding, mark_price, last_mark_time, cost_basis, value, stale}`.
+- `ledger_entry`: New `vault_manager` selector, by index or `{"vault_id"}`, and `vault_position` selector, by index or `{"vault_id", "asset"}`. `account_objects` accepts `vault_manager` and `vault_position` as a `type`.
 
 ## XRP Ledger server version 3.6.0
 

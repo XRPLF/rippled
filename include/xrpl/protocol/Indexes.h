@@ -576,6 +576,18 @@ couponSchedule(UInt256 const& scheduleKey)
     return {ltCOUPON_SCHEDULE, scheduleKey};
 }
 
+/**
+ * The manager entry of a vault; one per vault.
+ */
+Keylet
+vaultManager(uint256 const& vaultID) noexcept;
+
+/**
+ * A vault's position in one asset other than its own.
+ */
+Keylet
+vaultPosition(uint256 const& vaultID, Asset const& asset) noexcept;
+
 Keylet
 permissionedDomain(AccountID const& account, SeqProxy const& seq) noexcept;
 

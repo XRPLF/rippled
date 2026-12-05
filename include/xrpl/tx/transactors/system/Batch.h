@@ -81,6 +81,18 @@ public:
         ttLOAN_PAY,
     });
 
+    /**
+     * Managed vault transaction types, which preflight always rejects as inners.
+     */
+    static constexpr auto kManagedVaultTxTypes = std::to_array<TxType>({
+        ttVAULT_MANAGER_SET,
+        ttVAULT_TRADE,
+        ttVAULT_MARK,
+        ttVAULT_MANAGER_COVER,
+        ttVAULT_MANAGER_CLAIM,
+        ttVAULT_MANAGER_DELETE,
+    });
+
 private:
     // Skips signature verification for inner txns, so keep it private: it must
     // only be reached through Batch::checkSign.

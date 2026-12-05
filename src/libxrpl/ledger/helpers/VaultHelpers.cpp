@@ -10,6 +10,7 @@
 #include <xrpl/ledger/View.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
 #include <xrpl/ledger/helpers/LendingHelpers.h>
+#include <xrpl/ledger/helpers/VaultManagerHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
@@ -305,10 +306,18 @@ netAssetsTotal(ReadView const& view, SLE::ConstRef vault)
     if (!view.rules().enabled(featureLendingProtocolV1_1))
         return assetTotal;
 
-    return assetTotal + vaultAccruedInterest(view, vault);
+    // Positions are valued at read from the pseudo-account's holdings, never
+    // folded into sfAssetsTotal.
+    return assetTotal + vaultAccruedInterest(view, vault) + vaultPositionsValue(view, vault);
 }
 
 }  // namespace
+
+Number
+vaultNetAssetValue(ReadView const& view, SLE::ConstRef vault)
+{
+    return netAssetsTotal(view, vault) - vault->at(sfLossUnrealized);
+}
 
 [[nodiscard]] TER
 adjustVaultBalances(SLE::Ref vault, VaultBalanceChange const& change, beast::Journal j)

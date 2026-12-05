@@ -768,6 +768,54 @@ public:
     {
         return this->sle_->isFieldPresent(sfTrancheAccrualTime);
     }
+
+    /**
+     * @brief Get sfManagedPositionCount (SoeDefault)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT32::type::value_type>
+    getManagedPositionCount() const
+    {
+        if (hasManagedPositionCount())
+            return this->sle_->at(sfManagedPositionCount);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfManagedPositionCount is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasManagedPositionCount() const
+    {
+        return this->sle_->isFieldPresent(sfManagedPositionCount);
+    }
+
+    /**
+     * @brief Get sfMarkHaltUntil (SoeDefault)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT32::type::value_type>
+    getMarkHaltUntil() const
+    {
+        if (hasMarkHaltUntil())
+            return this->sle_->at(sfMarkHaltUntil);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfMarkHaltUntil is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasMarkHaltUntil() const
+    {
+        return this->sle_->isFieldPresent(sfMarkHaltUntil);
+    }
 };
 
 /**
@@ -1206,6 +1254,28 @@ public:
     setTrancheAccrualTime(std::decay_t<typename SF_UINT32::type::value_type> const& value)
     {
         object_[sfTrancheAccrualTime] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfManagedPositionCount (SoeDefault)
+     * @return Reference to this builder for method chaining.
+     */
+    VaultBuilder&
+    setManagedPositionCount(std::decay_t<typename SF_UINT32::type::value_type> const& value)
+    {
+        object_[sfManagedPositionCount] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfMarkHaltUntil (SoeDefault)
+     * @return Reference to this builder for method chaining.
+     */
+    VaultBuilder&
+    setMarkHaltUntil(std::decay_t<typename SF_UINT32::type::value_type> const& value)
+    {
+        object_[sfMarkHaltUntil] = value;
         return *this;
     }
 
