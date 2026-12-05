@@ -2494,6 +2494,27 @@ class LedgerEntry_test : public beast::unit_test::Suite
     }
 
     void
+    testPQPublicKey()
+    {
+        testcase("PQPublicKey");
+        using namespace test::jtx;
+
+        Env env{*this};
+
+        // 21 bytes of hex have the length of an account reference. The first
+        // byte 0x00 is not the prefix of one, so the value names no key.
+        json::Value jvParams;
+        jvParams[jss::pq_public_key] = "0041EF5307956C374A7F5F65ACE840BB520DB772F9";
+        jvParams[jss::ledger_index] = jss::validated;
+        auto const jrr = env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+        checkErrorValue(
+            jrr,
+            "malformedRequest",
+            RpcInvalidParams,
+            "Invalid field 'pq_public_key', not key id or account reference.");
+    }
+
+    void
     testDID()
     {
         testcase("DID");
@@ -3281,6 +3302,7 @@ public:
         testTicket();
         testTransactionProposal();
         testManifest();
+        testPQPublicKey();
         testDID();
         testInvalidOracleLedgerEntry();
         testOracleLedgerEntry();

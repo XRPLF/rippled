@@ -1,14 +1,25 @@
 // Copyright (c) 2020 Dev Null Productions
 
+#include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/envconfig.h>
+#include <test/jtx/manifest.h>
 
+#include <xrpld/app/main/Application.h>
 #include <xrpld/core/Config.h>
 
+#include <xrpl/basics/base64.h>
+#include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/config/Constants.h>
+#include <xrpl/json/json_value.h>
+#include <xrpl/json/to_string.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/jss.h>
+#include <xrpl/protocol/tokens.h>
 
 #include <memory>
 #include <string>
@@ -85,11 +96,66 @@ public:
     }
 
     void
+    testValidatorInfoFields()
+    {
+        testcase("Fields");
+
+        using namespace jtx;
+        {
+            // A [validation_seed] validator signs with its master key: the
+            // reply names that key and nothing of a manifest.
+            Env env{*this, envconfig(validator, "")};
+            auto const validationKey = env.app().getValidationPublicKey();
+            if (!BEAST_EXPECT(validationKey))
+                return;
+
+            auto const result = env.rpc("validator_info")[jss::result];
+            BEAST_EXPECTS(result[jss::status] == "success", to_string(result));
+            BEAST_EXPECTS(
+                result[jss::master_key] == toBase58(TokenType::NodePublic, *validationKey),
+                to_string(result));
+            BEAST_EXPECTS(!result.isMember(jss::ephemeral_key), to_string(result));
+            BEAST_EXPECTS(!result.isMember(jss::manifest), to_string(result));
+            BEAST_EXPECTS(!result.isMember(jss::seq), to_string(result));
+            BEAST_EXPECTS(!result.isMember(jss::domain), to_string(result));
+        }
+        {
+            // A [validator_token] whose manifest carries a domain: the reply
+            // gives both keys, the manifest, its sequence and the domain.
+            Account const master{"master", KeyType::Ed25519};
+            Account const signing{"signing", KeyType::Secp256k1};
+            auto const manifest = base64Encode(makeManifest(master, signing, 7, "example.com"));
+
+            auto const tokenBlob = base64Encode(
+                R"({"validation_secret_key":")" + strHex(signing.sk()) + R"(","manifest":")" +
+                manifest + R"("})");
+
+            Env env{*this, envconfig([&tokenBlob](std::unique_ptr<Config> cfg) {
+                        cfg->section(Sections::kValidatorToken).append(tokenBlob);
+                        return cfg;
+                    })};
+
+            auto const result = env.rpc("validator_info")[jss::result];
+            BEAST_EXPECTS(result[jss::status] == "success", to_string(result));
+            BEAST_EXPECTS(
+                result[jss::master_key] == toBase58(TokenType::NodePublic, master.pk()),
+                to_string(result));
+            BEAST_EXPECTS(
+                result[jss::ephemeral_key] == toBase58(TokenType::NodePublic, signing.pk()),
+                to_string(result));
+            BEAST_EXPECTS(result[jss::manifest] == manifest, to_string(result));
+            BEAST_EXPECTS(result[jss::seq] == 7, to_string(result));
+            BEAST_EXPECTS(result[jss::domain] == "example.com", to_string(result));
+        }
+    }
+
+    void
     run() override
     {
         testErrors();
         testPrivileges();
         testLookup();
+        testValidatorInfoFields();
     }
 };
 

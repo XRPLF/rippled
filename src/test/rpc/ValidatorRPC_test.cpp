@@ -628,6 +628,72 @@ public:
     }
 
     void
+    testValidationCreateBadSeed()
+    {
+        testcase("validation_create bad seed");
+        using namespace test::jtx;
+        Env env{*this};
+
+        auto const create = [&env](std::string const& secret) {
+            json::Value params;
+            params[jss::secret] = secret;
+            return env.rpc("json", "validation_create", to_string(params))[jss::result];
+        };
+
+        // An account address and an empty string are never a seed.
+        for (std::string const secret : {"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", ""})
+        {
+            auto const result = create(secret);
+            BEAST_EXPECTS(result[jss::error] == "badSeed", to_string(result));
+            BEAST_EXPECTS(!result.isMember(jss::validation_seed), to_string(result));
+        }
+
+        // Any other text that is not a seed, a key or an address is a
+        // passphrase, and a passphrase gives a seed.
+        {
+            auto const result = create("not a seed");
+            BEAST_EXPECTS(!result.isMember(jss::error), to_string(result));
+            BEAST_EXPECTS(result[jss::key_type] == "secp256k1", to_string(result));
+            BEAST_EXPECTS(result.isMember(jss::validation_seed), to_string(result));
+        }
+    }
+
+    void
+    testUnlList()
+    {
+        testcase("unl_list");
+        using namespace test::jtx;
+
+        // A secp256k1 key is listed in Base58, and a uov key by the 66 hex
+        // characters of its validator reference.
+        std::set<std::string> const keys = {
+            "n9KsDYGKhABVc4wK5u3MnVhgPinyJimyKGpr9VJYuBaY8EnJXR2x",
+            "F24F4AB92DC0CFD20EFA6E75655861C6CAF9F7DFAF444ACC7E18308A112AE1D4F4",
+        };
+        Env env{
+            *this,
+            envconfig([&keys](std::unique_ptr<Config> cfg) {
+                for (auto const& key : keys)
+                    cfg->section(Sections::kValidators).append(key);
+                return cfg;
+            }),
+        };
+
+        auto const jrr = env.rpc("unl_list")[jss::result];
+        BEAST_EXPECTS(jrr[jss::status] == "success", to_string(jrr));
+        if (!BEAST_EXPECTS(jrr[jss::unl].isArray() && jrr[jss::unl].size() == 2, to_string(jrr)))
+            return;
+
+        std::set<std::string> listed;
+        for (auto const& node : jrr[jss::unl])
+        {
+            listed.insert(node[jss::pubkey_validator].asString());
+            BEAST_EXPECTS(node[jss::trusted].isBool(), to_string(jrr));
+        }
+        BEAST_EXPECTS(listed == keys, to_string(jrr));
+    }
+
+    void
     testUovPublisher()
     {
         testcase("validators prints a uov publisher's reference");
@@ -719,6 +785,8 @@ public:
         testDynamicUNL();
         testValidationCreate();
         testValidationCreateKeyType();
+        testValidationCreateBadSeed();
+        testUnlList();
         testUovPublisher();
         testUovSigningKey();
     }

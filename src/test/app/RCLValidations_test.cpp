@@ -1,13 +1,26 @@
 
+#include <test/jtx/CaptureLogs.h>
 #include <test/jtx/Env.h>
+#include <test/jtx/UOVValidatorKey.h>
+#include <test/jtx/envconfig.h>
 
 #include <xrpld/app/consensus/RCLValidations.h>
+#include <xrpld/app/main/Application.h>
+#include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/core/Config.h>
+#include <xrpld/core/TimeKeeper.h>
+#include <xrpld/overlay/Overlay.h>
 
+#include <xrpl/basics/Slice.h>
+#include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
+#include <xrpl/basics/contract.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/consensus/LedgerTrie.h>
+#include <xrpl/core/HashRouter.h>
+#include <xrpl/core/JobQueue.h>
 #include <xrpl/ledger/Ledger.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/KeyType.h>
@@ -15,8 +28,19 @@
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STValidation.h>
 #include <xrpl/protocol/SecretKey.h>
+#include <xrpl/server/Manifest.h>
+#include <xrpl/server/NetworkOPs.h>
 
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace xrpl::test {
@@ -315,6 +339,215 @@ class RCLValidations_test : public beast::unit_test::Suite
         BEAST_EXPECT(trie.branchSupport(ledg259) == 4);
     }
 
+    // The keys of a validator: the key that signs its validations, the seed
+    // or secret key of that key, and its master key.
+    struct Signer
+    {
+        PublicKey signing;
+        SecretKey secret;
+        PublicKey master;
+    };
+
+    // The uov key of a 32 byte seed given as hex.
+    static jtx::UOVValidatorKey
+    uovKey(std::string_view seedHex)
+    {
+        auto const seed = strUnHex(seedHex);
+        if (!seed)
+            Throw<std::runtime_error>("uovKey: the seed is not hex");
+        return jtx::uovValidatorKey(SecretKey{makeSlice(*seed)});
+    }
+
+    // Trust the validators of `masterKeys`, with no ledger close.
+    static void
+    trustValidators(jtx::Env& env, std::vector<PublicKey> const& masterKeys)
+    {
+        std::vector<std::string> configKeys;
+        configKeys.reserve(masterKeys.size());
+        for (auto const& key : masterKeys)
+            configKeys.push_back(toNodePublicText(key));
+        auto& validators = env.app().getValidators();
+        if (!validators.load(std::nullopt, configKeys, {}))
+            Throw<std::runtime_error>("trustValidators: a validator key does not load");
+        std::ignore = validators.updateTrusted(
+            {},
+            env.timeKeeper().now(),
+            env.app().getOPs(),
+            env.app().getOverlay(),
+            env.app().getHashRouter(),
+            true);
+    }
+
+    // A full validation of ledger `hash` at `seq` by `signer`, marked
+    // untrusted as one from a peer is.
+    static std::shared_ptr<STValidation>
+    makeValidation(
+        Signer const& signer,
+        NetClock::time_point signTime,
+        std::uint32_t seq,
+        uint256 const& hash,
+        std::uint64_t cookie = 0)
+    {
+        auto val = std::make_shared<STValidation>(
+            signTime,
+            signer.signing,
+            signer.secret,
+            calcNodeID(signer.master),
+            [&](STValidation& v) {
+                v.setFieldU32(sfLedgerSequence, seq);
+                v.setFieldH256(sfLedgerHash, hash);
+                v.setFlag(kVfFullValidation);
+                if (cookie != 0)
+                    v.setFieldU64(sfCookie, cookie);
+            });
+        val->setUntrusted();
+        return val;
+    }
+
+    void
+    testHandleNewValidationOutcomes()
+    {
+        testcase("Outcomes of handleNewValidation");
+        using namespace jtx;
+
+        // Every log level is on, so that each log statement on these paths
+        // runs. The text is not checked.
+        std::string logs;
+        Env env{*this, envconfig(), std::make_unique<CaptureLogs>(&logs), beast::Severity::All};
+
+        // The validations below are for sequences 3 and 4. The validated
+        // ledger is past them, so the server asks for no ledger to accept.
+        for (int i = 0; i < 4; ++i)
+            env.close();
+
+        // A validator with a uov master key and a uov signing key.
+        auto const master =
+            uovKey("FFFEFDFCFBFAF9F8F7F6F5F4F3F2F1F0EFEEEDECEBEAE9E8E7E6E5E4E3E2E1E0");
+        auto const signing =
+            uovKey("000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F");
+        auto manifest = deserializeManifest(uovMasterManifest(master, signing, 1));
+        if (!BEAST_EXPECT(manifest))
+            return;
+        BEAST_EXPECT(
+            env.app().getValidatorManifests().applyManifest(
+                std::move(*manifest), ManifestRateLimitCapPolicy::Uncapped) ==
+            ManifestDisposition::Accepted);
+        Signer const uovSigner{
+            .signing = signing.reference, .secret = signing.seed, .master = master.reference};
+
+        // A validator whose one secp256k1 key has no manifest.
+        auto const [secpKey, secpSecret] = randomKeyPair(KeyType::Secp256k1);
+        Signer const secpSigner{.signing = secpKey, .secret = secpSecret, .master = secpKey};
+
+        // A uov validator that no list has.
+        auto const unlisted =
+            uovKey("5A0F3C96E1278B44D2196EA370BD08C531F49A572CE863B00D864FDA157BC922");
+        Signer const unlistedSigner{
+            .signing = unlisted.reference, .secret = unlisted.seed, .master = unlisted.reference};
+
+        trustValidators(env, {master.reference, secpKey});
+
+        auto& validations = env.app().getValidations();
+        auto const signTime = env.app().getTimeKeeper().closeTime();
+        auto const expectTrusted = [&](uint256 const& hash, std::size_t count) {
+            auto const actual = validations.numTrustedForLedger(hash);
+            BEAST_EXPECTS(actual == count, to_string(hash) + ": " + std::to_string(actual));
+        };
+
+        // The first validation of a trusted validator counts for its ledger.
+        handleNewValidation(env.app(), makeValidation(uovSigner, signTime, 3, uint256{3}), "test");
+        expectTrusted(uint256{3}, 1);
+
+        // A second one at the same sequence for another ledger conflicts.
+        handleNewValidation(env.app(), makeValidation(uovSigner, signTime, 3, uint256{4}), "test");
+        expectTrusted(uint256{4}, 0);
+        expectTrusted(uint256{3}, 1);
+
+        // A second one for the same ledger with another cookie is a
+        // multiple.
+        handleNewValidation(
+            env.app(), makeValidation(uovSigner, signTime, 3, uint256{3}, 2), "test");
+        expectTrusted(uint256{3}, 1);
+
+        // A later validation at the next sequence counts. The caller asks
+        // for no check to accept the ledger.
+        using namespace std::chrono_literals;
+        handleNewValidation(
+            env.app(),
+            makeValidation(uovSigner, signTime + 1s, 4, uint256{5}),
+            "test",
+            BypassAccept::Yes,
+            env.journal);
+        expectTrusted(uint256{5}, 1);
+
+        // A conflict from a trusted validator that has no manifest.
+        handleNewValidation(env.app(), makeValidation(secpSigner, signTime, 3, uint256{6}), "test");
+        expectTrusted(uint256{6}, 1);
+        handleNewValidation(env.app(), makeValidation(secpSigner, signTime, 3, uint256{7}), "test");
+        expectTrusted(uint256{7}, 0);
+
+        // A conflict from a validator that is not listed: neither counts.
+        handleNewValidation(
+            env.app(), makeValidation(unlistedSigner, signTime, 3, uint256{8}), "test");
+        expectTrusted(uint256{8}, 0);
+        handleNewValidation(
+            env.app(), makeValidation(unlistedSigner, signTime, 3, uint256{9}), "test");
+        expectTrusted(uint256{9}, 0);
+
+        env.app().getJobQueue().rendezvous();
+    }
+
+    void
+    testRecvValidationRelay()
+    {
+        testcase("recvValidation says whether to relay");
+        using namespace jtx;
+
+        auto const [key, secret] = randomKeyPair(KeyType::Secp256k1);
+        Signer const signer{.signing = key, .secret = secret, .master = key};
+
+        // The validations are for sequence 3. The validated ledger is past
+        // it, so the server asks for no ledger to accept.
+        auto const closeLedgers = [](Env& env) {
+            for (int i = 0; i < 4; ++i)
+                env.close();
+        };
+
+        {
+            // The default configuration relays an untrusted validation.
+            Env env{*this};
+            closeLedgers(env);
+            auto const val =
+                makeValidation(signer, env.app().getTimeKeeper().closeTime(), 3, uint256{3});
+            BEAST_EXPECT(env.app().getOPs().recvValidation(val, "test"));
+            BEAST_EXPECT(!val->isTrusted());
+            env.app().getJobQueue().rendezvous();
+        }
+        {
+            // Configured not to relay untrusted validations.
+            Env env{*this, envconfig([](std::unique_ptr<Config> cfg) {
+                        cfg->relayUntrustedValidations = 0;
+                        return cfg;
+                    })};
+            closeLedgers(env);
+            auto const signTime = env.app().getTimeKeeper().closeTime();
+
+            auto const untrusted = makeValidation(signer, signTime, 3, uint256{3});
+            BEAST_EXPECT(!env.app().getOPs().recvValidation(untrusted, "test"));
+            BEAST_EXPECT(!untrusted->isTrusted());
+
+            // The validation of a trusted validator is relayed all the same.
+            auto const [trustedKey, trustedSecret] = randomKeyPair(KeyType::Secp256k1);
+            Signer const trustedSigner{
+                .signing = trustedKey, .secret = trustedSecret, .master = trustedKey};
+            trustValidators(env, {trustedKey});
+            auto const trusted = makeValidation(trustedSigner, signTime, 3, uint256{3});
+            BEAST_EXPECT(env.app().getOPs().recvValidation(trusted, "test"));
+            BEAST_EXPECT(trusted->isTrusted());
+            env.app().getJobQueue().rendezvous();
+        }
+    }
+
 public:
     void
     run() override
@@ -322,6 +555,8 @@ public:
         testChangeTrusted();
         testRCLValidatedLedger();
         testLedgerTrieRCLValidatedLedger();
+        testHandleNewValidationOutcomes();
+        testRecvValidationRelay();
     }
 };
 

@@ -1,4 +1,5 @@
 #include <test/jtx/Account.h>
+#include <test/jtx/CaptureLogs.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/envconfig.h>
@@ -11,12 +12,15 @@
 #include <xrpl/basics/ToString.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/JobQueue.h>
+#include <xrpl/ledger/AmendmentTable.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
+#include <xrpl/server/NetworkOPs.h>
 
 #include <chrono>
 #include <cstdint>
@@ -24,6 +28,7 @@
 #include <optional>
 #include <ostream>
 #include <sstream>
+#include <string>
 #include <vector>
 
 namespace xrpl::test {
@@ -313,6 +318,40 @@ class LedgerMaster_test : public beast::unit_test::Suite
         }
     }
 
+    void
+    testUnsupportedAmendmentWarning()
+    {
+        testcase("An unsupported amendment that is enabled blocks the server");
+
+        using namespace test::jtx;
+
+        // The Error lines of the block go to a string, not to the test output.
+        std::string logs;
+        Env env{*this, envconfig(), std::make_unique<CaptureLogs>(&logs), beast::Severity::Error};
+        auto& ops = env.app().getOPs();
+        auto& table = env.app().getAmendmentTable();
+
+        env.close();
+        env.app().getJobQueue().rendezvous();
+        BEAST_EXPECT(!table.hasUnsupportedEnabled());
+        BEAST_EXPECT(!ops.isAmendmentBlocked());
+
+        // An amendment the server has no code for is enabled. The server is blocked when
+        // the next ledger is validated, not before.
+        UInt256 const unsupported(
+            "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF");
+        BEAST_EXPECT(!table.isSupported(unsupported));
+        BEAST_EXPECT(table.enable(unsupported));
+        BEAST_EXPECT(table.hasUnsupportedEnabled());
+        BEAST_EXPECT(!ops.isAmendmentBlocked());
+
+        env.close();
+        env.app().getJobQueue().rendezvous();
+        BEAST_EXPECT(ops.isAmendmentBlocked());
+        BEAST_EXPECT(ops.isBlocked());
+        BEAST_EXPECT(!ops.isAmendmentWarned());
+    }
+
 public:
     void
     run() override
@@ -320,6 +359,7 @@ public:
         using namespace test::jtx;
         FeatureBitset const all{testableAmendments()};
         testWithFeats(all);
+        testUnsupportedAmendmentWarning();
     }
 
     void

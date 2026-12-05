@@ -1352,6 +1352,54 @@ class SetManifest_test : public beast::unit_test::Suite
             env.close();
             BEAST_EXPECT(!env.le(keylet::manifest(other.pk())));
         }
+
+        // The manifest `serialized` with another master key field. Its
+        // signatures no longer verify.
+        auto const withMasterKey = [](std::string const& serialized, Slice const& key) {
+            SerialIter sit{makeSlice(serialized)};
+            STObject st{sit, sfGeneric};
+            st[sfPublicKey] = key;
+            Serializer s;
+            st.add(s);
+            return std::string(static_cast<char const*>(s.data()), s.size());
+        };
+
+        // A master key field of 33 bytes whose first byte names no key type:
+        // no account follows from it, so the envelope has no canonical shape.
+        {
+            std::array<std::uint8_t, 33> const noTypeKey{
+                0x99, 0x30, 0xE7, 0xFC, 0x9D, 0x56, 0xBB, 0x25, 0xD6, 0x89, 0x3B,
+                0xA3, 0xF3, 0x17, 0xAE, 0x5B, 0xCF, 0x33, 0xB3, 0x29, 0x1B, 0xD6,
+                0x3D, 0xB3, 0x26, 0x54, 0xA3, 0x13, 0x22, 0x2F, 0x7F, 0xD0, 0x20,
+            };
+            auto const tx = envelope(env, withMasterKey(good, makeSlice(noTypeKey)), master.id());
+            expectMalformed(tx, "non-canonical envelope", "master key of no type");
+
+            auto const [validity, reason] =
+                checkValidity(env.app().getHashRouter(), *tx, env.current()->rules(), networkID);
+            BEAST_EXPECTS(validity == Validity::SigBad, reason);
+            BEAST_EXPECTS(reason == "Manifest-authorized envelope is not canonical", reason);
+        }
+
+        // A master key field that holds a uov validator reference in place of
+        // the key form. The envelope of the reference's account has the
+        // canonical shape, and the manifest's keys are refused.
+        {
+            auto const reference =
+                strUnHex("F26BB522B78F04B7E2DBEFE83145400073D10DD4231360F2DE0B7713B332CE9CE4");
+            BEAST_EXPECT(reference);
+            if (!reference)
+                return;
+            PublicKey const referenceKey{makeSlice(*reference)};
+            Account const secp{"secp", KeyType::Secp256k1};
+            expectMalformed(
+                envelope(
+                    env,
+                    withMasterKey(makeManifest(master, secp, 1), makeSlice(*reference)),
+                    calcAccountID(referenceKey)),
+                "manifest keys not accepted under these rules",
+                "uov reference as master key");
+        }
     }
 
     void
@@ -3540,6 +3588,78 @@ class SetManifest_test : public beast::unit_test::Suite
             BEAST_EXPECT(submit(env, manifest)[jss::error].asString() == "notEnabled");
             BEAST_EXPECT(applyDirect(env, envelope(env, manifest, account.id())) == temDISABLED);
             BEAST_EXPECT(!env.le(keylet::manifest(master.reference)));
+        }
+
+        // OnChainManifests without QuantumUOV, by the keys of the manifest:
+        // only a uov key form makes a manifest wait for QuantumUOV.
+        {
+            Env env{*this, makeConfig(), features - featureQuantumUOV};
+            auto& router = env.app().getHashRouter();
+            auto const networkID = env.app().getNetworkIDService().getNetworkID();
+
+            // Classical keys: the manifest is stored.
+            Account const classicalMaster{"classical master", KeyType::Ed25519};
+            Account const ephemeral{"ephemeral", KeyType::Ed25519};
+            env.fund(XRP(1000), classicalMaster);
+            env.close();
+            auto const classicalTx =
+                envelope(env, makeManifest(classicalMaster, ephemeral, 1), classicalMaster.id());
+            BEAST_EXPECT(
+                !isSetManifestBeforeActivation(*classicalTx, env.current()->rules(), networkID));
+            {
+                auto const [validity, reason] =
+                    checkValidity(router, *classicalTx, env.current()->rules(), networkID);
+                BEAST_EXPECTS(validity == Validity::Valid, reason);
+            }
+            expectEngineResult(submit(env, classicalTx), "tesSUCCESS");
+            env.close();
+            auto const stored = env.le(keylet::manifest(classicalMaster.pk()));
+            if (!BEAST_EXPECT(stored))
+                return;
+            BEAST_EXPECTS(
+                stored->getFieldU32(sfSequence) == 1,
+                std::to_string(stored->getFieldU32(sfSequence)));
+
+            // A classical master key over a uov signing key: refused, and the
+            // verdict is not kept.
+            auto const uovSigned = randomKeyPair(KeyType::Ed25519);
+            auto const uovSignedAccount =
+                fundMasterAccount(env, uovSigned.first, "master of a uov key");
+            auto const uovTx =
+                envelope(env, uovValidatorManifest(uovSigned, signing, 1), uovSignedAccount.id());
+            BEAST_EXPECT(isSetManifestBeforeActivation(*uovTx, env.current()->rules(), networkID));
+            {
+                auto const [validity, reason] =
+                    checkValidity(router, *uovTx, env.current()->rules(), networkID);
+                BEAST_EXPECTS(validity == Validity::SigBad, reason);
+                BEAST_EXPECTS(
+                    reason == "An amendment this SetManifest needs is not enabled.", reason);
+            }
+            {
+                auto const ter = applyDirect(env, uovTx);
+                BEAST_EXPECTS(ter == temDISABLED, transToken(ter));
+            }
+
+            std::string reason;
+            auto transaction = std::make_shared<Transaction>(uovTx, reason, env.app());
+            env.app().getOPs().processTransaction(
+                transaction, false, true, NetworkOPs::FailHard::No);
+            BEAST_EXPECT(transaction->getStatus() == TransStatus::INVALID);
+            BEAST_EXPECT(!any(router.getFlags(uovTx->getTransactionID()) & HashRouterFlags::BAD));
+            BEAST_EXPECT(!env.le(keylet::manifest(uovSigned.first)));
+            BEAST_EXPECT(!env.le(keylet::manifest(signing.reference)));
+
+            // A revocation of a classical master key names no signing key.
+            auto const revocation = envelope(
+                env,
+                makeManifest(classicalMaster, ephemeral, std::numeric_limits<std::uint32_t>::max()),
+                classicalMaster.id());
+            BEAST_EXPECT(
+                !isSetManifestBeforeActivation(*revocation, env.current()->rules(), networkID));
+            {
+                auto const ter = applyDirect(env, revocation);
+                BEAST_EXPECTS(ter == tesSUCCESS, transToken(ter));
+            }
         }
     }
 

@@ -23,20 +23,24 @@
 #include <test/jtx/trust.h>
 #include <test/jtx/txflags.h>
 
+#include <xrpld/app/ledger/OpenLedger.h>
 #include <xrpld/core/Config.h>
 
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
+#include <xrpl/ledger/OpenView.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STArray.h>
+#include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
@@ -45,6 +49,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace xrpl::test {
@@ -1582,6 +1587,38 @@ public:
     }
 
     void
+    testCorruptSignerList(FeatureBitset features)
+    {
+        testcase("Signer list without SignerEntries");
+
+        using namespace jtx;
+        Env env{*this, features};
+        Account const alice{"alice", KeyType::Secp256k1};
+        env.fund(XRP(1000), alice);
+        env.close();
+
+        env(signers(alice, 1, {{bogie_, 1}}));
+        env.close();
+
+        // No transaction leaves a signer list without SignerEntries, so alice's list is replaced
+        // in the open ledger. The ledger is not closed after this: a close drops the change.
+        BEAST_EXPECT(env.app().getOpenLedger().modify([&](OpenView& view, beast::Journal) {
+            auto const sle = view.read(keylet::signerList(alice.id()));
+            if (!sle)
+                return false;
+            auto const replacement = std::make_shared<SLE>(*sle);
+            replacement->makeFieldAbsent(sfSignerEntries);
+            view.rawReplace(replacement);
+            return true;
+        }));
+
+        auto const aliceSeq = env.seq(alice);
+        auto const baseFee = env.current()->fees().base;
+        env(noop(alice), Msig(bogie_), Fee(2 * baseFee), Ter(temMALFORMED));
+        BEAST_EXPECTS(env.seq(alice) == aliceSeq, std::to_string(env.seq(alice)));
+    }
+
+    void
     testAll(FeatureBitset features)
     {
         testNoReserve(features);
@@ -1602,6 +1639,7 @@ public:
         testSignForHash(features);
         testSignersWithTickets(features);
         testSignersWithTags(features);
+        testCorruptSignerList(features);
     }
 
     void

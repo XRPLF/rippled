@@ -1161,6 +1161,67 @@ public:
         }
     }
 
+    // A validation from a validator that is not trusted has no vote, and
+    // the vote of a trusted validator stops counting when no validation
+    // came from it for more than 24 hours.
+    void
+    testVotesFromUnknownAndTimeout(FeatureBitset const& feat)
+    {
+        testcase("Votes from an unknown validator and after a timeout");
+
+        auto const testAmendment = amendmentId("votesFromUnknownAndTimeout");
+
+        test::jtx::Env env{*this, feat};
+        auto table =
+            makeTable(env, Weeks(1), makeDefaultYes(testAmendment), emptySection_, emptySection_);
+
+        auto const trusted = makeValidators(4, table);
+        // The four trusted validators and one that is not trusted.
+        auto withUnknown = trusted;
+        withUnknown.emplace_back(randomKeyPair(KeyType::Secp256k1));
+        // The trusted validators without the first.
+        decltype(trusted) const withoutFirst(trusted.begin() + 1, trusted.end());
+
+        std::set<UInt256> enabled;
+        MajorityAmendmentsT majority;
+        std::vector<UInt256> ourVotes;
+
+        // Every validator of the round votes for the amendment.
+        auto const voteRound = [&](std::chrono::hours hour, decltype(trusted) const& validators) {
+            std::vector<std::pair<UInt256, int>> const votes{
+                {testAmendment, static_cast<int>(validators.size())}};
+            doRound(
+                env.current()->rules(),
+                *table,
+                hour,
+                validators,
+                votes,
+                ourVotes,
+                enabled,
+                majority);
+        };
+        auto const expectVotes = [&](int count, int validations) {
+            json::Value const info = table->getJson(testAmendment, true)[to_string(testAmendment)];
+            BEAST_EXPECTS(info[jss::count].asInt() == count, info.toStyledString());
+            BEAST_EXPECTS(info[jss::validations].asInt() == validations, info.toStyledString());
+        };
+
+        using namespace std::chrono;
+
+        // Five validations vote yes; only the four trusted ones count.
+        voteRound(hours(1), withUnknown);
+        expectVotes(4, 4);
+
+        // The first validator sends no validation: its vote is kept.
+        voteRound(hours(2), withoutFirst);
+        expectVotes(4, 4);
+
+        // 25 hours after its last validation, its vote no longer counts.
+        voteRound(hours(26), withoutFirst);
+        expectVotes(3, 3);
+        BEAST_EXPECT(enabled.empty());
+    }
+
     void
     testHasUnsupported()
     {
@@ -1209,6 +1270,7 @@ public:
         testLostMajority(feat);
         testChangedUNL(feat);
         testValidatorFlapping(feat);
+        testVotesFromUnknownAndTimeout(feat);
     }
 
     void
