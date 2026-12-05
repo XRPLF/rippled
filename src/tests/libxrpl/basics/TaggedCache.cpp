@@ -2,18 +2,26 @@
 
 #include <xrpl/basics/IntrusivePointer.h>
 #include <xrpl/basics/IntrusiveRefCounts.h>
+#include <xrpl/basics/SharedWeakCachePointer.h>
 #include <xrpl/basics/TaggedCache.ipp>  // IWYU pragma: keep
 #include <xrpl/basics/chrono.h>
+#include <xrpl/basics/hardened_hash.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/protocol/Protocol.h>
 
 #include <gtest/gtest.h>
 #include <helpers/TestSink.h>
 
+#include <algorithm>
 #include <chrono>
+#include <cstddef>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
+#include <vector>
 
 namespace xrpl {
 
@@ -27,6 +35,22 @@ struct TaggedCacheTestBase : public ::testing::Test
 
     beast::Journal const journal{TestSink::instance()};
     TestStopwatch clock;  ///< ManualClock starts at zero
+
+    /**
+     * Counts the partitions that the keys 0 to keyCount - 1 land in.
+     *
+     * The cache's map has one partition per hardware thread. It puts an
+     * integer key in partition key % partitions. So these keys fill the first
+     * min(keyCount, partitions) partitions, and the rest stay empty.
+     *
+     * @param keyCount How many keys the test inserts, counting up from 0.
+     * @return How many partitions hold at least one of those keys.
+     */
+    static std::size_t
+    nonEmptyPartitions(std::size_t keyCount)
+    {
+        return std::min<std::size_t>(keyCount, std::thread::hardware_concurrency());
+    }
 };
 
 struct TaggedCacheTest : public TaggedCacheTestBase
@@ -407,6 +431,233 @@ TEST_F(TaggedCacheTest, fetch_and_modify)
     ASSERT_NE(p3, nullptr);
     EXPECT_EQ(p3.get(), p1.get());
     EXPECT_EQ(p3->counter, 52);
+}
+
+TEST_F(TaggedCacheTest, for_each_key_partition_visits_every_key_exactly_once)
+{
+    Cache c("partitions", 0, kExpiration, clock, journal);
+
+    constexpr LedgerIndex keyCount = 10'000;
+    for (LedgerIndex i = 0; i < keyCount; ++i)
+        c.insert(i, "v");
+    ASSERT_EQ(c.getTrackSize(), static_cast<int>(keyCount));
+
+    std::vector<LedgerIndex> visited;
+    std::size_t calls = 0;
+    EXPECT_TRUE(c.forEachKeyPartition([&](std::vector<LedgerIndex> const& keys) {
+        ++calls;
+        visited.insert(visited.end(), keys.begin(), keys.end());
+        return true;
+    }));
+
+    // The callback runs once for each partition that holds a key.
+    EXPECT_EQ(calls, nonEmptyPartitions(keyCount));
+
+    auto expected = c.getKeys();
+    std::ranges::sort(expected);
+    std::ranges::sort(visited);
+    ASSERT_EQ(visited.size(), keyCount);
+    EXPECT_EQ(visited, expected);
+}
+
+TEST_F(TaggedCacheTest, for_each_key_partition_on_empty_cache_never_calls_back)
+{
+    Cache const c("empty", 0, kExpiration, clock, journal);
+    ASSERT_EQ(c.getTrackSize(), 0);
+
+    // Nothing to visit is a finished walk, so the result is still true.
+    std::size_t calls = 0;
+    EXPECT_TRUE(c.forEachKeyPartition([&](std::vector<LedgerIndex> const&) {
+        ++calls;
+        return true;
+    }));
+    EXPECT_EQ(calls, 0u);
+}
+
+TEST_F(TaggedCacheTest, for_each_key_partition_skips_empty_partitions)
+{
+    // With one partition, no partition can be empty while the cache holds a key.
+    if (std::thread::hardware_concurrency() < 2)
+        GTEST_SKIP() << "needs at least two partitions";
+
+    Cache c("sparse", 0, kExpiration, clock, journal);
+    constexpr LedgerIndex onlyKey = 0;
+    c.insert(onlyKey, "v");
+    ASSERT_EQ(c.getTrackSize(), 1);
+
+    // The one key fills one partition. Every other partition is empty and is
+    // skipped, so the callback runs exactly once, with exactly that key.
+    std::size_t calls = 0;
+    std::vector<LedgerIndex> visited;
+    EXPECT_TRUE(c.forEachKeyPartition([&](std::vector<LedgerIndex> const& keys) {
+        ++calls;
+        visited.insert(visited.end(), keys.begin(), keys.end());
+        return true;
+    }));
+    EXPECT_EQ(calls, nonEmptyPartitions(1));
+    EXPECT_EQ(visited, std::vector<LedgerIndex>{onlyKey});
+}
+
+/**
+ * A recursive mutex that counts how many holds the calling thread has on it.
+ *
+ * @code
+ *   TaggedCache<..., HoldCountingMutex>
+ *        │
+ *        └── lock() / unlock() ──> HoldCountingMutex ──wraps──> std::recursive_mutex
+ * @endcode
+ *
+ * TaggedCache takes its mutex type as a template parameter. So a test can see
+ * whether the calling thread holds the cache's mutex. It needs no access to
+ * the cache's internals.
+ *
+ * @code
+ * HoldCountingMutex m;
+ * m.lock();
+ * m.lock();                               // recursive, so this does not block
+ * HoldCountingMutex::heldByThisThread();  // 2
+ * m.unlock();
+ * m.unlock();
+ * HoldCountingMutex::heldByThisThread();  // 0
+ * @endcode
+ *
+ * @note The count is per thread, and every instance shares it. A test that
+ *       reads it must build only one object that uses this type.
+ * @note Thread-safe like std::recursive_mutex. Each thread reads only its own
+ *       count.
+ */
+class HoldCountingMutex
+{
+public:
+    /**
+     * Blocks until the mutex is acquired, then counts the hold.
+     */
+    void
+    lock()
+    {
+        mutex_.lock();
+        ++holdDepth;
+    }
+
+    /**
+     * Releases one hold taken by lock().
+     */
+    void
+    unlock()
+    {
+        --holdDepth;
+        mutex_.unlock();
+    }
+
+    /**
+     * Reads the calling thread's hold count.
+     *
+     * @return How many holds the calling thread has taken and not released.
+     */
+    [[nodiscard]] static int
+    heldByThisThread()
+    {
+        return holdDepth;
+    }
+
+private:
+    /**
+     * Holds taken by the calling thread and not yet released.
+     */
+    static inline thread_local int holdDepth = 0;
+
+    /**
+     * The lock that does the actual exclusion.
+     */
+    std::recursive_mutex mutex_;
+};
+
+TEST_F(TaggedCacheTest, for_each_key_partition_releases_the_mutex_while_the_callback_runs)
+{
+    using ProbedCache = TaggedCache<
+        Key,
+        Value,
+        false,
+        SharedWeakCachePointer<Value>,
+        std::shared_ptr<Value>,
+        HardenedHash<>,
+        std::equal_to<>,
+        HoldCountingMutex>;
+    ProbedCache c("unlocked", 0, kExpiration, clock, journal);
+    constexpr LedgerIndex keyCount = 1'000;
+    for (LedgerIndex i = 0; i < keyCount; ++i)
+        c.insert(i, "v");
+    ASSERT_EQ(HoldCountingMutex::heldByThisThread(), 0);
+
+    // fetchAndModify runs its callback under the mutex. Reading one hold there
+    // proves the probe can see a hold, so the zeros below mean something.
+    int holdsUnderLock = 0;
+    c.fetchAndModify(0, [&](Value&) { holdsUnderLock = HoldCountingMutex::heldByThisThread(); });
+    ASSERT_EQ(holdsUnderLock, 1);
+
+    // With no partitions the callback never runs, and the check below would
+    // pass without proving anything.
+    ASSERT_GT(std::thread::hardware_concurrency(), 0u);
+
+    // Two separate checks: the callback ran for every partition that holds a
+    // key, and no run of it saw a hold.
+    std::size_t calls = 0;
+    int holds = 0;
+    EXPECT_TRUE(c.forEachKeyPartition([&](std::vector<LedgerIndex> const&) {
+        ++calls;
+        holds += HoldCountingMutex::heldByThisThread();
+        return true;
+    }));
+
+    EXPECT_EQ(calls, nonEmptyPartitions(keyCount));
+    EXPECT_EQ(holds, 0);
+}
+
+TEST_F(TaggedCacheTest, for_each_key_partition_tolerates_inserts_from_another_thread)
+{
+    Cache c("concurrent", 0, kExpiration, clock, journal);
+
+    constexpr LedgerIndex original = 5'000;
+    for (LedgerIndex i = 0; i < original; ++i)
+        c.insert(i, "v");
+
+    // While one partition's keys are being handled, another thread inserts a
+    // fresh key. The mutex is free during the callback, so the insert must
+    // complete -- a held mutex would deadlock the join -- and every original key
+    // must still be visited exactly once. Whether a late key is visited depends
+    // on which partition it lands in, so this asserts nothing about those.
+    std::vector<LedgerIndex> visited;
+    LedgerIndex next = original;
+    EXPECT_TRUE(c.forEachKeyPartition([&](std::vector<LedgerIndex> const& keys) {
+        visited.insert(visited.end(), keys.begin(), keys.end());
+        std::thread inserter([&] { c.insert(next, "late"); });
+        inserter.join();
+        ++next;
+        return true;
+    }));
+
+    std::ranges::sort(visited);
+    EXPECT_EQ(std::ranges::adjacent_find(visited), visited.end());
+    auto const originals =
+        std::ranges::count_if(visited, [](LedgerIndex k) { return k < original; });
+    EXPECT_EQ(static_cast<LedgerIndex>(originals), original);
+    EXPECT_EQ(c.getTrackSize(), static_cast<int>(next));
+}
+
+TEST_F(TaggedCacheTest, for_each_key_partition_stops_when_the_callback_returns_false)
+{
+    Cache c("early-stop", 0, kExpiration, clock, journal);
+    for (LedgerIndex i = 0; i < 10'000; ++i)
+        c.insert(i, "v");
+
+    // The callback refuses the first partition, so no later partition is even
+    // copied out, and the walk reports that it did not finish.
+    std::size_t calls = 0;
+    EXPECT_FALSE(c.forEachKeyPartition([&](std::vector<LedgerIndex> const&) {
+        ++calls;
+        return false;
+    }));
+    EXPECT_EQ(calls, 1u);
 }
 
 }  // namespace xrpl
