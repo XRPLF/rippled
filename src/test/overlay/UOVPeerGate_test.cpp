@@ -558,9 +558,9 @@ class UOVPeerGate_test : public beast::unit_test::Suite
     }
 
     void
-    testUovListKeptUncharged()
+    testUovListApplied()
     {
-        testcase("A kept uov publisher list does not charge the peer that relays it");
+        testcase("A UOV publisher list is applied without QuantumUOV");
         using namespace std::chrono_literals;
 
         auto const master = jtx::randomUOVValidatorKey();
@@ -580,17 +580,28 @@ class UOVPeerGate_test : public beast::unit_test::Suite
             R"({"sequence":1,"expiration":)" + std::to_string(expiration) +
             R"(,"validators":[{"validation_public_key":")" + strHex(validator) + R"("}]})");
 
-        auto const m = std::make_shared<protocol::TMValidatorListCollection>();
-        m->set_manifest(base64Encode(jtx::uovMasterManifest(master, signing, 1)));
-        m->set_version(2);
-        auto& entry = *m->add_blobs();
-        entry.set_blob(blob);
-        entry.set_signature(strHex(jtx::uovSign(signing, makeSlice(base64Decode(blob)))));
+        auto const manifest = base64Encode(jtx::uovMasterManifest(master, signing, 1));
+        auto const signature = strHex(jtx::uovSign(signing, makeSlice(base64Decode(blob))));
+        auto const send = [&](CapturePeer& peer, std::string const& sentBlob) {
+            auto const m = std::make_shared<protocol::TMValidatorListCollection>();
+            m->set_manifest(manifest);
+            m->set_version(2);
+            auto& entry = *m->add_blobs();
+            entry.set_blob(sentBlob);
+            entry.set_signature(signature);
+            peer.onMessage(m);
+        };
 
         auto const peer = createPeer(env);
-        peer->onMessage(m);
+        send(*peer, blob);
         BEAST_EXPECTS(peer->feeCharge() == resource::kFeeTrivialPeer, peer->feeCharge().label());
-        BEAST_EXPECT(!env.app().getValidators().listed(validator));
+        BEAST_EXPECT(env.app().getValidators().listed(validator));
+
+        // The same list, with a character after the blob that base64 does not read, is a
+        // list of the same sequence: the peer is charged as for useless data.
+        send(*peer, blob + "!");
+        BEAST_EXPECTS(peer->feeCharge() == resource::kFeeUselessData, peer->feeCharge().label());
+        BEAST_EXPECT(env.app().getValidators().listed(validator));
     }
 
     void
@@ -1952,7 +1963,7 @@ public:
         testUOVSquelch();
         testSquelchKeyForms();
         testManifestsSplit();
-        testUovListKeptUncharged();
+        testUovListApplied();
         testUovManifestCost();
         testClusterUovProposal();
         testUovMasterKeyCached();

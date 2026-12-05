@@ -22,7 +22,6 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
-#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/STValidation.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/digest.h>
@@ -97,8 +96,6 @@ to_string(ListDisposition disposition)
             return "untrusted";
         case ListDisposition::Stale:
             return "stale";
-        case ListDisposition::Kept:
-            return "kept";
         case ListDisposition::Invalid:
             return "invalid";
     }
@@ -829,7 +826,6 @@ ValidatorList::broadcastBlobs(
 
 ValidatorList::PublisherListStats
 ValidatorList::applyListsAndBroadcast(
-    Rules const& rules,
     std::string const& manifest,
     std::uint32_t version,
     std::vector<ValidatorBlobInfo> const& blobs,
@@ -839,7 +835,7 @@ ValidatorList::applyListsAndBroadcast(
     HashRouter& hashRouter,
     NetworkOPs& networkOPs)
 {
-    auto const result = applyLists(rules, manifest, version, blobs, std::move(siteUri), hash);
+    auto const result = applyLists(manifest, version, blobs, std::move(siteUri), hash);
     auto const disposition = result.bestDisposition();
 
     if (disposition == ListDisposition::Accepted)
@@ -891,7 +887,6 @@ ValidatorList::applyListsAndBroadcast(
 
 ValidatorList::PublisherListStats
 ValidatorList::applyLists(
-    Rules const& rules,
     std::string const& manifest,
     std::uint32_t version,
     std::vector<ValidatorBlobInfo> const& blobs,
@@ -904,27 +899,6 @@ ValidatorList::applyLists(
 
     std::scoped_lock const lock{mutex_};
 
-    // Once updateTrusted has seen an amendment enabled, lists are parsed with it enabled.
-    return applyLists(
-        manifest,
-        version,
-        blobs,
-        std::move(siteUri),
-        hash,
-        pq::isEnabled(rules) || uovListsRebuilt_,
-        lock);
-}
-
-ValidatorList::PublisherListStats
-ValidatorList::applyLists(
-    std::string const& manifest,
-    std::uint32_t version,
-    std::vector<ValidatorBlobInfo> const& blobs,
-    std::string siteUri,
-    std::optional<UInt256> const& hash,
-    bool uov,
-    ValidatorList::ScopedLock const& lock)
-{
     PublisherListStats result;
     for (auto const& blobInfo : blobs)
     {
@@ -936,7 +910,6 @@ ValidatorList::applyLists(
             version,
             siteUri,
             hash,
-            uov,
             lock);
 
         if (stats.bestDisposition() < result.bestDisposition() ||
@@ -1067,7 +1040,6 @@ ValidatorList::applyList(
     std::uint32_t version,
     std::string siteUri,
     std::optional<UInt256> const& hash,
-    bool uov,
     ValidatorList::ScopedLock const& lock)
 {
     using namespace std::string_literals;
@@ -1078,52 +1050,21 @@ ValidatorList::applyList(
     // memory for an input that cannot be a valid manifest. deserializeManifest
     // also enforces the decoded-byte limit, but checking here avoids the
     // base64 decode entirely.
-    //
-    // Without QuantumUOV a manifest is held to the bound of one with no uov key. A longer one
-    // is parsed only when its master key form names a publisher configured by its 0xF2
-    // reference: that publisher's list is kept unapplied until QuantumUOV is enabled. The key
-    // form is read at its fixed place, before the rest is parsed.
     if (manifest.size() > kMaxManifestBase64)
     {
         JLOG(j_.warn()) << "UNL manifest exceeds maximum size";
         return PublisherListStats{ListDisposition::Invalid};
     }
-    bool const classicalBound = !uov && manifest.size() <= kMaxClassicalManifestBase64;
-    auto const decoded = base64Decode(manifest);
-    if (!uov && !classicalBound)
-    {
-        auto const reference = manifestMasterReference(makeSlice(decoded));
-        if (!reference || !publisherLists_.contains(*reference))
-        {
-            JLOG(j_.warn()) << "UNL manifest exceeds maximum size";
-            return PublisherListStats{ListDisposition::Invalid};
-        }
-    }
-    auto m = deserializeManifest(
-        decoded, j_, classicalBound ? kMaxClassicalManifestBytes : kMaxManifestBytes);
+    auto m = deserializeManifest(base64Decode(manifest), j_);
     if (!m)
     {
         JLOG(j_.warn()) << "UNL manifest cannot be deserialized";
         return PublisherListStats{ListDisposition::Invalid};
     }
-    if (!uov && !classicalBound)
+    // A uov master key signs only for a uov signing key.
+    if (!manifestKeysEnabled(*m, true))
     {
-        return keepUovList(
-            *m,
-            KeptList{
-                .globalManifest = globalManifest,
-                .localManifest = localManifest,
-                .blob = blob,
-                .signature = signature,
-                .version = version,
-                .siteUri = std::move(siteUri),
-                .hash = hash,
-            },
-            lock);
-    }
-    if (!manifestKeysEnabled(*m, uov))
-    {
-        JLOG(j_.warn()) << "UNL manifest has a key the rules do not accept";
+        JLOG(j_.warn()) << "UNL manifest has a key of a type that is not accepted";
         return PublisherListStats{ListDisposition::Invalid};
     }
 
@@ -1233,8 +1174,9 @@ ValidatorList::applyList(
                 std::optional<Blob> const ret =
                     strUnHex(val[jss::validation_public_key].asString());
 
-                // A uov reference is a validator master key only with QuantumUOV.
-                if (!ret || !validatorMasterKeyEnabled(makeSlice(*ret), uov))
+                // A list names a master by a secp256k1 or Ed25519 key or by a uov validator
+                // reference; updateTrusted decides whether a reference is trusted.
+                if (!ret || !validatorMasterKeyEnabled(makeSlice(*ret), true))
                 {
                     JLOG(j_.error())
                         << "Invalid node identity: " << val[jss::validation_public_key].asString();
@@ -1271,96 +1213,6 @@ ValidatorList::applyList(
     }
 
     return applyResult;
-}
-
-ValidatorList::PublisherListStats
-ValidatorList::keepUovList(Manifest const& m, KeptList kept, ValidatorList::ScopedLock const&)
-{
-    // The manifest's master key is the reference of its key form, so this finds only the
-    // publisher configured by that reference.
-    if (!publisherLists_.contains(m.masterKey))
-    {
-        JLOG(j_.warn()) << "UNL manifest is signed by an unrecognized publisher key: "
-                        << strHex(m.masterKey);
-        return PublisherListStats{ListDisposition::Untrusted};
-    }
-
-    // Only lists the publisher's keys signed are kept, so a peer cannot replace a kept list.
-    auto const signedByPublisher = [&m, &kept] {
-        if (!m.verify())
-            return false;
-        if (m.revoked())
-            return true;
-        auto const sig = strUnHex(kept.signature);
-        // NOLINTNEXTLINE(bugprone-unchecked-optional-access) not revoked, so it has one
-        auto const& signingKey = *m.signingKey;
-        return sig &&
-            listSignatureValid(
-                   signingKey,
-                   m.signingKeyForm,
-                   makeSlice(base64Decode(kept.blob)),
-                   makeSlice(*sig));
-    };
-    if (!signedByPublisher())
-    {
-        JLOG(j_.warn()) << "Invalid list from uov publisher: " << strHex(m.masterKey);
-        return PublisherListStats{ListDisposition::Invalid};
-    }
-
-    // The sequence in a kept list's blob, or 0 for a blob without one, which verify() would refuse.
-    auto const sequenceOf = [](KeptList const& l) -> std::uint32_t {
-        json::Value list;
-        json::Reader r;
-        if (!r.parse(base64Decode(l.blob), list) || !list.isMember(jss::sequence) ||
-            !list[jss::sequence].isInt())
-            return 0;
-        return list[jss::sequence].asUInt();
-    };
-
-    // The manifest applyList reads for a kept list: its own, else the global one.
-    auto const manifestOf = [](KeptList const& l) -> std::string const& {
-        return l.localManifest ? *l.localManifest : l.globalManifest;
-    };
-
-    // The lists are kept by sequence, lowest first, so a replay of older lists cannot push out
-    // the newest one. A copy of a kept list differs from it only in a manifest applyList does
-    // not read, so it is not kept again.
-    auto& lists = keptUovLists_[m.masterKey];
-    if (std::ranges::none_of(lists, [&kept, &manifestOf](KeptList const& l) {
-            return l.blob == kept.blob && l.signature == kept.signature &&
-                manifestOf(l) == manifestOf(kept);
-        }))
-    {
-        auto const at = std::ranges::upper_bound(lists, sequenceOf(kept), {}, sequenceOf);
-        lists.insert(at, std::move(kept));
-        if (lists.size() > kMaxSupportedBlobs)
-            lists.erase(lists.begin());
-    }
-
-    JLOG(j_.info()) << "Kept a list from uov publisher " << strHex(m.masterKey)
-                    << " until QuantumUOV is enabled";
-    return PublisherListStats{ListDisposition::Kept};
-}
-
-void
-ValidatorList::rebuildListsForUov(ValidatorList::ScopedLock const& lock)
-{
-    uovListsRebuilt_ = true;
-    auto kept = std::exchange(keptUovLists_, {});
-    for (auto& [publisherKey, lists] : kept)
-    {
-        for (auto& l : lists)
-        {
-            applyLists(
-                l.globalManifest,
-                l.version,
-                {{.blob = l.blob, .signature = l.signature, .manifest = l.localManifest}},
-                std::move(l.siteUri),
-                l.hash,
-                true,
-                lock);
-        }
-    }
 }
 
 std::vector<std::string>
@@ -1998,12 +1850,6 @@ ValidatorList::updateTrusted(
 
     std::scoped_lock const lock{mutex_};
 
-    // The first round with QuantumUOV enabled applies the lists kept from publishers with a uov
-    // key.
-    bool const rebuiltForUov = uovMastersTrusted && !uovListsRebuilt_;
-    if (rebuiltForUov)
-        rebuildListsForUov(lock);
-
     // Rotate pending and remove expired published lists
     bool good = true;
     // localPublisherList is not processed here. This is because the
@@ -2083,8 +1929,8 @@ ValidatorList::updateTrusted(
 
     TrustChanges trustChanges;
 
-    // A uov reference listed in [validators], or the master key of a local uov token, is
-    // trusted only while QuantumUOV is enabled; a publisher's list leaves it out before then.
+    // A uov reference that a list or [validators] names, or the master key of a local uov
+    // token, is trusted only while uov master keys are trusted.
     auto const enabled = [uovMastersTrusted](PublicKey const& key) {
         return validatorMasterKeyEnabled(key.slice(), uovMastersTrusted);
     };
@@ -2124,9 +1970,8 @@ ValidatorList::updateTrusted(
     }
 
     // If there were any changes, we need to update the ephemeral signing
-    // keys. The QuantumUOV rebuild can apply a signing-key manifest for a
-    // master key that is already trusted, so it updates them too.
-    if (rebuiltForUov || !trustChanges.added.empty() || !trustChanges.removed.empty())
+    // keys:
+    if (!trustChanges.added.empty() || !trustChanges.removed.empty())
     {
         trustedSigningKeys_.clear();
 
