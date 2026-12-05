@@ -261,10 +261,8 @@ def test_build_pkg_accepts_every_generated_variant() -> None:
 
 
 def test_install_test_finds_the_debug_symbols_of_a_sanitizer_package() -> None:
-    # A sanitizer package depends on its debug symbols, which the package job
-    # uploads in '<artifact>-pkg-debug'. The install test does not know the
-    # artifact, so it downloads '*-<sanitizer>-pkg-debug', with the sanitizer
-    # of the package. Exactly the artifact of that package must match.
+    # The install test downloads '*-<sanitizer>-pkg-debug', which must match
+    # only the artifact of its package.
     assert (
         "name: ${{ matrix.xrpld_artifact_name }}-pkg-debug"
         in PACKAGE_WORKFLOW.read_text()
@@ -322,10 +320,8 @@ def macros_around(source: str, wanted: str) -> list[str] | None:
 
 
 def test_install_test_names_the_self_test_of_a_sanitizer_build() -> None:
-    # The install test runs 'xrpld --sanitizer' and looks for one function and
-    # one source file in the report. Both must be those of the source tree,
-    # under the macro of the sanitizer, and no suppression that the build
-    # compiles in may hide them.
+    # No compiled-in suppression may hide the function or the file that the
+    # install test looks for in the report of 'xrpld --sanitizer'.
     install = INSTALL_WORKFLOW.read_text()
     assert "xrpld --sanitizer " in install
     assert re.search(r'\(\s*"sanitizer",', MAIN_SOURCE.read_text())
@@ -341,12 +337,10 @@ def test_install_test_names_the_self_test_of_a_sanitizer_build() -> None:
         install,
         re.MULTILINE,
     )
-    # The package keys its files by the build metadata of the sanitizer, which
-    # is the name of the case in capitals.
+    # The package keys its files by the name of the case in capitals.
     assert {case[0].upper() for case in cases} == set(build_pkg.SANITIZER_SUPPRESSIONS)
     names = [path.group(1), "runSanitizerSelfTest"]
     for sanitizer, function, variable, packaged in cases:
-        # The package installs that file for that variable.
         shipped = build_pkg.SANITIZER_SUPPRESSIONS[sanitizer.upper()]
         assert shipped.get(variable) == packaged, (sanitizer, variable, packaged)
         macros = macros_around(source, f"{function}()")

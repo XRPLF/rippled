@@ -167,15 +167,13 @@ def test_only_a_sanitizer_package_depends_on_its_symbols_and_a_symbolizer() -> N
             b.stage_debian(staged, name, variant)
             control = (staged / "control").read_text()
 
-        # One blank line, between the source stanza and the binary stanza: a
-        # second one would end the binary stanza early.
+        # A second blank line would end the binary stanza early.
         assert control.count("\n\n") == 1, variant
 
         depends = re.search(r"^Depends:\n((?: .*\n)+)", control, re.MULTILINE)
         assert depends, variant
         added = {entry.strip() for entry in depends.group(1).split(",")} - always
-        # The symbolizer is stated here and not read from build_pkg.py: only
-        # the 'llvm' package installs 'llvm-symbolizer' under that name.
+        # Stated here, so that a wrong name in build_pkg.py fails.
         expected = (
             {f"{name}-dbgsym (= ${{binary:Version}})", "llvm"}
             if variant in b.SANITIZER_VARIANTS

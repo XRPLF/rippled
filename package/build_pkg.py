@@ -63,12 +63,10 @@ SANITIZER_SUPPRESSIONS = {
 SANITIZER_DIR = f"/usr/share/{BASE_NAME}/sanitizers"
 SANITIZER_DIR_ARG = f"-Dsanitizer_suppressions_dir={SANITIZER_DIR}"
 
-# The package that installs llvm-symbolizer, which a sanitizer runs from PATH to
-# name the functions and the source files of a report. 'llvm' installs it under
-# that name on every distribution that the packages target. A versioned package
-# such as 'llvm-19' only installs 'llvm-symbolizer-19', which a sanitizer does
-# not find. addr2line of binutils cannot read the line tables that clang writes
-# on the older of those distributions.
+# The package with llvm-symbolizer, which a sanitizer needs to name functions
+# and source files. A versioned package such as 'llvm-19' installs only
+# 'llvm-symbolizer-19', which a sanitizer does not find, and addr2line cannot
+# read the line tables of clang on the older distributions.
 SANITIZER_SYMBOLIZER = "llvm"
 
 # Files both packaging systems consume, staged under the same names.
@@ -171,8 +169,7 @@ def render(template: Path, dest: Path, values: dict[str, str]) -> None:
     """
     text = template.read_text()
     for token, value in values.items():
-        # A line that holds only a token without a value is removed: a blank
-        # line ends a stanza.
+        # A blank line would end the stanza.
         if not value:
             text = re.sub(rf"^@{token}@\n", "", text, flags=re.MULTILINE)
         text = text.replace(f"@{token}@", value)
@@ -282,11 +279,11 @@ def check_sanitizer_dir(xrpld: Path, variant: str) -> None:
 def sanitizer_depends(name: str) -> str:
     """The lines that a sanitizer package adds to the Depends field of control.in.
 
-    A sanitizer can only name the functions and the source files of a report,
-    and match the suppressions that name them, with the debug symbols of the
-    binary and a symbolizer. dh_strip moves the symbols into the -dbgsym
-    package, so the package depends on that one, at its own version, and on
-    SANITIZER_SYMBOLIZER.
+    A sanitizer needs the debug symbols, which dh_strip moves into the -dbgsym
+    package, and a symbolizer to name functions and source files.
+
+    @param name The name of the package.
+    @return The lines for its -dbgsym package and SANITIZER_SYMBOLIZER.
     """
     return f" {name}-dbgsym (= ${{binary:Version}}),\n {SANITIZER_SYMBOLIZER},"
 
