@@ -2783,8 +2783,9 @@ class SetManifest_test : public beast::unit_test::Suite
         expectEngineResult(submit(env, makeManifest(master, ephemeral, 1)), "tesSUCCESS");
         env.close();
 
-        // No transaction can store an entry under another key. A ledger that
-        // peers supply and that is not validated can hold one.
+        // No transaction stores, under one master key, the manifest of another
+        // master key. A ledger that peers supply and that is not validated can
+        // hold one.
         ManifestCache cache;
         ManifestLedgerReader const reader = [&](Keylet const&) {
             return env.closed()->read(keylet::manifest(master.pk()));
@@ -2801,6 +2802,31 @@ class SetManifest_test : public beast::unit_test::Suite
         {
             auto const accepted =
                 cache.applyLedger(reader, HashSet<PublicKey>{master.pk()}).accepted;
+            BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
+        }
+
+        // The same rule for a uov master, which the ledger stores under its
+        // reference.
+        auto const uovMaster = randomUOVValidatorKey();
+        auto const uovOther = randomUOVValidatorKey();
+        fundMasterAccount(env, uovMaster.reference, "uov master");
+        expectEngineResult(
+            submit(env, uovMasterManifest(uovMaster, randomUOVValidatorKey(), 1)), "tesSUCCESS");
+        env.close();
+
+        ManifestLedgerReader const uovReader = [&](Keylet const&) {
+            return env.closed()->read(keylet::manifest(uovMaster.reference));
+        };
+        {
+            auto const accepted =
+                cache.applyLedger(uovReader, HashSet<PublicKey>{uovOther.reference});
+            BEAST_EXPECTS(accepted == 0, std::to_string(accepted));
+        }
+        BEAST_EXPECT(!cache.getSequence(uovMaster.reference));
+        BEAST_EXPECT(!cache.getSequence(uovOther.reference));
+        {
+            auto const accepted =
+                cache.applyLedger(uovReader, HashSet<PublicKey>{uovMaster.reference});
             BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
         }
     }
