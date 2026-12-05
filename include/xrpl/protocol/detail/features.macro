@@ -164,3 +164,4 @@ XRPL_FEATURE(Firewall,                    Supported::No,  VoteBehavior::DefaultN
 // Requires Firewall.
 XRPL_FEATURE(FirewallLimits,              Supported::No,  VoteBehavior::DefaultNo)
 XRPL_FEATURE(ConfidentialVoting,          Supported::Yes, VoteBehavior::DefaultNo)
+XRPL_FEATURE(CouponPayments,              Supported::Yes, VoteBehavior::DefaultNo)
