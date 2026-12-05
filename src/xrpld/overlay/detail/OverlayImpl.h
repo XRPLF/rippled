@@ -158,6 +158,9 @@ private:
     std::vector<std::shared_ptr<Message>> manifestMessages_;
     // Used to track whether we need to update the cached list of manifests
     std::optional<std::uint32_t> manifestListSeq_;
+    // Whether manifestMessages_ was built with QuantumUOV enabled: only then does it hold a
+    // manifest with a uov key
+    bool manifestListUovEnabled_ = false;
     // Protects the message and the sequence list of manifests
     std::mutex manifestLock_;
 
@@ -285,7 +288,8 @@ public:
 
     /**
      * The manifests this node sends a peer, split so that no message is
-     * larger than @ref kMaxManifestsMessageBytes.
+     * larger than @ref kMaxManifestsMessageBytes. They hold a manifest with a
+     * uov key only while QuantumUOV is in the last validated ledger.
      *
      * @return The messages; none when the cache holds no manifest.
      */

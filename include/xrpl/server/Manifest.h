@@ -179,6 +179,15 @@ struct Manifest
     revoked() const;
 
     /**
+     * Whether the master key or the signing key is a uov key.
+     */
+    [[nodiscard]] bool
+    hasUovKey() const
+    {
+        return masterKeyForm || signingKeyForm;
+    }
+
+    /**
      * Returns manifest signature
      */
     [[nodiscard]] std::optional<Blob>

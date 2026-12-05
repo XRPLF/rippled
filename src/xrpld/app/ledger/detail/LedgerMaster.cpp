@@ -44,8 +44,10 @@
 #include <xrpl/protocol/BuildInfo.h>
 #include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/LedgerHeader.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/RippleLedgerHash.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/digest.h>
@@ -152,6 +154,7 @@ LedgerMaster::LedgerMaster(
     : app_(app)
     , journal_(journal)
     , ledgerHistory_(collector, app)
+    , uovEnabled_(pq::isEnabled(Rules(app_.config().features)))
     , standalone_(app_.config().standalone())
     , fetchDepth_(app_.getSHAMapStore().clampFetchDepth(app_.config().fetchDepth))
     , ledgerHistorySize_(app_.config().ledgerHistory)
@@ -309,6 +312,7 @@ LedgerMaster::setValidLedger(std::shared_ptr<Ledger const> const& l)
     }
 
     validLedger_.set(l);
+    uovEnabled_.store(pq::isEnabled(l->rules()));
     validLedgerSign_ = signTime.time_since_epoch().count();
     XRPL_ASSERT(
         validLedgerSeq_ || !app_.getMaxDisallowedLedger() ||
@@ -1613,6 +1617,12 @@ LedgerMaster::getValidatedRules()
         return ledger->rules();
 
     return Rules(app_.config().features);
+}
+
+bool
+LedgerMaster::isUovEnabled() const
+{
+    return uovEnabled_.load();
 }
 
 // This is the last ledger we published to clients and can lag the validated

@@ -197,6 +197,7 @@ public:
 
         testUovEphemeralKeyType(journal);
         testUovKeyWaitsForQuantumUOV();
+        testUovKeySignsFromValidatedRules();
         testTokenAndSeedTogether();
         testTokenManifestNotParsed();
         testSecpValidatorWithoutQuantumUOV();
@@ -334,7 +335,9 @@ private:
                 stream[jss::streams].append("validations");
                 BEAST_EXPECT(wsc->invoke("subscribe", stream)[jss::status] == "success");
 
-                // A validation signed by the uov key is sent only with QuantumUOV.
+                // A validation signed by the uov key is sent only with QuantumUOV in the last
+                // validated ledger. The Env adds its amendments after its first ledger is
+                // validated, so the key waits through the first close.
                 for (int i = 0; i < 3; ++i)
                 {
                     env.close();
@@ -359,18 +362,58 @@ private:
                                    return jv[jss::type] == "validationReceived" &&
                                        jv[jss::validation_public_key] == reference;
                                })
-                            .has_value() == uovEnabled);
+                            .has_value() == (uovEnabled && i > 0));
                 }
             }
 
-            // The server says once that its key waits. With QuantumUOV it can say so for the
-            // first round, whose ledger comes before the one that enables the amendments.
+            // The server says once that its key waits. With QuantumUOV it says so for the
+            // first round, whose validated ledger comes before the Env adds its amendments.
             std::size_t count = 0;
             for (auto at = logs.find(waiting); at != std::string::npos;
                  at = logs.find(waiting, at + 1))
                 ++count;
-            BEAST_EXPECTS(uovEnabled ? count <= 1 : count == 1, logs);
+            BEAST_EXPECTS(count == 1, logs);
         }
+    }
+
+    void
+    testUovKeySignsFromValidatedRules()
+    {
+        testcase("A uov validator key signs by the rules of the last validated ledger");
+        using namespace test::jtx;
+
+        auto const master = randomKeyPair(KeyType::Secp256k1);
+        auto const signing = test::jtx::randomUOVValidatorKey();
+        json::Value token;
+        token["manifest"] = base64Encode(test::jtx::uovValidatorManifest(master, signing, 1));
+        token["validation_secret_key"] = strHex(signing.seed);
+        auto const tokenText = base64Encode(to_string(token));
+
+        Env env{
+            *this,
+            envconfig([&tokenText](std::unique_ptr<Config> cfg) {
+                cfg->section(Sections::kValidatorToken).append(tokenText);
+                cfg->section(Sections::kValidatorEphemeralKeyType).append("uov");
+                return cfg;
+            }),
+            testableAmendments() - featureQuantumUOV,
+            nullptr,
+            beast::Severity::Disabled};
+        auto const held = [&env] {
+            return env.app().getValidations().numTrustedForLedger(env.closed()->header().hash);
+        };
+
+        env.close();
+        BEAST_EXPECTS(held() == 0, std::to_string(held()));
+
+        // The ledger validated last, before this close, has no QuantumUOV: the key waits.
+        env.enableFeature(featureQuantumUOV);
+        env.close();
+        BEAST_EXPECTS(held() == 0, std::to_string(held()));
+
+        // The ledger validated last has QuantumUOV: the key signs.
+        env.close();
+        BEAST_EXPECTS(held() == 1, std::to_string(held()));
     }
 
     void

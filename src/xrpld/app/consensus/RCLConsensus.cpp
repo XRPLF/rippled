@@ -971,26 +971,23 @@ RCLConsensus::peerProposal(NetClock::time_point const& now, RCLCxPeerPos const& 
 bool
 RCLConsensus::Adaptor::preStartRound(RCLCxLedger const& prevLgr, HashSet<NodeID> const& nowTrusted)
 {
+    auto const& keys = validatorKeys_.keys;
+    // A uov validator key signs no validation or proposal until QuantumUOV is in the rules
+    // that peers check a validation and a proposal against.
+    bool const uovKeyWaits = keys && !ledgerMaster_.isUovEnabled() &&
+        (pq::isValidatorReference(keys->publicKey) ||
+         pq::isValidatorReference(keys->masterPublicKey));
     // We have a key, we do not want out of sync validations after a restart
     // and are not amendment blocked.
-    validating_ = validatorKeys_.keys && prevLgr.seq() >= app_.getMaxDisallowedLedger() &&
-        !app_.getOPs().isBlocked();
-
-    // A uov validator key signs no validation or proposal until QuantumUOV is enabled: peers
-    // refuse them before then.
-    auto const& keys = validatorKeys_.keys;
-    if (validating_ && keys && !pq::isEnabled(prevLgr.ledger->rules()) &&
-        (pq::isValidatorReference(keys->publicKey) ||
-         pq::isValidatorReference(keys->masterPublicKey)))
+    bool const validating =
+        keys && prevLgr.seq() >= app_.getMaxDisallowedLedger() && !app_.getOPs().isBlocked();
+    if (validating && uovKeyWaits && !uovKeyWaitLogged_)
     {
-        if (!uovKeyWaitLogged_)
-        {
-            JLOG(j_.warn()) << "Not validating: the uov validator key "
-                            << toNodePublicText(keys->publicKey) << " waits for QuantumUOV";
-            uovKeyWaitLogged_ = true;
-        }
-        validating_ = false;
+        JLOG(j_.warn()) << "Not validating: the uov validator key "
+                        << toNodePublicText(keys->publicKey) << " waits for QuantumUOV";
+        uovKeyWaitLogged_ = true;
     }
+    validating_.store(validating && !uovKeyWaits);
 
     // If we are not running in standalone mode and there's a configured UNL,
     // check to make sure that it's not expired.
