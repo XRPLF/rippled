@@ -661,6 +661,29 @@ NotTEC
 preflightCheckSigningKey(STObject const& sigObject, beast::Journal j);
 
 /**
+ * Checks that a firewall counterparty signature is not made by the account
+ * that sends the transaction.
+ *
+ * The counterparty's approval is worth something only when a key other than
+ * the account's own makes it. A counterparty can name the account as a signer
+ * or as its regular key, and can share a regular key with it; the ledger
+ * would then accept the account's key as the counterparty's. A signer
+ * account on both sides can also sign one side with its master key and the
+ * other with its regular key.
+ *
+ * @param tx The transaction that carries the counterparty signature.
+ * @param counterSig The transaction's sfCounterpartySignature object.
+ * @param j The journal for debug messages.
+ * @return temMALFORMED when an account signs both the transaction and
+ *         counterSig, or when a key signs both; tesSUCCESS otherwise. The
+ *         transaction's Account counts as a signer of the transaction, and a
+ *         signer counts as both the account it signs for and the account of
+ *         its key.
+ */
+[[nodiscard]] NotTEC
+preflightCheckCounterpartySigners(STTx const& tx, STObject const& counterSig, beast::Journal j);
+
+/**
  * Checks the special signing key state needed for simulation
  *
  * Normally called from preflight2 with ctx.tx.

@@ -74,6 +74,8 @@ WithdrawPreauth::preflight(PreflightContext const& ctx)
     auto const counterSig = tx.getFieldObject(sfCounterpartySignature);
     if (auto const ret = detail::preflightCheckSigningKey(counterSig, j))
         return ret;
+    if (auto const ret = detail::preflightCheckCounterpartySigners(tx, counterSig, j))
+        return ret;
 
     return tesSUCCESS;
 }

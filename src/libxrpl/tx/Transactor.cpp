@@ -1,5 +1,6 @@
 #include <xrpl/tx/Transactor.h>
 
+#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
@@ -132,6 +133,62 @@ preflightCheckSigningKey(STObject const& sigObject, beast::Journal j)
         JLOG(j.debug()) << "preflightCheckSigningKey: invalid signing key";
         return temBAD_SIGNATURE;
     }
+    return tesSUCCESS;
+}
+
+NotTEC
+preflightCheckCounterpartySigners(STTx const& tx, STObject const& counterSig, beast::Journal j)
+{
+    // The accounts and the keys that sign one side. A signer is both the
+    // account it signs for and the account of its key, which differ when it
+    // signs with a regular key.
+    struct Signatories
+    {
+        std::vector<AccountID> accounts;
+        std::vector<Blob> keys;
+
+        void
+        addKey(Blob const& key)
+        {
+            if (key.empty())
+                return;
+            keys.push_back(key);
+            if (publicKeyType(makeSlice(key)))
+                accounts.push_back(calcAccountID(PublicKey(makeSlice(key))));
+        }
+
+        void
+        add(STObject const& sigObject)
+        {
+            addKey(sigObject.getFieldVL(sfSigningPubKey));
+            if (!sigObject.isFieldPresent(sfSigners))
+                return;
+            for (auto const& signer : sigObject.getFieldArray(sfSigners))
+            {
+                accounts.push_back(signer.getAccountID(sfAccount));
+                addKey(signer.getFieldVL(sfSigningPubKey));
+            }
+        }
+    };
+
+    Signatories outer;
+    outer.accounts.push_back(tx.getAccountID(sfAccount));
+    outer.add(tx);
+
+    Signatories counterparty;
+    counterparty.add(counterSig);
+
+    auto const shared = [](auto const& lhs, auto const& rhs) {
+        return std::ranges::any_of(
+            lhs, [&rhs](auto const& item) { return std::ranges::find(rhs, item) != rhs.end(); });
+    };
+    if (shared(outer.accounts, counterparty.accounts) || shared(outer.keys, counterparty.keys))
+    {
+        JLOG(j.debug()) << "preflightCheckCounterpartySigners: an account or a key "
+                           "signs both the transaction and the counterparty signature";
+        return temMALFORMED;
+    }
+
     return tesSUCCESS;
 }
 

@@ -50,8 +50,10 @@ SetRegularKey::preflight(PreflightContext const& ctx)
 {
     if (ctx.tx.isFieldPresent(sfCounterpartySignature))
     {
-        if (auto const ret = detail::preflightCheckSigningKey(
-                ctx.tx.getFieldObject(sfCounterpartySignature), ctx.j))
+        auto const counterSig = ctx.tx.getFieldObject(sfCounterpartySignature);
+        if (auto const ret = detail::preflightCheckSigningKey(counterSig, ctx.j))
+            return ret;
+        if (auto const ret = detail::preflightCheckCounterpartySigners(ctx.tx, counterSig, ctx.j))
             return ret;
     }
 
