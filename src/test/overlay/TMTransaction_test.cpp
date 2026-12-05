@@ -169,6 +169,9 @@ class TMTransaction_test : public beast::unit_test::Suite
             return;
         auto const seq = env.seq(alice);
 
+        // The close queued a job that clears the flag (LedgerMaster::doAdvance).
+        // It must end before the flag is set.
+        env.app().getJobQueue().rendezvous();
         env.app().getOPs().setNeedNetworkLedger();
         peer->onMessage(message(*tx));
         env.app().getJobQueue().rendezvous();
