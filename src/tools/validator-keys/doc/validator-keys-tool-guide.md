@@ -211,6 +211,8 @@ The unsigned list is a JSON file with the fields a server reads:
 `manifest` must belong to its `validation_public_key`. The tool signs the
 list as one line of JSON with its keys in sorted order, so the layout and
 comments of the file do not reach the blob.
+A list that names a validator twice is refused, since a server would count
+the publisher twice toward that validator's listing.
 The tool refuses to sign a list whose `expiration` is not after the time of
 signing, since a server would take it as expired.
 

@@ -1,12 +1,12 @@
 #pragma once
 
+#include <tools/validator-keys/Commands.h>
+#include <tools/validator-keys/SigningKeys.h>
+
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/server/Manifest.h>
-
-#include <tools/validator-keys/Commands.h>
-#include <tools/validator-keys/SigningKeys.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -42,6 +42,11 @@ errorOf(std::function<void()> const& f);
 ToolOptions
 optionsFor(std::filesystem::path const& keyFile);
 
+/**
+ * Writes @p text to @p file.
+ *
+ * @throws std::runtime_error if the file cannot be written
+ */
 void
 writeFile(std::filesystem::path const& file, std::string const& text);
 

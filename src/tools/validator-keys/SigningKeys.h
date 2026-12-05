@@ -18,6 +18,11 @@
 namespace xrpl::tools {
 
 /**
+ * Whether a master key is revoked.
+ */
+enum class Revoked : bool { No = false, Yes = true };
+
+/**
  * Returns the token as the base64 JSON object written to [validator_token].
  */
 [[nodiscard]] std::string
@@ -90,30 +95,46 @@ public:
         std::optional<SecretKey> secret;
     };
 
-    explicit SigningKeys(KeyType const& keyType);
-
-    SigningKeys(
-        KeyType const& keyType,
-        SecretKey const& secretKey,
-        std::uint32_t tokenSequence,
-        bool revoked = false);
+    /**
+     * Generates a new master key.
+     *
+     * @param keyType The master key's type
+     */
+    explicit SigningKeys(KeyType keyType);
 
     /**
-     * Creates keys whose secret is held by an external signer.
+     * Holds a master key whose secret this key file stores.
      *
-     * The key file is written with `"secret_key": "external"`.
+     * @param keyType The master key's type
+     * @param secretKey The master secret
+     * @param tokenSequence The sequence of the last token made
+     * @param revoked Whether the master key is revoked
      */
     SigningKeys(
-        KeyType const& keyType,
+        KeyType keyType,
+        SecretKey const& secretKey,
+        std::uint32_t tokenSequence,
+        Revoked revoked = Revoked::No);
+
+    /**
+     * Holds a master key whose secret an external signer holds. The key file
+     * is written with `"secret_key": "external"`.
+     *
+     * @param publicKey The master public key; its type is the key type
+     * @param tokenSequence The sequence of the last token made
+     * @param revoked Whether the master key is revoked
+     */
+    explicit SigningKeys(
         PublicKey const& publicKey,
         std::uint32_t tokenSequence = 0,
-        bool revoked = false);
+        Revoked revoked = Revoked::No);
 
     /**
      * Returns SigningKeys read from the JSON of a key file.
      *
      * @param jKeys The key file's JSON object
      * @param keyFile The key file's name, for error messages
+     * @return The keys
      *
      * @throws std::runtime_error if a field is missing or invalid, or the
      *         stored manifest is not a valid manifest for this key
@@ -121,13 +142,10 @@ public:
     [[nodiscard]] static SigningKeys
     fromJson(json::Value const& jKeys, std::string const& keyFile);
 
-    ~SigningKeys() = default;
-    SigningKeys(SigningKeys const&) = default;
-    SigningKeys&
-    operator=(SigningKeys const&) = delete;
-
     /**
-     * The JSON object of the key file.
+     * Returns the JSON object of the key file.
+     *
+     * @return The object, secret included
      */
     [[nodiscard]] json::Value
     toJson() const;
@@ -143,21 +161,28 @@ public:
      * While a token is pending, the same call returns the pending token's
      * bytes again, so a lost signature can be made over the same bytes.
      *
+     * @param keyType Key type of a generated signing key
+     * @param externalSigningKey The signing key, when its secret is held
+     *        outside
+     * @return The bytes to sign, as hex
+     *
      * @throws std::runtime_error if the keys are revoked, the sequence is
      *         exhausted, the stored manifest's sequence is above the token
-     *         sequence, the external signing key is the master key, or the
-     *         stored manifest's signing key, or a token with another signing key or key type is
-     * pending
+     *         sequence, the external signing key is the master key or the
+     *         stored manifest's signing key, or a token with another signing
+     *         key or key type is pending
      */
     std::string
-    startToken(
-        KeyType const& keyType,
-        std::optional<PublicKey> const& externalSigningKey = std::nullopt);
+    startToken(KeyType keyType, std::optional<PublicKey> const& externalSigningKey = std::nullopt);
 
     /**
      * Finishes the pending token with the master signature and, when the
      * signing key is external, the signing key's signature over the same
      * bytes.
+     *
+     * @param masterSig The master key's signature
+     * @param signingSig The external signing key's signature
+     * @return The manifest and, when generated here, the signing secret
      *
      * @throws std::runtime_error if no token is pending, a needed signature is
      *         missing, or the manifest does not verify
@@ -169,22 +194,28 @@ public:
      * Makes a token signed with the master secret in this key file.
      *
      * @param keyType Key type of the token's signing key
+     * @return The token
      *
      * @throws std::runtime_error if the master key is external, a token is
      *         pending, the keys are revoked, the sequence is exhausted, or the
      *         stored manifest's sequence is above the token sequence
      */
     ValidatorToken
-    createToken(KeyType const& keyType);
+    createToken(KeyType keyType);
 
     /**
-     * Returns the bytes a master signature over a revocation covers, as hex.
+     * Returns the bytes a master signature over a revocation covers.
+     *
+     * @return The bytes as hex
      */
     [[nodiscard]] std::string
     startRevoke() const;
 
     /**
-     * Records the revocation and returns the base64 revocation manifest.
+     * Records the revocation.
+     *
+     * @param masterSig The master key's signature over `startRevoke`'s bytes
+     * @return The revocation manifest as base64
      *
      * @throws std::runtime_error if the signature does not verify
      */
@@ -194,6 +225,8 @@ public:
     /**
      * Revokes the keys with the master secret in this key file.
      *
+     * @return The revocation manifest as base64
+     *
      * @throws std::runtime_error if the master key is external
      */
     std::string
@@ -202,6 +235,7 @@ public:
     /**
      * Signs a string with the master key.
      *
+     * @param data The string to sign
      * @return The hex signature
      *
      * @throws std::runtime_error if the master key is external
@@ -212,6 +246,7 @@ public:
     /**
      * Signs hex-encoded bytes with the master key.
      *
+     * @param data The bytes as hex; surrounding whitespace is ignored
      * @return The hex signature
      *
      * @throws std::runtime_error if the data is empty after trimming, is not
@@ -221,23 +256,34 @@ public:
     signHex(std::string data) const;
 
     /**
-     * The string a domain attestation signs, for the domain of this key.
+     * Returns the string a domain attestation signs, for this key's domain.
+     *
+     * @return The attestation string
      */
     [[nodiscard]] std::string
     attestationData() const;
 
+    /**
+     * Returns the master public key.
+     */
     [[nodiscard]] PublicKey const&
     publicKey() const
     {
         return keys_.publicKey;
     }
 
+    /**
+     * Returns whether the master key is revoked.
+     */
     [[nodiscard]] bool
-    revoked() const
+    isRevoked() const
     {
         return revoked_;
     }
 
+    /**
+     * Returns the domain the next manifest carries; empty if none.
+     */
     [[nodiscard]] std::string const&
     domain() const
     {
@@ -247,14 +293,16 @@ public:
     /**
      * Sets the domain the next manifest carries.
      *
+     * @param d The domain, or empty for none
+     *
      * @throws std::runtime_error if the domain is not well formed, or a token
      *         is pending, since its manifest is already fixed for signing
      */
     void
-    domain(std::string d);
+    setDomain(std::string d);
 
     /**
-     * The last manifest generated, serialized; empty if none.
+     * Returns the last manifest generated, serialized; empty if none.
      */
     [[nodiscard]] std::vector<std::uint8_t> const&
     manifest() const
@@ -262,6 +310,9 @@ public:
         return manifest_;
     }
 
+    /**
+     * Returns the sequence of the last token made.
+     */
     [[nodiscard]] std::uint32_t
     sequence() const
     {
@@ -312,12 +363,12 @@ private:
 
     // Checks the manifest, then stores it and its revoked flag.
     void
-    storeManifest(STObject const& st, bool revoked);
+    storeManifest(STObject const& st, Revoked revoked);
 
     // Throws unless @p bytes are a manifest of this master key that verifies
     // and is revoked exactly when @p revoked is.
     void
-    checkManifest(std::vector<std::uint8_t> const& bytes, bool revoked) const;
+    checkManifest(std::vector<std::uint8_t> const& bytes, Revoked revoked) const;
 };
 
 }  // namespace xrpl::tools

@@ -1,6 +1,8 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/TrustedPublisherServer.h>
 
+#include <tools/validator-keys/ListSigning.h>
+#include <tools/validator-keys/SigningKeys.h>
 #include <xrpld/app/misc/ValidatorKeys.h>
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/core/Config.h>
@@ -19,9 +21,6 @@
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/server/Manifest.h>
-
-#include <tools/validator-keys/ListSigning.h>
-#include <tools/validator-keys/SigningKeys.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -256,7 +255,9 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
             BEAST_EXPECT(server.loaded);
             auto const stats =
                 apply(server.trusted, signedList(signer, master, list1, 1, std::nullopt, now));
-            BEAST_EXPECT(stats.bestDisposition() == ListDisposition::Accepted);
+            BEAST_EXPECTS(
+                stats.bestDisposition() == ListDisposition::Accepted,
+                to_string(stats.bestDisposition()));
             for (auto const& v : validators)
                 BEAST_EXPECT(server.trusted.listed(masterOf(v)));
         }
@@ -274,9 +275,12 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
                 2,
                 signedList(signer, master, list1, 2, std::nullopt, now),
                 now);
-            BEAST_EXPECT(doc[jss::blobs_v2].size() == 2);
+            BEAST_EXPECTS(
+                doc[jss::blobs_v2].size() == 2, std::to_string(doc[jss::blobs_v2].size()));
             auto const stats = apply(server.trusted, doc);
-            BEAST_EXPECT(stats.bestDisposition() == ListDisposition::Accepted);
+            BEAST_EXPECTS(
+                stats.bestDisposition() == ListDisposition::Accepted,
+                to_string(stats.bestDisposition()));
             BEAST_EXPECT(stats.dispositions.contains(ListDisposition::Accepted));
             BEAST_EXPECT(stats.dispositions.contains(ListDisposition::Pending));
             for (auto const& v : validators)
@@ -302,7 +306,10 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
                 1,
                 std::nullopt,
                 now);
-            BEAST_EXPECT(serverBest(env, keys.publicKey(), doc) == ListDisposition::Accepted);
+            {
+                auto const best = serverBest(env, keys.publicKey(), doc);
+                BEAST_EXPECTS(best == ListDisposition::Accepted, to_string(best));
+            }
         }
     }
 

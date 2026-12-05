@@ -1,5 +1,8 @@
 #include <Fixtures.h>
 
+#include <tools/validator-keys/Commands.h>
+#include <tools/validator-keys/SigningKeys.h>
+
 #include <xrpl/basics/FileUtilities.h>
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/strHex.h>
@@ -14,8 +17,6 @@
 #include <xrpl/server/Manifest.h>
 
 #include <gtest/gtest.h>
-#include <tools/validator-keys/Commands.h>
-#include <tools/validator-keys/SigningKeys.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -68,7 +69,8 @@ writeFile(std::filesystem::path const& file, std::string const& text)
 {
     std::error_code ec;
     writeFileContents(ec, file, text);
-    ASSERT_FALSE(ec) << file;
+    if (ec)
+        throw std::runtime_error("Cannot write " + file.string() + ": " + ec.message());
 }
 
 std::string

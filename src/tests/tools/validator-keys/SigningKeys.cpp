@@ -1,5 +1,7 @@
 #include <tools/validator-keys/SigningKeys.h>
 
+#include <tools/validator-keys/Commands.h>
+
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/FileUtilities.h>
 #include <xrpl/basics/Slice.h>
@@ -17,7 +19,6 @@
 #include <xrpl/server/Manifest.h>
 
 #include <gtest/gtest.h>
-#include <tools/validator-keys/Commands.h>
 
 #include <Fixtures.h>
 
@@ -29,6 +30,7 @@
 #include <limits>
 #include <map>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -46,44 +48,43 @@ constexpr std::array<std::uint8_t, 32> kSecp256k1Order{
     0xBA, 0xAE, 0xDC, 0xE6, 0xAF, 0x48, 0xA0, 0x3B, 0xBF, 0xD2, 0x5E, 0x8C, 0xD0, 0x36, 0x41, 0x41,
 };
 
-std::string const kBadManifest = "Manifest is not properly signed";
-std::string const kRevoked = "Validator keys have been revoked.";
-std::string const kExhausted =
+constexpr std::string_view kBadManifest = "Manifest is not properly signed";
+constexpr std::string_view kRevoked = "Validator keys have been revoked.";
+constexpr std::string_view kExhausted =
     "Maximum number of tokens have already been generated.\n"
     "Revoke validator keys if previous token has been compromised.";
 
-class SigningKeysTest : public ::testing::Test
+struct SigningKeysTest : ::testing::Test
 {
-protected:
-    TempDir dir_;
-    std::filesystem::path keyFile_{dir_.file("validator_keys.json")};
+    TempDir dir;
+    std::filesystem::path keyFile{dir.file("validator_keys.json")};
 
     void
-    writeKeyFile(json::Value const& jv)
+    writeKeyFile(json::Value const& jv) const
     {
-        writeFile(keyFile_, jv.toStyledString());
+        writeFile(keyFile, jv.toStyledString());
     }
 
-    std::string
-    loadError(json::Value const& jv)
+    [[nodiscard]] std::string
+    loadError(json::Value const& jv) const
     {
         writeKeyFile(jv);
-        return errorOf([&] { std::ignore = loadKeyFile(keyFile_); });
+        return errorOf([&] { std::ignore = loadKeyFile(keyFile); });
     }
 
-    json::Value
-    keyFileJson()
+    [[nodiscard]] json::Value
+    keyFileJson() const
     {
         json::Reader reader;
         json::Value jv;
-        reader.parse(readFile(keyFile_), jv);
+        reader.parse(readFile(keyFile), jv);
         return jv;
     }
 
     [[nodiscard]] std::string
     invalidField(std::string const& field) const
     {
-        return "Key file '" + keyFile_.string() + "' contains invalid \"" + field + "\" field";
+        return "Key file '" + keyFile.string() + "' contains invalid \"" + field + "\" field";
     }
 
     static json::Value
@@ -151,31 +152,31 @@ TEST_F(SigningKeysTest, key_file_round_trip)
     for (auto const keyType : kKeyTypes)
     {
         SigningKeys const keys(keyType);
-        saveKeyFile(keyFile_, keys);
-        EXPECT_TRUE(std::filesystem::exists(keyFile_));
-        EXPECT_FALSE(std::filesystem::exists(keyFile_.string() + ".tmp"));
-        auto const perms = std::filesystem::status(keyFile_).permissions();
+        saveKeyFile(keyFile, keys);
+        EXPECT_TRUE(std::filesystem::exists(keyFile));
+        EXPECT_FALSE(std::filesystem::exists(keyFile.string() + ".tmp"));
+        auto const perms = std::filesystem::status(keyFile).permissions();
         EXPECT_EQ(
             perms & (std::filesystem::perms::group_all | std::filesystem::perms::others_all),
             std::filesystem::perms::none);
-        EXPECT_EQ(keys.toJson(), loadKeyFile(keyFile_).toJson());
+        EXPECT_EQ(keys.toJson(), loadKeyFile(keyFile).toJson());
     }
 
     // A token, a domain and a pending external token all survive the round trip
     SigningKeys keys(KeyType::Ed25519);
-    keys.domain("validator.example.com");
+    keys.setDomain("validator.example.com");
     keys.createToken(KeyType::Secp256k1);
     SigningKeys const signer(KeyType::Ed25519);
     keys.startToken(KeyType::Ed25519, signer.publicKey());
-    saveKeyFile(keyFile_, keys);
-    EXPECT_EQ(keys.toJson(), loadKeyFile(keyFile_).toJson());
+    saveKeyFile(keyFile, keys);
+    EXPECT_EQ(keys.toJson(), loadKeyFile(keyFile).toJson());
 
     // So does a pending token with a generated signing key
     SigningKeys other(KeyType::Secp256k1);
     SigningKeys const before = other;
     other.startToken(KeyType::Secp256k1);
-    saveKeyFile(keyFile_, other);
-    EXPECT_EQ(other.toJson(), loadKeyFile(keyFile_).toJson());
+    saveKeyFile(keyFile, other);
+    EXPECT_EQ(other.toJson(), loadKeyFile(keyFile).toJson());
     EXPECT_NE(other.toJson(), keys.toJson());
     EXPECT_NE(other.toJson(), before.toJson());
 
@@ -192,26 +193,26 @@ TEST_F(SigningKeysTest, ignores_previous_signing_keys)
     jv["previous_signing_keys"].append(
         toBase58(TokenType::NodePublic, derivePublicKey(KeyType::Ed25519, randomSecretKey())));
     writeKeyFile(jv);
-    auto const keys = loadKeyFile(keyFile_);
+    auto const keys = loadKeyFile(keyFile);
     EXPECT_FALSE(keys.toJson().isMember("previous_signing_keys"));
 }
 
 TEST_F(SigningKeysTest, key_file_fields)
 {
     EXPECT_EQ(
-        errorOf([&] { std::ignore = loadKeyFile(keyFile_); }),
-        "Failed to open key file: " + keyFile_.string());
+        errorOf([&] { std::ignore = loadKeyFile(keyFile); }),
+        "Failed to open key file: " + keyFile.string());
 
-    writeFile(keyFile_, "{{}");
+    writeFile(keyFile, "{{}");
     EXPECT_EQ(
-        errorOf([&] { std::ignore = loadKeyFile(keyFile_); }),
-        "Unable to parse json key file: " + keyFile_.string());
+        errorOf([&] { std::ignore = loadKeyFile(keyFile); }),
+        "Unable to parse json key file: " + keyFile.string());
 
     // JSON that is not an object
-    writeFile(keyFile_, "[]");
+    writeFile(keyFile, "[]");
     EXPECT_EQ(
-        errorOf([&] { std::ignore = loadKeyFile(keyFile_); }),
-        "Unable to parse json key file: " + keyFile_.string());
+        errorOf([&] { std::ignore = loadKeyFile(keyFile); }),
+        "Unable to parse json key file: " + keyFile.string());
 
     json::Value jv;
     jv["dummy"] = "field";
@@ -219,7 +220,7 @@ TEST_F(SigningKeysTest, key_file_fields)
     {
         EXPECT_EQ(
             loadError(jv),
-            "Key file '" + keyFile_.string() + "' is missing \"" + field + "\" field");
+            "Key file '" + keyFile.string() + "' is missing \"" + field + "\" field");
         jv[field] = "dummy";
     }
     EXPECT_EQ(loadError(jv), invalidField("key_type"));
@@ -278,14 +279,14 @@ TEST_F(SigningKeysTest, key_file_fields)
         bad["pending_token_secret"] = toBase58(TokenType::NodePrivate, kp.second);
         EXPECT_EQ(
             loadError(bad),
-            "Key file '" + keyFile_.string() + "' is missing \"pending_key_type\" field");
+            "Key file '" + keyFile.string() + "' is missing \"pending_key_type\" field");
         bad["pending_key_type"] = "dummy";
         EXPECT_EQ(loadError(bad), invalidField("pending_key_type"));
         bad["pending_key_type"] = "ed25519";
         bad["pending_signing_key"] = toBase58(TokenType::NodePublic, kp.first);
         EXPECT_EQ(
             loadError(bad),
-            "Key file '" + keyFile_.string() +
+            "Key file '" + keyFile.string() +
                 "' has both \"pending_token_secret\" and \"pending_signing_key\"");
     }
 }
@@ -298,23 +299,22 @@ TEST_F(SigningKeysTest, external_key_file_fields)
     jv["secret_key"] = "external";
     jv["token_sequence"] = 0;
     jv["revoked"] = false;
-    EXPECT_EQ(
-        loadError(jv), "Key file '" + keyFile_.string() + "' is missing \"public_key\" field");
+    EXPECT_EQ(loadError(jv), "Key file '" + keyFile.string() + "' is missing \"public_key\" field");
     jv["public_key"] = "dummy public";
     EXPECT_EQ(loadError(jv), invalidField("public_key"));
     jv["public_key"] = toBase58(TokenType::NodePublic, kp.first);
     jv["key_type"] = "secp256k1";
     EXPECT_EQ(
         loadError(jv),
-        "Key file '" + keyFile_.string() +
+        "Key file '" + keyFile.string() +
             "' has a \"key_type\" that does not match \"public_key\"");
     jv["key_type"] = "ed25519";
     EXPECT_EQ(loadError(jv), "");
 
-    auto const keys = loadKeyFile(keyFile_);
+    auto const keys = loadKeyFile(keyFile);
     EXPECT_EQ(keys.toJson()["secret_key"].asString(), "external");
     EXPECT_EQ(keys.publicKey(), kp.first);
-    EXPECT_EQ(keys.toJson(), SigningKeys(KeyType::Ed25519, kp.first).toJson());
+    EXPECT_EQ(keys.toJson(), SigningKeys(kp.first).toJson());
 }
 
 TEST_F(SigningKeysTest, create_token)
@@ -354,7 +354,7 @@ TEST_F(SigningKeysTest, create_token)
         EXPECT_EQ(errorOf([&] { keys.createToken(KeyType::Secp256k1); }), kRevoked);
     }
     {
-        SigningKeys keys(KeyType::Ed25519, kp.first);
+        SigningKeys keys(kp.first);
         EXPECT_EQ(
             errorOf([&] { keys.createToken(KeyType::Secp256k1); }),
             "This key file cannot be used to sign tokens.");
@@ -368,7 +368,7 @@ TEST_F(SigningKeysTest, create_token)
 TEST_F(SigningKeysTest, token_with_domain)
 {
     SigningKeys keys(KeyType::Ed25519);
-    keys.domain("validator.example.com");
+    keys.setDomain("validator.example.com");
     auto const m = manifestOf(keys.createToken(KeyType::Secp256k1).manifest, keys);
     EXPECT_EQ(m.domain, "validator.example.com");
     EXPECT_EQ(
@@ -379,11 +379,11 @@ TEST_F(SigningKeysTest, token_with_domain)
     for (auto const* bad : {"a.b", "-bad.example", "nodots"})
     {
         EXPECT_EQ(
-            errorOf([&] { keys.domain(bad); }),
+            errorOf([&] { keys.setDomain(bad); }),
             "The domain field must use the '[host.][subdomain.]domain.tld' format")
             << bad;
     }
-    keys.domain("");
+    keys.setDomain("");
     EXPECT_TRUE(keys.domain().empty());
 }
 
@@ -395,7 +395,7 @@ TEST_F(SigningKeysTest, revoke)
         auto const m = manifestOf(keys.revoke(), keys);
         EXPECT_TRUE(m.revoked());
         EXPECT_FALSE(m.signingKey);
-        EXPECT_TRUE(keys.revoked());
+        EXPECT_TRUE(keys.isRevoked());
         // Revoking again is allowed
         manifestOf(keys.revoke(), keys);
     }
@@ -428,7 +428,7 @@ TEST_F(SigningKeysTest, sign)
         auto const sig = required(strUnHex(keys.sign(data)));
         EXPECT_TRUE(verify(keys.publicKey(), makeSlice(data), makeSlice(sig)));
 
-        SigningKeys const external(keyType, derivePublicKey(keyType, sk));
+        SigningKeys const external(derivePublicKey(keyType, sk));
         EXPECT_EQ(
             errorOf([&] { (void)external.sign(data); }), "This key file cannot be used to sign.");
         EXPECT_EQ(
@@ -448,14 +448,14 @@ TEST_F(SigningKeysTest, external_master)
     {
         // The signer stands in for the hardware holding the master key
         SigningKeys const signer(keyType);
-        SigningKeys keys(keyType, signer.publicKey());
+        SigningKeys keys(signer.publicKey());
         std::uint32_t sequence = 0;
 
         for (auto const tokenKeyType : kKeyTypes)
         {
             auto const data = keys.startToken(tokenKeyType);
-            saveKeyFile(keyFile_, keys);
-            auto fileKeys = loadKeyFile(keyFile_);
+            saveKeyFile(keyFile, keys);
+            auto fileKeys = loadKeyFile(keyFile);
             EXPECT_EQ(keys.toJson(), fileKeys.toJson());
 
             auto const finished = fileKeys.finishToken(required(strUnHex(signer.signHex(data))));
@@ -486,18 +486,17 @@ TEST_F(SigningKeysTest, external_master)
         EXPECT_EQ(
             errorOf([&] { keys.finishRevoke(required(strUnHex(signer.sign("foo")))); }),
             kBadManifest);
-        EXPECT_FALSE(keys.revoked());
+        EXPECT_FALSE(keys.isRevoked());
         auto const sig = required(strUnHex(signer.signHex(revocation)));
         manifestOf(keys.finishRevoke(sig), keys);
-        EXPECT_TRUE(keys.revoked());
+        EXPECT_TRUE(keys.isRevoked());
         manifestOf(keys.finishRevoke(sig), keys);
 
         EXPECT_EQ(errorOf([&] { keys.startToken(KeyType::Secp256k1); }), kRevoked);
         EXPECT_EQ(errorOf([&] { keys.finishToken(sig); }), kRevoked);
     }
 
-    SigningKeys exhausted(
-        KeyType::Ed25519, SigningKeys(KeyType::Ed25519).publicKey(), kMaxSequence - 1);
+    SigningKeys exhausted(SigningKeys(KeyType::Ed25519).publicKey(), kMaxSequence - 1);
     EXPECT_EQ(errorOf([&] { exhausted.startToken(KeyType::Secp256k1); }), kExhausted);
 }
 
@@ -512,8 +511,8 @@ TEST_F(SigningKeysTest, external_signing_key)
         "The signing key must differ from the master key");
 
     auto const data = keys.startToken(KeyType::Ed25519, signer.publicKey());
-    saveKeyFile(keyFile_, keys);
-    auto fileKeys = loadKeyFile(keyFile_);
+    saveKeyFile(keyFile, keys);
+    auto fileKeys = loadKeyFile(keyFile);
     EXPECT_EQ(keys.toJson(), fileKeys.toJson());
 
     auto const masterSig = required(strUnHex(keys.signHex(data)));
@@ -554,8 +553,8 @@ TEST_F(SigningKeysTest, pending_token_is_kept)
     // the key file too, and another request is refused
     auto const data = keys.startToken(KeyType::Secp256k1);
     EXPECT_EQ(keys.startToken(KeyType::Secp256k1), data);
-    saveKeyFile(keyFile_, keys);
-    auto fileKeys = loadKeyFile(keyFile_);
+    saveKeyFile(keyFile, keys);
+    auto fileKeys = loadKeyFile(keyFile);
     EXPECT_EQ(fileKeys.startToken(KeyType::Secp256k1), data);
     EXPECT_EQ(keys.toJson(), fileKeys.toJson());
     EXPECT_EQ(errorOf([&] { keys.startToken(KeyType::Ed25519); }), pendingError);
@@ -589,7 +588,7 @@ TEST_F(SigningKeysTest, stored_manifest_is_checked)
 {
     SigningKeys keys(KeyType::Ed25519);
     keys.createToken(KeyType::Ed25519);
-    saveKeyFile(keyFile_, keys);
+    saveKeyFile(keyFile, keys);
     auto const good = keyFileJson();
     EXPECT_EQ(loadError(good), "");
 
@@ -622,7 +621,7 @@ TEST_F(SigningKeysTest, stored_manifest_is_checked)
     jv["token_sequence"] = 0;
     EXPECT_EQ(loadError(jv), "");
     {
-        auto loaded = loadKeyFile(keyFile_);
+        auto loaded = loadKeyFile(keyFile);
         std::string const stale =
             "The stored manifest has sequence 1, above token_sequence 0; a server would reject "
             "the next token as stale";
@@ -638,7 +637,7 @@ TEST_F(SigningKeysTest, stored_manifest_is_checked)
     jv["token_sequence"] = 5;
     EXPECT_EQ(loadError(jv), "");
     {
-        auto loaded = loadKeyFile(keyFile_);
+        auto loaded = loadKeyFile(keyFile);
         EXPECT_EQ(manifestOf(loaded.createToken(KeyType::Secp256k1).manifest, loaded).sequence, 6u);
     }
 }
@@ -646,7 +645,7 @@ TEST_F(SigningKeysTest, stored_manifest_is_checked)
 TEST_F(SigningKeysTest, non_canonical_signature_refused)
 {
     SigningKeys const signer(KeyType::Secp256k1);
-    SigningKeys keys(KeyType::Secp256k1, signer.publicKey());
+    SigningKeys keys(signer.publicKey());
     auto const data = keys.startToken(KeyType::Secp256k1);
     auto const sig = required(strUnHex(signer.signHex(data)));
     auto const high = withHighS(sig);
@@ -675,7 +674,7 @@ TEST_F(SigningKeysTest, revoke_discards_pending)
             keys.startToken(KeyType::Secp256k1);
         }
         keys.revoke();
-        saveKeyFile(keyFile_, keys);
+        saveKeyFile(keyFile, keys);
 
         auto const jv = keyFileJson();
         EXPECT_TRUE(jv["revoked"].asBool()) << externalSigningKey;

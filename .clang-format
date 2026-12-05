@@ -53,6 +53,8 @@ IncludeCategories:
     Priority: 1
   - Regex: "^<(xrpld)/"
     Priority: 2
+  - Regex: "^<(tools)/"
+    Priority: 2
   - Regex: "^<(xrpl)/"
     Priority: 3
   - Regex: "^<(boost)/"

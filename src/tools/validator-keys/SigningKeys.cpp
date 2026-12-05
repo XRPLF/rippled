@@ -65,7 +65,7 @@ tokenToBase64(ValidatorToken const& token)
     return base64Encode(to_string(jv));
 }
 
-SigningKeys::SigningKeys(KeyType const& keyType)
+SigningKeys::SigningKeys(KeyType keyType)
     : keyType_(keyType)
     , keys_(generateKeyPair(keyType_, randomSeed()))
     , tokenSequence_(0)
@@ -74,23 +74,23 @@ SigningKeys::SigningKeys(KeyType const& keyType)
 }
 
 SigningKeys::SigningKeys(
-    KeyType const& keyType,
+    KeyType keyType,
     SecretKey const& secretKey,
     std::uint32_t tokenSequence,
-    bool revoked)
+    Revoked revoked)
     : keyType_(keyType)
     , keys_(std::pair{derivePublicKey(keyType_, secretKey), secretKey})
     , tokenSequence_(tokenSequence)
-    , revoked_(revoked)
+    , revoked_(revoked == Revoked::Yes)
 {
 }
 
-SigningKeys::SigningKeys(
-    KeyType const& keyType,
-    PublicKey const& publicKey,
-    std::uint32_t tokenSequence,
-    bool revoked)
-    : keyType_(keyType), keys_(publicKey), tokenSequence_(tokenSequence), revoked_(revoked)
+// Every PublicKey has a type, so value_or never falls back.
+SigningKeys::SigningKeys(PublicKey const& publicKey, std::uint32_t tokenSequence, Revoked revoked)
+    : keyType_(publicKeyType(publicKey).value_or(KeyType::Secp256k1))
+    , keys_(publicKey)
+    , tokenSequence_(tokenSequence)
+    , revoked_(revoked == Revoked::Yes)
 {
 }
 
@@ -126,7 +126,7 @@ SigningKeys::fromJson(json::Value const& jKeys, std::string const& keyFile)
 
     if (!jKeys["revoked"].isBool())
         Throw<std::runtime_error>(invalidField("revoked"));
-    auto const revoked = jKeys["revoked"].asBool();
+    auto const revoked = jKeys["revoked"].asBool() ? Revoked::Yes : Revoked::No;
 
     auto keys = [&] {
         if (jKeys["secret_key"].asString() == "external")
@@ -146,7 +146,7 @@ SigningKeys::fromJson(json::Value const& jKeys, std::string const& keyFile)
                     "Key file '" + keyFile +
                     R"(' has a "key_type" that does not match "public_key")");
             }
-            return SigningKeys(*keyType, *pubKey, tokenSequence, revoked);
+            return SigningKeys(*pubKey, tokenSequence, revoked);
         }
         auto const secret =
             parseBase58<SecretKey>(TokenType::NodePrivate, jKeys["secret_key"].asString());
@@ -159,7 +159,7 @@ SigningKeys::fromJson(json::Value const& jKeys, std::string const& keyFile)
     {
         if (!jKeys["domain"].isString())
             Throw<std::runtime_error>(invalidField("domain"));
-        keys.domain(jKeys["domain"].asString());
+        keys.setDomain(jKeys["domain"].asString());
     }
 
     if (jKeys.isMember("manifest"))
@@ -169,7 +169,7 @@ SigningKeys::fromJson(json::Value const& jKeys, std::string const& keyFile)
         auto bytes = strUnHex(jKeys["manifest"].asString());
         if (!bytes || bytes->empty())
             Throw<std::runtime_error>(invalidField("manifest"));
-        keys.checkManifest(*bytes, keys.revoked_);
+        keys.checkManifest(*bytes, revoked);
         keys.manifest_ = std::move(*bytes);
     }
 
@@ -277,22 +277,23 @@ SigningKeys::partialRevocation() const
 }
 
 void
-SigningKeys::checkManifest(std::vector<std::uint8_t> const& bytes, bool revoked) const
+SigningKeys::checkManifest(std::vector<std::uint8_t> const& bytes, Revoked revoked) const
 {
     auto const m = deserializeManifest(bytes);
-    if (!m || !m->verify() || m->masterKey != keys_.publicKey || m->revoked() != revoked)
+    if (!m || !m->verify() || m->masterKey != keys_.publicKey ||
+        m->revoked() != (revoked == Revoked::Yes))
         Throw<std::runtime_error>(kBadManifestError);
 }
 
 void
-SigningKeys::storeManifest(STObject const& st, bool revoked)
+SigningKeys::storeManifest(STObject const& st, Revoked revoked)
 {
     Serializer s;
     st.add(s);
     std::vector<std::uint8_t> bytes(s.begin(), s.end());
     checkManifest(bytes, revoked);
     manifest_ = std::move(bytes);
-    revoked_ = revoked;
+    revoked_ = revoked == Revoked::Yes;
 }
 
 std::optional<Manifest>
@@ -304,7 +305,7 @@ SigningKeys::storedManifest() const
 }
 
 std::string
-SigningKeys::startToken(KeyType const& keyType, std::optional<PublicKey> const& externalSigningKey)
+SigningKeys::startToken(KeyType keyType, std::optional<PublicKey> const& externalSigningKey)
 {
     if (externalSigningKey && *externalSigningKey == keys_.publicKey)
         Throw<std::runtime_error>("The signing key must differ from the master key");
@@ -409,7 +410,7 @@ SigningKeys::finishPending(
     }
     st[sfMasterSignature] = makeSlice(masterSig);
 
-    storeManifest(st, false);
+    storeManifest(st, Revoked::No);
     ++tokenSequence_;
     pending_.reset();
 
@@ -417,7 +418,7 @@ SigningKeys::finishPending(
 }
 
 ValidatorToken
-SigningKeys::createToken(KeyType const& keyType)
+SigningKeys::createToken(KeyType keyType)
 {
     if (!keys_.secretKey)
         Throw<std::runtime_error>("This key file cannot be used to sign tokens.");
@@ -449,7 +450,7 @@ SigningKeys::finishRevoke(Blob const& masterSig)
     STObject st = partialRevocation();
     st[sfMasterSignature] = makeSlice(masterSig);
 
-    storeManifest(st, true);
+    storeManifest(st, Revoked::Yes);
     pending_.reset();
 
     return base64Encode(manifest_.data(), manifest_.size());
@@ -504,7 +505,7 @@ SigningKeys::attestationData() const
 }
 
 void
-SigningKeys::domain(std::string d)
+SigningKeys::setDomain(std::string d)
 {
     if (pending_)
     {

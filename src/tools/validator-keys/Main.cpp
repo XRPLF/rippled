@@ -1,11 +1,11 @@
+#include <tools/validator-keys/Commands.h>
+
 #include <xrpl/basics/contract.h>
 #include <xrpl/protocol/BuildInfo.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 
 #include <boost/program_options.hpp>
-
-#include <tools/validator-keys/Commands.h>
 
 #include <cstdlib>
 #include <exception>

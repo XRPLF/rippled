@@ -14,7 +14,10 @@
 namespace xrpl::tools {
 
 /**
- * Reads a file of at most 4 MiB, the most a list document needs.
+ * Reads a file no larger than a list document needs.
+ *
+ * @param file The file's path
+ * @return The file's contents
  *
  * @throws std::runtime_error if the file cannot be read or is larger
  */
@@ -24,6 +27,10 @@ readFile(std::filesystem::path const& file);
 /**
  * Parses a base64 manifest the way a server reads one in a list: at most
  * `kMaxManifestBase64` characters, and its signatures verify.
+ *
+ * @param base64 The manifest as base64
+ * @return The manifest, or nothing if it is too long or does not
+ *         deserialize and verify
  */
 [[nodiscard]] std::optional<Manifest>
 parseManifest(std::string const& base64);
@@ -31,6 +38,9 @@ parseManifest(std::string const& base64);
 /**
  * Parses a public key given as hex: 33 bytes with a type byte a server
  * accepts.
+ *
+ * @param hex The key as hex
+ * @return The key, or nothing if @p hex is not one
  */
 [[nodiscard]] std::optional<PublicKey>
 parseHexKey(std::string const& hex);
@@ -38,6 +48,9 @@ parseHexKey(std::string const& hex);
 /**
  * Decodes canonical base64, or nothing. base64Decode returns partial data for
  * invalid input, so the decoded bytes must encode back to @p data.
+ *
+ * @param data The base64 text
+ * @return The decoded bytes, or nothing if @p data is not canonical base64
  */
 [[nodiscard]] std::optional<std::string>
 decodeBase64Exact(std::string const& data);
@@ -47,6 +60,9 @@ decodeBase64Exact(std::string const& data);
  * `create_token` prints it. The section header and `#` comment lines are
  * ignored and the base64 lines are joined.
  *
+ * @param tokenFile The token file's path
+ * @return The token
+ *
  * @throws std::runtime_error if the file cannot be read or is not a token
  */
 [[nodiscard]] ValidatorToken
@@ -55,6 +71,9 @@ loadTokenFile(std::filesystem::path const& tokenFile);
 /**
  * Reads a base64 manifest from a file. Comment lines and line breaks are
  * ignored.
+ *
+ * @param manifestFile The manifest file's path
+ * @return The manifest
  *
  * @throws std::runtime_error if the file cannot be read or the manifest does
  *         not deserialize and verify
@@ -68,21 +87,25 @@ loadManifestFile(std::filesystem::path const& manifestFile);
  */
 struct UnsignedList
 {
-    // The list as json::to_string writes it: one line, keys in sorted order.
+    /**
+     * The list as json::to_string writes it: one line, keys in sorted order.
+     */
     std::string bytes;
-    std::uint32_t sequence = 0;
-    std::optional<std::uint32_t> effective;
-    std::uint32_t expiration = 0;
-    // Master keys of the listed validators.
-    std::vector<PublicKey> validators;
+    std::uint32_t sequence = 0;              ///< The list's `sequence`.
+    std::optional<std::uint32_t> effective;  ///< The list's `effective`, if given.
+    std::uint32_t expiration = 0;            ///< The list's `expiration`.
+    std::vector<PublicKey> validators;       ///< Master keys of the listed validators.
 };
 
 /**
  * Parses an unsigned list and checks its fields the way a server does:
- * `sequence`, `expiration` and an optional `effective` are integers no
- * greater than 2147483647, `effective` is earlier than `expiration`, and
- * every entry of `validators` has a `validation_public_key` that is a hex
- * public key and, if present, a `manifest` for that key.
+ * `sequence`, `expiration` and an optional `effective` are integers a server
+ * reads as Int, `effective` is earlier than `expiration`, and every entry of
+ * `validators` has a `validation_public_key` that is a hex public key listed
+ * once and, if present, a `manifest` for that key.
+ *
+ * @param text The list as JSON text
+ * @return The list, with the bytes to sign
  *
  * @throws std::runtime_error naming the first failed check
  */
@@ -91,6 +114,9 @@ parseUnsignedList(std::string const& text);
 
 /**
  * Reads and parses an unsigned list file.
+ *
+ * @param file The list file's path
+ * @return The list, with the bytes to sign
  *
  * @throws std::runtime_error if the file cannot be read or fails a check
  */
@@ -109,7 +135,12 @@ void
 requireUnexpired(UnsignedList const& list, std::uint32_t now);
 
 /**
- * Returns the hex signature of the list's bytes.
+ * Signs the list's bytes.
+ *
+ * @param list The list to sign
+ * @param signingKey The public key of @p signingSecret
+ * @param signingSecret The token's signing secret
+ * @return The signature as hex
  */
 [[nodiscard]] std::string
 signList(UnsignedList const& list, PublicKey const& signingKey, SecretKey const& signingSecret);
@@ -142,6 +173,15 @@ signList(UnsignedList const& list, PublicKey const& signingKey, SecretKey const&
  *         blob whose signature does not verify under the token's signing key,
  *         or holds a blob whose `sequence` is not below @p list's; or if
  *         @p list's `expiration` is not after @p now
+ *
+ * @param manifestBase64 The token's manifest as base64
+ * @param masterKey The publisher's master key
+ * @param list The signed list
+ * @param signatureHex The list's signature as hex
+ * @param version 1 or 2
+ * @param append A version 2 document to add the blob to
+ * @param now Seconds since the XRP Ledger epoch
+ * @return The document
  */
 [[nodiscard]] json::Value
 makeSignedList(
@@ -154,7 +194,12 @@ makeSignedList(
     std::uint32_t now);
 
 /**
- * Seconds since the XRP Ledger epoch, now.
+ * Returns the time now as seconds since the XRP Ledger epoch.
+ *
+ * @return The seconds
+ *
+ * @throws std::runtime_error if the system clock is outside the range of
+ *         network time
  */
 [[nodiscard]] std::uint32_t
 netClockNow();

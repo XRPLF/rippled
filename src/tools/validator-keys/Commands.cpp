@@ -1,5 +1,8 @@
 #include <tools/validator-keys/Commands.h>
 
+#include <tools/validator-keys/ListSigning.h>
+#include <tools/validator-keys/SigningKeys.h>
+
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/FileUtilities.h>
 #include <xrpl/basics/Slice.h>
@@ -23,8 +26,6 @@
 
 #include <sys/stat.h>
 #include <sys/types.h>
-#include <tools/validator-keys/ListSigning.h>
-#include <tools/validator-keys/SigningKeys.h>
 
 #include <dirent.h>
 #include <unistd.h>
@@ -313,7 +314,7 @@ private:
  * Decodes a signature given as hex or base64. Only using it shows whether it
  * is right, so any string that decodes is accepted.
  */
-Blob
+[[nodiscard]] Blob
 decodeSignature(std::string const& data)
 {
     if (auto const bytes = strUnHex(data))
@@ -323,7 +324,7 @@ decodeSignature(std::string const& data)
     Throw<std::runtime_error>("Invalid signature encoding");
 }
 
-json::Value
+[[nodiscard]] json::Value
 readJsonFile(std::filesystem::path const& file)
 {
     json::Value jv;
@@ -332,7 +333,7 @@ readJsonFile(std::filesystem::path const& file)
     return jv;
 }
 
-std::string
+[[nodiscard]] std::string
 nodePublic(SigningKeys const& keys)
 {
     return toBase58(TokenType::NodePublic, keys.publicKey());
@@ -349,7 +350,7 @@ SigningKeys
 loadUnrevoked(std::filesystem::path const& keyFile)
 {
     auto const keys = loadKeyFile(keyFile);
-    if (keys.revoked())
+    if (keys.isRevoked())
         Throw<std::runtime_error>("Operation error: The specified master key has been revoked!");
     return keys;
 }
@@ -357,7 +358,7 @@ loadUnrevoked(std::filesystem::path const& keyFile)
 void
 warnRevocation(SigningKeys const& keys, std::ostream& err)
 {
-    if (keys.revoked())
+    if (keys.isRevoked())
     {
         err << "WARNING: Validator keys have already been revoked!\n\n";
     }
@@ -422,7 +423,7 @@ cmdCreateExternal(Args const& args, Context const& ctx)
 {
     auto const publicKey = parsePublicKey(args[0]);
     // Every PublicKey has a type, so value_or never falls back.
-    SigningKeys const keys(publicKeyType(publicKey).value_or(KeyType::Secp256k1), publicKey);
+    SigningKeys const keys(publicKey);
     createKeyFile(ctx.options.keyFile, keys);
     storedNotice(ctx.options.keyFile, ctx.out);
     return EXIT_SUCCESS;
@@ -517,7 +518,7 @@ setDomain(std::string const& domain, Context const& ctx)
         return EXIT_SUCCESS;
     }
 
-    keys.domain(domain);
+    keys.setDomain(domain);
     auto const token = keys.createToken(kDefaultTokenKeyType);
     saveKeyFile(ctx.options.keyFile, keys);
 
@@ -563,7 +564,7 @@ cmdSign(Args const& args, Context const& ctx)
     if (data.empty())
         Throw<std::runtime_error>("Syntax error: Must specify data string to sign");
     auto const keys = loadKeyFile(ctx.options.keyFile);
-    if (keys.revoked())
+    if (keys.isRevoked())
         ctx.err << "WARNING: Validator keys have been revoked!\n\n";
     ctx.out << keys.sign(data) << std::endl;
     return EXIT_SUCCESS;
@@ -630,7 +631,7 @@ cmdSignHex(Args const& args, Context const& ctx)
     auto const keys = loadKeyFile(ctx.options.keyFile);
     // signHex refuses empty or undecodable data, so the bytes decode here.
     auto const signature = keys.signHex(args[0]);
-    if (keys.revoked())
+    if (keys.isRevoked())
         ctx.err << "WARNING: Validator keys have been revoked!\n\n";
     describeManifestSigningData(
         strUnHex(boost::algorithm::trim_copy(args[0])).value_or(Blob()), ctx.err);
@@ -781,175 +782,173 @@ struct Command
     int (*run)(Args const&, Context const&);
 };
 
-constexpr std::array<Command, 18> kCommands{
+constexpr auto kCommands = std::to_array<Command>({
     {
-        {
-            .name = "create_keys",
-            .synopsis = "",
-            .help = "Generate validator keys.",
-            .minArgs = 0,
-            .maxArgs = 0,
-            .options = {"keyfile"},
-            .run = cmdCreateKeys,
-        },
-        {
-            .name = "create_external",
-            .synopsis = "<public key>",
-            .help = "Generate validator keys whose master key an external signer holds.",
-            .minArgs = 1,
-            .maxArgs = 1,
-            .options = {"keyfile"},
-            .run = cmdCreateExternal,
-        },
-        {
-            .name = "create_token",
-            .synopsis = "",
-            .help = "Generate validator token.",
-            .minArgs = 0,
-            .maxArgs = 0,
-            .options = {"keyfile", "token-key-type", "out"},
-            .run = cmdCreateToken,
-        },
-        {
-            .name = "start_token",
-            .synopsis = "",
-            .help = "Print the bytes a token's signatures cover; --signing-key names an external "
-                    "signing key.",
-            .minArgs = 0,
-            .maxArgs = 0,
-            .options = {"keyfile", "token-key-type", "signing-key"},
-            .run = cmdStartToken,
-        },
-        {
-            .name = "finish_token",
-            .synopsis = "<master sig> [<signing sig>]",
-            .help = "Finish the token with the external signature(s).",
-            .minArgs = 1,
-            .maxArgs = 2,
-            .options = {"keyfile", "out"},
-            .run = cmdFinishToken,
-        },
-        {
-            .name = "revoke_keys",
-            .synopsis = "",
-            .help = "Revoke validator keys.",
-            .minArgs = 0,
-            .maxArgs = 0,
-            .options = {"keyfile", "out"},
-            .run = cmdRevokeKeys,
-        },
-        {
-            .name = "start_revoke_keys",
-            .synopsis = "",
-            .help = "Print the bytes a revocation's signature covers.",
-            .minArgs = 0,
-            .maxArgs = 0,
-            .options = {"keyfile"},
-            .run = cmdStartRevokeKeys,
-        },
-        {
-            .name = "finish_revoke_keys",
-            .synopsis = "<sig>",
-            .help = "Finish the revocation with the external signature.",
-            .minArgs = 1,
-            .maxArgs = 1,
-            .options = {"keyfile", "out"},
-            .run = cmdFinishRevokeKeys,
-        },
-        {
-            .name = "set_domain",
-            .synopsis = "<domain>",
-            .help = "Associate a domain with the validator key.",
-            .minArgs = 1,
-            .maxArgs = 1,
-            .options = {"keyfile", "out"},
-            .run = cmdSetDomain,
-        },
-        {
-            .name = "clear_domain",
-            .synopsis = "",
-            .help = "Disassociate a domain from a validator key.",
-            .minArgs = 0,
-            .maxArgs = 0,
-            .options = {"keyfile", "out"},
-            .run = cmdClearDomain,
-        },
-        {
-            .name = "attest_domain",
-            .synopsis = "",
-            .help = "Produce the attestation string for a domain.",
-            .minArgs = 0,
-            .maxArgs = 0,
-            .options = {"keyfile"},
-            .run = cmdAttestDomain,
-        },
-        {
-            .name = "sign",
-            .synopsis = "<data>",
-            .help = "Sign string with validator key.",
-            .minArgs = 1,
-            .maxArgs = 1,
-            .options = {"keyfile"},
-            .run = cmdSign,
-        },
-        {
-            .name = "sign_hex",
-            .synopsis = "<data>",
-            .help = "Decode and sign hex string with validator key.",
-            .minArgs = 1,
-            .maxArgs = 1,
-            .options = {"keyfile"},
-            .run = cmdSignHex,
-        },
-        {
-            .name = "show_manifest",
-            .synopsis = "[hex|base64]",
-            .help = "Display the last generated manifest.",
-            .minArgs = 0,
-            .maxArgs = 1,
-            .options = {"keyfile"},
-            .run = cmdShowManifest,
-        },
-        {
-            .name = "sign_list",
-            .synopsis = "<unsigned list>",
-            .help = "Sign a list with --token-file.",
-            .minArgs = 1,
-            .maxArgs = 1,
-            .options = {"token-file", "out", "list-version", "append"},
-            .run = cmdSignList,
-        },
-        {
-            .name = "start_sign_list",
-            .synopsis = "<unsigned list>",
-            .help = "Print the bytes to sign with an external signing key; needs --manifest-file.",
-            .minArgs = 1,
-            .maxArgs = 1,
-            .options = {"manifest-file"},
-            .run = cmdStartSignList,
-        },
-        {
-            .name = "finish_sign_list",
-            .synopsis = "<sig> <unsigned list>",
-            .help = "Assemble the signed list from an external signature; needs --manifest-file.",
-            .minArgs = 2,
-            .maxArgs = 2,
-            .options = {"manifest-file", "out", "list-version", "append"},
-            .run = cmdFinishSignList,
-        },
-        {
-            .name = "verify_list",
-            .synopsis = "<list>",
-            .help = "Check a published list; --validators and --expected-key add checks.",
-            .minArgs = 1,
-            .maxArgs = 1,
-            .options = {"validators", "expected-key"},
-            .run = cmdVerifyList,
-        },
+        .name = "create_keys",
+        .synopsis = "",
+        .help = "Generate validator keys.",
+        .minArgs = 0,
+        .maxArgs = 0,
+        .options = {"keyfile"},
+        .run = cmdCreateKeys,
     },
-};
+    {
+        .name = "create_external",
+        .synopsis = "<public key>",
+        .help = "Generate validator keys whose master key an external signer holds.",
+        .minArgs = 1,
+        .maxArgs = 1,
+        .options = {"keyfile"},
+        .run = cmdCreateExternal,
+    },
+    {
+        .name = "create_token",
+        .synopsis = "",
+        .help = "Generate validator token.",
+        .minArgs = 0,
+        .maxArgs = 0,
+        .options = {"keyfile", "token-key-type", "out"},
+        .run = cmdCreateToken,
+    },
+    {
+        .name = "start_token",
+        .synopsis = "",
+        .help = "Print the bytes a token's signatures cover; --signing-key names an external "
+                "signing key.",
+        .minArgs = 0,
+        .maxArgs = 0,
+        .options = {"keyfile", "token-key-type", "signing-key"},
+        .run = cmdStartToken,
+    },
+    {
+        .name = "finish_token",
+        .synopsis = "<master sig> [<signing sig>]",
+        .help = "Finish the token with the external signature(s).",
+        .minArgs = 1,
+        .maxArgs = 2,
+        .options = {"keyfile", "out"},
+        .run = cmdFinishToken,
+    },
+    {
+        .name = "revoke_keys",
+        .synopsis = "",
+        .help = "Revoke validator keys.",
+        .minArgs = 0,
+        .maxArgs = 0,
+        .options = {"keyfile", "out"},
+        .run = cmdRevokeKeys,
+    },
+    {
+        .name = "start_revoke_keys",
+        .synopsis = "",
+        .help = "Print the bytes a revocation's signature covers.",
+        .minArgs = 0,
+        .maxArgs = 0,
+        .options = {"keyfile"},
+        .run = cmdStartRevokeKeys,
+    },
+    {
+        .name = "finish_revoke_keys",
+        .synopsis = "<sig>",
+        .help = "Finish the revocation with the external signature.",
+        .minArgs = 1,
+        .maxArgs = 1,
+        .options = {"keyfile", "out"},
+        .run = cmdFinishRevokeKeys,
+    },
+    {
+        .name = "set_domain",
+        .synopsis = "<domain>",
+        .help = "Associate a domain with the validator key.",
+        .minArgs = 1,
+        .maxArgs = 1,
+        .options = {"keyfile", "out"},
+        .run = cmdSetDomain,
+    },
+    {
+        .name = "clear_domain",
+        .synopsis = "",
+        .help = "Disassociate a domain from a validator key.",
+        .minArgs = 0,
+        .maxArgs = 0,
+        .options = {"keyfile", "out"},
+        .run = cmdClearDomain,
+    },
+    {
+        .name = "attest_domain",
+        .synopsis = "",
+        .help = "Produce the attestation string for a domain.",
+        .minArgs = 0,
+        .maxArgs = 0,
+        .options = {"keyfile"},
+        .run = cmdAttestDomain,
+    },
+    {
+        .name = "sign",
+        .synopsis = "<data>",
+        .help = "Sign string with validator key.",
+        .minArgs = 1,
+        .maxArgs = 1,
+        .options = {"keyfile"},
+        .run = cmdSign,
+    },
+    {
+        .name = "sign_hex",
+        .synopsis = "<data>",
+        .help = "Decode and sign hex string with validator key.",
+        .minArgs = 1,
+        .maxArgs = 1,
+        .options = {"keyfile"},
+        .run = cmdSignHex,
+    },
+    {
+        .name = "show_manifest",
+        .synopsis = "[hex|base64]",
+        .help = "Display the last generated manifest.",
+        .minArgs = 0,
+        .maxArgs = 1,
+        .options = {"keyfile"},
+        .run = cmdShowManifest,
+    },
+    {
+        .name = "sign_list",
+        .synopsis = "<unsigned list>",
+        .help = "Sign a list with --token-file.",
+        .minArgs = 1,
+        .maxArgs = 1,
+        .options = {"token-file", "out", "list-version", "append"},
+        .run = cmdSignList,
+    },
+    {
+        .name = "start_sign_list",
+        .synopsis = "<unsigned list>",
+        .help = "Print the bytes to sign with an external signing key; needs --manifest-file.",
+        .minArgs = 1,
+        .maxArgs = 1,
+        .options = {"manifest-file"},
+        .run = cmdStartSignList,
+    },
+    {
+        .name = "finish_sign_list",
+        .synopsis = "<sig> <unsigned list>",
+        .help = "Assemble the signed list from an external signature; needs --manifest-file.",
+        .minArgs = 2,
+        .maxArgs = 2,
+        .options = {"manifest-file", "out", "list-version", "append"},
+        .run = cmdFinishSignList,
+    },
+    {
+        .name = "verify_list",
+        .synopsis = "<list>",
+        .help = "Check a published list; --validators and --expected-key add checks.",
+        .minArgs = 1,
+        .maxArgs = 1,
+        .options = {"validators", "expected-key"},
+        .run = cmdVerifyList,
+    },
+});
 
-Command const&
+[[nodiscard]] Command const&
 findCommand(std::string_view name)
 {
     auto const it = std::ranges::find(kCommands, name, &Command::name);

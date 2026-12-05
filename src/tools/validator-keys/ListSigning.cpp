@@ -6,6 +6,7 @@
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/contract.h>
+#include <xrpl/basics/safe_cast.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_reader.h>
@@ -23,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -43,7 +45,7 @@ constexpr std::size_t kMaxListBytes = 4 * 1024 * 1024;
 
 // The base64 lines of a config-style block, without its section header or
 // comment lines.
-std::vector<std::string>
+[[nodiscard]] std::vector<std::string>
 base64Lines(std::string const& text)
 {
     std::vector<std::string> lines;
@@ -57,7 +59,7 @@ base64Lines(std::string const& text)
 }
 
 // An integer field as a server reads it: type Int, so at most 2147483647.
-std::optional<std::uint32_t>
+[[nodiscard]] std::optional<std::uint32_t>
 listInteger(json::Value const& obj, char const* name)
 {
     if (!obj.isMember(name) || !obj[name].isInt() || obj[name].asInt() < 0)
@@ -120,7 +122,7 @@ checkedList(std::string bytes, json::Value const& jv)
         // A server counts each entry toward the key's publisher count
         // (ValidatorList::updatePublisherList), so a repeat would count one
         // publisher twice against the list threshold.
-        if (std::ranges::find(list.validators, *key) != list.validators.end())
+        if (std::ranges::contains(list.validators, *key))
             Throw<std::runtime_error>("\"validators\" lists " + keyText + " more than once");
 
         if (entry.isMember(jss::manifest))
@@ -140,7 +142,7 @@ checkedList(std::string bytes, json::Value const& jv)
     return list;
 }
 
-json::Value
+[[nodiscard]] json::Value
 parseObject(std::string const& text)
 {
     json::Reader reader;
@@ -152,7 +154,7 @@ parseObject(std::string const& text)
 
 // A published blob's list, checked as an unsigned list is: the tool copies only
 // a blob it would sign itself.
-UnsignedList
+[[nodiscard]] UnsignedList
 blobList(std::string const& blobBytes)
 {
     try
@@ -173,6 +175,11 @@ readFile(std::filesystem::path const& file)
 {
     std::error_code ec;
     auto text = getFileContents(ec, file, kMaxListBytes);
+    if (ec == std::errc::file_too_large)
+    {
+        Throw<std::runtime_error>(
+            "File is larger than " + std::to_string(kMaxListBytes) + " bytes: " + file.string());
+    }
     if (ec)
         Throw<std::runtime_error>("Failed to open file: " + file.string());
     return text;
@@ -376,7 +383,7 @@ makeSignedList(
 
     jv[jss::manifest] = manifestBase64;
     jv[jss::public_key] = strHex(masterKey);
-    jv[jss::version] = static_cast<int>(version);
+    jv[jss::version] = unsafeCast<int>(version);
 
     auto const blob = base64Encode(list.bytes);
     if (version == 1)
@@ -398,7 +405,10 @@ netClockNow()
 {
     using namespace std::chrono;
     auto const since1970 = duration_cast<seconds>(system_clock::now().time_since_epoch());
-    return static_cast<std::uint32_t>((since1970 - kEpochOffset).count());
+    auto const count = (since1970 - kEpochOffset).count();
+    if (count < 0 || count > std::numeric_limits<std::uint32_t>::max())
+        Throw<std::runtime_error>("The system clock is outside the range of network time");
+    return unsafeCast<std::uint32_t>(count);
 }
 
 json::Value
