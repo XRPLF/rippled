@@ -532,7 +532,10 @@ ManifestCache::applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> 
         if (auto const seq = getSequence(pk); seq && *seq >= sle->getFieldU32(sfSequence))
             continue;
 
-        if (auto mo = manifestFromLedgerEntry(*sle, j_); mo &&
+        // A ledger that is not validated can hold an entry under a key that
+        // did not sign it. Only the manifest of the key that was asked for is
+        // applied.
+        if (auto mo = manifestFromLedgerEntry(*sle, j_); mo && mo->masterKey == pk &&
             applyManifest(std::move(*mo), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Accepted)
             ++accepted;

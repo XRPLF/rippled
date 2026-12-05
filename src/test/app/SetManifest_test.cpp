@@ -2162,6 +2162,43 @@ struct SetManifest_test : public beast::unit_test::Suite
     }
 
     void
+    testLedgerCopyUnderOtherMaster(FeatureBitset features)
+    {
+        testcase("A ledger manifest stored under another master key is not applied");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+        Account const other{"other", KeyType::Ed25519};
+        env.fund(XRP(1000), master);
+        env.close();
+
+        expectEngineResult(submit(env, makeManifest(master, ephemeral, 1)), "tesSUCCESS");
+        env.close();
+
+        // No transaction can store an entry under another key. A ledger that
+        // peers supply and that is not validated can hold one.
+        ManifestCache cache;
+        ManifestLedgerReader const reader = [&](Keylet const&) {
+            return env.closed()->read(keylet::manifest(master.pk()));
+        };
+        {
+            auto const accepted = cache.applyLedger(reader, HashSet<PublicKey>{other.pk()});
+            BEAST_EXPECTS(accepted == 0, std::to_string(accepted));
+        }
+        BEAST_EXPECT(!cache.getSequence(master.pk()));
+        BEAST_EXPECT(!cache.getSequence(other.pk()));
+
+        // The same entry under its own key is applied.
+        {
+            auto const accepted = cache.applyLedger(reader, HashSet<PublicKey>{master.pk()});
+            BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
+        }
+    }
+
+    void
     testAuthorityMarkers(FeatureBitset features)
     {
         testcase("Manifest authority markers");
@@ -2601,6 +2638,7 @@ public:
         testSigningKeyProbeLimit(sa);
         testZeroBaseFee(sa);
         testLedgerReaderEdges(sa);
+        testLedgerCopyUnderOtherMaster(sa);
         testAuthorityMarkers(sa);
         testVerdictAcrossActivation(sa);
         testUOVSubmission(sa);
