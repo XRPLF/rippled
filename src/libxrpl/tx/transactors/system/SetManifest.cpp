@@ -305,6 +305,23 @@ SetManifest::preclaim(PreclaimContext const& ctx)
                 JLOG(ctx.j.warn()) << "SetManifest: Manifest sequence already passed. " << id;
                 return tefPAST_MANIFEST_SEQ;
             }
+
+            // At most one SetManifest of an account is applied in each
+            // ledger, so that each one that takes a place in a ledger pays
+            // its fee when the ledger closes. A revocation does not wait.
+            //
+            // A closed ledger threads the copy to its own sequence. An open
+            // ledger threads nothing, so a copy that it wrote has no
+            // sfPreviousTxnID; each copy from a closed ledger has one.
+            bool const writtenInThisLedger = sleOld->at(sfPreviousTxnLgrSeq) == ctx.view.seq() ||
+                sleOld->at(sfPreviousTxnID) == beast::kZero;
+            if (writtenInThisLedger &&
+                newManifest.sequence != std::numeric_limits<std::uint32_t>::max())
+            {
+                JLOG(ctx.j.debug())
+                    << "SetManifest: A manifest of the account is in this ledger. " << id;
+                return terRETRY;
+            }
         }
     }
 

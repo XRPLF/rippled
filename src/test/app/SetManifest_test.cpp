@@ -2924,6 +2924,68 @@ class SetManifest_test : public beast::unit_test::Suite
     }
 
     void
+    testOnePerLedger(FeatureBitset features)
+    {
+        using namespace jtx;
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const eph1{"eph1", KeyType::Ed25519};
+        Account const eph2{"eph2", KeyType::Ed25519};
+
+        {
+            testcase("One ledger: a second manifest of the account waits");
+
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master);
+            env.close();
+
+            expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tesSUCCESS");
+            expectEngineResult(submit(env, makeManifest(master, eph2, 2)), "terRETRY");
+            env.close();
+
+            // The ledger that closed holds the first manifest only, and the
+            // account paid for one: 10 * (100 + 10 * 208).
+            auto const closed = env.closed();
+            auto const sle = closed->read(keylet::manifest(master.pk()));
+            if (!BEAST_EXPECT(sle))
+                return;
+            BEAST_EXPECTS(
+                sle->getFieldU32(sfSequence) == 1, std::to_string(sle->getFieldU32(sfSequence)));
+            BEAST_EXPECT(closed->exists(keylet::manifest(eph1.pk())));
+            BEAST_EXPECT(!closed->exists(keylet::manifest(eph2.pk())));
+            auto const root = closed->read(keylet::account(master.id()));
+            if (!BEAST_EXPECT(root))
+                return;
+            BEAST_EXPECTS(
+                root->getFieldAmount(sfBalance) == XRP(1000) - drops(21'800),
+                to_string(root->getFieldAmount(sfBalance)));
+        }
+
+        {
+            testcase("One ledger: a revocation does not wait");
+
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master);
+            env.close();
+
+            expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tesSUCCESS");
+            expectEngineResult(
+                submit(env, makeManifest(master, eph1, std::numeric_limits<std::uint32_t>::max())),
+                "tesSUCCESS");
+            env.close();
+
+            auto const closed = env.closed();
+            auto const sle = closed->read(keylet::manifest(master.pk()));
+            if (!BEAST_EXPECT(sle))
+                return;
+            BEAST_EXPECTS(
+                sle->getFieldU32(sfSequence) == 0xFFFFFFFF,
+                std::to_string(sle->getFieldU32(sfSequence)));
+            BEAST_EXPECT(!closed->exists(keylet::manifest(eph1.pk())));
+        }
+    }
+
+    void
     testVerdictAcrossActivation(FeatureBitset features)
     {
         testcase("Verdict before activation is not cached");
@@ -3062,6 +3124,7 @@ public:
         testAuthorityMarkers(all);
         testSecp256k1Keys(all);
         testReplayInOpenLedger(all);
+        testOnePerLedger(all);
         testVerdictAcrossActivation(all);
         testAccountTxnID(all);
         testClosedLedgerFee(all);
