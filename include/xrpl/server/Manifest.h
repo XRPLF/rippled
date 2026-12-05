@@ -230,11 +230,6 @@ to_string(Manifest const& m);
 constexpr std::size_t kMaxClassicalManifestBytes = 358;
 
 /**
- * The encoded form of @ref kMaxClassicalManifestBytes, in base64 characters.
- */
-constexpr std::size_t kMaxClassicalManifestBase64 = base64::encodedSize(kMaxClassicalManifestBytes);
-
-/**
  * Largest manifest, in decoded bytes.
  *
  *   The largest manifest has a uov master key and a uov signing key, each a
@@ -433,22 +428,6 @@ validatorKeysEnabled(Manifest const& m, Rules const& rules);
  */
 [[nodiscard]] bool
 manifestKeysEnabled(Manifest const& m, bool uovEnabled);
-
-/**
- * The validator reference of a manifest's uov master key, read from its first
- * fields without parsing the rest: sfSequence (after sfVersion, when present),
- * then sfPublicKey.
- *
- * Lets a caller refuse a long manifest that cannot be a configured uov
- * publisher's before it parses up to @ref kMaxManifestBytes.
- *
- * @param serialized The serialized manifest.
- * @return The reference of the master key form, or std::nullopt when the
- *         master key is not a uov key form or the bytes do not start as a
- *         manifest's do.
- */
-[[nodiscard]] std::optional<PublicKey>
-manifestMasterReference(Slice const& serialized);
 
 /**
  * Largest manifest a peer may send under the rules, in decoded bytes.

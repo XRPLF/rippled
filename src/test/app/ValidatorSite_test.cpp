@@ -667,7 +667,7 @@ private:
     void
     testUovPublisherSiteWithoutQuantumUOV()
     {
-        testcase("A uov publisher's list fetched without QuantumUOV is kept");
+        testcase("A uov publisher's list fetched without QuantumUOV is applied");
         using namespace jtx;
         using namespace std::chrono_literals;
 
@@ -699,12 +699,26 @@ private:
         uri << "http://" << server->localEndpoint() << "/validators";
         auto const status = fetchOnce(env, journal, uri.str());
         BEAST_EXPECTS(
-            status[jss::last_refresh_status] == "kept",
+            status[jss::last_refresh_status] == "accepted",
             to_string(status) + "\n" + sink.messages().str());
         BEAST_EXPECTS(!status.isMember(jss::last_refresh_message), to_string(status));
         for (auto const& val : list)
-            BEAST_EXPECT(!trustedKeys.listed(val.masterPublic));
-        BEAST_EXPECT(!trustedKeys.getAvailable(reference));
+        {
+            BEAST_EXPECT(trustedKeys.listed(val.masterPublic));
+            BEAST_EXPECT(!trustedKeys.trusted(val.masterPublic));
+        }
+        BEAST_EXPECT(trustedKeys.getAvailable(reference));
+
+        // The next round decides trust.
+        trustedKeys.updateTrusted(
+            {},
+            env.timeKeeper().now(),
+            env.app().getOPs(),
+            env.app().getOverlay(),
+            env.app().getHashRouter(),
+            true);
+        for (auto const& val : list)
+            BEAST_EXPECT(trustedKeys.trusted(val.masterPublic));
     }
 
 public:

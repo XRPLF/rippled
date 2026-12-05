@@ -1054,9 +1054,7 @@ public:
             }
         }
 
-        // manifestMasterReference reads a uov master key from the first
-        // fields of a serialized manifest: sfVersion when present, sfSequence
-        // and sfPublicKey.
+        // A uov master key over a uov signing key is accepted only where uov keys are.
         {
             auto const seed1 =
                 strUnHex("FFFEFDFCFBFAF9F8F7F6F5F4F3F2F1F0EFEEEDECEBEAE9E8E7E6E5E4E3E2E1E0");
@@ -1064,70 +1062,12 @@ public:
             if (!seed1)
                 return;
             auto const master = jtx::uovValidatorKey(SecretKey{makeSlice(*seed1)});
-            std::string const reference1 =
-                "F26BB522B78F04B7E2DBEFE83145400073D10DD4231360F2DE0B7713B332CE9CE4";
-            auto const referenceText = [](std::string const& serialized) -> std::string {
-                auto const reference = manifestMasterReference(makeSlice(serialized));
-                return reference ? strHex(*reference) : "none";
-            };
-
-            // A signed manifest of the uov master key.
-            auto const signedManifest = jtx::uovMasterManifest(master, signing, 1);
-            BEAST_EXPECTS(
-                referenceText(signedManifest) == reference1, referenceText(signedManifest));
-            {
-                auto const m = deserializeManifest(signedManifest);
-                BEAST_EXPECT(m);
-                if (!m)
-                    return;
-                BEAST_EXPECT(manifestKeysEnabled(*m, true));
-                BEAST_EXPECT(!manifestKeysEnabled(*m, false));
-            }
-
-            // The first fields of a manifest of the uov master key, unsigned:
-            // the function reads no field after sfPublicKey.
-            auto const fieldsOf = [&](bool version, bool sequence, bool publicKey) {
-                STObject st(sfGeneric);
-                if (version)
-                    st[sfVersion] = std::uint16_t{1};
-                if (sequence)
-                    st[sfSequence] = 1;
-                if (publicKey)
-                    st[sfPublicKey] = makeSlice(master.keyForm);
-                st[sfSigningPubKey] = makeSlice(signing.keyForm);
-                Serializer s;
-                st.add(s);
-                return std::string(static_cast<char const*>(s.data()), s.size());
-            };
-
-            // sfVersion is passed over.
-            auto const versioned = fieldsOf(true, true, true);
-            BEAST_EXPECTS(referenceText(versioned) == reference1, referenceText(versioned));
-
-            // No sfSequence, and sfSequence with no sfPublicKey after it.
-            BEAST_EXPECTS(
-                referenceText(fieldsOf(false, false, true)) == "none",
-                referenceText(fieldsOf(false, false, true)));
-            BEAST_EXPECTS(
-                referenceText(fieldsOf(false, true, false)) == "none",
-                referenceText(fieldsOf(false, true, false)));
-
-            // No bytes, and bytes that end where the length of sfPublicKey starts.
-            BEAST_EXPECTS(referenceText(std::string{}) == "none", referenceText(std::string{}));
-            BEAST_EXPECTS(
-                referenceText(versioned.substr(0, 10)) == "none",
-                referenceText(versioned.substr(0, 10)));
-
-            // A master key that is not a uov key form has no reference.
-            auto const classicalMaster = randomKeyPair(KeyType::Secp256k1);
-            auto const classicalSigning = randomKeyPair(KeyType::Secp256k1);
-            auto const classical = base64Decode(makeManifestString(
-                classicalMaster.first,
-                classicalMaster.second,
-                classicalSigning.first,
-                classicalSigning.second,
-                1));
-            BEAST_EXPECTS(referenceText(classical) == "none", referenceText(classical));
+            auto const m = deserializeManifest(jtx::uovMasterManifest(master, signing, 1));
+            BEAST_EXPECT(m);
+            if (!m)
+                return;
+            BEAST_EXPECT(manifestKeysEnabled(*m, true));
+            BEAST_EXPECT(!manifestKeysEnabled(*m, false));
         }
     }
 

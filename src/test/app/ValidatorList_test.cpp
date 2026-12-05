@@ -15,7 +15,6 @@
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/strHex.h>
-#include <xrpl/beast/hash/uhash.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
@@ -27,7 +26,6 @@
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
-#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -59,7 +57,6 @@
 #include <optional>
 #include <sstream>
 #include <string>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -663,7 +660,6 @@ private:
 
         checkResult(
             trustedKeys->applyLists(
-                env.current()->rules(),
                 manifest1,
                 version,
                 {
@@ -703,7 +699,6 @@ private:
 
         checkResult(
             trustedKeys->applyLists(
-                env.current()->rules(),
                 manifest1,
                 version2,
                 {
@@ -742,7 +737,6 @@ private:
 
         checkResult(
             trustedKeys->applyLists(
-                env.current()->rules(),
                 manifest1,
                 version,
                 {
@@ -761,7 +755,6 @@ private:
 
         checkResult(
             trustedKeys->applyLists(
-                env.current()->rules(),
                 manifest1,
                 version,
                 {
@@ -780,7 +773,6 @@ private:
         // try empty or mangled manifest
         checkResult(
             trustedKeys->applyLists(
-                env.current()->rules(),
                 "",
                 version,
                 {
@@ -794,7 +786,6 @@ private:
 
         checkResult(
             trustedKeys->applyLists(
-                env.current()->rules(),
                 base64Encode("not a manifest"),
                 version,
                 {
@@ -812,7 +803,6 @@ private:
 
         checkResult(
             trustedKeys->applyLists(
-                env.current()->rules(),
                 untrustedManifest,
                 version,
                 {{.blob = blob2, .signature = sig2, .manifest = {}}},
@@ -825,7 +815,6 @@ private:
         auto const badVersion = 666;
         checkResult(
             trustedKeys->applyLists(
-                env.current()->rules(),
                 manifest1,
                 badVersion,
                 {{.blob = blob2, .signature = sig2, .manifest = {}}},
@@ -841,11 +830,7 @@ private:
 
         checkResult(
             trustedKeys->applyLists(
-                env.current()->rules(),
-                manifest1,
-                version,
-                {{.blob = blob3, .signature = sig3, .manifest = {}}},
-                siteUri),
+                manifest1, version, {{.blob = blob3, .signature = sig3, .manifest = {}}}, siteUri),
             publisherPublic,
             ListDisposition::Accepted,
             ListDisposition::Accepted);
@@ -866,7 +851,6 @@ private:
         // do not re-apply lists with past or current sequence numbers
         checkResult(
             trustedKeys->applyLists(
-                env.current()->rules(),
                 manifest1,
                 version,
                 {
@@ -890,7 +874,6 @@ private:
 
         checkResult(
             trustedKeys->applyLists(
-                env.current()->rules(),
                 manifest2,
                 version,
                 {
@@ -919,7 +902,6 @@ private:
         auto const badSig = signList(blob5, pubSigningKeys1);
         checkResult(
             trustedKeys->applyLists(
-                env.current()->rules(),
                 manifest1,
                 version,
                 {{.blob = blob5, .signature = badSig, .manifest = {}}},
@@ -936,7 +918,6 @@ private:
         // Reprocess the pending list, but the signature is no longer valid
         checkResult(
             trustedKeys->applyLists(
-                env.current()->rules(),
                 manifest1,
                 version,
                 {
@@ -994,7 +975,6 @@ private:
 
         checkResult(
             trustedKeys->applyLists(
-                env.current()->rules(),
                 manifest2,
                 version,
                 {
@@ -1022,7 +1002,6 @@ private:
 
         checkResult(
             trustedKeys->applyLists(
-                env.current()->rules(),
                 maxManifest,
                 version,
                 {{.blob = blob9, .signature = sig9, .manifest = {}}},
@@ -1093,8 +1072,8 @@ private:
         }
 
         BEAST_EXPECT(
-            trustedKeys->applyLists(env.current()->rules(), manifest, 1, {{blob, sig, {}}}, siteUri)
-                .bestDisposition() == ListDisposition::Accepted);
+            trustedKeys->applyLists(manifest, 1, {{blob, sig, {}}}, siteUri).bestDisposition() ==
+            ListDisposition::Accepted);
 
         {
             // invalid public key
@@ -1504,9 +1483,7 @@ private:
 
             BEAST_EXPECT(
                 ListDisposition::Accepted ==
-                trustedKeys
-                    ->applyLists(
-                        env.current()->rules(), manifest, version, {{blob, sig, {}}}, siteUri)
+                trustedKeys->applyLists(manifest, version, {{blob, sig, {}}}, siteUri)
                     .bestDisposition());
 
             TrustChanges changes = trustedKeys->updateTrusted(
@@ -1547,9 +1524,7 @@ private:
 
             BEAST_EXPECT(
                 ListDisposition::Accepted ==
-                trustedKeys
-                    ->applyLists(
-                        env.current()->rules(), manifest, version, {{blob2, sig2, {}}}, siteUri)
+                trustedKeys->applyLists(manifest, version, {{blob2, sig2, {}}}, siteUri)
                     .bestDisposition());
 
             changes = trustedKeys->updateTrusted(
@@ -1713,9 +1688,7 @@ private:
 
                 BEAST_EXPECT(
                     ListDisposition::Accepted ==
-                    trustedKeys
-                        ->applyLists(
-                            env.current()->rules(), manifest, version, {{blob, sig, {}}}, siteUri)
+                    trustedKeys->applyLists(manifest, version, {{blob, sig, {}}}, siteUri)
                         .bestDisposition());
             };
 
@@ -1777,63 +1750,60 @@ private:
                     std::make_pair(valKeys.cbegin() + 2, valKeys.cend()),
             };
 
-            auto const addPublishedList = [&, this](
-                                              int i,
-                                              NetClock::time_point& validUntil1,
-                                              NetClock::time_point& validUntil2) {
-                auto const publisherSecret = randomSecretKey();
-                auto const publisherPublic = derivePublicKey(KeyType::Ed25519, publisherSecret);
-                auto const pubSigningKeys = randomKeyPair(KeyType::Secp256k1);
-                auto const manifest = base64Encode(makeManifestString(
-                    publisherPublic,
-                    publisherSecret,
-                    pubSigningKeys.first,
-                    pubSigningKeys.second,
-                    1));
+            auto const addPublishedList =
+                [&, this](
+                    int i, NetClock::time_point& validUntil1, NetClock::time_point& validUntil2) {
+                    auto const publisherSecret = randomSecretKey();
+                    auto const publisherPublic = derivePublicKey(KeyType::Ed25519, publisherSecret);
+                    auto const pubSigningKeys = randomKeyPair(KeyType::Secp256k1);
+                    auto const manifest = base64Encode(makeManifestString(
+                        publisherPublic,
+                        publisherSecret,
+                        pubSigningKeys.first,
+                        pubSigningKeys.second,
+                        1));
 
-                std::vector<std::string> const cfgPublishers({strHex(publisherPublic)});
-                std::vector<std::string> const emptyCfgKeys;
+                    std::vector<std::string> const cfgPublishers({strHex(publisherPublic)});
+                    std::vector<std::string> const emptyCfgKeys;
 
-                BEAST_EXPECT(trustedKeys->load({}, emptyCfgKeys, cfgPublishers));
+                    BEAST_EXPECT(trustedKeys->load({}, emptyCfgKeys, cfgPublishers));
 
-                auto const version = 1;
-                auto const sequence = 1;
-                using namespace std::chrono_literals;
-                // Want to drop 1 sooner
-                std::chrono::seconds duration;
-                if (i == 2)
-                {
-                    duration = 120s;
-                }
-                else if (i == 1)
-                {
-                    duration = 60s;
-                }
-                else
-                {
-                    duration = 3600s;
-                }
-                NetClock::time_point const validUntil = env.timeKeeper().now() + duration;
-                if (i == 1)
-                {
-                    validUntil1 = validUntil;
-                }
-                else if (i == 2)
-                {
-                    validUntil2 = validUntil;
-                }
-                std::vector<Validator> const localKeys{locals[i].first, locals[i].second};
-                auto const blob =
-                    makeList(localKeys, sequence, validUntil.time_since_epoch().count());
-                auto const sig = signList(blob, pubSigningKeys);
+                    auto const version = 1;
+                    auto const sequence = 1;
+                    using namespace std::chrono_literals;
+                    // Want to drop 1 sooner
+                    std::chrono::seconds duration;
+                    if (i == 2)
+                    {
+                        duration = 120s;
+                    }
+                    else if (i == 1)
+                    {
+                        duration = 60s;
+                    }
+                    else
+                    {
+                        duration = 3600s;
+                    }
+                    NetClock::time_point const validUntil = env.timeKeeper().now() + duration;
+                    if (i == 1)
+                    {
+                        validUntil1 = validUntil;
+                    }
+                    else if (i == 2)
+                    {
+                        validUntil2 = validUntil;
+                    }
+                    std::vector<Validator> const localKeys{locals[i].first, locals[i].second};
+                    auto const blob =
+                        makeList(localKeys, sequence, validUntil.time_since_epoch().count());
+                    auto const sig = signList(blob, pubSigningKeys);
 
-                BEAST_EXPECT(
-                    ListDisposition::Accepted ==
-                    trustedKeys
-                        ->applyLists(
-                            env.current()->rules(), manifest, version, {{blob, sig, {}}}, siteUri)
-                        .bestDisposition());
-            };
+                    BEAST_EXPECT(
+                        ListDisposition::Accepted ==
+                        trustedKeys->applyLists(manifest, version, {{blob, sig, {}}}, siteUri)
+                            .bestDisposition());
+                };
 
             // Apply multiple published lists
             // validUntil1 is expiration time for locals[1]
@@ -2055,8 +2025,7 @@ private:
 
             // Apply first list
             checkResult(
-                trustedKeys->applyLists(
-                    env.current()->rules(), prep1.manifest, prep1.version, prep1.blobs, siteUri),
+                trustedKeys->applyLists(prep1.manifest, prep1.version, prep1.blobs, siteUri),
                 prep1.publisherPublic,
                 ListDisposition::Pending,
                 ListDisposition::Accepted);
@@ -2067,8 +2036,7 @@ private:
 
             // Apply second list
             checkResult(
-                trustedKeys->applyLists(
-                    env.current()->rules(), prep2.manifest, prep2.version, prep2.blobs, siteUri),
+                trustedKeys->applyLists(prep2.manifest, prep2.version, prep2.blobs, siteUri),
                 prep2.publisherPublic,
                 ListDisposition::Pending,
                 ListDisposition::Accepted);
@@ -2647,13 +2615,7 @@ private:
                 auto const sig = signList(blob, publishers[i].signingKeys);
 
                 BEAST_EXPECT(
-                    result
-                        ->applyLists(
-                            env.current()->rules(),
-                            publishers[i].manifest,
-                            1,
-                            {{blob, sig, {}}},
-                            siteUri)
+                    result->applyLists(publishers[i].manifest, 1, {{blob, sig, {}}}, siteUri)
                         .bestDisposition() ==
                     (publishers[i].revoked ? ListDisposition::Untrusted
                                            : ListDisposition::Accepted));
@@ -3992,11 +3954,7 @@ public:
         BEAST_EXPECT(
             trustedKeys
                 ->applyLists(
-                    env.current()->rules(),
-                    manifest,
-                    1,
-                    {{blob, signList(blob, publisherSigning), {}}},
-                    "uov.test")
+                    manifest, 1, {{blob, signList(blob, publisherSigning), {}}}, "uov.test")
                 .bestDisposition() == ListDisposition::Accepted);
 
         // Both validators are listed; only the other manifest is applied.
@@ -4030,7 +3988,6 @@ public:
         BEAST_EXPECT(
             trustedKeys
                 ->applyLists(
-                    env.current()->rules(),
                     manifest,
                     1,
                     {{withReferences, signList(withReferences, publisherSigning), {}}},
@@ -4076,9 +4033,6 @@ public:
         using namespace std::chrono_literals;
 
         jtx::Env env(*this);
-        // Rules keeps a reference to its presets, so they outlive it.
-        std::unordered_set<UInt256, beast::Uhash<>> const none;
-        Rules const off{none};
 
         auto const publisher = randomKeyPair(KeyType::Ed25519);
         auto const publisherSigning = randomKeyPair(KeyType::Secp256k1);
@@ -4107,12 +4061,10 @@ public:
                 env.app().config().legacy(Sections::kDatabasePath),
                 env.journal);
             BEAST_EXPECT(trustedKeys.load({}, {}, {strHex(publisher.first)}));
-            Rules const rules = uovEnabled ? env.current()->rules() : off;
 
             auto const apply = [&](std::string const& blob) {
                 return trustedKeys
                     .applyLists(
-                        rules,
                         manifest,
                         2,
                         {
@@ -4140,7 +4092,8 @@ public:
             BEAST_EXPECT(changes.added == asNodeIDs({k1.masterPublic, other.masterPublic}));
 
             // The next list names K2 in place of K1. Trust moves from K1 to K2, by the
-            // NodeID of its reference; without QuantumUOV, K2 is left out.
+            // NodeID of its reference; while uov master keys are not trusted, K2 is listed
+            // and not trusted.
             BEAST_EXPECT(apply(makeList({uov, other}, 2, validUntil)) == ListDisposition::Accepted);
             changes = updateTrusted();
             BEAST_EXPECT(changes.removed == asNodeIDs({k1.masterPublic}));
@@ -4148,6 +4101,7 @@ public:
                 changes.added == (uovEnabled ? asNodeIDs({k2.reference}) : HashSet<NodeID>{}));
             BEAST_EXPECT(!trustedKeys.trusted(k1.masterPublic));
             BEAST_EXPECT(trustedKeys.trusted(other.masterPublic));
+            BEAST_EXPECT(trustedKeys.listed(k2.reference));
             BEAST_EXPECT(trustedKeys.trusted(k2.reference) == uovEnabled);
 
             if (uovEnabled)
@@ -4160,6 +4114,49 @@ public:
                         [&k2](json::Value const& key) { return key == strHex(k2.reference); }),
                     to_string(jv));
             }
+        }
+
+        // One list names K1 and K2. K2 is listed with it, and trusted from the round in which
+        // uov master keys are trusted, with no new list.
+        {
+            ManifestCache validatorManifests;
+            ManifestCache publisherManifests;
+            ValidatorList trustedKeys(
+                validatorManifests,
+                publisherManifests,
+                env.app().getTimeKeeper(),
+                env.app().config().legacy(Sections::kDatabasePath),
+                env.journal);
+            BEAST_EXPECT(trustedKeys.load({}, {}, {strHex(publisher.first)}));
+            auto const blob = makeList({k1, uov}, 1, validUntil);
+            BEAST_EXPECT(
+                trustedKeys
+                    .applyLists(
+                        manifest,
+                        2,
+                        {{.blob = blob,
+                          .signature = signList(blob, publisherSigning),
+                          .manifest = {}}},
+                        "uov-master.test")
+                    .bestDisposition() == ListDisposition::Accepted);
+            auto const updateTrusted = [&](bool uovMastersTrusted) {
+                trustedKeys.updateTrusted(
+                    {},
+                    env.timeKeeper().now(),
+                    env.app().getOPs(),
+                    env.app().getOverlay(),
+                    env.app().getHashRouter(),
+                    uovMastersTrusted);
+            };
+
+            updateTrusted(false);
+            BEAST_EXPECT(trustedKeys.listed(k2.reference));
+            BEAST_EXPECT(trustedKeys.trusted(k1.masterPublic));
+            BEAST_EXPECT(!trustedKeys.trusted(k2.reference));
+
+            updateTrusted(true);
+            BEAST_EXPECT(trustedKeys.trusted(k1.masterPublic));
+            BEAST_EXPECT(trustedKeys.trusted(k2.reference));
         }
     }
 
@@ -4206,7 +4203,6 @@ public:
         auto const apply = [&](std::string const& blob) {
             return trustedKeys
                 .applyLists(
-                    env.current()->rules(),
                     manifest,
                     2,
                     {
@@ -4499,7 +4495,6 @@ public:
                                std::string const& signature) {
             return trustedKeys
                 .applyLists(
-                    env.current()->rules(),
                     manifest,
                     1,
                     {{.blob = blob, .signature = signature, .manifest = {}}},
@@ -4605,23 +4600,23 @@ public:
     void
     testUovPublisherActivation()
     {
-        testcase("Lists from uov publishers wait for QuantumUOV");
+        testcase("A list from a uov publisher is applied without QuantumUOV");
         using namespace std::chrono_literals;
 
-        auto const all = jtx::testableAmendments();
-        jtx::Env env(*this, all - featureQuantumUOV);
+        jtx::Env env(*this, jtx::testableAmendments() - featureQuantumUOV);
         auto const now = env.timeKeeper().now();
         auto const expiration = (now + 3600s).time_since_epoch().count();
         std::vector<std::string> const noKeys;
 
-        auto const makeValidatorList = [&](ManifestCache& manifests, PublicKey const& publisher) {
+        auto const makeValidatorList = [&](ManifestCache& manifests,
+                                           std::vector<std::string> const& publishers) {
             auto trustedKeys = std::make_unique<ValidatorList>(
                 manifests,
                 manifests,
                 env.app().getTimeKeeper(),
                 env.app().config().legacy(Sections::kDatabasePath),
                 env.journal);
-            BEAST_EXPECT(trustedKeys->load({}, noKeys, {strHex(publisher)}));
+            BEAST_EXPECT(trustedKeys->load({}, noKeys, publishers));
             return trustedKeys;
         };
         auto const apply = [&](ValidatorList& trustedKeys,
@@ -4630,187 +4625,123 @@ public:
                                std::string const& signature) {
             return trustedKeys
                 .applyLists(
-                    env.current()->rules(),
                     manifest,
                     1,
                     {{.blob = blob, .signature = signature, .manifest = {}}},
                     "uov-activation.test")
                 .bestDisposition();
         };
-        auto const updateTrusted = [&](ValidatorList& trustedKeys, bool uov) {
-            return trustedKeys.updateTrusted(
-                {},
-                now,
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter(),
-                uov);
-        };
 
         {
-            // Without QuantumUOV, a manifest longer than one with no uov key is refused
-            // before it is decoded, unless a publisher is configured by a 0xF2 reference.
-            ManifestCache manifests;
-            auto const classical = randomKeyPair(KeyType::Ed25519);
-            auto const trustedKeys = makeValidatorList(manifests, classical.first);
-            auto const publisher = makeUovPublisher();
-            auto const blob = makeList({randomValidator()}, 1, expiration);
-            BEAST_EXPECT(publisher.manifest.size() > kMaxClassicalManifestBase64);
-            BEAST_EXPECT(
-                apply(*trustedKeys, publisher.manifest, blob, publisher.sign(blob)) ==
-                ListDisposition::Invalid);
-        }
-        {
-            // While a publisher is configured by a 0xF2 reference, a manifest of another uov
-            // master is still refused before it is parsed: its key form names no configured
-            // publisher.
-            ManifestCache manifests;
-            auto const configured = makeUovPublisher();
-            auto const trustedKeys = makeValidatorList(manifests, configured.master.reference);
-            auto const other = makeUovPublisher();
-            auto const validator = randomValidator();
-            auto const blob = makeList({validator}, 1, expiration);
-            BEAST_EXPECT(
-                apply(*trustedKeys, other.manifest, blob, other.sign(blob)) ==
-                ListDisposition::Invalid);
-            updateTrusted(*trustedKeys, true);
-            BEAST_EXPECT(!trustedKeys->listed(validator.masterPublic));
-        }
-        {
-            // A list from a uov publisher is kept and changes nothing until QuantumUOV is
-            // enabled; then it is applied with no new list from the publisher.
+            // A publisher configured by its 0xF2 reference: its list is applied.
             ManifestCache manifests;
             auto const publisher = makeUovPublisher();
-            auto const trustedKeys = makeValidatorList(manifests, publisher.master.reference);
+            auto const trustedKeys =
+                makeValidatorList(manifests, {strHex(publisher.master.reference)});
             auto const validator = randomValidator();
             auto const blob = makeList({validator}, 1, expiration);
-
+            auto const signature = publisher.sign(blob);
             BEAST_EXPECT(
-                apply(*trustedKeys, publisher.manifest, blob, publisher.sign(blob)) ==
-                ListDisposition::Kept);
-            BEAST_EXPECT(!trustedKeys->listed(validator.masterPublic));
-            BEAST_EXPECT(!manifests.getManifest(publisher.master.reference));
-            updateTrusted(*trustedKeys, false);
-            BEAST_EXPECT(!trustedKeys->listed(validator.masterPublic));
-
-            auto const changes = updateTrusted(*trustedKeys, true);
+                apply(*trustedKeys, publisher.manifest, blob, signature) ==
+                ListDisposition::Accepted);
             BEAST_EXPECT(trustedKeys->listed(validator.masterPublic));
-            BEAST_EXPECT(trustedKeys->trusted(validator.masterPublic));
-            BEAST_EXPECT(changes.added.contains(calcNodeID(validator.masterPublic)));
-            BEAST_EXPECT(manifests.getManifest(publisher.master.reference));
+            BEAST_EXPECT(trustedKeys->trustedPublisher(publisher.master.reference));
 
-            // The same list again is the same sequence.
+            // The same list, with a character after the blob that base64 does not read, is
+            // the same sequence.
             BEAST_EXPECT(
-                apply(*trustedKeys, publisher.manifest, blob, publisher.sign(blob)) ==
+                apply(*trustedKeys, publisher.manifest, blob + "!", signature) ==
                 ListDisposition::SameSequence);
-        }
-        {
-            // Lists the publisher's signing key did not sign are not kept, so they do not displace
-            // the list it signed.
-            ManifestCache manifests;
-            auto const publisher = makeUovPublisher();
-            auto const trustedKeys = makeValidatorList(manifests, publisher.master.reference);
-            auto const validator = randomValidator();
-            auto const blob = makeList({validator}, 1, expiration);
-            BEAST_EXPECT(
-                apply(*trustedKeys, publisher.manifest, blob, publisher.sign(blob)) ==
-                ListDisposition::Kept);
-
-            // More forged lists than a publisher's lists that are kept.
-            for (std::size_t sequence = 2; sequence <= 7; ++sequence)
-            {
-                auto const forged = makeList({randomValidator()}, sequence, expiration);
-                BEAST_EXPECT(
-                    apply(*trustedKeys, publisher.manifest, forged, publisher.sign(blob)) ==
-                    ListDisposition::Invalid);
-            }
-
-            updateTrusted(*trustedKeys, true);
             BEAST_EXPECT(trustedKeys->listed(validator.masterPublic));
         }
         {
-            // Copies of the newest list, each with its own manifest and another global
-            // manifest, are one list: they do not push out the current list before it.
+            // A list signed by the signing key that a newer publisher manifest replaced, and
+            // sent with the older manifest, is refused. The current list stays.
             ManifestCache manifests;
-            auto const publisher = makeUovPublisher();
-            auto const trustedKeys = makeValidatorList(manifests, publisher.master.reference);
-            auto const current = randomValidator();
-            auto const next = randomValidator();
-            auto const currentBlob = makeList({current}, 1, expiration);
-            auto const nextBlob =
-                makeList({next}, 2, expiration, (now + 1800s).time_since_epoch().count());
-            auto const nextSignature = publisher.sign(nextBlob);
-            BEAST_EXPECT(
-                apply(*trustedKeys, publisher.manifest, currentBlob, publisher.sign(currentBlob)) ==
-                ListDisposition::Kept);
-            BEAST_EXPECT(
-                apply(*trustedKeys, publisher.manifest, nextBlob, nextSignature) ==
-                ListDisposition::Kept);
+            auto const master = jtx::randomUOVValidatorKey();
+            auto const replaced = jtx::randomUOVValidatorKey();
+            auto const current = jtx::randomUOVValidatorKey();
+            auto const replacedManifest = base64Encode(jtx::uovMasterManifest(master, replaced, 1));
+            auto const currentManifest = base64Encode(jtx::uovMasterManifest(master, current, 2));
+            auto const sign = [](jtx::UOVValidatorKey const& key, std::string const& blob) {
+                return strHex(jtx::uovSign(key, makeSlice(base64Decode(blob))));
+            };
+            auto const trustedKeys = makeValidatorList(manifests, {strHex(master.reference)});
 
-            for (int i = 0; i < 5; ++i)
-            {
-                auto const replay = trustedKeys->applyLists(
-                    env.current()->rules(),
-                    "replay" + std::to_string(i),
-                    2,
-                    {
-                        {
-                            .blob = nextBlob,
-                            .signature = nextSignature,
-                            .manifest = publisher.manifest,
-                        },
-                    },
-                    "uov-activation.test");
-                BEAST_EXPECT(replay.bestDisposition() == ListDisposition::Kept);
-            }
+            auto const first = randomValidator();
+            auto const firstBlob = makeList({first}, 1, expiration);
+            BEAST_EXPECT(
+                apply(*trustedKeys, currentManifest, firstBlob, sign(current, firstBlob)) ==
+                ListDisposition::Accepted);
 
-            updateTrusted(*trustedKeys, true);
-            BEAST_EXPECT(trustedKeys->listed(current.masterPublic));
-            BEAST_EXPECT(!trustedKeys->listed(next.masterPublic));
+            auto const second = randomValidator();
+            auto const secondBlob = makeList({second}, 2, expiration);
+            BEAST_EXPECT(
+                apply(*trustedKeys, replacedManifest, secondBlob, sign(replaced, secondBlob)) ==
+                ListDisposition::Invalid);
+            BEAST_EXPECT(trustedKeys->listed(first.masterPublic));
+            BEAST_EXPECT(!trustedKeys->listed(second.masterPublic));
         }
         {
-            // A replay of older lists does not push out the newest one: the lists with the
-            // highest sequences are kept.
+            // A secp256k1 publisher and a uov publisher. The secp256k1 publisher's list
+            // expires, which blocks the UNL; its next list unblocks it, because the uov
+            // publisher's list is applied too.
             ManifestCache manifests;
+            auto const classical = makePublisher();
             auto const publisher = makeUovPublisher();
-            auto const trustedKeys = makeValidatorList(manifests, publisher.master.reference);
-            auto const newest = randomValidator();
-            auto const blob = makeList({newest}, 10, expiration);
+            auto const trustedKeys = makeValidatorList(
+                manifests, {strHex(classical.master.first), strHex(publisher.master.reference)});
+            auto const validator = randomValidator();
+
+            auto const uovBlob = makeList({validator}, 1, expiration);
             BEAST_EXPECT(
-                apply(*trustedKeys, publisher.manifest, blob, publisher.sign(blob)) ==
-                ListDisposition::Kept);
+                apply(*trustedKeys, publisher.manifest, uovBlob, publisher.sign(uovBlob)) ==
+                ListDisposition::Accepted);
+            auto const shortBlob = makeList({validator}, 1, (now + 60s).time_since_epoch().count());
+            BEAST_EXPECT(
+                apply(
+                    *trustedKeys,
+                    classical.manifest,
+                    shortBlob,
+                    signList(shortBlob, classical.signing)) == ListDisposition::Accepted);
 
-            std::vector<Validator> older;
-            for (std::size_t sequence = 1; sequence <= 5; ++sequence)
-            {
-                older.push_back(randomValidator());
-                auto const old = makeList({older.back()}, sequence, expiration);
-                BEAST_EXPECT(
-                    apply(*trustedKeys, publisher.manifest, old, publisher.sign(old)) ==
-                    ListDisposition::Kept);
-            }
+            auto& ops = env.app().getOPs();
+            trustedKeys->updateTrusted(
+                {}, now + 120s, ops, env.app().getOverlay(), env.app().getHashRouter(), false);
+            BEAST_EXPECT(ops.isUNLBlocked());
 
-            updateTrusted(*trustedKeys, true);
-            BEAST_EXPECT(trustedKeys->listed(newest.masterPublic));
-            for (auto const& v : older)
-                BEAST_EXPECT(!trustedKeys->listed(v.masterPublic));
+            auto const nextBlob = makeList({validator}, 2, expiration);
+            BEAST_EXPECT(
+                trustedKeys
+                    ->applyListsAndBroadcast(
+                        classical.manifest,
+                        1,
+                        {{.blob = nextBlob,
+                          .signature = signList(nextBlob, classical.signing),
+                          .manifest = {}}},
+                        "uov-activation.test",
+                        UInt256{1},
+                        env.app().getOverlay(),
+                        env.app().getHashRouter(),
+                        ops)
+                    .bestDisposition() == ListDisposition::Accepted);
+            BEAST_EXPECT(!ops.isUNLBlocked());
         }
         for (auto const type : {KeyType::Secp256k1, KeyType::Ed25519})
         {
-            // A publisher with a secp256k1 or Ed25519 master and a uov signing key gets no
-            // storage: its manifest is longer than one with no uov key, so its list is refused.
+            // A publisher with a secp256k1 or Ed25519 master key and a uov signing key: its
+            // list is applied.
             ManifestCache manifests;
             auto const master = randomKeyPair(type);
             auto const signing = jtx::randomUOVValidatorKey();
             auto const manifest = base64Encode(jtx::uovValidatorManifest(master, signing, 1));
-            auto const trustedKeys = makeValidatorList(manifests, master.first);
+            auto const trustedKeys = makeValidatorList(manifests, {strHex(master.first)});
             auto const validator = randomValidator();
             auto const blob = makeList({validator}, 1, expiration);
             auto const signature = strHex(jtx::uovSign(signing, makeSlice(base64Decode(blob))));
             BEAST_EXPECT(
-                apply(*trustedKeys, manifest, blob, signature) == ListDisposition::Invalid);
-            updateTrusted(*trustedKeys, true);
-            BEAST_EXPECT(!trustedKeys->listed(validator.masterPublic));
+                apply(*trustedKeys, manifest, blob, signature) == ListDisposition::Accepted);
+            BEAST_EXPECT(trustedKeys->listed(validator.masterPublic));
         }
     }
 
@@ -4839,14 +4770,9 @@ public:
 
     // Apply one version 2 list that `publisher` signed, under the publisher's manifest.
     static ValidatorList::PublisherListStats
-    applyOne(
-        ValidatorList& trustedKeys,
-        Rules const& rules,
-        Publisher const& publisher,
-        std::string const& blob)
+    applyOne(ValidatorList& trustedKeys, Publisher const& publisher, std::string const& blob)
     {
         return trustedKeys.applyLists(
-            rules,
             publisher.manifest,
             2,
             {{.blob = blob, .signature = signList(blob, publisher.signing), .manifest = {}}},
@@ -4867,7 +4793,6 @@ public:
             {ListDisposition::UnsupportedVersion, "unsupported_version"},
             {ListDisposition::Untrusted, "untrusted"},
             {ListDisposition::Stale, "stale"},
-            {ListDisposition::Kept, "kept"},
             {ListDisposition::Invalid, "invalid"},
             // A value that is no enumerator.
             // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
@@ -4965,7 +4890,6 @@ public:
                                            std::string const& blob,
                                            UInt256 const& hash) {
             return trustedKeys.applyListsAndBroadcast(
-                env.current()->rules(),
                 publisher.manifest,
                 2,
                 {{.blob = blob, .signature = signList(blob, publisher.signing), .manifest = {}}},
@@ -5072,7 +4996,7 @@ public:
         auto const blob4 = makeList({v4}, 4, at(6600s), at(3000s));
 
         auto const apply = [&](std::string const& blob) {
-            return applyOne(trustedKeys, env.current()->rules(), publisher, blob).bestDisposition();
+            return applyOne(trustedKeys, publisher, blob).bestDisposition();
         };
         // The blobs the publisher's lists are served with: the current list first.
         auto const expectAvailable = [&](std::vector<std::string> const& expected, int line) {
@@ -5151,7 +5075,7 @@ public:
 
         auto const validUntil = (env.timeKeeper().now() + 3600s).time_since_epoch().count();
         auto const apply = [&](Publisher const& publisher, std::string const& blob) {
-            return applyOne(trustedKeys, env.current()->rules(), publisher, blob).bestDisposition();
+            return applyOne(trustedKeys, publisher, blob).bestDisposition();
         };
         auto const updateTrusted = [&] {
             return trustedKeys.updateTrusted(
@@ -5230,15 +5154,14 @@ public:
 
             auto const current = randomValidator();
             auto const older = randomValidator();
-            auto const accepted = applyOne(
-                trustedKeys, env.current()->rules(), publisher, makeList({current}, 5, validUntil));
+            auto const accepted =
+                applyOne(trustedKeys, publisher, makeList({current}, 5, validUntil));
             BEAST_EXPECTS(
                 accepted.bestDisposition() == ListDisposition::Accepted,
                 to_string(accepted.bestDisposition()));
 
             // The result of a stale list names no publisher and no sequence.
-            auto const stale = applyOne(
-                trustedKeys, env.current()->rules(), publisher, makeList({older}, 3, validUntil));
+            auto const stale = applyOne(trustedKeys, publisher, makeList({older}, 3, validUntil));
             BEAST_EXPECTS(
                 stale.bestDisposition() == ListDisposition::Stale,
                 to_string(stale.bestDisposition()));
@@ -5262,11 +5185,8 @@ public:
             BEAST_EXPECT(trustedKeys.load({}, {}, {strHex(publisher.master.first)}));
 
             auto const validator = randomValidator();
-            auto const same = applyOne(
-                trustedKeys,
-                env.current()->rules(),
-                publisher,
-                makeList({validator}, 0, validUntil));
+            auto const same =
+                applyOne(trustedKeys, publisher, makeList({validator}, 0, validUntil));
             BEAST_EXPECTS(
                 same.bestDisposition() == ListDisposition::SameSequence,
                 to_string(same.bestDisposition()));
@@ -5321,8 +5241,7 @@ public:
         list += "]}";
 
         auto const disposition =
-            applyOne(trustedKeys, env.current()->rules(), publisher, base64Encode(list))
-                .bestDisposition();
+            applyOne(trustedKeys, publisher, base64Encode(list)).bestDisposition();
         BEAST_EXPECTS(disposition == ListDisposition::Accepted, to_string(disposition));
 
         // The key with a manifest that is a number is listed, with no manifest applied.
@@ -5343,15 +5262,12 @@ public:
     }
 
     void
-    testUovEntryCountsFromNextList()
+    testUovEntryTrustedWithoutNewList()
     {
-        testcase("A uov entry left out of a list is listed by the publisher's next list");
+        testcase("A uov entry of a list is trusted with no new list");
         using namespace std::chrono_literals;
 
         jtx::Env env(*this);
-        // Rules keeps a reference to its presets, so they outlive it.
-        std::unordered_set<UInt256, beast::Uhash<>> const none;
-        Rules const off{none};
 
         ManifestCache validatorManifests;
         ManifestCache publisherManifests;
@@ -5372,196 +5288,30 @@ public:
             .manifest = {},
         };
         auto const other = randomValidator();
-        auto const updateTrusted = [&] {
+        auto const updateTrusted = [&](bool uovMastersTrusted) {
             return trustedKeys.updateTrusted(
                 {},
                 env.timeKeeper().now(),
                 env.app().getOPs(),
                 env.app().getOverlay(),
                 env.app().getHashRouter(),
-                true);
+                uovMastersTrusted);
         };
 
-        // Without QuantumUOV the list is accepted without its uov entry.
-        auto disposition =
-            applyOne(trustedKeys, off, publisher, makeList({uov, other}, 1, validUntil))
+        // The list is accepted with its uov entry, which is listed and not trusted.
+        auto const disposition =
+            applyOne(trustedKeys, publisher, makeList({uov, other}, 1, validUntil))
                 .bestDisposition();
         BEAST_EXPECTS(disposition == ListDisposition::Accepted, to_string(disposition));
-        BEAST_EXPECT(!trustedKeys.listed(k2.reference));
-        BEAST_EXPECT(trustedKeys.listed(other.masterPublic));
-
-        // A round with QuantumUOV enabled does not read the list again.
-        updateTrusted();
-        BEAST_EXPECT(!trustedKeys.listed(k2.reference));
+        updateTrusted(false);
+        BEAST_EXPECT(trustedKeys.listed(k2.reference));
         BEAST_EXPECT(!trustedKeys.trusted(k2.reference));
         BEAST_EXPECT(trustedKeys.trusted(other.masterPublic));
 
-        // The publisher's next list, received with QuantumUOV enabled, lists the uov entry.
-        disposition = applyOne(
-                          trustedKeys,
-                          env.current()->rules(),
-                          publisher,
-                          makeList({uov, other}, 2, validUntil))
-                          .bestDisposition();
-        BEAST_EXPECTS(disposition == ListDisposition::Accepted, to_string(disposition));
-        BEAST_EXPECT(trustedKeys.listed(k2.reference));
-        updateTrusted();
+        // A round in which uov master keys are trusted: the entry is trusted with no new list.
+        updateTrusted(true);
         BEAST_EXPECT(trustedKeys.trusted(k2.reference));
         BEAST_EXPECT(trustedKeys.trusted(other.masterPublic));
-    }
-
-    void
-    testUovKeptListChecks()
-    {
-        testcase("What is kept of a uov publisher's lists before QuantumUOV");
-        using namespace std::chrono_literals;
-
-        auto const all = jtx::testableAmendments();
-        jtx::Env env(*this, all - featureQuantumUOV);
-        test::StreamSink sink{beast::Severity::Trace};
-        beast::Journal const journal{sink};
-        auto const now = env.timeKeeper().now();
-        auto const expiration = (now + 3600s).time_since_epoch().count();
-
-        // One uov publisher for every input below.
-        auto const publisher = makeUovPublisher();
-        auto const reference = strHex(publisher.master.reference);
-
-        struct Lists
-        {
-            ManifestCache manifests;
-            std::unique_ptr<ValidatorList> trustedKeys;
-        };
-        // A ValidatorList whose only publisher is the uov publisher, by its reference.
-        auto const makeLists = [&] {
-            auto lists = std::make_unique<Lists>();
-            lists->trustedKeys = std::make_unique<ValidatorList>(
-                lists->manifests,
-                lists->manifests,
-                env.app().getTimeKeeper(),
-                env.app().config().legacy(Sections::kDatabasePath),
-                journal);
-            BEAST_EXPECT(lists->trustedKeys->load({}, {}, {reference}));
-            return lists;
-        };
-        auto const apply = [&](ValidatorList& trustedKeys,
-                               std::string const& manifest,
-                               std::string const& blob,
-                               std::string const& signature) {
-            return trustedKeys
-                .applyLists(
-                    env.current()->rules(),
-                    manifest,
-                    1,
-                    {{.blob = blob, .signature = signature, .manifest = {}}},
-                    "uov-kept.test")
-                .bestDisposition();
-        };
-        // The first round with QuantumUOV enabled applies what was kept.
-        auto const enableUov = [&](ValidatorList& trustedKeys) {
-            trustedKeys.updateTrusted(
-                {},
-                now,
-                env.app().getOPs(),
-                env.app().getOverlay(),
-                env.app().getHashRouter(),
-                true);
-        };
-
-        auto const validator = randomValidator();
-        auto const blob = makeList({validator}, 1, expiration);
-        auto const signature = publisher.sign(blob);
-
-        {
-            // The last byte of the manifest is the last byte of its master signature. With
-            // that byte changed the list is not kept.
-            auto const lists = makeLists();
-            auto changed = base64Decode(publisher.manifest);
-            changed.back() = static_cast<char>(changed.back() ^ 0x01);
-            auto const disposition =
-                apply(*lists->trustedKeys, base64Encode(changed), blob, signature);
-            BEAST_EXPECTS(disposition == ListDisposition::Invalid, to_string(disposition));
-            enableUov(*lists->trustedKeys);
-            BEAST_EXPECT(!lists->trustedKeys->listed(validator.masterPublic));
-        }
-        {
-            // A list signature that is not hex.
-            auto const lists = makeLists();
-            auto const disposition = apply(*lists->trustedKeys, publisher.manifest, blob, "ZZ");
-            BEAST_EXPECTS(disposition == ListDisposition::Invalid, to_string(disposition));
-            enableUov(*lists->trustedKeys);
-            BEAST_EXPECT(!lists->trustedKeys->listed(validator.masterPublic));
-        }
-        {
-            // The revocation of the publisher's master key is kept with the list sent under
-            // it. When it is applied the publisher is revoked, so the list is not.
-            auto const lists = makeLists();
-            auto const disposition = apply(
-                *lists->trustedKeys,
-                base64Encode(jtx::uovMasterRevocation(publisher.master)),
-                blob,
-                signature);
-            BEAST_EXPECTS(disposition == ListDisposition::Kept, to_string(disposition));
-            BEAST_EXPECT(!lists->trustedKeys->listed(validator.masterPublic));
-            enableUov(*lists->trustedKeys);
-            BEAST_EXPECT(!lists->trustedKeys->listed(validator.masterPublic));
-        }
-        {
-            // Blobs the publisher signed that are no list with a sequence are kept: text that
-            // is not JSON, a list with no sequence, and a list whose sequence is a string.
-            // None of them is a list that can be applied.
-            auto const lists = makeLists();
-            std::string const validators = R"("validators":[{"validation_public_key":")" +
-                strHex(validator.masterPublic) + R"(","manifest":")" + validator.manifest + "\"}]";
-            std::vector<std::string> const blobs{
-                base64Encode(std::string{"not json"}),
-                base64Encode(
-                    R"({"expiration":)" + std::to_string(expiration) + "," + validators + "}"),
-                base64Encode(
-                    R"({"sequence":"1","expiration":)" + std::to_string(expiration) + "," +
-                    validators + "}"),
-            };
-            for (auto const& unusable : blobs)
-            {
-                auto const disposition = apply(
-                    *lists->trustedKeys, publisher.manifest, unusable, publisher.sign(unusable));
-                BEAST_EXPECTS(disposition == ListDisposition::Kept, to_string(disposition));
-            }
-            enableUov(*lists->trustedKeys);
-            BEAST_EXPECT(!lists->trustedKeys->listed(validator.masterPublic));
-        }
-        {
-            // A manifest of the uov master key with a secp256k1 signing key, and a list that
-            // signing key signed, are kept. With QuantumUOV that manifest is refused, so the
-            // list is not applied.
-            auto const lists = makeLists();
-            auto const secp = randomKeyPair(KeyType::Secp256k1);
-            auto const manifest = base64Encode(jtx::uovMasterManifest(publisher.master, secp, 1));
-            auto const disposition =
-                apply(*lists->trustedKeys, manifest, blob, signList(blob, secp));
-            BEAST_EXPECTS(disposition == ListDisposition::Kept, to_string(disposition));
-            enableUov(*lists->trustedKeys);
-            BEAST_EXPECT(!lists->trustedKeys->listed(validator.masterPublic));
-        }
-        {
-            // The same list and signature under the publisher's next manifest is kept as
-            // another list. Both are applied in turn: the first is accepted, the copy is the
-            // same sequence.
-            auto const lists = makeLists();
-            auto const& uovSigning = publisher.uovSigning;
-            BEAST_EXPECT(uovSigning);
-            if (!uovSigning)
-                return;
-            auto const next =
-                base64Encode(jtx::uovMasterManifest(publisher.master, *uovSigning, 2));
-            auto disposition = apply(*lists->trustedKeys, publisher.manifest, blob, signature);
-            BEAST_EXPECTS(disposition == ListDisposition::Kept, to_string(disposition));
-            disposition = apply(*lists->trustedKeys, next, blob, signature);
-            BEAST_EXPECTS(disposition == ListDisposition::Kept, to_string(disposition));
-            BEAST_EXPECT(!lists->trustedKeys->listed(validator.masterPublic));
-            enableUov(*lists->trustedKeys);
-            BEAST_EXPECT(lists->trustedKeys->listed(validator.masterPublic));
-        }
     }
 
     void
@@ -5599,7 +5349,6 @@ public:
                                std::string const& signature) {
             return trustedKeys
                 .applyLists(
-                    env.current()->rules(),
                     manifest,
                     2,
                     {{.blob = blob, .signature = signature, .manifest = {}}},
@@ -5617,16 +5366,11 @@ public:
             auto const pending = randomValidator();
             auto const revoked = randomValidator();
 
-            auto disposition = applyOne(
-                                   trustedKeys,
-                                   env.current()->rules(),
-                                   publisher,
-                                   makeList({current}, 1, validUntil))
+            auto disposition = applyOne(trustedKeys, publisher, makeList({current}, 1, validUntil))
                                    .bestDisposition();
             BEAST_EXPECTS(disposition == ListDisposition::Accepted, to_string(disposition));
             disposition = applyOne(
                               trustedKeys,
-                              env.current()->rules(),
                               publisher,
                               makeList(
                                   {pending},
@@ -5752,7 +5496,6 @@ public:
         auto const disposition =
             applyOne(
                 trustedKeys,
-                env.current()->rules(),
                 publisher,
                 makeList({randomValidator()}, 1, validUntil.time_since_epoch().count()))
                 .bestDisposition();
@@ -5848,7 +5591,6 @@ public:
         auto const validator = randomValidator();
         auto const disposition = applyOne(
                                      trustedKeys,
-                                     env.current()->rules(),
                                      publisher,
                                      makeList(
                                          {validator},
@@ -5906,8 +5648,7 @@ public:
         testUpdatePublisherListCounts();
         testPublisherSequenceStale();
         testValidatorEntryShapes();
-        testUovEntryCountsFromNextList();
-        testUovKeptListChecks();
+        testUovEntryTrustedWithoutNewList();
         testPublisherManifestPaths();
         testGetJsonExpiration();
         testGetJsonSigningKeys();
