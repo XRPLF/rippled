@@ -184,7 +184,7 @@ PublicKey::PublicKey(Slice const& slice)
     if (keyAlgorithmOf(slice) == nullptr && !pq::isKeyReference(slice))
         logicError("PublicKey::PublicKey invalid type");
 
-    // publicKeyType accepts only 33 bytes, or 21 for a uov account reference.
+    // keyAlgorithmOf matches only 33 bytes, and pq::isKeyReference only 21.
     std::memcpy(buf_, slice.data(), slice.size());
     size_ = static_cast<std::uint8_t>(slice.size());
 }
