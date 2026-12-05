@@ -294,10 +294,8 @@ verifyHandshake(
             {
                 // A node key of an algorithm that needs an amendment waits for the validated
                 // ledger to enable it.
-                if (!isKeyFor(
-                        KeyRole::NodeIdentity,
-                        EnabledAlgorithms::fromRules(app.getLedgerMaster().getValidatedRules()),
-                        *pk))
+                if (!isKeyAllowed(
+                        *pk, KeyRole::NodeIdentity, app.getLedgerMaster().getValidatedRules()))
                     throw std::runtime_error("Unsupported public key type");
 
                 return *pk;

@@ -35,10 +35,7 @@ parseBase58(TokenType type, std::string const& s)
 {
     auto const result = decodeBase58Token(s, type);
     auto const pks = makeSlice(result);
-    auto const roles = type == TokenType::NodePublic
-        ? KeyRole::ValidatorMaster | KeyRole::ValidatorSigning | KeyRole::NodeIdentity
-        : KeyRole::Account;
-    if (!isKeyFor(roles, EnabledAlgorithms::compiled(), pks))
+    if (!publicKeyType(pks))
         return std::nullopt;
     return PublicKey(pks);
 }
@@ -186,7 +183,7 @@ std::optional<KeyType>
 publicKeyType(Slice const& slice)
 {
     if (auto const* const algorithm =
-            keyAlgorithmFor(KeyRole::Account, EnabledAlgorithms::compiled(), slice))
+            keyAlgorithmFor(slice, KeyRole::Account, EnabledAlgorithms::compiled()))
         return algorithm->type;
 
     return std::nullopt;
@@ -195,8 +192,7 @@ publicKeyType(Slice const& slice)
 std::optional<KeyType>
 publicKeyType(Slice const& slice, Rules const& rules)
 {
-    if (auto const* const algorithm =
-            keyAlgorithmFor(KeyRole::Account, EnabledAlgorithms::fromRules(rules), slice))
+    if (auto const* const algorithm = keyAlgorithmFor(slice, KeyRole::Account, rules))
         return algorithm->type;
 
     return std::nullopt;

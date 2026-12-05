@@ -66,10 +66,10 @@ namespace {
 bool
 keyEnabled(Slice const& key, bool quantum)
 {
-    return isKeyFor(
+    return isKeyAllowed(
+        key,
         KeyRole::ValidatorMaster | KeyRole::ValidatorSigning | KeyRole::PublisherKey,
-        quantum ? EnabledAlgorithms::compiled() : EnabledAlgorithms::alwaysEnabled(),
-        key);
+        quantum ? EnabledAlgorithms::compiled() : EnabledAlgorithms::alwaysEnabled());
 }
 
 // Whether every key of `m` is accepted: a Dilithium key waits for featureQuantum.
@@ -249,7 +249,7 @@ ValidatorList::load(
         auto const ret = strUnHex(key);
 
         if (!ret ||
-            !isKeyFor(KeyRole::PublisherKey, EnabledAlgorithms::compiled(), makeSlice(*ret)))
+            !isKeyAllowed(makeSlice(*ret), KeyRole::PublisherKey, EnabledAlgorithms::compiled()))
         {
             JLOG(j_.error()) << "Invalid validator list publisher key: " << key;
             return false;
@@ -1145,7 +1145,7 @@ ValidatorList::applyList(
         return PublisherListStats{result};
     }
 
-    if (!isKeyFor(KeyRole::PublisherKey, EnabledAlgorithms::compiled(), *pubKeyOpt))
+    if (!isKeyAllowed(*pubKeyOpt, KeyRole::PublisherKey, EnabledAlgorithms::compiled()))
     {
         // This is an impossible situation because we will never load an
         // invalid public key type (see checks in `ValidatorList::load`) however
@@ -1819,7 +1819,7 @@ ValidatorList::getAvailable(
     auto const keyBlob = strUnHex(pubKey);
 
     if (!keyBlob ||
-        !isKeyFor(KeyRole::PublisherKey, EnabledAlgorithms::compiled(), makeSlice(*keyBlob)))
+        !isKeyAllowed(makeSlice(*keyBlob), KeyRole::PublisherKey, EnabledAlgorithms::compiled()))
     {
         JLOG(j_.warn()) << "Invalid requested validator list publisher key: " << pubKey;
         return {};

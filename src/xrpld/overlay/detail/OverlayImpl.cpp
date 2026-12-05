@@ -669,7 +669,7 @@ OverlayImpl::onManifests(
     bool skippedUntrusted = false;
 
     protocol::TMManifests relay;
-    auto const enabled = EnabledAlgorithms::fromRules(app_.getLedgerMaster().getValidatedRules());
+    auto const enabled = EnabledAlgorithms{app_.getLedgerMaster().getValidatedRules()};
 
     for (std::size_t i = 0; i < total; ++i)
     {
@@ -678,11 +678,11 @@ OverlayImpl::onManifests(
         if (auto mo = deserializeManifest(s))
         {
             // A Dilithium master or signing key waits for featureQuantum
-            if (!isKeyFor(
-                    KeyRole::ValidatorMaster | KeyRole::PublisherKey, enabled, mo->masterKey) ||
+            if (!isKeyAllowed(
+                    mo->masterKey, KeyRole::ValidatorMaster | KeyRole::PublisherKey, enabled) ||
                 (mo->signingKey &&
-                 !isKeyFor(
-                     KeyRole::ValidatorSigning | KeyRole::PublisherKey, enabled, *mo->signingKey)))
+                 !isKeyAllowed(
+                     *mo->signingKey, KeyRole::ValidatorSigning | KeyRole::PublisherKey, enabled)))
             {
                 JLOG(journal.debug()) << "Manifest: Dilithium key before featureQuantum";
                 continue;

@@ -82,12 +82,12 @@ getManifests(
 
             // A stored manifest is applied as a received one is: only with keys the rules in force
             // enable.
-            auto const enabled = EnabledAlgorithms::fromRules(rules);
-            if (!isKeyFor(
-                    KeyRole::ValidatorMaster | KeyRole::PublisherKey, enabled, mo->masterKey) ||
+            auto const enabled = EnabledAlgorithms{rules};
+            if (!isKeyAllowed(
+                    mo->masterKey, KeyRole::ValidatorMaster | KeyRole::PublisherKey, enabled) ||
                 (mo->signingKey &&
-                 !isKeyFor(
-                     KeyRole::ValidatorSigning | KeyRole::PublisherKey, enabled, *mo->signingKey)))
+                 !isKeyAllowed(
+                     *mo->signingKey, KeyRole::ValidatorSigning | KeyRole::PublisherKey, enabled)))
             {
                 JLOG(j.warn()) << "Manifest in db has a key type the rules do not enable";
                 continue;
@@ -184,7 +184,7 @@ getNodeIdentity(soci::session& session, KeyType newKeyType)
             if (sk && pk)
             {
                 auto const* const algorithm =
-                    keyAlgorithmFor(KeyRole::NodeIdentity, EnabledAlgorithms::compiled(), *pk);
+                    keyAlgorithmFor(*pk, KeyRole::NodeIdentity, EnabledAlgorithms::compiled());
                 if (algorithm != nullptr && tryDerivePublicKey(algorithm->type, *sk) == *pk)
                     return {*pk, *sk};
             }

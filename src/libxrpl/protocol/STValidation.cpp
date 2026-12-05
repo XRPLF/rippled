@@ -104,7 +104,8 @@ STValidation::isValid() const noexcept
     if (!valid_)
     {
         XRPL_ASSERT(
-            isKeyFor(KeyRole::ValidatorSigning, EnabledAlgorithms::compiled(), getSignerPublic()),
+            isKeyAllowed(
+                getSignerPublic(), KeyRole::ValidatorSigning, EnabledAlgorithms::compiled()),
             "xrpl::STValidation::isValid : valid key type");
 
         // Log that the signature was never checked, so an operator does not

@@ -109,7 +109,7 @@ deserializeManifest(Slice s, beast::Journal journal)
 
         auto const pk = st.getFieldVL(sfPublicKey);
 
-        if (!isKeyFor(KeyRole::ValidatorMaster | KeyRole::PublisherKey, enabled, makeSlice(pk)))
+        if (!isKeyAllowed(makeSlice(pk), KeyRole::ValidatorMaster | KeyRole::PublisherKey, enabled))
             return std::nullopt;
 
         PublicKey const masterKey = PublicKey(makeSlice(pk));
@@ -154,8 +154,8 @@ deserializeManifest(Slice s, beast::Journal journal)
 
             auto const spk = st.getFieldVL(sfSigningPubKey);
 
-            if (!isKeyFor(
-                    KeyRole::ValidatorSigning | KeyRole::PublisherKey, enabled, makeSlice(spk)))
+            if (!isKeyAllowed(
+                    makeSlice(spk), KeyRole::ValidatorSigning | KeyRole::PublisherKey, enabled))
                 return std::nullopt;
 
             signingKey.emplace(makeSlice(spk));

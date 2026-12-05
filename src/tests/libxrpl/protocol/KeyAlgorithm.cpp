@@ -168,10 +168,9 @@ TEST(KeyAlgorithm, enabled_sets)
 {
     auto const always = EnabledAlgorithms::alwaysEnabled();
     auto const compiled = EnabledAlgorithms::compiled();
-    auto const fromRules =
-        EnabledAlgorithms::fromRules(Rules{std::unordered_set<UInt256, beast::Uhash<>>{}});
-    auto const fromQuantumRules = EnabledAlgorithms::fromRules(
-        Rules{std::unordered_set<UInt256, beast::Uhash<>>{featureQuantum}});
+    auto const fromRules = EnabledAlgorithms{Rules{std::unordered_set<UInt256, beast::Uhash<>>{}}};
+    auto const fromQuantumRules =
+        EnabledAlgorithms{Rules{std::unordered_set<UInt256, beast::Uhash<>>{featureQuantum}}};
 
     for (auto const& row : kKeyAlgorithms)
     {
@@ -225,42 +224,42 @@ TEST(KeyAlgorithm, gate_checks_role_and_set)
              KeyRole::NodeIdentity,
          })
     {
-        EXPECT_EQ(keyAlgorithmFor(role, compiled, secp256k1), keyAlgorithm(KeyType::Secp256k1));
+        EXPECT_EQ(keyAlgorithmFor(secp256k1, role, compiled), keyAlgorithm(KeyType::Secp256k1));
     }
 
     // Ed25519 does not sign validations or proposals, and is not a node identity.
     for (auto const role : {KeyRole::Account, KeyRole::ValidatorMaster, KeyRole::PublisherKey})
-        EXPECT_EQ(keyAlgorithmFor(role, compiled, ed25519), keyAlgorithm(KeyType::Ed25519));
+        EXPECT_EQ(keyAlgorithmFor(ed25519, role, compiled), keyAlgorithm(KeyType::Ed25519));
     for (auto const role : {KeyRole::ValidatorSigning, KeyRole::NodeIdentity})
-        EXPECT_EQ(keyAlgorithmFor(role, compiled, ed25519), nullptr);
+        EXPECT_EQ(keyAlgorithmFor(ed25519, role, compiled), nullptr);
     EXPECT_EQ(
-        keyAlgorithmFor(KeyRole::ValidatorSigning | KeyRole::NodeIdentity, compiled, ed25519),
+        keyAlgorithmFor(ed25519, KeyRole::ValidatorSigning | KeyRole::NodeIdentity, compiled),
         nullptr);
 
     // One role of the set is enough.
     EXPECT_EQ(
-        keyAlgorithmFor(KeyRole::ValidatorSigning | KeyRole::PublisherKey, compiled, ed25519),
+        keyAlgorithmFor(ed25519, KeyRole::ValidatorSigning | KeyRole::PublisherKey, compiled),
         keyAlgorithm(KeyType::Ed25519));
 
     // A set without the row refuses the key.
-    EXPECT_EQ(keyAlgorithmFor(kEveryRole, EnabledAlgorithms{}, secp256k1), nullptr);
-    EXPECT_EQ(keyAlgorithmFor(kEveryRole, EnabledAlgorithms{}, ed25519), nullptr);
+    EXPECT_EQ(keyAlgorithmFor(secp256k1, kEveryRole, EnabledAlgorithms{}), nullptr);
+    EXPECT_EQ(keyAlgorithmFor(ed25519, kEveryRole, EnabledAlgorithms{}), nullptr);
 
     // Bytes that no row matches.
     std::array<std::uint8_t, 33> const unknown{0x04};
-    EXPECT_EQ(keyAlgorithmFor(kEveryRole, compiled, makeSlice(unknown)), nullptr);
+    EXPECT_EQ(keyAlgorithmFor(makeSlice(unknown), kEveryRole, compiled), nullptr);
 
     // The query is true exactly when there is an algorithm.
-    EXPECT_TRUE(isKeyFor(KeyRole::ValidatorSigning, compiled, secp256k1));
-    EXPECT_FALSE(isKeyFor(KeyRole::ValidatorSigning, compiled, ed25519));
-    EXPECT_FALSE(isKeyFor(kEveryRole, compiled, makeSlice(unknown)));
+    EXPECT_TRUE(isKeyAllowed(secp256k1, KeyRole::ValidatorSigning, compiled));
+    EXPECT_FALSE(isKeyAllowed(ed25519, KeyRole::ValidatorSigning, compiled));
+    EXPECT_FALSE(isKeyAllowed(makeSlice(unknown), kEveryRole, compiled));
 
     // Dilithium has every role, in a set that has its row.
     auto const dilithium = generateKeyPair(KeyType::Dilithium, seed).first;
-    auto const withQuantum = EnabledAlgorithms::fromRules(
-        Rules{std::unordered_set<UInt256, beast::Uhash<>>{featureQuantum}});
+    auto const withQuantum =
+        EnabledAlgorithms{Rules{std::unordered_set<UInt256, beast::Uhash<>>{featureQuantum}}};
     auto const withoutAmendments =
-        EnabledAlgorithms::fromRules(Rules{std::unordered_set<UInt256, beast::Uhash<>>{}});
+        EnabledAlgorithms{Rules{std::unordered_set<UInt256, beast::Uhash<>>{}}};
     for (auto const role :
          {KeyRole::Account,
           KeyRole::ValidatorMaster,
@@ -268,17 +267,17 @@ TEST(KeyAlgorithm, gate_checks_role_and_set)
           KeyRole::PublisherKey,
           KeyRole::NodeIdentity})
     {
-        EXPECT_EQ(keyAlgorithmFor(role, compiled, dilithium), keyAlgorithm(KeyType::Dilithium));
-        EXPECT_EQ(keyAlgorithmFor(role, withQuantum, dilithium), keyAlgorithm(KeyType::Dilithium));
-        EXPECT_EQ(keyAlgorithmFor(role, withoutAmendments, dilithium), nullptr);
-        EXPECT_EQ(keyAlgorithmFor(role, EnabledAlgorithms::alwaysEnabled(), dilithium), nullptr);
+        EXPECT_EQ(keyAlgorithmFor(dilithium, role, compiled), keyAlgorithm(KeyType::Dilithium));
+        EXPECT_EQ(keyAlgorithmFor(dilithium, role, withQuantum), keyAlgorithm(KeyType::Dilithium));
+        EXPECT_EQ(keyAlgorithmFor(dilithium, role, withoutAmendments), nullptr);
+        EXPECT_EQ(keyAlgorithmFor(dilithium, role, EnabledAlgorithms::alwaysEnabled()), nullptr);
     }
 
     // A key one byte shorter or longer than a Dilithium key matches no row.
     for (std::size_t const size : {1311u, 1313u})
     {
         std::vector<std::uint8_t> const bytes(size, 0);
-        EXPECT_EQ(keyAlgorithmFor(kEveryRole, compiled, makeSlice(bytes)), nullptr);
+        EXPECT_EQ(keyAlgorithmFor(makeSlice(bytes), kEveryRole, compiled), nullptr);
     }
 }
 
