@@ -1578,6 +1578,16 @@ class SetManifest_test : public beast::unit_test::Suite
             BEAST_EXPECTS(ter == temDISABLED, transToken(ter));
         }
 
+        // With the amendment off, the ingress fee check does not apply to the
+        // transaction.
+        {
+            auto const ingressFee =
+                checkManifestIngressFee(env.app(), *tx, env.current()->rules()).first;
+            BEAST_EXPECTS(
+                ingressFee == ManifestIngressFee::NotApplicable,
+                std::to_string(std::to_underlying(ingressFee)));
+        }
+
         BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
         BEAST_EXPECT(!env.le(keylet::manifest(ephemeral.pk())));
         if (auto const sle = env.le(master); BEAST_EXPECT(sle))
