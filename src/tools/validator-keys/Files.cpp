@@ -59,20 +59,18 @@ syncDirectory(std::filesystem::path const& file)
 }
 
 // Creates the directory of the file with the directories above it that are
-// missing. A directory created here holds a key file, so only its owner can
-// open it; one that exists keeps its mode.
+// missing. A directory created here holds a key file, so mkdir gives it a
+// mode only its owner can use; one that exists keeps its mode.
 void
 createParentDirectory(std::filesystem::path const& file)
 {
+    constexpr auto kOwnerOnlyDirectory = 0700;
     std::filesystem::path dir;
     for (auto const& part : file.parent_path())
     {
         dir /= part;
-        std::error_code ec;
-        if (std::filesystem::create_directory(dir, ec))
-        {
-            std::filesystem::permissions(dir, std::filesystem::perms::owner_all, ec);
-        }
+        // A failure shows below: the path is then not a directory.
+        std::ignore = ::mkdir(dir.c_str(), kOwnerOnlyDirectory);
     }
     std::error_code ec;
     if (!dir.empty() && !std::filesystem::is_directory(dir, ec))
