@@ -44,8 +44,6 @@ config with a sanitizer has no `variant`: the generator names it after the
 compiler, the build type and the sanitizer of the build. The generator fails
 when two configs build the same package name in one format, since the jobs
 that install and publish the packages download them all into one directory.
-An optional `"publish": false` keeps a package out of the repositories: its
-publish job is a dry run on every event, and its config cannot list `tag`.
 
 | Package type | Image (`image.package` in `linux.json`)          | Tools required                                                 |
 | ------------ | ------------------------------------------------ | -------------------------------------------------------------- |
@@ -87,19 +85,43 @@ Only the DEB packages carry a variant today, each from a `debian` config:
 Release builds with one sanitizer each and asserts on. A sanitizer variant
 names the compiler, the build type and the sanitizer of its build, because a
 different compiler or build type reports different findings. There is no call
-for them on RHEL-based distributions, but the RPM side works the same way if
-one is added. The ASan and UBSan packages are built wherever the plain packages
-are, except on a tag: in the merge queue, on a push, for a pull request labeled
-"Ready to merge" or "Merge CI", nightly and on a manual run of the Trigger
-workflow. The TSan package, the slowest CI job by far, is built only on the
-Trigger workflow's weekday schedule and on a manual run of it.
+for them on RHEL-based distributions, and `build_pkg.py` refuses a sanitizer
+variant as an RPM, because `xrpld.spec` does not install the suppression files
+described below. The ASan and UBSan packages are built wherever the plain
+packages are: in the merge queue, on a push, for a pull request labeled "Ready
+to merge" or "Merge CI", nightly, on a manual run of the Trigger workflow and
+on a tag. They are published like the plain packages. The TSan package, the
+slowest CI job by far, is built only on the Trigger workflow's weekday schedule
+and on a manual run of it. The nightly run publishes it to the `develop`
+channel, so no release channel carries it.
 
-No sanitizer package is published yet. Each sets `"publish": false`, so CI
-builds it, installs it on every Debian and Ubuntu image and lists the upload it
-would make. A sanitizer package does not ship the runtime options and the
-suppressions that CI runs its tests with, so an installed service would run
-with the sanitizer's defaults. The packages are to be published once they
-carry those options.
+A sanitizer binary has the default options of its sanitizer compiled in, from
+the option files in [`sanitizers/suppressions`](../sanitizers/suppressions)
+that CI runs the tests with, so the service and a command from a shell run with
+them and need no environment variable. One of those options names the
+suppression file of the sanitizer, in a directory that is fixed when the build
+is configured (`-Dsanitizer_suppressions_dir`; see
+`cmake/XrplSanitizers.cmake`). A sanitizer stops the process at startup when it
+cannot read that file, so three things have to agree, and each has a check:
+
+- A packaged config passes
+  `-Dsanitizer_suppressions_dir=/usr/share/xrpld/sanitizers`, which the matrix
+  generator requires.
+- `build_pkg.py` refuses a binary that does not name that directory, and ships
+  the suppression files of the sanitizer there. `SANITIZER_SUPPRESSIONS` lists
+  them, and `test_build_pkg.py` compares that list with what the build job
+  passes and with what the build compiles in.
+- The install test runs `xrpld --version` and starts the server of each
+  sanitizer package with no sanitizer variable set. A command must print no
+  report, and the server must stop with status 0, or with 66 for TSan, whose
+  findings cannot fail a job yet. A sanitizer that catches a fatal signal
+  prints a `DEADLYSIGNAL` line, and can also exit with 66. The test reads the
+  output of the server, and that line fails it for every sanitizer.
+
+`build_pkg.py` itself runs the binary before the package is installed, so it
+names the suppression files of the source tree in the environment for that
+probe. An operator changes an option the same way: the environment variable of
+a sanitizer replaces the options that are compiled in.
 
 `docs/build/sanitizers.md` describes what the binaries report and how to read
 it. A TSan binary re-executes itself with ASLR disabled when the kernel's address
@@ -122,9 +144,8 @@ deliberate `systemctl disable` is not carried across an RPM switch.
 The alternative is an `xrpld-common` package owning the unit, the sysusers and
 tmpfiles snippets and the configuration, required by both flavours at an exact
 version: nothing is erased mid-swap, so no scriptlet has to detect one. It is
-not worth it for a few variants, since it moves files out of the production
-package, and a sanitizer flavour would likely need its own unit anyway, putting
-the lifecycle back where it is now.
+not worth it for the variants there are, since it moves files out of the
+production package.
 
 Adding a variant is the flavour in `VARIANTS` in `build_pkg.py`, which is the
 list `--variant` accepts, plus a config in `linux.json` with the CMake arguments
@@ -233,13 +254,17 @@ release defaults to 1 and is overridable with `-Dpkg_release=N`.
 A Release build with one sanitizer passes its compiler, build type and
 sanitizer as the variant, such as `--variant clang-release-asan`, and otherwise
 `-Dassert=ON` passes `--variant assert`, so such a build packages under its own
-name without anything else being asked for. A Debug build with a sanitizer, or
-a build with two sanitizers, has no variant, so it gets no `package` target. A sanitizer variant
-drops the build metadata that the sanitizer adds to the version its binary
-reports, since its name already carries the sanitizer and the stable channel
-would reject the metadata. The metadata of a tag stays. `build_pkg.py` fails
-when the sanitizer at the end of that version is not the one the variant names,
-or when a plain or `assert` package gets a sanitizer binary.
+name without anything else being asked for. A build with two sanitizers has no
+variant, so it gets no `package` target, and neither does a Debug sanitizer
+build of a single-config generator. In a multi-config build, `build_pkg.py`
+refuses the Debug variant. A sanitizer variant drops the build metadata that the
+sanitizer adds to the version its binary reports, since its name already
+carries the sanitizer and the stable channel would reject the metadata. The
+metadata of a tag stays. `build_pkg.py` fails when the sanitizer at the end of
+that version is not the one the variant names, or when a plain or `assert`
+package gets a sanitizer binary. Configure a sanitizer build that is to be
+packaged with `-Dsanitizer_suppressions_dir=/usr/share/xrpld/sanitizers`, or
+`build_pkg.py` refuses its binary.
 
 ## Publishing packages
 
@@ -257,6 +282,7 @@ The `release-info` action decides the channel from the event, and
 | tag                      | `X.Y.Z-bN`         | `beta`    | `deb-beta`     | `rpm-beta-hosted`     |
 | tag, any other           | `xrpld --version`  | `custom`  | `deb-custom`   | `rpm-custom-hosted`   |
 | push to `develop`        | `0.0.0-dev+<hash>` | `develop` | `deb-develop`  | `rpm-develop-hosted`  |
+| nightly run on `develop` | `0.0.0-dev+<hash>` | `develop` | `deb-develop`  | _none_                |
 | tag, non-public codebase | _any but `X.Y.Z`_  | `private` | `deb-private`  | `rpm-private-hosted`  |
 
 A variant is published to the same channel under its own name, so
@@ -286,13 +312,17 @@ Publishing is its own job, gated behind the install tests, uploading from the sa
 image that built the packages with the `publish_pkg.py` shipped in it — the
 same copy other repositories run. Without `publish: true` the job is a
 `--dry-run`, listing the uploads it would make without needing credentials, so
-any run that builds packages also exercises the upload routing. It is a dry run
-on every event for a config whose `package` map sets `"publish": false`.
-`on-trigger.yml`
-passes `publish: true` for develop pushes in `XRPLF/rippled` and `on-tag.yml`
-for tags in any `XRPLF` repository, both authenticating with the
-`NEXUS_REMOTE_USERNAME` / `NEXUS_REMOTE_PASSWORD` secrets already used for the
-Conan remote; `on-pr.yml` never publishes.
+any run that builds packages also exercises the upload routing. `on-trigger.yml`
+passes `publish: true` for develop pushes and for the nightly run in
+`XRPLF/rippled`, and `on-tag.yml` for tags in any `XRPLF` repository, both
+authenticating with the `NEXUS_REMOTE_USERNAME` / `NEXUS_REMOTE_PASSWORD`
+secrets already used for the Conan remote; `on-pr.yml` never publishes.
+
+The packaging matrix says, per package, whether the event of a run publishes
+it, and the job is a dry run for the others. A push and a tag publish what they
+package. The nightly run publishes only the packages that no push builds, which
+is the TSan package, so each package has one event that publishes it to
+`develop`.
 
 Nexus owns the repository metadata; nothing here indexes anything. Worth knowing:
 
@@ -324,7 +354,8 @@ build their packages elsewhere.
 The `docker` job installs the tested `xrpld` DEB on `ubuntu:26.04` using
 [`images/xrpld/Dockerfile`](images/xrpld/Dockerfile), once per target, and
 checks that the server starts in each image. A tag's images are tagged with the
-tag name, a develop image as `develop`. With `publish: true`:
+tag name, a develop image as `develop`. With `publish: true` on a push, since
+the nightly run publishes no image:
 
 - `xrpld` is pushed to `xrplf/xrpld` on Docker Hub using the `DOCKERHUB_TOKEN`
   secret, an organization access token for `xrplf`. Builds of a non-public

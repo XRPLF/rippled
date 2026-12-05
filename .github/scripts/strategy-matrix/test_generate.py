@@ -8,6 +8,7 @@ or under pytest:
     pytest .github/scripts/strategy-matrix/test_generate.py
 """
 
+import dataclasses
 import importlib.util
 import re
 import sys
@@ -145,11 +146,6 @@ def packaging(configs: dict[str, list[g.LinuxConfig]]) -> list[g.PackagingEntry]
 
 def test_package_map_is_checked() -> None:
     assert not rejected(package={}, events=[g.Event.SCHEDULE], **WITH_VALIDATOR_KEYS)
-    unpublished = {"publish": False}
-    assert not rejected(
-        package=unpublished, events=[g.Event.PUSH], **WITH_VALIDATOR_KEYS
-    )
-    assert rejected(package=unpublished, events=[g.Event.TAG], **WITH_VALIDATOR_KEYS)
     assert rejected(package={}, build_type=["Debug", "Release"], **WITH_VALIDATOR_KEYS)
 
 
@@ -186,22 +182,38 @@ def test_images_name_the_distro() -> None:
     assert not accepted(IMAGES.build, "ghcr.io/xrplf/xrpld/packaging-debian:tag")
 
 
+def test_packaged_sanitizer_config_builds_for_the_installed_files() -> None:
+    # A sanitizer binary reads its suppression files from a directory that is
+    # fixed at build time, so a packaged one is built for the install path.
+    sanitized = {
+        "compiler": ["clang"],
+        "events": [g.Event.PUSH],
+        "sanitizers": ["address"],
+    }
+    assert rejected(package={}, **sanitized, **WITH_VALIDATOR_KEYS)
+    assert not rejected(
+        package={},
+        **sanitized,
+        extra_cmake_args=f"{g.VALIDATOR_KEYS_ARG} {g.SANITIZER_DIR_ARG}",
+    )
+    assert not rejected(**sanitized)
+
+
 def test_sanitizer_build_packages_as_its_own_variant() -> None:
     sanitized = {
-        "compiler": ["gcc", "clang"],
+        "compiler": ["clang"],
         "events": [g.Event.TAG],
         "sanitizers": ["address", "thread"],
-        **WITH_VALIDATOR_KEYS,
+        "extra_cmake_args": f"{g.VALIDATOR_KEYS_ARG} {g.SANITIZER_DIR_ARG}",
     }
     assert rejected(package={"variant": "asan"}, **sanitized)
+    assert rejected(package={}, **{**sanitized, "compiler": ["gcc", "clang"]})
     assert rejected(sanitizers=["bogus"])
     linux = g.LinuxFile(
         image=IMAGES,
         configs={"debian": [linux_config(package={}, **sanitized)]},
     )
     assert [e.package_name for e in g.expand_linux_packaging(linux, g.Event.TAG)] == [
-        "xrpld-gcc-release-asan",
-        "xrpld-gcc-release-tsan",
         "xrpld-clang-release-asan",
         "xrpld-clang-release-tsan",
     ]
@@ -210,10 +222,13 @@ def test_sanitizer_build_packages_as_its_own_variant() -> None:
 def test_package_names_are_unique_per_format() -> None:
     asan = {"compiler": ["clang"], "build_type": ["Release"], "sanitizers": ["address"]}
     # The asserts and the suffix are not in a sanitizer package's name.
+    packaged = f"{g.VALIDATOR_KEYS_ARG} {g.SANITIZER_DIR_ARG}"
     asserted = linux_config(
-        package={}, extra_cmake_args=f"{g.VALIDATOR_KEYS_ARG} -Dassert=ON", **asan
+        package={}, extra_cmake_args=f"{packaged} -Dassert=ON", **asan
     )
-    unasserted = linux_config(package={}, suffix="plain", **WITH_VALIDATOR_KEYS, **asan)
+    unasserted = linux_config(
+        package={}, suffix="plain", extra_cmake_args=packaged, **asan
+    )
     assert packaging({"debian": [asserted, unasserted]}) is None
     assert packaging({"debian": [asserted], "rhel": [unasserted]}) is not None
 
@@ -221,6 +236,7 @@ def test_package_names_are_unique_per_format() -> None:
 def test_build_pkg_accepts_every_generated_variant() -> None:
     build_pkg = load_build_pkg()
     assert g.BASE_NAME == build_pkg.BASE_NAME
+    assert g.SANITIZER_DIR_ARG == build_pkg.SANITIZER_DIR_ARG
     assert {
         g.sanitizer_variant(compiler, "Release", sanitizer)
         for compiler in ("gcc", "clang")
@@ -288,11 +304,33 @@ def test_pull_request_builds_part_of_what_the_merge_events_build() -> None:
 
 
 def test_merge_events_build_the_same_matrix() -> None:
+    def packages(event: g.Event) -> list[g.PackagingEntry]:
+        # Only a push publishes, so that field is left out of the comparison.
+        entries = g.expand_linux_packaging(LINUX, event)
+        return [dataclasses.replace(e, publish=False) for e in entries]
+
     for event in MERGE_EVENTS:
         assert set(build_names(event)) == set(build_names(g.Event.MERGE_GROUP)), event
-        assert g.expand_linux_packaging(LINUX, event) == g.expand_linux_packaging(
-            LINUX, g.Event.MERGE_GROUP
-        ), event
+        assert packages(event) == packages(g.Event.MERGE_GROUP), event
+
+
+def test_each_package_is_published_by_a_push_or_by_the_nightly_run() -> None:
+    def published(event: g.Event) -> set[str]:
+        entries = g.expand_linux_packaging(LINUX, event)
+        return {e.package_name for e in entries if e.publish}
+
+    def packaged(event: g.Event) -> set[str]:
+        return {e.package_name for e in g.expand_linux_packaging(LINUX, event)}
+
+    # A push publishes all that it packages, and the nightly run the rest.
+    assert published(g.Event.PUSH) == packaged(g.Event.PUSH)
+    assert published(g.Event.SCHEDULE) == packaged(g.Event.SCHEDULE) - packaged(
+        g.Event.PUSH
+    )
+    for event in EVENTS:
+        assert packaged(event) <= packaged(g.Event.SCHEDULE), event
+        if event not in (g.Event.PUSH, g.Event.TAG, g.Event.SCHEDULE):
+            assert not published(event), event
 
 
 def test_tag_builds_only_what_it_publishes() -> None:
