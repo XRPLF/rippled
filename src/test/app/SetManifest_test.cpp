@@ -773,7 +773,8 @@ class SetManifest_test : public beast::unit_test::Suite
             cache.getMasterKey(eph1.pk()) == eph1.pk(), keyText(cache.getMasterKey(eph1.pk())));
 
         {
-            auto const resolved = applyLedgerSigningKey(cache, *env.closed(), eph1.pk());
+            auto const resolved =
+                applyLedgerSigningKey(cache, env.app().getLedgerMaster(), eph1.pk());
             BEAST_EXPECTS(resolved == master.pk(), keyText(resolved));
         }
         BEAST_EXPECTS(
@@ -786,7 +787,7 @@ class SetManifest_test : public beast::unit_test::Suite
 
         // A key with no manifest on-ledger resolves to nothing and leaves the
         // cache untouched.
-        BEAST_EXPECT(!applyLedgerSigningKey(cache, *env.closed(), stranger.pk()));
+        BEAST_EXPECT(!applyLedgerSigningKey(cache, env.app().getLedgerMaster(), stranger.pk()));
         BEAST_EXPECTS(
             cache.getMasterKey(stranger.pk()) == stranger.pk(),
             keyText(cache.getMasterKey(stranger.pk())));
@@ -797,7 +798,8 @@ class SetManifest_test : public beast::unit_test::Suite
         env.close();
 
         {
-            auto const resolved = applyLedgerSigningKey(cache, *env.closed(), eph2.pk());
+            auto const resolved =
+                applyLedgerSigningKey(cache, env.app().getLedgerMaster(), eph2.pk());
             BEAST_EXPECTS(resolved == master.pk(), keyText(resolved));
         }
         BEAST_EXPECTS(
@@ -806,19 +808,20 @@ class SetManifest_test : public beast::unit_test::Suite
         BEAST_EXPECTS(
             cache.getMasterKey(eph1.pk()) == eph1.pk(), keyText(cache.getMasterKey(eph1.pk())));
         BEAST_EXPECT(!env.le(keylet::manifest(eph1.pk())));
-        BEAST_EXPECT(!applyLedgerSigningKey(cache, *env.closed(), eph1.pk()));
+        BEAST_EXPECT(!applyLedgerSigningKey(cache, env.app().getLedgerMaster(), eph1.pk()));
 
         // Asking again is answered from the cache, ahead of the per-ledger
         // probe bookkeeping.
         {
-            auto const resolved = applyLedgerSigningKey(cache, *env.closed(), eph2.pk());
+            auto const resolved =
+                applyLedgerSigningKey(cache, env.app().getLedgerMaster(), eph2.pk());
             BEAST_EXPECTS(resolved == master.pk(), keyText(resolved));
         }
 
         // A master key is not a signing key. The object at its keylet is a
         // perfectly good manifest and is ingested, but it binds eph2, not the
         // master key, so nothing is reported for the key asked about.
-        BEAST_EXPECT(!applyLedgerSigningKey(cache, *env.closed(), master.pk()));
+        BEAST_EXPECT(!applyLedgerSigningKey(cache, env.app().getLedgerMaster(), master.pk()));
 
         // A revoked master publishes no ephemeral object at all, so this
         // direction goes quiet. The revocation still reaches the cache by
@@ -2254,55 +2257,34 @@ class SetManifest_test : public beast::unit_test::Suite
             return toBase58(TokenType::NodePublic, key);
         };
 
-        // With the amendment, the handler reads the copy at the signing key.
-        std::shared_ptr<SLE> ephemeralCopy;
+        Env env{*this, makeConfig(), features};
+        env.fund(XRP(1000), master);
+        env.close();
+
+        expectEngineResult(submit(env, makeManifest(master, ephemeral, 1)), "tesSUCCESS");
+
+        auto& cache = env.app().getValidatorManifests();
+
+        // The copy is in the open ledger only. Servers can differ on an open
+        // ledger, so the handler does not read it.
+        BEAST_EXPECT(env.le(keylet::manifest(ephemeral.pk())));
+        handleNewValidation(env.app(), validation(env), "test");
         {
-            Env env{*this, makeConfig(), features};
-            env.fund(XRP(1000), master);
-            env.close();
-
-            expectEngineResult(submit(env, makeManifest(master, ephemeral, 1)), "tesSUCCESS");
-            env.close();
-
-            auto& cache = env.app().getValidatorManifests();
-            {
-                auto const resolved = cache.getMasterKey(ephemeral.pk());
-                BEAST_EXPECTS(resolved == ephemeral.pk(), keyText(resolved));
-            }
-
-            handleNewValidation(env.app(), validation(env), "test");
-
-            {
-                auto const resolved = cache.getMasterKey(ephemeral.pk());
-                BEAST_EXPECTS(resolved == master.pk(), keyText(resolved));
-            }
-            {
-                auto const signing = cache.getSigningKey(master.pk());
-                BEAST_EXPECTS(
-                    signing == ephemeral.pk(), signing ? keyText(*signing) : std::string{"no key"});
-            }
-
-            auto const sle = env.le(keylet::manifest(ephemeral.pk()));
-            if (!BEAST_EXPECT(sle))
-                return;
-            ephemeralCopy = rawCopy(sle);
+            auto const resolved = cache.getMasterKey(ephemeral.pk());
+            BEAST_EXPECTS(resolved == ephemeral.pk(), keyText(resolved));
         }
 
-        // Without the amendment, the handler does not read the copy. No
-        // transaction can write the copy in this state, so it is put in the
-        // open ledger and kept.
+        // The handler reads the copy from the last validated ledger.
+        env.close();
+        handleNewValidation(env.app(), validation(env), "test");
         {
-            Env env{*this, makeConfig(), features - featureOnChainManifests};
-            env.app().getOpenLedger().modify([&](OpenView& view, beast::Journal) {
-                view.rawInsert(ephemeralCopy);
-                return true;
-            });
-            BEAST_EXPECT(env.le(keylet::manifest(ephemeral.pk())));
-
-            handleNewValidation(env.app(), validation(env), "test");
-
-            auto const resolved = env.app().getValidatorManifests().getMasterKey(ephemeral.pk());
-            BEAST_EXPECTS(resolved == ephemeral.pk(), keyText(resolved));
+            auto const resolved = cache.getMasterKey(ephemeral.pk());
+            BEAST_EXPECTS(resolved == master.pk(), keyText(resolved));
+        }
+        {
+            auto const signing = cache.getSigningKey(master.pk());
+            BEAST_EXPECTS(
+                signing == ephemeral.pk(), signing ? keyText(*signing) : std::string{"no key"});
         }
     }
 

@@ -514,7 +514,7 @@ ManifestCache::applyLedgerSigningKey(
         return known;
 
     {
-        std::scoped_lock const lock{mutex_};
+        std::scoped_lock const lock{probedMutex_};
 
         if (probed_.size() >= kProbeLimit)
             probed_.clear();

@@ -39,10 +39,19 @@ applyLedgerManifests(
 }
 
 std::optional<PublicKey>
-applyLedgerSigningKey(ManifestCache& cache, ReadView const& view, PublicKey const& signingKey)
+applyLedgerSigningKey(ManifestCache& cache, LedgerMaster& ledgerMaster, PublicKey const& signingKey)
 {
+    // The cache calls the reader at most one time for each key and ledger
+    // sequence, so a repeated validation reads no ledger.
     return cache.applyLedgerSigningKey(
-        [&view](Keylet const& k) { return view.read(k); }, view.header().seq, signingKey);
+        [&ledgerMaster](Keylet const& k) -> std::shared_ptr<SLE const> {
+            auto const ledger = ledgerMaster.getValidatedLedger();
+            if (!ledger || !ledger->rules().enabled(featureOnChainManifests))
+                return nullptr;
+            return ledger->read(k);
+        },
+        ledgerMaster.getValidLedgerIndex(),
+        signingKey);
 }
 
 std::pair<ManifestIngressFee, std::string>

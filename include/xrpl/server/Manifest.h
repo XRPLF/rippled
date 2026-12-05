@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <shared_mutex>
 #include <string>
@@ -473,9 +474,12 @@ private:
      * lives in signingToMasterKeys_ and applyLedgerSigningKey() answers from
      * it before reaching this map.
      *
-     * Guarded by mutex_ in exclusive mode.
+     * The keys come from peers, so the map has a hardened hash.
+     *
+     * Guarded by probedMutex_.
      */
-    HashMap<PublicKey, std::uint32_t> probed_;
+    HardenedHashMap<PublicKey, std::uint32_t> probed_;
+    std::mutex mutable probedMutex_;
 
     /**
      * The sequence of the ledger manifest that applyManifest() last refused

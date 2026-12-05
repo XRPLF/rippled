@@ -15,6 +15,7 @@
 
 namespace xrpl {
 
+class LedgerMaster;
 class ServiceRegistry;
 
 /**
@@ -36,10 +37,16 @@ applyLedgerManifests(
     HashSet<PublicKey> const& masterKeys);
 
 /**
- * Resolve an ephemeral signing key from the manifest copy stored in `view`.
+ * Resolve an ephemeral signing key from the manifest copy stored in the last
+ * validated ledger.
+ *
+ * Servers agree on a validated ledger and can differ on an open ledger, so
+ * the open ledger is not read. Nothing is read while the validated ledger
+ * does not have OnChainManifests enabled, or when there is no validated
+ * ledger.
  *
  * @param cache The manifest cache to update
- * @param view The ledger to read
+ * @param ledgerMaster Gives the last validated ledger
  * @param signingKey Ephemeral public key to resolve
  *
  * @return the master key now associated with `signingKey`, if any
@@ -47,7 +54,10 @@ applyLedgerManifests(
  * @see ManifestCache::applyLedgerSigningKey
  */
 [[nodiscard]] std::optional<PublicKey>
-applyLedgerSigningKey(ManifestCache& cache, ReadView const& view, PublicKey const& signingKey);
+applyLedgerSigningKey(
+    ManifestCache& cache,
+    LedgerMaster& ledgerMaster,
+    PublicKey const& signingKey);
 
 /**
  * Ingress fee outcome for a manifest-authorized SetManifest.
