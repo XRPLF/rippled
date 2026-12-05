@@ -4,12 +4,16 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
+#include <test/jtx/envconfig.h>
 #include <test/jtx/escrow.h>
+#include <test/jtx/manifest.h>
 #include <test/jtx/pay.h>
 #include <test/jtx/token.h>
 #include <test/jtx/trust.h>
 #include <test/jtx/vault.h>
 #include <test/unit_test/SuiteJournal.h>
+
+#include <xrpld/core/Config.h>
 
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Number.h>
@@ -18,6 +22,7 @@
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
+#include <xrpl/json/json_value.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/ledger/ReadView.h>
@@ -42,6 +47,7 @@
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/XRPAmount.h>
+#include <xrpl/protocol/jss.h>
 #include <xrpl/tx/ApplyContext.h>
 #include <xrpl/tx/Transactor.h>
 #include <xrpl/tx/applySteps.h>
@@ -1669,6 +1675,84 @@ class InvariantsMisc_test : public InvariantsBase
                 ac.view().insert(sle);
                 return true;
             });
+
+        // The two cases below start from a ledger that holds a manifest of
+        // the first account. A SetManifest is unsigned, so the network must
+        // require NetworkID.
+        auto const makeNetworkEnv = [this]() {
+            return Env{*this, envconfig([](std::unique_ptr<Config> cfg) {
+                           cfg->networkId = 21337;
+                           return cfg;
+                       })};
+        };
+        Preclose const publishManifest = [this](Account const& a1, Account const&, Env& env) {
+            Account const ephemeral{"ephemeral"};
+            auto const result = submitManifest(env, makeManifest(a1, ephemeral, 1));
+            return BEAST_EXPECTS(
+                result[jss::engine_result] == "tesSUCCESS", result.toStyledString());
+        };
+
+        // A transaction other than SetManifest that changes a Manifest entry
+        // breaks the invariant.
+        doInvariantCheck(
+            makeNetworkEnv(),
+            {{"a Manifest entry was changed by a transaction other than SetManifest"}},
+            [](Account const& a1, Account const&, ApplyContext& ac) {
+                auto const sle = ac.view().peek(keylet::manifest(a1.pk()));
+                if (!sle)
+                    return false;
+                sle->setFieldU32(sfSequence, 2);
+                ac.view().update(sle);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttACCOUNT_SET, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            publishManifest);
+
+        // A transaction other than SetManifest that deletes a Manifest entry
+        // breaks the invariant.
+        doInvariantCheck(
+            makeNetworkEnv(),
+            {{"a Manifest entry was changed by a transaction other than SetManifest"}},
+            [](Account const& a1, Account const&, ApplyContext& ac) {
+                auto const sle = ac.view().peek(keylet::manifest(a1.pk()));
+                if (!sle)
+                    return false;
+                ac.view().erase(sle);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttACCOUNT_SET, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            publishManifest);
+    }
+
+    void
+    testSetManifestForeignEntry()
+    {
+        testcase("SetManifest foreign entry");
+        using namespace test::jtx;
+
+        // A SetManifest of the first account that writes a Manifest entry
+        // which names the second account breaks the invariant of the
+        // transaction.
+        doInvariantCheck(
+            {{"SetManifest wrote a Manifest entry for another account"}},
+            [](Account const&, Account const& a2, ApplyContext& ac) {
+                auto const sle = std::make_shared<SLE>(keylet::manifest(a2.pk()));
+                sle->setAccountID(sfAccount, a2.id());
+                sle->setFieldVL(sfPublicKey, a2.pk().slice());
+                sle->setFieldU32(sfSequence, 1);
+                sle->setFieldVL(sfMasterSignature, Blob{0x01});
+                ac.view().insert(sle);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttMANIFEST_SET, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            {},
+            TxAccount::A1);
     }
 
     void
@@ -1690,6 +1774,7 @@ class InvariantsMisc_test : public InvariantsBase
         testTxCheckException();
         testTxCheckFinalizeFalse();
         testValidManifestEntry();
+        testSetManifestForeignEntry();
     }
 };
 

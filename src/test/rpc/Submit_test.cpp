@@ -2,7 +2,10 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/JTx.h>
 #include <test/jtx/amount.h>
+#include <test/jtx/balance.h>  // IWYU pragma: keep
+#include <test/jtx/envconfig.h>
 #include <test/jtx/pay.h>
+#include <test/jtx/seq.h>
 
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
@@ -11,6 +14,8 @@
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/jss.h>
+
+#include <string>
 
 namespace xrpl::test {
 
@@ -90,9 +95,135 @@ public:
     }
 
     void
+    testSigningNotSupported()
+    {
+        testcase("Signing not supported");
+        using namespace jtx;
+        Env env{*this, envconfig(noAdmin)};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        // No close: without an admin port the ledger_accept command that
+        // closes a ledger is refused. The open ledger holds the accounts.
+        env.fund(XRP(10'000), alice, bob);
+
+        // A caller that is not an admin asks a server that does not sign for
+        // others to sign and submit.
+        json::Value params;
+        params[jss::secret] = toBase58(generateSeed("alice"));
+        params[jss::tx_json] = pay(alice, bob, XRP(1));
+        auto const jrr = env.rpc("json", "submit", to_string(params))[jss::result];
+        BEAST_EXPECTS(jrr[jss::error] == "notSupported", jrr.toStyledString());
+        BEAST_EXPECTS(
+            jrr[jss::error_message] == "Signing is not supported by this server.",
+            jrr.toStyledString());
+
+        // Nothing was submitted.
+        env.require(Balance(bob, XRP(10'000)));
+    }
+
+    void
+    testBadBlob()
+    {
+        testcase("Bad tx_blob");
+        using namespace jtx;
+        Env env{*this};
+
+        auto const submitBlob = [&env](std::string const& blob) {
+            json::Value params;
+            params[jss::tx_blob] = blob;
+            return env.rpc("json", "submit", to_string(params))[jss::result];
+        };
+
+        {
+            // Text that is not hex.
+            auto const jrr = submitBlob("zz");
+            BEAST_EXPECTS(jrr[jss::error] == "invalidParams", jrr.toStyledString());
+        }
+        {
+            // No bytes.
+            auto const jrr = submitBlob("");
+            BEAST_EXPECTS(jrr[jss::error] == "invalidParams", jrr.toStyledString());
+        }
+        {
+            // Hex that is not a serialized transaction.
+            auto const jrr = submitBlob("00");
+            BEAST_EXPECTS(jrr[jss::error] == "invalidTransaction", jrr.toStyledString());
+            BEAST_EXPECTS(
+                jrr.isMember(jss::error_exception) && !jrr[jss::error_exception].asString().empty(),
+                jrr.toStyledString());
+        }
+    }
+
+    void
+    testSubmitResultFields()
+    {
+        testcase("Submit result fields");
+        using namespace jtx;
+
+        {
+            // A signed Payment from an account that is not in the ledger.
+            Env env{*this};
+            Account const bob{"bob"};
+            Account const carol{"carol"};
+            env.fund(XRP(10'000), bob);
+            env.close();
+            env.memoize(carol);
+
+            JTx const jt = env.jt(pay(carol, bob, XRP(1)), Seq(1));
+            json::Value params;
+            params[jss::tx_blob] = strHex(jt.stx->getSerializer().slice());
+            auto const jrr = env.rpc("json", "submit", to_string(params))[jss::result];
+            BEAST_EXPECTS(jrr[jss::engine_result] == "terNO_ACCOUNT", jrr.toStyledString());
+            // The reply carries the ledger state, with both
+            // sequences 0 for an account that does not exist.
+            BEAST_EXPECTS(
+                jrr.isMember(jss::account_sequence_next) &&
+                    jrr[jss::account_sequence_next].asUInt() == 0,
+                jrr.toStyledString());
+            BEAST_EXPECTS(
+                jrr.isMember(jss::account_sequence_available) &&
+                    jrr[jss::account_sequence_available].asUInt() == 0,
+                jrr.toStyledString());
+            BEAST_EXPECTS(jrr[jss::open_ledger_cost] == "10", jrr.toStyledString());
+
+            env.close();
+            env.require(Balance(bob, XRP(10'000)));
+        }
+        {
+            // The same signed Payment, submitted twice before a close.
+            Env env{*this};
+            Account const alice{"alice"};
+            Account const bob{"bob"};
+            env.fund(XRP(10'000), alice, bob);
+            env.close();
+
+            JTx const jt = env.jt(pay(alice, bob, XRP(1)));
+            json::Value params;
+            params[jss::tx_blob] = strHex(jt.stx->getSerializer().slice());
+            auto const first = env.rpc("json", "submit", to_string(params))[jss::result];
+            BEAST_EXPECTS(first[jss::engine_result] == "tesSUCCESS", first.toStyledString());
+
+            auto const second = env.rpc("json", "submit", to_string(params))[jss::result];
+            // The second submission is applied again and gets the
+            // result of a used sequence.
+            BEAST_EXPECTS(second[jss::engine_result] == "tefPAST_SEQ", second.toStyledString());
+            BEAST_EXPECTS(
+                second.isMember(jss::applied) && !second[jss::applied].asBool(),
+                second.toStyledString());
+
+            // The Payment took effect once.
+            env.close();
+            env.require(Balance(bob, XRP(10'001)));
+        }
+    }
+
+    void
     run() override
     {
         testFailHardValidation();
+        testSigningNotSupported();
+        testBadBlob();
+        testSubmitResultFields();
     }
 };
 

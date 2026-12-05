@@ -82,6 +82,7 @@ enum class FieldType {
     FixedHashField,
     AssetField,
     ObjectField,
+    PublicKeyField,
     StringField,
     TwoAccountArrayField,
     UInt32Field,
@@ -101,6 +102,7 @@ std::vector<std::pair<json::StaticString, FieldType>> gMappings{
     {jss::issuer, FieldType::AccountField},
     {jss::oracle_document_id, FieldType::UInt32Field},
     {jss::owner, FieldType::AccountField},
+    {jss::public_key, FieldType::PublicKeyField},
     {jss::seq, FieldType::UInt32Field},
     {jss::sponsor, FieldType::AccountField},
     {jss::sponsee, FieldType::AccountField},
@@ -143,6 +145,8 @@ getTypeName(FieldType typeID)
             return "Asset";
         case FieldType::TwoAccountArrayField:
             return "length-2 array of Accounts";
+        case FieldType::PublicKeyField:
+            return "public key";
         case FieldType::UInt32Field:
         case FieldType::UInt64Field:
             return "number";
@@ -260,6 +264,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
         static auto const& kBadUInt32Values = remove({2, 3});
         static auto const& kBadUInt64Values = remove({2, 3});
         static auto const& kBadIssueValues = remove({});
+        static auto const& kBadPublicKeyValues = remove({13});
 
         switch (fieldType)
         {
@@ -280,6 +285,8 @@ class LedgerEntry_test : public beast::unit_test::Suite
                 return kBadFixedHashValues;
             case FieldType::AssetField:
                 return kBadIssueValues;
+            case FieldType::PublicKeyField:
+                return kBadPublicKeyValues;
             case FieldType::UInt32Field:
                 return kBadUInt32Values;
             case FieldType::UInt64Field:
@@ -326,6 +333,8 @@ class LedgerEntry_test : public beast::unit_test::Suite
                        "B01403D6D";
             case FieldType::TwoAccountArrayField:
                 return kTwoAccountArray;
+            case FieldType::PublicKeyField:
+                return "n9K2isxwTxcSHJKxMkJznDoWXAUs7NNy49H9Fknz1pC7oHAH3kH9";
             case FieldType::UInt32Field:
             case FieldType::UInt64Field:
                 return 1;
@@ -2449,6 +2458,35 @@ class LedgerEntry_test : public beast::unit_test::Suite
                 "malformedRequest",
                 RpcInvalidParams,
                 "Invalid field 'public_key', not public key.");
+
+            // Present, but null.
+            field[jss::public_key] = json::ValueType::Null;
+            checkErrorValue(
+                request(field),
+                "malformedRequest",
+                RpcInvalidParams,
+                "Invalid field 'public_key', not public key.");
+        }
+        {
+            // Lookup by an index of the wrong entry type.
+            checkErrorValue(
+                request(to_string(keylet::account(master).key)),
+                "unexpectedLedgerType",
+                RpcUnexpectedLedgerType,
+                "Unexpected ledger type.");
+        }
+        {
+            // Every value that is not a public key, hex that is too short for
+            // a key included, is refused in the same way. public_key is not
+            // swept as a missing field: the case above asserts that.
+            runLedgerEntryTest(
+                env,
+                jss::manifest_entry,
+                {
+                    {.fieldName = jss::public_key,
+                     .malformedErrorMsg = "malformedRequest",
+                     .required = false},
+                });
         }
     }
 

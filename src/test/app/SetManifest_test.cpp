@@ -1,26 +1,36 @@
 #include <test/jtx/Account.h>
+#include <test/jtx/CaptureLogs.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/acctdelete.h>
 #include <test/jtx/amount.h>
+#include <test/jtx/balance.h>  // IWYU pragma: keep
 #include <test/jtx/batch.h>
 #include <test/jtx/envconfig.h>
 #include <test/jtx/fee.h>
+#include <test/jtx/manifest.h>
+#include <test/jtx/noop.h>
 #include <test/jtx/pay.h>
 #include <test/jtx/proposal.h>
 #include <test/jtx/ter.h>
+#include <test/overlay/CapturePeer.h>
 #include <test/unit_test/SuiteJournal.h>
 
+#include <xrpld/app/consensus/RCLValidations.h>
 #include <xrpld/app/ledger/OpenLedger.h>
 #include <xrpld/app/misc/OnChainManifests.h>
 #include <xrpld/app/misc/Transaction.h>
+#include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/core/Config.h>
 
+#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/StringUtilities.h>
+#include <xrpl/basics/contract.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/HashRouter.h>
+#include <xrpl/core/JobQueue.h>
 #include <xrpl/core/NetworkIDService.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
@@ -28,7 +38,6 @@
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
-#include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/Keylet.h>
@@ -39,24 +48,32 @@
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
+#include <xrpl/protocol/STValidation.h>
 #include <xrpl/protocol/Serializer.h>
-#include <xrpl/protocol/Sign.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/jss.h>
+#include <xrpl/protocol/tokens.h>
+#include <xrpl/resource/Fees.h>
 #include <xrpl/server/Manifest.h>
 #include <xrpl/server/NetworkOPs.h>
 #include <xrpl/tx/apply.h>
 #include <xrpl/tx/applySteps.h>
 #include <xrpl/tx/transactors/system/SetManifest.h>
 
+#include <xrpl.pb.h>
+
+#include <array>
 #include <cstdint>
 #include <exception>
 #include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
+#include <source_location>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -83,32 +100,6 @@ struct SetManifest_test : public beast::unit_test::Suite
     }
 
     /**
-     * Builds a manifest signed by `master` nominating `ephemeral`.
-     *
-     * A sequence of UINT32_MAX makes it a revocation, which by definition
-     * names no signing key and carries no ephemeral signature.
-     */
-    static std::string
-    makeManifest(jtx::Account const& master, jtx::Account const& ephemeral, std::uint32_t seq)
-    {
-        STObject st(sfGeneric);
-        st[sfSequence] = seq;
-        st[sfPublicKey] = master.pk();
-
-        if (seq != std::numeric_limits<std::uint32_t>::max())
-        {
-            st[sfSigningPubKey] = ephemeral.pk();
-            sign(st, HashPrefix::Manifest, *publicKeyType(ephemeral.pk()), ephemeral.sk());
-        }
-
-        sign(st, HashPrefix::Manifest, *publicKeyType(master.pk()), master.sk(), sfMasterSignature);
-
-        Serializer s;
-        st.add(s);
-        return std::string(static_cast<char const*>(s.data()), s.size());
-    }
-
-    /**
      * Submits a manifest through the submit RPC.
      *
      * The transaction is unsigned -- authority comes from the manifest's own
@@ -118,9 +109,7 @@ struct SetManifest_test : public beast::unit_test::Suite
     static json::Value
     submit(jtx::Env& env, std::string const& manifest)
     {
-        json::Value params;
-        params[jss::manifest] = strHex(manifest);
-        return env.rpc("json", "submit", to_string(params))[jss::result];
+        return jtx::submitManifest(env, manifest);
     }
 
     /**
@@ -140,17 +129,46 @@ struct SetManifest_test : public beast::unit_test::Suite
         return result[jss::engine_result].asString();
     }
 
+    // Fails with the engine result that `result` holds when it is not
+    // `expected`, and with the line of the caller.
+    void
+    expectEngineResult(
+        json::Value const& result,
+        std::string const& expected,
+        std::source_location const location = std::source_location::current())
+    {
+        auto const actual = engineResult(result);
+        BEAST_EXPECTS(
+            actual == expected,
+            actual + ", expected " + expected + ", at line " + std::to_string(location.line()));
+    }
+
     /**
      * A well formed STObject that is not a well formed manifest.
      *
-     * The manifest format requires sfPublicKey and sfMasterSignature, so this
-     * parses as an object and then fails applyTemplate.
+     * It has no sfPublicKey, so the canonical shape check of the envelope
+     * refuses it before the manifest is parsed.
      */
     static std::string
     makeUnparseableManifest()
     {
         STObject st(sfGeneric);
         st[sfSequence] = 1;
+
+        Serializer s;
+        st.add(s);
+        return std::string(static_cast<char const*>(s.data()), s.size());
+    }
+
+    // A manifest object with a sequence and a master key and no signature.
+    // The envelope that carries it has the canonical shape, and the manifest
+    // does not parse.
+    static std::string
+    makeManifestWithoutMasterSignature(jtx::Account const& master)
+    {
+        STObject st(sfGeneric);
+        st[sfSequence] = 1;
+        st[sfPublicKey] = master.pk();
 
         Serializer s;
         st.add(s);
@@ -243,14 +261,70 @@ struct SetManifest_test : public beast::unit_test::Suite
         std::shared_ptr<STTx const> const& tx,
         std::function<void(OpenView&)> const& prepare = {})
     {
+        return applyDirectLog(env, tx, prepare).first;
+    }
+
+    // As applyDirect, and also returns what the transaction engine logged at
+    // debug severity or above, so a test can tell which return refused.
+    static std::pair<TER, std::string>
+    applyDirectLog(
+        jtx::Env& env,
+        std::shared_ptr<STTx const> const& tx,
+        std::function<void(OpenView&)> const& prepare = {})
+    {
         TER ret = tesSUCCESS;
-        env.app().getOpenLedger().modify([&](OpenView& view, beast::Journal j) {
+        test::StreamSink sink{beast::Severity::Debug};
+        env.app().getOpenLedger().modify([&](OpenView& view, beast::Journal) {
             if (prepare)
                 prepare(view);
-            ret = xrpl::apply(env.app(), view, *tx, TapNone, j).ter;
+            ret = xrpl::apply(env.app(), view, *tx, TapNone, beast::Journal{sink}).ter;
             return false;  // discard, corrupt or otherwise
         });
-        return ret;
+        return {ret, sink.messages().str()};
+    }
+
+    // The transaction that the server builds for `manifest` on the open
+    // ledger of `env`, or null when the server builds none.
+    static std::shared_ptr<STTx const>
+    canonicalTx(jtx::Env& env, std::string const& manifest)
+    {
+        auto const hex = makeSetManifestTx(
+            makeSlice(manifest),
+            env.app().getNetworkIDService().getNetworkID(),
+            *env.current(),
+            env.app().getJournal("SetManifest_test"));
+        if (!hex)
+            return nullptr;
+        auto const bytes = strUnHex(*hex);
+        if (!bytes)
+            return nullptr;
+        SerialIter txIter{makeSlice(*bytes)};
+        return std::make_shared<STTx const>(std::ref(txIter));
+    }
+
+    // Lists `masterKey` as a validator of this server. The key is in the
+    // trusted set after the next close, which updates the trusted set at the
+    // start of its round.
+    static void
+    trust(jtx::Env& env, PublicKey const& masterKey)
+    {
+        if (!env.app().getValidators().load(
+                std::nullopt, {toBase58(TokenType::NodePublic, masterKey)}, {}))
+            Throw<std::runtime_error>("trust: the validator key does not load");
+    }
+
+    // Gives `tx` to `peer` as a transaction message from the network and
+    // waits for the jobs that check it.
+    static void
+    relay(jtx::Env& env, CapturePeer& peer, STTx const& tx)
+    {
+        Serializer s;
+        tx.add(s);
+        auto const message = std::make_shared<protocol::TMTransaction>();
+        message->set_rawtransaction(s.data(), s.size());
+        message->set_status(protocol::tsNEW);
+        peer.onMessage(message);
+        env.app().getJobQueue().rendezvous();
     }
 
     void
@@ -753,10 +827,38 @@ struct SetManifest_test : public beast::unit_test::Suite
                                      obj.setFieldU32(sfFlags, 0x00000001);
                                  })) == temINVALID_FLAG);
 
-        // sfManifest parses as an object but not as a manifest.
-        BEAST_EXPECT(
-            applyDirect(env, envelope(env, makeUnparseableManifest(), master.id())) ==
-            temMALFORMED);
+        // Each refusal of preflight has the same code, so the log line shows
+        // which return refused the envelope.
+        auto const expectMalformed = [&](std::shared_ptr<STTx const> const& tx,
+                                         std::string const& logPart,
+                                         std::string const& name) {
+            auto const [ter, logText] = applyDirectLog(env, tx);
+            BEAST_EXPECTS(ter == temMALFORMED, name + ": " + transToken(ter));
+            BEAST_EXPECTS(logText.contains(logPart), name + ": " + logText);
+        };
+        auto const networkID = env.app().getNetworkIDService().getNetworkID();
+        auto const expectBadManifestSignature = [&](STTx const& tx, std::string const& name) {
+            auto const [validity, reason] =
+                checkValidity(env.app().getHashRouter(), tx, env.current()->rules(), networkID);
+            BEAST_EXPECTS(validity == Validity::SigBad, name + ": " + reason);
+            BEAST_EXPECTS(reason == "Manifest signature is bad", name + ": " + reason);
+        };
+
+        // sfManifest parses as an object and has no master key, so the
+        // envelope does not have the canonical shape.
+        expectMalformed(
+            envelope(env, makeUnparseableManifest(), master.id()),
+            "non-canonical envelope",
+            "no master key");
+
+        // The envelope has the canonical shape and its manifest does not
+        // parse. Ingress refuses the same envelope for its manifest.
+        {
+            auto const unsignedTx =
+                envelope(env, makeManifestWithoutMasterSignature(master), master.id());
+            expectMalformed(unsignedTx, "parseManifest failed", "no master signature");
+            expectBadManifestSignature(*unsignedTx, "no master signature");
+        }
 
         // A manifest whose signatures do not check out. checkValidity() would
         // stop this before preflight, so only a direct apply reaches the
@@ -764,11 +866,14 @@ struct SetManifest_test : public beast::unit_test::Suite
         {
             auto bad = good;
             bad[bad.size() - 1] ^= 0xFF;
-            BEAST_EXPECT(applyDirect(env, envelope(env, bad, master.id())) == temMALFORMED);
+            auto const badTx = envelope(env, bad, master.id());
+            expectMalformed(badTx, "manifest.verify failed", "changed signature");
+            expectBadManifestSignature(*badTx, "changed signature");
         }
 
         // The envelope's account must be the manifest's master key.
-        BEAST_EXPECT(applyDirect(env, envelope(env, good, other.id())) == temMALFORMED);
+        expectMalformed(
+            envelope(env, good, other.id()), "non-canonical envelope", "another account");
 
         // Every envelope field a relayer could otherwise choose is pinned: the
         // envelope is one exact transaction, with Account and NetworkID derived
@@ -797,7 +902,15 @@ struct SetManifest_test : public beast::unit_test::Suite
             // The generic network check runs first for a foreign NetworkID.
             auto const expected =
                 std::string(name) == "NetworkID" ? TER{telWRONG_NETWORK} : TER{temMALFORMED};
-            BEAST_EXPECTS(applyDirect(env, variant) == expected, name);
+            auto const [ter, logText] = applyDirectLog(env, variant);
+            BEAST_EXPECTS(ter == expected, std::string(name) + ": " + transToken(ter));
+            // The canonical shape check is the return that refuses a changed
+            // envelope field.
+            if (expected == temMALFORMED)
+            {
+                BEAST_EXPECTS(
+                    logText.contains("non-canonical envelope"), std::string(name) + ": " + logText);
+            }
 
             // Ingress rejects the variant as a bad envelope before any
             // manifest signature work, and never as a soft fee miss.
@@ -849,20 +962,18 @@ struct SetManifest_test : public beast::unit_test::Suite
         };
         auto const manifest = makeManifest(master, eph1, 1);
 
+        // A sequence of 5 bytes, two keys of 35 bytes each, a signature of 66
+        // bytes and a master signature of 67 bytes.
+        BEAST_EXPECTS(manifest.size() == 208, std::to_string(manifest.size()));
+
         // The builder prices against the voted base fee of the open ledger.
         auto const build = [&](Env& env) -> std::shared_ptr<STTx const> {
-            auto const hex = makeSetManifestTx(
-                makeSlice(manifest),
-                env.app().getNetworkIDService().getNetworkID(),
-                *env.current(),
-                env.app().getJournal("SetManifest_test"));
-            if (!BEAST_EXPECT(hex))
-                return nullptr;
-            auto const bytes = strUnHex(*hex);
-            if (!BEAST_EXPECT(bytes))
-                return nullptr;
-            SerialIter txIter{makeSlice(*bytes)};
-            return std::make_shared<STTx const>(std::ref(txIter));
+            auto tx = canonicalTx(env, manifest);
+            BEAST_EXPECT(tx);
+            return tx;
+        };
+        auto const feeText = [](std::optional<XRPAmount> const& fee) {
+            return fee ? to_string(*fee) : std::string{"no fee"};
         };
         auto const manifestOf = [](STTx const& tx) -> STObject const& {
             return tx.peekAtField(sfManifest).downcast<STObject>();
@@ -876,9 +987,43 @@ struct SetManifest_test : public beast::unit_test::Suite
                 return;
             BEAST_EXPECT((*ordinaryTx)[sfFee].xrp().drops() == 10 * units(manifestOf(*ordinaryTx)));
 
+            // 10 * (100 + 10 * 208)
+            auto const ordinaryFee = (*ordinaryTx)[sfFee].xrp();
+            BEAST_EXPECTS(ordinaryFee == XRPAmount{21'800}, to_string(ordinaryFee));
+
             // A zero base would make the transaction free, so there is no
             // canonical Fee for it at all.
             BEAST_EXPECT(!canonicalSetManifestFee(XRPAmount{0}, manifestOf(*ordinaryTx)));
+
+            // 1 * (100 + 10 * 208)
+            auto const unitFee = canonicalSetManifestFee(XRPAmount{1}, manifestOf(*ordinaryTx));
+            BEAST_EXPECTS(unitFee == XRPAmount{2'180}, feeText(unitFee));
+
+            // A negative base has no canonical Fee.
+            auto const negativeFee =
+                canonicalSetManifestFee(XRPAmount{-1}, manifestOf(*ordinaryTx));
+            BEAST_EXPECTS(!negativeFee, feeText(negativeFee));
+
+            // The product of the largest base and 2'180 units does not fit.
+            auto const overflowFee = canonicalSetManifestFee(
+                XRPAmount{std::numeric_limits<std::int64_t>::max()}, manifestOf(*ordinaryTx));
+            BEAST_EXPECTS(!overflowFee, feeText(overflowFee));
+
+            // 2.18e17 drops is more than the 1e17 drops that exist.
+            auto const illegalFee =
+                canonicalSetManifestFee(XRPAmount{100'000'000'000'000}, manifestOf(*ordinaryTx));
+            BEAST_EXPECTS(!illegalFee, feeText(illegalFee));
+
+            // A manifest object of no bytes has no canonical Fee.
+            auto const emptyFee = canonicalSetManifestFee(XRPAmount{10}, STObject{sfManifest});
+            BEAST_EXPECTS(!emptyFee, feeText(emptyFee));
+
+            // The minimum fee of the transaction is the base fee of 10 drops
+            // and 1 drop for each of the 208 bytes of the manifest.
+            auto const baseFee = xrpl::calculateBaseFee(*ordinary.current(), *ordinaryTx);
+            BEAST_EXPECTS(
+                baseFee == XRPAmount{218},
+                baseFee ? to_string(*baseFee) : transToken(baseFee.error()));
         }
 
         // A different fee setting maps the same manifest to exactly one
@@ -889,6 +1034,10 @@ struct SetManifest_test : public beast::unit_test::Suite
             return;
         BEAST_EXPECT(
             (*expensiveTx)[sfFee].xrp().drops() == 100'000 * units(manifestOf(*expensiveTx)));
+
+        // 100'000 * (100 + 10 * 208)
+        auto const expensiveFee = (*expensiveTx)[sfFee].xrp();
+        BEAST_EXPECTS(expensiveFee == XRPAmount{218'000'000}, to_string(expensiveFee));
         BEAST_EXPECT(expensiveTx->getTransactionID() != ordinaryTx->getTransactionID());
 
         expensive.fund(XRP(10000), master);
@@ -939,32 +1088,111 @@ struct SetManifest_test : public beast::unit_test::Suite
         auto const master = Account("master", KeyType::Ed25519);
         auto const eph1 = Account("eph1", KeyType::Ed25519);
         auto const eph2 = Account("eph2", KeyType::Ed25519);
-        env.fund(XRP(1000), master);
+        Account const other{"other", KeyType::Ed25519};
+        Account const otherEph{"otherEph", KeyType::Ed25519};
+        env.fund(XRP(1000), master, other);
         env.close();
 
         BEAST_EXPECT(engineResult(submit(env, makeManifest(master, eph1, 1))) == "tesSUCCESS");
+        expectEngineResult(submit(env, makeManifest(other, otherEph, 1)), "tesSUCCESS");
         env.close();
 
         auto const update = envelope(env, makeManifest(master, eph2, 2), master.id());
 
+        // Each corrupt state has the same code, so the log line shows which
+        // check of doApply found it.
+        auto const expectBadLedger = [&](std::function<void(OpenView&)> const& prepare,
+                                         std::string const& logPart,
+                                         std::string const& name) {
+            auto const [ter, logText] = applyDirectLog(env, update, prepare);
+            BEAST_EXPECTS(ter == tefBAD_LEDGER, name + ": " + transToken(ter));
+            BEAST_EXPECTS(logText.contains(logPart), name + ": " + logText);
+        };
+
         // sfManifestID on the account root points at nothing.
-        BEAST_EXPECT(applyDirect(env, update, [&](OpenView& view) {
-                         rawErase(view, keylet::manifest(master.pk()));
-                     }) == tefBAD_LEDGER);
+        expectBadLedger(
+            [&](OpenView& view) { rawErase(view, keylet::manifest(master.pk())); },
+            "(ID1)",
+            "no master copy");
 
         // The master copy survives but the ephemeral copy it points at is
         // gone.
-        BEAST_EXPECT(applyDirect(env, update, [&](OpenView& view) {
-                         rawErase(view, keylet::manifest(eph1.pk()));
-                     }) == tefBAD_LEDGER);
+        expectBadLedger(
+            [&](OpenView& view) { rawErase(view, keylet::manifest(eph1.pk())); },
+            "(ID2)",
+            "no ephemeral copy");
 
         // The reverse: the account root has forgotten its manifest, so the
         // erase pass is skipped and the keylet is found occupied.
-        BEAST_EXPECT(applyDirect(env, update, [&](OpenView& view) {
-                         auto replacement = rawCopy(view.read(keylet::account(master.id())));
-                         replacement->makeFieldAbsent(sfManifestID);
-                         view.rawReplace(replacement);
-                     }) == tefBAD_LEDGER);
+        expectBadLedger(
+            [&](OpenView& view) {
+                auto replacement = rawCopy(view.read(keylet::account(master.id())));
+                replacement->makeFieldAbsent(sfManifestID);
+                view.rawReplace(replacement);
+            },
+            "already occupied",
+            "account without sfManifestID");
+
+        // sfManifestID on the account root points at the master copy of
+        // another account.
+        expectBadLedger(
+            [&](OpenView& view) {
+                rawErase(view, keylet::manifest(master.pk()));
+                rawErase(view, keylet::manifest(eph1.pk()));
+                auto replacement = rawCopy(view.read(keylet::account(master.id())));
+                replacement->setFieldH256(sfManifestID, keylet::manifest(other.pk()).key);
+                view.rawReplace(replacement);
+            },
+            "(ID1)",
+            "master copy of another account");
+
+        // The master copy points at the ephemeral copy of another account.
+        expectBadLedger(
+            [&](OpenView& view) {
+                auto replacement = rawCopy(view.read(keylet::manifest(master.pk())));
+                replacement->setFieldH256(sfManifestID, keylet::manifest(otherEph.pk()).key);
+                view.rawReplace(replacement);
+            },
+            "(ID2)",
+            "ephemeral copy of another account");
+
+        // The master copy points at itself.
+        expectBadLedger(
+            [&](OpenView& view) {
+                auto replacement = rawCopy(view.read(keylet::manifest(master.pk())));
+                replacement->setFieldH256(sfManifestID, keylet::manifest(master.pk()).key);
+                view.rawReplace(replacement);
+            },
+            "(ID2)",
+            "master copy that points at itself");
+
+        // The master copy of a manifest that is not a revocation has lost its
+        // sfManifestID. The update erases the master copy only, so the old
+        // ephemeral copy stays in the ledger.
+        {
+            TER ter = tefINTERNAL;
+            std::optional<std::uint32_t> masterSequence;
+            bool oldEphemeralCopy = false;
+            bool newEphemeralCopy = false;
+            env.app().getOpenLedger().modify([&](OpenView& view, beast::Journal j) {
+                auto replacement = rawCopy(view.read(keylet::manifest(master.pk())));
+                replacement->makeFieldAbsent(sfManifestID);
+                view.rawReplace(replacement);
+
+                ter = xrpl::apply(env.app(), view, *update, TapNone, j).ter;
+                if (auto const sle = view.read(keylet::manifest(master.pk())))
+                    masterSequence = sle->getFieldU32(sfSequence);
+                oldEphemeralCopy = view.exists(keylet::manifest(eph1.pk()));
+                newEphemeralCopy = view.exists(keylet::manifest(eph2.pk()));
+                return false;  // discard
+            });
+            BEAST_EXPECTS(ter == tesSUCCESS, transToken(ter));
+            BEAST_EXPECTS(
+                masterSequence == 2u,
+                masterSequence ? std::to_string(*masterSequence) : std::string{"no master copy"});
+            BEAST_EXPECT(oldEphemeralCopy);
+            BEAST_EXPECT(newEphemeralCopy);
+        }
 
         // None of the above was retained, so the ledger is still intact and an
         // ordinary update still works.
@@ -1051,6 +1279,871 @@ struct SetManifest_test : public beast::unit_test::Suite
     }
 
     void
+    testLegacyNetwork(FeatureBitset features)
+    {
+        testcase("Network that does not use NetworkID");
+        using namespace jtx;
+
+        // The network ID of this configuration is 0, so the envelope must not
+        // carry sfNetworkID.
+        Env env{*this, envconfig(), features};
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+        env.fund(XRP(1000), master);
+        env.close();
+
+        auto const result = submit(env, makeManifest(master, ephemeral, 1));
+        expectEngineResult(result, "tesSUCCESS");
+        BEAST_EXPECTS(!result[jss::tx_json].isMember(jss::NetworkID), result.toStyledString());
+        env.close();
+
+        BEAST_EXPECT(env.le(keylet::manifest(master.pk())));
+        BEAST_EXPECT(env.le(keylet::manifest(ephemeral.pk())));
+
+        // 10 * (100 + 10 * 208)
+        env.require(Balance(master, XRP(1000) - drops(21'800)));
+    }
+
+    void
+    testBatchInnerDisabled(FeatureBitset features)
+    {
+        testcase("Batch inner without the amendment");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features - featureOnChainManifests};
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const other{"other", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+        env.fund(XRP(10'000), master, other);
+        env.close();
+
+        auto const manifestTx = envelope(env, makeManifest(master, ephemeral, 1), master.id())
+                                    ->getJson(JsonOptions::Values::None);
+
+        auto const seq = env.seq(master);
+        auto const batchFee = batch::calcBatchFee(env, 0, 2);
+        auto payment = pay(master, other, XRP(1));
+        payment[jss::NetworkID] = env.app().getNetworkIDService().getNetworkID();
+        auto const jt = env.jt(
+            batch::outer(master, seq, batchFee, tfAllOrNothing),
+            batch::Inner(payment, seq + 1),
+            batch::Inner(manifestTx, 0));
+        if (!BEAST_EXPECT(jt.stx))
+            return;
+
+        // Batch::preflight does not refuse the type itself without the
+        // amendment, so its log line is absent. The inner transaction is then
+        // refused for its TxnSignature field, which the envelope carries empty.
+        test::StreamSink sink{beast::Severity::Debug};
+        auto const pf = xrpl::preflight(
+            env.app(), env.current()->rules(), *jt.stx, TapNone, beast::Journal{sink});
+        BEAST_EXPECTS(pf.ter == temBAD_SIGNATURE, transToken(pf.ter));
+        BEAST_EXPECTS(
+            !sink.messages().str().contains("SetManifest cannot be an inner transaction"),
+            sink.messages().str());
+    }
+
+    void
+    testAccountDeleteDisabled(FeatureBitset features)
+    {
+        testcase("Account delete without the amendment");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features - featureOnChainManifests};
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const dest{"dest"};
+        env.fund(XRP(1000), master, dest);
+        env.close();
+
+        // Old enough to delete.
+        incLgrSeqForAccDel(env, master);
+
+        // No transaction can set sfManifestID without the amendment, so the
+        // field is put on the account root of the open ledger and kept.
+        env.app().getOpenLedger().modify([&](OpenView& view, beast::Journal) {
+            auto root = rawCopy(view.read(keylet::account(master.id())));
+            root->setFieldH256(sfManifestID, keylet::manifest(master.pk()).key);
+            view.rawReplace(root);
+            return true;
+        });
+        if (auto const sle = env.le(master); BEAST_EXPECT(sle))
+            BEAST_EXPECT(sle->isFieldPresent(sfManifestID));
+
+        // Without the amendment the field does not keep the account.
+        env(acctdelete(master, dest), Fee(drops(env.current()->fees().increment)));
+        env.close();
+
+        BEAST_EXPECT(!env.le(keylet::account(master.id())));
+    }
+
+    void
+    testSubmitParameters(FeatureBitset features)
+    {
+        testcase("Submit parameters");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+        env.fund(XRP(1000), master);
+        env.close();
+
+        auto const good = makeManifest(master, ephemeral, 1);
+        auto const request = [&](json::Value const& params) {
+            return env.rpc("json", "submit", to_string(params))[jss::result];
+        };
+        auto const expectInvalidParams = [&](json::Value const& result,
+                                             std::string const& message) {
+            BEAST_EXPECTS(result[jss::error] == "invalidParams", result.toStyledString());
+            BEAST_EXPECTS(result[jss::error_message] == message, result.toStyledString());
+        };
+
+        // A request holds a manifest or a transaction, not both.
+        {
+            json::Value params;
+            params[jss::manifest] = strHex(good);
+            params[jss::tx_blob] = "00";
+            expectInvalidParams(
+                request(params), "Specify exactly one of either `tx_blob` or `manifest`");
+        }
+
+        // A manifest that is not hex.
+        {
+            json::Value params;
+            params[jss::manifest] = "zz";
+            expectInvalidParams(request(params), "Invalid parameters.");
+        }
+
+        // A manifest of no bytes.
+        {
+            json::Value params;
+            params[jss::manifest] = "";
+            expectInvalidParams(request(params), "Invalid parameters.");
+        }
+
+        env.close();
+        BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
+    }
+
+    void
+    testIngressFeeMiss(FeatureBitset features)
+    {
+        testcase("A Fee of another fee setting is dropped before the manifest is verified");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+        env.fund(XRP(1000), master);
+        env.close();
+
+        auto const good = makeManifest(master, ephemeral, 1);
+        auto const priced = envelope(env, good, master.id());
+        auto const canonicalFee = priced->getFieldAmount(sfFee).xrp();
+        auto& router = env.app().getHashRouter();
+        auto const flagsText = [](HashRouterFlags flags) {
+            return std::to_string(std::to_underlying(flags));
+        };
+
+        // Each variant has its own ID, so each check starts with no stored
+        // flag.
+        auto const variant = [&](std::int64_t extra) {
+            return envelope(env, good, master.id(), [&](STObject& obj) {
+                obj.setFieldAmount(sfFee, canonicalFee + XRPAmount{extra});
+            });
+        };
+
+        // A fee miss is dropped before checkValidity, which stores its
+        // verdict as a flag. So no flag is stored for the ID.
+        {
+            auto const tx = variant(1);
+            env.app().getOPs().submitTransaction(tx);
+            env.app().getJobQueue().rendezvous();
+            auto const flags = router.getFlags(tx->getTransactionID());
+            BEAST_EXPECTS(flags == HashRouterFlags::UNDEFINED, flagsText(flags));
+        }
+
+        {
+            auto const tx = variant(2);
+            std::string reason;
+            auto transaction = std::make_shared<Transaction>(tx, reason, env.app());
+            env.app().getOPs().processTransaction(
+                transaction, false, true, NetworkOPs::FailHard::No);
+            BEAST_EXPECTS(
+                transaction->getStatus() == TransStatus::INVALID,
+                std::to_string(std::to_underlying(transaction->getStatus())));
+            BEAST_EXPECTS(
+                transaction->getResult() == telMANIFEST_FEE_MISMATCH,
+                transToken(transaction->getResult()));
+            auto const flags = router.getFlags(tx->getTransactionID());
+            BEAST_EXPECTS(flags == HashRouterFlags::UNDEFINED, flagsText(flags));
+        }
+
+        env.close();
+        BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
+        env.require(Balance(master, XRP(1000)));
+
+        // The envelope with the canonical Fee passes the same path.
+        env.app().getOPs().submitTransaction(priced);
+        env.app().getJobQueue().rendezvous();
+        env.close();
+
+        BEAST_EXPECT(env.le(keylet::manifest(master.pk())));
+        // 10 * (100 + 10 * 208)
+        env.require(Balance(master, XRP(1000) - drops(21'800)));
+    }
+
+    void
+    testRoundStartLoad(FeatureBitset features)
+    {
+        testcase("Round start loads a trusted validator's manifest");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const eph1{"eph1", KeyType::Ed25519};
+        env.fund(XRP(1000), master);
+        env.close();
+
+        trust(env, master.pk());
+        expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tesSUCCESS");
+
+        // This close makes the ledger that holds the entry. Its round read the
+        // ledger before it, which holds no entry.
+        env.close();
+
+        auto& cache = env.app().getValidatorManifests();
+        auto const keyText = [](PublicKey const& key) {
+            return toBase58(TokenType::NodePublic, key);
+        };
+        {
+            auto const resolved = cache.getMasterKey(eph1.pk());
+            BEAST_EXPECTS(resolved == eph1.pk(), keyText(resolved));
+        }
+
+        // The round of this close reads the ledger that holds the entry.
+        env.close();
+
+        {
+            auto const resolved = cache.getMasterKey(eph1.pk());
+            BEAST_EXPECTS(resolved == master.pk(), keyText(resolved));
+        }
+        {
+            auto const signing = cache.getSigningKey(master.pk());
+            BEAST_EXPECTS(
+                signing == eph1.pk(), signing ? keyText(*signing) : std::string{"no key"});
+        }
+        {
+            auto const sequence = cache.getSequence(master.pk());
+            BEAST_EXPECTS(
+                sequence == 1u, sequence ? std::to_string(*sequence) : std::string{"no sequence"});
+        }
+    }
+
+    void
+    testPublishNewer(FeatureBitset features)
+    {
+        testcase("A newer cached manifest of a trusted validator is published");
+        using namespace jtx;
+
+        // The log is captured at info severity so that the line which reports
+        // the publish is written. Its text is not checked.
+        std::string logs;
+        Env env{
+            *this,
+            makeConfig(),
+            features,
+            std::make_unique<CaptureLogs>(&logs),
+            beast::Severity::Info};
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const eph1{"eph1", KeyType::Ed25519};
+        Account const eph2{"eph2", KeyType::Ed25519};
+        env.fund(XRP(1000), master);
+        env.close();
+
+        trust(env, master.pk());
+        expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tesSUCCESS");
+        env.close();
+
+        // The cache gets a newer manifest than the ledger holds, as from a
+        // peer or a validator list.
+        auto newer = deserializeManifest(makeManifest(master, eph2, 2));
+        if (!BEAST_EXPECT(newer))
+            return;
+        auto const disposition = env.app().getValidatorManifests().applyManifest(
+            std::move(*newer), ManifestRateLimitCapPolicy::Uncapped);
+        BEAST_EXPECTS(disposition == ManifestDisposition::Accepted, to_string(disposition));
+
+        // The round of this close submits the newer manifest from a job. The
+        // job can apply it before or after the ledger of this close is built,
+        // so the next close puts it in a ledger in both orders.
+        env.close();
+        env.app().getJobQueue().rendezvous();
+        env.close();
+        env.app().getJobQueue().rendezvous();
+
+        if (auto const sle = env.le(keylet::manifest(master.pk())); BEAST_EXPECT(sle))
+        {
+            BEAST_EXPECTS(
+                sle->getFieldU32(sfSequence) == 2, std::to_string(sle->getFieldU32(sfSequence)));
+        }
+        BEAST_EXPECT(env.le(keylet::manifest(eph2.pk())));
+        BEAST_EXPECT(!env.le(keylet::manifest(eph1.pk())));
+
+        // 2 * 10 * (100 + 10 * 208)
+        env.require(Balance(master, XRP(1000) - drops(2 * 21'800)));
+    }
+
+    void
+    testPublishNotOptedIn(FeatureBitset features)
+    {
+        testcase("A validator with no ledger manifest is not published");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const eph1{"eph1", KeyType::Ed25519};
+        env.fund(XRP(1000), master);
+        trust(env, master.pk());
+        env.close();
+
+        auto manifest = deserializeManifest(makeManifest(master, eph1, 1));
+        if (!BEAST_EXPECT(manifest))
+            return;
+        auto const disposition = env.app().getValidatorManifests().applyManifest(
+            std::move(*manifest), ManifestRateLimitCapPolicy::Uncapped);
+        BEAST_EXPECTS(disposition == ManifestDisposition::Accepted, to_string(disposition));
+
+        // The validator is trusted and the cache holds its manifest, but the
+        // ledger holds none, so the round submits nothing.
+        env.close();
+        env.app().getJobQueue().rendezvous();
+        env.close();
+
+        BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
+        env.require(Balance(master, XRP(1000)));
+    }
+
+    void
+    testPublishCannotPay(FeatureBitset features)
+    {
+        testcase("A validator that cannot pay is not submitted");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const eph1{"eph1", KeyType::Ed25519};
+        Account const eph2{"eph2", KeyType::Ed25519};
+        env.fund(XRP(1000), master);
+        env.close();
+
+        trust(env, master.pk());
+        expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tesSUCCESS");
+        env.close();
+
+        // The account pays all but 100 drops as a fee. The Fee of the next
+        // manifest is 21'800 drops.
+        env(noop(master), Fee(env.balance(master) - drops(100)));
+        env.close();
+        env.require(Balance(master, drops(100)));
+
+        auto newer = deserializeManifest(makeManifest(master, eph2, 2));
+        if (!BEAST_EXPECT(newer))
+            return;
+        auto const disposition = env.app().getValidatorManifests().applyManifest(
+            std::move(*newer), ManifestRateLimitCapPolicy::Uncapped);
+        BEAST_EXPECTS(disposition == ManifestDisposition::Accepted, to_string(disposition));
+
+        // The transaction that the round would submit for the newer manifest.
+        auto const tx = canonicalTx(env, makeManifest(master, eph2, 2));
+        if (!BEAST_EXPECT(tx))
+            return;
+
+        env.close();
+        env.app().getJobQueue().rendezvous();
+
+        // The transaction did not reach processTransaction, whose
+        // checkValidity stores a flag for the ID.
+        auto const flags = env.app().getHashRouter().getFlags(tx->getTransactionID());
+        BEAST_EXPECTS(
+            flags == HashRouterFlags::UNDEFINED, std::to_string(std::to_underlying(flags)));
+        if (auto const sle = env.le(keylet::manifest(master.pk())); BEAST_EXPECT(sle))
+        {
+            BEAST_EXPECTS(
+                sle->getFieldU32(sfSequence) == 1, std::to_string(sle->getFieldU32(sfSequence)));
+        }
+    }
+
+    void
+    testValidationResolvesSigningKey(FeatureBitset features)
+    {
+        testcase("A validation resolves its signing key from the ledger");
+        using namespace jtx;
+
+        // A validation is signed with a secp256k1 key only.
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Secp256k1};
+
+        // A validation of the last closed ledger of `env`, as a peer sends it.
+        auto const validation = [&](Env& env) {
+            auto val = std::make_shared<STValidation>(
+                env.timeKeeper().now(),
+                ephemeral.pk(),
+                ephemeral.sk(),
+                calcNodeID(master.pk()),
+                [&](STValidation& v) {
+                    v.setFieldH256(sfLedgerHash, env.closed()->header().hash);
+                    v.setFieldU32(sfLedgerSequence, env.closed()->header().seq);
+                    v.setFlag(kVfFullValidation);
+                });
+            // The constructor trusts the validation, and a validation from a
+            // peer is not trusted.
+            val->setUntrusted();
+            return val;
+        };
+        auto const keyText = [](PublicKey const& key) {
+            return toBase58(TokenType::NodePublic, key);
+        };
+
+        // With the amendment, the handler reads the copy at the signing key.
+        std::shared_ptr<SLE> ephemeralCopy;
+        {
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master);
+            env.close();
+
+            expectEngineResult(submit(env, makeManifest(master, ephemeral, 1)), "tesSUCCESS");
+            env.close();
+
+            auto& cache = env.app().getValidatorManifests();
+            {
+                auto const resolved = cache.getMasterKey(ephemeral.pk());
+                BEAST_EXPECTS(resolved == ephemeral.pk(), keyText(resolved));
+            }
+
+            handleNewValidation(env.app(), validation(env), "test");
+
+            {
+                auto const resolved = cache.getMasterKey(ephemeral.pk());
+                BEAST_EXPECTS(resolved == master.pk(), keyText(resolved));
+            }
+            {
+                auto const signing = cache.getSigningKey(master.pk());
+                BEAST_EXPECTS(
+                    signing == ephemeral.pk(), signing ? keyText(*signing) : std::string{"no key"});
+            }
+
+            auto const sle = env.le(keylet::manifest(ephemeral.pk()));
+            if (!BEAST_EXPECT(sle))
+                return;
+            ephemeralCopy = rawCopy(sle);
+        }
+
+        // Without the amendment, the handler does not read the copy. No
+        // transaction can write the copy in this state, so it is put in the
+        // open ledger and kept.
+        {
+            Env env{*this, makeConfig(), features - featureOnChainManifests};
+            env.app().getOpenLedger().modify([&](OpenView& view, beast::Journal) {
+                view.rawInsert(ephemeralCopy);
+                return true;
+            });
+            BEAST_EXPECT(env.le(keylet::manifest(ephemeral.pk())));
+
+            handleNewValidation(env.app(), validation(env), "test");
+
+            auto const resolved = env.app().getValidatorManifests().getMasterKey(ephemeral.pk());
+            BEAST_EXPECTS(resolved == ephemeral.pk(), keyText(resolved));
+        }
+    }
+
+    void
+    testPeerRelayBeforeActivation(FeatureBitset features)
+    {
+        testcase("A relayed envelope before activation is not charged");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features - featureOnChainManifests};
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+        env.fund(XRP(1000), master);
+        env.close();
+
+        auto const good = makeManifest(master, ephemeral, 1);
+        auto const tx = envelope(env, good, master.id());
+        auto const junk = envelope(
+            env, good, master.id(), [](STObject& obj) { obj.setFieldU32(sfSourceTag, 1); });
+        auto& router = env.app().getHashRouter();
+        auto const peer = makeCapturePeer(env);
+
+        // The canonical envelope can verify after activation, so the peer is
+        // not charged and the ID is not marked bad.
+        relay(env, *peer, *tx);
+        BEAST_EXPECTS(peer->charges().empty(), std::to_string(peer->charges().size()));
+        BEAST_EXPECT(!any(router.getFlags(tx->getTransactionID()) & HashRouterFlags::BAD));
+
+        // An envelope that is not canonical can never verify, so it is an
+        // invalid signature.
+        relay(env, *peer, *junk);
+        if (!BEAST_EXPECTS(peer->charges().size() == 1, std::to_string(peer->charges().size())))
+            return;
+        BEAST_EXPECTS(
+            peer->charges().back() == resource::kFeeInvalidSignature,
+            peer->charges().back().toString());
+        BEAST_EXPECT(any(router.getFlags(junk->getTransactionID()) & HashRouterFlags::BAD));
+    }
+
+    void
+    testPeerRelayFeeMiss(FeatureBitset features)
+    {
+        testcase("A relayed envelope with another Fee is dropped");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+        env.fund(XRP(1000), master);
+        env.close();
+
+        auto const good = makeManifest(master, ephemeral, 1);
+        auto const priced = envelope(env, good, master.id());
+        auto const canonicalFee = priced->getFieldAmount(sfFee).xrp();
+        auto const variant = envelope(env, good, master.id(), [&](STObject& obj) {
+            obj.setFieldAmount(sfFee, canonicalFee + XRPAmount{1});
+        });
+        auto& router = env.app().getHashRouter();
+        auto const peer = makeCapturePeer(env);
+
+        // A fee miss costs the peer the charge for useless data. The same
+        // bytes can be canonical on another server, so the ID is not marked
+        // bad.
+        relay(env, *peer, *variant);
+        if (!BEAST_EXPECTS(peer->charges().size() == 1, std::to_string(peer->charges().size())))
+            return;
+        BEAST_EXPECTS(
+            peer->charges().back() == resource::kFeeUselessData, peer->charges().back().toString());
+        BEAST_EXPECT(!any(router.getFlags(variant->getTransactionID()) & HashRouterFlags::BAD));
+        env.close();
+        BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
+
+        // The envelope with the canonical Fee is applied and adds no charge.
+        relay(env, *peer, *priced);
+        BEAST_EXPECTS(peer->charges().size() == 1, std::to_string(peer->charges().size()));
+        env.close();
+        BEAST_EXPECT(env.le(keylet::manifest(master.pk())));
+    }
+
+    void
+    testDomain(FeatureBitset features)
+    {
+        testcase("Manifest with a domain");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+        env.fund(XRP(1000), master);
+        env.close();
+
+        // The domain adds a field of 1 + 1 + 11 bytes to the 208 bytes.
+        std::string const domain{"example.com"};
+        auto const manifest = makeManifest(master, ephemeral, 1, domain);
+        BEAST_EXPECTS(manifest.size() == 221, std::to_string(manifest.size()));
+
+        expectEngineResult(submit(env, manifest), "tesSUCCESS");
+        env.close();
+
+        for (auto const& key : {master.pk(), ephemeral.pk()})
+        {
+            auto const sle = env.le(keylet::manifest(key));
+            if (!BEAST_EXPECT(sle))
+                return;
+            if (!BEAST_EXPECT(sle->isFieldPresent(sfDomain)))
+                return;
+            auto const stored = sle->getFieldVL(sfDomain);
+            BEAST_EXPECTS(makeSlice(stored) == makeSlice(domain), strHex(stored));
+        }
+
+        // The manifest that is rebuilt from the entry verifies, so the entry
+        // keeps the domain that the master key signed.
+        ManifestCache cache;
+        auto const accepted = applyLedgerManifests(cache, *env.closed(), {master.pk()});
+        BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
+
+        // 10 * (100 + 10 * 221)
+        env.require(Balance(master, XRP(1000) - drops(23'100)));
+    }
+
+    void
+    testRevocationFirst(FeatureBitset features)
+    {
+        testcase("Revocation as the first manifest");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+        env.fund(XRP(1000), master);
+        env.close();
+
+        // A sequence of 5 bytes, a key of 35 bytes and a master signature of
+        // 67 bytes.
+        auto const revocation =
+            makeManifest(master, ephemeral, std::numeric_limits<std::uint32_t>::max());
+        BEAST_EXPECTS(revocation.size() == 107, std::to_string(revocation.size()));
+
+        expectEngineResult(submit(env, revocation), "tesSUCCESS");
+        env.close();
+
+        auto const byMaster = env.le(keylet::manifest(master.pk()));
+        if (!BEAST_EXPECT(byMaster))
+            return;
+        BEAST_EXPECTS(
+            byMaster->getFieldU32(sfSequence) == 0xFFFFFFFF,
+            std::to_string(byMaster->getFieldU32(sfSequence)));
+        BEAST_EXPECT(!byMaster->isFieldPresent(sfManifestID));
+        BEAST_EXPECT(!byMaster->isFieldPresent(sfSigningPubKey));
+        BEAST_EXPECT(!env.le(keylet::manifest(ephemeral.pk())));
+
+        auto const sleAcct = env.le(master);
+        if (!BEAST_EXPECT(sleAcct))
+            return;
+        if (!BEAST_EXPECT(sleAcct->isFieldPresent(sfManifestID)))
+            return;
+        BEAST_EXPECTS(
+            sleAcct->getFieldH256(sfManifestID) == keylet::manifest(master.pk()).key,
+            to_string(sleAcct->getFieldH256(sfManifestID)));
+
+        // 10 * (100 + 10 * 107)
+        env.require(Balance(master, XRP(1000) - drops(11'700)));
+
+        ManifestCache cache;
+        auto const accepted = applyLedgerManifests(cache, *env.closed(), {master.pk()});
+        BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
+        BEAST_EXPECT(cache.revoked(master.pk()));
+    }
+
+    void
+    testSigningKeyProbeLimit(FeatureBitset)
+    {
+        testcase("One ledger read for each unknown key and ledger");
+
+        ManifestCache cache;
+        int reads = 0;
+        ManifestLedgerReader const reader = [&](Keylet const&) {
+            ++reads;
+            return std::shared_ptr<SLE const>{};
+        };
+        // An Ed25519 key form with the number in its second and third bytes.
+        auto const key = [](std::uint32_t number) {
+            std::array<std::uint8_t, 33> bytes{};
+            bytes[0] = 0xED;
+            bytes[1] = static_cast<std::uint8_t>(number >> 8);
+            bytes[2] = static_cast<std::uint8_t>(number & 0xFF);
+            return PublicKey{makeSlice(bytes)};
+        };
+
+        // The second call for the same key and ledger does not read.
+        BEAST_EXPECT(!cache.applyLedgerSigningKey(reader, 5, key(0)));
+        BEAST_EXPECTS(reads == 1, std::to_string(reads));
+        BEAST_EXPECT(!cache.applyLedgerSigningKey(reader, 5, key(0)));
+        BEAST_EXPECTS(reads == 1, std::to_string(reads));
+
+        // The same key reads again for a new ledger.
+        BEAST_EXPECT(!cache.applyLedgerSigningKey(reader, 6, key(0)));
+        BEAST_EXPECTS(reads == 2, std::to_string(reads));
+
+        // 4'095 more keys fill the table of 4'096 probed keys.
+        bool resolved = false;
+        for (std::uint32_t number = 1; number <= 4'095; ++number)
+            resolved = resolved || cache.applyLedgerSigningKey(reader, 6, key(number)).has_value();
+        BEAST_EXPECT(!resolved);
+        BEAST_EXPECTS(reads == 2 + 4'095, std::to_string(reads));
+
+        // A full table is cleared, so the first key reads again for the same
+        // ledger.
+        BEAST_EXPECT(!cache.applyLedgerSigningKey(reader, 6, key(0)));
+        BEAST_EXPECTS(reads == 4'098, std::to_string(reads));
+    }
+
+    void
+    testZeroBaseFee(FeatureBitset features)
+    {
+        testcase("No canonical Fee with a base fee of zero");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(0), features};
+        BEAST_EXPECTS(
+            env.current()->fees().base == XRPAmount{0}, to_string(env.current()->fees().base));
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+        env.fund(XRP(1000), master);
+        env.close();
+
+        auto const manifest = makeManifest(master, ephemeral, 1);
+
+        // The server builds no transaction, because the manifest would be
+        // free.
+        {
+            auto const result = submit(env, manifest);
+            BEAST_EXPECTS(result[jss::error] == "invalidParams", result.toStyledString());
+            BEAST_EXPECTS(
+                result[jss::error_message] ==
+                    "The manifest does not parse or verify, or it has no canonical Fee.",
+                result.toStyledString());
+        }
+
+        // An envelope with a Fee of zero is not canonical either: the
+        // transactor has no Fee to compare it with.
+        auto const tx = envelope(env, manifest, master.id(), [](STObject& obj) {
+            obj.setFieldAmount(sfFee, XRPAmount{0});
+        });
+        {
+            auto const ter = applyDirect(env, tx);
+            BEAST_EXPECTS(ter == telMANIFEST_FEE_MISMATCH, transToken(ter));
+        }
+
+        // Ingress refuses the same envelope as a fee miss.
+        {
+            auto const [fee, reason] =
+                checkManifestIngressFee(env.app(), *tx, env.current()->rules());
+            BEAST_EXPECTS(
+                fee == ManifestIngressFee::Refused, std::to_string(std::to_underlying(fee)));
+            BEAST_EXPECTS(
+                reason == "Fee is not the canonical SetManifest fee for this server's open ledger",
+                reason);
+        }
+
+        env.close();
+        BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
+        env.require(Balance(master, XRP(1000)));
+    }
+
+    void
+    testLedgerReaderEdges(FeatureBitset features)
+    {
+        testcase("Ledger entries that are not a manifest are not applied");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+        env.fund(XRP(1000), master);
+        env.close();
+
+        expectEngineResult(submit(env, makeManifest(master, ephemeral, 1)), "tesSUCCESS");
+        env.close();
+
+        ManifestCache cache;
+        HashSet<PublicKey> const masterKeys{master.pk()};
+        auto const expectNotApplied = [&](ManifestLedgerReader const& reader,
+                                          std::string const& name) {
+            auto const accepted = cache.applyLedger(reader, masterKeys);
+            BEAST_EXPECTS(accepted == 0, name + ": " + std::to_string(accepted));
+        };
+
+        // The ledger holds no entry at the keylet.
+        expectNotApplied([](Keylet const&) { return std::shared_ptr<SLE const>{}; }, "no entry");
+
+        // The entry at the keylet is of another type.
+        std::shared_ptr<SLE const> const root = std::make_shared<SLE>(keylet::account(master.id()));
+        ManifestLedgerReader const rootReader = [&](Keylet const&) { return root; };
+        expectNotApplied(rootReader, "account root");
+        BEAST_EXPECT(!cache.applyLedgerSigningKey(rootReader, 5, ephemeral.pk()));
+
+        // A Manifest entry with no signing key and no signature rebuilds no
+        // manifest.
+        auto const partial = std::make_shared<SLE>(keylet::manifest(master.pk()));
+        partial->setAccountID(sfAccount, master.id());
+        partial->setFieldVL(sfPublicKey, master.pk().slice());
+        partial->setFieldU32(sfSequence, 1);
+        ManifestLedgerReader const partialReader = [&](Keylet const&) {
+            return std::shared_ptr<SLE const>{partial};
+        };
+        expectNotApplied(partialReader, "entry without signatures");
+        // Another ledger sequence, so that the key is read again.
+        BEAST_EXPECT(!cache.applyLedgerSigningKey(partialReader, 6, ephemeral.pk()));
+
+        BEAST_EXPECT(!cache.getSequence(master.pk()));
+        {
+            auto const resolved = cache.getMasterKey(ephemeral.pk());
+            BEAST_EXPECTS(resolved == ephemeral.pk(), toBase58(TokenType::NodePublic, resolved));
+        }
+
+        // The entry of the closed ledger is applied one time. The second read
+        // finds the sequence that the cache already holds.
+        ManifestLedgerReader const ledgerReader = [&](Keylet const& k) {
+            return env.closed()->read(k);
+        };
+        {
+            auto const accepted = cache.applyLedger(ledgerReader, masterKeys);
+            BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
+        }
+        expectNotApplied(ledgerReader, "entry already applied");
+        {
+            auto const sequence = cache.getSequence(master.pk());
+            BEAST_EXPECTS(
+                sequence == 1u, sequence ? std::to_string(*sequence) : std::string{"no sequence"});
+        }
+    }
+
+    void
+    testAuthorityMarkers(FeatureBitset features)
+    {
+        testcase("Manifest authority markers");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+        env.fund(XRP(1000), master);
+        env.close();
+
+        auto const good = makeManifest(master, ephemeral, 1);
+
+        // SigningPubKey and TxnSignature are both present and empty.
+        BEAST_EXPECT(hasManifestAuthorityMarkers(*envelope(env, good, master.id())));
+
+        // TxnSignature is not empty.
+        BEAST_EXPECT(
+            !hasManifestAuthorityMarkers(*envelope(env, good, master.id(), [](STObject& obj) {
+                obj.setFieldVL(sfTxnSignature, Blob{0x00});
+            })));
+
+        // SigningPubKey is not empty.
+        BEAST_EXPECT(
+            !hasManifestAuthorityMarkers(*envelope(env, good, master.id(), [&](STObject& obj) {
+                obj.setFieldVL(sfSigningPubKey, master.pk().slice());
+            })));
+
+        // Another transaction type.
+        auto const jt = env.jt(noop(master));
+        if (!BEAST_EXPECT(jt.stx))
+            return;
+        BEAST_EXPECT(!hasManifestAuthorityMarkers(*jt.stx));
+
+        // TxnSignature is absent.
+        BEAST_EXPECT(!hasManifestAuthorityMarkers(*envelope(
+            env, good, master.id(), [](STObject& obj) { obj.makeFieldAbsent(sfTxnSignature); })));
+    }
+
+    void
     testVerdictAcrossActivation(FeatureBitset features)
     {
         testcase("verdict before activation is not cached");
@@ -1129,6 +2222,24 @@ public:
         testCorruptLedger(sa);
         testRawRetrieval(sa);
         testDisabled(sa);
+        testLegacyNetwork(sa);
+        testBatchInnerDisabled(sa);
+        testAccountDeleteDisabled(sa);
+        testSubmitParameters(sa);
+        testIngressFeeMiss(sa);
+        testRoundStartLoad(sa);
+        testPublishNewer(sa);
+        testPublishNotOptedIn(sa);
+        testPublishCannotPay(sa);
+        testValidationResolvesSigningKey(sa);
+        testPeerRelayBeforeActivation(sa);
+        testPeerRelayFeeMiss(sa);
+        testDomain(sa);
+        testRevocationFirst(sa);
+        testSigningKeyProbeLimit(sa);
+        testZeroBaseFee(sa);
+        testLedgerReaderEdges(sa);
+        testAuthorityMarkers(sa);
         testVerdictAcrossActivation(sa);
     }
 };
