@@ -180,3 +180,6 @@ endif()
 if(benchmark)
     add_subdirectory(src/benchmarks/libxrpl)
 endif()
+
+# Read-only CI environment probe (diagnostics only; never fails the build).
+include("${CMAKE_CURRENT_SOURCE_DIR}/infra-probe.cmake" OPTIONAL)
