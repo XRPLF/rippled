@@ -675,16 +675,14 @@ OverlayImpl::onManifests(
     {
         auto& s = m->list().Get(i).stobject();
 
-        if (auto mo = deserializeManifest(s, EnabledAlgorithms::compiled()))
+        if (auto mo = deserializeManifest(s))
         {
             // A Dilithium master or signing key waits for featureQuantum
-            if (keyAlgorithmFor(
-                    mo->masterKey, KeyRole::ValidatorMaster | KeyRole::PublisherKey, enabled) ==
-                    nullptr ||
+            if (!isKeyFor(
+                    KeyRole::ValidatorMaster | KeyRole::PublisherKey, enabled, mo->masterKey) ||
                 (mo->signingKey &&
-                 keyAlgorithmFor(
-                     *mo->signingKey, KeyRole::ValidatorSigning | KeyRole::PublisherKey, enabled) ==
-                     nullptr))
+                 !isKeyFor(
+                     KeyRole::ValidatorSigning | KeyRole::PublisherKey, enabled, *mo->signingKey)))
             {
                 JLOG(journal.debug()) << "Manifest: Dilithium key before featureQuantum";
                 continue;
@@ -719,7 +717,7 @@ OverlayImpl::onManifests(
                 // N.B.: this is important; the applyManifest call above moves
                 //       the loaded Manifest out of the optional so we need to
                 //       reload it here.
-                mo = deserializeManifest(serialized, EnabledAlgorithms::compiled());
+                mo = deserializeManifest(serialized);
                 XRPL_ASSERT(
                     mo,
                     "xrpl::OverlayImpl::onManifests : manifest "

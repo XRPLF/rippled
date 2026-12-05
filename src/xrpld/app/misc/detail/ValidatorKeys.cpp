@@ -6,7 +6,6 @@
 #include <xrpl/basics/base64.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
-#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -91,8 +90,7 @@ ValidatorKeys::ValidatorKeys(Config const& config, beast::Journal j)
         }
 
         auto const pk = tryDerivePublicKey(*keyType, token->validationSecret);
-        auto const m =
-            deserializeManifest(base64Decode(token->manifest), EnabledAlgorithms::compiled());
+        auto const m = deserializeManifest(base64Decode(token->manifest));
         if (!pk || !m || *pk != m->signingKey)
         {
             configInvalid_ = true;

@@ -37,8 +37,8 @@ parseBase58(TokenType type, std::string const& s)
     auto const pks = makeSlice(result);
     auto const roles = type == TokenType::NodePublic
         ? KeyRole::ValidatorMaster | KeyRole::ValidatorSigning | KeyRole::NodeIdentity
-        : KeyRoles{KeyRole::Account};
-    if (keyAlgorithmFor(pks, roles, EnabledAlgorithms::compiled()) == nullptr)
+        : KeyRole::Account;
+    if (!isKeyFor(roles, EnabledAlgorithms::compiled(), pks))
         return std::nullopt;
     return PublicKey(pks);
 }
@@ -186,7 +186,7 @@ std::optional<KeyType>
 publicKeyType(Slice const& slice)
 {
     if (auto const* const algorithm =
-            keyAlgorithmFor(slice, KeyRole::Account, EnabledAlgorithms::compiled()))
+            keyAlgorithmFor(KeyRole::Account, EnabledAlgorithms::compiled(), slice))
         return algorithm->type;
 
     return std::nullopt;
@@ -196,7 +196,7 @@ std::optional<KeyType>
 publicKeyType(Slice const& slice, Rules const& rules)
 {
     if (auto const* const algorithm =
-            keyAlgorithmFor(slice, KeyRole::Account, EnabledAlgorithms::fromRules(rules)))
+            keyAlgorithmFor(KeyRole::Account, EnabledAlgorithms::fromRules(rules), slice))
         return algorithm->type;
 
     return std::nullopt;
@@ -210,19 +210,20 @@ verifyDigest(
     bool mustBeFullyCanonical) noexcept
 {
     auto const* const algorithm = keyAlgorithmOf(publicKey);
-    if (algorithm == nullptr || keyOperations(*algorithm).verifyDigest == nullptr)
+    if (algorithm == nullptr || algorithm->operations->verifyDigest == nullptr)
         return false;
 
-    return keyOperations(*algorithm).verifyDigest(publicKey, digest, sig, mustBeFullyCanonical);
+    return algorithm->operations->verifyDigest(publicKey, digest, sig, mustBeFullyCanonical);
 }
 
 bool
 verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept
 {
-    if (auto const* const algorithm = keyAlgorithmOf(publicKey))
-        return keyOperations(*algorithm).verifyMessage(publicKey, m, sig);
+    auto const* const algorithm = keyAlgorithmOf(publicKey);
+    if (algorithm == nullptr || algorithm->operations->verifyMessage == nullptr)
+        return false;
 
-    return false;
+    return algorithm->operations->verifyMessage(publicKey, m, sig);
 }
 
 NodeID

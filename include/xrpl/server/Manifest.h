@@ -232,11 +232,11 @@ lengthPrefixBytes(std::size_t bodyBytes)
 [[nodiscard]] constexpr std::size_t
 maxManifestBytes(EnabledAlgorithms enabled)
 {
-    auto const publicKey = maxPublicKeyBytes(enabled);
-    auto const signature = maxSignatureBytes(enabled);
+    auto const publicKey = maxPublicKeySize(enabled);
+    auto const signature = maxSignatureSize(enabled);
     auto const publicKeyField = 1 + detail::lengthPrefixBytes(publicKey) + publicKey;
     auto const signaturePrefix = detail::lengthPrefixBytes(signature);
-    return 4 + 5 + 2 * publicKeyField + (1 + signaturePrefix + signature) +
+    return 4 + 5 + (2 * publicKeyField) + (1 + signaturePrefix + signature) +
         (2 + signaturePrefix + signature) + 130;
 }
 
@@ -319,26 +319,24 @@ trustedManifestCount(std::optional<std::size_t> const& configured)
  */
 /** @{ */
 std::optional<Manifest>
-deserializeManifest(Slice s, EnabledAlgorithms const& enabled, beast::Journal journal);
+deserializeManifest(Slice s, beast::Journal journal);
 
 inline std::optional<Manifest>
 deserializeManifest(
     std::string const& s,
-    EnabledAlgorithms const& enabled,
     beast::Journal journal = beast::Journal(beast::Journal::getNullSink()))
 {
-    return deserializeManifest(makeSlice(s), enabled, journal);
+    return deserializeManifest(makeSlice(s), journal);
 }
 
 template <class T>
 std::optional<Manifest>
 deserializeManifest(
     std::vector<T> const& v,
-    EnabledAlgorithms const& enabled,
     beast::Journal journal = beast::Journal(beast::Journal::getNullSink()))
     requires(std::is_same_v<T, char> || std::is_same_v<T, unsigned char>)
 {
-    return deserializeManifest(makeSlice(v), enabled, journal);
+    return deserializeManifest(makeSlice(v), journal);
 }
 /** @} */
 

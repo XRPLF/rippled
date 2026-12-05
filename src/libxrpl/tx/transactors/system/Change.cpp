@@ -15,7 +15,6 @@
 #include <xrpl/protocol/Fees.h>
 #include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/Protocol.h>
-#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STLedgerEntry.h>
@@ -322,10 +321,10 @@ Change::applyUNLModify()
     }
 
     Blob const validator = ctx_.tx.getFieldVL(sfUNLModifyValidator);
-    if (keyAlgorithmFor(
-            makeSlice(validator),
+    if (!isKeyFor(
             KeyRole::ValidatorMaster,
-            EnabledAlgorithms::fromRules(view().rules())) == nullptr)
+            EnabledAlgorithms::fromRules(view().rules()),
+            makeSlice(validator)))
     {
         JLOG(j_.warn()) << "N-UNL: applyUNLModify, bad validator key";
         return tefFAILURE;

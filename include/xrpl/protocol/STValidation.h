@@ -191,9 +191,7 @@ STValidation::STValidation(SerialIter& sit, LookupNodeID&& lookupNodeID, Deseria
     , signingPubKey_([this] {
         auto const spk = getFieldVL(sfSigningPubKey);
 
-        if (keyAlgorithmFor(
-                makeSlice(spk), KeyRole::ValidatorSigning, EnabledAlgorithms::compiled()) ==
-            nullptr)
+        if (!isKeyFor(KeyRole::ValidatorSigning, EnabledAlgorithms::compiled(), makeSlice(spk)))
             Throw<std::runtime_error>("Invalid public key in validation");
 
         return PublicKey{makeSlice(spk)};
@@ -237,7 +235,7 @@ STValidation::STValidation(
         "node");
 
     // First, set our own public key:
-    if (keyAlgorithmFor(pk, KeyRole::ValidatorSigning, EnabledAlgorithms::compiled()) == nullptr)
+    if (!isKeyFor(KeyRole::ValidatorSigning, EnabledAlgorithms::compiled(), pk))
         logicError("Validation signing requires secp256k1 or dilithium key");
 
     setFieldVL(sfSigningPubKey, pk.slice());

@@ -12,7 +12,7 @@
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Seed.h>
-#include <xrpl/protocol/detail/KeyOperations.h>
+#include <xrpl/protocol/detail/DilithiumAlgorithm.h>
 #include <xrpl/protocol/detail/secp256k1.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
@@ -283,20 +283,20 @@ Buffer
 signDigest(PublicKey const& pk, SecretKey const& sk, UInt256 const& digest)
 {
     auto const* const algorithm = keyAlgorithmOf(pk);
-    if (algorithm == nullptr || keyOperations(*algorithm).signDigest == nullptr)
+    if (algorithm == nullptr || algorithm->operations->signDigest == nullptr)
         logicError("sign: secp256k1 required for digest signing");
 
-    return keyOperations(*algorithm).signDigest(sk, digest);
+    return algorithm->operations->signDigest(sk, digest);
 }
 
 Buffer
 sign(PublicKey const& pk, SecretKey const& sk, Slice const& m)
 {
     auto const* const algorithm = keyAlgorithmOf(pk);
-    if (algorithm == nullptr)
+    if (algorithm == nullptr || algorithm->operations->signMessage == nullptr)
         logicError("sign: invalid type");
 
-    return keyOperations(*algorithm).signMessage(pk, sk, m);
+    return algorithm->operations->signMessage(pk, sk, m);
 }
 
 SecretKey
@@ -361,10 +361,10 @@ PublicKey
 derivePublicKey(KeyType type, SecretKey const& sk)
 {
     auto const* const algorithm = keyAlgorithm(type);
-    if (algorithm == nullptr)
+    if (algorithm == nullptr || algorithm->operations->derivePublic == nullptr)
         logicError("derivePublicKey: bad key type");
 
-    return keyOperations(*algorithm).derivePublic(sk);
+    return algorithm->operations->derivePublic(sk);
 }
 
 std::optional<PublicKey>

@@ -13,7 +13,6 @@
 #include <xrpl/config/Constants.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
-#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -639,8 +638,7 @@ class ValidatorKeysV2_test : public beast::unit_test::Suite
         auto const seed = parseBase58<Seed>(testData.seed);
         auto const tokenSecret =
             parseBase58<SecretKey>(TokenType::NodePrivate, testData.tokenSecretStr);
-        auto const m = deserializeManifest(
-            base64Decode(testData.tokenManifest), EnabledAlgorithms::compiled());
+        auto const m = deserializeManifest(base64Decode(testData.tokenManifest));
         BEAST_EXPECT(seed && tokenSecret && m);
         if (!seed || !tokenSecret || !m)
             return;

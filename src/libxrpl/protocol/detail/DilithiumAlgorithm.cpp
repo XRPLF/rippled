@@ -1,3 +1,5 @@
+#include <xrpl/protocol/detail/DilithiumAlgorithm.h>
+
 #include <xrpl/basics/Buffer.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
@@ -9,7 +11,6 @@
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
-#include <xrpl/protocol/detail/KeyOperations.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -178,9 +179,9 @@ namespace {
 // The sizes of the Dilithium row of key_algorithms.macro are the library's.
 constexpr KeyAlgorithm kRow =
     *std::ranges::find(kKeyAlgorithms, KeyType::Dilithium, &KeyAlgorithm::type);
-static_assert(kRow.publicKeyBytes == CRYPTO_PUBLICKEYBYTES);
-static_assert(kRow.minSignatureBytes == CRYPTO_BYTES);
-static_assert(kRow.maxSignatureBytes == CRYPTO_BYTES);
+static_assert(kRow.publicKeySize == CRYPTO_PUBLICKEYBYTES);
+static_assert(kRow.minSignatureSize == CRYPTO_BYTES);
+static_assert(kRow.maxSignatureSize == CRYPTO_BYTES);
 
 Buffer
 signDigest(SecretKey const& sk, UInt256 const& digest)

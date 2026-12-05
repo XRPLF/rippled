@@ -58,10 +58,13 @@ to_string(Manifest const& m)
 }
 
 std::optional<Manifest>
-deserializeManifest(Slice s, EnabledAlgorithms const& enabled, beast::Journal journal)
+deserializeManifest(Slice s, beast::Journal journal)
 {
     if (s.empty())
         return std::nullopt;
+
+    // A manifest is parsed with no ledger, so no amendment is read here.
+    auto const enabled = EnabledAlgorithms::compiled();
 
     // A valid manifest has a fixed maximum size, so reject anything larger
     // before parsing it.
@@ -106,9 +109,7 @@ deserializeManifest(Slice s, EnabledAlgorithms const& enabled, beast::Journal jo
 
         auto const pk = st.getFieldVL(sfPublicKey);
 
-        if (keyAlgorithmFor(
-                makeSlice(pk), KeyRole::ValidatorMaster | KeyRole::PublisherKey, enabled) ==
-            nullptr)
+        if (!isKeyFor(KeyRole::ValidatorMaster | KeyRole::PublisherKey, enabled, makeSlice(pk)))
             return std::nullopt;
 
         PublicKey const masterKey = PublicKey(makeSlice(pk));
@@ -153,9 +154,8 @@ deserializeManifest(Slice s, EnabledAlgorithms const& enabled, beast::Journal jo
 
             auto const spk = st.getFieldVL(sfSigningPubKey);
 
-            if (keyAlgorithmFor(
-                    makeSlice(spk), KeyRole::ValidatorSigning | KeyRole::PublisherKey, enabled) ==
-                nullptr)
+            if (!isKeyFor(
+                    KeyRole::ValidatorSigning | KeyRole::PublisherKey, enabled, makeSlice(spk)))
                 return std::nullopt;
 
             signingKey.emplace(makeSlice(spk));
@@ -645,7 +645,7 @@ ManifestCache::load(
 
     if (!configManifest.empty())
     {
-        auto mo = deserializeManifest(base64Decode(configManifest), EnabledAlgorithms::compiled());
+        auto mo = deserializeManifest(base64Decode(configManifest));
         if (!mo)
         {
             JLOG(j_.error()) << "Malformed validator_token in config";
@@ -678,7 +678,7 @@ ManifestCache::load(
         for (auto const& line : configRevocation)
             revocationStr += trimWhitespace(line);
 
-        auto mo = deserializeManifest(base64Decode(revocationStr), EnabledAlgorithms::compiled());
+        auto mo = deserializeManifest(base64Decode(revocationStr));
 
         if (!mo || !mo->revoked() ||
             applyManifest(std::move(*mo), ManifestRateLimitCapPolicy::Uncapped) ==

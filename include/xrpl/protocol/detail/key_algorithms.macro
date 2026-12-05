@@ -3,8 +3,8 @@
 #endif
 
 /**
- * KEY_ALGORITHM(type, value, name, publicKeyBytes, headers, minSignatureBytes,
- *               maxSignatureBytes, roles, amendment)
+ * KEY_ALGORITHM(type, value, name, publicKeySize, headers, minSignatureSize,
+ *               maxSignatureSize, roles, amendment)
  *
  * One row per signature algorithm. To ease maintenance, you may replace any
  * unneeded values with "..."
@@ -13,22 +13,23 @@
  * type               the KeyType enumerator
  * value              the value of the enumerator
  * name               the name keyTypeFromString() and to_string() use
- * publicKeyBytes     the size of a public key, with its header byte if it has
+ * publicKeySize     the size of a public key, with its header byte if it has
  *                    one
  * headers            a parenthesized list of the first bytes a public key of
  *                    this algorithm can have; no two rows share a
- *                    (publicKeyBytes, header) pair. The list is empty when
+ *                    (publicKeySize, header) pair. The list is empty when
  *                    the keys have no header byte: the size alone then
  *                    identifies the key, and no other row has that
- *                    publicKeyBytes
- * minSignatureBytes  the size of the smallest signature
- * maxSignatureBytes  the size of the largest signature
+ *                    publicKeySize
+ * minSignatureSize  the size of the smallest signature
+ * maxSignatureSize  the size of the largest signature
  * roles              the KeyRole values a key of this algorithm can have
  * amendment          the address of the amendment that enables the row, or
  *                    nullptr when the row needs none
  *
  * A row also needs a `detail::k<type>Operations` object: see
- * <xrpl/protocol/detail/KeyOperations.h>.
+ * <xrpl/protocol/KeyAlgorithm.h>. A row named `Foo` defines `kFooOperations`
+ * in src/libxrpl/protocol/detail/FooAlgorithm.cpp.
  */
 
 KEY_ALGORITHM(

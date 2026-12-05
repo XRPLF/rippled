@@ -17,7 +17,6 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/HashPrefix.h>
-#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
@@ -110,8 +109,7 @@ public:
                 "0241356A0A97C41C03C036C80FA38C498B8CD050C0969020364F122859FB30ED9F",
             strHex(tokenPublicKey));
 
-        auto const m =
-            deserializeManifest(base64Decode(tokenManifest_), EnabledAlgorithms::compiled());
+        auto const m = deserializeManifest(base64Decode(tokenManifest_));
         BEAST_EXPECT(m);
 
         // NOLINTNEXTLINE(bugprone-unchecked-optional-access)

@@ -3,7 +3,6 @@
 #include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
-#include <xrpl/protocol/detail/KeyOperations.h>
 
 #include <ed25519.h>
 

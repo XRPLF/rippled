@@ -1,10 +1,8 @@
 #include <xrpl/protocol/KeyAlgorithm.h>
 
 #include <xrpl/basics/Slice.h>
-#include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/Rules.h>
-#include <xrpl/protocol/detail/KeyOperations.h>
 
 #include <algorithm>
 #include <array>
@@ -26,29 +24,6 @@ EnabledAlgorithms::fromRules(Rules const& rules)
     return result;
 }
 
-KeyOperations const&
-keyOperations(KeyAlgorithm const& algorithm)
-{
-    static constexpr std::array kOperations{
-#pragma push_macro("KEY_ALGORITHM")
-#undef KEY_ALGORITHM
-
-#define KEY_ALGORITHM(type, ...) &detail::k##type##Operations,
-
-#include <xrpl/protocol/detail/key_algorithms.macro>
-
-#undef KEY_ALGORITHM
-#pragma pop_macro("KEY_ALGORITHM")
-    };
-
-    XRPL_ASSERT(
-        &algorithm >= kKeyAlgorithms.data() &&
-            &algorithm < kKeyAlgorithms.data() + kKeyAlgorithms.size(),
-        "xrpl::keyOperations : algorithm is a row of the table");
-
-    return *kOperations[&algorithm - kKeyAlgorithms.data()];
-}
-
 KeyAlgorithm const*
 keyAlgorithm(KeyType type)
 {
@@ -63,17 +38,17 @@ keyAlgorithmOf(Slice const& publicKey)
         return nullptr;
 
     auto const iter = std::ranges::find_if(kKeyAlgorithms, [&publicKey](auto const& algorithm) {
-        return publicKey.size() == algorithm.publicKeyBytes &&
+        return publicKey.size() == algorithm.publicKeySize &&
             (algorithm.headers.empty() || std::ranges::contains(algorithm.headers, publicKey[0]));
     });
     return iter == kKeyAlgorithms.end() ? nullptr : &*iter;
 }
 
 KeyAlgorithm const*
-keyAlgorithmFor(Slice const& publicKey, KeyRoles roles, EnabledAlgorithms const& enabled)
+keyAlgorithmFor(KeyRole roles, EnabledAlgorithms enabled, Slice const& publicKey)
 {
     auto const* const algorithm = keyAlgorithmOf(publicKey);
-    if (algorithm == nullptr || !algorithm->roles.intersects(roles) ||
+    if (algorithm == nullptr || !intersects(algorithm->roles, roles) ||
         !enabled.contains(*algorithm))
         return nullptr;
     return algorithm;

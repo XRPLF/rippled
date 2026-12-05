@@ -115,9 +115,9 @@ bool
 proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules const& rules)
 {
     auto const* const algorithm =
-        keyAlgorithmFor(nodePubKey, KeyRole::ValidatorSigning, EnabledAlgorithms::fromRules(rules));
-    return algorithm != nullptr && sig.size() >= algorithm->minSignatureBytes &&
-        sig.size() <= algorithm->maxSignatureBytes;
+        keyAlgorithmFor(KeyRole::ValidatorSigning, EnabledAlgorithms::fromRules(rules), nodePubKey);
+    return algorithm != nullptr && sig.size() >= algorithm->minSignatureSize &&
+        sig.size() <= algorithm->maxSignatureSize;
 }
 
 }  // namespace detail
@@ -2530,11 +2530,10 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
             val->setSeen(closeTime);
         }
 
-        if (keyAlgorithmFor(
-                val->getSignerPublic(),
+        if (!isKeyFor(
                 KeyRole::ValidatorSigning,
-                EnabledAlgorithms::fromRules(app_.getLedgerMaster().getValidatedRules())) ==
-            nullptr)
+                EnabledAlgorithms::fromRules(app_.getLedgerMaster().getValidatedRules()),
+                val->getSignerPublic()))
         {
             JLOG(pJournal_.debug()) << "Validation: Dilithium key before featureQuantum";
             fee_.update(resource::kFeeInvalidData, "dilithium validation");
@@ -2934,10 +2933,10 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMSquelch> const& m)
         }
         auto const validator = m->validatorpubkey();
         auto const slice{makeSlice(validator)};
-        if (keyAlgorithmFor(
-                slice,
+        if (!isKeyFor(
                 KeyRole::ValidatorMaster | KeyRole::ValidatorSigning,
-                EnabledAlgorithms::compiled()) == nullptr)
+                EnabledAlgorithms::compiled(),
+                slice))
         {
             self->fee_.update(resource::kFeeInvalidData, "squelch bad pubkey");
             return;

@@ -72,7 +72,7 @@ getManifests(
     {
         std::string serialized;
         convert(sociRawData, serialized);
-        if (auto mo = deserializeManifest(serialized, EnabledAlgorithms::compiled()))
+        if (auto mo = deserializeManifest(serialized))
         {
             if (!mo->verify())
             {
@@ -83,13 +83,11 @@ getManifests(
             // A stored manifest is applied as a received one is: only with keys the rules in force
             // enable.
             auto const enabled = EnabledAlgorithms::fromRules(rules);
-            if (keyAlgorithmFor(
-                    mo->masterKey, KeyRole::ValidatorMaster | KeyRole::PublisherKey, enabled) ==
-                    nullptr ||
+            if (!isKeyFor(
+                    KeyRole::ValidatorMaster | KeyRole::PublisherKey, enabled, mo->masterKey) ||
                 (mo->signingKey &&
-                 keyAlgorithmFor(
-                     *mo->signingKey, KeyRole::ValidatorSigning | KeyRole::PublisherKey, enabled) ==
-                     nullptr))
+                 !isKeyFor(
+                     KeyRole::ValidatorSigning | KeyRole::PublisherKey, enabled, *mo->signingKey)))
             {
                 JLOG(j.warn()) << "Manifest in db has a key type the rules do not enable";
                 continue;
@@ -186,7 +184,7 @@ getNodeIdentity(soci::session& session, KeyType newKeyType)
             if (sk && pk)
             {
                 auto const* const algorithm =
-                    keyAlgorithmFor(*pk, KeyRole::NodeIdentity, EnabledAlgorithms::compiled());
+                    keyAlgorithmFor(KeyRole::NodeIdentity, EnabledAlgorithms::compiled(), *pk);
                 if (algorithm != nullptr && tryDerivePublicKey(algorithm->type, *sk) == *pk)
                     return {*pk, *sk};
             }
