@@ -33,6 +33,8 @@ TEST(DirectoryNodeTests, BuilderSettersRoundTrip)
     auto const indexNextValue = canonical_UINT64();
     auto const indexPreviousValue = canonical_UINT64();
     auto const nFTokenIDValue = canonical_UINT256();
+    auto const strikeValue = canonical_UINT64();
+    auto const expirationValue = canonical_UINT32();
     auto const previousTxnIDValue = canonical_UINT256();
     auto const previousTxnLgrSeqValue = canonical_UINT32();
     auto const domainIDValue = canonical_UINT256();
@@ -53,6 +55,8 @@ TEST(DirectoryNodeTests, BuilderSettersRoundTrip)
     builder.setIndexNext(indexNextValue);
     builder.setIndexPrevious(indexPreviousValue);
     builder.setNFTokenID(nFTokenIDValue);
+    builder.setStrike(strikeValue);
+    builder.setExpiration(expirationValue);
     builder.setPreviousTxnID(previousTxnIDValue);
     builder.setPreviousTxnLgrSeq(previousTxnLgrSeqValue);
     builder.setDomainID(domainIDValue);
@@ -167,6 +171,22 @@ TEST(DirectoryNodeTests, BuilderSettersRoundTrip)
     }
 
     {
+        auto const& expected = strikeValue;
+        auto const actualOpt = entry.getStrike();
+        ASSERT_TRUE(actualOpt.has_value());
+        expectEqualField(expected, *actualOpt, "sfStrike");
+        EXPECT_TRUE(entry.hasStrike());
+    }
+
+    {
+        auto const& expected = expirationValue;
+        auto const actualOpt = entry.getExpiration();
+        ASSERT_TRUE(actualOpt.has_value());
+        expectEqualField(expected, *actualOpt, "sfExpiration");
+        EXPECT_TRUE(entry.hasExpiration());
+    }
+
+    {
         auto const& expected = previousTxnIDValue;
         auto const actualOpt = entry.getPreviousTxnID();
         ASSERT_TRUE(actualOpt.has_value());
@@ -216,6 +236,8 @@ TEST(DirectoryNodeTests, BuilderFromSleRoundTrip)
     auto const indexNextValue = canonical_UINT64();
     auto const indexPreviousValue = canonical_UINT64();
     auto const nFTokenIDValue = canonical_UINT256();
+    auto const strikeValue = canonical_UINT64();
+    auto const expirationValue = canonical_UINT32();
     auto const previousTxnIDValue = canonical_UINT256();
     auto const previousTxnLgrSeqValue = canonical_UINT32();
     auto const domainIDValue = canonical_UINT256();
@@ -235,6 +257,8 @@ TEST(DirectoryNodeTests, BuilderFromSleRoundTrip)
     sle->at(sfIndexNext) = indexNextValue;
     sle->at(sfIndexPrevious) = indexPreviousValue;
     sle->at(sfNFTokenID) = nFTokenIDValue;
+    sle->at(sfStrike) = strikeValue;
+    sle->at(sfExpiration) = expirationValue;
     sle->at(sfPreviousTxnID) = previousTxnIDValue;
     sle->at(sfPreviousTxnLgrSeq) = previousTxnLgrSeqValue;
     sle->at(sfDomainID) = domainIDValue;
@@ -412,6 +436,32 @@ TEST(DirectoryNodeTests, BuilderFromSleRoundTrip)
     }
 
     {
+        auto const& expected = strikeValue;
+
+        auto const fromSleOpt = entryFromSle.getStrike();
+        auto const fromBuilderOpt = entryFromBuilder.getStrike();
+
+        ASSERT_TRUE(fromSleOpt.has_value());
+        ASSERT_TRUE(fromBuilderOpt.has_value());
+
+        expectEqualField(expected, *fromSleOpt, "sfStrike");
+        expectEqualField(expected, *fromBuilderOpt, "sfStrike");
+    }
+
+    {
+        auto const& expected = expirationValue;
+
+        auto const fromSleOpt = entryFromSle.getExpiration();
+        auto const fromBuilderOpt = entryFromBuilder.getExpiration();
+
+        ASSERT_TRUE(fromSleOpt.has_value());
+        ASSERT_TRUE(fromBuilderOpt.has_value());
+
+        expectEqualField(expected, *fromSleOpt, "sfExpiration");
+        expectEqualField(expected, *fromBuilderOpt, "sfExpiration");
+    }
+
+    {
         auto const& expected = previousTxnIDValue;
 
         auto const fromSleOpt = entryFromSle.getPreviousTxnID();
@@ -528,6 +578,10 @@ TEST(DirectoryNodeTests, OptionalFieldsReturnNullopt)
     EXPECT_FALSE(entry.getIndexPrevious().has_value());
     EXPECT_FALSE(entry.hasNFTokenID());
     EXPECT_FALSE(entry.getNFTokenID().has_value());
+    EXPECT_FALSE(entry.hasStrike());
+    EXPECT_FALSE(entry.getStrike().has_value());
+    EXPECT_FALSE(entry.hasExpiration());
+    EXPECT_FALSE(entry.getExpiration().has_value());
     EXPECT_FALSE(entry.hasPreviousTxnID());
     EXPECT_FALSE(entry.getPreviousTxnID().has_value());
     EXPECT_FALSE(entry.hasPreviousTxnLgrSeq());
