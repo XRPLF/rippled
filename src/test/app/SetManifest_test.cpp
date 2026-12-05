@@ -75,6 +75,7 @@
 #include <source_location>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -162,12 +163,10 @@ class SetManifest_test : public beast::unit_test::Suite
             actual + ", expected " + expected + ", at line " + std::to_string(location.line()));
     }
 
-    // A well formed STObject that is not a well formed manifest.
-    //
-    // It has no sfPublicKey, so the canonical shape check of the envelope
-    // refuses it before the manifest is parsed.
+    // An object with sfSequence only. The canonical-shape check cannot read
+    // sfPublicKey.
     static std::string
-    makeUnparseableManifest()
+    makeManifestWithoutPublicKey()
     {
         STObject st(sfGeneric);
         st[sfSequence] = 1;
@@ -789,20 +788,29 @@ class SetManifest_test : public beast::unit_test::Suite
         auto const good = makeManifest(master, ephemeral, 1);
 
         // A SetManifest carries no account signature, so no field that names
-        // another account's authority may ride on it.
-        for (auto const& [name, tweak] :
-             std::vector<std::pair<char const*, std::function<void(STObject&)>>>{
-                 {"Delegate", [&](STObject& obj) { obj.setAccountID(sfDelegate, other.id()); }},
-                 {"Sponsor", [&](STObject& obj) { obj.setAccountID(sfSponsor, other.id()); }},
-                 {"SponsorFlags", [](STObject& obj) { obj.setFieldU32(sfSponsorFlags, 1); }},
-                 {"SponsorSignature", [](STObject& obj) {
+        // another account's authority may ride on it. These returns are in
+        // Transactor::preflight1, before SetManifest::preflight.
+        for (auto const& [name, tweak, expected] :
+             std::vector<std::tuple<char const*, std::function<void(STObject&)>, TER>>{
+                 {"Delegate",
+                  [&](STObject& obj) { obj.setAccountID(sfDelegate, other.id()); },
+                  temINVALID},
+                 {"Sponsor",
+                  [&](STObject& obj) { obj.setAccountID(sfSponsor, other.id()); },
+                  temINVALID_FLAG},
+                 {"SponsorFlags",
+                  [](STObject& obj) { obj.setFieldU32(sfSponsorFlags, 1); },
+                  temINVALID_FLAG},
+                 {"SponsorSignature",
+                  [](STObject& obj) {
                       STObject sig{sfSponsorSignature};
                       sig.setFieldVL(sfSigningPubKey, Blob{});
                       obj.setFieldObject(sfSponsorSignature, sig);
-                  }}})
+                  },
+                  temMALFORMED}})
         {
             auto const ter = applyDirect(env, envelope(env, good, master.id(), tweak));
-            BEAST_EXPECTS(isTemMalformed(ter), std::string(name) + ": " + transToken(ter));
+            BEAST_EXPECTS(ter == expected, std::string(name) + ": " + transToken(ter));
         }
 
         // CounterpartySignature is not in the SetManifest format at all, so
@@ -819,16 +827,16 @@ class SetManifest_test : public beast::unit_test::Suite
             Serializer tweaked;
             raw.add(tweaked);
             SerialIter tweakedIt{tweaked.slice()};
-            bool threw = false;
+            std::string what{"no exception"};
             try
             {
                 STTx const tx{tweakedIt};
             }
-            catch (std::exception const&)
+            catch (std::exception const& e)
             {
-                threw = true;
+                what = e.what();
             }
-            BEAST_EXPECT(threw);
+            BEAST_EXPECTS(what.contains("CounterpartySignature"), what);
         }
 
         BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
@@ -961,7 +969,7 @@ class SetManifest_test : public beast::unit_test::Suite
         // sfManifest parses as an object and has no master key, so the
         // envelope does not have the canonical shape.
         expectMalformed(
-            envelope(env, makeUnparseableManifest(), master.id()),
+            envelope(env, makeManifestWithoutPublicKey(), master.id()),
             "non-canonical envelope",
             "no master key");
 
@@ -985,7 +993,8 @@ class SetManifest_test : public beast::unit_test::Suite
             expectBadManifestSignature(*badTx, "changed signature");
         }
 
-        // The envelope's account must be the manifest's master key.
+        // Account is derived from the master key, so another account is a
+        // non-canonical envelope.
         expectMalformed(
             envelope(env, good, other.id()), "non-canonical envelope", "another account");
 
