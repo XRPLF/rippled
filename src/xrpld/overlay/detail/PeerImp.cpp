@@ -3248,10 +3248,19 @@ PeerImp::checkTransaction(
                     return;
                 }
 
+                // A transaction that signs with a UOV reference before QuantumUOV is
+                // refused only for the amendment state of this server, and the peer can
+                // hold a newer validated ledger. It is not marked bad, and the peer is
+                // charged as for useless data.
+                if (!pq::isEnabled(validatedRules) && !stx->pqKeyReferences().empty())
+                {
+                    charge(resource::kFeeUselessData, "uov transaction before QuantumUOV");
+                    return;
+                }
+
                 // Cache BAD only for a verdict that cannot flip under later rules: not
-                // for a role-signature transaction before fixCleanup3_4_0, and not
-                // for one that signs with a UOV reference before QuantumUOV. Until
-                // then checkValidity's own era-scoped cache handles repeat lookups.
+                // for a role-signature transaction before fixCleanup3_4_0. Until then
+                // checkValidity's own era-scoped cache handles repeat lookups.
                 if (sigBadIsFinal(*stx, validatedRules))
                 {
                     app_.getHashRouter().setFlags(stx->getTransactionID(), HashRouterFlags::BAD);
