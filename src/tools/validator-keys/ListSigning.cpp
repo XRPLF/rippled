@@ -1,5 +1,7 @@
 #include <tools/validator-keys/ListSigning.h>
 
+#include <tools/validator-keys/Files.h>
+
 #include <xrpl/basics/FileUtilities.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/StringUtilities.h>
@@ -41,7 +43,6 @@ namespace {
 constexpr std::size_t kMaxBlobs = 5;
 // The largest value a server reads for sequence, expiration and effective.
 constexpr std::int64_t kMaxListInteger = 2147483647;
-constexpr std::size_t kMaxListBytes = 4 * 1024 * 1024;
 
 // The base64 lines of a config-style block, without its section header or
 // comment lines.
@@ -518,21 +519,6 @@ blobContents(
 }
 
 }  // namespace
-
-std::string
-readFile(std::filesystem::path const& file)
-{
-    std::error_code ec;
-    auto text = getFileContents(ec, file, kMaxListBytes);
-    if (ec == std::errc::file_too_large)
-    {
-        Throw<std::runtime_error>(
-            "File is larger than " + std::to_string(kMaxListBytes) + " bytes: " + file.string());
-    }
-    if (ec)
-        Throw<std::runtime_error>("Failed to open file: " + file.string());
-    return text;
-}
 
 std::optional<Manifest>
 parseManifest(std::string const& base64)

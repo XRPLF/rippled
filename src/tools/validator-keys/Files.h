@@ -2,11 +2,29 @@
 
 #include <tools/validator-keys/SigningKeys.h>
 
+#include <cstddef>
 #include <filesystem>
 #include <string>
 #include <string_view>
 
 namespace xrpl::tools {
+
+/**
+ * The largest file the tool reads besides a key file, and the largest signed
+ * list it writes: more than any list document needs.
+ */
+constexpr std::size_t kMaxFileBytes = 4 * 1024 * 1024;
+
+/**
+ * Reads a file of at most `kMaxFileBytes`.
+ *
+ * @param file The file's path
+ * @return The file's contents
+ *
+ * @throws std::runtime_error if the file cannot be read or is larger
+ */
+[[nodiscard]] std::string
+readFile(std::filesystem::path const& file);
 
 /**
  * Who can read a file the tool writes.
@@ -71,6 +89,18 @@ public:
     commit();
 
     /**
+     * Syncs the temporary file and gives it the target's name only if no
+     * file, directory or symlink has that name.
+     *
+     * @return Whether the target was created; false if the name was taken
+     *
+     * @throws std::runtime_error if the sync fails, or the filesystem cannot
+     *         link the file (it has no hard links)
+     */
+    [[nodiscard]] bool
+    commitNew();
+
+    /**
      * Returns the file `commit` replaces.
      *
      * @return The target's path
@@ -80,6 +110,15 @@ public:
     {
         return target_;
     }
+
+private:
+    // Syncs and closes the temporary file, with the target's mode.
+    void
+    sync();
+
+    // Throws the write error, with the system's reason.
+    [[noreturn]] void
+    fail() const;
 };
 
 /**

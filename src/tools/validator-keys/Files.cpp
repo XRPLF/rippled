@@ -44,15 +44,6 @@ struct DirCloser
     }
 };
 
-struct FileCloser
-{
-    void
-    operator()(FILE* f) const noexcept
-    {
-        std::ignore = std::fclose(f);
-    }
-};
-
 // Syncs the directory holding @p file, so a rename or create in it reaches
 // the disk. Best effort: some filesystems refuse fsync on a directory.
 void
@@ -66,19 +57,50 @@ syncDirectory(std::filesystem::path const& file)
         std::ignore = ::fsync(::dirfd(d.get()));
 }
 
+// Creates the directory of @p file with the directories above it that are
+// missing. A directory created here holds a key file, so only its owner can
+// open it; one that exists keeps its mode.
 void
 createParentDirectory(std::filesystem::path const& file)
 {
-    auto const parent = file.parent_path();
-    if (parent.empty())
-        return;
+    std::filesystem::path dir;
+    for (auto const& part : file.parent_path())
+    {
+        dir /= part;
+        std::error_code ec;
+        if (std::filesystem::create_directory(dir, ec))
+        {
+            std::filesystem::permissions(dir, std::filesystem::perms::owner_all, ec);
+        }
+    }
     std::error_code ec;
-    std::filesystem::create_directories(parent, ec);
-    if (!std::filesystem::is_directory(parent, ec))
-        Throw<std::runtime_error>("Cannot create directory: " + parent.string());
+    if (!dir.empty() && !std::filesystem::is_directory(dir, ec))
+        Throw<std::runtime_error>("Cannot create directory: " + dir.string());
+}
+
+// The system's reason for the last failed call.
+[[nodiscard]] std::string
+systemReason()
+{
+    return std::error_code(errno, std::generic_category()).message();
 }
 
 }  // namespace
+
+std::string
+readFile(std::filesystem::path const& file)
+{
+    std::error_code ec;
+    auto text = getFileContents(ec, file, kMaxFileBytes);
+    if (ec == std::errc::file_too_large)
+    {
+        Throw<std::runtime_error>(
+            "File is larger than " + std::to_string(kMaxFileBytes) + " bytes: " + file.string());
+    }
+    if (ec)
+        Throw<std::runtime_error>("Failed to open file: " + file.string());
+    return text;
+}
 
 TempFile::TempFile(std::filesystem::path target, std::string what, FileMode mode)
     : target_(std::move(target))
@@ -93,7 +115,7 @@ TempFile::TempFile(std::filesystem::path target, std::string what, FileMode mode
     // mkstemp creates the file with mode 0600.
     fd_ = ::mkstemp(temp_.data());
     if (fd_ < 0)
-        Throw<std::runtime_error>("Cannot write " + what_ + ": " + target_.string());
+        fail();
 }
 
 TempFile::~TempFile()
@@ -116,24 +138,56 @@ TempFile::write(std::string_view text)
         if (n < 0 && errno == EINTR)
             continue;
         if (n <= 0)
-            Throw<std::runtime_error>("Cannot write " + what_ + ": " + target_.string());
+            fail();
         text.remove_prefix(static_cast<std::size_t>(n));
     }
 }
 
 void
-TempFile::commit()
+TempFile::fail() const
 {
-    // Synced before the rename: a file renamed into place with its data
+    Throw<std::runtime_error>(
+        "Cannot write " + what_ + ": " + target_.string() + ": " + systemReason());
+}
+
+void
+TempFile::sync()
+{
+    // Synced before it gets its name: a file put in place with its data
     // still in the page cache can survive a crash empty.
     bool written =
         ::fsync(fd_) == 0 && (mode_ == FileMode::OwnerOnly || ::fchmod(fd_, kPublishedMode) == 0);
     written = ::close(fd_) == 0 && written;
     fd_ = -1;
-    if (!written || ::rename(temp_.c_str(), target_.c_str()) != 0)
-        Throw<std::runtime_error>("Cannot write " + what_ + ": " + target_.string());
+    if (!written)
+        fail();
+}
+
+void
+TempFile::commit()
+{
+    sync();
+    if (::rename(temp_.c_str(), target_.c_str()) != 0)
+        fail();
     committed_ = true;
     syncDirectory(target_);
+}
+
+bool
+TempFile::commitNew()
+{
+    sync();
+    // link fails when the target exists, a dangling symlink included, so
+    // the target appears complete or not at all.
+    if (::link(temp_.c_str(), target_.c_str()) != 0)
+    {
+        if (errno == EEXIST)
+            return false;
+        fail();
+    }
+    // The destructor removes the temporary name.
+    syncDirectory(target_);
+    return true;
 }
 
 SigningKeys
@@ -162,33 +216,17 @@ void
 createKeyFile(std::filesystem::path const& keyFile, SigningKeys const& keys)
 {
     createParentDirectory(keyFile);
-    // "x" refuses a file or symlink that exists, so the empty file reserves the
-    // name. The key is then written beside it and renamed over it.
-    {
-        std::unique_ptr<FILE, FileCloser> const reserved(std::fopen(keyFile.c_str(), "wx"));
-        if (!reserved)
-        {
-            if (errno == EEXIST)
-            {
-                Throw<std::runtime_error>(
-                    "Refusing to overwrite existing key file: " + keyFile.string());
-            }
-            Throw<std::runtime_error>("Cannot write key file: " + keyFile.string());
-        }
-    }
-    try
+    bool created = false;
+    // A symlink is an existing target here, so TempFile's own refusal of one
+    // is not reached.
+    if (!std::filesystem::exists(std::filesystem::symlink_status(keyFile)))
     {
         TempFile file(keyFile, "key file", FileMode::OwnerOnly);
         file.write(keys.toJson().toStyledString());
-        file.commit();
+        created = file.commitNew();
     }
-    catch (std::exception const&)
-    {
-        // The new file holds a key nobody has used, so removing it loses nothing.
-        std::error_code ec;
-        std::filesystem::remove(keyFile, ec);
-        throw;
-    }
+    if (!created)
+        Throw<std::runtime_error>("Refusing to overwrite existing key file: " + keyFile.string());
 }
 
 std::filesystem::path

@@ -35,6 +35,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -47,6 +48,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -311,7 +313,8 @@ TEST_F(CommandsTest, create_token)
     unwritable.outFile = file("missing/token.txt");
     EXPECT_EQ(
         commandError("create_token", {}, unwritable),
-        "Cannot write output file: " + unwritable.outFile->string());
+        "Cannot write output file: " + unwritable.outFile->string() + ": " +
+            std::generic_category().message(ENOENT));
     EXPECT_EQ(keys(options).sequence(), 2u);
 
     // The output may not replace the key file
@@ -464,7 +467,8 @@ TEST_F(CommandsTest, out_prepared_before_state)
     auto const keyFile = readFile(options.keyFile);
     EXPECT_EQ(
         commandError("create_token", {}, unwritable),
-        "Cannot write output file: " + unwritable.outFile->string());
+        "Cannot write output file: " + unwritable.outFile->string() + ": " +
+            std::generic_category().message(ENOENT));
     EXPECT_EQ(readFile(options.keyFile), keyFile);
 
     // finish_token keeps its pending token, so a second try can finish it
@@ -473,7 +477,8 @@ TEST_F(CommandsTest, out_prepared_before_state)
     auto const pending = readFile(options.keyFile);
     EXPECT_EQ(
         commandError("finish_token", {signature}, unwritable),
-        "Cannot write output file: " + unwritable.outFile->string());
+        "Cannot write output file: " + unwritable.outFile->string() + ": " +
+            std::generic_category().message(ENOENT));
     EXPECT_EQ(readFile(options.keyFile), pending);
     EXPECT_EQ(run("finish_token", {signature}, options).rc, EXIT_SUCCESS);
 }
@@ -511,7 +516,8 @@ TEST_F(CommandsTest, save_key_file)
     fs::create_directory(directory);
     EXPECT_EQ(
         errorOf([&] { saveKeyFile(directory, first); }),
-        "Cannot write key file: " + directory.string());
+        "Cannot write key file: " + directory.string() + ": " +
+            std::generic_category().message(EISDIR));
 
     // The target is a symlink: rename would leave the linked file unchanged
     auto const linked = fs::path(file("linked.json"));
@@ -527,7 +533,8 @@ TEST_F(CommandsTest, save_key_file)
         fs::permissions(nested.parent_path(), fs::perms::owner_read | fs::perms::owner_exec);
         EXPECT_EQ(
             errorOf([&] { saveKeyFile(nested, first); }),
-            "Cannot write key file: " + nested.string());
+            "Cannot write key file: " + nested.string() + ": " +
+                std::generic_category().message(EACCES));
         fs::permissions(nested.parent_path(), fs::perms::owner_all);
         EXPECT_EQ(loadKeyFile(nested).toJson(), second.toJson());
         EXPECT_EQ(entries(nested.parent_path()), 1);
@@ -549,6 +556,30 @@ TEST_F(CommandsTest, create_key_file)
         errorOf([&] { createKeyFile(keyFile, second); }),
         "Refusing to overwrite existing key file: " + keyFile.string());
     EXPECT_EQ(loadKeyFile(keyFile).toJson(), first.toJson());
+    // The directory made for the key file is its owner's alone, and no
+    // temporary file stays in it
+    EXPECT_EQ(fs::status(keyFile.parent_path()).permissions(), fs::perms::owner_all);
+    EXPECT_EQ(
+        std::distance(fs::directory_iterator(keyFile.parent_path()), fs::directory_iterator()), 1);
+
+    // A directory at the path is refused
+    auto const directory = fs::path(file("new/dir"));
+    fs::create_directory(directory);
+    EXPECT_EQ(
+        errorOf([&] { createKeyFile(directory, second); }),
+        "Refusing to overwrite existing key file: " + directory.string());
+
+    // A file that takes the name after the check is not replaced
+    {
+        auto const raced = fs::path(file("new/raced.json"));
+        TempFile temp(raced, "key file", FileMode::OwnerOnly);
+        temp.write("new");
+        writeFile(raced, "taken");
+        EXPECT_FALSE(temp.commitNew());
+        EXPECT_EQ(readFile(raced), "taken");
+    }
+    EXPECT_EQ(
+        std::distance(fs::directory_iterator(keyFile.parent_path()), fs::directory_iterator()), 3);
 
     // A symlink at the path is refused, even one to no file
     auto const dangling = fs::path(file("dangling.json"));
@@ -565,7 +596,8 @@ TEST_F(CommandsTest, create_key_file)
         fs::permissions(sealed, fs::perms::owner_read | fs::perms::owner_exec);
         EXPECT_EQ(
             errorOf([&] { createKeyFile(sealed / "keys.json", first); }),
-            "Cannot write key file: " + (sealed / "keys.json").string());
+            "Cannot write key file: " + (sealed / "keys.json").string() + ": " +
+                std::generic_category().message(EACCES));
         fs::permissions(sealed, fs::perms::owner_all);
     }
 }
@@ -595,7 +627,8 @@ TEST_F(CommandsTest, revoke_keys)
     unwritable.outFile = file("missing/revocation.txt");
     EXPECT_EQ(
         commandError("revoke_keys", {}, unwritable),
-        "Cannot write output file: " + unwritable.outFile->string());
+        "Cannot write output file: " + unwritable.outFile->string() + ": " +
+            std::generic_category().message(ENOENT));
     EXPECT_FALSE(keys(options).isRevoked());
 
     // The revocation goes to the output file
@@ -910,7 +943,8 @@ TEST_F(CommandsTest, list_commands)
         bad.outFile = file("missing/vl.json");
         EXPECT_EQ(
             commandError("sign_list", {unsignedList.string()}, bad),
-            "Cannot write output file: " + bad.outFile->string());
+            "Cannot write output file: " + bad.outFile->string() + ": " +
+                std::generic_category().message(ENOENT));
 
         // The output may not replace the list it signs
         bad.outFile = unsignedList;

@@ -14,17 +14,6 @@
 namespace xrpl::tools {
 
 /**
- * Reads a file no larger than a list document needs.
- *
- * @param file The file's path
- * @return The file's contents
- *
- * @throws std::runtime_error if the file cannot be read or is larger
- */
-[[nodiscard]] std::string
-readFile(std::filesystem::path const& file);
-
-/**
  * Parses a base64 manifest the way a server reads one in a list: at most
  * `kMaxManifestBase64` characters, and its signatures verify.
  *
