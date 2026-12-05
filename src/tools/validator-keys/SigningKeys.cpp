@@ -463,7 +463,7 @@ SigningKeys::revoke()
 }
 
 Blob
-SigningKeys::masterSign(Slice const& data) const
+SigningKeys::masterSign(Slice data) const
 {
     if (!secretKey_)
         Throw<std::runtime_error>(kNoSecretError);

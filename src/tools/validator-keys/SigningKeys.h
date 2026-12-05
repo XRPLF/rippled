@@ -331,7 +331,7 @@ private:
 
     // Signs bytes with the master key. Throws if the master key is external.
     [[nodiscard]] Blob
-    masterSign(Slice const& data) const;
+    masterSign(Slice data) const;
 
     // Checks the manifest, then stores it and its revoked flag.
     void
