@@ -684,6 +684,14 @@ OverlayImpl::onManifests(
 {
     auto const& journal = from->pJournal();
 
+    // With [manifest_gossip] 0 no received manifest is applied or relayed.
+    if (!app_.config().manifestGossip)
+    {
+        JLOG(journal.warn()) << "Manifest gossip off: dropped " << m->list_size()
+                             << " manifests from peer " << from->id();
+        return;
+    }
+
     // Process every trusted manifest, but stop processing untrusted ones once
     // the configured untrusted count has been handled, so the work stays
     // bounded. Trusted manifests are always processed: dropping one would delay

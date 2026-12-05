@@ -822,6 +822,9 @@ Config::loadFromString(std::string const& fileContents)
     if (getSingleSection(secConfig, Sections::kLedgerReplay, strTemp, j_))
         ledgerReplay = beast::lexicalCastThrow<bool>(strTemp);
 
+    if (getSingleSection(secConfig, Sections::kManifestGossip, strTemp, j_))
+        manifestGossip = beast::lexicalCastThrow<bool>(strTemp);
+
     if (exists(Sections::kReduceRelay))
     {
         auto const sec = section(Sections::kReduceRelay);

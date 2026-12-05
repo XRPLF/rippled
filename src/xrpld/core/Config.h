@@ -251,6 +251,10 @@ public:
     // Enable the experimental Ledger Replay functionality
     bool ledgerReplay = false;
 
+    // Apply the manifests peers send in TMManifests messages. With [manifest_gossip] 0 each
+    // received message is dropped, so validator manifests come only from the other sources.
+    bool manifestGossip = true;
+
     // Work queue limits
     int maxTransactions = 250;
     static constexpr int kMaxJobQueueTx = 1000;
