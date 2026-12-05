@@ -166,16 +166,12 @@ else()
         )
     endif()
 
-    # Keep -stdlib=libstdc++ or -stdlib=libc++ off the compile commands, but preserve it
-    # for linking.
+    # Move the -stdlib flag from the compile commands to the link commands.
     #
-    # Conan turns `compiler.libcxx` into that flag and puts it in CMAKE_CXX_FLAGS, which
-    # CMake passes to BOTH compile and link steps. On a normal Clang the compile step
-    # consumes it while choosing the C++ stdlib include paths. The Nixpkgs Clang wrapper
-    # supplies those paths itself, and a MemorySanitizer build passes -nostdinc++ to use
-    # its own libc++ headers. Either way, at compile time the flag is unused -> Clang
-    # errors under our -Werror. At link time the flag IS consumed (it selects the C++
-    # runtime), so we move it there instead of dropping it entirely.
+    # Conan puts the flag of `compiler.libcxx` in CMAKE_CXX_FLAGS, for both steps. The
+    # Nixpkgs Clang wrapper and a MemorySanitizer build (-nostdinc++) supply the C++
+    # include paths themselves, so the compile step does not use the flag, which Clang
+    # rejects under -Werror. The link step needs it to select the C++ runtime.
     string(
         REGEX MATCH "-stdlib=(libstdc\\+\\+|libc\\+\\+)"
         cxx_stdlib_flag

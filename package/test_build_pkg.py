@@ -22,8 +22,7 @@ import build_pkg as b
 # What the binary of each sanitizer build appends to its version. Stated here
 # and not read from build_pkg.py, so that a wrong name there fails a test.
 REPORTED = {"asan": "ASAN", "ubsan": "UBSAN", "tsan": "TSAN"}
-# What the build defines for a sanitizer that no config packages:
-# MemorySanitizer, which needs Clang and an instrumented C++ library.
+# What the build defines for MemorySanitizer, which no config packages.
 NOT_PACKAGED = {"MSAN"}
 SANITIZERS_CMAKE = b.SRC_DIR / "cmake" / "XrplSanitizers.cmake"
 BUILD_WORKFLOW = b.SRC_DIR / ".github" / "workflows" / "reusable-build-test-config.yml"

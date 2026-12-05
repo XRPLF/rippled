@@ -48,7 +48,6 @@ PACKAGE_TYPES = {"debian": "deb", "rhel": "rpm"}
 # the two have to agree, or the artifact globs miss what was built.
 BASE_NAME = "xrpld"
 
-# The compiler a clang-only sanitizer builds with.
 CLANG = "clang"
 
 # Maps sanitizer names (as used in cmake) to short config-name suffixes.
@@ -59,9 +58,8 @@ _SANITIZER_SUFFIX: dict[str, str] = {
     "memory": "msan",
 }
 
-# The sanitizers that gcc does not implement, so that a config listing one
-# builds with clang alone. conan/profiles/sanitizers rejects any other compiler
-# for them as well.
+# The sanitizers that gcc does not implement. conan/profiles/sanitizers
+# rejects any other compiler for them as well.
 CLANG_ONLY_SANITIZERS = ("memory",)
 
 

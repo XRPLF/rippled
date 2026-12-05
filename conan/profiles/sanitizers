@@ -41,11 +41,9 @@ include(default)
     {% if enable_asan or enable_tsan %}
         {{ "MemorySanitizer is incompatible with AddressSanitizer and ThreadSanitizer and cannot be enabled with them." }}
     {% endif %}
-    {# MemorySanitizer reports a read of memory that uninstrumented code wrote, #}
-    {# so a build without an instrumented C++ standard library reports noise. #}
-    {# MSAN_LIBCXX_DIR names the install prefix of a libc++ built with #}
-    {# -DLLVM_USE_SANITIZER=MemoryWithOrigins; see docs/build/sanitizers.md. #}
-    {# Unset, the build keeps the toolchain's own, uninstrumented C++ library. #}
+    {# MemorySanitizer needs an instrumented C++ library. MSAN_LIBCXX_DIR is the #}
+    {# install prefix of such a libc++; see docs/build/sanitizers.md. Unset, the #}
+    {# build keeps the uninstrumented libstdc++, and its reports can be false. #}
     {% set msan_libcxx_dir = os.getenv("MSAN_LIBCXX_DIR") %}
     {# Absolute, because every package builds in a directory of its own. #}
     {% if msan_libcxx_dir and (not os.path.isabs(msan_libcxx_dir) or not os.path.isdir(msan_libcxx_dir ~ "/include/c++/v1")) %}
@@ -164,9 +162,8 @@ tools.info.package_id:confs+=["tools.build:cflags", "tools.build:cxxflags", "too
     boost/*:without_context=False
     boost/*:without_stacktrace=True
 {% elif enable_msan %}
-    # OpenSSL's assembly writes memory that MemorySanitizer cannot see, which
-    # reads as uninitialized. Its Configure disables assembly for enable-msan
-    # only, not for -fsanitize=memory arriving through CFLAGS, so do it here.
+    # OpenSSL's assembly writes memory that MemorySanitizer cannot see, and its
+    # Configure keeps the assembly for -fsanitize=memory from CFLAGS.
     openssl/*:no_asm=True
 {% endif %}
 

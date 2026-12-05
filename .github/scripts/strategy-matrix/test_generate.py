@@ -237,8 +237,7 @@ def test_clang_only_sanitizer_is_checked() -> None:
         assert rejected(sanitizers=[sanitizer])
         assert rejected(sanitizers=[sanitizer], compiler=["gcc", g.CLANG])
         assert not rejected(sanitizers=[sanitizer], compiler=[g.CLANG])
-        # A disabled config is checked too, so it still passes the checks once
-        # its 'disabled' line is deleted.
+        # A disabled config is checked too.
         assert rejected(sanitizers=[sanitizer], disabled="a reason")
 
 
@@ -450,8 +449,7 @@ def test_msan_config_names() -> None:
 
 
 def test_msan_builds_where_the_clang_asan_package_builds_but_the_tag() -> None:
-    # A tag builds only the packaged configs, and the MSan configs are not
-    # packaged, so they list every event of the clang ASan package but that one.
+    # A tag builds only packaged configs, and the MSan configs are not packaged.
     asan = sanitizer_config("address", "debian")
     assert set(sanitizer_config("memory").events) == set(asan.events) - {g.Event.TAG}
 
