@@ -31,8 +31,30 @@ struct Run
     std::string err;
 };
 
+/**
+ * What a test enters when a command asks for a signature: given the bytes the
+ * command printed, as hex, it returns the line for the command's stdin.
+ */
+using Answer = std::function<std::string(std::string const& bytesHex)>;
+
+/**
+ * The answer of whoever holds the master key of @p holder: its signature of
+ * the bytes, as hex. @p holder must outlive the answer.
+ */
+Answer
+signedBy(SigningKeys const& holder);
+
+/**
+ * Runs a command in this process.
+ *
+ * @param answers One for each signature the command asks for, in order; a
+ *        command that asks for more gets an empty line
+ */
 Run
-run(std::string const& command, std::vector<std::string> const& args, ToolOptions const& options);
+run(std::string const& command,
+    std::vector<std::string> const& args,
+    ToolOptions const& options,
+    std::vector<Answer> const& answers = {});
 
 /**
  * The message of the std::runtime_error @p f throws, or an empty string.
@@ -68,13 +90,20 @@ required(std::optional<T> value)
 }
 
 /**
- * Signs hex-encoded bytes with the master key of @p signer, as a hardware
- * signer does with the bytes a `start_` command prints.
+ * Signs hex-encoded bytes with the master key of @p holder, as a hardware
+ * signer does with the bytes a command prints.
  *
  * @return The signature as hex
  */
 std::string
-signHex(SigningKeys const& signer, std::string const& hex);
+signHex(SigningKeys const& holder, std::string const& hex);
+
+/**
+ * A signer that signs with the master key of @p holder: the test's stand-in
+ * for a key held outside the tool. @p holder must outlive the signer.
+ */
+Signer
+signerOf(SigningKeys const& holder);
 
 /**
  * Signs a list's bytes, as `sign_list` does with a token's signing key.

@@ -26,6 +26,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <istream>
 #include <optional>
 #include <ostream>
 #include <stdexcept>
@@ -52,6 +53,7 @@ using Args = std::vector<std::string>;
 struct Context
 {
     ToolOptions const& options;
+    std::istream& in;
     std::ostream& out;
     std::ostream& err;
 };
@@ -140,7 +142,7 @@ public:
         if (!file_)
         {
             out_ << "The manifest for a validator-list publisher; save it and pass it to\n"
-                    "start_sign_list and finish_sign_list with --manifest-file:\n\n"
+                    "sign_list with --manifest-file:\n\n"
                  << base64 << std::endl;
             return;
         }
@@ -231,25 +233,29 @@ warnRevocation(SigningKeys const& keys, std::ostream& err)
     }
 }
 
-void
-emitFinished(SigningKeys const& keys, SigningKeys::Finished const& finished, Output& output)
+// Gets a signature from whoever holds a key outside the key file. The bytes
+// to sign go to stdout as one hex line, the first time one of a command's
+// signatures is asked for; each signature is one line of stdin.
+[[nodiscard]] Blob
+askSignature(Context const& ctx, Slice bytes, std::string_view holder, bool& asked)
 {
-    if (finished.secret)
-    {
-        output.block(
-            "validator_token",
-            nodePublic(keys),
-            tokenToBase64(
-                ValidatorToken{
-                    .manifest = finished.manifest,
-                    .validationSecret = *finished.secret,
-                }),
-            publicKeyType(finished.signingKey));
-    }
-    else
-    {
-        output.manifest(finished.manifest);
-    }
+    if (!std::exchange(asked, true))
+        ctx.out << strHex(bytes) << std::endl;
+    ctx.err << "Sign the bytes above with the " << holder
+            << " and enter the signature, as hex or base64:" << std::endl;
+    std::string line;
+    std::getline(ctx.in, line);
+    boost::algorithm::trim(line);
+    if (line.empty())
+        Throw<std::runtime_error>("No signature given");
+    return decodeSignature(line);
+}
+
+// A signer that asks for the signature of @p holder.
+[[nodiscard]] Signer
+externalSigner(Context const& ctx, std::string_view holder, bool& asked)
+{
+    return [&ctx, holder, &asked](Slice bytes) { return askSignature(ctx, bytes, holder, asked); };
 }
 
 void
@@ -271,7 +277,8 @@ emitAttestation(SigningKeys const& keys, Context const& ctx)
 int
 cmdCreateKeys(Args const&, Context const& ctx)
 {
-    SigningKeys const keys(KeyType::Ed25519, ctx.options.tokenSequence.value_or(0));
+    SigningKeys const keys(
+        ctx.options.keyType.value_or(KeyType::Ed25519), ctx.options.tokenSequence.value_or(0));
     createKeyFile(ctx.options.keyFile, keys);
     storedNotice(ctx.options.keyFile, ctx.out);
     return EXIT_SUCCESS;
@@ -291,35 +298,24 @@ cmdCreateToken(Args const&, Context const& ctx)
 {
     Output output(ctx);
     auto keys = loadKeyFile(ctx.options.keyFile);
+    bool asked = false;
+    auto const master = externalSigner(ctx, "master key", asked);
+
+    if (ctx.options.signingKey)
+    {
+        if (ctx.options.tokenKeyType)
+            Throw<std::runtime_error>("--token-key-type does not apply with --signing-key");
+        auto const manifest = keys.createManifest(
+            *ctx.options.signingKey, externalSigner(ctx, "signing key", asked), master);
+        saveKeyFile(ctx.options.keyFile, keys);
+        output.manifest(manifest);
+        return EXIT_SUCCESS;
+    }
+
     auto const keyType = ctx.options.tokenKeyType.value_or(kDefaultTokenKeyType);
-    auto const token = keys.createToken(keyType);
+    auto const token = keys.createToken(keyType, master);
     saveKeyFile(ctx.options.keyFile, keys);
     output.block("validator_token", nodePublic(keys), tokenToBase64(token), keyType);
-    return EXIT_SUCCESS;
-}
-
-int
-cmdStartToken(Args const&, Context const& ctx)
-{
-    auto keys = loadKeyFile(ctx.options.keyFile);
-    auto const data = keys.startToken(
-        ctx.options.tokenKeyType.value_or(kDefaultTokenKeyType), ctx.options.signingKey);
-    saveKeyFile(ctx.options.keyFile, keys);
-    ctx.out << data << std::endl;
-    return EXIT_SUCCESS;
-}
-
-int
-cmdFinishToken(Args const& args, Context const& ctx)
-{
-    Output output(ctx);
-    auto keys = loadKeyFile(ctx.options.keyFile);
-    std::optional<Blob> signingSig;
-    if (args.size() == 2)
-        signingSig = decodeSignature(args[1]);
-    auto const finished = keys.finishToken(decodeSignature(args[0]), signingSig);
-    saveKeyFile(ctx.options.keyFile, keys);
-    emitFinished(keys, finished, output);
     return EXIT_SUCCESS;
 }
 
@@ -329,28 +325,8 @@ cmdRevokeKeys(Args const&, Context const& ctx)
     Output output(ctx);
     auto keys = loadKeyFile(ctx.options.keyFile);
     warnRevocation(keys, ctx.err);
-    auto const revocation = keys.revoke();
-    saveKeyFile(ctx.options.keyFile, keys);
-    output.block("validator_key_revocation", nodePublic(keys), revocation, std::nullopt);
-    return EXIT_SUCCESS;
-}
-
-int
-cmdStartRevokeKeys(Args const&, Context const& ctx)
-{
-    auto const keys = loadKeyFile(ctx.options.keyFile);
-    warnRevocation(keys, ctx.err);
-    ctx.out << keys.startRevoke() << std::endl;
-    return EXIT_SUCCESS;
-}
-
-int
-cmdFinishRevokeKeys(Args const& args, Context const& ctx)
-{
-    Output output(ctx);
-    auto keys = loadKeyFile(ctx.options.keyFile);
-    warnRevocation(keys, ctx.err);
-    auto const revocation = keys.finishRevoke(decodeSignature(args[0]));
+    bool asked = false;
+    auto const revocation = keys.revoke(externalSigner(ctx, "master key", asked));
     saveKeyFile(ctx.options.keyFile, keys);
     output.block("validator_key_revocation", nodePublic(keys), revocation, std::nullopt);
     return EXIT_SUCCESS;
@@ -452,16 +428,6 @@ cmdShowManifest(Args const& args, Context const& ctx)
     return EXIT_SUCCESS;
 }
 
-int
-cmdDiscardToken(Args const&, Context const& ctx)
-{
-    auto keys = loadKeyFile(ctx.options.keyFile);
-    keys.discardToken();
-    saveKeyFile(ctx.options.keyFile, keys);
-    ctx.out << "The pending token is discarded.\n";
-    return EXIT_SUCCESS;
-}
-
 // The key a manifest delegates to.
 [[nodiscard]] PublicKey
 signingKeyOf(Manifest const& manifest)
@@ -489,56 +455,40 @@ emitSignedList(
 int
 cmdSignList(Args const& args, Context const& ctx)
 {
-    if (!ctx.options.tokenFile)
-        Throw<std::runtime_error>("sign_list needs --token-file");
+    if (ctx.options.tokenFile.has_value() == ctx.options.manifestFile.has_value())
+        Throw<std::runtime_error>("sign_list needs --token-file or --manifest-file, and not both");
     Output output(ctx, args[0], FileMode::Published);
 
-    auto const token = loadTokenFile(*ctx.options.tokenFile);
-    auto const manifest = parseManifest(token.manifest);
-    if (!manifest || !manifest->signingKey)
-        Throw<std::runtime_error>("The token's manifest is not valid");
+    if (ctx.options.tokenFile)
+    {
+        auto const token = loadTokenFile(*ctx.options.tokenFile);
+        auto const manifest = parseManifest(token.manifest);
+        if (!manifest || !manifest->signingKey)
+            Throw<std::runtime_error>("The token's manifest is not valid");
 
-    auto const signingKey = *manifest->signingKey;
-    // Every PublicKey has a type, so value_or never falls back.
-    if (derivePublicKey(
-            publicKeyType(signingKey).value_or(KeyType::Secp256k1), token.validationSecret) !=
-        signingKey)
-        Throw<std::runtime_error>("The token's secret does not match its manifest");
+        auto const signingKey = *manifest->signingKey;
+        // Every PublicKey has a type, so value_or never falls back.
+        if (derivePublicKey(
+                publicKeyType(signingKey).value_or(KeyType::Secp256k1), token.validationSecret) !=
+            signingKey)
+            Throw<std::runtime_error>("The token's secret does not match its manifest");
 
-    auto const list = loadUnsignedList(args[0]);
-    auto const signature = strHex(sign(signingKey, token.validationSecret, makeSlice(list.bytes)));
-    emitSignedList(*manifest, list, signature, ctx, output);
-    return EXIT_SUCCESS;
-}
+        auto const list = loadUnsignedList(args[0]);
+        auto const signature =
+            strHex(sign(signingKey, token.validationSecret, makeSlice(list.bytes)));
+        emitSignedList(*manifest, list, signature, ctx, output);
+        return EXIT_SUCCESS;
+    }
 
-int
-cmdStartSignList(Args const& args, Context const& ctx)
-{
-    if (!ctx.options.manifestFile)
-        Throw<std::runtime_error>("start_sign_list needs --manifest-file");
-    // The bytes do not depend on the manifest. It is checked here so that a
-    // manifest finish_sign_list would refuse fails before the hardware signs.
-    std::ignore = signingKeyOf(loadManifestFile(*ctx.options.manifestFile));
-    auto const list = loadUnsignedList(args[0]);
-    requireUnexpired(list, netClockNow());
-    ctx.out << strHex(makeSlice(list.bytes)) << std::endl;
-    return EXIT_SUCCESS;
-}
-
-int
-cmdFinishSignList(Args const& args, Context const& ctx)
-{
-    if (!ctx.options.manifestFile)
-        Throw<std::runtime_error>("finish_sign_list needs --manifest-file");
+    // The signing key is held outside the tool: its holder signs the list.
     auto const manifest = loadManifestFile(*ctx.options.manifestFile);
     auto const signingKey = signingKeyOf(manifest);
-    Output output(ctx, args[1], FileMode::Published);
-
-    auto const list = loadUnsignedList(args[1]);
-    auto const sig = decodeSignature(args[0]);
+    auto const list = loadUnsignedList(args[0]);
+    requireUnexpired(list, netClockNow());
+    bool asked = false;
+    auto const sig = askSignature(ctx, makeSlice(list.bytes), "signing key", asked);
     if (!verify(signingKey, makeSlice(list.bytes), makeSlice(sig)))
         Throw<std::runtime_error>("The signature does not verify under the manifest's signing key");
-
     emitSignedList(manifest, list, strHex(sig), ctx, output);
     return EXIT_SUCCESS;
 }
@@ -565,7 +515,7 @@ struct Command
     std::size_t minArgs;
     std::size_t maxArgs;
     // The long names of the options the command takes; any other is refused.
-    std::array<std::string_view, 4> options;
+    std::array<std::string_view, 5> options;
     int (*run)(Args const&, Context const&);
 };
 
@@ -576,7 +526,7 @@ constexpr auto kCommands = std::to_array<Command>({
         .help = "Generate validator keys.",
         .minArgs = 0,
         .maxArgs = 0,
-        .options = {"keyfile", "token-sequence"},
+        .options = {"keyfile", "key-type", "token-sequence"},
         .run = cmdCreateKeys,
     },
     {
@@ -591,39 +541,11 @@ constexpr auto kCommands = std::to_array<Command>({
     {
         .name = "create_token",
         .synopsis = "",
-        .help = "Generate validator token.",
+        .help = "Generate validator token; with --signing-key, a manifest for that key.",
         .minArgs = 0,
         .maxArgs = 0,
-        .options = {"keyfile", "token-key-type", "out"},
+        .options = {"keyfile", "token-key-type", "signing-key", "out"},
         .run = cmdCreateToken,
-    },
-    {
-        .name = "start_token",
-        .synopsis = "",
-        .help = "Print the bytes a token's signatures cover; --signing-key names an external "
-                "signing key.",
-        .minArgs = 0,
-        .maxArgs = 0,
-        .options = {"keyfile", "token-key-type", "signing-key"},
-        .run = cmdStartToken,
-    },
-    {
-        .name = "finish_token",
-        .synopsis = "<master sig> [<signing sig>]",
-        .help = "Finish the token with the external signature(s).",
-        .minArgs = 1,
-        .maxArgs = 2,
-        .options = {"keyfile", "out"},
-        .run = cmdFinishToken,
-    },
-    {
-        .name = "discard_token",
-        .synopsis = "",
-        .help = "Abandon the token start_token began; its sequence is not used again.",
-        .minArgs = 0,
-        .maxArgs = 0,
-        .options = {"keyfile"},
-        .run = cmdDiscardToken,
     },
     {
         .name = "revoke_keys",
@@ -633,24 +555,6 @@ constexpr auto kCommands = std::to_array<Command>({
         .maxArgs = 0,
         .options = {"keyfile", "out"},
         .run = cmdRevokeKeys,
-    },
-    {
-        .name = "start_revoke_keys",
-        .synopsis = "",
-        .help = "Print the bytes a revocation's signature covers.",
-        .minArgs = 0,
-        .maxArgs = 0,
-        .options = {"keyfile"},
-        .run = cmdStartRevokeKeys,
-    },
-    {
-        .name = "finish_revoke_keys",
-        .synopsis = "<sig>",
-        .help = "Finish the revocation with the external signature.",
-        .minArgs = 1,
-        .maxArgs = 1,
-        .options = {"keyfile", "out"},
-        .run = cmdFinishRevokeKeys,
     },
     {
         .name = "set_domain",
@@ -700,29 +604,11 @@ constexpr auto kCommands = std::to_array<Command>({
     {
         .name = "sign_list",
         .synopsis = "<unsigned list>",
-        .help = "Sign a list with --token-file.",
+        .help = "Sign a list with --token-file, or --manifest-file for an external signing key.",
         .minArgs = 1,
         .maxArgs = 1,
-        .options = {"token-file", "out", "list-version", "append"},
+        .options = {"token-file", "manifest-file", "out", "list-version", "append"},
         .run = cmdSignList,
-    },
-    {
-        .name = "start_sign_list",
-        .synopsis = "<unsigned list>",
-        .help = "Print the bytes to sign with an external signing key; needs --manifest-file.",
-        .minArgs = 1,
-        .maxArgs = 1,
-        .options = {"manifest-file"},
-        .run = cmdStartSignList,
-    },
-    {
-        .name = "finish_sign_list",
-        .synopsis = "<sig> <unsigned list>",
-        .help = "Assemble the signed list from an external signature; needs --manifest-file.",
-        .minArgs = 2,
-        .maxArgs = 2,
-        .options = {"manifest-file", "out", "list-version", "append"},
-        .run = cmdFinishSignList,
     },
     {
         .name = "verify_list",
@@ -781,6 +667,7 @@ runCommand(
     std::string const& command,
     std::vector<std::string> const& args,
     ToolOptions const& options,
+    std::istream& in,
     std::ostream& out,
     std::ostream& err)
 {
@@ -788,7 +675,7 @@ runCommand(
     if (args.size() < c.minArgs || args.size() > c.maxArgs)
         Throw<UsageError>("Syntax error: Wrong number of arguments");
 
-    Context const ctx{.options = options, .out = out, .err = err};
+    Context const ctx{.options = options, .in = in, .out = out, .err = err};
     int const rc = c.run(args, ctx);
     // A result that never reached the caller, such as a token, is a failure.
     out.flush();

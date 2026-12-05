@@ -26,22 +26,69 @@
 #include <filesystem>
 #include <format>
 #include <functional>
+#include <istream>
 #include <limits>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <streambuf>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace xrpl::tools::test {
 
+namespace {
+
+// A stdin that makes each line when it is asked for one, so a test can sign
+// bytes the command has only just printed.
+class LineSource : public std::streambuf
+{
+    std::function<std::string()> next_;
+    std::string line_;
+
+public:
+    explicit LineSource(std::function<std::string()> next) : next_(std::move(next))
+    {
+    }
+
+protected:
+    int_type
+    underflow() override
+    {
+        line_ = next_() + "\n";
+        setg(line_.data(), line_.data(), line_.data() + line_.size());
+        return traits_type::to_int_type(line_.front());
+    }
+};
+
+}  // namespace
+
+Answer
+signedBy(SigningKeys const& holder)
+{
+    return [&holder](std::string const& bytesHex) { return signHex(holder, bytesHex); };
+}
+
 Run
-run(std::string const& command, std::vector<std::string> const& args, ToolOptions const& options)
+run(std::string const& command,
+    std::vector<std::string> const& args,
+    ToolOptions const& options,
+    std::vector<Answer> const& answers)
 {
     std::ostringstream out;
     std::ostringstream err;
-    int const rc = runCommand(command, args, options, out, err);
+    std::size_t asked = 0;
+    // The bytes are the first line the command printed.
+    LineSource source([&] {
+        if (asked >= answers.size())
+            return std::string();
+        auto const printed = out.str();
+        return answers[asked++](printed.substr(0, printed.find('\n')));
+    });
+    std::istream in(&source);
+    int const rc = runCommand(command, args, options, in, out, err);
     return {.rc = rc, .out = out.str(), .err = err.str()};
 }
 
@@ -98,10 +145,18 @@ serialized(STObject const& st)
 }  // namespace
 
 std::string
-signHex(SigningKeys const& signer, std::string const& hex)
+signHex(SigningKeys const& holder, std::string const& hex)
 {
     auto const bytes = required(strUnHex(hex));
-    return signer.sign(std::string(bytes.begin(), bytes.end()));
+    return holder.sign(std::string(bytes.begin(), bytes.end()));
+}
+
+Signer
+signerOf(SigningKeys const& holder)
+{
+    return [&holder](Slice bytes) {
+        return required(strUnHex(holder.sign(std::string(bytes.begin(), bytes.end()))));
+    };
 }
 
 std::string

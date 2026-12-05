@@ -84,6 +84,13 @@ optionsDescription(ToolOptions& options)
         }),
         "Sequence of the manifest in use for a master key made elsewhere; the first token "
         "follows it (create_keys, create_external).")(
+        "key-type",
+        po::value<std::string>()->notifier([&options](std::string const& name) {
+            options.keyType = keyTypeFromString(name);
+            if (!options.keyType)
+                Throw<UsageError>("Unknown key type: " + name);
+        }),
+        "Key type of a new master key: ed25519 (default) or secp256k1 (create_keys).")(
         "token-key-type",
         po::value<std::string>()->notifier([&options](std::string const& name) {
             options.tokenKeyType = keyTypeFromString(name);
@@ -94,7 +101,7 @@ optionsDescription(ToolOptions& options)
         "from [validator_token]) or ed25519 (for a publisher's signing key).")(
         "signing-key",
         setsKey(options.signingKey),
-        "External signing key a token delegates to, as base58, hex or base64 (start_token).")(
+        "External signing key a token delegates to, as base58, hex or base64 (create_token).")(
         "token-file", sets(options.tokenFile), "File holding a [validator_token] block.")(
         "manifest-file", sets(options.manifestFile), "File holding a base64 manifest.")(
         "out",
@@ -188,7 +195,7 @@ main(int argc, char* const* argv)
         }
         auto const args = vm.contains("arguments") ? vm["arguments"].as<std::vector<std::string>>()
                                                    : std::vector<std::string>();
-        return runCommand(command, args, options, std::cout, std::cerr);
+        return runCommand(command, args, options, std::cin, std::cout, std::cerr);
     }
     catch (UsageError const& e)
     {

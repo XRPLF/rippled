@@ -10,11 +10,18 @@
 #include <xrpl/server/Manifest.h>
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace xrpl::tools {
+
+/**
+ * Signs bytes with a key the tool does not hold, such as one in a hardware
+ * signer, and returns the signature.
+ */
+using Signer = std::function<Blob(Slice)>;
 
 /**
  * Whether a master key is revoked.
@@ -35,26 +42,13 @@ tokenToBase64(ValidatorToken const& token);
  * the key file, with the manifests, tokens and revocations the master key
  * signs.
  *
- * A manifest is made in two steps so the master signature can come from a
- * signer outside this process: `startToken` fixes the manifest's contents and
- * returns the bytes to sign, `finishToken` takes the signature back. When the
- * master secret is in the key file, `createToken` does both. A revocation
- * follows the same two steps.
- *
  * The secret key is optional. When it is absent the key file was created with
- * `create_external` and the master key never signs inside this process.
+ * `create_external`, the master key never signs inside this process, and each
+ * call that needs its signature takes a `Signer` that gets it.
  */
 class SigningKeys
 {
 private:
-    // A token started and not yet finished: its signing key and, unless an
-    // external signer holds that key, the secret generated here.
-    struct Pending
-    {
-        PublicKey signingKey;
-        std::optional<SecretKey> secret;
-    };
-
     PublicKey const publicKey_;
     // Unset when the master key is held by an external signer.
     std::optional<SecretKey> const secretKey_;
@@ -62,20 +56,8 @@ private:
     std::uint32_t tokenSequence_;
     bool revoked_;
     std::string domain_;
-    std::optional<Pending> pending_;
 
 public:
-    /**
-     * The result of finishing a token: the manifest and, when the signing key
-     * was generated here, its secret.
-     */
-    struct Finished
-    {
-        std::string manifest;             ///< The manifest as base64.
-        PublicKey signingKey;             ///< The key the manifest delegates to.
-        std::optional<SecretKey> secret;  ///< The signing secret, when generated here.
-    };
-
     /**
      * Generates a new master key.
      *
@@ -132,95 +114,50 @@ public:
     toJson() const;
 
     /**
-     * Starts a token: fixes the next manifest's contents and returns the
-     * bytes both its signatures cover, as hex.
+     * Makes a token: generates a signing key and the manifest that delegates
+     * to it.
      *
-     * With @p externalSigningKey the token delegates to that key and its
-     * signature must come from outside too; otherwise a signing key of
-     * @p keyType is generated and kept pending until `finishToken`.
-     *
-     * While a token is pending, the same call returns the pending token's
-     * bytes again, so a lost signature can be made over the same bytes.
-     *
-     * @param keyType Key type of a generated signing key
-     * @param externalSigningKey The signing key, when its secret is held
-     *        outside
-     * @return The bytes to sign, as hex
+     * @param keyType Key type of the token's signing key
+     * @param master Signs for a master key held outside the key file; not
+     *        called when the key file holds the master secret
+     * @return The token
      *
      * @throws std::runtime_error if the keys are revoked, the sequence is
      *         exhausted, the stored manifest's sequence is above the token
-     *         sequence, the external signing key is the master key or the
-     *         stored manifest's signing key, or a token with another signing
-     *         key or key type is pending
-     */
-    std::string
-    startToken(KeyType keyType, std::optional<PublicKey> const& externalSigningKey = std::nullopt);
-
-    /**
-     * Finishes the pending token with the master signature and, when the
-     * signing key is external, the signing key's signature over the same
-     * bytes.
-     *
-     * @param masterSig The master key's signature
-     * @param signingSig The external signing key's signature
-     * @return The manifest and, when generated here, the signing secret
-     *
-     * @throws std::runtime_error if no token is pending, a needed signature is
-     *         missing, or the manifest does not verify
-     */
-    Finished
-    finishToken(Blob const& masterSig, std::optional<Blob> const& signingSig = std::nullopt);
-
-    /**
-     * Abandons the pending token. Its sequence is not used again, since the
-     * signer may hold a signature for it.
-     *
-     * @throws std::runtime_error if no token is pending
-     */
-    void
-    discardToken();
-
-    /**
-     * Makes a token signed with the master secret in this key file.
-     *
-     * @param keyType Key type of the token's signing key
-     * @return The token
-     *
-     * @throws std::runtime_error if the master key is external, a token is
-     *         pending, the keys are revoked, the sequence is exhausted, or the
-     *         stored manifest's sequence is above the token sequence
+     *         sequence, the master key is external and @p master is empty,
+     *         or the manifest does not verify under the signatures
      */
     ValidatorToken
-    createToken(KeyType keyType);
+    createToken(KeyType keyType, Signer const& master = {});
 
     /**
-     * Returns the bytes a master signature over a revocation covers.
+     * Makes the manifest that delegates to a signing key held outside the
+     * tool. The master's signature is made first, then the signing key's,
+     * over the same bytes.
      *
-     * @return The bytes as hex
-     */
-    [[nodiscard]] std::string
-    startRevoke() const;
-
-    /**
-     * Records the revocation.
+     * @param signingKey The signing key
+     * @param signing Signs with @p signingKey
+     * @param master As for `createToken`
+     * @return The manifest as base64
      *
-     * @param masterSig The master key's signature over `startRevoke`'s bytes
-     * @return The revocation manifest as base64
-     *
-     * @throws std::runtime_error if the signature does not verify
+     * @throws std::runtime_error as `createToken`, and if @p signing is
+     *         empty, or @p signingKey is the master key or the stored
+     *         manifest's signing key, which a server refuses to see again
      */
     std::string
-    finishRevoke(Blob const& masterSig);
+    createManifest(PublicKey const& signingKey, Signer const& signing, Signer const& master = {});
 
     /**
-     * Revokes the keys with the master secret in this key file.
+     * Revokes the master key.
      *
+     * @param master As for `createToken`
      * @return The revocation manifest as base64
      *
-     * @throws std::runtime_error if the master key is external
+     * @throws std::runtime_error if the master key is external and
+     *         @p master is empty, or the signature does not verify
      */
     std::string
-    revoke();
+    revoke(Signer const& master = {});
 
     /**
      * Signs a string with the master key.
@@ -279,8 +216,7 @@ public:
      *
      * @param d The domain, or empty for none
      *
-     * @throws std::runtime_error if the domain is not well formed, or a token
-     *         is pending, since its manifest is already fixed for signing
+     * @throws std::runtime_error if the domain is not well formed
      */
     void
     setDomain(std::string d);
@@ -318,16 +254,21 @@ private:
     [[nodiscard]] std::optional<Manifest>
     storedManifest() const;
 
-    // Fixes the next manifest for the pending token and returns the bytes
-    // both its signatures cover. Throws if the keys are revoked, the sequence
-    // is exhausted, or the stored manifest's sequence is above the token
-    // sequence, which the next token would not exceed.
-    Blob
-    startPending(Pending const& pending);
+    // The unsigned manifest of the next token, after the checks every token
+    // passes. Throws if the keys are revoked, the sequence is exhausted, the
+    // stored manifest's sequence is above the token sequence, or the signing
+    // key is the master key or the stored manifest's.
+    [[nodiscard]] STObject
+    nextManifest(PublicKey const& signingKey) const;
 
-    // Reads the `pending_*` fields of a key file; nothing if it has none.
-    [[nodiscard]] static std::optional<Pending>
-    pendingFromJson(json::Value const& jKeys);
+    // The master key's signature: the key file's secret makes it; without
+    // one, the signer given.
+    [[nodiscard]] Blob
+    masterSignature(Signer const& master, Slice data) const;
+
+    // Adds the master signature, stores the manifest and takes its sequence.
+    std::string
+    finishManifest(STObject st, Blob const& masterSig);
 
     // Signs bytes with the master key. Throws if the master key is external.
     [[nodiscard]] Blob

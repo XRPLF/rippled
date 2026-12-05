@@ -26,6 +26,8 @@ its key pair:
   $ validator-keys create_keys
 ```
 
+The master key is ed25519; `--key-type secp256k1` makes a secp256k1 one.
+
 Sample output:
 
 ```
@@ -139,9 +141,11 @@ Sample output:
 
 ## External Signing
 
-The master key can live in a hardware signer instead of the key file. The tool
-then produces the bytes to sign, the hardware signs them, and the tool
-assembles the result.
+The master key can live in a hardware signer instead of the key file. A
+command that needs the key's signature then prints the bytes to sign as one
+line of hex, waits for the signature on its standard input, as hex or base64,
+and writes its result. Nothing is saved until the signature verifies, so a run
+that fails changes nothing.
 
 One-time setup, with the hardware key's public key in base58 (`nHB...`), hex
 (`ED...`) or base64:
@@ -150,51 +154,39 @@ One-time setup, with the hardware key's public key in base58 (`nHB...`), hex
   $ validator-keys create_external <public key>
 ```
 
-The key file is written with `"secret_key": "external"`.
-
-To create a token, print the bytes to sign, sign them externally, and pass the
-hex or base64 signature back:
+The key file is written with `"secret_key": "external"`. To create a token:
 
 ```
-  $ validator-keys start_token
-  $ validator-keys finish_token <signature>
+  $ validator-keys create_token
+  4D414E00...
+  Sign the bytes above with the master key and enter the signature, as hex or base64:
 ```
 
-The output is the same `[validator_token]` block `create_token` prints. A
-revocation works the same way with `start_revoke_keys` and
-`finish_revoke_keys <signature>`.
+Sign the bytes with the hardware, enter the signature, and the tool prints the
+same `[validator_token]` block as for a key file that holds the secret.
+`revoke_keys` asks for the signature the same way.
 
-When the signing key is also held by the hardware, name it when starting the
-token, in base58, hex or base64. The bytes are then signed twice, once by each
-key, and the result is a manifest without a secret, printed as plain base64:
-it is the manifest a [list publisher](#validator-list-publishers) passes to
-`start_sign_list` and `finish_sign_list` with `--manifest-file`, so save it
-with `--out manifest.txt`. It is not a `[validator_token]` and nothing in
-`xrpld.cfg` takes it. Each token needs a new signing key: a server rejects a
-manifest that names the signing key of the one it already holds, and
-`start_token` refuses that key.
-
-```
-  $ validator-keys start_token --signing-key <signing public key>
-  $ validator-keys finish_token <master signature> <signing signature> --out manifest.txt
-```
-
-A token that was started stays pending in the key file until `finish_token`
-gets its signature, and no other token can start. When the signature will not
-come, abandon the token:
+When the signing key is also held by the hardware, name it, in base58, hex or
+base64. The tool then asks for two signatures over the same bytes, the master
+key's first and the signing key's second (only the second when the key file
+holds the master secret), and the result is a manifest without a secret,
+printed as plain base64: it is the manifest a
+[list publisher](#validator-list-publishers) passes to `sign_list` with
+`--manifest-file`, so save it with `--out manifest.txt`. It is not a
+`[validator_token]` and nothing in `xrpld.cfg` takes it. Each token needs a
+new signing key: a server rejects a manifest that names the signing key of
+the one it already holds, and the tool refuses that key.
 
 ```
-  $ validator-keys discard_token
+  $ validator-keys create_token --signing-key <signing public key> --out manifest.txt
 ```
-
-Its sequence is not used again, since the signer may hold a signature for it.
 
 A secp256k1 signature from an external signer must be in the fully canonical
 form a server accepts (a low `S` value in the DER encoding); the tool rejects
 any other form. An ed25519 signature has one form.
 
-`set_domain`, `clear_domain` and `attest_domain` need the master secret, so
-they refuse a key file made with `create_external`.
+`set_domain`, `clear_domain`, `attest_domain` and `sign` need the master
+secret, so they refuse a key file made with `create_external`.
 
 ## Validator List Publishers
 
@@ -268,12 +260,12 @@ rotation, sign its lists again with the new token, without `--append`.
 `--out` may name the `--append` file: the document is replaced in one step
 once the new one is complete.
 
-When the signing key is held by a hardware signer, the list is signed in two
-steps against the manifest from `finish_token`:
+When the signing key is held by a hardware signer, name the manifest that
+delegates to it in place of a token. The tool prints the list's bytes, waits
+for that key's signature and writes the list:
 
 ```
-  $ validator-keys start_sign_list unsigned.json --manifest-file manifest.txt
-  $ validator-keys finish_sign_list <signature> unsigned.json --manifest-file manifest.txt --out vl.json
+  $ validator-keys sign_list unsigned.json --manifest-file manifest.txt --out vl.json
 ```
 
 ### Checking a list

@@ -305,15 +305,15 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
                 BEAST_EXPECT(server.trusted.listed(masterOf(v)));
         }
 
-        // Assembled as finish_sign_list does, under a manifest whose signing
-        // key is held by an external signer
+        // Assembled as sign_list does with --manifest-file, under a manifest
+        // whose signing key is held by an external signer
         {
             SigningKeys keys(KeyType::Ed25519);
             SigningKeys const external(KeyType::Ed25519);
-            auto const bytes = keys.startToken(KeyType::Ed25519, external.publicKey());
-            auto const finished = keys.finishToken(
-                required(strUnHex(signHex(keys, bytes))), strUnHex(signHex(external, bytes)));
-            auto const manifest = required(deserializeManifest(base64Decode(finished.manifest)));
+            auto const manifest = required(deserializeManifest(
+                base64Decode(keys.createManifest(external.publicKey(), [&](Slice bytes) {
+                    return required(strUnHex(signHex(external, strHex(bytes))));
+                }))));
             auto const sig = required(strUnHex(signHex(external, strHex(makeSlice(list1.bytes)))));
             BEAST_EXPECT(verify(external.publicKey(), makeSlice(list1.bytes), makeSlice(sig)));
             auto const doc = makeSignedList(manifest, list1, strHex(sig), 1, std::nullopt, now);

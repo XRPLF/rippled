@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <istream>
 #include <optional>
 #include <ostream>
 #include <stdexcept>
@@ -20,7 +21,8 @@ namespace xrpl::tools {
  */
 struct ToolOptions
 {
-    std::filesystem::path keyFile;  ///< The master key file.
+    std::filesystem::path keyFile;   ///< The master key file.
+    std::optional<KeyType> keyType;  ///< Key type of a new master key. Unset is ed25519.
     /**
      * Sequence of the manifest in use for a master key made elsewhere, so the
      * first token of a new key file follows it. Unset is 0.
@@ -100,7 +102,9 @@ parsePublicKey(std::string const& data);
  * @param command The command name
  * @param args The command's arguments
  * @param options The parsed options
- * @param out The stream for results
+ * @param in The stream a signature made outside the tool is read from, one
+ *        line for each
+ * @param out The stream for results, and for the bytes to sign
  * @param err The stream for warnings and notes
  * @return The process exit code
  *
@@ -116,6 +120,7 @@ runCommand(
     std::string const& command,
     std::vector<std::string> const& args,
     ToolOptions const& options,
+    std::istream& in,
     std::ostream& out,
     std::ostream& err);
 
