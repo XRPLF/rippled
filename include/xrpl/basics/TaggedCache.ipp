@@ -601,115 +601,6 @@ TaggedCache<Key, T, IsKeyCache, SharedWeakUnionPointer, SharedPointerType, Hash,
     return true;
 }
 
-/**
- * Allocate a vector with sufficient capacity to hold the contents of a collection
- * without reallocation, unlocking the provided lock while allocating.
- *
- * It is recommended to use this overload only if reusing a vector. The other overload is preferred
- * if using the vector only once.
- *
- * @tparam Vector The type of vector to allocate.
- * @tparam Collection The type of collection to determine the size from.
- * @tparam Lock The type of lock to unlock while allocating.
- *
- * @param result The vector to allocate.
- * @param collection The collection to determine the size from.
- * @param lock The lock to unlock while allocating.
- * @param journal The journal for logging.
- *
- * @note This function assumes that the collection's size can change while the lock is unlocked, and
- * will retry allocation if necessary.
- *
- * @note This function will allocate under lock if it fails to allocate sufficient capacity after a
- * reasonable number of retries.
- */
-template <class Vector, class Collection, class Lock>
-void
-allocateUnlocked(Vector& result, Collection const& collection, Lock& lock, beast::Journal journal)
-    requires requires(Collection const c, Vector v, Lock l) {
-        v.capacity() < c.size();
-        v.reserve(c.size());
-        l.unlock();
-        l.lock();
-    }
-{
-    // Keep track of how many iterations are needed. Exit the loop if the number of retries gets
-    // absurd. (Note that if this somehow ever happens, one more allocation will be done under
-    // lock, which is undesirable, but really should be almost impossible.)
-    std::size_t allocationIterations = 0;
-    for (auto size = collection.size(); result.capacity() < size && allocationIterations < 20;
-         size = collection.size())
-    {
-        ScopeUnlock const unlock(lock);
-        if (allocationIterations > 0)
-        {
-            // LCOV_EXCL_START
-            // This is an unusual situation, but if it happens, log it so we can investigate.
-            // Testing it would require thread race conditions which is very difficult to reproduce
-            // reliably, so this is excluded from coverage.
-            JLOG(journal.info())
-                << "allocateUnlocked(): Collection grew beyond allocated capacity after "
-                << allocationIterations << " prior attempt(s). Have " << result.capacity()
-                << ", need " << size << ". Retrying allocation";
-            // LCOV_EXCL_STOP
-        }
-        // Allocate the current size plus a little extra, in case the collection grows while
-        // allocating. Each time another allocation is needed, the extra also gets bigger until
-        // it ultimately doubles the size + 1.
-        constexpr std::size_t baseShift = 5;
-        auto const bufferOffset = std::min(allocationIterations, std::size_t{baseShift});
-        auto const bufferShift = baseShift - bufferOffset;
-        size += (size >> bufferShift) + 1;
-        result.reserve(size);
-        ++allocationIterations;
-    }
-    if (result.capacity() < collection.size())
-    {
-        // LCOV_EXCL_START
-        UNREACHABLE("allocateUnlocked(): failed to allocate sufficient capacity");
-        result.reserve(collection.size());
-        // LCOV_EXCL_STOP
-    }
-}
-
-/**
- * Allocate a vector with sufficient capacity to hold the contents of a collection
- * without reallocation, unlocking the provided lock while allocating.
- *
- * This overload is preferred. Only use the other one if reusing a vector.
- *
- * @tparam Vector The type of vector to allocate.
- * @tparam Collection The type of collection to determine the size from.
- * @tparam Lock The type of lock to unlock while allocating.
- *
- * @param collection The collection to determine the size from.
- * @param lock The lock to unlock while allocating.
- * @param journal The journal for logging.
- *
- * @return A vector with sufficient capacity to hold the contents of the collection.
- *
- * @note This function assumes that the collection's size can change while the lock is unlocked, and
- * will retry allocation if necessary.
- *
- * @note This function will allocate under lock if it fails to allocate sufficient capacity after a
- * reasonable number of retries.
- */
-template <class Vector, class Collection, class Lock>
-[[nodiscard]]
-Vector
-allocateUnlocked(Collection const& collection, Lock& lock, beast::Journal journal)
-    requires requires(Collection const c, Vector v, Lock l) {
-        v.capacity() < c.size();
-        v.reserve(c.size());
-        l.unlock();
-        l.lock();
-    }
-{
-    Vector result;
-    allocateUnlocked(result, collection, lock, journal);
-    return result;
-}
-
 template <
     class Key,
     class T,
@@ -756,25 +647,23 @@ inline bool
 TaggedCache<Key, T, IsKeyCache, SharedWeakUnionPointer, SharedPointerType, Hash, KeyEqual, Mutex>::
     forEachKeyPartition(F&& f) const
 {
-    // Slack over the average partition size, as a divisor: 8 adds 1/8. Hash
-    // keys spread evenly over the partitions, so this is normally enough for
-    // the largest one, and the buffer does not regrow while the mutex is held.
-    constexpr std::size_t partitionSlackDivisor = 8;
-
     // One buffer for the whole walk. clear() keeps the capacity, so it only
     // reallocates for a partition larger than the buffer.
     std::vector<key_type> keys;
     {
-        std::size_t perPartition = 0;
+        std::size_t largestPartition = 0;
         {
             std::scoped_lock const lock(mutex_);
-            perPartition = cache_.size() / cache_.partitions();
+            {
+                largestPartition = std::ranges::max(cache_.map(), {}, [](auto const& partition) {
+                                       return partition.size();
+                                   }).size();
+            }
         }
         // A new allocation is mapped only when it is first written. resize()
         // writes every element, so those page faults happen here, with the
         // mutex released, and not in the copies below.
-        keys.resize(perPartition + (perPartition / partitionSlackDivisor));
-        keys.clear();
+        keys.resize(largestPartition);
     }
     // partitions() and map() are fixed at construction, so the bound and the
     // indexing need no lock.
@@ -785,7 +674,6 @@ TaggedCache<Key, T, IsKeyCache, SharedWeakUnionPointer, SharedPointerType, Hash,
             std::scoped_lock const lock(mutex_);
             auto const& partition = cache_.map()[p];
             keys.reserve(partition.size());
-            // allocateUnlocked(keys, partition, lock, journal_);
             for (auto const& entry : partition)
                 keys.push_back(entry.first);
         }
