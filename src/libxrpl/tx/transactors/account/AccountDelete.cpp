@@ -281,8 +281,9 @@ AccountDelete::preclaim(PreclaimContext const& ctx)
         sleAccount->isFieldPresent(sfSponsoringAccountCount))
         return tecHAS_OBLIGATIONS;
 
-    // A validator's on-chain manifest has no owner directory entry: the
-    // account's sfManifestID is its only link, so the account must stay.
+    // An account that has published a manifest always holds at least the
+    // master copy of its manifest, so the account stays. This check comes
+    // before tecTOO_SOON.
     if (sleAccount->isFieldPresent(sfManifestID))
         return tecHAS_OBLIGATIONS;
 

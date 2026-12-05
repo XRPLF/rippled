@@ -5,6 +5,7 @@
 #include <test/jtx/amount.h>
 #include <test/jtx/balance.h>  // IWYU pragma: keep
 #include <test/jtx/batch.h>
+#include <test/jtx/directory.h>
 #include <test/jtx/envconfig.h>
 #include <test/jtx/fee.h>
 #include <test/jtx/flags.h>
@@ -13,6 +14,7 @@
 #include <test/jtx/pay.h>
 #include <test/jtx/proposal.h>
 #include <test/jtx/ter.h>
+#include <test/jtx/ticket.h>
 #include <test/overlay/CapturePeer.h>
 #include <test/unit_test/SuiteJournal.h>
 
@@ -70,6 +72,7 @@
 
 #include <xrpl.pb.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -78,6 +81,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <set>
 #include <source_location>
 #include <stdexcept>
 #include <string>
@@ -467,8 +471,8 @@ class SetManifest_test : public beast::unit_test::Suite
             BEAST_EXPECTS(makeSlice(stored) == makeSlice(manifest), strHex(stored));
         }
 
-        // The entries have no owner and hold no reserve.
-        BEAST_EXPECTS(env.ownerCount(master) == 0, std::to_string(env.ownerCount(master)));
+        // Each copy holds one owner reserve of the account.
+        BEAST_EXPECTS(env.ownerCount(master) == 2, std::to_string(env.ownerCount(master)));
 
         // The account root points at the master key's copy.
         auto const sleAcct = env.le(master);
@@ -989,8 +993,8 @@ class SetManifest_test : public beast::unit_test::Suite
         incLgrSeqForAccDel(env, master);
         incLgrSeqForAccDel(env, plain);
 
-        // An on-ledger manifest outlives its account: neither copy is in the
-        // owner directory, and sfManifestID is the only link to them.
+        // An account that has published a manifest always holds at least
+        // the master copy of its manifest, so the account stays.
         auto const deleteFee = drops(env.current()->fees().increment);
         env(acctdelete(master, dest), Fee(deleteFee), Ter(tecHAS_OBLIGATIONS));
         env.close();
@@ -1668,6 +1672,26 @@ class SetManifest_test : public beast::unit_test::Suite
             BEAST_EXPECT(oldEphemeralCopy);
             BEAST_EXPECT(newEphemeralCopy);
         }
+
+        // The owner directory of the account is gone, so the first copy that
+        // the update erases, the ephemeral copy, is not in it.
+        expectBadLedger(
+            [&](OpenView& view) { rawErase(view, keylet::ownerDir(master.id())); },
+            "not in the owner directory !! " + to_string(keylet::manifest(eph1.pk()).key),
+            "no owner directory");
+
+        // The owner directory holds the ephemeral copy and not the master
+        // copy.
+        expectBadLedger(
+            [&](OpenView& view) {
+                auto replacement = rawCopy(view.read(keylet::ownerDir(master.id())));
+                auto indexes = replacement->getFieldV256(sfIndexes);
+                indexes.erase(std::ranges::find(indexes, keylet::manifest(master.pk()).key));
+                replacement->setFieldV256(sfIndexes, indexes);
+                view.rawReplace(replacement);
+            },
+            "not in the owner directory !! " + to_string(keylet::manifest(master.pk()).key),
+            "master copy not in the owner directory");
 
         // None of the above was retained, so the ledger is still intact and an
         // ordinary update still works.
@@ -3078,6 +3102,214 @@ class SetManifest_test : public beast::unit_test::Suite
         BEAST_EXPECT(env.le(keylet::manifest(master.pk())));
     }
 
+    // The index of each entry that account_objects lists for `account` in the
+    // open ledger.
+    static std::set<std::string>
+    accountObjects(jtx::Env& env, jtx::Account const& account, bool deletionBlockersOnly)
+    {
+        json::Value params;
+        params[jss::account] = account.human();
+        if (deletionBlockersOnly)
+            params[jss::deletion_blockers_only] = true;
+        auto const result = env.rpc("json", "account_objects", to_string(params))[jss::result];
+        std::set<std::string> indexes;
+        for (auto const& object : result[jss::account_objects])
+            indexes.insert(object[jss::index].asString());
+        return indexes;
+    }
+
+    // Checks that `account` owns the Manifest entries at `keys` and nothing
+    // else: its owner count, the owner directory page that each entry names,
+    // and both forms of account_objects.
+    void
+    expectOwned(
+        jtx::Env& env,
+        jtx::Account const& account,
+        std::vector<Keylet> const& keys,
+        std::source_location const location = std::source_location::current())
+    {
+        auto const check = [&](bool condition, std::string const& reason) {
+            expect(condition, reason, location.file_name(), location.line());
+        };
+
+        check(
+            env.ownerCount(account) == keys.size(),
+            "owner count " + std::to_string(env.ownerCount(account)));
+
+        std::set<std::string> expected;
+        for (auto const& key : keys)
+        {
+            expected.insert(to_string(key.key));
+            auto const sle = env.le(key);
+            if (!sle || !sle->isFieldPresent(sfOwnerNode))
+            {
+                check(false, "no entry with sfOwnerNode at " + to_string(key.key));
+                continue;
+            }
+            auto const page =
+                env.le(keylet::page(keylet::ownerDir(account.id()), sle->getFieldU64(sfOwnerNode)));
+            check(
+                page && std::ranges::contains(page->getFieldV256(sfIndexes), key.key),
+                "not in the owner directory: " + to_string(key.key));
+        }
+
+        for (bool const deletionBlockersOnly : {false, true})
+        {
+            auto const listed = accountObjects(env, account, deletionBlockersOnly);
+            std::string text{deletionBlockersOnly ? "deletion blockers:" : "account_objects:"};
+            for (auto const& index : listed)
+                text += ' ' + index;
+            check(listed == expected, text);
+        }
+    }
+
+    void
+    testOwnerAndReserve(FeatureBitset features)
+    {
+        using namespace jtx;
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const eph1{"eph1", KeyType::Ed25519};
+        Account const eph2{"eph2", KeyType::Ed25519};
+        auto const revocationSequence = std::numeric_limits<std::uint32_t>::max();
+
+        // The account reserve of the test network is 200 XRP and the owner
+        // reserve is 50 XRP.
+        {
+            testcase("Owner: each copy is owned and counted");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master);
+            env.close();
+            expectOwned(env, master, {});
+
+            expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tesSUCCESS");
+            env.close();
+            expectOwned(env, master, {keylet::manifest(master.pk()), keylet::manifest(eph1.pk())});
+
+            // A rotation erases two copies and writes two.
+            expectEngineResult(submit(env, makeManifest(master, eph2, 2)), "tesSUCCESS");
+            env.close();
+            expectOwned(env, master, {keylet::manifest(master.pk()), keylet::manifest(eph2.pk())});
+
+            // A revocation erases two copies and writes one.
+            expectEngineResult(
+                submit(env, makeManifest(master, eph2, revocationSequence)), "tesSUCCESS");
+            env.close();
+            expectOwned(env, master, {keylet::manifest(master.pk())});
+        }
+
+        // A first manifest writes two copies, so the account needs the
+        // reserve of two entries: 200 + 2 * 50 = 300 XRP.
+        {
+            testcase("Reserve: first manifest");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(300) - drops(1), master);
+            env.close();
+
+            // The refusal takes no fee and writes nothing.
+            expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "terINSUF_RESERVE");
+            env.close();
+            env.require(Balance(master, XRP(300) - drops(1)));
+            BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
+            BEAST_EXPECT(!env.le(keylet::manifest(eph1.pk())));
+            expectOwned(env, master, {});
+
+            // A balance equal to the reserve is sufficient. The server holds
+            // a transaction that it refused with a ter result, and applies
+            // it to the open ledger that follows the payment. The fee is
+            // 10 * (100 + 10 * 208) = 21'800 drops.
+            env(pay(env.master, master, drops(1)));
+            env.close();
+            env.close();
+            env.require(Balance(master, XRP(300) - drops(21'800)));
+            expectOwned(env, master, {keylet::manifest(master.pk()), keylet::manifest(eph1.pk())});
+
+            // A rotation adds no entry, so it needs no more reserve: the
+            // balance is below the 300 XRP reserve of the account with its
+            // two copies.
+            expectEngineResult(submit(env, makeManifest(master, eph2, 2)), "tesSUCCESS");
+            env.close();
+            env.require(Balance(master, XRP(300) - drops(2 * 21'800)));
+            expectOwned(env, master, {keylet::manifest(master.pk()), keylet::manifest(eph2.pk())});
+        }
+
+        // A first manifest that is a revocation writes one copy, so the
+        // account needs the reserve of one entry: 200 + 50 = 250 XRP.
+        {
+            testcase("Reserve: revocation as the first manifest");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(250) - drops(1), master);
+            env.close();
+
+            auto const revocation = makeManifest(master, eph1, revocationSequence);
+            expectEngineResult(submit(env, revocation), "terINSUF_RESERVE");
+            env.close();
+            env.require(Balance(master, XRP(250) - drops(1)));
+            BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
+            expectOwned(env, master, {});
+
+            // The server applies the held transaction after the payment.
+            // The fee is 10 * (100 + 10 * 107) = 11'700 drops.
+            env(pay(env.master, master, drops(1)));
+            env.close();
+            env.close();
+            env.require(Balance(master, XRP(250) - drops(11'700)));
+            expectOwned(env, master, {keylet::manifest(master.pk())});
+        }
+
+        // An owner directory with no room for a copy. The refusal is a tef:
+        // it takes no fee and writes nothing. All of it is in one open
+        // ledger, which is where bumpLastPage has its effect.
+        {
+            testcase("Owner: full owner directory");
+            Env env{*this, makeConfig(), features};
+            Account const eph3{"eph3", KeyType::Ed25519};
+            env.fund(XRP(10'000), master);
+            env.close();
+
+            // 64 tickets fill two pages of 32 entries. The second page
+            // becomes the last page that a directory can have.
+            std::uint32_t const ticketSeq{env.seq(master) + 1};
+            env(ticket::create(master, 64));
+            env.close();
+            BEAST_EXPECT(
+                directory::bumpLastPage(
+                    env,
+                    directory::maximumPageIndex(env),
+                    keylet::ownerDir(master.id()),
+                    directory::adjustOwnerNode));
+
+            auto const expectNothingWritten = [&](std::uint32_t tickets, std::int64_t feesPaid) {
+                BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
+                BEAST_EXPECTS(
+                    env.ownerCount(master) == tickets, std::to_string(env.ownerCount(master)));
+                env.require(Balance(master, XRP(10'000) - drops(feesPaid)));
+                if (auto const sle = env.le(master); BEAST_EXPECT(sle))
+                    BEAST_EXPECT(!sle->isFieldPresent(sfManifestID));
+            };
+
+            // No room for the master copy. The account paid 10 drops for its
+            // tickets.
+            expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tefINTERNAL");
+            BEAST_EXPECT(!env.le(keylet::manifest(eph1.pk())));
+            expectNothingWritten(64, 10);
+
+            // A ticket of the last page goes: room for the master copy, and
+            // none for the signing copy.
+            env(noop(master), ticket::Use(ticketSeq + 40));
+            expectEngineResult(submit(env, makeManifest(master, eph2, 1)), "tefINTERNAL");
+            BEAST_EXPECT(!env.le(keylet::manifest(eph2.pk())));
+            expectNothingWritten(63, 20);
+
+            // One more ticket of the last page goes: room for both copies.
+            env(noop(master), ticket::Use(ticketSeq + 41));
+            expectEngineResult(submit(env, makeManifest(master, eph3, 1)), "tesSUCCESS");
+            BEAST_EXPECT(env.le(keylet::manifest(master.pk())));
+            BEAST_EXPECT(env.le(keylet::manifest(eph3.pk())));
+            BEAST_EXPECTS(env.ownerCount(master) == 64, std::to_string(env.ownerCount(master)));
+        }
+    }
+
 public:
     void
     run() override
@@ -3128,6 +3360,7 @@ public:
         testVerdictAcrossActivation(all);
         testAccountTxnID(all);
         testClosedLedgerFee(all);
+        testOwnerAndReserve(all);
     }
 };
 

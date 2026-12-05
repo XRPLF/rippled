@@ -30,7 +30,8 @@ Version 3.6.0 is not yet released.
 
 - `submit`: Accepts a `manifest` parameter, the hex-encoded serialized validator manifest. The server builds the unsigned `SetManifest` transaction for it, with the canonical `Fee`, and submits it. Returns `notEnabled` while the `OnChainManifests` amendment is not enabled. Returns `invalidParams` when the request also has `tx_blob`, when `manifest` is not hex, or when the manifest does not parse or verify or has no canonical `Fee`. ([#8835](https://github.com/XRPLF/rippled/pull/8835))
 - `ledger_entry`: Accepts `manifest_entry`, either the index of the entry as a hex string, or an object with `public_key`: the master key or the current signing key of the manifest, as a node public key in base58 or in hex. Returns the `Manifest` entry that `SetManifest` wrote; its `ManifestData` holds the signed manifest. ([#8835](https://github.com/XRPLF/rippled/pull/8835))
-- New transaction results of `SetManifest`: `telMANIFEST_FEE_MISMATCH` (the `Fee` is not the fixed fee for this server's open ledger), `tefPAST_MANIFEST_SEQ`, `tefREVOKED_MANIFEST`, `tefMANIFEST_KEY_IN_USE`. ([#8835](https://github.com/XRPLF/rippled/pull/8835))
+- New transaction results of `SetManifest`: `telMANIFEST_FEE_MISMATCH` (the `Fee` is not the fixed fee for this server's open ledger), `tefPAST_MANIFEST_SEQ`, `tefREVOKED_MANIFEST`, `tefMANIFEST_KEY_IN_USE`, `terINSUF_RESERVE` (the account cannot hold the owner reserve of the `Manifest` entries that its first manifest adds). ([#8835](https://github.com/XRPLF/rippled/pull/8835))
+- `account_objects`: Lists the `Manifest` entries of an account. With `deletion_blockers_only`, the response includes them: an account that has a `Manifest` entry cannot be deleted. ([#8835](https://github.com/XRPLF/rippled/pull/8835))
 
 ### Bugfixes in 3.6.0
 

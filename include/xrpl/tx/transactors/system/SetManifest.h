@@ -188,6 +188,13 @@ private:
     // Each Manifest entry this transaction erases: its key, and the
     // sfManifestID that it had.
     std::vector<std::pair<UInt256, std::optional<UInt256>>> erasedManifests_;
+
+    // The number of Manifest entries this transaction creates, less the
+    // number it deletes.
+    std::int64_t manifestEntryChange_ = 0;
+
+    // The change that this transaction makes to sfOwnerCount of its account.
+    std::int64_t ownerCountChange_ = 0;
 };
 
 }  // namespace xrpl

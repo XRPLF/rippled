@@ -30,6 +30,8 @@
 #include <xrpl/core/NetworkIDService.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/helpers/AccountRootHelpers.h>
+#include <xrpl/ledger/helpers/DirectoryHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
@@ -362,6 +364,20 @@ SetManifest::preclaim(PreclaimContext const& ctx)
         }
     }
 
+    // Each copy holds one owner reserve. Only the first manifest of an
+    // account adds copies: a later one replaces two copies with two, or with
+    // the one copy of a revocation.
+    if (!sle->isFieldPresent(sfManifestID))
+    {
+        std::int32_t const copies = newManifest.signingKey ? 2 : 1;
+        if (sle->at(sfBalance).xrp() <
+            accountReserve(ctx.view, sle, ctx.j, {.ownerCountDelta = copies}))
+        {
+            JLOG(ctx.j.debug()) << "SetManifest: balance below the reserve. " << id;
+            return terINSUF_RESERVE;
+        }
+    }
+
     return tesSUCCESS;
 }
 
@@ -380,6 +396,22 @@ SetManifest::doApply()
 
     STObject const& obj = manifestObject(ctx_.tx);
     auto const manifest = manifestKeys(obj);
+
+    auto const ownerDir = keylet::ownerDir(accountID_);
+    std::uint32_t erased = 0;
+    // Takes a copy out of the owner directory and out of the ledger. Returns
+    // false when the directory does not hold the copy.
+    auto const erase = [&](std::shared_ptr<SLE> const& sleManifest) {
+        if (!view().dirRemove(ownerDir, sleManifest->at(sfOwnerNode), sleManifest->key(), false))
+        {
+            JLOG(j_.error()) << "SetManifest: Old manifest object not in the owner directory !! "
+                             << to_string(sleManifest->key());
+            return false;
+        }
+        view().erase(sleManifest);
+        ++erased;
+        return true;
+    };
 
     // A manifest is stored twice so it can be found from either key:
     //   keylet::manifest(masterKey)  -> obj1, sfManifestID -> obj2
@@ -409,10 +441,12 @@ SetManifest::doApply()
                                  << strHex(*secondID);
                 return tefBAD_LEDGER;
             }
-            view().erase(sleEphemeral);
+            if (!erase(sleEphemeral))
+                return tefBAD_LEDGER;
         }
 
-        view().erase(sleMaster);
+        if (!erase(sleMaster))
+            return tefBAD_LEDGER;
     }
 
     Keylet const klMan1 = keylet::manifest(manifest.masterKey);
@@ -432,7 +466,8 @@ SetManifest::doApply()
 
     // Each copy holds the signed bytes of the manifest, so any node can
     // verify it (ManifestCache::applyLedger), and names the keys and the
-    // sequence that the ledger logic reads.
+    // sequence that the ledger logic reads. Returns false when the owner
+    // directory has no room for the copy.
     auto const manifestData = obj.getSerializer();
     auto const write = [&](Keylet const& kl, std::optional<UInt256> const& other) {
         auto const sleManifest = std::make_shared<SLE>(kl);
@@ -444,12 +479,31 @@ SetManifest::doApply()
         sleManifest->at(sfManifestData) = manifestData.slice();
         if (other)
             sleManifest->at(sfManifestID) = *other;
+        auto const page = view().dirInsert(ownerDir, kl, describeOwnerDir(accountID_));
+        if (!page)
+            return false;
+        sleManifest->at(sfOwnerNode) = *page;
         view().insert(sleManifest);
+        return true;
     };
 
-    write(klMan1, klMan2 ? std::optional<UInt256>{klMan2->key} : std::nullopt);
-    if (klMan2)
-        write(*klMan2, klMan1.key);
+    if (!write(klMan1, klMan2 ? std::optional<UInt256>{klMan2->key} : std::nullopt) ||
+        (klMan2 && !write(*klMan2, klMan1.key)))
+    {
+        // A tec is replayable for this type, so the result is a tef.
+        return tefINTERNAL;
+    }
+
+    // Each copy holds one owner reserve of the account.
+    std::uint32_t const written = klMan2 ? 2 : 1;
+    if (written > erased)
+    {
+        increaseOwnerCount(view(), sle, {}, written - erased, j_);
+    }
+    else if (erased > written)
+    {
+        decreaseOwnerCount(view(), sle, {}, erased - written, j_);
+    }
 
     sle->at(sfManifestID) = klMan1.key;
     view().update(sle);
@@ -495,12 +549,26 @@ SetManifest::visitInvariantEntry(bool isDelete, SLE::ConstRef before, SLE::Const
     if (isDelete)
     {
         if (before && before->getType() == ltMANIFEST)
+        {
             erasedManifests_.emplace_back(before->key(), before->at(~sfManifestID));
+            --manifestEntryChange_;
+        }
+        return;
+    }
+
+    if (after && after->getType() == ltACCOUNT_ROOT && after->at(sfAccount) == accountID_)
+    {
+        ownerCountChange_ += std::int64_t{after->at(sfOwnerCount)} -
+            (before ? std::int64_t{before->at(sfOwnerCount)} : 0);
         return;
     }
 
     if (!after || after->getType() != ltMANIFEST)
         return;
+
+    // An entry that was erased and inserted again at its key has a `before`.
+    if (!before)
+        ++manifestEntryChange_;
 
     if (after->at(sfAccount) != accountID_)
         foreignManifestEntry_ = true;
@@ -592,6 +660,14 @@ SetManifest::finalizeInvariants(
                                "its partner";
             return false;
         }
+    }
+
+    // Each Manifest entry holds one owner reserve of the account.
+    if (ownerCountChange_ != manifestEntryChange_)
+    {
+        JLOG(j.fatal()) << "Invariant failed: SetManifest left an owner count that does not match "
+                           "the Manifest entries it created and deleted";
+        return false;
     }
 
     return true;
