@@ -416,10 +416,16 @@ TEST_F(CommandsTest, external_token)
     EXPECT_EQ(hex.rc, EXIT_SUCCESS);
     EXPECT_EQ(hex.err, askMaster);
     EXPECT_EQ(required(deserializeManifest(base64Decode(tokenOf(hex).manifest))).sequence, 1u);
-    auto const base64 = run("create_token", {}, options, {[&](std::string const& bytes) {
-                                auto const sig = required(strUnHex(signHex(holder, bytes)));
-                                return "  " + base64Encode(sig.data(), sig.size()) + "\r";
-                            }});
+    auto const base64 =
+        run("create_token",
+            {},
+            options,
+            {
+                [&](std::string const& bytes) {
+                    auto const sig = required(strUnHex(signHex(holder, bytes)));
+                    return "  " + base64Encode(sig.data(), sig.size()) + "\r";
+                },
+            });
     EXPECT_EQ(required(deserializeManifest(base64Decode(tokenOf(base64).manifest))).sequence, 2u);
 
     // No signature, one that does not decode and one over other bytes make
@@ -565,7 +571,7 @@ TEST_F(CommandsTest, out_prepared_before_state)
     // With a master key held outside, the same failure comes before the
     // tool asks for a signature
     SigningKeys const holder(KeyType::Ed25519);
-    ToolOptions external = optionsFor(file("external.json"));
+    ToolOptions const external = optionsFor(file("external.json"));
     run("create_external", {toBase58(TokenType::NodePublic, holder.publicKey())}, external);
     ToolOptions externalOut = external;
     externalOut.outFile = unwritable.outFile;
@@ -1364,10 +1370,15 @@ TEST_F(CommandsTest, external_list_signing)
     hardware.outFile = file("vl.json");
     std::string asked;
     auto const signedList =
-        run("sign_list", {unsignedList.string()}, hardware, {[&](std::string const& bytes) {
-                asked = bytes;
-                return signHex(external, bytes);
-            }});
+        run("sign_list",
+            {unsignedList.string()},
+            hardware,
+            {
+                [&](std::string const& bytes) {
+                    asked = bytes;
+                    return signHex(external, bytes);
+                },
+            });
     EXPECT_EQ(signedList.rc, EXIT_SUCCESS);
     EXPECT_EQ(asked, strHex(makeSlice(loadUnsignedList(unsignedList).bytes)));
     EXPECT_EQ(
@@ -1568,15 +1579,6 @@ TEST_F(CommandsTest, publisher_contract)
         auto r = runBinary(dir, args);
         EXPECT_EQ(r.rc, EXIT_SUCCESS) << r.err;
         return r;
-    };
-    auto const firstLine = [](std::string const& text) {
-        std::istringstream in(text);
-        for (std::string line; std::getline(in, line);)
-        {
-            if (!line.empty())
-                return line;
-        }
-        return std::string();
     };
     auto const shownManifest = [&](std::string const& keyFile) {
         auto const out = call({"--keyfile", keyFile, "show_manifest", "base64"}).out;

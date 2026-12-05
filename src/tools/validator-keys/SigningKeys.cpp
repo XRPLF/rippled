@@ -310,7 +310,10 @@ SigningKeys::createToken(KeyType keyType, Signer const& master)
     auto const masterSig = masterSignature(master, makeSlice(signingData(st)));
     xrpl::sign(st, HashPrefix::Manifest, keyType, secret);
     auto manifest = finishManifest(std::move(st), masterSig);
+    // The only second outcome is an exception from the copy of the secret.
+    // LCOV_EXCL_BR_START
     return ValidatorToken{.manifest = std::move(manifest), .validationSecret = secret};
+    // LCOV_EXCL_BR_STOP
 }
 
 std::string
