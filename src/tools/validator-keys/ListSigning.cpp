@@ -160,7 +160,8 @@ blobList(std::string const& blobBytes)
     {
         return checkedList(blobBytes, parseObject(blobBytes));
     }
-    catch (std::runtime_error const& e)
+    // The list checks throw only std::runtime_error.
+    catch (std::runtime_error const& e)  // LCOV_EXCL_BR_LINE
     {
         Throw<std::runtime_error>(
             "The list to append to holds an invalid blob: " + std::string(e.what()));
@@ -185,11 +186,9 @@ blobEntry(json::Value const& entry)
         !entry.isMember(jss::signature) || !entry[jss::signature].isString() ||
         (entry.isMember(jss::manifest) && !entry[jss::manifest].isString()))
         return std::nullopt;
-    BlobEntry result{
-        .blob = entry[jss::blob].asString(),
-        .signature = entry[jss::signature].asString(),
-        .manifest = std::nullopt,
-    };
+    BlobEntry result;
+    result.blob = entry[jss::blob].asString();
+    result.signature = entry[jss::signature].asString();
     if (entry.isMember(jss::manifest))
         result.manifest = entry[jss::manifest].asString();
     return result;
@@ -237,8 +236,12 @@ appendableBlobs(
         !existing.isMember(jss::blobs_v2) || !existing[jss::blobs_v2].isArray() ||
         !existing.isMember(jss::manifest) || !existing[jss::manifest].isString())
         Throw<std::runtime_error>("The list to append to is not a version 2 list");
-    if (!existing.isMember(jss::public_key) || !existing[jss::public_key].isString() ||
-        !boost::iequals(existing[jss::public_key].asString(), strHex(current.masterKey)))
+    // No key, or one that is not a string, compares as an empty one.
+    std::string declared;
+    if (existing.isMember(jss::public_key) && existing[jss::public_key].isString())
+        declared = existing[jss::public_key].asString();
+    auto const master = strHex(current.masterKey);
+    if (!boost::iequals(declared, master))
         Throw<std::runtime_error>("The list to append to belongs to another master key");
 
     bool const topCurrent = isCurrentManifest(existing[jss::manifest].asString(), current);
@@ -386,13 +389,10 @@ documentEntries(json::Value const& list, std::uint32_t version, Report& report)
             report.fail(R"(a version 1 list needs "blob" and "signature" and no "blobs_v2")");
             return std::nullopt;
         }
-        return std::vector<BlobEntry>{
-            BlobEntry{
-                .blob = list[jss::blob].asString(),
-                .signature = list[jss::signature].asString(),
-                .manifest = std::nullopt,
-            },
-        };
+        std::vector<BlobEntry> entries(1);
+        entries.front().blob = list[jss::blob].asString();
+        entries.front().signature = list[jss::signature].asString();
+        return entries;
     }
 
     if (!list.isMember(jss::blobs_v2) || !list[jss::blobs_v2].isArray() ||
@@ -503,7 +503,8 @@ blobContents(
     {
         parsed = checkedList(data, parseObject(data));
     }
-    catch (std::runtime_error const& e)
+    // The list checks throw only std::runtime_error.
+    catch (std::runtime_error const& e)  // LCOV_EXCL_BR_LINE
     {
         report.fail(where + ": " + e.what());
         return std::nullopt;
@@ -713,9 +714,13 @@ verifyList(
                     "'s");
             }
             previous.emplace(parsed->sequence, i);
-            if (want &&
-                std::set<PublicKey>(parsed->validators.begin(), parsed->validators.end()) != *want)
-                report.fail(where + ": the validators differ from the expected list");
+            if (want)
+            {
+                std::set<PublicKey> const listed(
+                    parsed->validators.begin(), parsed->validators.end());
+                if (listed != *want)
+                    report.fail(where + ": the validators differ from the expected list");
+            }
         }
         report.json["blobs"].append(found);
     }

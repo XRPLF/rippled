@@ -82,7 +82,8 @@ public:
         if (!options.outFile)
             return;
 
-        std::vector<std::filesystem::path> read{options.keyFile};
+        std::vector<std::filesystem::path> read;
+        read.push_back(options.keyFile);
         if (input)
             read.push_back(*input);
         for (auto const* file : {&options.tokenFile, &options.manifestFile})
@@ -408,8 +409,11 @@ cmdShowManifest(Args const& args, Context const& ctx)
 {
     // The encoding is optional; base64 is what a list's "manifest" field and
     // --manifest-file take.
-    std::string const encoding = args.empty() ? "base64" : args[0];
-    if (encoding != "base64" && encoding != "hex")
+    std::string encoding = "base64";
+    if (!args.empty())
+        encoding = args[0];
+    bool const hex = encoding == "hex";
+    if (!hex && encoding != "base64")
         Throw<std::runtime_error>("Unknown encoding '" + encoding + "'");
 
     auto const keys = loadKeyFile(ctx.options.keyFile);
@@ -421,10 +425,16 @@ cmdShowManifest(Args const& args, Context const& ctx)
                    "generate a new one.\n\n";
         return EXIT_SUCCESS;
     }
-    ctx.out << "Manifest #" << stored->sequence
-            << (encoding == "hex" ? " (Hex):\n" + strHex(makeSlice(m))
-                                  : " (Base64):\n" + base64Encode(m.data(), m.size()))
-            << "\n\n";
+    ctx.out << "Manifest #" << stored->sequence;
+    if (hex)
+    {
+        ctx.out << " (Hex):\n" << strHex(makeSlice(m));
+    }
+    else
+    {
+        ctx.out << " (Base64):\n" << base64Encode(m.data(), m.size());
+    }
+    ctx.out << "\n\n";
     return EXIT_SUCCESS;
 }
 

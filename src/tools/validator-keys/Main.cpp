@@ -42,7 +42,8 @@ publicKeyOption(std::string const& value)
     {
         return parsePublicKey(value);
     }
-    catch (std::runtime_error const& e)
+    // parsePublicKey throws only std::runtime_error.
+    catch (std::runtime_error const& e)  // LCOV_EXCL_BR_LINE
     {
         Throw<UsageError>(e.what());
     }
@@ -152,7 +153,8 @@ main(int argc, char* const* argv)
         po::store(
             po::command_line_parser(argc, argv).options(all).positional(positional).run(), vm);
     }
-    catch (std::exception const& e)
+    // The option parser throws only types that derive from std::exception.
+    catch (std::exception const& e)  // LCOV_EXCL_BR_LINE
     {
         std::cerr << "validator-keys: " << e.what() << "\nUse '--help' for a list of options.\n";
         return kUsageExit;
@@ -186,18 +188,23 @@ main(int argc, char* const* argv)
             }
         }
         po::notify(vm);
-        if (takesOption(command, "keyfile") && !vm.contains("keyfile"))
+        bool const takesKeyFile = takesOption(command, "keyfile");
+        bool const keyFileGiven = vm.contains("keyfile");
+        if (takesKeyFile && !keyFileGiven)
         {
             auto const* home = std::getenv("HOME");
             if (home == nullptr || *home == '\0')
                 xrpl::Throw<UsageError>("HOME is not set; give --keyfile");
             options.keyFile = defaultKeyFile(home);
         }
-        auto const args = vm.contains("arguments") ? vm["arguments"].as<std::vector<std::string>>()
-                                                   : std::vector<std::string>();
+        std::vector<std::string> args;
+        if (vm.contains("arguments"))
+            args = vm["arguments"].as<std::vector<std::string>>();
         return runCommand(command, args, options, std::cin, std::cout, std::cerr);
     }
-    catch (UsageError const& e)
+    // Every error the tool throws derives from std::exception, so the edge
+    // for a type neither clause takes is not judged.
+    catch (UsageError const& e)  // LCOV_EXCL_BR_LINE
     {
         std::cerr << e.what() << "\n";
         return kUsageExit;

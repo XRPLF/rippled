@@ -309,10 +309,8 @@ SigningKeys::createToken(KeyType keyType, Signer const& master)
     auto st = nextManifest(derivePublicKey(keyType, secret));
     auto const masterSig = masterSignature(master, makeSlice(signingData(st)));
     xrpl::sign(st, HashPrefix::Manifest, keyType, secret);
-    return ValidatorToken{
-        .manifest = finishManifest(std::move(st), masterSig),
-        .validationSecret = secret,
-    };
+    auto manifest = finishManifest(std::move(st), masterSig);
+    return ValidatorToken{.manifest = std::move(manifest), .validationSecret = secret};
 }
 
 std::string

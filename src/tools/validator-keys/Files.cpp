@@ -213,13 +213,16 @@ loadKeyFile(std::filesystem::path const& keyFile)
 {
     auto const text = readFile(keyFile);
     json::Value jKeys;
-    if (!json::Reader().parse(text, jKeys) || !jKeys.isObject())
+    json::Reader reader;
+    bool const parsed = reader.parse(text, jKeys);
+    if (!parsed || !jKeys.isObject())
         Throw<std::runtime_error>("Unable to parse json key file: " + keyFile.string());
     try
     {
         return SigningKeys::fromJson(jKeys);
     }
-    catch (std::runtime_error const& e)
+    // fromJson throws only std::runtime_error, so no other type passes here.
+    catch (std::runtime_error const& e)  // LCOV_EXCL_BR_LINE
     {
         Throw<std::runtime_error>("Key file '" + keyFile.string() + "': " + e.what());
     }

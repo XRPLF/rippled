@@ -1495,6 +1495,12 @@ TEST_F(CommandsTest, cli)
         },
         "Syntax error: --signing-key does not apply to create_keys");
     usage({"--keyfile", key, "--key-type", "uov", "create_keys"}, "Unknown key type: uov");
+    {
+        auto const typed = runBinary(
+            dir, {"--keyfile", file("typed.json"), "--key-type", "secp256k1", "create_keys"});
+        EXPECT_EQ(typed.rc, EXIT_SUCCESS) << typed.err;
+        EXPECT_EQ(publicKeyType(loadKeyFile(file("typed.json")).publicKey()), KeyType::Secp256k1);
+    }
     usage(
         {
             "--keyfile",
