@@ -1,7 +1,8 @@
 #!/bin/bash
 # Run pre-compiled sanitizer binaries and confirm each emits its expected diagnostic.
 # Binaries must already exist in <bins_dir> with the layout:
-# <name>-g++ and <name>-clang++ for name in {regular,asan,tsan,ubsan}
+# <name>-g++ and <name>-clang++ for name in {regular,asan,tsan,ubsan}, and
+# msan-clang++
 
 set -eo pipefail
 
@@ -56,11 +57,20 @@ declare -A expect=(
     [asan]="heap-use-after-free"
     [tsan]="data race"
     [ubsan]="signed integer overflow"
+
+    # The msan binary has no defect. It must run without a report, which
+    # proves that the instrumented libc++ causes no false report.
+    [msan]="MSan libc++ check passed"
 )
 
 for compiler in g++ clang++; do
-    for name in regular asan tsan ubsan; do
+    for name in regular asan tsan ubsan msan; do
         binary="${bins_dir}/${name}-${compiler}"
+
+        # Only clang implements MemorySanitizer.
+        if [ "${name}" = "msan" ] && [ "${compiler}" != "clang++" ]; then
+            continue
+        fi
 
         if [ "${name}" = "tsan" ] && [ "${compiler}" = "g++" ] &&
             grep -qi 'debian' /etc/os-release 2>/dev/null &&
@@ -70,7 +80,7 @@ for compiler in g++ clang++; do
             continue
         fi
 
-        if [ "${name}" = "regular" ]; then
+        if [ "${name}" = "regular" ] || [ "${name}" = "msan" ]; then
             expected_rc=0
         else
             expected_rc=nonzero

@@ -9,6 +9,7 @@ RUN mkdir -p ~/.config/nix && \
 # Copy our source and setup our working dir.
 COPY nix/ci-env.nix /tmp/build/nix/ci-env.nix
 COPY nix/linux.nix /tmp/build/nix/linux.nix
+COPY nix/msan-libcxx.nix /tmp/build/nix/msan-libcxx.nix
 COPY nix/packages.nix /tmp/build/nix/packages.nix
 COPY nix/rust-nightly.sh /tmp/build/nix/rust-nightly.sh
 COPY nix/rust.nix /tmp/build/nix/rust.nix
@@ -30,6 +31,26 @@ RUN nix \
 RUN mkdir /tmp/nix-store-closure && \
     cp -R $(nix-store -qR result/) /tmp/nix-store-closure
 
+# Build the MemorySanitizer-instrumented libc++. It is a package, a closure and
+# a pair of image layers of its own, so that it can move to a separate stage or
+# image without a change to the CI environment.
+RUN nix \
+    --option filter-syscalls false \
+    build .#msan-libcxx --out-link result-msan-libcxx
+
+# Copy the store paths of the libc++ closure that the CI environment lacks, and
+# make a link to the install prefix of the libc++.
+RUN <<EOF
+set -eu
+mkdir -p /tmp/msan-libcxx/store /tmp/msan-libcxx/link
+nix-store -qR result/ | sort >/tmp/ci-env-paths
+nix-store -qR result-msan-libcxx/ | sort >/tmp/msan-libcxx-paths
+for path in $(comm -13 /tmp/ci-env-paths /tmp/msan-libcxx-paths); do
+    cp -R "${path}" /tmp/msan-libcxx/store/
+done
+ln -s "$(readlink -f result-msan-libcxx)" /tmp/msan-libcxx/link/msan-libcxx
+EOF
+
 # Final image
 FROM ${BASE_IMAGE} AS final
 
@@ -50,6 +71,13 @@ COPY --from=builder /tmp/nix-store-closure /nix/store
 COPY --from=builder /tmp/build/result /nix/ci-env
 
 ENV PATH="/nix/ci-env/bin:${PATH}"
+
+# Copy the MemorySanitizer-instrumented libc++ and the link to its install
+# prefix, which has include/c++/v1 and lib/. A SANITIZERS=memory build reads
+# MSAN_LIBCXX_DIR to replace the uninstrumented libstdc++.
+COPY --from=builder /tmp/msan-libcxx/store /nix/store
+COPY --from=builder /tmp/msan-libcxx/link /nix
+ENV MSAN_LIBCXX_DIR="/nix/msan-libcxx"
 
 # Point HTTPS clients (git, curl, conan, ...) at the CA bundle shipped in the
 # Nix CI environment, so TLS verification works without ca-certificates being
@@ -80,7 +108,8 @@ EOF
 COPY bin/check-tools.sh /tmp/check-tools.sh
 RUN /tmp/check-tools.sh
 
-# Sanity-check that the g++/clang++ are able to build binaries, including sanitizer-instrumented ones.
+# Sanity-check that the g++/clang++ are able to build binaries, including sanitizer-instrumented ones,
+# and that the libc++ at MSAN_LIBCXX_DIR is instrumented.
 COPY nix/docker/test_files/cpp/ /tmp/test_files/cpp/
 RUN /tmp/test_files/cpp/compile-sources.sh /tmp/test_files/cpp/sources /tmp/cpp-bins
 
