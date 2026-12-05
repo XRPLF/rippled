@@ -7,11 +7,16 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/DirectoryHelpers.h>
+#include <xrpl/ledger/helpers/FirewallLimitHelpers.h>
 #include <xrpl/ledger/helpers/SponsorHelpers.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Keylet.h>
+#include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
@@ -23,8 +28,17 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <utility>
 
 namespace xrpl {
+
+bool
+WithdrawPreauth::checkExtraFeatures(PreflightContext const& ctx)
+{
+    // A limit on the new preauthorization is part of FirewallLimits.
+    return (!ctx.tx.isFieldPresent(sfLimitAmount) && !ctx.tx.isFieldPresent(sfPeriod)) ||
+        ctx.rules.enabled(featureFirewallLimits);
+}
 
 std::uint32_t
 WithdrawPreauth::getFlagsMask(PreflightContext const& ctx)
@@ -69,6 +83,36 @@ WithdrawPreauth::preflight(PreflightContext const& ctx)
     {
         JLOG(j.trace()) << "WithdrawPreauth: an account may not preauthorize itself";
         return temCANNOT_PREAUTH_SELF;
+    }
+
+    bool const hasAmount = tx.isFieldPresent(sfLimitAmount);
+    bool const hasPeriod = tx.isFieldPresent(sfPeriod);
+    if (hasAmount || hasPeriod)
+    {
+        if (!optAuth || hasAmount != hasPeriod)
+        {
+            JLOG(j.trace()) << "WithdrawPreauth: a limit needs Authorize, LimitAmount and Period";
+            return temMALFORMED;
+        }
+        STAmount const amount = tx[sfLimitAmount];
+        if (amount.negative() || !isLegalNet(amount) || !isLegalMPT(amount))
+        {
+            JLOG(j.trace()) << "WithdrawPreauth: LimitAmount is invalid";
+            return temBAD_AMOUNT;
+        }
+        // An MPT issuer holds no MPToken, so its outflow of its own MPT cannot be
+        // charged to a limit.
+        if (amount.holds<MPTIssue>() && amount.get<MPTIssue>().getIssuer() == tx[sfAccount])
+        {
+            JLOG(j.trace()) << "WithdrawPreauth: a limit on the account's own MPT";
+            return temBAD_ISSUER;
+        }
+        std::uint32_t const period = tx[sfPeriod];
+        if (period < kFirewallLimitMinPeriod || period > kFirewallLimitMaxPeriod)
+        {
+            JLOG(j.trace()) << "WithdrawPreauth: Period is out of range";
+            return temMALFORMED;
+        }
     }
 
     auto const counterSig = tx.getFieldObject(sfCounterpartySignature);
@@ -167,6 +211,18 @@ WithdrawPreauth::doApply()
     slePreauth->setAccountID(sfAccount, accountID_);
     slePreauth->setAccountID(sfAuthorize, auth);
     slePreauth->setFieldU32(sfDestinationTag, dtag);
+    if (ctx_.tx.isFieldPresent(sfLimitAmount))
+    {
+        STAmount const amount = ctx_.tx[sfLimitAmount];
+        STObject limit = STObject::makeInnerObject(sfFirewallLimit);
+        limit.setFieldAmount(sfLimitAmount, amount);
+        limit.setFieldU32(sfPeriod, ctx_.tx[sfPeriod]);
+        limit.setFieldAmount(sfSpent, STAmount{amount.asset()});
+        limit.setFieldU32(sfStartDate, view().parentCloseTime().time_since_epoch().count());
+        STArray limits{sfDestinationLimits};
+        limits.push_back(std::move(limit));
+        slePreauth->setFieldArray(sfDestinationLimits, limits);
+    }
     view().insert(slePreauth);
 
     auto const page =

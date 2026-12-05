@@ -56,6 +56,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <tuple>
@@ -1103,7 +1104,7 @@ checkFirewallLimits(PreclaimContext const& ctx, SLE const& firewall)
     if (!ctx.view.rules().enabled(featureFirewallLimits))
         return tesSUCCESS;
 
-    auto const bound = firewallFieldBound(ctx.tx, firewall.getAccountID(sfBackup));
+    auto const bound = firewallFieldBound(ctx.tx);
     if (!bound)
         return tesSUCCESS;
 
@@ -1132,9 +1133,148 @@ checkFirewallLimits(PreclaimContext const& ctx, SLE const& firewall)
     return tesSUCCESS;
 }
 
+// Refuses a routed transaction to a destination with limits when its own
+// fields would take the destination's limit on the asset over its
+// LimitAmount, or when the destination has no limit in the asset.
+NotTEC
+checkDestinationLimits(PreclaimContext const& ctx, SLE const& preauth)
+{
+    if (!preauth.isFieldPresent(sfDestinationLimits))
+        return tesSUCCESS;
+
+    auto const bound = firewallFieldBound(ctx.tx);
+    if (!bound)
+        return tesSUCCESS;
+
+    STArray const& limits = preauth.getFieldArray(sfDestinationLimits);
+    auto const index = firewallDestinationLimit(limits, bound->asset());
+    if (!index)
+    {
+        JLOG(ctx.j.trace()) << "Firewall: the destination has no limit in the asset";
+        return tefFIREWALL_LIMIT;
+    }
+
+    STObject const& limit = limits[*index];
+    auto const period = firewallLimitPeriod(limit, ctx.view.parentCloseTime());
+    if (Number(period.spent) + Number(*bound) > Number(limit.getFieldAmount(sfLimitAmount)))
+    {
+        JLOG(ctx.j.trace()) << "Firewall: the transaction would exceed the destination's limit";
+        return tefFIREWALL_LIMIT;
+    }
+    return tesSUCCESS;
+}
+
+// Whether a routed transaction to a destination with no preauthorization is
+// within the account's limit on its asset, the allowance that may go to any
+// destination.
+bool
+withinFirewallAllowance(PreclaimContext const& ctx)
+{
+    auto const bound = firewallFieldBound(ctx.tx);
+    if (!bound)
+        return false;
+
+    auto const location = firewallLimitField(ctx.tx.getAccountID(sfAccount), bound->asset());
+    if (!location)
+        return false;
+    auto const sleHolding = ctx.view.read(location->entry);
+    if (!sleHolding || !sleHolding->isFieldPresent(*location->field))
+        return false;
+
+    STObject const& limit = sleHolding->getFieldObject(*location->field);
+    auto const period = firewallLimitPeriod(limit, ctx.view.parentCloseTime());
+    return Number(period.spent) + Number(*bound) <= Number(limit.getFieldAmount(sfLimitAmount));
+}
+
+// The firewall check of a routed transaction once its destination is known:
+// a preauthorized destination is bound only by its own limits, and any other
+// destination only by the account's allowance.
+NotTEC
+checkFirewallRoute(PreclaimContext const& ctx, FirewallRoute const& route)
+{
+    AccountID const account = ctx.tx.getAccountID(sfAccount);
+    bool const limitsEnabled = ctx.view.rules().enabled(featureFirewallLimits);
+    if (auto const slePreauth =
+            ctx.view.read(keylet::withdrawPreauth(account, route.destination, route.tag)))
+    {
+        return limitsEnabled ? checkDestinationLimits(ctx, *slePreauth) : NotTEC{tesSUCCESS};
+    }
+
+    if (limitsEnabled && withinFirewallAllowance(ctx))
+        return tesSUCCESS;
+
+    JLOG(ctx.j.trace()) << "Firewall: the destination is not preauthorized";
+    return tefFIREWALL_BLOCK;
+}
+
+// Charges a routed transaction to its preauthorized destination's limits: the
+// whole outflow and commitment in each asset, refusing an asset the
+// destination has no limit in.
+TER
+chargeDestinationLimits(ApplyContext& ctx, std::shared_ptr<SLE> const& slePreauth)
+{
+    if (!slePreauth->isFieldPresent(sfDestinationLimits))
+        return tesSUCCESS;
+
+    FirewallEntries entries;
+    ctx.visit([&entries](UInt256 const&, bool isDelete, SLE::ConstRef before, SLE::ConstRef after) {
+        if (isFirewallEntry((before ? before : after)->getType()))
+            entries.emplace_back(before, isDelete ? nullptr : after);
+    });
+
+    AccountID const owner = ctx.tx.getAccountID(sfAccount);
+    XRPAmount const fee = ctx.tx.getFieldAmount(sfFee).xrp();
+    auto const now = ctx.view().parentCloseTime();
+    STArray limits = slePreauth->getFieldArray(sfDestinationLimits);
+    bool changed = false;
+    for (auto const& asset : firewallChargedAssets(entries, ctx.tx, owner))
+    {
+        Number const charge = firewallRouteCharge(entries, ctx.tx, owner, asset, fee);
+        auto const index = firewallDestinationLimit(limits, asset);
+        if (!index)
+        {
+            if (charge > Number{})
+            {
+                JLOG(ctx.journal.trace())
+                    << "Firewall: an asset left that the destination has no limit in";
+                return tecFIREWALL_LIMIT;
+            }
+            continue;
+        }
+
+        STObject& limit = limits[*index];
+        auto const period = firewallLimitPeriod(limit, now);
+        Number const spent = Number(period.spent) + charge;
+        if (charge > Number{} && spent > Number(limit.getFieldAmount(sfLimitAmount)))
+        {
+            JLOG(ctx.journal.trace()) << "Firewall: the outflow exceeded the destination's limit";
+            return tecFIREWALL_LIMIT;
+        }
+        STAmount const newSpent{asset, spent};
+        if (limit.getFieldAmount(sfSpent) != newSpent ||
+            limit.getFieldU32(sfStartDate) != period.startDate)
+        {
+            limit.setFieldAmount(sfSpent, newSpent);
+            limit.setFieldU32(sfStartDate, period.startDate);
+            changed = true;
+        }
+    }
+
+    if (changed)
+    {
+        slePreauth->setFieldArray(sfDestinationLimits, limits);
+        ctx.view().update(slePreauth);
+    }
+    return tesSUCCESS;
+}
+
 // Charges the measured outflow of an applied transaction to the account's
 // limit on each asset, bringing it to the current period, and refuses an
 // outflow of an asset with no limit while the firewall refuses unlisted assets.
+// A routed transaction to a preauthorized destination is charged to that
+// destination's limits instead, and a routed transaction to any other
+// destination is charged without the backup's share, since its destination is
+// not the backup's preauthorization.
 TER
 chargeFirewallLimits(ApplyContext& ctx)
 {
@@ -1146,6 +1286,15 @@ chargeFirewallLimits(ApplyContext& ctx)
     auto const sleFirewall = view.read(keylet::firewall(owner));
     if (!sleFirewall)
         return tesSUCCESS;
+
+    auto const route = firewallRoute(view, ctx.tx);
+    if (route)
+    {
+        if (auto const slePreauth =
+                view.peek(keylet::withdrawPreauth(owner, route->destination, route->tag)))
+            return chargeDestinationLimits(ctx, slePreauth);
+    }
+
     bool const refusesUnlisted = (*sleFirewall)[~sfUnlistedAssets].value_or(0) == 1;
     if (!refusesUnlisted && (*sleFirewall)[~sfLimitCount].value_or(0) == 0)
         return tesSUCCESS;
@@ -1161,7 +1310,8 @@ chargeFirewallLimits(ApplyContext& ctx)
     auto const now = view.parentCloseTime();
     for (auto const& asset : firewallChargedAssets(entries, ctx.tx, owner))
     {
-        Number const charge = firewallCharge(entries, ctx.tx, owner, backup, asset, fee);
+        Number const charge = route ? firewallRouteCharge(entries, ctx.tx, owner, asset, fee)
+                                    : firewallCharge(entries, ctx.tx, owner, backup, asset, fee);
         auto const location = firewallLimitField(owner, asset);
         SField const* const field = location ? location->field : nullptr;
         auto const sleHolding = location ? view.peek(location->entry) : nullptr;
@@ -1186,7 +1336,9 @@ chargeFirewallLimits(ApplyContext& ctx)
             continue;
         }
 
-        if (refusesUnlisted && charge > Number{})
+        // A routed transaction to a destination with no preauthorization may
+        // move only an asset the account has an allowance in.
+        if ((refusesUnlisted || route) && charge > Number{})
         {
             JLOG(ctx.journal.trace())
                 << "Firewall: an asset with no limit left and unlisted assets are refused";
@@ -1339,13 +1491,13 @@ Transactor::checkFirewall(PreclaimContext const& ctx)
     if (txType == ttPAYCHAN_FUND)
     {
         // Funding a channel adds value its destination can claim.
-        auto const sleChannel = ctx.view.read(Keylet{ltPAYCHAN, ctx.tx[sfChannel]});
-        if (!sleChannel || !firewallChannelPreauthorized(ctx.view, account, *sleChannel))
+        auto const route = firewallRoute(ctx.view, ctx.tx);
+        if (!route)
         {
-            JLOG(ctx.j.trace()) << "Firewall: the channel's destination is not preauthorized";
+            JLOG(ctx.j.trace()) << "Firewall: the channel does not exist";
             return tefFIREWALL_BLOCK;
         }
-        return checkFirewallLimits(ctx, *sleFirewall);
+        return checkFirewallRoute(ctx, *route);
     }
 
     if (txType == ttPAYMENT)
@@ -1368,6 +1520,9 @@ Transactor::checkFirewall(PreclaimContext const& ctx)
         JLOG(ctx.j.trace()) << "Firewall: a checked transaction without a destination is blocked";
         return tefFIREWALL_BLOCK;
     }
+
+    if (auto const route = firewallRoute(ctx.view, ctx.tx))
+        return checkFirewallRoute(ctx, *route);
 
     if (!firewallPreauthorized(
             ctx.view,

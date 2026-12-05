@@ -57,6 +57,17 @@ public:
         XRPAmount fee,
         ReadView const& view,
         beast::Journal const& j) override;
+
+private:
+    // Preclaim of a FirewallLimitSet with a Destination: the destination's
+    // WithdrawPreauth entry and its limits.
+    static TER
+    preclaimDestination(PreclaimContext const& ctx, SLE const& firewall);
+
+    // Applies a FirewallLimitSet with a Destination to the destination's
+    // WithdrawPreauth entry.
+    TER
+    applyDestination();
 };
 
 }  // namespace xrpl

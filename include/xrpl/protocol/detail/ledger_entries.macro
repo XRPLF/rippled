@@ -657,6 +657,7 @@ LEDGER_ENTRY_DUPLICATE(ltWITHDRAW_PREAUTH, 0x0205, WithdrawPreauth, withdraw_pre
     {sfAccount,              SoeRequired},
     {sfAuthorize,            SoeRequired},
     {sfDestinationTag,       SoeOptional},
+    {sfDestinationLimits,    SoeOptional},
     {sfOwnerNode,            SoeRequired},
     {sfPreviousTxnID,        SoeRequired},
     {sfPreviousTxnLgrSeq,    SoeRequired},

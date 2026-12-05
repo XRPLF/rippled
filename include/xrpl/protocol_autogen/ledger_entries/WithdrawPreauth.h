@@ -92,6 +92,31 @@ public:
     }
 
     /**
+     * @brief Get sfDestinationLimits (SoeOptional)
+     * @note This is an untyped field (unknown).
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    std::optional<std::reference_wrapper<STArray const>>
+    getDestinationLimits() const
+    {
+        if (this->sle_->isFieldPresent(sfDestinationLimits))
+            return this->sle_->getFieldArray(sfDestinationLimits);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfDestinationLimits is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasDestinationLimits() const
+    {
+        return this->sle_->isFieldPresent(sfDestinationLimits);
+    }
+
+    /**
      * @brief Get sfOwnerNode (SoeRequired)
      * @return The field value.
      */
@@ -201,6 +226,17 @@ public:
     setDestinationTag(std::decay_t<typename SF_UINT32::type::value_type> const& value)
     {
         object_[sfDestinationTag] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfDestinationLimits (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    WithdrawPreauthBuilder&
+    setDestinationLimits(STArray const& value)
+    {
+        object_.setFieldArray(sfDestinationLimits, value);
         return *this;
     }
 

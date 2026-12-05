@@ -32,6 +32,8 @@ TEST(TransactionsFirewallLimitSetTests, BuilderSettersRoundTrip)
     auto const assetValue = canonical_ISSUE();
     auto const limitAmountValue = canonical_AMOUNT();
     auto const periodValue = canonical_UINT32();
+    auto const destinationValue = canonical_ACCOUNT();
+    auto const destinationTagValue = canonical_UINT32();
     auto const counterpartySignatureValue = canonical_OBJECT();
 
     FirewallLimitSetBuilder builder{
@@ -44,6 +46,8 @@ TEST(TransactionsFirewallLimitSetTests, BuilderSettersRoundTrip)
     // Set optional fields
     builder.setLimitAmount(limitAmountValue);
     builder.setPeriod(periodValue);
+    builder.setDestination(destinationValue);
+    builder.setDestinationTag(destinationTagValue);
     builder.setCounterpartySignature(counterpartySignatureValue);
 
     auto tx = builder.build(publicKey, secretKey);
@@ -85,6 +89,22 @@ TEST(TransactionsFirewallLimitSetTests, BuilderSettersRoundTrip)
     }
 
     {
+        auto const& expected = destinationValue;
+        auto const actualOpt = tx.getDestination();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfDestination should be present";
+        expectEqualField(expected, *actualOpt, "sfDestination");
+        EXPECT_TRUE(tx.hasDestination());
+    }
+
+    {
+        auto const& expected = destinationTagValue;
+        auto const actualOpt = tx.getDestinationTag();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfDestinationTag should be present";
+        expectEqualField(expected, *actualOpt, "sfDestinationTag");
+        EXPECT_TRUE(tx.hasDestinationTag());
+    }
+
+    {
         auto const& expected = counterpartySignatureValue;
         auto const actualOpt = tx.getCounterpartySignature();
         ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfCounterpartySignature should be present";
@@ -111,6 +131,8 @@ TEST(TransactionsFirewallLimitSetTests, BuilderFromStTxRoundTrip)
     auto const assetValue = canonical_ISSUE();
     auto const limitAmountValue = canonical_AMOUNT();
     auto const periodValue = canonical_UINT32();
+    auto const destinationValue = canonical_ACCOUNT();
+    auto const destinationTagValue = canonical_UINT32();
     auto const counterpartySignatureValue = canonical_OBJECT();
 
     // Build an initial transaction
@@ -123,6 +145,8 @@ TEST(TransactionsFirewallLimitSetTests, BuilderFromStTxRoundTrip)
 
     initialBuilder.setLimitAmount(limitAmountValue);
     initialBuilder.setPeriod(periodValue);
+    initialBuilder.setDestination(destinationValue);
+    initialBuilder.setDestinationTag(destinationTagValue);
     initialBuilder.setCounterpartySignature(counterpartySignatureValue);
 
     auto initialTx = initialBuilder.build(publicKey, secretKey);
@@ -160,6 +184,20 @@ TEST(TransactionsFirewallLimitSetTests, BuilderFromStTxRoundTrip)
         auto const actualOpt = rebuiltTx.getPeriod();
         ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfPeriod should be present";
         expectEqualField(expected, *actualOpt, "sfPeriod");
+    }
+
+    {
+        auto const& expected = destinationValue;
+        auto const actualOpt = rebuiltTx.getDestination();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfDestination should be present";
+        expectEqualField(expected, *actualOpt, "sfDestination");
+    }
+
+    {
+        auto const& expected = destinationTagValue;
+        auto const actualOpt = rebuiltTx.getDestinationTag();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfDestinationTag should be present";
+        expectEqualField(expected, *actualOpt, "sfDestinationTag");
     }
 
     {
@@ -230,6 +268,10 @@ TEST(TransactionsFirewallLimitSetTests, OptionalFieldsReturnNullopt)
     EXPECT_FALSE(tx.getLimitAmount().has_value());
     EXPECT_FALSE(tx.hasPeriod());
     EXPECT_FALSE(tx.getPeriod().has_value());
+    EXPECT_FALSE(tx.hasDestination());
+    EXPECT_FALSE(tx.getDestination().has_value());
+    EXPECT_FALSE(tx.hasDestinationTag());
+    EXPECT_FALSE(tx.getDestinationTag().has_value());
     EXPECT_FALSE(tx.hasCounterpartySignature());
     EXPECT_FALSE(tx.getCounterpartySignature().has_value());
 }

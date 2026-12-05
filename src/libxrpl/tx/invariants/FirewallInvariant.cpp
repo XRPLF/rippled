@@ -2,26 +2,32 @@
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Number.h>
+#include <xrpl/basics/base_uint.h>
+#include <xrpl/basics/chrono.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/helpers/FirewallLimitHelpers.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAccount.h>  // IWYU pragma: keep
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/TxFormats.h>
+#include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/XRPAmount.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -108,6 +114,83 @@ limitOn(SLE::const_pointer const& sle, SField const& field)
     return sle->getFieldObject(field);
 }
 
+// The DestinationLimits of a WithdrawPreauth entry, unseated when the entry is
+// absent or has none.
+std::optional<STArray>
+destinationLimitsOn(SLE::const_pointer const& sle)
+{
+    if (!sle || !sle->isFieldPresent(sfDestinationLimits))
+        return std::nullopt;
+    return sle->getFieldArray(sfDestinationLimits);
+}
+
+std::optional<STArray>
+destinationLimitsOn(SLE const& sle)
+{
+    if (!sle.isFieldPresent(sfDestinationLimits))
+        return std::nullopt;
+    return sle.getFieldArray(sfDestinationLimits);
+}
+
+// Whether a DestinationLimits array holds one to the most limits, each in a
+// different asset.
+bool
+isWellFormed(STArray const& limits)
+{
+    if (limits.empty() || limits.size() > kFirewallDestinationLimitsMax)
+        return false;
+    for (std::size_t i = 0; i < limits.size(); ++i)
+    {
+        auto const index =
+            firewallDestinationLimit(limits, limits[i].getFieldAmount(sfLimitAmount).asset());
+        if (index != i)
+            return false;
+    }
+    return true;
+}
+
+// Whether `after` is `before` with only Spent and StartDate changed.
+bool
+isChargeOf(STArray const& before, STArray const& after)
+{
+    if (before.size() != after.size())
+        return false;
+    for (std::size_t i = 0; i < before.size(); ++i)
+    {
+        if (before[i].getFieldAmount(sfLimitAmount) != after[i].getFieldAmount(sfLimitAmount) ||
+            before[i].getFieldU32(sfPeriod) != after[i].getFieldU32(sfPeriod))
+            return false;
+    }
+    return true;
+}
+
+// Whether each limit a FirewallLimitSet or WithdrawPreauth leaves has Spent 0
+// when it is new, and the effective Spent and StartDate of its before value
+// when it was there.
+bool
+checkSetLimits(std::optional<STArray> const& before, STArray const& after, NetClock::time_point now)
+{
+    for (auto const& limit : after)
+    {
+        Asset const asset = limit.getFieldAmount(sfLimitAmount).asset();
+        auto const index = before ? firewallDestinationLimit(*before, asset) : std::nullopt;
+        if (!index)
+        {
+            if (limit.getFieldAmount(sfSpent) != beast::kZero)
+                return false;
+            continue;
+        }
+        // An element the transaction does not set stays as it was.
+        if (limit == (*before)[*index])
+            continue;
+        auto const period = firewallLimitPeriod((*before)[*index], now);
+        if (limit.getFieldAmount(sfSpent) != period.spent ||
+            limit.getFieldU32(sfStartDate) != period.startDate)
+            return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 void
@@ -128,7 +211,7 @@ ValidFirewallOutflow::finalize(
     if (!view.rules().enabled(featureFirewallLimits))
         return true;
 
-    if (!checkLimitFields(tx, result, j))
+    if (!checkLimitFields(tx, result, j) || !checkDestinationLimitFields(tx, result, view, j))
         return false;
 
     if (!isTesSuccess(result) || !tx.isFieldPresent(sfAccount))
@@ -142,7 +225,186 @@ ValidFirewallOutflow::finalize(
     if (tx.getTxnType() == ttFIREWALL_LIMIT_SET)
         return checkLimitSet(view, owner, j);
 
-    return checkCharges(tx, fee, view, *sleFirewall, j);
+    // A routed transaction to a preauthorized destination is charged to that
+    // destination's limits and never to the account's.
+    auto const route = firewallRoute(view, tx);
+    if (route)
+    {
+        auto const key = keylet::withdrawPreauth(owner, route->destination, route->tag).key;
+        auto const modified = std::ranges::find_if(entries_, [&key](auto const& entry) {
+            auto const& [before, after] = entry;
+            return (before ? before : after)->key() == key;
+        });
+        SLE::const_pointer const before =
+            modified == entries_.end() ? view.read(keylet::withdrawPreauth(key)) : modified->first;
+        SLE::const_pointer const after = modified == entries_.end() ? before : modified->second;
+        if (before)
+        {
+            if (!checkNoAccountLimitChange(j))
+                return false;
+            return checkDestinationCharges(tx, fee, view, *before, after, j);
+        }
+    }
+    return checkCharges(tx, fee, view, *sleFirewall, route.has_value(), j);
+}
+
+bool
+ValidFirewallOutflow::checkNoAccountLimitChange(beast::Journal const& j) const
+{
+    for (auto const& [before, after] : entries_)
+    {
+        SLE const& sle = before ? *before : *after;
+        for (SField const* field : limitFieldsOf(sle.getType()))
+        {
+            if (limitOn(before, *field) != limitOn(after, *field))
+            {
+                JLOG(j.fatal()) << "Invariant failed: a transaction to a preauthorized "
+                                   "destination changed an account limit";
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool
+ValidFirewallOutflow::checkDestinationLimitFields(
+    STTx const& tx,
+    TER const result,
+    ReadView const& view,
+    beast::Journal const& j) const
+{
+    auto const type = tx.getTxnType();
+    bool const setsLimits = type == ttFIREWALL_LIMIT_SET || type == ttWITHDRAW_PREAUTH;
+    std::optional<AccountID> const sender = isTesSuccess(result) && tx.isFieldPresent(sfAccount)
+        ? std::optional<AccountID>{tx.getAccountID(sfAccount)}
+        : std::nullopt;
+    auto const now = view.parentCloseTime();
+    auto const route = firewallRoute(view, tx);
+    std::optional<uint256> const chargedKey = route && sender
+        ? std::optional<uint256>{keylet::withdrawPreauth(*sender, route->destination, route->tag)
+                                     .key}
+        : std::nullopt;
+
+    for (auto const& [before, after] : entries_)
+    {
+        SLE const& sle = before ? *before : *after;
+        if (sle.getType() != ltWITHDRAW_PREAUTH)
+            continue;
+
+        auto const limitsBefore = destinationLimitsOn(before);
+        auto const limitsAfter = destinationLimitsOn(after);
+        if (limitsAfter && !isWellFormed(*limitsAfter))
+        {
+            JLOG(j.fatal()) << "Invariant failed: a destination's limits are empty, too many "
+                               "or not one per asset";
+            return false;
+        }
+        if (limitsBefore == limitsAfter)
+            continue;
+
+        if (sender != sle.getAccountID(sfAccount))
+        {
+            JLOG(j.fatal()) << "Invariant failed: a destination's limits changed other than by a "
+                               "successful transaction of their owner";
+            return false;
+        }
+
+        // Removing the preauthorization removes its limits.
+        if (!after)
+        {
+            if (type != ttWITHDRAW_PREAUTH && type != ttFIREWALL_DELETE)
+            {
+                JLOG(j.fatal()) << "Invariant failed: a preauthorization with limits was deleted "
+                                   "other than by WithdrawPreauth or FirewallDelete";
+                return false;
+            }
+            continue;
+        }
+
+        if (setsLimits)
+        {
+            // Removing the last limit leaves no field to check.
+            if (limitsAfter && !checkSetLimits(limitsBefore, *limitsAfter, now))
+            {
+                JLOG(j.fatal()) << "Invariant failed: a destination limit was set with a wrong "
+                                   "spent";
+                return false;
+            }
+            continue;
+        }
+
+        // A charge, by a routed transaction to this preauthorization, changes
+        // only Spent and StartDate.
+        if (chargedKey != sle.key() || !limitsBefore || !limitsAfter ||
+            !isChargeOf(*limitsBefore, *limitsAfter))
+        {
+            JLOG(j.fatal()) << "Invariant failed: a destination's limits changed other than by "
+                               "a charge";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool
+ValidFirewallOutflow::checkDestinationCharges(
+    STTx const& tx,
+    XRPAmount fee,
+    ReadView const& view,
+    SLE const& preauthBefore,
+    SLE::const_pointer const& preauthAfter,
+    beast::Journal const& j) const
+{
+    auto const limitsBefore = destinationLimitsOn(preauthBefore);
+    auto const limitsAfter = destinationLimitsOn(preauthAfter);
+    if (!limitsBefore)
+    {
+        if (limitsAfter)
+        {
+            JLOG(j.fatal()) << "Invariant failed: a destination with no limits gained one";
+            return false;
+        }
+        return true;
+    }
+
+    AccountID const owner = tx.getAccountID(sfAccount);
+    auto const now = view.parentCloseTime();
+    for (auto const& asset : firewallChargedAssets(entries_, tx, owner))
+    {
+        Number const charge = firewallRouteCharge(entries_, tx, owner, asset, fee);
+        auto const index = firewallDestinationLimit(*limitsBefore, asset);
+        if (!index)
+        {
+            if (charge > Number{})
+            {
+                JLOG(j.fatal()) << "Invariant failed: an asset left for a destination that has no "
+                                   "limit in it";
+                return false;
+            }
+            continue;
+        }
+
+        STObject const& limit = (*limitsBefore)[*index];
+        auto const period = firewallLimitPeriod(limit, now);
+        Number const spent = Number(period.spent) + charge;
+        if (charge > Number{} && spent > Number(limit.getFieldAmount(sfLimitAmount)))
+        {
+            JLOG(j.fatal()) << "Invariant failed: an outflow exceeded a destination's limit";
+            return false;
+        }
+
+        auto const indexAfter =
+            limitsAfter ? firewallDestinationLimit(*limitsAfter, asset) : std::nullopt;
+        if (!indexAfter ||
+            (*limitsAfter)[*indexAfter].getFieldAmount(sfSpent) != STAmount{asset, spent})
+        {
+            JLOG(j.fatal()) << "Invariant failed: a destination limit's spent does not match its "
+                               "charge";
+            return false;
+        }
+    }
+    return true;
 }
 
 bool
@@ -259,6 +521,7 @@ ValidFirewallOutflow::checkCharges(
     XRPAmount fee,
     ReadView const& view,
     SLE const& firewall,
+    bool routed,
     beast::Journal const& j) const
 {
     AccountID const owner = tx.getAccountID(sfAccount);
@@ -268,7 +531,10 @@ ValidFirewallOutflow::checkCharges(
 
     for (auto const& asset : firewallChargedAssets(entries_, tx, owner))
     {
-        Number const charge = firewallCharge(entries_, tx, owner, backup, asset, fee);
+        // A routed transaction here has no preauthorized destination, so its
+        // destination is not the backup's preauthorization.
+        Number const charge = routed ? firewallRouteCharge(entries_, tx, owner, asset, fee)
+                                     : firewallCharge(entries_, tx, owner, backup, asset, fee);
         auto const location = firewallLimitField(owner, asset);
         std::optional<STObject> limitBefore;
         std::optional<STObject> limitAfter;
@@ -287,7 +553,7 @@ ValidFirewallOutflow::checkCharges(
 
         if (!limitBefore)
         {
-            if (refusesUnlisted && charge > Number{})
+            if ((refusesUnlisted || routed) && charge > Number{})
             {
                 JLOG(j.fatal()) << "Invariant failed: an asset with no firewall limit left an "
                                    "account that refuses unlisted assets";

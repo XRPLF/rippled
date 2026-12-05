@@ -2,14 +2,17 @@
 
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/chrono.h>
+#include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
+#include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
@@ -19,6 +22,7 @@
 #include <xrpl/protocol/XRPAmount.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -148,19 +152,17 @@ bool
 isFirewallEntry(LedgerEntryType type) noexcept
 {
     return type == ltACCOUNT_ROOT || type == ltRIPPLE_STATE || type == ltMPTOKEN ||
-        type == ltFIREWALL;
+        type == ltFIREWALL || type == ltWITHDRAW_PREAUTH;
 }
 
 std::optional<STAmount>
-firewallFieldBound(STTx const& tx, AccountID const& backup)
+firewallFieldBound(STTx const& tx)
 {
     std::optional<STAmount> bound;
     switch (tx.getTxnType())
     {
         case ttPAYMENT:
-            // Value swept to the backup is not charged.
-            if (tx.getAccountID(sfDestination) != backup)
-                bound = tx[~sfSendMax].value_or(tx[sfAmount]);
+            bound = tx[~sfSendMax].value_or(tx[sfAmount]);
             break;
         case ttESCROW_CREATE:
         case ttPAYCHAN_CREATE:
@@ -253,6 +255,70 @@ firewallOutflow(
     if (asset.native() && tx.getFeePayerID() == owner)
         outflow -= Number(STAmount{fee});
     return outflow;
+}
+
+bool
+isFirewallRoutedType(TxType type) noexcept
+{
+    return type == ttPAYMENT || type == ttESCROW_CREATE || type == ttPAYCHAN_CREATE ||
+        type == ttPAYCHAN_FUND || type == ttCHECK_CREATE;
+}
+
+std::optional<FirewallRoute>
+firewallRoute(ReadView const& view, STTx const& tx)
+{
+    if (!isFirewallRoutedType(tx.getTxnType()))
+        return std::nullopt;
+
+    if (tx.getTxnType() == ttPAYCHAN_FUND)
+    {
+        auto const sleChannel = view.read(Keylet{ltPAYCHAN, tx[sfChannel]});
+        if (!sleChannel)
+            return std::nullopt;
+        return FirewallRoute{
+            .destination = (*sleChannel)[sfDestination],
+            .tag = (*sleChannel)[~sfDestinationTag].value_or(0),
+        };
+    }
+
+    if (!tx.isFieldPresent(sfDestination))
+        return std::nullopt;
+    return FirewallRoute{
+        .destination = tx.getAccountID(sfDestination),
+        .tag = tx[~sfDestinationTag].value_or(0),
+    };
+}
+
+bool
+isFirewallBackupEntry(SLE const& firewall, AccountID const& destination, std::uint32_t tag)
+{
+    return destination == firewall.getAccountID(sfBackup) &&
+        tag == firewall[~sfDestinationTag].value_or(0);
+}
+
+std::optional<std::size_t>
+firewallDestinationLimit(STArray const& limits, Asset const& asset)
+{
+    for (std::size_t i = 0; i < limits.size(); ++i)
+    {
+        if (limits[i].getFieldAmount(sfLimitAmount).asset() == asset)
+            return i;
+    }
+    return std::nullopt;
+}
+
+Number
+firewallRouteCharge(
+    FirewallEntries const& entries,
+    STTx const& tx,
+    AccountID const& owner,
+    Asset const& asset,
+    XRPAmount fee)
+{
+    Number charge = firewallOutflow(entries, tx, owner, asset, fee);
+    if (auto const commitment = firewallCommitment(tx); commitment && commitment->asset() == asset)
+        charge += Number(*commitment);
+    return std::max(charge, Number{});
 }
 
 Number

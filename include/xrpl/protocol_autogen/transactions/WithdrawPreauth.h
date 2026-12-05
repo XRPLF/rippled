@@ -124,6 +124,59 @@ public:
     {
         return this->tx_->isFieldPresent(sfDestinationTag);
     }
+
+    /**
+     * @brief Get sfLimitAmount (SoeOptional)
+     * @note This field supports MPT (Multi-Purpose Token) amounts.
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_AMOUNT::type::value_type>
+    getLimitAmount() const
+    {
+        if (hasLimitAmount())
+        {
+            return this->tx_->at(sfLimitAmount);
+        }
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfLimitAmount is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasLimitAmount() const
+    {
+        return this->tx_->isFieldPresent(sfLimitAmount);
+    }
+
+    /**
+     * @brief Get sfPeriod (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT32::type::value_type>
+    getPeriod() const
+    {
+        if (hasPeriod())
+        {
+            return this->tx_->at(sfPeriod);
+        }
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfPeriod is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasPeriod() const
+    {
+        return this->tx_->isFieldPresent(sfPeriod);
+    }
     /**
      * @brief Get sfCounterpartySignature (SoeRequired)
      * @note This is an untyped field.
@@ -224,6 +277,29 @@ public:
     setDestinationTag(std::decay_t<typename SF_UINT32::type::value_type> const& value)
     {
         object_[sfDestinationTag] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfLimitAmount (SoeOptional)
+     * @note This field supports MPT (Multi-Purpose Token) amounts.
+     * @return Reference to this builder for method chaining.
+     */
+    WithdrawPreauthBuilder&
+    setLimitAmount(std::decay_t<typename SF_AMOUNT::type::value_type> const& value)
+    {
+        object_[sfLimitAmount] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfPeriod (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    WithdrawPreauthBuilder&
+    setPeriod(std::decay_t<typename SF_UINT32::type::value_type> const& value)
+    {
+        object_[sfPeriod] = value;
         return *this;
     }
 

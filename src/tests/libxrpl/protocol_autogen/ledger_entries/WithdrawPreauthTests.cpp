@@ -23,6 +23,7 @@ TEST(WithdrawPreauthTests, BuilderSettersRoundTrip)
     auto const accountValue = canonical_ACCOUNT();
     auto const authorizeValue = canonical_ACCOUNT();
     auto const destinationTagValue = canonical_UINT32();
+    auto const destinationLimitsValue = canonical_ARRAY();
     auto const ownerNodeValue = canonical_UINT64();
     auto const previousTxnIDValue = canonical_UINT256();
     auto const previousTxnLgrSeqValue = canonical_UINT32();
@@ -36,6 +37,7 @@ TEST(WithdrawPreauthTests, BuilderSettersRoundTrip)
     };
 
     builder.setDestinationTag(destinationTagValue);
+    builder.setDestinationLimits(destinationLimitsValue);
 
     builder.setLedgerIndex(index);
     builder.setFlags(0x1u);
@@ -84,6 +86,14 @@ TEST(WithdrawPreauthTests, BuilderSettersRoundTrip)
         EXPECT_TRUE(entry.hasDestinationTag());
     }
 
+    {
+        auto const& expected = destinationLimitsValue;
+        auto const actualOpt = entry.getDestinationLimits();
+        ASSERT_TRUE(actualOpt.has_value());
+        expectEqualField(expected, *actualOpt, "sfDestinationLimits");
+        EXPECT_TRUE(entry.hasDestinationLimits());
+    }
+
     EXPECT_TRUE(entry.hasLedgerIndex());
     auto const ledgerIndex = entry.getLedgerIndex();
     ASSERT_TRUE(ledgerIndex.has_value());
@@ -100,6 +110,7 @@ TEST(WithdrawPreauthTests, BuilderFromSleRoundTrip)
     auto const accountValue = canonical_ACCOUNT();
     auto const authorizeValue = canonical_ACCOUNT();
     auto const destinationTagValue = canonical_UINT32();
+    auto const destinationLimitsValue = canonical_ARRAY();
     auto const ownerNodeValue = canonical_UINT64();
     auto const previousTxnIDValue = canonical_UINT256();
     auto const previousTxnLgrSeqValue = canonical_UINT32();
@@ -109,6 +120,7 @@ TEST(WithdrawPreauthTests, BuilderFromSleRoundTrip)
     sle->at(sfAccount) = accountValue;
     sle->at(sfAuthorize) = authorizeValue;
     sle->at(sfDestinationTag) = destinationTagValue;
+    sle->setFieldArray(sfDestinationLimits, destinationLimitsValue);
     sle->at(sfOwnerNode) = ownerNodeValue;
     sle->at(sfPreviousTxnID) = previousTxnIDValue;
     sle->at(sfPreviousTxnLgrSeq) = previousTxnLgrSeqValue;
@@ -185,6 +197,19 @@ TEST(WithdrawPreauthTests, BuilderFromSleRoundTrip)
         expectEqualField(expected, *fromBuilderOpt, "sfDestinationTag");
     }
 
+    {
+        auto const& expected = destinationLimitsValue;
+
+        auto const fromSleOpt = entryFromSle.getDestinationLimits();
+        auto const fromBuilderOpt = entryFromBuilder.getDestinationLimits();
+
+        ASSERT_TRUE(fromSleOpt.has_value());
+        ASSERT_TRUE(fromBuilderOpt.has_value());
+
+        expectEqualField(expected, *fromSleOpt, "sfDestinationLimits");
+        expectEqualField(expected, *fromBuilderOpt, "sfDestinationLimits");
+    }
+
     EXPECT_EQ(entryFromSle.getKey(), index);
     EXPECT_EQ(entryFromBuilder.getKey(), index);
 }
@@ -249,5 +274,7 @@ TEST(WithdrawPreauthTests, OptionalFieldsReturnNullopt)
     // Verify optional fields are not present
     EXPECT_FALSE(entry.hasDestinationTag());
     EXPECT_FALSE(entry.getDestinationTag().has_value());
+    EXPECT_FALSE(entry.hasDestinationLimits());
+    EXPECT_FALSE(entry.getDestinationLimits().has_value());
 }
 }

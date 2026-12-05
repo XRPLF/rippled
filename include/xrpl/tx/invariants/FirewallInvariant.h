@@ -74,7 +74,27 @@ private:
         XRPAmount fee,
         ReadView const& view,
         SLE const& firewall,
+        bool routed,
         beast::Journal const& j) const;
+
+    [[nodiscard]] bool
+    checkDestinationLimitFields(
+        STTx const& tx,
+        TER result,
+        ReadView const& view,
+        beast::Journal const& j) const;
+
+    [[nodiscard]] bool
+    checkDestinationCharges(
+        STTx const& tx,
+        XRPAmount fee,
+        ReadView const& view,
+        SLE const& preauthBefore,
+        SLE::const_pointer const& preauthAfter,
+        beast::Journal const& j) const;
+
+    [[nodiscard]] bool
+    checkNoAccountLimitChange(beast::Journal const& j) const;
 };
 
 }  // namespace xrpl

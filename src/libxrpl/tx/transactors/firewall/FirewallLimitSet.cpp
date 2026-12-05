@@ -2,6 +2,7 @@
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/beast/utility/Zero.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/FirewallLimitHelpers.h>
@@ -14,6 +15,7 @@
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
@@ -22,8 +24,10 @@
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <utility>
 
 namespace xrpl {
 
@@ -36,13 +40,32 @@ isLoosening(STTx const& tx, SLE const& firewall, std::optional<STObject> const& 
 {
     bool const refusesUnlisted = firewall[~sfUnlistedAssets].value_or(0) == 1;
 
+    // A new limit above zero is also an allowance that may go to a destination
+    // with no preauthorization, so it loosens whatever UnlistedAssets is.
     if (!limit)
-        return refusesUnlisted;
+        return refusesUnlisted || tx[sfLimitAmount].signum() > 0;
 
     if (tx.isFlag(tfLimitDelete))
         return !refusesUnlisted;
 
     return tx[sfLimitAmount] > (*limit)[sfLimitAmount] || tx[sfPeriod] < (*limit)[sfPeriod];
+}
+
+// Whether a change to a destination's limits widens what can leave the
+// account. An entry with no limits is unbounded and one with limits refuses
+// every asset it does not list, so adding an asset to a limited entry and
+// removing its last limit both loosen.
+bool
+isDestinationLoosening(STTx const& tx, STArray const* limits, std::optional<std::size_t> index)
+{
+    if (!limits)
+        return false;
+    if (!index)
+        return true;
+    if (tx.isFlag(tfLimitDelete))
+        return limits->size() == 1;
+    STObject const& limit = (*limits)[*index];
+    return tx[sfLimitAmount] > limit[sfLimitAmount] || tx[sfPeriod] < limit[sfPeriod];
 }
 
 // Whether the account issues the asset.
@@ -84,7 +107,19 @@ FirewallLimitSet::preflight(PreflightContext const& ctx)
     if (ctx.tx.isFlag(tfInnerBatchTxn))
         return temINVALID_INNER_BATCH;
 
-    if (isIssuedBy(ctx.tx[sfAsset], ctx.tx.getAccountID(sfAccount)))
+    bool const hasDestination = ctx.tx.isFieldPresent(sfDestination);
+    if (ctx.tx.isFieldPresent(sfDestinationTag) && !hasDestination)
+    {
+        JLOG(ctx.j.trace()) << "FirewallLimitSet: DestinationTag needs a Destination";
+        return temMALFORMED;
+    }
+
+    // A destination's limit sits on its WithdrawPreauth entry, not on a
+    // holding, so it may be in an IOU the account issues. An MPT issuer holds no
+    // MPToken, so its outflow of its own MPT cannot be charged to any limit.
+    Asset const asset = ctx.tx[sfAsset];
+    bool const ownAsset = isIssuedBy(asset, ctx.tx.getAccountID(sfAccount));
+    if (ownAsset && (!hasDestination || asset.holds<MPTIssue>()))
     {
         JLOG(ctx.j.trace()) << "FirewallLimitSet: an asset the account issues has no limit";
         return temBAD_ISSUER;
@@ -135,6 +170,61 @@ FirewallLimitSet::preflight(PreflightContext const& ctx)
 }
 
 TER
+FirewallLimitSet::preclaimDestination(PreclaimContext const& ctx, SLE const& firewall)
+{
+    AccountID const account = ctx.tx.getAccountID(sfAccount);
+    AccountID const destination = ctx.tx.getAccountID(sfDestination);
+    std::uint32_t const tag = ctx.tx[~sfDestinationTag].value_or(0);
+    auto const slePreauth = ctx.view.read(keylet::withdrawPreauth(account, destination, tag));
+    if (!slePreauth)
+    {
+        JLOG(ctx.j.trace()) << "FirewallLimitSet: the destination is not preauthorized";
+        return tecNO_ENTRY;
+    }
+
+    // The sweep to the backup stays unbounded.
+    if (isFirewallBackupEntry(firewall, destination, tag))
+    {
+        JLOG(ctx.j.trace()) << "FirewallLimitSet: the backup takes no limit";
+        return tecNO_PERMISSION;
+    }
+
+    STArray const* const limits = slePreauth->isFieldPresent(sfDestinationLimits)
+        ? &slePreauth->getFieldArray(sfDestinationLimits)
+        : nullptr;
+    auto const index = limits ? firewallDestinationLimit(*limits, ctx.tx[sfAsset]) : std::nullopt;
+    if (ctx.tx.isFlag(tfLimitDelete) && !index)
+    {
+        JLOG(ctx.j.trace()) << "FirewallLimitSet: the limit to delete does not exist";
+        return tecNO_ENTRY;
+    }
+    if (!ctx.tx.isFlag(tfLimitDelete) && !index && limits &&
+        limits->size() >= kFirewallDestinationLimitsMax)
+    {
+        JLOG(ctx.j.trace()) << "FirewallLimitSet: the destination has the most limits";
+        return tecARRAY_TOO_LARGE;
+    }
+
+    if (!ctx.tx.isFieldPresent(sfCounterpartySignature))
+    {
+        if (isDestinationLoosening(ctx.tx, limits, index))
+        {
+            JLOG(ctx.j.trace()) << "FirewallLimitSet: a loosening needs the counterparty's "
+                                   "signature";
+            return temBAD_SIGNER;
+        }
+        return tesSUCCESS;
+    }
+    return Transactor::checkSign(
+        ctx.view,
+        ctx.flags,
+        ctx.parentBatchId,
+        firewall.getAccountID(sfCounterparty),
+        ctx.tx.getFieldObject(sfCounterpartySignature),
+        ctx.j);
+}
+
+TER
 FirewallLimitSet::preclaim(PreclaimContext const& ctx)
 {
     AccountID const account = ctx.tx.getAccountID(sfAccount);
@@ -144,6 +234,9 @@ FirewallLimitSet::preclaim(PreclaimContext const& ctx)
         JLOG(ctx.j.trace()) << "FirewallLimitSet: the account has no firewall";
         return tecNO_TARGET;
     }
+
+    if (ctx.tx.isFieldPresent(sfDestination))
+        return preclaimDestination(ctx, *sleFirewall);
 
     Asset const asset = ctx.tx[sfAsset];
     auto const location = firewallLimitField(account, asset);
@@ -207,8 +300,66 @@ FirewallLimitSet::preclaim(PreclaimContext const& ctx)
 }
 
 TER
+FirewallLimitSet::applyDestination()
+{
+    AccountID const destination = ctx_.tx.getAccountID(sfDestination);
+    std::uint32_t const tag = ctx_.tx[~sfDestinationTag].value_or(0);
+    auto const slePreauth = view().peek(keylet::withdrawPreauth(accountID_, destination, tag));
+    if (!slePreauth)
+        return tefINTERNAL;  // LCOV_EXCL_LINE
+
+    Asset const asset = ctx_.tx[sfAsset];
+    STArray limits = slePreauth->isFieldPresent(sfDestinationLimits)
+        ? slePreauth->getFieldArray(sfDestinationLimits)
+        : STArray{sfDestinationLimits};
+    auto const index = firewallDestinationLimit(limits, asset);
+    auto const now = view().parentCloseTime();
+
+    if (ctx_.tx.isFlag(tfLimitDelete))
+    {
+        if (!index)
+            return tefINTERNAL;  // LCOV_EXCL_LINE
+        limits.erase(limits.begin() + static_cast<std::ptrdiff_t>(*index));
+    }
+    else if (index)
+    {
+        // What was spent in the current period is kept across a change.
+        STObject& limit = limits[*index];
+        auto const period = firewallLimitPeriod(limit, now);
+        limit.setFieldAmount(sfSpent, period.spent);
+        limit.setFieldU32(sfStartDate, period.startDate);
+        limit.setFieldAmount(sfLimitAmount, ctx_.tx[sfLimitAmount]);
+        limit.setFieldU32(sfPeriod, ctx_.tx[sfPeriod]);
+    }
+    else
+    {
+        STObject limit = STObject::makeInnerObject(sfFirewallLimit);
+        limit.setFieldAmount(sfLimitAmount, ctx_.tx[sfLimitAmount]);
+        limit.setFieldU32(sfPeriod, ctx_.tx[sfPeriod]);
+        limit.setFieldAmount(sfSpent, STAmount{asset});
+        limit.setFieldU32(sfStartDate, now.time_since_epoch().count());
+        limits.push_back(std::move(limit));
+    }
+
+    // An empty array is stored as absent.
+    if (limits.empty())
+    {
+        slePreauth->makeFieldAbsent(sfDestinationLimits);
+    }
+    else
+    {
+        slePreauth->setFieldArray(sfDestinationLimits, std::move(limits));
+    }
+    view().update(slePreauth);
+    return tesSUCCESS;
+}
+
+TER
 FirewallLimitSet::doApply()
 {
+    if (ctx_.tx.isFieldPresent(sfDestination))
+        return applyDestination();
+
     auto const location = firewallLimitField(accountID_, ctx_.tx[sfAsset]);
     if (!location)
         return tefINTERNAL;  // LCOV_EXCL_LINE

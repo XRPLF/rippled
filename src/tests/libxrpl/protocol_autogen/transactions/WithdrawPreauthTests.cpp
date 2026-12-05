@@ -32,6 +32,8 @@ TEST(TransactionsWithdrawPreauthTests, BuilderSettersRoundTrip)
     auto const authorizeValue = canonical_ACCOUNT();
     auto const unauthorizeValue = canonical_ACCOUNT();
     auto const destinationTagValue = canonical_UINT32();
+    auto const limitAmountValue = canonical_AMOUNT();
+    auto const periodValue = canonical_UINT32();
     auto const counterpartySignatureValue = canonical_OBJECT();
     auto const firewallIDValue = canonical_UINT256();
 
@@ -47,6 +49,8 @@ TEST(TransactionsWithdrawPreauthTests, BuilderSettersRoundTrip)
     builder.setAuthorize(authorizeValue);
     builder.setUnauthorize(unauthorizeValue);
     builder.setDestinationTag(destinationTagValue);
+    builder.setLimitAmount(limitAmountValue);
+    builder.setPeriod(periodValue);
 
     auto tx = builder.build(publicKey, secretKey);
 
@@ -100,6 +104,22 @@ TEST(TransactionsWithdrawPreauthTests, BuilderSettersRoundTrip)
         EXPECT_TRUE(tx.hasDestinationTag());
     }
 
+    {
+        auto const& expected = limitAmountValue;
+        auto const actualOpt = tx.getLimitAmount();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfLimitAmount should be present";
+        expectEqualField(expected, *actualOpt, "sfLimitAmount");
+        EXPECT_TRUE(tx.hasLimitAmount());
+    }
+
+    {
+        auto const& expected = periodValue;
+        auto const actualOpt = tx.getPeriod();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfPeriod should be present";
+        expectEqualField(expected, *actualOpt, "sfPeriod");
+        EXPECT_TRUE(tx.hasPeriod());
+    }
+
 }
 
 // 2 & 4) Start from an STTx, construct a builder from it, build a new wrapper,
@@ -119,6 +139,8 @@ TEST(TransactionsWithdrawPreauthTests, BuilderFromStTxRoundTrip)
     auto const authorizeValue = canonical_ACCOUNT();
     auto const unauthorizeValue = canonical_ACCOUNT();
     auto const destinationTagValue = canonical_UINT32();
+    auto const limitAmountValue = canonical_AMOUNT();
+    auto const periodValue = canonical_UINT32();
     auto const counterpartySignatureValue = canonical_OBJECT();
     auto const firewallIDValue = canonical_UINT256();
 
@@ -134,6 +156,8 @@ TEST(TransactionsWithdrawPreauthTests, BuilderFromStTxRoundTrip)
     initialBuilder.setAuthorize(authorizeValue);
     initialBuilder.setUnauthorize(unauthorizeValue);
     initialBuilder.setDestinationTag(destinationTagValue);
+    initialBuilder.setLimitAmount(limitAmountValue);
+    initialBuilder.setPeriod(periodValue);
 
     auto initialTx = initialBuilder.build(publicKey, secretKey);
 
@@ -183,6 +207,20 @@ TEST(TransactionsWithdrawPreauthTests, BuilderFromStTxRoundTrip)
         auto const actualOpt = rebuiltTx.getDestinationTag();
         ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfDestinationTag should be present";
         expectEqualField(expected, *actualOpt, "sfDestinationTag");
+    }
+
+    {
+        auto const& expected = limitAmountValue;
+        auto const actualOpt = rebuiltTx.getLimitAmount();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfLimitAmount should be present";
+        expectEqualField(expected, *actualOpt, "sfLimitAmount");
+    }
+
+    {
+        auto const& expected = periodValue;
+        auto const actualOpt = rebuiltTx.getPeriod();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfPeriod should be present";
+        expectEqualField(expected, *actualOpt, "sfPeriod");
     }
 
 }
@@ -250,6 +288,10 @@ TEST(TransactionsWithdrawPreauthTests, OptionalFieldsReturnNullopt)
     EXPECT_FALSE(tx.getUnauthorize().has_value());
     EXPECT_FALSE(tx.hasDestinationTag());
     EXPECT_FALSE(tx.getDestinationTag().has_value());
+    EXPECT_FALSE(tx.hasLimitAmount());
+    EXPECT_FALSE(tx.getLimitAmount().has_value());
+    EXPECT_FALSE(tx.hasPeriod());
+    EXPECT_FALSE(tx.getPeriod().has_value());
 }
 
 }
