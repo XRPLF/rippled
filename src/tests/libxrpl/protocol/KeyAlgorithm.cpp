@@ -3,6 +3,7 @@
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/hash/uhash.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
@@ -123,6 +124,7 @@ TEST(KeyAlgorithm, row_data)
     ASSERT_NE(secp256k1, nullptr);
     EXPECT_EQ(secp256k1->name, "secp256k1");
     EXPECT_EQ(secp256k1->publicKeyBytes, 33u);
+    EXPECT_EQ(secp256k1->minSignatureBytes, 64u);
     EXPECT_EQ(secp256k1->maxSignatureBytes, 72u);
     EXPECT_EQ(secp256k1->amendment, nullptr);
 
@@ -130,8 +132,18 @@ TEST(KeyAlgorithm, row_data)
     ASSERT_NE(ed25519, nullptr);
     EXPECT_EQ(ed25519->name, "ed25519");
     EXPECT_EQ(ed25519->publicKeyBytes, 33u);
+    EXPECT_EQ(ed25519->minSignatureBytes, 64u);
     EXPECT_EQ(ed25519->maxSignatureBytes, 64u);
     EXPECT_EQ(ed25519->amendment, nullptr);
+
+    auto const* const dilithium = keyAlgorithm(KeyType::Dilithium);
+    ASSERT_NE(dilithium, nullptr);
+    EXPECT_EQ(dilithium->name, "dilithium");
+    EXPECT_EQ(dilithium->publicKeyBytes, 1312u);
+    EXPECT_TRUE(dilithium->headers.empty());
+    EXPECT_EQ(dilithium->minSignatureBytes, 2420u);
+    EXPECT_EQ(dilithium->maxSignatureBytes, 2420u);
+    EXPECT_EQ(dilithium->amendment, &featureQuantum);
 
     EXPECT_EQ(keyAlgorithm(static_cast<KeyType>(99)), nullptr);
 }
@@ -156,6 +168,8 @@ TEST(KeyAlgorithm, enabled_sets)
     auto const compiled = EnabledAlgorithms::compiled();
     auto const fromRules =
         EnabledAlgorithms::fromRules(Rules{std::unordered_set<UInt256, beast::Uhash<>>{}});
+    auto const fromQuantumRules = EnabledAlgorithms::fromRules(
+        Rules{std::unordered_set<UInt256, beast::Uhash<>>{featureQuantum}});
 
     for (auto const& row : kKeyAlgorithms)
     {
@@ -163,7 +177,21 @@ TEST(KeyAlgorithm, enabled_sets)
         EXPECT_EQ(always.contains(row), row.amendment == nullptr);
         EXPECT_TRUE(compiled.contains(row));
         EXPECT_EQ(fromRules.contains(row), row.amendment == nullptr);
+        EXPECT_EQ(
+            fromQuantumRules.contains(row),
+            row.amendment == nullptr || row.amendment == &featureQuantum);
     }
+
+    // featureQuantum enables the Dilithium row.
+    auto const* const dilithium = keyAlgorithm(KeyType::Dilithium);
+    ASSERT_NE(dilithium, nullptr);
+    EXPECT_FALSE(always.contains(*dilithium));
+    EXPECT_FALSE(fromRules.contains(*dilithium));
+    EXPECT_TRUE(fromQuantumRules.contains(*dilithium));
+    EXPECT_EQ(maxSignatureBytes(fromRules), 72u);
+    EXPECT_EQ(maxPublicKeyBytes(fromRules), 33u);
+    EXPECT_EQ(maxSignatureBytes(fromQuantumRules), 2420u);
+    EXPECT_EQ(maxPublicKeyBytes(fromQuantumRules), 1312u);
 
     EXPECT_FALSE(EnabledAlgorithms{}.contains(kKeyAlgorithms[0]));
     EXPECT_EQ(maxSignatureBytes(EnabledAlgorithms{}), 0u);
@@ -214,6 +242,64 @@ TEST(KeyAlgorithm, gate_checks_role_and_set)
     // Bytes that no row matches.
     std::array<std::uint8_t, 33> const unknown{0x04};
     EXPECT_EQ(keyAlgorithmFor(makeSlice(unknown), kEveryRole, compiled), nullptr);
+
+    // Dilithium has every role, in a set that has its row.
+    auto const dilithium = generateKeyPair(KeyType::Dilithium, seed).first;
+    auto const withQuantum = EnabledAlgorithms::fromRules(
+        Rules{std::unordered_set<UInt256, beast::Uhash<>>{featureQuantum}});
+    auto const withoutAmendments =
+        EnabledAlgorithms::fromRules(Rules{std::unordered_set<UInt256, beast::Uhash<>>{}});
+    for (auto const role :
+         {KeyRole::Account,
+          KeyRole::ValidatorMaster,
+          KeyRole::ValidatorSigning,
+          KeyRole::PublisherKey,
+          KeyRole::NodeIdentity})
+    {
+        EXPECT_EQ(keyAlgorithmFor(dilithium, role, compiled), keyAlgorithm(KeyType::Dilithium));
+        EXPECT_EQ(keyAlgorithmFor(dilithium, role, withQuantum), keyAlgorithm(KeyType::Dilithium));
+        EXPECT_EQ(keyAlgorithmFor(dilithium, role, withoutAmendments), nullptr);
+        EXPECT_EQ(keyAlgorithmFor(dilithium, role, EnabledAlgorithms::alwaysEnabled()), nullptr);
+    }
+
+    // A key one byte shorter or longer than a Dilithium key matches no row.
+    for (std::size_t const size : {1311u, 1313u})
+    {
+        std::vector<std::uint8_t> const bytes(size, 0);
+        EXPECT_EQ(keyAlgorithmFor(makeSlice(bytes), kEveryRole, compiled), nullptr);
+    }
+}
+
+TEST(KeyAlgorithm, public_key_type_takes_the_rules)
+{
+    auto const seed = generateSeed("masterpassphrase");
+    std::unordered_set<UInt256, beast::Uhash<>> const noPresets{};
+    std::unordered_set<UInt256, beast::Uhash<>> const quantumPresets{featureQuantum};
+    Rules const noRules{noPresets};
+    Rules const quantumRules{quantumPresets};
+
+    for (auto const type : {KeyType::Secp256k1, KeyType::Ed25519, KeyType::Dilithium})
+    {
+        SCOPED_TRACE(to_string(type));
+        auto const pk = generateKeyPair(type, seed).first;
+
+        EXPECT_EQ(publicKeyType(pk), type);
+        EXPECT_EQ(publicKeyType(pk.slice(), quantumRules), type);
+        if (type == KeyType::Dilithium)
+        {
+            EXPECT_FALSE(publicKeyType(pk.slice(), noRules));
+        }
+        else
+        {
+            EXPECT_EQ(publicKeyType(pk.slice(), noRules), type);
+        }
+    }
+
+    // Bytes that no row matches have no type under any rules.
+    std::array<std::uint8_t, 33> const unknown{0x04};
+    EXPECT_FALSE(publicKeyType(makeSlice(unknown), noRules));
+    EXPECT_FALSE(publicKeyType(makeSlice(unknown), quantumRules));
+    EXPECT_FALSE(publicKeyType(Slice{}, quantumRules));
 }
 
 TEST(KeyAlgorithm, base58_round_trip_per_row)
@@ -256,6 +342,7 @@ TEST(KeyAlgorithm, operations_sign_and_verify)
         bool const deterministic = row.type == KeyType::Secp256k1 || row.type == KeyType::Ed25519;
 
         auto const sig = operations.signMessage(pk, sk, message);
+        EXPECT_GE(sig.size(), row.minSignatureBytes);
         EXPECT_LE(sig.size(), row.maxSignatureBytes);
         if (deterministic)
         {
@@ -277,6 +364,7 @@ TEST(KeyAlgorithm, operations_sign_and_verify)
         if (operations.signDigest != nullptr)
         {
             auto const digestSig = operations.signDigest(sk, digest);
+            EXPECT_GE(digestSig.size(), row.minSignatureBytes);
             EXPECT_LE(digestSig.size(), row.maxSignatureBytes);
             if (deterministic)
             {
@@ -293,7 +381,8 @@ TEST(KeyAlgorithm, operations_sign_and_verify)
         }
     }
 
-    // secp256k1 signs a digest; Ed25519 signs only a message.
+    // secp256k1 and Dilithium sign a digest; Ed25519 signs only a message.
     EXPECT_NE(keyOperations(*keyAlgorithm(KeyType::Secp256k1)).signDigest, nullptr);
     EXPECT_EQ(keyOperations(*keyAlgorithm(KeyType::Ed25519)).signDigest, nullptr);
+    EXPECT_NE(keyOperations(*keyAlgorithm(KeyType::Dilithium)).signDigest, nullptr);
 }
