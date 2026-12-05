@@ -17,11 +17,13 @@
 #include <test/unit_test/SuiteJournal.h>
 
 #include <xrpld/app/consensus/RCLValidations.h>
+#include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/ledger/OpenLedger.h>
 #include <xrpld/app/misc/OnChainManifests.h>
 #include <xrpld/app/misc/Transaction.h>
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/core/Config.h>
+#include <xrpld/core/TimeKeeper.h>
 
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
@@ -37,6 +39,7 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/ledger/ApplyView.h>
+#include <xrpl/ledger/Ledger.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
@@ -291,6 +294,32 @@ class SetManifest_test : public beast::unit_test::Suite
             return false;  // discard, corrupt or otherwise
         });
         return {ret, sink.messages().str()};
+    }
+
+    // What applyClosed gives: the result, and the balance of the account of
+    // the transaction in the view that the transaction was applied to.
+    struct ClosedApply
+    {
+        TER ter;
+        bool applied;
+        XRPAmount balance;
+    };
+
+    // Applies `tx` to a closed view that follows the last closed ledger, as a
+    // server does when it builds a ledger from a transaction set. Nothing is
+    // kept.
+    static ClosedApply
+    applyClosed(jtx::Env& env, STTx const& tx)
+    {
+        auto const next = std::make_shared<Ledger>(
+            *env.app().getLedgerMaster().getClosedLedger(), env.app().getTimeKeeper().closeTime());
+        OpenView view{next.get()};
+        auto const result = xrpl::apply(env.app(), view, tx, TapNone, env.journal);
+        auto const root = view.read(keylet::account(tx[sfAccount]));
+        return {
+            .ter = result.ter,
+            .applied = result.applied,
+            .balance = root ? root->at(sfBalance).xrp() : XRPAmount{0}};
     }
 
     // The transaction that the server builds for `manifest` on the open
@@ -2578,6 +2607,51 @@ class SetManifest_test : public beast::unit_test::Suite
     }
 
     void
+    testClosedLedgerFee(FeatureBitset features)
+    {
+        using namespace jtx;
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+
+        // The envelope has no sequence, so a result that claims a fee and
+        // changes nothing else would claim again in each later ledger.
+        {
+            testcase("Closed ledger: balance below the fee");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master);
+            env.close();
+            env(noop(master), Fee(XRP(1000) - drops(100)));
+            env.close();
+            env.require(Balance(master, drops(100)));
+
+            // The fee is 10 * (100 + 10 * 208) = 21'800 drops.
+            auto const tx = envelope(env, makeManifest(master, ephemeral, 1), master.id());
+            auto const result = applyClosed(env, *tx);
+            BEAST_EXPECTS(result.ter == terINSUF_FEE_B, transToken(result.ter));
+            BEAST_EXPECT(!result.applied);
+            BEAST_EXPECTS(result.balance == XRPAmount{100}, to_string(result.balance));
+        }
+
+        // A tel result is for the open ledger of this server only.
+        {
+            testcase("Closed ledger: fee mismatch");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master);
+            env.close();
+
+            auto const tx =
+                envelope(env, makeManifest(master, ephemeral, 1), master.id(), [](STObject& obj) {
+                    obj.setFieldAmount(sfFee, XRPAmount{1});
+                });
+            auto const result = applyClosed(env, *tx);
+            BEAST_EXPECTS(result.ter == tefFAILURE, transToken(result.ter));
+            BEAST_EXPECT(!result.applied);
+            BEAST_EXPECTS(result.balance == XRPAmount{1'000'000'000}, to_string(result.balance));
+        }
+    }
+
+    void
     testVerdictAcrossActivation(FeatureBitset features)
     {
         testcase("Verdict before activation is not cached");
@@ -2702,6 +2776,7 @@ public:
         testReplayInOpenLedger(all);
         testVerdictAcrossActivation(all);
         testAccountTxnID(all);
+        testClosedLedgerFee(all);
     }
 };
 

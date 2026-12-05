@@ -26,6 +26,7 @@
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
+#include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/core/NetworkIDService.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ReadView.h>
@@ -37,6 +38,7 @@
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
@@ -358,8 +360,14 @@ TER
 SetManifest::doApply()
 {
     auto sle = view().peek(keylet::account(accountID_));
+    // LCOV_EXCL_START preclaim read the same account in the same view
     if (!sle)
-        return tefINTERNAL;  // LCOV_EXCL_LINE
+    {
+        // A tec is replayable for this type, so the result is a tef.
+        UNREACHABLE("xrpl::SetManifest::doApply : account exists");
+        return tefINTERNAL;
+    }
+    // LCOV_EXCL_STOP
 
     STObject const& obj = manifestObject(ctx_.tx);
     auto const manifest = manifestKeys(obj);
@@ -473,15 +481,25 @@ SetManifest::checkFee(PreclaimContext const& ctx, XRPAmount baseFee)
     // not final: the same bytes are canonical on a server that has reached
     // the fee setting they were built for. The check also runs on a closed
     // ledger, so a proposer cannot charge the master account an arbitrary Fee
-    // by skipping it.
+    // by skipping it. There the result is a tef: a tel is for the open ledger
+    // of this server only.
     auto const canonical = canonicalSetManifestFee(ctx.view.fees().base, manifestObject(ctx.tx));
     if (!canonical || ctx.tx[sfFee].xrp() != *canonical)
     {
-        JLOG(ctx.j.trace()) << "SetManifest: non-canonical fee: " << to_string(ctx.tx[sfFee].xrp());
-        return telMANIFEST_FEE_MISMATCH;
+        JLOG(ctx.j.debug()) << "SetManifest: non-canonical fee: " << to_string(ctx.tx[sfFee].xrp());
+        return ctx.view.open() ? TER{telMANIFEST_FEE_MISMATCH} : TER{tefFAILURE};
     }
 
-    // Floor and balance are the ordinary rules.
+    // A tec claims a fee and consumes nothing, so the same envelope would
+    // claim again in a later ledger.
+    if (auto const sleAccount = ctx.view.read(keylet::account(ctx.tx[sfAccount]));
+        sleAccount && sleAccount->at(sfBalance).xrp() < *canonical)
+    {
+        JLOG(ctx.j.debug()) << "SetManifest: balance below the fee.";
+        return terINSUF_FEE_B;
+    }
+
+    // The floor is the ordinary rule.
     return Transactor::checkFee(ctx, baseFee);
 }
 
