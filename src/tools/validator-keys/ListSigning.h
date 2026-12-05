@@ -149,44 +149,30 @@ signList(UnsignedList const& list, PublicKey const& signingKey, SecretKey const&
  * Builds the document a publisher serves.
  *
  * Version 1 is `{blob, manifest, public_key, signature, version}`. Version 2
- * carries the blob and signature inside `blobs_v2`; when @p append is given it
- * must be a version 2 document for the same master key and the new blob is
- * added to it. A server verifies every blob under the newest manifest it has
- * seen for the publisher, so a manifest in @p append, top-level or per entry,
- * whose sequence is not below @p manifestBase64's is refused, and any other
- * manifest must verify for @p masterKey and name a signing key. Every entry's
- * effective manifest (its own, else the top-level one) must be
- * @p manifestBase64: a document holding a blob under an older manifest is
- * refused, and its lists are signed again with the token, without @p append.
- * Every entry's signature must verify under the token's signing key, and the
- * entries are copied. A server ignores a blob whose `sequence` is not above
- * the one it holds, so @p list's must be above every existing blob's.
+ * carries the blob and signature inside `blobs_v2`. With @p append, the new
+ * blob is added to that version 2 document: its blobs that have not expired
+ * are copied, and every one of them must be signed under @p manifest, since a
+ * server verifies every blob under the newest manifest it has seen.
  *
- * @throws std::runtime_error if @p manifestBase64 does not deserialize and
- *         verify, names no signing key or belongs to another master key than
- *         @p masterKey; or if @p append is not a version 2 document for
- *         @p masterKey, already holds the maximum number of blobs that have
- *         not expired, holds a malformed entry, holds a manifest that does
- *         not deserialize and verify or has no signing key, holds a manifest
- *         for another master key, holds a manifest whose sequence is not
- *         below the token's, holds a blob under an older manifest, holds a
- *         blob whose signature does not verify under the token's signing key,
- *         or holds a blob whose `sequence` is not below @p list's; or if
- *         @p list's `expiration` is not after @p now
- *
- * @param manifestBase64 The token's manifest as base64
- * @param masterKey The publisher's master key
+ * @param manifest The token's manifest
  * @param list The signed list
  * @param signatureHex The list's signature as hex
  * @param version 1 or 2
  * @param append A version 2 document to add the blob to
  * @param now Seconds since the XRP Ledger epoch
  * @return The document
+ *
+ * @throws std::runtime_error if @p manifest names no signing key; if
+ *         @p list's `expiration` is not after @p now; or if @p append is not
+ *         a version 2 document of the same master key, holds a malformed
+ *         entry, a manifest that is not older than @p manifest, a blob under
+ *         an older manifest, a blob whose signature does not verify, a blob
+ *         whose `sequence` is not below @p list's, or the most blobs a
+ *         document can hold
  */
 [[nodiscard]] json::Value
 makeSignedList(
-    std::string const& manifestBase64,
-    PublicKey const& masterKey,
+    Manifest const& manifest,
     UnsignedList const& list,
     std::string const& signatureHex,
     unsigned version,

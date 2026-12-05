@@ -168,6 +168,361 @@ blobList(std::string const& blobBytes)
     }
 }
 
+// One blob of a published list: a version 1 document's own, or one entry of
+// `blobs_v2`.
+struct BlobEntry
+{
+    std::string blob;
+    std::string signature;
+    std::optional<std::string> manifest;
+};
+
+// Reads a `blobs_v2` entry as a server does: an object with `blob` and
+// `signature` strings and an optional `manifest` string.
+[[nodiscard]] std::optional<BlobEntry>
+blobEntry(json::Value const& entry)
+{
+    if (!entry.isObject() || !entry.isMember(jss::blob) || !entry[jss::blob].isString() ||
+        !entry.isMember(jss::signature) || !entry[jss::signature].isString() ||
+        (entry.isMember(jss::manifest) && !entry[jss::manifest].isString()))
+        return std::nullopt;
+    BlobEntry result{
+        .blob = entry[jss::blob].asString(),
+        .signature = entry[jss::signature].asString(),
+        .manifest = std::nullopt,
+    };
+    if (entry.isMember(jss::manifest))
+        result.manifest = entry[jss::manifest].asString();
+    return result;
+}
+
+// Whether a manifest in the document to append to is the token's. A server
+// that applied a manifest rejects an older or equal one, and with it every
+// blob signed under it, so any other manifest must be older. It must also
+// verify for the same master key, or its blobs were never the publisher's.
+[[nodiscard]] bool
+isCurrentManifest(std::string const& base64, Manifest const& current)
+{
+    auto const published = parseManifest(base64);
+    if (!published)
+        Throw<std::runtime_error>("The list to append to holds an invalid manifest");
+    if (published->serialized == current.serialized)
+        return true;
+    if (published->masterKey != current.masterKey)
+        Throw<std::runtime_error>("The list to append to holds a manifest for another master key");
+    if (!published->signingKey)
+        Throw<std::runtime_error>("The list to append to holds an invalid manifest");
+    if (published->sequence >= current.sequence)
+    {
+        Throw<std::runtime_error>(
+            "The list to append to was signed under manifest sequence " +
+            std::to_string(published->sequence) +
+            "; append with a token whose manifest sequence is higher");
+    }
+    return false;
+}
+
+// The blobs of the version 2 document @p existing that a list of @p sequence
+// can be appended to: every blob is signed under @p current, and those that
+// have not expired at @p now are returned.
+[[nodiscard]] json::Value
+appendableBlobs(
+    json::Value const& existing,
+    Manifest const& current,
+    PublicKey const& signingKey,
+    std::uint32_t sequence,
+    std::uint32_t now)
+{
+    if (!existing.isObject() || !existing.isMember(jss::version) ||
+        !existing[jss::version].isInt() || existing[jss::version].asInt() != 2 ||
+        !existing.isMember(jss::blobs_v2) || !existing[jss::blobs_v2].isArray() ||
+        !existing.isMember(jss::manifest) || !existing[jss::manifest].isString())
+        Throw<std::runtime_error>("The list to append to is not a version 2 list");
+    if (!existing.isMember(jss::public_key) || !existing[jss::public_key].isString() ||
+        !boost::iequals(existing[jss::public_key].asString(), strHex(current.masterKey)))
+        Throw<std::runtime_error>("The list to append to belongs to another master key");
+
+    bool const topCurrent = isCurrentManifest(existing[jss::manifest].asString(), current);
+
+    // A server ignores an expired blob and verify_list fails a document
+    // holding one, so expired blobs are left out; their sequences still
+    // bound the appended list's.
+    json::Value kept(json::ValueType::Array);
+    std::uint32_t highest = 0;
+    for (auto const& json : existing[jss::blobs_v2])
+    {
+        auto const entry = blobEntry(json);
+        if (!entry)
+            Throw<std::runtime_error>("The list to append to holds an invalid blob");
+        auto const bytes = decodeBase64Exact(entry->blob);
+        auto const signature = strUnHex(entry->signature);
+        if (!bytes || !signature)
+            Throw<std::runtime_error>("The list to append to holds an invalid blob");
+        // A server verifies every blob under the newest manifest it has seen.
+        if (!(entry->manifest ? isCurrentManifest(*entry->manifest, current) : topCurrent))
+        {
+            Throw<std::runtime_error>(
+                "The list to append to holds a blob under an older manifest; sign its lists "
+                "again with this token, without --append");
+        }
+        if (!verify(signingKey, makeSlice(*bytes), makeSlice(*signature)))
+        {
+            Throw<std::runtime_error>(
+                "The list to append to holds a blob whose signature does not verify");
+        }
+        auto const published = blobList(*bytes);
+        highest = std::max(highest, published.sequence);
+        if (published.expiration > now)
+            kept.append(json);
+    }
+    if (kept.size() >= kMaxBlobs)
+    {
+        Throw<std::runtime_error>(
+            "The list to append to already holds " + std::to_string(kMaxBlobs) + " blobs");
+    }
+    // A server ignores a blob whose sequence is not above the one it holds.
+    if (sequence <= highest)
+    {
+        Throw<std::runtime_error>(
+            "The list to append has sequence " + std::to_string(sequence) +
+            "; the document already holds sequence " + std::to_string(highest));
+    }
+    return kept;
+}
+
+// The report verify_list prints.
+struct Report
+{
+    json::Value json{json::ValueType::Object};
+
+    Report()
+    {
+        json["ok"] = true;
+        json["errors"] = json::Value(json::ValueType::Array);
+    }
+
+    void
+    fail(std::string const& error)
+    {
+        json["ok"] = false;
+        json["errors"].append(error);
+    }
+};
+
+// Checks the document's `public_key` and `manifest`. Returns nothing when the
+// report is final.
+[[nodiscard]] std::optional<Manifest>
+publisherManifest(
+    json::Value const& list,
+    std::optional<PublicKey> const& expectedKey,
+    Report& report)
+{
+    if (!list.isMember(jss::public_key) || !list[jss::public_key].isString() ||
+        !list.isMember(jss::manifest) || !list[jss::manifest].isString())
+    {
+        report.fail(R"("public_key" and "manifest" must be strings)");
+        return std::nullopt;
+    }
+
+    auto manifest = parseManifest(list[jss::manifest].asString());
+    if (!manifest)
+    {
+        report.fail("\"manifest\" does not deserialize and verify");
+        return std::nullopt;
+    }
+    report.json[jss::public_key] = strHex(manifest->masterKey);
+    report.json["manifest_sequence"] = manifest->sequence;
+
+    if (manifest->revoked() || !manifest->signingKey)
+    {
+        report.fail("the publisher's master key is revoked");
+        return std::nullopt;
+    }
+
+    auto const declared = parseHexKey(list[jss::public_key].asString());
+    if (!declared || *declared != manifest->masterKey)
+        report.fail("\"public_key\" is not the manifest's master key");
+    if (expectedKey && *expectedKey != manifest->masterKey)
+        report.fail("the master key is not the expected key");
+    return manifest;
+}
+
+// The blobs of a version 1 or 2 document. Returns nothing when the report is
+// final.
+[[nodiscard]] std::optional<std::vector<BlobEntry>>
+documentEntries(json::Value const& list, std::uint32_t version, Report& report)
+{
+    if (version == 1)
+    {
+        if (!list.isMember(jss::blob) || !list[jss::blob].isString() ||
+            !list.isMember(jss::signature) || !list[jss::signature].isString() ||
+            list.isMember(jss::blobs_v2))
+        {
+            report.fail(R"(a version 1 list needs "blob" and "signature" and no "blobs_v2")");
+            return std::nullopt;
+        }
+        return std::vector<BlobEntry>{{
+            .blob = list[jss::blob].asString(),
+            .signature = list[jss::signature].asString(),
+            .manifest = std::nullopt,
+        }};
+    }
+
+    if (!list.isMember(jss::blobs_v2) || !list[jss::blobs_v2].isArray() ||
+        list[jss::blobs_v2].size() == 0 || list[jss::blobs_v2].size() > kMaxBlobs ||
+        list.isMember(jss::blob) || list.isMember(jss::signature))
+    {
+        report.fail(
+            "a version 2 list needs 1 to " + std::to_string(kMaxBlobs) +
+            R"( "blobs_v2" entries and no top-level "blob")");
+        return std::nullopt;
+    }
+    std::vector<BlobEntry> entries;
+    entries.reserve(list[jss::blobs_v2].size());
+    for (auto const& json : list[jss::blobs_v2])
+    {
+        auto entry = blobEntry(json);
+        if (!entry)
+        {
+            report.fail(
+                "every \"blobs_v2\" entry needs \"blob\" and \"signature\" strings and "
+                "an optional \"manifest\" string");
+            return std::nullopt;
+        }
+        entries.push_back(std::move(*entry));
+    }
+    return entries;
+}
+
+// Checks the blobs of a document in order, the way a server applies them.
+class BlobChecker
+{
+public:
+    // The signing key and sequence of the manifest a server holds.
+    struct Held
+    {
+        PublicKey signingKey;
+        std::uint32_t sequence;
+    };
+
+private:
+    Report& report_;
+    PublicKey masterKey_;
+    Held top_;
+    // Unset until the first blob applies a manifest.
+    std::optional<Held> held_;
+    std::optional<std::set<PublicKey>> want_;
+    std::uint32_t now_;
+    // The sequence and index of the last blob that parsed, for the order check.
+    std::optional<std::pair<std::uint32_t, std::size_t>> previous_;
+    std::size_t index_ = 0;
+
+public:
+    // @p top is the document's own manifest, of the publisher @p masterKey.
+    BlobChecker(
+        Report& report,
+        PublicKey const& masterKey,
+        Held const& top,
+        std::optional<UnsignedList> const& expectedRoster,
+        std::uint32_t now)
+        : report_(report), masterKey_(masterKey), top_(top), now_(now)
+    {
+        if (expectedRoster)
+            want_.emplace(expectedRoster->validators.begin(), expectedRoster->validators.end());
+        report_.json["blobs"] = json::Value(json::ValueType::Array);
+    }
+
+    void
+    check(BlobEntry const& entry)
+    {
+        auto const index = index_++;
+        auto const where = "blob " + std::to_string(index);
+        auto const held = apply(entry, where);
+
+        auto const sig = strUnHex(entry.signature);
+        auto const data = base64Decode(entry.blob);
+        if (!sig || !verify(held.signingKey, makeSlice(data), makeSlice(*sig)))
+            report_.fail(where + ": the signature does not verify under the signing key");
+
+        report_.json["blobs"].append(contents(data, index, where));
+    }
+
+    // The manifest a server holds after the blobs checked so far.
+    [[nodiscard]] Held
+    held() const
+    {
+        return held_.value_or(top_);
+    }
+
+private:
+    // Each blob applies its own manifest, else the top-level one, and a
+    // server keeps the first applied until a higher sequence replaces it.
+    Held
+    apply(BlobEntry const& entry, std::string const& where)
+    {
+        Held effective = top_;
+        if (entry.manifest)
+        {
+            auto const own = parseManifest(*entry.manifest);
+            if (!own || own->masterKey != masterKey_)
+            {
+                report_.fail(where + ": its \"manifest\" is not this publisher's");
+            }
+            else if (own->revoked() || !own->signingKey)
+            {
+                report_.fail(where + ": its \"manifest\" revokes the publisher's master key");
+            }
+            else
+            {
+                effective = Held{.signingKey = *own->signingKey, .sequence = own->sequence};
+            }
+        }
+        if (!held_ || effective.sequence > held_->sequence)
+            held_ = effective;
+        return *held_;
+    }
+
+    // Parses a blob and checks its expiry, order and validators.
+    [[nodiscard]] json::Value
+    contents(std::string const& data, std::size_t index, std::string const& where)
+    {
+        json::Value found(json::ValueType::Object);
+        std::optional<UnsignedList> parsed;
+        try
+        {
+            parsed = checkedList(data, parseObject(data));
+        }
+        catch (std::runtime_error const& e)
+        {
+            report_.fail(where + ": " + e.what());
+            return found;
+        }
+
+        found[jss::sequence] = parsed->sequence;
+        if (parsed->effective)
+            found[jss::effective] = *parsed->effective;
+        found[jss::expiration] = parsed->expiration;
+        found[jss::validators] = json::UInt(parsed->validators.size());
+        found["expired"] = parsed->expiration <= now_;
+
+        if (parsed->expiration <= now_)
+            report_.fail(where + ": expired");
+
+        if (previous_ && parsed->sequence <= previous_->first)
+        {
+            report_.fail(
+                where + ": \"sequence\" is not above blob " + std::to_string(previous_->second) +
+                "'s");
+        }
+        previous_.emplace(parsed->sequence, index);
+
+        if (want_ &&
+            std::set<PublicKey>(parsed->validators.begin(), parsed->validators.end()) != *want_)
+            report_.fail(where + ": the validators differ from the expected list");
+        return found;
+    }
+};
+
 }  // namespace
 
 std::string
@@ -267,8 +622,7 @@ signList(UnsignedList const& list, PublicKey const& signingKey, SecretKey const&
 
 json::Value
 makeSignedList(
-    std::string const& manifestBase64,
-    PublicKey const& masterKey,
+    Manifest const& manifest,
     UnsignedList const& list,
     std::string const& signatureHex,
     unsigned version,
@@ -280,109 +634,12 @@ makeSignedList(
         Throw<std::runtime_error>("Unsupported list version");
     if (version == 1 && append)
         Throw<std::runtime_error>("A version 1 list holds one blob; use version 2 to append");
-
-    // The token's manifest must verify and belong to the list's master key.
-    auto const current = parseManifest(manifestBase64);
-    if (!current || current->masterKey != masterKey || !current->signingKey)
+    if (!manifest.signingKey)
         Throw<std::runtime_error>("The token holds an invalid manifest");
 
     json::Value jv(json::ValueType::Object);
-    if (append)
-    {
-        auto const& existing = *append;
-        if (!existing.isObject() || !existing.isMember(jss::version) ||
-            !existing[jss::version].isInt() || existing[jss::version].asInt() != 2 ||
-            !existing.isMember(jss::blobs_v2) || !existing[jss::blobs_v2].isArray() ||
-            !existing.isMember(jss::manifest) || !existing[jss::manifest].isString())
-            Throw<std::runtime_error>("The list to append to is not a version 2 list");
-        if (!existing.isMember(jss::public_key) || !existing[jss::public_key].isString() ||
-            !boost::iequals(existing[jss::public_key].asString(), strHex(masterKey)))
-            Throw<std::runtime_error>("The list to append to belongs to another master key");
-
-        // Whether a manifest in the document is the token's. A server that
-        // applied a manifest rejects an older or equal one, and with it every
-        // blob signed under it, so any other manifest must be older; it must
-        // also verify for the list's master key, or its blobs were never the
-        // publisher's.
-        auto const isCurrent = [&](std::string const& base64) {
-            auto const published = parseManifest(base64);
-            if (!published)
-                Throw<std::runtime_error>("The list to append to holds an invalid manifest");
-            if (published->serialized == current->serialized)
-                return true;
-            if (published->masterKey != masterKey)
-            {
-                Throw<std::runtime_error>(
-                    "The list to append to holds a manifest for another master key");
-            }
-            if (!published->signingKey)
-                Throw<std::runtime_error>("The list to append to holds an invalid manifest");
-            if (published->sequence >= current->sequence)
-            {
-                Throw<std::runtime_error>(
-                    "The list to append to was signed under manifest sequence " +
-                    std::to_string(published->sequence) +
-                    "; append with a token whose manifest sequence is higher");
-            }
-            return false;
-        };
-        bool const topCurrent = isCurrent(existing[jss::manifest].asString());
-
-        // A server ignores an expired blob and verify_list fails a document
-        // holding one, so expired blobs are left out; their sequences still
-        // bound the appended list's.
-        json::Value kept(json::ValueType::Array);
-        std::uint32_t highest = 0;
-        for (auto const& entry : existing[jss::blobs_v2])
-        {
-            if (!entry.isObject() || !entry.isMember(jss::blob) || !entry[jss::blob].isString() ||
-                !entry.isMember(jss::signature) || !entry[jss::signature].isString())
-                Throw<std::runtime_error>("The list to append to holds an invalid blob");
-            auto const bytes = decodeBase64Exact(entry[jss::blob].asString());
-            auto const signature = strUnHex(entry[jss::signature].asString());
-            if (!bytes || !signature)
-                Throw<std::runtime_error>("The list to append to holds an invalid blob");
-            auto entryCurrent = topCurrent;
-            if (entry.isMember(jss::manifest))
-            {
-                if (!entry[jss::manifest].isString())
-                    Throw<std::runtime_error>("The list to append to holds an invalid manifest");
-                entryCurrent = isCurrent(entry[jss::manifest].asString());
-            }
-            // A server verifies every blob under the newest manifest it has seen.
-            if (!entryCurrent)
-            {
-                Throw<std::runtime_error>(
-                    "The list to append to holds a blob under an older manifest; sign its lists "
-                    "again with this token, without --append");
-            }
-            if (!verify(*current->signingKey, makeSlice(*bytes), makeSlice(*signature)))
-            {
-                Throw<std::runtime_error>(
-                    "The list to append to holds a blob whose signature does not verify");
-            }
-            auto const published = blobList(*bytes);
-            highest = std::max(highest, published.sequence);
-            if (published.expiration > now)
-                kept.append(entry);
-        }
-        if (kept.size() >= kMaxBlobs)
-        {
-            Throw<std::runtime_error>(
-                "The list to append to already holds " + std::to_string(kMaxBlobs) + " blobs");
-        }
-        // A server ignores a blob whose sequence is not above the one it holds.
-        if (list.sequence <= highest)
-        {
-            Throw<std::runtime_error>(
-                "The list to append has sequence " + std::to_string(list.sequence) +
-                "; the document already holds sequence " + std::to_string(highest));
-        }
-        jv[jss::blobs_v2] = kept;
-    }
-
-    jv[jss::manifest] = manifestBase64;
-    jv[jss::public_key] = strHex(masterKey);
+    jv[jss::manifest] = base64Encode(manifest.serialized);
+    jv[jss::public_key] = strHex(manifest.masterKey);
     jv[jss::version] = unsafeCast<int>(version);
 
     auto const blob = base64Encode(list.bytes);
@@ -393,6 +650,9 @@ makeSignedList(
         return jv;
     }
 
+    jv[jss::blobs_v2] = append
+        ? appendableBlobs(*append, manifest, *manifest.signingKey, list.sequence, now)
+        : json::Value(json::ValueType::Array);
     json::Value entry(json::ValueType::Object);
     entry[jss::blob] = blob;
     entry[jss::signature] = signatureHex;
@@ -418,214 +678,41 @@ verifyList(
     std::optional<PublicKey> const& expectedKey,
     std::uint32_t now)
 {
-    json::Value report(json::ValueType::Object);
-    report["ok"] = true;
-    report["errors"] = json::Value(json::ValueType::Array);
-    auto const fail = [&report](std::string const& error) {
-        report["ok"] = false;
-        report["errors"].append(error);
-    };
-
+    Report report;
     if (!list.isObject())
     {
-        fail("the list is not a JSON object");
-        return report;
+        report.fail("the list is not a JSON object");
+        return report.json;
     }
 
     auto const version = listInteger(list, jss::version);
     if (!version || (*version != 1 && *version != 2))
     {
-        fail("\"version\" must be 1 or 2");
-        return report;
+        report.fail("\"version\" must be 1 or 2");
+        return report.json;
     }
-    report[jss::version] = *version;
+    report.json[jss::version] = *version;
 
-    if (!list.isMember(jss::public_key) || !list[jss::public_key].isString() ||
-        !list.isMember(jss::manifest) || !list[jss::manifest].isString())
+    auto const manifest = publisherManifest(list, expectedKey, report);
+    if (!manifest || !manifest->signingKey)
+        return report.json;
+
+    BlobChecker checker(
+        report,
+        manifest->masterKey,
+        {.signingKey = *manifest->signingKey, .sequence = manifest->sequence},
+        expectedRoster,
+        now);
+    if (auto const entries = documentEntries(list, *version, report))
     {
-        fail(R"("public_key" and "manifest" must be strings)");
-        return report;
+        for (auto const& entry : *entries)
+            checker.check(entry);
     }
-
-    auto manifest = parseManifest(list[jss::manifest].asString());
-    if (!manifest)
-    {
-        fail("\"manifest\" does not deserialize and verify");
-        return report;
-    }
-    report[jss::public_key] = strHex(manifest->masterKey);
-    report["manifest_sequence"] = manifest->sequence;
-
-    if (manifest->revoked() || !manifest->signingKey)
-    {
-        fail("the publisher's master key is revoked");
-        return report;
-    }
-    report["signing_key"] = strHex(*manifest->signingKey);
-
-    {
-        auto const declared = parseHexKey(list[jss::public_key].asString());
-        if (!declared || *declared != manifest->masterKey)
-            fail("\"public_key\" is not the manifest's master key");
-    }
-    if (expectedKey && *expectedKey != manifest->masterKey)
-        fail("the master key is not the expected key");
-
-    struct Entry
-    {
-        std::string blob;
-        std::string signature;
-        std::optional<std::string> manifest;
-    };
-    std::vector<Entry> entries;
-    if (*version == 1)
-    {
-        if (!list.isMember(jss::blob) || !list[jss::blob].isString() ||
-            !list.isMember(jss::signature) || !list[jss::signature].isString() ||
-            list.isMember(jss::blobs_v2))
-        {
-            fail(R"(a version 1 list needs "blob" and "signature" and no "blobs_v2")");
-            return report;
-        }
-        entries.push_back({
-            .blob = list[jss::blob].asString(),
-            .signature = list[jss::signature].asString(),
-            .manifest = {},
-        });
-    }
-    else
-    {
-        if (!list.isMember(jss::blobs_v2) || !list[jss::blobs_v2].isArray() ||
-            list[jss::blobs_v2].size() == 0 || list[jss::blobs_v2].size() > kMaxBlobs ||
-            list.isMember(jss::blob) || list.isMember(jss::signature))
-        {
-            fail(
-                "a version 2 list needs 1 to " + std::to_string(kMaxBlobs) +
-                R"( "blobs_v2" entries and no top-level "blob")");
-            return report;
-        }
-        for (auto const& entry : list[jss::blobs_v2])
-        {
-            if (!entry.isObject() || !entry.isMember(jss::blob) || !entry[jss::blob].isString() ||
-                !entry.isMember(jss::signature) || !entry[jss::signature].isString() ||
-                (entry.isMember(jss::manifest) && !entry[jss::manifest].isString()))
-            {
-                fail(
-                    "every \"blobs_v2\" entry needs \"blob\" and \"signature\" strings and "
-                    "an optional \"manifest\" string");
-                return report;
-            }
-            std::optional<std::string> entryManifest;
-            if (entry.isMember(jss::manifest))
-                entryManifest = entry[jss::manifest].asString();
-            entries.push_back({
-                .blob = entry[jss::blob].asString(),
-                .signature = entry[jss::signature].asString(),
-                .manifest = entryManifest,
-            });
-        }
-    }
-
-    std::optional<std::set<PublicKey>> want;
-    if (expectedRoster)
-        want.emplace(expectedRoster->validators.begin(), expectedRoster->validators.end());
-
-    report["blobs"] = json::Value(json::ValueType::Array);
-    // held points at the top-level manifest or at heldOwn, an entry's manifest
-    std::optional<Manifest> heldOwn;
-    Manifest const* held = nullptr;
-    // The sequence and index of the last blob that parsed, for the order check
-    std::optional<std::pair<std::uint32_t, std::size_t>> previous;
-    std::size_t index = 0;
-    for (auto const& entry : entries)
-    {
-        auto const current = index;
-        auto const where = "blob " + std::to_string(index++);
-        json::Value found(json::ValueType::Object);
-
-        // Each blob applies its own manifest, else the top-level one, and a
-        // server keeps the first applied until a higher sequence replaces it.
-        std::optional<Manifest> own;
-        if (entry.manifest)
-        {
-            auto m = parseManifest(*entry.manifest);
-            if (!m || m->masterKey != manifest->masterKey)
-            {
-                fail(where + ": its \"manifest\" is not this publisher's");
-            }
-            else if (m->revoked() || !m->signingKey)
-            {
-                fail(where + ": its \"manifest\" revokes the publisher's master key");
-            }
-            else
-            {
-                own = std::move(m);
-            }
-        }
-        Manifest const& effective = own ? *own : *manifest;
-        if (held == nullptr || effective.sequence > held->sequence)
-        {
-            if (own)
-            {
-                heldOwn = std::move(own);
-                held = &*heldOwn;
-            }
-            else
-            {
-                held = &*manifest;
-            }
-        }
-
-        auto const sig = strUnHex(entry.signature);
-        auto const data = base64Decode(entry.blob);
-        if (!sig || !verify(*held->signingKey, makeSlice(data), makeSlice(*sig)))
-            fail(where + ": the signature does not verify under the signing key");
-
-        std::optional<UnsignedList> parsed;
-        try
-        {
-            parsed = checkedList(data, parseObject(data));
-        }
-        catch (std::runtime_error const& e)
-        {
-            fail(where + ": " + e.what());
-        }
-
-        if (parsed)
-        {
-            found[jss::sequence] = parsed->sequence;
-            if (parsed->effective)
-                found[jss::effective] = *parsed->effective;
-            found[jss::expiration] = parsed->expiration;
-            found[jss::validators] = json::UInt(parsed->validators.size());
-            found["expired"] = parsed->expiration <= now;
-
-            if (parsed->expiration <= now)
-                fail(where + ": expired");
-
-            if (previous && parsed->sequence <= previous->first)
-            {
-                fail(
-                    where + ": \"sequence\" is not above blob " + std::to_string(previous->second) +
-                    "'s");
-            }
-            previous.emplace(parsed->sequence, current);
-
-            if (want)
-            {
-                std::set<PublicKey> const have(
-                    parsed->validators.begin(), parsed->validators.end());
-                if (have != *want)
-                    fail(where + ": the validators differ from the expected list");
-            }
-        }
-
-        report["blobs"].append(found);
-    }
-
-    report["signing_key"] = strHex(*held->signingKey);
-    report["manifest_sequence"] = held->sequence;
-    return report;
+    // The manifest a server holds after the blobs: the document's, or a
+    // blob's own.
+    report.json["signing_key"] = strHex(checker.held().signingKey);
+    report.json["manifest_sequence"] = checker.held().sequence;
+    return report.json;
 }
 
 }  // namespace xrpl::tools

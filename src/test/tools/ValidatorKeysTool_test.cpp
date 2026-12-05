@@ -161,8 +161,7 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
         std::uint32_t now)
     {
         return makeSignedList(
-            signer.manifest,
-            master,
+            required(deserializeManifest(base64Decode(signer.manifest))),
             list,
             signList(list, signer.signingKey, signer.signingSecret),
             version,
@@ -298,14 +297,7 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
             auto const manifest = required(deserializeManifest(base64Decode(finished.manifest)));
             auto const sig = required(strUnHex(external.signHex(strHex(makeSlice(list1.bytes)))));
             BEAST_EXPECT(verify(external.publicKey(), makeSlice(list1.bytes), makeSlice(sig)));
-            auto const doc = makeSignedList(
-                base64Encode(manifest.serialized),
-                manifest.masterKey,
-                list1,
-                strHex(sig),
-                1,
-                std::nullopt,
-                now);
+            auto const doc = makeSignedList(manifest, list1, strHex(sig), 1, std::nullopt, now);
             {
                 auto const best = serverBest(env, keys.publicKey(), doc);
                 BEAST_EXPECTS(best == ListDisposition::Accepted, to_string(best));

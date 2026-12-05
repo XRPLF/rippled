@@ -442,9 +442,7 @@ cmdCreateKeys(Args const&, Context const& ctx)
 int
 cmdCreateExternal(Args const& args, Context const& ctx)
 {
-    auto const publicKey = parsePublicKey(args[0]);
-    // Every PublicKey has a type, so value_or never falls back.
-    SigningKeys const keys(publicKey);
+    SigningKeys const keys(parsePublicKey(args[0]));
     createKeyFile(ctx.options.keyFile, keys);
     storedNotice(ctx.options.keyFile, ctx.out);
     return EXIT_SUCCESS;
@@ -690,24 +688,18 @@ cmdShowManifest(Args const& args, Context const& ctx)
     Throw<std::runtime_error>("Unknown encoding '" + encoding + "'");
 }
 
-// The manifest a list is signed under when the signing key is external, and
-// the signing key it delegates to.
-std::pair<Manifest, PublicKey>
-loadSigningManifest(Context const& ctx, char const* command)
+// The key a manifest delegates to.
+[[nodiscard]] PublicKey
+signingKeyOf(Manifest const& manifest)
 {
-    if (!ctx.options.manifestFile)
-        Throw<std::runtime_error>(std::string(command) + " needs --manifest-file");
-    auto manifest = loadManifestFile(*ctx.options.manifestFile);
     if (!manifest.signingKey)
         Throw<std::runtime_error>("The manifest is revoked");
-    auto const signingKey = *manifest.signingKey;
-    return {std::move(manifest), signingKey};
+    return *manifest.signingKey;
 }
 
 void
 emitSignedList(
-    std::string const& manifestBase64,
-    PublicKey const& masterKey,
+    Manifest const& manifest,
     UnsignedList const& list,
     std::string const& signatureHex,
     Context const& ctx,
@@ -717,13 +709,7 @@ emitSignedList(
     if (ctx.options.appendFile)
         append = readJsonFile(*ctx.options.appendFile);
     output.json(makeSignedList(
-        manifestBase64,
-        masterKey,
-        list,
-        signatureHex,
-        ctx.options.listVersion.value_or(1),
-        append,
-        netClockNow()));
+        manifest, list, signatureHex, ctx.options.listVersion.value_or(1), append, netClockNow()));
 }
 
 int
@@ -747,14 +733,18 @@ cmdSignList(Args const& args, Context const& ctx)
 
     auto const list = loadUnsignedList(args[0]);
     auto const signature = signList(list, signingKey, token.validationSecret);
-    emitSignedList(token.manifest, manifest->masterKey, list, signature, ctx, output);
+    emitSignedList(*manifest, list, signature, ctx, output);
     return EXIT_SUCCESS;
 }
 
 int
 cmdStartSignList(Args const& args, Context const& ctx)
 {
-    loadSigningManifest(ctx, "start_sign_list");
+    if (!ctx.options.manifestFile)
+        Throw<std::runtime_error>("start_sign_list needs --manifest-file");
+    // The bytes do not depend on the manifest. It is checked here so that a
+    // manifest finish_sign_list would refuse fails before the hardware signs.
+    std::ignore = signingKeyOf(loadManifestFile(*ctx.options.manifestFile));
     auto const list = loadUnsignedList(args[0]);
     requireUnexpired(list, netClockNow());
     ctx.out << strHex(makeSlice(list.bytes)) << std::endl;
@@ -764,7 +754,10 @@ cmdStartSignList(Args const& args, Context const& ctx)
 int
 cmdFinishSignList(Args const& args, Context const& ctx)
 {
-    auto const [manifest, signingKey] = loadSigningManifest(ctx, "finish_sign_list");
+    if (!ctx.options.manifestFile)
+        Throw<std::runtime_error>("finish_sign_list needs --manifest-file");
+    auto const manifest = loadManifestFile(*ctx.options.manifestFile);
+    auto const signingKey = signingKeyOf(manifest);
     Output output(ctx, args[1], kPublished);
 
     auto const list = loadUnsignedList(args[1]);
@@ -772,8 +765,7 @@ cmdFinishSignList(Args const& args, Context const& ctx)
     if (!verify(signingKey, makeSlice(list.bytes), makeSlice(sig)))
         Throw<std::runtime_error>("The signature does not verify under the manifest's signing key");
 
-    emitSignedList(
-        base64Encode(manifest.serialized), manifest.masterKey, list, strHex(sig), ctx, output);
+    emitSignedList(manifest, list, strHex(sig), ctx, output);
     return EXIT_SUCCESS;
 }
 

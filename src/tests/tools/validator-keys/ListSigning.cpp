@@ -49,27 +49,13 @@ struct ListSigningTest : ::testing::Test
     [[nodiscard]] json::Value
     signed1() const
     {
-        return makeSignedList(
-            publisher.token.manifest,
-            publisher.manifest.masterKey,
-            list,
-            signature,
-            1,
-            std::nullopt,
-            now);
+        return makeSignedList(publisher.manifest, list, signature, 1, std::nullopt, now);
     }
 
     [[nodiscard]] json::Value
     signed2() const
     {
-        return makeSignedList(
-            publisher.token.manifest,
-            publisher.manifest.masterKey,
-            list,
-            signature,
-            2,
-            std::nullopt,
-            now);
+        return makeSignedList(publisher.manifest, list, signature, 2, std::nullopt, now);
     }
 
     static std::string
@@ -303,14 +289,7 @@ TEST_F(ListSigningTest, sign_and_verify_version_1)
 
     EXPECT_EQ(
         errorOf([&] {
-            std::ignore = makeSignedList(
-                publisher.token.manifest,
-                publisher.manifest.masterKey,
-                list,
-                signature,
-                3,
-                std::nullopt,
-                now);
+            std::ignore = makeSignedList(publisher.manifest, list, signature, 3, std::nullopt, now);
         }),
         "Unsupported list version");
 }
@@ -320,14 +299,7 @@ TEST_F(ListSigningTest, sign_refuses_expired_list)
     std::string const expired =
         R"(The list's "expiration" is not after now; a server would take it as expired)";
     auto const sign = [&](std::uint32_t now) {
-        return makeSignedList(
-            publisher.token.manifest,
-            publisher.manifest.masterKey,
-            list,
-            signature,
-            1,
-            std::nullopt,
-            now);
+        return makeSignedList(publisher.manifest, list, signature, 1, std::nullopt, now);
     };
 
     EXPECT_EQ(errorOf([&] { sign(list.expiration); }), expired);
@@ -349,8 +321,7 @@ TEST_F(ListSigningTest, sign_and_verify_version_2)
     // A second blob appended under the same manifest
     auto const later = parseUnsignedList(unsignedListText(validators, 8, now + 300, now + 200));
     auto const laterSig = signList(later, publisher.signingKey, publisher.token.validationSecret);
-    auto const v2b = makeSignedList(
-        publisher.token.manifest, publisher.manifest.masterKey, later, laterSig, 2, v2, now);
+    auto const v2b = makeSignedList(publisher.manifest, later, laterSig, 2, v2, now);
     EXPECT_EQ(v2b[jss::blobs_v2].size(), 2u);
     EXPECT_EQ(v2b[jss::blobs_v2][0u][jss::signature].asString(), signature);
     {
@@ -363,14 +334,7 @@ TEST_F(ListSigningTest, sign_and_verify_version_2)
     {
         auto aliased = v2;
         aliased[jss::manifest] = publisher.token.manifest + "!";
-        auto const v2a = makeSignedList(
-            publisher.token.manifest,
-            publisher.manifest.masterKey,
-            later,
-            laterSig,
-            2,
-            aliased,
-            now);
+        auto const v2a = makeSignedList(publisher.manifest, later, laterSig, 2, aliased, now);
         EXPECT_EQ(v2a[jss::blobs_v2].size(), 2u);
     }
 
@@ -386,13 +350,11 @@ TEST_F(ListSigningTest, sign_and_verify_version_2)
     auto const third = parseUnsignedList(unsignedListText(validators, 9, now + 400, now + 350));
     EXPECT_EQ(
         errorOf([&] {
-            std::ignore = makeSignedList(
-                token2.manifest, manifest2.masterKey, third, sign2(third.bytes), 2, v2b, now);
+            std::ignore = makeSignedList(manifest2, third, sign2(third.bytes), 2, v2b, now);
         }),
         "The list to append to holds a blob under an older manifest; sign its lists again with "
         "this token, without --append");
-    auto const v2c = makeSignedList(
-        token2.manifest, manifest2.masterKey, third, sign2(third.bytes), 2, std::nullopt, now);
+    auto const v2c = makeSignedList(manifest2, third, sign2(third.bytes), 2, std::nullopt, now);
     {
         auto const report = verifyList(v2c, std::nullopt, std::nullopt, now);
         EXPECT_TRUE(report["ok"].asBool()) << to_string(report);
@@ -405,8 +367,7 @@ TEST_F(ListSigningTest, sign_and_verify_version_2)
     EXPECT_EQ(
         errorOf([&] {
             std::ignore = makeSignedList(
-                publisher.token.manifest,
-                publisher.manifest.masterKey,
+                publisher.manifest,
                 fourth,
                 signList(fourth, publisher.signingKey, publisher.token.validationSecret),
                 2,
@@ -418,46 +379,26 @@ TEST_F(ListSigningTest, sign_and_verify_version_2)
 
     // Append refuses the wrong shape, another publisher, a broken blob and a full list
     EXPECT_EQ(
-        errorOf([&] {
-            std::ignore = makeSignedList(
-                publisher.token.manifest,
-                publisher.manifest.masterKey,
-                list,
-                signature,
-                1,
-                v2,
-                now);
-        }),
+        errorOf(
+            [&] { std::ignore = makeSignedList(publisher.manifest, list, signature, 1, v2, now); }),
         "A version 1 list holds one blob; use version 2 to append");
     EXPECT_EQ(
         errorOf([&] {
-            std::ignore = makeSignedList(
-                publisher.token.manifest,
-                publisher.manifest.masterKey,
-                list,
-                signature,
-                2,
-                signed1(),
-                now);
+            std::ignore = makeSignedList(publisher.manifest, list, signature, 2, signed1(), now);
         }),
         "The list to append to is not a version 2 list");
     {
         Publisher const other;
         EXPECT_EQ(
-            errorOf([&] {
-                std::ignore = makeSignedList(
-                    other.token.manifest, other.manifest.masterKey, list, signature, 2, v2, now);
-            }),
+            errorOf(
+                [&] { std::ignore = makeSignedList(other.manifest, list, signature, 2, v2, now); }),
             "The list to append to belongs to another master key");
     }
     {
         auto broken = v2;
         broken[jss::blobs_v2][0u][jss::blob] = 5;
         EXPECT_EQ(
-            errorOf([&] {
-                std::ignore = makeSignedList(
-                    token2.manifest, manifest2.masterKey, third, "00", 2, broken, now);
-            }),
+            errorOf([&] { std::ignore = makeSignedList(manifest2, third, "00", 2, broken, now); }),
             "The list to append to holds an invalid blob");
     }
     {
@@ -466,14 +407,7 @@ TEST_F(ListSigningTest, sign_and_verify_version_2)
             full[jss::blobs_v2].append(full[jss::blobs_v2][0u]);
         EXPECT_EQ(
             errorOf([&] {
-                std::ignore = makeSignedList(
-                    publisher.token.manifest,
-                    publisher.manifest.masterKey,
-                    list,
-                    signature,
-                    2,
-                    full,
-                    now);
+                std::ignore = makeSignedList(publisher.manifest, list, signature, 2, full, now);
             }),
             "The list to append to already holds 5 blobs");
     }
@@ -489,14 +423,7 @@ TEST_F(ListSigningTest, append_checks_entries)
     auto const later = parseUnsignedList(unsignedListText(validators, 8, now + 300));
     auto const laterSig = signList(later, publisher.signingKey, publisher.token.validationSecret);
     auto const append = [&](json::Value const& existing) {
-        return makeSignedList(
-            publisher.token.manifest,
-            publisher.manifest.masterKey,
-            later,
-            laterSig,
-            2,
-            existing,
-            now);
+        return makeSignedList(publisher.manifest, later, laterSig, 2, existing, now);
     };
     auto const appendError = [&](json::Value const& existing) {
         return errorOf([&] { append(existing); });
@@ -527,7 +454,7 @@ TEST_F(ListSigningTest, append_checks_entries)
     {
         auto doc = v2;
         doc[jss::blobs_v2][0u][jss::manifest] = 5;
-        EXPECT_EQ(appendError(doc), invalidManifest);
+        EXPECT_EQ(appendError(doc), invalidBlob);
     }
     {
         auto doc = v2;
@@ -571,8 +498,7 @@ TEST_F(ListSigningTest, append_requires_higher_sequence)
     auto const appendError = [&](UnsignedList const& appended, json::Value const& existing) {
         return errorOf([&] {
             std::ignore = makeSignedList(
-                publisher.token.manifest,
-                publisher.manifest.masterKey,
+                publisher.manifest,
                 appended,
                 signList(appended, publisher.signingKey, publisher.token.validationSecret),
                 2,
@@ -592,8 +518,7 @@ TEST_F(ListSigningTest, append_requires_higher_sequence)
     // The highest sequence counts, wherever it is in the document
     auto const later = parseUnsignedList(unsignedListText(validators, 9, now + 300));
     auto const laterSig = signList(later, publisher.signingKey, publisher.token.validationSecret);
-    auto doc = makeSignedList(
-        publisher.token.manifest, publisher.manifest.masterKey, later, laterSig, 2, v2, now);
+    auto doc = makeSignedList(publisher.manifest, later, laterSig, 2, v2, now);
     std::swap(doc[jss::blobs_v2][0u], doc[jss::blobs_v2][1u]);
     auto const between = parseUnsignedList(unsignedListText(validators, 8, now + 200));
     EXPECT_EQ(
@@ -634,8 +559,7 @@ TEST_F(ListSigningTest, append_drops_expired_blobs)
     auto const at = list.expiration;
     auto const later = parseUnsignedList(unsignedListText(validators, 8, now + 500));
     auto const appended = makeSignedList(
-        publisher.token.manifest,
-        publisher.manifest.masterKey,
+        publisher.manifest,
         later,
         signList(later, publisher.signingKey, publisher.token.validationSecret),
         2,
@@ -650,8 +574,7 @@ TEST_F(ListSigningTest, append_drops_expired_blobs)
     EXPECT_EQ(
         errorOf([&] {
             std::ignore = makeSignedList(
-                publisher.token.manifest,
-                publisher.manifest.masterKey,
+                publisher.manifest,
                 again,
                 signList(again, publisher.signingKey, publisher.token.validationSecret),
                 2,
@@ -668,8 +591,7 @@ TEST_F(ListSigningTest, append_counts_only_unexpired_blobs)
     auto const old = signed2();
     auto const fresh = parseUnsignedList(unsignedListText(validators, 8, now + 500));
     auto const current = makeSignedList(
-        publisher.token.manifest,
-        publisher.manifest.masterKey,
+        publisher.manifest,
         fresh,
         signList(fresh, publisher.signingKey, publisher.token.validationSecret),
         2,
@@ -692,8 +614,7 @@ TEST_F(ListSigningTest, append_counts_only_unexpired_blobs)
         return doc;
     };
     auto const append = [&](json::Value const& doc) {
-        return makeSignedList(
-            publisher.token.manifest, publisher.manifest.masterKey, next, nextSig, 2, doc, at);
+        return makeSignedList(publisher.manifest, next, nextSig, 2, doc, at);
     };
 
     // Five expired blobs leave room for the appended one
@@ -722,14 +643,7 @@ TEST_F(ListSigningTest, append_refuses_malformed_documents)
     auto const laterSig = signList(later, publisher.signingKey, publisher.token.validationSecret);
     auto const appendError = [&](json::Value const& existing) {
         return errorOf([&] {
-            std::ignore = makeSignedList(
-                publisher.token.manifest,
-                publisher.manifest.masterKey,
-                later,
-                laterSig,
-                2,
-                existing,
-                now);
+            std::ignore = makeSignedList(publisher.manifest, later, laterSig, 2, existing, now);
         });
     };
 
@@ -738,14 +652,7 @@ TEST_F(ListSigningTest, append_refuses_malformed_documents)
     EXPECT_EQ(
         errorOf([&] {
             std::ignore = makeSignedList(
-                "AAAA", publisher.manifest.masterKey, list, signature, 2, std::nullopt, now);
-        }),
-        invalidToken);
-    EXPECT_EQ(
-        errorOf([&] {
-            std::ignore = makeSignedList(
-                base64Encode(makeRevocation(master.first, master.second)),
-                master.first,
+                required(deserializeManifest(makeRevocation(master.first, master.second))),
                 list,
                 signature,
                 2,
@@ -865,8 +772,7 @@ TEST_F(ListSigningTest, append_refuses_malformed_documents)
         EXPECT_EQ(
             errorOf([&] {
                 std::ignore = makeSignedList(
-                    manifestA,
-                    master.first,
+                    required(deserializeManifest(base64Decode(manifestA))),
                     later,
                     signList(later, k1.first, k1.second),
                     2,
@@ -897,8 +803,7 @@ TEST_F(ListSigningTest, append_refuses_blobs_under_an_older_manifest)
     auto const later = parseUnsignedList(unsignedListText(validators, 8, now + 300));
     auto const appendError = [&](json::Value const& existing) {
         return errorOf([&] {
-            std::ignore = makeSignedList(
-                token2.manifest, manifest2.masterKey, later, sign2(later.bytes), 2, existing, now);
+            std::ignore = makeSignedList(manifest2, later, sign2(later.bytes), 2, existing, now);
         });
     };
 
@@ -946,8 +851,7 @@ TEST_F(ListSigningTest, append_reads_entry_manifests)
         EXPECT_EQ(
             errorOf([&] {
                 std::ignore = makeSignedList(
-                    publisher.token.manifest,
-                    publisher.manifest.masterKey,
+                    publisher.manifest,
                     third,
                     signList(third, publisher.signingKey, publisher.token.validationSecret),
                     2,
@@ -958,8 +862,7 @@ TEST_F(ListSigningTest, append_reads_entry_manifests)
             "whose manifest sequence is higher");
         EXPECT_EQ(
             errorOf([&] {
-                std::ignore = makeSignedList(
-                    token2.manifest, manifest2.masterKey, third, sign2(third.bytes), 2, doc, now);
+                std::ignore = makeSignedList(manifest2, third, sign2(third.bytes), 2, doc, now);
             }),
             olderManifest);
     }
@@ -978,8 +881,7 @@ TEST_F(ListSigningTest, append_reads_entry_manifests)
             EXPECT_EQ(
                 errorOf([&] {
                     std::ignore = makeSignedList(
-                        publisher.token.manifest,
-                        publisher.manifest.masterKey,
+                        publisher.manifest,
                         later,
                         signList(later, publisher.signingKey, publisher.token.validationSecret),
                         2,
@@ -1007,8 +909,7 @@ TEST_F(ListSigningTest, append_reads_entry_manifests)
         doc[jss::blobs_v2].append(second);
         EXPECT_EQ(
             errorOf([&] {
-                std::ignore = makeSignedList(
-                    token2.manifest, manifest2.masterKey, third, sign2(third.bytes), 2, doc, now);
+                std::ignore = makeSignedList(manifest2, third, sign2(third.bytes), 2, doc, now);
             }),
             olderManifest);
     }
@@ -1020,16 +921,14 @@ TEST_F(ListSigningTest, append_verifies_blob_signatures)
     // swapped for the first's: every server refuses it today.
     auto const later = parseUnsignedList(unsignedListText(validators, 8, now + 300));
     auto const laterSig = signList(later, publisher.signingKey, publisher.token.validationSecret);
-    auto doc = makeSignedList(
-        publisher.token.manifest, publisher.manifest.masterKey, later, laterSig, 2, signed2(), now);
+    auto doc = makeSignedList(publisher.manifest, later, laterSig, 2, signed2(), now);
     doc[jss::blobs_v2][1u][jss::signature] = signature;
 
     auto const third = parseUnsignedList(unsignedListText(validators, 9, now + 400));
     EXPECT_EQ(
         errorOf([&] {
             std::ignore = makeSignedList(
-                publisher.token.manifest,
-                publisher.manifest.masterKey,
+                publisher.manifest,
                 third,
                 signList(third, publisher.signingKey, publisher.token.validationSecret),
                 2,
@@ -1046,8 +945,7 @@ TEST_F(ListSigningTest, append_verifies_blob_signatures)
     EXPECT_EQ(
         errorOf([&] {
             std::ignore = makeSignedList(
-                token2.manifest,
-                manifest2.masterKey,
+                manifest2,
                 third,
                 strHex(sign(signingKey2, token2.validationSecret, makeSlice(third.bytes))),
                 2,
@@ -1072,8 +970,7 @@ TEST_F(ListSigningTest, append_refuses_manifest_of_another_master_key)
     auto const later = parseUnsignedList(unsignedListText(validators, 8, now + 300));
     auto const appendError = [&](json::Value const& existing) {
         return errorOf([&] {
-            std::ignore = makeSignedList(
-                token2.manifest, manifest2.masterKey, later, sign2(later.bytes), 2, existing, now);
+            std::ignore = makeSignedList(manifest2, later, sign2(later.bytes), 2, existing, now);
         });
     };
 
@@ -1091,36 +988,7 @@ TEST_F(ListSigningTest, append_refuses_manifest_of_another_master_key)
         EXPECT_EQ(appendError(doc), anotherMaster);
     }
 
-    // A token whose manifest belongs to another master key than the list's,
-    // appending and starting a new document of either version
     std::string const invalidToken = "The token holds an invalid manifest";
-    EXPECT_EQ(
-        errorOf([&] {
-            std::ignore = makeSignedList(
-                other.token.manifest,
-                publisher.manifest.masterKey,
-                later,
-                sign2(later.bytes),
-                2,
-                signed2(),
-                now);
-        }),
-        invalidToken);
-    for (auto const version : {1u, 2u})
-    {
-        EXPECT_EQ(
-            errorOf([&] {
-                std::ignore = makeSignedList(
-                    other.token.manifest,
-                    publisher.manifest.masterKey,
-                    later,
-                    sign2(later.bytes),
-                    version,
-                    std::nullopt,
-                    now);
-            }),
-            invalidToken);
-    }
 
     // A revocation of the list's master key verifies but names no signing key
     {
@@ -1420,8 +1288,7 @@ TEST_F(ListSigningTest, verify_reports_order)
     // A blob whose "effective" is after now still verifies, and the report
     // carries its effective time
     {
-        auto const pending = makeSignedList(
-            publisher.token.manifest, publisher.manifest.masterKey, later, laterSig, 2, v2, now);
+        auto const pending = makeSignedList(publisher.manifest, later, laterSig, 2, v2, now);
         ASSERT_EQ(pending[jss::blobs_v2].size(), 2u);
         auto const report = verifyList(pending, std::nullopt, std::nullopt, now);
         EXPECT_TRUE(report["ok"].asBool()) << to_string(report);
@@ -1463,8 +1330,7 @@ TEST_F(ListSigningTest, boundaries)
         {
             auto const next = parseUnsignedList(unsignedListText(validators, sequence, now + 300));
             doc = makeSignedList(
-                publisher.token.manifest,
-                publisher.manifest.masterKey,
+                publisher.manifest,
                 next,
                 signList(next, publisher.signingKey, publisher.token.validationSecret),
                 2,
