@@ -2,6 +2,7 @@
 
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/SecretKey.h>
 #include <xrpl/server/Manifest.h>
 
 #include <tools/validator-keys/Commands.h>
@@ -14,7 +15,6 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -60,6 +60,24 @@ required(std::optional<T> value)
         throw std::runtime_error("required value is missing");
     return std::move(*value);
 }
+
+/**
+ * Returns a manifest signed with both secrets, serialized. The tests build
+ * forged and rotated manifests with it.
+ */
+std::string
+makeManifest(
+    PublicKey const& masterKey,
+    SecretKey const& masterSecret,
+    PublicKey const& signingKey,
+    SecretKey const& signingSecret,
+    std::uint32_t sequence);
+
+/**
+ * Returns a revocation of @p masterKey signed with @p masterSecret, serialized.
+ */
+std::string
+makeRevocation(PublicKey const& masterKey, SecretKey const& masterSecret);
 
 /**
  * A publisher: master keys and the token carrying its ed25519 signing key.

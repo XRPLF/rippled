@@ -3,7 +3,14 @@
 #include <xrpl/basics/FileUtilities.h>
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/strHex.h>
+#include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STObject.h>
+#include <xrpl/protocol/SecretKey.h>
+#include <xrpl/protocol/Serializer.h>
+#include <xrpl/protocol/Sign.h>
 #include <xrpl/server/Manifest.h>
 
 #include <gtest/gtest.h>
@@ -15,6 +22,7 @@
 #include <filesystem>
 #include <format>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -70,6 +78,55 @@ readFile(std::filesystem::path const& file)
     auto const text = getFileContents(ec, file);
     EXPECT_FALSE(ec) << file;
     return text;
+}
+
+namespace {
+
+std::string
+serialized(STObject const& st)
+{
+    Serializer s;
+    st.add(s);
+    return std::string(static_cast<char const*>(s.data()), s.size());
+}
+
+}  // namespace
+
+std::string
+makeManifest(
+    PublicKey const& masterKey,
+    SecretKey const& masterSecret,
+    PublicKey const& signingKey,
+    SecretKey const& signingSecret,
+    std::uint32_t sequence)
+{
+    STObject st(sfGeneric);
+    st[sfSequence] = sequence;
+    st[sfPublicKey] = masterKey;
+    st[sfSigningPubKey] = signingKey;
+    xrpl::sign(st, HashPrefix::Manifest, required(publicKeyType(signingKey)), signingSecret);
+    xrpl::sign(
+        st,
+        HashPrefix::Manifest,
+        required(publicKeyType(masterKey)),
+        masterSecret,
+        sfMasterSignature);
+    return serialized(st);
+}
+
+std::string
+makeRevocation(PublicKey const& masterKey, SecretKey const& masterSecret)
+{
+    STObject st(sfGeneric);
+    st[sfSequence] = std::numeric_limits<std::uint32_t>::max();
+    st[sfPublicKey] = masterKey;
+    xrpl::sign(
+        st,
+        HashPrefix::Manifest,
+        required(publicKeyType(masterKey)),
+        masterSecret,
+        sfMasterSignature);
+    return serialized(st);
 }
 
 Publisher::Publisher()

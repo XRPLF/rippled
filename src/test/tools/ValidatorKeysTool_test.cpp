@@ -1,4 +1,5 @@
 #include <test/jtx/Env.h>
+#include <test/jtx/TrustedPublisherServer.h>
 
 #include <xrpld/app/misc/ValidatorKeys.h>
 #include <xrpld/app/misc/ValidatorList.h>
@@ -351,8 +352,8 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
         }
         {
             auto doc = good1;
-            doc[jss::manifest] = base64Encode(makeManifest(
-                master, randomSecretKey(), signer.signingKey, signer.signingSecret, 3));
+            doc[jss::manifest] = TrustedPublisherServer::makeManifestString(
+                master, randomSecretKey(), signer.signingKey, signer.signingSecret, 3);
             corpus.emplace_back("manifest with a bad signature", doc);
         }
         corpus.emplace_back("older entry manifest, newer key", entryUnderOlder(signer));

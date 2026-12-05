@@ -24,7 +24,6 @@
 #include <boost/algorithm/string.hpp>
 
 #include <array>
-#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -36,6 +35,14 @@
 namespace xrpl::tools {
 
 namespace {
+
+// The bytes a manifest's signatures cover: the prefix, then the fields without
+// the signatures. xrpl::sign signs the same bytes.
+Blob
+signingData(STObject const& st)
+{
+    return startMultiSigningData(st, HashPrefix::Manifest).getData();
+}
 
 char const* const kRevokedError = "Validator keys have been revoked.";
 char const* const kExhaustedError =
@@ -251,13 +258,22 @@ SigningKeys::toJson() const
 STObject
 SigningKeys::partialManifest(std::uint32_t sequence, PublicKey const& signingKey) const
 {
-    return makeManifestFields(keys_.publicKey, signingKey, sequence, domain_);
+    STObject st(sfGeneric);
+    st[sfSequence] = sequence;
+    st[sfPublicKey] = keys_.publicKey;
+    st[sfSigningPubKey] = signingKey;
+    if (!domain_.empty())
+        st[sfDomain] = makeSlice(domain_);
+    return st;
 }
 
 STObject
 SigningKeys::partialRevocation() const
 {
-    return makeRevocationFields(keys_.publicKey);
+    STObject st(sfGeneric);
+    st[sfSequence] = std::numeric_limits<std::uint32_t>::max();
+    st[sfPublicKey] = keys_.publicKey;
+    return st;
 }
 
 void
@@ -348,7 +364,7 @@ SigningKeys::startPending(Pending const& pending)
     }
 
     pending_ = pending;
-    return manifestSigningData(partialManifest(tokenSequence_ + 1, pending.signingKey));
+    return signingData(partialManifest(tokenSequence_ + 1, pending.signingKey));
 }
 
 SigningKeys::Finished
@@ -424,7 +440,7 @@ SigningKeys::createToken(KeyType const& keyType)
 std::string
 SigningKeys::startRevoke() const
 {
-    return strHex(manifestSigningData(partialRevocation()));
+    return strHex(signingData(partialRevocation()));
 }
 
 std::string
@@ -449,7 +465,7 @@ SigningKeys::revoke()
             "start_revoke_keys and finish_revoke_keys.");
     }
 
-    return finishRevoke(masterSign(makeSlice(manifestSigningData(partialRevocation()))));
+    return finishRevoke(masterSign(makeSlice(signingData(partialRevocation()))));
 }
 
 Blob
