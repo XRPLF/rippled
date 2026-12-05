@@ -823,6 +823,23 @@ private:
     getNeededValidations();
 
     /**
+     * Reads the trusted validators' manifests from a ledger that has too few
+     * trusted validations, when the last validated ledger is one minute old or
+     * older, or there is none.
+     *
+     * A server that holds no manifest of a validator cannot verify a validation
+     * that names its signing key by reference, so it counts none and validates
+     * no ledger. A ledger that peers supplied holds the manifests. Each one
+     * carries the signatures of its master key, so the read needs no validated
+     * ledger. Posts one job for one ledger. The caller holds mutex_.
+     *
+     * @param ledger A complete ledger that is newer than the last validated
+     * ledger.
+     */
+    void
+    readManifestsBelowQuorum(std::shared_ptr<Ledger const> const& ledger);
+
+    /**
      * Starts acquiring one missing historical ledger. If it is not local yet,
      * also asks a peer for a fetch pack and prefetches up to ledgerFetchSize_
      * ledgers from missing downward.
@@ -1032,6 +1049,12 @@ private:
      * round ends without building it.
      */
     std::atomic<LedgerIndex> buildingLedgerSeq_{0};
+
+    /**
+     * Hash of the ledger that readManifestsBelowQuorum() last posted a job
+     * for. Guarded by mutex_.
+     */
+    UInt256 manifestsReadFrom_;
 
     /**
      * The server is in standalone mode.
