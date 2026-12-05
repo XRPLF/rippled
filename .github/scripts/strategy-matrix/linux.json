@@ -15,7 +15,7 @@
           "workflow_dispatch"
         ],
         "suffix": "coverage",
-        "extra_cmake_args": "-DUNIT_TEST_REFERENCE_FEE=500 -Dcoverage=ON -Dcoverage_format=xml -DCODE_COVERAGE_VERBOSE=ON -DCMAKE_C_FLAGS=-O0 -DCMAKE_CXX_FLAGS=-O0"
+        "extra_cmake_args": "-DUNIT_TEST_REFERENCE_FEE=500 -Dcoverage=ON -Dcoverage_format=xml -DCODE_COVERAGE_VERBOSE=ON -DCMAKE_C_FLAGS=-O0 -DCMAKE_CXX_FLAGS=-O0 -Dvalidator_keys=ON"
       },
       {
         "compiler": ["clang"],
@@ -29,7 +29,8 @@
           "schedule",
           "workflow_dispatch"
         ],
-        "benchmark": true
+        "benchmark": true,
+        "extra_cmake_args": "-Dvalidator_keys=ON"
       },
 
       {

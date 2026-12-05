@@ -74,6 +74,27 @@ struct Context
 constexpr mode_t kOwnerOnly = 0600;
 constexpr mode_t kPublished = 0644;
 
+// Close the directory or file a std::unique_ptr owns. A pointer to ::closedir
+// or std::fclose as the deleter type drops their glibc attributes, which gcc
+// refuses under -Werror (the ignored-attributes warning).
+struct DirCloser
+{
+    void
+    operator()(DIR* d) const noexcept
+    {
+        std::ignore = ::closedir(d);
+    }
+};
+
+struct FileCloser
+{
+    void
+    operator()(FILE* f) const noexcept
+    {
+        std::ignore = std::fclose(f);
+    }
+};
+
 // Syncs the directory holding @p file, so a rename or create in it reaches
 // the disk. Best effort: some filesystems refuse fsync on a directory.
 void
@@ -82,7 +103,7 @@ syncDirectory(std::filesystem::path const& file)
     auto dir = file.parent_path();
     if (dir.empty())
         dir = ".";
-    std::unique_ptr<DIR, decltype(&::closedir)> const d(::opendir(dir.c_str()), &::closedir);
+    std::unique_ptr<DIR, DirCloser> const d(::opendir(dir.c_str()));
     if (d)
         std::ignore = ::fsync(::dirfd(d.get()));
 }
@@ -1000,8 +1021,7 @@ createKeyFile(std::filesystem::path const& keyFile, SigningKeys const& keys)
     // "x" refuses a file or symlink that exists, so the empty file reserves the
     // name. The key is then written beside it and renamed over it.
     {
-        std::unique_ptr<FILE, decltype(&std::fclose)> const reserved(
-            std::fopen(keyFile.c_str(), "wx"), &std::fclose);
+        std::unique_ptr<FILE, FileCloser> const reserved(std::fopen(keyFile.c_str(), "wx"));
         if (!reserved)
         {
             if (errno == EEXIST)
