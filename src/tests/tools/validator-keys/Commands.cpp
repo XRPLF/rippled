@@ -7,6 +7,7 @@
 #include <xrpl/basics/strHex.h>
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/json/to_string.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -1401,6 +1402,208 @@ TEST_F(CommandsTest, cli)
         dir_, {"--keyfile", options_.keyFile.string(), "--token-key-type", "foo", "create_token"});
     EXPECT_EQ(keyType.rc, EXIT_FAILURE);
     EXPECT_NE(keyType.err.find("Unknown key type: foo"), std::string::npos);
+}
+
+// Every call xrpld-publisher makes, in its argument order, and the output it
+// parses from each.
+TEST_F(CommandsTest, publisher_contract)
+{
+    auto const call = [&](std::vector<std::string> const& args) {
+        auto r = runBinary(dir_, args);
+        EXPECT_EQ(r.rc, EXIT_SUCCESS) << r.err;
+        return r;
+    };
+    auto const firstLine = [](std::string const& text) {
+        std::istringstream in(text);
+        for (std::string line; std::getline(in, line);)
+        {
+            if (!line.empty())
+                return line;
+        }
+        return std::string();
+    };
+    auto const shownManifest = [&](std::string const& keyFile) {
+        auto const out = call({"--keyfile", keyFile, "show_manifest", "base64"}).out;
+        auto const pos = out.find("Manifest #");
+        EXPECT_NE(pos, std::string::npos) << out;
+        return out.substr(pos, out.find("\n\n", pos) - pos);
+    };
+    auto const parseJson = [](std::string const& text) {
+        json::Value v;
+        EXPECT_TRUE(json::Reader().parse(text, v)) << text;
+        return v;
+    };
+
+    // init and create-validator with a key file the tool keeps
+    std::string const key = file("key.json");
+    call({"--keyfile", key, "create_keys"});
+    call(
+        {"--keyfile",
+         key,
+         "create_token",
+         "--token-key-type",
+         "ed25519",
+         "--out",
+         file("token.txt")});
+    EXPECT_NE(readFile(file("token.txt")).find("[validator_token]\n"), std::string::npos);
+    EXPECT_EQ(shownManifest(key).substr(0, 12), "Manifest #1 ");
+    call({"--keyfile", key, "set_domain", "example.com"});
+    auto const attest = call({"--keyfile", key, "attest_domain"}).out;
+    EXPECT_NE(attest.find("attestation=\""), std::string::npos) << attest;
+
+    // The publisher rewrites token_sequence itself, with two-space indentation
+    auto keyJson = parseJson(readFile(key));
+    std::string rewritten = "{\n";
+    for (auto const& name : keyJson.getMemberNames())
+    {
+        auto const value = name == "token_sequence" ? json::Value(10) : keyJson[name];
+        rewritten +=
+            "  \"" + name + "\": " + json::to_string(value, json::SecretPolicy::RevealAll) + ",\n";
+    }
+    rewritten.erase(rewritten.size() - 2);
+    writeFile(key, rewritten + "\n}");
+    call(
+        {"--keyfile",
+         key,
+         "create_token",
+         "--token-key-type",
+         "ed25519",
+         "--out",
+         file("token.txt")});
+    EXPECT_EQ(shownManifest(key).substr(0, 13), "Manifest #11 ");
+
+    // sign and verify with the token file
+    auto const validators = makeValidators(2);
+    auto const now = netClockNow();
+    std::string const blob = file("unsigned.json");
+    std::string const blob2 = file("unsigned2.json");
+    writeFile(blob, unsignedListText(validators, 2026120401, now + 3600));
+    writeFile(blob2, unsignedListText(validators, 2026120402, now + 3600));
+    call({"sign_list", blob, "--token-file", file("token.txt"), "--out", file("signed.json")});
+    call(
+        {"sign_list",
+         blob,
+         "--token-file",
+         file("token.txt"),
+         "--list-version",
+         "2",
+         "--out",
+         file("signed-v2.json")});
+    call(
+        {"sign_list",
+         blob2,
+         "--token-file",
+         file("token.txt"),
+         "--list-version",
+         "2",
+         "--append",
+         file("signed-v2.json"),
+         "--out",
+         file("signed-v2b.json")});
+
+    auto const master = SigningKeys::makeSigningKeys(key).publicKey();
+    auto const roster = file("roster.json");
+    writeFile(
+        roster,
+        R"({"sequence":1,"expiration":1,"validators":[)"
+        R"({"validation_public_key":")" +
+            strHex(required(deserializeManifest(base64Decode(validators[0].manifest))).masterKey) +
+            R"("},)"
+            R"({"validation_public_key":")" +
+            strHex(required(deserializeManifest(base64Decode(validators[1].manifest))).masterKey) +
+            R"("}]})");
+    for (auto const& signedFile : {file("signed.json"), file("signed-v2b.json")})
+    {
+        auto const report = parseJson(runBinary(
+                                          dir_,
+                                          {"verify_list",
+                                           signedFile,
+                                           "--validators",
+                                           roster,
+                                           "--expected-key",
+                                           strHex(master)})
+                                          .out);
+        EXPECT_TRUE(report["ok"].asBool()) << report.toStyledString();
+        EXPECT_TRUE(report["errors"].isArray());
+        EXPECT_EQ(report["public_key"].asString(), strHex(master));
+        EXPECT_TRUE(report["signing_key"].isString());
+        EXPECT_TRUE(report["manifest_sequence"].isIntegral());
+        EXPECT_TRUE(report["version"].isIntegral());
+        for (auto const& b : report["blobs"])
+        {
+            EXPECT_TRUE(b["sequence"].isIntegral());
+            EXPECT_EQ(b["validators"].asUInt(), 2u);
+            EXPECT_TRUE(b["expiration"].isIntegral());
+            EXPECT_FALSE(b["expired"].asBool());
+        }
+    }
+    auto const wrongKey = runBinary(
+        dir_,
+        {"verify_list",
+         file("signed.json"),
+         "--expected-key",
+         strHex(derivePublicKey(KeyType::Ed25519, randomSecretKey()))});
+    EXPECT_FALSE(parseJson(wrongKey.out)["ok"].asBool());
+
+    // init with a hardware master and a hardware signing key
+    auto const [hwMaster, hwMasterSecret] = randomKeyPair(KeyType::Ed25519);
+    auto const [hwSigning, hwSigningSecret] = randomKeyPair(KeyType::Ed25519);
+    std::string const hwKey = file("hw-key.json");
+    call({"--keyfile", hwKey, "create_external", strHex(hwMaster)});
+    EXPECT_EQ(
+        parseJson(readFile(hwKey))["public_key"].asString(),
+        toBase58(TokenType::NodePublic, hwMaster));
+    auto const bytes = required(strUnHex(firstLine(
+        call({"--keyfile", hwKey, "start_token", "--signing-key", strHex(hwSigning)}).out)));
+    call(
+        {"--keyfile",
+         hwKey,
+         "finish_token",
+         strHex(sign(hwMaster, hwMasterSecret, makeSlice(bytes))),
+         strHex(sign(hwSigning, hwSigningSecret, makeSlice(bytes))),
+         "--out",
+         file("manifest.txt")});
+    auto const hwManifest =
+        deserializeManifest(base64Decode(trimWhitespace(readFile(file("manifest.txt")))));
+    ASSERT_TRUE(hwManifest);
+    EXPECT_EQ(hwManifest->masterKey, hwMaster);
+    EXPECT_EQ(hwManifest->signingKey, hwSigning);
+
+    // sign with the hardware signing key
+    auto const toSign = required(strUnHex(
+        firstLine(call({"start_sign_list", blob, "--manifest-file", file("manifest.txt")}).out)));
+    auto const listSig = sign(hwSigning, hwSigningSecret, makeSlice(toSign));
+    call(
+        {"finish_sign_list",
+         strHex(listSig),
+         blob,
+         "--manifest-file",
+         file("manifest.txt"),
+         "--out",
+         file("signed-hw.json")});
+    auto const hwReport = parseJson(
+        runBinary(dir_, {"verify_list", file("signed-hw.json"), "--expected-key", strHex(hwMaster)})
+            .out);
+    EXPECT_TRUE(hwReport["ok"].asBool()) << hwReport.toStyledString();
+
+    // init with a hardware master and a signing key the tool generates
+    std::string const hwKey2 = file("hw-key2.json");
+    call({"--keyfile", hwKey2, "create_external", strHex(hwMaster)});
+    auto const bytes2 = required(strUnHex(
+        firstLine(call({"--keyfile", hwKey2, "--token-key-type", "ed25519", "start_token"}).out)));
+    call(
+        {"--keyfile",
+         hwKey2,
+         "finish_token",
+         strHex(sign(hwMaster, hwMasterSecret, makeSlice(bytes2))),
+         "--out",
+         file("token2.txt")});
+    EXPECT_NE(readFile(file("token2.txt")).find("[validator_token]\n"), std::string::npos);
+
+    // revoke
+    call({"--keyfile", key, "revoke_keys", "--out", file("revocation.txt")});
+    EXPECT_NE(
+        readFile(file("revocation.txt")).find("[validator_key_revocation]\n"), std::string::npos);
 }
 
 }  // namespace xrpl::tools::test
