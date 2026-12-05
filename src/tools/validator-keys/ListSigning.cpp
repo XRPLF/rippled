@@ -429,7 +429,6 @@ public:
     {
         if (expectedRoster)
             want_.emplace(expectedRoster->validators.begin(), expectedRoster->validators.end());
-        report_.json["blobs"] = json::Value(json::ValueType::Array);
     }
 
     void
@@ -705,6 +704,7 @@ verifyList(
         now);
     if (auto const entries = documentEntries(list, *version, report))
     {
+        report.json["blobs"] = json::Value(json::ValueType::Array);
         for (auto const& entry : *entries)
             checker.check(entry);
     }
