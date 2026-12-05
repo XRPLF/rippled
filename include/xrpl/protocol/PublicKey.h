@@ -255,10 +255,16 @@ publicKeyType(PublicKey const& publicKey)
 class Rules;
 
 /**
- * The key type of `slice`, or nullopt for a Dilithium key while featureQuantum is disabled.
+ * Returns the type of a public key that the rules of a ledger accept.
+ *
+ * @param slice The bytes of a public key.
+ * @param rules The rules of the ledger.
+ * @return std::nullopt if the public key does not represent a known type, or
+ *         if its type needs an amendment that `rules` does not enable: a
+ *         Dilithium key while featureQuantum is disabled.
  */
 [[nodiscard]] std::optional<KeyType>
-enabledPublicKeyType(Slice const& slice, Rules const& rules);
+publicKeyType(Slice const& slice, Rules const& rules);
 
 /**
  * Verify a secp256k1 signature on the digest of a message.

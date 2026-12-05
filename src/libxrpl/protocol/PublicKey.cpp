@@ -4,10 +4,8 @@
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/basics/strHex.h>
-#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
-#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
@@ -195,12 +193,13 @@ publicKeyType(Slice const& slice)
 }
 
 std::optional<KeyType>
-enabledPublicKeyType(Slice const& slice, Rules const& rules)
+publicKeyType(Slice const& slice, Rules const& rules)
 {
-    auto const type = publicKeyType(slice);
-    if (type == KeyType::Dilithium && !rules.enabled(featureQuantum))
-        return std::nullopt;
-    return type;
+    if (auto const* const algorithm =
+            keyAlgorithmFor(slice, KeyRole::Account, EnabledAlgorithms::fromRules(rules)))
+        return algorithm->type;
+
+    return std::nullopt;
 }
 
 bool

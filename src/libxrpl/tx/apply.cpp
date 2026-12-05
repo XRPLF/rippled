@@ -82,8 +82,8 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules)
 
     // A transaction refused only because featureQuantum is disabled gets no cached verdict, so it
     // is judged again once the amendment is enabled, and a good verdict reached with the amendment
-    // is not read without it. enabledPublicKeyType refuses its Dilithium key, so no signature is
-    // verified.
+    // is not read without it. publicKeyType refuses its Dilithium key under those rules, so no
+    // signature is verified.
     if (quantumGatesSignature(tx, rules))
         return {Validity::SigBad, "Invalid signature."};
 

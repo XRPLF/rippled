@@ -142,7 +142,7 @@ AccountSet::preflight(PreflightContext const& ctx)
 
     if (auto const mk = tx[~sfMessageKey])
     {
-        if (!mk->empty() && !enabledPublicKeyType({mk->data(), mk->size()}, ctx.rules))
+        if (!mk->empty() && !publicKeyType({mk->data(), mk->size()}, ctx.rules))
         {
             JLOG(j.trace()) << "Invalid message key specified.";
             return telBAD_PUBLIC_KEY;
@@ -247,7 +247,7 @@ AccountSet::doApply()
         [&tx, &acct = accountID_, &rules = view().rules()] {
             auto const spk = tx.getSigningPubKey();
 
-            if (enabledPublicKeyType(makeSlice(spk), rules))
+            if (publicKeyType(makeSlice(spk), rules))
             {
                 PublicKey const signingPubKey(makeSlice(spk));
 
