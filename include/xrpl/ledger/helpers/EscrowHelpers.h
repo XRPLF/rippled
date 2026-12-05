@@ -72,7 +72,19 @@ escrowLockPreclaimHelper<Issue>(
     if (!sleIssuer)
         return tecNO_ISSUER;
     if (!sleIssuer->isFlag(lsfAllowTrustLineLocking))
-        return tecNO_PERMISSION;
+    {
+        if (view.rules().enabled(fixTokenEscrowV1_1))
+        {
+            bool const isAMM = sleIssuer->isFieldPresent(sfAMMID);
+            bool const isBlackholedIssuer = isBlackholed(view, sleIssuer);
+            if (!isAMM && !isBlackholedIssuer)
+                return tecNO_PERMISSION;
+        }
+        else
+        {
+            return tecNO_PERMISSION;
+        }
+    }
 
     // If the account does not have a trustline to the issuer, return tecNO_LINE
     auto const sleRippleState = view.read(keylet::trustLine(account, issuer, issue.currency));
