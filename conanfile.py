@@ -144,6 +144,7 @@ class Xrpl(ConanFile):
         "cmake/*",
         "external/*",
         "include/*",
+        "sanitizers/suppressions/*",
         "src/*",
     )
 
