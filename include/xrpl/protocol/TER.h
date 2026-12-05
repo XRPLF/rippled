@@ -387,6 +387,11 @@ enum TECcodes : TERUnderlyingType {
     tecREPO_ACTIVE = 252,
     tecWOULD_CROSS = 253,
     tecSUPPLY_EXCEEDED = 254,
+    tecBALLOT_CLOSED = 250,
+    tecBALLOT_VOTED = 249,
+    tecBALLOT_NOT_OPEN = 248,
+    tecBALLOT_EXISTS = 247,
+    tecBALLOT_BAD_OPTIONS = 246,
 };
 
 //------------------------------------------------------------------------------

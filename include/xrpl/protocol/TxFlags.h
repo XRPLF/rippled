@@ -260,6 +260,10 @@ inline constexpr FlagValue tfUniversalMask = ~tfUniversal;
                                                                                                                                                                \
     TRANSACTION(FirewallLimitSet,                                                                                                                              \
         TF_FLAG(tfLimitDelete, 0x00000001),                                                                                                                    \
+        MASK_ADJ(0))                                                                                                                                           \
+                                                                                                                                                               \
+    TRANSACTION(BallotCreate,                                                                                                                                  \
+        TF_FLAG(tfVoterRecoverable, lsfVoterRecoverable),      /* casts must carry a voter self-recovery vector */                                             \
         MASK_ADJ(0))
 
 // clang-format on
