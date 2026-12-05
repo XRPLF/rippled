@@ -437,10 +437,10 @@ manifestFromSLE(SLE const& sle, beast::Journal j)
 
 }  // namespace
 
-std::size_t
+LedgerManifests
 ManifestCache::applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> const& masterKeys)
 {
-    std::size_t accepted = 0;
+    LedgerManifests found;
 
     for (auto const& pk : masterKeys)
     {
@@ -448,18 +448,48 @@ ManifestCache::applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> 
         if (!sle || sle->getType() != ltMANIFEST)
             continue;
 
-        // Cheap reject before rebuilding: applyManifest() would call this
-        // stale anyway, and the signature check is the expensive part.
-        if (auto const seq = getSequence(pk); seq && *seq >= sle->getFieldU32(sfSequence))
+        auto const ledgerSeq = sle->getFieldU32(sfSequence);
+        {
+            std::shared_lock const lock{mutex_};
+
+            // Cheap reject before rebuilding: applyManifest() would call this
+            // stale anyway, and the signature check is the expensive part. A
+            // revoked manifest counts here, which getSequence() leaves out.
+            if (auto const held = map_.find(pk); held != map_.end())
+            {
+                if (held->second.sequence > ledgerSeq)
+                    found.heldNewer.push_back(pk);
+                if (held->second.sequence >= ledgerSeq)
+                    continue;
+            }
+
+            if (auto const declined = declined_.find(pk);
+                declined != declined_.end() && declined->second == ledgerSeq)
+                continue;
+        }
+
+        auto mo = manifestFromSLE(*sle, j_);
+
+        // A ledger that is not validated can hold an entry under a key that
+        // did not sign it. Only the manifest of the key that was asked for is
+        // applied.
+        if (!mo || mo->masterKey != pk)
             continue;
 
-        if (auto mo = manifestFromSLE(*sle, j_); mo &&
-            applyManifest(std::move(*mo), ManifestRateLimitCapPolicy::Uncapped) ==
-                ManifestDisposition::Accepted)
-            ++accepted;
+        auto const disposition =
+            applyManifest(std::move(*mo), ManifestRateLimitCapPolicy::Uncapped);
+        if (disposition == ManifestDisposition::Accepted)
+        {
+            ++found.accepted;
+        }
+        else if (disposition != ManifestDisposition::Stale)
+        {
+            std::scoped_lock const lock{mutex_};
+            declined_[pk] = ledgerSeq;
+        }
     }
 
-    return accepted;
+    return found;
 }
 
 std::optional<PublicKey>

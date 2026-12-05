@@ -23,11 +23,12 @@ class ServiceRegistry;
  * @param view The ledger to read
  * @param masterKeys Trusted master public keys to probe for
  *
- * @return the number of manifests newly accepted
+ * @return the number of manifests newly accepted, and the keys for which
+ *     `cache` holds a newer manifest than `view`
  *
  * @see ManifestCache::applyLedger
  */
-[[nodiscard]] std::size_t
+[[nodiscard]] LedgerManifests
 applyLedgerManifests(
     ManifestCache& cache,
     ReadView const& view,

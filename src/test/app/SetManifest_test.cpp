@@ -72,6 +72,7 @@
 #include <xrpl.pb.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <functional>
@@ -613,7 +614,8 @@ class SetManifest_test : public beast::unit_test::Suite
         // manifest is reconstructed from the ledger object and verified, so a
         // lossy round trip would fail here rather than be accepted.
         {
-            auto const accepted = applyLedgerManifests(cache, *env.closed(), {master.pk()});
+            auto const accepted =
+                applyLedgerManifests(cache, *env.closed(), {master.pk()}).accepted;
             BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
         }
         BEAST_EXPECTS(
@@ -627,7 +629,8 @@ class SetManifest_test : public beast::unit_test::Suite
         // Applying the same ledger again is a no-op: the cache is already at
         // that sequence.
         {
-            auto const accepted = applyLedgerManifests(cache, *env.closed(), {master.pk()});
+            auto const accepted =
+                applyLedgerManifests(cache, *env.closed(), {master.pk()}).accepted;
             BEAST_EXPECTS(accepted == 0, std::to_string(accepted));
         }
 
@@ -637,7 +640,8 @@ class SetManifest_test : public beast::unit_test::Suite
         env.close();
 
         {
-            auto const accepted = applyLedgerManifests(cache, *env.closed(), {master.pk()});
+            auto const accepted =
+                applyLedgerManifests(cache, *env.closed(), {master.pk()}).accepted;
             BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
         }
         BEAST_EXPECTS(
@@ -651,12 +655,14 @@ class SetManifest_test : public beast::unit_test::Suite
         {
             std::vector<uint256> keysRead;
             ManifestCache counted;
-            auto const accepted = counted.applyLedger(
-                [&](Keylet const& k) {
-                    keysRead.push_back(k.key);
-                    return env.closed()->read(k);
-                },
-                {master.pk()});
+            auto const accepted = counted
+                                      .applyLedger(
+                                          [&](Keylet const& k) {
+                                              keysRead.push_back(k.key);
+                                              return env.closed()->read(k);
+                                          },
+                                          {master.pk()})
+                                      .accepted;
             BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
             if (BEAST_EXPECTS(keysRead.size() == 1, std::to_string(keysRead.size())))
             {
@@ -673,10 +679,76 @@ class SetManifest_test : public beast::unit_test::Suite
         env.close();
 
         {
-            auto const accepted = applyLedgerManifests(cache, *env.closed(), {master.pk()});
+            auto const accepted =
+                applyLedgerManifests(cache, *env.closed(), {master.pk()}).accepted;
             BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
         }
         BEAST_EXPECT(cache.revoked(master.pk()));
+
+        // The signing key of the ledger copy of `listed` is the signing key of
+        // the manifest that the cache holds for `held`, so the cache refuses
+        // the copy. It verifies a refused copy one time.
+        Account const listed{"listed", KeyType::Ed25519};
+        Account const held{"held", KeyType::Ed25519};
+        Account const shared{"shared", KeyType::Ed25519};
+        env.fund(XRP(1000), listed);
+        env.close();
+        expectEngineResult(submit(env, makeManifest(listed, shared, 1)), "tesSUCCESS");
+        env.close();
+        {
+            test::StreamSink sink{beast::Severity::Warning};
+            ManifestCache refusing{beast::Journal{sink}};
+            auto heldManifest = deserializeManifest(makeManifest(held, shared, 1));
+            if (!BEAST_EXPECT(heldManifest))
+                return;
+            BEAST_EXPECT(
+                refusing.applyManifest(
+                    std::move(*heldManifest), ManifestRateLimitCapPolicy::Uncapped) ==
+                ManifestDisposition::Accepted);
+
+            for (int round = 0; round < 2; ++round)
+            {
+                auto const accepted =
+                    applyLedgerManifests(refusing, *env.closed(), {listed.pk()}).accepted;
+                BEAST_EXPECTS(accepted == 0, std::to_string(accepted));
+            }
+
+            auto const text = sink.messages().str();
+            std::string const refusal{"Ephemeral key already used as ephemeral key"};
+            std::size_t refusals = 0;
+            for (auto at = text.find(refusal); at != std::string::npos;
+                 at = text.find(refusal, at + refusal.size()))
+                ++refusals;
+            BEAST_EXPECTS(refusals == 1, text);
+        }
+
+        // A cache that holds sequence 2 while the ledger holds sequence 1
+        // names the key. A cache that holds the sequence of the ledger names
+        // no key.
+        for (std::uint32_t const heldSequence : {2u, 1u})
+        {
+            ManifestCache ahead;
+            auto heldManifest = deserializeManifest(makeManifest(listed, shared, heldSequence));
+            if (!BEAST_EXPECT(heldManifest))
+                return;
+            BEAST_EXPECT(
+                ahead.applyManifest(
+                    std::move(*heldManifest), ManifestRateLimitCapPolicy::Uncapped) ==
+                ManifestDisposition::Accepted);
+
+            auto const found = applyLedgerManifests(ahead, *env.closed(), {listed.pk()});
+            BEAST_EXPECTS(found.accepted == 0, std::to_string(found.accepted));
+            if (heldSequence == 2)
+            {
+                if (BEAST_EXPECTS(
+                        found.heldNewer.size() == 1, std::to_string(found.heldNewer.size())))
+                    BEAST_EXPECTS(found.heldNewer[0] == listed.pk(), keyText(found.heldNewer[0]));
+            }
+            else
+            {
+                BEAST_EXPECTS(found.heldNewer.empty(), std::to_string(found.heldNewer.size()));
+            }
+        }
     }
 
     void
@@ -763,7 +835,8 @@ class SetManifest_test : public beast::unit_test::Suite
 
         BEAST_EXPECT(!env.le(keylet::manifest(eph2.pk())));
         {
-            auto const accepted = applyLedgerManifests(cache, *env.closed(), {master.pk()});
+            auto const accepted =
+                applyLedgerManifests(cache, *env.closed(), {master.pk()}).accepted;
             BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
         }
         BEAST_EXPECT(cache.revoked(master.pk()));
@@ -1591,7 +1664,7 @@ class SetManifest_test : public beast::unit_test::Suite
             all.insert(m.pk());
 
         {
-            auto const accepted = applyLedgerManifests(cache, *env.closed(), all);
+            auto const accepted = applyLedgerManifests(cache, *env.closed(), all).accepted;
             BEAST_EXPECTS(accepted == 4, std::to_string(accepted));
         }
 
@@ -2257,7 +2330,7 @@ class SetManifest_test : public beast::unit_test::Suite
         // The manifest that is rebuilt from the entry verifies, so the entry
         // keeps the domain that the master key signed.
         ManifestCache cache;
-        auto const accepted = applyLedgerManifests(cache, *env.closed(), {master.pk()});
+        auto const accepted = applyLedgerManifests(cache, *env.closed(), {master.pk()}).accepted;
         BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
 
         // 10 * (100 + 10 * 221)
@@ -2309,7 +2382,7 @@ class SetManifest_test : public beast::unit_test::Suite
         env.require(Balance(master, XRP(1000) - drops(11'700)));
 
         ManifestCache cache;
-        auto const accepted = applyLedgerManifests(cache, *env.closed(), {master.pk()});
+        auto const accepted = applyLedgerManifests(cache, *env.closed(), {master.pk()}).accepted;
         BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
         BEAST_EXPECT(cache.revoked(master.pk()));
     }
@@ -2431,7 +2504,7 @@ class SetManifest_test : public beast::unit_test::Suite
         HashSet<PublicKey> const masterKeys{master.pk()};
         auto const expectNotApplied = [&](ManifestLedgerReader const& reader,
                                           std::string const& name) {
-            auto const accepted = cache.applyLedger(reader, masterKeys);
+            auto const accepted = cache.applyLedger(reader, masterKeys).accepted;
             BEAST_EXPECTS(accepted == 0, name + ": " + std::to_string(accepted));
         };
 
@@ -2469,7 +2542,7 @@ class SetManifest_test : public beast::unit_test::Suite
             return env.closed()->read(k);
         };
         {
-            auto const accepted = cache.applyLedger(ledgerReader, masterKeys);
+            auto const accepted = cache.applyLedger(ledgerReader, masterKeys).accepted;
             BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
         }
         expectNotApplied(ledgerReader, "entry already applied");
@@ -2477,6 +2550,45 @@ class SetManifest_test : public beast::unit_test::Suite
             auto const sequence = cache.getSequence(master.pk());
             BEAST_EXPECTS(
                 sequence == 1u, sequence ? std::to_string(*sequence) : std::string{"no sequence"});
+        }
+    }
+
+    void
+    testLedgerCopyUnderOtherMaster(FeatureBitset features)
+    {
+        testcase("A ledger manifest stored under another master key is not applied");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+        Account const other{"other", KeyType::Ed25519};
+        env.fund(XRP(1000), master);
+        env.close();
+
+        expectEngineResult(submit(env, makeManifest(master, ephemeral, 1)), "tesSUCCESS");
+        env.close();
+
+        // No transaction can store an entry under another key. A ledger that
+        // peers supply and that is not validated can hold one.
+        ManifestCache cache;
+        ManifestLedgerReader const reader = [&](Keylet const&) {
+            return env.closed()->read(keylet::manifest(master.pk()));
+        };
+        {
+            auto const accepted =
+                cache.applyLedger(reader, HashSet<PublicKey>{other.pk()}).accepted;
+            BEAST_EXPECTS(accepted == 0, std::to_string(accepted));
+        }
+        BEAST_EXPECT(!cache.getSequence(master.pk()));
+        BEAST_EXPECT(!cache.getSequence(other.pk()));
+
+        // The same entry under its own key is applied.
+        {
+            auto const accepted =
+                cache.applyLedger(reader, HashSet<PublicKey>{master.pk()}).accepted;
+            BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
         }
     }
 
@@ -2554,7 +2666,8 @@ class SetManifest_test : public beast::unit_test::Suite
         // The manifest built from the entry passes both signature checks.
         auto& cache = env.app().getValidatorManifests();
         {
-            auto const accepted = applyLedgerManifests(cache, *env.closed(), {master.pk()});
+            auto const accepted =
+                applyLedgerManifests(cache, *env.closed(), {master.pk()}).accepted;
             BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
         }
         BEAST_EXPECTS(
@@ -2791,6 +2904,7 @@ public:
         testSigningKeyProbeLimit(all);
         testZeroBaseFee(all);
         testLedgerReaderEdges(all);
+        testLedgerCopyUnderOtherMaster(all);
         testAuthorityMarkers(all);
         testSecp256k1Keys(all);
         testReplayInOpenLedger(all);

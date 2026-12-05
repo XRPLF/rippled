@@ -395,6 +395,23 @@ class DatabaseCon;
 using ManifestLedgerReader = std::function<std::shared_ptr<STLedgerEntry const>(Keylet const&)>;
 
 /**
+ * What ManifestCache::applyLedger found for the master keys it was given.
+ */
+struct LedgerManifests
+{
+    /**
+     * The number of ledger manifests that the cache newly accepted.
+     */
+    std::size_t accepted = 0;
+
+    /**
+     * The master keys for which the cache holds a manifest with a higher
+     * sequence than the ledger does.
+     */
+    std::vector<PublicKey> heldNewer;
+};
+
+/**
  * Remembers manifests with the highest sequence number.
  */
 class ManifestCache
@@ -459,6 +476,17 @@ private:
      * Guarded by mutex_ in exclusive mode.
      */
     HashMap<PublicKey, std::uint32_t> probed_;
+
+    /**
+     * The sequence of the ledger manifest that applyManifest() last refused
+     * for a master key given to applyLedger().
+     *
+     * A ledger manifest with that sequence is not verified again. The keys
+     * are the caller's trusted master keys.
+     *
+     * Guarded by mutex_.
+     */
+    HashMap<PublicKey, std::uint32_t> declined_;
 
 public:
     /**
@@ -638,16 +666,21 @@ public:
      * The keys are the caller's trusted master keys, so the manifests found
      * are applied `Uncapped`.
      *
+     * Each entry is read once. A manifest that is not newer than the one
+     * held, that is stored under a key that is not its master key, or that
+     * applyManifest() refused at the same sequence before, is not verified.
+     *
      * @param read Reads an entry from the ledger to probe
      * @param masterKeys Master public keys to probe for
      *
-     * @return the number of manifests newly accepted
+     * @return the number of manifests newly accepted, and the keys for which
+     *     the cache holds a newer manifest than the ledger
      *
      * @par Thread Safety
      *
      * May be called concurrently
      */
-    std::size_t
+    LedgerManifests
     applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> const& masterKeys);
 
     /**

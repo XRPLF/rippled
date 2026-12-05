@@ -2335,6 +2335,7 @@ NetworkOPsImp::beginConsensus(
 
     auto const prevLedger = ledgerMaster_.getLedgerByHash(closingInfo.parentHash);
 
+    // LCOV_EXCL_START network mode only
     if (!prevLedger)
     {
         // this shouldn't happen unless we jump ledgers
@@ -2348,6 +2349,7 @@ NetworkOPsImp::beginConsensus(
         CLOG(clog) << "beginConsensus no previous ledger. ";
         return false;
     }
+    // LCOV_EXCL_STOP
 
     XRPL_ASSERT(
         prevLedger->header().hash == closingInfo.parentHash,
@@ -2402,11 +2404,13 @@ NetworkOPsImp::beginConsensus(
         clog);
 
     ConsensusPhase const currPhase = consensus_.phase();
+    // LCOV_EXCL_START network mode only
     if (lastConsensusPhase_ != currPhase)
     {
         reportConsensusStateChange(currPhase);
         lastConsensusPhase_ = currPhase;
     }
+    // LCOV_EXCL_STOP
 
     JLOG(journal_.debug()) << "Initiating consensus engine";
     return true;

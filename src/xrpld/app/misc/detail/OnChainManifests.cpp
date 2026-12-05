@@ -28,7 +28,7 @@
 
 namespace xrpl {
 
-std::size_t
+LedgerManifests
 applyLedgerManifests(
     ManifestCache& cache,
     ReadView const& view,
