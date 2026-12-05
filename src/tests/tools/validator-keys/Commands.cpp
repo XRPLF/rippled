@@ -474,6 +474,17 @@ TEST_F(CommandsTest, out_prepared_before_state)
             std::generic_category().message(ENOENT));
     EXPECT_EQ(readFile(options.keyFile), keyFile);
 
+    // A directory at --out fails first too: the temporary file beside it
+    // could be written, and only the rename over it would fail
+    ToolOptions directory = options;
+    directory.outFile = file("out-dir");
+    std::filesystem::create_directory(*directory.outFile);
+    EXPECT_EQ(
+        commandError("create_token", {}, directory),
+        "Cannot write output file: " + directory.outFile->string() + ": " +
+            std::generic_category().message(EISDIR));
+    EXPECT_EQ(readFile(options.keyFile), keyFile);
+
     // finish_token keeps its pending token, so a second try can finish it
     auto const bytes = run("start_token", {}, options).out;
     auto const signature = signHex(keys(options), bytes.substr(0, bytes.find('\n')));

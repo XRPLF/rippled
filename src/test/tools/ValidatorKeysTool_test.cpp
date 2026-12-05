@@ -153,7 +153,6 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
     static json::Value
     signedList(
         Signer const& signer,
-        PublicKey const& master,
         UnsignedList const& list,
         unsigned version,
         std::optional<json::Value> const& append,
@@ -278,7 +277,7 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
             Server server(env, master);
             BEAST_EXPECT(server.loaded);
             auto const stats =
-                apply(server.trusted, signedList(signer, master, list1, 1, std::nullopt, now));
+                apply(server.trusted, signedList(signer, list1, 1, std::nullopt, now));
             BEAST_EXPECTS(
                 stats.bestDisposition() == ListDisposition::Accepted,
                 to_string(stats.bestDisposition()));
@@ -292,13 +291,8 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
             BEAST_EXPECT(server.loaded);
             auto const list2 = parseUnsignedList(
                 listText(entriesOf(makeValidators(2)), 2, now + 7200, now + 1800));
-            auto const doc = signedList(
-                signer,
-                master,
-                list2,
-                2,
-                signedList(signer, master, list1, 2, std::nullopt, now),
-                now);
+            auto const doc =
+                signedList(signer, list2, 2, signedList(signer, list1, 2, std::nullopt, now), now);
             BEAST_EXPECTS(
                 doc[jss::blobs_v2].size() == 2, std::to_string(doc[jss::blobs_v2].size()));
             auto const stats = apply(server.trusted, doc);
@@ -347,9 +341,9 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
         auto const list1 = parseUnsignedList(listText(entries, 1, expiration));
         auto const list2 = parseUnsignedList(listText(entries, 2, expiration + 3600, now + 1800));
 
-        auto const good1 = signedList(signer, master, list1, 1, std::nullopt, now);
-        auto const base2 = signedList(signer, master, list1, 2, std::nullopt, now);
-        auto const good2 = signedList(signer, master, list2, 2, base2, now);
+        auto const good1 = signedList(signer, list1, 1, std::nullopt, now);
+        auto const base2 = signedList(signer, list1, 2, std::nullopt, now);
+        auto const good2 = signedList(signer, list2, 2, base2, now);
 
         // A version 2 document whose one entry carries the older manifest and
         // a blob signed by @p by.
@@ -445,7 +439,7 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
         // manifest: a new server takes both on its first fetch and refuses
         // the first blob on the next, so verify_list refuses the document.
         {
-            auto doc = signedList(older, master, list1, 2, std::nullopt, now);
+            auto doc = signedList(older, list1, 2, std::nullopt, now);
             json::Value entry(json::ValueType::Object);
             entry[jss::blob] = base64Encode(list2.bytes);
             entry[jss::signature] = signText(list2.bytes, signer);

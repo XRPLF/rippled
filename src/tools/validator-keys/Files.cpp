@@ -113,6 +113,13 @@ TempFile::TempFile(std::filesystem::path target, std::string what, FileMode mode
     // linked file unchanged.
     if (std::filesystem::is_symlink(target_))
         Throw<std::runtime_error>("Refusing to write through a symlink: " + target_.string());
+    // A rename over a directory fails, and only after the caller's other
+    // work is done; refuse it before that work.
+    if (std::filesystem::is_directory(target_))
+    {
+        errno = EISDIR;
+        fail();
+    }
     // mkstemp creates the file with mode 0600.
     fd_ = ::mkstemp(temp_.data());
     if (fd_ < 0)
