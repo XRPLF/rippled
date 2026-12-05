@@ -473,18 +473,6 @@ SigningKeys::sign(std::string const& data) const
 }
 
 std::string
-SigningKeys::signHex(std::string data) const
-{
-    boost::algorithm::trim(data);
-    if (data.empty())
-        Throw<std::runtime_error>("Syntax error: Must specify data string to sign");
-    auto const blob = strUnHex(data);
-    if (!blob)
-        Throw<std::runtime_error>("Could not decode hex string: " + data);
-    return strHex(masterSign(makeSlice(*blob)));
-}
-
-std::string
 SigningKeys::attestationData() const
 {
     return "[domain-attestation-blob:" + domain_ + ":" +

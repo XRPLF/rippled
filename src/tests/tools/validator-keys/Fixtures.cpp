@@ -95,6 +95,13 @@ serialized(STObject const& st)
 }  // namespace
 
 std::string
+signHex(SigningKeys const& signer, std::string const& hex)
+{
+    auto const bytes = required(strUnHex(hex));
+    return signer.sign(std::string(bytes.begin(), bytes.end()));
+}
+
+std::string
 makeManifest(
     PublicKey const& masterKey,
     SecretKey const& masterSecret,

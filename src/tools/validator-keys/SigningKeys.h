@@ -221,18 +221,6 @@ public:
     sign(std::string const& data) const;
 
     /**
-     * Signs hex-encoded bytes with the master key.
-     *
-     * @param data The bytes as hex; surrounding whitespace is ignored
-     * @return The hex signature
-     *
-     * @throws std::runtime_error if the data is empty after trimming, is not
-     *         hex, or the master key is external
-     */
-    [[nodiscard]] std::string
-    signHex(std::string data) const;
-
-    /**
      * Returns the string a domain attestation signs, for this key's domain.
      *
      * @return The attestation string

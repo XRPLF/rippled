@@ -205,6 +205,14 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
         return apply(server.trusted, doc).bestDisposition();
     }
 
+    // A hardware signer's part: signs hex-encoded bytes with a master key.
+    static std::string
+    signHex(SigningKeys const& signer, std::string const& hex)
+    {
+        auto const bytes = required(strUnHex(hex));
+        return signer.sign(std::string(bytes.begin(), bytes.end()));
+    }
+
     static std::uint32_t
     nowOf(jtx::Env& env)
     {
@@ -293,9 +301,9 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
             SigningKeys const external(KeyType::Ed25519);
             auto const bytes = keys.startToken(KeyType::Ed25519, external.publicKey());
             auto const finished = keys.finishToken(
-                required(strUnHex(keys.signHex(bytes))), strUnHex(external.signHex(bytes)));
+                required(strUnHex(signHex(keys, bytes))), strUnHex(signHex(external, bytes)));
             auto const manifest = required(deserializeManifest(base64Decode(finished.manifest)));
-            auto const sig = required(strUnHex(external.signHex(strHex(makeSlice(list1.bytes)))));
+            auto const sig = required(strUnHex(signHex(external, strHex(makeSlice(list1.bytes)))));
             BEAST_EXPECT(verify(external.publicKey(), makeSlice(list1.bytes), makeSlice(sig)));
             auto const doc = makeSignedList(manifest, list1, strHex(sig), 1, std::nullopt, now);
             {

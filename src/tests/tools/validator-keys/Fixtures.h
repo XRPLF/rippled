@@ -67,6 +67,15 @@ required(std::optional<T> value)
 }
 
 /**
+ * Signs hex-encoded bytes with the master key of @p signer, as a hardware
+ * signer does with the bytes a `start_` command prints.
+ *
+ * @return The signature as hex
+ */
+std::string
+signHex(SigningKeys const& signer, std::string const& hex);
+
+/**
  * Returns a manifest signed with both secrets, serialized. The tests build
  * forged and rotated manifests with it.
  */

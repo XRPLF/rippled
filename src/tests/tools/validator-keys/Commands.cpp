@@ -345,7 +345,7 @@ TEST_F(CommandsTest, external_token)
         auto const start = run("start_token", {}, options);
         EXPECT_EQ(start.rc, EXIT_SUCCESS);
         auto const bytes = start.out.substr(0, start.out.find('\n'));
-        auto const sig = signer.signHex(bytes);
+        auto const sig = signHex(signer, bytes);
         auto const sigBytes = required(strUnHex(sig));
         auto const encoded = (encode != 0) ? base64Encode(sigBytes.data(), sigBytes.size()) : sig;
         auto const finish = run("finish_token", {encoded}, options);
@@ -372,7 +372,7 @@ TEST_F(CommandsTest, external_token)
     withSigningKey.signingKey = signingKey.publicKey();
     EXPECT_EQ(commandError("start_token", {}, withSigningKey), pendingError);
     auto const pendingBytes = pending.out.substr(0, pending.out.find('\n'));
-    EXPECT_EQ(run("finish_token", {signer.signHex(pendingBytes)}, options).rc, EXIT_SUCCESS);
+    EXPECT_EQ(run("finish_token", {signHex(signer, pendingBytes)}, options).rc, EXIT_SUCCESS);
     EXPECT_EQ(keys(options).sequence(), 3u);
 
     // An external signing key too: two signatures, and a manifest without a
@@ -382,10 +382,10 @@ TEST_F(CommandsTest, external_token)
     EXPECT_EQ(commandError("start_token", {}, options), pendingError);
     auto const bytes = start.out.substr(0, start.out.find('\n'));
     EXPECT_EQ(
-        commandError("finish_token", {signer.signHex(bytes)}, options),
+        commandError("finish_token", {signHex(signer, bytes)}, options),
         "The pending token's signing key is external; pass its signature too");
     auto const finish =
-        run("finish_token", {signer.signHex(bytes), signingKey.signHex(bytes)}, options);
+        run("finish_token", {signHex(signer, bytes), signHex(signingKey, bytes)}, options);
     EXPECT_EQ(finish.rc, EXIT_SUCCESS);
     EXPECT_NE(finish.out.find("--manifest-file"), std::string::npos);
     EXPECT_EQ(finish.out.find('['), std::string::npos);
@@ -409,7 +409,7 @@ TEST_F(CommandsTest, external_token)
     ToolOptions manifestOut = options;
     manifestOut.outFile = file("manifest.txt");
     EXPECT_NE(
-        run("finish_token", {signer.signHex(bytes2), signingKey2.signHex(bytes2)}, manifestOut)
+        run("finish_token", {signHex(signer, bytes2), signHex(signingKey2, bytes2)}, manifestOut)
             .out.find("The manifest written to"),
         std::string::npos);
     auto const manifest = loadManifestFile(*manifestOut.outFile);
@@ -434,7 +434,7 @@ TEST_F(CommandsTest, external_token)
     EXPECT_FALSE(keys(options).isRevoked());
     ToolOptions toFile = options;
     toFile.outFile = file("revocation.txt");
-    auto const revoked = run("finish_revoke_keys", {signer.signHex(revokeBytes)}, toFile);
+    auto const revoked = run("finish_revoke_keys", {signHex(signer, revokeBytes)}, toFile);
     EXPECT_NE(revoked.out.find("written to"), std::string::npos);
     EXPECT_NE(readFile(*toFile.outFile).find("[validator_key_revocation]"), std::string::npos);
     EXPECT_TRUE(keys(options).isRevoked());
@@ -469,7 +469,7 @@ TEST_F(CommandsTest, out_prepared_before_state)
 
     // finish_token keeps its pending token, so a second try can finish it
     auto const bytes = run("start_token", {}, options).out;
-    auto const signature = keys(options).signHex(bytes.substr(0, bytes.find('\n')));
+    auto const signature = signHex(keys(options), bytes.substr(0, bytes.find('\n')));
     auto const pending = readFile(options.keyFile);
     EXPECT_EQ(
         commandError("finish_token", {signature}, unwritable),
@@ -780,7 +780,7 @@ TEST_F(CommandsTest, external_ed25519_token_is_for_publishers)
     ed25519.tokenKeyType = KeyType::Ed25519;
     auto const start = run("start_token", {}, ed25519).out;
     auto const finish =
-        run("finish_token", {signer.signHex(start.substr(0, start.find('\n')))}, options).out;
+        run("finish_token", {signHex(signer, start.substr(0, start.find('\n')))}, options).out;
     EXPECT_NE(finish.find(kForPublishers), std::string::npos) << finish;
     EXPECT_EQ(finish.find(kUpdateConfig), std::string::npos) << finish;
     EXPECT_NE(finish.find("[validator_token]"), std::string::npos) << finish;
@@ -795,7 +795,7 @@ TEST_F(CommandsTest, external_secp256k1_token_updates_config)
     secp256k1.tokenKeyType = KeyType::Secp256k1;
     auto const start = run("start_token", {}, secp256k1).out;
     auto const finish =
-        run("finish_token", {signer.signHex(start.substr(0, start.find('\n')))}, options).out;
+        run("finish_token", {signHex(signer, start.substr(0, start.find('\n')))}, options).out;
     EXPECT_NE(finish.find(kUpdateConfig), std::string::npos) << finish;
     EXPECT_EQ(finish.find(kForPublishers), std::string::npos) << finish;
 }
@@ -807,126 +807,6 @@ TEST_F(CommandsTest, sign)
         commandError("sign", {""}, options), "Syntax error: Must specify data string to sign");
     auto const loaded = keys(options);
     EXPECT_EQ(run("sign", {"data"}, options).out, loaded.sign("data") + "\n");
-    auto const plain = run("sign_hex", {"00FF"}, options);
-    EXPECT_EQ(plain.out, loaded.signHex("00FF") + "\n");
-    EXPECT_EQ(plain.err, "");
-    EXPECT_EQ(
-        commandError("sign_hex", {" "}, options), "Syntax error: Must specify data string to sign");
-
-    // Bytes with the manifest prefix that do not parse are still signed
-    auto const unparsed = run("sign_hex", {"4D414E00FF"}, options);
-    EXPECT_EQ(unparsed.out, loaded.signHex("4D414E00FF") + "\n");
-    EXPECT_EQ(
-        unparsed.err,
-        "These bytes start with the manifest prefix and do not parse as manifest fields\n");
-
-    // A master key field holding no valid key type does not parse either
-    auto const repeat = [](std::string const& hex, int n) {
-        std::string result;
-        for (int i = 0; i < n; ++i)
-            result += hex;
-        return result;
-    };
-    auto const badKey =
-        "4D414E00"
-        "2400000001"
-        "7121" +
-        repeat("01", 33);
-    auto const invalidKey = run("sign_hex", {badKey}, options);
-    EXPECT_EQ(invalidKey.out, loaded.signHex(badKey) + "\n");
-    EXPECT_EQ(
-        invalidKey.err,
-        "These bytes start with the manifest prefix and do not parse as manifest fields\n");
-
-    // A signing key field holding no valid key type does not parse
-    auto const badSigningKey =
-        "4D414E00"
-        "2400000001"
-        "7121ED" +
-        repeat("01", 32) + "7321" + repeat("01", 33);
-    auto const invalidSigningKey = run("sign_hex", {badSigningKey}, options);
-    EXPECT_EQ(invalidSigningKey.out, loaded.signHex(badSigningKey) + "\n");
-    EXPECT_EQ(
-        invalidSigningKey.err,
-        "These bytes start with the manifest prefix and do not parse as manifest fields\n");
-
-    // Manifest signing data: sign_hex prints the fields it signs
-    auto const masterKey = toBase58(TokenType::NodePublic, loaded.publicKey());
-    SigningKeys const signingKey(KeyType::Ed25519);
-    ToolOptions withSigningKey = options;
-    withSigningKey.signingKey = signingKey.publicKey();
-    ToolOptions const noDomainKeys = optionsFor(file("no-domain.json"));
-    run("create_keys", {}, noDomainKeys);
-    ToolOptions noDomainStart = noDomainKeys;
-    noDomainStart.signingKey = signingKey.publicKey();
-    auto const startNoDomain = run("start_token", {}, noDomainStart);
-    auto const noDomainBytes = startNoDomain.out.substr(0, startNoDomain.out.find('\n'));
-    auto const noDomain = run("sign_hex", {noDomainBytes}, noDomainKeys);
-    EXPECT_EQ(noDomain.out, keys(noDomainKeys).signHex(noDomainBytes) + "\n");
-    EXPECT_NE(noDomain.err.find("domain: none\n"), std::string::npos) << noDomain.err;
-
-    run("set_domain", {"validator.example.com"}, options);
-    auto const sequence = keys(options).sequence() + 1;
-    auto const start = run("start_token", {}, withSigningKey);
-    auto const bytes = start.out.substr(0, start.out.find('\n'));
-    auto const token = run("sign_hex", {bytes}, options);
-    EXPECT_EQ(token.out, keys(options).signHex(bytes) + "\n");
-    EXPECT_NE(token.err.find("These bytes are a manifest's signing data:\n"), std::string::npos)
-        << token.err;
-    EXPECT_NE(token.err.find("master key: " + masterKey), std::string::npos) << token.err;
-    EXPECT_NE(
-        token.err.find("signing key: " + toBase58(TokenType::NodePublic, signingKey.publicKey())),
-        std::string::npos)
-        << token.err;
-    EXPECT_NE(token.err.find("sequence: " + std::to_string(sequence)), std::string::npos)
-        << token.err;
-    EXPECT_NE(token.err.find("domain: validator.example.com"), std::string::npos) << token.err;
-
-    auto const startRevoke = run("start_revoke_keys", {}, options);
-    auto const revokeBytes = startRevoke.out.substr(0, startRevoke.out.find('\n'));
-    auto const revocation = run("sign_hex", {revokeBytes}, options);
-    EXPECT_EQ(revocation.out, keys(options).signHex(revokeBytes) + "\n");
-    EXPECT_NE(revocation.err.find("signing key: none (revocation)\n"), std::string::npos)
-        << revocation.err;
-    EXPECT_NE(revocation.err.find("master key: " + masterKey), std::string::npos) << revocation.err;
-}
-
-TEST_F(CommandsTest, sign_hex_without_manifest_prefix)
-{
-    run("create_keys", {}, options);
-    auto const loaded = keys(options);
-
-    // Exactly the prefix's size and longer data that is not a manifest's are
-    // signed with nothing described
-    for (std::string const hex : {"01020304", "DEADBEEF00FF"})
-    {
-        auto const result = run("sign_hex", {hex}, options);
-        EXPECT_EQ(result.out, loaded.signHex(hex) + "\n");
-        EXPECT_EQ(result.err, "");
-    }
-
-    // Exactly the manifest prefix and nothing after it is described as unparsable fields
-    auto const prefixOnly = run("sign_hex", {"4D414E00"}, options);
-    EXPECT_EQ(prefixOnly.out, loaded.signHex("4D414E00") + "\n");
-    EXPECT_EQ(
-        prefixOnly.err,
-        "These bytes start with the manifest prefix and do not parse as manifest fields\n");
-}
-
-TEST_F(CommandsTest, sign_hex_refuses_undecodable_hex)
-{
-    run("create_keys", {}, options);
-    EXPECT_EQ(commandError("sign_hex", {"ZZ"}, options), "Could not decode hex string: ZZ");
-    EXPECT_EQ(commandError("sign_hex", {" 0G "}, options), "Could not decode hex string: 0G");
-}
-
-TEST_F(CommandsTest, sign_hex_warns_when_revoked)
-{
-    run("create_keys", {}, options);
-    run("revoke_keys", {}, options);
-    auto const result = run("sign_hex", {"00FF"}, options);
-    EXPECT_EQ(result.err, "WARNING: Validator keys have been revoked!\n\n");
-    EXPECT_EQ(result.out, keys(options).signHex("00FF") + "\n");
 }
 
 TEST_F(CommandsTest, list_commands)
@@ -1143,7 +1023,7 @@ TEST_F(CommandsTest, sign_list_refuses_expired_list)
     auto const bytes = start.out.substr(0, start.out.find('\n'));
     ToolOptions manifestOut = delegator;
     manifestOut.outFile = file("manifest.txt");
-    run("finish_token", {keys(delegator).signHex(bytes), external.signHex(bytes)}, manifestOut);
+    run("finish_token", {signHex(keys(delegator), bytes), signHex(external, bytes)}, manifestOut);
 
     auto const validators = makeValidators(2);
     auto const now = netClockNow();
@@ -1161,7 +1041,7 @@ TEST_F(CommandsTest, sign_list_refuses_expired_list)
     hardware.manifestFile = manifestOut.outFile;
     EXPECT_EQ(commandError("start_sign_list", {stale.string()}, hardware), expired);
     hardware.outFile = file("vl-external.json");
-    auto const staleSig = external.signHex(strHex(makeSlice(loadUnsignedList(stale).bytes)));
+    auto const staleSig = signHex(external, strHex(makeSlice(loadUnsignedList(stale).bytes)));
     EXPECT_EQ(commandError("finish_sign_list", {staleSig, stale.string()}, hardware), expired);
     EXPECT_FALSE(std::filesystem::exists(*hardware.outFile));
 
@@ -1189,7 +1069,7 @@ TEST_F(CommandsTest, external_list_signing)
     auto const bytes = start.out.substr(0, start.out.find('\n'));
     ToolOptions manifestOut = publisher;
     manifestOut.outFile = file("manifest.txt");
-    run("finish_token", {keys(publisher).signHex(bytes), external.signHex(bytes)}, manifestOut);
+    run("finish_token", {signHex(keys(publisher), bytes), signHex(external, bytes)}, manifestOut);
 
     auto const validators = makeValidators(2);
     auto const now = netClockNow();
@@ -1200,7 +1080,7 @@ TEST_F(CommandsTest, external_list_signing)
     writeFile(unsignedList2, unsignedListText(validators, 2026091302, now + 3600));
     writeFile(unsignedList3, unsignedListText(validators, 2026091303, now + 3600));
     auto const signExternally = [&](std::filesystem::path const& list) {
-        return external.signHex(strHex(makeSlice(loadUnsignedList(list).bytes)));
+        return signHex(external, strHex(makeSlice(loadUnsignedList(list).bytes)));
     };
 
     ToolOptions hardware = publisher;
@@ -1220,25 +1100,25 @@ TEST_F(CommandsTest, external_list_signing)
     EXPECT_EQ(
         commandError(
             "finish_sign_list",
-            {keys(publisher).signHex(listBytes), unsignedList.string()},
+            {signHex(keys(publisher), listBytes), unsignedList.string()},
             hardware),
         "The signature does not verify under the manifest's signing key");
     EXPECT_EQ(
-        run("finish_sign_list", {external.signHex(listBytes), unsignedList.string()}, hardware).rc,
+        run("finish_sign_list", {signHex(external, listBytes), unsignedList.string()}, hardware).rc,
         EXIT_SUCCESS);
     ToolOptions aliasedManifest = hardware;
     aliasedManifest.outFile = *hardware.manifestFile;
     EXPECT_EQ(
         commandError(
             "finish_sign_list",
-            {external.signHex(listBytes), unsignedList.string()},
+            {signHex(external, listBytes), unsignedList.string()},
             aliasedManifest),
         "--out names an input file: " + hardware.manifestFile->string());
     ToolOptions aliasedList = hardware;
     aliasedList.outFile = unsignedList;
     EXPECT_EQ(
         commandError(
-            "finish_sign_list", {external.signHex(listBytes), unsignedList.string()}, aliasedList),
+            "finish_sign_list", {signHex(external, listBytes), unsignedList.string()}, aliasedList),
         "--out names an input file: " + unsignedList.string());
     ToolOptions verifier = optionsFor(publisher.keyFile);
     verifier.validatorsFile = unsignedList;
@@ -1249,7 +1129,7 @@ TEST_F(CommandsTest, external_list_signing)
     ToolOptions v2 = hardware;
     v2.listVersion = 2;
     v2.outFile = file("vl2.json");
-    run("finish_sign_list", {external.signHex(listBytes), unsignedList.string()}, v2);
+    run("finish_sign_list", {signHex(external, listBytes), unsignedList.string()}, v2);
     v2.appendFile = v2.outFile;
     v2.outFile = file("vl2b.json");
     run("finish_sign_list", {signExternally(unsignedList2), unsignedList2.string()}, v2);

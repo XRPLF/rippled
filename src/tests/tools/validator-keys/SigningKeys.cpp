@@ -437,22 +437,13 @@ TEST_F(SigningKeysTest, sign)
         auto const sk = generateSecretKey(keyType, generateSeed("test"));
         SigningKeys const keys(keyType, sk, 1);
         EXPECT_EQ(keys.sign(data), expected.at(keyType));
-        EXPECT_EQ(keys.signHex(strHex(data)), expected.at(keyType));
         auto const sig = required(strUnHex(keys.sign(data)));
         EXPECT_TRUE(verify(keys.publicKey(), makeSlice(data), makeSlice(sig)));
 
         SigningKeys const external(derivePublicKey(keyType, sk));
         EXPECT_EQ(
             errorOf([&] { (void)external.sign(data); }), "This key file cannot be used to sign.");
-        EXPECT_EQ(
-            errorOf([&] { (void)external.signHex(strHex(data)); }),
-            "This key file cannot be used to sign.");
     }
-    SigningKeys const keys(KeyType::Ed25519);
-    EXPECT_EQ(errorOf([&] { (void)keys.signHex("zz"); }), "Could not decode hex string: zz");
-    EXPECT_EQ(
-        errorOf([&] { (void)keys.signHex(" "); }),
-        "Syntax error: Must specify data string to sign");
 }
 
 TEST_F(SigningKeysTest, external_master)
@@ -471,7 +462,7 @@ TEST_F(SigningKeysTest, external_master)
             auto fileKeys = loadKeyFile(keyFile);
             EXPECT_EQ(keys.toJson(), fileKeys.toJson());
 
-            auto const finished = fileKeys.finishToken(required(strUnHex(signer.signHex(data))));
+            auto const finished = fileKeys.finishToken(required(strUnHex(signHex(signer, data))));
             ASSERT_TRUE(finished.secret);
             auto const m = manifestOf(finished.manifest, keys);
             EXPECT_EQ(m.sequence, ++sequence);
@@ -485,9 +476,9 @@ TEST_F(SigningKeysTest, external_master)
                 kBadManifest);
             EXPECT_EQ(
                 errorOf(
-                    [&] { keys.finishToken(required(strUnHex(signer.signHex(data))), Blob{}); }),
+                    [&] { keys.finishToken(required(strUnHex(signHex(signer, data))), Blob{}); }),
                 "The pending token's signing key is in this key file; pass one signature");
-            keys.finishToken(required(strUnHex(signer.signHex(data))));
+            keys.finishToken(required(strUnHex(signHex(signer, data))));
         }
 
         // Nothing pending
@@ -500,7 +491,7 @@ TEST_F(SigningKeysTest, external_master)
             errorOf([&] { keys.finishRevoke(required(strUnHex(signer.sign("foo")))); }),
             kBadManifest);
         EXPECT_FALSE(keys.isRevoked());
-        auto const sig = required(strUnHex(signer.signHex(revocation)));
+        auto const sig = required(strUnHex(signHex(signer, revocation)));
         manifestOf(keys.finishRevoke(sig), keys);
         EXPECT_TRUE(keys.isRevoked());
         manifestOf(keys.finishRevoke(sig), keys);
@@ -528,8 +519,8 @@ TEST_F(SigningKeysTest, external_signing_key)
     auto fileKeys = loadKeyFile(keyFile);
     EXPECT_EQ(keys.toJson(), fileKeys.toJson());
 
-    auto const masterSig = required(strUnHex(keys.signHex(data)));
-    auto const signingSig = required(strUnHex(signer.signHex(data)));
+    auto const masterSig = required(strUnHex(signHex(keys, data)));
+    auto const signingSig = required(strUnHex(signHex(signer, data)));
     EXPECT_EQ(
         errorOf([&] { fileKeys.finishToken(masterSig); }),
         "The pending token's signing key is external; pass its signature too");
@@ -574,7 +565,7 @@ TEST_F(SigningKeysTest, pending_token_is_kept)
     EXPECT_EQ(
         errorOf([&] { keys.startToken(KeyType::Secp256k1, signer.publicKey()); }), pendingError);
     EXPECT_EQ(keys.toJson(), fileKeys.toJson());
-    auto const finished = keys.finishToken(required(strUnHex(keys.signHex(data))));
+    auto const finished = keys.finishToken(required(strUnHex(signHex(keys, data))));
     auto const m = manifestOf(finished.manifest, keys);
     EXPECT_EQ(m.sequence, 1u);
     EXPECT_EQ(
@@ -592,8 +583,8 @@ TEST_F(SigningKeysTest, pending_token_is_kept)
     // createToken would replace the pending token too, so it is refused
     EXPECT_EQ(errorOf([&] { keys.createToken(KeyType::Secp256k1); }), pendingError);
     EXPECT_EQ(keys.startToken(KeyType::Ed25519, signer.publicKey()), external);
-    auto const masterSig = required(strUnHex(keys.signHex(external)));
-    auto const signingSig = required(strUnHex(signer.signHex(external)));
+    auto const masterSig = required(strUnHex(signHex(keys, external)));
+    auto const signingSig = required(strUnHex(signHex(signer, external)));
     EXPECT_EQ(manifestOf(keys.finishToken(masterSig, signingSig).manifest, keys).sequence, 2u);
 }
 
@@ -660,7 +651,7 @@ TEST_F(SigningKeysTest, non_canonical_signature_refused)
     SigningKeys const signer(KeyType::Secp256k1);
     SigningKeys keys(signer.publicKey());
     auto const data = keys.startToken(KeyType::Secp256k1);
-    auto const sig = required(strUnHex(signer.signHex(data)));
+    auto const sig = required(strUnHex(signHex(signer, data)));
     auto const high = withHighS(sig);
     EXPECT_EQ(ecdsaCanonicality(makeSlice(high)), ECDSACanonicality::Canonical);
 

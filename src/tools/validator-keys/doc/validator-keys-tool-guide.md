@@ -161,16 +161,6 @@ any other form. An ed25519 signature has one form.
 `set_domain`, `clear_domain` and `attest_domain` need the master secret, so
 they refuse a key file made with `create_external`.
 
-For testing without a hardware signer, a second key file can stand in for it:
-
-```
-  $ validator-keys --keyfile other-keys.json sign_hex <bytes>
-```
-
-When the bytes are a manifest's signing data, `sign_hex` prints the manifest
-fields it is about to sign before the signature: the master key, the signing
-key (or `none (revocation)`), the sequence and the domain (or `none`).
-
 ## Validator List Publishers
 
 A publisher's keys are a master key and a signing key bound to it by a

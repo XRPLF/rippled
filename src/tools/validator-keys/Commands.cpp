@@ -439,70 +439,6 @@ cmdSign(Args const& args, Context const& ctx)
     return EXIT_SUCCESS;
 }
 
-// Writes the fields of manifest signing data to err, so whoever signs sees the
-// key, sequence and domain the signature binds.
-void
-describeManifestSigningData(Blob const& bytes, std::ostream& err)
-{
-    SerialIter sit(makeSlice(bytes));
-    if (bytes.size() < sizeof(std::uint32_t) ||
-        sit.get32() != static_cast<std::uint32_t>(HashPrefix::Manifest))
-        return;
-
-    // PublicKey aborts on a slice of no key type, so the type is checked first
-    auto const keyOf = [](STObject const& st, SField const& field) {
-        auto const vl = st.getFieldVL(field);
-        if (!publicKeyType(makeSlice(vl)))
-            Throw<std::runtime_error>("not a public key");
-        return toBase58(TokenType::NodePublic, PublicKey(makeSlice(vl)));
-    };
-
-    std::ostringstream fields;
-    try
-    {
-        STObject const st(sit, sfGeneric);
-        fields << "master key: " << keyOf(st, sfPublicKey) << "\n";
-        if (st.isFieldPresent(sfSigningPubKey))
-        {
-            fields << "signing key: " << keyOf(st, sfSigningPubKey) << "\n";
-        }
-        else
-        {
-            fields << "signing key: none (revocation)\n";
-        }
-        fields << "sequence: " << st.getFieldU32(sfSequence) << "\n";
-        if (st.isFieldPresent(sfDomain))
-        {
-            auto const domain = st.getFieldVL(sfDomain);
-            fields << "domain: " << std::string(domain.begin(), domain.end()) << "\n";
-        }
-        else
-        {
-            fields << "domain: none\n";
-        }
-    }
-    catch (std::exception const&)
-    {
-        err << "These bytes start with the manifest prefix and do not parse as manifest fields\n";
-        return;
-    }
-    err << "These bytes are a manifest's signing data:\n" << fields.str();
-}
-
-int
-cmdSignHex(Args const& args, Context const& ctx)
-{
-    auto const keys = loadKeyFile(ctx.options.keyFile);
-    // signHex refuses empty or undecodable data, so the bytes decode here.
-    auto const signature = keys.signHex(args[0]);
-    if (keys.isRevoked())
-        ctx.err << "WARNING: Validator keys have been revoked!\n\n";
-    describeManifestSigningData(
-        strUnHex(boost::algorithm::trim_copy(args[0])).value_or(Blob()), ctx.err);
-    ctx.out << signature << std::endl;
-    return EXIT_SUCCESS;
-}
-
 int
 cmdShowManifest(Args const& args, Context const& ctx)
 {
@@ -749,15 +685,6 @@ constexpr auto kCommands = std::to_array<Command>({
         .maxArgs = 1,
         .options = {"keyfile"},
         .run = cmdSign,
-    },
-    {
-        .name = "sign_hex",
-        .synopsis = "<data>",
-        .help = "Decode and sign hex string with validator key.",
-        .minArgs = 1,
-        .maxArgs = 1,
-        .options = {"keyfile"},
-        .run = cmdSignHex,
     },
     {
         .name = "show_manifest",
