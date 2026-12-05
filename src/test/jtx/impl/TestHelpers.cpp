@@ -848,6 +848,40 @@ limitDelete(AccountID const& account, Asset const& asset)
     return jv;
 }
 
+json::Value
+destinationLimitSet(
+    AccountID const& account,
+    AccountID const& destination,
+    STAmount const& limitAmount,
+    std::uint32_t period)
+{
+    json::Value jv = limitSet(account, limitAmount, period);
+    jv[sfDestination] = to_string(destination);
+    return jv;
+}
+
+json::Value
+destinationLimitDelete(AccountID const& account, AccountID const& destination, Asset const& asset)
+{
+    json::Value jv = limitDelete(account, asset);
+    jv[sfDestination] = to_string(destination);
+    return jv;
+}
+
+json::Value
+authorizeWithLimit(
+    AccountID const& account,
+    UInt256 const& firewallID,
+    AccountID const& authorized,
+    STAmount const& limitAmount,
+    std::uint32_t period)
+{
+    json::Value jv = authorize(account, firewallID, authorized);
+    jv[sfLimitAmount] = limitAmount.getJson(JsonOptions::Values::None);
+    jv[sfPeriod] = period;
+    return jv;
+}
+
 }  // namespace firewall
 
 namespace loan {

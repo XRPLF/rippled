@@ -907,6 +907,33 @@ limitSet(AccountID const& account, STAmount const& limitAmount, std::uint32_t pe
 json::Value
 limitDelete(AccountID const& account, Asset const& asset);
 
+/**
+ * Create or update a preauthorized destination's limit on the amount's asset.
+ */
+json::Value
+destinationLimitSet(
+    AccountID const& account,
+    AccountID const& destination,
+    STAmount const& limitAmount,
+    std::uint32_t period);
+
+/**
+ * Delete a preauthorized destination's limit on an asset.
+ */
+json::Value
+destinationLimitDelete(AccountID const& account, AccountID const& destination, Asset const& asset);
+
+/**
+ * Preauthorize a destination with one limit. Needs a counterparty signature.
+ */
+json::Value
+authorizeWithLimit(
+    AccountID const& account,
+    UInt256 const& firewallID,
+    AccountID const& authorized,
+    STAmount const& limitAmount,
+    std::uint32_t period);
+
 auto const kCounterparty = JTxFieldWrapper<AccountIdField>(sfCounterparty);
 
 auto const kBackup = JTxFieldWrapper<AccountIdField>(sfBackup);

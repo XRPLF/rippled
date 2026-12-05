@@ -3,8 +3,10 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
+#include <test/jtx/fee.h>
 #include <test/jtx/mpt.h>
 #include <test/jtx/pay.h>
+#include <test/jtx/sig.h>
 #include <test/jtx/trust.h>
 
 #include <xrpl/basics/Number.h>
@@ -21,6 +23,7 @@
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
@@ -165,7 +168,9 @@ class InvariantsFirewall_test : public InvariantsBase
         using namespace jtx;
         if (!createBareFirewall(a1, a2, env))
             return false;
-        env(firewall::limitSet(a1.id(), XRP(100), kDay));
+        env(firewall::limitSet(a1.id(), XRP(100), kDay),
+            Sig(sfCounterpartySignature, a2),
+            Fee(STAmount{env.current()->fees().base * 2}));
         return hasLimit(env, a1.id(), xrpIssue());
     }
 
@@ -373,7 +378,9 @@ class InvariantsFirewall_test : public InvariantsBase
                 env(trust(a2, usd(1000), tfSetNoRipple));
                 env(pay(gw, a1, usd(100)));
                 env(firewall::set(a1.id(), a2.id(), backup.id()));
-                env(firewall::limitSet(a1.id(), usd(10), kDay));
+                env(firewall::limitSet(a1.id(), usd(10), kDay),
+                    Sig(sfCounterpartySignature, a2),
+                    Fee(STAmount{env.current()->fees().base * 2}));
                 return hasLimit(env, a1.id(), usd.issue());
             });
 
@@ -408,7 +415,9 @@ class InvariantsFirewall_test : public InvariantsBase
                 env(pay(gw, a1, mpt["MPT"](100)));
                 mptID = mpt.issuanceID();
                 env(firewall::set(a1.id(), a2.id(), backup.id()));
-                env(firewall::limitSet(a1.id(), mpt["MPT"](10), kDay));
+                env(firewall::limitSet(a1.id(), mpt["MPT"](10), kDay),
+                    Sig(sfCounterpartySignature, a2),
+                    Fee(STAmount{env.current()->fees().base * 2}));
                 return hasLimit(env, a1.id(), MPTIssue{*mptID});
             });
     }
@@ -475,8 +484,12 @@ class InvariantsFirewall_test : public InvariantsBase
             limitedMpt = limited.issuanceID();
             otherMpt = other.issuanceID();
             env(firewall::set(a1.id(), a2.id(), backup.id()));
-            env(firewall::limitSet(a1.id(), usd1(15), kDay));
-            env(firewall::limitSet(a1.id(), limited["MPT"](5), kDay));
+            env(firewall::limitSet(a1.id(), usd1(15), kDay),
+                Sig(sfCounterpartySignature, a2),
+                Fee(STAmount{env.current()->fees().base * 2}));
+            env(firewall::limitSet(a1.id(), limited["MPT"](5), kDay),
+                Sig(sfCounterpartySignature, a2),
+                Fee(STAmount{env.current()->fees().base * 2}));
             return hasLimit(env, a1.id(), usd1.issue()) &&
                 hasLimit(env, a1.id(), MPTIssue{*limitedMpt});
         };
@@ -511,20 +524,22 @@ class InvariantsFirewall_test : public InvariantsBase
             };
         };
 
+        // A transaction type that is not routed, so its outflow is charged to the
+        // account limits under UnlistedAssets 0. A Payment built here has a zero
+        // Destination, which the invariant reads as a routed transaction to a
+        // destination with no preauthorization, where an asset with no limit
+        // cannot leave.
+        auto const perAssetTx = ownerTx(ttACCOUNT_SET);
+
         // Each limit is charged only its own asset: USD of another issuer,
         // another currency and another MPT are not counted.
         doInvariantCheck(
-            {},
-            outflow(usd1(10)),
-            XRPAmount{},
-            ownerTx(ttPAYMENT),
-            {tesSUCCESS, tesSUCCESS},
-            setup);
+            {}, outflow(usd1(10)), XRPAmount{}, perAssetTx, {tesSUCCESS, tesSUCCESS}, setup);
         doInvariantCheck(
             {"Invariant failed: a firewall limit's spent does not match its charge"},
             outflow(usd1(17)),
             XRPAmount{},
-            ownerTx(ttPAYMENT),
+            perAssetTx,
             {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
             setup);
     }
@@ -645,7 +660,9 @@ class InvariantsFirewall_test : public InvariantsBase
                 mptID = mpt.issuanceID();
                 if (!createBareFirewall(a1, a2, env))
                     return false;
-                env(firewall::limitSet(a1.id(), mpt["MPT"](10), kDay));
+                env(firewall::limitSet(a1.id(), mpt["MPT"](10), kDay),
+                    Sig(sfCounterpartySignature, a2),
+                    Fee(STAmount{env.current()->fees().base * 2}));
                 return hasLimit(env, a1.id(), MPTIssue{*mptID});
             });
 
@@ -673,7 +690,9 @@ class InvariantsFirewall_test : public InvariantsBase
                 env(trust(a2, usd(1000), tfSetNoRipple));
                 env.close();
                 env(firewall::set(a2.id(), a1.id(), gw.id()));
-                env(firewall::limitSet(a2.id(), usd(10), kDay));
+                env(firewall::limitSet(a2.id(), usd(10), kDay),
+                    Sig(sfCounterpartySignature, a1),
+                    Fee(STAmount{env.current()->fees().base * 2}));
                 return hasLimit(env, a2.id(), usd.issue());
             });
 
@@ -959,7 +978,9 @@ class InvariantsFirewall_test : public InvariantsBase
             env.close();
             if (!createBareFirewall(a1, a2, env))
                 return false;
-            env(firewall::limitSet(a1.id(), usd(1000), kDay));
+            env(firewall::limitSet(a1.id(), usd(1000), kDay),
+                Sig(sfCounterpartySignature, a2),
+                Fee(STAmount{env.current()->fees().base * 2}));
             return hasLimit(env, a1.id(), usd.issue());
         };
 
@@ -1054,9 +1075,223 @@ class InvariantsFirewall_test : public InvariantsBase
                 mptID = mpt.issuanceID();
                 if (!createBareFirewall(a1, a2, env))
                     return false;
-                env(firewall::limitSet(a1.id(), mpt["MPT"](10), kDay));
+                env(firewall::limitSet(a1.id(), mpt["MPT"](10), kDay),
+                    Sig(sfCounterpartySignature, a2),
+                    Fee(STAmount{env.current()->fees().base * 2}));
                 return hasLimit(env, a1.id(), MPTIssue{*mptID});
             });
+    }
+
+    // A firewall for the first account, with the second as counterparty and a
+    // separate backup, and the second preauthorized with a limit of 100 XRP a
+    // day.
+    static bool
+    createDestinationLimitedFirewall(jtx::Account const& a1, jtx::Account const& a2, jtx::Env& env)
+    {
+        using namespace jtx;
+        if (!createBareFirewall(a1, a2, env))
+            return false;
+        env(firewall::authorizeWithLimit(
+                a1.id(), keylet::firewall(a1.id()).key, a2.id(), XRP(100), kDay),
+            Sig(sfCounterpartySignature, a2),
+            Fee(STAmount{env.current()->fees().base * 2}));
+        auto const sle = env.le(keylet::withdrawPreauth(a1.id(), a2.id(), 0));
+        return sle && sle->isFieldPresent(sfDestinationLimits);
+    }
+
+    // As createDestinationLimitedFirewall, with an account limit of 100 XRP a
+    // day as well.
+    static bool
+    createBothLimitedFirewall(jtx::Account const& a1, jtx::Account const& a2, jtx::Env& env)
+    {
+        using namespace jtx;
+        if (!createDestinationLimitedFirewall(a1, a2, env))
+            return false;
+        env(firewall::limitSet(a1.id(), XRP(100), kDay),
+            Sig(sfCounterpartySignature, a2),
+            Fee(STAmount{env.current()->fees().base * 2}));
+        return hasLimit(env, a1.id(), xrpIssue());
+    }
+
+    // Rewrites the owner's DestinationLimits for a destination in the view.
+    static bool
+    editDestinationLimits(
+        ApplyContext& ac,
+        AccountID const& owner,
+        AccountID const& destination,
+        std::function<void(STArray&)> const& edit)
+    {
+        auto const sle = ac.view().peek(keylet::withdrawPreauth(owner, destination, 0));
+        if (!sle || !sle->isFieldPresent(sfDestinationLimits))
+            return false;
+        STArray limits = sle->getFieldArray(sfDestinationLimits);
+        edit(limits);
+        if (limits.empty())
+        {
+            sle->makeFieldAbsent(sfDestinationLimits);
+        }
+        else
+        {
+            sle->setFieldArray(sfDestinationLimits, limits);
+        }
+        ac.view().update(sle);
+        return true;
+    }
+
+    static bool
+    setDestinationSpent(
+        ApplyContext& ac,
+        AccountID const& owner,
+        AccountID const& destination,
+        STAmount const& spent)
+    {
+        return editDestinationLimits(ac, owner, destination, [&spent](STArray& limits) {
+            limits[0].setFieldAmount(sfSpent, spent);
+        });
+    }
+
+    // A Payment sent by A1 to A2.
+    static STTx
+    routedTx()
+    {
+        return ownerTx(ttPAYMENT, [](STObject& tx) {
+            tx.setAccountID(sfDestination, jtx::Account{"A2"}.id());
+        });
+    }
+
+    void
+    testDestinationCharges()
+    {
+        testcase("firewall destination limit charges");
+        using namespace jtx;
+
+        // The charge plus what was spent exceeds the destination's limit.
+        doInvariantCheck(
+            {"Invariant failed: an outflow exceeded a destination's limit"},
+            [](Account const& a1, Account const& a2, ApplyContext& ac) {
+                moveXrp(ac, a1.id(), a2.id(), XRP(150));
+                return setDestinationSpent(ac, a1.id(), a2.id(), XRP(150));
+            },
+            XRPAmount{},
+            routedTx(),
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            createDestinationLimitedFirewall);
+
+        // The written Spent is not the period's Spent plus the charge.
+        doInvariantCheck(
+            {"Invariant failed: a destination limit's spent does not match its charge"},
+            [](Account const& a1, Account const& a2, ApplyContext& ac) {
+                moveXrp(ac, a1.id(), a2.id(), XRP(50));
+                return setDestinationSpent(ac, a1.id(), a2.id(), XRP(40));
+            },
+            XRPAmount{},
+            routedTx(),
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            createDestinationLimitedFirewall);
+
+        // A routed transaction to a preauthorized destination charges no
+        // account limit.
+        doInvariantCheck(
+            {"Invariant failed: a transaction to a preauthorized destination changed an account "
+             "limit"},
+            [](Account const& a1, Account const& a2, ApplyContext& ac) {
+                moveXrp(ac, a1.id(), a2.id(), XRP(50));
+                return setDestinationSpent(ac, a1.id(), a2.id(), XRP(50)) &&
+                    setSpent(ac, a1.id(), xrpIssue(), XRP(50));
+            },
+            XRPAmount{},
+            routedTx(),
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            createBothLimitedFirewall);
+
+        // A charge written as it should be passes.
+        doInvariantCheck(
+            {},
+            [](Account const& a1, Account const& a2, ApplyContext& ac) {
+                moveXrp(ac, a1.id(), a2.id(), XRP(50));
+                return setDestinationSpent(ac, a1.id(), a2.id(), XRP(50));
+            },
+            XRPAmount{},
+            routedTx(),
+            {tesSUCCESS, tesSUCCESS},
+            createDestinationLimitedFirewall);
+    }
+
+    void
+    testDestinationLimitRules()
+    {
+        testcase("firewall destination limits changed only by their owner");
+        using namespace jtx;
+
+        // Two limits in one asset.
+        doInvariantCheck(
+            {"Invariant failed: a destination's limits are empty, too many or not one per asset"},
+            [](Account const& a1, Account const& a2, ApplyContext& ac) {
+                return editDestinationLimits(
+                    ac, a1.id(), a2.id(), [](STArray& limits) { limits.push_back(limits[0]); });
+            },
+            XRPAmount{},
+            ownerTx(ttFIREWALL_LIMIT_SET),
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            createDestinationLimitedFirewall);
+
+        // A transaction of another account changes the owner's limit.
+        doInvariantCheck(
+            {"Invariant failed: a destination's limits changed other than by a successful "
+             "transaction of their owner"},
+            [](Account const& a1, Account const& a2, ApplyContext& ac) {
+                return setDestinationSpent(ac, a1.id(), a2.id(), XRP(1));
+            },
+            XRPAmount{},
+            STTx{
+                ttACCOUNT_SET,
+                [](STObject& tx) { tx.setAccountID(sfAccount, Account{"A2"}.id()); }},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            createDestinationLimitedFirewall);
+
+        // A transaction of the owner that is not routed to the destination
+        // changes its Spent.
+        doInvariantCheck(
+            {"Invariant failed: a destination's limits changed other than by a charge"},
+            [](Account const& a1, Account const& a2, ApplyContext& ac) {
+                return setDestinationSpent(ac, a1.id(), a2.id(), XRP(1));
+            },
+            XRPAmount{},
+            ownerTx(ttACCOUNT_SET),
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            createDestinationLimitedFirewall);
+
+        // A charge that changes LimitAmount.
+        doInvariantCheck(
+            {"Invariant failed: a destination's limits changed other than by a charge"},
+            [](Account const& a1, Account const& a2, ApplyContext& ac) {
+                return editDestinationLimits(ac, a1.id(), a2.id(), [](STArray& limits) {
+                    limits[0].setFieldAmount(sfLimitAmount, XRP(1000));
+                });
+            },
+            XRPAmount{},
+            routedTx(),
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            createDestinationLimitedFirewall);
+
+        // A new limit set with a Spent above zero.
+        doInvariantCheck(
+            {"Invariant failed: a destination limit was set with a wrong spent"},
+            [](Account const& a1, Account const& a2, ApplyContext& ac) {
+                return editDestinationLimits(ac, a1.id(), a2.id(), [&a2](STArray& limits) {
+                    Issue const usd{toCurrency("USD"), a2.id()};
+                    STObject limit = STObject::makeInnerObject(sfFirewallLimit);
+                    limit.setFieldAmount(sfLimitAmount, STAmount{usd, 10});
+                    limit.setFieldU32(sfPeriod, kDay);
+                    limit.setFieldAmount(sfSpent, STAmount{usd, 5});
+                    limit.setFieldU32(sfStartDate, 0);
+                    limits.push_back(std::move(limit));
+                });
+            },
+            XRPAmount{},
+            ownerTx(ttFIREWALL_LIMIT_SET),
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            createDestinationLimitedFirewall);
     }
 
 public:
@@ -1077,6 +1312,8 @@ public:
         testLimitSetRules();
         testOutflowPrincipal();
         testHoldingDeleteGuards();
+        testDestinationCharges();
+        testDestinationLimitRules();
     }
 };
 

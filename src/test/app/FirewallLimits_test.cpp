@@ -20,6 +20,7 @@
 #include <test/jtx/sendmax.h>
 #include <test/jtx/sig.h>
 #include <test/jtx/sponsor.h>
+#include <test/jtx/tag.h>
 #include <test/jtx/ter.h>
 #include <test/jtx/token.h>
 #include <test/jtx/trust.h>
@@ -42,6 +43,7 @@
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/SeqProxy.h>
@@ -261,8 +263,12 @@ class FirewallLimits_test : public beast::unit_test::Suite
         env.close();
         BEAST_EXPECT(!limitEntry(env, alice, xrpIssue()));
 
-        env(firewall::limitSet(alice.id(), XRP(100), 60));
-        env(firewall::limitSet(alice.id(), usd(100), 31'536'000));
+        env(firewall::limitSet(alice.id(), XRP(100), 60),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
+        env(firewall::limitSet(alice.id(), usd(100), 31'536'000),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
         env.close();
         BEAST_EXPECT(limitEntry(env, alice, xrpIssue()));
         BEAST_EXPECT(limitEntry(env, alice, usd.issue()));
@@ -295,10 +301,16 @@ class FirewallLimits_test : public beast::unit_test::Suite
         env.close();
         auto const owners = ownerCount(env, alice);
 
-        // With unlisted assets allowed a new limit tightens the firewall, so the
-        // owner alone creates it.
+        // A new limit above zero is an allowance that may go to a destination
+        // with no preauthorization, so it loosens the firewall and needs the
+        // counterparty, whatever UnlistedAssets is.
+        env(firewall::limitSet(alice.id(), XRP(100), kDay), Ter(temBAD_SIGNER));
+        env.close();
+        BEAST_EXPECT(!limitEntry(env, alice, xrpIssue()));
         auto const createdAt = closeTime(env);
-        env(firewall::limitSet(alice.id(), XRP(100), kDay));
+        env(firewall::limitSet(alice.id(), XRP(100), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
         env.close();
         auto const limit = limitEntry(env, alice, xrpIssue());
         BEAST_EXPECT(limit && limit->getFieldAmount(sfLimitAmount) == XRP(100));
@@ -308,7 +320,8 @@ class FirewallLimits_test : public beast::unit_test::Suite
         BEAST_EXPECT(ownerCount(env, alice) == owners);
         BEAST_EXPECT(limitCount(env, alice) == 1);
 
-        // A zero limit stops the asset.
+        // A zero limit opens no allowance and stops the asset, so the owner
+        // alone creates it.
         env(firewall::limitSet(alice.id(), usd(0), kDay));
         env.close();
         auto const usdLimit = limitEntry(env, alice, usd.issue());
@@ -332,7 +345,9 @@ class FirewallLimits_test : public beast::unit_test::Suite
         env.close();
         env(firewall::set(alice.id(), carol.id(), backup.id()));
         env.close();
-        env(firewall::limitSet(alice.id(), XRP(100), kDay));
+        env(firewall::limitSet(alice.id(), XRP(100), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
         env.close();
         auto const created = limitEntry(env, alice, xrpIssue());
         if (!created)
@@ -467,7 +482,9 @@ class FirewallLimits_test : public beast::unit_test::Suite
         env(firewall::limitDelete(alice.id(), xrpIssue()), Ter(tecNO_ENTRY));
         env.close();
 
-        env(firewall::limitSet(alice.id(), XRP(100), kDay));
+        env(firewall::limitSet(alice.id(), XRP(100), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
         env.close();
         BEAST_EXPECT(limitCount(env, alice) == 1);
         BEAST_EXPECT(ownerCount(env, alice) == owners);
@@ -526,7 +543,9 @@ class FirewallLimits_test : public beast::unit_test::Suite
         // A limit is a field of an entry alice already has, so it takes no
         // reserve.
         auto const owners = ownerCount(env, alice);
-        env(firewall::limitSet(alice.id(), XRP(1), kDay));
+        env(firewall::limitSet(alice.id(), XRP(1), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
         env.close();
         BEAST_EXPECT(limitEntry(env, alice, xrpIssue()));
         BEAST_EXPECT(ownerCount(env, alice) == owners);
@@ -604,10 +623,18 @@ class FirewallLimits_test : public beast::unit_test::Suite
         makeFirewall(env, alice, carol, backup, {});
         auto const owners = ownerCount(env, alice);
 
-        env(firewall::limitSet(alice.id(), XRP(100), kDay));
-        env(firewall::limitSet(alice.id(), lowUsd(10), kDay));
-        env(firewall::limitSet(alice.id(), highUsd(20), kDay));
-        env(firewall::limitSet(alice.id(), mpt["MPT"](30), kDay));
+        env(firewall::limitSet(alice.id(), XRP(100), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
+        env(firewall::limitSet(alice.id(), lowUsd(10), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
+        env(firewall::limitSet(alice.id(), highUsd(20), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
+        env(firewall::limitSet(alice.id(), mpt["MPT"](30), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
         env.close();
 
         // XRP on the AccountRoot.
@@ -1004,14 +1031,14 @@ class FirewallLimits_test : public beast::unit_test::Suite
                                    tx.setAccountID(sfDestination, destination);
                                    tx.setFieldAmount(sfAmount, STAmount{XRPAmount{0}});
                                }};
-        BEAST_EXPECT(!firewallFieldBound(zeroPayment, AccountID{}));
+        BEAST_EXPECT(!firewallFieldBound(zeroPayment));
         STTx const zeroCheck{ttCHECK_CREATE, [&](STObject& tx) {
                                  tx.setAccountID(sfAccount, owner);
                                  tx.setAccountID(sfDestination, destination);
                                  tx.setFieldAmount(sfSendMax, STAmount{XRPAmount{0}});
                              }};
         BEAST_EXPECT(!firewallCommitment(zeroCheck));
-        BEAST_EXPECT(!firewallFieldBound(zeroCheck, AccountID{}));
+        BEAST_EXPECT(!firewallFieldBound(zeroCheck));
     }
 
     void
@@ -1027,19 +1054,22 @@ class FirewallLimits_test : public beast::unit_test::Suite
         Account const backup{"backup"};
         env.fund(XRP(10000), alice, bob, carol, backup);
         env.close();
-        makeFirewall(env, alice, carol, backup, {bob});
-        env(firewall::limitSet(alice.id(), XRP(100), kDay));
+        // bob is not preauthorized, so payments to him draw on the allowance.
+        makeFirewall(env, alice, carol, backup, {});
+        env(firewall::limitSet(alice.id(), XRP(100), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
         env.close();
 
         env(pay(alice, bob, XRP(60)));
         env.close();
         BEAST_EXPECT(spentOf(env, alice, xrpIssue()) == XRP(60));
 
-        // A payment that would take the limit over is refused before it is
-        // applied, and claims no fee.
+        // A payment that would take the allowance over is refused before it
+        // is applied, for its destination, and claims no fee.
         auto const balance = env.balance(alice);
         auto const seq = env.seq(alice);
-        env(pay(alice, bob, XRP(41)), Ter(tefFIREWALL_LIMIT));
+        env(pay(alice, bob, XRP(41)), Ter(tefFIREWALL_BLOCK));
         env.close();
         BEAST_EXPECT(env.balance(alice) == balance);
         BEAST_EXPECT(env.seq(alice) == seq);
@@ -1048,7 +1078,7 @@ class FirewallLimits_test : public beast::unit_test::Suite
         env(pay(alice, bob, XRP(40)));
         env.close();
         BEAST_EXPECT(spentOf(env, alice, xrpIssue()) == XRP(100));
-        env(pay(alice, bob, drops(1)), Ter(tefFIREWALL_LIMIT));
+        env(pay(alice, bob, drops(1)), Ter(tefFIREWALL_BLOCK));
 
         // Raising the limit keeps what was spent in the period.
         env(firewall::limitSet(alice.id(), XRP(150), kDay),
@@ -1062,7 +1092,7 @@ class FirewallLimits_test : public beast::unit_test::Suite
         env(firewall::limitSet(alice.id(), XRP(50), kDay));
         env.close();
         BEAST_EXPECT(spentOf(env, alice, xrpIssue()) == XRP(100));
-        env(pay(alice, bob, drops(1)), Ter(tefFIREWALL_LIMIT));
+        env(pay(alice, bob, drops(1)), Ter(tefFIREWALL_BLOCK));
         env(noop(alice));
         env.close();
         BEAST_EXPECT(spentOf(env, alice, xrpIssue()) == XRP(100));
@@ -1081,8 +1111,10 @@ class FirewallLimits_test : public beast::unit_test::Suite
         Account const backup{"backup"};
         env.fund(XRP(10000), alice, bob, carol, backup);
         env.close();
-        makeFirewall(env, alice, carol, backup, {bob});
-        env(firewall::limitSet(alice.id(), XRP(100), kDay));
+        makeFirewall(env, alice, carol, backup, {});
+        env(firewall::limitSet(alice.id(), XRP(100), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
         env.close();
         std::uint64_t const start = startOf(env, alice, xrpIssue());
         if (!BEAST_EXPECT(start != 0))
@@ -1099,7 +1131,7 @@ class FirewallLimits_test : public beast::unit_test::Suite
         BEAST_EXPECT(closeTime(env) == start + kDay - resolution.count());
         // A refused transaction is held for retry; this one may not outlive
         // the ledger.
-        env(pay(alice, bob, drops(1)), LastLedgerSeq(env.current()->seq()), Ter(tefFIREWALL_LIMIT));
+        env(pay(alice, bob, drops(1)), LastLedgerSeq(env.current()->seq()), Ter(tefFIREWALL_BLOCK));
 
         // At the reset the whole limit is available again.
         env.close(at(start + kDay) - resolution);
@@ -1137,12 +1169,13 @@ class FirewallLimits_test : public beast::unit_test::Suite
         Account const bob{"bob"};
         Account const carol{"carol"};
         Account const backup{"backup"};
+        Account const dan{"dan"};
         Account const gw{"gw"};
-        env.fund(XRP(10000), alice, bob, carol, backup, gw);
+        env.fund(XRP(10000), alice, bob, carol, dan, backup, gw);
         env.close();
         auto const usd = gw["USD"];
         auto const eur = gw["EUR"];
-        for (auto const& holder : {alice, bob})
+        for (auto const& holder : {alice, bob, dan})
         {
             env(trust(holder, usd(1000), tfSetNoRipple));
             env(trust(holder, eur(1000), tfSetNoRipple));
@@ -1152,12 +1185,16 @@ class FirewallLimits_test : public beast::unit_test::Suite
         env(pay(gw, alice, eur(100)));
         env.close();
         makeFirewall(env, alice, carol, backup, {bob});
-        env(firewall::limitSet(alice.id(), XRP(100), kDay));
+        env(firewall::limitSet(alice.id(), XRP(100), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
         env.close();
 
-        // Allowed by default, an asset with no limit leaves freely.
+        // An asset with no limit goes freely to a preauthorized destination,
+        // and not at all to any other.
         env(pay(alice, bob, usd(10)));
         env(pay(alice, bob, eur(60)));
+        env(pay(alice, dan, usd(10)), Ter(tefFIREWALL_BLOCK));
         env.close();
 
         {
@@ -1167,13 +1204,16 @@ class FirewallLimits_test : public beast::unit_test::Suite
         }
         env.close();
 
-        // Refused, an asset with no limit cannot leave.
-        env(pay(alice, bob, usd(10)), Ter(tefFIREWALL_LIMIT));
-        env(pay(alice, bob, eur(10)), Ter(tefFIREWALL_LIMIT));
+        // A preauthorized destination is not charged to the account, so
+        // UnlistedAssets does not refuse it; an unlisted destination still
+        // needs an account limit.
+        env(pay(alice, bob, usd(10)));
+        env(pay(alice, dan, eur(10)), Ter(tefFIREWALL_BLOCK));
         env(pay(alice, bob, XRP(10)));
+        env(pay(alice, dan, XRP(10)));
         env.close();
-        BEAST_EXPECT(env.balance(bob, usd) == usd(10));
-        BEAST_EXPECT(env.balance(bob, eur) == eur(60));
+        BEAST_EXPECT(env.balance(bob, usd) == usd(20));
+        BEAST_EXPECT(env.balance(dan, eur) == eur(0));
         BEAST_EXPECT(spentOf(env, alice, xrpIssue()) == XRP(10));
     }
 
@@ -1189,12 +1229,14 @@ class FirewallLimits_test : public beast::unit_test::Suite
         Account const bob{"bob"};
         Account const carol{"carol"};
         Account const backup{"backup"};
+        Account const dan{"dan"};
         Account const gw{"gw"};
-        env.fund(XRP(10000), alice, bob, carol, backup, gw);
+        env.fund(XRP(10000), alice, bob, carol, dan, backup, gw);
         env.close();
         auto const usd = gw["USD"];
         env(trust(alice, usd(1000), tfSetNoRipple));
         env(trust(bob, usd(1000), tfSetNoRipple));
+        env(trust(dan, usd(1000), tfSetNoRipple));
         env.close();
         env(pay(gw, alice, usd(100)));
         UInt256 const bobNft = token::getNextID(env, bob, 0, tfTransferable);
@@ -1205,46 +1247,51 @@ class FirewallLimits_test : public beast::unit_test::Suite
         makeFirewall(env, alice, carol, backup, {bob});
 
         auto const limit = [&](STAmount const& amount) {
-            env(firewall::limitSet(alice.id(), amount, kDay));
+            env(firewall::limitSet(alice.id(), amount, kDay),
+                Sig(sfCounterpartySignature, carol),
+                signedFee(env));
             env.close();
         };
         auto const expectSpent = [&](STAmount const& amount) {
             BEAST_EXPECT(spentOf(env, alice, amount.asset()) == amount);
         };
 
-        // A payment's bound is its SendMax when present, else its Amount.
+        // A payment's bound is its SendMax when present, else its Amount. dan
+        // is not preauthorized, so each routed type here draws on the
+        // allowance and is refused for its destination above it.
         limit(usd(40));
-        env(pay(alice, bob, usd(10)), Sendmax(usd(41)), Ter(tefFIREWALL_LIMIT));
-        env(pay(alice, bob, usd(41)), Ter(tefFIREWALL_LIMIT));
-        env(pay(alice, bob, usd(10)), Sendmax(usd(40)));
+        env(pay(alice, dan, usd(10)), Sendmax(usd(41)), Ter(tefFIREWALL_BLOCK));
+        env(pay(alice, dan, usd(41)), Ter(tefFIREWALL_BLOCK));
+        env(pay(alice, dan, usd(10)), Sendmax(usd(40)));
         env.close();
         expectSpent(usd(10));
 
         // An escrow, a new channel and funding a channel are bounded by Amount.
         limit(XRP(200));
-        env(escrow::create(alice, bob, XRP(201)),
+        env(escrow::create(alice, dan, XRP(201)),
             escrow::kFinishTime(env.now() + 1s),
-            Ter(tefFIREWALL_LIMIT));
-        env(escrow::create(alice, bob, XRP(10)), escrow::kFinishTime(env.now() + 1s));
+            Ter(tefFIREWALL_BLOCK));
+        env(escrow::create(alice, dan, XRP(10)), escrow::kFinishTime(env.now() + 1s));
         env.close();
         expectSpent(XRP(10));
-        auto const channel = paychan::channel(alice, bob, env.seq(alice));
-        env(paychan::create(alice, bob, XRP(191), 100s, alice.pk()), Ter(tefFIREWALL_LIMIT));
-        env(paychan::create(alice, bob, XRP(10), 100s, alice.pk()));
+        auto const channel = paychan::channel(alice, dan, env.seq(alice));
+        env(paychan::create(alice, dan, XRP(191), 100s, alice.pk()), Ter(tefFIREWALL_BLOCK));
+        env(paychan::create(alice, dan, XRP(10), 100s, alice.pk()));
         env.close();
         expectSpent(XRP(20));
-        env(paychan::fund(alice, channel, XRP(181)), Ter(tefFIREWALL_LIMIT));
+        env(paychan::fund(alice, channel, XRP(181)), Ter(tefFIREWALL_BLOCK));
         env(paychan::fund(alice, channel, XRP(10)));
         env.close();
         expectSpent(XRP(30));
 
         // A check is bounded by, and charged, its SendMax.
-        env(check::create(alice, bob, XRP(171)), Ter(tefFIREWALL_LIMIT));
-        env(check::create(alice, bob, XRP(40)));
+        env(check::create(alice, dan, XRP(171)), Ter(tefFIREWALL_BLOCK));
+        env(check::create(alice, dan, XRP(40)));
         env.close();
         expectSpent(XRP(70));
 
-        // A buy offer is bounded by, and charged, its Amount.
+        // A buy offer is not routed: it needs a preauthorized destination,
+        // and is bounded by, and charged, its Amount.
         env(token::createOffer(alice, bobNft, XRP(131)),
             token::Owner(bob),
             token::Destination(bob),
@@ -1287,12 +1334,14 @@ class FirewallLimits_test : public beast::unit_test::Suite
         env(pay(gw, alice, token(500)));
         env.fund(XRP(10000), carol, backup);
         env.close();
-        makeFirewall(env, alice, carol, backup, {bob});
-        env(firewall::limitSet(alice.id(), token(50), kDay));
+        makeFirewall(env, alice, carol, backup, {});
+        env(firewall::limitSet(alice.id(), token(50), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
         env.close();
 
         env(pay(alice, bob, token(30)));
-        env(pay(alice, bob, token(21)), Ter(tefFIREWALL_LIMIT));
+        env(pay(alice, bob, token(21)), Ter(tefFIREWALL_BLOCK));
         env.close();
         BEAST_EXPECT(spentOf(env, alice, token(1).value().asset()) == token(30));
         BEAST_EXPECT(mpt.getBalance(bob) == 30);
@@ -1309,15 +1358,23 @@ class FirewallLimits_test : public beast::unit_test::Suite
         Account const alice{"alice"};
         Account const bob{"bob"};
         Account const carol{"carol"};
+        Account const dan{"dan"};
         Account const backup{"backup"};
-        env.fund(XRP(10000), alice, bob, carol, backup);
+        env.fund(XRP(10000), alice, bob, carol, dan, backup);
         env.close();
         makeFirewall(env, alice, carol, backup, {bob});
-        env(firewall::limitSet(alice.id(), XRP(100), kDay));
+        env(firewall::limitSet(alice.id(), XRP(100), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
         env.close();
 
+        // A channel to a preauthorized destination with no limits is not
+        // charged to the account.
         auto const channel = paychan::channel(alice, bob, env.seq(alice));
         env(paychan::create(alice, bob, XRP(100), 100s, alice.pk()));
+        env.close();
+        BEAST_EXPECT(spentOf(env, alice, xrpIssue()) == XRP(0));
+        env(pay(alice, dan, XRP(100)));
         env.close();
         BEAST_EXPECT(spentOf(env, alice, xrpIssue()) == XRP(100));
 
@@ -1326,11 +1383,15 @@ class FirewallLimits_test : public beast::unit_test::Suite
         env.close();
         BEAST_EXPECT(spentOf(env, alice, xrpIssue()) == XRP(100));
 
-        // A check to the backup is charged in full: the value arrives later.
-        env(check::create(alice, backup, XRP(1)), Ter(tefFIREWALL_LIMIT));
+        // A check or an escrow to the backup is not charged either: that
+        // value reaches only the backup or returns to the owner.
+        env(check::create(alice, backup, XRP(1)));
+        env(escrow::create(alice, backup, XRP(1)), escrow::kFinishTime(env.now() + 1s));
+        env.close();
+        BEAST_EXPECT(spentOf(env, alice, xrpIssue()) == XRP(100));
 
-        // The owner's claim pays the destination out of the channel, which was
-        // charged when funded, so it is not charged again.
+        // The owner's claim pays the destination out of the channel, so it is
+        // not charged.
         env(paychan::claim(alice, channel, XRP(50)));
         env.close();
         BEAST_EXPECT(paychan::channelBalance(*env.current(), channel) == XRP(50));
@@ -1353,44 +1414,56 @@ class FirewallLimits_test : public beast::unit_test::Suite
         Account const bob{"bob"};
         Account const carol{"carol"};
         Account const dave{"dave"};
+        Account const dan{"dan"};
         Account const backup{"backup"};
         Account const gw{"gw"};
-        env.fund(XRP(10000), alice, bob, carol, dave, backup, gw);
+        env.fund(XRP(10000), alice, bob, carol, dave, dan, backup, gw);
         env.close();
 
         // The backup issues an IOU with a transfer fee, so a payment of it to
         // another destination splits between that destination and the backup.
+        // dan is not preauthorized, so his payments draw on the allowance.
         auto const bkp = backup["USD"];
         env(rate(backup, 1.5));
         env(trust(alice, bkp(1000), tfSetNoRipple));
         env(trust(bob, bkp(1000), tfSetNoRipple));
+        env(trust(dan, bkp(1000), tfSetNoRipple));
         auto const usd = gw["USD"];
         env(trust(alice, usd(1000), tfSetNoRipple));
         env(trust(bob, usd(1000), tfSetNoRipple));
+        env(trust(dan, usd(1000), tfSetNoRipple));
         env.close();
         env(pay(backup, alice, bkp(100)));
         env(pay(gw, alice, usd(30)));
         env.close();
         makeFirewall(env, alice, carol, backup, {bob});
-        env(firewall::limitSet(alice.id(), bkp(100), kDay));
-        env(firewall::limitSet(alice.id(), usd(100), kDay));
-        env(firewall::limitSet(alice.id(), XRP(100), kDay));
+        env(firewall::limitSet(alice.id(), bkp(100), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
+        env(firewall::limitSet(alice.id(), usd(100), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
+        env(firewall::limitSet(alice.id(), XRP(100), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
         env.close();
 
-        // Of the 15 that leave, 5 reach the backup.
-        env(pay(alice, bob, bkp(10)), Sendmax(bkp(15)));
+        // Of the 15 that leave, 5 reach the backup as its transfer fee. A
+        // routed payment is charged everything that left: its destination is
+        // not the backup's preauthorization.
+        env(pay(alice, dan, bkp(10)), Sendmax(bkp(15)));
         env.close();
         BEAST_EXPECT(env.balance(alice, bkp) == bkp(85));
-        BEAST_EXPECT(spentOf(env, alice, bkp.issue()) == bkp(10));
+        BEAST_EXPECT(spentOf(env, alice, bkp.issue()) == bkp(15));
 
         // A partial payment is charged what left, not its Amount.
-        env(pay(alice, bob, usd(100)), Txflags(tfPartialPayment));
+        env(pay(alice, dan, usd(100)), Txflags(tfPartialPayment));
         env.close();
-        BEAST_EXPECT(env.balance(bob, usd) == usd(30));
+        BEAST_EXPECT(env.balance(dan, usd) == usd(30));
         BEAST_EXPECT(spentOf(env, alice, usd.issue()) == usd(30));
 
         // A fee a sponsor pays is not the owner's, so nothing is excluded.
-        env(pay(alice, bob, XRP(10)),
+        env(pay(alice, dan, XRP(10)),
             sponsor::As(dave, spfSponsorFee),
             Sig(sfSponsorSignature, dave));
         env.close();
@@ -1407,19 +1480,23 @@ class FirewallLimits_test : public beast::unit_test::Suite
         Account const alice{"alice"};
         Account const bob{"bob"};
         Account const carol{"carol"};
+        Account const dan{"dan"};
         Account const backup{"backup"};
-        env.fund(XRP(10000), alice, bob, carol, backup);
+        env.fund(XRP(10000), alice, bob, carol, dan, backup);
         env.close();
         UInt256 const bobNft = token::getNextID(env, bob, 0, tfTransferable);
         env(token::mint(bob, 0), Txflags(tfTransferable));
         env.close();
         makeFirewall(env, alice, carol, backup, {bob});
-        env(firewall::limitSet(alice.id(), XRP(70), kDay));
+        env(firewall::limitSet(alice.id(), XRP(70), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
         env.close();
 
         UInt256 const checkID =
             keylet::check(alice.id(), SeqProxy::rawSequence(env.seq(alice))).key;
-        env(check::create(alice, bob, XRP(40)));
+        // dan is not preauthorized, so the check draws on the allowance.
+        env(check::create(alice, dan, XRP(40)));
         UInt256 const offerID =
             keylet::nftokenOffer(alice.id(), SeqProxy::rawSequence(env.seq(alice))).key;
         env(token::createOffer(alice, bobNft, XRP(30)), token::Owner(bob), token::Destination(bob));
@@ -1428,7 +1505,7 @@ class FirewallLimits_test : public beast::unit_test::Suite
 
         // The third party settles the commitment; it is not charged again.
         auto const aliceBefore = env.balance(alice);
-        env(check::cash(bob, checkID, XRP(40)));
+        env(check::cash(dan, checkID, XRP(40)));
         env(token::acceptBuyOffer(bob, offerID));
         env.close();
         BEAST_EXPECT(env.balance(alice) == aliceBefore - XRP(70));
@@ -1446,19 +1523,22 @@ class FirewallLimits_test : public beast::unit_test::Suite
         Account const bob{"bob"};
         Account const carol{"carol"};
         Account const dave{"dave"};
+        Account const dan{"dan"};
         Account const backup{"backup"};
-        env.fund(XRP(10000), alice, bob, carol, dave, backup);
+        env.fund(XRP(10000), alice, bob, carol, dave, dan, backup);
         env.close();
         makeFirewall(env, alice, carol, backup, {bob});
-        env(firewall::limitSet(alice.id(), XRP(100'000), kDay));
+        env(firewall::limitSet(alice.id(), XRP(100'000), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
         env.close();
-        env(pay(alice, bob, XRP(10)));
+        env(pay(alice, dan, XRP(10)));
         env.close();
         std::uint64_t const start = startOf(env, alice, xrpIssue());
 
         // After the period ends, a failed transaction does not bring it forward.
         env.close(at(start + (2 * kDay)));
-        env(pay(alice, bob, XRP(50'000)), Ter(tecUNFUNDED_PAYMENT));
+        env(pay(alice, dan, XRP(50'000)), Ter(tecUNFUNDED_PAYMENT));
         env.close();
         BEAST_EXPECT(spentOf(env, alice, xrpIssue()) == XRP(10));
         BEAST_EXPECT(startOf(env, alice, xrpIssue()) == start);
@@ -1540,19 +1620,23 @@ class FirewallLimits_test : public beast::unit_test::Suite
         Account const alice{"alice"};
         Account const bob{"bob"};
         Account const carol{"carol"};
+        Account const dan{"dan"};
         Account const backup{"backup"};
-        env.fund(XRP(10000), alice, bob, carol, backup);
+        env.fund(XRP(10000), alice, bob, carol, dan, backup);
         env.close();
         makeFirewall(env, alice, carol, backup, {bob});
-        env(firewall::limitSet(alice.id(), XRP(100), kDay));
+        env(firewall::limitSet(alice.id(), XRP(100), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
         env.close();
 
-        // Each inner transaction is charged against the limit.
+        // Each inner transaction to dan, who is not preauthorized, is charged
+        // against the allowance; the second is refused above it.
         {
             auto const seq = env.seq(alice);
             env(batch::outer(alice, seq, batch::calcBatchFee(env, 0, 2), tfIndependent),
-                batch::Inner(pay(alice, bob, XRP(60)), seq + 1),
-                batch::Inner(pay(alice, bob, XRP(60)), seq + 2));
+                batch::Inner(pay(alice, dan, XRP(60)), seq + 1),
+                batch::Inner(pay(alice, dan, XRP(60)), seq + 2));
             env.close();
             BEAST_EXPECT(spentOf(env, alice, xrpIssue()) == XRP(60));
         }
@@ -1667,8 +1751,12 @@ class FirewallLimits_test : public beast::unit_test::Suite
         env.fund(XRP(10000), bob, carol, backup);
         env.close();
         makeFirewall(env, alice, carol, backup, {bob});
-        env(firewall::limitSet(alice.id(), XRP(100), kDay));
-        env(firewall::limitSet(alice.id(), mpt["MPT"](50), kDay));
+        env(firewall::limitSet(alice.id(), XRP(100), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
+        env(firewall::limitSet(alice.id(), mpt["MPT"](50), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
         env.close();
 
         // Deleting the MPToken would remove its limit, so it is refused.
@@ -1710,7 +1798,9 @@ class FirewallLimits_test : public beast::unit_test::Suite
         env(pay(gw, alice, usd(100)));
         env.close();
         makeFirewall(env, alice, carol, backup, {gw});
-        env(firewall::limitSet(alice.id(), usd(1000), kDay));
+        env(firewall::limitSet(alice.id(), usd(1000), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
         env.close();
 
         // Whether alice's side of the line keeps its reserve.
@@ -1766,9 +1856,13 @@ class FirewallLimits_test : public beast::unit_test::Suite
         env.close();
         env(pay(gw, alice, usd(100)));
         env.close();
-        makeFirewall(env, alice, carol, backup, {bob});
-        env(firewall::limitSet(alice.id(), XRP(70), kDay));
-        env(firewall::limitSet(alice.id(), usd(50), kDay));
+        makeFirewall(env, alice, carol, backup, {});
+        env(firewall::limitSet(alice.id(), XRP(70), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
+        env(firewall::limitSet(alice.id(), usd(50), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
         env.close();
 
         // A check committing USD charges the USD limit; the XRP that leaves is
@@ -1777,7 +1871,407 @@ class FirewallLimits_test : public beast::unit_test::Suite
         env.close();
         BEAST_EXPECT(spentOf(env, alice, usd.issue()) == usd(30));
         BEAST_EXPECT(spentOf(env, alice, xrpIssue()) == XRP(0));
-        env(check::create(alice, bob, usd(21)), Ter(tefFIREWALL_LIMIT));
+        env(check::create(alice, bob, usd(21)), Ter(tefFIREWALL_BLOCK));
+    }
+
+    // The DestinationLimits of the owner's preauthorization of a destination,
+    // empty when the entry or the field is absent.
+    static STArray
+    destinationLimits(
+        jtx::Env const& env,
+        jtx::Account const& owner,
+        jtx::Account const& destination,
+        std::uint32_t tag = 0)
+    {
+        auto const sle = env.le(keylet::withdrawPreauth(owner.id(), destination.id(), tag));
+        if (!sle || !sle->isFieldPresent(sfDestinationLimits))
+            return STArray{sfDestinationLimits};
+        return sle->getFieldArray(sfDestinationLimits);
+    }
+
+    // The stored Spent of a destination's limit, unseated when it has none in
+    // the asset.
+    static std::optional<STAmount>
+    destinationSpent(
+        jtx::Env const& env,
+        jtx::Account const& owner,
+        jtx::Account const& destination,
+        Asset const& asset)
+    {
+        auto const limits = destinationLimits(env, owner, destination);
+        auto const index = firewallDestinationLimit(limits, asset);
+        if (!index)
+            return std::nullopt;
+        return limits[*index].getFieldAmount(sfSpent);
+    }
+
+    void
+    testDestinationLimitSet(FeatureBitset features)
+    {
+        testcase("FirewallLimitSet on a destination");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        Account const carol{"carol"};
+        Account const dan{"dan"};
+        Account const backup{"backup"};
+        Account const gw{"gw"};
+        env.fund(XRP(10000), alice, bob, carol, dan, backup, gw);
+        env.close();
+        makeFirewall(env, alice, carol, backup, {bob});
+        auto const usd = gw["USD"];
+        auto const owners = ownerCount(env, alice);
+
+        // A DestinationTag needs a Destination.
+        {
+            auto jv = firewall::limitSet(alice.id(), XRP(10), kDay);
+            jv[sfDestinationTag.jsonName] = 1;
+            env(jv, Ter(temMALFORMED));
+        }
+
+        // A destination with no preauthorization, and the backup, take no limit.
+        env(firewall::destinationLimitSet(alice.id(), dan.id(), XRP(10), kDay), Ter(tecNO_ENTRY));
+        env(firewall::destinationLimitSet(alice.id(), backup.id(), XRP(10), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env),
+            Ter(tecNO_PERMISSION));
+        env.close();
+
+        // The first limit of an unbounded destination tightens it: owner only.
+        auto const createdAt = closeTime(env);
+        env(firewall::destinationLimitSet(alice.id(), bob.id(), XRP(100), kDay));
+        env.close();
+        {
+            auto const limits = destinationLimits(env, alice, bob);
+            BEAST_EXPECT(limits.size() == 1);
+            BEAST_EXPECT(limits.size() == 1 && limits[0].getFieldAmount(sfLimitAmount) == XRP(100));
+            BEAST_EXPECT(limits.size() == 1 && limits[0].getFieldAmount(sfSpent) == XRP(0));
+            BEAST_EXPECT(limits.size() == 1 && limits[0].getFieldU32(sfStartDate) == createdAt);
+        }
+        BEAST_EXPECT(limitCount(env, alice) == 0);
+        BEAST_EXPECT(ownerCount(env, alice) == owners);
+
+        // A second asset was refused, so adding it loosens; it may be an IOU the
+        // account issues.
+        env(firewall::destinationLimitSet(alice.id(), bob.id(), alice["USD"](10), kDay),
+            Ter(temBAD_SIGNER));
+        env(firewall::destinationLimitSet(alice.id(), bob.id(), alice["USD"](10), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
+        env.close();
+        BEAST_EXPECT(destinationLimits(env, alice, bob).size() == 2);
+
+        // An MPT the account issues cannot be charged, so it takes no limit.
+        env(firewall::destinationLimitSet(
+                alice.id(), bob.id(), STAmount{MPTIssue{makeMptID(1, alice.id())}, 10}, kDay),
+            Ter(temBAD_ISSUER));
+
+        // Raising loosens; lowering tightens.
+        env(firewall::destinationLimitSet(alice.id(), bob.id(), XRP(200), kDay),
+            Ter(temBAD_SIGNER));
+        env(firewall::destinationLimitSet(alice.id(), bob.id(), XRP(50), kDay));
+        env.close();
+        BEAST_EXPECT(
+            destinationLimits(env, alice, bob)[0].getFieldAmount(sfLimitAmount) == XRP(50));
+
+        // Deleting one of two limits refuses its asset again: owner only.
+        env(firewall::destinationLimitDelete(alice.id(), bob.id(), usd.issue()), Ter(tecNO_ENTRY));
+        env(firewall::destinationLimitDelete(alice.id(), bob.id(), alice["USD"].issue()));
+        env.close();
+        BEAST_EXPECT(destinationLimits(env, alice, bob).size() == 1);
+
+        // Deleting the last makes the destination unbounded: it loosens.
+        env(firewall::destinationLimitDelete(alice.id(), bob.id(), xrpIssue()), Ter(temBAD_SIGNER));
+        env(firewall::destinationLimitDelete(alice.id(), bob.id(), xrpIssue()),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
+        env.close();
+        auto const preauth = env.le(keylet::withdrawPreauth(alice.id(), bob.id(), 0));
+        BEAST_EXPECT(preauth && !preauth->isFieldPresent(sfDestinationLimits));
+
+        // A destination holds at most eight limits.
+        env(firewall::destinationLimitSet(alice.id(), bob.id(), XRP(1), kDay));
+        for (auto const* currency : {"C01", "C02", "C03", "C04", "C05", "C06", "C07"})
+        {
+            env(firewall::destinationLimitSet(alice.id(), bob.id(), gw[currency](1), kDay),
+                Sig(sfCounterpartySignature, carol),
+                signedFee(env));
+        }
+        env.close();
+        BEAST_EXPECT(destinationLimits(env, alice, bob).size() == 8);
+        env(firewall::destinationLimitSet(alice.id(), bob.id(), usd(1), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env),
+            Ter(tecARRAY_TOO_LARGE));
+        env.close();
+        BEAST_EXPECT(ownerCount(env, alice) == owners);
+    }
+
+    void
+    testWithdrawPreauthWithLimit(FeatureBitset features)
+    {
+        testcase("WithdrawPreauth with a limit");
+        using namespace jtx;
+
+        auto const authorizeDan = [](Account const& owner,
+                                     Account const& dan,
+                                     STAmount const& amount,
+                                     std::uint32_t period) {
+            return firewall::authorizeWithLimit(
+                owner.id(), keylet::firewall(owner.id()).key, dan.id(), amount, period);
+        };
+
+        // Without FirewallLimits the fields are refused.
+        {
+            Env env{*this, features - featureFirewallLimits};
+            Account const alice{"alice"};
+            Account const carol{"carol"};
+            Account const dan{"dan"};
+            Account const backup{"backup"};
+            env.fund(XRP(10000), alice, carol, dan, backup);
+            env.close();
+            env(firewall::set(alice.id(), carol.id(), backup.id()));
+            env.close();
+            env(authorizeDan(alice, dan, XRP(10), kDay),
+                Sig(sfCounterpartySignature, carol),
+                signedFee(env),
+                Ter(temDISABLED));
+            env.close();
+            BEAST_EXPECT(!env.le(keylet::withdrawPreauth(alice.id(), dan.id(), 0)));
+        }
+
+        Env env{*this, features};
+        Account const alice{"alice"};
+        Account const carol{"carol"};
+        Account const dan{"dan"};
+        Account const backup{"backup"};
+        Account const gw{"gw"};
+        env.fund(XRP(10000), alice, carol, dan, backup, gw);
+        env.close();
+        env(firewall::set(alice.id(), carol.id(), backup.id()));
+        env.close();
+        auto const signedBy = [&](json::Value jv, TER ter) {
+            env(jv, Sig(sfCounterpartySignature, carol), signedFee(env), Ter(ter));
+        };
+
+        // Only one of the two fields, a limit with Unauthorize, a bad amount or
+        // period, and the account's own MPT are refused.
+        {
+            auto jv = authorizeDan(alice, dan, XRP(10), kDay);
+            jv.removeMember(sfPeriod.jsonName);
+            signedBy(jv, temMALFORMED);
+        }
+        {
+            auto jv = firewall::unauthorize(alice.id(), firewallID(alice), dan.id());
+            jv[sfLimitAmount.jsonName] = XRP(10).value().getJson(JsonOptions::Values::None);
+            jv[sfPeriod.jsonName] = kDay;
+            signedBy(jv, temMALFORMED);
+        }
+        signedBy(authorizeDan(alice, dan, gw["USD"](-1), kDay), temBAD_AMOUNT);
+        signedBy(authorizeDan(alice, dan, XRP(10), 59), temMALFORMED);
+        signedBy(
+            authorizeDan(alice, dan, STAmount{MPTIssue{makeMptID(1, alice.id())}, 10}, kDay),
+            temBAD_ISSUER);
+        env.close();
+        BEAST_EXPECT(!env.le(keylet::withdrawPreauth(alice.id(), dan.id(), 0)));
+
+        // With both fields the new preauthorization has one limit.
+        auto const createdAt = closeTime(env);
+        signedBy(authorizeDan(alice, dan, XRP(10), kDay), tesSUCCESS);
+        env.close();
+        auto const limits = destinationLimits(env, alice, dan);
+        BEAST_EXPECT(limits.size() == 1);
+        BEAST_EXPECT(limits.size() == 1 && limits[0].getFieldAmount(sfLimitAmount) == XRP(10));
+        BEAST_EXPECT(limits.size() == 1 && limits[0].getFieldU32(sfPeriod) == kDay);
+        BEAST_EXPECT(limits.size() == 1 && limits[0].getFieldAmount(sfSpent) == XRP(0));
+        BEAST_EXPECT(limits.size() == 1 && limits[0].getFieldU32(sfStartDate) == createdAt);
+    }
+
+    void
+    testDestinationLimitEnforced(FeatureBitset features)
+    {
+        testcase("destination limit enforced");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        Account const carol{"carol"};
+        Account const backup{"backup"};
+        Account const gw{"gw"};
+        env.fund(XRP(10000), alice, bob, carol, backup, gw);
+        env.close();
+        auto const usd = gw["USD"];
+        auto const eur = gw["EUR"];
+        env(rate(gw, 1.5));
+        for (auto const& holder : {alice, bob})
+        {
+            env(trust(holder, usd(1000), tfSetNoRipple));
+            env(trust(holder, eur(1000), tfSetNoRipple));
+        }
+        env.close();
+        env(pay(gw, alice, usd(100)));
+        env(pay(gw, alice, eur(100)));
+        env.close();
+        env(firewall::set(alice.id(), carol.id(), backup.id()));
+        env.close();
+        env(firewall::authorizeWithLimit(alice.id(), firewallID(alice), bob.id(), XRP(100), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
+        env(firewall::destinationLimitSet(alice.id(), bob.id(), usd(20), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
+        env.close();
+
+        // Each payment is charged to bob's limit, with no account limit at all,
+        // so two payments over the limit are refused across transactions.
+        env(pay(alice, bob, XRP(60)));
+        env.close();
+        BEAST_EXPECT(destinationSpent(env, alice, bob, xrpIssue()) == XRP(60));
+        auto const balance = env.balance(alice);
+        env(pay(alice, bob, XRP(41)), Ter(tefFIREWALL_LIMIT));
+        env.close();
+        BEAST_EXPECT(env.balance(alice) == balance);
+        env(pay(alice, bob, XRP(40)));
+        env.close();
+        BEAST_EXPECT(destinationSpent(env, alice, bob, xrpIssue()) == XRP(100));
+        BEAST_EXPECT(!limitEntry(env, alice, xrpIssue()));
+
+        // An asset bob has no limit in is refused.
+        env(pay(alice, bob, eur(1)), Ter(tefFIREWALL_LIMIT));
+
+        // A transfer fee is part of what leaves, so it is charged to bob too.
+        env(pay(alice, bob, usd(10)), Sendmax(usd(15)));
+        env.close();
+        BEAST_EXPECT(env.balance(bob, usd) == usd(10));
+        BEAST_EXPECT(destinationSpent(env, alice, bob, usd.issue()) == usd(15));
+        env(pay(alice, bob, usd(4)), Sendmax(usd(6)), Ter(tefFIREWALL_LIMIT));
+
+        // The same account under another tag is another destination, with no
+        // preauthorization and no account allowance.
+        env(pay(alice, bob, XRP(1)), Dtag(5), Ter(tefFIREWALL_BLOCK));
+
+        // Batch inner payments to bob are each charged to his limit.
+        env.close(env.now() + std::chrono::seconds(kDay));
+        {
+            auto const seq = env.seq(alice);
+            env(batch::outer(alice, seq, batch::calcBatchFee(env, 0, 2), tfIndependent),
+                batch::Inner(pay(alice, bob, XRP(60)), seq + 1),
+                batch::Inner(pay(alice, bob, XRP(60)), seq + 2));
+            env.close();
+        }
+        BEAST_EXPECT(destinationSpent(env, alice, bob, xrpIssue()) == XRP(60));
+
+        // At the reset the whole limit is available again.
+        env.close(env.now() + std::chrono::seconds(kDay));
+        env(pay(alice, bob, XRP(100)));
+        env.close();
+        BEAST_EXPECT(destinationSpent(env, alice, bob, xrpIssue()) == XRP(100));
+    }
+
+    void
+    testAllowanceAnyDestination(FeatureBitset features)
+    {
+        testcase("account allowance to any destination");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        Account const carol{"carol"};
+        Account const dan{"dan"};
+        Account const backup{"backup"};
+        Account const gw{"gw"};
+        env.fund(XRP(10000), alice, bob, carol, dan, backup, gw);
+        env.close();
+        auto const usd = gw["USD"];
+        env(trust(alice, usd(1000), tfSetNoRipple));
+        env(trust(dan, usd(1000), tfSetNoRipple));
+        env.close();
+        env(pay(gw, alice, usd(100)));
+        UInt256 const danNft = token::getNextID(env, dan, 0, tfTransferable);
+        env(token::mint(dan, 0), Txflags(tfTransferable));
+        env.close();
+        makeFirewall(env, alice, carol, backup, {bob});
+
+        // With no account limit, nothing goes to a destination that is not
+        // preauthorized.
+        env(pay(alice, dan, XRP(1)), Ter(tefFIREWALL_BLOCK));
+        env(firewall::limitSet(alice.id(), XRP(100), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
+        env.close();
+
+        // Within the allowance it does; above it, or in an asset with no account
+        // limit, it is refused for its destination.
+        env(pay(alice, dan, XRP(60)));
+        env.close();
+        BEAST_EXPECT(spentOf(env, alice, xrpIssue()) == XRP(60));
+        env(pay(alice, dan, XRP(41)), Ter(tefFIREWALL_BLOCK));
+        env(pay(alice, dan, usd(1)), Ter(tefFIREWALL_BLOCK));
+
+        // A preauthorized destination is not charged to the allowance.
+        env(pay(alice, bob, XRP(500)));
+        env.close();
+        BEAST_EXPECT(spentOf(env, alice, xrpIssue()) == XRP(60));
+
+        // A delegate draws on the same allowance.
+        env(delegate::set(alice, bob, {"Payment"}),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
+        env.close();
+        env(pay(alice, dan, XRP(30)), delegate::As(bob));
+        env.close();
+        BEAST_EXPECT(spentOf(env, alice, xrpIssue()) == XRP(90));
+        env(pay(alice, dan, XRP(11)), delegate::As(bob), Ter(tefFIREWALL_BLOCK));
+
+        // An NFT buy offer is not routed: it still needs a preauthorized
+        // destination.
+        env(token::createOffer(alice, danNft, XRP(1)),
+            token::Owner(dan),
+            token::Destination(dan),
+            Ter(tefFIREWALL_BLOCK));
+        env.close();
+    }
+
+    void
+    testDestinationLimitsRemoved(FeatureBitset features)
+    {
+        testcase("destination limits removed with their preauthorization");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        Account const carol{"carol"};
+        Account const dan{"dan"};
+        Account const backup{"backup"};
+        env.fund(XRP(10000), alice, bob, carol, dan, backup);
+        env.close();
+        makeFirewall(env, alice, carol, backup, {bob});
+        env(firewall::authorizeWithLimit(alice.id(), firewallID(alice), dan.id(), XRP(10), kDay),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
+        env(firewall::destinationLimitSet(alice.id(), bob.id(), XRP(10), kDay));
+        env.close();
+
+        // Unauthorize removes the entry with its limits.
+        env(firewall::unauthorize(alice.id(), firewallID(alice), dan.id()),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
+        env.close();
+        BEAST_EXPECT(!env.le(keylet::withdrawPreauth(alice.id(), dan.id(), 0)));
+
+        // Destination limits are not counted, so they do not hold the firewall.
+        BEAST_EXPECT(limitCount(env, alice) == 0);
+        env(firewall::del(alice.id(), firewallID(alice)),
+            Sig(sfCounterpartySignature, carol),
+            signedFee(env));
+        env.close();
+        BEAST_EXPECT(!env.le(keylet::firewall(alice.id())));
+        BEAST_EXPECT(!env.le(keylet::withdrawPreauth(alice.id(), bob.id(), 0)));
     }
 
     void
@@ -1872,6 +2366,11 @@ public:
         testEmptyHoldingDeleted(all);
         testHoldingKept(all);
         testCommitmentOtherAsset(all);
+        testDestinationLimitSet(all);
+        testWithdrawPreauthWithLimit(all);
+        testDestinationLimitEnforced(all);
+        testAllowanceAnyDestination(all);
+        testDestinationLimitsRemoved(all);
     }
 };
 
