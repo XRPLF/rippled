@@ -1775,6 +1775,14 @@ class SetManifest_test : public beast::unit_test::Suite
             expectInvalidParams(request(params), "Invalid parameters.");
         }
 
+        // A manifest that is not a string.
+        for (char const* const params :
+             {R"({"manifest": {}})", R"({"manifest": []})", R"({"manifest": 7})"})
+        {
+            expectInvalidParams(
+                env.rpc("json", "submit", params)[jss::result], "Invalid parameters.");
+        }
+
         // Not a manifest at all.
         {
             auto const result = submit(env, "not a manifest");

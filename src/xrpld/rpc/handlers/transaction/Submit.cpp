@@ -113,6 +113,9 @@ doSubmit(rpc::JsonContext& context)
                 "nothing is wrong with this request.");
         }
 
+        if (!context.params[jss::manifest].isString())
+            return rpcError(RpcInvalidParams);
+
         auto const raw = strUnHex(context.params[jss::manifest].asString());
         if (!raw || raw->empty())
             return rpcError(RpcInvalidParams);
