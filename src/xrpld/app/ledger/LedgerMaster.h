@@ -214,6 +214,14 @@ public:
     getValidatedRules();
 
     /**
+     * Whether QuantumUOV is in the rules for what the server sends: the rules
+     * of the last validated ledger, or the configured amendments while no
+     * ledger is validated. Reads one atomic.
+     */
+    [[nodiscard]] bool
+    isUovEnabled() const;
+
+    /**
      * This is the last ledger we published to clients and can lag the validated
      * ledger.
      *
@@ -1001,6 +1009,12 @@ private:
      * Sequence of validLedger_; 0 if nothing is validated.
      */
     std::atomic<LedgerIndex> validLedgerSeq_{0};
+
+    /**
+     * Whether QuantumUOV is in the rules of validLedger_, or in the configured
+     * amendments if nothing is validated.
+     */
+    std::atomic<bool> uovEnabled_;
 
     /**
      * Sequence consensus is building; 0 once it is built. Can stay set if a

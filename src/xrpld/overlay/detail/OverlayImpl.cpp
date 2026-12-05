@@ -695,6 +695,7 @@ OverlayImpl::onManifests(
 
     std::vector<std::string_view> relay;
     auto const rules = app_.getLedgerMaster().getValidatedRules();
+    bool const uovEnabled = app_.getLedgerMaster().isUovEnabled();
 
     for (std::size_t i = 0; i < total; ++i)
     {
@@ -710,7 +711,7 @@ OverlayImpl::onManifests(
             }
 
             auto const serialized = mo->serialized;
-            bool const hasUovKey = mo->masterKeyForm || mo->signingKeyForm;
+            bool const hasUovKey = mo->hasUovKey();
             // Resolve trust before applyManifest takes the manifest-cache
             // lock: listed() takes the validator-list lock, so ordering it
             // first avoids holding the two locks in opposite orders.
@@ -753,7 +754,9 @@ OverlayImpl::onManifests(
                 app_.getOPs().pubManifest(*mo);
                 // NOLINTEND(bugprone-unchecked-optional-access)
 
-                relay.emplace_back(s);
+                // A manifest with a uov key is sent to no peer before QuantumUOV.
+                if (!hasUovKey || uovEnabled)
+                    relay.emplace_back(s);
 
                 // Persist to the wallet DB only for trusted keys, so untrusted
                 // gossip never survives a restart.
@@ -1283,7 +1286,11 @@ OverlayImpl::getManifestsMessages()
 {
     std::scoped_lock const g(manifestLock_);
 
-    if (auto seq = app_.getValidatorManifests().sequence(); seq != manifestListSeq_)
+    // A manifest with a uov key is sent to no peer before QuantumUOV, so the messages are
+    // built again when that state changes.
+    bool const uovEnabled = app_.getLedgerMaster().isUovEnabled();
+    if (auto seq = app_.getValidatorManifests().sequence();
+        seq != manifestListSeq_ || uovEnabled != manifestListUovEnabled_)
     {
         // Phase 1: snapshot the cache under its own lock. Do not call
         // Validators::listed() here — that takes the validator-list lock, and
@@ -1300,7 +1307,9 @@ OverlayImpl::getManifestsMessages()
         std::vector<CachedManifest> cached;
         app_.getValidatorManifests().forEachManifest(
             [&cached](std::size_t s) { cached.reserve(s); },
-            [&cached](Manifest const& manifest) {
+            [&cached, uovEnabled](Manifest const& manifest) {
+                if (manifest.hasUovKey() && !uovEnabled)
+                    return;
                 cached.push_back({
                     .masterKey = manifest.masterKey,
                     .serialized = manifest.serialized,
@@ -1348,6 +1357,7 @@ OverlayImpl::getManifestsMessages()
             manifestMessages_.push_back(std::make_shared<Message>(tm, protocol::mtMANIFESTS));
 
         manifestListSeq_ = seq;
+        manifestListUovEnabled_ = uovEnabled;
     }
 
     return manifestMessages_;
@@ -1565,8 +1575,7 @@ makeSquelchMessage(PublicKey const& validator, bool squelch, uint32_t squelchDur
 bool
 OverlayImpl::maySquelch(PublicKey const& validator) const
 {
-    return !pq::isValidatorReference(validator.slice()) ||
-        pq::isEnabled(app_.getLedgerMaster().getValidatedRules());
+    return !pq::isValidatorReference(validator.slice()) || app_.getLedgerMaster().isUovEnabled();
 }
 
 void

@@ -162,6 +162,16 @@ class UOVPeerGate_test : public beast::unit_test::Suite
             manifests.list(), [&manifest](auto const& e) { return e.stobject() == manifest; });
     }
 
+    // Whether `peer` was sent a TMManifests that holds the bytes of `manifest`.
+    static bool
+    sentManifest(CapturePeer const& peer, std::string const& manifest)
+    {
+        return std::ranges::any_of(peer.sent(), [&manifest](auto const& m) {
+            auto const manifests = manifestsOf(m);
+            return manifests && holds(*manifests, manifest);
+        });
+    }
+
     // A server that keeps at most 50 untrusted manifests and lists `trusted` in [validators].
     static std::unique_ptr<Config>
     cappedConfig(PublicKey const& trusted)
@@ -289,8 +299,12 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         testcase("Manifests with a uov signing key");
         for (bool const uov : {false, true})
         {
+            // The Env adds its amendments after its first ledger is validated, so one more
+            // is closed.
             jtx::Env env{*this, uovFeatures(uov)};
+            env.close();
             auto const peer = createPeer(env);
+            auto const other = createPeer(env);
             auto& overlay = dynamic_cast<OverlayImpl&>(env.app().getOverlay());
             auto const& manifests = env.app().getValidatorManifests();
 
@@ -300,14 +314,16 @@ class UOVPeerGate_test : public beast::unit_test::Suite
                 overlay.onManifests(m, peer);
             };
 
-            // A secp256k1 or Ed25519 master over a uov signing key: accepted with
-            // featureQuantumUOV.
+            // A secp256k1 or Ed25519 master over a uov signing key: accepted and relayed
+            // with featureQuantumUOV.
             for (auto const type : {KeyType::Secp256k1, KeyType::Ed25519})
             {
                 auto const master = randomKeyPair(type);
                 auto const signing = jtx::randomUOVValidatorKey();
-                send(jtx::uovValidatorManifest(master, signing, 1));
+                auto const manifest = jtx::uovValidatorManifest(master, signing, 1);
+                send(manifest);
                 BEAST_EXPECT((manifests.getSigningKey(master.first) == signing.reference) == uov);
+                BEAST_EXPECT(sentManifest(*other, manifest) == uov);
             }
 
             BEAST_EXPECT(peer->feeCharge() == resource::kFeeTrivialPeer);
@@ -506,10 +522,12 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         BEAST_EXPECT(!xrpl::detail::squelchValidatorKeyValid(makeSlice(accountReference), on));
         BEAST_EXPECT(xrpl::detail::squelchValidatorKeyValid(secp.slice(), off));
 
-        // Sending: a reference only with featureQuantumUOV in the validated ledger.
+        // Sending: a reference only with featureQuantumUOV in the validated ledger. The Env
+        // adds its amendments after its first ledger is validated, so one more is closed.
         for (bool const uov : {false, true})
         {
             jtx::Env env{*this, uovFeatures(uov)};
+            env.close();
             auto const peer = createPeer(env);
             auto const& handler = static_cast<reduce_relay::SquelchHandler const&>(
                 dynamic_cast<OverlayImpl&>(env.app().getOverlay()));
@@ -1886,6 +1904,57 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         BEAST_EXPECT(!holds(*sent, trustedManifest));
     }
 
+    void
+    testGetManifestsMessagesUov()
+    {
+        testcase("The manifests sent to a peer hold one with a uov key only with QuantumUOV");
+        jtx::Account const classicalMaster{"classicalMaster", KeyType::Ed25519};
+        jtx::Account const classicalSigning{"classicalSigning", KeyType::Ed25519};
+        jtx::Env env{*this, uovFeatures(false)};
+        auto& overlay = dynamic_cast<OverlayImpl&>(env.app().getOverlay());
+
+        auto const classical = jtx::makeManifest(classicalMaster, classicalSigning, 1);
+        auto const uovManifest =
+            jtx::uovValidatorManifest(randomKeyPair(KeyType::Secp256k1), fixedKey(0), 1);
+        for (auto const& manifest : {classical, uovManifest})
+        {
+            auto parsed = deserializeManifest(manifest);
+            if (!BEAST_EXPECT(parsed))
+                return;
+            BEAST_EXPECT(
+                env.app().getValidatorManifests().applyManifest(
+                    std::move(*parsed), ManifestRateLimitCapPolicy::Uncapped) ==
+                ManifestDisposition::Accepted);
+        }
+
+        // QuantumUOV is not in the validated ledger: only the manifest with no uov key.
+        {
+            auto const messages = overlay.getManifestsMessages();
+            if (!BEAST_EXPECTS(messages.size() == 1, std::to_string(messages.size())))
+                return;
+            auto const sent = manifestsOf(messages.front());
+            if (!BEAST_EXPECT(sent))
+                return;
+            BEAST_EXPECTS(sent->list_size() == 1, std::to_string(sent->list_size()));
+            BEAST_EXPECT(holds(*sent, classical));
+        }
+
+        // QuantumUOV is in the validated ledger, and no manifest changed: both manifests.
+        env.enableFeature(featureQuantumUOV);
+        env.close();
+        {
+            auto const messages = overlay.getManifestsMessages();
+            if (!BEAST_EXPECTS(messages.size() == 1, std::to_string(messages.size())))
+                return;
+            auto const sent = manifestsOf(messages.front());
+            if (!BEAST_EXPECT(sent))
+                return;
+            BEAST_EXPECTS(sent->list_size() == 2, std::to_string(sent->list_size()));
+            BEAST_EXPECT(holds(*sent, classical));
+            BEAST_EXPECT(holds(*sent, uovManifest));
+        }
+    }
+
 public:
     void
     run() override
@@ -1919,6 +1988,7 @@ public:
         testManifestStream();
         testManifestsUntrustedCap();
         testGetManifestsMessages();
+        testGetManifestsMessagesUov();
     }
 };
 
