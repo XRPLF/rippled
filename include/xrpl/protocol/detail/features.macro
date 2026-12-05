@@ -161,3 +161,5 @@ XRPL_FEATURE(TokenIssuance,               Supported::No,  VoteBehavior::DefaultN
 XRPL_FEATURE(OfferQualifiers,             Supported::Yes, VoteBehavior::DefaultNo)
 XRPL_FEATURE(Repo,                        Supported::No,  VoteBehavior::DefaultNo)
 XRPL_FEATURE(Firewall,                    Supported::No,  VoteBehavior::DefaultNo)
+// Requires Firewall.
+XRPL_FEATURE(FirewallLimits,              Supported::No,  VoteBehavior::DefaultNo)
