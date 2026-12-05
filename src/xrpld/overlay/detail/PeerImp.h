@@ -67,9 +67,9 @@ class SHAMap;
 namespace detail {
 
 /**
- * Whether a proposal's node key and signature have a shape a peer may send: a secp256k1 key with a
- * 64 to 72 byte signature, or a uov validator reference with a signature of
- * pq::signatureBytes(pq::KeyType::UovIp) bytes.
+ * Whether a proposal's node key and signature have a shape a peer may send: a key of an algorithm
+ * that signs for a validator, with a signature of a size that algorithm makes. That is a secp256k1
+ * key with a 64 to 72 byte signature, or a uov validator reference with a 135 byte signature.
  */
 [[nodiscard]] bool
 proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig);

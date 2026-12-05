@@ -3,8 +3,8 @@
 #endif
 
 /**
- * KEY_ALGORITHM(type, value, name, publicKeyBytes, headers, maxSignatureBytes,
- *               roles, amendment)
+ * KEY_ALGORITHM(type, value, name, publicKeyBytes, headers, minSignatureBytes,
+ *               maxSignatureBytes, roles, amendment)
  *
  * One row per signature algorithm. To ease maintenance, you may replace any
  * unneeded values with "..."
@@ -17,6 +17,7 @@
  * headers            a parenthesized list of the first bytes a public key of
  *                    this algorithm can have; no two rows share a
  *                    (publicKeyBytes, header) pair
+ * minSignatureBytes  the size of the smallest signature
  * maxSignatureBytes  the size of the largest signature
  * roles              the KeyRole values a key of this algorithm can have
  * amendment          the address of the amendment that enables the row, or
@@ -32,6 +33,7 @@ KEY_ALGORITHM(
     "secp256k1",
     33,
     (0x02, 0x03),
+    64,
     72,
     KeyRole::Account | KeyRole::ValidatorMaster | KeyRole::ValidatorSigning |
         KeyRole::PublisherKey | KeyRole::NodeIdentity,
@@ -44,6 +46,7 @@ KEY_ALGORITHM(
     33,
     (0xED),
     64,
+    64,
     KeyRole::Account | KeyRole::ValidatorMaster | KeyRole::PublisherKey,
     nullptr)
 
@@ -53,6 +56,7 @@ KEY_ALGORITHM(
     "uov",
     33,
     (0xF2),
+    135,
     135,
     KeyRole::ValidatorMaster | KeyRole::ValidatorSigning | KeyRole::PublisherKey,
     &featureQuantumUOV)

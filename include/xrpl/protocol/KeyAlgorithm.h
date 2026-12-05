@@ -128,6 +128,10 @@ struct KeyAlgorithm
      */
     std::span<std::uint8_t const> headers;
     /**
+     * The size of the smallest signature.
+     */
+    std::size_t minSignatureBytes;
+    /**
      * The size of the largest signature.
      */
     std::size_t maxSignatureBytes;
@@ -162,15 +166,24 @@ namespace detail {
  * Every signature algorithm this build has, in the order of the macro file.
  */
 inline constexpr std::array kKeyAlgorithms{
-#define KEY_ALGORITHM(                                                               \
-    type, value, name, publicKeyBytes, headers, maxSignatureBytes, roles, amendment) \
-    KeyAlgorithm{                                                                    \
-        KeyType::type,                                                               \
-        name,                                                                        \
-        publicKeyBytes,                                                              \
-        detail::k##type##Headers,                                                    \
-        maxSignatureBytes,                                                           \
-        roles,                                                                       \
+#define KEY_ALGORITHM(            \
+    type,                         \
+    value,                        \
+    name,                         \
+    publicKeyBytes,               \
+    headers,                      \
+    minSignatureBytes,            \
+    maxSignatureBytes,            \
+    roles,                        \
+    amendment)                    \
+    KeyAlgorithm{                 \
+        KeyType::type,            \
+        name,                     \
+        publicKeyBytes,           \
+        detail::k##type##Headers, \
+        minSignatureBytes,        \
+        maxSignatureBytes,        \
+        roles,                    \
         amendment},
 
 #include <xrpl/protocol/detail/key_algorithms.macro>

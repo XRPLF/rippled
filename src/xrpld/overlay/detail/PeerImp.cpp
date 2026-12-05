@@ -48,7 +48,7 @@
 #include <xrpl/peerfinder/Slot.h>
 #include <xrpl/peerfinder/Types.h>
 #include <xrpl/protocol/Feature.h>
-#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/LedgerHeader.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Protocol.h>
@@ -119,11 +119,10 @@ namespace detail {
 bool
 proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig)
 {
-    if (pq::isValidatorReference(nodePubKey))
-        return sig.size() == pq::signatureBytes(pq::KeyType::UovIp);
-
-    return publicKeyType(nodePubKey) == KeyType::Secp256k1 &&
-        std::clamp<std::size_t>(sig.size(), 64, 72) == sig.size();
+    auto const* const algorithm =
+        keyAlgorithmFor(nodePubKey, KeyRole::ValidatorSigning, EnabledAlgorithms::compiled());
+    return algorithm != nullptr && sig.size() >= algorithm->minSignatureBytes &&
+        sig.size() <= algorithm->maxSignatureBytes;
 }
 
 }  // namespace detail
