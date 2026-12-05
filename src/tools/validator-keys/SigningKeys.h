@@ -22,7 +22,10 @@ namespace xrpl::tools {
 enum class Revoked : bool { No = false, Yes = true };
 
 /**
- * Returns the token as the base64 JSON object written to [validator_token].
+ * Encodes a token as the base64 JSON object written to [validator_token].
+ *
+ * @param token The manifest and the signing secret
+ * @return The base64 text, in one line
  */
 [[nodiscard]] std::string
 tokenToBase64(ValidatorToken const& token);
@@ -68,9 +71,9 @@ public:
      */
     struct Finished
     {
-        std::string manifest;
-        PublicKey signingKey;
-        std::optional<SecretKey> secret;
+        std::string manifest;             ///< The manifest as base64.
+        PublicKey signingKey;             ///< The key the manifest delegates to.
+        std::optional<SecretKey> secret;  ///< The signing secret, when generated here.
     };
 
     /**
@@ -241,6 +244,8 @@ public:
 
     /**
      * Returns the master public key.
+     *
+     * @return The key
      */
     [[nodiscard]] PublicKey const&
     publicKey() const
@@ -250,6 +255,8 @@ public:
 
     /**
      * Returns whether the master key is revoked.
+     *
+     * @return True after a revocation was made or loaded
      */
     [[nodiscard]] bool
     isRevoked() const
@@ -258,7 +265,9 @@ public:
     }
 
     /**
-     * Returns the domain the next manifest carries; empty if none.
+     * Returns the domain the next manifest carries.
+     *
+     * @return The domain; empty if none
      */
     [[nodiscard]] std::string const&
     domain() const
@@ -278,7 +287,9 @@ public:
     setDomain(std::string d);
 
     /**
-     * Returns the last manifest generated, serialized; empty if none.
+     * Returns the last manifest generated.
+     *
+     * @return The serialized manifest; empty if none
      */
     [[nodiscard]] std::vector<std::uint8_t> const&
     manifest() const
@@ -288,6 +299,8 @@ public:
 
     /**
      * Returns the sequence of the last token made.
+     *
+     * @return The sequence; the next token has the next one
      */
     [[nodiscard]] std::uint32_t
     sequence() const
@@ -302,20 +315,14 @@ private:
     [[nodiscard]] STObject
     partialRevocation() const;
 
-    /**
-     * The last manifest generated, deserialized; empty if none.
-     */
+    // The last manifest generated, deserialized; nothing if none.
     [[nodiscard]] std::optional<Manifest>
     storedManifest() const;
 
-    /**
-     * Fixes the next manifest for @p pending and returns the bytes both its
-     * signatures cover.
-     *
-     * @throws std::runtime_error if the keys are revoked, the sequence is
-     *         exhausted, or the stored manifest's sequence is above the
-     *         token sequence, which the next token would not exceed
-     */
+    // Fixes the next manifest for the pending token and returns the bytes
+    // both its signatures cover. Throws if the keys are revoked, the sequence
+    // is exhausted, or the stored manifest's sequence is above the token
+    // sequence, which the next token would not exceed.
     Blob
     startPending(Pending const& pending);
 
@@ -323,11 +330,7 @@ private:
     [[nodiscard]] static std::optional<Pending>
     pendingFromJson(json::Value const& jKeys, std::string const& keyFile);
 
-    /**
-     * Signs bytes with the master key.
-     *
-     * @throws std::runtime_error if the master key is external
-     */
+    // Signs bytes with the master key. Throws if the master key is external.
     [[nodiscard]] Blob
     masterSign(Slice const& data) const;
 
@@ -335,8 +338,8 @@ private:
     void
     storeManifest(STObject const& st, Revoked revoked);
 
-    // Throws unless @p bytes are a manifest of this master key that verifies
-    // and is revoked exactly when @p revoked is.
+    // Throws unless the bytes are a manifest of this master key that
+    // verifies and is a revocation exactly when one is expected.
     void
     checkManifest(std::vector<std::uint8_t> const& bytes, Revoked revoked) const;
 };

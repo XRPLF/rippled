@@ -31,9 +31,9 @@ namespace {
 
 constexpr auto kPublishedMode = 0644;
 
-// Close the directory or file a std::unique_ptr owns. A pointer to ::closedir
-// or std::fclose as the deleter type drops their glibc attributes, which gcc
-// refuses under -Werror (the ignored-attributes warning).
+// Closes the directory a std::unique_ptr owns. A pointer to ::closedir as the
+// deleter type drops its glibc attributes, which gcc refuses under -Werror
+// (the ignored-attributes warning).
 struct DirCloser
 {
     void
@@ -43,7 +43,7 @@ struct DirCloser
     }
 };
 
-// Syncs the directory holding @p file, so a rename or create in it reaches
+// Syncs the directory holding the file, so a rename or create in it reaches
 // the disk. Best effort: some filesystems refuse fsync on a directory.
 void
 syncDirectory(std::filesystem::path const& file)
@@ -56,7 +56,7 @@ syncDirectory(std::filesystem::path const& file)
         std::ignore = ::fsync(::dirfd(d.get()));
 }
 
-// Creates the directory of @p file with the directories above it that are
+// Creates the directory of the file with the directories above it that are
 // missing. A directory created here holds a key file, so only its owner can
 // open it; one that exists keeps its mode.
 void

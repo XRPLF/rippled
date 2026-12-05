@@ -72,7 +72,7 @@ integerError(char const* name, std::int64_t least)
         " to " + std::to_string(kMaxListInteger);
 }
 
-// Field checks over a parsed list; @p bytes are the bytes signed for it.
+// Field checks over a parsed list; `bytes` are the bytes signed for it.
 UnsignedList
 checkedList(std::string bytes, json::Value const& jv)
 {
@@ -221,9 +221,9 @@ isCurrentManifest(std::string const& base64, Manifest const& current)
     return false;
 }
 
-// The blobs of the version 2 document @p existing that a list of @p sequence
-// can be appended to: every blob is signed under @p current, and those that
-// have not expired at @p now are returned.
+// The blobs of the version 2 document `existing` that a list of `sequence`
+// can be appended to: every blob is signed under `current`, and those that
+// have not expired at `now` are returned.
 [[nodiscard]] json::Value
 appendableBlobs(
     json::Value const& existing,

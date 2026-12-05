@@ -57,11 +57,9 @@ struct Context
     std::ostream& err;
 };
 
-/**
- * Where a command's result goes: the file named by `--out`, replaced whole
- * once the command has succeeded, or the output stream. The file is prepared
- * before the command changes any state so an unwritable path fails first.
- */
+// Where a command's result goes: the file named by `--out`, replaced whole
+// once the command has succeeded, or the output stream. The file is prepared
+// before the command changes any state so an unwritable path fails first.
 class Output
 {
 private:
@@ -70,12 +68,9 @@ private:
     std::ostream& out_;
 
 public:
-    /**
-     * @param input A file the command reads besides those in the options;
-     *        `--out` may not name any input except `--append`, whose document
-     *        the output replaces once it is complete.
-     * @param mode Who can read the file: `FileMode::Published` for a list
-     */
+    // `input` is a file the command reads besides those in the options:
+    // `--out` may not name any input except `--append`, whose document the
+    // output replaces once it is complete.
     explicit Output(
         Context const& ctx,
         std::optional<std::filesystem::path> const& input = std::nullopt,
@@ -181,10 +176,8 @@ private:
     }
 };
 
-/**
- * Decodes a signature given as hex or base64. Only using it shows whether it
- * is right, so any string that decodes is accepted.
- */
+// Decodes a signature given as hex or base64. Only using it shows whether it
+// is right, so any string that decodes is accepted.
 [[nodiscard]] Blob
 decodeSignature(std::string const& data)
 {

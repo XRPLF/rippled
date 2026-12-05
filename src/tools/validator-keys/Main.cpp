@@ -33,7 +33,8 @@ printHelp(std::ostream& out, boost::program_options::options_description const& 
     printCommands(out);
 }
 
-// Parses a public key given as an option's value.
+// A public key given as an option's value; one that does not parse is a
+// usage error.
 PublicKey
 publicKeyOption(std::string const& value)
 {
@@ -47,7 +48,7 @@ publicKeyOption(std::string const& value)
     }
 }
 
-// The options, each declared with the field of @p options it sets. The fields
+// The options, each declared with the field of the options it sets. The fields
 // are set by po::notify, after the command is known to take every option
 // given.
 boost::program_options::options_description
