@@ -1674,6 +1674,24 @@ class InvariantsMisc_test : public InvariantsBase
                 return true;
             });
 
+        // Without OnChainManifests the invariant does not run, so the same
+        // write breaks nothing.
+        doInvariantCheck(
+            makeEnv(testableAmendments() - featureOnChainManifests),
+            {},
+            [](Account const& a1, Account const&, ApplyContext& ac) {
+                auto const sle = std::make_shared<SLE>(keylet::manifest(a1.pk()));
+                sle->setAccountID(sfAccount, a1.id());
+                sle->setFieldVL(sfPublicKey, a1.pk().slice());
+                sle->setFieldU32(sfSequence, 1);
+                sle->setFieldVL(sfMasterSignature, Blob{0x01});
+                ac.view().insert(sle);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttACCOUNT_SET, [](STObject&) {}},
+            {tesSUCCESS, tesSUCCESS});
+
         // The two cases below start from a ledger that holds a manifest of
         // the first account. A SetManifest is unsigned, so the network must
         // require NetworkID.
