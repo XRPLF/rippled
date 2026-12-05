@@ -33,11 +33,12 @@ package/
 Packaging is declared on the build configs themselves, in
 [`.github/scripts/strategy-matrix/linux.json`](../.github/scripts/strategy-matrix/linux.json):
 a config that is also packaged carries a `package` map, so its binaries and its
-packaging job cannot drift apart. Today only `linux/amd64` is emitted. The map
-pins the full container image in `image` — edit that field to move to a new
-image and both CI and local builds pick it up — and names the format that image
-builds in `type`, which CI passes to `build_pkg.py` as `--package-type`; the two
-have to stay in step. An optional `variant` names a flavour of the package (see
+packaging job cannot drift apart. Today only `linux/amd64` is emitted. The
+top-level `image.package` pins the full container image — edit that field to
+move to a new image and both CI and local builds pick it up — and the config's
+distro picks the format that image builds, which CI passes to `build_pkg.py` as
+`--package-type`: DEB for `debian`, RPM for `rhel`. An optional `variant`
+names a flavour of the package (see
 [Package variants](#package-variants)), and CI passes it as `--variant`. A
 config with a sanitizer has no `variant`: the generator names it after the
 compiler, the build type and the sanitizer of the build. The generator fails
@@ -46,10 +47,10 @@ that install and publish the packages download them all into one directory.
 An optional `"publish": false` keeps a package out of the repositories: its
 publish job is a dry run on every event, and its config cannot list `tag`.
 
-| Package type | Image (`configs.<distro>[].package.image` in `linux.json`) | Tools required                                                 |
-| ------------ | ---------------------------------------------------------- | -------------------------------------------------------------- |
-| RPM          | `ghcr.io/xrplf/xrpld/packaging-rhel:sha-<sha>`             | `rpmbuild`, `rpmsign`                                          |
-| DEB          | `ghcr.io/xrplf/xrpld/packaging-debian:sha-<sha>`           | `dpkg-buildpackage`, debhelper with compat level 13, `lintian` |
+| Package type | Image (`image.package` in `linux.json`)          | Tools required                                                 |
+| ------------ | ------------------------------------------------ | -------------------------------------------------------------- |
+| RPM          | `ghcr.io/xrplf/xrpld/packaging-rhel:sha-<sha>`   | `rpmbuild`, `rpmsign`                                          |
+| DEB          | `ghcr.io/xrplf/xrpld/packaging-debian:sha-<sha>` | `dpkg-buildpackage`, debhelper with compat level 13, `lintian` |
 
 To print the full packaging matrix (artifact names, images and package names)
 for the current `linux.json`:
@@ -143,7 +144,7 @@ Caller workflows (`on-pr.yml`, `on-tag.yml`, `on-trigger.yml`) call
 `reusable-package.yml`, which runs in these stages:
 
 1. `package` fans out one job per config carrying a `package` map, building and
-   signing in that config's container, and uploading `<config>-pkg` alongside
+   signing in its packaging image, and uploading `<config>-pkg` alongside
    `<config>-pkg-debug` for the much larger debug symbols.
 2. `test-install-deb` and `test-install-rpm` call
    [`reusable-package-test-install.yml`](../.github/workflows/reusable-package-test-install.yml)
@@ -177,10 +178,9 @@ With `xrpld` and `validator-keys` binaries already built at `build/xrpld` and
 The image tag is derived from `linux.json` so you don't need to hardcode a SHA.
 
 ```bash
-# From the repo root. Each distro's container image is the `package.image` field
-# of its config in linux.json. Example for the rpm-producing image (use
-# .configs.debian[0].package.image and --package-type deb for the other one):
-IMAGE=$(jq -r '.configs.rhel[0].package.image' .github/scripts/strategy-matrix/linux.json)
+# From the repo root. Example for the rpm-producing image (use debian and
+# --package-type deb for the other one):
+IMAGE=$(jq -r '.image.package | split("{distro}") | join("rhel")' .github/scripts/strategy-matrix/linux.json)
 
 PKG_RELEASE=1
 

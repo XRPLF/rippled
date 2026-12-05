@@ -449,6 +449,42 @@ public:
     }
 
     /**
+     * @return The number of cached master keys counted against the untrusted cap.
+     *
+     * @par Thread Safety
+     *
+     * May be called concurrently
+     */
+    [[nodiscard]] std::size_t
+    untrustedKeyCount() const;
+
+    /**
+     * A key becomes exempt when it is listed (see `promoteToTrusted`) or when an
+     * uncapped manifest for it is accepted, and stays exempt afterwards. A
+     * rejected manifest, for example a stale or invalid one, exempts nothing. Every key
+     * in `untrustedKeys_` is also in `map_`, so this never underflows.
+     *
+     * @return The number of cached master keys exempt from the untrusted cap.
+     *
+     * @par Thread Safety
+     *
+     * May be called concurrently
+     */
+    [[nodiscard]] std::size_t
+    uncappedKeyCount() const;
+
+    /**
+     * @return The cap on untrusted master keys this cache enforces: the value
+     *   passed to the constructor, which is the configured cap in production
+     *   and defaults to `kMaxUntrustedCount`.
+     */
+    [[nodiscard]] std::size_t
+    maxUntrustedCount() const
+    {
+        return maxUntrustedCount_;
+    }
+
+    /**
      * Returns master key's current signing key.
      *
      * @param pk Master public key
