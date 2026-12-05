@@ -1,7 +1,5 @@
 #pragma once
 
-#include <tools/validator-keys/SigningKeys.h>
-
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 
@@ -88,54 +86,6 @@ printCommands(std::ostream& out);
  */
 [[nodiscard]] PublicKey
 parsePublicKey(std::string const& data);
-
-/**
- * The key file used when `--keyfile` is not given:
- * `<home>/.xrpld/validator-keys.json`, or the legacy
- * `<home>/.ripple/validator-keys.json` when only that one exists, the same
- * order xrpld reads its config file under its current and legacy names.
- *
- * @param home The user's home directory
- * @return The key file's path
- */
-[[nodiscard]] std::filesystem::path
-defaultKeyFile(std::filesystem::path const& home);
-
-/**
- * Reads a key file.
- *
- * @param keyFile The key file's path
- * @return The keys it holds
- *
- * @throws std::runtime_error if the file cannot be read, is not a JSON
- *         object, or `SigningKeys::fromJson` refuses it
- */
-[[nodiscard]] SigningKeys
-loadKeyFile(std::filesystem::path const& keyFile);
-
-/**
- * Replaces a key file whole, readable by its owner only, creating its
- * directory when missing. A failed write leaves the previous file.
- *
- * @param keyFile The key file's path
- * @param keys The keys to write
- *
- * @throws std::runtime_error if the file cannot be written or is a symlink
- */
-void
-saveKeyFile(std::filesystem::path const& keyFile, SigningKeys const& keys);
-
-/**
- * Creates a key file readable by its owner only, creating its directory when
- * missing.
- *
- * @param keyFile The key file's path
- * @param keys The keys to write
- *
- * @throws std::runtime_error if the file exists or cannot be written
- */
-void
-createKeyFile(std::filesystem::path const& keyFile, SigningKeys const& keys);
 
 /**
  * Runs one command. Results go to @p out, warnings and notes to @p err.

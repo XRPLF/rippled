@@ -1,10 +1,10 @@
 #include <tools/validator-keys/Commands.h>
 
+#include <tools/validator-keys/Files.h>
 #include <tools/validator-keys/ListSigning.h>
 #include <tools/validator-keys/SigningKeys.h>
 
 #include <xrpl/basics/Blob.h>
-#include <xrpl/basics/FileUtilities.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base64.h>
@@ -24,12 +24,6 @@
 
 #include <boost/algorithm/string/trim.hpp>
 
-#include <sys/stat.h>
-#include <sys/types.h>
-
-#include <dirent.h>
-#include <unistd.h>
-
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -39,7 +33,6 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
-#include <memory>
 #include <optional>
 #include <ostream>
 #include <sstream>
@@ -71,149 +64,6 @@ struct Context
     std::ostream& err;
 };
 
-constexpr mode_t kOwnerOnly = 0600;
-constexpr mode_t kPublished = 0644;
-
-// Close the directory or file a std::unique_ptr owns. A pointer to ::closedir
-// or std::fclose as the deleter type drops their glibc attributes, which gcc
-// refuses under -Werror (the ignored-attributes warning).
-struct DirCloser
-{
-    void
-    operator()(DIR* d) const noexcept
-    {
-        std::ignore = ::closedir(d);
-    }
-};
-
-struct FileCloser
-{
-    void
-    operator()(FILE* f) const noexcept
-    {
-        std::ignore = std::fclose(f);
-    }
-};
-
-// Syncs the directory holding @p file, so a rename or create in it reaches
-// the disk. Best effort: some filesystems refuse fsync on a directory.
-void
-syncDirectory(std::filesystem::path const& file)
-{
-    auto dir = file.parent_path();
-    if (dir.empty())
-        dir = ".";
-    std::unique_ptr<DIR, DirCloser> const d(::opendir(dir.c_str()));
-    if (d)
-        std::ignore = ::fsync(::dirfd(d.get()));
-}
-
-/**
- * A file written whole. The text goes to a temporary file beside the target,
- * readable by its owner only, and `commit` renames it over the target. The
- * destructor removes a temporary file that was not committed, so a failed
- * command leaves the target as it was.
- */
-class TempFile
-{
-private:
-    std::filesystem::path target_;
-    std::string what_;
-    std::string temp_;
-    mode_t mode_;
-    int fd_ = -1;
-    bool committed_ = false;
-
-public:
-    /**
-     * @param what Names the file in errors: "key file", "output file"
-     * @param mode The target's mode: `kOwnerOnly`, or `kPublished` for a
-     *        signed list
-     *
-     * @throws std::runtime_error if the target is a symlink or the temporary
-     *         file cannot be created
-     */
-    TempFile(std::filesystem::path target, std::string what, mode_t mode)
-        : target_(std::move(target))
-        , what_(std::move(what))
-        , temp_(target_.string() + ".XXXXXX")
-        , mode_(mode)
-    {
-        // rename would replace the link with a regular file and leave the
-        // linked file unchanged.
-        if (std::filesystem::is_symlink(target_))
-            Throw<std::runtime_error>("Refusing to write through a symlink: " + target_.string());
-        // mkstemp creates the file with mode 0600.
-        fd_ = ::mkstemp(temp_.data());
-        if (fd_ < 0)
-            Throw<std::runtime_error>("Cannot write " + what_ + ": " + target_.string());
-    }
-
-    ~TempFile()
-    {
-        if (fd_ >= 0)
-            ::close(fd_);
-        if (!committed_)
-        {
-            std::error_code ec;
-            std::filesystem::remove(temp_, ec);
-        }
-    }
-
-    TempFile(TempFile const&) = delete;
-    TempFile&
-    operator=(TempFile const&) = delete;
-    TempFile(TempFile&&) = delete;
-    TempFile&
-    operator=(TempFile&&) = delete;
-
-    void
-    write(std::string_view text)
-    {
-        while (!text.empty())
-        {
-            auto const n = ::write(fd_, text.data(), text.size());
-            if (n < 0 && errno == EINTR)
-                continue;
-            if (n <= 0)
-                Throw<std::runtime_error>("Cannot write " + what_ + ": " + target_.string());
-            text.remove_prefix(static_cast<std::size_t>(n));
-        }
-    }
-
-    void
-    commit()
-    {
-        // Synced before the rename: a file renamed into place with its data
-        // still in the page cache can survive a crash empty.
-        bool written = ::fsync(fd_) == 0 && (mode_ == kOwnerOnly || ::fchmod(fd_, mode_) == 0);
-        written = ::close(fd_) == 0 && written;
-        fd_ = -1;
-        if (!written || ::rename(temp_.c_str(), target_.c_str()) != 0)
-            Throw<std::runtime_error>("Cannot write " + what_ + ": " + target_.string());
-        committed_ = true;
-        syncDirectory(target_);
-    }
-
-    [[nodiscard]] std::filesystem::path const&
-    target() const
-    {
-        return target_;
-    }
-};
-
-void
-createParentDirectory(std::filesystem::path const& file)
-{
-    auto const parent = file.parent_path();
-    if (parent.empty())
-        return;
-    std::error_code ec;
-    std::filesystem::create_directories(parent, ec);
-    if (!std::filesystem::is_directory(parent, ec))
-        Throw<std::runtime_error>("Cannot create directory: " + parent.string());
-}
-
 /**
  * Where a command's result goes: the file named by `--out`, replaced whole
  * once the command has succeeded, or the output stream. The file is prepared
@@ -231,12 +81,12 @@ public:
      * @param input A file the command reads besides those in the options;
      *        `--out` may not name any input except `--append`, whose document
      *        the output replaces once it is complete.
-     * @param mode The file's mode: `kPublished` for a list
+     * @param mode Who can read the file: `FileMode::Published` for a list
      */
     explicit Output(
         Context const& ctx,
         std::optional<std::filesystem::path> const& input = std::nullopt,
-        mode_t mode = kOwnerOnly)
+        FileMode mode = FileMode::OwnerOnly)
         : out_(ctx.out)
     {
         auto const& options = ctx.options;
@@ -594,13 +444,9 @@ cmdSign(Args const& args, Context const& ctx)
 void
 describeManifestSigningData(Blob const& bytes, std::ostream& err)
 {
-    auto constexpr prefixSize = sizeof(std::uint32_t);
-    if (bytes.size() < prefixSize)
-        return;
-    std::uint32_t prefix = 0;
-    for (std::size_t i = 0; i < prefixSize; ++i)
-        prefix = (prefix << 8) | bytes[i];
-    if (prefix != static_cast<std::uint32_t>(HashPrefix::Manifest))
+    SerialIter sit(makeSlice(bytes));
+    if (bytes.size() < sizeof(std::uint32_t) ||
+        sit.get32() != static_cast<std::uint32_t>(HashPrefix::Manifest))
         return;
 
     // PublicKey aborts on a slice of no key type, so the type is checked first
@@ -614,8 +460,7 @@ describeManifestSigningData(Blob const& bytes, std::ostream& err)
     std::ostringstream fields;
     try
     {
-        STObject const st(
-            SerialIter{bytes.data() + prefixSize, bytes.size() - prefixSize}, sfGeneric);
+        STObject const st(sit, sfGeneric);
         fields << "master key: " << keyOf(st, sfPublicKey) << "\n";
         if (st.isFieldPresent(sfSigningPubKey))
         {
@@ -717,7 +562,7 @@ cmdSignList(Args const& args, Context const& ctx)
 {
     if (!ctx.options.tokenFile)
         Throw<std::runtime_error>("sign_list needs --token-file");
-    Output output(ctx, args[0], kPublished);
+    Output output(ctx, args[0], FileMode::Published);
 
     auto const token = loadTokenFile(*ctx.options.tokenFile);
     auto const manifest = parseManifest(token.manifest);
@@ -758,7 +603,7 @@ cmdFinishSignList(Args const& args, Context const& ctx)
         Throw<std::runtime_error>("finish_sign_list needs --manifest-file");
     auto const manifest = loadManifestFile(*ctx.options.manifestFile);
     auto const signingKey = signingKeyOf(manifest);
-    Output output(ctx, args[1], kPublished);
+    Output output(ctx, args[1], FileMode::Published);
 
     auto const list = loadUnsignedList(args[1]);
     auto const sig = decodeSignature(args[0]);
@@ -982,71 +827,6 @@ parsePublicKey(std::string const& data)
     if (auto const bytes = decodeBase64Exact(data); bytes && publicKeyType(makeSlice(*bytes)))
         return PublicKey(makeSlice(*bytes));
     Throw<std::runtime_error>("Unable to parse public key: " + data);
-}
-
-SigningKeys
-loadKeyFile(std::filesystem::path const& keyFile)
-{
-    std::error_code ec;
-    auto const text = getFileContents(ec, keyFile);
-    if (ec)
-        Throw<std::runtime_error>("Failed to open key file: " + keyFile.string());
-    json::Value jKeys;
-    if (!json::Reader().parse(text, jKeys) || !jKeys.isObject())
-        Throw<std::runtime_error>("Unable to parse json key file: " + keyFile.string());
-    return SigningKeys::fromJson(jKeys, keyFile.string());
-}
-
-void
-saveKeyFile(std::filesystem::path const& keyFile, SigningKeys const& keys)
-{
-    createParentDirectory(keyFile);
-    TempFile file(keyFile, "key file", kOwnerOnly);
-    file.write(keys.toJson().toStyledString());
-    file.commit();
-}
-
-void
-createKeyFile(std::filesystem::path const& keyFile, SigningKeys const& keys)
-{
-    createParentDirectory(keyFile);
-    // "x" refuses a file or symlink that exists, so the empty file reserves the
-    // name. The key is then written beside it and renamed over it.
-    {
-        std::unique_ptr<FILE, FileCloser> const reserved(std::fopen(keyFile.c_str(), "wx"));
-        if (!reserved)
-        {
-            if (errno == EEXIST)
-            {
-                Throw<std::runtime_error>(
-                    "Refusing to overwrite existing key file: " + keyFile.string());
-            }
-            Throw<std::runtime_error>("Cannot write key file: " + keyFile.string());
-        }
-    }
-    try
-    {
-        TempFile file(keyFile, "key file", kOwnerOnly);
-        file.write(keys.toJson().toStyledString());
-        file.commit();
-    }
-    catch (std::exception const&)
-    {
-        // The new file holds a key nobody has used, so removing it loses nothing.
-        std::error_code ec;
-        std::filesystem::remove(keyFile, ec);
-        throw;
-    }
-}
-
-std::filesystem::path
-defaultKeyFile(std::filesystem::path const& home)
-{
-    auto keyFile = home / ".xrpld" / "validator-keys.json";
-    auto legacy = home / ".ripple" / "validator-keys.json";
-    if (!std::filesystem::exists(keyFile) && std::filesystem::exists(legacy))
-        return legacy;
-    return keyFile;
 }
 
 bool

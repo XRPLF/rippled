@@ -23,7 +23,6 @@
 
 #include <boost/algorithm/string.hpp>
 
-#include <array>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -199,7 +198,7 @@ SigningKeys::pendingFromJson(json::Value const& jKeys, std::string const& keyFil
             TokenType::NodePrivate, jKeys["pending_token_secret"].asString());
         if (!secret)
             Throw<std::runtime_error>(invalidField(keyFile, "pending_token_secret"));
-        return Pending{.signingKey = derivePublicKey(*keyType, *secret), .secret = *secret};
+        return Pending{.signingKey = derivePublicKey(*keyType, *secret), .secret = secret};
     }
     if (hasSigningKey)
     {

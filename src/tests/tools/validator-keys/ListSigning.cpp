@@ -988,8 +988,6 @@ TEST_F(ListSigningTest, append_refuses_manifest_of_another_master_key)
         EXPECT_EQ(appendError(doc), anotherMaster);
     }
 
-    std::string const invalidToken = "The token holds an invalid manifest";
-
     // A revocation of the list's master key verifies but names no signing key
     {
         SigningKeys revoking = publisher.keys;

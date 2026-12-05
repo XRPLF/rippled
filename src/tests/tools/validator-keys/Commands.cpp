@@ -1,5 +1,6 @@
 #include <tools/validator-keys/Commands.h>
 
+#include <tools/validator-keys/Files.h>
 #include <tools/validator-keys/ListSigning.h>
 #include <tools/validator-keys/SigningKeys.h>
 

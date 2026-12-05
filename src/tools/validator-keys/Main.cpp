@@ -1,4 +1,5 @@
 #include <tools/validator-keys/Commands.h>
+#include <tools/validator-keys/Files.h>
 
 #include <xrpl/basics/contract.h>
 #include <xrpl/protocol/BuildInfo.h>
@@ -11,6 +12,7 @@
 #include <exception>
 #include <format>
 #include <iostream>
+#include <optional>
 #include <ostream>
 #include <stdexcept>
 #include <string>
@@ -29,62 +31,18 @@ printHelp(std::ostream& out, boost::program_options::options_description const& 
     printCommands(out);
 }
 
+// Parses a public key given as an option's value.
 PublicKey
-publicKeyOption(boost::program_options::variables_map const& vm, char const* name)
+publicKeyOption(std::string const& value)
 {
     try
     {
-        return parsePublicKey(vm[name].as<std::string>());
+        return parsePublicKey(value);
     }
     catch (std::runtime_error const& e)
     {
         Throw<UsageError>(e.what());
     }
-}
-
-// The options of a command line whose option names the command takes.
-ToolOptions
-toolOptions(boost::program_options::variables_map const& vm, std::string const& command)
-{
-    ToolOptions options;
-    if (takesOption(command, "keyfile"))
-    {
-        if (vm.contains("keyfile"))
-        {
-            options.keyFile = vm["keyfile"].as<std::string>();
-        }
-        else
-        {
-            auto const* home = std::getenv("HOME");
-            if (home == nullptr || *home == '\0')
-                Throw<UsageError>("HOME is not set; give --keyfile");
-            options.keyFile = defaultKeyFile(home);
-        }
-    }
-    if (vm.contains("token-key-type"))
-    {
-        auto const name = vm["token-key-type"].as<std::string>();
-        options.tokenKeyType = keyTypeFromString(name);
-        if (!options.tokenKeyType)
-            Throw<UsageError>("Unknown key type: " + name);
-    }
-    if (vm.contains("signing-key"))
-        options.signingKey = publicKeyOption(vm, "signing-key");
-    if (vm.contains("token-file"))
-        options.tokenFile = vm["token-file"].as<std::string>();
-    if (vm.contains("manifest-file"))
-        options.manifestFile = vm["manifest-file"].as<std::string>();
-    if (vm.contains("out"))
-        options.outFile = vm["out"].as<std::string>();
-    if (vm.contains("list-version"))
-        options.listVersion = vm["list-version"].as<unsigned>();
-    if (vm.contains("append"))
-        options.appendFile = vm["append"].as<std::string>();
-    if (vm.contains("validators"))
-        options.validatorsFile = vm["validators"].as<std::string>();
-    if (vm.contains("expected-key"))
-        options.expectedKey = publicKeyOption(vm, "expected-key");
-    return options;
 }
 
 }  // namespace
@@ -96,33 +54,51 @@ main(int argc, char* const* argv)
     namespace po = boost::program_options;
     using namespace xrpl::tools;
 
+    // Each option is declared with the field it sets. The fields are set by
+    // po::notify, after the command is known to take every option given.
+    ToolOptions options;
+    auto const sets = [](auto& field) {
+        return po::value<std::string>()->notifier(
+            [&field](std::string const& value) { field = value; });
+    };
+    auto const setsKey = [](std::optional<xrpl::PublicKey>& field) {
+        return po::value<std::string>()->notifier(
+            [&field](std::string const& value) { field = publicKeyOption(value); });
+    };
+
     po::options_description general("Options");
     general.add_options()("help,h", "Display this message.")(
         "version", "Display the build version.")(
         "keyfile",
-        po::value<std::string>(),
+        sets(options.keyFile),
         "Specify the key file (default: ~/.xrpld/validator-keys.json, or "
         "~/.ripple/validator-keys.json when only that one exists).")(
         "token-key-type",
-        po::value<std::string>(),
+        po::value<std::string>()->notifier([&options](std::string const& name) {
+            options.tokenKeyType = xrpl::keyTypeFromString(name);
+            if (!options.tokenKeyType)
+                xrpl::Throw<UsageError>("Unknown key type: " + name);
+        }),
         "Key type of a token's signing key: secp256k1 (default; the only type xrpld loads "
         "from [validator_token]) or ed25519 (for a publisher's signing key).")(
         "signing-key",
-        po::value<std::string>(),
+        setsKey(options.signingKey),
         "External signing key a token delegates to, as base58, hex or base64 (start_token).")(
-        "token-file", po::value<std::string>(), "File holding a [validator_token] block.")(
-        "manifest-file", po::value<std::string>(), "File holding a base64 manifest.")(
+        "token-file", sets(options.tokenFile), "File holding a [validator_token] block.")(
+        "manifest-file", sets(options.manifestFile), "File holding a base64 manifest.")(
         "out",
-        po::value<std::string>(),
+        sets(options.outFile),
         "Write the token, manifest, revocation or signed list to this file; a signed list "
         "is readable by everyone, the rest by the owner only.")(
-        "list-version", po::value<unsigned>(), "Signed list version: 1 (default) or 2.")(
-        "append", po::value<std::string>(), "Version 2 list to add the new blob to.")(
+        "list-version",
+        po::value<unsigned>()->notifier([&options](unsigned v) { options.listVersion = v; }),
+        "Signed list version: 1 (default) or 2.")(
+        "append", sets(options.appendFile), "Version 2 list to add the new blob to.")(
         "validators",
-        po::value<std::string>(),
+        sets(options.validatorsFile),
         "Unsigned list whose validators a published list must carry (verify_list).")(
         "expected-key",
-        po::value<std::string>(),
+        setsKey(options.expectedKey),
         "Master key a published list must be signed under (verify_list).");
 
     po::options_description hidden;
@@ -139,7 +115,6 @@ main(int argc, char* const* argv)
     {
         po::store(
             po::command_line_parser(argc, argv).options(all).positional(positional).run(), vm);
-        po::notify(vm);
     }
     catch (std::exception const& e)
     {
@@ -174,9 +149,17 @@ main(int argc, char* const* argv)
                     std::format("Syntax error: --{} does not apply to {}", name, command));
             }
         }
+        po::notify(vm);
+        if (takesOption(command, "keyfile") && !vm.contains("keyfile"))
+        {
+            auto const* home = std::getenv("HOME");
+            if (home == nullptr || *home == '\0')
+                xrpl::Throw<UsageError>("HOME is not set; give --keyfile");
+            options.keyFile = defaultKeyFile(home);
+        }
         auto const args = vm.contains("arguments") ? vm["arguments"].as<std::vector<std::string>>()
                                                    : std::vector<std::string>();
-        return runCommand(command, args, toolOptions(vm, command), std::cout, std::cerr);
+        return runCommand(command, args, options, std::cout, std::cerr);
     }
     catch (UsageError const& e)
     {

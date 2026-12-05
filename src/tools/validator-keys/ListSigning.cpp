@@ -422,10 +422,10 @@ public:
     BlobChecker(
         Report& report,
         PublicKey const& masterKey,
-        Held const& top,
+        Held top,
         std::optional<UnsignedList> const& expectedRoster,
         std::uint32_t now)
-        : report_(report), masterKey_(masterKey), top_(top), now_(now)
+        : report_(report), masterKey_(masterKey), top_(std::move(top)), now_(now)
     {
         if (expectedRoster)
             want_.emplace(expectedRoster->validators.begin(), expectedRoster->validators.end());
