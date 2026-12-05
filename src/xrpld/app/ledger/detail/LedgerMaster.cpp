@@ -8,6 +8,7 @@
 #include <xrpld/app/ledger/LedgerReplayer.h>
 #include <xrpld/app/ledger/OpenLedger.h>
 #include <xrpld/app/main/Application.h>
+#include <xrpld/app/misc/OnChainManifests.h>
 #include <xrpld/app/misc/SHAMapStore.h>
 #include <xrpld/app/misc/Transaction.h>
 #include <xrpld/app/misc/TxQ.h>
@@ -42,6 +43,7 @@
 #include <xrpl/ledger/View.h>
 #include <xrpl/nodestore/Database.h>
 #include <xrpl/protocol/BuildInfo.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/LedgerHeader.h>
 #include <xrpl/protocol/PQPublicKey.h>
@@ -963,6 +965,29 @@ LedgerMaster::checkAccept(UInt256 const& hash, std::uint32_t seq)
         checkAccept(ledger);
 }
 
+void
+LedgerMaster::readManifestsBelowQuorum(std::shared_ptr<Ledger const> const& ledger)
+{
+    using namespace std::chrono_literals;
+
+    if (getValidatedLedgerAge() < 1min || !ledger->rules().enabled(featureOnChainManifests) ||
+        ledger->header().hash == manifestsReadFrom_)
+        return;
+
+    manifestsReadFrom_ = ledger->header().hash;
+
+    // mutex_ is held, and the signature checks of the manifests are slow.
+    app_.getJobQueue().addJob(JtManifest, "LedgerManifests", [this, ledger] {
+        auto const accepted = applyLedgerManifests(
+            app_.getValidatorManifests(), *ledger, app_.getValidators().getTrustedMasterKeys());
+        if (accepted > 0)
+        {
+            JLOG(journal_.info()) << "Read " << accepted << " manifests from ledger "
+                                  << ledger->header().seq << ", which is not validated";
+        }
+    });
+}
+
 /**
  * Determines how many validations are needed to fully validate a ledger
  *
@@ -996,6 +1021,7 @@ LedgerMaster::checkAccept(std::shared_ptr<Ledger const> const& ledger)
     if (tvc < minVal)  // nothing we can do
     {
         JLOG(journal_.trace()) << "Only " << tvc << " validations for " << ledger->header().hash;
+        readManifestsBelowQuorum(ledger);
         return;
     }
 
