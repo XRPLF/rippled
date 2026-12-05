@@ -7,6 +7,7 @@
 #include <test/jtx/batch.h>
 #include <test/jtx/envconfig.h>
 #include <test/jtx/fee.h>
+#include <test/jtx/flags.h>
 #include <test/jtx/manifest.h>
 #include <test/jtx/noop.h>
 #include <test/jtx/pay.h>
@@ -25,6 +26,7 @@
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/StringUtilities.h>
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
@@ -2520,6 +2522,46 @@ class SetManifest_test : public beast::unit_test::Suite
     }
 
     void
+    testAccountTxnID(FeatureBitset features)
+    {
+        testcase("AccountTxnID is unchanged");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+        env.fund(XRP(1000), master);
+        env.close();
+
+        env(fset(master, asfAccountTxnID));
+        env(noop(master));
+        env.close();
+
+        auto const before = env.le(master);
+        if (!BEAST_EXPECT(before) || !BEAST_EXPECT(before->isFieldPresent(sfAccountTxnID)))
+            return;
+        auto const lastSigned = before->at(sfAccountTxnID);
+
+        // The account does not sign the SetManifest, so the field keeps the ID
+        // of the last transaction that the account signed.
+        expectEngineResult(submit(env, makeManifest(master, ephemeral, 1)), "tesSUCCESS");
+        env.close();
+        BEAST_EXPECT(env.le(keylet::manifest(master.pk())));
+
+        auto const after = env.le(master);
+        if (!BEAST_EXPECT(after) || !BEAST_EXPECT(after->isFieldPresent(sfAccountTxnID)))
+            return;
+        BEAST_EXPECTS(
+            after->at(sfAccountTxnID) == lastSigned, to_string(after->at(sfAccountTxnID)));
+
+        auto next = noop(master);
+        next[sfAccountTxnID.jsonName] = to_string(lastSigned);
+        env(next);
+        env.close();
+    }
+
+    void
     testVerdictAcrossActivation(FeatureBitset features)
     {
         testcase("Verdict before activation is not cached");
@@ -2643,6 +2685,7 @@ public:
         testSecp256k1Keys(all);
         testReplayInOpenLedger(all);
         testVerdictAcrossActivation(all);
+        testAccountTxnID(all);
     }
 };
 

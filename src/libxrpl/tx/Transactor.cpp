@@ -806,18 +806,28 @@ Transactor::checkPriorTxAndLastLedger(PreclaimContext const& ctx)
     return tesSUCCESS;
 }
 
+namespace {
+
+// A SetManifest is not signed by its Account, so it does not consume the
+// account's sequence and does not record itself in sfAccountTxnID.
+bool
+isUnsignedEnvelope(STTx const& tx)
+{
+    return tx.getTxnType() == ttMANIFEST_SET;
+}
+
+}  // namespace
+
 TER
 Transactor::consumeSeqProxy(SLE::pointer const& sleAccount)
 {
     XRPL_ASSERT(sleAccount, "xrpl::Transactor::consumeSeqProxy : non-null account");
 
-    // Manifest txns are pinned to sfSequence 0 and not signed by the account,
-    // so they neither consume nor reset its sequence. Doing so would be
-    // actively harmful -- the write below is seqProx.value() + 1, which for a
-    // seq-0 txn sets the account sequence to 1 and makes every previously used
-    // sequence replayable. Handling it here rather than in apply() also covers
-    // reset(), which re-consumes on the tec / failed-invariant path.
-    if (ctx_.tx.getTxnType() == ttMANIFEST_SET)
+    // The write below is seqProxy.value() + 1, which for sfSequence 0 would set
+    // the account sequence to 1 and make every used sequence replayable.
+    // Handling it here rather than in apply() also covers reset(), which
+    // consumes again on the tec and failed-invariant path.
+    if (isUnsignedEnvelope(ctx_.tx))
         return tesSUCCESS;
 
     SeqProxy const seqProxy = ctx_.tx.getSeqProxy();
@@ -946,14 +956,16 @@ Transactor::apply()
         preFeeBalance_ = STAmount{(*sle)[sfBalance]}.xrp();
 
         TER result = consumeSeqProxy(sle);
+        // LCOV_EXCL_START preclaim checked the same sequence in the same view
         if (!isTesSuccess(result))
             return result;
+        // LCOV_EXCL_STOP
 
         result = payFee();
         if (!isTesSuccess(result))
             return result;
 
-        if (sle->isFieldPresent(sfAccountTxnID))
+        if (sle->isFieldPresent(sfAccountTxnID) && !isUnsignedEnvelope(ctx_.tx))
             sle->setFieldH256(sfAccountTxnID, ctx_.tx.getTransactionID());
 
         view().update(sle);
