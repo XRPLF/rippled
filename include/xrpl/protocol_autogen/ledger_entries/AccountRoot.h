@@ -663,6 +663,30 @@ public:
     {
         return this->sle_->isFieldPresent(sfManifestID);
     }
+
+    /**
+     * @brief Get sfPerpExchangeID (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT256::type::value_type>
+    getPerpExchangeID() const
+    {
+        if (hasPerpExchangeID())
+            return this->sle_->at(sfPerpExchangeID);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfPerpExchangeID is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasPerpExchangeID() const
+    {
+        return this->sle_->isFieldPresent(sfPerpExchangeID);
+    }
 };
 
 /**
@@ -1029,6 +1053,17 @@ public:
     setManifestID(std::decay_t<typename SF_UINT256::type::value_type> const& value)
     {
         object_[sfManifestID] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfPerpExchangeID (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    AccountRootBuilder&
+    setPerpExchangeID(std::decay_t<typename SF_UINT256::type::value_type> const& value)
+    {
+        object_[sfPerpExchangeID] = value;
         return *this;
     }
 
