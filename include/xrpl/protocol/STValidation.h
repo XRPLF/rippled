@@ -8,7 +8,7 @@
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/beast/utility/instrumentation.h>
-#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/SOTemplate.h>
@@ -191,13 +191,9 @@ STValidation::STValidation(SerialIter& sit, LookupNodeID&& lookupNodeID, Deseria
     , signingPubKey_([this] {
         auto const spk = getFieldVL(sfSigningPubKey);
 
-        // Validations are signed with either the legacy secp256k1 key
-        // (pre-amendment) or the new dilithium key (post-amendment). Mixed
-        // sets are expected during the rolling upgrade. Ed25519 has never
-        // been valid for validations and is still rejected. verifyDigest()
-        // dispatches per keytype.
-        auto const kt = publicKeyType(makeSlice(spk));
-        if (kt != KeyType::Secp256k1 && kt != KeyType::Dilithium)
+        if (keyAlgorithmFor(
+                makeSlice(spk), KeyRole::ValidatorSigning, EnabledAlgorithms::compiled()) ==
+            nullptr)
             Throw<std::runtime_error>("Invalid public key in validation");
 
         return PublicKey{makeSlice(spk)};
@@ -240,10 +236,8 @@ STValidation::STValidation(
         "xrpl::STValidation::STValidation(PublicKey, SecretKey) : nonzero "
         "node");
 
-    // First, set our own public key. Only secp256k1 (legacy) and dilithium
-    // (post-quantum) are valid for signing validations; Ed25519 has never
-    // been supported here.
-    if (auto const kt = publicKeyType(pk); kt != KeyType::Secp256k1 && kt != KeyType::Dilithium)
+    // First, set our own public key:
+    if (keyAlgorithmFor(pk, KeyRole::ValidatorSigning, EnabledAlgorithms::compiled()) == nullptr)
         logicError("Validation signing requires secp256k1 or dilithium key");
 
     setFieldVL(sfSigningPubKey, pk.slice());

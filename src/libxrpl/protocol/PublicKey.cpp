@@ -5,20 +5,15 @@
 #include <xrpl/basics/contract.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
-#include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/UintTypes.h>
-#include <xrpl/protocol/detail/secp256k1.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
 
 #include <boost/multiprecision/number.hpp>
 
-#include <ed25519.h>
-#include <secp256k1.h>
-
-#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -26,21 +21,6 @@
 #include <ostream>
 #include <string>
 #include <utility>
-
-extern "C" {
-#include <api.h>
-}
-
-// api.h declares every mode; this unit is bound to mode 2 (ML-DSA-44) by the
-// pqcrystals_dilithium2_* names. An archive built for another DILITHIUM_MODE
-// exports no pqcrystals_dilithium2_ref_verify, so the link fails.
-#ifndef CRYPTO_PUBLICKEYBYTES
-#define CRYPTO_PUBLICKEYBYTES pqcrystals_dilithium2_PUBLICKEYBYTES
-#endif
-
-static_assert(
-    CRYPTO_PUBLICKEYBYTES == xrpl::PublicKey::kDilithiumSize,
-    "Dilithium public key size mismatch");
 
 namespace xrpl {
 
@@ -57,7 +37,10 @@ parseBase58(TokenType type, std::string const& s)
 {
     auto const result = decodeBase58Token(s, type);
     auto const pks = makeSlice(result);
-    if (!publicKeyType(pks))
+    auto const roles = type == TokenType::NodePublic
+        ? KeyRole::ValidatorMaster | KeyRole::ValidatorSigning | KeyRole::NodeIdentity
+        : KeyRoles{KeyRole::Account};
+    if (keyAlgorithmFor(pks, roles, EnabledAlgorithms::compiled()) == nullptr)
         return std::nullopt;
     return PublicKey(pks);
 }
@@ -169,27 +152,6 @@ ecdsaCanonicality(Slice const& sig)
     return ECDSACanonicality::FullyCanonical;
 }
 
-static bool
-ed25519Canonical(Slice const& sig)
-{
-    if (sig.size() != 64)
-        return false;
-    // Big-endian Order, the Ed25519 subgroup order
-    // NOLINTNEXTLINE(readability-identifier-naming)
-    std::uint8_t const Order[] = {
-        0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x14, 0xDE, 0xF9, 0xDE, 0xA2, 0xF7,
-        0x9C, 0xD6, 0x58, 0x12, 0x63, 0x1A, 0x5C, 0xF5, 0xD3, 0xED,
-    };
-    // Take the second half of signature
-    // and byte-reverse it to big-endian.
-    auto const le = sig.data() + 32;
-    std::uint8_t S[32];  // NOLINT(readability-identifier-naming)
-    std::reverse_copy(le, le + 32, S);
-    // Must be less than Order
-    return std::lexicographical_compare(S, S + 32, Order, Order + 32);
-}
-
 //------------------------------------------------------------------------------
 
 PublicKey::PublicKey(Slice const& slice)
@@ -204,10 +166,10 @@ PublicKey::PublicKey(Slice const& slice)
     if (slice.size() > kDilithiumSize)
         logicError("PublicKey::PublicKey - Input slice exceeds the largest key size");
 
-    if (!publicKeyType(slice))
+    if (keyAlgorithmOf(slice) == nullptr)
         logicError("PublicKey::PublicKey invalid type");
 
-    // publicKeyType accepts only 33 or kDilithiumSize bytes.
+    // keyAlgorithmOf accepts only 33 or kDilithiumSize bytes.
     if (slice.size() == kDilithiumSize)
     {
         auto bytes = std::make_shared<std::uint8_t[]>(kDilithiumSize);
@@ -225,18 +187,9 @@ PublicKey::PublicKey(Slice const& slice)
 std::optional<KeyType>
 publicKeyType(Slice const& slice)
 {
-    if (slice.size() == 33)
-    {
-        if (slice[0] == 0xED)
-            return KeyType::Ed25519;
-
-        if (slice[0] == kEcCompressedPrefixEvenY || slice[0] == kEcCompressedPrefixOddY)
-            return KeyType::Secp256k1;
-    }
-    else if (slice.size() == CRYPTO_PUBLICKEYBYTES)
-    {
-        return KeyType::Dilithium;
-    }
+    if (auto const* const algorithm =
+            keyAlgorithmFor(slice, KeyRole::Account, EnabledAlgorithms::compiled()))
+        return algorithm->type;
 
     return std::nullopt;
 }
@@ -257,88 +210,19 @@ verifyDigest(
     Slice const& sig,
     bool mustBeFullyCanonical) noexcept
 {
-    auto const type = publicKeyType(publicKey);
-    if (type == KeyType::Dilithium)
-    {
-        // Verify the digest data directly, with an empty context string
-        return pqcrystals_dilithium2_ref_verify(
-                   sig.data(),
-                   sig.size(),
-                   reinterpret_cast<unsigned char const*>(digest.data()),
-                   digest.size(),
-                   nullptr,
-                   0,
-                   publicKey.data()) == 0;
-    }
-    if (type != KeyType::Secp256k1)
+    auto const* const algorithm = keyAlgorithmOf(publicKey);
+    if (algorithm == nullptr || keyOperations(*algorithm).verifyDigest == nullptr)
         return false;
 
-    auto const canonicality = ecdsaCanonicality(sig);
-    if (!canonicality)
-        return false;
-    if (mustBeFullyCanonical && (*canonicality != ECDSACanonicality::FullyCanonical))
-        return false;
-
-    secp256k1_pubkey pubkeyImp;
-    if (secp256k1_ec_pubkey_parse(
-            secp256k1Context(),
-            &pubkeyImp,
-            reinterpret_cast<unsigned char const*>(publicKey.data()),
-            publicKey.size()) != 1)
-        return false;
-
-    secp256k1_ecdsa_signature sigImp;
-    if (secp256k1_ecdsa_signature_parse_der(
-            secp256k1Context(),
-            &sigImp,
-            reinterpret_cast<unsigned char const*>(sig.data()),
-            sig.size()) != 1)
-        return false;
-    if (*canonicality != ECDSACanonicality::FullyCanonical)
-    {
-        secp256k1_ecdsa_signature sigNorm;
-        if (secp256k1_ecdsa_signature_normalize(secp256k1Context(), &sigNorm, &sigImp) != 1)
-            return false;
-        return secp256k1_ecdsa_verify(
-                   secp256k1Context(),
-                   &sigNorm,
-                   reinterpret_cast<unsigned char const*>(digest.data()),
-                   &pubkeyImp) == 1;
-    }
-    return secp256k1_ecdsa_verify(
-               secp256k1Context(),
-               &sigImp,
-               reinterpret_cast<unsigned char const*>(digest.data()),
-               &pubkeyImp) == 1;
+    return keyOperations(*algorithm).verifyDigest(publicKey, digest, sig, mustBeFullyCanonical);
 }
 
 bool
 verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept
 {
-    if (auto const type = publicKeyType(publicKey))
-    {
-        if (*type == KeyType::Secp256k1)
-        {
-            return verifyDigest(publicKey, sha512Half(m), sig);
-        }
-        if (*type == KeyType::Ed25519)
-        {
-            if (!ed25519Canonical(sig))
-                return false;
+    if (auto const* const algorithm = keyAlgorithmOf(publicKey))
+        return keyOperations(*algorithm).verifyMessage(publicKey, m, sig);
 
-            // We internally prefix Ed25519 keys with a 0xED
-            // byte to distinguish them from secp256k1 keys
-            // so when verifying the signature, we need to
-            // first strip that prefix.
-            return ed25519_sign_open(m.data(), m.size(), publicKey.data() + 1, sig.data()) == 0;
-        }
-        if (*type == KeyType::Dilithium)
-        {
-            return pqcrystals_dilithium2_ref_verify(
-                       sig.data(), sig.size(), m.data(), m.size(), nullptr, 0, publicKey.data()) ==
-                0;
-        }
-    }
     return false;
 }
 

@@ -45,7 +45,7 @@
 #include <xrpl/peerfinder/Slot.h>
 #include <xrpl/peerfinder/Types.h>
 #include <xrpl/protocol/Feature.h>
-#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/LedgerHeader.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -114,15 +114,10 @@ namespace detail {
 bool
 proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules const& rules)
 {
-    switch (enabledPublicKeyType(nodePubKey, rules).value_or(KeyType::Ed25519))
-    {
-        case KeyType::Secp256k1:
-            return std::clamp<std::size_t>(sig.size(), 64, 72) == sig.size();
-        case KeyType::Dilithium:
-            return sig.size() == PublicKey::kDilithiumSignatureSize;
-        default:
-            return false;
-    }
+    auto const* const algorithm =
+        keyAlgorithmFor(nodePubKey, KeyRole::ValidatorSigning, EnabledAlgorithms::fromRules(rules));
+    return algorithm != nullptr && sig.size() >= algorithm->minSignatureBytes &&
+        sig.size() <= algorithm->maxSignatureBytes;
 }
 
 }  // namespace detail
@@ -1592,7 +1587,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetLedger> const& m)
                     peer->charge(resource::kFeeInvalidData, "TMGetLedger: Invalid node ID");
                     return;
                 }
-                nodeIDs.push_back(std::move(*parsed));
+                nodeIDs.push_back(*parsed);
             }
         }
 
@@ -2535,8 +2530,11 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
             val->setSeen(closeTime);
         }
 
-        if (!enabledPublicKeyType(
-                val->getSignerPublic().slice(), app_.getLedgerMaster().getValidatedRules()))
+        if (keyAlgorithmFor(
+                val->getSignerPublic(),
+                KeyRole::ValidatorSigning,
+                EnabledAlgorithms::fromRules(app_.getLedgerMaster().getValidatedRules())) ==
+            nullptr)
         {
             JLOG(pJournal_.debug()) << "Validation: Dilithium key before featureQuantum";
             fee_.update(resource::kFeeInvalidData, "dilithium validation");
@@ -2936,7 +2934,10 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMSquelch> const& m)
         }
         auto const validator = m->validatorpubkey();
         auto const slice{makeSlice(validator)};
-        if (!publicKeyType(slice))
+        if (keyAlgorithmFor(
+                slice,
+                KeyRole::ValidatorMaster | KeyRole::ValidatorSigning,
+                EnabledAlgorithms::compiled()) == nullptr)
         {
             self->fee_.update(resource::kFeeInvalidData, "squelch bad pubkey");
             return;

@@ -21,7 +21,7 @@
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/Feature.h>
-#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/STValidation.h>
@@ -66,8 +66,11 @@ namespace {
 bool
 keyEnabled(Slice const& key, bool quantum)
 {
-    auto const type = publicKeyType(key);
-    return type && (quantum || *type != KeyType::Dilithium);
+    return keyAlgorithmFor(
+               key,
+               KeyRole::ValidatorMaster | KeyRole::ValidatorSigning | KeyRole::PublisherKey,
+               quantum ? EnabledAlgorithms::compiled() : EnabledAlgorithms::alwaysEnabled()) !=
+        nullptr;
 }
 
 // Whether every key of `m` is accepted: a Dilithium key waits for featureQuantum.
@@ -111,7 +114,8 @@ parseListEntries(
             if (val.isMember(jss::manifest) && val[jss::manifest].isString())
             {
                 auto const valManifest = val[jss::manifest].asString();
-                auto const mo = deserializeManifest(base64Decode(valManifest));
+                auto const mo =
+                    deserializeManifest(base64Decode(valManifest), EnabledAlgorithms::compiled());
                 // an undecodable manifest is reported by updatePublisherList
                 if (!mo || manifestKeysEnabled(*mo, quantum))
                     manifests.push_back(valManifest);
@@ -246,7 +250,9 @@ ValidatorList::load(
 
         auto const ret = strUnHex(key);
 
-        if (!ret || !publicKeyType(makeSlice(*ret)))
+        if (!ret ||
+            keyAlgorithmFor(
+                makeSlice(*ret), KeyRole::PublisherKey, EnabledAlgorithms::compiled()) == nullptr)
         {
             JLOG(j_.error()) << "Invalid validator list publisher key: " << key;
             return false;
@@ -1076,7 +1082,7 @@ ValidatorList::updatePublisherList(
 
     for (auto const& valManifest : manifests)
     {
-        auto m = deserializeManifest(base64Decode(valManifest));
+        auto m = deserializeManifest(base64Decode(valManifest), EnabledAlgorithms::compiled());
 
         if (!m || !keyListings_.contains(m->masterKey))
         {
@@ -1115,12 +1121,12 @@ ValidatorList::applyList(
     // memory for an input that cannot be a valid manifest. deserializeManifest
     // also enforces the decoded-byte limit, but checking here avoids the
     // base64 decode entirely.
-    if (manifest.size() > kMaxManifestBase64)
+    if (manifest.size() > base64::encodedSize(maxManifestBytes(EnabledAlgorithms::compiled())))
     {
         JLOG(j_.warn()) << "UNL manifest exceeds maximum size";
         return PublisherListStats{ListDisposition::Invalid};
     }
-    auto m = deserializeManifest(base64Decode(manifest));
+    auto m = deserializeManifest(base64Decode(manifest), EnabledAlgorithms::compiled());
     if (!m)
     {
         JLOG(j_.warn()) << "UNL manifest cannot be deserialized";
@@ -1142,7 +1148,8 @@ ValidatorList::applyList(
         return PublisherListStats{result};
     }
 
-    if (!publicKeyType(*pubKeyOpt))
+    if (keyAlgorithmFor(*pubKeyOpt, KeyRole::PublisherKey, EnabledAlgorithms::compiled()) ==
+        nullptr)
     {
         // This is an impossible situation because we will never load an
         // invalid public key type (see checks in `ValidatorList::load`) however
@@ -1815,7 +1822,9 @@ ValidatorList::getAvailable(
 
     auto const keyBlob = strUnHex(pubKey);
 
-    if (!keyBlob || !publicKeyType(makeSlice(*keyBlob)))
+    if (!keyBlob ||
+        keyAlgorithmFor(
+            makeSlice(*keyBlob), KeyRole::PublisherKey, EnabledAlgorithms::compiled()) == nullptr)
     {
         JLOG(j_.warn()) << "Invalid requested validator list publisher key: " << pubKey;
         return {};

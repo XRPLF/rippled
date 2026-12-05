@@ -29,6 +29,7 @@
 #include <xrpl/peerfinder/Slot.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/HashPrefix.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
@@ -467,7 +468,8 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
 
         auto const master = randomKeyPair(KeyType::Secp256k1);
         auto const signing = randomKeyPair(KeyType::Dilithium);
-        auto m = deserializeManifest(manifestString(master, signing, 1));
+        auto m =
+            deserializeManifest(manifestString(master, signing, 1), EnabledAlgorithms::compiled());
         if (!BEAST_EXPECT(m))
             return;
         ManifestCache stored;

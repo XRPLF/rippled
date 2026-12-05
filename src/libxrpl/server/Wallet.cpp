@@ -7,6 +7,7 @@
 #include <xrpl/beast/hash/uhash.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/PeerReservationTable.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -71,7 +72,7 @@ getManifests(
     {
         std::string serialized;
         convert(sociRawData, serialized);
-        if (auto mo = deserializeManifest(serialized))
+        if (auto mo = deserializeManifest(serialized, EnabledAlgorithms::compiled()))
         {
             if (!mo->verify())
             {
@@ -81,8 +82,14 @@ getManifests(
 
             // A stored manifest is applied as a received one is: only with keys the rules in force
             // enable.
-            if (!enabledPublicKeyType(mo->masterKey.slice(), rules) ||
-                (mo->signingKey && !enabledPublicKeyType(mo->signingKey->slice(), rules)))
+            auto const enabled = EnabledAlgorithms::fromRules(rules);
+            if (keyAlgorithmFor(
+                    mo->masterKey, KeyRole::ValidatorMaster | KeyRole::PublisherKey, enabled) ==
+                    nullptr ||
+                (mo->signingKey &&
+                 keyAlgorithmFor(
+                     *mo->signingKey, KeyRole::ValidatorSigning | KeyRole::PublisherKey, enabled) ==
+                     nullptr))
             {
                 JLOG(j.warn()) << "Manifest in db has a key type the rules do not enable";
                 continue;
@@ -173,17 +180,15 @@ getNodeIdentity(soci::session& session, KeyType newKeyType)
             auto const sk = parseBase58<SecretKey>(TokenType::NodePrivate, priKO.value_or(""));
             auto const pk = parseBase58<PublicKey>(TokenType::NodePublic, pubKO.value_or(""));
 
-            // Only use if the public and secret keys are a pair of a type the handshake accepts
-            // (secp256k1 or Dilithium), so an upgrade keeps the node's identity. A secret key
-            // derivePublicKey refuses is not a pair.
+            // Only use if the public and secret keys are a pair of a type the handshake accepts,
+            // so an upgrade keeps the node's identity. A secret key derivePublicKey refuses is not
+            // a pair.
             if (sk && pk)
             {
-                auto const kt = publicKeyType(pk->slice());
-                if ((kt == KeyType::Secp256k1 || kt == KeyType::Dilithium) &&
-                    (tryDerivePublicKey(*kt, *sk) == *pk))
-                {
+                auto const* const algorithm =
+                    keyAlgorithmFor(*pk, KeyRole::NodeIdentity, EnabledAlgorithms::compiled());
+                if (algorithm != nullptr && tryDerivePublicKey(algorithm->type, *sk) == *pk)
                     return {*pk, *sk};
-                }
             }
         }
     }

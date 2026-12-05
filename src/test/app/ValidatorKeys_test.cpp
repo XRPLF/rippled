@@ -1,4 +1,5 @@
 #include <test/jtx/Env.h>
+#include <test/jtx/TrustedPublisherServer.h>
 #include <test/jtx/envconfig.h>
 #include <test/unit_test/utils.h>
 
@@ -7,6 +8,7 @@
 #include <xrpld/app/misc/ValidatorKeys.h>
 #include <xrpld/core/Config.h>
 
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
@@ -14,16 +16,24 @@
 #include <xrpl/config/Constants.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
+#include <xrpl/protocol/HashPrefix.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
+#include <xrpl/protocol/Serializer.h>
+#include <xrpl/protocol/Sign.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Manifest.h>
 
 #include <boost/program_options/variables_map.hpp>
 
+#include <cstdint>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -83,6 +93,10 @@ public:
             // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
             generateSecretKey(KeyType::Secp256k1, *parseBase58<Seed>(seed_));
         PublicKey const seedPublicKey = derivePublicKey(KeyType::Secp256k1, seedSecretKey);
+        BEAST_EXPECTS(
+            strHex(seedPublicKey) ==
+                "03BDC3262910FCB7E96FAF3B51C3DCD42684F9C23A0BA906FD8EEA682ECE701A2B",
+            strHex(seedPublicKey));
         NodeID const seedNodeID = calcNodeID(seedPublicKey);
 
         // Keys when using [validation_token]
@@ -91,8 +105,13 @@ public:
             *parseBase58<SecretKey>(TokenType::NodePrivate, tokenSecretStr_);
 
         auto const tokenPublicKey = derivePublicKey(KeyType::Secp256k1, tokenSecretKey);
+        BEAST_EXPECTS(
+            strHex(tokenPublicKey) ==
+                "0241356A0A97C41C03C036C80FA38C498B8CD050C0969020364F122859FB30ED9F",
+            strHex(tokenPublicKey));
 
-        auto const m = deserializeManifest(base64Decode(tokenManifest_));
+        auto const m =
+            deserializeManifest(base64Decode(tokenManifest_), EnabledAlgorithms::compiled());
         BEAST_EXPECT(m);
 
         // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
@@ -179,6 +198,53 @@ public:
             // Token manifest and private key must match
             Config c;
             c.section(Sections::kValidatorToken).append(invalidTokenBlob_);
+            c.section(Sections::kValidatorKeyType).append("secp256k1");
+            ValidatorKeys const k{c, journal};
+
+            BEAST_EXPECT(k.configInvalid());
+            BEAST_EXPECT(!k.keys);
+            BEAST_EXPECT(k.manifest.empty());
+        }
+
+        // A [validator_token] made of a manifest and a validation secret.
+        auto const makeToken = [](std::string const& manifest, SecretKey const& secret) {
+            return base64Encode(
+                R"({"manifest":")" + manifest + R"(","validation_secret_key":")" +
+                strHex(Slice{secret.data(), secret.size()}) + R"("})");
+        };
+        auto const master = generateKeyPair(KeyType::Ed25519, generateSeed("master"));
+
+        {
+            // The signing key of the token's manifest must be secp256k1
+            auto const signing = generateKeyPair(KeyType::Ed25519, generateSeed("signing"));
+            Config c;
+            c.section(Sections::kValidatorToken)
+                .append(makeToken(
+                    TrustedPublisherServer::makeManifestString(
+                        master.first, master.second, signing.first, signing.second, 1),
+                    signing.second));
+            c.section(Sections::kValidatorKeyType).append("secp256k1");
+            ValidatorKeys const k{c, journal};
+
+            BEAST_EXPECT(k.configInvalid());
+            BEAST_EXPECT(!k.keys);
+            BEAST_EXPECT(k.manifest.empty());
+        }
+
+        {
+            // A revocation manifest has no signing key
+            STObject st(sfGeneric);
+            st[sfSequence] = std::numeric_limits<std::uint32_t>::max();
+            st[sfPublicKey] = master.first;
+            sign(st, HashPrefix::Manifest, KeyType::Ed25519, master.second, sfMasterSignature);
+            Serializer s;
+            st.add(s);
+
+            Config c;
+            c.section(Sections::kValidatorToken)
+                .append(makeToken(
+                    base64Encode(std::string(static_cast<char const*>(s.data()), s.size())),
+                    randomSecretKey()));
             c.section(Sections::kValidatorKeyType).append("secp256k1");
             ValidatorKeys const k{c, journal};
 

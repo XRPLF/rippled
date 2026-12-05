@@ -3,12 +3,13 @@
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/UnorderedContainers.h>
-#include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SecretKey.h>
+#include <xrpl/protocol/Serializer.h>
 
 #include <atomic>
 #include <cstddef>
@@ -170,15 +171,49 @@ struct Manifest
 std::string
 to_string(Manifest const& m);
 
+namespace detail {
+
+/**
+ * The size of the length prefix of a variable-length field.
+ *
+ * @param bodyBytes The size of the field body.
+ * @return The size of the prefix in bytes.
+ */
+[[nodiscard]] constexpr std::size_t
+lengthPrefixBytes(std::size_t bodyBytes)
+{
+    if (bodyBytes <= Serializer::kMaxValueOfLengthFor1ByteHeader)
+        return 1;
+    if (bodyBytes <= Serializer::kMaxValueOfLengthFor2ByteHeader)
+        return 2;
+    return 3;
+}
+
+}  // namespace detail
+
 /**
  * Largest a valid manifest can be, in decoded bytes.
  *
  *   A manifest has a fixed set of fields. Each is serialized as a field header
  *   (1-2 bytes), an optional length prefix (1 byte up to 192 bytes of body,
  *   2 bytes up to 12480), and the field body. Taking every field at its
- *   largest, a dilithium master and signing key (1312 bytes each) with
- *   dilithium signatures (2420 bytes each), gives the maximum below, so
- *   anything larger cannot be a valid manifest.
+ *   largest gives the maximum, so anything larger cannot be a valid manifest.
+ *   The largest public key and the largest signature are those of the
+ *   algorithms in `enabled`. With the algorithms that need no amendment:
+ *
+ *       Field                 header + length + body = bytes
+ *       sfVersion   (U16)        2          0     2     4
+ *       sfSequence  (U32)        1          0     4     5
+ *       sfPublicKey (33)         1          1    33    35
+ *       sfSigningPubKey (33)     1          1    33    35
+ *       sfSignature (72)         1          1    72    74
+ *       sfMasterSignature (72)   2          1    72    75
+ *       sfDomain    (128)        1          1   128   130
+ *                                                    -----
+ *                                                      358
+ *
+ *   With every algorithm of this build, a dilithium master and signing key
+ *   (1312 bytes each) with dilithium signatures (2420 bytes each):
  *
  *       Field                    header + length + body = bytes
  *       sfVersion   (U16)           2          0      2      4
@@ -190,18 +225,23 @@ to_string(Manifest const& m);
  *       sfDomain    (128)           1          1    128    130
  *                                                        -----
  *                                                         7616
- */
-constexpr std::size_t kMaxManifestBytes = 7616;
-
-/**
- * Largest a valid manifest can be, in base64 characters.
  *
- *   base64 encodes 3 bytes as 4 characters, so this is the encoded form of
- *   @ref kMaxManifestBytes. Callers that receive a base64 manifest should
- *   reject anything longer than this before decoding, to avoid allocating
- *   memory for an oversized input.
+ * @param enabled The algorithms a key of the manifest can have.
+ * @return The size in bytes.
  */
-constexpr std::size_t kMaxManifestBase64 = base64::encodedSize(kMaxManifestBytes);
+[[nodiscard]] constexpr std::size_t
+maxManifestBytes(EnabledAlgorithms enabled)
+{
+    auto const publicKey = maxPublicKeyBytes(enabled);
+    auto const signature = maxSignatureBytes(enabled);
+    auto const publicKeyField = 1 + detail::lengthPrefixBytes(publicKey) + publicKey;
+    auto const signaturePrefix = detail::lengthPrefixBytes(signature);
+    return 4 + 5 + 2 * publicKeyField + (1 + signaturePrefix + signature) +
+        (2 + signaturePrefix + signature) + 130;
+}
+
+static_assert(maxManifestBytes(EnabledAlgorithms::alwaysEnabled()) == 358);
+static_assert(maxManifestBytes(EnabledAlgorithms::compiled()) == 7616);
 
 /**
  * Default number of untrusted manifests to store in cache and allowed
@@ -270,6 +310,7 @@ trustedManifestCount(std::optional<std::size_t> const& configured)
  * Constructs Manifest from serialized string
  *
  * @param s Serialized manifest string
+ * @param enabled The algorithms a key of the manifest can have
  *
  * @return `std::nullopt` if string is invalid
  *
@@ -278,24 +319,26 @@ trustedManifestCount(std::optional<std::size_t> const& configured)
  */
 /** @{ */
 std::optional<Manifest>
-deserializeManifest(Slice s, beast::Journal journal);
+deserializeManifest(Slice s, EnabledAlgorithms const& enabled, beast::Journal journal);
 
 inline std::optional<Manifest>
 deserializeManifest(
     std::string const& s,
+    EnabledAlgorithms const& enabled,
     beast::Journal journal = beast::Journal(beast::Journal::getNullSink()))
 {
-    return deserializeManifest(makeSlice(s), journal);
+    return deserializeManifest(makeSlice(s), enabled, journal);
 }
 
 template <class T>
 std::optional<Manifest>
 deserializeManifest(
     std::vector<T> const& v,
+    EnabledAlgorithms const& enabled,
     beast::Journal journal = beast::Journal(beast::Journal::getNullSink()))
     requires(std::is_same_v<T, char> || std::is_same_v<T, unsigned char>)
 {
-    return deserializeManifest(makeSlice(v), journal);
+    return deserializeManifest(makeSlice(v), enabled, journal);
 }
 /** @} */
 

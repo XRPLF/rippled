@@ -1,0 +1,67 @@
+#if !defined(KEY_ALGORITHM)
+#error "undefined macro: KEY_ALGORITHM"
+#endif
+
+/**
+ * KEY_ALGORITHM(type, value, name, publicKeyBytes, headers, minSignatureBytes,
+ *               maxSignatureBytes, roles, amendment)
+ *
+ * One row per signature algorithm. To ease maintenance, you may replace any
+ * unneeded values with "..."
+ * e.g. #define KEY_ALGORITHM(type, value, ...)
+ *
+ * type               the KeyType enumerator
+ * value              the value of the enumerator
+ * name               the name keyTypeFromString() and to_string() use
+ * publicKeyBytes     the size of a public key, with its header byte if it has
+ *                    one
+ * headers            a parenthesized list of the first bytes a public key of
+ *                    this algorithm can have; no two rows share a
+ *                    (publicKeyBytes, header) pair. The list is empty when
+ *                    the keys have no header byte: the size alone then
+ *                    identifies the key, and no other row has that
+ *                    publicKeyBytes
+ * minSignatureBytes  the size of the smallest signature
+ * maxSignatureBytes  the size of the largest signature
+ * roles              the KeyRole values a key of this algorithm can have
+ * amendment          the address of the amendment that enables the row, or
+ *                    nullptr when the row needs none
+ *
+ * A row also needs a `detail::k<type>Operations` object: see
+ * <xrpl/protocol/detail/KeyOperations.h>.
+ */
+
+KEY_ALGORITHM(
+    Secp256k1,
+    0,
+    "secp256k1",
+    33,
+    (0x02, 0x03),
+    64,
+    72,
+    KeyRole::Account | KeyRole::ValidatorMaster | KeyRole::ValidatorSigning |
+        KeyRole::PublisherKey | KeyRole::NodeIdentity,
+    nullptr)
+
+KEY_ALGORITHM(
+    Ed25519,
+    1,
+    "ed25519",
+    33,
+    (0xED),
+    64,
+    64,
+    KeyRole::Account | KeyRole::ValidatorMaster | KeyRole::PublisherKey,
+    nullptr)
+
+KEY_ALGORITHM(
+    Dilithium,
+    3,
+    "dilithium",
+    1312,
+    (),
+    2420,
+    2420,
+    KeyRole::Account | KeyRole::ValidatorMaster | KeyRole::ValidatorSigning |
+        KeyRole::PublisherKey | KeyRole::NodeIdentity,
+    &featureQuantum)

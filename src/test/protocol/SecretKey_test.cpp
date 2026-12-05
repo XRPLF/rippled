@@ -3,6 +3,7 @@
 
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/rngfill.h>
 #include <xrpl/crypto/csprng.h>
@@ -592,6 +593,57 @@ public:
     }
 
     void
+    testDigestSigningVectors()
+    {
+        testcase("secp256k1: digest signing vectors");
+
+        // RFC 6979 makes a secp256k1 signature a function of the key and the
+        // digest alone, so these bytes are fixed.
+        auto const [pk, sk] = generateKeyPair(KeyType::Secp256k1, generateSeed("masterpassphrase"));
+
+        struct Vector
+        {
+            char const* digest;
+            char const* signature;
+        };
+        static constexpr Vector kVectors[] = {
+            {.digest = "0000000000000000000000000000000000000000000000000000000000000001",
+             .signature = "304402207EF7B1F786001B343A7FC44F7A819F60C070B9503977B97D822D58B2851098CD"
+                          "02202E8C75F35EACBC0209BADC196CF4807BB00EF8103D0AF087C7C77CCE45746625"},
+            {.digest = "4BC50C1B9E3F6A2D7C8E5F1A0B9D8C7E6F5A4B3C2D1E0F9A8B7C6D5E4F3A2B1C",
+             .signature = "3045022100AE5EF8050C44DCC217DF4AB3B557A7AB17486A18A1353799087FBE799221E1"
+                          "9702201611CF7BD46E020F15076076BE3496635B827A4732B0498BB2652E26FF497E0F"},
+            {.digest = "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+             .signature = "3045022100FD4921BA29ECE49BEA3ACB81D541B555F654E8E050B0DFCAF20E955A1CAD25"
+                          "E60220354DBC5B3709F88D61ACE7E1581B5C31DA73FE08E30C212D48DB87A558FB8E1A"},
+        };
+
+        for (auto const& vector : kVectors)
+        {
+            UInt256 digest;
+            if (!BEAST_EXPECT(digest.parseHex(vector.digest)))
+                continue;
+
+            auto const sig = signDigest(pk, sk, digest);
+            auto const hex = strHex(Slice{sig.data(), sig.size()});
+            BEAST_EXPECTS(hex == vector.signature, hex);
+            BEAST_EXPECT(verifyDigest(pk, digest, sig, true));
+        }
+
+        // 33 bytes with the first byte of a secp256k1 key and an X coordinate
+        // larger than the field prime: no point of the curve has these bytes,
+        // so no signature verifies.
+        std::array<std::uint8_t, 33> bytes{};
+        bytes.fill(0xFF);
+        bytes[0] = 0x02;
+        PublicKey const offCurve{Slice{bytes.data(), bytes.size()}};
+        UInt256 const digest{1};
+        auto const sig = signDigest(pk, sk, digest);
+        BEAST_EXPECT(verifyDigest(pk, digest, sig, true));
+        BEAST_EXPECT(!verifyDigest(offCurve, digest, sig, true));
+    }
+
+    void
     run() override
     {
         testBase58();
@@ -600,6 +652,7 @@ public:
         testKeyDerivationSecp256k1();
         testSigning(KeyType::Secp256k1);
         testDigestSigning(KeyType::Secp256k1);
+        testDigestSigningVectors();
         testCanonicality();
 
         // Ed25519

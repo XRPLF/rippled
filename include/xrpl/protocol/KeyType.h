@@ -6,22 +6,31 @@
 namespace xrpl {
 
 enum class KeyType {
-    Secp256k1 = 0,
-    Ed25519 = 1,
-    Dilithium = 3,
+#pragma push_macro("KEY_ALGORITHM")
+#undef KEY_ALGORITHM
+
+#define KEY_ALGORITHM(type, value, ...) type = value,
+
+#include <xrpl/protocol/detail/key_algorithms.macro>
+
+#undef KEY_ALGORITHM
+#pragma pop_macro("KEY_ALGORITHM")
 };
 
 inline std::optional<KeyType>
 keyTypeFromString(std::string const& s)
 {
-    if (s == "secp256k1")
-        return KeyType::Secp256k1;
+#pragma push_macro("KEY_ALGORITHM")
+#undef KEY_ALGORITHM
 
-    if (s == "ed25519")
-        return KeyType::Ed25519;
+#define KEY_ALGORITHM(type, value, name, ...) \
+    if (s == name)                            \
+        return KeyType::type;
 
-    if (s == "dilithium")
-        return KeyType::Dilithium;
+#include <xrpl/protocol/detail/key_algorithms.macro>
+
+#undef KEY_ALGORITHM
+#pragma pop_macro("KEY_ALGORITHM")
 
     return {};
 }
@@ -29,14 +38,17 @@ keyTypeFromString(std::string const& s)
 inline char const*
 to_string(KeyType type)
 {
-    if (type == KeyType::Secp256k1)
-        return "secp256k1";
+#pragma push_macro("KEY_ALGORITHM")
+#undef KEY_ALGORITHM
 
-    if (type == KeyType::Ed25519)
-        return "ed25519";
+#define KEY_ALGORITHM(type_, value, name, ...) \
+    if (type == KeyType::type_)                \
+        return name;
 
-    if (type == KeyType::Dilithium)
-        return "dilithium";
+#include <xrpl/protocol/detail/key_algorithms.macro>
+
+#undef KEY_ALGORITHM
+#pragma pop_macro("KEY_ALGORITHM")
 
     return "INVALID";
 }

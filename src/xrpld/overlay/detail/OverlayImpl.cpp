@@ -42,6 +42,7 @@
 #include <xrpl/peerfinder/Slot.h>
 #include <xrpl/peerfinder/make_Manager.h>
 #include <xrpl/protocol/BuildInfo.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/Serializer.h>
@@ -668,17 +669,22 @@ OverlayImpl::onManifests(
     bool skippedUntrusted = false;
 
     protocol::TMManifests relay;
-    auto const rules = app_.getLedgerMaster().getValidatedRules();
+    auto const enabled = EnabledAlgorithms::fromRules(app_.getLedgerMaster().getValidatedRules());
 
     for (std::size_t i = 0; i < total; ++i)
     {
         auto& s = m->list().Get(i).stobject();
 
-        if (auto mo = deserializeManifest(s))
+        if (auto mo = deserializeManifest(s, EnabledAlgorithms::compiled()))
         {
             // A Dilithium master or signing key waits for featureQuantum
-            if (!enabledPublicKeyType(mo->masterKey.slice(), rules) ||
-                (mo->signingKey && !enabledPublicKeyType(mo->signingKey->slice(), rules)))
+            if (keyAlgorithmFor(
+                    mo->masterKey, KeyRole::ValidatorMaster | KeyRole::PublisherKey, enabled) ==
+                    nullptr ||
+                (mo->signingKey &&
+                 keyAlgorithmFor(
+                     *mo->signingKey, KeyRole::ValidatorSigning | KeyRole::PublisherKey, enabled) ==
+                     nullptr))
             {
                 JLOG(journal.debug()) << "Manifest: Dilithium key before featureQuantum";
                 continue;
@@ -713,7 +719,7 @@ OverlayImpl::onManifests(
                 // N.B.: this is important; the applyManifest call above moves
                 //       the loaded Manifest out of the optional so we need to
                 //       reload it here.
-                mo = deserializeManifest(serialized);
+                mo = deserializeManifest(serialized, EnabledAlgorithms::compiled());
                 XRPL_ASSERT(
                     mo,
                     "xrpl::OverlayImpl::onManifests : manifest "

@@ -15,6 +15,7 @@
 // covered here.
 
 #include <xrpl/protocol/HashPrefix.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
@@ -73,7 +74,8 @@ makeManifest(Validator const& validator, std::uint32_t seq)
     Serializer serializer;
     manifestObject.add(serializer);
     auto manifest = deserializeManifest(
-        std::string(static_cast<char const*>(serializer.data()), serializer.size()));
+        std::string(static_cast<char const*>(serializer.data()), serializer.size()),
+        EnabledAlgorithms::compiled());
     if (!manifest)
         throw std::runtime_error("test manifest failed to deserialize");
     return std::move(*manifest);
@@ -97,7 +99,8 @@ makeRevocation(Validator const& validator)
     Serializer serializer;
     manifestObject.add(serializer);
     auto manifest = deserializeManifest(
-        std::string(static_cast<char const*>(serializer.data()), serializer.size()));
+        std::string(static_cast<char const*>(serializer.data()), serializer.size()),
+        EnabledAlgorithms::compiled());
     if (!manifest.has_value())
         throw std::runtime_error("test revocation failed to deserialize");
     return std::move(*manifest);
