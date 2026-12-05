@@ -127,9 +127,13 @@ inheritedEnvironment()
 }
 
 // Runs the built validator-keys binary with @p args, its stdout and stderr
-// written to files in @p dir.
+// written to files in @p dir, in @p environment when given, else in this
+// process's environment.
 Run
-runBinary(TempDir const& dir, std::vector<std::string> const& args)
+runBinary(
+    TempDir const& dir,
+    std::vector<std::string> const& args,
+    std::optional<std::vector<std::string>> environment = std::nullopt)
 {
     std::string const outFile = dir.file("cli-stdout.txt");
     std::string const errFile = dir.file("cli-stderr.txt");
@@ -141,6 +145,11 @@ runBinary(TempDir const& dir, std::vector<std::string> const& args)
     for (auto& str : strings)
         argv.push_back(str.data());
     argv.push_back(nullptr);
+    std::vector<std::string> envStrings = environment.value_or(std::vector<std::string>());
+    std::vector<char*> envp;
+    for (auto& str : envStrings)
+        envp.push_back(str.data());
+    envp.push_back(nullptr);
 
     posix_spawn_file_actions_t actions{};
     if (::posix_spawn_file_actions_init(&actions) != 0)
@@ -150,8 +159,13 @@ runBinary(TempDir const& dir, std::vector<std::string> const& args)
     ::posix_spawn_file_actions_addopen(
         &actions, STDERR_FILENO, errFile.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
     pid_t pid = 0;
-    int const spawned =
-        ::posix_spawn(&pid, binary.c_str(), &actions, nullptr, argv.data(), inheritedEnvironment());
+    int const spawned = ::posix_spawn(
+        &pid,
+        binary.c_str(),
+        &actions,
+        nullptr,
+        argv.data(),
+        environment ? envp.data() : inheritedEnvironment());
     ::posix_spawn_file_actions_destroy(&actions);
     if (spawned != 0)
         throw std::runtime_error("cannot spawn " + binary);
@@ -194,7 +208,7 @@ TEST_F(CommandsTest, create_keys)
     EXPECT_EQ(r.rc, EXIT_SUCCESS);
     EXPECT_NE(
         r.out.find("Validator keys stored in " + options_.keyFile.string()), std::string::npos);
-    EXPECT_TRUE(keys(options_).hasSecret());
+    EXPECT_NE(keys(options_).toJson()["secret_key"].asString(), "external");
     EXPECT_EQ(
         commandError("create_keys", {}, options_),
         "Refusing to overwrite existing key file: " + options_.keyFile.string());
@@ -211,7 +225,7 @@ TEST_F(CommandsTest, create_external)
             optionsFor(file("external-" + std::to_string(encoded.size()) + ".json"));
         EXPECT_EQ(run("create_external", {encoded}, opts).rc, EXIT_SUCCESS);
         auto const loaded = keys(opts);
-        EXPECT_FALSE(loaded.hasSecret());
+        EXPECT_EQ(loaded.toJson()["secret_key"].asString(), "external");
         EXPECT_EQ(loaded.publicKey(), key);
     }
 
@@ -225,7 +239,7 @@ TEST_F(CommandsTest, create_external)
     ASSERT_TRUE(json::Reader().parse(readFile(secpOpts.keyFile), written));
     EXPECT_EQ(written["key_type"].asString(), "secp256k1");
     auto const loadedSecp = keys(secpOpts);
-    EXPECT_FALSE(loadedSecp.hasSecret());
+    EXPECT_EQ(loadedSecp.toJson()["secret_key"].asString(), "external");
     EXPECT_EQ(loadedSecp.publicKey(), secp.publicKey());
     EXPECT_EQ(publicKeyType(loadedSecp.publicKey()), KeyType::Secp256k1);
     EXPECT_EQ(
@@ -436,6 +450,29 @@ TEST_F(CommandsTest, output_failure)
     EXPECT_EQ(
         errorOf([&] { runCommand("create_token", {}, options_, out, err); }),
         "Cannot write the output");
+}
+
+TEST_F(CommandsTest, out_prepared_before_state)
+{
+    // An --out the tool cannot write fails before the key file changes
+    run("create_keys", {}, options_);
+    ToolOptions unwritable = options_;
+    unwritable.outFile = file("missing/token.txt");
+    auto const keyFile = readFile(options_.keyFile);
+    EXPECT_EQ(
+        commandError("create_token", {}, unwritable),
+        "Cannot write output file: " + unwritable.outFile->string());
+    EXPECT_EQ(readFile(options_.keyFile), keyFile);
+
+    // finish_token keeps its pending token, so a second try can finish it
+    auto const bytes = run("start_token", {}, options_).out;
+    auto const signature = keys(options_).signHex(bytes.substr(0, bytes.find('\n')));
+    auto const pending = readFile(options_.keyFile);
+    EXPECT_EQ(
+        commandError("finish_token", {signature}, unwritable),
+        "Cannot write output file: " + unwritable.outFile->string());
+    EXPECT_EQ(readFile(options_.keyFile), pending);
+    EXPECT_EQ(run("finish_token", {signature}, options_).rc, EXIT_SUCCESS);
 }
 
 TEST_F(CommandsTest, save_key_file)
@@ -1303,6 +1340,11 @@ TEST_F(CommandsTest, cli)
         {"--keyfile", key, "--token-key-type", "secp256k1", "create_keys"},
         "Syntax error: --token-key-type does not apply to create_keys");
     EXPECT_FALSE(std::filesystem::exists(options_.keyFile));
+
+    // A command that uses the key file needs HOME or --keyfile
+    auto const noHome = runBinary(dir_, {"create_keys"}, std::vector<std::string>{"PATH=/usr/bin"});
+    EXPECT_EQ(noHome.rc, kUsage);
+    EXPECT_EQ(noHome.err, "HOME is not set; give --keyfile\n");
 
     // A refused command exits 1
     auto const missing = runBinary(dir_, {"--keyfile", key, "create_token"});

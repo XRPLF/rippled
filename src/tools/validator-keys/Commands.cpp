@@ -198,6 +198,7 @@ createParentDirectory(std::filesystem::path const& file)
  */
 class Output
 {
+private:
     // Unset when the result goes to the output stream.
     std::optional<TempFile> file_;
     std::ostream& out_;

@@ -254,12 +254,11 @@ the manifest in use is the first applied until one with a higher sequence
 replaces it; every blob's signature verifies under that manifest's signing
 key; every blob parses as a server parses it; none has expired; and each
 blob's `sequence` is above the one before it. A blob whose `effective` time is
-still to come is reported with `"pending": true` and does not fail the check.
+still to come does not fail the check; its `effective` time is in the report.
 
 Some checks are stricter than a server's, so a list that passes is accepted
 everywhere: `validators` must not be empty, every validator entry must parse,
-no `validation_public_key` may appear twice, every validator manifest must
-verify, and in a version 2 list
+every validator manifest must verify, and in a version 2 list
 every blob must verify, not only the best one. `--validators` requires every
 blob to list exactly the keys in the unsigned list, and `--expected-key`
 requires the master key to be the one given. The result is printed as JSON and
@@ -271,4 +270,5 @@ Every command exits with 0 when it succeeds and with 1 when it fails, which
 includes a `verify_list` report with a failed check. A command line the tool
 refuses before it runs a command exits with 2: an unknown command or option, a
 wrong number of arguments, an option the command does not take, an option
-value that does not parse, or no command at all.
+value that does not parse, no command at all, or a command that uses the key
+file with no `--keyfile` while `HOME` is not set.

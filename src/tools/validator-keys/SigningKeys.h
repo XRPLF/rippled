@@ -232,15 +232,6 @@ public:
         return keys_.publicKey;
     }
 
-    /**
-     * True when the master secret is in the key file.
-     */
-    [[nodiscard]] bool
-    hasSecret() const
-    {
-        return keys_.secretKey.has_value();
-    }
-
     [[nodiscard]] bool
     revoked() const
     {

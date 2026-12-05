@@ -314,7 +314,7 @@ TEST_F(SigningKeysTest, external_key_file_fields)
     EXPECT_EQ(loadError(jv), "");
 
     auto const keys = loadKeyFile(keyFile_);
-    EXPECT_FALSE(keys.hasSecret());
+    EXPECT_EQ(keys.toJson()["secret_key"].asString(), "external");
     EXPECT_EQ(keys.publicKey(), kp.first);
     EXPECT_EQ(keys.toJson(), SigningKeys(KeyType::Ed25519, kp.first).toJson());
 }
