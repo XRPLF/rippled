@@ -1130,6 +1130,25 @@ firewallChannelPreauthorized(ReadView const& view, AccountID const& account, SLE
         view, account, channel[sfDestination], channel[~sfDestinationTag].value_or(0));
 }
 
+// Whether the type's preflight refuses a counterparty signature that the
+// account's own key or signer makes (preflightCheckCounterpartySigners). Keep
+// this list in step with the callers of that function.
+[[nodiscard]] bool
+firewallCounterpartyType(TxType txType)
+{
+    switch (txType)
+    {
+        case ttFIREWALL_SET:
+        case ttFIREWALL_DELETE:
+        case ttWITHDRAW_PREAUTH:
+        case ttREGULAR_KEY_SET:
+        case ttSIGNER_LIST_SET:
+            return true;
+        default:
+            return false;
+    }
+}
+
 }  // namespace
 
 NotTEC
@@ -1149,8 +1168,30 @@ Transactor::checkFirewall(PreclaimContext const& ctx)
     if (sleFeePayerFirewall && sleFeePayerFirewall->isFieldPresent(sfMaxFee) &&
         ctx.tx.getFieldAmount(sfFee) > sleFeePayerFirewall->getFieldAmount(sfMaxFee))
     {
-        JLOG(ctx.j.trace()) << "Firewall: the fee exceeds the firewall's MaxFee";
-        return tefFIREWALL_BLOCK;
+        // The counterparty's signature covers the fee, so a transaction it
+        // approves is not held to the cap; otherwise a cap below the fee of a
+        // counterparty-signed transaction would lock the firewall. The
+        // signature is verified here, because the transactor's preclaim can
+        // return a tec, which charges the fee, before it verifies it.
+        if (feePayer != account || !firewallCounterpartyType(ctx.tx.getTxnType()) ||
+            !ctx.tx.isFieldPresent(sfCounterpartySignature))
+        {
+            JLOG(ctx.j.trace()) << "Firewall: the fee exceeds the firewall's MaxFee";
+            return tefFIREWALL_BLOCK;
+        }
+        if (NotTEC const ret = checkSign(
+                ctx.view,
+                ctx.flags,
+                ctx.parentBatchId,
+                sleFirewall->getAccountID(sfCounterparty),
+                ctx.tx.getFieldObject(sfCounterpartySignature),
+                ctx.j);
+            !isTesSuccess(ret))
+        {
+            JLOG(ctx.j.trace()) << "Firewall: the fee exceeds the firewall's MaxFee and "
+                                   "the counterparty did not approve it";
+            return ret;
+        }
     }
 
     if (!sleFirewall)

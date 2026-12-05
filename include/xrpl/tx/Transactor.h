@@ -679,6 +679,11 @@ preflightCheckSigningKey(STObject const& sigObject, beast::Journal j);
  *         transaction's Account counts as a signer of the transaction, and a
  *         signer counts as both the account it signs for and the account of
  *         its key.
+ *
+ * @note Every transaction type whose preflight calls this is listed in
+ *       firewallCounterpartyType in Transactor.cpp, which exempts it from the
+ *       firewall's MaxFee once its counterparty signature verifies. Keep the
+ *       two in step.
  */
 [[nodiscard]] NotTEC
 preflightCheckCounterpartySigners(STTx const& tx, STObject const& counterSig, beast::Journal j);
