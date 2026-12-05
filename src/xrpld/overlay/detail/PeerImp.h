@@ -12,6 +12,7 @@
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Number.h>
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/UptimeClock.h>
 #include <xrpl/basics/base_uint.h>
@@ -62,6 +63,19 @@ namespace xrpl {
 
 struct ValidatorBlobInfo;
 class SHAMap;
+class Rules;
+
+namespace detail {
+
+/**
+ * Whether a proposal's node key and signature have a shape the rules accept: a secp256k1 key with a
+ * 64 to 72 byte signature, or, with featureQuantum, a Dilithium key with a signature of exactly
+ * PublicKey::kDilithiumSignatureSize (2420) bytes.
+ */
+[[nodiscard]] bool
+proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules const& rules);
+
+}  // namespace detail
 
 class PeerImp : public Peer, public std::enable_shared_from_this<PeerImp>, public OverlayImpl::Child
 {
@@ -490,6 +504,13 @@ public:
     }
 
 private:
+    /**
+     * Raise the socket's send and receive buffers for the larger Dilithium proposals and
+     * validations; a failure is logged and the connection goes on with the buffers it has.
+     */
+    void
+    raiseSocketBuffers();
+
     void
     close();
 
@@ -812,6 +833,7 @@ PeerImp::PeerImp(
           peerFeatureEnabled(headers_, kFeatureLedgerReplay, app_.config().ledgerReplay))
     , ledgerReplayMsgHandler_(app, app.getLedgerReplayer())
 {
+    raiseSocketBuffers();
     readBuffer_.commit(
         boost::asio::buffer_copy(readBuffer_.prepare(boost::asio::buffer_size(buffers)), buffers));
     JLOG(journal_.info())

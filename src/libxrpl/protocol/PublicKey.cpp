@@ -4,8 +4,10 @@
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/basics/strHex.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/Protocol.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/detail/secp256k1.h>
 #include <xrpl/protocol/digest.h>
@@ -19,9 +21,26 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <ostream>
 #include <string>
+#include <utility>
+
+extern "C" {
+#include <api.h>
+}
+
+// api.h declares every mode; this unit is bound to mode 2 (ML-DSA-44) by the
+// pqcrystals_dilithium2_* names. An archive built for another DILITHIUM_MODE
+// exports no pqcrystals_dilithium2_ref_verify, so the link fails.
+#ifndef CRYPTO_PUBLICKEYBYTES
+#define CRYPTO_PUBLICKEYBYTES pqcrystals_dilithium2_PUBLICKEYBYTES
+#endif
+
+static_assert(
+    CRYPTO_PUBLICKEYBYTES == xrpl::PublicKey::kDilithiumSize,
+    "Dilithium public key size mismatch");
 
 namespace xrpl {
 
@@ -182,25 +201,23 @@ PublicKey::PublicKey(Slice const& slice)
             "buffer");
     }
 
+    if (slice.size() > kDilithiumSize)
+        logicError("PublicKey::PublicKey - Input slice exceeds the largest key size");
+
     if (!publicKeyType(slice))
         logicError("PublicKey::PublicKey invalid type");
-    std::memcpy(buf_, slice.data(), kSize);
-}
 
-PublicKey::PublicKey(PublicKey const& other)
-{
-    std::memcpy(buf_, other.buf_, kSize);
-}
-
-PublicKey&
-PublicKey::operator=(PublicKey const& other)
-{
-    if (this != &other)
+    // publicKeyType accepts only 33 or kDilithiumSize bytes.
+    if (slice.size() == kDilithiumSize)
     {
-        std::memcpy(buf_, other.buf_, kSize);
+        auto bytes = std::make_shared<std::uint8_t[]>(kDilithiumSize);
+        std::memcpy(bytes.get(), slice.data(), kDilithiumSize);
+        dilithium_ = std::move(bytes);
     }
-
-    return *this;
+    else
+    {
+        std::memcpy(buf_, slice.data(), kSize);
+    }
 }
 
 //------------------------------------------------------------------------------
@@ -216,8 +233,21 @@ publicKeyType(Slice const& slice)
         if (slice[0] == kEcCompressedPrefixEvenY || slice[0] == kEcCompressedPrefixOddY)
             return KeyType::Secp256k1;
     }
+    else if (slice.size() == CRYPTO_PUBLICKEYBYTES)
+    {
+        return KeyType::Dilithium;
+    }
 
     return std::nullopt;
+}
+
+std::optional<KeyType>
+enabledPublicKeyType(Slice const& slice, Rules const& rules)
+{
+    auto const type = publicKeyType(slice);
+    if (type == KeyType::Dilithium && !rules.enabled(featureQuantum))
+        return std::nullopt;
+    return type;
 }
 
 bool
@@ -227,8 +257,22 @@ verifyDigest(
     Slice const& sig,
     bool mustBeFullyCanonical) noexcept
 {
-    if (publicKeyType(publicKey) != KeyType::Secp256k1)
-        logicError("sign: secp256k1 required for digest signing");
+    auto const type = publicKeyType(publicKey);
+    if (type == KeyType::Dilithium)
+    {
+        // Verify the digest data directly, with an empty context string
+        return pqcrystals_dilithium2_ref_verify(
+                   sig.data(),
+                   sig.size(),
+                   reinterpret_cast<unsigned char const*>(digest.data()),
+                   digest.size(),
+                   nullptr,
+                   0,
+                   publicKey.data()) == 0;
+    }
+    if (type != KeyType::Secp256k1)
+        return false;
+
     auto const canonicality = ecdsaCanonicality(sig);
     if (!canonicality)
         return false;
@@ -287,6 +331,12 @@ verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept
             // so when verifying the signature, we need to
             // first strip that prefix.
             return ed25519_sign_open(m.data(), m.size(), publicKey.data() + 1, sig.data()) == 0;
+        }
+        if (*type == KeyType::Dilithium)
+        {
+            return pqcrystals_dilithium2_ref_verify(
+                       sig.data(), sig.size(), m.data(), m.size(), nullptr, 0, publicKey.data()) ==
+                0;
         }
     }
     return false;

@@ -23,6 +23,7 @@
 #include <ostream>
 #include <sstream>
 #include <string>
+#include <type_traits>
 
 namespace xrpl {
 
@@ -36,10 +37,11 @@ namespace xrpl {
  * information needed to determine the cryptosystem
  * parameters used is stored inside the key.
  *
- * As of this writing two systems are supported:
+ * As of this writing three systems are supported:
  *
  *     secp256k1
  *     ed25519
+ *     dilithium
  *
  * secp256k1 public keys consist of a 33 byte
  * compressed public key, with the lead byte equal
@@ -48,24 +50,41 @@ namespace xrpl {
  * The ed25519 public keys consist of a 1 byte
  * prefix constant 0xED, followed by 32 bytes of
  * public key data.
+ *
+ * The dilithium public keys will have their own specific format.
  */
 class PublicKey
 {
 protected:
-    // All the constructed public keys are valid, non-empty and contain 33
-    // bytes of data.
+    // Size of a secp256k1 or Ed25519 public key.
     static constexpr std::size_t kSize = 33;
-    std::uint8_t buf_[kSize]{};  // should be large enough
+    // The bytes of a Dilithium key, shared by every copy, or null for a 33-byte key. They are
+    // on the heap so that a PublicKey stays small on the stack and in containers.
+    std::shared_ptr<std::uint8_t const[]> dilithium_;
+    // The bytes of a secp256k1 or Ed25519 key; all zero for a Dilithium key.
+    std::uint8_t buf_[kSize]{};
 
 public:
     using const_iterator = std::uint8_t const*;
 
+    /**
+     * Size in bytes of every Dilithium (ML-DSA-44) public key.
+     */
+    static constexpr std::size_t kDilithiumSize = 1312;
+
+    /**
+     * Size in bytes of every Dilithium (ML-DSA-44) signature.
+     */
+    static constexpr std::size_t kDilithiumSignatureSize = 2420;
+
 public:
     PublicKey() = delete;
 
-    PublicKey(PublicKey const& other);
+    // A copy shares the Dilithium bytes, which never change. No move members are declared, so a
+    // move copies and a moved-from key keeps its value.
+    PublicKey(PublicKey const& other) noexcept = default;
     PublicKey&
-    operator=(PublicKey const& other);
+    operator=(PublicKey const& other) noexcept = default;
 
     /**
      * Create a public key.
@@ -78,43 +97,43 @@ public:
     [[nodiscard]] std::uint8_t const*
     data() const noexcept
     {
-        return buf_;
+        return dilithium_ ? dilithium_.get() : buf_;
     }
 
-    static std::size_t
-    size() noexcept
+    [[nodiscard]] std::size_t
+    size() const noexcept
     {
-        return kSize;
+        return dilithium_ ? kDilithiumSize : kSize;
     }
 
     [[nodiscard]] const_iterator
     begin() const noexcept
     {
-        return buf_;
+        return data();
     }
 
     [[nodiscard]] const_iterator
     cbegin() const noexcept
     {
-        return buf_;
+        return data();
     }
 
     [[nodiscard]] const_iterator
     end() const noexcept
     {
-        return buf_ + kSize;
+        return data() + size();
     }
 
     [[nodiscard]] const_iterator
     cend() const noexcept
     {
-        return buf_ + kSize;
+        return data() + size();
     }
 
     [[nodiscard]] Slice
     slice() const noexcept
     {
-        return {buf_, kSize};
+        return {data(), size()};
     }
 
     operator Slice() const noexcept
@@ -122,6 +141,10 @@ public:
         return slice();
     }
 };
+
+// A PublicKey of any type is a pointer and 33 bytes, and a copy cannot throw.
+static_assert(sizeof(PublicKey) <= 64, "PublicKey must stay small");
+static_assert(std::is_nothrow_copy_constructible_v<PublicKey>, "PublicKey copy must not throw");
 
 /**
  * Print the public key to a stream.
@@ -132,7 +155,7 @@ operator<<(std::ostream& os, PublicKey const& pk);
 inline bool
 operator==(PublicKey const& lhs, PublicKey const& rhs)
 {
-    return std::memcmp(lhs.data(), rhs.data(), rhs.size()) == 0;
+    return lhs.size() == rhs.size() && std::memcmp(lhs.data(), rhs.data(), rhs.size()) == 0;
 }
 
 inline bool
@@ -228,6 +251,14 @@ publicKeyType(PublicKey const& publicKey)
     return publicKeyType(publicKey.slice());
 }
 /** @} */
+
+class Rules;
+
+/**
+ * The key type of `slice`, or nullopt for a Dilithium key while featureQuantum is disabled.
+ */
+[[nodiscard]] std::optional<KeyType>
+enabledPublicKeyType(Slice const& slice, Rules const& rules);
 
 /**
  * Verify a secp256k1 signature on the digest of a message.
