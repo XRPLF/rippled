@@ -299,7 +299,7 @@ TEST_F(ListSigningTest, files)
     }
     auto const token = loadTokenFile(tokenFile);
     EXPECT_EQ(token.manifest, publisher_.token.manifest);
-    EXPECT_TRUE(sameSecret(token.validationSecret, publisher_.token.validationSecret));
+    EXPECT_EQ(strHex(token.validationSecret), strHex(publisher_.token.validationSecret));
 
     auto const manifestFile = std::filesystem::path(dir.file("manifest.txt"));
     writeFile(manifestFile, "# publisher manifest\n" + publisher_.token.manifest + "\n");
@@ -325,12 +325,6 @@ TEST_F(ListSigningTest, files)
 TEST_F(ListSigningTest, oversized_files)
 {
     TempDir const dir;
-
-    auto const manifestFile = std::filesystem::path(dir.file("manifest.txt"));
-    writeFile(manifestFile, std::string(65537, 'A'));
-    EXPECT_EQ(
-        errorOf([&] { loadManifestFile(manifestFile); }),
-        "Failed to open file: " + manifestFile.string());
 
     auto const listFile = std::filesystem::path(dir.file("unsigned.json"));
     writeFile(listFile, std::string((4 * 1024 * 1024) + 1, ' '));

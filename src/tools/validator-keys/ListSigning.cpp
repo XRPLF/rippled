@@ -38,13 +38,12 @@ constexpr std::size_t kMaxBlobs = 5;
 // The largest value a server reads for sequence, expiration and effective.
 constexpr std::int64_t kMaxListInteger = 2147483647;
 constexpr std::size_t kMaxListBytes = 4 * 1024 * 1024;
-constexpr std::size_t kMaxKeyMaterialBytes = 64 * 1024;
 
 std::string
-readFile(std::filesystem::path const& file, std::size_t maxSize)
+readFile(std::filesystem::path const& file)
 {
     std::error_code ec;
-    auto text = getFileContents(ec, file, maxSize);
+    auto text = getFileContents(ec, file, kMaxListBytes);
     if (ec)
         throw std::runtime_error("Failed to open file: " + file.string());
     return text;
@@ -217,7 +216,7 @@ decodeBase64Exact(std::string const& data)
 ValidatorToken
 loadTokenFile(std::filesystem::path const& tokenFile)
 {
-    auto const token = loadValidatorToken(base64Lines(readFile(tokenFile, kMaxKeyMaterialBytes)));
+    auto const token = loadValidatorToken(base64Lines(readFile(tokenFile)));
     if (!token)
         throw std::runtime_error("Not a validator token: " + tokenFile.string());
     return *token;
@@ -226,7 +225,7 @@ loadTokenFile(std::filesystem::path const& tokenFile)
 Manifest
 loadManifestFile(std::filesystem::path const& manifestFile)
 {
-    auto const lines = base64Lines(readFile(manifestFile, kMaxKeyMaterialBytes));
+    auto const lines = base64Lines(readFile(manifestFile));
     auto m = parseManifest(boost::join(lines, ""));
     if (!m)
         throw std::runtime_error("Not a valid manifest: " + manifestFile.string());
@@ -338,7 +337,7 @@ parseUnsignedList(std::string const& text)
 UnsignedList
 loadUnsignedList(std::filesystem::path const& file)
 {
-    return parseUnsignedList(readFile(file, kMaxListBytes));
+    return parseUnsignedList(readFile(file));
 }
 
 void

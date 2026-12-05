@@ -21,7 +21,6 @@
 
 #include <boost/algorithm/string/trim.hpp>
 
-#include <sys/file.h>
 #include <sys/stat.h>
 #include <tools/validator-keys/ListSigning.h>
 #include <tools/validator-keys/SigningKeys.h>
@@ -67,53 +66,6 @@ struct Context
     ToolOptions const& options;
     std::ostream& out;
     std::ostream& err;
-};
-
-// An exclusive flock on the key file's directory, held while a command loads,
-// changes and rewrites the key file; OwnerOnlyFile::commit renames a new inode
-// over the key file, so a lock on the file itself would not serialize.
-class KeyFileLock
-{
-    // opendir gives a read-only, close-on-exec descriptor of the directory;
-    // null when the directory does not exist.
-    DIR* dir_ = nullptr;
-
-public:
-    explicit KeyFileLock(std::filesystem::path const& keyFile)
-    {
-        auto dir = keyFile.parent_path();
-        if (dir.empty())
-            dir = ".";
-        dir_ = ::opendir(dir.c_str());
-        if (dir_ == nullptr)
-        {
-            // No directory means no key file to protect; the command reports
-            // the missing key file itself.
-            if (errno == ENOENT || errno == ENOTDIR)
-                return;
-            throw std::runtime_error("Cannot lock key file: " + keyFile.string());
-        }
-        int rc = 0;
-        do
-        {
-            rc = ::flock(::dirfd(dir_), LOCK_EX);
-        } while (rc != 0 && errno == EINTR);
-        if (rc != 0)
-        {
-            ::closedir(dir_);
-            throw std::runtime_error("Cannot lock key file: " + keyFile.string());
-        }
-    }
-
-    ~KeyFileLock()
-    {
-        if (dir_ != nullptr)
-            ::closedir(dir_);
-    }
-
-    KeyFileLock(KeyFileLock const&) = delete;
-    KeyFileLock&
-    operator=(KeyFileLock const&) = delete;
 };
 
 constexpr mode_t kOwnerOnly = 0600;
@@ -929,8 +881,6 @@ struct Command
     char const* name;
     std::size_t minArgs;
     std::size_t maxArgs;
-    // Loads, changes and rewrites the key file, so runs under KeyFileLock.
-    bool updatesKeyFile;
     // The Option bits of the options the command reads; any other is refused.
     unsigned options;
     int (*run)(Args const&, Context const&);
@@ -942,7 +892,6 @@ constexpr std::array<Command, 18> kCommands{
             .name = "create_keys",
             .minArgs = 0,
             .maxArgs = 0,
-            .updatesKeyFile = false,
             .options = optionMask(),
             .run = cmdCreateKeys,
         },
@@ -950,7 +899,6 @@ constexpr std::array<Command, 18> kCommands{
             .name = "create_external",
             .minArgs = 1,
             .maxArgs = 1,
-            .updatesKeyFile = false,
             .options = optionMask(),
             .run = cmdCreateExternal,
         },
@@ -958,7 +906,6 @@ constexpr std::array<Command, 18> kCommands{
             .name = "create_token",
             .minArgs = 0,
             .maxArgs = 0,
-            .updatesKeyFile = true,
             .options = optionMask(Option::TokenKeyType, Option::Out),
             .run = cmdCreateToken,
         },
@@ -966,7 +913,6 @@ constexpr std::array<Command, 18> kCommands{
             .name = "start_token",
             .minArgs = 0,
             .maxArgs = 0,
-            .updatesKeyFile = true,
             .options = optionMask(Option::TokenKeyType, Option::SigningKey),
             .run = cmdStartToken,
         },
@@ -974,7 +920,6 @@ constexpr std::array<Command, 18> kCommands{
             .name = "finish_token",
             .minArgs = 1,
             .maxArgs = 2,
-            .updatesKeyFile = true,
             .options = optionMask(Option::Out),
             .run = cmdFinishToken,
         },
@@ -982,7 +927,6 @@ constexpr std::array<Command, 18> kCommands{
             .name = "revoke_keys",
             .minArgs = 0,
             .maxArgs = 0,
-            .updatesKeyFile = true,
             .options = optionMask(Option::Out),
             .run = cmdRevokeKeys,
         },
@@ -990,7 +934,6 @@ constexpr std::array<Command, 18> kCommands{
             .name = "start_revoke_keys",
             .minArgs = 0,
             .maxArgs = 0,
-            .updatesKeyFile = false,
             .options = optionMask(),
             .run = cmdStartRevokeKeys,
         },
@@ -998,7 +941,6 @@ constexpr std::array<Command, 18> kCommands{
             .name = "finish_revoke_keys",
             .minArgs = 1,
             .maxArgs = 1,
-            .updatesKeyFile = true,
             .options = optionMask(Option::Out),
             .run = cmdFinishRevokeKeys,
         },
@@ -1006,7 +948,6 @@ constexpr std::array<Command, 18> kCommands{
             .name = "set_domain",
             .minArgs = 1,
             .maxArgs = 1,
-            .updatesKeyFile = true,
             .options = optionMask(Option::TokenKeyType, Option::Out),
             .run = cmdSetDomain,
         },
@@ -1014,7 +955,6 @@ constexpr std::array<Command, 18> kCommands{
             .name = "clear_domain",
             .minArgs = 0,
             .maxArgs = 0,
-            .updatesKeyFile = true,
             .options = optionMask(Option::TokenKeyType, Option::Out),
             .run = cmdClearDomain,
         },
@@ -1022,7 +962,6 @@ constexpr std::array<Command, 18> kCommands{
             .name = "attest_domain",
             .minArgs = 0,
             .maxArgs = 0,
-            .updatesKeyFile = false,
             .options = optionMask(),
             .run = cmdAttestDomain,
         },
@@ -1030,7 +969,6 @@ constexpr std::array<Command, 18> kCommands{
             .name = "sign",
             .minArgs = 1,
             .maxArgs = 1,
-            .updatesKeyFile = false,
             .options = optionMask(),
             .run = cmdSign,
         },
@@ -1038,7 +976,6 @@ constexpr std::array<Command, 18> kCommands{
             .name = "sign_hex",
             .minArgs = 1,
             .maxArgs = 1,
-            .updatesKeyFile = false,
             .options = optionMask(),
             .run = cmdSignHex,
         },
@@ -1046,7 +983,6 @@ constexpr std::array<Command, 18> kCommands{
             .name = "show_manifest",
             .minArgs = 0,
             .maxArgs = 1,
-            .updatesKeyFile = false,
             .options = optionMask(),
             .run = cmdShowManifest,
         },
@@ -1054,7 +990,6 @@ constexpr std::array<Command, 18> kCommands{
             .name = "sign_list",
             .minArgs = 1,
             .maxArgs = 1,
-            .updatesKeyFile = false,
             .options =
                 optionMask(Option::TokenFile, Option::Out, Option::ListVersion, Option::Append),
             .run = cmdSignList,
@@ -1063,7 +998,6 @@ constexpr std::array<Command, 18> kCommands{
             .name = "start_sign_list",
             .minArgs = 1,
             .maxArgs = 1,
-            .updatesKeyFile = false,
             .options = optionMask(Option::ManifestFile),
             .run = cmdStartSignList,
         },
@@ -1071,7 +1005,6 @@ constexpr std::array<Command, 18> kCommands{
             .name = "finish_sign_list",
             .minArgs = 2,
             .maxArgs = 2,
-            .updatesKeyFile = false,
             .options =
                 optionMask(Option::ManifestFile, Option::Out, Option::ListVersion, Option::Append),
             .run = cmdFinishSignList,
@@ -1080,7 +1013,6 @@ constexpr std::array<Command, 18> kCommands{
             .name = "verify_list",
             .minArgs = 1,
             .maxArgs = 1,
-            .updatesKeyFile = false,
             .options = optionMask(Option::Validators, Option::ExpectedKey),
             .run = cmdVerifyList,
         },
@@ -1188,9 +1120,6 @@ runCommand(
         }
     }
 
-    std::optional<KeyFileLock> lock;
-    if (it->updatesKeyFile)
-        lock.emplace(options.keyFile);
     Context const ctx{.options = options, .out = out, .err = err};
     int const rc = it->run(args, ctx);
     // A result that never reached the caller, such as a token, is a failure.

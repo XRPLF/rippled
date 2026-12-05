@@ -146,9 +146,8 @@ it is the manifest a [list publisher](#validator-list-publishers) passes to
 `start_sign_list` and `finish_sign_list` with `--manifest-file`, so save it
 with `--out manifest.txt`. It is not a `[validator_token]` and nothing in
 `xrpld.cfg` takes it. Each token needs a new signing key: a server rejects a
-manifest that names the signing key of the one it already holds. The key file
-lists the signing keys of earlier manifests under `previous_signing_keys`, and
-`start_token` refuses any of them.
+manifest that names the signing key of the one it already holds, and
+`start_token` refuses that key.
 
 ```
   $ validator-keys start_token --signing-key <signing public key>

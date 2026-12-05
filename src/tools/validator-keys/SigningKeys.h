@@ -24,13 +24,6 @@ std::string
 tokenToBase64(ValidatorToken const& token);
 
 /**
- * Whether two secret keys hold the same bytes. SecretKey deletes its
- * comparison operators so secrets are compared only where it is deliberate.
- */
-bool
-sameSecret(SecretKey const& a, SecretKey const& b);
-
-/**
  * The master key of a validator or a validator-list publisher, as stored in
  * the key file, with the manifests, tokens and revocations the master key
  * signs.
@@ -84,8 +77,6 @@ private:
     bool revoked_;
     std::string domain_;
     std::optional<Pending> pending_;
-    // Signing keys of the manifests before the stored one; none is used again.
-    std::vector<PublicKey> previousSigningKeys_;
 
 public:
     /**
@@ -134,9 +125,6 @@ public:
     SigningKeys&
     operator=(SigningKeys const&) = delete;
 
-    bool
-    operator==(SigningKeys const& rhs) const;
-
     /**
      * The JSON object of the key file.
      */
@@ -156,9 +144,9 @@ public:
      *
      * @throws std::runtime_error if the keys are revoked, the sequence is
      *         exhausted, the stored manifest's sequence is above the token
-     *         sequence, the external signing key is the master key, the
-     *         stored manifest's signing key or an earlier manifest's signing
-     *         key, or a token with another signing key or key type is pending
+     *         sequence, the external signing key is the master key, or the
+     *         stored manifest's signing key, or a token with another signing key or key type is
+     * pending
      */
     std::string
     startToken(

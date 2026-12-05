@@ -146,79 +146,6 @@ withHighS(Blob const& sig)
 
 }  // namespace
 
-TEST_F(SigningKeysTest, equality_compares_every_field)
-{
-    auto const expectUnequal = [](SigningKeys const& a, SigningKeys const& b, char const* what) {
-        EXPECT_FALSE(a == b) << what;
-        EXPECT_FALSE(b == a) << what;
-    };
-
-    auto const ed = generateKeyPair(KeyType::Ed25519, randomSeed());
-    SigningKeys const base(KeyType::Ed25519, ed.first);
-
-    expectUnequal(SigningKeys(KeyType::Secp256k1, ed.first), base, "key type");
-    expectUnequal(
-        SigningKeys(KeyType::Ed25519, generateKeyPair(KeyType::Ed25519, randomSeed()).first),
-        base,
-        "public key");
-    expectUnequal(SigningKeys(KeyType::Ed25519, ed.second, 0), base, "secret presence");
-    expectUnequal(SigningKeys(KeyType::Ed25519, ed.first, 1), base, "token sequence");
-    expectUnequal(SigningKeys(KeyType::Ed25519, ed.first, 0, true), base, "revoked");
-
-    SigningKeys withDomain = base;
-    withDomain.domain("validator.example.com");
-    expectUnequal(withDomain, base, "domain");
-
-    // The same key file with and without its manifest
-    SigningKeys withManifest(KeyType::Ed25519);
-    withManifest.createToken(KeyType::Ed25519);
-    saveKeyFile(keyFile_, withManifest);
-    auto withoutManifest = keyFileJson();
-    withoutManifest.removeMember("manifest");
-    auto const withoutManifestFile = dir_.file("without_manifest.json");
-    writeFile(withoutManifestFile, withoutManifest.toStyledString());
-    expectUnequal(loadKeyFile(keyFile_), loadKeyFile(withoutManifestFile), "manifest");
-
-    SigningKeys const signerA(KeyType::Ed25519);
-    SigningKeys const signerB(KeyType::Ed25519);
-    SigningKeys pendingA = base;
-    pendingA.startToken(KeyType::Ed25519, signerA.publicKey());
-    expectUnequal(pendingA, base, "pending presence");
-
-    SigningKeys pendingB = base;
-    pendingB.startToken(KeyType::Ed25519, signerB.publicKey());
-    expectUnequal(pendingA, pendingB, "pending signing key");
-
-    // A pending generated key, and an external pending key with its public key
-    SigningKeys generated = base;
-    generated.startToken(KeyType::Secp256k1);
-    saveKeyFile(keyFile_, generated);
-    auto const secret = required(
-        parseBase58<SecretKey>(
-            TokenType::NodePrivate, keyFileJson()["pending_token_secret"].asString()));
-    SigningKeys external = base;
-    external.startToken(KeyType::Secp256k1, derivePublicKey(KeyType::Secp256k1, secret));
-    expectUnequal(generated, external, "pending generated against external");
-
-    // The same key file with and without its previous signing keys
-    SigningKeys const master(KeyType::Ed25519);
-    SigningKeys const first(KeyType::Ed25519);
-    SigningKeys const second(KeyType::Ed25519);
-    SigningKeys rotated(KeyType::Ed25519, master.publicKey());
-    for (auto const* signer : {&first, &second})
-    {
-        auto const data = rotated.startToken(KeyType::Ed25519, signer->publicKey());
-        rotated.finishToken(
-            required(strUnHex(master.signHex(data))), required(strUnHex(signer->signHex(data))));
-    }
-    saveKeyFile(keyFile_, rotated);
-    auto withoutPrevious = keyFileJson();
-    withoutPrevious.removeMember("previous_signing_keys");
-    auto const withoutPreviousFile = dir_.file("without_previous.json");
-    writeFile(withoutPreviousFile, withoutPrevious.toStyledString());
-    expectUnequal(loadKeyFile(keyFile_), loadKeyFile(withoutPreviousFile), "previous signing keys");
-}
-
 TEST_F(SigningKeysTest, key_file_round_trip)
 {
     for (auto const keyType : kKeyTypes)
@@ -231,7 +158,7 @@ TEST_F(SigningKeysTest, key_file_round_trip)
         EXPECT_EQ(
             perms & (std::filesystem::perms::group_all | std::filesystem::perms::others_all),
             std::filesystem::perms::none);
-        EXPECT_TRUE(keys == loadKeyFile(keyFile_));
+        EXPECT_EQ(keys.toJson(), loadKeyFile(keyFile_).toJson());
     }
 
     // A token, a domain and a pending external token all survive the round trip
@@ -241,21 +168,32 @@ TEST_F(SigningKeysTest, key_file_round_trip)
     SigningKeys const signer(KeyType::Ed25519);
     keys.startToken(KeyType::Ed25519, signer.publicKey());
     saveKeyFile(keyFile_, keys);
-    EXPECT_TRUE(keys == loadKeyFile(keyFile_));
+    EXPECT_EQ(keys.toJson(), loadKeyFile(keyFile_).toJson());
 
     // So does a pending token with a generated signing key
     SigningKeys other(KeyType::Secp256k1);
     SigningKeys const before = other;
     other.startToken(KeyType::Secp256k1);
     saveKeyFile(keyFile_, other);
-    EXPECT_TRUE(other == loadKeyFile(keyFile_));
-    EXPECT_FALSE(other == keys);
-    EXPECT_FALSE(other == before);
+    EXPECT_EQ(other.toJson(), loadKeyFile(keyFile_).toJson());
+    EXPECT_NE(other.toJson(), keys.toJson());
+    EXPECT_NE(other.toJson(), before.toJson());
 
     // The same master key with a pending token of the other kind
     SigningKeys external = before;
     external.startToken(KeyType::Secp256k1, signer.publicKey());
-    EXPECT_FALSE(other == external);
+    EXPECT_NE(other.toJson(), external.toJson());
+}
+
+TEST_F(SigningKeysTest, ignores_previous_signing_keys)
+{
+    // A key file written by an earlier build of this tool still loads.
+    auto jv = baseKeyFile(randomSecretKey());
+    jv["previous_signing_keys"].append(
+        toBase58(TokenType::NodePublic, derivePublicKey(KeyType::Ed25519, randomSecretKey())));
+    writeKeyFile(jv);
+    auto const keys = loadKeyFile(keyFile_);
+    EXPECT_FALSE(keys.toJson().isMember("previous_signing_keys"));
 }
 
 TEST_F(SigningKeysTest, key_file_fields)
@@ -375,7 +313,7 @@ TEST_F(SigningKeysTest, external_key_file_fields)
     auto const keys = loadKeyFile(keyFile_);
     EXPECT_FALSE(keys.hasSecret());
     EXPECT_EQ(keys.publicKey(), kp.first);
-    EXPECT_TRUE(keys == SigningKeys(KeyType::Ed25519, kp.first));
+    EXPECT_EQ(keys.toJson(), SigningKeys(KeyType::Ed25519, kp.first).toJson());
 }
 
 TEST_F(SigningKeysTest, create_token)
@@ -517,7 +455,7 @@ TEST_F(SigningKeysTest, external_master)
             auto const data = keys.startToken(tokenKeyType);
             saveKeyFile(keyFile_, keys);
             auto fileKeys = loadKeyFile(keyFile_);
-            EXPECT_TRUE(keys == fileKeys);
+            EXPECT_EQ(keys.toJson(), fileKeys.toJson());
 
             auto const finished = fileKeys.finishToken(required(strUnHex(signer.signHex(data))));
             ASSERT_TRUE(finished.secret);
@@ -575,7 +513,7 @@ TEST_F(SigningKeysTest, external_signing_key)
     auto const data = keys.startToken(KeyType::Ed25519, signer.publicKey());
     saveKeyFile(keyFile_, keys);
     auto fileKeys = loadKeyFile(keyFile_);
-    EXPECT_TRUE(keys == fileKeys);
+    EXPECT_EQ(keys.toJson(), fileKeys.toJson());
 
     auto const masterSig = required(strUnHex(keys.signHex(data)));
     auto const signingSig = required(strUnHex(signer.signHex(data)));
@@ -618,11 +556,11 @@ TEST_F(SigningKeysTest, pending_token_is_kept)
     saveKeyFile(keyFile_, keys);
     auto fileKeys = loadKeyFile(keyFile_);
     EXPECT_EQ(fileKeys.startToken(KeyType::Secp256k1), data);
-    EXPECT_TRUE(keys == fileKeys);
+    EXPECT_EQ(keys.toJson(), fileKeys.toJson());
     EXPECT_EQ(errorOf([&] { keys.startToken(KeyType::Ed25519); }), pendingError);
     EXPECT_EQ(
         errorOf([&] { keys.startToken(KeyType::Secp256k1, signer.publicKey()); }), pendingError);
-    EXPECT_TRUE(keys == fileKeys);
+    EXPECT_EQ(keys.toJson(), fileKeys.toJson());
     auto const finished = keys.finishToken(required(strUnHex(keys.signHex(data))));
     auto const m = manifestOf(finished.manifest, keys);
     EXPECT_EQ(m.sequence, 1u);
@@ -644,61 +582,6 @@ TEST_F(SigningKeysTest, pending_token_is_kept)
     auto const masterSig = required(strUnHex(keys.signHex(external)));
     auto const signingSig = required(strUnHex(signer.signHex(external)));
     EXPECT_EQ(manifestOf(keys.finishToken(masterSig, signingSig).manifest, keys).sequence, 2u);
-}
-
-TEST_F(SigningKeysTest, earlier_signing_key_refused)
-{
-    // The master and both signing keys are held outside the key file
-    SigningKeys const master(KeyType::Ed25519);
-    SigningKeys const a(KeyType::Ed25519);
-    SigningKeys const b(KeyType::Ed25519);
-    SigningKeys keys(KeyType::Ed25519, master.publicKey());
-    std::string const earlierKey =
-        "The signing key was used by an earlier manifest; a rotated-out key is not used again";
-
-    for (auto const* signer : {&a, &b})
-    {
-        auto const data = keys.startToken(KeyType::Ed25519, signer->publicKey());
-        keys.finishToken(
-            required(strUnHex(master.signHex(data))), required(strUnHex(signer->signHex(data))));
-    }
-    EXPECT_EQ(keys.sequence(), 2u);
-
-    EXPECT_EQ(errorOf([&] { keys.startToken(KeyType::Secp256k1, a.publicKey()); }), earlierKey);
-    EXPECT_EQ(keys.sequence(), 2u);
-
-    // The key file keeps the earlier signing keys
-    saveKeyFile(keyFile_, keys);
-    auto const jv = keyFileJson();
-    ASSERT_TRUE(jv["previous_signing_keys"].isArray());
-    ASSERT_EQ(jv["previous_signing_keys"].size(), 1u);
-    EXPECT_EQ(
-        jv["previous_signing_keys"][0u].asString(), toBase58(TokenType::NodePublic, a.publicKey()));
-    auto fileKeys = loadKeyFile(keyFile_);
-    EXPECT_TRUE(keys == fileKeys);
-    EXPECT_EQ(errorOf([&] { fileKeys.startToken(KeyType::Secp256k1, a.publicKey()); }), earlierKey);
-
-    // A previous_signing_keys that is not an array of NodePublic keys is refused
-    std::string const invalidPrevious =
-        "Key file '" + keyFile_.string() + "' contains invalid \"previous_signing_keys\" field";
-    json::Value notKey(json::ValueType::Array);
-    notKey.append("notakey");
-    json::Value notString(json::ValueType::Array);
-    notString.append(5);
-    for (auto const& bad : {json::Value(5), notString, notKey})
-    {
-        auto badFile = jv;
-        badFile["previous_signing_keys"] = bad;
-        writeKeyFile(badFile);
-        EXPECT_EQ(errorOf([&] { loadKeyFile(keyFile_); }), invalidPrevious);
-    }
-
-    // A key file without previous_signing_keys loads
-    auto withoutField = jv;
-    withoutField.removeMember("previous_signing_keys");
-    writeKeyFile(withoutField);
-    EXPECT_EQ(errorOf([&] { loadKeyFile(keyFile_); }), "");
-    EXPECT_EQ(loadKeyFile(keyFile_).sequence(), 2u);
 }
 
 TEST_F(SigningKeysTest, stored_manifest_is_checked)
