@@ -348,7 +348,8 @@ class SetManifest_test : public beast::unit_test::Suite
 
         auto const seqBefore = env.seq(master);
 
-        expectEngineResult(submit(env, makeManifest(master, ephemeral, 1)), "tesSUCCESS");
+        auto const manifest = makeManifest(master, ephemeral, 1);
+        expectEngineResult(submit(env, manifest), "tesSUCCESS");
         env.close();
 
         // 10 * (100 + 10 * 208)
@@ -379,10 +380,33 @@ class SetManifest_test : public beast::unit_test::Suite
             byEphemeral->getFieldH256(sfManifestID) == keylet::manifest(master.pk()).key,
             to_string(byEphemeral->getFieldH256(sfManifestID)));
 
+        // The copy at the signing key holds the same sequence and keys.
+        BEAST_EXPECTS(
+            byEphemeral->getFieldU32(sfSequence) == 1,
+            std::to_string(byEphemeral->getFieldU32(sfSequence)));
+        BEAST_EXPECTS(
+            makeSlice(byEphemeral->getFieldVL(sfPublicKey)) == master.pk().slice(),
+            strHex(byEphemeral->getFieldVL(sfPublicKey)));
+        BEAST_EXPECTS(
+            makeSlice(byEphemeral->getFieldVL(sfSigningPubKey)) == ephemeral.pk().slice(),
+            strHex(byEphemeral->getFieldVL(sfSigningPubKey)));
+
         // Both signatures are mirrored so the object can be verified, and
         // re-served, by any node that reads it.
-        BEAST_EXPECT(byMaster->isFieldPresent(sfMasterSignature));
-        BEAST_EXPECT(byMaster->isFieldPresent(sfSignature));
+        SerialIter manifestIter{makeSlice(manifest)};
+        STObject const submitted{manifestIter, sfGeneric};
+        for (auto const& copy : {byMaster, byEphemeral})
+        {
+            BEAST_EXPECTS(
+                copy->getFieldVL(sfMasterSignature) == submitted.getFieldVL(sfMasterSignature),
+                strHex(copy->getFieldVL(sfMasterSignature)));
+            BEAST_EXPECTS(
+                copy->getFieldVL(sfSignature) == submitted.getFieldVL(sfSignature),
+                strHex(copy->getFieldVL(sfSignature)));
+        }
+
+        // The entries have no owner and hold no reserve.
+        BEAST_EXPECTS(env.ownerCount(master) == 0, std::to_string(env.ownerCount(master)));
 
         // The account root points at the master key's copy.
         auto const sleAcct = env.le(master);
@@ -415,7 +439,7 @@ class SetManifest_test : public beast::unit_test::Suite
 
         auto const seqBefore = env.seq(master);
 
-        submit(env, makeManifest(master, eph1, 1));
+        expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tesSUCCESS");
         env.close();
 
         // Rotating the ephemeral key erases both old copies and writes two
@@ -433,12 +457,45 @@ class SetManifest_test : public beast::unit_test::Suite
                 sle->getFieldU32(sfSequence) == 2, std::to_string(sle->getFieldU32(sfSequence)));
         }
 
+        // The account root names the master copy, and each copy names the
+        // other.
+        if (auto const sle = env.le(master); BEAST_EXPECT(sle))
+        {
+            BEAST_EXPECTS(
+                sle->getFieldH256(sfManifestID) == keylet::manifest(master.pk()).key,
+                to_string(sle->getFieldH256(sfManifestID)));
+        }
+        if (auto const sle = env.le(keylet::manifest(master.pk())); BEAST_EXPECT(sle))
+        {
+            BEAST_EXPECTS(
+                sle->getFieldH256(sfManifestID) == keylet::manifest(eph2.pk()).key,
+                to_string(sle->getFieldH256(sfManifestID)));
+        }
+        if (auto const sle = env.le(keylet::manifest(eph2.pk())); BEAST_EXPECT(sle))
+        {
+            BEAST_EXPECTS(
+                sle->getFieldH256(sfManifestID) == keylet::manifest(master.pk()).key,
+                to_string(sle->getFieldH256(sfManifestID)));
+        }
+
         // Replaying the manifest we just applied, and anything older, is
         // rejected on sequence. This is what prevents replay: the transaction
         // is unsigned, so nothing else would.
         expectEngineResult(submit(env, makeManifest(master, eph2, 2)), "tefPAST_MANIFEST_SEQ");
         expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tefPAST_MANIFEST_SEQ");
         BEAST_EXPECTS(env.seq(master) == seqBefore, std::to_string(env.seq(master)));
+
+        // The refusals charged nothing and changed nothing: the account paid
+        // for its two manifests of 208 bytes, 2 * 10 * (100 + 10 * 208).
+        env.close();
+        env.require(Balance(master, XRP(1000) - drops(2 * 21'800)));
+        if (auto const sle = env.le(keylet::manifest(master.pk())); BEAST_EXPECT(sle))
+        {
+            BEAST_EXPECTS(
+                sle->getFieldU32(sfSequence) == 2, std::to_string(sle->getFieldU32(sfSequence)));
+        }
+        BEAST_EXPECT(env.le(keylet::manifest(eph2.pk())));
+        BEAST_EXPECT(!env.le(keylet::manifest(eph1.pk())));
     }
 
     void
@@ -454,7 +511,7 @@ class SetManifest_test : public beast::unit_test::Suite
         env.fund(XRP(1000), master);
         env.close();
 
-        submit(env, makeManifest(master, ephemeral, 1));
+        expectEngineResult(submit(env, makeManifest(master, ephemeral, 1)), "tesSUCCESS");
         env.close();
 
         expectEngineResult(
@@ -480,6 +537,17 @@ class SetManifest_test : public beast::unit_test::Suite
 
         // Nothing supersedes a revocation.
         expectEngineResult(submit(env, makeManifest(master, ephemeral, 2)), "tefREVOKED_MANIFEST");
+
+        // The refusal charged nothing and changed nothing.
+        env.close();
+        env.require(Balance(master, XRP(1000) - drops(21'800) - drops(11'700)));
+        if (auto const sle = env.le(keylet::manifest(master.pk())); BEAST_EXPECT(sle))
+        {
+            BEAST_EXPECTS(
+                sle->getFieldU32(sfSequence) == 0xFFFFFFFF,
+                std::to_string(sle->getFieldU32(sfSequence)));
+        }
+        BEAST_EXPECT(!env.le(keylet::manifest(ephemeral.pk())));
     }
 
     void
@@ -496,7 +564,7 @@ class SetManifest_test : public beast::unit_test::Suite
         env.fund(XRP(1000), master);
         env.close();
 
-        submit(env, makeManifest(master, eph1, 1));
+        expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tesSUCCESS");
         env.close();
 
         auto& cache = env.app().getValidatorManifests();
@@ -529,7 +597,7 @@ class SetManifest_test : public beast::unit_test::Suite
 
         // A rotation on-ledger is picked up, and the superseded ephemeral key
         // stops resolving.
-        submit(env, makeManifest(master, eph2, 2));
+        expectEngineResult(submit(env, makeManifest(master, eph2, 2)), "tesSUCCESS");
         env.close();
 
         {
@@ -550,7 +618,9 @@ class SetManifest_test : public beast::unit_test::Suite
 
         // A revocation reaches the cache too, and is the one thing that must
         // never be lost: forgetting it would mean trusting the old key again.
-        submit(env, makeManifest(master, eph2, std::numeric_limits<std::uint32_t>::max()));
+        expectEngineResult(
+            submit(env, makeManifest(master, eph2, std::numeric_limits<std::uint32_t>::max())),
+            "tesSUCCESS");
         env.close();
 
         {
@@ -575,7 +645,7 @@ class SetManifest_test : public beast::unit_test::Suite
         env.fund(XRP(1000), master);
         env.close();
 
-        submit(env, makeManifest(master, eph1, 1));
+        expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tesSUCCESS");
         env.close();
 
         auto& cache = env.app().getValidatorManifests();
@@ -607,7 +677,7 @@ class SetManifest_test : public beast::unit_test::Suite
 
         // A rotation is recovered from the new ephemeral key alone, and the
         // superseded key stops resolving because its object is gone.
-        submit(env, makeManifest(master, eph2, 2));
+        expectEngineResult(submit(env, makeManifest(master, eph2, 2)), "tesSUCCESS");
         env.close();
 
         {
@@ -637,7 +707,9 @@ class SetManifest_test : public beast::unit_test::Suite
         // A revoked master publishes no ephemeral object at all, so this
         // direction goes quiet. The revocation still reaches the cache by
         // master key, which is what applyLedger() is for.
-        submit(env, makeManifest(master, eph2, std::numeric_limits<std::uint32_t>::max()));
+        expectEngineResult(
+            submit(env, makeManifest(master, eph2, std::numeric_limits<std::uint32_t>::max())),
+            "tesSUCCESS");
         env.close();
 
         BEAST_EXPECT(!env.le(keylet::manifest(eph2.pk())));
@@ -662,6 +734,11 @@ class SetManifest_test : public beast::unit_test::Suite
         // The master key's account must exist: it pays the fee and holds the
         // pointer to the manifest.
         expectEngineResult(submit(env, makeManifest(unfunded, ephemeral, 1)), "terNO_ACCOUNT");
+
+        env.close();
+        BEAST_EXPECT(!env.le(keylet::account(unfunded.id())));
+        BEAST_EXPECT(!env.le(keylet::manifest(unfunded.pk())));
+        BEAST_EXPECT(!env.le(keylet::manifest(ephemeral.pk())));
     }
 
     void
@@ -680,23 +757,25 @@ class SetManifest_test : public beast::unit_test::Suite
 
         // An ephemeral key already claimed by a different account would
         // collide with -- and clobber -- that account's manifest object.
-        submit(env, makeManifest(master, ephemeral, 1));
+        expectEngineResult(submit(env, makeManifest(master, ephemeral, 1)), "tesSUCCESS");
         env.close();
 
         // Every refusal over a key in use is tef. The transaction is unsigned
         // and consumes no sequence, so anyone holding it could resubmit it in
         // every ledger; a tec would charge the master account each time.
-        auto const masterBalance = env.balance(master);
-        auto const otherBalance = env.balance(other);
-
         expectEngineResult(
             submit(env, makeManifest(other, ephemeral, 1)), "tefMANIFEST_KEY_IN_USE");
+        env.close();
+        env.require(Balance(other, XRP(1000)));
 
         // A newer manifest that keeps the current ephemeral key. Every
         // manifest cache refuses it, so the ledger must too, or it would stay
         // ahead of what any node believes.
         expectEngineResult(
             submit(env, makeManifest(master, ephemeral, 2)), "tefMANIFEST_KEY_IN_USE");
+        env.close();
+        // 10 * (100 + 10 * 208)
+        env.require(Balance(master, XRP(1000) - drops(21'800)));
 
         // A master key that is already another account's ephemeral key: the
         // two kinds of manifest keylet share one namespace.
@@ -705,17 +784,17 @@ class SetManifest_test : public beast::unit_test::Suite
         env.fund(XRP(1000), third);
         env.close();
 
-        auto const thirdBalance = env.balance(third);
         expectEngineResult(submit(env, makeManifest(other, third, 1)), "tesSUCCESS");
         env.close();
 
         expectEngineResult(submit(env, makeManifest(third, thirdEph, 1)), "tefMANIFEST_KEY_IN_USE");
         env.close();
 
-        // Nothing was charged and nothing was written.
-        env.require(Balance(master, masterBalance));
-        env.require(Balance(third, thirdBalance));
-        BEAST_EXPECT(env.balance(other) < otherBalance);
+        // The refusals charged nothing: each balance is the funded amount
+        // minus the fee of that account's one success.
+        env.require(Balance(master, XRP(1000) - drops(21'800)));
+        env.require(Balance(third, XRP(1000)));
+        env.require(Balance(other, XRP(1000) - drops(21'800)));
         if (auto const sle = env.le(keylet::manifest(master.pk())); BEAST_EXPECT(sle))
         {
             BEAST_EXPECTS(
@@ -755,14 +834,24 @@ class SetManifest_test : public beast::unit_test::Suite
 
         // An on-ledger manifest outlives its account: neither copy is in the
         // owner directory, and sfManifestID is the only link to them.
-        env(acctdelete(master, dest),
-            Fee(drops(env.current()->fees().increment)),
-            Ter(tecHAS_OBLIGATIONS));
+        auto const deleteFee = drops(env.current()->fees().increment);
+        env(acctdelete(master, dest), Fee(deleteFee), Ter(tecHAS_OBLIGATIONS));
         env.close();
 
         BEAST_EXPECT(env.le(keylet::account(master.id())));
         BEAST_EXPECT(env.le(keylet::manifest(master.pk())));
         BEAST_EXPECT(env.le(keylet::manifest(ephemeral.pk())));
+        if (auto const sle = env.le(master); BEAST_EXPECT(sle))
+        {
+            BEAST_EXPECTS(
+                sle->getFieldH256(sfManifestID) == keylet::manifest(master.pk()).key,
+                to_string(sle->getFieldH256(sfManifestID)));
+        }
+
+        // The account paid for its manifest of 208 bytes,
+        // 10 * (100 + 10 * 208), and a tec result claims the Fee of the
+        // refused delete.
+        env.require(Balance(master, XRP(1000) - drops(21'800) - deleteFee));
 
         // An account of the same age without one goes as usual.
         env(acctdelete(plain, dest), Fee(drops(env.current()->fees().increment)));
@@ -1469,6 +1558,10 @@ class SetManifest_test : public beast::unit_test::Suite
         }
 
         BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
+        BEAST_EXPECT(!env.le(keylet::manifest(ephemeral.pk())));
+        if (auto const sle = env.le(master); BEAST_EXPECT(sle))
+            BEAST_EXPECT(!sle->isFieldPresent(sfManifestID));
+        env.require(Balance(master, XRP(1000)));
     }
 
     void
