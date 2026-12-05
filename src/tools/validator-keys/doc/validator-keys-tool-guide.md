@@ -243,9 +243,10 @@ steps against the manifest from `finish_token`:
 The checks are the ones a server makes before trusting the list: the manifest
 deserializes, verifies, is no longer than a server accepts and names
 `public_key`; each blob applies its own manifest, else the top-level one, and
-the manifest in use is the first applied until one with a higher sequence
-replaces it; every blob's signature verifies under that manifest's signing
-key; every blob parses as a server parses it; none has expired; and each
+every blob's signature verifies under the newest manifest the blobs apply,
+since a server verifies under the newest manifest it holds, so the first blob
+must apply that manifest and no other manifest may have its sequence;
+every blob parses as a server parses it; none has expired; and each
 blob's `sequence` is above the one before it. A blob whose `effective` time is
 still to come does not fail the check; its `effective` time is in the report.
 

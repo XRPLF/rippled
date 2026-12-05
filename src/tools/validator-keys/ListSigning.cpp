@@ -106,6 +106,7 @@ checkedList(std::string bytes, json::Value const& jv)
         jv[jss::validators].size() == 0)
         Throw<std::runtime_error>("\"validators\" must be a non-empty array");
 
+    std::set<PublicKey> seen;
     for (auto const& entry : jv[jss::validators])
     {
         if (!entry.isObject() || !entry.isMember(jss::validation_public_key) ||
@@ -122,7 +123,7 @@ checkedList(std::string bytes, json::Value const& jv)
         // A server counts each entry toward the key's publisher count
         // (ValidatorList::updatePublisherList), so a repeat would count one
         // publisher twice against the list threshold.
-        if (std::ranges::contains(list.validators, *key))
+        if (!seen.insert(*key).second)
             Throw<std::runtime_error>("\"validators\" lists " + keyText + " more than once");
 
         if (entry.isMember(jss::manifest))
@@ -309,9 +310,25 @@ struct Report
     }
 };
 
+// What a blob is verified under: a manifest's signing key, sequence and
+// bytes.
+struct Signer
+{
+    PublicKey signingKey;
+    std::uint32_t sequence;
+    std::string serialized;
+};
+
+// A publisher and its document's top-level manifest.
+struct Publisher
+{
+    PublicKey masterKey;
+    Signer top;
+};
+
 // Checks the document's `public_key` and `manifest`. Returns nothing when the
 // report is final.
-[[nodiscard]] std::optional<Manifest>
+[[nodiscard]] std::optional<Publisher>
 publisherManifest(
     json::Value const& list,
     std::optional<PublicKey> const& expectedKey,
@@ -344,7 +361,15 @@ publisherManifest(
         report.fail("\"public_key\" is not the manifest's master key");
     if (expectedKey && *expectedKey != manifest->masterKey)
         report.fail("the master key is not the expected key");
-    return manifest;
+    return Publisher{
+        .masterKey = manifest->masterKey,
+        .top =
+            Signer{
+                .signingKey = *manifest->signingKey,
+                .sequence = manifest->sequence,
+                .serialized = manifest->serialized,
+            },
+    };
 }
 
 // The blobs of a version 1 or 2 document. Returns nothing when the report is
@@ -394,133 +419,103 @@ documentEntries(json::Value const& list, std::uint32_t version, Report& report)
     return entries;
 }
 
-// Checks the blobs of a document in order, the way a server applies them.
-class BlobChecker
+// The manifest each blob applies on a server: its own, else the top-level
+// one. A blob whose own manifest is not usable is reported and takes the
+// top-level one.
+[[nodiscard]] std::vector<Signer>
+effectiveManifests(
+    std::vector<BlobEntry> const& entries,
+    Publisher const& publisher,
+    Report& report)
 {
-public:
-    // The signing key and sequence of the manifest a server holds.
-    struct Held
+    std::vector<Signer> effective;
+    effective.reserve(entries.size());
+    for (std::size_t i = 0; i < entries.size(); ++i)
     {
-        PublicKey signingKey;
-        std::uint32_t sequence;
-    };
-
-private:
-    Report& report_;
-    PublicKey masterKey_;
-    Held top_;
-    // Unset until the first blob applies a manifest.
-    std::optional<Held> held_;
-    std::optional<std::set<PublicKey>> want_;
-    std::uint32_t now_;
-    // The sequence and index of the last blob that parsed, for the order check.
-    std::optional<std::pair<std::uint32_t, std::size_t>> previous_;
-    std::size_t index_ = 0;
-
-public:
-    // @p top is the document's own manifest, of the publisher @p masterKey.
-    BlobChecker(
-        Report& report,
-        PublicKey const& masterKey,
-        Held top,
-        std::optional<UnsignedList> const& expectedRoster,
-        std::uint32_t now)
-        : report_(report), masterKey_(masterKey), top_(std::move(top)), now_(now)
-    {
-        if (expectedRoster)
-            want_.emplace(expectedRoster->validators.begin(), expectedRoster->validators.end());
-    }
-
-    void
-    check(BlobEntry const& entry)
-    {
-        auto const index = index_++;
-        auto const where = "blob " + std::to_string(index);
-        auto const held = apply(entry, where);
-
-        auto const sig = strUnHex(entry.signature);
-        auto const data = base64Decode(entry.blob);
-        if (!sig || !verify(held.signingKey, makeSlice(data), makeSlice(*sig)))
-            report_.fail(where + ": the signature does not verify under the signing key");
-
-        report_.json["blobs"].append(contents(data, index, where));
-    }
-
-    // The manifest a server holds after the blobs checked so far.
-    [[nodiscard]] Held
-    held() const
-    {
-        return held_.value_or(top_);
-    }
-
-private:
-    // Each blob applies its own manifest, else the top-level one, and a
-    // server keeps the first applied until a higher sequence replaces it.
-    Held
-    apply(BlobEntry const& entry, std::string const& where)
-    {
-        Held effective = top_;
-        if (entry.manifest)
+        auto const where = "blob " + std::to_string(i);
+        effective.push_back(publisher.top);
+        if (!entries[i].manifest)
+            continue;
+        auto const own = parseManifest(*entries[i].manifest);
+        if (!own || own->masterKey != publisher.masterKey)
         {
-            auto const own = parseManifest(*entry.manifest);
-            if (!own || own->masterKey != masterKey_)
-            {
-                report_.fail(where + ": its \"manifest\" is not this publisher's");
-            }
-            else if (own->revoked() || !own->signingKey)
-            {
-                report_.fail(where + ": its \"manifest\" revokes the publisher's master key");
-            }
-            else
-            {
-                effective = Held{.signingKey = *own->signingKey, .sequence = own->sequence};
-            }
+            report.fail(where + ": its \"manifest\" is not this publisher's");
         }
-        if (!held_ || effective.sequence > held_->sequence)
-            held_ = effective;
-        return *held_;
+        else if (own->revoked() || !own->signingKey)
+        {
+            report.fail(where + ": its \"manifest\" revokes the publisher's master key");
+        }
+        else
+        {
+            effective.back() = Signer{
+                .signingKey = *own->signingKey,
+                .sequence = own->sequence,
+                .serialized = own->serialized,
+            };
+        }
     }
+    return effective;
+}
 
-    // Parses a blob and checks its expiry, order and validators.
-    [[nodiscard]] json::Value
-    contents(std::string const& data, std::size_t index, std::string const& where)
+// The manifest every blob must be signed under. A server verifies a blob
+// under the newest manifest it holds, so that is the newest one the blobs
+// apply; a server that fetches the document for the first time must hold it
+// from blob 0 on, and it keeps the first of two manifests of one sequence.
+[[nodiscard]] Signer
+newestManifest(std::vector<Signer> const& effective, Report& report)
+{
+    auto const& newest = *std::ranges::max_element(effective, {}, &Signer::sequence);
+    for (std::size_t i = 0; i < effective.size(); ++i)
     {
-        json::Value found(json::ValueType::Object);
-        std::optional<UnsignedList> parsed;
-        try
+        auto const where = "blob " + std::to_string(i);
+        if (effective[i].sequence == newest.sequence &&
+            effective[i].serialized != newest.serialized)
         {
-            parsed = checkedList(data, parseObject(data));
+            report.fail(
+                where + ": its manifest has sequence " + std::to_string(newest.sequence) +
+                ", as another manifest of the document has");
         }
-        catch (std::runtime_error const& e)
-        {
-            report_.fail(where + ": " + e.what());
-            return found;
-        }
-
-        found[jss::sequence] = parsed->sequence;
-        if (parsed->effective)
-            found[jss::effective] = *parsed->effective;
-        found[jss::expiration] = parsed->expiration;
-        found[jss::validators] = json::UInt(parsed->validators.size());
-        found["expired"] = parsed->expiration <= now_;
-
-        if (parsed->expiration <= now_)
-            report_.fail(where + ": expired");
-
-        if (previous_ && parsed->sequence <= previous_->first)
-        {
-            report_.fail(
-                where + ": \"sequence\" is not above blob " + std::to_string(previous_->second) +
-                "'s");
-        }
-        previous_.emplace(parsed->sequence, index);
-
-        if (want_ &&
-            std::set<PublicKey>(parsed->validators.begin(), parsed->validators.end()) != *want_)
-            report_.fail(where + ": the validators differ from the expected list");
-        return found;
     }
-};
+    if (effective.front().sequence != newest.sequence)
+    {
+        report.fail(
+            "blob 0: its manifest has sequence " + std::to_string(effective.front().sequence) +
+            ", below the document's newest, " + std::to_string(newest.sequence) +
+            "; a server that holds the newest refuses the blob");
+    }
+    return newest;
+}
+
+// Parses a blob and reports its fields; nothing if it does not parse.
+[[nodiscard]] std::optional<UnsignedList>
+blobContents(
+    std::string const& data,
+    std::string const& where,
+    std::uint32_t now,
+    json::Value& found,
+    Report& report)
+{
+    std::optional<UnsignedList> parsed;
+    try
+    {
+        parsed = checkedList(data, parseObject(data));
+    }
+    catch (std::runtime_error const& e)
+    {
+        report.fail(where + ": " + e.what());
+        return std::nullopt;
+    }
+
+    found[jss::sequence] = parsed->sequence;
+    if (parsed->effective)
+        found[jss::effective] = *parsed->effective;
+    found[jss::expiration] = parsed->expiration;
+    found[jss::validators] = json::UInt(parsed->validators.size());
+    found["expired"] = parsed->expiration <= now;
+    if (parsed->expiration <= now)
+        report.fail(where + ": expired");
+    return parsed;
+}
 
 }  // namespace
 
@@ -681,38 +676,65 @@ verifyList(
     if (!list.isObject())
     {
         report.fail("the list is not a JSON object");
-        return report.json;
+        return std::move(report.json);
     }
 
     auto const version = listInteger(list, jss::version);
     if (!version || (*version != 1 && *version != 2))
     {
         report.fail("\"version\" must be 1 or 2");
-        return report.json;
+        return std::move(report.json);
     }
     report.json[jss::version] = *version;
 
-    auto const manifest = publisherManifest(list, expectedKey, report);
-    if (!manifest || !manifest->signingKey)
-        return report.json;
+    auto const publisher = publisherManifest(list, expectedKey, report);
+    if (!publisher)
+        return std::move(report.json);
 
-    BlobChecker checker(
-        report,
-        manifest->masterKey,
-        {.signingKey = *manifest->signingKey, .sequence = manifest->sequence},
-        expectedRoster,
-        now);
-    if (auto const entries = documentEntries(list, *version, report))
+    auto const entries = documentEntries(list, *version, report);
+    if (!entries)
     {
-        report.json["blobs"] = json::Value(json::ValueType::Array);
-        for (auto const& entry : *entries)
-            checker.check(entry);
+        report.json["signing_key"] = strHex(publisher->top.signingKey);
+        return std::move(report.json);
     }
-    // The manifest a server holds after the blobs: the document's, or a
-    // blob's own.
-    report.json["signing_key"] = strHex(checker.held().signingKey);
-    report.json["manifest_sequence"] = checker.held().sequence;
-    return report.json;
+
+    auto const newest = newestManifest(effectiveManifests(*entries, *publisher, report), report);
+    report.json["signing_key"] = strHex(newest.signingKey);
+    report.json["manifest_sequence"] = newest.sequence;
+
+    std::optional<std::set<PublicKey>> want;
+    if (expectedRoster)
+        want.emplace(expectedRoster->validators.begin(), expectedRoster->validators.end());
+
+    report.json["blobs"] = json::Value(json::ValueType::Array);
+    // The sequence and index of the last blob that parsed, for the order check.
+    std::optional<std::pair<std::uint32_t, std::size_t>> previous;
+    for (std::size_t i = 0; i < entries->size(); ++i)
+    {
+        auto const& entry = (*entries)[i];
+        auto const where = "blob " + std::to_string(i);
+        auto const sig = strUnHex(entry.signature);
+        auto const data = base64Decode(entry.blob);
+        if (!sig || !verify(newest.signingKey, makeSlice(data), makeSlice(*sig)))
+            report.fail(where + ": the signature does not verify under the signing key");
+
+        json::Value found(json::ValueType::Object);
+        if (auto const parsed = blobContents(data, where, now, found, report))
+        {
+            if (previous && parsed->sequence <= previous->first)
+            {
+                report.fail(
+                    where + ": \"sequence\" is not above blob " + std::to_string(previous->second) +
+                    "'s");
+            }
+            previous.emplace(parsed->sequence, i);
+            if (want &&
+                std::set<PublicKey>(parsed->validators.begin(), parsed->validators.end()) != *want)
+                report.fail(where + ": the validators differ from the expected list");
+        }
+        report.json["blobs"].append(found);
+    }
+    return std::move(report.json);
 }
 
 }  // namespace xrpl::tools

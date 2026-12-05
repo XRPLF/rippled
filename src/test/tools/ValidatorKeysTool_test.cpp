@@ -213,6 +213,24 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
         return signer.sign(std::string(bytes.begin(), bytes.end()));
     }
 
+    // Whether one server takes @p doc on two fetches in a row with no blob
+    // refused. The second fetch finds a server that holds the document's
+    // newest manifest.
+    bool
+    serverTakesTwice(jtx::Env& env, PublicKey const& publisher, json::Value const& doc)
+    {
+        Server server(env, publisher);
+        BEAST_EXPECT(server.loaded);
+        for (int fetch = 0; fetch < 2; ++fetch)
+        {
+            auto const worst = apply(server.trusted, doc).worstDisposition();
+            if (worst == ListDisposition::Invalid || worst == ListDisposition::Untrusted ||
+                worst == ListDisposition::UnsupportedVersion)
+                return false;
+        }
+        return true;
+    }
+
     static std::uint32_t
     nowOf(jtx::Env& env)
     {
@@ -421,6 +439,22 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
             auto const best = serverBest(env, master, doc);
             BEAST_EXPECTS(
                 best == ListDisposition::Accepted || best == ListDisposition::Pending, name);
+            BEAST_EXPECTS(serverTakesTwice(env, master, doc), name);
+        }
+
+        // A blob under the older manifest, then one that carries the newer
+        // manifest: a new server takes both on its first fetch and refuses
+        // the first blob on the next, so verify_list refuses the document.
+        {
+            auto doc = signedList(older, master, list1, 2, std::nullopt, now);
+            json::Value entry(json::ValueType::Object);
+            entry[jss::blob] = base64Encode(list2.bytes);
+            entry[jss::signature] = signText(list2.bytes, signer);
+            entry[jss::manifest] = signer.manifest;
+            doc[jss::blobs_v2].append(entry);
+            BEAST_EXPECT(serverBest(env, master, doc) == ListDisposition::Accepted);
+            BEAST_EXPECT(!serverTakesTwice(env, master, doc));
+            BEAST_EXPECT(!verifyList(doc, std::nullopt, std::nullopt, now)["ok"].asBool());
         }
     }
 

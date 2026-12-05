@@ -1105,8 +1105,9 @@ TEST_F(ListSigningTest, verify_rejects)
         expectOk(fine);
     }
     {
-        // An entry with a newer manifest moves the signing key for that blob and
-        // the ones after it, as a server would.
+        // A later entry with a newer manifest: a server that holds that
+        // manifest verifies every blob under it, so the first blob, signed
+        // under the older one, is refused.
         SigningKeys rotated = publisher.keys;
         auto const token2 = rotated.createToken(KeyType::Ed25519);
         auto const manifest2 = required(deserializeManifest(base64Decode(token2.manifest)));
@@ -1118,11 +1119,15 @@ TEST_F(ListSigningTest, verify_rejects)
         entry[jss::manifest] = token2.manifest;
         auto newer = v2;
         newer[jss::blobs_v2].append(entry);
-        auto const report = verifyList(newer, std::nullopt, std::nullopt, now);
-        EXPECT_TRUE(report["ok"].asBool()) << to_string(report);
-        EXPECT_EQ(report["manifest_sequence"].asUInt(), 2u);
+        expectError(
+            newer,
+            "blob 0: its manifest has sequence 1, below the document's newest, 2; a server that "
+            "holds the newest refuses the blob");
+        expectError(newer, "blob 0: the signature does not verify under the signing key");
+        EXPECT_EQ(
+            verifyList(newer, std::nullopt, std::nullopt, now)["manifest_sequence"].asUInt(), 2u);
 
-        // Placed first, it invalidates the blob signed under the older key
+        // Placed first, it also leaves the blob signed under the older key refused
         auto reordered = v2;
         reordered[jss::blobs_v2] = json::Value(json::ValueType::Array);
         reordered[jss::blobs_v2].append(entry);
@@ -1130,7 +1135,8 @@ TEST_F(ListSigningTest, verify_rejects)
         expectError(reordered, "blob 1: the signature does not verify under the signing key");
     }
     {
-        // A first entry's older manifest is the one held, so its blob verifies under the older key
+        // A blob that carries its own manifest never applies the top-level
+        // one, so the blob's own manifest is the newest a server holds
         SigningKeys rotated = publisher.keys;
         auto const token2 = rotated.createToken(KeyType::Ed25519);
         auto const manifest2 = required(deserializeManifest(base64Decode(token2.manifest)));
@@ -1347,7 +1353,8 @@ TEST_F(ListSigningTest, boundaries)
             "{\"sequence\": 1, \"effective\": -1, \"expiration\": 1000, \"validators\": []}"),
         "\"effective\" must be an integer from 0 to 2147483647");
 
-    // An entry manifest of the held manifest's sequence does not replace it
+    // Two manifests of one sequence: a server keeps whichever it saw first, so
+    // the document is refused
     {
         auto const master = generateKeyPair(KeyType::Ed25519, randomSeed());
         auto const k1 = randomKeyPair(KeyType::Ed25519);
@@ -1373,9 +1380,11 @@ TEST_F(ListSigningTest, boundaries)
         second[jss::manifest] = manifestB;
         doc[jss::blobs_v2].append(second);
 
-        auto const report = verifyList(doc, std::nullopt, std::nullopt, now);
-        EXPECT_TRUE(report["ok"].asBool()) << to_string(report);
-        EXPECT_EQ(report["signing_key"].asString(), strHex(k1.first));
+        expectError(
+            doc, "blob 1: its manifest has sequence 5, as another manifest of the document has");
+        EXPECT_EQ(
+            verifyList(doc, std::nullopt, std::nullopt, now)["signing_key"].asString(),
+            strHex(k1.first));
     }
 
     // Version 2 without a document to append to holds exactly the new blob
