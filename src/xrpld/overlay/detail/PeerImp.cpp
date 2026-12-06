@@ -48,6 +48,7 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/LedgerHeader.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
@@ -1936,9 +1937,27 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
     protocol::TMProposeSet const& set = *m;
 
     auto const sig = makeSlice(set.signature());
+    auto const nodePubKey = makeSlice(set.nodepubkey());
+
+    // A validator reference names the ML-DSA-44 signing key of a manifest
+    // this server holds; every step below uses that key. The packet keeps the
+    // reference and is relayed as it came. A reference that names no key is
+    // dropped without a charge: its manifest may not have reached this server.
+    std::optional<PublicKey> referencedKey;
+    if (pq::isValidatorReference(nodePubKey))
+    {
+        referencedKey = app_.getValidatorManifests().getSigningKeyForm(PublicKey{nodePubKey});
+        if (!referencedKey)
+        {
+            JLOG(pJournal_.debug()) << "Proposal: no manifest for the validator reference";
+            return;
+        }
+    }
 
     if (!detail::proposalKeyAndSignatureValid(
-            makeSlice(set.nodepubkey()), sig, app_.getLedgerMaster().getValidatedRules()))
+            referencedKey ? referencedKey->slice() : nodePubKey,
+            sig,
+            app_.getLedgerMaster().getValidatedRules()))
     {
         JLOG(pJournal_.warn()) << "Proposal: malformed";
         fee_.update(resource::kFeeInvalidSignature, " invalid signature size for key type");
@@ -1955,7 +1974,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
     // RH TODO: when isTrusted = false we should probably also cache a key
     // suppression for 30 seconds to avoid doing a relatively expensive lookup
     // every time a spam packet is received
-    PublicKey const publicKey{makeSlice(set.nodepubkey())};
+    PublicKey const publicKey = referencedKey ? *referencedKey : PublicKey{nodePubKey};
     auto const isTrusted = app_.getValidators().trusted(publicKey);
 
     // If the operator has specified that untrusted proposals be dropped then
@@ -2510,12 +2529,21 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
         std::shared_ptr<STValidation> val;
         {
             SerialIter sit(makeSlice(m->validation()));
+            // Set when a validator reference names no signing key. Its
+            // manifest may not have reached this server, so the validation is
+            // dropped without a charge and is not relayed.
+            bool unresolved = false;
             try
             {
                 val = std::make_shared<STValidation>(
                     std::ref(sit),
                     [this](PublicKey const& pk) {
                         return calcNodeID(app_.getValidatorManifests().getMasterKey(pk));
+                    },
+                    [this, &unresolved](PublicKey const& reference) {
+                        auto key = app_.getValidatorManifests().getSigningKeyForm(reference);
+                        unresolved = !key;
+                        return key;
                     },
                     STValidation::DeserializeOptions{
                         .checkSignature = false,
@@ -2524,6 +2552,12 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
             }
             catch (std::exception const& e)
             {
+                if (unresolved)
+                {
+                    JLOG(pJournal_.debug())
+                        << "Validation: no manifest for the validator reference";
+                    return;
+                }
                 JLOG(pJournal_.warn()) << "Validation: Exception, " << e.what();
                 fee_.update(resource::kFeeInvalidData, e.what());
                 return;

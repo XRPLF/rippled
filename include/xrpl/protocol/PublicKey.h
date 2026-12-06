@@ -304,6 +304,17 @@ verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept;
 NodeID
 calcNodeID(PublicKey const&);
 
+/**
+ * The validator reference that names a signing key in proposals and
+ * validations: 0xF2 and SHA-512-half of the key form (pq::makeKeyForm).
+ *
+ * @param signingKey A validator signing key.
+ * @return The 33-byte reference for an ML-DSA-44 key; std::nullopt for a key
+ *         of any other type and for a reference.
+ */
+[[nodiscard]] std::optional<PublicKey>
+validatorReference(PublicKey const& signingKey);
+
 // VFALCO This belongs in AccountID.h but
 //        is here because of header issues
 /**

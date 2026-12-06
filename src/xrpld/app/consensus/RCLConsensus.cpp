@@ -13,6 +13,7 @@
 #include <xrpld/app/ledger/OpenLedger.h>
 #include <xrpld/app/misc/FeeVote.h>
 #include <xrpld/app/misc/NegativeUNLVote.h>
+#include <xrpld/app/misc/OnChainManifests.h>
 #include <xrpld/app/misc/TxQ.h>
 #include <xrpld/app/misc/ValidatorKeys.h>
 #include <xrpld/app/misc/ValidatorList.h>
@@ -245,7 +246,9 @@ RCLConsensus::Adaptor::propose(RCLCxPeerPos::Proposal const& proposal)
 
     auto const& keys = *validatorKeys_.keys;
 
-    prop.set_nodepubkey(keys.publicKey.data(), keys.publicKey.size());
+    auto const reference = signingKeyReference(keys);
+    auto const& nodePubKey = reference ? *reference : keys.publicKey;
+    prop.set_nodepubkey(nodePubKey.data(), nodePubKey.size());
 
     auto sig = signDigest(keys.publicKey, keys.secretKey, proposal.signingHash());
 
@@ -262,6 +265,15 @@ RCLConsensus::Adaptor::propose(RCLCxPeerPos::Proposal const& proposal)
     app_.getHashRouter().addSuppression(suppression);
 
     app_.getOverlay().broadcast(prop);
+}
+
+std::optional<PublicKey>
+RCLConsensus::Adaptor::signingKeyReference(ValidatorKeys::Keys const& keys) const
+{
+    auto const validated = ledgerMaster_.getValidatedLedger();
+    if (!validated)
+        return std::nullopt;
+    return validatorSigningReference(*validated, keys.masterPublicKey, keys.publicKey, j_);
 }
 
 void
@@ -870,7 +882,8 @@ RCLConsensus::Adaptor::validate(RCLCxLedger const& ledger, RCLTxSet const& txns,
                 if (!amendments.empty())
                     v.setFieldV256(sfAmendments, STVector256(sfAmendments, amendments));
             }
-        });
+        },
+        signingKeyReference(keys));
 
     auto const serialized = v->getSerialized();
 

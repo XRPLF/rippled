@@ -71,6 +71,31 @@ applyLedgerSigningKey(
     PublicKey const& signingKey);
 
 /**
+ * The validator reference that this server's proposals and validations carry
+ * in place of its signing key.
+ *
+ * A server sends the reference only when every other server can resolve it:
+ * `validated` has featureQuantum and OnChainManifests enabled, and its
+ * manifest entry for `masterKey` holds a manifest of `masterKey` whose
+ * signing key is `signingKey`.
+ *
+ * @param validated The last validated ledger
+ * @param masterKey This server's master public key
+ * @param signingKey This server's current signing public key
+ * @param j Journal for a manifest that does not parse
+ *
+ * @return validatorReference(signingKey) when the conditions hold and
+ *     `signingKey` is an ML-DSA-44 key; otherwise std::nullopt, and the
+ *     server sends `signingKey`
+ */
+[[nodiscard]] std::optional<PublicKey>
+validatorSigningReference(
+    ReadView const& validated,
+    PublicKey const& masterKey,
+    PublicKey const& signingKey,
+    beast::Journal j);
+
+/**
  * Build the SetManifest transaction for the manifest that `cache` holds for
  * a master key.
  *

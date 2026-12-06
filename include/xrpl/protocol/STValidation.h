@@ -9,6 +9,7 @@
 #include <xrpl/basics/contract.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/protocol/KeyAlgorithm.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/SOTemplate.h>
@@ -88,6 +89,34 @@ public:
     STValidation(SerialIter& sit, LookupNodeID&& lookupNodeID, DeserializeOptions options);
 
     /**
+     * Construct a STValidation from a peer from serialized data whose
+     * sfSigningPubKey may be a validator reference.
+     *
+     * The object keeps the reference in sfSigningPubKey, so the signing hash
+     * covers it. getSignerPublic() returns the signing key that the reference
+     * names, and the signature verifies with that key.
+     *
+     * @param sit Iterator over serialized data
+     * @param lookupNodeID As in the constructor above; called with the
+     *                     signing key, never with the reference
+     * @param resolveReference Invocable with signature
+     *                         std::optional<PublicKey>(PublicKey const&),
+     *                         called with a validator reference and
+     *                         returning the signing key it names, or
+     *                         std::nullopt when it names none
+     * @param options Options controlling deserialization
+     *
+     * @note Throws if the object is not valid, and if a validator reference
+     *       names no signing key
+     */
+    template <class LookupNodeID, class ResolveReference>
+    STValidation(
+        SerialIter& sit,
+        LookupNodeID&& lookupNodeID,
+        ResolveReference&& resolveReference,
+        DeserializeOptions options);
+
+    /**
      * Construct, sign and trust a new STValidation issued by this node.
      *
      * @param signTime When the validation is signed
@@ -95,6 +124,8 @@ public:
      * @param secretKey The current signing secret key
      * @param nodeID ID corresponding to node's public master key
      * @param f callback function to "fill" the validation with necessary data
+     * @param reference validatorReference(pk), to write to sfSigningPubKey in
+     *                  place of pk; std::nullopt writes pk
      */
     template <typename F>
     STValidation(
@@ -102,7 +133,8 @@ public:
         PublicKey const& pk,
         SecretKey const& sk,
         NodeID const& nodeID,
-        F&& f);
+        F&& f,
+        std::optional<PublicKey> const& reference = std::nullopt);
 
     // Hash of the validated ledger
     [[nodiscard]] UInt256
@@ -187,9 +219,32 @@ private:
 
 template <class LookupNodeID>
 STValidation::STValidation(SerialIter& sit, LookupNodeID&& lookupNodeID, DeserializeOptions options)
+    : STValidation(
+          sit,
+          std::forward<LookupNodeID>(lookupNodeID),
+          [](PublicKey const&) { return std::optional<PublicKey>{}; },
+          options)
+{
+}
+
+template <class LookupNodeID, class ResolveReference>
+STValidation::STValidation(
+    SerialIter& sit,
+    LookupNodeID&& lookupNodeID,
+    ResolveReference&& resolveReference,
+    DeserializeOptions options)
     : STObject(validationFormat(), sit, sfValidation, options.requireCanonicalOrder)
-    , signingPubKey_([this] {
+    , signingPubKey_([this, &resolveReference]() -> PublicKey {
         auto const spk = getFieldVL(sfSigningPubKey);
+
+        if (pq::isValidatorReference(makeSlice(spk)))
+        {
+            auto const key = resolveReference(PublicKey{makeSlice(spk)});
+            if (!key ||
+                !isKeyAllowed(*key, KeyRole::ValidatorSigning, EnabledAlgorithms::compiled()))
+                Throw<std::runtime_error>("Unresolved validator reference in validation");
+            return *key;
+        }
 
         if (!isKeyAllowed(makeSlice(spk), KeyRole::ValidatorSigning, EnabledAlgorithms::compiled()))
             Throw<std::runtime_error>("Invalid public key in validation");
@@ -216,6 +271,8 @@ STValidation::STValidation(SerialIter& sit, LookupNodeID&& lookupNodeID, Deseria
  * @param secretKey The current signing secret key
  * @param nodeID ID corresponding to node's public master key
  * @param f callback function to "fill" the validation with necessary data
+ * @param reference validatorReference(pk), to write to sfSigningPubKey in
+ *                  place of pk; std::nullopt writes pk
  */
 template <typename F>
 STValidation::STValidation(
@@ -223,7 +280,8 @@ STValidation::STValidation(
     PublicKey const& pk,
     SecretKey const& sk,
     NodeID const& nodeID,
-    F&& f)
+    F&& f,
+    std::optional<PublicKey> const& reference)
     : STObject(validationFormat(), sfValidation)
     , signingPubKey_(pk)
     , nodeID_(nodeID)
@@ -238,7 +296,10 @@ STValidation::STValidation(
     if (!isKeyAllowed(pk, KeyRole::ValidatorSigning, EnabledAlgorithms::compiled()))
         logicError("Validation signing requires secp256k1 or dilithium key");
 
-    setFieldVL(sfSigningPubKey, pk.slice());
+    if (reference && reference != validatorReference(pk))
+        logicError("Validation reference does not name the signing key");
+
+    setFieldVL(sfSigningPubKey, reference ? reference->slice() : pk.slice());
     setFieldU32(sfSigningTime, signTime.time_since_epoch().count());
 
     // Perform additional initialization

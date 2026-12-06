@@ -240,4 +240,16 @@ calcNodeID(PublicKey const& pk)
     return NodeID::fromRaw(static_cast<RipeshaHasher::result_type>(h));
 }
 
+std::optional<PublicKey>
+validatorReference(PublicKey const& signingKey)
+{
+    auto const* const algorithm = keyAlgorithmOf(signingKey);
+    if (algorithm == nullptr || algorithm->type != KeyType::Dilithium)
+        return std::nullopt;
+
+    auto const reference = pq::makeValidatorReference(
+        makeSlice(pq::makeKeyForm(pq::ParameterSet::MlDsa44, signingKey.slice())));
+    return PublicKey{makeSlice(reference)};
+}
+
 }  // namespace xrpl

@@ -369,6 +369,18 @@ ManifestCache::getMasterKey(PublicKey const& pk) const
     return pk;
 }
 
+std::optional<PublicKey>
+ManifestCache::getSigningKeyForm(PublicKey const& reference) const
+{
+    std::shared_lock const lock{mutex_};
+
+    if (auto const iter = referenceToSigningKey_.find(reference);
+        iter != referenceToSigningKey_.end())
+        return iter->second;
+
+    return std::nullopt;
+}
+
 std::optional<std::uint32_t>
 ManifestCache::getSequence(PublicKey const& pk) const
 {
@@ -691,6 +703,9 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
             return *d;
     }
 
+    // Hashed before the write lock is taken.
+    auto const reference = m.signingKey ? validatorReference(*m.signingKey) : std::nullopt;
+
     std::unique_lock const sl{mutex_};
     auto const iter = map_.find(m.masterKey);
 
@@ -724,6 +739,9 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
             signingToMasterKeys_.emplace(
                 *m.signingKey, m.masterKey);  // NOLINT(bugprone-unchecked-optional-access)
                                               // non-revoked manifest always has signingKey
+            if (reference)
+                referenceToSigningKey_.emplace(
+                    *reference, *m.signingKey);  // NOLINT(bugprone-unchecked-optional-access)
         }
 
         auto const masterKey = m.masterKey;
@@ -754,12 +772,18 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
     signingToMasterKeys_.erase(
         *iter->second.signingKey);  // NOLINT(bugprone-unchecked-optional-access) prewriteCheck
                                     // ensures old manifest is not revoked
+    if (auto const old = validatorReference(
+            *iter->second.signingKey))  // NOLINT(bugprone-unchecked-optional-access)
+        referenceToSigningKey_.erase(*old);
 
     if (!revoked)
     {
         signingToMasterKeys_.emplace(
             *m.signingKey, m.masterKey);  // NOLINT(bugprone-unchecked-optional-access)
                                           // non-revoked manifest always has signingKey
+        if (reference)
+            referenceToSigningKey_.emplace(
+                *reference, *m.signingKey);  // NOLINT(bugprone-unchecked-optional-access)
     }
 
     iter->second = std::move(m);

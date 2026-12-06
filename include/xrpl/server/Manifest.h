@@ -475,6 +475,12 @@ private:
      */
     HashMap<PublicKey, PublicKey> signingToMasterKeys_;
 
+    /**
+     * Current ML-DSA-44 signing keys stored by their validator reference
+     * (validatorReference()). A key of another type has no entry.
+     */
+    HashMap<PublicKey, PublicKey> referenceToSigningKey_;
+
     std::atomic<std::uint32_t> seq_{0};
 
     /**
@@ -631,6 +637,23 @@ public:
      */
     PublicKey
     getMasterKey(PublicKey const& pk) const;
+
+    /**
+     * Returns the signing key that a validator reference names.
+     *
+     * @param reference A validator reference, as a proposal or a validation
+     *     carries it in place of its signing key
+     *
+     * @return the ML-DSA-44 signing key of a current manifest whose
+     *     validatorReference() is `reference`, or std::nullopt when no
+     *     current manifest has it
+     *
+     * @par Thread Safety
+     *
+     * May be called concurrently
+     */
+    [[nodiscard]] std::optional<PublicKey>
+    getSigningKeyForm(PublicKey const& reference) const;
 
     /**
      * Returns master key's current manifest sequence.
