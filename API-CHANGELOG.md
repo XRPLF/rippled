@@ -42,6 +42,7 @@ Version 3.6.0 is not yet released.
   - The output of a command that the server rejected has `request` (from the server) and `request_sent` (from the client), both masked.
   - `rpc` has the arguments as typed, with `<masked>` in place of an argument that is a secret of the request and of each secret field of an argument that is JSON text. When the client refuses the command line, `rpc` has `<masked>` in place of each argument.
   - The client prints the keys that `wallet_propose` and `validation_create` return.
+- `simulate`: a `tx_json` that has a member named `error` is handled as each other `tx_json` with an unknown field, at every API version: the reply is `invalidParams` with the message `Field 'tx_json.error' is unknown.`. ([#8499](https://github.com/XRPLF/rippled/pull/8499))
 
 ## XRP Ledger server version 3.5.0
 
