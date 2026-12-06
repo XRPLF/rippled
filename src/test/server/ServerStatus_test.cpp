@@ -1078,7 +1078,7 @@ class ServerStatus_test : public beast::unit_test::Suite, public beast::test::En
             jv.append("invalid");
             doHTTPRequest(env, yield, false, resp, ec, to_string(jv));
             BEAST_EXPECT(resp.result() == boost::beast::http::status::bad_request);
-            BEAST_EXPECT(resp.body() == "Unable to parse request: \r\n");
+            BEAST_EXPECT(resp.body().contains("Request is not a JSON object"));
         }
 
         {
@@ -1089,7 +1089,7 @@ class ServerStatus_test : public beast::unit_test::Suite, public beast::test::En
             jv.append(j);
             doHTTPRequest(env, yield, false, resp, ec, to_string(jv));
             BEAST_EXPECT(resp.result() == boost::beast::http::status::bad_request);
-            BEAST_EXPECT(resp.body() == "Unable to parse request: \r\n");
+            BEAST_EXPECT(resp.body().contains("Batch requires API version 3 or above"));
         }
 
         {

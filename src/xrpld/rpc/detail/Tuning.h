@@ -70,8 +70,8 @@ constexpr auto kMaxValidatedLedgerAge = std::chrono::minutes{2};
 static constexpr int kMaxRequestSize = 1000000;
 
 /**
- * Maximum number of entries in a `method: "batch"` request, at every API
- * version.
+ * Maximum number of entries in a batch body, which is a `method: "batch"`
+ * request or an array, at every API version.
  */
 static constexpr unsigned kMaxBatchEntries = 100;
 

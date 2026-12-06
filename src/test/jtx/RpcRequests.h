@@ -153,6 +153,15 @@ postAtRippleRpc(
 makeBatch(std::vector<json::Value> const& entries);
 
 /**
+ * Builds a body that is an array, the batch form of JSON-RPC 2.0.
+ *
+ * @param entries The entries, in order.
+ * @return The body.
+ */
+[[nodiscard]] json::Value
+makeArray(std::vector<json::Value> const& entries);
+
+/**
  * Checks that a reply has status 200 and is an array of @p size entries.
  *
  * @param suite The suite that records each check.

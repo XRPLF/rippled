@@ -19,6 +19,7 @@
 
 #include <boost/beast/http/status.hpp>
 
+#include <algorithm>
 #include <format>
 #include <memory>
 #include <optional>
@@ -1532,6 +1533,219 @@ class ApiVersion3_test : public beast::unit_test::Suite
         }
     }
 
+    void
+    testSpecRejectsInsideABatch()
+    {
+        testcase("API version 3 answers a rejected batch entry with an error object");
+
+        using namespace jtx;
+        Env env{*this};
+
+        // Each entry names its version at its top level.
+        auto const entry = [](json::Value method, json::Value id) {
+            json::Value request;
+            request[jss::method] = std::move(method);
+            request[jss::api_version] = kSpecVersion;
+            request[jss::id] = std::move(id);
+            return request;
+        };
+        json::Value twoMethods = entry("server_info", 3);
+        twoMethods[jss::params][0u][jss::method] = "ping";
+
+        // A rejected entry has the `id` of the entry.
+        struct Case
+        {
+            std::string_view label;
+            json::Value entry;
+            std::string_view reason;
+            json::Value id;
+        };
+        std::vector<Case> const rejected{
+            {
+                .label = "method is a number",
+                .entry = entry(1, 1),
+                .reason = "method is not a string",
+                .id = 1,
+            },
+            {
+                .label = "two methods",
+                .entry = twoMethods,
+                .reason = "command and method disagree",
+                .id = 3,
+            },
+        };
+
+        std::vector<json::Value> entries;
+        entries.reserve(rejected.size() + 1);
+        for (auto const& c : rejected)
+            entries.push_back(c.entry);
+        entries.push_back(entry("ping", 6));
+
+        // A rejected entry does not stop the entries after it.
+        auto const posted = post(env, makeArray(entries));
+        auto const& replies = expectEntries(*this, posted, entries.size(), posted.body);
+        if (replies.size() != entries.size())
+            return;
+
+        for (unsigned i = 0; i < rejected.size(); ++i)
+        {
+            auto const& c = rejected[i];
+            expectSpecError(*this, replies[i], rpc::kJsonRpcInvalidRequest, c.reason, c.label);
+            BEAST_EXPECTS(memberOf(replies[i], jss::id) == c.id, std::string{c.label});
+        }
+
+        auto const at = static_cast<unsigned>(rejected.size());
+        BEAST_EXPECTS(memberOf(replies[at], jss::id) == 6, posted.body);
+        BEAST_EXPECTS(memberOf(replies[at], jss::result).isObject(), posted.body);
+    }
+
+    void
+    testSpecBatchOverload()
+    {
+        testcase("Each entry of a version 3 batch from a sender at the drop threshold is refused");
+
+        using namespace jtx;
+        Env env{*this, envconfig(noAdmin)};
+        auto const usage = overloadEndpoint(env);
+
+        json::Value ping(json::ValueType::Object);
+        ping[jss::method] = "ping";
+        ping[jss::id] = 2;
+        std::vector<json::Value> const entries{atVersion3(ping), 7, ping, ping};
+
+        // The reply has one entry for each entry of the request.
+        auto const posted = post(env, makeArray(entries));
+        auto const& replies = expectEntries(*this, posted, entries.size(), posted.body);
+        BEAST_EXPECTS(posted.status == kOk, posted.body);
+        for (auto const i : {0u, 2u, 3u})
+        {
+            if (i >= replies.size())
+                break;
+            expectSpecError(
+                *this, replies[i], rpc::kJsonRpcServerOverloaded, "Server is overloaded");
+            BEAST_EXPECTS(memberOf(replies[i], jss::id) == 2, posted.body);
+        }
+        // An entry that is rejected before its role is read has its own reason.
+        if (replies.size() > 1)
+        {
+            expectSpecError(
+                *this, replies[1u], rpc::kJsonRpcInvalidRequest, "Request is not a JSON object");
+        }
+    }
+
+    void
+    testArrayBatchAnswersEachEntry()
+    {
+        testcase("API version 3 serves an array as a batch");
+
+        using namespace jtx;
+        Env env{*this};
+
+        // An entry is a request of its own. Its `id` is at its top level and its arguments are
+        // in `params`.
+        auto const entry = [](std::string_view method, json::Value const& id) {
+            return atVersion3(makeRequest(method), id);
+        };
+        json::Value noVersion = makeRequest("ping");
+        noVersion[jss::id] = 2;
+        json::Value inParams;
+        inParams[jss::method] = "ledger_closed";
+        inParams[jss::api_version] = kSpecVersion;
+        inParams[jss::params] = json::Value{json::ValueType::Object};
+        inParams[jss::id] = 3;
+        json::Value badParams = entry("ping", 5);
+        badParams[jss::params] = "x";
+        json::Value unserved = entry("ping", 6);
+        unserved[jss::api_version] = 99u;
+        // An entry with no `params` member has no arguments. A member at its top level is not an
+        // argument.
+        json::Value flat;
+        flat[jss::method] = "account_info";
+        flat[jss::account] = env.master.human();
+        flat[jss::api_version] = kSpecVersion;
+        flat[jss::id] = 7;
+
+        std::vector<json::Value> const entries{
+            entry("ledger_closed", 1),
+            noVersion,
+            inParams,
+            entry("ping", json::ValueType::Object),
+            json::Value{7},
+            badParams,
+            unserved,
+            flat,
+            makeRequest("ping"),
+        };
+
+        // The order of the entries does not change a reply. No entry decides alone how the
+        // others are served.
+        for (auto const reversed : {false, true})
+        {
+            std::vector<json::Value> ordered{entries};
+            if (reversed)
+                std::ranges::reverse(ordered);
+
+            auto const posted = post(env, makeArray(ordered));
+            auto const label = std::format("reversed {}: {}", reversed, posted.body);
+            auto const& replies = expectEntries(*this, posted, entries.size(), label);
+            auto const at = [&](unsigned i) -> json::Value const& {
+                // A reply of another size has no entry to read.
+                if (replies.size() != entries.size())
+                    return json::Value::kNull;
+                return replies[reversed ? replies.size() - 1 - i : i];
+            };
+
+            BEAST_EXPECTS(memberOf(at(0), jss::id) == 1, label);
+            BEAST_EXPECTS(memberOf(at(0), jss::result).isMember(jss::ledger_hash), label);
+            BEAST_EXPECTS(memberOf(at(0), jss::jsonrpc) == rpc::kJsonRpcVersion, label);
+
+            // An entry that names no version is served at the version of the batch.
+            BEAST_EXPECTS(memberOf(at(1), jss::id) == 2, label);
+            BEAST_EXPECTS(memberOf(at(1), jss::result).isObject(), label);
+            BEAST_EXPECTS(memberOf(at(1), jss::jsonrpc) == rpc::kJsonRpcVersion, label);
+
+            BEAST_EXPECTS(memberOf(at(2), jss::id) == 3, label);
+            BEAST_EXPECTS(memberOf(at(2), jss::result).isMember(jss::ledger_hash), label);
+
+            BEAST_EXPECTS(to_string(at(3)) == kUnusableIdReply, label);
+
+            expectSpecError(
+                *this, at(4), rpc::kJsonRpcInvalidRequest, "Request is not a JSON object", label);
+            BEAST_EXPECTS(memberOf(at(4), jss::id).isNull(), label);
+
+            expectSpecError(*this, at(5), rpc::kJsonRpcInvalidParams, "params unparsable", label);
+            BEAST_EXPECTS(memberOf(at(5), jss::id) == 5, label);
+
+            expectSpecError(*this, at(6), rpc::kJsonRpcWrongVersion, "invalid_API_version", label);
+            BEAST_EXPECTS(memberOf(at(6), jss::id) == 6, label);
+
+            auto const& flatError = errorObject(at(7));
+            BEAST_EXPECTS(memberOf(at(7), jss::id) == 7, label);
+            BEAST_EXPECTS(
+                memberOf(memberOf(flatError, jss::data), jss::error) == "invalidParams", label);
+            BEAST_EXPECTS(memberOf(flatError, jss::message) == "Missing field 'account'.", label);
+
+            // An entry with no `id` gets a reply with a null `id`.
+            BEAST_EXPECTS(at(8).isMember(jss::id) && memberOf(at(8), jss::id).isNull(), label);
+            BEAST_EXPECTS(memberOf(at(8), jss::result).isObject(), label);
+        }
+    }
+
+    void
+    testArrayBatchWithoutVersion3()
+    {
+        testcase("A server that does not serve API version 3 refuses an array");
+
+        using namespace jtx;
+        Env noBeta{*this, envconfig(noBetaApi)};
+
+        // The array names only a version that the server does not serve.
+        auto const posted = postText(noBeta, R"([{"method":"ping","api_version":3}])");
+        BEAST_EXPECTS(posted.status == kBadRequest, posted.body);
+        BEAST_EXPECTS(memberOf(posted.json, jss::id).isNull(), posted.body);
+        expectSpecError(*this, posted.json, rpc::kJsonRpcWrongVersion, "invalid_API_version");
+    }
+
 public:
     void
     run() override
@@ -1552,6 +1766,10 @@ public:
         testSpecMethodRejectionsOnBothTransports();
         testWSSpecRejections();
         testWSSpecLoadNotice();
+        testSpecRejectsInsideABatch();
+        testSpecBatchOverload();
+        testArrayBatchAnswersEachEntry();
+        testArrayBatchWithoutVersion3();
     }
 };
 

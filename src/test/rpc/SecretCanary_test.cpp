@@ -352,6 +352,20 @@ class SecretCanary_test : public beast::unit_test::Suite
                         return body;
                     },
             },
+            {
+                .name = "HTTP array batch",
+                .transport = Transport::Http,
+                .minVersion = rpc::kApiMinimumSpecVersion,
+                .maxVersion = rpc::kApiMaximumValidVersion,
+                .entries = 2,
+                .build =
+                    [](std::string const& method, Entries e) {
+                        json::Value body{json::ValueType::Array};
+                        body.append(nestedRequest(method, e[0], true));
+                        body.append(nestedRequest(method, e[1], false));
+                        return body;
+                    },
+            },
         });
         return kForms;
     }
