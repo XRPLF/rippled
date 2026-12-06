@@ -16,7 +16,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/protocol/BuildInfo.h>
-#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/digest.h>
@@ -292,11 +292,10 @@ verifyHandshake(
 
             if (pk)
             {
-                // A node key is secp256k1, or Falcon once featureQuantumFalcon is enabled in the
-                // validated ledger; Ed25519 has never been valid for node identity.
-                auto const kt =
-                    enabledPublicKeyType(pk->slice(), app.getLedgerMaster().getValidatedRules());
-                if (kt != KeyType::Secp256k1 && kt != KeyType::Falcon)
+                // A node key of an algorithm that needs an amendment waits for the validated
+                // ledger to enable it.
+                if (!isKeyAllowed(
+                        *pk, KeyRole::NodeIdentity, app.getLedgerMaster().getValidatedRules()))
                     throw std::runtime_error("Unsupported public key type");
 
                 return *pk;

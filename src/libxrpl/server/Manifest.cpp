@@ -12,6 +12,7 @@
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/HashPrefix.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/SOTemplate.h>
@@ -62,9 +63,12 @@ deserializeManifest(Slice s, beast::Journal journal)
     if (s.empty())
         return std::nullopt;
 
+    // A manifest is parsed with no ledger, so no amendment is read here.
+    auto const enabled = EnabledAlgorithms::compiled();
+
     // A valid manifest has a fixed maximum size, so reject anything larger
     // before parsing it.
-    if (s.size() > kMaxManifestBytes)
+    if (s.size() > maxManifestBytes(enabled))
         return std::nullopt;
 
     static SOTemplate const kManifestFormat{
@@ -105,7 +109,7 @@ deserializeManifest(Slice s, beast::Journal journal)
 
         auto const pk = st.getFieldVL(sfPublicKey);
 
-        if (!publicKeyType(makeSlice(pk)))
+        if (!isKeyAllowed(makeSlice(pk), KeyRole::ValidatorMaster | KeyRole::PublisherKey, enabled))
             return std::nullopt;
 
         PublicKey const masterKey = PublicKey(makeSlice(pk));
@@ -150,7 +154,8 @@ deserializeManifest(Slice s, beast::Journal journal)
 
             auto const spk = st.getFieldVL(sfSigningPubKey);
 
-            if (!publicKeyType(makeSlice(spk)))
+            if (!isKeyAllowed(
+                    makeSlice(spk), KeyRole::ValidatorSigning | KeyRole::PublisherKey, enabled))
                 return std::nullopt;
 
             signingKey.emplace(makeSlice(spk));

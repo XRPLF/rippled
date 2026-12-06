@@ -45,7 +45,7 @@
 #include <xrpl/peerfinder/Slot.h>
 #include <xrpl/peerfinder/Types.h>
 #include <xrpl/protocol/Feature.h>
-#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/LedgerHeader.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -114,15 +114,9 @@ namespace detail {
 bool
 proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules const& rules)
 {
-    switch (enabledPublicKeyType(nodePubKey, rules).value_or(KeyType::Ed25519))
-    {
-        case KeyType::Secp256k1:
-            return std::clamp<std::size_t>(sig.size(), 64, 72) == sig.size();
-        case KeyType::Falcon:
-            return sig.size() == PublicKey::kFalconSignatureSize;
-        default:
-            return false;
-    }
+    auto const* const algorithm = keyAlgorithmFor(nodePubKey, KeyRole::ValidatorSigning, rules);
+    return algorithm != nullptr && sig.size() >= algorithm->minSignatureSize &&
+        sig.size() <= algorithm->maxSignatureSize;
 }
 
 }  // namespace detail
@@ -2515,8 +2509,10 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
             val->setSeen(closeTime);
         }
 
-        if (!enabledPublicKeyType(
-                val->getSignerPublic().slice(), app_.getLedgerMaster().getValidatedRules()))
+        if (!isKeyAllowed(
+                val->getSignerPublic(),
+                KeyRole::ValidatorSigning,
+                app_.getLedgerMaster().getValidatedRules()))
         {
             JLOG(pJournal_.debug()) << "Validation: Falcon key before featureQuantumFalcon";
             fee_.update(resource::kFeeInvalidData, "falcon validation");
@@ -2916,7 +2912,10 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMSquelch> const& m)
         }
         auto const validator = m->validatorpubkey();
         auto const slice{makeSlice(validator)};
-        if (!publicKeyType(slice))
+        if (!isKeyAllowed(
+                slice,
+                KeyRole::ValidatorMaster | KeyRole::ValidatorSigning,
+                EnabledAlgorithms::compiled()))
         {
             self->fee_.update(resource::kFeeInvalidData, "squelch bad pubkey");
             return;

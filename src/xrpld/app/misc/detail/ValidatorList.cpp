@@ -21,7 +21,7 @@
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/Feature.h>
-#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/STValidation.h>
@@ -66,8 +66,10 @@ namespace {
 bool
 keyEnabled(Slice const& key, bool falcon)
 {
-    auto const type = publicKeyType(key);
-    return type && (falcon || *type != KeyType::Falcon);
+    return isKeyAllowed(
+        key,
+        KeyRole::ValidatorMaster | KeyRole::ValidatorSigning | KeyRole::PublisherKey,
+        falcon ? EnabledAlgorithms::compiled() : EnabledAlgorithms::alwaysEnabled());
 }
 
 // Whether every key of `m` is accepted: a Falcon key waits for featureQuantumFalcon.
@@ -246,7 +248,8 @@ ValidatorList::load(
 
         auto const ret = strUnHex(key);
 
-        if (!ret || !publicKeyType(makeSlice(*ret)))
+        if (!ret ||
+            !isKeyAllowed(makeSlice(*ret), KeyRole::PublisherKey, EnabledAlgorithms::compiled()))
         {
             JLOG(j_.error()) << "Invalid validator list publisher key: " << key;
             return false;
@@ -1115,7 +1118,7 @@ ValidatorList::applyList(
     // memory for an input that cannot be a valid manifest. deserializeManifest
     // also enforces the decoded-byte limit, but checking here avoids the
     // base64 decode entirely.
-    if (manifest.size() > kMaxManifestBase64)
+    if (manifest.size() > base64::encodedSize(maxManifestBytes(EnabledAlgorithms::compiled())))
     {
         JLOG(j_.warn()) << "UNL manifest exceeds maximum size";
         return PublisherListStats{ListDisposition::Invalid};
@@ -1142,7 +1145,7 @@ ValidatorList::applyList(
         return PublisherListStats{result};
     }
 
-    if (!publicKeyType(*pubKeyOpt))
+    if (!isKeyAllowed(*pubKeyOpt, KeyRole::PublisherKey, EnabledAlgorithms::compiled()))
     {
         // This is an impossible situation because we will never load an
         // invalid public key type (see checks in `ValidatorList::load`) however
@@ -1796,7 +1799,8 @@ ValidatorList::getAvailable(
 
     auto const keyBlob = strUnHex(pubKey);
 
-    if (!keyBlob || !publicKeyType(makeSlice(*keyBlob)))
+    if (!keyBlob ||
+        !isKeyAllowed(makeSlice(*keyBlob), KeyRole::PublisherKey, EnabledAlgorithms::compiled()))
     {
         JLOG(j_.warn()) << "Invalid requested validator list publisher key: " << pubKey;
         return {};

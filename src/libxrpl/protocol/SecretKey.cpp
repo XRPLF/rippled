@@ -8,6 +8,7 @@
 #include <xrpl/beast/utility/rngfill.h>
 #include <xrpl/crypto/csprng.h>
 #include <xrpl/crypto/secure_erase.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Seed.h>
@@ -18,7 +19,6 @@
 
 #include <boost/utility/string_view.hpp>
 
-#include <ed25519.h>
 #include <secp256k1.h>
 
 #include <algorithm>
@@ -301,96 +301,24 @@ public:
 
 }  // namespace detail
 
-namespace {
-
-// Signs `m` with a Falcon secret key: the padded form, PublicKey::kFalconSignatureSize bytes.
-Buffer
-signFalcon(SecretKey const& sk, Slice const& m)
-{
-    if (sk.size() != SecretKey::kFalconSize)
-        Throw<std::invalid_argument>("sign: a Falcon key needs a 1281-byte secret key");
-
-    Buffer sig(PublicKey::kFalconSignatureSize);
-    std::size_t len = 0;
-    if (PQCLEAN_FALCONPADDED512_CLEAN_crypto_sign_signature(
-            sig.data(), &len, m.data(), m.size(), sk.data()) != 0)
-        Throw<std::invalid_argument>("sign: the Falcon secret key does not decode");
-    if (len != PublicKey::kFalconSignatureSize)
-        logicError("sign: a padded Falcon signature is not 666 bytes");
-    return sig;
-}
-
-}  // namespace
-
 Buffer
 signDigest(PublicKey const& pk, SecretKey const& sk, UInt256 const& digest)
 {
-    if (publicKeyType(pk.slice()) == KeyType::Falcon)
-        return signFalcon(sk, Slice{digest.data(), digest.size()});
-
-    if (publicKeyType(pk.slice()) != KeyType::Secp256k1)
+    auto const* const algorithm = keyAlgorithmOf(pk);
+    if (algorithm == nullptr || algorithm->operations->signDigest == nullptr)
         logicError("sign: secp256k1 required for digest signing");
 
-    BOOST_ASSERT(sk.size() == 32);
-    secp256k1_ecdsa_signature sigImp;
-    if (secp256k1_ecdsa_sign(
-            secp256k1Context(),
-            &sigImp,
-            reinterpret_cast<unsigned char const*>(digest.data()),
-            reinterpret_cast<unsigned char const*>(sk.data()),
-            secp256k1_nonce_function_rfc6979,
-            nullptr) != 1)
-        logicError("sign: secp256k1_ecdsa_sign failed");
-
-    unsigned char sig[72];
-    size_t len = sizeof(sig);
-    if (secp256k1_ecdsa_signature_serialize_der(secp256k1Context(), sig, &len, &sigImp) != 1)
-        logicError("sign: secp256k1_ecdsa_signature_serialize_der failed");
-
-    return Buffer{sig, len};
+    return algorithm->operations->signDigest(sk, digest);
 }
 
 Buffer
 sign(PublicKey const& pk, SecretKey const& sk, Slice const& m)
 {
-    auto const type = publicKeyType(pk.slice());
-    if (!type)
+    auto const* const algorithm = keyAlgorithmOf(pk);
+    if (algorithm == nullptr || algorithm->operations->signMessage == nullptr)
         logicError("sign: invalid type");
-    switch (*type)
-    {
-        case KeyType::Ed25519: {
-            Buffer b(64);
-            ed25519_sign(m.data(), m.size(), sk.data(), pk.data() + 1, b.data());
-            return b;
-        }
-        case KeyType::Secp256k1: {
-            Sha512HalfHasher h;
-            h(m.data(), m.size());
-            auto const digest = Sha512HalfHasher::result_type(h);
 
-            secp256k1_ecdsa_signature sigImp;
-            if (secp256k1_ecdsa_sign(
-                    secp256k1Context(),
-                    &sigImp,
-                    reinterpret_cast<unsigned char const*>(digest.data()),
-                    reinterpret_cast<unsigned char const*>(sk.data()),
-                    secp256k1_nonce_function_rfc6979,
-                    nullptr) != 1)
-                logicError("sign: secp256k1_ecdsa_sign failed");
-
-            unsigned char sig[72];
-            size_t len = sizeof(sig);
-            if (secp256k1_ecdsa_signature_serialize_der(secp256k1Context(), sig, &len, &sigImp) !=
-                1)
-                logicError("sign: secp256k1_ecdsa_signature_serialize_der failed");
-
-            return Buffer{sig, len};
-        }
-        case KeyType::Falcon:
-            return signFalcon(sk, m);
-        default:
-            logicError("sign: invalid type");
-    }
+    return algorithm->operations->signMessage(pk, sk, m);
 }
 
 SecretKey
@@ -473,47 +401,11 @@ generateSecretKey(KeyType type, Seed const& seed)
 PublicKey
 derivePublicKey(KeyType type, SecretKey const& sk)
 {
-    switch (type)
-    {
-        case KeyType::Secp256k1: {
-            secp256k1_pubkey pubkeyImp;
-            if (secp256k1_ec_pubkey_create(
-                    secp256k1Context(),
-                    &pubkeyImp,
-                    reinterpret_cast<unsigned char const*>(sk.data())) != 1)
-                logicError("derivePublicKey: secp256k1_ec_pubkey_create failed");
+    auto const* const algorithm = keyAlgorithm(type);
+    if (algorithm == nullptr || algorithm->operations->derivePublic == nullptr)
+        logicError("derivePublicKey: bad key type");
 
-            unsigned char pubkey[33];
-            std::size_t len = sizeof(pubkey);
-            if (secp256k1_ec_pubkey_serialize(
-                    secp256k1Context(), pubkey, &len, &pubkeyImp, SECP256K1_EC_COMPRESSED) != 1)
-                logicError("derivePublicKey: secp256k1_ec_pubkey_serialize failed");
-
-            return PublicKey{Slice{pubkey, len}};
-        }
-        case KeyType::Ed25519: {
-            unsigned char buf[33];
-            buf[0] = 0xED;
-            ed25519_publickey(sk.data(), &buf[1]);
-            return PublicKey(Slice{buf, sizeof(buf)});
-        }
-        case KeyType::Falcon: {
-            if (sk.size() != SecretKey::kFalconSize)
-            {
-                Throw<std::invalid_argument>(
-                    "derivePublicKey: a Falcon key needs a 1281-byte secret key");
-            }
-
-            std::uint8_t pk[PublicKey::kFalconSize];
-            if (xrpl_falcon_public_from_secret(pk, sk.data()) != 0)
-            {
-                Throw<std::invalid_argument>("derivePublicKey: not a Falcon-512 secret key");
-            }
-            return PublicKey{Slice{pk, sizeof(pk)}};
-        }
-        default:
-            logicError("derivePublicKey: bad key type");
-    };
+    return algorithm->operations->derivePublic(sk);
 }
 
 std::optional<PublicKey>

@@ -8,7 +8,7 @@
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/beast/utility/instrumentation.h>
-#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/SOTemplate.h>
@@ -191,12 +191,7 @@ STValidation::STValidation(SerialIter& sit, LookupNodeID&& lookupNodeID, Deseria
     , signingPubKey_([this] {
         auto const spk = getFieldVL(sfSigningPubKey);
 
-        // Validations are signed with a secp256k1 key, or with a Falcon key,
-        // which the peer layer accepts only with featureQuantumFalcon. Ed25519
-        // has never been valid for validations. verifyDigest() dispatches on
-        // the key type.
-        auto const kt = publicKeyType(makeSlice(spk));
-        if (kt != KeyType::Secp256k1 && kt != KeyType::Falcon)
+        if (!isKeyAllowed(makeSlice(spk), KeyRole::ValidatorSigning, EnabledAlgorithms::compiled()))
             Throw<std::runtime_error>("Invalid public key in validation");
 
         return PublicKey{makeSlice(spk)};
@@ -239,9 +234,8 @@ STValidation::STValidation(
         "xrpl::STValidation::STValidation(PublicKey, SecretKey) : nonzero "
         "node");
 
-    // First, set our own public key. Only secp256k1 and Falcon keys sign
-    // validations; Ed25519 has never been supported here.
-    if (auto const kt = publicKeyType(pk); kt != KeyType::Secp256k1 && kt != KeyType::Falcon)
+    // First, set our own public key:
+    if (!isKeyAllowed(pk, KeyRole::ValidatorSigning, EnabledAlgorithms::compiled()))
         logicError("Validation signing requires a secp256k1 or Falcon key");
 
     setFieldVL(sfSigningPubKey, pk.slice());

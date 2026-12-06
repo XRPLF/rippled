@@ -42,6 +42,7 @@
 #include <xrpl/peerfinder/Slot.h>
 #include <xrpl/peerfinder/make_Manager.h>
 #include <xrpl/protocol/BuildInfo.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/Serializer.h>
@@ -668,7 +669,7 @@ OverlayImpl::onManifests(
     bool skippedUntrusted = false;
 
     protocol::TMManifests relay;
-    auto const rules = app_.getLedgerMaster().getValidatedRules();
+    auto const enabled = EnabledAlgorithms{app_.getLedgerMaster().getValidatedRules()};
 
     for (std::size_t i = 0; i < total; ++i)
     {
@@ -677,8 +678,11 @@ OverlayImpl::onManifests(
         if (auto mo = deserializeManifest(s))
         {
             // A Falcon master or signing key waits for featureQuantumFalcon
-            if (!enabledPublicKeyType(mo->masterKey.slice(), rules) ||
-                (mo->signingKey && !enabledPublicKeyType(mo->signingKey->slice(), rules)))
+            if (!isKeyAllowed(
+                    mo->masterKey, KeyRole::ValidatorMaster | KeyRole::PublisherKey, enabled) ||
+                (mo->signingKey &&
+                 !isKeyAllowed(
+                     *mo->signingKey, KeyRole::ValidatorSigning | KeyRole::PublisherKey, enabled)))
             {
                 JLOG(journal.debug()) << "Manifest: Falcon key before featureQuantumFalcon";
                 continue;

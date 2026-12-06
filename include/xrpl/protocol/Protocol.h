@@ -592,9 +592,4 @@ constexpr std::uint8_t kEcCompressedPrefixEvenY = 0x02;
  */
 constexpr std::uint8_t kEcCompressedPrefixOddY = 0x03;
 
-/**
- * First byte of a Falcon-512 public key: the Falcon header 0x00 + log2(512)
- */
-constexpr std::uint8_t kFalconPublicKeyHeader = 0x09;
-
 }  // namespace xrpl
