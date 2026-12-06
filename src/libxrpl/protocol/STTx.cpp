@@ -1044,7 +1044,7 @@ bool
 signaturesOmitted(STTx const& tx)
 {
     return !tx.isFieldPresent(sfTxnSignature) && !tx.isFieldPresent(sfSigners) && !isPseudoTx(tx) &&
-        !tx.isFlag(tfInnerBatchTxn);
+        !tx.isFlag(tfInnerBatchTxn) && tx.getTxnType() != ttMANIFEST_SET;
 }
 
 }  // namespace xrpl

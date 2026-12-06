@@ -162,6 +162,8 @@ doLedgerGrpc(rpc::GRPCContext<org::xrpl::rpc::v1::GetLedgerRequest>& context)
                     auto txn = response.mutable_transactions_list()->add_transactions();
                     Serializer const sTxn = i.first->getSerializer();
                     txn->set_transaction_blob(sTxn.data(), sTxn.getLength());
+                    auto const& id = i.first->getTransactionID();
+                    txn->set_hash(id.data(), id.size());
                     if (i.second)
                     {
                         Serializer const sMeta = i.second->getSerializer();
