@@ -12,7 +12,8 @@
 #     publishes the package
 #   - 'docker' builds an Ubuntu image from the tested DEB, and one with the
 #     voidstar binary for Antithesis, pushing them to Docker Hub and to the
-#     Antithesis registry only on a push with 'publish: true'
+#     Antithesis registry only on a push with 'publish: true'; it runs only in a
+#     call that packages the plain DEB
 #
 # Only linux/amd64 is supported; the runner is hardcoded in the jobs below.
 name: Package
@@ -30,6 +31,10 @@ on:
         required: false
         type: string
         default: https://packages-upload.xrplf.org
+      event:
+        description: "The matrix event to package, in place of the GitHub event that triggered the run."
+        required: false
+        type: string
 
     secrets:
       remote_username:
@@ -83,7 +88,7 @@ jobs:
         id: generate
         working-directory: .github/scripts/strategy-matrix
         env:
-          EVENT: ${{ github.event_name }}
+          EVENT: ${{ inputs.event || github.event_name }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           REF_TYPE: ${{ github.ref_type }}
         run: ./generate.py --packaging --event="${EVENT}" --labels="${LABELS}" --ref-type="${REF_TYPE}" >>"${GITHUB_OUTPUT}"
@@ -180,9 +185,11 @@ jobs:
   # One call per format, so a variant packaged for one format is installed for
   # that format alone. The images are every distro family that format targets,
   # oldest release first, so both ends of the dependency range the packages
-  # declare are exercised.
+  # declare are exercised. A format without a package is skipped, because GitHub
+  # Actions fails a job whose strategy matrix has no entries.
   test-install-deb:
     needs: [generate-matrix, package]
+    if: ${{ needs.generate-matrix.outputs.deb_packages != '[]' }}
     name: install deb
     uses: ./.github/workflows/reusable-package-test-install.yml
     with:
@@ -201,6 +208,7 @@ jobs:
 
   test-install-rpm:
     needs: [generate-matrix, package]
+    if: ${{ needs.generate-matrix.outputs.rpm_packages != '[]' }}
     name: install rpm
     uses: ./.github/workflows/reusable-package-test-install.yml
     with:
@@ -218,6 +226,8 @@ jobs:
 
   publish:
     needs: [generate-matrix, package, test-install-deb, test-install-rpm]
+    # A skipped install test would skip this job too, so read the results.
+    if: ${{ !cancelled() && needs.package.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.generate-matrix.outputs.matrix) }}
@@ -264,7 +274,9 @@ jobs:
               ${DRY_RUN_OPTION}
 
   docker:
-    needs: [test-install-deb, test-install-rpm]
+    needs: [generate-matrix, test-install-deb, test-install-rpm]
+    # The images are built from the plain DEB.
+    if: ${{ contains(fromJson(needs.generate-matrix.outputs.deb_packages).*.package_name, 'xrpld') }}
     strategy:
       fail-fast: false
       matrix:

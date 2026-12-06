@@ -183,7 +183,7 @@
           "merge_group",
           "push",
           "schedule",
-          "tag",
+          "tag_sanitizers",
           "workflow_dispatch"
         ],
         "sanitizers": ["address", "undefinedbehavior"],
@@ -194,7 +194,7 @@
         "compiler": ["clang"],
         "build_type": ["Release"],
         "arch": ["amd64"],
-        "events": ["schedule", "workflow_dispatch"],
+        "events": ["schedule", "tag_sanitizers", "workflow_dispatch"],
         "sanitizers": ["thread"],
         "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON -Dsanitizer_suppressions_dir=/usr/share/xrpld/sanitizers",
         "package": {}
