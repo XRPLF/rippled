@@ -526,9 +526,11 @@ ManifestCache::applyGossip(
     Manifest&& m,
     ManifestRateLimitCapPolicy policy)
 {
-    // No read for a manifest that applyManifest() refuses before it verifies
-    // a signature: one that is not newer than the held one, and a new key
-    // that is subject to the untrusted cap.
+    // The ledger is read for a manifest that is newer than the held one of
+    // its master key. For a master key that the cache holds no manifest of,
+    // the ledger is read only when the policy is `Uncapped`. A new `Capped`
+    // key gets no read here. applyLedger() reads the entry of that key after
+    // the cache holds the key.
     bool readLedger = false;
     {
         std::shared_lock const lock{mutex_};

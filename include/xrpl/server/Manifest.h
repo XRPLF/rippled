@@ -742,16 +742,20 @@ public:
      * Add a manifest received from a peer, unless the ledger holds a manifest
      * of the same master key that is not older.
      *
-     * When the manifest at keylet::manifest() of the master key of `m` has
-     * that master key, other bytes than `m` and a sequence that is not below
-     * that of `m`, the ledger's manifest goes through applyManifest() in
-     * place of `m`. So a revocation or a rotation that the ledger holds is
-     * not replaced by an older manifest from a peer. In each other case `m`
-     * goes through applyManifest().
-     *
      * The ledger is read at most one time, and only for a manifest that is
      * newer than the one held for its master key, or that is `Uncapped` and
-     * of a master key that the cache holds no manifest of.
+     * of a master key that the cache holds no manifest of. A `Capped`
+     * manifest of a master key that the cache holds no manifest of gets no
+     * read: applyLedger() reads the entry of that key after the cache holds
+     * the key.
+     *
+     * When the ledger is read and the manifest at keylet::manifest() of the
+     * master key of `m` has that master key, other bytes than `m` and a
+     * sequence that is not below that of `m`, the ledger's manifest goes
+     * through applyManifest() before `m`. When the result is `Accepted` or
+     * `Stale`, `m` is not applied. So a revocation or a rotation that the
+     * ledger holds is not replaced by an older manifest from a peer. In each
+     * other case `m` goes through applyManifest().
      *
      * @param read Reads an entry from the ledger to check against
      * @param m Manifest received
