@@ -7,6 +7,7 @@
 
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/resource/Consumer.h>
 
@@ -180,6 +181,26 @@ expectEntries(
     std::size_t,
     std::string_view = {},
     std::source_location = std::source_location::current()) = delete;
+
+/**
+ * Checks that an entry of a `method: "batch"` reply is the error object of a
+ * request that is rejected before it reaches a handler.
+ *
+ * @param suite The suite that records the check.
+ * @param entry One element of the reply.
+ * @param code The `error.error.code` expected.
+ * @param message The `error.error.message` expected.
+ * @param label Names the case in a failure.
+ * @param location The caller, which a failed check reports.
+ */
+void
+expectLegacyEntryError(
+    beast::unit_test::Suite& suite,
+    json::Value const& entry,
+    json::Int code,
+    std::string_view message,
+    std::string_view label = {},
+    std::source_location location = std::source_location::current());
 
 /**
  * Sends @p frame on a new WebSocket connection and returns the reply.

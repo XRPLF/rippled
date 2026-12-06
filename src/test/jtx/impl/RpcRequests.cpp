@@ -3,6 +3,7 @@
 #include <test/jtx/CaptureLogs.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/RawTransport.h>
+#include <test/jtx/RpcReply.h>
 #include <test/jtx/envconfig.h>
 
 #include <xrpld/app/main/Application.h>
@@ -11,6 +12,7 @@
 #include <xrpl/beast/net/IPEndpoint.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
@@ -123,6 +125,24 @@ expectEntries(
         location.file_name(),
         static_cast<int>(location.line()));
     return served ? posted.json : kNone;
+}
+
+void
+expectLegacyEntryError(
+    beast::unit_test::Suite& suite,
+    json::Value const& entry,
+    json::Int code,
+    std::string_view message,
+    std::string_view label,
+    std::source_location const location)
+{
+    auto const& error = memberOf(errorObject(entry), jss::error);
+    suite.expect(
+        memberOf(error, jss::code) == code && memberOf(error, jss::message) == std::string{message},
+        std::format(
+            "{}: expected the error {} '{}', got {}", label, code, message, to_string(entry)),
+        location.file_name(),
+        static_cast<int>(location.line()));
 }
 
 json::Value
