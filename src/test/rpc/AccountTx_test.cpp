@@ -32,10 +32,13 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/SeqProxy.h>
+#include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/jss.h>
@@ -178,7 +181,7 @@ class AccountTx_test : public beast::unit_test::Suite
                             (payment[jss::validated] == true) &&
                             (payment[jss::ledger_index] == 3) &&
                             (payment[jss::ledger_hash] ==
-                             "F1B386FB6C239EE5EF63109372E38C4E85328316371496794617D1FAC4B68F31") &&
+                             "8A7311F8D34057A529BF2082893B6A8CBB054332BB4B71B8F5F36A2C56497C2E") &&
                             (payment[jss::close_time_iso] == "2000-01-01T00:00:10Z");
                     }
                     return false;
@@ -1474,11 +1477,76 @@ class AccountTx_test : public beast::unit_test::Suite
         checkTx(sponsor, jss::SponsorshipTransfer);
     }
 
+    void
+    testSignaturesOmitted(unsigned int apiVersion)
+    {
+        testcase("signatures_omitted and binary hash, API version " + std::to_string(apiVersion));
+        using namespace test::jtx;
+
+        for (bool const witnessSeparation : {true, false})
+        {
+            auto const all = testableAmendments();
+            Env env(*this, witnessSeparation ? all : all - featureWitnessSeparation);
+            Account const alice{"alice"};
+            Account const bob{"bob"};
+            Account const carol{"carol"};
+            env.fund(XRP(10'000), alice, bob, carol);
+            env.close();
+            env(signers(alice, 2, {{bob, 1}, {carol, 1}}));
+            env.close();
+
+            env(noop(alice), Msig(bob, carol), Fee(drops(env.current()->fees().base * 3)));
+            auto const multi = env.tx();
+            env.close();
+
+            auto const accountTx = [&](bool binary) {
+                json::Value params;
+                params[jss::account] = alice.human();
+                params[jss::ledger_index_min] = -1;
+                params[jss::ledger_index_max] = -1;
+                params[jss::binary] = binary;
+                params[jss::api_version] = apiVersion;
+                return env.rpc("json", "account_tx", to_string(params))[jss::result];
+            };
+
+            // Newest first: the multi-signed AccountSet.
+            auto const result = accountTx(false);
+            if (!BEAST_EXPECT(result[jss::transactions].size() > 0))
+                return;
+            auto const& entry = result[jss::transactions][0u];
+            auto const& txJson = apiVersion > 1 ? entry[jss::tx_json] : entry[jss::tx];
+            BEAST_EXPECT(txJson[jss::TransactionType] == "AccountSet");
+            BEAST_EXPECT(entry.isMember(jss::signatures_omitted) == witnessSeparation);
+            BEAST_EXPECT(txJson.isMember(sfSigners.jsonName) == !witnessSeparation);
+
+            // Each blob has its ID beside it, whether or not it holds the signing fields.
+            auto const binary = accountTx(true);
+            if (!BEAST_EXPECT(binary[jss::transactions].size() > 0))
+                return;
+            for (auto const& blobEntry : binary[jss::transactions])
+                BEAST_EXPECT(blobEntry.isMember(jss::hash));
+            auto const& blobEntry = binary[jss::transactions][0u];
+            BEAST_EXPECT(blobEntry[jss::hash] == to_string(multi->getTransactionID()));
+            BEAST_EXPECT(!blobEntry.isMember(jss::signatures_omitted));
+            Serializer expected;
+            if (witnessSeparation)
+            {
+                multi->addWithoutSigningFields(expected);
+            }
+            else
+            {
+                multi->add(expected);
+            }
+            BEAST_EXPECT(blobEntry[jss::tx_blob] == strHex(expected.peekData()));
+        }
+    }
+
 public:
     void
     run() override
     {
         forAllApiVersions([this](unsigned apiVersion) { testParameters(apiVersion); });
+        forAllApiVersions([this](unsigned apiVersion) { testSignaturesOmitted(apiVersion); });
         testContents();
         testAccountDelete();
         testMPT();

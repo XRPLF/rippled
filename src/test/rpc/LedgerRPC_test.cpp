@@ -22,6 +22,7 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
@@ -578,7 +579,9 @@ class LedgerRPC_test : public beast::unit_test::Suite
         });
 
         cfg->fees.referenceFee = 10;
-        Env env(*this, std::move(cfg));
+        // The queue breaks fee ties by transaction ID xor parent ledger hash; the order below is
+        // of ledger hashes whose leaves keep their signing fields.
+        Env env(*this, std::move(cfg), testableAmendments() - featureWitnessSeparation);
 
         json::Value jv;
         jv[jss::ledger_index] = "current";

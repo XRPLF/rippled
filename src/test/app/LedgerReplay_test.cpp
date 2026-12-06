@@ -33,6 +33,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/ledger/ApplyView.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/RippleLedgerHash.h>
 #include <xrpl/protocol/TER.h>
@@ -435,10 +436,12 @@ struct LedgerServer
         int initAmount = 1'000'000;
         int numTxPerLedger = 10;
         int txAmount = 10;
+        // Without WitnessSeparation by default: a ledger whose parent has it cannot be replayed.
+        FeatureBitset features = jtx::testableAmendments() - featureWitnessSeparation;
     };
 
     LedgerServer(beast::unit_test::Suite& suite, Parameter const& p)
-        : env(suite)
+        : env(suite, p.features)
         , app(env.app())
         , ledgerMaster(env.app().getLedgerMaster())
         , msgHandler(env.app(), env.app().getLedgerReplayer())
@@ -642,6 +645,17 @@ public:
         if (i == replayer.tasks_.end())
             return {};
         return *i;
+    }
+
+    // Whether the task has deltas and every one of them fell back to InboundLedgers.
+    bool
+    allDeltasFellBack(UInt256 const& hash, int totalReplay)
+    {
+        auto const task = findTask(hash, totalReplay);
+        if (!task || task->deltas_.empty())
+            return false;
+        return std::ranges::all_of(
+            task->deltas_, [](auto const& delta) { return delta->fallBack_; });
     }
 
     std::size_t
@@ -1325,6 +1339,58 @@ struct LedgerReplayer_test : public beast::unit_test::Suite
     }
 
     void
+    testWitnessSeparation(int totalReplay = 4)
+    {
+        testcase("WitnessSeparation ledgers acquired from InboundLedgers");
+        NetworkOfTwo net(
+            *this,
+            {.initLedgers = totalReplay + 1, .features = jtx::testableAmendments()},
+            PeerSetBehavior::Good,
+            InboundLedgersBehavior::Good,
+            PeerFeature::LedgerReplayEnabled);
+
+        auto l = net.server.ledgerMaster.getClosedLedger();
+        UInt256 const finalHash = l->header().hash;
+
+        {
+            // The delta of a ledger whose leaves have no signing fields is not malformed.
+            auto const request = std::make_shared<protocol::TMReplayDeltaRequest>();
+            request->set_ledgerhash(finalHash.data(), finalHash.size());
+            auto const reply = std::make_shared<protocol::TMReplayDeltaResponse>(
+                net.server.msgHandler.processReplayDeltaRequest(request));
+            BEAST_EXPECT(!reply->has_error());
+            BEAST_EXPECT(reply->transaction_size() > 0);
+            BEAST_EXPECT(
+                net.server.msgHandler.processReplayDeltaResponse(reply) == ReplayMsgStatus::Ok);
+        }
+
+        for (int i = 0; i < totalReplay - 1; ++i)
+        {
+            l = net.server.ledgerMaster.getLedgerByHash(l->header().parentHash);
+        }
+        net.client.ledgerMaster.storeLedger(l);
+
+        net.client.replayer.replay(InboundLedger::Reason::GENERIC, finalHash, totalReplay);
+
+        std::vector<TaskStatus> const deltaStatuses(totalReplay - 1, TaskStatus::Completed);
+        BEAST_EXPECT(net.client.waitAndCheckStatus(
+            finalHash, totalReplay, TaskStatus::Completed, TaskStatus::Completed, deltaStatuses));
+        BEAST_EXPECT(net.client.waitForLedgers(finalHash, totalReplay));
+
+        // Every delta fell back to InboundLedgers instead of replaying the stripped leaves.
+        BEAST_EXPECT(net.client.allDeltasFellBack(finalHash, totalReplay));
+
+        auto const last = net.client.ledgerMaster.getLedgerByHash(finalHash);
+        if (BEAST_EXPECT(last))
+        {
+            BEAST_EXPECT(last->header().hash == finalHash);
+            BEAST_EXPECT(
+                last->header().txHash ==
+                net.server.ledgerMaster.getLedgerByHash(finalHash)->header().txHash);
+        }
+    }
+
+    void
     testStop()
     {
         testcase("stop before timeout");
@@ -1504,6 +1570,7 @@ struct LedgerReplayer_test : public beast::unit_test::Suite
         testPeerSetBehavior(PeerSetBehavior::Good);
         testPeerSetBehavior(PeerSetBehavior::DropAlternate);
         testPeerSetBehavior(PeerSetBehavior::Repeat);
+        testWitnessSeparation();
         testStop();
         testSkipListBadReply();
         testLedgerDeltaBadReply();

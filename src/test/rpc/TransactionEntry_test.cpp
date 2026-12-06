@@ -15,6 +15,7 @@
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/jss.h>
 
 #include <memory>
@@ -188,10 +189,15 @@ class TransactionEntry_test : public beast::unit_test::Suite
     {
         testcase("Basic request API version " + std::to_string(apiVersion));
         using namespace test::jtx;
-        Env env{*this, envconfig([](std::unique_ptr<Config> cfg) {
-                    cfg->fees.referenceFee = 10;
-                    return cfg;
-                })};
+        // The expected ledger hashes and signatures below are of leaves that keep their signing
+        // fields. testSignaturesOmitted covers WitnessSeparation.
+        Env env{
+            *this,
+            envconfig([](std::unique_ptr<Config> cfg) {
+                cfg->fees.referenceFee = 10;
+                return cfg;
+            }),
+            testableAmendments() - featureWitnessSeparation};
 
         auto const checkTx = [this, &env, apiVersion](
                                  int index,
@@ -403,12 +409,49 @@ class TransactionEntry_test : public beast::unit_test::Suite
             "2000-01-01T00:00:30Z");
     }
 
+    void
+    testSignaturesOmitted(unsigned apiVersion)
+    {
+        testcase("Signatures omitted API version " + std::to_string(apiVersion));
+        using namespace test::jtx;
+
+        for (bool const withWS : {true, false})
+        {
+            Env env{
+                *this,
+                withWS ? testableAmendments() : testableAmendments() - featureWitnessSeparation};
+            Account const alice{"alice"};
+            env.fund(XRP(10'000), alice);
+            env.close();
+            env(pay(env.master, alice, XRP(1)));
+            auto const txHash = to_string(env.tx()->getTransactionID());
+            env.close();
+
+            json::Value params{json::ValueType::Object};
+            params[jss::ledger_index] = env.closed()->header().seq;
+            params[jss::tx_hash] = txHash;
+            params[jss::api_version] = apiVersion;
+            auto const result = env.client().invoke("transaction_entry", params)[jss::result];
+            if (!BEAST_EXPECT(result.isMember(jss::tx_json)))
+                return;
+
+            BEAST_EXPECT(result.isMember(jss::signatures_omitted) == withWS);
+            BEAST_EXPECT(!withWS || result[jss::signatures_omitted] == true);
+            BEAST_EXPECT(result[jss::tx_json].isMember(jss::TxnSignature) == !withWS);
+            auto const& hash = apiVersion > 1 ? result[jss::hash] : result[jss::tx_json][jss::hash];
+            BEAST_EXPECT(hash == txHash);
+        }
+    }
+
 public:
     void
     run() override
     {
         testBadInput();
-        forAllApiVersions([this](unsigned apiVersion) { testRequest(apiVersion); });
+        forAllApiVersions([this](unsigned apiVersion) {
+            testRequest(apiVersion);
+            testSignaturesOmitted(apiVersion);
+        });
     }
 };
 

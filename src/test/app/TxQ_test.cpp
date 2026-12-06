@@ -1305,7 +1305,9 @@ public:
 
         auto cfg = makeConfig({{Keys::kMinimumTxnInLedgerStandalone, "4"}});
         cfg->fees.referenceFee = 10;
-        Env env(*this, std::move(cfg));
+        // The queue breaks fee ties by transaction ID xor parent ledger hash; the order below is
+        // of ledger hashes whose leaves keep their signing fields.
+        Env env(*this, std::move(cfg), testableAmendments() - featureWitnessSeparation);
 
         auto const alice = Account("alice");
         auto const bob = Account("bob");
@@ -2595,6 +2597,43 @@ public:
     }
 
     void
+    testWitnessSeparationFeeSample()
+    {
+        testcase("A multi-signed transaction in a stripped ledger does not raise the fee sample");
+        using namespace jtx;
+
+        // The median fee level after a ledger that holds a single-signed and a multi-signed
+        // transaction, each paying 600 times the base level.
+        auto const medianLevel = [this](FeatureBitset features) {
+            Env env{*this, features};
+            Account const alice{"alice"};
+            Account const bob{"bob"};
+            Account const carol{"carol"};
+            Account const dave{"dave"};
+            env.fund(XRP(100'000), alice, bob, carol, dave);
+            env.close();
+            env(signers(alice, 2, {{bob, 1}, {carol, 1}}));
+            env.close();
+
+            auto const base = env.current()->fees().base;
+            env(noop(dave), Fee(drops(base * 600)));
+            // Two signers: three base fees.
+            env(noop(alice), Msig(bob, carol), Fee(drops(base * 3 * 600)));
+            env.close();
+            return env.app().getTxQ().getMetrics(*env.current()).medFeeLevel;
+        };
+
+        auto const all = testableAmendments();
+        FeeLevel64 const expected = kBaseFeeLevel * 600;
+        auto const full = medianLevel(all - featureWitnessSeparation);
+        BEAST_EXPECTS(full == expected, std::to_string(full.fee()));
+        // Read from its leaf, the multi-signed transaction would count one base fee and add the
+        // level 1'800 times the base level to the sample.
+        auto const stripped = medianLevel(all);
+        BEAST_EXPECTS(stripped == expected, std::to_string(stripped.fee()));
+    }
+
+    void
     testConsequences()
     {
         using namespace jtx;
@@ -2916,7 +2955,9 @@ public:
             {Keys::kMaximumTxnPerAccount, "11"},
         });
         cfg->fees.referenceFee = 10;
-        Env env(*this, std::move(cfg));
+        // The queue breaks fee ties by transaction ID xor parent ledger hash; the order below is
+        // of ledger hashes whose leaves keep their signing fields.
+        Env env(*this, std::move(cfg), testableAmendments() - featureWitnessSeparation);
 
         auto const baseFee = env.current()->fees().base.drops();
 
@@ -4957,6 +4998,7 @@ public:
         testSetManifestDirectApply();
         testSetManifestOneAccountFill();
         testSetManifestManyAccountsPay();
+        testWitnessSeparationFeeSample();
         testConsequences();
     }
 
