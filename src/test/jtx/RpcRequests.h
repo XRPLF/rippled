@@ -1,6 +1,7 @@
 #pragma once
 
 #include <test/jtx/Env.h>
+#include <test/jtx/RawTransport.h>
 #include <test/jtx/envconfig.h>
 
 #include <xrpld/core/Config.h>
@@ -200,6 +201,23 @@ expectLegacyEntryError(
     json::Int code,
     std::string_view message,
     std::string_view label = {},
+    std::source_location location = std::source_location::current());
+
+/**
+ * Sends @p text on an open WebSocket connection and returns the reply.
+ *
+ * @param suite The suite that records the check.
+ * @param ws The connection.
+ * @param text The frame to send, as it is. It need not be JSON.
+ * @param location The caller, which a failed check reports.
+ * @return The reply, or null when there is none or it is not JSON, which
+ *         is reported as a failure.
+ */
+json::Value
+exchangeWS(
+    beast::unit_test::Suite& suite,
+    RawWebSocket& ws,
+    std::string_view text,
     std::source_location location = std::source_location::current());
 
 /**
