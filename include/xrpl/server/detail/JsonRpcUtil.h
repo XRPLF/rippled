@@ -25,8 +25,7 @@ writeHttpReply(int status, std::string_view body, json::Output const& output);
 /**
  * Logs the line `HTTP Reply <status> <text>` at trace.
  *
- * The text is logged as it is, cut with Logs::capped. This function does not
- * mask the text, so the text must hold no secret.
+ * The text is not masked, so it must be a fixed text of the server.
  *
  * @param j The journal the line is logged to.
  * @param status The HTTP status code.
@@ -50,12 +49,12 @@ httpTextReply(int status, std::string_view text, json::Output const& output, bea
 
 /**
  * Writes an HTTP reply whose body is the JSON value @p reply and a line end,
- * and logs the reply with logHttpReply().
+ * and logs the line `HTTP Reply <status> <reply>` at trace.
  *
  * The body is the reply as it is, so the client receives a key that the
  * server generated for it. The caller masks each part of a request that it
  * copies into the reply, with rpc::maskSecrets. The log line has each
- * secret field masked.
+ * secret field masked and is cut as each JSON value in a log line is.
  *
  * @param status The HTTP status code.
  * @param reply The value that is the body.

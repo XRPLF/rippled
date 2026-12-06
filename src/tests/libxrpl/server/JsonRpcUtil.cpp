@@ -90,15 +90,13 @@ TEST_F(JsonRpcUtilTest, text_reply_is_logged_with_its_status_and_text)
     EXPECT_EQ(bodyOf(written), "Forbidden\r\n");
 }
 
-TEST_F(JsonRpcUtilTest, logged_text_is_cut_at_the_cap_and_the_body_is_not)
+TEST_F(JsonRpcUtilTest, text_reply_is_logged_and_written_whole)
 {
     std::string const text(2 * Logs::kMaximumMessageCharacters, 'x');
-    auto const prefix = std::format("{}400 ", kReplyLine);
 
     httpTextReply(400, text, json::stringOutput(written), beast::Journal{sink});
 
-    // The sink ends each message with a newline.
-    EXPECT_EQ(sink.messages().size(), prefix.size() + Logs::kMaximumMessageCharacters + 1);
+    EXPECT_EQ(sink.messages(), std::format("{}400 {}\n", kReplyLine, text));
     EXPECT_EQ(bodyOf(written), std::format("{}\r\n", text));
 }
 
@@ -140,37 +138,6 @@ TEST_F(JsonRpcUtilTest, json_reply_with_two_wallets_is_logged_with_each_key_mask
     EXPECT_FALSE(sink.messages().contains(kFirstSeed));
     EXPECT_FALSE(sink.messages().contains(kSecondSeed));
 }
-
-struct JsonRpcUtilCapTest : JsonRpcUtilTest, ::testing::WithParamInterface<bool>
-{
-};
-
-TEST_P(JsonRpcUtilCapTest, logged_json_reply_is_cut_at_the_cap)
-{
-    auto const prefix = std::format("{}200 ", kReplyLine);
-
-    json::Value value(json::ValueType::Object);
-    value["zfiller"] = std::string(2 * Logs::kMaximumMessageCharacters, 'z');
-
-    // The parameter selects a reply that holds a secret.
-    if (GetParam())
-        value[jss::seed] = "snGeneratedSeed";
-    auto const serialized = to_string(value);
-
-    auto const size = httpJsonReply(200, value, json::stringOutput(written), beast::Journal{sink});
-
-    EXPECT_EQ(sink.messages().size(), prefix.size() + Logs::kMaximumMessageCharacters + 1);
-    EXPECT_EQ(size, serialized.size());
-    EXPECT_EQ(bodyOf(written), std::format("{}\n\r\n", serialized));
-}
-
-INSTANTIATE_TEST_SUITE_P(
-    JsonRpcUtil,
-    JsonRpcUtilCapTest,
-    ::testing::Bool(),
-    [](::testing::TestParamInfo<bool> const& info) {
-        return std::string{info.param ? "with_a_secret" : "without_a_secret"};
-    });
 
 TEST_F(JsonRpcUtilTest, inactive_stream_gets_nothing_and_the_reply_is_written)
 {

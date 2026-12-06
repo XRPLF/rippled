@@ -137,7 +137,7 @@ writeHttpReply(int status, std::string_view body, json::Output const& output)
 void
 logHttpReply(beast::Journal j, int status, std::string_view text)
 {
-    JLOG(j.trace()) << "HTTP Reply " << status << ' ' << Logs::capped(text);
+    JLOG(j.trace()) << "HTTP Reply " << status << ' ' << text;
 }
 
 void
@@ -153,9 +153,7 @@ httpJsonReply(int status, json::Value const& reply, json::Output const& output, 
     auto body = to_string(reply);
     auto const size = body.size();
 
-    // The masked text serves the log line only, so it is made only when the trace stream is on.
-    if (j.trace())
-        logHttpReply(j, status, to_string(rpc::maskSecrets(reply)));
+    JLOG(j.trace()) << "HTTP Reply " << status << ' ' << rpc::maskSecrets(reply);
 
     body += '\n';
     writeHttpReply(status, body, output);
