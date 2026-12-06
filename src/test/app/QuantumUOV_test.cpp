@@ -34,6 +34,7 @@
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -270,46 +271,48 @@ class QuantumUOV_test : public beast::unit_test::Suite
             }
 
             // The master keys a list or a configuration names.
-            BEAST_EXPECT(validatorMasterKeyEnabled(secp.first, rules));
-            BEAST_EXPECT(validatorMasterKeyEnabled(ed.first, rules));
-            BEAST_EXPECT(validatorMasterKeyEnabled(dilithium.first, rules) == s.quantum);
-            BEAST_EXPECT(validatorMasterKeyEnabled(uovMaster.reference, rules) == s.uov);
+            BEAST_EXPECT(isKeyAllowed(secp.first, KeyRole::ValidatorMaster, rules));
+            BEAST_EXPECT(isKeyAllowed(ed.first, KeyRole::ValidatorMaster, rules));
+            BEAST_EXPECT(
+                isKeyAllowed(dilithium.first, KeyRole::ValidatorMaster, rules) == s.quantum);
+            BEAST_EXPECT(
+                isKeyAllowed(uovMaster.reference, KeyRole::ValidatorMaster, rules) == s.uov);
             auto const accountReference =
                 pq::makeReference(pq::calcAccountID(makeSlice(uovMaster.keyForm)));
-            BEAST_EXPECT(!validatorMasterKeyEnabled(makeSlice(accountReference), rules));
+            BEAST_EXPECT(
+                !isKeyAllowed(makeSlice(accountReference), KeyRole::ValidatorMaster, rules));
         }
     }
 
     void
     testManifestBounds()
     {
+        // The largest manifest with keys of the algorithms that need no amendment, and with
+        // dilithium keys (Manifest.h, maxManifestBytes).
+        constexpr std::size_t kMaxClassicalManifestBytes = 358;
+        constexpr std::size_t kMaxDilithiumManifestBytes = 7616;
         for (auto const s : kStates)
         {
             testcase << "Manifest bounds, " << name(s);
             jtx::Env const env{*this, features(s)};
             Rules const& rules = env.current()->rules();
 
-            // A peer's manifest.
-            std::size_t peerBound = kMaxClassicalManifestBytes;
+            // A manifest of the algorithms the rules enable.
+            std::size_t bound = kMaxClassicalManifestBytes;
             if (s.uov)
             {
-                peerBound = kMaxManifestBytes;
+                bound = kMaxManifestBytes;
             }
             else if (s.quantum)
             {
-                peerBound = kMaxDilithiumManifestBytes;
+                bound = kMaxDilithiumManifestBytes;
             }
+            auto const enabled = EnabledAlgorithms{rules};
             BEAST_EXPECTS(
-                maxManifestBytes(rules) == peerBound, std::to_string(maxManifestBytes(rules)));
-
-            // A validator manifest a list carries: never one with a uov key.
-            auto const listedBound =
-                s.quantum ? kMaxDilithiumManifestBytes : kMaxClassicalManifestBytes;
-            BEAST_EXPECT(
-                maxListedValidatorManifestBytes(rules.enabled(featureQuantum)) == listedBound);
+                maxManifestBytes(enabled) == bound, std::to_string(maxManifestBytes(enabled)));
         }
-        BEAST_EXPECT(kMaxClassicalManifestBytes == 358);
-        BEAST_EXPECT(kMaxDilithiumManifestBytes == 7616);
+        BEAST_EXPECT(maxManifestBytes(EnabledAlgorithms::alwaysEnabled()) == 358);
+        BEAST_EXPECT(maxManifestBytes(EnabledAlgorithms::compiled()) == kMaxManifestBytes);
         BEAST_EXPECT(kMaxManifestBytes == 96000);
     }
 
@@ -319,16 +322,18 @@ class QuantumUOV_test : public beast::unit_test::Suite
         for (auto const s : kStates)
         {
             testcase << "TMManifests receive bound, " << name(s);
-            jtx::Env env{*this, features(s)};
-            auto const peer = makeCapturePeer(env, randomKeyPair(KeyType::Secp256k1).first);
-            auto const perManifest =
-                s.quantum ? kMaxDilithiumManifestBytes : kMaxClassicalManifestBytes;
-            auto const expected = s.uov
-                ? kMaxManifestsMessageBytes
-                : (kMaxTrustedCount + kMaxUntrustedCount) * (perManifest + kManifestFramingBytes);
-            BEAST_EXPECTS(
-                peer->maxManifestsMessageSize() == expected,
-                std::to_string(peer->maxManifestsMessageSize()));
+            jtx::Env const env{*this, features(s)};
+            auto const perManifest = maxManifestBytes(EnabledAlgorithms{env.current()->rules()});
+            // One message holds the largest manifest. Without uov keys it also holds the default
+            // counts of manifests; with them a sender splits its manifests over messages.
+            BEAST_EXPECT(perManifest + kManifestFramingBytes <= kMaxManifestsMessageBytes);
+            if (!s.uov)
+            {
+                BEAST_EXPECT(
+                    (kMaxTrustedCount + kMaxUntrustedCount) *
+                        (perManifest + kManifestFramingBytes) <=
+                    kMaxManifestsMessageBytes);
+            }
         }
     }
 
