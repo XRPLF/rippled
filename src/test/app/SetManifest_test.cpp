@@ -14,6 +14,7 @@
 #include <test/jtx/noop.h>
 #include <test/jtx/pay.h>
 #include <test/jtx/proposal.h>
+#include <test/jtx/seq.h>
 #include <test/jtx/ter.h>
 #include <test/jtx/ticket.h>
 #include <test/overlay/CapturePeer.h>
@@ -259,6 +260,15 @@ class SetManifest_test : public beast::unit_test::Suite
         return std::string(static_cast<char const*>(s.data()), s.size());
     }
 
+    // The sfSequence of `account` in the open ledger of `env`, or 0 when
+    // that ledger has no such account. A SetManifest envelope carries it.
+    static std::uint32_t
+    accountSequence(jtx::Env& env, AccountID const& account)
+    {
+        auto const sle = env.current()->read(keylet::account(account));
+        return sle ? sle->at(sfSequence) : 0;
+    }
+
     // The envelope Submit would build for `manifest`, optionally tweaked.
     //
     // The manifest parameter of submit refuses any manifest that does not
@@ -278,7 +288,7 @@ class SetManifest_test : public beast::unit_test::Suite
         auto const build = [&](XRPAmount fee) {
             return std::make_shared<STTx const>(ttMANIFEST_SET, [&](STObject& obj) {
                 obj.setAccountID(sfAccount, account);
-                obj.setFieldU32(sfSequence, 0);
+                obj.setFieldU32(sfSequence, accountSequence(env, account));
                 obj.setFieldU32(sfNetworkID, env.app().getNetworkIDService().getNetworkID());
                 obj.setFieldAmount(sfFee, fee);
                 obj.setFieldVL(sfSigningPubKey, Blob{});
@@ -394,7 +404,10 @@ class SetManifest_test : public beast::unit_test::Suite
         if (!parsed || !parsed->verify())
             return nullptr;
         auto tx = makeSetManifestTx(
-            *parsed, env.app().getNetworkIDService().getNetworkID(), env.current()->fees().base);
+            *parsed,
+            env.app().getNetworkIDService().getNetworkID(),
+            accountSequence(env, calcAccountID(parsed->masterKey)),
+            env.current()->fees().base);
         if (!tx)
             return nullptr;
         return std::make_shared<STTx const>(std::move(*tx));
@@ -548,10 +561,9 @@ class SetManifest_test : public beast::unit_test::Suite
             sleAcct->getFieldH256(sfManifestID) == keylet::manifest(master.pk()).key,
             to_string(sleAcct->getFieldH256(sfManifestID)));
 
-        // The account sequence must be untouched: the transaction is unsigned
-        // and pinned to sequence 0, so consuming a sequence would let a third
-        // party burn the validator's sequence numbers -- and writing seq + 1
-        // would reset the account to 1.
+        // The account sequence must be untouched: the account did not sign
+        // the transaction, so consuming a sequence would let a third party
+        // burn the validator's sequence numbers.
         BEAST_EXPECTS(env.seq(master) == seqBefore, std::to_string(env.seq(master)));
     }
 
@@ -1098,6 +1110,199 @@ class SetManifest_test : public beast::unit_test::Suite
     }
 
     void
+    testEnvelopeSequence(FeatureBitset features)
+    {
+        using namespace jtx;
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+        auto const manifest = makeManifest(master, ephemeral, 1);
+        auto const withSequence = [](std::uint32_t sequence) {
+            return [sequence](STObject& obj) { obj.setFieldU32(sfSequence, sequence); };
+        };
+
+        {
+            testcase("Envelope sequence: the account sequence applies and is not consumed");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master);
+            env.close();
+
+            // The server builds the envelope of a submitted manifest with
+            // the account sequence.
+            auto const sequence = env.seq(master);
+            auto const result = submit(env, manifest);
+            expectEngineResult(result, "tesSUCCESS");
+            BEAST_EXPECTS(result[jss::tx_json][jss::Sequence] == sequence, result.toStyledString());
+            BEAST_EXPECTS(env.seq(master) == sequence, std::to_string(env.seq(master)));
+            env.close();
+            BEAST_EXPECT(env.le(keylet::manifest(master.pk())));
+            BEAST_EXPECTS(env.seq(master) == sequence, std::to_string(env.seq(master)));
+        }
+
+        {
+            testcase("Envelope sequence: another sequence does not apply");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master);
+            env.close();
+
+            auto const sequence = env.seq(master);
+            auto const past = envelope(env, manifest, master.id(), withSequence(sequence - 1));
+            auto const future = envelope(env, manifest, master.id(), withSequence(sequence + 1));
+            {
+                auto const ter = applyDirect(env, past);
+                BEAST_EXPECTS(ter == tefPAST_SEQ, transToken(ter));
+            }
+            {
+                auto const ter = applyDirect(env, future);
+                BEAST_EXPECTS(ter == terPRE_SEQ, transToken(ter));
+            }
+
+            // Neither result takes a fee. The account holds 1000 XRP.
+            for (auto const& tx : {past, future})
+            {
+                auto const closed = applyClosed(env, *tx);
+                BEAST_EXPECT(!closed.applied);
+                BEAST_EXPECTS(
+                    closed.balance == XRPAmount{1'000'000'000}, to_string(closed.balance));
+            }
+
+            // The server refuses each of them before it verifies the
+            // manifest.
+            auto const ingress = [&](std::shared_ptr<STTx const> const& tx) {
+                return checkManifestIngressFee(env.app(), *tx, env.current()->rules());
+            };
+            std::string const refusal{
+                "Sequence is not the SetManifest sequence for this server's open ledger"};
+            {
+                auto const [fee, reason] = ingress(envelope(env, manifest, master.id()));
+                BEAST_EXPECTS(
+                    fee == ManifestIngressFee::Canonical, std::to_string(std::to_underlying(fee)));
+                BEAST_EXPECTS(reason.empty(), reason);
+            }
+            {
+                auto const [fee, reason] = ingress(future);
+                BEAST_EXPECTS(
+                    fee == ManifestIngressFee::Refused, std::to_string(std::to_underlying(fee)));
+                BEAST_EXPECTS(reason == refusal, reason);
+            }
+            {
+                auto const result = submit(env, future);
+                BEAST_EXPECTS(result[jss::error] == "invalidTransaction", result.toStyledString());
+                BEAST_EXPECTS(
+                    result[jss::error_exception] == "fails local checks: " + refusal,
+                    result.toStyledString());
+            }
+
+            env.close();
+            BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
+            env.require(Balance(master, XRP(1000)));
+        }
+
+        {
+            testcase("Envelope sequence: no account");
+            Env env{*this, makeConfig(), features};
+            env.close();
+
+            // The builder gives 0 for an account that is not in the ledger.
+            auto const tx = canonicalTx(env, manifest);
+            if (!BEAST_EXPECT(tx))
+                return;
+            BEAST_EXPECTS((*tx)[sfSequence] == 0, std::to_string((*tx)[sfSequence]));
+            {
+                auto const ter = applyDirect(env, tx);
+                BEAST_EXPECTS(ter == terNO_ACCOUNT, transToken(ter));
+            }
+
+            auto const ingress = [&](std::shared_ptr<STTx const> const& candidate) {
+                return checkManifestIngressFee(env.app(), *candidate, env.current()->rules()).first;
+            };
+            {
+                auto const fee = ingress(tx);
+                BEAST_EXPECTS(
+                    fee == ManifestIngressFee::Canonical, std::to_string(std::to_underlying(fee)));
+            }
+            {
+                auto const fee = ingress(envelope(env, manifest, master.id(), withSequence(1)));
+                BEAST_EXPECTS(
+                    fee == ManifestIngressFee::Refused, std::to_string(std::to_underlying(fee)));
+            }
+        }
+
+        {
+            testcase("Envelope sequence: a transaction of the account ends the envelope");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master);
+            env.close();
+
+            auto const before = canonicalTx(env, manifest);
+            if (!BEAST_EXPECT(before))
+                return;
+            env(noop(master));
+
+            {
+                auto const ter = applyDirect(env, before);
+                BEAST_EXPECTS(ter == tefPAST_SEQ, transToken(ter));
+            }
+
+            auto const after = canonicalTx(env, manifest);
+            if (!BEAST_EXPECT(after))
+                return;
+            BEAST_EXPECTS(
+                after->getTransactionID() != before->getTransactionID(),
+                to_string(after->getTransactionID()));
+            {
+                auto const ter = applyDirect(env, after);
+                BEAST_EXPECTS(ter == tesSUCCESS, transToken(ter));
+            }
+        }
+
+        {
+            testcase("Envelope sequence: each sequence has the canonical shape");
+            Env env{*this, makeConfig(), features};
+            auto const networkID = env.app().getNetworkIDService().getNetworkID();
+            for (std::uint32_t const sequence :
+                 {std::uint32_t{0}, std::uint32_t{5}, std::numeric_limits<std::uint32_t>::max()})
+            {
+                BEAST_EXPECTS(
+                    hasCanonicalSetManifestShape(
+                        *envelope(env, manifest, master.id(), withSequence(sequence)), networkID),
+                    std::to_string(sequence));
+            }
+        }
+
+        // A held transaction of the account waits for the sequence before
+        // its own. A SetManifest does not consume that sequence, so the
+        // server does not submit the held transaction again after it.
+        {
+            testcase("Envelope sequence: a held transaction of the account stays held");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master);
+            env.close();
+
+            auto const sequence = env.seq(master);
+            auto const held = env.jt(noop(master), Seq(sequence + 1));
+            if (!BEAST_EXPECT(held.stx))
+                return;
+            env(held, Ter(terPRE_SEQ));
+
+            expectEngineResult(submit(env, manifest), "tesSUCCESS");
+            env.app().getJobQueue().rendezvous();
+
+            // The server marks a transaction that it holds again after a
+            // new submission.
+            auto const flags = env.app().getHashRouter().getFlags(held.stx->getTransactionID());
+            BEAST_EXPECTS(
+                !any(flags & HashRouterFlags::HELD), std::to_string(std::to_underlying(flags)));
+
+            // The transaction with the sequence before it frees the held
+            // transaction.
+            env(noop(master), Seq(sequence));
+            env.app().getJobQueue().rendezvous();
+            BEAST_EXPECTS(env.seq(master) == sequence + 2, std::to_string(env.seq(master)));
+        }
+    }
+
+    void
     testRefusedFields(FeatureBitset features)
     {
         testcase("Refused fields");
@@ -1341,12 +1546,11 @@ class SetManifest_test : public beast::unit_test::Suite
         expectMalformed(
             envelope(env, good, other.id()), "non-canonical envelope", "another account");
 
-        // Every envelope field a relayer could otherwise choose is pinned: the
-        // envelope is one exact transaction, with Account and NetworkID derived
-        // rather than mirrored.
+        // The shape fixes every envelope field but the Fee and the Sequence,
+        // with Account and NetworkID derived rather than mirrored.
+        // testEnvelopeSequence covers the Sequence.
         for (auto const& [name, tweak] :
              std::vector<std::pair<char const*, std::function<void(STObject&)>>>{
-                 {"Sequence", [](STObject& obj) { obj.setFieldU32(sfSequence, 1); }},
                  {"AccountTxnID",
                   [](STObject& obj) { obj.setFieldH256(sfAccountTxnID, uint256{1}); }},
                  {"TicketSequence", [](STObject& obj) { obj.setFieldU32(sfTicketSequence, 1); }},
@@ -1542,24 +1746,30 @@ class SetManifest_test : public beast::unit_test::Suite
         auto const manifest = makeManifest(master, eph1, 1);
 
         // The transaction that a server with a base fee of 10 drops builds.
+        // The account has the same sequence on both servers, so only the Fee
+        // differs.
         std::shared_ptr<STTx const> ordinaryTx;
         {
             Env ordinary{*this, makeConfig(10), features};
+            ordinary.fund(XRP(10'000), master);
+            ordinary.close();
             ordinaryTx = canonicalTx(ordinary, manifest);
         }
         if (!BEAST_EXPECT(ordinaryTx))
             return;
 
         Env expensive{*this, makeConfig(100'000), features};
+        expensive.fund(XRP(10'000), master);
+        expensive.close();
         auto const expensiveTx = canonicalTx(expensive, manifest);
         if (!BEAST_EXPECT(expensiveTx))
             return;
+        BEAST_EXPECTS(
+            (*ordinaryTx)[sfSequence] == (*expensiveTx)[sfSequence],
+            std::to_string((*ordinaryTx)[sfSequence]));
         auto const ingressFeeText = [](ManifestIngressFee fee) {
             return std::to_string(std::to_underlying(fee));
         };
-
-        expensive.fund(XRP(10'000), master);
-        expensive.close();
 
         // A wrapper priced for another fee setting is a local miss, not a bad
         // signature: ingress drops it before manifest crypto without marking
@@ -3298,10 +3508,11 @@ class SetManifest_test : public beast::unit_test::Suite
         // The bytes of a manifest give its transaction.
         {
             auto const tx = makeSetManifestTx(
-                makeSlice(manifest), kManifestTestNetworkID, XRPAmount{10}, journal);
+                makeSlice(manifest), kManifestTestNetworkID, 5, XRPAmount{10}, journal);
             if (!BEAST_EXPECT(tx))
                 return;
             BEAST_EXPECTS((*tx)[sfAccount] == master.id(), to_string((*tx)[sfAccount]));
+            BEAST_EXPECTS((*tx)[sfSequence] == 5, std::to_string((*tx)[sfSequence]));
             // 10 * (100 + 10 * 208)
             auto const fee = (*tx)[sfFee].xrp();
             BEAST_EXPECTS(fee == XRPAmount{21'800}, to_string(fee));
@@ -3314,13 +3525,18 @@ class SetManifest_test : public beast::unit_test::Suite
         BEAST_EXPECT(!makeSetManifestTx(
             makeSlice(manifest.substr(0, manifest.size() - 1)),
             kManifestTestNetworkID,
+            5,
             XRPAmount{10},
             journal));
 
         // A base fee with no canonical Fee gives no transaction: 2.18e17
         // drops is more than the 1e17 drops that exist.
         BEAST_EXPECT(!makeSetManifestTx(
-            makeSlice(manifest), kManifestTestNetworkID, XRPAmount{100'000'000'000'000}, journal));
+            makeSlice(manifest),
+            kManifestTestNetworkID,
+            5,
+            XRPAmount{100'000'000'000'000},
+            journal));
     }
 
     void
@@ -3343,24 +3559,28 @@ class SetManifest_test : public beast::unit_test::Suite
             cache.applyManifest(std::move(*manifest), ManifestRateLimitCapPolicy::Uncapped);
         BEAST_EXPECTS(disposition == ManifestDisposition::Accepted, to_string(disposition));
 
-        // A key with a held manifest gives the sequence and the transaction.
+        // A key with a held manifest gives the sequence of the manifest and
+        // the transaction, which carries the account sequence it is built
+        // with.
         {
             auto const built = makeHeldManifestTx(
-                cache, master.pk(), kManifestTestNetworkID, XRPAmount{10}, journal);
+                cache, master.pk(), kManifestTestNetworkID, 9, XRPAmount{10}, journal);
             if (!BEAST_EXPECT(built))
                 return;
             BEAST_EXPECTS(built->first == 7, std::to_string(built->first));
+            BEAST_EXPECTS(
+                built->second[sfSequence] == 9, std::to_string(built->second[sfSequence]));
             auto const carried = strHex(manifestOf(built->second).getSerializer().slice());
             BEAST_EXPECTS(carried == strHex(serialized), carried);
         }
 
         // A key that the cache holds no manifest for gives nothing.
-        BEAST_EXPECT(
-            !makeHeldManifestTx(cache, other.pk(), kManifestTestNetworkID, XRPAmount{10}, journal));
+        BEAST_EXPECT(!makeHeldManifestTx(
+            cache, other.pk(), kManifestTestNetworkID, 9, XRPAmount{10}, journal));
 
         // A base fee with no canonical Fee gives nothing.
-        BEAST_EXPECT(
-            !makeHeldManifestTx(cache, master.pk(), kManifestTestNetworkID, XRPAmount{0}, journal));
+        BEAST_EXPECT(!makeHeldManifestTx(
+            cache, master.pk(), kManifestTestNetworkID, 9, XRPAmount{0}, journal));
     }
 
     void
@@ -3632,8 +3852,8 @@ class SetManifest_test : public beast::unit_test::Suite
         Account const master{"master", KeyType::Ed25519};
         Account const ephemeral{"ephemeral", KeyType::Ed25519};
 
-        // The envelope has no sequence, so a result that claims a fee and
-        // changes nothing else would claim again in each later ledger.
+        // The envelope consumes no sequence, so a result that claims a fee
+        // and changes nothing else would claim again in each later ledger.
         {
             testcase("Closed ledger: balance below the fee");
             Env env{*this, makeConfig(), features};
@@ -4492,6 +4712,7 @@ public:
         testNoAccount(all);
         testKeyInUse(all);
         testAccountDelete(all);
+        testEnvelopeSequence(all);
         testRefusedFields(all);
         testBatchInner(all);
         testProposal(all);

@@ -2541,6 +2541,49 @@ public:
     }
 
     void
+    testSetManifestKeepsQueuedSequence()
+    {
+        using namespace jtx;
+        testcase("SetManifest keeps the queued transaction with its sequence");
+
+        Env env{*this, makeManifestConfig()};
+
+        Account const alice{"alice"};
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+
+        // Each funding is in a ledger of its own, so that no closed ledger
+        // raises the limit of the open ledger above 3.
+        env.fund(XRP(50'000), alice);
+        env.close();
+        env.fund(XRP(1'000), master);
+        env.close();
+
+        escalateOpenLedger(env, alice);
+
+        // The account queues a transaction with its sequence.
+        auto const sequence = env.seq(master);
+        env(noop(master), Ter(terQUEUED));
+        auto const queuedBefore = env.app().getTxQ().getAccountTxs(master.id()).size();
+        BEAST_EXPECTS(queuedBefore == 1, std::to_string(queuedBefore));
+
+        // The SetManifest carries the same sequence and does not consume it,
+        // so the queued transaction stays in the queue.
+        auto const result = submitManifest(env, makeManifest(master, ephemeral, 1));
+        BEAST_EXPECTS(result[jss::engine_result] == "tesSUCCESS", result.toStyledString());
+        BEAST_EXPECTS(result[jss::tx_json][jss::Sequence] == sequence, result.toStyledString());
+        auto const queuedAfter = env.app().getTxQ().getAccountTxs(master.id()).size();
+        BEAST_EXPECTS(queuedAfter == 1, std::to_string(queuedAfter));
+
+        // The ledger that closes holds the manifest. The queued transaction
+        // then joins the next open ledger and consumes the sequence.
+        env.close();
+        BEAST_EXPECT(env.closed()->exists(keylet::manifest(master.pk())));
+        BEAST_EXPECTS(env.seq(master) == sequence + 1, std::to_string(env.seq(master)));
+        BEAST_EXPECT(env.app().getTxQ().getAccountTxs(master.id()).empty());
+    }
+
+    void
     testSetManifestManyAccountsPay()
     {
         using namespace jtx;
@@ -4956,6 +4999,7 @@ public:
         testDelegateTxCannotQueue();
         testSetManifestDirectApply();
         testSetManifestOneAccountFill();
+        testSetManifestKeepsQueuedSequence();
         testSetManifestManyAccountsPay();
         testConsequences();
     }

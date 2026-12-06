@@ -1476,7 +1476,8 @@ NetworkOPsImp::publishNewerManifests(
     std::vector<PublicKey> const& heldNewer)
 {
     auto const networkID = registry_.get().getNetworkIDService().getNetworkID();
-    auto const base = registry_.get().getOpenLedger().current()->fees().base;
+    auto const open = registry_.get().getOpenLedger().current();
+    auto const base = open->fees().base;
 
     // The ledger holds a manifest for each of these keys, so each validator
     // published on-ledger already. Submitting spends the balance of the
@@ -1484,6 +1485,13 @@ NetworkOPsImp::publishNewerManifests(
     // left alone.
     for (auto const& pk : heldNewer)
     {
+        // The envelope carries the account sequence of the open ledger, which
+        // is the ledger that the transaction is applied to. An account that
+        // is not in the open ledger cannot pay.
+        auto const sleOpenAccount = open->read(keylet::account(calcAccountID(pk)));
+        if (!sleOpenAccount)
+            continue;
+
         // The cache verified the manifest when it accepted it. No transaction
         // is built when the cache holds no manifest for the key, or when the
         // base fee gives no canonical Fee.
@@ -1491,6 +1499,7 @@ NetworkOPsImp::publishNewerManifests(
             registry_.get().getValidatorManifests(),
             pk,
             networkID,
+            sleOpenAccount->at(sfSequence),
             base,
             registry_.get().getJournal("Manifest"));
         if (!built)
@@ -1498,8 +1507,8 @@ NetworkOPsImp::publishNewerManifests(
         auto const sequence = built->first;
         auto const stTx = std::make_shared<STTx const>(std::move(built->second));
 
-        // One submission for each transaction ID. A new manifest sequence or
-        // a new fee setting gives a new ID.
+        // One submission for each transaction ID. A new manifest sequence, a
+        // new fee setting or a new account sequence gives a new ID.
         auto const id = stTx->getTransactionID();
         if (auto const published = publishedManifestTx_.find(pk);
             published != publishedManifestTx_.end() && published->second == id)
@@ -1858,8 +1867,13 @@ NetworkOPsImp::apply(std::unique_lock<std::mutex>& batchLock)
                 // numbers, or use tickets.
                 auto const& txCur = e.transaction->getSTransaction();
 
+                // A SetManifest does not consume the account sequence, so it
+                // makes no held transaction of the account applicable.
+                bool const consumedSequence = txCur->getTxnType() != ttMANIFEST_SET;
+
                 std::size_t count = 0;
-                for (auto txNext = ledgerMaster_.popAcctTransaction(txCur);
+                for (auto txNext = consumedSequence ? ledgerMaster_.popAcctTransaction(txCur)
+                                                    : std::shared_ptr<STTx const>{};
                      txNext && count < kMaxPoppedTransactions;
                      txNext = ledgerMaster_.popAcctTransaction(txCur), ++count)
                 {

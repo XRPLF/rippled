@@ -112,6 +112,8 @@ applyGossipManifest(
  * @param cache The manifest cache to read
  * @param masterKey Master public key of the validator
  * @param networkID Network the transaction is for
+ * @param sequence The sfSequence of the master key's account in the open
+ *     ledger the transaction is for, or 0 when that ledger has no such account
  * @param base The voted reference fee of the open ledger the Fee is priced
  *     against
  * @param j Journal for the reason that the held bytes do not parse
@@ -129,11 +131,12 @@ makeHeldManifestTx(
     ManifestCache const& cache,
     PublicKey const& masterKey,
     std::uint32_t networkID,
+    std::uint32_t sequence,
     XRPAmount base,
     beast::Journal j);
 
 /**
- * Ingress fee outcome for a manifest-authorized SetManifest.
+ * Ingress fee and sequence outcome for a manifest-authorized SetManifest.
  *
  * @see checkManifestIngressFee
  */
@@ -144,14 +147,16 @@ enum class ManifestIngressFee {
      */
     NotApplicable,
     /**
-     * The Fee is canonical for the ledger this server would apply it to.
+     * The Fee and the Sequence are canonical for the ledger this server
+     * would apply it to.
      */
     Canonical,
     /**
-     * A canonically shaped envelope whose Fee is not the canonical Fee for
-     * this server's open ledger. Drop without verifying the manifest. Not a
-     * bad signature: the same bytes may be canonical on another node, or
-     * here once this node reaches the fee setting they were built for.
+     * A canonically shaped envelope whose Fee or Sequence is not the
+     * canonical value for this server's open ledger. Drop without verifying
+     * the manifest. Not a bad signature: the same bytes may be canonical on
+     * another node, or here once this node reaches the fee setting and the
+     * account sequence they were built for.
      */
     Refused,
     /**
@@ -163,7 +168,8 @@ enum class ManifestIngressFee {
 };
 
 /**
- * Checks an unsigned SetManifest's Fee before any manifest signature work.
+ * Checks an unsigned SetManifest's Fee and Sequence before any manifest
+ * signature work.
  *
  * The canonical Fee follows the voted base fee of the parent of the ledger
  * a transaction is applied to. Ingress accepts exactly the value for this
@@ -171,6 +177,11 @@ enum class ManifestIngressFee {
  * enforces, so nothing that passes here is refused there for its Fee. A
  * server with no validated ledger, or one that is amendment blocked, has no
  * trustworthy base and refuses.
+ *
+ * The canonical Sequence is the sfSequence of the envelope's Account in this
+ * server's open ledger, or 0 when the account does not exist there. Ingress
+ * accepts exactly that value, which is the value Transactor::checkSeqProxy
+ * accepts.
  *
  * @param registry The service registry of this server
  * @param tx The transaction received

@@ -12,9 +12,12 @@
 #include <xrpl/basics/strHex.h>
 #include <xrpl/core/NetworkIDService.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/RPCErr.h>
+#include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TER.h>
@@ -29,6 +32,7 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <optional>
 
 namespace xrpl {
 
@@ -113,10 +117,19 @@ doSubmit(rpc::JsonContext& context)
             return rpcError(RpcInvalidParams);
 
         auto const manifest = deserializeManifest(makeSlice(*raw), context.j);
-        auto tx = manifest && manifest->verify()
-            ? makeSetManifestTx(
-                  *manifest, context.app.getNetworkIDService().getNetworkID(), view->fees().base)
-            : std::nullopt;
+        auto tx = [&]() -> std::optional<STTx> {
+            if (!manifest || !manifest->verify())
+                return std::nullopt;
+
+            // The envelope carries the sequence of the master key's account,
+            // or 0 when the open ledger has no such account.
+            auto const sleAccount = view->read(keylet::account(calcAccountID(manifest->masterKey)));
+            return makeSetManifestTx(
+                *manifest,
+                context.app.getNetworkIDService().getNetworkID(),
+                sleAccount ? sleAccount->at(sfSequence) : 0,
+                view->fees().base);
+        }();
 
         if (!tx)
         {

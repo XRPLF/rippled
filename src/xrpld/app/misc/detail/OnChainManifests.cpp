@@ -11,6 +11,7 @@
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
@@ -64,6 +65,7 @@ makeHeldManifestTx(
     ManifestCache const& cache,
     PublicKey const& masterKey,
     std::uint32_t networkID,
+    std::uint32_t sequence,
     XRPAmount base,
     beast::Journal j)
 {
@@ -71,7 +73,7 @@ makeHeldManifestTx(
     if (!held)
         return std::nullopt;
 
-    auto tx = makeSetManifestTx(makeSlice(held->second), networkID, base, j);
+    auto tx = makeSetManifestTx(makeSlice(held->second), networkID, sequence, base, j);
     if (!tx)
         return std::nullopt;
 
@@ -127,12 +129,26 @@ checkManifestIngressFee(ServiceRegistry& registry, STTx const& tx, Rules const& 
     auto const fee = tx[sfFee].xrp();  // LCOV_EXCL_LINE the shape check found an XRP Fee
     if (auto const canonical = canonicalSetManifestFee(
             open->fees().base, tx.peekAtField(sfManifest).downcast<STObject>());
-        canonical && *canonical == fee)
-        return {ManifestIngressFee::Canonical, {}};
+        !canonical || *canonical != fee)
+    {
+        return {
+            ManifestIngressFee::Refused,
+            "Fee is not the canonical SetManifest fee for this server's open ledger"};
+    }
 
-    return {
-        ManifestIngressFee::Refused,
-        "Fee is not the canonical SetManifest fee for this server's open ledger"};
+    // The envelope carries the sequence of its Account, or 0 when the account
+    // does not exist. An envelope with another value cannot apply on this
+    // server, so it is not worth verifying.
+    auto const sleAccount = open->read(keylet::account(tx[sfAccount]));
+    std::uint32_t const sequence = sleAccount ? sleAccount->at(sfSequence) : 0;
+    if (tx[sfSequence] != sequence)
+    {
+        return {
+            ManifestIngressFee::Refused,
+            "Sequence is not the SetManifest sequence for this server's open ledger"};
+    }
+
+    return {ManifestIngressFee::Canonical, {}};
 }
 
 IngressValidity

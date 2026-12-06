@@ -825,10 +825,10 @@ Transactor::consumeSeqProxy(SLE::pointer const& sleAccount)
 {
     XRPL_ASSERT(sleAccount, "xrpl::Transactor::consumeSeqProxy : non-null account");
 
-    // The write below is seqProxy.value() + 1, which for sfSequence 0 would set
-    // the account sequence to 1 and make every used sequence replayable.
-    // Handling it here rather than in apply() also covers reset(), which
-    // consumes again on the tec and failed-invariant path.
+    // A SetManifest carries the sequence of its Account and does not consume
+    // it: the Account did not sign the transaction. Handling it here rather
+    // than in apply() also covers reset(), which consumes again on the tec
+    // and failed-invariant path.
     if (isUnsignedEnvelope(ctx_.tx))
         return tesSUCCESS;
 

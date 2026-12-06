@@ -67,12 +67,13 @@ STTx
 canonicalSetManifest(
     STObject const& manifest,
     AccountID const& account,
+    std::uint32_t sequence,
     std::optional<std::uint32_t> networkID,
     XRPAmount fee)
 {
     return STTx(ttMANIFEST_SET, [&](STObject& obj) {
         obj.setAccountID(sfAccount, account);
-        obj.setFieldU32(sfSequence, 0);
+        obj.setFieldU32(sfSequence, sequence);
         if (networkID)
             obj.setFieldU32(sfNetworkID, *networkID);
         obj.setFieldAmount(sfFee, fee);
@@ -140,6 +141,7 @@ hasCanonicalSetManifestShape(STTx const& tx, std::uint32_t networkID) noexcept
         auto const canonical = canonicalSetManifest(
             manifest,
             calcAccountID(PublicKey(makeSlice(masterKey))),
+            tx[sfSequence],
             canonicalNetworkID(networkID),
             tx[sfFee].xrp());
 
@@ -193,11 +195,12 @@ SetManifest::preflight(PreflightContext const& ctx)
 
     // The envelope carries no account signature: authority comes solely from
     // the manifest's own master and ephemeral signatures, which do not cover
-    // it. So the whole envelope is one exact transaction per manifest, with
-    // Account derived from the manifest's master key and NetworkID from this
-    // server, and only the Fee mirrored here (checkFee() pins it). Checked
-    // before any signature work, so a relayer cannot vary a field to mint
-    // fresh txids that each cost manifest signature checks.
+    // it. So the envelope has one exact form for each manifest. Account is
+    // derived from the manifest's master key and NetworkID from this server.
+    // Only the Fee and the Sequence are mirrored here. checkFee() tests the
+    // Fee and Transactor::checkSeqProxy() tests the Sequence against the
+    // applying view. A relayer can change no other field to make a new
+    // transaction ID.
     if (!hasCanonicalSetManifestShape(tx, ctx.registry.get().getNetworkIDService().getNetworkID()))
     {
         JLOG(j.debug()) << "SetManifest: non-canonical envelope.";
@@ -218,17 +221,6 @@ SetManifest::preflight(PreflightContext const& ctx)
 }
 
 NotTEC
-SetManifest::checkSeqProxy(ReadView const& view, STTx const& tx, beast::Journal)
-{
-    // The envelope is derived from the manifest alone, so it cannot depend on
-    // account state: preflight pins sfSequence to 0, and the account sequence
-    // is neither checked here nor consumed when the transaction applies.
-    if (!view.exists(keylet::account(tx[sfAccount])))
-        return terNO_ACCOUNT;
-    return tesSUCCESS;
-}
-
-NotTEC
 SetManifest::checkSign(PreclaimContext const&)
 {
     // The manifest's own signatures are the authority; checkValidity()
@@ -243,19 +235,21 @@ SetManifest::preclaim(PreclaimContext const& ctx)
 
     // The account must exist: it pays the fee and anchors sfManifestID.
     auto const sle = ctx.view.read(keylet::account(id));
-    // LCOV_EXCL_START checkSeqProxy returned terNO_ACCOUNT for a missing account
+    // LCOV_EXCL_START Transactor::checkSeqProxy returned terNO_ACCOUNT for a missing account
     if (!sle)
         return terNO_ACCOUNT;
     // LCOV_EXCL_STOP
 
     auto const newManifest = manifestKeys(manifestObject(ctx.tx));
 
-    // Replay protection. A byte-identical resubmission is rejected as
-    // tefALREADY by checkPriorTxAndLastLedger, but the canonical Fee follows
-    // the voted base fee, so the same manifest can arrive under a different
-    // txid after a fee change. The strictly-increasing sequence test below
-    // covers that, both within this ledger and in every later one. Either
-    // result is tef, so a replay is never included and never claims a fee.
+    // Replay protection. The envelope does not consume the account sequence,
+    // so the same bytes pass checkSeqProxy until the account sequence moves.
+    // checkPriorTxAndLastLedger rejects them as tefALREADY only in the ledger
+    // that holds the transaction. The strictly-increasing sequence test below
+    // rejects them in every later ledger. It also rejects the same manifest
+    // under another transaction ID, which a change of the base fee or of the
+    // account sequence gives. Each result is tef, so a replay is never
+    // included and never claims a fee.
     //
     // The same goes for every other refusal here that turns on ledger state.
     // The envelope is unsigned and consumes no account sequence, so once
@@ -661,7 +655,11 @@ SetManifest::finalizeInvariants(
 }
 
 std::optional<STTx>
-makeSetManifestTx(Manifest const& manifest, std::uint32_t networkID, XRPAmount base)
+makeSetManifestTx(
+    Manifest const& manifest,
+    std::uint32_t networkID,
+    std::uint32_t sequence,
+    XRPAmount base)
 {
     SerialIter manifestIter{makeSlice(manifest.serialized)};
     STObject const manifestObj{manifestIter, sfManifest};
@@ -671,17 +669,26 @@ makeSetManifestTx(Manifest const& manifest, std::uint32_t networkID, XRPAmount b
         return std::nullopt;
 
     return canonicalSetManifest(
-        manifestObj, calcAccountID(manifest.masterKey), canonicalNetworkID(networkID), *fee);
+        manifestObj,
+        calcAccountID(manifest.masterKey),
+        sequence,
+        canonicalNetworkID(networkID),
+        *fee);
 }
 
 std::optional<STTx>
-makeSetManifestTx(Slice serialized, std::uint32_t networkID, XRPAmount base, beast::Journal j)
+makeSetManifestTx(
+    Slice serialized,
+    std::uint32_t networkID,
+    std::uint32_t sequence,
+    XRPAmount base,
+    beast::Journal j)
 {
     auto const manifest = deserializeManifest(serialized, j);
     if (!manifest)
         return std::nullopt;
 
-    return makeSetManifestTx(*manifest, networkID, base);
+    return makeSetManifestTx(*manifest, networkID, sequence, base);
 }
 
 }  // namespace xrpl
