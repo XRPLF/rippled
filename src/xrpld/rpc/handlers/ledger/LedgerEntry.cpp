@@ -628,6 +628,15 @@ parseManifest(
 auto const parseNegativeUNL = fixed(keylet::negativeUNL());
 
 static std::expected<UInt256, json::Value>
+parsePQPublicKey(
+    json::Value const& params,
+    json::StaticString const fieldName,
+    [[maybe_unused]] unsigned const apiVersion)
+{
+    return parseObjectID(params, fieldName, "hex string");
+}
+
+static std::expected<UInt256, json::Value>
 parseOffer(
     json::Value const& params,
     json::StaticString const fieldName,

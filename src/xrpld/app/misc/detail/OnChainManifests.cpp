@@ -116,7 +116,11 @@ checkManifestIngressFee(ServiceRegistry& registry, STTx const& tx, Rules const& 
 }
 
 IngressValidity
-checkIngressValidity(ServiceRegistry& registry, STTx const& tx, Rules const& rules)
+checkIngressValidity(
+    ServiceRegistry& registry,
+    STTx const& tx,
+    Rules const& rules,
+    ReadView const* pqKeyLedger)
 {
     auto [fee, feeReason] = checkManifestIngressFee(registry, tx, rules);
     if (fee == ManifestIngressFee::NoTrustedFee)
@@ -131,7 +135,8 @@ checkIngressValidity(ServiceRegistry& registry, STTx const& tx, Rules const& rul
             Validity::SigBad, "OnChainManifests is not enabled.", IngressRefusal::BeforeActivation};
     }
 
-    auto [validity, reason] = checkValidity(registry.getHashRouter(), tx, rules, networkID);
+    auto [validity, reason] =
+        checkValidity(registry.getHashRouter(), tx, rules, networkID, pqKeyLedger);
     return {
         validity,
         std::move(reason),

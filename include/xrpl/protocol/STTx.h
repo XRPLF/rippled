@@ -30,6 +30,8 @@
 
 namespace xrpl {
 
+class STLedgerEntry;
+
 enum class TxnSql : char {
     New = 'N',
     Conflict = 'C',
@@ -135,16 +137,76 @@ public:
         Rules const& rules);
 
     /**
-     * Check the signature.
+     * Reads the PQPublicKey ledger entry of a key id.
+     *
+     * checkSign() calls it only until it returns, so it may refer to a view
+     * that the caller holds for that call.
+     *
+     * @param keyID The key id that an account reference names.
+     * @return The entry, or null when the ledger holds none.
+     */
+    using PqKeyLookup = std::function<std::shared_ptr<STLedgerEntry const>(AccountID const&)>;
+
+    /**
+     * What checkSign() verified when no signature failed.
+     */
+    enum class SignatureCheck : bool {
+        /**
+         * Every signature verified.
+         */
+        Verified,
+        /**
+         * At least one signature by an account reference was not verified,
+         * because the lookup gave no entry for its key id.
+         */
+        Deferred,
+    };
+
+    /**
+     * Check every signature of the transaction: its own, the
+     * CounterpartySignature, the SponsorSignature and the BatchSigners.
+     *
+     * In a PQKeySet that publishes a key, a reference to that key is
+     * verified with its PQPublicKey field, so the key can sign the
+     * transaction that publishes it, and PQKeySignature is verified with
+     * that key.
      *
      * @param rules The current ledger rules.
-     * @return `true` if valid signature. If invalid, the error message string.
+     * @param lookup Gives the PQPublicKey entries of account references;
+     *     may be empty.
+     * @return What was verified. If a signature is invalid, the error
+     *     message string.
      */
-    [[nodiscard]] std::expected<void, std::string>
-    checkSign(Rules const& rules) const;
+    [[nodiscard]] std::expected<SignatureCheck, std::string>
+    checkSign(Rules const& rules, PqKeyLookup const& lookup = {}) const;
 
-    [[nodiscard]] std::expected<void, std::string>
-    checkBatchSign(Rules const& rules) const;
+    /**
+     * The key ids of the account references the transaction signs with.
+     *
+     * The SigningPubKey of the transaction, of each Signers entry, of the
+     * CounterpartySignature and SponsorSignature and their Signers, and of
+     * each BatchSigners entry and its Signers.
+     *
+     * @return The key id of each SigningPubKey that is a 0xF1 reference.
+     */
+    [[nodiscard]] std::vector<AccountID>
+    pqKeyReferences() const;
+
+    /**
+     * The key id of the key a PQKeySet publishes.
+     *
+     * @return The key id of the PQPublicKey field when the transaction is a
+     *         PQKeySet whose PQPublicKey field is a key form, else
+     *         std::nullopt. It hashes no key.
+     */
+    [[nodiscard]] std::optional<AccountID>
+    publishedPqKeyID() const;
+
+    /**
+     * What the signature helpers of one checkSign() call share: the rules,
+     * the lookup, and the key that a publishing PQKeySet carries.
+     */
+    struct PQKeyContext;
 
     // SQL Functions with metadata.
     static std::string const&
@@ -187,36 +249,44 @@ private:
     /**
      * Check the signature.
      *
-     * @param rules The current ledger rules.
      * @param sigObject Reference to object that contains the signature fields.
      *     Will be *this more often than not.
      * @param role The role that made the signature in sigObject. Determines
      *     the signing prefix, which binds the signature to that role.
+     * @param keys The rules and the published keys of this check.
      * @return `true` if valid signature. If invalid, the error message string.
      */
     [[nodiscard]] std::expected<void, std::string>
-    checkSign(Rules const& rules, STObject const& sigObject, SignatureRole role) const;
+    checkSign(STObject const& sigObject, SignatureRole role, PQKeyContext& keys) const;
 
     [[nodiscard]] std::expected<void, std::string>
-    checkSingleSign(Rules const& rules, STObject const& sigObject, HashPrefix prefix) const;
+    checkSingleSign(STObject const& sigObject, HashPrefix prefix, PQKeyContext& keys) const;
 
     [[nodiscard]] std::expected<void, std::string>
-    checkMultiSign(Rules const& rules, STObject const& sigObject, HashPrefix prefix) const;
+    checkMultiSign(STObject const& sigObject, HashPrefix prefix, PQKeyContext& keys) const;
+
+    [[nodiscard]] std::expected<void, std::string>
+    checkBatchSign(PQKeyContext& keys) const;
 
     [[nodiscard]] std::expected<void, std::string>
     checkBatchSingleSign(
-        Rules const& rules,
         STObject const& batchSigner,
-        std::vector<UInt256> const& txIds) const;
+        std::vector<UInt256> const& txIds,
+        PQKeyContext& keys) const;
 
     [[nodiscard]] std::expected<void, std::string>
     checkBatchMultiSign(
-        Rules const& rules,
         STObject const& batchSigner,
-        std::vector<UInt256> const& txIds) const;
+        std::vector<UInt256> const& txIds,
+        PQKeyContext& keys) const;
 
     void
     buildBatchTxns();
+
+    // Set publishedPqKeyID_ from the PQPublicKey field. Each constructor
+    // calls it after the fields are in place.
+    void
+    setPublishedPqKeyID();
 
     STBase*
     copy(std::size_t n, void* buf) const override;
@@ -225,6 +295,10 @@ private:
 
     friend class detail::STVar;
     std::optional<std::vector<std::shared_ptr<STTx const>>> batchTxns_;
+
+    // The key id of the key a PQKeySet publishes, hashed once when the
+    // transaction is built. No member function changes the PQPublicKey field.
+    std::optional<AccountID> publishedPqKeyID_;
 };
 
 bool

@@ -656,5 +656,25 @@ LEDGER_ENTRY(ltMANIFEST, 0x004D, Manifest, manifest_entry, ({
     {sfPreviousTxnLgrSeq,   SoeRequired},
 }))
 
+/** A post-quantum public key published by PQKeySet, stored once in the ledger.
+
+    It is keyed by the key id, so a signature that names the key by its
+    21-byte account reference finds it. Its Owner published it, holds one
+    owner reserve for it, and alone may delete it.
+
+    PQPublicKeyData is not copied into transaction metadata. The publishing
+    transaction carries the key in PQPublicKey.
+
+    \sa keylet::pqPublicKey
+ */
+LEDGER_ENTRY(ltPQ_PUBLIC_KEY, 0x0092, PQPublicKey, pq_public_key, ({
+    {sfPQPublicKeyType,      SoeRequired},
+    {sfPQPublicKeyData,      SoeRequired},
+    {sfOwner,                SoeRequired},
+    {sfOwnerNode,            SoeRequired},
+    {sfPreviousTxnID,        SoeRequired},
+    {sfPreviousTxnLgrSeq,    SoeRequired},
+}))
+
 #undef EXPAND
 #undef LEDGER_ENTRY_DUPLICATE

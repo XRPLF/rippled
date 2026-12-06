@@ -5,6 +5,7 @@
 #include <xrpl/beast/hash/uhash.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -101,7 +102,7 @@ TEST(KeyAlgorithm, recognition_is_the_rule_before_the_table)
     EXPECT_EQ(keyAlgorithmOf(Slice{}), nullptr);
     EXPECT_FALSE(publicKeyType(Slice{}));
 
-    for (std::size_t const size : {1u, 32u, 33u, 34u, 64u, 65u, 1311u, 1312u, 1313u})
+    for (std::size_t const size : {1u, 21u, 32u, 33u, 34u, 64u, 65u, 1311u, 1312u, 1313u})
     {
         for (unsigned first = 0; first != 256; ++first)
         {
@@ -111,7 +112,10 @@ TEST(KeyAlgorithm, recognition_is_the_rule_before_the_table)
             SCOPED_TRACE(std::to_string(size) + " bytes, first byte " + std::to_string(first));
 
             auto const expected = typeBeforeTable(slice);
-            EXPECT_EQ(publicKeyType(slice), expected);
+            // A reference matches no row; publicKeyType() without rules gives the type of the
+            // key it names.
+            bool const reference = pq::isAccountReference(slice) || pq::isValidatorReference(slice);
+            EXPECT_EQ(publicKeyType(slice), reference ? KeyType::Dilithium : expected);
 
             auto const* const row = keyAlgorithmOf(slice);
             ASSERT_EQ(row != nullptr, expected.has_value());

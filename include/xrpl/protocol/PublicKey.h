@@ -52,6 +52,11 @@ namespace xrpl {
  * public key data.
  *
  * The dilithium public keys will have their own specific format.
+ *
+ * A PublicKey also holds a reference to a dilithium key published in the
+ * ledger (see PQPublicKey.h): a 21 byte account reference, 0xF1 followed by
+ * the key id, or a 33 byte validator reference, 0xF2 followed by the key
+ * hash. A reference verifies no signature.
  */
 class PublicKey
 {
@@ -61,8 +66,11 @@ protected:
     // The bytes of a Dilithium key, shared by every copy, or null for a 33-byte key. They are
     // on the heap so that a PublicKey stays small on the stack and in containers.
     std::shared_ptr<std::uint8_t const[]> dilithium_;
-    // The bytes of a secp256k1 or Ed25519 key; all zero for a Dilithium key.
+    // The bytes of a secp256k1 or Ed25519 key or of a reference; all zero for a Dilithium key. A
+    // 21 byte account reference fills the first 21.
     std::uint8_t buf_[kSize]{};
+    // The length of the key in buf_: kSize, or 21 for an account reference.
+    std::uint8_t size_ = kSize;
 
 public:
     using const_iterator = std::uint8_t const*;
@@ -103,7 +111,7 @@ public:
     [[nodiscard]] std::size_t
     size() const noexcept
     {
-        return dilithium_ ? kDilithiumSize : kSize;
+        return dilithium_ ? kDilithiumSize : size_;
     }
 
     [[nodiscard]] const_iterator
@@ -142,7 +150,7 @@ public:
     }
 };
 
-// A PublicKey of any type is a pointer and 33 bytes, and a copy cannot throw.
+// A PublicKey of any type is a pointer, 33 bytes and a length, and a copy cannot throw.
 static_assert(sizeof(PublicKey) <= 64, "PublicKey must stay small");
 static_assert(std::is_nothrow_copy_constructible_v<PublicKey>, "PublicKey copy must not throw");
 
@@ -238,6 +246,11 @@ ecdsaCanonicality(Slice const& sig);
 /**
  * Returns the type of public key.
  *
+ * Reads no amendment, and returns KeyType::Dilithium for a 21 byte account
+ * reference and a 33 byte validator reference. A caller that takes a key to
+ * verify a signature with uses publicKeyType(slice, rules), which accepts no
+ * reference.
+ *
  * @return std::nullopt If the public key does not
  *         represent a known type.
  */
@@ -259,9 +272,10 @@ class Rules;
  *
  * @param slice The bytes of a public key.
  * @param rules The rules of the ledger.
- * @return std::nullopt if the public key does not represent a known type, or
- *         if its type needs an amendment that `rules` does not enable: a
- *         Dilithium key while featureQuantum is disabled.
+ * @return std::nullopt if the public key does not represent a known type, if
+ *         its type needs an amendment that `rules` does not enable (a
+ *         Dilithium key while featureQuantum is disabled), or if it is a
+ *         reference to a key in the ledger.
  */
 [[nodiscard]] std::optional<KeyType>
 publicKeyType(Slice const& slice, Rules const& rules);
@@ -292,6 +306,10 @@ calcNodeID(PublicKey const&);
 
 // VFALCO This belongs in AccountID.h but
 //        is here because of header issues
+/**
+ * Calculate the AccountID of a public key: RIPEMD-160 of SHA-256 of its
+ * bytes, or, for an account reference, the key id that it carries.
+ */
 AccountID
 calcAccountID(PublicKey const& pk);
 

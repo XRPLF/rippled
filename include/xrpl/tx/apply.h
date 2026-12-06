@@ -4,6 +4,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
+#include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/tx/applySteps.h>
@@ -49,6 +50,14 @@ enum class Validity {
  * @param tx The transaction to check
  * @param rules The rules to check it under
  * @param networkID This server's network ID
+ * @param pqKeyLedger The ledger that resolves the account references the
+ *     transaction signs with: the open ledger for sign and submit, the
+ *     validated ledger for a transaction from a peer, the applied view for
+ *     Transactor::checkSign. Without it (preflight2) a reference is not
+ *     verified, except the reference of a publishing PQKeySet to its own key,
+ *     which is verified with the PQPublicKey field. A good verdict is kept
+ *     only when every signature was verified; a signature that was not
+ *     verified does not make the verdict bad.
  *
  * @return A `Validity` enum representing how valid the
  *     `STTx` is and, if not `Valid`, a reason string.
@@ -62,13 +71,18 @@ enum class Validity {
  * @see Validity
  */
 std::pair<Validity, std::string>
-checkValidity(HashRouter& router, STTx const& tx, Rules const& rules, std::uint32_t networkID);
+checkValidity(
+    HashRouter& router,
+    STTx const& tx,
+    Rules const& rules,
+    std::uint32_t networkID,
+    ReadView const* pqKeyLedger = nullptr);
 
 /**
  * Whether the signature verdict for a transaction under a set of rules changes when featureQuantum
  * is enabled: the amendment is not enabled in the rules and a signature object of the transaction
- * has a Dilithium key. Such a verdict is not cached, so the transaction is judged again once the
- * amendment is enabled.
+ * has a Dilithium key or a reference to one. Such a verdict is not cached, so the transaction is
+ * judged again once the amendment is enabled.
  *
  * @param tx The transaction.
  * @param rules The rules its signatures are checked under.

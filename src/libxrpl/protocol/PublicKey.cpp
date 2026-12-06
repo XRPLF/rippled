@@ -3,9 +3,11 @@
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
+#include <xrpl/basics/safe_cast.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
@@ -35,7 +37,8 @@ parseBase58(TokenType type, std::string const& s)
 {
     auto const result = decodeBase58Token(s, type);
     auto const pks = makeSlice(result);
-    if (!publicKeyType(pks))
+    // A reference to a key in the ledger has no Base58 form.
+    if (keyAlgorithmFor(pks, KeyRole::Account, EnabledAlgorithms::compiled()) == nullptr)
         return std::nullopt;
     return PublicKey(pks);
 }
@@ -151,7 +154,7 @@ ecdsaCanonicality(Slice const& sig)
 
 PublicKey::PublicKey(Slice const& slice)
 {
-    if (slice.size() < kSize)
+    if (slice.size() < kSize && !pq::isAccountReference(slice))
     {
         logicError(
             "PublicKey::PublicKey - Input slice cannot be an undersized "
@@ -161,10 +164,10 @@ PublicKey::PublicKey(Slice const& slice)
     if (slice.size() > kDilithiumSize)
         logicError("PublicKey::PublicKey - Input slice exceeds the largest key size");
 
-    if (keyAlgorithmOf(slice) == nullptr)
+    if (!publicKeyType(slice))
         logicError("PublicKey::PublicKey invalid type");
 
-    // keyAlgorithmOf accepts only 33 or kDilithiumSize bytes.
+    // publicKeyType accepts only 33 or kDilithiumSize bytes, or 21 for an account reference.
     if (slice.size() == kDilithiumSize)
     {
         auto bytes = std::make_shared<std::uint8_t[]>(kDilithiumSize);
@@ -173,7 +176,8 @@ PublicKey::PublicKey(Slice const& slice)
     }
     else
     {
-        std::memcpy(buf_, slice.data(), kSize);
+        std::memcpy(buf_, slice.data(), slice.size());
+        size_ = unsafeCast<std::uint8_t>(slice.size());
     }
 }
 
@@ -185,6 +189,10 @@ publicKeyType(Slice const& slice)
     if (auto const* const algorithm =
             keyAlgorithmFor(slice, KeyRole::Account, EnabledAlgorithms::compiled()))
         return algorithm->type;
+
+    // A reference to a Dilithium key in the ledger has no row of the table.
+    if (pq::isAccountReference(slice) || pq::isValidatorReference(slice))
+        return KeyType::Dilithium;
 
     return std::nullopt;
 }

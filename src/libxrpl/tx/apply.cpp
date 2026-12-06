@@ -9,7 +9,10 @@
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
+#include <xrpl/ledger/ReadView.h>
+#include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
@@ -93,7 +96,12 @@ checkManifestAuthority(STTx const& tx, std::uint32_t networkID)
 }  // namespace
 
 std::pair<Validity, std::string>
-checkValidity(HashRouter& router, STTx const& tx, Rules const& rules, std::uint32_t networkID)
+checkValidity(
+    HashRouter& router,
+    STTx const& tx,
+    Rules const& rules,
+    std::uint32_t networkID,
+    ReadView const* pqKeyLedger)
 {
     auto const id = tx.getTransactionID();
     auto const flags = router.getFlags(id);
@@ -148,21 +156,45 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules, std::uint3
         return {Validity::SigBad, "Transaction has bad signature."};
     }
 
+    // A signature by an account reference is verified with the key of the
+    // entry that `pqKeyLedger` holds for its key id. A good verdict is kept
+    // only when every signature was verified; a reference with no entry is
+    // left to Transactor::checkSign at apply. A bad verdict is kept: a key id
+    // binds its key.
     if (!any(flags & siggoodFlag))
     {
+        STTx::PqKeyLookup lookup;
+        if (pqKeyLedger != nullptr)
+        {
+            lookup = [pqKeyLedger](AccountID const& keyID) {
+                return pqKeyLedger->read(keylet::pqPublicKey(keyID));
+            };
+        }
+
         // A SetManifest with empty SigningPubKey and TxnSignature claims the
         // manifest's own signatures as its authority, so the account
         // signature check does not apply to it.
-        auto const sigVerify =
-            rules.enabled(featureOnChainManifests) && hasManifestAuthorityMarkers(tx)
-            ? checkManifestAuthority(tx, networkID)
-            : tx.checkSign(rules);
-        if (!sigVerify)
+        bool verified = true;
+        if (rules.enabled(featureOnChainManifests) && hasManifestAuthorityMarkers(tx))
         {
-            router.setFlags(id, sigbadFlag);
-            return {Validity::SigBad, sigVerify.error()};
+            if (auto const authority = checkManifestAuthority(tx, networkID); !authority)
+            {
+                router.setFlags(id, sigbadFlag);
+                return {Validity::SigBad, authority.error()};
+            }
         }
-        router.setFlags(id, siggoodFlag);
+        else
+        {
+            auto const check = tx.checkSign(rules, lookup);
+            if (!check)
+            {
+                router.setFlags(id, sigbadFlag);
+                return {Validity::SigBad, check.error()};
+            }
+            verified = *check == STTx::SignatureCheck::Verified;
+        }
+        if (verified)
+            router.setFlags(id, siggoodFlag);
     }
 
     // Signature is now known good

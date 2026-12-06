@@ -3156,10 +3156,11 @@ PeerImp::checkTransaction(
         if (checkSignature || hasManifestAuthorityMarkers(*stx))
         {
             auto const& validatedRules = app_.getLedgerMaster().getValidatedRules();
+            auto const validated = app_.getLedgerMaster().getValidatedLedger();
 
             // Check the signature before handing off to the job queue.
             if (auto const [valid, validReason, refusal] =
-                    checkIngressValidity(app_, *stx, validatedRules);
+                    checkIngressValidity(app_, *stx, validatedRules, validated.get());
                 valid != Validity::Valid)
             {
                 // LCOV_EXCL_START each result that is not valid has a reason
