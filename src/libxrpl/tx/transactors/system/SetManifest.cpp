@@ -166,11 +166,13 @@ canonicalSetManifestFee(XRPAmount base, STObject const& manifest)
 
     auto const bytes = manifest.getSerializer().getDataLength();
 
-    // A non-positive base would make the transaction free.
-    if (base <= beast::kZero || bytes == 0)
+    // A non-positive base would make the transaction free or give a negative
+    // Fee. A length that is not positive is not the length of a manifest.
+    if (base <= beast::kZero || bytes <= 0)
         return std::nullopt;
 
-    // The length is an int, so the units cannot overflow.
+    // The length is a positive int, so the units are positive and cannot
+    // overflow.
     auto const units = kBaseUnits + (static_cast<std::int64_t>(bytes) * kUnitsPerByte);
 
     // base is positive, so this is an exact test for units * base overflowing.
