@@ -2335,7 +2335,6 @@ NetworkOPsImp::beginConsensus(
 
     if (!prevLedger)
     {
-        // LCOV_EXCL_START no test removes the parent of the open ledger
         // this shouldn't happen unless we jump ledgers
         if (mode_ == OperatingMode::FULL)
         {
@@ -2346,7 +2345,6 @@ NetworkOPsImp::beginConsensus(
 
         CLOG(clog) << "beginConsensus no previous ledger. ";
         return false;
-        // LCOV_EXCL_STOP
     }
 
     XRPL_ASSERT(
@@ -2404,10 +2402,8 @@ NetworkOPsImp::beginConsensus(
     ConsensusPhase const currPhase = consensus_.phase();
     if (lastConsensusPhase_ != currPhase)
     {
-        // LCOV_EXCL_START only the heartbeat timer changes the phase
         reportConsensusStateChange(currPhase);
         lastConsensusPhase_ = currPhase;
-        // LCOV_EXCL_STOP
     }
 
     JLOG(journal_.debug()) << "Initiating consensus engine";

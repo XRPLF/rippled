@@ -2008,12 +2008,10 @@ TxQ::tryDirectApply(
     auto const computedFeeLevelPaid = getFeeLevelPaid(view, *tx);
     // The fee level is unknown, so the transaction cannot be applied here,
     // and queueing it would only run into the same failure. Reject it.
-    // LCOV_EXCL_START no base fee is unknown for a type that preflight accepts
     if (!computedFeeLevelPaid.has_value())
     {
         return ApplyResult{computedFeeLevelPaid.error(), false};
     }
-    // LCOV_EXCL_STOP
     FeeLevel64 const feeLevelPaid = *computedFeeLevelPaid;
 
     if (feeLevelPaid >= requiredFeeLevel)

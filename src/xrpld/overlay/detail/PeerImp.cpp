@@ -3189,7 +3189,6 @@ PeerImp::checkTransaction(
         bool const trusted = any(flags & HashRouterFlags::TRUSTED);
         app_.getOPs().processTransaction(tx, trusted, false, NetworkOPs::FailHard::No);
     }
-    // LCOV_EXCL_START the try block throws only when an allocation fails
     catch (std::exception const& ex)
     {
         JLOG(pJournal_.warn()) << "Exception in " << __func__ << ": " << ex.what();
@@ -3197,7 +3196,6 @@ PeerImp::checkTransaction(
         using namespace std::string_literals;
         charge(resource::kFeeInvalidData, "tx "s + ex.what());
     }
-    // LCOV_EXCL_STOP
 }
 
 // Called from our JobQueue

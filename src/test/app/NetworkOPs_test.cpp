@@ -3,6 +3,7 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/JTx.h>
 #include <test/jtx/TestHelpers.h>
+#include <test/jtx/WSClient.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/balance.h>  // IWYU pragma: keep
 #include <test/jtx/envconfig.h>
@@ -18,9 +19,13 @@
 #include <test/jtx/txflags.h>
 
 #include <xrpld/app/consensus/RCLValidations.h>
+#include <xrpld/app/ledger/LedgerMaster.h>
+#include <xrpld/app/ledger/OpenLedger.h>
 #include <xrpld/app/main/Application.h>
 #include <xrpld/app/misc/Transaction.h>
 #include <xrpld/app/misc/ValidatorList.h>
+#include <xrpld/core/Config.h>
+#include <xrpld/core/TimeKeeper.h>
 
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/base_uint.h>
@@ -28,6 +33,9 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/HashRouter.h>
 #include <xrpl/core/JobQueue.h>
+#include <xrpl/json/json_value.h>
+#include <xrpl/ledger/ApplyView.h>
+#include <xrpl/ledger/Ledger.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -42,10 +50,12 @@
 #include <xrpl/server/Manifest.h>
 #include <xrpl/server/NetworkOPs.h>
 
+#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 
 namespace xrpl::test {
@@ -60,6 +70,8 @@ public:
         testSubmitTransactionPaths();
         testBadSignatureVerdict();
         testTrustRemoved();
+        testRoundStartReportsPhase();
+        testRoundStartWithoutParent();
     }
 
     void
@@ -270,6 +282,113 @@ public:
             auto const trusted = validations.numTrustedForLedger(hash);
             BEAST_EXPECTS(trusted == 0, std::to_string(trusted));
         }
+    }
+
+    void
+    testRoundStartReportsPhase()
+    {
+        testcase("A round start reports the open phase after the timer recorded another phase");
+        using namespace jtx;
+        using namespace std::chrono_literals;
+
+        // With a peer quorum of zero, the heartbeat timer of a server that has
+        // no peer reads the phase of consensus.
+        Env env{*this, envconfig([](std::unique_ptr<Config> cfg) {
+                    cfg->networkQuorum = 0;
+                    return cfg;
+                })};
+
+        auto wsc = makeWSClient(env.app().config());
+        {
+            json::Value stream;
+            stream[jss::streams] = json::ValueType::Array;
+            stream[jss::streams].append("consensus");
+            auto const jv = wsc->invoke("subscribe", stream);
+            BEAST_EXPECTS(jv[jss::status] == "success", jv.toStyledString());
+        }
+        auto const published = [&](std::string const& phase) {
+            return wsc
+                ->findMsg(
+                    5s,
+                    [&](json::Value const& jv) {
+                        return jv[jss::type] == "consensusPhase" && jv[jss::consensus] == phase;
+                    })
+                .has_value();
+        };
+
+        // The round of this close ends in the accepted phase. A jtx server
+        // starts no timer, so the test starts the heartbeat timer, as a
+        // server in network mode does. The timer records and publishes the
+        // accepted phase.
+        env.close();
+        env.app().getOPs().setStateTimer();
+        BEAST_EXPECT(published("accepted"));
+
+        // The start of the next round finds the open phase, which is not the
+        // phase that the timer recorded, and publishes it. The timer cannot
+        // publish it: the round is in the accepted phase again when the close
+        // returns.
+        env.close();
+        BEAST_EXPECT(published("open"));
+    }
+
+    void
+    testRoundStartWithoutParent()
+    {
+        testcase("No round starts when the server does not hold the parent of the open ledger");
+        using namespace jtx;
+
+        Env env{*this};
+        env.close();
+
+        auto& ledgerMaster = env.app().getLedgerMaster();
+        auto& ops = env.app().getOPs();
+        auto const closed = ledgerMaster.getClosedLedger();
+
+        // The server gives each ledger that it builds an open ledger on to
+        // the LedgerMaster as the last closed ledger. Here the open ledger
+        // follows a ledger that the LedgerMaster did not get.
+        auto const orphan =
+            std::make_shared<Ledger>(*closed, env.app().getTimeKeeper().closeTime());
+        if (!BEAST_EXPECT(orphan->setAccepted(
+                orphan->header().closeTime, orphan->header().closeTimeResolution, true)))
+            return;
+        {
+            OrderedTxs retries{UInt256{}};
+            env.app().getOpenLedger().accept(
+                env.app(),
+                orphan->rules(),
+                orphan,
+                OrderedTxs{UInt256{}},
+                false,
+                retries,
+                TapNone,
+                "test");
+        }
+        BEAST_EXPECT(!ledgerMaster.getLedgerByHash(orphan->header().hash));
+
+        auto const modeText = [&] { return ops.strOperatingMode(); };
+        BEAST_EXPECTS(ops.getOperatingMode() == OperatingMode::FULL, modeText());
+
+        // A full server goes to tracking and starts no round.
+        BEAST_EXPECT(!ops.beginConsensus(closed->header().hash, {}));
+        BEAST_EXPECTS(ops.getOperatingMode() == OperatingMode::TRACKING, modeText());
+
+        // A server that is not full keeps its mode and starts no round.
+        BEAST_EXPECT(!ops.beginConsensus(closed->header().hash, {}));
+        BEAST_EXPECTS(ops.getOperatingMode() == OperatingMode::TRACKING, modeText());
+
+        // The log of the round gives the reason.
+        ops.setStandAlone();
+        BEAST_EXPECTS(ops.getOperatingMode() == OperatingMode::FULL, modeText());
+        auto const clog = std::make_unique<std::stringstream>();
+        BEAST_EXPECT(!ops.beginConsensus(closed->header().hash, clog));
+        BEAST_EXPECTS(ops.getOperatingMode() == OperatingMode::TRACKING, modeText());
+        BEAST_EXPECTS(
+            clog->str() ==
+                "beginConsensus Don't have LCL, going to tracking. "
+                "beginConsensus no previous ledger. ",
+            clog->str());
     }
 };
 

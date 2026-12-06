@@ -741,14 +741,11 @@ transactionConstructImpl(
 
             // Check the signature if that's called for.
             auto const sttxNew = std::make_shared<STTx const>(sit);
-            // LCOV_EXCL_START no configuration of a server turns checkSigs()
-            // off: only a test does
             if (!app.checkSigs())
             {
                 forceValidity(
                     app.getHashRouter(), sttxNew->getTransactionID(), Validity::SigGoodOnly);
             }
-            // LCOV_EXCL_STOP
             if (checkValidity(
                     app.getHashRouter(), *sttxNew, rules, app.getNetworkIDService().getNetworkID())
                     .first != Validity::Valid)
@@ -760,15 +757,12 @@ transactionConstructImpl(
             std::string reason;
             auto tpTransNew = std::make_shared<Transaction>(sttxNew, reason, app);
 
-            // LCOV_EXCL_START make_shared returns no null pointer, and a
-            // transaction is equivalent to the parse of its own bytes
             if (tpTransNew)
             {
                 if (!tpTransNew->getSTransaction()->isEquivalent(*tpTrans->getSTransaction()))
                 {
                     tpTransNew.reset();
                 }
-                // LCOV_EXCL_STOP
                 tpTrans = std::move(tpTransNew);
             }
         }

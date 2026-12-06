@@ -191,7 +191,6 @@ doSubmit(rpc::JsonContext& context)
 
         context.netOps.processTransaction(transaction, isUnlimited(context.role), true, *failType);
     }
-    // LCOV_EXCL_START processTransaction throws only when an allocation fails
     catch (std::exception& e)
     {
         jvResult[jss::error] = "internalSubmit";
@@ -199,7 +198,6 @@ doSubmit(rpc::JsonContext& context)
 
         return jvResult;
     }
-    // LCOV_EXCL_STOP
 
     try
     {
