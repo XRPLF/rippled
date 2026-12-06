@@ -15,6 +15,7 @@
 #include <xrpld/app/main/Tuning.h>
 #include <xrpld/app/misc/DeliverMax.h>
 #include <xrpld/app/misc/FeeVote.h>
+#include <xrpld/app/misc/OnChainManifests.h>
 #include <xrpld/app/misc/Transaction.h>
 #include <xrpld/app/misc/TxQ.h>
 #include <xrpld/app/misc/ValidatorKeys.h>
@@ -473,6 +474,10 @@ private:
     switchLastClosedLedger(std::shared_ptr<Ledger const> const& newLCL);
     bool
     checkLastClosedLedger(Overlay::PeerSequence const&, UInt256& networkClosed);
+    // Submits a SetManifest for each key of `heldNewer`: the keys for which
+    // the manifest cache holds a newer manifest than `ledger`.
+    void
+    publishNewerManifests(ReadView const& ledger, std::vector<PublicKey> const& heldNewer);
 
 public:
     bool
@@ -975,6 +980,11 @@ private:
 
     ConsensusPhase lastConsensusPhase_{ConsensusPhase::Open};
 
+    // The ID of the SetManifest that publishNewerManifests last submitted for
+    // a master key. Only beginConsensus reads and writes it, and one round
+    // starts at a time.
+    HashMap<PublicKey, UInt256> publishedManifestTx_;
+
     LedgerMaster& ledgerMaster_;
 
     /**
@@ -1422,21 +1432,33 @@ NetworkOPsImp::submitTransaction(std::shared_ptr<STTx const> const& iTrans)
 
     try
     {
-        auto const [validity, reason] = checkValidity(
-            registry_.get().getHashRouter(), *trans, ledgerMaster_.getValidatedRules());
+        auto const [validity, reason, refusal] =
+            checkIngressValidity(registry_.get(), *trans, ledgerMaster_.getValidatedRules());
 
         if (validity != Validity::Valid)
         {
-            JLOG(journal_.warn()) << "Submitted transaction invalid: " << reason;
+            // Only IngressRefusal::Invalid is a fault of the transaction. The
+            // others follow from the fee setting or the amendments of this
+            // server.
+            if (refusal == IngressRefusal::Invalid)
+            {
+                JLOG(journal_.warn()) << "Submitted transaction invalid: " << reason;
+            }
+            else
+            {
+                JLOG(journal_.debug()) << "Submitted transaction dropped: " << reason;
+            }
             return;
         }
     }
+    // LCOV_EXCL_START no check throws for a transaction that was constructed
     catch (std::exception const& ex)
     {
         JLOG(journal_.warn()) << "Exception checking transaction " << txid << ": " << ex.what();
 
         return;
     }
+    // LCOV_EXCL_STOP
 
     std::string reason;
 
@@ -1446,6 +1468,68 @@ NetworkOPsImp::submitTransaction(std::shared_ptr<STTx const> const& iTrans)
         auto t = tx;
         processTransaction(t, false, false, FailHard::No);
     });
+}
+
+void
+NetworkOPsImp::publishNewerManifests(
+    ReadView const& ledger,
+    std::vector<PublicKey> const& heldNewer)
+{
+    auto const networkID = registry_.get().getNetworkIDService().getNetworkID();
+    auto const base = registry_.get().getOpenLedger().current()->fees().base;
+
+    // The ledger holds a manifest for each of these keys, so each validator
+    // published on-ledger already. Submitting spends the balance of the
+    // master key's account, so an account that never used the feature is
+    // left alone.
+    for (auto const& pk : heldNewer)
+    {
+        // The cache verified the manifest when it accepted it. No transaction
+        // is built when the cache holds no manifest for the key, or when the
+        // base fee gives no canonical Fee.
+        auto built = makeHeldManifestTx(
+            registry_.get().getValidatorManifests(),
+            pk,
+            networkID,
+            base,
+            registry_.get().getJournal("Manifest"));
+        if (!built)
+            continue;
+        auto const sequence = built->first;
+        auto const stTx = std::make_shared<STTx const>(std::move(built->second));
+
+        // One submission for each transaction ID. A new manifest sequence or
+        // a new fee setting gives a new ID.
+        auto const id = stTx->getTransactionID();
+        if (auto const published = publishedManifestTx_.find(pk);
+            published != publishedManifestTx_.end() && published->second == id)
+            continue;
+
+        // The master key account pays. Skip rather than submit something that
+        // can only fail.
+        auto const sleAccount = ledger.read(keylet::account(calcAccountID(pk)));
+        if (!sleAccount)
+            continue;
+        auto const balance = sleAccount->at(sfBalance).xrp();  // LCOV_EXCL_LINE a balance is XRP
+        auto const fee = (*stTx)[sfFee].xrp();  // LCOV_EXCL_LINE the built Fee is XRP
+        if (balance < fee)
+            continue;
+
+        std::string reason;
+        auto const tx = std::make_shared<Transaction>(stTx, reason, registry_.get().getApp());
+
+        publishedManifestTx_[pk] = id;
+
+        JLOG(journal_.info()) << "publishNewerManifests: publishing manifest seq " << sequence
+                              << " for " << toBase58(TokenType::NodePublic, pk);
+
+        // Submitted from the job queue because this runs on the consensus
+        // thread, which must not block on transaction processing.
+        jobQueue_.addJob(JtTransaction, "PubManifest", [this, tx] {
+            auto t = tx;
+            processTransaction(t, false, false, FailHard::No);
+        });
+    }
 }
 
 bool
@@ -1488,19 +1572,28 @@ NetworkOPsImp::preProcessTransaction(std::shared_ptr<Transaction>& transaction)
     // signature again and come to a different answer. SigBad is therefore
     // reachable, and the handler below is the correct response to it.
     auto const& viewRules = view->rules();
-    auto const [validity, reason] = checkValidity(registry_.get().getHashRouter(), sttx, viewRules);
+    auto const [validity, reason, refusal] = checkIngressValidity(registry_.get(), sttx, viewRules);
 
     // Not concerned with local checks at this point.
     if (validity == Validity::SigBad)
     {
-        JLOG(journal_.info()) << "Transaction has bad signature: " << reason;
+        bool const feeRefusal =
+            refusal == IngressRefusal::FeeMismatch || refusal == IngressRefusal::NoTrustedFee;
+        if (feeRefusal)
+        {
+            JLOG(journal_.debug()) << "Manifest-authorized tx dropped: " << reason;
+        }
+        else
+        {
+            JLOG(journal_.info()) << "Transaction has bad signature: " << reason;
+        }
         transaction->setStatus(TransStatus::INVALID);
-        transaction->setResult(temBAD_SIGNATURE);
-        // See the matching guard in PeerImp::checkTransaction: only cache
-        // BAD for a role-signature transaction once fixCleanup3_4_0 is
-        // enabled on this node. Remove together with the amendment. Never
-        // cache BAD for a verdict quantumGatesSignature names.
-        if (!quantumGatesSignature(sttx, viewRules) &&
+        transaction->setResult(feeRefusal ? TER{telMANIFEST_FEE_MISMATCH} : TER{temBAD_SIGNATURE});
+        // Only a final verdict is cached as BAD. See the matching guard in
+        // PeerImp::checkTransaction for a role-signature transaction; remove
+        // it together with fixCleanup3_4_0. Never cache BAD for a verdict
+        // quantumGatesSignature names.
+        if (refusal == IngressRefusal::Invalid && !quantumGatesSignature(sttx, viewRules) &&
             (viewRules.enabled(fixCleanup3_4_0) ||
              (!sttx.isFieldPresent(sfSponsorSignature) &&
               !sttx.isFieldPresent(sfCounterpartySignature))))
@@ -2259,6 +2352,25 @@ NetworkOPsImp::beginConsensus(
         "hash");
 
     registry_.get().getValidators().setNegativeUNL(prevLedger->negativeUNL());
+    // Pull in any manifests published on-ledger before the trusted set is
+    // recomputed, so a validator that rotated its ephemeral key on-chain is
+    // resolved to the new signing key in this same round. The master keys come
+    // from the published lists, so this needs no bootstrap: only the ephemeral
+    // half of the mapping ever comes from a manifest.
+    if (prevLedger->rules().enabled(featureOnChainManifests))
+    {
+        auto const found = applyLedgerManifests(
+            registry_.get().getValidatorManifests(),
+            *prevLedger,
+            registry_.get().getValidators().getTrustedMasterKeys());
+
+        // The reverse of applyLedger above. Manifests reach us by peer gossip
+        // and in published validator lists, both of which can arrive before
+        // the validator gets around to publishing on-chain, so the cache may
+        // hold something newer than the ledger does.
+        publishNewerManifests(*prevLedger, found.heldNewer);
+    }
+
     TrustChanges const changes = registry_.get().getValidators().updateTrusted(
         registry_.get().getValidations().getCurrentNodeIDs(),
         closingInfo.parentCloseTime,

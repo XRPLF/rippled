@@ -153,6 +153,7 @@ LEDGER_ENTRY(ltACCOUNT_ROOT, 0x0061, AccountRoot, account, ({
     {sfAMMID,                  SoeOptional}, // pseudo-account designator
     {sfVaultID,                SoeOptional}, // pseudo-account designator
     {sfLoanBrokerID,           SoeOptional}, // pseudo-account designator
+    {sfManifestID,             SoeOptional},
 }))
 
 /** A ledger object which contains a list of object identifiers.
@@ -627,6 +628,32 @@ LEDGER_ENTRY(ltTRANSACTION_PROPOSAL, 0x0091, TransactionProposal, transaction_pr
     {sfProposedTransaction,  SoeRequired},
     {sfExpiration,           SoeRequired},
     {sfOwnerNode,            SoeRequired},
+}))
+
+/** A validator manifest published by SetManifest.
+
+    It is stored twice, under the master key and under the signing key;
+    sfManifestID of each copy names the other. Each copy holds the signed
+    manifest bytes in sfManifestData, which is not copied into transaction
+    metadata, and names its keys by their 33-byte forms. A revocation has the
+    master copy only. Each copy is in the owner directory of sfAccount and
+    holds one owner reserve.
+
+    \sa keylet::manifest
+ */
+LEDGER_ENTRY(ltMANIFEST, 0x004D, Manifest, manifest_entry, ({
+    {sfAccount,             SoeRequired},
+    {sfPublicKey,           SoeRequired}, /* the 33-byte form of the master key */
+    {sfSigningPubKey,       SoeOptional}, /* absent if the master is revoked */
+    {sfSequence,            SoeRequired},
+    /* The serialized manifest, exactly the bytes that the keys signed, so
+       that any node can verify it and serve it to peers (see
+       ManifestCache::applyLedger). */
+    {sfManifestData,        SoeRequired},
+    {sfManifestID,          SoeOptional}, /* the other copy, at the other key */
+    {sfOwnerNode,           SoeRequired},
+    {sfPreviousTxnID,       SoeRequired},
+    {sfPreviousTxnLgrSeq,   SoeRequired},
 }))
 
 #undef EXPAND

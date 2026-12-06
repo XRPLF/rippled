@@ -35,6 +35,7 @@
 #include <xrpl/protocol/SystemParameters.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
+#include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/TxMeta.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/server/LoadFeeTrack.h>
@@ -317,16 +318,22 @@ Transactor::preflight2(PreflightContext const& ctx)
     // batch.
     if (ctx.tx.isFlag(tfInnerBatchTxn))
     {
+        // LCOV_EXCL_START preflight1 returned for each of the two conditions
         if (!ctx.rules.enabled(featureBatchV1_1))
             return temINVALID_FLAG;
         if (!ctx.parentBatchId.has_value())
             return temINVALID_INNER_BATCH;
+        // LCOV_EXCL_STOP
         return tesSUCCESS;
     }
     // Do not add any checks after this point that are relevant for
     // batch inner transactions. They will be skipped.
 
-    auto const sigValid = checkValidity(ctx.registry.get().getHashRouter(), ctx.tx, ctx.rules);
+    auto const sigValid = checkValidity(
+        ctx.registry.get().getHashRouter(),
+        ctx.tx,
+        ctx.rules,
+        ctx.registry.get().getNetworkIDService().getNetworkID());
     if (sigValid.first == Validity::SigBad)
     {
         JLOG(ctx.j.debug()) << "preflight2: bad signature. " << sigValid.second;
@@ -734,7 +741,7 @@ Transactor::checkSeqProxy(ReadView const& view, STTx const& tx, beast::Journal j
             return tefPAST_SEQ;
         }
     }
-    else if (tSeqProx.isTicket())
+    else if (tSeqProx.isTicket())  // LCOV_EXCL_LINE a SeqProxy is a sequence or a ticket
     {
         // Bypass the type comparison. Apples and oranges.
         if (aSeq.value() <= tSeqProx.value())
@@ -801,10 +808,30 @@ Transactor::checkPriorTxAndLastLedger(PreclaimContext const& ctx)
     return tesSUCCESS;
 }
 
+namespace {
+
+// A SetManifest is not signed by its Account, so it does not consume the
+// account's sequence and does not record itself in sfAccountTxnID.
+bool
+isUnsignedEnvelope(STTx const& tx)
+{
+    return tx.getTxnType() == ttMANIFEST_SET;
+}
+
+}  // namespace
+
 TER
 Transactor::consumeSeqProxy(SLE::pointer const& sleAccount)
 {
     XRPL_ASSERT(sleAccount, "xrpl::Transactor::consumeSeqProxy : non-null account");
+
+    // The write below is seqProxy.value() + 1, which for sfSequence 0 would set
+    // the account sequence to 1 and make every used sequence replayable.
+    // Handling it here rather than in apply() also covers reset(), which
+    // consumes again on the tec and failed-invariant path.
+    if (isUnsignedEnvelope(ctx_.tx))
+        return tesSUCCESS;
+
     SeqProxy const seqProxy = ctx_.tx.getSeqProxy();
     if (seqProxy.isSeq())
     {
@@ -931,14 +958,16 @@ Transactor::apply()
         preFeeBalance_ = STAmount{(*sle)[sfBalance]}.xrp();
 
         TER result = consumeSeqProxy(sle);
+        // LCOV_EXCL_START preclaim checked the same sequence in the same view
         if (!isTesSuccess(result))
             return result;
+        // LCOV_EXCL_STOP
 
         result = payFee();
         if (!isTesSuccess(result))
             return result;
 
-        if (sle->isFieldPresent(sfAccountTxnID))
+        if (sle->isFieldPresent(sfAccountTxnID) && !isUnsignedEnvelope(ctx_.tx))
             sle->setFieldH256(sfAccountTxnID, ctx_.tx.getTransactionID());
 
         view().update(sle);

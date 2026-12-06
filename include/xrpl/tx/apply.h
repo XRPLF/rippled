@@ -8,6 +8,7 @@
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/tx/applySteps.h>
 
+#include <cstdint>
 #include <string>
 #include <utility>
 
@@ -39,6 +40,16 @@ enum class Validity {
 /**
  * Checks transaction signature and local checks.
  *
+ * A SetManifest with empty SigningPubKey and TxnSignature carries no account
+ * signature. When OnChainManifests is enabled, its envelope must be the
+ * canonical one for `networkID`, and the manifest's own signatures are
+ * verified instead.
+ *
+ * @param router The hash router that caches the verdict
+ * @param tx The transaction to check
+ * @param rules The rules to check it under
+ * @param networkID This server's network ID
+ *
  * @return A `Validity` enum representing how valid the
  *     `STTx` is and, if not `Valid`, a reason string.
  *
@@ -51,7 +62,7 @@ enum class Validity {
  * @see Validity
  */
 std::pair<Validity, std::string>
-checkValidity(HashRouter& router, STTx const& tx, Rules const& rules);
+checkValidity(HashRouter& router, STTx const& tx, Rules const& rules, std::uint32_t networkID);
 
 /**
  * Whether the signature verdict for a transaction under a set of rules changes when featureQuantum
