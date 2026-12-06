@@ -260,12 +260,13 @@ TEST(KeyAlgorithm, gate_checks_role_and_set)
         EnabledAlgorithms{Rules{std::unordered_set<UInt256, beast::Uhash<>>{featureQuantum}}};
     auto const withoutAmendments =
         EnabledAlgorithms{Rules{std::unordered_set<UInt256, beast::Uhash<>>{}}};
-    for (auto const role :
-         {KeyRole::Account,
-          KeyRole::ValidatorMaster,
-          KeyRole::ValidatorSigning,
-          KeyRole::PublisherKey,
-          KeyRole::NodeIdentity})
+    for (auto const role : {
+             KeyRole::Account,
+             KeyRole::ValidatorMaster,
+             KeyRole::ValidatorSigning,
+             KeyRole::PublisherKey,
+             KeyRole::NodeIdentity,
+         })
     {
         EXPECT_EQ(keyAlgorithmFor(dilithium, role, compiled), keyAlgorithm(KeyType::Dilithium));
         EXPECT_EQ(keyAlgorithmFor(dilithium, role, withQuantum), keyAlgorithm(KeyType::Dilithium));
