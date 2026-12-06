@@ -969,8 +969,8 @@ private:
     bool betaEnabled_;
     Port const& port_;
     beast::ip::Endpoint const& remoteAddress_;
-    std::string_view user_;
-    std::string_view forwardedFor_;
+    std::string_view const user_;
+    std::string_view const forwardedFor_;
 };
 
 std::expected<ScreenedRequest, Rejection>
@@ -1020,6 +1020,10 @@ RequestScreener::screen(json::Value const& request, bool batch)
         ? requestRole(required, port_, given[0u], remoteAddress_, user_)
         : requestRole(required, port_, json::ValueType::Object, remoteAddress_, user_);
 
+    // The header values are the same for each request of the body. Only a request whose role is
+    // IDENTIFIED or PROXY passes them to its handler.
+    bool const identified = role == Role::IDENTIFIED || role == Role::PROXY;
+
     // The request is made around its resource entry, because a copy of a resource::Consumer
     // takes the lock of the resource manager. The checks below give the other members.
     ScreenedRequest screened{
@@ -1030,8 +1034,8 @@ RequestScreener::screen(json::Value const& request, bool batch)
         .method = std::move(name),
         .params = {},
         .envelope = kRpcVersionIfUnspecified,
-        .user = {},
-        .forwardedFor = {},
+        .user = identified ? user_ : std::string_view{},
+        .forwardedFor = identified ? forwardedFor_ : std::string_view{},
     };
 
     // disconnect() charges the drop fee, so there is no other charge.
@@ -1092,16 +1096,6 @@ RequestScreener::screen(json::Value const& request, bool batch)
         return refuse(envelope.error());
     screened.envelope = *envelope;
 
-    // The header values are cleared for the rest of the body when a request is not positively
-    // identified from a secure gateway.
-    if (role != Role::IDENTIFIED && role != Role::PROXY)
-    {
-        forwardedFor_ = {};
-        user_ = {};
-    }
-    screened.user = user_;
-    screened.forwardedFor = forwardedFor_;
-
     return screened;
 }
 
@@ -1114,8 +1108,8 @@ ServerHandler::processRequest(
     beast::ip::Endpoint const& remoteIPAddress,
     Output const& output,
     std::shared_ptr<JobQueue::Coro> coro,
-    std::string_view forwardedFor,
-    std::string_view user)
+    std::string_view const forwardedFor,
+    std::string_view const user)
 {
     auto const rpcJ = app_.getJournal("RPC");
 
