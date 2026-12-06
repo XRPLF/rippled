@@ -4,6 +4,7 @@
 
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/ip/address.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/beast/core/flat_buffer.hpp>
 #include <boost/beast/http/fields.hpp>
@@ -11,10 +12,15 @@
 #include <boost/beast/websocket/stream.hpp>
 
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
+#include <cstdint>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <vector>
 
 namespace xrpl::test {
 
@@ -181,6 +187,76 @@ public:
      */
     [[nodiscard]] std::optional<std::string>
     exchange(std::string_view frame);
+};
+
+/**
+ * An HTTP server that records each request and answers 200 with a fixed body.
+ *
+ * It serves one connection at a time on its own thread. It sends the header
+ * and the body of its reply in one write.
+ */
+class StandInHttpServer
+{
+public:
+    /**
+     * What the server received in one request.
+     */
+    struct Request
+    {
+        std::string authorization;
+        std::string body;
+    };
+
+    /**
+     * Starts the server on a free port of the loopback address.
+     *
+     * @param body The body of each reply.
+     */
+    explicit StandInHttpServer(std::string_view body = R"({"result":{}})");
+
+    ~StandInHttpServer();
+
+    StandInHttpServer(StandInHttpServer const&) = delete;
+    StandInHttpServer&
+    operator=(StandInHttpServer const&) = delete;
+
+    /**
+     * @return The port that the server listens on.
+     */
+    [[nodiscard]] std::uint16_t
+    port() const;
+
+    /**
+     * @return The url of the server.
+     */
+    [[nodiscard]] std::string
+    url() const;
+
+    /**
+     * Waits for a number of requests, for a bounded time.
+     *
+     * @param atLeast The number of requests to wait for.
+     * @return Each request that the server received so far.
+     */
+    [[nodiscard]] std::vector<Request>
+    requests(std::size_t atLeast = 1);
+
+private:
+    /**
+     * Accepts connections until the context stops.
+     */
+    [[nodiscard]] boost::asio::awaitable<void>
+    serve();
+
+    std::string reply_;
+    boost::asio::io_context ioc_;
+    boost::asio::ip::tcp::acceptor acceptor_{
+        ioc_,
+        boost::asio::ip::tcp::endpoint{boost::asio::ip::make_address("127.0.0.1"), 0}};
+    std::mutex mutex_;
+    std::condition_variable arrived_;
+    std::vector<Request> requests_;
+    std::thread thread_;
 };
 
 }  // namespace xrpl::test

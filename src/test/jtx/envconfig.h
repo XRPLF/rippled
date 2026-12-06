@@ -2,6 +2,8 @@
 
 #include <xrpld/core/Config.h>
 
+#include <xrpl/config/Constants.h>
+
 #include <atomic>
 #include <cstdint>
 #include <map>
@@ -95,6 +97,31 @@ std::unique_ptr<Config> adminLocalnet(std::unique_ptr<Config>);
 std::unique_ptr<Config> secureGatewayLocalnet(std::unique_ptr<Config>);
 
 std::unique_ptr<Config> singleThreadIo(std::unique_ptr<Config>);
+
+/**
+ * The `admin_user` that withAdminCredentials sets.
+ */
+inline constexpr auto kConfiguredUser = "operator";
+
+/**
+ * The `admin_password` that withAdminCredentials sets.
+ */
+inline constexpr auto kConfiguredPassword = "correct-horse-battery-staple";
+
+/**
+ * Sets `admin_user` and `admin_password` in the section of a port. The
+ * command line client copies the two values of `[port_rpc]` into each
+ * request that it builds.
+ *
+ * This is intended for use with envconfig, as in
+ * envconfig(withAdminCredentials, Sections::kPortWs).
+ *
+ * @param cfg The configuration to change.
+ * @param section The config section of the port.
+ * @return The changed configuration.
+ */
+std::unique_ptr<Config>
+withAdminCredentials(std::unique_ptr<Config> cfg, std::string const& section = Sections::kPortRpc);
 
 /**
  * @brief adjust configuration with params needed to be a validator

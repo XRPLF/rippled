@@ -11,12 +11,14 @@
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/cancel_after.hpp>
 #include <boost/asio/co_spawn.hpp>
+#include <boost/asio/detached.hpp>
 #include <boost/asio/error.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/address.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/asio/use_future.hpp>
+#include <boost/asio/write.hpp>
 #include <boost/beast/core/buffers_to_string.hpp>
 #include <boost/beast/core/flat_buffer.hpp>
 #include <boost/beast/http/error.hpp>
@@ -32,14 +34,18 @@
 #include <boost/system/detail/error_code.hpp>
 #include <boost/system/system_error.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
+#include <vector>
 
 namespace xrpl::test {
 
@@ -235,6 +241,80 @@ std::optional<std::string>
 RawWebSocket::exchange(std::string_view frame)
 {
     return runToEnd(ioc_, exchangeFrame(std::string{frame}));
+}
+
+StandInHttpServer::StandInHttpServer(std::string_view body)
+    : reply_(
+          std::format(
+              "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n"
+              "Connection: close\r\n\r\n{}",
+              body.size(),
+              body))
+{
+    asio::co_spawn(ioc_, serve(), asio::detached);
+    thread_ = std::thread{[this] { ioc_.run(); }};
+}
+
+StandInHttpServer::~StandInHttpServer()
+{
+    ioc_.stop();
+    thread_.join();
+}
+
+std::uint16_t
+StandInHttpServer::port() const
+{
+    return acceptor_.local_endpoint().port();
+}
+
+std::string
+StandInHttpServer::url() const
+{
+    return std::format("http://127.0.0.1:{}/", port());
+}
+
+std::vector<StandInHttpServer::Request>
+StandInHttpServer::requests(std::size_t atLeast)
+{
+    std::unique_lock lock{mutex_};
+    arrived_.wait_for(lock, kRawTransportTimeLimit, [&] { return requests_.size() >= atLeast; });
+    return requests_;
+}
+
+asio::awaitable<void>
+StandInHttpServer::serve()
+{
+    // The error of each step is the first member of its result.
+    auto const awaited = asio::as_tuple(asio::use_awaitable);
+
+    while (true)
+    {
+        asio::ip::tcp::socket socket{ioc_};
+        if (std::get<0>(co_await acceptor_.async_accept(socket, awaited)))
+            co_return;
+
+        boost::beast::flat_buffer buffer;
+        http::request<http::string_body> request;
+        if (std::get<0>(co_await http::async_read(socket, buffer, request, awaited)))
+            continue;
+        {
+            std::scoped_lock const lock{mutex_};
+            requests_.push_back({
+                .authorization = std::string{request[http::field::authorization]},
+                .body = request.body(),
+            });
+        }
+        arrived_.notify_all();
+
+        co_await asio::async_write(socket, asio::buffer(reply_), awaited);
+        boost::system::error_code ec;
+        socket.shutdown(asio::ip::tcp::socket::shutdown_send, ec);
+
+        // Read until the client closes, so that the reply is not lost to a reset.
+        std::array<char, 1024> rest{};
+        while (!ec)
+            ec = std::get<0>(co_await socket.async_read_some(asio::buffer(rest), awaited));
+    }
 }
 
 }  // namespace xrpl::test
