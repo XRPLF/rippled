@@ -7,6 +7,7 @@
 #include <xrpl/beast/hash/uhash.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/PeerReservationTable.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -59,6 +60,7 @@ getManifests(
     soci::session& session,
     std::string const& dbTable,
     ManifestCache& cache,
+    Rules const& rules,
     beast::Journal j)
 {
     // Load manifests stored in database
@@ -75,6 +77,19 @@ getManifests(
             if (!mo->verify())
             {
                 JLOG(j.warn()) << "Unverifiable manifest in db";
+                continue;
+            }
+
+            // A stored manifest is applied as a received one is: only with keys the rules in force
+            // enable.
+            auto const enabled = EnabledAlgorithms{rules};
+            if (!isKeyAllowed(
+                    mo->masterKey, KeyRole::ValidatorMaster | KeyRole::PublisherKey, enabled) ||
+                (mo->signingKey &&
+                 !isKeyAllowed(
+                     *mo->signingKey, KeyRole::ValidatorSigning | KeyRole::PublisherKey, enabled)))
+            {
+                JLOG(j.warn()) << "Manifest in db has a key type the rules do not enable";
                 continue;
             }
 
@@ -148,7 +163,7 @@ clearNodeIdentity(soci::session& session)
 }
 
 std::pair<PublicKey, SecretKey>
-getNodeIdentity(soci::session& session)
+getNodeIdentity(soci::session& session, KeyType newKeyType)
 {
     {
         // SOCI requires boost::optional (not std::optional) as the parameter.
@@ -163,14 +178,21 @@ getNodeIdentity(soci::session& session)
             auto const sk = parseBase58<SecretKey>(TokenType::NodePrivate, priKO.value_or(""));
             auto const pk = parseBase58<PublicKey>(TokenType::NodePublic, pubKO.value_or(""));
 
-            // Only use if the public and secret keys are a pair
-            if (sk && pk && (*pk == derivePublicKey(KeyType::Secp256k1, *sk)))
-                return {*pk, *sk};
+            // Only use if the public and secret keys are a pair of a type the handshake accepts,
+            // so an upgrade keeps the node's identity. A secret key derivePublicKey refuses is not
+            // a pair.
+            if (sk && pk)
+            {
+                auto const* const algorithm =
+                    keyAlgorithmFor(*pk, KeyRole::NodeIdentity, EnabledAlgorithms::compiled());
+                if (algorithm != nullptr && tryDerivePublicKey(algorithm->type, *sk) == *pk)
+                    return {*pk, *sk};
+            }
         }
     }
 
-    // If a valid identity wasn't found, we randomly generate a new one:
-    auto [newpublicKey, newsecretKey] = randomKeyPair(KeyType::Secp256k1);
+    // If a valid identity wasn't found, we randomly generate a new one.
+    auto [newpublicKey, newsecretKey] = randomKeyPair(newKeyType);
 
     session << std::format(
         "INSERT INTO NodeIdentity (PublicKey,PrivateKey) "

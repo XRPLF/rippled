@@ -13,10 +13,14 @@
  * type               the KeyType enumerator
  * value              the value of the enumerator
  * name               the name keyTypeFromString() and to_string() use
- * publicKeySize     the size of a public key, with its header byte
+ * publicKeySize     the size of a public key, with its header byte if it has
+ *                    one
  * headers            a parenthesized list of the first bytes a public key of
  *                    this algorithm can have; no two rows share a
- *                    (publicKeySize, header) pair
+ *                    (publicKeySize, header) pair. The list is empty when
+ *                    the keys have no header byte: the size alone then
+ *                    identifies the key, and no other row has that
+ *                    publicKeySize
  * minSignatureSize  the size of the smallest signature
  * maxSignatureSize  the size of the largest signature
  * roles              the KeyRole values a key of this algorithm can have
@@ -50,6 +54,18 @@ KEY_ALGORITHM(
     64,
     KeyRole::Account | KeyRole::ValidatorMaster | KeyRole::PublisherKey,
     nullptr)
+
+KEY_ALGORITHM(
+    Dilithium,
+    3,
+    "dilithium",
+    1312,
+    (),
+    2420,
+    2420,
+    KeyRole::Account | KeyRole::ValidatorMaster | KeyRole::ValidatorSigning |
+        KeyRole::PublisherKey | KeyRole::NodeIdentity,
+    &featureQuantum)
 
 KEY_ALGORITHM(
     UOV,

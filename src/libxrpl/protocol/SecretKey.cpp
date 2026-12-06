@@ -13,6 +13,7 @@
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Seed.h>
+#include <xrpl/protocol/detail/DilithiumAlgorithm.h>
 #include <xrpl/protocol/detail/secp256k1.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
@@ -23,17 +24,29 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <utility>
 
 namespace xrpl {
 
-SecretKey::~SecretKey()
+void
+SecretKey::SecureDelete::operator()(std::uint8_t* p) const noexcept
 {
-    secureErase(buf_, sizeof(buf_));
+    secureErase(p, kDilithiumSize);
+    delete[] p;
+}
+
+SecretKey::DilithiumBytes
+SecretKey::makeDilithium(std::uint8_t const* bytes)
+{
+    DilithiumBytes result(new std::uint8_t[kDilithiumSize]);
+    std::memcpy(result.get(), bytes, kDilithiumSize);
+    return result;
 }
 
 SecretKey::SecretKey(std::array<std::uint8_t, kSize> const& key)
@@ -41,11 +54,73 @@ SecretKey::SecretKey(std::array<std::uint8_t, kSize> const& key)
     std::memcpy(buf_, key.data(), key.size());
 }
 
+SecretKey::SecretKey(std::array<std::uint8_t, kDilithiumSize> const& key)
+    : dilithium_(makeDilithium(key.data()))
+{
+}
+
 SecretKey::SecretKey(Slice const& slice)
 {
-    if (slice.size() != sizeof(buf_))
+    if (slice.size() == kSize)
+    {
+        std::memcpy(buf_, slice.data(), kSize);
+    }
+    else if (slice.size() == kDilithiumSize)
+    {
+        dilithium_ = makeDilithium(slice.data());
+    }
+    else
+    {
         logicError("SecretKey::SecretKey: invalid size");
-    std::memcpy(buf_, slice.data(), sizeof(buf_));
+    }
+}
+
+SecretKey::~SecretKey()
+{
+    secureErase(buf_, sizeof(buf_));
+}
+
+SecretKey::SecretKey(SecretKey const& other)
+    : dilithium_(other.dilithium_ ? makeDilithium(other.dilithium_.get()) : nullptr)
+{
+    std::memcpy(buf_, other.buf_, kSize);
+}
+
+SecretKey&
+SecretKey::operator=(SecretKey const& other)
+{
+    // The copy is made first, so a failed allocation leaves this key unchanged.
+    SecretKey copy(other);
+    swap(copy);
+    return *this;
+}
+
+SecretKey::SecretKey(SecretKey&& other) noexcept : dilithium_(std::move(other.dilithium_))
+{
+    std::memcpy(buf_, other.buf_, kSize);
+    secureErase(other.buf_, kSize);
+}
+
+SecretKey&
+SecretKey::operator=(SecretKey&& other) noexcept
+{
+    if (this == &other)
+        return *this;
+
+    // The unique_ptr assignment frees the old Dilithium block through SecureDelete and leaves
+    // other.dilithium_ null.
+    dilithium_ = std::move(other.dilithium_);
+    secureErase(buf_, kSize);
+    std::memcpy(buf_, other.buf_, kSize);
+    secureErase(other.buf_, kSize);
+    return *this;
+}
+
+void
+SecretKey::swap(SecretKey& other) noexcept
+{
+    dilithium_.swap(other.dilithium_);
+    std::swap_ranges(std::begin(buf_), std::end(buf_), std::begin(other.buf_));
 }
 
 std::string
@@ -246,6 +321,20 @@ randomSecretKey()
 }
 
 SecretKey
+randomSecretKey(KeyType type)
+{
+    if (type != KeyType::Dilithium)
+        return randomSecretKey();
+
+    std::uint8_t pk[PublicKey::kDilithiumSize];
+    std::uint8_t buf[SecretKey::kDilithiumSize];
+    detail::dilithiumRandomKeypair(pk, buf);
+    SecretKey const sk(Slice{buf, SecretKey::kDilithiumSize});
+    secureErase(buf, sizeof(buf));
+    return sk;
+}
+
+SecretKey
 generateSecretKey(KeyType type, Seed const& seed)
 {
     if (type == KeyType::Ed25519)
@@ -264,6 +353,18 @@ generateSecretKey(KeyType type, Seed const& seed)
         return sk;
     }
 
+    if (type == KeyType::Dilithium)
+    {
+        std::uint8_t pk[PublicKey::kDilithiumSize];
+        std::uint8_t buf[SecretKey::kDilithiumSize];
+        auto key = sha512HalfS(Slice(seed.data(), seed.size()));
+        detail::dilithiumKeypairFromSeed(pk, buf, key.data());
+        SecretKey const sk{Slice{buf, SecretKey::kDilithiumSize}};
+        secureErase(buf, SecretKey::kDilithiumSize);
+        secureErase(key.data(), key.size());
+        return sk;
+    }
+
     logicError("generateSecretKey: unknown key type");
 }
 
@@ -275,6 +376,26 @@ derivePublicKey(KeyType type, SecretKey const& sk)
         logicError("derivePublicKey: bad key type");
 
     return algorithm->operations->derivePublic(sk);
+}
+
+std::optional<PublicKey>
+tryDerivePublicKey(KeyType type, SecretKey const& sk)
+{
+    // derivePublicKey calls logicError, which aborts, for a secp256k1 secret that is not a valid
+    // scalar (zero, or not below the group order), so refuse that secret first.
+    if (type == KeyType::Secp256k1 &&
+        secp256k1_ec_seckey_verify(
+            secp256k1Context(), reinterpret_cast<unsigned char const*>(sk.data())) != 1)
+        return std::nullopt;
+
+    try
+    {
+        return derivePublicKey(type, sk);
+    }
+    catch (std::invalid_argument const&)
+    {
+        return std::nullopt;
+    }
 }
 
 std::pair<PublicKey, SecretKey>
@@ -308,7 +429,7 @@ generateKeyPair(KeyType type, Seed const& seed)
 std::pair<PublicKey, SecretKey>
 randomKeyPair(KeyType type)
 {
-    auto const sk = randomSecretKey();
+    auto const sk = randomSecretKey(type);
     return {derivePublicKey(type, sk), sk};
 }
 
@@ -316,12 +437,14 @@ template <>
 std::optional<SecretKey>
 parseBase58(TokenType type, std::string const& s)
 {
-    auto const result = decodeBase58Token(s, type);
+    auto result = decodeBase58Token(s, type);
     if (result.empty())
         return std::nullopt;
-    if (result.size() != 32)
+    if (result.size() != SecretKey::kSize && result.size() != SecretKey::kDilithiumSize)
         return std::nullopt;
-    return SecretKey(makeSlice(result));
+    SecretKey sk(makeSlice(result));
+    secureErase(result.data(), result.size());
+    return sk;
 }
 
 }  // namespace xrpl

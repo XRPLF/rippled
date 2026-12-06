@@ -116,12 +116,18 @@ namespace xrpl {
 namespace detail {
 
 bool
-proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig)
+proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules const& rules)
 {
     auto const* const algorithm =
         keyAlgorithmFor(nodePubKey, KeyRole::ValidatorSigning, EnabledAlgorithms::compiled());
-    return algorithm != nullptr && sig.size() >= algorithm->minSignatureSize &&
-        sig.size() <= algorithm->maxSignatureSize;
+    if (algorithm == nullptr)
+        return false;
+    // A uov key is accepted in every state, since the validated ledger of a restarted node can
+    // lag its amendments. Any other key needs an algorithm the rules enable: a Dilithium key
+    // waits for featureQuantum.
+    if (algorithm->type != KeyType::UOV && !EnabledAlgorithms(rules).contains(*algorithm))
+        return false;
+    return sig.size() >= algorithm->minSignatureSize && sig.size() <= algorithm->maxSignatureSize;
 }
 
 }  // namespace detail
@@ -191,11 +197,31 @@ PeerImp::PeerImp(
           peerFeatureEnabled(headers_, kFeatureLedgerReplay, app_.config().ledgerReplay))
     , ledgerReplayMsgHandler_(app, app.getLedgerReplayer())
 {
+    raiseSocketBuffers();
+
     JLOG(journal_.info())
         << "compression enabled " << (compressionEnabled_ == Compressed::On)
         << " vp reduce-relay base squelch enabled "
         << peerFeatureEnabled(headers_, kFeatureVprr, app_.config().vpReduceRelayBaseSquelchEnable)
         << " tx reduce-relay enabled " << txReduceRelayEnabled_;
+}
+
+void
+PeerImp::raiseSocketBuffers()
+{
+    // Increase TCP buffer sizes for quantum signature support
+    // Default macOS buffers are only 128KB, which can cause "stream truncated"
+    // errors when multiple validators send large quantum signatures simultaneously
+    try
+    {
+        constexpr int kBufferSize = 1024 * 1024;  // 1 MB
+        socket_.set_option(boost::asio::socket_base::send_buffer_size(kBufferSize));
+        socket_.set_option(boost::asio::socket_base::receive_buffer_size(kBufferSize));
+    }
+    catch (std::exception const& e)
+    {
+        JLOG(journal_.warn()) << "Failed to set socket buffer sizes: " << e.what();
+    }
 }
 
 PeerImp::~PeerImp()
@@ -1922,7 +1948,8 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
 
     auto const sig = makeSlice(set.signature());
 
-    if (!detail::proposalKeyAndSignatureValid(makeSlice(set.nodepubkey()), sig))
+    if (!detail::proposalKeyAndSignatureValid(
+            makeSlice(set.nodepubkey()), sig, app_.getLedgerMaster().getValidatedRules()))
     {
         JLOG(pJournal_.warn()) << "Proposal: malformed";
         fee_.update(resource::kFeeInvalidSignature, " invalid signature size for key type");
@@ -2324,6 +2351,7 @@ PeerImp::onValidatorListMessage(
     }
 
     auto const applyResult = app_.getValidators().applyListsAndBroadcast(
+        app_.getLedgerMaster().getValidatedRules(),
         manifest,
         version,
         blobs,
@@ -2562,6 +2590,13 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
                 JLOG(pJournal_.debug()) << "Validation: no current manifest for the uov reference";
                 return;
             }
+        }
+        else if (!isKeyAllowed(
+                     signer, KeyRole::ValidatorSigning, app_.getLedgerMaster().getValidatedRules()))
+        {
+            JLOG(pJournal_.debug()) << "Validation: Dilithium key before featureQuantum";
+            fee_.update(resource::kFeeInvalidData, "dilithium validation");
+            return;
         }
 
         if (!isCurrent(
@@ -3228,7 +3263,8 @@ PeerImp::checkTransaction(
                 }
 
                 // Cache BAD only for a verdict that cannot flip under later rules: not
-                // for a role-signature transaction before fixCleanup3_4_0. Until then
+                // for a role-signature transaction before fixCleanup3_4_0, and not for one
+                // that quantumGatesSignature names before Quantum. Until then
                 // checkValidity's own era-scoped cache handles repeat lookups.
                 if (sigBadIsFinal(*stx, validatedRules))
                 {

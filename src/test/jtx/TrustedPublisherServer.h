@@ -137,12 +137,15 @@ public:
         return base64Encode(std::string(static_cast<char const*>(s.data()), s.size()));
     }
 
+    // A validator whose keys are all of `type`; unset gives an ed25519 master and a secp256k1
+    // signing key.
     static Validator
-    randomValidator()
+    randomValidator(std::optional<KeyType> type = std::nullopt)
     {
-        auto const secret = randomSecretKey();
-        auto const masterPublic = derivePublicKey(KeyType::Ed25519, secret);
-        auto const signingKeys = randomKeyPair(KeyType::Secp256k1);
+        auto const masterType = type.value_or(KeyType::Ed25519);
+        auto const secret = randomSecretKey(masterType);
+        auto const masterPublic = derivePublicKey(masterType, secret);
+        auto const signingKeys = randomKeyPair(type.value_or(KeyType::Secp256k1));
         return {
             .masterPublic = masterPublic,
             .signingPublic = signingKeys.first,
@@ -184,7 +187,7 @@ public:
               0}
         , acceptor_{ioc}
         , useSSL_{useSSL}
-        , publisherSecret_{randomSecretKey()}
+        , publisherSecret_{randomSecretKey(keyType.value_or(KeyType::Ed25519))}
         , publisherPublic_{publisherKey(keyType.value_or(KeyType::Ed25519), publisherSecret_)}
     {
         std::string manifest;

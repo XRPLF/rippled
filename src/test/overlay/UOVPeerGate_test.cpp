@@ -269,8 +269,11 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         auto const accountReference = pq::makeReference(calcAccountID(reference));
         std::string const s64(64, 'x'), s72(72, 'x'), s73(73, 'x'), s134(134, 'x'), s135(135, 'x'),
             s136(136, 'x');
-        auto const valid = [](Slice const& key, std::string const& sig) {
-            return xrpl::detail::proposalKeyAndSignatureValid(key, makeSlice(sig));
+        // Under rules with no amendment: a uov key is accepted in every state.
+        std::unordered_set<uint256, beast::Uhash<>> const noPresets{};
+        Rules const noRules{noPresets};
+        auto const valid = [&noRules](Slice const& key, std::string const& sig) {
+            return xrpl::detail::proposalKeyAndSignatureValid(key, makeSlice(sig), noRules);
         };
 
         // A secp256k1 key, with a signature of 64 to 72 bytes.
@@ -987,6 +990,7 @@ class UOVPeerGate_test : public beast::unit_test::Suite
             env.app().getOPs(),
             env.app().getOverlay(),
             env.app().getHashRouter(),
+            false,
             true);
     }
 

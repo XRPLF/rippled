@@ -17,6 +17,7 @@
 
 XRPL_FEATURE(QuantumUOV,                  Supported::Yes, VoteBehavior::DefaultNo)
 XRPL_FEATURE(OnChainManifests,            Supported::No,  VoteBehavior::DefaultNo)
+XRPL_FEATURE(Quantum,                     Supported::Yes, VoteBehavior::DefaultNo)
 XRPL_FIX    (Cleanup3_6_0,                Supported::Yes, VoteBehavior::DefaultNo)
 XRPL_FEATURE(Cosign,                      Supported::No,  VoteBehavior::DefaultNo)
 XRPL_FEATURE(SmartEscrow,                 Supported::No,  VoteBehavior::DefaultNo)

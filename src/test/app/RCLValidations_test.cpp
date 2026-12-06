@@ -375,6 +375,7 @@ class RCLValidations_test : public beast::unit_test::Suite
             env.app().getOPs(),
             env.app().getOverlay(),
             env.app().getHashRouter(),
+            false,
             true);
     }
 

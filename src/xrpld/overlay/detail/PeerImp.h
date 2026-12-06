@@ -63,16 +63,19 @@ namespace xrpl {
 
 struct ValidatorBlobInfo;
 class SHAMap;
+class Rules;
 
 namespace detail {
 
 /**
  * Whether a proposal's node key and signature have a shape a peer may send: a key of an algorithm
  * that signs for a validator, with a signature of a size that algorithm makes. That is a secp256k1
- * key with a 64 to 72 byte signature, or a uov validator reference with a 135 byte signature.
+ * key with a 64 to 72 byte signature, a uov validator reference with a 135 byte signature in every
+ * state, or, with featureQuantum in `rules`, a Dilithium key with a signature of exactly
+ * PublicKey::kDilithiumSignatureSize (2420) bytes.
  */
 [[nodiscard]] bool
-proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig);
+proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules const& rules);
 
 }  // namespace detail
 
@@ -488,6 +491,13 @@ public:
     }
 
 private:
+    /**
+     * Raise the socket's send and receive buffers for the larger Dilithium proposals and
+     * validations; a failure is logged and the connection goes on with the buffers it has.
+     */
+    void
+    raiseSocketBuffers();
+
     void
     close();
 
@@ -825,6 +835,7 @@ PeerImp::PeerImp(
           peerFeatureEnabled(headers_, kFeatureLedgerReplay, app_.config().ledgerReplay))
     , ledgerReplayMsgHandler_(app, app.getLedgerReplayer())
 {
+    raiseSocketBuffers();
     readBuffer_.commit(
         boost::asio::buffer_copy(readBuffer_.prepare(boost::asio::buffer_size(buffers)), buffers));
     JLOG(journal_.info())

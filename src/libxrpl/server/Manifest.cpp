@@ -12,9 +12,11 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/KeyAlgorithm.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -24,6 +26,7 @@
 #include <xrpl/protocol/STExchange.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
+#include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/Sign.h>
 #include <xrpl/protocol/tokens.h>
@@ -214,13 +217,21 @@ deserializeManifest(Slice s, EnabledAlgorithms enabled, beast::Journal journal)
 }
 
 bool
-manifestKeysEnabled(Manifest const& m, bool uovEnabled)
+manifestKeysEnabled(Manifest const& m, bool quantumEnabled, bool uovEnabled)
 {
-    if (m.masterKeyForm ? !uovEnabled
-                        : !isKeyAllowed(
-                              m.masterKey.slice(),
-                              KeyRole::ValidatorMaster | KeyRole::PublisherKey,
-                              EnabledAlgorithms::alwaysEnabled()))
+    // A key held as a PublicKey: one of an algorithm that needs no amendment, or dilithium with
+    // Quantum. A uov key is held as a key form, never as a PublicKey alone.
+    auto const keyEnabled = [quantumEnabled](PublicKey const& key, KeyRole roles) {
+        if (isKeyAllowed(key.slice(), roles, EnabledAlgorithms::alwaysEnabled()))
+            return true;
+        auto const* const algorithm =
+            keyAlgorithmFor(key.slice(), roles, EnabledAlgorithms::compiled());
+        return quantumEnabled && algorithm != nullptr && algorithm->type == KeyType::Dilithium;
+    };
+
+    if (m.masterKeyForm
+            ? !uovEnabled
+            : !keyEnabled(m.masterKey, KeyRole::ValidatorMaster | KeyRole::PublisherKey))
         return false;
 
     if (!m.signingKey)
@@ -230,16 +241,13 @@ manifestKeysEnabled(Manifest const& m, bool uovEnabled)
         return uovEnabled;
 
     return !m.masterKeyForm &&
-        isKeyAllowed(
-            m.signingKey->slice(),
-            KeyRole::ValidatorSigning | KeyRole::PublisherKey,
-            EnabledAlgorithms::alwaysEnabled());
+        keyEnabled(*m.signingKey, KeyRole::ValidatorSigning | KeyRole::PublisherKey);
 }
 
 bool
 validatorKeysEnabled(Manifest const& m, Rules const& rules)
 {
-    return manifestKeysEnabled(m, pq::isEnabled(rules));
+    return manifestKeysEnabled(m, rules.enabled(featureQuantum), pq::isEnabled(rules));
 }
 
 template <class Stream>
@@ -386,7 +394,8 @@ loadValidatorToken(std::vector<std::string> const& blob, beast::Journal journal)
             {
                 auto const key = strUnHex(k.asString());
 
-                if (key && key->size() == 32)
+                if (key &&
+                    (key->size() == SecretKey::kSize || key->size() == SecretKey::kDilithiumSize))
                 {
                     return ValidatorToken{
                         .manifest = m.asString(),
@@ -917,20 +926,21 @@ ManifestCache::releaseExpandedKey(PublicKey const& pk)
 }
 
 void
-ManifestCache::load(DatabaseCon& dbCon, std::string const& dbTable)
+ManifestCache::load(DatabaseCon& dbCon, std::string const& dbTable, Rules const& rules)
 {
     auto db = dbCon.checkoutDb();
-    xrpl::getManifests(*db, dbTable, *this, j_);
+    xrpl::getManifests(*db, dbTable, *this, rules, j_);
 }
 
 bool
 ManifestCache::load(
     DatabaseCon& dbCon,
     std::string const& dbTable,
+    Rules const& rules,
     std::string const& configManifest,
     std::vector<std::string> const& configRevocation)
 {
-    load(dbCon, dbTable);
+    load(dbCon, dbTable, rules);
 
     if (!configManifest.empty())
     {

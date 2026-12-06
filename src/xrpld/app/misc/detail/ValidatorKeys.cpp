@@ -17,12 +17,41 @@
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/server/Manifest.h>
 
+#include <algorithm>
 #include <cstddef>
+#include <expected>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 
 namespace xrpl {
+
+std::expected<KeyType, std::string>
+configuredValidatorKeyType(Config const& config)
+{
+    if (!config.exists(Sections::kValidatorKeyType))
+        return KeyType::Secp256k1;
+
+    auto const invalid = [](std::string const& reason) {
+        return std::unexpected(
+            std::string("Invalid key type specified in [") + Sections::kValidatorKeyType +
+            "]: " + reason);
+    };
+
+    auto const& lines = config.section(Sections::kValidatorKeyType).lines();
+    auto const type = lines.empty() ? std::nullopt : keyTypeFromString(lines.front());
+    if (!type || (*type != KeyType::Secp256k1 && *type != KeyType::Dilithium))
+        return invalid("it must be secp256k1 or dilithium");
+    if (std::ranges::any_of(
+            lines, [&type](std::string const& line) { return keyTypeFromString(line) != type; }))
+    {
+        return invalid(
+            "it names more than one key type (the validators file's section is added to the "
+            "main file's)");
+    }
+    return *type;
+}
 
 namespace {
 
@@ -59,8 +88,20 @@ ValidatorKeys::ValidatorKeys(Config const& config, beast::Journal j)
         return;
     }
 
+    if (!config.exists(Sections::kValidatorToken) && !config.exists(Sections::kValidationSeed))
+        return;
+
+    auto const keyType = configuredValidatorKeyType(config);
+    if (!keyType)
+    {
+        configInvalid_ = true;
+        JLOG(j.fatal()) << keyType.error();
+        return;
+    }
+
     // A uov ephemeral key needs a manifest signed by its master key, so it
-    // comes only in a [validator_token]; a [validation_seed] stays secp256k1.
+    // comes only in a [validator_token]; a [validation_seed] keeps the type of
+    // [validator_key_type].
     bool const uovEphemeral = config.exists(Sections::kValidatorEphemeralKeyType);
     if (uovEphemeral)
     {
@@ -89,26 +130,37 @@ ValidatorKeys::ValidatorKeys(Config const& config, beast::Journal j)
         if (!token)
         {
             configInvalid_ = true;
-            JLOG(j.fatal()) << "Invalid token specified in [" << Sections::kValidatorToken << "]";
+            JLOG(j.fatal()) << "Could not load token specified in [" << Sections::kValidatorToken
+                            << "]";
             return;
         }
 
-        std::size_t const secretSize = uovEphemeral ? pq::kSeedBytes : SecretKey::kSize;
+        // The ephemeral key is uov with [validator_ephemeral_key_type], else of the type of
+        // [validator_key_type].
+        auto const ephemeralType = uovEphemeral ? KeyType::UOV : *keyType;
+        std::size_t secretSize = SecretKey::kSize;
+        if (uovEphemeral)
+        {
+            secretSize = pq::kSeedBytes;
+        }
+        else if (*keyType == KeyType::Dilithium)
+        {
+            secretSize = SecretKey::kDilithiumSize;
+        }
         if (token->validationSecret.size() != secretSize)
         {
             configInvalid_ = true;
             JLOG(j.fatal()) << "The secret in [" << Sections::kValidatorToken << "] is not a "
-                            << to_string(uovEphemeral ? KeyType::UOV : KeyType::Secp256k1)
-                            << " key";
+                            << to_string(ephemeralType) << " key";
             return;
         }
 
         auto const pk = uovEphemeral ? uovValidatorReference(token->validationSecret)
-                                     : derivePublicKey(KeyType::Secp256k1, token->validationSecret);
+                                     : tryDerivePublicKey(*keyType, token->validationSecret);
         auto const m = deserializeManifest(base64Decode(token->manifest));
-        // The keys must be a pair that a manifest may carry once QuantumUOV is enabled: a uov
-        // master key signs only for a uov signing key.
-        if (!m || !pk || *pk != m->signingKey || !manifestKeysEnabled(*m, true))
+        // The keys must be a pair that a manifest may carry once Quantum and QuantumUOV are
+        // enabled: a uov master key signs only for a uov signing key.
+        if (!m || !pk || *pk != m->signingKey || !manifestKeysEnabled(*m, true, true))
         {
             configInvalid_ = true;
             JLOG(j.fatal()) << "Invalid token specified in [" << Sections::kValidatorToken << "]";
@@ -136,24 +188,21 @@ ValidatorKeys::ValidatorKeys(Config const& config, beast::Journal j)
         nodeID = calcNodeID(m->masterKey);
         sequence = m->sequence;
         manifest = std::move(token->manifest);
+        return;
     }
-    else if (config.exists(Sections::kValidationSeed))
+
+    auto const seed = parseBase58<Seed>(config.section(Sections::kValidationSeed).lines().front());
+    if (!seed)
     {
-        auto const seed =
-            parseBase58<Seed>(config.section(Sections::kValidationSeed).lines().front());
-        if (!seed)
-        {
-            configInvalid_ = true;
-            JLOG(j.fatal()) << "Invalid seed specified in [" << Sections::kValidationSeed << "]";
-        }
-        else
-        {
-            SecretKey const sk = generateSecretKey(KeyType::Secp256k1, *seed);
-            PublicKey const pk = derivePublicKey(KeyType::Secp256k1, sk);
-            keys.emplace(pk, pk, sk);
-            nodeID = calcNodeID(pk);
-            sequence = 0;
-        }
+        configInvalid_ = true;
+        JLOG(j.fatal()) << "Invalid seed specified in [" << Sections::kValidationSeed << "]";
+        return;
     }
+
+    SecretKey const sk = generateSecretKey(*keyType, *seed);
+    PublicKey const pk = derivePublicKey(*keyType, sk);
+    keys.emplace(pk, pk, sk);
+    nodeID = calcNodeID(pk);
+    sequence = 0;
 }
 }  // namespace xrpl

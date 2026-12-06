@@ -16,9 +16,11 @@
 
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <ostream>
 #include <string>
+#include <utility>
 
 namespace xrpl {
 
@@ -58,7 +60,8 @@ parseBase58(TokenType type, std::string const& s)
     if (type == TokenType::NodePublic)
         roles = KeyRole::ValidatorMaster | KeyRole::ValidatorSigning | KeyRole::NodeIdentity;
     // A uov reference has no Base58 form.
-    if (!isKeyAllowed(pks, roles, EnabledAlgorithms::alwaysEnabled()))
+    auto const* const algorithm = keyAlgorithmFor(pks, roles, EnabledAlgorithms::compiled());
+    if (algorithm == nullptr || algorithm->type == KeyType::UOV)
         return std::nullopt;
     return PublicKey(pks);
 }
@@ -181,12 +184,24 @@ PublicKey::PublicKey(Slice const& slice)
             "buffer");
     }
 
+    if (slice.size() > kDilithiumSize)
+        logicError("PublicKey::PublicKey - Input slice exceeds the largest key size");
+
     if (keyAlgorithmOf(slice) == nullptr && !pq::isKeyReference(slice))
         logicError("PublicKey::PublicKey invalid type");
 
-    // keyAlgorithmOf matches only 33 bytes, and pq::isKeyReference only 21.
-    std::memcpy(buf_, slice.data(), slice.size());
-    size_ = static_cast<std::uint8_t>(slice.size());
+    // keyAlgorithmOf accepts only 33 or kDilithiumSize bytes, and pq::isKeyReference only 21.
+    if (slice.size() == kDilithiumSize)
+    {
+        auto bytes = std::make_shared<std::uint8_t[]>(kDilithiumSize);
+        std::memcpy(bytes.get(), slice.data(), kDilithiumSize);
+        dilithium_ = std::move(bytes);
+    }
+    else
+    {
+        std::memcpy(buf_, slice.data(), slice.size());
+        size_ = static_cast<std::uint8_t>(slice.size());
+    }
 }
 
 //------------------------------------------------------------------------------

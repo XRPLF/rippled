@@ -38,10 +38,11 @@ namespace xrpl {
  * information needed to determine the cryptosystem
  * parameters used is stored inside the key.
  *
- * As of this writing three systems are supported:
+ * As of this writing four systems are supported:
  *
  *     secp256k1
  *     ed25519
+ *     dilithium
  *     uov
  *
  * secp256k1 public keys consist of a 33 byte
@@ -51,6 +52,9 @@ namespace xrpl {
  * The ed25519 public keys consist of a 1 byte
  * prefix constant 0xED, followed by 32 bytes of
  * public key data.
+ *
+ * A dilithium (ML-DSA-44) public key has kDilithiumSize bytes, held on the
+ * heap and shared by every copy.
  *
  * A uov public key has 46,591 bytes, so a PublicKey never holds it. It
  * holds one of the two references to the key's 46,593-byte key form (see
@@ -63,7 +67,11 @@ protected:
     // Size of a secp256k1 or Ed25519 public key, and of a uov validator
     // reference. The only smaller key is the 21 byte uov account reference.
     static constexpr std::size_t kSize = 33;
-    // The bytes of the key; a 21 byte uov account reference fills the first 21.
+    // The bytes of a Dilithium key, shared by every copy, or null for every other key. They are
+    // on the heap so that a PublicKey stays small on the stack and in containers.
+    std::shared_ptr<std::uint8_t const[]> dilithium_;
+    // The bytes of every other key; a 21 byte uov account reference fills the first 21. All
+    // zero for a Dilithium key.
     std::uint8_t buf_[kSize]{};
     // The length of the key in buf_: kSize, or 21 for a uov account reference.
     std::uint8_t size_ = kSize;
@@ -71,9 +79,21 @@ protected:
 public:
     using const_iterator = std::uint8_t const*;
 
+    /**
+     * Size in bytes of every Dilithium (ML-DSA-44) public key.
+     */
+    static constexpr std::size_t kDilithiumSize = 1312;
+
+    /**
+     * Size in bytes of every Dilithium (ML-DSA-44) signature.
+     */
+    static constexpr std::size_t kDilithiumSignatureSize = 2420;
+
 public:
     PublicKey() = delete;
 
+    // A copy shares the Dilithium bytes, which never change. No move members are declared, so a
+    // move copies and a moved-from key keeps its value.
     PublicKey(PublicKey const& other) noexcept = default;
     PublicKey&
     operator=(PublicKey const& other) noexcept = default;
@@ -89,13 +109,13 @@ public:
     [[nodiscard]] std::uint8_t const*
     data() const noexcept
     {
-        return buf_;
+        return dilithium_ ? dilithium_.get() : buf_;
     }
 
     [[nodiscard]] std::size_t
     size() const noexcept
     {
-        return size_;
+        return dilithium_ ? kDilithiumSize : size_;
     }
 
     [[nodiscard]] const_iterator
@@ -134,7 +154,7 @@ public:
     }
 };
 
-// A PublicKey of any type is 33 bytes and a length, and a copy cannot throw.
+// A PublicKey of any type is a pointer, 33 bytes and a length, and a copy cannot throw.
 static_assert(sizeof(PublicKey) <= 64, "PublicKey must stay small");
 static_assert(std::is_nothrow_copy_constructible_v<PublicKey>, "PublicKey copy must not throw");
 
@@ -273,17 +293,17 @@ publicKeyType(PublicKey const& publicKey)
 class Rules;
 
 /**
- * Returns the type of a public key that signs for an account under the rules
- * of a ledger.
+ * Returns the type of a public key that the rules of a ledger accept for an
+ * account.
  *
  * @param slice The bytes of a public key.
  * @param rules The rules of the ledger.
  * @return std::nullopt if the public key does not represent a known type, if
  *         its type signs for no account, or if its type needs an amendment
- *         that `rules` does not enable. A uov reference gives std::nullopt
- *         under any rules: it is resolved and verified with the functions of
- *         PQPublicKey.h, not as a PublicKey, each behind its own
- *         featureQuantumUOV check.
+ *         that `rules` does not enable: a Dilithium key while featureQuantum
+ *         is disabled. A uov reference gives std::nullopt under any rules: it
+ *         is resolved and verified with the functions of PQPublicKey.h, not as
+ *         a PublicKey, each behind its own featureQuantumUOV check.
  */
 [[nodiscard]] std::optional<KeyType>
 publicKeyType(Slice const& slice, Rules const& rules);
@@ -352,9 +372,9 @@ getOrThrow(json::Value const& v, xrpl::SField const& field)
 {
     using namespace xrpl;
     std::string const b58 = getOrThrow<std::string>(v, field);
-    // A classical key only: no caller takes a uov reference.
+    // A key that signs for an account: no caller takes a uov reference.
     if (auto pubKeyBlob = strUnHex(b58); pubKeyBlob.has_value() &&
-        isKeyAllowed(makeSlice(*pubKeyBlob), KeyRole::Account, EnabledAlgorithms::alwaysEnabled()))
+        isKeyAllowed(makeSlice(*pubKeyBlob), KeyRole::Account, EnabledAlgorithms::compiled()))
     {
         return PublicKey{makeSlice(*pubKeyBlob)};
     }

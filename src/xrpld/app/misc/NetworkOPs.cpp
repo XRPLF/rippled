@@ -1609,7 +1609,8 @@ NetworkOPsImp::preProcessTransaction(std::shared_ptr<Transaction>& transaction)
         // See the matching guards in PeerImp::checkTransaction: never cache
         // BAD for a canonical SetManifest envelope before OnChainManifests is
         // enabled, or before QuantumUOV when its manifest holds a uov key
-        // form, nor for a verdict sigBadIsFinal says can flip.
+        // form, nor for a verdict sigBadIsFinal says can flip (which includes
+        // a verdict quantumGatesSignature names).
         if (!isSetManifestBeforeActivation(
                 sttx, viewRules, registry_.get().getNetworkIDService().getNetworkID()) &&
             sigBadIsFinal(sttx, viewRules))
@@ -2450,6 +2451,7 @@ NetworkOPsImp::beginConsensus(
         *this,
         registry_.get().getOverlay(),
         registry_.get().getHashRouter(),
+        prevLedger->rules().enabled(featureQuantum),
         // List trust in a uov master follows QuantumUOV in the last validated ledger. With no
         // validated ledger every listed master counts, so the quorum is the quorum of the
         // whole list.

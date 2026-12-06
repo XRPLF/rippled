@@ -11,6 +11,7 @@
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -208,6 +209,26 @@ struct Manifest
 std::string
 to_string(Manifest const& m);
 
+namespace detail {
+
+/**
+ * The size of the length prefix of a variable-length field.
+ *
+ * @param bodyBytes The size of the field body.
+ * @return The size of the prefix in bytes.
+ */
+[[nodiscard]] constexpr std::size_t
+lengthPrefixBytes(std::size_t bodyBytes)
+{
+    if (bodyBytes <= Serializer::kMaxValueOfLengthFor1ByteHeader)
+        return 1;
+    if (bodyBytes <= Serializer::kMaxValueOfLengthFor2ByteHeader)
+        return 2;
+    return 3;
+}
+
+}  // namespace detail
+
 /**
  * Largest manifest, in decoded bytes.
  *
@@ -255,6 +276,20 @@ static_assert(kMaxManifestBytes >= 93'608);
  *                                                    -----
  *                                                      358
  *
+ *   With the dilithium algorithm and no uov algorithm, a dilithium master and
+ *   signing key (1312 bytes each) with dilithium signatures (2420 bytes each):
+ *
+ *       Field                    header + length + body = bytes
+ *       sfVersion   (U16)           2          0      2      4
+ *       sfSequence  (U32)           1          0      4      5
+ *       sfPublicKey (1312)          1          2   1312   1315
+ *       sfSigningPubKey (1312)      1          2   1312   1315
+ *       sfSignature (2420)          1          2   2420   2423
+ *       sfMasterSignature (2420)    2          2   2420   2424
+ *       sfDomain    (128)           1          1    128    130
+ *                                                        -----
+ *                                                         7616
+ *
  *   A manifest holds a uov key as its key form, which is larger than the
  *   validator reference the table has, so a set with the uov algorithm gives
  *   @ref kMaxManifestBytes.
@@ -273,15 +308,15 @@ maxManifestBytes(EnabledAlgorithms enabled)
 
     auto const publicKey = maxPublicKeySize(enabled);
     auto const signature = maxSignatureSize(enabled);
-    return 4 + 5 + (2 * (2 + publicKey)) + (2 + signature) + (3 + signature) + 130;
+    auto const publicKeyField = 1 + detail::lengthPrefixBytes(publicKey) + publicKey;
+    auto const signaturePrefix = detail::lengthPrefixBytes(signature);
+    return 4 + 5 + (2 * publicKeyField) + (1 + signaturePrefix + signature) +
+        (2 + signaturePrefix + signature) + 130;
 }
 
 static_assert(maxManifestBytes(EnabledAlgorithms::alwaysEnabled()) == 358);
-
-// A length prefix is 1 byte for a body of 192 bytes or fewer.
-static_assert(
-    maxPublicKeySize(EnabledAlgorithms::compiled()) <= 192 &&
-    maxSignatureSize(EnabledAlgorithms::compiled()) <= 192);
+static_assert(maxManifestBytes(EnabledAlgorithms::compiled()) == kMaxManifestBytes);
+static_assert(kMaxManifestBytes >= 7616);
 
 /**
  * Largest a valid manifest can be, in base64 characters.
@@ -448,10 +483,12 @@ class Rules;
 /**
  * Whether the rules accept the keys of a validator's manifest.
  *
- * Without QuantumUOV both keys are secp256k1 or Ed25519 keys. With it, a
- * secp256k1 or Ed25519 master may sign for a uov signing key, and a uov
- * master signs only for a uov signing key: it gives a classical signing key
- * nothing.
+ * Without either amendment both keys are secp256k1 or Ed25519 keys. Quantum
+ * adds dilithium keys: a dilithium master may sign for a secp256k1, Ed25519
+ * or dilithium signing key, and a secp256k1 or Ed25519 master for a dilithium
+ * signing key. QuantumUOV adds uov keys: a secp256k1, Ed25519 or dilithium
+ * master may sign for a uov signing key, and a uov master signs only for a uov
+ * signing key: it gives a classical signing key nothing.
  *
  * @param m The manifest.
  * @param rules The rules in force for manifests.
@@ -464,11 +501,12 @@ validatorKeysEnabled(Manifest const& m, Rules const& rules);
  * Whether the keys of a manifest are accepted, as validatorKeysEnabled.
  *
  * @param m The manifest.
+ * @param quantumEnabled Whether Quantum is enabled.
  * @param uovEnabled Whether QuantumUOV is enabled.
  * @return false when a key is of a type that is not accepted.
  */
 [[nodiscard]] bool
-manifestKeysEnabled(Manifest const& m, bool uovEnabled);
+manifestKeysEnabled(Manifest const& m, bool quantumEnabled, bool uovEnabled);
 
 inline bool
 operator==(Manifest const& lhs, Manifest const& rhs)
@@ -927,6 +965,9 @@ public:
      *
      * @param dbTable Database table
      *
+     * @param rules The rules in force: a stored manifest is applied only when its keys are enabled
+     *     under them
+     *
      * @param configManifest Base64 encoded manifest for local node's
      *     validator keys
      *
@@ -941,6 +982,7 @@ public:
     load(
         DatabaseCon& dbCon,
         std::string const& dbTable,
+        Rules const& rules,
         std::string const& configManifest,
         std::vector<std::string> const& configRevocation);
 
@@ -951,12 +993,15 @@ public:
      *
      * @param dbTable Database table
      *
+     * @param rules The rules in force: a stored manifest is applied only when its keys are enabled
+     *     under them
+     *
      * @par Thread Safety
      *
      * May be called concurrently
      */
     void
-    load(DatabaseCon& dbCon, std::string const& dbTable);
+    load(DatabaseCon& dbCon, std::string const& dbTable, Rules const& rules);
 
     /**
      * Save cached manifests to database.

@@ -457,8 +457,8 @@ verifyAnyKey(
 {
     auto const key = makeSlice(spk);
 
-    // The same rule as signer resolution: a classical key, or an account reference while
-    // QuantumUOV is enabled.
+    // The same rule as signer resolution: a classical key, a Dilithium key while Quantum is
+    // enabled, or an account reference while QuantumUOV is enabled.
     auto const signer = pq::signingKeyAccountID(key, rules);
     if (!signer)
         return std::string("Invalid signature.");

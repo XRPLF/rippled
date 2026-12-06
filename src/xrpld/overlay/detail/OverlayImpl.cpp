@@ -43,6 +43,7 @@
 #include <xrpl/peerfinder/Slot.h>
 #include <xrpl/peerfinder/make_Manager.h>
 #include <xrpl/protocol/BuildInfo.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/STTx.h>
@@ -695,6 +696,7 @@ OverlayImpl::onManifests(
 
     std::vector<std::string_view> relay;
     bool const uovEnabled = app_.getLedgerMaster().isUovEnabled();
+    bool const quantumEnabled = app_.getLedgerMaster().getValidatedRules().enabled(featureQuantum);
 
     for (std::size_t i = 0; i < total; ++i)
     {
@@ -702,8 +704,9 @@ OverlayImpl::onManifests(
 
         if (auto mo = deserializeManifest(s, journal))
         {
-            // A uov master key signs only for a uov signing key.
-            if (!manifestKeysEnabled(*mo, true))
+            // A uov master key signs only for a uov signing key, and a Dilithium master or
+            // signing key waits for featureQuantum.
+            if (!manifestKeysEnabled(*mo, quantumEnabled, true))
             {
                 JLOG(journal.debug()) << "Manifest: a key of a type that is not accepted";
                 continue;

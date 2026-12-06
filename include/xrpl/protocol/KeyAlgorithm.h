@@ -1,7 +1,7 @@
 #pragma once
 
 #include <xrpl/basics/base_uint.h>
-#include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/Feature.h>  // IWYU pragma: keep
 #include <xrpl/protocol/KeyType.h>
 
 #include <algorithm>
@@ -125,11 +125,12 @@ struct KeyAlgorithm
      */
     KeyType type;
     /**
-     * The size of a public key, with its header byte.
+     * The size of a public key, with its header byte if it has one.
      */
     std::size_t publicKeySize;
     /**
-     * The first bytes a public key of this algorithm can have.
+     * The first bytes a public key of this algorithm can have. Empty when the
+     * keys have no header byte: the size alone then identifies the key.
      */
     std::span<std::uint8_t const> headers;
     /**
@@ -156,14 +157,28 @@ struct KeyAlgorithm
 
 namespace detail {
 
+/**
+ * The header list of a row of key_algorithms.macro.
+ *
+ * @param h The first bytes a public key of the row can have; none when the
+ *          keys have no header byte.
+ * @return The bytes, in the order given.
+ */
+template <class... H>
+[[nodiscard]] consteval std::array<std::uint8_t, sizeof...(H)>
+makeHeaders(H... h)
+{
+    return {static_cast<std::uint8_t>(h)...};
+}
+
 #pragma push_macro("KEY_ALGORITHM")
 #undef KEY_ALGORITHM
 #pragma push_macro("KEY_ALGORITHM_UNWRAP")
 #undef KEY_ALGORITHM_UNWRAP
 
 #define KEY_ALGORITHM_UNWRAP(...) __VA_ARGS__
-#define KEY_ALGORITHM(type, value, name, publicKeySize, headers, ...)                  \
-    inline constexpr std::uint8_t k##type##Headers[] = {KEY_ALGORITHM_UNWRAP headers}; \
+#define KEY_ALGORITHM(type, value, name, publicKeySize, headers, ...)                   \
+    inline constexpr auto k##type##Headers = makeHeaders(KEY_ALGORITHM_UNWRAP headers); \
     extern KeyOperations const k##type##Operations;
 
 #include <xrpl/protocol/detail/key_algorithms.macro>
@@ -203,6 +218,27 @@ inline constexpr std::array kKeyAlgorithms{
 #pragma pop_macro("KEY_ALGORITHM_UNWRAP")
 #pragma pop_macro("KEY_ALGORITHM")
 };
+
+// keyAlgorithmOf() matches at most one row to a key: no two rows share a
+// (publicKeySize, header) pair, and a row with no header shares its
+// publicKeySize with no other row.
+static_assert([] {
+    for (std::size_t i = 0; i != kKeyAlgorithms.size(); ++i)
+    {
+        for (std::size_t j = i + 1; j != kKeyAlgorithms.size(); ++j)
+        {
+            auto const& lhs = kKeyAlgorithms[i];
+            auto const& rhs = kKeyAlgorithms[j];
+            if (lhs.publicKeySize != rhs.publicKeySize)
+                continue;
+            if (lhs.headers.empty() || rhs.headers.empty())
+                return false;
+            if (std::ranges::find_first_of(lhs.headers, rhs.headers) != lhs.headers.end())
+                return false;
+        }
+    }
+    return true;
+}());
 
 /**
  * A set of rows of kKeyAlgorithms.
@@ -330,7 +366,8 @@ keyAlgorithm(KeyType type);
 
 /**
  * Returns the algorithm whose public keys have the size and the first byte
- * of `publicKey`.
+ * of `publicKey`. An algorithm whose keys have no header byte is matched by
+ * the size alone.
  *
  * @param publicKey The bytes of a public key.
  * @return null if no algorithm has such keys.

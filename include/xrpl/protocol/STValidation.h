@@ -329,11 +329,11 @@ STValidation::STValidation(
         "xrpl::STValidation::STValidation(PublicKey, SecretKey) : nonzero "
         "node");
 
-    // First, set our own public key. Only secp256k1 and a uov validator
-    // reference are valid for signing validations; Ed25519 has never been
-    // supported here.
+    // First, set our own public key. Only secp256k1, dilithium and a uov
+    // validator reference are valid for signing validations; Ed25519 has never
+    // been supported here.
     if (!isKeyAllowed(pk, KeyRole::ValidatorSigning, EnabledAlgorithms::compiled()))
-        logicError("Validation signing requires a secp256k1 or uov key");
+        logicError("Validation signing requires a secp256k1, dilithium or uov key");
 
     setFieldVL(sfSigningPubKey, pk.slice());
     setFieldU32(sfSigningTime, signTime.time_since_epoch().count());
