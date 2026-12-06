@@ -35,7 +35,7 @@ doPathFind(rpc::JsonContext& context)
         context.loadType = resource::kFeeHeavyBurdenRpc;
         context.infoSub->clearRequest();
         return context.app.getPathRequestManager().makePathRequest(
-            context.infoSub, lpLedger, context.params);
+            context.infoSub, lpLedger, context.params, context.apiVersion);
     }
 
     if (sSubCommand == "close")
