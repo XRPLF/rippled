@@ -14,6 +14,7 @@
 #include <xrpl/core/PerfLog.h>
 #include <xrpl/json/to_string.h>  // IWYU pragma: keep
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/SecretFilter.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/resource/Fees.h>
 
@@ -21,6 +22,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <string>
@@ -135,8 +137,8 @@ fillHandler(JsonContext& context, Handler const*& result)
         ? context.params[jss::command].asString()
         : context.params[jss::method].asString();
 
-    JLOG(context.j.trace()) << "COMMAND:" << strCommand;
-    JLOG(context.j.trace()) << "REQUEST:" << context.params;
+    JLOG(context.j.trace()) << "COMMAND:" << loggableCommandName(strCommand);
+    JLOG(context.j.trace()) << "REQUEST:" << rpc::maskSecrets(context.params);
     auto handler = getHandler(context.apiVersion, context.app.config().betaRpcApi, strCommand);
 
     if (handler == nullptr)
@@ -190,6 +192,15 @@ callMethod(JsonContext& context, Handler::Method method, std::string_view name, 
 }
 
 }  // namespace
+
+std::string
+loggableCommandName(std::string_view name)
+{
+    // The most bytes of a command name that a log line carries.
+    static constexpr std::size_t kMaxLoggedCommandChars = 32;
+
+    return to_string(json::Value{name.substr(0, kMaxLoggedCommandChars)});
+}
 
 ::rpc::Status
 doCommand(rpc::JsonContext& context, json::Value& result)

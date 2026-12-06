@@ -48,7 +48,10 @@ struct JsonContext : public Context
         std::string_view forwardedFor;
     };
 
-    json::Value params;
+    /**
+     * The request, as it was parsed. A handler cannot change it.
+     */
+    json::Value const params;
 
     Headers headers{};
 };

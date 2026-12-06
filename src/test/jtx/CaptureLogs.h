@@ -3,12 +3,37 @@
 #include <xrpl/basics/Log.h>
 #include <xrpl/beast/utility/Journal.h>
 
+#include <cstddef>
 #include <memory>
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <string_view>
 
 namespace xrpl::test {
+
+/**
+ * Counts how many times @p needle occurs in @p text.
+ *
+ * @param text The text to search, for example a captured log.
+ * @param needle The text to count.
+ * @return The number of occurrences that do not overlap, or 0 when
+ *         @p needle is empty.
+ */
+[[nodiscard]] inline std::size_t
+occurrences(std::string_view text, std::string_view needle)
+{
+    if (needle.empty())
+        return 0;
+
+    std::size_t count = 0;
+    for (auto at = text.find(needle); at != std::string_view::npos;
+         at = text.find(needle, at + needle.size()))
+    {
+        ++count;
+    }
+    return count;
+}
 
 /**
  * @brief Log manager for CaptureSinks. This class holds the stream

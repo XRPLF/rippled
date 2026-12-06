@@ -10,6 +10,7 @@
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>  // IWYU pragma: keep
+#include <xrpl/protocol/SecretFilter.h>
 #include <xrpl/server/InfoSub.h>
 
 #include <boost/asio/io_context.hpp>
@@ -75,8 +76,9 @@ public:
         }
         path_ = pUrl.path;
 
+        // The line has no path, because the path and the query of the URL can hold a secret.
         JLOG(j_.info()) << "rpc_call::fromNetwork sub: ip=" << ip_ << " port=" << port_
-                        << " ssl= " << (ssl_ ? "yes" : "no") << " path='" << path_ << "'";
+                        << " ssl= " << (ssl_ ? "yes" : "no");
     }
 
     ~RPCSubImp() override = default;
@@ -87,7 +89,7 @@ public:
         std::scoped_lock const sl(lock_);
 
         auto const jm = broadcast ? j_.debug() : j_.info();
-        JLOG(jm) << "rpc_call::fromNetwork push: " << jvObj;
+        JLOG(jm) << "rpc_call::fromNetwork push: " << rpc::maskSecrets(jvObj);
 
         deque_.emplace_back(seq_++, jvObj);
 

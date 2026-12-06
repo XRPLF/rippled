@@ -1,13 +1,18 @@
-#include <xrpl/server/detail/JSONRPCUtil.h>
+#include <xrpl/server/detail/JsonRpcUtil.h>
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/json/Output.h>
+#include <xrpl/json/json_value.h>
+#include <xrpl/json/to_string.h>
 #include <xrpl/protocol/BuildInfo.h>
+#include <xrpl/protocol/SecretFilter.h>
 #include <xrpl/protocol/SystemParameters.h>
 
+#include <cstddef>
 #include <ctime>
 #include <string>
+#include <string_view>
 
 namespace xrpl {
 
@@ -31,11 +36,9 @@ getHTTPHeaderTimestamp()
 }
 
 void
-httpReply(int nStatus, std::string const& content, json::Output const& output, beast::Journal j)
+writeHttpReply(int status, std::string_view body, json::Output const& output)
 {
-    JLOG(j.trace()) << "HTTP Reply " << nStatus << " " << content;
-
-    if (content.empty() && nStatus == 401)
+    if (body.empty() && status == 401)
     {
         output("HTTP/1.0 401 Authorization Required\r\n");
         output(getHTTPHeaderTimestamp());
@@ -70,7 +73,7 @@ httpReply(int nStatus, std::string const& content, json::Output const& output, b
     }
 
     // NOLINTNEXTLINE(bugprone-switch-missing-default-case)
-    switch (nStatus)
+    switch (status)
     {
         case 200:
             output("HTTP/1.1 200 OK\r\n");
@@ -117,7 +120,7 @@ httpReply(int nStatus, std::string const& content, json::Output const& output, b
     // if (context.app.config().RPC_ALLOW_REMOTE)
     //    output ("Access-Control-Allow-Origin: *\r\n");
 
-    output(std::to_string(content.size() + 2));
+    output(std::to_string(body.size() + 2));
     output(
         "\r\n"
         "Content-Type: application/json; charset=UTF-8\r\n");
@@ -127,8 +130,36 @@ httpReply(int nStatus, std::string const& content, json::Output const& output, b
     output(
         "\r\n"
         "\r\n");
-    output(content);
+    output(body);
     output("\r\n");
+}
+
+void
+logHttpReply(beast::Journal j, int status, std::string_view text)
+{
+    JLOG(j.trace()) << "HTTP Reply " << status << ' ' << Logs::capped(text);
+}
+
+void
+httpTextReply(int status, std::string_view text, json::Output const& output, beast::Journal j)
+{
+    logHttpReply(j, status, text);
+    writeHttpReply(status, text, output);
+}
+
+std::size_t
+httpJsonReply(int status, json::Value const& reply, json::Output const& output, beast::Journal j)
+{
+    auto body = to_string(reply);
+    auto const size = body.size();
+
+    // The masked text serves the log line only, so it is made only when the trace stream is on.
+    if (j.trace())
+        logHttpReply(j, status, to_string(rpc::maskSecrets(reply)));
+
+    body += '\n';
+    writeHttpReply(status, body, output);
+    return size;
 }
 
 }  // namespace xrpl
