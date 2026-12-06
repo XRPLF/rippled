@@ -331,7 +331,8 @@ The `release-info` action decides the channel from the event, and
 | tag, non-public codebase | _any but `X.Y.Z`_  | `private` | `deb-private`  | `rpm-private-hosted`  |
 
 A variant is published to the same channel under its own name, so
-`xrpld-assert` never overwrites `xrpld`.
+`xrpld-assert` never overwrites `xrpld`. The nightly run uploads no RPM, because
+it publishes only the TSan package, which exists as a DEB only.
 
 Only a tag picks a release channel. A final release, `X.Y.Z`, goes to `stable`
 even from a non-public codebase. Versions sort in row order, so moving to a
