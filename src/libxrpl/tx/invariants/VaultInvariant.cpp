@@ -483,8 +483,8 @@ ValidVault::assetsAvailableAddsUp(
     if (afterVault.version == VaultVersion::FixedPrecision)
         return (afterVault.assetsAvailable - beforeVault.assetsAvailable) == exactVaultDelta;
 
-    auto const assetAvailableDelta = roundToAsset(
-        vaultAsset, afterVault.assetsAvailable - beforeVault.assetsAvailable, scale);
+    auto const assetAvailableDelta =
+        roundToAsset(vaultAsset, afterVault.assetsAvailable - beforeVault.assetsAvailable, scale);
     if (tolerateOneUnit)
         return agreesWithinOneUnit(assetAvailableDelta, roundedVaultDelta, vaultAsset, scale);
     return assetAvailableDelta == roundedVaultDelta;
