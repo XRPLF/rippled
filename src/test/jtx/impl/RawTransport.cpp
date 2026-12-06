@@ -28,6 +28,7 @@
 #include <boost/beast/http/message.hpp>
 #include <boost/beast/http/parser.hpp>
 #include <boost/beast/http/read.hpp>
+#include <boost/beast/http/status.hpp>
 #include <boost/beast/http/string_body.hpp>
 #include <boost/beast/http/verb.hpp>
 #include <boost/beast/http/write.hpp>
@@ -244,11 +245,13 @@ RawWebSocket::exchange(std::string_view frame)
     return runToEnd(ioc_, exchangeFrame(std::string{frame}));
 }
 
-StandInHttpServer::StandInHttpServer(std::string_view body)
+StandInHttpServer::StandInHttpServer(std::string_view body, http::status status)
     : reply_(
           std::format(
-              "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n"
+              "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n"
               "Connection: close\r\n\r\n{}",
+              static_cast<unsigned>(status),
+              std::string_view{http::obsolete_reason(status)},
               body.size(),
               body))
 {
