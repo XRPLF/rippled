@@ -128,6 +128,8 @@ constexpr std::string_view kMethodIsEmpty = "method is empty";
 constexpr std::string_view kRipplerpcIsNotString = "ripplerpc is not a string";
 constexpr std::string_view kRipplerpcIsNotSupported = "ripplerpc is not a supported version";
 constexpr std::string_view kParamsAreUnparsable = "params unparsable";
+constexpr std::string_view kBatchIsMalformed = "Malformed batch request";
+constexpr std::string_view kThresholdIsExceeded = "threshold exceeded";
 /** @} */
 
 /**
@@ -437,6 +439,17 @@ ServerHandler::onWSMessage(
     auto const size = boost::asio::buffer_size(buffers);
     if (size > rpc::tuning::kMaxRequestSize || !json::Reader{}.parse(jv, buffers) || !jv.isObject())
     {
+        // The frame does not reach processSession, so it is charged here: the fee of a malformed
+        // request, and at the drop threshold also the drop fee of disconnect(). The connection
+        // is then closed with no reply.
+        auto const is = std::static_pointer_cast<WSInfoSub>(session->appDefined);
+        is->getConsumer().charge(resource::kFeeMalformedRpc);
+        if (is->getConsumer().disconnect(journal_))
+        {
+            session->close({boost::beast::websocket::policy_error, kThresholdIsExceeded});
+            return;
+        }
+
         // The reply has only the size of the frame, clamped to json::UInt.
         json::Value jvResult(json::ValueType::Object);
         jvResult[jss::type] = jss::error;
@@ -518,7 +531,7 @@ ServerHandler::processSession(
     auto const is = std::static_pointer_cast<WSInfoSub>(session->appDefined);
     if (is->getConsumer().disconnect(journal_))
     {
-        session->close({boost::beast::websocket::policy_error, "threshold exceeded"});
+        session->close({boost::beast::websocket::policy_error, kThresholdIsExceeded});
         // FIX: This rpcError is not delivered since the session
         // was just closed.
         return rpcError(RpcSlowDown);
@@ -667,6 +680,18 @@ ServerHandler::processSession(
 }
 
 /**
+ * Returns the object that a request with no parameters presents.
+ *
+ * @return A static object with no members.
+ */
+[[nodiscard]] static json::Value const&
+noParams()
+{
+    static json::Value const kNoParams{json::ValueType::Object};
+    return kNoParams;
+}
+
+/**
  * Returns the object in which a request presents its API version and its
  * admin login, before the form of `params` is checked.
  *
@@ -678,12 +703,11 @@ ServerHandler::processSession(
  * @param request The lone request or the batch entry, an object.
  * @param batch Whether @p request is an entry of a `method: "batch"` body.
  * @return An object, or null for `params: [null]`. The result refers into
- *         @p request or to a static empty object.
+ *         @p request or to noParams().
  */
 static json::Value const&
 requestParams(json::Value const& request, bool batch)
 {
-    static json::Value const kNoParams{json::ValueType::Object};
     if (batch && !request.isMember(jss::params))
         return request;
 
@@ -693,7 +717,7 @@ requestParams(json::Value const& request, bool batch)
     if (!batch && params.isObject())
         return params;
 
-    return kNoParams;
+    return noParams();
 }
 
 // The result of requestParams() refers into the request, so a temporary request is refused.
@@ -959,6 +983,26 @@ parseBody(std::string const& request)
     return body;
 }
 
+/**
+ * Finds whether a request body is a batch.
+ *
+ * @param body The parsed body, an object.
+ * @return Whether the body is a `method: "batch"` body, or the reason that
+ *         such a body is refused: its `params` is not an array.
+ */
+[[nodiscard]] static std::expected<bool, std::string_view>
+screenBody(json::Value const& body)
+{
+    if (!body.isMember(jss::method) || body[jss::method] != "batch")
+        return false;
+
+    auto const& entries = body[jss::params];
+    if (!entries.isArray())
+        return std::unexpected(kBatchIsMalformed);
+
+    return true;
+}
+
 namespace {
 
 /**
@@ -1020,12 +1064,24 @@ public:
      * @param request The lone request or the batch entry.
      * @param batch Whether @p request is an entry of a `method: "batch"`
      *        body.
-     * @return The request, or its rejection. A rejection for the role, the
-     *         `method`, the `params` or the `ripplerpc` charges the sender
-     *         the fee of a malformed request.
+     * @return The request, or its rejection. The sender of a rejected request
+     *         pays the fee of a malformed request. A sender at the drop
+     *         threshold pays the drop fee and not that fee.
      */
     [[nodiscard]] std::expected<ScreenedRequest, Rejection>
     screen(json::Value const& request, bool batch);
+
+    /**
+     * Returns the resource entry that pays for a request that is rejected
+     * before its role is read. The required role is Role::GUEST, because no
+     * method is read.
+     *
+     * @param presented The object in which the request presents its admin
+     *        login. A body that the server cannot read presents none.
+     * @return The resource entry.
+     */
+    [[nodiscard]] resource::Consumer
+    payerWithoutRole(json::Value const& presented = noParams()) const;
 
 private:
     resource::Manager& resourceManager_;
@@ -1035,17 +1091,48 @@ private:
     beast::ip::Endpoint const& remoteAddress_;
     std::string_view const user_;
     std::string_view const forwardedFor_;
+
+    /**
+     * Whether a request of the body got the drop verdict. The first verdict
+     * holds for each later request of the body that has a limit, so one body
+     * gets one warn line and one drop fee. Behind a secure gateway the
+     * requests of a body can have the resource entry of the gateway or that
+     * of the forwarded address: a drop of one entry refuses the requests of
+     * the two.
+     */
+    bool dropped_ = false;
 };
+
+resource::Consumer
+RequestScreener::payerWithoutRole(json::Value const& presented) const
+{
+    return requestInboundEndpoint(
+        resourceManager_,
+        remoteAddress_,
+        requestRole(Role::GUEST, port_, presented, remoteAddress_, user_),
+        user_,
+        forwardedFor_);
+}
 
 std::expected<ScreenedRequest, Rejection>
 RequestScreener::screen(json::Value const& request, bool batch)
 {
+    // The resource entry that pays for a rejected request is charged the fee of a malformed
+    // request.
+    auto const refuse = [](resource::Consumer& payer, Rejection const& rejection) {
+        payer.charge(resource::kFeeMalformedRpc);
+        return std::unexpected(rejection);
+    };
+
     // Only an entry of a batch can be a non-object, because a lone request is checked before
-    // it is screened. The entry has no members, so its copy goes under `request`.
+    // it is screened. The entry has no members, so its copy goes under `request`, and it has
+    // no login.
     if (!request.isObject())
     {
-        return std::unexpected(
-            Rejection{
+        auto payer = payerWithoutRole();
+        return refuse(
+            payer,
+            {
                 .code = rpc::kJsonRpcMethodNotFound,
                 .reason = rpc::kJsonRpcMethodNotFoundMessage.cStr(),
                 .underRequest = true,
@@ -1062,8 +1149,10 @@ RequestScreener::screen(json::Value const& request, bool batch)
 
     if (apiVersion == rpc::kApiInvalidVersion)
     {
-        return std::unexpected(
-            Rejection{
+        auto payer = payerWithoutRole(presented);
+        return refuse(
+            payer,
+            {
                 .code = rpc::kJsonRpcWrongVersion,
                 .reason = jss::invalid_API_version.cStr(),
                 .underRequest = true,
@@ -1096,8 +1185,10 @@ RequestScreener::screen(json::Value const& request, bool batch)
         .forwardedFor = identified ? forwardedFor_ : std::string_view{},
     };
 
-    // disconnect() charges the drop fee, so there is no other charge.
-    if (!isUnlimited(role) && screened.usage.disconnect(journal_))
+    // disconnect() charges the drop fee, so the rejection has no other charge.
+    if (!isUnlimited(role) && !dropped_)
+        dropped_ = screened.usage.disconnect(journal_);
+    if (!isUnlimited(role) && dropped_)
     {
         return std::unexpected(
             Rejection{
@@ -1107,32 +1198,28 @@ RequestScreener::screen(json::Value const& request, bool batch)
             });
     }
 
-    // The sender pays the fee of a malformed request for each rejection from here on.
-    auto const refuse = [&screened](Rejection const& rejection) {
-        screened.usage.charge(resource::kFeeMalformedRpc);
-        return std::unexpected(rejection);
-    };
-
     if (role == Role::FORBID)
     {
-        return refuse({
-            .code = rpc::kJsonRpcForbidden,
-            .reason = kRequestIsForbidden,
-            .status = 403,
-        });
+        return refuse(
+            screened.usage,
+            {
+                .code = rpc::kJsonRpcForbidden,
+                .reason = kRequestIsForbidden,
+                .status = 403,
+            });
     }
 
     if (auto const checked = checkMethod(method); !checked)
-        return refuse(checked.error());
+        return refuse(screened.usage, checked.error());
 
     auto dispatched = dispatchParams(request, batch);
     if (!dispatched)
-        return refuse(dispatched.error());
+        return refuse(screened.usage, dispatched.error());
     screened.params = std::move(*dispatched);
 
     auto const envelope = selectEnvelope(screened.params);
     if (!envelope)
-        return refuse(envelope.error());
+        return refuse(screened.usage, envelope.error());
     screened.envelope = *envelope;
 
     return screened;
@@ -1152,29 +1239,6 @@ ServerHandler::processRequest(
 {
     auto const rpcJ = app_.getJournal("RPC");
 
-    auto parsed = parseBody(request);
-    if (!parsed)
-    {
-        // The client receives the parser's message. The log line holds only the fixed text.
-        logHttpReply(rpcJ, 400, parsed.error().reason);
-        writeHttpReply(400, parsed.error().text, output);
-        return;
-    }
-    json::Value& jsonOrig = *parsed;
-
-    bool batch = false;
-    unsigned size = 1;
-    if (jsonOrig.isMember(jss::method) && jsonOrig[jss::method] == "batch")
-    {
-        batch = true;
-        if (!jsonOrig.isMember(jss::params) || !jsonOrig[jss::params].isArray())
-        {
-            httpTextReply(400, "Malformed batch request", output, rpcJ);
-            return;
-        }
-        size = jsonOrig[jss::params].size();
-    }
-
     RequestScreener screener{
         resourceManager_,
         journal_,
@@ -1184,6 +1248,28 @@ ServerHandler::processRequest(
         user,
         forwardedFor,
     };
+
+    auto parsed = parseBody(request);
+    if (!parsed)
+    {
+        screener.payerWithoutRole().charge(resource::kFeeMalformedRpc);
+        // The client receives the parser's message. The log line holds only the fixed text.
+        logHttpReply(rpcJ, 400, parsed.error().reason);
+        writeHttpReply(400, parsed.error().text, output);
+        return;
+    }
+    json::Value& jsonOrig = *parsed;
+
+    auto const screenedBody = screenBody(jsonOrig);
+    if (!screenedBody)
+    {
+        screener.payerWithoutRole().charge(resource::kFeeMalformedRpc);
+        httpTextReply(400, screenedBody.error(), output, rpcJ);
+        return;
+    }
+    bool const batch = *screenedBody;
+    unsigned const size = batch ? jsonOrig[jss::params].size() : 1;
+
     json::Value reply(batch ? json::ValueType::Array : json::ValueType::Object);
     // A batch has the HTTP status 200. Only a lone request selects the status.
     int httpStatus = 200;

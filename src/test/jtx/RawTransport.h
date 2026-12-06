@@ -145,6 +145,7 @@ class RawWebSocket
 {
     boost::asio::io_context ioc_;
     boost::beast::websocket::stream<boost::asio::ip::tcp::socket> stream_{ioc_};
+    bool closed_ = false;  ///< A read ended because the server closed the connection.
 
     /**
      * Connects the stream and does the handshake.
@@ -158,7 +159,8 @@ class RawWebSocket
 
     /**
      * Sends one frame and reads the next frame. The socket is closed after an
-     * error.
+     * error. A read that fails records in closed_ whether the server closed
+     * the connection.
      *
      * @param frame The text to send.
      * @return The text of the frame that the server sent, or nullopt when a
@@ -183,10 +185,18 @@ public:
      * @param frame The text to send, as it is.
      * @return The text of the frame that the server sent, or nullopt when the
      *         server closed the connection, a step reached the time limit or
-     *         a step failed with another error.
+     *         a step failed with another error. closed() is true only for the
+     *         first.
      */
     [[nodiscard]] std::optional<std::string>
     exchange(std::string_view frame);
+
+    /**
+     * @return Whether a read of exchange() ended because the server closed the
+     *         connection. A read that reached the time limit does not count.
+     */
+    [[nodiscard]] bool
+    closed() const;
 };
 
 /**

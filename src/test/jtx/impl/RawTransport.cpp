@@ -32,6 +32,7 @@
 #include <boost/beast/http/string_body.hpp>
 #include <boost/beast/http/verb.hpp>
 #include <boost/beast/http/write.hpp>
+#include <boost/beast/websocket/error.hpp>
 #include <boost/beast/websocket/stream.hpp>
 #include <boost/system/detail/error_code.hpp>
 #include <boost/system/system_error.hpp>
@@ -230,7 +231,11 @@ RawWebSocket::exchangeFrame(std::string frame)
     boost::beast::flat_buffer buffer;
     auto ec = std::get<0>(co_await stream_.async_write(asio::buffer(frame), withinTimeLimit()));
     if (!ec)
+    {
         ec = std::get<0>(co_await stream_.async_read(buffer, withinTimeLimit()));
+        if (ec)
+            closed_ = ec == boost::beast::websocket::error::closed;
+    }
     if (ec)
     {
         close(stream_.next_layer());
@@ -243,6 +248,12 @@ std::optional<std::string>
 RawWebSocket::exchange(std::string_view frame)
 {
     return runToEnd(ioc_, exchangeFrame(std::string{frame}));
+}
+
+bool
+RawWebSocket::closed() const
+{
+    return closed_;
 }
 
 StandInHttpServer::StandInHttpServer(std::string_view body, http::status status)
