@@ -2,11 +2,14 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/envconfig.h>
+#include <test/jtx/manifest.h>
 #include <test/jtx/pay.h>
 #include <test/overlay/CapturePeer.h>
 
 #include <xrpld/app/consensus/RCLCxPeerPos.h>
+#include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/main/Application.h>
+#include <xrpld/app/misc/OnChainManifests.h>
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/core/Config.h>
 #include <xrpld/overlay/Cluster.h>
@@ -41,7 +44,9 @@
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/rdb/DatabaseCon.h>
+#include <xrpl/resource/Charge.h>
 #include <xrpl/resource/Consumer.h>
+#include <xrpl/resource/Fees.h>
 #include <xrpl/server/Handoff.h>
 #include <xrpl/server/Manifest.h>
 #include <xrpl/server/Wallet.h>
@@ -494,6 +499,262 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
         std::filesystem::remove_all(setup.dataDir);
     }
 
+    // A proposal by `keys` that names its key by `nodePubKey`, and the suppression ID that a server
+    // computes for it from the signing key.
+    struct SignedProposal
+    {
+        std::shared_ptr<protocol::TMProposeSet> message;
+        UInt256 suppression;
+    };
+
+    static SignedProposal
+    signedProposal(
+        jtx::Env& env,
+        std::pair<PublicKey, SecretKey> const& keys,
+        PublicKey const& nodePubKey,
+        std::uint32_t proposeSeq)
+    {
+        auto const closeTime = env.app().getTimeKeeper().closeTime();
+        RCLCxPeerPos::Proposal const position{
+            UInt256{2}, proposeSeq, UInt256{1}, closeTime, closeTime, calcNodeID(keys.first)};
+        auto const sig = signDigest(keys.first, keys.second, position.signingHash());
+
+        auto const m = std::make_shared<protocol::TMProposeSet>();
+        m->set_proposeseq(position.proposeSeq());
+        m->set_currenttxhash(position.position().data(), position.position().size());
+        m->set_previousledger(position.prevLedger().data(), position.prevLedger().size());
+        m->set_nodepubkey(nodePubKey.data(), nodePubKey.size());
+        m->set_closetime(position.closeTime().time_since_epoch().count());
+        m->set_signature(sig.data(), sig.size());
+
+        auto const suppression = proposalUniqueId(
+            position.position(),
+            position.prevLedger(),
+            position.proposeSeq(),
+            position.closeTime(),
+            keys.first.slice(),
+            Slice{sig.data(), sig.size()});
+        return {m, suppression};
+    }
+
+    // A validation of ledger `seq` by `keys` that names its key by `reference` when one is given,
+    // and the suppression ID of its bytes.
+    struct SignedValidation
+    {
+        std::shared_ptr<protocol::TMValidation> message;
+        UInt256 suppression;
+    };
+
+    static SignedValidation
+    signedValidation(
+        jtx::Env& env,
+        std::pair<PublicKey, SecretKey> const& keys,
+        std::optional<PublicKey> const& reference,
+        std::uint32_t seq)
+    {
+        STValidation const val{
+            env.app().getTimeKeeper().closeTime(),
+            keys.first,
+            keys.second,
+            calcNodeID(keys.first),
+            [seq](STValidation& v) {
+                v.setFieldU32(sfLedgerSequence, seq);
+                v.setFieldH256(sfLedgerHash, UInt256{seq});
+            },
+            reference};
+        auto const blob = val.getSerialized();
+
+        auto const m = std::make_shared<protocol::TMValidation>();
+        m->set_validation(blob.data(), blob.size());
+        return {m, sha512Half(makeSlice(blob))};
+    }
+
+    // The peer was charged nothing: neither by a handler nor by a job it added.
+    void
+    expectNoCharge(jtx::Env& env, CapturePeer const& peer)
+    {
+        env.app().getJobQueue().rendezvous();
+        BEAST_EXPECT(peer.feeCharge() == resource::kFeeTrivialPeer);
+        BEAST_EXPECTS(peer.charges().empty(), std::to_string(peer.charges().size()));
+    }
+
+    // A proposal and a validation that name `signing` by its reference, which `manifests` resolves,
+    // are handled as ones that carry the key: they reach the suppression step and verify.
+    void
+    expectReferenceAccepted(
+        jtx::Env& env,
+        std::pair<PublicKey, SecretKey> const& signing,
+        PublicKey const& reference)
+    {
+        auto const peer = createPeer(env);
+
+        auto const proposal = signedProposal(env, signing, reference, 1);
+        peer->onMessage(proposal.message);
+        BEAST_EXPECT(suppressed(env, proposal.suppression));
+
+        auto const validation = signedValidation(env, signing, reference, 5);
+        peer->onMessage(validation.message);
+        BEAST_EXPECT(suppressed(env, validation.suppression));
+
+        expectNoCharge(env, *peer);
+    }
+
+    void
+    testReferenceFromGossip()
+    {
+        testcase("Validator reference resolved from a gossiped manifest");
+        jtx::Env env{*this};
+        auto& overlay = dynamic_cast<OverlayImpl&>(env.app().getOverlay());
+        auto const& manifests = env.app().getValidatorManifests();
+
+        auto const master = randomKeyPair(KeyType::Secp256k1);
+        auto const signing = randomKeyPair(KeyType::Dilithium);
+        auto const reference = validatorReference(signing.first);
+        if (!BEAST_EXPECT(reference))
+            return;
+        // NOLINTBEGIN(bugprone-unchecked-optional-access) BEAST_EXPECT checked it
+
+        // Before the manifest arrives the reference names no key: the proposal and the validation
+        // are dropped before the suppression step, and the peer is not charged.
+        {
+            auto const peer = createPeer(env);
+            auto const proposal = signedProposal(env, signing, *reference, 0);
+            peer->onMessage(proposal.message);
+            BEAST_EXPECT(!suppressed(env, proposal.suppression));
+
+            auto const validation = signedValidation(env, signing, reference, 4);
+            peer->onMessage(validation.message);
+            BEAST_EXPECT(!suppressed(env, validation.suppression));
+
+            expectNoCharge(env, *peer);
+        }
+
+        auto const m = std::make_shared<protocol::TMManifests>();
+        m->add_list()->set_stobject(manifestString(master, signing, 1));
+        overlay.onManifests(m, createPeer(env));
+        BEAST_EXPECT(manifests.getSigningKeyForm(*reference) == signing.first);
+
+        expectReferenceAccepted(env, signing, *reference);
+
+        // The full key is still accepted.
+        {
+            auto const peer = createPeer(env);
+            auto const proposal = signedProposal(env, signing, signing.first, 2);
+            peer->onMessage(proposal.message);
+            BEAST_EXPECT(suppressed(env, proposal.suppression));
+
+            auto const validation = signedValidation(env, signing, std::nullopt, 6);
+            peer->onMessage(validation.message);
+            BEAST_EXPECT(suppressed(env, validation.suppression));
+
+            expectNoCharge(env, *peer);
+        }
+        // NOLINTEND(bugprone-unchecked-optional-access)
+    }
+
+    static std::unique_ptr<Config>
+    manifestConfig()
+    {
+        return jtx::envconfig([](std::unique_ptr<Config> cfg) {
+            return jtx::networkID(std::move(cfg), jtx::kManifestTestNetworkID);
+        });
+    }
+
+    void
+    testReferenceFromLedger()
+    {
+        testcase("Validator reference resolved from a ledger manifest");
+        using namespace jtx;
+        Env env{*this, manifestConfig()};
+        auto& manifests = env.app().getValidatorManifests();
+
+        Account const master{"referenceMaster"};
+        Account const signing{"referenceSigning", KeyType::Dilithium};
+        auto const reference = validatorReference(signing.pk());
+        if (!BEAST_EXPECT(reference))
+            return;
+        // NOLINTBEGIN(bugprone-unchecked-optional-access) BEAST_EXPECT checked it
+
+        env.fund(XRP(1000), master);
+        env.close();
+        auto const result = submitManifest(env, makeManifest(master, signing, 1));
+        BEAST_EXPECTS(
+            result[jss::engine_result] == "tesSUCCESS", result[jss::engine_result].asString());
+        env.close();
+        BEAST_EXPECT(!manifests.getSigningKeyForm(*reference));
+
+        // The round-start load of the trusted masters' ledger manifests.
+        auto const validated = env.app().getLedgerMaster().getValidatedLedger();
+        if (!BEAST_EXPECT(validated))
+            return;
+        auto const loaded = applyLedgerManifests(manifests, *validated, {master.pk()});
+        BEAST_EXPECT(loaded.accepted == 1);
+        BEAST_EXPECT(manifests.getSigningKeyForm(*reference) == signing.pk());
+
+        expectReferenceAccepted(env, {signing.pk(), signing.sk()}, *reference);
+        // NOLINTEND(bugprone-unchecked-optional-access)
+    }
+
+    // A server sends its validator reference once the last validated ledger stores the manifest of
+    // its current signing key.
+    void
+    testSendingCondition()
+    {
+        testcase("Validator reference sent after the manifest is validated");
+        using namespace jtx;
+        Env env{*this, manifestConfig()};
+
+        Account const master{"sendingMaster"};
+        Account const signing{"sendingSigning", KeyType::Dilithium};
+        Account const nextSigning{"sendingNextSigning", KeyType::Dilithium};
+        auto const reference = [&env, &master](Account const& key) {
+            auto const validated = env.app().getLedgerMaster().getValidatedLedger();
+            if (!validated)
+                return std::optional<PublicKey>{};
+            return validatorSigningReference(*validated, master.pk(), key.pk(), env.journal);
+        };
+        auto const publish = [&](Account const& key, std::uint32_t seq) {
+            auto const result = submitManifest(env, makeManifest(master, key, seq));
+            BEAST_EXPECTS(
+                result[jss::engine_result] == "tesSUCCESS", result[jss::engine_result].asString());
+        };
+
+        env.fund(XRP(1000), master);
+        env.close();
+        BEAST_EXPECT(!reference(signing));
+
+        // In the open ledger only.
+        publish(signing, 1);
+        BEAST_EXPECT(!reference(signing));
+
+        env.close();
+        BEAST_EXPECT(reference(signing) == validatorReference(signing.pk()));
+
+        // A manifest with a new signing key moves the reference to that key.
+        publish(nextSigning, 2);
+        env.close();
+        BEAST_EXPECT(!reference(signing));
+        BEAST_EXPECT(reference(nextSigning) == validatorReference(nextSigning.pk()));
+    }
+
+    void
+    testReferenceSize()
+    {
+        testcase("A proposal with a validator reference is shorter");
+        jtx::Env env{*this};
+        auto const signing = randomKeyPair(KeyType::Dilithium);
+        auto const reference = validatorReference(signing.first);
+        if (!BEAST_EXPECT(reference))
+            return;
+
+        auto const full = signedProposal(env, signing, signing.first, 0).message->ByteSizeLong();
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access) BEAST_EXPECT checked it
+        auto const byReference =
+            signedProposal(env, signing, *reference, 0).message->ByteSizeLong();
+        // 1,312 key bytes and a 2-byte length prefix against 33 bytes and a 1-byte prefix.
+        BEAST_EXPECTS(full - byReference == 1'280, std::to_string(full - byReference));
+    }
+
 public:
     void
     run() override
@@ -508,6 +769,10 @@ public:
         testRelayedTransaction(false);
         testRelayedTransaction(true);
         testStoredManifest();
+        testReferenceFromGossip();
+        testReferenceFromLedger();
+        testSendingCondition();
+        testReferenceSize();
     }
 };
 

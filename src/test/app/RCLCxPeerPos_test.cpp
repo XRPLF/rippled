@@ -9,13 +9,19 @@
 #include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
+#include <xrpl/protocol/Serializer.h>
+#include <xrpl/protocol/Sign.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/digest.h>
+#include <xrpl/server/Manifest.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <utility>
 
 namespace xrpl::test {
@@ -279,6 +285,51 @@ class RCLCxPeerPos_test : public beast::unit_test::Suite
         }
     }
 
+    // A proposal that names its key by a validator reference verifies with the
+    // key that a manifest maps the reference to, never with the reference.
+    void
+    testValidatorReference()
+    {
+        testcase("Proposal by validator reference");
+
+        auto const master = randomKeyPair(KeyType::Secp256k1);
+        auto const [pk, sk] = randomKeyPair(KeyType::Dilithium);
+        auto const reference = validatorReference(pk);
+        if (!BEAST_EXPECT(reference))
+            return;
+        // NOLINTBEGIN(bugprone-unchecked-optional-access) BEAST_EXPECT checked it
+
+        STObject st(sfGeneric);
+        st[sfSequence] = 1;
+        st[sfPublicKey] = master.first;
+        st[sfSigningPubKey] = pk;
+        sign(st, HashPrefix::Manifest, KeyType::Dilithium, sk);
+        sign(st, HashPrefix::Manifest, KeyType::Secp256k1, master.second, sfMasterSignature);
+        Serializer s;
+        st.add(s);
+        auto manifest =
+            deserializeManifest(std::string(static_cast<char const*>(s.data()), s.size()));
+        if (!BEAST_EXPECT(manifest))
+            return;
+        ManifestCache cache;
+        BEAST_EXPECT(
+            cache.applyManifest(std::move(*manifest), ManifestRateLimitCapPolicy::Uncapped) ==
+            ManifestDisposition::Accepted);
+        auto const resolved = cache.getSigningKeyForm(*reference);
+        if (!BEAST_EXPECT(resolved == pk))
+            return;
+
+        NetClock::time_point const closeTime{NetClock::duration{800'000'000}};
+        RCLCxPeerPos::Proposal const proposal{
+            UInt256{1}, 0, UInt256{2}, closeTime, closeTime, calcNodeID(master.first)};
+        Buffer const sig = signDigest(pk, sk, proposal.signingHash());
+        UInt256 const suppression{1};
+
+        BEAST_EXPECT((RCLCxPeerPos{*resolved, sig, suppression, proposal}.checkSign()));
+        BEAST_EXPECT(!(RCLCxPeerPos{*reference, sig, suppression, proposal}.checkSign()));
+        // NOLINTEND(bugprone-unchecked-optional-access)
+    }
+
 public:
     void
     run() override
@@ -288,6 +339,7 @@ public:
         testWrongKeyProposalSignature();
         testSecp256k1ProposalSignature();
         testSigningVector();
+        testValidatorReference();
     }
 };
 

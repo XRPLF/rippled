@@ -13,6 +13,7 @@
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STObject.h>
@@ -509,6 +510,50 @@ public:
         BEAST_EXPECT(cache.getSigningKey(pk) == pk);
         BEAST_EXPECT(cache.getMasterKey(kp0.first) == kp0.first);
         BEAST_EXPECT(cache.getMasterKey(kp1.first) == kp1.first);
+    }
+
+    void
+    testValidatorReference()
+    {
+        testcase("Validator reference to the signing key");
+
+        ManifestCache cache;
+        auto const sk = randomSecretKey(KeyType::Dilithium);
+        auto const kp0 = randomKeyPair(KeyType::Dilithium);
+        auto const kp1 = randomKeyPair(KeyType::Dilithium);
+        auto const ref0 = validatorReference(kp0.first);
+        auto const ref1 = validatorReference(kp1.first);
+        if (!BEAST_EXPECT(ref0) || !BEAST_EXPECT(ref1))
+            return;
+        // NOLINTBEGIN(bugprone-unchecked-optional-access) BEAST_EXPECT checked both
+        BEAST_EXPECT(ref0->size() == pq::kValidatorReferenceBytes);
+        BEAST_EXPECT(!cache.getSigningKeyForm(*ref0));
+
+        // A secp256k1 key has no reference.
+        BEAST_EXPECT(!validatorReference(randomKeyPair(KeyType::Secp256k1).first));
+
+        BEAST_EXPECT(
+            cache.applyManifest(
+                makeManifest(sk, KeyType::Dilithium, kp0.second, KeyType::Dilithium, 0),
+                ManifestRateLimitCapPolicy::Capped) == ManifestDisposition::Accepted);
+        BEAST_EXPECT(cache.getSigningKeyForm(*ref0) == kp0.first);
+
+        // A manifest that replaces the signing key replaces its reference.
+        BEAST_EXPECT(
+            cache.applyManifest(
+                makeManifest(sk, KeyType::Dilithium, kp1.second, KeyType::Dilithium, 1),
+                ManifestRateLimitCapPolicy::Capped) == ManifestDisposition::Accepted);
+        BEAST_EXPECT(!cache.getSigningKeyForm(*ref0));
+        BEAST_EXPECT(cache.getSigningKeyForm(*ref1) == kp1.first);
+
+        // A revocation leaves no reference.
+        BEAST_EXPECT(
+            cache.applyManifest(
+                makeRevocation(sk, KeyType::Dilithium), ManifestRateLimitCapPolicy::Capped) ==
+            ManifestDisposition::Accepted);
+        BEAST_EXPECT(!cache.getSigningKeyForm(*ref0));
+        BEAST_EXPECT(!cache.getSigningKeyForm(*ref1));
+        // NOLINTEND(bugprone-unchecked-optional-access)
     }
 
     void
@@ -1147,6 +1192,7 @@ public:
         testLoadMalformed();
         testGetSignature();
         testGetKeys();
+        testValidatorReference();
         testValidatorToken();
         testManifestDeserialization();
         testManifestDomainNames();
