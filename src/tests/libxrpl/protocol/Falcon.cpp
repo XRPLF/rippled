@@ -448,15 +448,15 @@ TEST(FalconTest, base58_tokens)
     EXPECT_TRUE(b58_ref::decodeBase58Token(tooLong, TokenType::NodePublic).empty());
 }
 
-TEST(FalconTest, enabled_public_key_type)
+TEST(FalconTest, public_key_type_with_rules)
 {
     auto const falconKey = randomKeyPair(KeyType::Falcon).first;
     auto const secpKey = randomKeyPair(KeyType::Secp256k1).first;
 
-    EXPECT_FALSE(enabledPublicKeyType(falconKey.slice(), makeRules(false)).has_value());
-    EXPECT_EQ(enabledPublicKeyType(falconKey.slice(), makeRules(true)), KeyType::Falcon);
-    EXPECT_EQ(enabledPublicKeyType(secpKey.slice(), makeRules(false)), KeyType::Secp256k1);
-    EXPECT_EQ(enabledPublicKeyType(secpKey.slice(), makeRules(true)), KeyType::Secp256k1);
+    EXPECT_FALSE(publicKeyType(falconKey.slice(), makeRules(false)).has_value());
+    EXPECT_EQ(publicKeyType(falconKey.slice(), makeRules(true)), KeyType::Falcon);
+    EXPECT_EQ(publicKeyType(secpKey.slice(), makeRules(false)), KeyType::Secp256k1);
+    EXPECT_EQ(publicKeyType(secpKey.slice(), makeRules(true)), KeyType::Secp256k1);
 }
 
 }  // namespace xrpl

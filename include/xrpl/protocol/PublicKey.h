@@ -257,15 +257,16 @@ publicKeyType(PublicKey const& publicKey)
 class Rules;
 
 /**
- * The key type of `slice` under `rules`.
+ * Returns the type of a public key that the rules of a ledger accept.
  *
- * @param slice the public key bytes
- * @param rules the rules in force
- * @return the key type, or nullopt for a key publicKeyType refuses and for a Falcon key while
- *     featureQuantumFalcon is disabled
+ * @param slice The bytes of a public key.
+ * @param rules The rules of the ledger.
+ * @return std::nullopt if the public key does not represent a known type, or
+ *         if its type needs an amendment that `rules` does not enable: a
+ *         Falcon key while featureQuantumFalcon is disabled.
  */
 [[nodiscard]] std::optional<KeyType>
-enabledPublicKeyType(Slice const& slice, Rules const& rules);
+publicKeyType(Slice const& slice, Rules const& rules);
 
 /**
  * Verify a signature on the digest of a message.

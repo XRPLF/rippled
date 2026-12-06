@@ -190,7 +190,7 @@ publicKeyType(Slice const& slice)
 }
 
 std::optional<KeyType>
-enabledPublicKeyType(Slice const& slice, Rules const& rules)
+publicKeyType(Slice const& slice, Rules const& rules)
 {
     if (auto const* const algorithm = keyAlgorithmFor(slice, KeyRole::Account, rules))
         return algorithm->type;

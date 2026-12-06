@@ -442,7 +442,7 @@ singleSignHelper(Rules const& rules, STObject const& sigObject, Slice const& dat
     try
     {
         auto const spk = sigObject.getFieldVL(sfSigningPubKey);
-        if (enabledPublicKeyType(makeSlice(spk), rules))
+        if (publicKeyType(makeSlice(spk), rules))
         {
             Blob const signature = sigObject.getFieldVL(sfTxnSignature);
             validSig = verify(PublicKey(makeSlice(spk)), data, makeSlice(signature));
@@ -532,7 +532,7 @@ multiSignHelper(
         try
         {
             auto const spk = signer.getFieldVL(sfSigningPubKey);
-            if (enabledPublicKeyType(makeSlice(spk), rules))
+            if (publicKeyType(makeSlice(spk), rules))
             {
                 Blob const signature = signer.getFieldVL(sfTxnSignature);
                 validSig = verify(

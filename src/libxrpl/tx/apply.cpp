@@ -82,8 +82,8 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules)
 
     // A transaction refused only because featureQuantumFalcon is disabled gets no cached verdict,
     // so it is judged again once the amendment is enabled, and a good verdict reached with the
-    // amendment is not read without it. enabledPublicKeyType refuses its Falcon key, so no
-    // signature is verified.
+    // amendment is not read without it. publicKeyType refuses its Falcon key under those rules, so
+    // no signature is verified.
     if (falconGatesSignature(tx, rules))
         return {Validity::SigBad, "Invalid signature."};
 
