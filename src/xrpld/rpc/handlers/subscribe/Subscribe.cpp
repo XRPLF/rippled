@@ -63,12 +63,36 @@ wouldExceedSubscriptionCap(InfoSub::Ref ispSub, std::size_t additional, std::siz
     return exceedsSubscriptionCap(ispSub->totalSubscriptionCount(), additional, cap);
 }
 
+/**
+ * Builds the refusal of a `subscribe` request that names another API version
+ * than the version of its subscriber.
+ *
+ * @param context The request.
+ * @param fixed The version of the subscriber.
+ * @return The `apiVersionConflict` error.
+ */
+[[nodiscard]] json::Value
+versionConflict(rpc::JsonContext const& context, unsigned int fixed)
+{
+    // The subscriber of a url is shared, so its message names no remedy.
+    auto const message = context.params.isMember(jss::url)
+        ? std::format("Subscriptions on this url are served at api_version {}.", fixed)
+        : std::format(
+              "Subscriptions on this connection are served at api_version {}; use a new "
+              "connection.",
+              fixed);
+    JLOG(context.j.debug()) << "doSubscribe: " << message;
+    return rpc::makeError(RpcApiVersionConflict, message);
+}
+
 }  // namespace
 
 json::Value
 doSubscribe(rpc::JsonContext& context)
 {
     InfoSub::pointer ispSub;
+    // The subscriber of the `url`, if an earlier `subscribe` made it.
+    std::shared_ptr<RPCSub> reusedRpcSub;
     json::Value jvResult(json::ValueType::Object);
 
     if (!context.infoSub && !context.params.isMember(jss::url))
@@ -124,25 +148,31 @@ doSubscribe(rpc::JsonContext& context)
         else
         {
             JLOG(context.j.trace()) << "doSubscribe: reusing: " << loggableHostAndPort(strUrl);
-
-            if (auto const rpcSub = std::dynamic_pointer_cast<RPCSub>(ispSub))
-            {
-                // Why do we need to check isMember against jss::username and
-                // jss::password here instead of just setting the username and
-                // the password? What about url_username and url_password?
-                if (context.params.isMember(jss::username))
-                    rpcSub->setUsername(strUsername);
-
-                if (context.params.isMember(jss::password))
-                    rpcSub->setPassword(strPassword);
-            }
+            reusedRpcSub = std::dynamic_pointer_cast<RPCSub>(ispSub);
         }
     }
     else
     {
         ispSub = context.infoSub;
     }
-    ispSub->setApiVersion(context.apiVersion);
+
+    // Each subscription of one subscriber is served at one API version. The first `subscribe`
+    // call for the subscriber fixes it.
+    if (auto const claimed = ispSub->claimApiVersion(context.apiVersion); !claimed)
+        return versionConflict(context, claimed.error());
+
+    // A refused `subscribe` does not change the login of the subscriber.
+    if (reusedRpcSub)
+    {
+        // Why do we need to check isMember against jss::username and
+        // jss::password here instead of just setting the username and
+        // the password? What about url_username and url_password?
+        if (context.params.isMember(jss::username))
+            reusedRpcSub->setUsername(context.params[jss::username].asString());
+
+        if (context.params.isMember(jss::password))
+            reusedRpcSub->setPassword(context.params[jss::password].asString());
+    }
 
     // Effective per-connection subscription cap: a configured override if set,
     // otherwise the built-in default. Resolved once and reused by every branch.

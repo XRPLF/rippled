@@ -5,13 +5,16 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/Book.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/resource/Consumer.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <expected>
 #include <memory>
 #include <mutex>
 #include <utility>
@@ -306,17 +309,27 @@ InfoSub::getRequest()
     return request_;
 }
 
-void
-InfoSub::setApiVersion(unsigned int apiVersion)
+std::expected<void, unsigned int>
+InfoSub::claimApiVersion(unsigned int apiVersion) noexcept
 {
-    apiVersion_ = apiVersion;
+    XRPL_ASSERT(
+        apiVersion != rpc::kApiInvalidVersion,
+        "xrpl::InfoSub::claimApiVersion : valid API version");
+
+    unsigned int fixed = rpc::kApiInvalidVersion;
+    if (apiVersion_.compare_exchange_strong(fixed, apiVersion, std::memory_order_relaxed) ||
+        fixed == apiVersion)
+        return {};
+    return std::unexpected(fixed);
 }
 
 unsigned int
 InfoSub::getApiVersion() const noexcept
 {
-    XRPL_ASSERT(apiVersion_ > 0, "xrpl::InfoSub::getApiVersion : valid API version");
-    return apiVersion_;
+    auto const apiVersion = apiVersion_.load(std::memory_order_relaxed);
+    XRPL_ASSERT(
+        apiVersion != rpc::kApiInvalidVersion, "xrpl::InfoSub::getApiVersion : valid API version");
+    return apiVersion != rpc::kApiInvalidVersion ? apiVersion : rpc::kApiVersionIfUnspecified;
 }
 
 void
