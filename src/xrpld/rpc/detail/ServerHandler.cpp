@@ -666,6 +666,66 @@ ServerHandler::processSession(
     }
 }
 
+/**
+ * Returns the object in which a request presents its API version and its
+ * admin login, before the form of `params` is checked.
+ *
+ * That is `params` when it is an object, or the first element of a non-empty
+ * array. A batch entry does not present the two in a `params` that is an
+ * object. Each other form gives an empty object.
+ *
+ * @param request The lone request or the batch entry, an object.
+ * @param batch Whether @p request is an entry of a `method: "batch"` body.
+ * @return An object, or null for `params: [null]`. The result refers into
+ *         @p request or to a static empty object.
+ */
+static json::Value const&
+requestParams(json::Value const& request, bool batch)
+{
+    static json::Value const kNoParams{json::ValueType::Object};
+    auto const& params = request[jss::params];
+    if (params.isArray() && params.size() > 0 && params[0u].isObjectOrNull())
+        return params[0u];
+    if (!batch && params.isObject())
+        return params;
+
+    return kNoParams;
+}
+
+// The result of requestParams() refers into the request, so a temporary request is refused.
+static json::Value const&
+requestParams(json::Value const&&, bool) = delete;
+
+/**
+ * Returns the object that the handler of @p request reads.
+ *
+ * `params` has that object: the object itself, or an array that holds it. A
+ * batch entry is itself that object.
+ *
+ * @param request The lone request or the batch entry, an object.
+ * @param batch Whether @p request is an entry of a `method: "batch"` body.
+ * @return The parameters, or the rejection of a `params` that has another
+ *         form.
+ */
+static std::expected<json::Value, Rejection>
+dispatchParams(json::Value const& request, bool batch)
+{
+    if (batch)
+        return request;
+
+    json::Value params = request[jss::params];
+    if (!params)
+        return json::Value{json::ValueType::Object};
+    if (params.isObject())
+        return params;
+    if (!params.isArray() || params.size() != 1 || !params[0u].isObjectOrNull())
+    {
+        return std::unexpected(
+            Rejection{.code = rpc::kJsonRpcInvalidParams, .reason = kParamsAreUnparsable});
+    }
+    return std::move(params[0u]);
+}
+
 namespace {
 
 /**
@@ -988,14 +1048,9 @@ RequestScreener::screen(json::Value const& request, bool batch)
             });
     }
 
-    // A request presents its API version and its admin login in the first element of `params`.
-    // The const `operator[]` gives null for an absent member.
-    json::Value const& given = request[jss::params];
-    bool const presents = given.isArray() && given.size() > 0;
-
-    unsigned apiVersion = rpc::kApiVersionIfUnspecified;
-    if (presents && given[0u].isObject())
-        apiVersion = rpc::getAPIVersionNumber(given[0u], betaEnabled_);
+    // A request presents its version and its admin login with its parameters.
+    json::Value const& presented = requestParams(request, batch);
+    unsigned apiVersion = rpc::getAPIVersionNumber(presented, betaEnabled_);
 
     // A batch entry can name its version at its top level.
     if (apiVersion == rpc::kApiVersionIfUnspecified && batch)
@@ -1011,14 +1066,13 @@ RequestScreener::screen(json::Value const& request, bool batch)
             });
     }
 
+    // The const `operator[]` gives null for an absent member.
     json::Value const& method = request[jss::method];
     std::string name = method.isString() ? method.asString() : std::string{};
 
     auto const required =
         method.isString() ? rpc::roleRequired(apiVersion, betaEnabled_, name) : Role::FORBID;
-    auto const role = presents && given[0u].isObjectOrNull()
-        ? requestRole(required, port_, given[0u], remoteAddress_, user_)
-        : requestRole(required, port_, json::ValueType::Object, remoteAddress_, user_);
+    auto const role = requestRole(required, port_, presented, remoteAddress_, user_);
 
     // The header values are the same for each request of the body. Only a request whose role is
     // IDENTIFIED or PROXY passes them to its handler.
@@ -1067,29 +1121,10 @@ RequestScreener::screen(json::Value const& request, bool batch)
     if (auto const checked = checkMethod(method); !checked)
         return refuse(checked.error());
 
-    // A batch entry is itself the object that its handler reads. In a lone request `params` is
-    // empty, which gives an empty object, or it is an array that holds only that object.
-    screened.params = batch ? request : given;
-    if (!batch)
-    {
-        json::Value& params = screened.params;
-        if (!params)
-        {
-            params = json::Value(json::ValueType::Object);
-        }
-        else if (!params.isArray() || params.size() != 1)
-        {
-            return refuse({.code = rpc::kJsonRpcInvalidParams, .reason = kParamsAreUnparsable});
-        }
-        else
-        {
-            params = std::move(params[0u]);
-            if (!params.isObjectOrNull())
-            {
-                return refuse({.code = rpc::kJsonRpcInvalidParams, .reason = kParamsAreUnparsable});
-            }
-        }
-    }
+    auto dispatched = dispatchParams(request, batch);
+    if (!dispatched)
+        return refuse(dispatched.error());
+    screened.params = std::move(*dispatched);
 
     auto const envelope = selectEnvelope(screened.params);
     if (!envelope)
