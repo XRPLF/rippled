@@ -1,15 +1,26 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/RpcReply.h>
 #include <test/jtx/RpcRequests.h>
+#include <test/jtx/ThrowingLogs.h>
 #include <test/jtx/envconfig.h>
 
+#include <xrpl/basics/Mutex.hpp>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/beast/utility/Journal.h>
+#include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
+#include <xrpl/protocol/ApiVersion.h>
+#include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/JsonRpc.h>
 #include <xrpl/protocol/jss.h>
+#include <xrpl/resource/detail/Tuning.h>
+
+#include <boost/beast/http/status.hpp>
 
 #include <format>
+#include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -26,6 +37,7 @@ class ApiVersion3_test : public beast::unit_test::Suite
     static constexpr std::string_view kInvalid = "invalid_API_version";
     static constexpr std::string_view kUnparsable = "params unparsable";
     static constexpr std::string_view kInParams = "Request names api_version in params";
+    static constexpr std::string_view kInParamsObject = "error object with kInParams";
 
     /**
      * Builds a `tx_history` request that can name a version in two places.
@@ -75,7 +87,7 @@ class ApiVersion3_test : public beast::unit_test::Suite
     static std::string
     txHistoryOutcome(json::Value const& reply)
     {
-        auto const& result = memberOf(reply, jss::result);
+        auto const result = rpcPayload(reply);
         // The handler of a batch entry below version 3 does not read `params`, so it runs and
         // finds no `start`.
         if ((memberOf(result, jss::status) == "success" && result.isMember(jss::txs)) ||
@@ -84,12 +96,15 @@ class ApiVersion3_test : public beast::unit_test::Suite
         if (memberOf(result, jss::error) == "unknownCmd")
             return std::string{kUnknown};
 
-        auto const& rejection = memberOf(errorObject(reply), jss::error);
+        // A rejection of version 3 has the reason of `params` in `data`.
+        bool const spec = isSpecEnvelope(reply);
+        auto const& rejection =
+            spec ? errorObject(reply) : memberOf(errorObject(reply), jss::error);
         if (memberOf(rejection, jss::code) == rpc::kJsonRpcWrongVersion &&
             memberOf(rejection, jss::message) == jss::invalid_API_version)
             return std::string{kInvalid};
         if (memberOf(rejection, jss::code) == rpc::kJsonRpcInvalidParams &&
-            memberOf(rejection, jss::message) == std::string{kUnparsable})
+            memberOf(rejection, spec ? jss::data : jss::message) == std::string{kUnparsable})
             return std::string{kUnparsable};
         return to_string(reply);
     }
@@ -99,7 +114,8 @@ class ApiVersion3_test : public beast::unit_test::Suite
      *
      * @param reply The reply of the server.
      * @return kInvalid for the plain text of a version that is not served,
-     *         kInParams for the plain text of that reason, else what
+     *         kInParams for the plain text of that reason, kInParamsObject
+     *         for an error object with that reason, else what
      *         txHistoryOutcome() gives for the body.
      */
     static std::string
@@ -109,6 +125,12 @@ class ApiVersion3_test : public beast::unit_test::Suite
             return std::string{kInvalid};
         if (reply.status == kBadRequest && reply.body == std::format("{}\r\n", kInParams))
             return std::string{kInParams};
+
+        auto const& error = errorObject(reply.json);
+        if (reply.status == kBadRequest &&
+            memberOf(error, jss::code) == rpc::kJsonRpcInvalidRequest &&
+            memberOf(error, jss::data) == std::string{kInParams})
+            return std::string{kInParamsObject};
         return txHistoryOutcome(reply.json);
     }
 
@@ -127,6 +149,82 @@ class ApiVersion3_test : public beast::unit_test::Suite
         if (!topLevel.isNull())
             body[jss::api_version] = topLevel;
         return body;
+    }
+
+    /**
+     * The API version from which a reply follows the JSON-RPC 2.0
+     * specification, as a number that a request can hold.
+     */
+    static constexpr unsigned kSpecVersion = rpc::kApiMinimumSpecVersion;
+
+    /**
+     * The `id` member of a reply to a request with the `id` 1.0.
+     */
+    static constexpr std::string_view kWholeNumberId = R"("id":1,)";
+
+    /**
+     * The `id` of the `warnings` entry that is the load notice.
+     */
+    static constexpr int kLoadWarningId = 2003;
+
+    /**
+     * Returns whether an entry of `warnings` is the load notice.
+     *
+     * @param entry One element of the `warnings` array.
+     * @return True for the `id` and the `message` of the load notice.
+     */
+    static bool
+    isLoadWarning(json::Value const& entry)
+    {
+        return memberOf(entry, jss::id) == kLoadWarningId &&
+            memberOf(entry, jss::message) == "You are about to be rate limited";
+    }
+
+    /**
+     * Returns the `id` values that the JSON-RPC 2.0 specification does not
+     * allow, one of each kind, each with a label.
+     *
+     * @return An object, an array and a boolean.
+     */
+    static std::vector<std::pair<std::string_view, json::Value>> const&
+    unusableIds()
+    {
+        static std::vector<std::pair<std::string_view, json::Value>> const kIds{
+            {"object id", json::Value{json::ValueType::Object}},
+            {"array id", json::Value{json::ValueType::Array}},
+            {"boolean id", json::Value{true}},
+        };
+        return kIds;
+    }
+
+    /**
+     * Makes a request name API version 3 at its top level.
+     *
+     * @param request The request.
+     * @param id The `id` to set at the top level, or nullopt for none.
+     * @return The changed request.
+     */
+    static json::Value
+    atVersion3(json::Value request, std::optional<json::Value> const& id = std::nullopt)
+    {
+        request[jss::api_version] = kSpecVersion;
+        if (id)
+            request[jss::id] = *id;
+        return request;
+    }
+
+    /**
+     * Builds a `ledger` request with the deprecated field `type`, for which
+     * the handler reports one `warnings` entry.
+     *
+     * @return The request.
+     */
+    static json::Value
+    deprecatedLedgerRequest()
+    {
+        json::Value params(json::ValueType::Object);
+        params[jss::type] = "account";
+        return makeRequest("ledger", std::move(params));
     }
 
     void
@@ -166,10 +264,10 @@ class ApiVersion3_test : public beast::unit_test::Suite
                  Case{.topLevel = none, .inParams = 99u, .outcome = kInvalid},
                  // A request that names a version of 3 or above at its top level is refused when
                  // its parameters have an `api_version`, with each value.
-                 Case{.topLevel = 3u, .inParams = 3u, .outcome = kInParams},
-                 Case{.topLevel = 3u, .inParams = 2u, .outcome = kInParams},
-                 Case{.topLevel = 3u, .inParams = 1u, .outcome = kInParams},
-                 Case{.topLevel = 3u, .inParams = "3", .outcome = kInParams},
+                 Case{.topLevel = 3u, .inParams = 3u, .outcome = kInParamsObject},
+                 Case{.topLevel = 3u, .inParams = 2u, .outcome = kInParamsObject},
+                 Case{.topLevel = 3u, .inParams = 1u, .outcome = kInParamsObject},
+                 Case{.topLevel = 3u, .inParams = "3", .outcome = kInParamsObject},
                  // A top-level version that the server does not serve is refused for the version.
                  Case{.topLevel = 99u, .inParams = 1u, .outcome = kInvalid},
                  // The parameters cannot name a version of 3 or above. One that the server serves
@@ -213,8 +311,11 @@ class ApiVersion3_test : public beast::unit_test::Suite
             json::Value params = request[jss::params][0u];
             params[jss::api_version] = inParams;
             request[jss::params] = std::move(params);
+            request[jss::id] = 7;
             auto const reply = post(env, request);
-            BEAST_EXPECTS(txHistoryOutcome(reply) == kInParams, reply.body);
+            BEAST_EXPECTS(txHistoryOutcome(reply) == kInParamsObject, reply.body);
+            // The error object has the `id` of the request.
+            BEAST_EXPECTS(memberOf(reply.json, jss::id) == 7, reply.body);
         }
     }
 
@@ -442,6 +543,587 @@ class ApiVersion3_test : public beast::unit_test::Suite
         }
     }
 
+    void
+    testSpecSuccessEnvelope()
+    {
+        testcase("API version 3 answers a request with a JSON-RPC 2.0 response object");
+
+        using namespace jtx;
+        Env env{*this};
+
+        // The reply has the `id` of the request with its type, or null.
+        struct IdCase
+        {
+            std::string_view label;
+            std::optional<json::Value> id;
+            std::string_view text;  ///< The `id` in the body of the reply.
+        };
+        for (auto const& c : std::vector<IdCase>{
+                 {.label = "integer", .id = json::Value{7}, .text = "7"},
+                 {.label = "negative integer", .id = json::Value{-7}, .text = "-7"},
+                 {
+                     .label = "above the signed range",
+                     .id = json::Value{3000000000u},
+                     .text = "3000000000",
+                 },
+                 {.label = "string", .id = json::Value{"abc"}, .text = R"("abc")"},
+                 {.label = "fraction", .id = json::Value{1.5}, .text = "1.5"},
+                 {.label = "explicit null", .id = json::Value(), .text = "null"},
+                 {.label = "no id", .id = std::nullopt, .text = "null"},
+             })
+        {
+            auto const posted = post(env, atVersion3(makeRequest("ledger_closed"), c.id));
+            auto const label = std::format("{}: {}", c.label, posted.body);
+            auto const& reply = posted.json;
+            auto const& result = memberOf(reply, jss::result);
+
+            BEAST_EXPECTS(posted.status == kOk, label);
+            BEAST_EXPECTS(memberOf(reply, jss::jsonrpc) == rpc::kJsonRpcVersion, label);
+            BEAST_EXPECTS(posted.body.contains(std::format(R"("id":{},)", c.text)), label);
+            BEAST_EXPECTS(result.isMember(jss::ledger_hash), label);
+            BEAST_EXPECTS(!reply.isMember(jss::status), label);
+            BEAST_EXPECTS(!result.isMember(jss::status), label);
+            BEAST_EXPECTS(!reply.isMember(jss::warnings), label);
+        }
+
+        // A number with a fraction part of zero is written as the reader holds it.
+        {
+            auto const posted = postText(env, R"({"method":"ping","api_version":3,"id":1.0})");
+            BEAST_EXPECTS(posted.status == kOk, posted.body);
+            BEAST_EXPECTS(posted.body.contains(kWholeNumberId), posted.body);
+        }
+
+        // `ripplerpc` is not read, whatever its value.
+        for (auto const* ripplerpc : {"1.0", "3.0", "abc"})
+        {
+            json::Value params(json::ValueType::Object);
+            params[jss::ripplerpc] = ripplerpc;
+
+            auto const posted = post(env, atVersion3(makeRequest("ledger_closed", params)));
+            BEAST_EXPECTS(posted.status == kOk, ripplerpc);
+            BEAST_EXPECTS(memberOf(posted.json, jss::jsonrpc) == rpc::kJsonRpcVersion, posted.body);
+            BEAST_EXPECTS(posted.json.isMember(jss::result), posted.body);
+            BEAST_EXPECTS(!posted.json.isMember(jss::ripplerpc), posted.body);
+        }
+
+        // `params` can be the object that a handler reads, in place of an array that holds it.
+        {
+            json::Value request;
+            request[jss::method] = "ledger_closed";
+            request[jss::id] = 11;
+            request[jss::api_version] = kSpecVersion;
+            request[jss::params] = json::Value{json::ValueType::Object};
+
+            auto const posted = post(env, request);
+            BEAST_EXPECTS(memberOf(posted.json, jss::jsonrpc) == rpc::kJsonRpcVersion, posted.body);
+            BEAST_EXPECTS(memberOf(posted.json, jss::id) == 11, posted.body);
+            BEAST_EXPECTS(posted.json.isMember(jss::result), posted.body);
+        }
+
+        // A request with no `params`, with `[]` or with `[null]` is served with no parameters.
+        for (auto const* params : {"", R"(,"params":[])", R"(,"params":[null])"})
+        {
+            auto const posted = postText(
+                env, std::format(R"({{"method":"ping","api_version":3,"id":1{}}})", params));
+            BEAST_EXPECTS(posted.status == kOk, params);
+            BEAST_EXPECTS(memberOf(posted.json, jss::result).isObject(), posted.body);
+        }
+    }
+
+    void
+    testSpecErrorEnvelope()
+    {
+        testcase("API version 3 reports a handler error as a JSON-RPC 2.0 error object");
+
+        using namespace jtx;
+        Env env{*this};
+
+        auto const withParam = [](std::string_view method, json::StaticString name, json::Value v) {
+            json::Value params(json::ValueType::Object);
+            params[name] = std::move(v);
+            return atVersion3(makeRequest(method, std::move(params)), json::Value{1});
+        };
+
+        // The XRPL token and code are in `data`.
+        struct Case
+        {
+            json::Value request;
+            std::string_view token;
+            ErrorCodeI code;
+            boost::beast::http::status status;
+            std::string_view message;
+            std::string_view dataMessage;  ///< `data.error_message`, or empty for no member.
+        };
+        using enum boost::beast::http::status;
+        std::vector<Case> const cases{
+            // Method not found has the fixed message, and the text of the handler in `data`.
+            {
+                .request = atVersion3(makeRequest("no_such_method"), json::Value{1}),
+                .token = "unknownCmd",
+                .code = RpcUnknownCommand,
+                .status = not_found,
+                .message = "Method not found",
+                .dataMessage = "Unknown method.",
+            },
+            {
+                .request = withParam("ledger", jss::ledger_index, 999999),
+                .token = "lgrNotFound",
+                .code = RpcLgrNotFound,
+                .status = not_found,
+                .message = "ledgerNotFound",
+                .dataMessage = {},
+            },
+            {
+                .request = withParam("account_info", jss::account, "bogus"),
+                .token = "actMalformed",
+                .code = RpcActMalformed,
+                .status = bad_request,
+                .message = "Account malformed.",
+                .dataMessage = {},
+            },
+            {
+                .request = withParam("account_info", jss::account, Account{"absent"}.human()),
+                .token = "actNotFound",
+                .code = RpcActNotFound,
+                .status = not_found,
+                .message = "Account not found.",
+                .dataMessage = {},
+            },
+            // `submit` reports the detail of a failure in `error_exception`. The detail is the
+            // `message`, and the `error_message` of the command stays in `data`.
+            {
+                .request = withParam("submit", jss::tx_blob, "DEADBEEF"),
+                .token = "invalidTransaction",
+                .code = RpcInvalidTransaction,
+                .status = bad_request,
+                .message = "Transaction length invalid",
+                .dataMessage = "Transaction is invalid.",
+            },
+        };
+        for (auto const& c : cases)
+        {
+            auto const posted = post(env, c.request);
+            auto const label = std::format("{}: {}", c.token, posted.body);
+            auto const& reply = posted.json;
+            auto const& error = errorObject(reply);
+            auto const& data = memberOf(error, jss::data);
+            bool const unknown = c.code == RpcUnknownCommand;
+
+            BEAST_EXPECTS(posted.status == c.status, label);
+            BEAST_EXPECTS(memberOf(reply, jss::jsonrpc) == rpc::kJsonRpcVersion, label);
+            BEAST_EXPECTS(memberOf(reply, jss::id) == 1, label);
+            BEAST_EXPECTS(!reply.isMember(jss::result), label);
+            BEAST_EXPECTS(!reply.isMember(jss::status), label);
+            BEAST_EXPECTS(!reply.isMember(jss::request), label);
+
+            BEAST_EXPECTS(
+                memberOf(error, jss::code) ==
+                    (unknown ? rpc::kJsonRpcMethodNotFound : rpc::kJsonRpcServerError),
+                label);
+            BEAST_EXPECTS(memberOf(error, jss::message) == std::string{c.message}, label);
+            BEAST_EXPECTS(memberOf(data, jss::error) == std::string{c.token}, label);
+            BEAST_EXPECTS(memberOf(data, jss::error_code) == c.code, label);
+            BEAST_EXPECTS(!data.isMember(jss::error_exception), label);
+            BEAST_EXPECTS(!data.isMember(jss::status), label);
+            BEAST_EXPECTS(data.isMember(jss::error_message) == !c.dataMessage.empty(), label);
+            if (!c.dataMessage.empty())
+            {
+                BEAST_EXPECTS(
+                    memberOf(data, jss::error_message) == std::string{c.dataMessage}, label);
+            }
+        }
+    }
+
+    void
+    testSpecStatusOfNoPermission()
+    {
+        testcase("API version 3 answers 403 for noPermission");
+
+        using namespace jtx;
+        Env env{*this, envconfig(noAdmin)};
+        using enum boost::beast::http::status;
+
+        // `feature` with `vetoed` needs the admin role, which this port does not give. The
+        // handler reads the name as an amendment id.
+        json::Value veto(json::ValueType::Object);
+        veto[jss::feature] = std::string(64, '0');
+        veto[jss::vetoed] = true;
+
+        auto const posted = post(env, atVersion3(makeRequest("feature", veto)));
+        auto const& data = memberOf(errorObject(posted.json), jss::data);
+        BEAST_EXPECTS(posted.status == forbidden, posted.body);
+        BEAST_EXPECTS(memberOf(data, jss::error) == "noPermission", posted.body);
+
+        // With `ripplerpc: "3.0"` below API version 3 the status is the one of the error table.
+        auto const legacy = postAtRippleRpc(env, "feature", rpc::kRippleRpcVersion3, veto);
+        BEAST_EXPECTS(legacy.status == unauthorized, legacy.body);
+        BEAST_EXPECTS(
+            memberOf(errorObject(legacy.json), jss::error) == "noPermission", legacy.body);
+    }
+
+    void
+    testSpecHandlerException()
+    {
+        testcase("API version 3 reports an exception in a handler as an internal error");
+
+        using namespace jtx;
+
+        // The sink throws at the first trace question after the `doRpcCommand:` line.
+        Mutex<ThrowingSinkState> state;
+        Env env{
+            *this,
+            envconfig(),
+            std::make_unique<ThrowingLogs>(state, "Server", "doRpcCommand:"),
+            beast::Severity::Trace};
+
+        auto const posted = post(env, atVersion3(makeRequest("ping"), json::Value{1}));
+        auto const& error = errorObject(posted.json);
+        auto const& data = memberOf(error, jss::data);
+        BEAST_EXPECTS(static_cast<unsigned>(posted.status) == 500, posted.body);
+        BEAST_EXPECTS(memberOf(posted.json, jss::id) == 1, posted.body);
+        BEAST_EXPECTS(memberOf(error, jss::code) == rpc::kJsonRpcServerError, posted.body);
+        BEAST_EXPECTS(memberOf(data, jss::error) == "internal", posted.body);
+        BEAST_EXPECTS(memberOf(data, jss::error_code) == RpcInternal, posted.body);
+    }
+
+    void
+    testSpecNotices()
+    {
+        testcase("API version 3 has each notice at the top level of the reply");
+
+        using namespace jtx;
+        Env env{*this};
+
+        // `sign` reports `deprecated` also when it fails. The request has no key and no
+        // transaction.
+        {
+            auto const posted = post(env, atVersion3(makeRequest("sign")));
+            auto const& data = memberOf(errorObject(posted.json), jss::data);
+            BEAST_EXPECTS(memberOf(data, jss::error) == "invalidParams", posted.body);
+            BEAST_EXPECTS(posted.json.isMember(jss::deprecated), posted.body);
+            BEAST_EXPECTS(!data.isMember(jss::deprecated), posted.body);
+        }
+
+        // `ledger` reports a `warnings` array for a deprecated field of a request that succeeds.
+        {
+            auto const posted = post(env, atVersion3(deprecatedLedgerRequest()));
+            auto const& warnings = memberOf(posted.json, jss::warnings);
+            BEAST_EXPECTS(posted.status == kOk, posted.body);
+            BEAST_EXPECTS(posted.json.isMember(jss::result), posted.body);
+            if (BEAST_EXPECTS(warnings.isArray() && warnings.size() == 1, posted.body))
+            {
+                BEAST_EXPECTS(
+                    memberOf(warnings[0u], jss::id) == WarnRpcFieldsDeprecated, posted.body);
+            }
+            BEAST_EXPECTS(!memberOf(posted.json, jss::result).isMember(jss::warnings), posted.body);
+        }
+    }
+
+    void
+    testSpecLoadNotice()
+    {
+        testcase("API version 3 reports the load notice as an entry of warnings");
+
+        using namespace jtx;
+
+        // Sends one request from a client in the warning band. Each request has a server of its
+        // own, because a client gets one load notice in each second.
+        auto const inWarningBand = [this](json::Value const& request) {
+            Env env{*this, envconfig(noAdmin)};
+            auto const usage = chargeEndpoint(env, 2 * resource::kWarningThreshold);
+            return post(env, request);
+        };
+        // Checks that the top-level `warnings` has `size` entries and that the last one is the
+        // load notice.
+        auto const expectLoadNotice = [this](HttpReply const& posted, unsigned size) {
+            auto const& warnings = memberOf(posted.json, jss::warnings);
+            if (!BEAST_EXPECTS(warnings.isArray() && warnings.size() == size, posted.body))
+                return;
+            BEAST_EXPECTS(isLoadWarning(warnings[size - 1]), posted.body);
+            BEAST_EXPECTS(!posted.json.isMember(jss::warning), posted.body);
+        };
+
+        // The load notice alone.
+        {
+            auto const posted = inWarningBand(atVersion3(makeRequest("ping")));
+            auto const& result = memberOf(posted.json, jss::result);
+            BEAST_EXPECTS(posted.status == kOk, posted.body);
+            expectLoadNotice(posted, 1);
+            BEAST_EXPECTS(!result.isMember(jss::warning), posted.body);
+            BEAST_EXPECTS(!result.isMember(jss::warnings), posted.body);
+        }
+
+        // The load notice follows the entry of the command.
+        {
+            auto const posted = inWarningBand(atVersion3(deprecatedLedgerRequest()));
+            BEAST_EXPECTS(posted.status == kOk, posted.body);
+            expectLoadNotice(posted, 2);
+            BEAST_EXPECTS(
+                memberOf(memberOf(posted.json, jss::warnings)[0u], jss::id) ==
+                    WarnRpcFieldsDeprecated,
+                posted.body);
+        }
+
+        // An error reply has the load notice too, and not in `data`.
+        {
+            json::Value params(json::ValueType::Object);
+            params[jss::account] = "bogus";
+            auto const posted = inWarningBand(atVersion3(makeRequest("account_info", params)));
+            auto const& data = memberOf(errorObject(posted.json), jss::data);
+            BEAST_EXPECTS(memberOf(data, jss::error) == "actMalformed", posted.body);
+            expectLoadNotice(posted, 1);
+            BEAST_EXPECTS(!data.isMember(jss::warnings), posted.body);
+        }
+
+        // Versions 1 and 2 have `warning: "load"` in the result.
+        for (auto const apiVersion : {1u, 2u})
+        {
+            json::Value params(json::ValueType::Object);
+            params[jss::api_version] = apiVersion;
+            auto const posted = inWarningBand(makeRequest("ping", params));
+            auto const& result = memberOf(posted.json, jss::result);
+            BEAST_EXPECTS(memberOf(result, jss::warning) == jss::load, posted.body);
+            BEAST_EXPECTS(!posted.json.isMember(jss::warnings), posted.body);
+            BEAST_EXPECTS(!result.isMember(jss::warnings), posted.body);
+        }
+    }
+
+    void
+    testSpecRejectsALoneRequest()
+    {
+        testcase("API version 3 answers a rejected request with an error object");
+
+        using namespace jtx;
+        Env env{*this};
+
+        auto const withParams = [](json::Value params) {
+            json::Value request;
+            request[jss::method] = "ping";
+            request[jss::params] = std::move(params);
+            return request;
+        };
+        auto const withMethod = [](json::Value method) {
+            json::Value request;
+            request[jss::method] = std::move(method);
+            return request;
+        };
+        json::Value noMethod;
+        noMethod[jss::params] = json::ValueType::Object;
+        json::Value twoMethods(json::ValueType::Object);
+        twoMethods[jss::method] = "ping";
+        json::Value numberInParams(json::ValueType::Object);
+        numberInParams[jss::method] = 5;
+        json::Value oneString(json::ValueType::Array);
+        oneString.append("not an object");
+
+        // Each request is sent as it is and at version 3 with an `id`. Below version 3 a request
+        // is refused with a plain text, or it reaches the handler lookup: then the reply has an
+        // error token, or the result of the handler.
+        struct Case
+        {
+            std::string_view label;
+            json::Value request;
+            std::string_view legacyText;   ///< The text of the refusal, or empty.
+            std::string_view legacyError;  ///< The error token of the reply, or empty.
+            json::Int code;
+            std::string_view reason;
+        };
+        std::vector<Case> const cases{
+            {
+                .label = "no method",
+                .request = noMethod,
+                .legacyText = "Null method",
+                .legacyError = {},
+                .code = rpc::kJsonRpcInvalidRequest,
+                .reason = "Missing method",
+            },
+            {
+                .label = "null method",
+                .request = withMethod(json::Value()),
+                .legacyText = "Null method",
+                .legacyError = {},
+                .code = rpc::kJsonRpcInvalidRequest,
+                .reason = "Missing method",
+            },
+            {
+                .label = "method is a number",
+                .request = withMethod(1),
+                .legacyText = "method is not string",
+                .legacyError = {},
+                .code = rpc::kJsonRpcInvalidRequest,
+                .reason = "method is not a string",
+            },
+            {
+                .label = "empty method",
+                .request = withMethod(""),
+                .legacyText = "method is empty",
+                .legacyError = {},
+                .code = rpc::kJsonRpcInvalidRequest,
+                .reason = "method is empty",
+            },
+            {
+                .label = "two methods",
+                .request = makeRequest("server_info", twoMethods),
+                .legacyText = {},
+                .legacyError = "unknownCmd",
+                .code = rpc::kJsonRpcInvalidRequest,
+                .reason = "command and method disagree",
+            },
+            {
+                .label = "method in params is a number",
+                .request = makeRequest("ping", numberInParams),
+                .legacyText = {},
+                .legacyError = "unknownCmd",
+                .code = rpc::kJsonRpcInvalidRequest,
+                .reason = "method is not a string",
+            },
+            {
+                .label = "params is a string",
+                .request = withParams("params"),
+                .legacyText = "params unparsable",
+                .legacyError = {},
+                .code = rpc::kJsonRpcInvalidParams,
+                .reason = "params unparsable",
+            },
+            {
+                .label = "params holds a string",
+                .request = withParams(oneString),
+                .legacyText = "params unparsable",
+                .legacyError = {},
+                .code = rpc::kJsonRpcInvalidParams,
+                .reason = "params unparsable",
+            },
+            {
+                .label = "params is null",
+                .request = withParams(json::Value()),
+                .legacyText = {},
+                .legacyError = {},
+                .code = rpc::kJsonRpcInvalidParams,
+                .reason = "params unparsable",
+            },
+            {
+                .label = "params is an empty string",
+                .request = withParams(""),
+                .legacyText = {},
+                .legacyError = {},
+                .code = rpc::kJsonRpcInvalidParams,
+                .reason = "params unparsable",
+            },
+        };
+        for (auto const& c : cases)
+        {
+            auto const legacy = post(env, c.request);
+            auto const legacyLabel = std::format("{}: {}", c.label, legacy.body);
+            if (c.legacyText.empty())
+            {
+                auto const& result = memberOf(legacy.json, jss::result);
+                BEAST_EXPECTS(legacy.status == kOk, legacyLabel);
+                if (c.legacyError.empty())
+                {
+                    BEAST_EXPECTS(memberOf(result, jss::status) == jss::success, legacyLabel);
+                }
+                else
+                {
+                    BEAST_EXPECTS(
+                        memberOf(result, jss::error) == std::string{c.legacyError}, legacyLabel);
+                }
+            }
+            else
+            {
+                BEAST_EXPECTS(legacy.status == kBadRequest, legacyLabel);
+                BEAST_EXPECTS(legacy.body == std::format("{}\r\n", c.legacyText), legacyLabel);
+            }
+
+            auto const spec = post(env, atVersion3(c.request, json::Value{4}));
+            BEAST_EXPECTS(spec.status == kBadRequest, std::string{c.label});
+            BEAST_EXPECTS(memberOf(spec.json, jss::id) == 4, std::string{c.label});
+            expectSpecError(*this, spec.json, c.code, c.reason, c.label);
+        }
+    }
+
+    void
+    testSpecRejectsAnUnusableId()
+    {
+        testcase("API version 3 refuses an id that is not a string, a number or null");
+
+        using namespace jtx;
+        Env env{*this};
+
+        // The reply has a null `id`. Version 1 serves the same request.
+        for (auto const& [label, id] : unusableIds())
+        {
+            json::Value request = makeRequest("ping");
+            request[jss::id] = id;
+
+            auto const refused = post(env, atVersion3(request));
+            BEAST_EXPECTS(refused.status == kBadRequest, std::string{label});
+            BEAST_EXPECTS(to_string(refused.json) == kUnusableIdReply, refused.body);
+
+            auto const served = post(env, request);
+            BEAST_EXPECTS(served.status == kOk, std::string{label});
+            BEAST_EXPECTS(
+                memberOf(memberOf(served.json, jss::result), jss::status) == jss::success,
+                served.body);
+        }
+    }
+
+    void
+    testSpecCheckOrder()
+    {
+        testcase("API version 3 checks the id, then the method, then the role");
+
+        using namespace jtx;
+        Env env{*this, envconfig(noAdmin)};
+
+        // `ledger_accept` needs the admin role, which this port does not give.
+        json::Value const adminOnly = atVersion3(makeRequest("ledger_accept"), json::Value{4});
+        using enum boost::beast::http::status;
+
+        // The role alone.
+        {
+            auto const posted = post(env, adminOnly);
+            BEAST_EXPECTS(posted.status == forbidden, posted.body);
+            BEAST_EXPECTS(memberOf(posted.json, jss::id) == 4, posted.body);
+            expectSpecError(*this, posted.json, rpc::kJsonRpcForbidden, "Forbidden");
+        }
+
+        // The method is checked before the role.
+        {
+            json::Value request = adminOnly;
+            request[jss::params][0u][jss::method] = "ping";
+            auto const posted = post(env, request);
+            BEAST_EXPECTS(posted.status == bad_request, posted.body);
+            expectSpecError(
+                *this, posted.json, rpc::kJsonRpcInvalidRequest, "command and method disagree");
+        }
+
+        // The `id` is checked before the method and before the role.
+        {
+            json::Value request = adminOnly;
+            request[jss::id] = json::ValueType::Object;
+            auto const forbiddenMethod = post(env, request);
+            BEAST_EXPECTS(forbiddenMethod.status == bad_request, forbiddenMethod.body);
+            BEAST_EXPECTS(
+                to_string(forbiddenMethod.json) == kUnusableIdReply, forbiddenMethod.body);
+
+            request[jss::method] = 1;
+            auto const badMethod = post(env, request);
+            BEAST_EXPECTS(to_string(badMethod.json) == kUnusableIdReply, badMethod.body);
+        }
+
+        // A client at or above the drop threshold is refused before each of these checks.
+        {
+            auto const usage = overloadEndpoint(env);
+            json::Value request = adminOnly;
+            request[jss::id] = json::ValueType::Object;
+            auto const posted = post(env, request);
+            BEAST_EXPECTS(posted.status == service_unavailable, posted.body);
+            BEAST_EXPECTS(memberOf(posted.json, jss::id).isNull(), posted.body);
+            expectSpecError(
+                *this, posted.json, rpc::kJsonRpcServerOverloaded, "Server is overloaded");
+        }
+    }
+
 public:
     void
     run() override
@@ -449,6 +1131,15 @@ public:
         testTopLevelVersion();
         testMethodBatchIsServedBelowVersion3();
         testBatchIsNoMethodAtVersion3();
+        testSpecSuccessEnvelope();
+        testSpecErrorEnvelope();
+        testSpecStatusOfNoPermission();
+        testSpecHandlerException();
+        testSpecNotices();
+        testSpecLoadNotice();
+        testSpecRejectsALoneRequest();
+        testSpecRejectsAnUnusableId();
+        testSpecCheckOrder();
     }
 };
 
