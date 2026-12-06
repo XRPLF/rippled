@@ -3324,6 +3324,46 @@ class SetManifest_test : public beast::unit_test::Suite
     }
 
     void
+    testHeldManifestTx(FeatureBitset)
+    {
+        testcase("The transaction for the manifest that a cache holds");
+        using namespace jtx;
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+        Account const other{"other", KeyType::Ed25519};
+        auto const serialized = makeManifest(master, ephemeral, 7);
+        beast::Journal const journal{beast::Journal::getNullSink()};
+
+        ManifestCache cache;
+        auto manifest = deserializeManifest(serialized);
+        if (!BEAST_EXPECT(manifest))
+            return;
+        auto const disposition =
+            cache.applyManifest(std::move(*manifest), ManifestRateLimitCapPolicy::Uncapped);
+        BEAST_EXPECTS(disposition == ManifestDisposition::Accepted, to_string(disposition));
+
+        // A key with a held manifest gives the sequence and the transaction.
+        {
+            auto const built = makeHeldManifestTx(
+                cache, master.pk(), kManifestTestNetworkID, XRPAmount{10}, journal);
+            if (!BEAST_EXPECT(built))
+                return;
+            BEAST_EXPECTS(built->first == 7, std::to_string(built->first));
+            auto const carried = strHex(manifestOf(built->second).getSerializer().slice());
+            BEAST_EXPECTS(carried == strHex(serialized), carried);
+        }
+
+        // A key that the cache holds no manifest for gives nothing.
+        BEAST_EXPECT(
+            !makeHeldManifestTx(cache, other.pk(), kManifestTestNetworkID, XRPAmount{10}, journal));
+
+        // A base fee with no canonical Fee gives nothing.
+        BEAST_EXPECT(
+            !makeHeldManifestTx(cache, master.pk(), kManifestTestNetworkID, XRPAmount{0}, journal));
+    }
+
+    void
     testHeldNewerMasterCopyOnly(FeatureBitset features)
     {
         testcase("A held newer manifest is reported only for a master copy");
@@ -4075,6 +4115,7 @@ public:
         testPublishNoAccount(all);
         testPublishNoCanonicalFee(all);
         testTxFromBytes(all);
+        testHeldManifestTx(all);
         testPublishSigningCopyOfOther(all);
         testAuthorityMarkers(all);
         testSecp256k1Keys(all);

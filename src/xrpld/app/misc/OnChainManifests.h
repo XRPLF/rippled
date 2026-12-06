@@ -1,14 +1,17 @@
 #pragma once
 
 #include <xrpl/basics/UnorderedContainers.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/STTx.h>
+#include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/server/Manifest.h>
 #include <xrpl/tx/apply.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <utility>
@@ -66,6 +69,36 @@ applyLedgerSigningKey(
     ManifestCache& cache,
     LedgerMaster& ledgerMaster,
     PublicKey const& signingKey);
+
+/**
+ * Build the SetManifest transaction for the manifest that `cache` holds for
+ * a master key.
+ *
+ * The signatures of the manifest are not verified here: `cache` verified the
+ * manifest when it accepted it.
+ *
+ * @param cache The manifest cache to read
+ * @param masterKey Master public key of the validator
+ * @param networkID Network the transaction is for
+ * @param base The voted reference fee of the open ledger the Fee is priced
+ *     against
+ * @param j Journal for the reason that the held bytes do not parse
+ *
+ * @return the sequence of the held manifest and the transaction, or nullopt
+ *     if `cache` holds no manifest for `masterKey` or there is no canonical
+ *     Fee
+ *
+ * @par Thread Safety
+ *
+ * May be called concurrently
+ */
+[[nodiscard]] std::optional<std::pair<std::uint32_t, STTx>>
+makeHeldManifestTx(
+    ManifestCache const& cache,
+    PublicKey const& masterKey,
+    std::uint32_t networkID,
+    XRPAmount base,
+    beast::Journal j);
 
 /**
  * Ingress fee outcome for a manifest-authorized SetManifest.

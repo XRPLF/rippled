@@ -34,7 +34,6 @@
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Number.h>
-#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/ToString.h>
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/UptimeClock.h>
@@ -121,7 +120,6 @@
 #include <xrpl/server/Manifest.h>
 #include <xrpl/shamap/SHAMap.h>
 #include <xrpl/tx/apply.h>
-#include <xrpl/tx/transactors/system/SetManifest.h>
 
 #include <boost/asio/error.hpp>
 #include <boost/asio/io_context.hpp>
@@ -1486,23 +1484,19 @@ NetworkOPsImp::publishNewerManifests(
     // left alone.
     for (auto const& pk : heldNewer)
     {
-        auto const held = registry_.get().getValidatorManifests().getRawManifest(pk);
-        // LCOV_EXCL_START
-        if (!held)
-        {
-            UNREACHABLE(
-                "xrpl::NetworkOPsImp::publishNewerManifests : cache holds each reported key");
-            continue;
-        }
-        // LCOV_EXCL_STOP
-
         // The cache verified the manifest when it accepted it. No transaction
-        // is built when the base fee gives no canonical Fee.
-        auto built = makeSetManifestTx(
-            makeSlice(held->second), networkID, base, registry_.get().getJournal("Manifest"));
+        // is built when the cache holds no manifest for the key, or when the
+        // base fee gives no canonical Fee.
+        auto built = makeHeldManifestTx(
+            registry_.get().getValidatorManifests(),
+            pk,
+            networkID,
+            base,
+            registry_.get().getJournal("Manifest"));
         if (!built)
             continue;
-        auto const stTx = std::make_shared<STTx const>(std::move(*built));
+        auto const sequence = built->first;
+        auto const stTx = std::make_shared<STTx const>(std::move(built->second));
 
         // One submission for each transaction ID. A new manifest sequence or
         // a new fee setting gives a new ID.
@@ -1526,7 +1520,7 @@ NetworkOPsImp::publishNewerManifests(
 
         publishedManifestTx_[pk] = id;
 
-        JLOG(journal_.info()) << "publishNewerManifests: publishing manifest seq " << held->first
+        JLOG(journal_.info()) << "publishNewerManifests: publishing manifest seq " << sequence
                               << " for " << toBase58(TokenType::NodePublic, pk);
 
         // Submitted from the job queue because this runs on the consensus

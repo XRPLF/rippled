@@ -3,7 +3,9 @@
 #include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/ledger/OpenLedger.h>
 
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/UnorderedContainers.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/HashRouter.h>
 #include <xrpl/core/NetworkIDService.h>
 #include <xrpl/core/ServiceRegistry.h>
@@ -16,12 +18,14 @@
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
+#include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/server/Manifest.h>
 #include <xrpl/server/NetworkOPs.h>
 #include <xrpl/tx/apply.h>
 #include <xrpl/tx/transactors/system/SetManifest.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -36,6 +40,25 @@ applyLedgerManifests(
     HashSet<PublicKey> const& masterKeys)
 {
     return cache.applyLedger([&view](Keylet const& k) { return view.read(k); }, masterKeys);
+}
+
+std::optional<std::pair<std::uint32_t, STTx>>
+makeHeldManifestTx(
+    ManifestCache const& cache,
+    PublicKey const& masterKey,
+    std::uint32_t networkID,
+    XRPAmount base,
+    beast::Journal j)
+{
+    auto const held = cache.getRawManifest(masterKey);
+    if (!held)
+        return std::nullopt;
+
+    auto tx = makeSetManifestTx(makeSlice(held->second), networkID, base, j);
+    if (!tx)
+        return std::nullopt;
+
+    return std::make_pair(held->first, std::move(*tx));
 }
 
 std::optional<PublicKey>
