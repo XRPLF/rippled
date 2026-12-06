@@ -13,7 +13,8 @@ namespace xrpl {
  * Writes an HTTP reply with status @p status and body @p body to @p output.
  * Nothing is logged.
  *
- * A 401 with an empty body is answered with the fixed authentication page.
+ * The status line has the phrase of the Beast registry for @p status, and
+ * the phrase of this server for 401 and 503.
  *
  * @param status The HTTP status code.
  * @param body The body.
