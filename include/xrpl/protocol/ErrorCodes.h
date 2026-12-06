@@ -144,7 +144,23 @@ enum ErrorCodeI {
     RpcEntryNotFound = 98,
     RpcUnexpectedLedgerType = 99,
 
-    RpcLast = RpcUnexpectedLedgerType,  // rpcLAST should always equal the last code.
+    // submit + simulate
+    RpcInvalidTransaction = 100,
+    RpcInternalSubmit = 101,
+    RpcInternalJson = 102,
+    RpcInternalSimulate = 103,
+
+    // transaction_entry
+    RpcFieldNotFoundTransaction = 104,
+    // API versions 1 and 2 report the token of this code. No reply has the number.
+    RpcNotYetImplemented = 105,
+    RpcTransactionNotFound = 106,
+    RpcMalformedRequest = 107,
+
+    // ledger_accept
+    RpcNotStandAlone = 108,
+
+    RpcLast = RpcNotStandAlone,  // rpcLAST should always equal the last code.
 };
 
 /**
@@ -207,6 +223,19 @@ injectError(ErrorCodeI code, json::Value& json);
 void
 injectError(ErrorCodeI code, std::string const& message, json::Value& json);
 /** @} */
+
+/**
+ * Writes an error that API versions 1 and 2 report as a token alone.
+ *
+ * @param code The error code.
+ * @param apiVersion The API version of the request.
+ * @param json The reply object that gets the error.
+ * @note Below API version 3 the function writes `error` only. From API
+ *       version 3 it writes `error`, `error_code` and `error_message`, as
+ *       injectError() does.
+ */
+void
+injectVersionedError(ErrorCodeI code, unsigned apiVersion, json::Value& json);
 
 /**
  * Returns a new json object that reflects the error code.
