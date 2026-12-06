@@ -33,6 +33,23 @@
 
 namespace xrpl {
 
+namespace {
+
+// Reads the last validated ledger. Reads nothing when there is no validated
+// ledger or OnChainManifests is not enabled in it.
+ManifestLedgerReader
+validatedLedgerReader(LedgerMaster& ledgerMaster)
+{
+    return [&ledgerMaster](Keylet const& k) -> std::shared_ptr<SLE const> {
+        auto const ledger = ledgerMaster.getValidatedLedger();
+        if (!ledger || !ledger->rules().enabled(featureOnChainManifests))
+            return nullptr;
+        return ledger->read(k);
+    };
+}
+
+}  // namespace
+
 LedgerManifests
 applyLedgerManifests(
     ManifestCache& cache,
@@ -67,14 +84,17 @@ applyLedgerSigningKey(ManifestCache& cache, LedgerMaster& ledgerMaster, PublicKe
     // The cache calls the reader at most one time for each key and ledger
     // sequence, so a repeated validation reads no ledger.
     return cache.applyLedgerSigningKey(
-        [&ledgerMaster](Keylet const& k) -> std::shared_ptr<SLE const> {
-            auto const ledger = ledgerMaster.getValidatedLedger();
-            if (!ledger || !ledger->rules().enabled(featureOnChainManifests))
-                return nullptr;
-            return ledger->read(k);
-        },
-        ledgerMaster.getValidLedgerIndex(),
-        signingKey);
+        validatedLedgerReader(ledgerMaster), ledgerMaster.getValidLedgerIndex(), signingKey);
+}
+
+ManifestDisposition
+applyGossipManifest(
+    ManifestCache& cache,
+    LedgerMaster& ledgerMaster,
+    Manifest&& m,
+    ManifestRateLimitCapPolicy policy)
+{
+    return cache.applyGossip(validatedLedgerReader(ledgerMaster), std::move(m), policy);
 }
 
 std::pair<ManifestIngressFee, std::string>

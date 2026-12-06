@@ -22,14 +22,16 @@ class LedgerMaster;
 class ServiceRegistry;
 
 /**
- * Ingest the manifests stored in `view` for the given master keys.
+ * Ingest the manifests stored in `view` for the given master keys and for
+ * the master keys that `cache` holds a manifest of.
  *
  * @param cache The manifest cache to update
  * @param view The ledger to read
- * @param masterKeys Trusted master public keys to probe for
+ * @param masterKeys Trusted master public keys to probe for, besides the
+ *     master keys `cache` holds
  *
- * @return the number of manifests newly accepted, and the keys for which
- *     `cache` holds a newer manifest than `view`
+ * @return the number of manifests newly accepted, and the keys of
+ *     `masterKeys` for which `cache` holds a newer manifest than `view`
  *
  * @par Thread Safety
  *
@@ -69,6 +71,36 @@ applyLedgerSigningKey(
     ManifestCache& cache,
     LedgerMaster& ledgerMaster,
     PublicKey const& signingKey);
+
+/**
+ * Add a manifest received from a peer, unless the last validated ledger holds
+ * a manifest of the same master key that is not older.
+ *
+ * Servers agree on a validated ledger and can differ on an open ledger, so
+ * the open ledger is not read. Nothing is read while the validated ledger
+ * does not have OnChainManifests enabled, or when there is no validated
+ * ledger: `m` then goes through ManifestCache::applyManifest.
+ *
+ * @param cache The manifest cache to update
+ * @param ledgerMaster Gives the last validated ledger
+ * @param m Manifest received
+ * @param policy The cap policy for `m` and for the ledger's manifest
+ *
+ * @return `Stale` if `cache` now holds the ledger's manifest or a newer one,
+ *     else the result of ManifestCache::applyManifest for `m`
+ *
+ * @par Thread Safety
+ *
+ * May be called concurrently
+ *
+ * @see ManifestCache::applyGossip
+ */
+[[nodiscard]] ManifestDisposition
+applyGossipManifest(
+    ManifestCache& cache,
+    LedgerMaster& ledgerMaster,
+    Manifest&& m,
+    ManifestRateLimitCapPolicy policy);
 
 /**
  * Build the SetManifest transaction for the manifest that `cache` holds for

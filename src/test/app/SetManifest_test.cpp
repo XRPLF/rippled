@@ -4065,6 +4065,328 @@ class SetManifest_test : public beast::unit_test::Suite
         }
     }
 
+    void
+    testLedgerReadOfHeldKeys(FeatureBitset features)
+    {
+        testcase("Round start reads the ledger for each master key that the cache holds");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+        env.close();
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const other{"other", KeyType::Ed25519};
+        Account const eph1{"eph1", KeyType::Ed25519};
+        Account const eph2{"eph2", KeyType::Ed25519};
+        Account const otherEph{"otherEph", KeyType::Ed25519};
+        auto const revocationSequence = std::numeric_limits<std::uint32_t>::max();
+
+        // A closed ledger that holds the master copy of `manifest`, which
+        // names the key of `signing`.
+        auto const ledgerWith = [&](std::string const& manifest,
+                                    std::uint32_t sequence,
+                                    std::optional<PublicKey> const& signing) {
+            return nextLedgerWith(
+                env,
+                manifestCopy(
+                    keylet::manifest(master.pk()),
+                    master,
+                    signing,
+                    sequence,
+                    manifest,
+                    signing ? std::optional<UInt256>{keylet::manifest(*signing).key}
+                            : std::nullopt));
+        };
+        auto const hold = [&](ManifestCache& cache,
+                              std::string const& manifest,
+                              ManifestRateLimitCapPolicy policy) {
+            auto parsed = deserializeManifest(manifest);
+            if (!parsed)
+                Throw<std::runtime_error>("hold: the manifest does not parse");
+            return cache.applyManifest(std::move(*parsed), policy);
+        };
+
+        // The cache holds a manifest of a key that the caller does not give,
+        // and the ledger holds the revocation of the key.
+        {
+            ManifestCache cache;
+            auto const held =
+                hold(cache, makeManifest(master, eph1, 1), ManifestRateLimitCapPolicy::Capped);
+            BEAST_EXPECTS(held == ManifestDisposition::Accepted, to_string(held));
+
+            auto const ledger = ledgerWith(
+                makeManifest(master, eph1, revocationSequence), revocationSequence, std::nullopt);
+            auto const found = applyLedgerManifests(cache, *ledger, {});
+            BEAST_EXPECTS(found.accepted == 1, std::to_string(found.accepted));
+            BEAST_EXPECT(cache.revoked(master.pk()));
+        }
+
+        // The cache holds a newer manifest than the ledger. The key is
+        // reported only when the caller gives it.
+        {
+            ManifestCache cache;
+            auto const held =
+                hold(cache, makeManifest(master, eph2, 2), ManifestRateLimitCapPolicy::Capped);
+            BEAST_EXPECTS(held == ManifestDisposition::Accepted, to_string(held));
+
+            auto const ledger = ledgerWith(makeManifest(master, eph1, 1), 1, eph1.pk());
+            {
+                auto const found = applyLedgerManifests(cache, *ledger, {});
+                BEAST_EXPECTS(found.heldNewer.empty(), std::to_string(found.heldNewer.size()));
+                BEAST_EXPECTS(found.accepted == 0, std::to_string(found.accepted));
+            }
+            {
+                auto const found = applyLedgerManifests(cache, *ledger, {master.pk()});
+                if (BEAST_EXPECTS(
+                        found.heldNewer.size() == 1, std::to_string(found.heldNewer.size())))
+                {
+                    BEAST_EXPECTS(
+                        found.heldNewer.front() == master.pk(), keyText(found.heldNewer.front()));
+                }
+                BEAST_EXPECTS(found.accepted == 0, std::to_string(found.accepted));
+            }
+            BEAST_EXPECTS(
+                cache.getSequence(master.pk()) == 2u, sequenceText(cache.getSequence(master.pk())));
+        }
+
+        // A cache with room for one untrusted key holds one. The ledger's
+        // newer manifest of that key is applied, and the key keeps its place
+        // in the cap: a manifest of a second untrusted key is refused.
+        {
+            ManifestCache cache{beast::Journal{beast::Journal::getNullSink()}, 1};
+            auto const held =
+                hold(cache, makeManifest(master, eph1, 1), ManifestRateLimitCapPolicy::Capped);
+            BEAST_EXPECTS(held == ManifestDisposition::Accepted, to_string(held));
+
+            auto const ledger = ledgerWith(makeManifest(master, eph2, 2), 2, eph2.pk());
+            auto const found = applyLedgerManifests(cache, *ledger, {});
+            BEAST_EXPECTS(found.accepted == 1, std::to_string(found.accepted));
+            BEAST_EXPECTS(
+                cache.getSequence(master.pk()) == 2u, sequenceText(cache.getSequence(master.pk())));
+
+            auto const second =
+                hold(cache, makeManifest(other, otherEph, 1), ManifestRateLimitCapPolicy::Capped);
+            BEAST_EXPECTS(second == ManifestDisposition::UntrustedCapacity, to_string(second));
+        }
+    }
+
+    void
+    testLedgerOutranksGossip(FeatureBitset features)
+    {
+        testcase("A manifest from a peer does not replace a ledger manifest that is not older");
+        using namespace jtx;
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const other{"other", KeyType::Ed25519};
+        Account const eph1{"eph1", KeyType::Ed25519};
+        Account const eph3{"eph3", KeyType::Ed25519};
+        Account const eph5{"eph5", KeyType::Ed25519};
+        Account const eph7{"eph7", KeyType::Ed25519};
+        auto const revocationSequence = std::numeric_limits<std::uint32_t>::max();
+        auto const revocation = makeManifest(master, eph1, revocationSequence);
+        auto const gossip = makeManifest(master, eph5, 5);
+
+        // The entry at the key of `master` that holds `manifest` of `owner`,
+        // with `sequence` in sfSequence.
+        auto const entry = [&](Account const& owner,
+                               std::string const& manifest,
+                               std::uint32_t sequence,
+                               std::optional<PublicKey> const& signing) {
+            return manifestCopy(
+                keylet::manifest(master.pk()),
+                owner,
+                signing,
+                sequence,
+                manifest,
+                signing ? std::optional<UInt256>{keylet::manifest(*signing).key} : std::nullopt);
+        };
+        auto const parse = [](std::string const& manifest) {
+            auto parsed = deserializeManifest(manifest);
+            if (!parsed)
+                Throw<std::runtime_error>("parse: the manifest does not parse");
+            return std::move(*parsed);
+        };
+
+        {
+            Env env{*this, makeConfig(), features};
+            env.close();
+
+            // Gives `manifest` to a new cache as a manifest from a peer, over
+            // a ledger that holds `sle`, or over the closed ledger of `env`
+            // when there is no `sle`. `holds` is in the cache before that.
+            // Returns the disposition, the number of ledger reads and the
+            // cache.
+            struct Outcome
+            {
+                ManifestDisposition disposition;
+                std::size_t reads;
+                std::unique_ptr<ManifestCache> cache;
+            };
+            auto const receive = [&](std::shared_ptr<SLE> const& sle,
+                                     std::string const& manifest,
+                                     ManifestRateLimitCapPolicy policy,
+                                     std::optional<std::string> const& holds =
+                                         std::nullopt) -> Outcome {
+                std::shared_ptr<Ledger const> const ledger = sle
+                    ? std::shared_ptr<Ledger const>{nextLedgerWith(env, sle)}
+                    : env.app().getLedgerMaster().getClosedLedger();
+                auto cache = std::make_unique<ManifestCache>();
+                if (holds &&
+                    cache->applyManifest(parse(*holds), policy) != ManifestDisposition::Accepted)
+                    Throw<std::runtime_error>("receive: the cache does not hold the manifest");
+                std::size_t reads = 0;
+                auto const disposition = cache->applyGossip(
+                    [&](Keylet const& k) {
+                        ++reads;
+                        return ledger->read(k);
+                    },
+                    parse(manifest),
+                    policy);
+                return {.disposition = disposition, .reads = reads, .cache = std::move(cache)};
+            };
+            auto const sequenceOf = [&](Outcome const& outcome) {
+                return sequenceText(outcome.cache->getSequence(master.pk()));
+            };
+            auto const uncapped = ManifestRateLimitCapPolicy::Uncapped;
+
+            // The ledger holds the revocation of the key.
+            {
+                auto const got = receive(
+                    entry(master, revocation, revocationSequence, std::nullopt), gossip, uncapped);
+                BEAST_EXPECTS(
+                    got.disposition == ManifestDisposition::Stale, to_string(got.disposition));
+                BEAST_EXPECT(got.cache->revoked(master.pk()));
+                BEAST_EXPECTS(got.reads == 1, std::to_string(got.reads));
+            }
+
+            // The ledger holds a newer manifest.
+            {
+                auto const got = receive(
+                    entry(master, makeManifest(master, eph7, 7), 7, eph7.pk()), gossip, uncapped);
+                BEAST_EXPECTS(
+                    got.disposition == ManifestDisposition::Stale, to_string(got.disposition));
+                BEAST_EXPECTS(got.cache->getSequence(master.pk()) == 7u, sequenceOf(got));
+            }
+
+            // The ledger holds an older manifest.
+            {
+                auto const got = receive(
+                    entry(master, makeManifest(master, eph3, 3), 3, eph3.pk()), gossip, uncapped);
+                BEAST_EXPECTS(
+                    got.disposition == ManifestDisposition::Accepted, to_string(got.disposition));
+                BEAST_EXPECTS(got.cache->getSequence(master.pk()) == 5u, sequenceOf(got));
+            }
+
+            // The ledger holds no entry of the key.
+            {
+                auto const got = receive(nullptr, gossip, uncapped);
+                BEAST_EXPECTS(
+                    got.disposition == ManifestDisposition::Accepted, to_string(got.disposition));
+                BEAST_EXPECTS(got.cache->getSequence(master.pk()) == 5u, sequenceOf(got));
+            }
+
+            // The entry at the key holds the manifest of another master key.
+            {
+                auto const got = receive(
+                    entry(other, makeManifest(other, eph7, 7), 7, eph7.pk()), gossip, uncapped);
+                BEAST_EXPECTS(
+                    got.disposition == ManifestDisposition::Accepted, to_string(got.disposition));
+                BEAST_EXPECTS(got.cache->getSequence(master.pk()) == 5u, sequenceOf(got));
+                BEAST_EXPECT(!got.cache->getSequence(other.pk()));
+            }
+
+            // sfSequence of the entry is 7 and its manifest has the sequence
+            // 1, so the manifest from the peer is the newer one.
+            {
+                auto const got = receive(
+                    entry(master, makeManifest(master, eph1, 1), 7, eph1.pk()), gossip, uncapped);
+                BEAST_EXPECTS(
+                    got.disposition == ManifestDisposition::Accepted, to_string(got.disposition));
+                BEAST_EXPECTS(got.cache->getSequence(master.pk()) == 5u, sequenceOf(got));
+            }
+
+            // The ledger holds the bytes that the peer sent.
+            {
+                auto const got = receive(entry(master, gossip, 5, eph5.pk()), gossip, uncapped);
+                BEAST_EXPECTS(
+                    got.disposition == ManifestDisposition::Accepted, to_string(got.disposition));
+                BEAST_EXPECTS(got.cache->getSequence(master.pk()) == 5u, sequenceOf(got));
+            }
+
+            // The cache holds the sequence that the peer sent: no ledger
+            // read.
+            {
+                auto const got = receive(
+                    entry(master, makeManifest(master, eph7, 7), 7, eph7.pk()),
+                    gossip,
+                    uncapped,
+                    gossip);
+                BEAST_EXPECTS(
+                    got.disposition == ManifestDisposition::Stale, to_string(got.disposition));
+                BEAST_EXPECTS(got.reads == 0, std::to_string(got.reads));
+                BEAST_EXPECTS(got.cache->getSequence(master.pk()) == 5u, sequenceOf(got));
+            }
+
+            // A key that the cache does not hold and that is subject to the
+            // untrusted cap: no ledger read.
+            {
+                auto const got = receive(
+                    entry(master, makeManifest(master, eph7, 7), 7, eph7.pk()),
+                    gossip,
+                    ManifestRateLimitCapPolicy::Capped);
+                BEAST_EXPECTS(
+                    got.disposition == ManifestDisposition::Accepted, to_string(got.disposition));
+                BEAST_EXPECTS(got.reads == 0, std::to_string(got.reads));
+                BEAST_EXPECTS(got.cache->getSequence(master.pk()) == 5u, sequenceOf(got));
+            }
+        }
+
+        // The validated ledger of a server without OnChainManifests holds a
+        // newer manifest, which no transaction wrote. It is not read.
+        {
+            Env env{*this, makeConfig(), features - featureOnChainManifests};
+            env.close();
+
+            auto const ledger =
+                nextLedgerWith(env, entry(master, makeManifest(master, eph7, 7), 7, eph7.pk()));
+            auto& ledgerMaster = env.app().getLedgerMaster();
+            ledgerMaster.checkAccept(ledger);
+            BEAST_EXPECT(ledgerMaster.getValidatedLedger() == ledger);
+
+            ManifestCache cache;
+            auto const disposition = applyGossipManifest(
+                cache, ledgerMaster, parse(gossip), ManifestRateLimitCapPolicy::Uncapped);
+            BEAST_EXPECTS(disposition == ManifestDisposition::Accepted, to_string(disposition));
+            BEAST_EXPECTS(
+                cache.getSequence(master.pk()) == 5u, sequenceText(cache.getSequence(master.pk())));
+        }
+
+        // The validated ledger of a server holds the revocation of a listed
+        // key, and no round has started since. A peer sends an older manifest
+        // of the key.
+        {
+            Env env{*this, makeConfig(), features};
+            env.close();
+            trust(env, master.pk());
+
+            auto const ledger =
+                nextLedgerWith(env, entry(master, revocation, revocationSequence, std::nullopt));
+            auto& ledgerMaster = env.app().getLedgerMaster();
+            ledgerMaster.checkAccept(ledger);
+            BEAST_EXPECT(ledgerMaster.getValidatedLedger() == ledger);
+
+            auto const& manifests = env.app().getValidatorManifests();
+            BEAST_EXPECT(!manifests.revoked(master.pk()));
+
+            auto const message = std::make_shared<protocol::TMManifests>();
+            message->add_list()->set_stobject(gossip);
+            makeCapturePeer(env)->onMessage(message);
+            env.app().getJobQueue().rendezvous();
+
+            BEAST_EXPECT(manifests.revoked(master.pk()));
+        }
+    }
+
 public:
     void
     run() override
@@ -4125,6 +4447,8 @@ public:
         testAccountTxnID(all);
         testClosedLedgerFee(all);
         testOwnerAndReserve(all);
+        testLedgerReadOfHeldKeys(all);
+        testLedgerOutranksGossip(all);
     }
 };
 

@@ -443,8 +443,21 @@ ManifestCache::applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> 
 {
     LedgerManifests found;
 
-    for (auto const& pk : masterKeys)
+    // The held keys are copied, because applyManifest() takes the write lock
+    // on mutex_ inside the loop.
+    std::vector<PublicKey> keys{masterKeys.begin(), masterKeys.end()};
     {
+        std::shared_lock const lock{mutex_};
+        for (auto const& [pk, held] : map_)
+        {
+            if (!masterKeys.contains(pk))
+                keys.push_back(pk);
+        }
+    }
+
+    for (auto const& pk : keys)
+    {
+        bool const given = masterKeys.contains(pk);
         auto const sle = read(keylet::manifest(pk));
         if (!sle || sle->getType() != ltMANIFEST)
             continue;
@@ -469,6 +482,10 @@ ManifestCache::applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> 
                 continue;
         }
 
+        // Only a key that the caller gave is reported.
+        if (heldNewer && !given)
+            continue;
+
         auto mo = manifestFromSLE(*sle, j_);
 
         // The entry at the key of a master key can be the signing copy of
@@ -484,8 +501,11 @@ ManifestCache::applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> 
             continue;
         }
 
-        auto const disposition =
-            applyManifest(std::move(*mo), ManifestRateLimitCapPolicy::Uncapped);
+        // An `Uncapped` update takes the key out of the untrusted cap, so a
+        // key that the caller did not give stays `Capped`.
+        auto const disposition = applyManifest(
+            std::move(*mo),
+            given ? ManifestRateLimitCapPolicy::Uncapped : ManifestRateLimitCapPolicy::Capped);
         if (disposition == ManifestDisposition::Accepted)
         {
             ++found.accepted;
@@ -498,6 +518,46 @@ ManifestCache::applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> 
     }
 
     return found;
+}
+
+ManifestDisposition
+ManifestCache::applyGossip(
+    ManifestLedgerReader const& read,
+    Manifest&& m,
+    ManifestRateLimitCapPolicy policy)
+{
+    // No read for a manifest that applyManifest() refuses before it verifies
+    // a signature: one that is not newer than the held one, and a new key
+    // that is subject to the untrusted cap.
+    bool readLedger = false;
+    {
+        std::shared_lock const lock{mutex_};
+        auto const held = map_.find(m.masterKey);
+        readLedger = held == map_.end() ? policy == ManifestRateLimitCapPolicy::Uncapped
+                                        : held->second.sequence < m.sequence;
+    }
+
+    if (readLedger)
+    {
+        auto const sle = read(keylet::manifest(m.masterKey));
+        if (sle && sle->getType() == ltMANIFEST)
+        {
+            // The same bytes are applied as gossip, so that the caller sees
+            // them accepted. The sequence is that of the parsed manifest:
+            // nothing verifies that sfSequence agrees with it.
+            if (auto onLedger = manifestFromSLE(*sle, j_); onLedger &&
+                onLedger->masterKey == m.masterKey && onLedger->serialized != m.serialized &&
+                onLedger->sequence >= m.sequence)
+            {
+                auto const disposition = applyManifest(std::move(*onLedger), policy);
+                if (disposition == ManifestDisposition::Accepted ||
+                    disposition == ManifestDisposition::Stale)
+                    return ManifestDisposition::Stale;
+            }
+        }
+    }
+
+    return applyManifest(std::move(m), policy);
 }
 
 std::optional<PublicKey>

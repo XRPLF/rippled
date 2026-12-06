@@ -2354,8 +2354,9 @@ NetworkOPsImp::beginConsensus(
     // Pull in any manifests published on-ledger before the trusted set is
     // recomputed, so a validator that rotated its ephemeral key on-chain is
     // resolved to the new signing key in this same round. The master keys come
-    // from the published lists, so this needs no bootstrap: only the ephemeral
-    // half of the mapping ever comes from a manifest.
+    // from the published lists and from the manifests the cache holds, so this
+    // needs no bootstrap: only the ephemeral half of the mapping ever comes
+    // from a manifest.
     if (prevLedger->rules().enabled(featureOnChainManifests))
     {
         auto const found = applyLedgerManifests(
