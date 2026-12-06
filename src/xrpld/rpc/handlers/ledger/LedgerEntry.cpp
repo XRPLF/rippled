@@ -10,6 +10,7 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Keylet.h>
@@ -938,7 +939,7 @@ doLedgerEntry(rpc::JsonContext& context)
                 if (!result)
                 {
                     // API versions 1 and 2 report `invalidParams` (31) with each token.
-                    if (context.apiVersion < 3u)
+                    if (context.apiVersion < rpc::kApiMinimumSpecVersion)
                         result.error()[jss::error_code] = RpcInvalidParams;
                     return std::move(result).error();
                 }

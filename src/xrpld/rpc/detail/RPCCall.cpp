@@ -653,7 +653,8 @@ private:
      * an object whose `jsonrpc` is rpc::kJsonRpcVersion and `ripplerpc` is
      * rpc::kRippleRpcVersion2, carrying an `id` and a `method`, with `params`
      * absent, null, an array or an object; or a non-empty array of such
-     * objects.
+     * objects. An object that names an `api_version` at its top level and a
+     * different one in a `params` object is not accepted.
      *
      * @param jv The parsed argument.
      * @return True when the shape is accepted.
@@ -676,6 +677,14 @@ private:
                 jv.isMember(jss::ripplerpc) && jv[jss::ripplerpc] == rpc::kRippleRpcVersion2 &&
                 jv.isMember(jss::id) && jv.isMember(jss::method))
             {
+                // The const `operator[]` gives null for an absent member.
+                auto const& params = jv[jss::params];
+                if (jv.isMember(jss::api_version) && params.isObject() &&
+                    params.isMember(jss::api_version) &&
+                    params[jss::api_version] != jv[jss::api_version])
+                {
+                    return false;
+                }
                 return !jv.isMember(jss::params) ||
                     (jv[jss::params].isNull() || jv[jss::params].isArray() ||
                      jv[jss::params].isObject());
@@ -684,6 +693,20 @@ private:
         return false;
     }
 
+    /**
+     * Parses the argument of the `json2` command: one JSON-RPC 2.0 request,
+     * or an array of them.
+     *
+     * A request that the client builds has the members of `params`, and the
+     * `jsonrpc`, `ripplerpc`, `id` and `method` of the request in the
+     * argument. It also has the `api_version` that the request names at its
+     * top level.
+     *
+     * @param jvParams The arguments of the command. The first is the JSON
+     *        text.
+     * @return The request, or an array of requests, or the `invalidParams`
+     *         error for a text that isValidJson2() does not accept.
+     */
     json::Value
     parseJson2(json::Value const& jvParams)
     {
@@ -705,6 +728,8 @@ private:
                 jv1[jss::ripplerpc] = jv[jss::ripplerpc];
                 jv1[jss::id] = jv[jss::id];
                 jv1[jss::method] = jv[jss::method];
+                if (jv.isMember(jss::api_version))
+                    jv1[jss::api_version] = jv[jss::api_version];
                 return jv1;
             }
             // else jv.isArray()
@@ -721,6 +746,8 @@ private:
                 jv1[j][jss::ripplerpc] = jv[j][jss::ripplerpc];
                 jv1[j][jss::id] = jv[j][jss::id];
                 jv1[j][jss::method] = jv[j][jss::method];
+                if (jv[j].isMember(jss::api_version))
+                    jv1[j][jss::api_version] = jv[j][jss::api_version];
             }
             return jv1;
         }
@@ -1840,16 +1867,24 @@ namespace {
  * @param strMethod The method to call.
  * @param params The parameters of the call.
  * @param id The id of the request.
+ * @param apiVersion The API version that the body names at its top level, if
+ *        any.
  * @return The serialized request, with a line end. It has each value of
  *         @p params as it is, also a secret.
  */
 std::string
-jsonrpcRequest(std::string const& strMethod, json::Value const& params, json::Value const& id)
+jsonrpcRequest(
+    std::string const& strMethod,
+    json::Value const& params,
+    json::Value const& id,
+    std::optional<unsigned> apiVersion)
 {
     json::Value request;
     request[jss::method] = strMethod;
     request[jss::params] = params;
     request[jss::id] = id;
+    if (apiVersion)
+        request[jss::api_version] = *apiVersion;
     return std::format("{}\n", to_string(request));
 }
 
@@ -1986,6 +2021,8 @@ struct RPCCallImp
      * @param strPath The path of the request.
      * @param sb Receives the request.
      * @param strHost The host name for the `Host` header.
+     * @param apiVersion The API version that the request names at its top
+     *        level, if any.
      */
     static void
     onRequest(
@@ -1994,11 +2031,15 @@ struct RPCCallImp
         std::unordered_map<std::string, std::string> const& headers,
         std::string const& strPath,
         boost::asio::streambuf& sb,
-        std::string const& strHost)
+        std::string const& strHost,
+        std::optional<unsigned> apiVersion)
     {
         std::ostream osRequest(&sb);
         osRequest << createHTTPPost(
-            strHost, strPath, jsonrpcRequest(strMethod, jvParams, json::Value(1)), headers);
+            strHost,
+            strPath,
+            jsonrpcRequest(strMethod, jvParams, json::Value(1), apiVersion),
+            headers);
     }
 };
 
@@ -2196,9 +2237,15 @@ rpcClient(
                 jvRequest = withCredentials(std::move(jvRequest));
             }
 
+            // A lone request names a version of rpc::kApiMinimumSpecVersion or above at the top
+            // level of the body, and not in `params`.
+            std::optional<unsigned> topLevelVersion;
             if (jvRequest.isObject())
             {
-                jvParams.append(jvRequest);
+                json::Value& sent = jvParams.append(jvRequest);
+                // The const `operator[]` gives null for an absent member.
+                if (rpc::namesSpecVersion(std::as_const(sent)[jss::api_version]))
+                    topLevelVersion = sent.removeMember(jss::api_version).asUInt();
             }
             else if (jvRequest.isArray())
             {
@@ -2228,7 +2275,8 @@ rpcClient(
                     [&jvOutput](json::Value const& jvInput) {
                         RPCCallImp::callRPCHandler(&jvOutput, jvInput);
                     },
-                    headers);
+                    headers,
+                    topLevelVersion);
                 isService.run();  // This blocks until there are no more
                                   // outstanding async calls.
             }
@@ -2328,7 +2376,8 @@ fromNetwork(
     bool const quiet,
     Logs& logs,
     std::function<void(json::Value const& jvInput)> callbackFuncP,
-    std::unordered_map<std::string, std::string> headers)
+    std::unordered_map<std::string, std::string> headers,
+    std::optional<unsigned> apiVersion)
 {
     auto const j = logs.journal("HTTPClient");
 
@@ -2357,9 +2406,9 @@ fromNetwork(
         ioContext,
         strIp,
         iPort,
-        [strMethod, jvParams, headers, strPath](
+        [strMethod, jvParams, headers, strPath, apiVersion](
             boost::asio::streambuf& sb, std::string const& strHost) {
-            RPCCallImp::onRequest(strMethod, jvParams, headers, strPath, sb, strHost);
+            RPCCallImp::onRequest(strMethod, jvParams, headers, strPath, sb, strHost, apiVersion);
         },
         kRpcReplyMaxBytes,
         kRpcWebhookTimeout,

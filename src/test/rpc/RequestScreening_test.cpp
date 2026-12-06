@@ -103,6 +103,28 @@ class RequestScreening_test : public beast::unit_test::Suite
                 .body = R"({"method":"ping","params":[{"api_version":99}]})",
                 .reason = "invalid_API_version\r\n",
             },
+            UnreadBody{
+                .label = "lone request with a top-level version that is not served",
+                .body = R"({"method":"ping","api_version":99})",
+                .reason = "invalid_API_version\r\n",
+            },
+            // A body that names a version of 3 or above at its top level is a lone request, also
+            // with the method `batch`.
+            UnreadBody{
+                .label = "batch with a top-level version that is not served",
+                .body = R"({"method":"batch","api_version":99,"params":[{"method":"ping"}]})",
+                .reason = "invalid_API_version\r\n",
+            },
+            UnreadBody{
+                .label = "batch with a top-level version that is not served and no array",
+                .body = R"({"method":"batch","api_version":99,"params":7})",
+                .reason = "invalid_API_version\r\n",
+            },
+            UnreadBody{
+                .label = "batch with a top-level version that is not served and no entry",
+                .body = R"({"method":"batch","api_version":99,"params":[]})",
+                .reason = "invalid_API_version\r\n",
+            },
         };
     }
 

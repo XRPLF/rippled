@@ -2,6 +2,7 @@
 
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/jss.h>
 
 #include <array>
@@ -207,7 +208,7 @@ injectError(ErrorCodeI code, std::string const& message, json::Value& json)
 void
 injectVersionedError(ErrorCodeI code, unsigned apiVersion, json::Value& json)
 {
-    if (apiVersion < 3u)
+    if (apiVersion < kApiMinimumSpecVersion)
     {
         json[jss::error] = getErrorInfo(code).token;
     }

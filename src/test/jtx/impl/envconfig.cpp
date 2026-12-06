@@ -137,6 +137,13 @@ networkedWithNoPeers(std::unique_ptr<Config> cfg, TempDir const& databases)
     return cfg;
 }
 
+std::unique_ptr<Config>
+noBetaApi(std::unique_ptr<Config> cfg)
+{
+    cfg->betaRpcApi = false;
+    return cfg;
+}
+
 constexpr auto kDefaultSeed = "shUwVw52ofnCUX5m7kPTKzJdr4HEH";
 
 std::unique_ptr<Config>
