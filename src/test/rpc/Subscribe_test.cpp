@@ -2336,12 +2336,12 @@ public:
      *
      * @param env The server.
      * @param request The parameters of the request.
-     * @return The `result` of the reply.
+     * @return The payload of the reply, as rpcPayload() gives it.
      */
     static json::Value
     subscribeByRpc(jtx::Env& env, json::Value const& request)
     {
-        return env.rpc("json", "subscribe", to_string(request))[jss::result];
+        return rpcPayload(env.rpc("json", "subscribe", to_string(request)));
     }
 
     void

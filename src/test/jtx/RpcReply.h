@@ -40,6 +40,104 @@ errorObject(json::Value const& reply)
 }
 
 /**
+ * Reports whether a reply has the JSON-RPC 2.0 envelope.
+ *
+ * @param reply A whole reply.
+ * @return True for an `error` object with `code` and `message` and with no
+ *         `error_code` and no `status`, and for a reply with `jsonrpc` and
+ *         `result` and with no `status` at the two levels.
+ */
+[[nodiscard]] inline bool
+isSpecEnvelope(json::Value const& reply)
+{
+    if (!reply.isObject())
+        return false;
+
+    if (reply.isMember(jss::error))
+    {
+        auto const& error = reply[jss::error];
+        return error.isObject() && error.isMember(jss::code) && error.isMember(jss::message) &&
+            !error.isMember(jss::error_code) && !error.isMember(jss::status);
+    }
+
+    auto const& result = reply[jss::result];
+    return reply.isMember(jss::jsonrpc) && reply.isMember(jss::result) &&
+        !reply.isMember(jss::status) && !(result.isObject() && result.isMember(jss::status));
+}
+
+/**
+ * Returns the payload of a reply in the form that the default envelope of
+ * API versions 1 and 2 gives it, for a test that does not assert the envelope.
+ *
+ * @param reply A whole reply.
+ * @return The `result` of a reply in the default envelope. For the JSON-RPC
+ *         2.0 envelope, an object with the same members: `status`, and for
+ *         an error `error_message` and the members of the error. A null
+ *         value when @p reply is not an object, or when the `result` of a
+ *         JSON-RPC 2.0 reply is not an object.
+ */
+[[nodiscard]] inline json::Value
+rpcPayload(json::Value const& reply)
+{
+    if (!reply.isObject())
+        return {};
+
+    bool const spec = isSpecEnvelope(reply);
+
+    if (spec && reply.isMember(jss::error))
+    {
+        auto const& error = reply[jss::error];
+        auto const& data = memberOf(error, jss::data);
+        json::Value payload = data.isObject() ? data : json::Value{json::ValueType::Object};
+        if (data.isString())
+        {
+            payload[jss::error_message] = data;
+        }
+        else if (!payload.isMember(jss::error_message))
+        {
+            payload[jss::error_message] = error[jss::message];
+        }
+        payload[jss::status] = jss::error;
+        return payload;
+    }
+
+    if (spec)
+    {
+        // Only an object can take `status`.
+        auto payload = reply[jss::result];
+        if (!payload.isObject())
+            return {};
+        payload[jss::status] = jss::success;
+        return payload;
+    }
+
+    return reply[jss::result];
+}
+
+/**
+ * Returns a whole reply in the default envelope of API versions 1 and 2.
+ *
+ * @param reply A whole reply.
+ * @return @p reply when it does not have the JSON-RPC 2.0 envelope. Else an
+ *         object with the payload of rpcPayload() under `result` and its
+ *         `status` at the top level. A payload that is not an object has no
+ *         `status`.
+ */
+[[nodiscard]] inline json::Value
+rpcLegacyReply(json::Value const& reply)
+{
+    if (!isSpecEnvelope(reply))
+        return reply;
+
+    json::Value legacy(json::ValueType::Object);
+    legacy[jss::result] = rpcPayload(reply);
+    if (!legacy[jss::result].isObject())
+        return legacy;
+    legacy[jss::status] = legacy[jss::result][jss::status];
+    return legacy;
+}
+
+/**
  * Checks that a reply is an error with a token, a code and a message.
  *
  * @param test The suite that records each check.
