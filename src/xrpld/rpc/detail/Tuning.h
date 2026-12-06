@@ -70,6 +70,12 @@ constexpr auto kMaxValidatedLedgerAge = std::chrono::minutes{2};
 static constexpr int kMaxRequestSize = 1000000;
 
 /**
+ * Maximum number of entries in a `method: "batch"` request, at every API
+ * version.
+ */
+static constexpr unsigned kMaxBatchEntries = 100;
+
+/**
  * Maximum number of pages in one response from a binary LedgerData request.
  */
 static constexpr int kBinaryPageLength = 2048;

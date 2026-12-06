@@ -89,6 +89,16 @@ class RequestScreening_test : public beast::unit_test::Suite
                 .reason = "Malformed batch request\r\n",
             },
             UnreadBody{
+                .label = "batch with no entry",
+                .body = R"({"method":"batch","params":[]})",
+                .reason = "Request is empty\r\n",
+            },
+            UnreadBody{
+                .label = "batch with 101 entries",
+                .body = to_string(makeBatch(std::vector<json::Value>(101, 7))),
+                .reason = "Batch has too many entries\r\n",
+            },
+            UnreadBody{
                 .label = "lone request at a version that is not served",
                 .body = R"({"method":"ping","params":[{"api_version":99}]})",
                 .reason = "invalid_API_version\r\n",
@@ -936,7 +946,8 @@ class RequestScreening_test : public beast::unit_test::Suite
             auto env = capturingEnv(*this, logs, beast::Severity::Warning, envconfig(noAdmin));
             auto const usage = overloadEndpoint(env);
 
-            std::vector<json::Value> const entries(100, json::Value{json::ValueType::Object});
+            std::vector<json::Value> const entries(
+                rpc::tuning::kMaxBatchEntries, json::Value{json::ValueType::Object});
             auto const posted = post(env, makeBatch(entries));
             auto const& reply = expectEntries(*this, posted, entries.size());
             for (auto const& entry : reply)
@@ -948,6 +959,34 @@ class RequestScreening_test : public beast::unit_test::Suite
         auto const fees = occurrences(logs, std::format(" for {}", resource::kFeeDrop.toString()));
         BEAST_EXPECTS(verdicts == 1, std::format("{} drop verdicts", verdicts));
         BEAST_EXPECTS(fees == 1, std::format("{} drop fees", fees));
+    }
+
+    void
+    testBatchEntryLimit()
+    {
+        testcase("A method:batch body has at most 100 entries at each API version");
+
+        using namespace jtx;
+        Env env{*this};
+
+        for (auto const version : {1u, 2u})
+        {
+            json::Value ping(json::ValueType::Object);
+            ping[jss::method] = "ping";
+            ping[jss::api_version] = version;
+
+            auto const served = post(env, makeBatch(std::vector<json::Value>(100, ping)));
+            auto const& reply =
+                expectEntries(*this, served, 100, std::format("version {}", version));
+            for (auto const& entry : reply)
+            {
+                BEAST_EXPECT(memberOf(memberOf(entry, jss::result), jss::status) == jss::success);
+            }
+
+            auto const refused = post(env, makeBatch(std::vector<json::Value>(101, ping)));
+            BEAST_EXPECT(refused.status == kBadRequest);
+            BEAST_EXPECT(refused.body == "Batch has too many entries\r\n");
+        }
     }
 
     void
@@ -1106,6 +1145,7 @@ public:
         testWSUnparsableFrames();
         testBatchOverload();
         testABatchAtTheDropThresholdGetsOneDropVerdict();
+        testBatchEntryLimit();
         testAClientBehindAGatewayPaysForItsBody();
         testNonStringCommandNameIsUnknown();
         testStartupCommandWithNoUsableNameIsRefused();
