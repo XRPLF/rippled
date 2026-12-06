@@ -270,4 +270,22 @@ exchangeWS(
     json::Value const& frame,
     std::source_location location = std::source_location::current());
 
+/**
+ * Sends @p frame on a new WebSocket connection and returns the reply in the
+ * form of a JSON-RPC (HTTP) reply, which has no `type`.
+ *
+ * @param suite The suite that records each check.
+ * @param env The environment that names the port.
+ * @param frame The request to send.
+ * @param location The caller, which a failed check reports.
+ * @return The reply without its `type`. A reply whose `type` is not
+ *         `response` is reported as a failure.
+ */
+json::Value
+exchangeWSAsRpc(
+    beast::unit_test::Suite& suite,
+    jtx::Env& env,
+    json::Value const& frame,
+    std::source_location location = std::source_location::current());
+
 }  // namespace xrpl::test

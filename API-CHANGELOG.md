@@ -53,7 +53,14 @@ Version 3.6.0 is not yet released.
   - The `warning`, `warnings` and `deprecated` notices of a command are at the top level of the reply. The load notice is one more entry of the top-level `warnings` array, `{"id": 2003, "message": "You are about to be rate limited"}`. There is no `warning: "load"` member.
   - A `params` that is `null` or an empty string gets -32602. API versions 1 and 2 read it as an empty parameter object.
   - A lone request that names an `api_version` that the server does not serve gets the plain text `invalid_API_version`.
-  - API versions 1 and 2, and the WebSocket transport, do not change.
+  - API versions 1 and 2 do not change.
+- API version 3 (beta, needs `[beta_rpc_api]`): the reply to a WebSocket request is the JSON-RPC 2.0 response object that a JSON-RPC (HTTP) request gets, with one more member, `"type": "response"`. ([#8504](https://github.com/XRPLF/rippled/pull/8504))
+  - The `id` is the `id` of the message, or `null` when the message has none.
+  - A `command` or a `method` that is `null` is an absent member, on the two transports. API versions 1 and 2 refuse such a WebSocket message with `missingCommand`.
+  - A message that the server rejects before a handler runs gets the code and the reason that the JSON-RPC transport gives for the same condition, and the server checks in the same order: the `id`, then the method, then the role. The code is -32600 `Invalid Request` for an `id` that is not a string, a number or `null`, for a message with no `command` and no `method` (`Missing method`), for a `command` or a `method` that is not a string (`method is not a string`), for two different names (`command and method disagree`) and for an empty name (`method is empty`). The code is -32605 `Forbidden` for a role that the server refuses.
+  - The load notice is one more entry of the top-level `warnings` array, as on the JSON-RPC transport, so a `warning` of a command stays in the reply.
+  - A message that names an `api_version` that the server does not serve gets the `invalid_API_version` reply of API versions 1 and 2.
+  - API versions 1 and 2 do not change on this transport.
 - The command line client reads its exit status from `error.data.error_code` of a reply at API version 3. ([#8503](https://github.com/XRPLF/rippled/pull/8503))
 
 ### Bugfixes in 3.6.0

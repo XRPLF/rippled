@@ -203,8 +203,9 @@ private:
      * Closes the connection when its resource balance is at or above the drop
      * threshold. Otherwise checks the API version and the `command` and
      * `method` fields, dispatches through rpc::doCommand, charges the
-     * session's consumer, and shapes the reply as a `response`. An error
-     * reply echoes the masked request.
+     * session's consumer, and shapes the reply as a `response`. Below
+     * rpc::kApiMinimumSpecVersion an error reply echoes the masked request.
+     * From that version the reply is a JSON-RPC 2.0 response object.
      *
      * @param session The session the request arrived on.
      * @param coro The coroutine the request runs on.
