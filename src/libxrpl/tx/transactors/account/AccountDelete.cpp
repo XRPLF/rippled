@@ -199,10 +199,8 @@ removeManifestFromLedger(
 {
     if (!view.dirRemove(keylet::ownerDir(account), sleDel->at(sfOwnerNode), sleDel->key(), false))
     {
-        // LCOV_EXCL_START
         JLOG(j.fatal()) << "Unable to delete Manifest from owner.";
         return tefBAD_LEDGER;
-        // LCOV_EXCL_STOP
     }
 
     // Each Manifest entry holds one owner reserve of the account.
@@ -366,7 +364,7 @@ AccountDelete::preclaim(PreclaimContext const& ctx)
         // Make sure any directory node types that we find are the kind
         // we can delete.
         auto const sleItem = ctx.view.read(keylet::child(dirEntry));
-        if (!sleItem)  // LCOV_EXCL_LINE an entry of the directory is in the ledger
+        if (!sleItem)
         {
             // Directory node has an invalid index.  Bail out.
             // LCOV_EXCL_START

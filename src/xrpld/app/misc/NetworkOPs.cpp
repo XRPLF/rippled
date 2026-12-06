@@ -475,9 +475,12 @@ private:
     bool
     checkLastClosedLedger(Overlay::PeerSequence const&, UInt256& networkClosed);
     // Submits a SetManifest for each key of `heldNewer`: the keys for which
-    // the manifest cache holds a newer manifest than `ledger`.
+    // the manifest cache holds a newer manifest than the last closed ledger.
+    // The account of the master key in the open ledger gives the Sequence and
+    // pays the Fee. No transaction is submitted for a key whose account is
+    // not in the open ledger or cannot pay the Fee.
     void
-    publishNewerManifests(ReadView const& ledger, std::vector<PublicKey> const& heldNewer);
+    publishNewerManifests(std::vector<PublicKey> const& heldNewer);
 
 public:
     bool
@@ -1471,9 +1474,7 @@ NetworkOPsImp::submitTransaction(std::shared_ptr<STTx const> const& iTrans)
 }
 
 void
-NetworkOPsImp::publishNewerManifests(
-    ReadView const& ledger,
-    std::vector<PublicKey> const& heldNewer)
+NetworkOPsImp::publishNewerManifests(std::vector<PublicKey> const& heldNewer)
 {
     auto const networkID = registry_.get().getNetworkIDService().getNetworkID();
     auto const open = registry_.get().getOpenLedger().current();
@@ -1514,12 +1515,10 @@ NetworkOPsImp::publishNewerManifests(
             published != publishedManifestTx_.end() && published->second == id)
             continue;
 
-        // The master key account pays. Skip rather than submit something that
-        // can only fail.
-        auto const sleAccount = ledger.read(keylet::account(calcAccountID(pk)));
-        if (!sleAccount)
-            continue;
-        auto const balance = sleAccount->at(sfBalance).xrp();  // LCOV_EXCL_LINE a balance is XRP
+        // The transaction is charged in the open ledger, to the account of
+        // the master key. Skip rather than submit something that can only
+        // fail.
+        auto const balance = sleOpenAccount->at(sfBalance).xrp();  // LCOV_EXCL_LINE balance is XRP
         auto const fee = (*stTx)[sfFee].xrp();  // LCOV_EXCL_LINE the built Fee is XRP
         if (balance < fee)
             continue;
@@ -2378,11 +2377,12 @@ NetworkOPsImp::beginConsensus(
             *prevLedger,
             registry_.get().getValidators().getTrustedMasterKeys());
 
-        // The reverse of applyLedger above. Manifests reach us by peer gossip
-        // and in published validator lists, both of which can arrive before
-        // the validator gets around to publishing on-chain, so the cache may
-        // hold something newer than the ledger does.
-        publishNewerManifests(*prevLedger, found.heldNewer);
+        // The reverse of applyLedgerManifests above. Manifests reach us by
+        // peer gossip and in published validator lists, both of which can
+        // arrive before the validator gets around to publishing on-chain, so
+        // the cache may hold something newer than `prevLedger` does. The
+        // open ledger gives the account of each transaction.
+        publishNewerManifests(found.heldNewer);
     }
 
     TrustChanges const changes = registry_.get().getValidators().updateTrusted(

@@ -1258,10 +1258,31 @@ class SetManifest_test : public beast::unit_test::Suite
             });
             BEAST_EXPECTS(ter == tefBAD_LEDGER, transToken(ter));
             BEAST_EXPECTS(logText.contains("has index to object that is missing"), logText);
+        }
 
+        // The master copy names a page of the owner directory that is not in
+        // the ledger. No transaction builds such a ledger.
+        {
+            testcase("Account delete: the master copy names a page that is missing");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master, dest);
             env.close();
-            BEAST_EXPECT(env.le(keylet::account(master.id())));
-            BEAST_EXPECT(env.le(keylet::manifest(master.pk())));
+
+            expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tesSUCCESS");
+            env.close();
+
+            incLgrSeqForAccDel(env, master);
+            auto const jt =
+                env.jt(acctdelete(master, dest), Fee(drops(env.current()->fees().increment)));
+            if (!BEAST_EXPECT(jt.stx))
+                return;
+            auto const [ter, logText] = applyDirectLog(env, jt.stx, [&](OpenView& view) {
+                auto replacement = rawCopy(view.read(keylet::manifest(master.pk())));
+                replacement->setFieldU64(sfOwnerNode, 7);
+                view.rawReplace(replacement);
+            });
+            BEAST_EXPECTS(ter == tefBAD_LEDGER, transToken(ter));
+            BEAST_EXPECTS(logText.contains("Unable to delete Manifest from owner."), logText);
         }
     }
 
@@ -1370,18 +1391,73 @@ class SetManifest_test : public beast::unit_test::Suite
             }
 
             auto const ingress = [&](std::shared_ptr<STTx const> const& candidate) {
-                return checkManifestIngressFee(env.app(), *candidate, env.current()->rules()).first;
+                return checkManifestIngressFee(env.app(), *candidate, env.current()->rules());
             };
             {
-                auto const fee = ingress(tx);
+                auto const fee = ingress(tx).first;
                 BEAST_EXPECTS(
                     fee == ManifestIngressFee::Canonical, std::to_string(std::to_underlying(fee)));
             }
             {
-                auto const fee = ingress(envelope(env, manifest, master.id(), withSequence(1)));
+                auto const [fee, reason] =
+                    ingress(envelope(env, manifest, master.id(), withSequence(1)));
                 BEAST_EXPECTS(
                     fee == ManifestIngressFee::Refused, std::to_string(std::to_underlying(fee)));
+                BEAST_EXPECTS(
+                    reason ==
+                        "Sequence is not the SetManifest sequence for this server's open ledger",
+                    reason);
             }
+        }
+
+        {
+            testcase("Envelope sequence: processTransaction refuses another sequence");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master);
+            env.close();
+
+            auto const tx = envelope(env, manifest, master.id(), withSequence(env.seq(master) + 1));
+            std::string reason;
+            auto transaction = std::make_shared<Transaction>(tx, reason, env.app());
+            env.app().getOPs().processTransaction(
+                transaction, false, true, NetworkOPs::FailHard::No);
+            BEAST_EXPECTS(
+                transaction->getStatus() == TransStatus::INVALID,
+                std::to_string(std::to_underlying(transaction->getStatus())));
+            BEAST_EXPECTS(
+                transaction->getResult() == telMANIFEST_FEE_MISMATCH,
+                transToken(transaction->getResult()));
+            auto const flags = env.app().getHashRouter().getFlags(tx->getTransactionID());
+            BEAST_EXPECTS(
+                flags == HashRouterFlags::UNDEFINED, std::to_string(std::to_underlying(flags)));
+
+            env.close();
+            BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
+            env.require(Balance(master, XRP(1000)));
+        }
+
+        // The same bytes are canonical on a server whose open ledger holds
+        // another sequence for the account, so the ID is not marked bad.
+        {
+            testcase("Envelope sequence: a relayed envelope with another sequence is dropped");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master);
+            env.close();
+
+            auto const tx = envelope(env, manifest, master.id(), withSequence(env.seq(master) + 1));
+            auto const peer = makeCapturePeer(env);
+
+            relay(env, *peer, *tx);
+            if (!BEAST_EXPECTS(peer->charges().size() == 1, std::to_string(peer->charges().size())))
+                return;
+            BEAST_EXPECTS(
+                peer->charges().back() == resource::kFeeUselessData,
+                peer->charges().back().toString());
+            BEAST_EXPECT(!any(
+                env.app().getHashRouter().getFlags(tx->getTransactionID()) & HashRouterFlags::BAD));
+            env.close();
+            BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
+            env.require(Balance(master, XRP(1000)));
         }
 
         {

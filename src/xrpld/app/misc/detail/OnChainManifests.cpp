@@ -123,8 +123,9 @@ checkManifestIngressFee(ServiceRegistry& registry, STTx const& tx, Rules const& 
     // what preclaim enforces. A wrapper priced for any other fee setting
     // cannot apply on this server, so it is not worth verifying, and no
     // remembered setting widens the set of txids that reach manifest
-    // signature checks. The shape check read the Fee and the manifest, so
-    // neither read throws here.
+    // signature checks. The shape check found the Fee, the manifest, the
+    // Account and the Sequence in the envelope, so no read of them throws in
+    // this function.
     auto const open = registry.getOpenLedger().current();
     auto const fee = tx[sfFee].xrp();  // LCOV_EXCL_LINE the shape check found an XRP Fee
     if (auto const canonical = canonicalSetManifestFee(

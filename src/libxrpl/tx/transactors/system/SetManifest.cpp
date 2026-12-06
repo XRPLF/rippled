@@ -525,13 +525,14 @@ SetManifest::checkFee(PreclaimContext const& ctx, XRPAmount baseFee)
 void
 SetManifest::visitInvariantEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
 {
-    // ApplyStateTable::visit gives each entry its `after`, and gives a
-    // deleted entry its `before`.
+    // ApplyStateTable::visit gives each entry an `after` that is not null.
+    // The `after` of a deleted entry is the entry that was erased. `before` is
+    // null when the ledger that the changes apply to does not hold the entry.
     if (isDelete)
     {
-        if (before->getType() == ltMANIFEST)
+        if (after->getType() == ltMANIFEST)
         {
-            erasedManifests_.emplace_back(before->key(), before->at(~sfManifestID));
+            erasedManifests_.emplace_back(after->key(), after->at(~sfManifestID));
             --manifestEntryChange_;
         }
         return;

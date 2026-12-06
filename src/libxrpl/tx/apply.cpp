@@ -67,10 +67,10 @@ namespace {
 // The signature check of a manifest-authorized SetManifest.
 //
 // Structural nonsense must not buy manifest signature checks, so the envelope
-// shape is checked first. The Fee depends on ledger fee state, which
-// checkValidity does not have; ingress callers pin it first through
-// checkIngressValidity(), and the transactor pins it against the applying
-// view in checkFee().
+// shape is checked first. The Fee and the Sequence depend on ledger state,
+// which checkValidity does not have; ingress callers pin both first through
+// checkIngressValidity(), and the transactor pins them against the applying
+// view in checkFee() and checkSeqProxy().
 std::expected<void, std::string>
 checkManifestAuthority(STTx const& tx, std::uint32_t networkID)
 {

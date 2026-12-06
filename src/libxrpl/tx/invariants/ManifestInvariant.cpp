@@ -23,18 +23,19 @@ namespace xrpl {
 void
 ValidManifestEntry::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
 {
-    // ApplyStateTable::visit gives each entry its `after`, and gives a
-    // deleted entry its `before`.
+    // ApplyStateTable::visit gives each entry an `after` that is not null.
+    // The `after` of a deleted entry is the entry that was erased. `before` is
+    // null when the ledger that the changes apply to does not hold the entry.
     if (isDelete)
     {
-        if (before->getType() != ltMANIFEST)
+        if (after->getType() != ltMANIFEST)
             return;
-        if (before->at(sfSequence) == std::numeric_limits<std::uint32_t>::max())
+        if (after->at(sfSequence) == std::numeric_limits<std::uint32_t>::max())
             revocationDeleted_ = true;
         deleted_.push_back(
-            {.account = before->at(sfAccount),
-             .key = before->key(),
-             .partner = before->at(~sfManifestID)});
+            {.account = after->at(sfAccount),
+             .key = after->key(),
+             .partner = after->at(~sfManifestID)});
         return;
     }
 
