@@ -3200,6 +3200,130 @@ class SetManifest_test : public beast::unit_test::Suite
     }
 
     void
+    testPublishNoCanonicalFee(FeatureBitset features)
+    {
+        testcase("A newer cached manifest is not published with a base fee of zero");
+        using namespace jtx;
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const eph1{"eph1", KeyType::Ed25519};
+        Account const eph2{"eph2", KeyType::Ed25519};
+
+        // The log is captured at info severity, which is the severity of the
+        // line that reports a publish. The capture gives its text when the
+        // Env is destroyed.
+        std::string logs;
+        {
+            Env env{
+                *this,
+                makeConfig(0),
+                features,
+                std::make_unique<CaptureLogs>(&logs),
+                beast::Severity::Info};
+            BEAST_EXPECTS(
+                env.current()->fees().base == XRPAmount{0}, to_string(env.current()->fees().base));
+
+            env.fund(XRP(1000), master);
+            trust(env, master.pk());
+            env.close();
+
+            auto newer = deserializeManifest(makeManifest(master, eph2, 2));
+            if (!BEAST_EXPECT(newer))
+                return;
+            auto const disposition = env.app().getValidatorManifests().applyManifest(
+                std::move(*newer), ManifestRateLimitCapPolicy::Uncapped);
+            BEAST_EXPECTS(disposition == ManifestDisposition::Accepted, to_string(disposition));
+
+            // The last closed ledger holds the master copy of an older
+            // manifest of the validator. With a base fee of zero no
+            // transaction writes it: the ledger got it before the fee
+            // setting changed, or from peers. The open ledger follows it.
+            auto const ledger = nextLedgerWith(
+                env,
+                manifestCopy(
+                    keylet::manifest(master.pk()),
+                    master,
+                    eph1.pk(),
+                    1,
+                    makeManifest(master, eph1, 1),
+                    keylet::manifest(eph1.pk()).key));
+            auto& ledgerMaster = env.app().getLedgerMaster();
+            ledgerMaster.storeLedger(ledger);
+            ledgerMaster.switchLCL(ledger);
+            {
+                OrderedTxs retries{UInt256{}};
+                env.app().getOpenLedger().accept(
+                    env.app(),
+                    ledger->rules(),
+                    ledger,
+                    OrderedTxs{UInt256{}},
+                    false,
+                    retries,
+                    TapNone,
+                    "test");
+            }
+
+            // The round of this close finds the held manifest newer than the
+            // master copy. No transaction has a canonical Fee, so the round
+            // submits nothing, and the next round starts as well.
+            env.close();
+            env.app().getJobQueue().rendezvous();
+            env.close();
+            env.app().getJobQueue().rendezvous();
+
+            if (auto const sle = env.le(keylet::manifest(master.pk())); BEAST_EXPECT(sle))
+            {
+                BEAST_EXPECTS(
+                    sle->getFieldU32(sfSequence) == 1,
+                    std::to_string(sle->getFieldU32(sfSequence)));
+            }
+            BEAST_EXPECT(!env.le(keylet::manifest(eph2.pk())));
+            env.require(Balance(master, XRP(1000)));
+        }
+
+        BEAST_EXPECTS(logs.find("publishing manifest seq") == std::string::npos, logs);
+    }
+
+    void
+    testTxFromBytes(FeatureBitset)
+    {
+        testcase("The transaction for the bytes of a manifest");
+        using namespace jtx;
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+        auto const manifest = makeManifest(master, ephemeral, 1);
+        beast::Journal const journal{beast::Journal::getNullSink()};
+
+        // The bytes of a manifest give its transaction.
+        {
+            auto const tx = makeSetManifestTx(
+                makeSlice(manifest), kManifestTestNetworkID, XRPAmount{10}, journal);
+            if (!BEAST_EXPECT(tx))
+                return;
+            BEAST_EXPECTS((*tx)[sfAccount] == master.id(), to_string((*tx)[sfAccount]));
+            // 10 * (100 + 10 * 208)
+            auto const fee = (*tx)[sfFee].xrp();
+            BEAST_EXPECTS(fee == XRPAmount{21'800}, to_string(fee));
+            auto const carried = strHex(manifestOf(*tx).getSerializer().slice());
+            BEAST_EXPECTS(carried == strHex(manifest), carried);
+        }
+
+        // Bytes that do not parse as a manifest give no transaction. One
+        // byte is missing here.
+        BEAST_EXPECT(!makeSetManifestTx(
+            makeSlice(manifest.substr(0, manifest.size() - 1)),
+            kManifestTestNetworkID,
+            XRPAmount{10},
+            journal));
+
+        // A base fee with no canonical Fee gives no transaction: 2.18e17
+        // drops is more than the 1e17 drops that exist.
+        BEAST_EXPECT(!makeSetManifestTx(
+            makeSlice(manifest), kManifestTestNetworkID, XRPAmount{100'000'000'000'000}, journal));
+    }
+
+    void
     testHeldNewerMasterCopyOnly(FeatureBitset features)
     {
         testcase("A held newer manifest is reported only for a master copy");
@@ -3949,6 +4073,8 @@ public:
         testValidationBeforeActivation(all);
         testValidationNoValidatedLedger(all);
         testPublishNoAccount(all);
+        testPublishNoCanonicalFee(all);
+        testTxFromBytes(all);
         testPublishSigningCopyOfOther(all);
         testAuthorityMarkers(all);
         testSecp256k1Keys(all);

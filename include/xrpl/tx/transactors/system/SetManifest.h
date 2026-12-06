@@ -1,5 +1,6 @@
 #pragma once
 
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/ServiceRegistry.h>
@@ -107,6 +108,24 @@ canonicalSetManifestFee(XRPAmount base, STObject const& manifest);
  */
 [[nodiscard]] std::optional<STTx>
 makeSetManifestTx(Manifest const& manifest, std::uint32_t networkID, XRPAmount base);
+
+/**
+ * Build the transaction that publishes the manifest in `serialized` on-ledger.
+ *
+ * The signatures of the manifest are not verified here: the caller holds
+ * bytes that were verified.
+ *
+ * @param serialized The bytes of a manifest
+ * @param networkID Network the transaction is for
+ * @param base The voted reference fee of the open ledger the Fee is priced
+ *     against
+ * @param j Journal for the reason that the bytes do not parse
+ *
+ * @return the transaction, or nullopt if `serialized` does not parse as a
+ *     manifest or there is no canonical Fee
+ */
+[[nodiscard]] std::optional<STTx>
+makeSetManifestTx(Slice serialized, std::uint32_t networkID, XRPAmount base, beast::Journal j);
 
 /**
  * Publishes a validator manifest in the ledger (OnChainManifests).

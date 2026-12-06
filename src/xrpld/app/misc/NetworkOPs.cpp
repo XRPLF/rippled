@@ -1487,27 +1487,21 @@ NetworkOPsImp::publishNewerManifests(
     for (auto const& pk : heldNewer)
     {
         auto const held = registry_.get().getValidatorManifests().getRawManifest(pk);
-        // LCOV_EXCL_START the cache holds a manifest for each key it reports
+        // LCOV_EXCL_START
         if (!held)
+        {
+            UNREACHABLE(
+                "xrpl::NetworkOPsImp::publishNewerManifests : cache holds each reported key");
             continue;
+        }
         // LCOV_EXCL_STOP
 
-        // The cache verified the manifest when it accepted it.
-        auto const manifest =
-            deserializeManifest(makeSlice(held->second), registry_.get().getJournal("Manifest"));
-        // LCOV_EXCL_START the cache holds only manifests that it parsed
-        if (!manifest)
-            continue;
-        // LCOV_EXCL_STOP
-
-        auto built = makeSetManifestTx(*manifest, networkID, base);
-        // LCOV_EXCL_START no transaction is built only when base times units
-        // is over kInitialXrp or overflows: that needs a fee vote after the
-        // entry was written, or a base fee near kInitialXrp divided by the
-        // units
+        // The cache verified the manifest when it accepted it. No transaction
+        // is built when the base fee gives no canonical Fee.
+        auto built = makeSetManifestTx(
+            makeSlice(held->second), networkID, base, registry_.get().getJournal("Manifest"));
         if (!built)
             continue;
-        // LCOV_EXCL_STOP
         auto const stTx = std::make_shared<STTx const>(std::move(*built));
 
         // One submission for each transaction ID. A new manifest sequence or

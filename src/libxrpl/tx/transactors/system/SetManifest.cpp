@@ -674,4 +674,14 @@ makeSetManifestTx(Manifest const& manifest, std::uint32_t networkID, XRPAmount b
         manifestObj, calcAccountID(manifest.masterKey), canonicalNetworkID(networkID), *fee);
 }
 
+std::optional<STTx>
+makeSetManifestTx(Slice serialized, std::uint32_t networkID, XRPAmount base, beast::Journal j)
+{
+    auto const manifest = deserializeManifest(serialized, j);
+    if (!manifest)
+        return std::nullopt;
+
+    return makeSetManifestTx(*manifest, networkID, base);
+}
+
 }  // namespace xrpl
