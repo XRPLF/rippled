@@ -18,8 +18,6 @@ namespace {
 
 constexpr int kNumber = 99;
 constexpr std::string_view kPrefix = "word-";
-// kPrefix followed by kNumber, as std::ostringstream must format it.
-constexpr std::string_view kExpected = "word-99";
 constexpr std::string_view kLibraryUsePassed = "libc++ use passed";
 constexpr std::size_t kNumValues = 5;
 
@@ -75,8 +73,9 @@ isPositive(int const volatile* values, std::size_t index)
 int
 main()
 {
+    std::string const expected = std::string{kPrefix} + std::to_string(kNumber);
     std::string const text = format(kNumber);
-    if (text != kExpected)
+    if (text != expected)
     {
         return EXIT_FAILURE;
     }
