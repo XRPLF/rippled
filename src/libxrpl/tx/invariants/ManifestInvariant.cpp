@@ -1,24 +1,45 @@
 #include <xrpl/tx/invariants/ManifestInvariant.h>
 
 #include <xrpl/basics/Log.h>
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/Rules.h>
+#include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/XRPAmount.h>
 
+#include <algorithm>
+#include <cstdint>
+#include <limits>
+
 namespace xrpl {
 
 void
-ValidManifestEntry::visitEntry(bool, SLE::ConstRef before, SLE::ConstRef after)
+ValidManifestEntry::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
 {
+    // ApplyStateTable::visit gives each entry its `after`, and gives a
+    // deleted entry its `before`.
+    if (isDelete)
+    {
+        if (before->getType() != ltMANIFEST)
+            return;
+        if (before->at(sfSequence) == std::numeric_limits<std::uint32_t>::max())
+            revocationDeleted_ = true;
+        deleted_.push_back(
+            {.account = before->at(sfAccount),
+             .key = before->key(),
+             .partner = before->at(~sfManifestID)});
+        return;
+    }
+
     if ((before && before->getType() == ltMANIFEST) || after->getType() == ltMANIFEST)
-        touched_ = true;
+        createdOrChanged_ = true;
 }
 
 bool
@@ -32,8 +53,27 @@ ValidManifestEntry::finalize(
     if (!view.rules().enabled(featureOnChainManifests))
         return true;
 
-    if (!touched_ || tx.getTxnType() == ttMANIFEST_SET)
+    if ((!createdOrChanged_ && deleted_.empty()) || tx.getTxnType() == ttMANIFEST_SET)
         return true;
+
+    if (tx.getTxnType() == ttACCOUNT_DELETE)
+    {
+        auto const isDeleted = [&](UInt256 const& key) {
+            return std::ranges::any_of(
+                deleted_, [&](Deleted const& entry) { return entry.key == key; });
+        };
+        // AccountDelete deletes the Manifest entries of its own account, and
+        // deletes both copies of a manifest together.
+        bool const ownPairs = std::ranges::all_of(deleted_, [&](Deleted const& entry) {
+            return entry.account == tx[sfAccount] && (!entry.partner || isDeleted(*entry.partner));
+        });
+        if (!createdOrChanged_ && !revocationDeleted_ && ownPairs)
+            return true;
+
+        JLOG(j.fatal()) << "Invariant failed: AccountDelete changed a Manifest entry that it may "
+                           "not change";
+        return false;
+    }
 
     JLOG(j.fatal()) << "Invariant failed: a Manifest entry was changed by a transaction "
                        "other than SetManifest";

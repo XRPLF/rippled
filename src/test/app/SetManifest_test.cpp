@@ -1062,51 +1062,207 @@ class SetManifest_test : public beast::unit_test::Suite
     void
     testAccountDelete(FeatureBitset features)
     {
-        testcase("Account delete");
         using namespace jtx;
 
-        Env env{*this, makeConfig(), features};
-
         Account const master{"master", KeyType::Ed25519};
-        Account const ephemeral{"ephemeral", KeyType::Ed25519};
-        Account const plain{"plain", KeyType::Ed25519};
+        Account const eph1{"eph1", KeyType::Ed25519};
+        Account const eph2{"eph2", KeyType::Ed25519};
         Account const dest{"dest"};
-        env.fund(XRP(1000), master, plain, dest);
-        env.close();
+        auto const revocationSequence = std::numeric_limits<std::uint32_t>::max();
+        auto const blockers = [&](Env& env) { return accountObjects(env, master, true); };
 
-        expectEngineResult(submit(env, makeManifest(master, ephemeral, 1)), "tesSUCCESS");
-        env.close();
-
-        // Old enough to delete, so the manifest is the only obstacle.
-        incLgrSeqForAccDel(env, master);
-        incLgrSeqForAccDel(env, plain);
-
-        // An account that has published a manifest always holds at least
-        // the master copy of its manifest, so the account stays.
-        auto const deleteFee = drops(env.current()->fees().increment);
-        env(acctdelete(master, dest), Fee(deleteFee), Ter(tecHAS_OBLIGATIONS));
-        env.close();
-
-        BEAST_EXPECT(env.le(keylet::account(master.id())));
-        BEAST_EXPECT(env.le(keylet::manifest(master.pk())));
-        BEAST_EXPECT(env.le(keylet::manifest(ephemeral.pk())));
-        if (auto const sle = env.le(master); BEAST_EXPECT(sle))
+        // The fee of each first manifest of 208 bytes is
+        // 10 * (100 + 10 * 208) = 21'800 drops.
         {
-            BEAST_EXPECTS(
-                sle->getFieldH256(sfManifestID) == keylet::manifest(master.pk()).key,
-                to_string(sle->getFieldH256(sfManifestID)));
+            testcase("Account delete: the Manifest entries go with the account");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master, dest);
+            env.close();
+
+            expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tesSUCCESS");
+            env.close();
+
+            // Neither entry blocks the deletion.
+            BEAST_EXPECTS(blockers(env).empty(), std::to_string(blockers(env).size()));
+
+            incLgrSeqForAccDel(env, master);
+            auto const deleteFee = drops(env.current()->fees().increment);
+            env(acctdelete(master, dest), Fee(deleteFee));
+            env.close();
+
+            BEAST_EXPECT(!env.le(keylet::account(master.id())));
+            BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
+            BEAST_EXPECT(!env.le(keylet::manifest(eph1.pk())));
+            BEAST_EXPECT(!env.le(keylet::ownerDir(master.id())));
+            env.require(Balance(dest, XRP(1000) + XRP(1000) - drops(21'800) - deleteFee));
         }
 
-        // The account paid for its manifest of 208 bytes,
-        // 10 * (100 + 10 * 208), and a tec result claims the Fee of the
-        // refused delete.
-        env.require(Balance(master, XRP(1000) - drops(21'800) - deleteFee));
+        {
+            testcase("Account delete: after a rotation");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master, dest);
+            env.close();
 
-        // An account of the same age without one goes as usual.
-        env(acctdelete(plain, dest), Fee(drops(env.current()->fees().increment)));
-        env.close();
+            expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tesSUCCESS");
+            env.close();
+            expectEngineResult(submit(env, makeManifest(master, eph2, 2)), "tesSUCCESS");
+            env.close();
 
-        BEAST_EXPECT(!env.le(keylet::account(plain.id())));
+            incLgrSeqForAccDel(env, master);
+            env(acctdelete(master, dest), Fee(drops(env.current()->fees().increment)));
+            env.close();
+
+            BEAST_EXPECT(!env.le(keylet::account(master.id())));
+            BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
+            BEAST_EXPECT(!env.le(keylet::manifest(eph1.pk())));
+            BEAST_EXPECT(!env.le(keylet::manifest(eph2.pk())));
+        }
+
+        // The fee of the revocation of 107 bytes is
+        // 10 * (100 + 10 * 107) = 11'700 drops.
+        {
+            testcase("Account delete: a revocation keeps the account");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master, dest);
+            env.close();
+
+            expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tesSUCCESS");
+            env.close();
+            expectEngineResult(
+                submit(env, makeManifest(master, eph1, revocationSequence)), "tesSUCCESS");
+            env.close();
+
+            incLgrSeqForAccDel(env, master);
+            auto const deleteFee = drops(env.current()->fees().increment);
+            env(acctdelete(master, dest), Fee(deleteFee), Ter(tecHAS_OBLIGATIONS));
+            env.close();
+
+            // The revocation is the one entry that blocks the deletion.
+            auto const masterKey = keylet::manifest(master.pk()).key;
+            BEAST_EXPECTS(
+                blockers(env) == std::set<std::string>{to_string(masterKey)},
+                std::to_string(blockers(env).size()));
+
+            BEAST_EXPECT(env.le(keylet::manifest(master.pk())));
+            if (auto const sle = env.le(master); BEAST_EXPECT(sle))
+            {
+                BEAST_EXPECTS(
+                    sle->getFieldH256(sfManifestID) == masterKey,
+                    to_string(sle->getFieldH256(sfManifestID)));
+            }
+            BEAST_EXPECTS(env.ownerCount(master) == 1, std::to_string(env.ownerCount(master)));
+
+            // A tec result claims the Fee of the refused delete.
+            env.require(Balance(master, XRP(1000) - drops(21'800) - drops(11'700) - deleteFee));
+        }
+
+        {
+            testcase("Account delete: the first envelope does not apply to the new account");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master, dest);
+            env.close();
+
+            auto const manifest = makeManifest(master, eph1, 1);
+            auto const first = canonicalTx(env, manifest);
+            if (!BEAST_EXPECT(first))
+                return;
+            expectEngineResult(submit(env, first), "tesSUCCESS");
+            env.close();
+
+            incLgrSeqForAccDel(env, master);
+            env(acctdelete(master, dest), Fee(drops(env.current()->fees().increment)));
+            env.close();
+            BEAST_EXPECT(!env.le(keylet::account(master.id())));
+
+            env(pay(env.master, master, XRP(1000)));
+            env.close();
+
+            // The new account starts at the sequence of its ledger, which is
+            // above the sequence that the first envelope carries.
+            {
+                auto const ter = applyDirect(env, first);
+                BEAST_EXPECTS(ter == tefPAST_SEQ, transToken(ter));
+            }
+
+            auto const second = canonicalTx(env, manifest);
+            if (!BEAST_EXPECT(second))
+                return;
+            BEAST_EXPECTS(
+                second->getTransactionID() != first->getTransactionID(),
+                to_string(second->getTransactionID()));
+            expectEngineResult(submit(env, second), "tesSUCCESS");
+            env.close();
+            BEAST_EXPECT(env.le(keylet::manifest(master.pk())));
+            BEAST_EXPECT(env.le(keylet::manifest(eph1.pk())));
+            BEAST_EXPECTS(env.ownerCount(master) == 2, std::to_string(env.ownerCount(master)));
+        }
+
+        {
+            testcase("Account delete: the signing key is free for another account");
+            Env env{*this, makeConfig(), features};
+            Account const other{"other", KeyType::Ed25519};
+            env.fund(XRP(1000), master, other, dest);
+            env.close();
+
+            expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tesSUCCESS");
+            env.close();
+
+            incLgrSeqForAccDel(env, master);
+            env(acctdelete(master, dest), Fee(drops(env.current()->fees().increment)));
+            env.close();
+
+            expectEngineResult(submit(env, makeManifest(other, eph1, 1)), "tesSUCCESS");
+            env.close();
+            if (auto const sle = env.le(keylet::manifest(eph1.pk())); BEAST_EXPECT(sle))
+            {
+                BEAST_EXPECTS(
+                    sle->getAccountID(sfAccount) == other.id(),
+                    to_string(sle->getAccountID(sfAccount)));
+            }
+        }
+
+        {
+            testcase("Account delete: an account with no manifest");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master, dest);
+            env.close();
+
+            incLgrSeqForAccDel(env, master);
+            auto const deleteFee = drops(env.current()->fees().increment);
+            env(acctdelete(master, dest), Fee(deleteFee));
+            env.close();
+
+            BEAST_EXPECT(!env.le(keylet::account(master.id())));
+            env.require(Balance(dest, XRP(1000) + XRP(1000) - deleteFee));
+        }
+
+        // The account names a master copy that is not in the ledger, and the
+        // owner directory still holds its key. No transaction builds such a
+        // ledger.
+        {
+            testcase("Account delete: the master copy is missing");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master, dest);
+            env.close();
+
+            expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tesSUCCESS");
+            env.close();
+
+            incLgrSeqForAccDel(env, master);
+            auto const jt =
+                env.jt(acctdelete(master, dest), Fee(drops(env.current()->fees().increment)));
+            if (!BEAST_EXPECT(jt.stx))
+                return;
+            auto const [ter, logText] = applyDirectLog(env, jt.stx, [&](OpenView& view) {
+                rawErase(view, keylet::manifest(master.pk()));
+            });
+            BEAST_EXPECTS(ter == tefBAD_LEDGER, transToken(ter));
+            BEAST_EXPECTS(logText.contains("has index to object that is missing"), logText);
+
+            env.close();
+            BEAST_EXPECT(env.le(keylet::account(master.id())));
+            BEAST_EXPECT(env.le(keylet::manifest(master.pk())));
+        }
     }
 
     void
@@ -4111,7 +4267,10 @@ class SetManifest_test : public beast::unit_test::Suite
             env.ownerCount(account) == keys.size(),
             "owner count " + std::to_string(env.ownerCount(account)));
 
+        // Of the Manifest entries, only a revocation blocks the deletion of
+        // its account.
         std::set<std::string> expected;
+        std::set<std::string> revocations;
         for (auto const& key : keys)
         {
             expected.insert(to_string(key.key));
@@ -4121,6 +4280,8 @@ class SetManifest_test : public beast::unit_test::Suite
                 check(false, "no entry with sfOwnerNode at " + to_string(key.key));
                 continue;
             }
+            if (sle->getFieldU32(sfSequence) == std::numeric_limits<std::uint32_t>::max())
+                revocations.insert(to_string(key.key));
             auto const page =
                 env.le(keylet::page(keylet::ownerDir(account.id()), sle->getFieldU64(sfOwnerNode)));
             check(
@@ -4134,7 +4295,7 @@ class SetManifest_test : public beast::unit_test::Suite
             std::string text{deletionBlockersOnly ? "deletion blockers:" : "account_objects:"};
             for (auto const& index : listed)
                 text += ' ' + index;
-            check(listed == expected, text);
+            check(listed == (deletionBlockersOnly ? revocations : expected), text);
         }
     }
 
