@@ -4,6 +4,7 @@
 
 #include <xrpld/app/main/Application.h>
 
+#include <xrpl/basics/base64.h>
 #include <xrpl/config/Constants.h>
 
 #include <boost/asio/as_tuple.hpp>
@@ -315,6 +316,12 @@ StandInHttpServer::serve()
         while (!ec)
             ec = std::get<0>(co_await socket.async_read_some(asio::buffer(rest), awaited));
     }
+}
+
+std::string
+basicAuthorization(std::string_view login)
+{
+    return std::format("Basic {}", base64Encode(login));
 }
 
 }  // namespace xrpl::test
