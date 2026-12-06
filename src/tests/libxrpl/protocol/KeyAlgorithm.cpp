@@ -3,6 +3,7 @@
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/hash/uhash.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
@@ -121,6 +122,15 @@ TEST(KeyAlgorithm, row_data)
     EXPECT_EQ(ed25519->maxSignatureSize, 64u);
     EXPECT_EQ(ed25519->amendment, nullptr);
 
+    auto const* const falcon = keyAlgorithm(KeyType::Falcon);
+    ASSERT_NE(falcon, nullptr);
+    EXPECT_EQ(falcon->publicKeySize, 897u);
+    ASSERT_EQ(falcon->headers.size(), 1u);
+    EXPECT_EQ(falcon->headers[0], 0x09);
+    EXPECT_EQ(falcon->minSignatureSize, 666u);
+    EXPECT_EQ(falcon->maxSignatureSize, 666u);
+    EXPECT_EQ(falcon->amendment, &featureQuantumFalcon);
+
     EXPECT_EQ(keyAlgorithm(static_cast<KeyType>(99)), nullptr);
 }
 
@@ -211,6 +221,79 @@ TEST(KeyAlgorithm, gate_checks_role_and_set)
     EXPECT_TRUE(isKeyAllowed(secp256k1, KeyRole::ValidatorSigning, compiled));
     EXPECT_FALSE(isKeyAllowed(ed25519, KeyRole::ValidatorSigning, compiled));
     EXPECT_FALSE(isKeyAllowed(makeSlice(unknown), kEveryRole, compiled));
+}
+
+TEST(KeyAlgorithm, falcon_roles_need_quantum_falcon)
+{
+    auto const falcon = generateKeyPair(KeyType::Falcon, generateSeed("masterpassphrase")).first;
+    std::unordered_set<UInt256, beast::Uhash<>> const noPresets{};
+    std::unordered_set<UInt256, beast::Uhash<>> const falconPresets{featureQuantumFalcon};
+    Rules const noRules{noPresets};
+    Rules const falconRules{falconPresets};
+
+    // Falcon has every role, in a set that has its row.
+    for (auto const role : {
+             KeyRole::Account,
+             KeyRole::ValidatorMaster,
+             KeyRole::ValidatorSigning,
+             KeyRole::PublisherKey,
+             KeyRole::NodeIdentity,
+         })
+    {
+        EXPECT_TRUE(isKeyAllowed(falcon, role, falconRules));
+        EXPECT_TRUE(isKeyAllowed(falcon, role, EnabledAlgorithms::compiled()));
+        EXPECT_FALSE(isKeyAllowed(falcon, role, noRules));
+        EXPECT_FALSE(isKeyAllowed(falcon, role, EnabledAlgorithms::alwaysEnabled()));
+    }
+
+    // The 897-byte size with another first byte, and one byte shorter or longer, match no row.
+    std::vector<std::uint8_t> otherHeader(897, 0);
+    otherHeader[0] = 0x0A;
+    EXPECT_FALSE(isKeyAllowed(makeSlice(otherHeader), kEveryRole, falconRules));
+    for (std::size_t const size : {896u, 898u})
+    {
+        std::vector<std::uint8_t> bytes(size, 0);
+        bytes[0] = 0x09;
+        EXPECT_FALSE(isKeyAllowed(makeSlice(bytes), kEveryRole, falconRules));
+    }
+
+    // featureQuantumFalcon raises the largest key and signature of the set.
+    EXPECT_EQ(maxPublicKeySize(noRules), 33u);
+    EXPECT_EQ(maxSignatureSize(noRules), 72u);
+    EXPECT_EQ(maxPublicKeySize(falconRules), 897u);
+    EXPECT_EQ(maxSignatureSize(falconRules), 666u);
+}
+
+TEST(KeyAlgorithm, public_key_type_takes_the_rules)
+{
+    auto const seed = generateSeed("masterpassphrase");
+    std::unordered_set<UInt256, beast::Uhash<>> const noPresets{};
+    std::unordered_set<UInt256, beast::Uhash<>> const falconPresets{featureQuantumFalcon};
+    Rules const noRules{noPresets};
+    Rules const falconRules{falconPresets};
+
+    for (auto const type : {KeyType::Secp256k1, KeyType::Ed25519, KeyType::Falcon})
+    {
+        SCOPED_TRACE(to_string(type));
+        auto const pk = generateKeyPair(type, seed).first;
+
+        EXPECT_EQ(publicKeyType(pk), type);
+        EXPECT_EQ(publicKeyType(pk.slice(), falconRules), type);
+        if (type == KeyType::Falcon)
+        {
+            EXPECT_FALSE(publicKeyType(pk.slice(), noRules));
+        }
+        else
+        {
+            EXPECT_EQ(publicKeyType(pk.slice(), noRules), type);
+        }
+    }
+
+    // Bytes that no row matches have no type under any rules.
+    std::array<std::uint8_t, 33> const unknown{0x04};
+    EXPECT_FALSE(publicKeyType(makeSlice(unknown), noRules));
+    EXPECT_FALSE(publicKeyType(makeSlice(unknown), falconRules));
+    EXPECT_FALSE(publicKeyType(Slice{}, falconRules));
 }
 
 TEST(KeyAlgorithm, base58_round_trip_per_row)
