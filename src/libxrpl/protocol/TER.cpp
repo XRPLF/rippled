@@ -141,6 +141,7 @@ transResults()
         MAKE_ERROR(tefEXCEEDS_LIMIT,               "The transaction exceeds a limit set by fee voting."),
         MAKE_ERROR(tefPAST_MANIFEST_SEQ,           "The submitted manifest's sequence is not newer than the current."),
         MAKE_ERROR(tefREVOKED_MANIFEST,            "The submitted manifest is for a revoked master key."),
+        MAKE_ERROR(tefMANIFEST_KEY_IN_USE,         "A key the submitted manifest names is already in use by another manifest."),
 
         MAKE_ERROR(telLOCAL_ERROR,            "Local failure."),
         MAKE_ERROR(telBAD_DOMAIN,             "Domain too long."),
@@ -233,9 +234,10 @@ transResults()
         MAKE_ERROR(terLOCKED,                 "Fund is locked."),
         MAKE_ERROR(terNO_PERMISSION,          "No permission to perform requested operation."),
         MAKE_ERROR(terTICKET_RESERVED,        "Ticket is reserved."),
+        MAKE_ERROR(terINSUF_RESERVE,          "The account cannot hold the reserve of this entry; it may succeed once it holds more XRP."),
 
         MAKE_ERROR(tesSUCCESS,                "The transaction was applied. Only final in a validated ledger."),
-    };
+    };  // LCOV_EXCL_LINE the arcs are the guard and the exceptions of the static initializer
     // clang-format on
 
 #undef MAKE_ERROR

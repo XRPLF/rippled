@@ -23,6 +23,7 @@
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/server/LoadFeeTrack.h>
@@ -3623,6 +3624,34 @@ public:
     }
 
     void
+    testSignOversize()
+    {
+        testcase("sign of a transaction over the size limit");
+        using namespace std::chrono_literals;
+        using namespace test::jtx;
+
+        Env env{*this};
+
+        // An AccountSet with two fields of 600'000 bytes each. The sign path
+        // has no limit for either field. The serialized transaction is over
+        // 1 MiB, so the parse of its own bytes throws.
+        std::string const large(1'200'000, 'A');
+        json::Value req;
+        req[jss::secret] = "masterpassphrase";
+        req[jss::tx_json][jss::TransactionType] = jss::AccountSet;
+        req[jss::tx_json][jss::Account] = env.master.human();
+        req[jss::tx_json][sfDomain.jsonName] = large;
+        req[jss::tx_json][sfMessageKey.jsonName] = large;
+
+        auto const result =
+            transactionSign(req, 1, NetworkOPs::FailHard::Yes, Role::ADMIN, 1s, env.app());
+        BEAST_EXPECTS(result[jss::error] == "internal", result[jss::error].asString());
+        BEAST_EXPECTS(
+            result[jss::error_message] == "Unable to sterilize transaction.",
+            result[jss::error_message].asString());
+    }
+
+    void
     run() override
     {
         testBadRpcCommand();
@@ -3631,6 +3660,7 @@ public:
         testAutoFillEscalatedFees();
         testAutoFillNetworkID();
         testTransactionRPC();
+        testSignOversize();
     }
 };
 
