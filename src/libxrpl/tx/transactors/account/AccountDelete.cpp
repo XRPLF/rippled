@@ -253,8 +253,10 @@ AccountDelete::preclaim(PreclaimContext const& ctx)
 
     auto const sleAccount = ctx.view.read(keylet::account(account));
     XRPL_ASSERT(sleAccount, "xrpl::AccountDelete::preclaim : non-null account");
+    // LCOV_EXCL_START checkSeqProxy returned terNO_ACCOUNT for a missing account
     if (!sleAccount)
         return terNO_ACCOUNT;
+    // LCOV_EXCL_STOP
 
     // If an issuer has any issued NFTs resident in the ledger then it
     // cannot be deleted.
@@ -277,6 +279,12 @@ AccountDelete::preclaim(PreclaimContext const& ctx)
     }
     if (sleAccount->isFieldPresent(sfSponsoringOwnerCount) ||
         sleAccount->isFieldPresent(sfSponsoringAccountCount))
+        return tecHAS_OBLIGATIONS;
+
+    // An account that has published a manifest always holds at least the
+    // master copy of its manifest, so the account stays. This check comes
+    // before tecTOO_SOON.
+    if (sleAccount->isFieldPresent(sfManifestID))
         return tecHAS_OBLIGATIONS;
 
     // We don't allow an account to be deleted if its sequence number
@@ -326,7 +334,7 @@ AccountDelete::preclaim(PreclaimContext const& ctx)
         // Make sure any directory node types that we find are the kind
         // we can delete.
         auto const sleItem = ctx.view.read(keylet::child(dirEntry));
-        if (!sleItem)
+        if (!sleItem)  // LCOV_EXCL_LINE an entry of the directory is in the ledger
         {
             // Directory node has an invalid index.  Bail out.
             // LCOV_EXCL_START

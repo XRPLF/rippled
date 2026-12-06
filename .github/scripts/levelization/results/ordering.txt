@@ -64,6 +64,7 @@ libxrpl.tx > xrpl.protocol
 libxrpl.tx > xrpl.server
 libxrpl.tx > xrpl.tx
 test.app > test.jtx
+test.app > test.overlay
 test.app > tests.libxrpl
 test.app > test.unit_test
 test.app > xrpl.basics
@@ -150,6 +151,7 @@ test.overlay > xrpl.protocol
 test.overlay > xrpl.resource
 test.overlay > xrpl.server
 test.overlay > xrpl.shamap
+test.overlay > xrpl.tx
 test.protocol > test.jtx
 test.protocol > test.unit_test
 test.protocol > xrpl.basics

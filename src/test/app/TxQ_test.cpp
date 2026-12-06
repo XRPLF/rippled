@@ -11,6 +11,7 @@
 #include <test/jtx/flags.h>
 #include <test/jtx/jtx_json.h>
 #include <test/jtx/last_ledger_sequence.h>
+#include <test/jtx/manifest.h>
 #include <test/jtx/multisign.h>
 #include <test/jtx/noop.h>
 #include <test/jtx/offer.h>
@@ -40,7 +41,10 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/Units.h>
@@ -54,10 +58,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace xrpl::test {
 
@@ -119,6 +125,42 @@ class TxQPosNegFlows_test : public beast::unit_test::Suite
     calcMedFeeLevel(FeeLevel64 const feeLevel)
     {
         return calcMedFeeLevel(feeLevel, feeLevel);
+    }
+
+    // The config of the SetManifest cases: at most 3 transactions in the open
+    // ledger before the fee escalates, the network ID of the manifest
+    // helpers, and the reference fee of 10 drops that the asserted fees
+    // come from.
+    static std::unique_ptr<Config>
+    makeManifestConfig()
+    {
+        auto cfg = jtx::networkID(
+            jtx::makeConfig({{Keys::kMinimumTxnInLedgerStandalone, "3"}}),
+            jtx::kManifestTestNetworkID);
+        cfg->fees.referenceFee = 10;
+        return cfg;
+    }
+
+    // Brings the open ledger to 7 transactions and queues one more at the
+    // base fee. The caller keeps the limit of the open ledger at 3: each
+    // ledger it closed before holds fewer than 3 transactions.
+    // With 7 transactions and a limit of 3 the required fee level
+    // is 256 * 500 * 49 / 9 = 696'888. The SetManifest fee of 21'800 drops
+    // pays the level 21'800 * 256 / 10 = 558'080, which is below it.
+    void
+    escalateOpenLedger(jtx::Env& env, jtx::Account const& account)
+    {
+        using namespace jtx;
+
+        fillQueue(env, account);
+        while (env.app().getTxQ().getMetrics(*env.current()).txInLedger < 7)
+            env(noop(account), Fee(openLedgerCost(env)));
+        env(noop(account), Ter(terQUEUED));
+
+        auto const metrics = env.app().getTxQ().getMetrics(*env.current());
+        BEAST_EXPECTS(metrics.txPerLedger == 3, std::to_string(metrics.txPerLedger));
+        BEAST_EXPECTS(metrics.txInLedger == 7, std::to_string(metrics.txInLedger));
+        BEAST_EXPECTS(metrics.txCount == 1, std::to_string(metrics.txCount));
     }
 
     std::size_t
@@ -2412,6 +2454,144 @@ public:
             Fee(openLedgerCost(env)),
             Ter(tesSUCCESS));
         checkMetrics(*this, env, 0, 8, 6, 4);
+    }
+
+    void
+    testSetManifestDirectApply()
+    {
+        using namespace jtx;
+        testcase("SetManifest is applied directly");
+
+        Env env{*this, makeManifestConfig()};
+
+        Account const alice{"alice"};
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+
+        // Each funding is in a ledger of its own, so that no closed ledger
+        // raises the limit of the open ledger above 3.
+        env.fund(XRP(50'000), alice);
+        env.close();
+        env.fund(XRP(1'000), master);
+        env.close();
+
+        escalateOpenLedger(env, alice);
+
+        // The SetManifest joins the open ledger and not the queue, although
+        // its fee is below the escalated fee.
+        auto const result = submitManifest(env, makeManifest(master, ephemeral, 1));
+        BEAST_EXPECTS(result[jss::engine_result] == "tesSUCCESS", result.toStyledString());
+        auto const after = env.app().getTxQ().getMetrics(*env.current());
+        BEAST_EXPECTS(after.txInLedger == 8, std::to_string(after.txInLedger));
+        BEAST_EXPECTS(after.txCount == 1, std::to_string(after.txCount));
+
+        env.close();
+        BEAST_EXPECT(env.closed()->exists(keylet::manifest(master.pk())));
+    }
+
+    void
+    testSetManifestOneAccountFill()
+    {
+        using namespace jtx;
+        testcase("One account adds one SetManifest to an open ledger");
+
+        Env env{*this, makeManifestConfig()};
+
+        Account const alice{"alice"};
+        Account const master{"master", KeyType::Ed25519};
+
+        // Each funding is in a ledger of its own, so that no closed ledger
+        // raises the limit of the open ledger above 3.
+        env.fund(XRP(50'000), alice);
+        env.close();
+        env.fund(XRP(1'000), master);
+        env.close();
+
+        escalateOpenLedger(env, alice);
+
+        // Five manifests of one account go to one open ledger. Only the
+        // first is applied there; each of the others waits for a later
+        // ledger.
+        for (std::uint32_t seq = 1; seq <= 5; ++seq)
+        {
+            Account const ephemeral{"ephemeral" + std::to_string(seq), KeyType::Ed25519};
+            auto const result = submitManifest(env, makeManifest(master, ephemeral, seq));
+            BEAST_EXPECTS(
+                result[jss::engine_result] == (seq == 1 ? "tesSUCCESS" : "terRETRY"),
+                std::to_string(seq) + ": " + result.toStyledString());
+        }
+        auto const after = env.app().getTxQ().getMetrics(*env.current());
+        BEAST_EXPECTS(after.txInLedger == 8, std::to_string(after.txInLedger));
+
+        env.close();
+
+        // The ledger that closed holds the first manifest, and the account
+        // paid for one: 10 * (100 + 10 * 208).
+        auto const closed = env.closed();
+        auto const sle = closed->read(keylet::manifest(master.pk()));
+        if (!BEAST_EXPECT(sle))
+            return;
+        BEAST_EXPECTS(sle->at(sfSequence) == 1, std::to_string(sle->at(sfSequence)));
+        auto const root = closed->read(keylet::account(master.id()));
+        if (!BEAST_EXPECT(root))
+            return;
+        BEAST_EXPECTS(
+            root->at(sfBalance) == XRP(1'000) - drops(21'800),
+            to_string(STAmount{root->at(sfBalance)}));
+    }
+
+    void
+    testSetManifestManyAccountsPay()
+    {
+        using namespace jtx;
+        testcase("Each SetManifest in a ledger pays its fixed fee");
+
+        Env env{*this, makeManifestConfig()};
+
+        Account const alice{"alice"};
+        std::vector<Account> masters;
+        for (int i = 0; i < 5; ++i)
+            masters.emplace_back("master" + std::to_string(i), KeyType::Ed25519);
+
+        // Each funding is in a ledger of its own, so that no closed ledger
+        // raises the limit of the open ledger above 3.
+        env.fund(XRP(50'000), alice);
+        env.close();
+        for (auto const& master : masters)
+        {
+            env.fund(XRP(1'000), master);
+            env.close();
+        }
+
+        escalateOpenLedger(env, alice);
+
+        // One manifest of each of five accounts goes to one open ledger.
+        // Each is applied there.
+        for (auto const& master : masters)
+        {
+            Account const ephemeral{"ephemeral of " + master.name(), KeyType::Ed25519};
+            auto const result = submitManifest(env, makeManifest(master, ephemeral, 1));
+            BEAST_EXPECTS(
+                result[jss::engine_result] == "tesSUCCESS",
+                master.name() + ": " + result.toStyledString());
+        }
+        auto const after = env.app().getTxQ().getMetrics(*env.current());
+        BEAST_EXPECTS(after.txInLedger == 12, std::to_string(after.txInLedger));
+
+        env.close();
+
+        // Each account paid for its manifest in the ledger that closed:
+        // 10 * (100 + 10 * 208).
+        auto const closed = env.closed();
+        for (auto const& master : masters)
+        {
+            auto const root = closed->read(keylet::account(master.id()));
+            if (!BEAST_EXPECT(root))
+                return;
+            BEAST_EXPECTS(
+                root->at(sfBalance) == XRP(1'000) - drops(21'800),
+                master.name() + ": " + to_string(STAmount{root->at(sfBalance)}));
+        }
     }
 
     void
@@ -4774,6 +4954,9 @@ public:
         testInFlightBalance();
         testSponsorTxCannotQueue();
         testDelegateTxCannotQueue();
+        testSetManifestDirectApply();
+        testSetManifestOneAccountFill();
+        testSetManifestManyAccountsPay();
         testConsequences();
     }
 
