@@ -880,7 +880,8 @@ TEST_F(ListSigningTest, append_reads_entry_manifests)
     // as the token's, at the top level or in an entry, whose manifest the
     // new document would copy.
     {
-        std::string const padded = publisher.token.manifest + std::string(400, '!');
+        std::string const padded = publisher.token.manifest +
+            std::string(kMaxManifestBase64 + 1 - publisher.token.manifest.size(), '!');
         auto top = v2;
         top[jss::manifest] = padded;
         auto entry = v2;
@@ -1162,7 +1163,8 @@ TEST_F(ListSigningTest, verify_rejects_version_2_documents)
     }
     {
         // A manifest longer than a server reads is refused, at the top level and in an entry
-        std::string const padded = publisher.token.manifest + std::string(400, '!');
+        std::string const padded = publisher.token.manifest +
+            std::string(kMaxManifestBase64 + 1 - publisher.token.manifest.size(), '!');
         auto bad = good;
         bad[jss::manifest] = padded;
         expectError(bad, "\"manifest\" does not deserialize and verify");
