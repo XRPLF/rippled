@@ -499,6 +499,12 @@ private:
          * Updates fee metrics based on the transactions in the ReadView
          * for use in fee escalation calculations.
          *
+         * A transaction read from a leaf without its signing fields
+         * (WitnessSeparation) is left out of the median fee level when its
+         * base fee depends on those fields: a multi-signed transaction, a
+         * sponsored one, a Batch or a LoanSet. It still counts toward the
+         * number of transactions in the ledger.
+         *
          * @param app Xrpld Application object.
          * @param view View of the LCL that was just closed or received.
          * @param timeLeap Indicates that xrpld is under load so fees

@@ -79,6 +79,22 @@ STTx::STTx(STObject&& object)
 
 STTx::STTx(SerialIter& sit) : STObject(sfTransaction)
 {
+    readFields(sit);
+    tid_ = getHash(HashPrefix::TransactionId);
+    buildBatchTxns();
+    setPublishedPqKeyID();
+}
+
+STTx::STTx(SerialIter& sit, UInt256 const& id) : STObject(sfTransaction), tid_(id)
+{
+    readFields(sit);
+    buildBatchTxns();
+    setPublishedPqKeyID();
+}
+
+void
+STTx::readFields(SerialIter& sit)
+{
     int const length = sit.getBytesLeft();
 
     if ((length < kTxMinSizeBytes) || (length > kTxMaxSizeBytes))
@@ -90,9 +106,6 @@ STTx::STTx(SerialIter& sit) : STObject(sfTransaction)
     txType_ = safeCast<TxType>(getFieldU16(sfTransactionType));
 
     applyTemplate(getTxFormat(txType_)->getSOTemplate());  // May throw
-    tid_ = getHash(HashPrefix::TransactionId);
-    buildBatchTxns();
-    setPublishedPqKeyID();
 }
 
 STTx::STTx(TxType type, std::function<void(STObject&)> assembler) : STObject(sfTransaction)
@@ -1025,6 +1038,13 @@ isPseudoTx(STObject const& tx)
     auto const tt = safeCast<TxType>(*t);
 
     return tt == ttAMENDMENT || tt == ttFEE || tt == ttUNL_MODIFY;
+}
+
+bool
+signaturesOmitted(STTx const& tx)
+{
+    return !tx.isFieldPresent(sfTxnSignature) && !tx.isFieldPresent(sfSigners) && !isPseudoTx(tx) &&
+        !tx.isFlag(tfInnerBatchTxn);
 }
 
 }  // namespace xrpl

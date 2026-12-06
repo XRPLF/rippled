@@ -2017,6 +2017,17 @@ ApplicationImp::loadOldLedger(
                     // LCOV_EXCL_STOP
                 }
             }
+
+            // The parent's rules applied the ledger's transactions. Under WitnessSeparation its
+            // leaves hold no signing fields, so a replay would apply other transactions.
+            if (loadLedger->rules().enabled(featureWitnessSeparation))
+            {
+                JLOG(journal_.fatal())
+                    << "Cannot replay ledger " << replayLedger->header().seq
+                    << ": WitnessSeparation is enabled in its parent, so its transactions are "
+                       "stored without their signatures";
+                return false;
+            }
         }
         using namespace std::chrono_literals;
         using namespace date;

@@ -428,9 +428,10 @@ SQLiteDatabase::oldestAccountTxPage(AccountTxPageOptions const& options)
     auto const onTransaction = [&ret, &app = registry_.get().getApp()](
                                    std::uint32_t ledgerIndex,
                                    std::string const& status,
+                                   UInt256 const& transID,
                                    Blob const& rawTxn,
                                    Blob const& rawMeta) {
-        convertBlobsToTxResult(ret, ledgerIndex, status, rawTxn, rawMeta, app);
+        convertBlobsToTxResult(ret, ledgerIndex, status, transID, rawTxn, rawMeta, app);
     };
 
     if (existsTransaction())
@@ -459,9 +460,10 @@ SQLiteDatabase::newestAccountTxPage(AccountTxPageOptions const& options)
     auto const onTransaction = [&ret, &app = registry_.get().getApp()](
                                    std::uint32_t ledgerIndex,
                                    std::string const& status,
+                                   UInt256 const& transID,
                                    Blob const& rawTxn,
                                    Blob const& rawMeta) {
-        convertBlobsToTxResult(ret, ledgerIndex, status, rawTxn, rawMeta, app);
+        convertBlobsToTxResult(ret, ledgerIndex, status, transID, rawTxn, rawMeta, app);
     };
 
     if (existsTransaction())
@@ -487,11 +489,14 @@ SQLiteDatabase::oldestAccountTxPageB(AccountTxPageOptions const& options)
         saveLedgerAsync(app, seq);
     };
     MetaTxsList ret;
-    auto const onTransaction =
-        [&ret](
-            std::uint32_t ledgerIndex, std::string const& status, Blob&& rawTxn, Blob&& rawMeta) {
-            ret.emplace_back(std::move(rawTxn), std::move(rawMeta), ledgerIndex);
-        };
+    auto const onTransaction = [&ret](
+                                   std::uint32_t ledgerIndex,
+                                   std::string const& status,
+                                   UInt256 const& transID,
+                                   Blob&& rawTxn,
+                                   Blob&& rawMeta) {
+        ret.emplace_back(std::move(rawTxn), std::move(rawMeta), ledgerIndex, transID);
+    };
 
     if (existsTransaction())
     {
@@ -516,11 +521,14 @@ SQLiteDatabase::newestAccountTxPageB(AccountTxPageOptions const& options)
         saveLedgerAsync(app, seq);
     };
     MetaTxsList ret;
-    auto const onTransaction =
-        [&ret](
-            std::uint32_t ledgerIndex, std::string const& status, Blob&& rawTxn, Blob&& rawMeta) {
-            ret.emplace_back(std::move(rawTxn), std::move(rawMeta), ledgerIndex);
-        };
+    auto const onTransaction = [&ret](
+                                   std::uint32_t ledgerIndex,
+                                   std::string const& status,
+                                   UInt256 const& transID,
+                                   Blob&& rawTxn,
+                                   Blob&& rawMeta) {
+        ret.emplace_back(std::move(rawTxn), std::move(rawMeta), ledgerIndex, transID);
+    };
 
     if (existsTransaction())
     {

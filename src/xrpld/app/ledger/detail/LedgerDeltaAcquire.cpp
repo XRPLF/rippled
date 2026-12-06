@@ -170,6 +170,19 @@ LedgerDeltaAcquire::processData(
 }
 
 void
+LedgerDeltaAcquire::fallBackToInboundLedgers()
+{
+    ScopedLockType sl(mtx_);
+    if (isDone() || fallBack_)
+        return;
+
+    JLOG(journal_.debug()) << "Fall back for " << hash_ << ": the delta has no signing fields";
+    timerInterval_ = ledger_replay_parameters::kSubTaskFallbackTimeout;
+    fallBack_ = true;
+    trigger(0, sl);
+}
+
+void
 LedgerDeltaAcquire::addDataCallback(InboundLedger::Reason reason, OnDeltaDataCB&& cb)
 {
     ScopedLockType sl(mtx_);

@@ -80,6 +80,14 @@ public:
         std::map<std::uint32_t, std::shared_ptr<STTx const>>&& orderedTxns);
 
     /**
+     * Stop asking peers for the delta and acquire the ledger from InboundLedgers, as when the
+     * peers do not support ledger replay. Called when a peer's delta holds transactions without
+     * their signing fields, which cannot be replayed. Does nothing once the task is done.
+     */
+    void
+    fallBackToInboundLedgers();
+
+    /**
      * Try to build the ledger if not already
      * @param parent  parent ledger
      * @return  the ledger if built, nullptr otherwise (e.g. waiting for peers'

@@ -3669,6 +3669,9 @@ NetworkOPsImp::transJson(
         jvObj[jss::ledger_current_index] = ledger->header().seq;
     }
 
+    if (signaturesOmitted(*transaction))
+        jvObj[jss::signatures_omitted] = true;
+
     jvObj[jss::status] = validated ? "closed" : "proposed";
     jvObj[jss::engine_result] = sToken;
     jvObj[jss::engine_result_code] = result;

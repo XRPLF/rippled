@@ -57,6 +57,17 @@ public:
 
     explicit STTx(SerialIter& sit);
     explicit STTx(SerialIter&& sit);
+
+    /**
+     * Constructs a transaction read from a closed ledger's leaf or from transaction.db.
+     *
+     * Takes the transaction ID from the caller instead of hashing the bytes, because a leaf
+     * written under WitnessSeparation holds the transaction without its signing fields.
+     *
+     * @param sit The serialized transaction.
+     * @param id The ID of the full transaction: the leaf key or the TransID column.
+     */
+    STTx(SerialIter& sit, UInt256 const& id);
     explicit STTx(STObject&& object);
 
     /**
@@ -280,6 +291,11 @@ private:
         std::vector<UInt256> const& txIds,
         PQKeyContext& keys) const;
 
+    // Read the fields from sit and apply the template of the transaction type. Throws on a
+    // length out of range, an object terminator or an unknown type.
+    void
+    readFields(SerialIter& sit);
+
     void
     buildBatchTxns();
 
@@ -320,6 +336,17 @@ sterilize(STTx const& stx);
  */
 bool
 isPseudoTx(STObject const& tx);
+
+/**
+ * Check whether a transaction came from a leaf written under WitnessSeparation, which leaves out
+ * the top-level signing fields.
+ *
+ * True when the transaction has neither TxnSignature nor Signers and is neither a
+ * pseudo-transaction nor a Batch inner transaction. Every other transaction that a ledger applies
+ * carries one of those two fields, so the rule needs no ledger rules.
+ */
+bool
+signaturesOmitted(STTx const& tx);
 
 inline STTx::STTx(SerialIter&& sit)  // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
     : STTx(sit)

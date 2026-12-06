@@ -123,8 +123,10 @@ TransactionMaster::fetch(
         }
         else if (type == SHAMapNodeType::TnTransactionMd)
         {
+            // The key is the ID: a leaf of a WitnessSeparation ledger has no signing fields.
             auto blob = SerialIter{item->slice()}.getVL();
-            txn = std::make_shared<STTx const>(SerialIter{blob.data(), blob.size()});
+            SerialIter sit{blob.data(), blob.size()};
+            txn = std::make_shared<STTx const>(sit, item->key());
         }
     }
     else

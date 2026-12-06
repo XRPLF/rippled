@@ -99,6 +99,20 @@ toString(TableType type)
     }
 }
 
+/**
+ * Parse the TransID column, which holds the transaction ID in hex.
+ *
+ * @throws std::runtime_error if the column does not hold a 256-bit hex value.
+ */
+static UInt256
+parseTransID(std::string const& transID)
+{
+    UInt256 id;
+    if (!id.parseHex(transID))
+        Throw<std::runtime_error>("Invalid TransID: " + transID);
+    return id;
+}
+
 DatabasePairValid
 makeLedgerDBs(
     Config const& config,
@@ -637,7 +651,7 @@ std::pair<std::vector<std::shared_ptr<Transaction>>, int>
 getTxHistory(soci::session& session, Application& app, LedgerIndex startIndex, int quantity)
 {
     std::string const sql = std::format(
-        "SELECT LedgerSeq, Status, RawTxn "
+        "SELECT TransID, LedgerSeq, Status, RawTxn "
         "FROM Transactions ORDER BY LedgerSeq DESC LIMIT {},{};",
         startIndex,
         quantity);
@@ -647,6 +661,7 @@ getTxHistory(soci::session& session, Application& app, LedgerIndex startIndex, i
 
     {
         // SOCI requires boost::optional (not std::optional) as parameters.
+        std::string transID;
         boost::optional<std::uint64_t> ledgerSeq;
         boost::optional<std::string> status;
         soci::blob sociRawTxnBlob(session);
@@ -655,6 +670,7 @@ getTxHistory(soci::session& session, Application& app, LedgerIndex startIndex, i
 
         soci::statement st =
             (session.prepare << sql,
+             soci::into(transID),
              soci::into(ledgerSeq),
              soci::into(status),
              soci::into(sociRawTxnBlob, rti));
@@ -671,7 +687,8 @@ getTxHistory(soci::session& session, Application& app, LedgerIndex startIndex, i
                 rawTxn.clear();
             }
 
-            if (auto const trans = Transaction::transactionFromSQL(ledgerSeq, status, rawTxn, app))
+            if (auto const trans = Transaction::transactionFromSQL(
+                    ledgerSeq, status, rawTxn, parseTransID(transID), app))
             {
                 total++;
                 txs.push_back(trans);
@@ -820,7 +837,7 @@ getAccountTxs(
 
     std::string const sql = transactionsSQL(
         app,
-        "AccountTransactions.LedgerSeq,Status,RawTxn,TxnMeta",
+        "AccountTransactions.TransID,AccountTransactions.LedgerSeq,Status,RawTxn,TxnMeta",
         options,
         descending,
         false,
@@ -832,6 +849,7 @@ getAccountTxs(
     int total = 0;
     {
         // SOCI requires boost::optional (not std::optional) as parameters.
+        std::string transID;
         boost::optional<std::uint64_t> ledgerSeq;
         boost::optional<std::string> status;
         soci::blob sociTxnBlob(session), sociTxnMetaBlob(session);
@@ -840,6 +858,7 @@ getAccountTxs(
 
         soci::statement st =
             (session.prepare << sql,
+             soci::into(transID),
              soci::into(ledgerSeq),
              soci::into(status),
              soci::into(sociTxnBlob, rti),
@@ -866,7 +885,8 @@ getAccountTxs(
                 txnMeta.clear();
             }
 
-            auto const txn = Transaction::transactionFromSQL(ledgerSeq, status, rawTxn, app);
+            auto const txn = Transaction::transactionFromSQL(
+                ledgerSeq, status, rawTxn, parseTransID(transID), app);
 
             if (txnMeta.empty())
             {  // Work around a bug that could leave the metadata missing
@@ -944,7 +964,7 @@ getAccountTxsB(
 
     std::string const sql = transactionsSQL(
         app,
-        "AccountTransactions.LedgerSeq,Status,RawTxn,TxnMeta",
+        "AccountTransactions.TransID,AccountTransactions.LedgerSeq,Status,RawTxn,TxnMeta",
         options,
         descending,
         true /*binary*/,
@@ -957,6 +977,7 @@ getAccountTxsB(
 
     {
         // SOCI requires boost::optional (not std::optional) as parameters.
+        std::string transID;
         boost::optional<std::uint64_t> ledgerSeq;
         boost::optional<std::string> status;
         soci::blob sociTxnBlob(session), sociTxnMetaBlob(session);
@@ -964,6 +985,7 @@ getAccountTxsB(
 
         soci::statement st =
             (session.prepare << sql,
+             soci::into(transID),
              soci::into(ledgerSeq),
              soci::into(status),
              soci::into(sociTxnBlob, rti),
@@ -981,7 +1003,7 @@ getAccountTxsB(
 
             auto const seq = rangeCheckedCast<std::uint32_t>(ledgerSeq.value_or(0));
 
-            ret.emplace_back(std::move(rawTxn), std::move(txnMeta), seq);
+            ret.emplace_back(std::move(rawTxn), std::move(txnMeta), seq, parseTransID(transID));
             total++;
         }
     }
@@ -1067,7 +1089,9 @@ passesDelegateFilter(
  * @param session Session with the database.
  * @param onUnsavedLedger Callback function to call on each found unsaved
  *        ledger within the given range.
- * @param onTransaction Callback function to call on each found transaction.
+ * @param onTransaction Callback function to call on each found transaction,
+ *        with its ledger sequence, status, ID (the TransID column),
+ *        transaction blob and metadata blob.
  * @param options Struct AccountTxPageOptions which contains the criteria to
  *        match: the account, the ledger search range, the marker of the first
  *        returned entry, the number of transactions to return, and a flag if
@@ -1083,7 +1107,8 @@ static std::pair<std::optional<RelationalDatabase::AccountTxMarker>, int>
 accountTxPage(
     soci::session& session,
     std::function<void(std::uint32_t)> const& onUnsavedLedger,
-    std::function<void(std::uint32_t, std::string const&, Blob&&, Blob&&)> const& onTransaction,
+    std::function<void(std::uint32_t, std::string const&, UInt256 const&, Blob&&, Blob&&)> const&
+        onTransaction,
     RelationalDatabase::AccountTxPageOptions const& options,
     std::uint32_t pageLength,
     bool forward)
@@ -1131,7 +1156,7 @@ accountTxPage(
     {
         sql = std::format(
             R"(SELECT AccountTransactions.LedgerSeq,AccountTransactions.TxnSeq,
-          Status,RawTxn,TxnMeta
+          AccountTransactions.TransID,Status,RawTxn,TxnMeta
           FROM AccountTransactions INNER JOIN Transactions
           ON Transactions.TransID = AccountTransactions.TransID
           AND AccountTransactions.Account = '{}' WHERE
@@ -1155,13 +1180,14 @@ accountTxPage(
         auto b58acct = toBase58(options.account);
         sql = std::format(
             R"(SELECT AccountTransactions.LedgerSeq,AccountTransactions.TxnSeq,
-            Status,RawTxn,TxnMeta
+            AccountTransactions.TransID,Status,RawTxn,TxnMeta
             FROM AccountTransactions, Transactions WHERE
             (AccountTransactions.TransID = Transactions.TransID AND
             AccountTransactions.Account = '{}' AND
             AccountTransactions.LedgerSeq BETWEEN {} AND {})
             UNION
-            SELECT AccountTransactions.LedgerSeq,AccountTransactions.TxnSeq,Status,RawTxn,TxnMeta
+            SELECT AccountTransactions.LedgerSeq,AccountTransactions.TxnSeq,
+            AccountTransactions.TransID,Status,RawTxn,TxnMeta
             FROM AccountTransactions, Transactions WHERE
             (AccountTransactions.TransID = Transactions.TransID AND
             AccountTransactions.Account = '{}' AND
@@ -1195,6 +1221,7 @@ accountTxPage(
         // SOCI requires boost::optional (not std::optional) as parameters.
         boost::optional<std::uint64_t> ledgerSeq;
         boost::optional<std::uint32_t> txnSeq;
+        std::string transID;
         boost::optional<std::string> status;
         soci::blob txnData(session);
         soci::blob txnMeta(session);
@@ -1204,6 +1231,7 @@ accountTxPage(
             (session.prepare << sql,
              soci::into(ledgerSeq),
              soci::into(txnSeq),
+             soci::into(transID),
              soci::into(status),
              soci::into(txnData, dataPresent),
              soci::into(txnMeta, metaPresent));
@@ -1290,6 +1318,7 @@ accountTxPage(
             onTransaction(
                 rangeCheckedCast<std::uint32_t>(ledgerSeq.value_or(0)),
                 *status,
+                parseTransID(transID),
                 std::move(rawData),
                 std::move(rawMeta));
             // Note some callbacks will move the data, some will not. Clear
@@ -1324,7 +1353,8 @@ std::pair<std::optional<RelationalDatabase::AccountTxMarker>, int>
 oldestAccountTxPage(
     soci::session& session,
     std::function<void(std::uint32_t)> const& onUnsavedLedger,
-    std::function<void(std::uint32_t, std::string const&, Blob&&, Blob&&)> const& onTransaction,
+    std::function<void(std::uint32_t, std::string const&, UInt256 const&, Blob&&, Blob&&)> const&
+        onTransaction,
     RelationalDatabase::AccountTxPageOptions const& options,
     std::uint32_t pageLength)
 {
@@ -1335,7 +1365,8 @@ std::pair<std::optional<RelationalDatabase::AccountTxMarker>, int>
 newestAccountTxPage(
     soci::session& session,
     std::function<void(std::uint32_t)> const& onUnsavedLedger,
-    std::function<void(std::uint32_t, std::string const&, Blob&&, Blob&&)> const& onTransaction,
+    std::function<void(std::uint32_t, std::string const&, UInt256 const&, Blob&&, Blob&&)> const&
+        onTransaction,
     RelationalDatabase::AccountTxPageOptions const& options,
     std::uint32_t pageLength)
 {
@@ -1396,7 +1427,7 @@ getTransaction(
 
     try
     {
-        auto txn = Transaction::transactionFromSQL(ledgerSeq, status, rawTxn, app);
+        auto txn = Transaction::transactionFromSQL(ledgerSeq, status, rawTxn, id, app);
 
         if (!ledgerSeq)
             return std::pair{std::move(txn), nullptr};

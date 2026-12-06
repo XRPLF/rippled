@@ -290,6 +290,15 @@ LedgerReplayMsgHandler::processReplayDeltaResponse(
                 JLOG(journal_.debug()) << "ReplayDeltaResponse: malformed (tx deserialize)";
                 return ReplayMsgStatus::Malformed;
             }
+            // A leaf of a WitnessSeparation ledger: its bytes do not hash to its key, and the
+            // response carries no keys, so the delta cannot be checked or replayed. Not the peer's
+            // fault, so it is not charged.
+            if (signaturesOmitted(*tx))
+            {
+                JLOG(journal_.debug()) << "ReplayDeltaResponse: stripped transactions";
+                replayer_.gotStrippedReplayDelta(info);
+                return ReplayMsgStatus::Ok;
+            }
             auto const tid = tx->getTransactionID();
             STObject meta(metaSit, sfMetadata);
             orderedTxns.emplace(meta[sfTransactionIndex], std::move(tx));

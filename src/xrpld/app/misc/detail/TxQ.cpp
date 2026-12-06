@@ -94,6 +94,25 @@ getFeeLevelPaid(ReadView const& view, STTx const& tx)
         .value_or(FeeLevel64(std::numeric_limits<std::uint64_t>::max()));
 }
 
+/**
+ * Whether the base fee of a transaction read from a ledger leaf depends on a signing field that the
+ * leaf left out under WitnessSeparation, so that the fee level computed again from the leaf is
+ * wrong.
+ *
+ * True for a stripped leaf of a multi-signed transaction (empty SigningPubKey: each signer adds a
+ * base fee), a sponsored one (the sponsor's signers), a Batch (its batch signers) or a LoanSet
+ * (the counterparty's signature).
+ */
+static bool
+feeReadsOmittedField(STTx const& tx)
+{
+    if (!signaturesOmitted(tx))
+        return false;
+    auto const type = tx.getTxnType();
+    return tx.getSigningPubKey().empty() || tx.isFieldPresent(sfSponsor) || type == ttBATCH ||
+        type == ttLOAN_SET;
+}
+
 static std::optional<LedgerIndex>
 getLastLedgerSequence(STTx const& tx)
 {
@@ -827,6 +846,9 @@ TxQ::FeeMetrics::update(
     auto const size = std::distance(txBegin, txEnd);
     feeLevels.reserve(size);
     std::for_each(txBegin, txEnd, [&](auto const& tx) {
+        // Left out of the median sample below: the level would be computed without its signers.
+        if (feeReadsOmittedField(*tx.first))
+            return;
         auto const maybeFeeLevel = getFeeLevelPaid(view, *tx.first);
         if (maybeFeeLevel.has_value())
         {
