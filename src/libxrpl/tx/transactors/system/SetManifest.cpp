@@ -16,6 +16,7 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -208,10 +209,26 @@ SetManifest::preflight(PreflightContext const& ctx)
     // its signatures, and the shape check derived sfAccount from its master
     // key. Whether the master key is already revoked depends on ledger state,
     // so preclaim checks it.
-    if (!deserializeManifest(manifestObject(tx), j))
+    auto const manifest = deserializeManifest(manifestObject(tx), j);
+    if (!manifest)
     {
         JLOG(j.debug()) << "SetManifest: invalid manifest (deserializeManifest failed).";
         return temMALFORMED;
+    }
+
+    // A manifest is parsed with every compiled algorithm, so a master or
+    // signing key of an algorithm that the rules do not enable (Dilithium
+    // before featureQuantum) is refused here, with the roles that
+    // OverlayImpl::onManifests checks for a manifest from a peer.
+    auto const enabled = EnabledAlgorithms{ctx.rules};
+    if (!isKeyAllowed(
+            manifest->masterKey, KeyRole::ValidatorMaster | KeyRole::PublisherKey, enabled) ||
+        (manifest->signingKey &&
+         !isKeyAllowed(
+             *manifest->signingKey, KeyRole::ValidatorSigning | KeyRole::PublisherKey, enabled)))
+    {
+        JLOG(j.debug()) << "SetManifest: key algorithm not enabled.";
+        return temDISABLED;
     }
 
     return tesSUCCESS;

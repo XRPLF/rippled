@@ -556,6 +556,50 @@ class SetManifest_test : public beast::unit_test::Suite
     }
 
     void
+    testDilithiumKeys(FeatureBitset features)
+    {
+        testcase("Dilithium keys");
+        using namespace jtx;
+
+        Account const master{"dilithiumMaster", KeyType::Dilithium};
+        Account const ephemeral{"dilithiumEphemeral", KeyType::Dilithium};
+        auto const manifest = makeManifest(master, ephemeral, 1);
+
+        // Two 1,312-byte keys and two 2,420-byte signatures: far above the
+        // 358 bytes of a manifest with classical keys.
+        BEAST_EXPECTS(manifest.size() > 7'000, std::to_string(manifest.size()));
+
+        {
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master);
+            env.close();
+
+            expectEngineResult(submit(env, manifest), "tesSUCCESS");
+            env.close();
+
+            auto const byMaster = env.le(keylet::manifest(master.pk()));
+            auto const byEphemeral = env.le(keylet::manifest(ephemeral.pk()));
+            if (!BEAST_EXPECT(byMaster) || !BEAST_EXPECT(byEphemeral))
+                return;
+            for (auto const& copy : {byMaster, byEphemeral})
+            {
+                auto const stored = copy->getFieldVL(sfManifestData);
+                BEAST_EXPECT(makeSlice(stored) == makeSlice(manifest));
+            }
+        }
+
+        {
+            // Without featureQuantum, preflight refuses a Dilithium key, as a
+            // manifest from a peer is refused.
+            Env env{*this, makeConfig(), features - featureQuantum};
+            auto const tx = envelope(env, manifest, master.id());
+            auto const ter = applyDirect(env, tx);
+            BEAST_EXPECTS(ter == temDISABLED, transToken(ter));
+            BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
+        }
+    }
+
+    void
     testUpdate(FeatureBitset features)
     {
         testcase("Update and stale rejection");
@@ -4072,6 +4116,7 @@ public:
         using namespace jtx;
         auto const all = testableAmendments();
         testSubmission(all);
+        testDilithiumKeys(all);
         testUpdate(all);
         testRevocation(all);
         testRetrieval(all);
