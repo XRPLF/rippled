@@ -384,16 +384,17 @@ STTx::checkBatchSign(
     }
 }
 
-std::vector<AccountID>
-STTx::pqKeyReferences() const
+namespace {
+
+// Calls `f` with each SigningPubKey of `tx`: its own, its role signatures', its batch signers',
+// and their Signers'.
+template <class F>
+void
+forEachSigningPubKey(STTx const& tx, F&& f)
 {
-    std::vector<AccountID> ids;
-    auto const addKey = [&ids](STObject const& object) {
-        if (!object.isFieldPresent(sfSigningPubKey))
-            return;
-        auto const key = object.getFieldVL(sfSigningPubKey);
-        if (pq::isKeyReference(makeSlice(key)))
-            ids.push_back(pq::referenceAccountID(makeSlice(key)));
+    auto const addKey = [&f](STObject const& object) {
+        if (object.isFieldPresent(sfSigningPubKey))
+            f(object.getFieldVL(sfSigningPubKey));
     };
     auto const addSignatureObject = [&addKey](STObject const& object) {
         addKey(object);
@@ -404,18 +405,41 @@ STTx::pqKeyReferences() const
         }
     };
 
-    addSignatureObject(*this);
+    addSignatureObject(tx);
     for (auto const* const field : {&sfCounterpartySignature, &sfSponsorSignature})
     {
-        if (isFieldPresent(*field))
-            addSignatureObject(getFieldObject(*field));
+        if (tx.isFieldPresent(*field))
+            addSignatureObject(tx.getFieldObject(*field));
     }
-    if (isFieldPresent(sfBatchSigners))
+    if (tx.isFieldPresent(sfBatchSigners))
     {
-        for (auto const& batchSigner : getFieldArray(sfBatchSigners))
+        for (auto const& batchSigner : tx.getFieldArray(sfBatchSigners))
             addSignatureObject(batchSigner);
     }
+}
+
+}  // namespace
+
+std::vector<AccountID>
+STTx::pqKeyReferences() const
+{
+    std::vector<AccountID> ids;
+    forEachSigningPubKey(*this, [&ids](Blob const& key) {
+        if (pq::isKeyReference(makeSlice(key)))
+            ids.push_back(pq::referenceAccountID(makeSlice(key)));
+    });
     return ids;
+}
+
+bool
+pq::hasPostQuantumSignature(STTx const& tx)
+{
+    bool found = false;
+    forEachSigningPubKey(tx, [&found](Blob const& key) {
+        auto const type = publicKeyType(makeSlice(key));
+        found = found || type == xrpl::KeyType::Dilithium || type == xrpl::KeyType::UOV;
+    });
+    return found;
 }
 
 std::optional<AccountID>

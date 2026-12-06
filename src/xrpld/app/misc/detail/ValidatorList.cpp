@@ -121,9 +121,9 @@ parseListEntries(
             {
                 auto const valManifest = val[jss::manifest].asString();
                 auto const mo = deserializeManifest(base64Decode(valManifest));
-                // an undecodable manifest is reported by updatePublisherList, and a uov
-                // manifest is kept whatever the rules, as a uov reference is
-                if (!mo || manifestKeysEnabled(*mo, quantum, true))
+                // an undecodable manifest is reported by updatePublisherList; a uov key form
+                // never fits the bound of a listed manifest, so a uov manifest is left out
+                if (!mo || manifestKeysEnabled(*mo, quantum, false))
                     manifests.push_back(valManifest);
             }
         }

@@ -1413,9 +1413,10 @@ PeerImp::handleTransaction(
         JLOG(pJournal_.debug()) << "Got tx " << txID;
 
         bool checkSignature = true;
-        // A cluster peer is known by its secp256k1 node key, which stands in for no uov
-        // signature: a transaction that signs with a uov reference is checked whatever the peer.
-        if (cluster() && stx->pqKeyReferences().empty())
+        // A cluster peer is known by its node key, which stands in for no post-quantum
+        // signature: a transaction that signs with a Dilithium key or a uov reference is checked
+        // whatever the peer.
+        if (cluster() && !pq::hasPostQuantumSignature(*stx))
         {
             if (!m->has_deferred() || !m->deferred())
             {
@@ -3316,10 +3317,12 @@ PeerImp::checkPropose(
 
     XRPL_ASSERT(packet, "xrpl::PeerImp::checkPropose : non-null packet");
 
-    // A cluster peer is known by its secp256k1 node key, which stands in for no uov signature:
-    // a proposal by a uov validator reference is checked whatever the peer.
-    if ((!cluster() || pq::isValidatorReference(peerPos.publicKey().slice())) &&
-        !peerPos.checkSign())
+    // A cluster peer is known by its node key, which stands in for no post-quantum signature:
+    // a proposal by a Dilithium key or a uov validator reference is checked whatever the peer.
+    auto const proposalKeyType = publicKeyType(peerPos.publicKey());
+    bool const postQuantum =
+        proposalKeyType == KeyType::Dilithium || proposalKeyType == KeyType::UOV;
+    if ((!cluster() || postQuantum) && !peerPos.checkSign())
     {
         std::string const desc{"Proposal fails sig check"};
         JLOG(pJournal_.warn()) << desc;
