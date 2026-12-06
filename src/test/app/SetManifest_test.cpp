@@ -574,8 +574,17 @@ class SetManifest_test : public beast::unit_test::Suite
             env.fund(XRP(1000), master);
             env.close();
 
-            expectEngineResult(submit(env, manifest), "tesSUCCESS");
+            auto const result = submit(env, manifest);
+            expectEngineResult(result, "tesSUCCESS");
             env.close();
+
+            // A SetManifest has no top-level signing field to leave out, so a
+            // copy read from a WitnessSeparation leaf is not marked as stripped.
+            uint256 id;
+            BEAST_EXPECT(id.parseHex(result[jss::tx_json][jss::hash].asString()));
+            auto const [read, meta] = env.closed()->txRead(id);
+            if (BEAST_EXPECT(read))
+                BEAST_EXPECT(!signaturesOmitted(*read));
 
             auto const byMaster = env.le(keylet::manifest(master.pk()));
             auto const byEphemeral = env.le(keylet::manifest(ephemeral.pk()));

@@ -8,6 +8,10 @@
 #include <test/jtx/pqkey.h>
 
 #include <xrpld/app/ledger/LedgerMaster.h>
+#include <xrpld/app/main/Application.h>
+#include <xrpld/rpc/Context.h>
+#include <xrpld/rpc/GRPCHandlers.h>
+#include <xrpld/rpc/Role.h>
 
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
@@ -20,6 +24,10 @@
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/Serializer.h>
+#include <xrpl/resource/Charge.h>
+#include <xrpl/resource/Consumer.h>
+#include <xrpl/resource/Fees.h>
+#include <xrpl/server/InfoSub.h>
 #include <xrpl/shamap/SHAMap.h>
 #include <xrpl/shamap/SHAMapItem.h>
 #include <xrpl/shamap/SHAMapTreeNode.h>
@@ -183,12 +191,74 @@ class WitnessSeparation_test : public beast::unit_test::Suite
         checkLeaves(env, txs, false);
     }
 
+    void
+    testGrpcLedgerHash()
+    {
+        testcase("gRPC GetLedger gives each stripped transaction its ID");
+        using namespace jtx;
+
+        Env env{*this, testableAmendments()};
+        auto const txs = submitThree(env);
+
+        org::xrpl::rpc::v1::GetLedgerRequest request;
+        request.mutable_ledger()->set_shortcut(
+            org::xrpl::rpc::v1::LedgerSpecifier::SHORTCUT_CLOSED);
+        request.set_transactions(true);
+        request.set_expand(true);
+
+        resource::Charge loadType = resource::kFeeReferenceRpc;
+        resource::Consumer consumer;
+        rpc::GRPCContext<org::xrpl::rpc::v1::GetLedgerRequest> context{
+            {
+                env.journal,
+                env.app(),
+                loadType,
+                env.app().getOPs(),
+                env.app().getLedgerMaster(),
+                consumer,
+                Role::USER,
+                {},
+                InfoSub::pointer(),
+                1,
+            },
+            request,
+        };
+        auto const [response, status] = doLedgerGrpc(context);
+        BEAST_EXPECTS(status.ok(), status.error_message());
+
+        auto const& list = response.transactions_list().transactions();
+        BEAST_EXPECTS(
+            static_cast<std::size_t>(list.size()) == txs.size(), std::to_string(list.size()));
+        std::size_t matched = 0;
+        for (auto const& entry : list)
+        {
+            if (!BEAST_EXPECT(entry.hash().size() == uint256::kBytes))
+                continue;
+            auto const hash = uint256::fromVoid(entry.hash().data());
+            for (auto const& tx : txs)
+            {
+                if (tx->getTransactionID() != hash)
+                    continue;
+                ++matched;
+                // The blob leaves out the signing fields, so it does not hash
+                // to the ID; the hash field carries it.
+                Serializer stripped;
+                tx->addWithoutSigningFields(stripped);
+                BEAST_EXPECT(
+                    entry.transaction_blob() ==
+                    std::string(reinterpret_cast<char const*>(stripped.data()), stripped.size()));
+            }
+        }
+        BEAST_EXPECTS(matched == txs.size(), std::to_string(matched));
+    }
+
 public:
     void
     run() override
     {
         testStripped();
         testAmendmentOff();
+        testGrpcLedgerHash();
     }
 };
 
