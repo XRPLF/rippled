@@ -26,7 +26,8 @@ its key pair:
   $ validator-keys create_keys
 ```
 
-The master key is ed25519; `--key-type secp256k1` makes a secp256k1 one.
+The master key is ed25519; `--key-type secp256k1` makes a secp256k1 one, and
+`--key-type falcon` a Falcon-512 one.
 
 Sample output:
 
@@ -200,9 +201,16 @@ that manifest and the signing key, so a publisher's setup is:
 ```
 
 `--token-key-type ed25519` matches what hardware signers support; it is for a
-publisher's signing key only, since xrpld loads secp256k1 tokens from
-`[validator_token]` and no other. `--out` writes the token to a file readable
-only by its owner instead of printing it.
+publisher's signing key only, since xrpld loads secp256k1 and falcon tokens
+from `[validator_token]` and no other. `--out` writes the token to a file
+readable only by its owner instead of printing it.
+
+On a network where the QuantumFalcon amendment is enabled, `create_keys
+--key-type falcon` makes a falcon master key. Under a falcon master key a
+token's signing key is falcon unless `--token-key-type` says otherwise, and
+`--token-key-type falcon` gives a falcon signing key under any master key.
+xrpld loads a falcon token only with `[validator_key_type]` set to `falcon`.
+Before QuantumFalcon is enabled, servers refuse a falcon key.
 
 Each token's manifest has the next sequence after `token_sequence` in the key
 file. A server keeps the highest sequence it has seen for a master key, so a

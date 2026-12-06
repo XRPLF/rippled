@@ -268,6 +268,33 @@ TEST_F(SigningKeysTest, key_file_fields)
     }
 }
 
+TEST_F(SigningKeysTest, falcon_key_file)
+{
+    // A falcon key file reads back the same
+    SigningKeys const falcon(KeyType::Falcon);
+    saveKeyFile(keyFile, falcon);
+    auto const loaded = loadKeyFile(keyFile);
+    EXPECT_EQ(loaded.publicKey(), falcon.publicKey());
+    EXPECT_TRUE(verify(
+        falcon.publicKey(),
+        makeSlice(std::string("data")),
+        makeSlice(required(strUnHex(loaded.sign("data"))))));
+
+    // A secret of another key type's size is refused: a falcon secret under
+    // ed25519 or secp256k1, and a 32-byte secret under falcon
+    auto const falconSecret = keyFileJson()["secret_key"];
+    for (auto const* type : {"ed25519", "secp256k1"})
+    {
+        auto bad = baseKeyFile(randomSecretKey());
+        bad["key_type"] = type;
+        bad["secret_key"] = falconSecret;
+        EXPECT_EQ(loadError(bad), invalidField("secret_key")) << type;
+    }
+    auto bad = baseKeyFile(randomSecretKey());
+    bad["key_type"] = "falcon";
+    EXPECT_EQ(loadError(bad), invalidField("secret_key"));
+}
+
 TEST_F(SigningKeysTest, external_key_file_fields)
 {
     auto const kp = generateKeyPair(KeyType::Ed25519, randomSeed());

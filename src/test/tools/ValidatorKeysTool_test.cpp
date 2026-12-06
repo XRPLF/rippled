@@ -18,6 +18,7 @@
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/server/Manifest.h>
@@ -27,6 +28,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -261,6 +263,75 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
     }
 
     void
+    testFalconToolToken()
+    {
+        testcase("Falcon tool token");
+        jtx::Env const env(*this);
+
+        SigningKeys keys(KeyType::Falcon);
+        auto const token = keys.createToken(KeyType::Falcon);
+        {
+            Config config;
+            config.section(Sections::kValidatorToken).append(tokenToBase64(token));
+            config.section(Sections::kValidatorKeyType).append("falcon");
+            ValidatorKeys const loaded(config, env.journal);
+            BEAST_EXPECT(!loaded.configInvalid());
+            BEAST_EXPECT(loaded.keys && loaded.keys->masterPublicKey == keys.publicKey());
+            BEAST_EXPECT(
+                loaded.keys &&
+                publicKeyType(loaded.keys->publicKey) == std::optional{KeyType::Falcon});
+        }
+        {
+            // Without [validator_key_type] the token's secret is not a secp256k1 key
+            Config config;
+            config.section(Sections::kValidatorToken).append(tokenToBase64(token));
+            ValidatorKeys const loaded(config, env.journal);
+            BEAST_EXPECT(loaded.configInvalid());
+        }
+    }
+
+    void
+    testFalconToolSignedList()
+    {
+        testcase("Falcon tool-signed list");
+        jtx::Env env(*this);
+        auto const now = nowOf(env);
+
+        SigningKeys publisher(KeyType::Falcon);
+        auto const signer = signerOf(publisher.createToken(KeyType::Falcon));
+        auto const master = publisher.publicKey();
+        std::vector<ValidatorToken> validators;
+        for (int i = 0; i < 2; ++i)
+        {
+            SigningKeys keys(KeyType::Falcon);
+            validators.push_back(keys.createToken(KeyType::Falcon));
+        }
+        auto const list = parseUnsignedList(listText(entriesOf(validators), 1, now + 3600));
+        auto const doc = signedList(signer, list, 1, std::nullopt, now);
+        BEAST_EXPECT(verifyList(doc, list, master, now)["ok"].asBool());
+
+        // Accepted with QuantumFalcon enabled
+        {
+            Server server(env, master);
+            BEAST_EXPECT(server.loaded);
+            auto const stats = apply(server.trusted, doc, env.current()->rules());
+            BEAST_EXPECT(stats.bestDisposition() == ListDisposition::Accepted);
+            for (auto const& v : validators)
+                BEAST_EXPECT(server.trusted.listed(masterOf(v)));
+        }
+
+        // Refused before QuantumFalcon, as a node with no validated ledger and no [features]
+        // refuses it
+        {
+            Server server(env, master);
+            BEAST_EXPECT(server.loaded);
+            auto const stats =
+                apply(server.trusted, doc, Rules(std::unordered_set<UInt256, beast::Uhash<>>{}));
+            BEAST_EXPECT(stats.bestDisposition() != ListDisposition::Accepted);
+        }
+    }
+
+    void
     testToolSignedLists()
     {
         testcase("tool-signed lists");
@@ -459,7 +530,9 @@ public:
     run() override
     {
         testToolToken();
+        testFalconToolToken();
         testToolSignedLists();
+        testFalconToolSignedList();
         testVerifyListAgreement();
     }
 };

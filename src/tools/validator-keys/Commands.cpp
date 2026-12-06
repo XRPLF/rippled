@@ -41,11 +41,14 @@ namespace xrpl::tools {
 namespace {
 
 constexpr std::size_t kBlockLineLength = 72;
-// The signing key type of a token when --token-key-type is not given.
-constexpr KeyType kDefaultTokenKeyType = KeyType::Secp256k1;
 constexpr std::string_view kForPublishers =
     "This token's signing key is ed25519: it is for sign_list --token-file; "
-    "xrpld loads only secp256k1 validator tokens";
+    "xrpld loads only secp256k1 and falcon validator tokens";
+constexpr std::string_view kFalconConfig =
+    "This token's signing key is falcon: xrpld loads it only with\n\n"
+    "[validator_key_type]\nfalcon\n\n"
+    "in xrpld.cfg. Use it only where the QuantumFalcon amendment is enabled: until then "
+    "servers refuse a falcon key. sign_list --token-file also takes it";
 
 using Args = std::vector<std::string>;
 
@@ -104,7 +107,7 @@ public:
     }
 
     // A config block in 72-character lines; an ed25519 token is for list
-    // signing, since xrpld loads only secp256k1 validator tokens.
+    // signing, since xrpld loads only secp256k1 and falcon validator tokens.
     void
     block(
         std::string const& section,
@@ -117,6 +120,7 @@ public:
             text.append(body, i, kBlockLineLength).push_back('\n');
 
         bool const forPublishers = tokenKeyType == KeyType::Ed25519;
+        bool const falcon = tokenKeyType == KeyType::Falcon;
         if (!file_)
         {
             if (forPublishers)
@@ -128,11 +132,15 @@ public:
                 out_ << "Update xrpld.cfg file with these values and restart xrpld:\n\n";
             }
             out_ << text << std::endl;
+            if (falcon)
+                out_ << kFalconConfig << "\n";
             return;
         }
         write(*file_, text, "[" + section + "]");
         if (forPublishers)
             out_ << kForPublishers << "\n";
+        if (falcon)
+            out_ << kFalconConfig << "\n";
     }
 
     // A base64 manifest alone: the file a list publisher names with --manifest-file.
@@ -202,6 +210,16 @@ readJsonFile(std::filesystem::path const& file)
 nodePublic(SigningKeys const& keys)
 {
     return toBase58(TokenType::NodePublic, keys.publicKey());
+}
+
+// The signing key type of a token when --token-key-type is not given: falcon
+// under a falcon master key, so a falcon validator stays falcon, and secp256k1
+// under another.
+[[nodiscard]] KeyType
+defaultTokenKeyType(SigningKeys const& keys)
+{
+    return publicKeyType(keys.publicKey()) == KeyType::Falcon ? KeyType::Falcon
+                                                              : KeyType::Secp256k1;
 }
 
 void
@@ -312,7 +330,7 @@ cmdCreateToken(Args const&, Context const& ctx)
         return EXIT_SUCCESS;
     }
 
-    auto const keyType = ctx.options.tokenKeyType.value_or(kDefaultTokenKeyType);
+    auto const keyType = ctx.options.tokenKeyType.value_or(defaultTokenKeyType(keys));
     auto const token = keys.createToken(keyType, master);
     saveKeyFile(ctx.options.keyFile, keys);
     output.block("validator_token", nodePublic(keys), tokenToBase64(token), keyType);
@@ -352,7 +370,8 @@ setDomain(std::string const& domain, Context const& ctx)
     }
 
     keys.setDomain(domain);
-    auto const token = keys.createToken(kDefaultTokenKeyType);
+    auto const keyType = defaultTokenKeyType(keys);
+    auto const token = keys.createToken(keyType);
     saveKeyFile(ctx.options.keyFile, keys);
 
     if (domain.empty())
@@ -367,7 +386,7 @@ setDomain(std::string const& domain, Context const& ctx)
     ctx.out << "\n"
             << "You also need to update the xrpld.cfg file to add a new\n"
                "validator token and restart xrpld:\n\n";
-    output.block("validator_token", nodePublic(keys), tokenToBase64(token), kDefaultTokenKeyType);
+    output.block("validator_token", nodePublic(keys), tokenToBase64(token), keyType);
     return EXIT_SUCCESS;
 }
 
@@ -479,8 +498,9 @@ cmdSignList(Args const& args, Context const& ctx)
             Throw<std::runtime_error>("The token's manifest is not valid");
 
         auto const signingKey = *manifest->signingKey;
-        // Every PublicKey has a type, so value_or never falls back.
-        if (derivePublicKey(
+        // Every PublicKey has a type, so value_or never falls back. A secret
+        // of another type's size derives no key.
+        if (tryDerivePublicKey(
                 publicKeyType(signingKey).value_or(KeyType::Secp256k1), token.validationSecret) !=
             signingKey)
             Throw<std::runtime_error>("The token's secret does not match its manifest");

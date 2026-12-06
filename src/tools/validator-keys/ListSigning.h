@@ -34,8 +34,8 @@ constexpr std::size_t kMaxManifestBase64 =
 parseManifest(std::string const& base64);
 
 /**
- * Parses a public key given as hex: 33 bytes with a type byte a server
- * accepts.
+ * Parses a public key given as hex: a key of a type a server accepts, 33
+ * bytes, or 897 for falcon.
  *
  * @param hex The key as hex
  * @return The key, or nothing if @p hex is not one

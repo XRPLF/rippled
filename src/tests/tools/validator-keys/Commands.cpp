@@ -67,7 +67,15 @@ constexpr std::string_view kExhausted =
     "Revoke validator keys if previous token has been compromised.";
 constexpr std::string_view kForPublishers =
     "This token's signing key is ed25519: it is for sign_list --token-file; "
-    "xrpld loads only secp256k1 validator tokens";
+    "xrpld loads only secp256k1 and falcon validator tokens";
+constexpr std::string_view kFalconConfig =
+    "This token's signing key is falcon: xrpld loads it only with\n\n"
+    "[validator_key_type]\nfalcon\n\n"
+    "in xrpld.cfg.";
+// The sizes of a Falcon-512 key and of its padded signature.
+constexpr std::size_t kFalconPublicKeySize = 897;
+constexpr std::size_t kFalconSecretKeySize = 1281;
+constexpr std::size_t kFalconSignatureSize = 666;
 constexpr std::string_view kUpdateConfig = "Update xrpld.cfg";
 constexpr std::string_view kAlsoUpdateConfig = "You also need to update the xrpld.cfg file";
 
@@ -1023,6 +1031,204 @@ TEST_F(CommandsTest, key_type_of_a_new_key_file)
     EXPECT_NE(run("attest_domain", {}, secp256k1).out.find("attestation=\""), std::string::npos);
     run("revoke_keys", {}, secp256k1);
     EXPECT_TRUE(keys(secp256k1).isRevoked());
+}
+
+TEST_F(CommandsTest, falcon_master_keys)
+{
+    options.keyType = KeyType::Falcon;
+    ASSERT_EQ(run("create_keys", {}, options).rc, EXIT_SUCCESS);
+    options.keyType.reset();
+
+    // The key file holds a falcon master key and its 1281-byte secret
+    json::Value written;
+    ASSERT_TRUE(json::Reader().parse(readFile(options.keyFile), written));
+    EXPECT_EQ(written["key_type"].asString(), "falcon");
+    auto const master = keys(options).publicKey();
+    EXPECT_EQ(master.size(), kFalconPublicKeySize);
+    EXPECT_EQ(publicKeyType(master), KeyType::Falcon);
+    EXPECT_EQ(
+        required(parseBase58<SecretKey>(TokenType::NodePrivate, written["secret_key"].asString()))
+            .size(),
+        kFalconSecretKeySize);
+
+    // A token without --token-key-type has a falcon signing key, with the
+    // [validator_key_type] note
+    auto const created = run("create_token", {}, options);
+    ASSERT_EQ(created.rc, EXIT_SUCCESS);
+    EXPECT_NE(created.out.find(kFalconConfig), std::string::npos) << created.out;
+    auto const token = required(loadValidatorToken({blockBody(created.out, "validator_token")}));
+    EXPECT_EQ(token.validationSecret.size(), kFalconSecretKeySize);
+    auto const m = required(deserializeManifest(base64Decode(token.manifest)));
+    EXPECT_TRUE(m.verify());
+    EXPECT_EQ(m.masterKey, master);
+    EXPECT_EQ(required(m.signingKey), derivePublicKey(KeyType::Falcon, token.validationSecret));
+
+    // sign makes a 666-byte signature that verifies under the master key
+    auto const signed_ = run("sign", {"data"}, options).out;
+    auto const signature = required(strUnHex(signed_.substr(0, signed_.find('\n'))));
+    EXPECT_EQ(signature.size(), kFalconSignatureSize);
+    EXPECT_TRUE(verify(master, makeSlice(std::string("data")), makeSlice(signature)));
+
+    // set_domain makes a falcon token too, and the attestation verifies
+    auto const set = run("set_domain", {"validator.example.com"}, options);
+    ASSERT_EQ(set.rc, EXIT_SUCCESS) << set.out;
+    EXPECT_NE(set.out.find(kFalconConfig), std::string::npos) << set.out;
+    auto const domainToken = required(loadValidatorToken({blockBody(set.out, "validator_token")}));
+    auto const domainManifest = required(deserializeManifest(base64Decode(domainToken.manifest)));
+    EXPECT_TRUE(domainManifest.verify());
+    EXPECT_EQ(domainManifest.domain, "validator.example.com");
+    EXPECT_EQ(publicKeyType(required(domainManifest.signingKey)), KeyType::Falcon);
+    auto const loaded = keys(options);
+    auto const attestation = run("attest_domain", {}, options).out;
+    std::string const open = "attestation=\"";
+    auto const begin = attestation.find(open);
+    ASSERT_NE(begin, std::string::npos) << attestation;
+    auto const end = attestation.find('"', begin + open.size());
+    EXPECT_TRUE(verify(
+        master,
+        makeSlice(loaded.attestationData()),
+        makeSlice(required(
+            strUnHex(attestation.substr(begin + open.size(), end - begin - open.size()))))));
+
+    // --token-key-type still chooses another signing key type
+    ToolOptions secp256k1 = options;
+    secp256k1.tokenKeyType = KeyType::Secp256k1;
+    auto const secpToken = required(
+        loadValidatorToken({blockBody(run("create_token", {}, secp256k1).out, "validator_token")}));
+    EXPECT_EQ(
+        publicKeyType(
+            required(required(deserializeManifest(base64Decode(secpToken.manifest))).signingKey)),
+        KeyType::Secp256k1);
+
+    // The revocation verifies under the falcon master key
+    auto const revoked = run("revoke_keys", {}, options);
+    auto const revocation = required(
+        deserializeManifest(base64Decode(blockBody(revoked.out, "validator_key_revocation"))));
+    EXPECT_TRUE(revocation.verify());
+    EXPECT_TRUE(revocation.revoked());
+}
+
+TEST_F(CommandsTest, falcon_token_under_another_master)
+{
+    run("create_keys", {}, options);
+    ToolOptions falcon = options;
+    falcon.tokenKeyType = KeyType::Falcon;
+    auto const created = run("create_token", {}, falcon);
+    ASSERT_EQ(created.rc, EXIT_SUCCESS);
+    EXPECT_NE(created.out.find(kFalconConfig), std::string::npos) << created.out;
+    auto const token = required(loadValidatorToken({blockBody(created.out, "validator_token")}));
+    auto const m = required(deserializeManifest(base64Decode(token.manifest)));
+    EXPECT_TRUE(m.verify());
+    EXPECT_EQ(publicKeyType(m.masterKey), KeyType::Ed25519);
+    EXPECT_EQ(required(m.signingKey), derivePublicKey(KeyType::Falcon, token.validationSecret));
+
+    // Under an ed25519 master key the default stays secp256k1
+    auto const set = run("set_domain", {"validator.example.com"}, options);
+    EXPECT_EQ(set.out.find(kFalconConfig), std::string::npos) << set.out;
+    auto const domainToken = required(loadValidatorToken({blockBody(set.out, "validator_token")}));
+    EXPECT_EQ(
+        publicKeyType(
+            required(required(deserializeManifest(base64Decode(domainToken.manifest))).signingKey)),
+        KeyType::Secp256k1);
+}
+
+TEST_F(CommandsTest, falcon_list_signing)
+{
+    // A publisher whose master and signing keys are both falcon
+    ToolOptions publisher = optionsFor(file("publisher.json"));
+    publisher.keyType = KeyType::Falcon;
+    run("create_keys", {}, publisher);
+    publisher.keyType.reset();
+    ToolOptions tokenOut = publisher;
+    tokenOut.outFile = file("publisher-token.txt");
+    ASSERT_EQ(run("create_token", {}, tokenOut).rc, EXIT_SUCCESS);
+    auto const master = keys(publisher).publicKey();
+
+    // A falcon validator listed with its manifest, beside an ed25519 one
+    SigningKeys falconValidator(KeyType::Falcon);
+    std::vector<ValidatorToken> validators = makeValidators(1);
+    validators.push_back(falconValidator.createToken(KeyType::Falcon));
+    auto const unsignedList = file("unsigned.json");
+    auto const unsignedList2 = file("unsigned2.json");
+    writeFile(unsignedList, unsignedListText(validators, 1, netClockNow() + 3600));
+    writeFile(unsignedList2, unsignedListText(validators, 2, netClockNow() + 3600));
+
+    ToolOptions signer = optionsFor(publisher.keyFile);
+    signer.tokenFile = tokenOut.outFile;
+    signer.outFile = file("vl.json");
+    ASSERT_EQ(run("sign_list", {unsignedList.string()}, signer).rc, EXIT_SUCCESS);
+    json::Value doc;
+    ASSERT_TRUE(json::Reader().parse(readFile(*signer.outFile), doc));
+    EXPECT_EQ(doc[jss::public_key].asString(), strHex(master));
+    EXPECT_EQ(required(strUnHex(doc[jss::signature].asString())).size(), kFalconSignatureSize);
+
+    // verify_list with every check on, the falcon master given as base58 and as hex
+    for (auto const& encoded : {toBase58(TokenType::NodePublic, master), strHex(master)})
+    {
+        ToolOptions verifier = optionsFor(publisher.keyFile);
+        verifier.validatorsFile = unsignedList;
+        verifier.expectedKey = parsePublicKey(encoded);
+        auto const r = run("verify_list", {signer.outFile->string()}, verifier);
+        EXPECT_EQ(r.rc, EXIT_SUCCESS) << r.out;
+    }
+    {
+        ToolOptions wrong = optionsFor(publisher.keyFile);
+        wrong.expectedKey = SigningKeys(KeyType::Falcon).publicKey();
+        EXPECT_EQ(run("verify_list", {signer.outFile->string()}, wrong).rc, EXIT_FAILURE);
+    }
+
+    // Version 2, the next list appended in place
+    ToolOptions v2 = signer;
+    v2.listVersion = 2;
+    v2.outFile = file("vl2.json");
+    run("sign_list", {unsignedList.string()}, v2);
+    v2.appendFile = v2.outFile;
+    ASSERT_EQ(run("sign_list", {unsignedList2.string()}, v2).rc, EXIT_SUCCESS);
+    ToolOptions verifier = optionsFor(publisher.keyFile);
+    verifier.expectedKey = master;
+    auto const r = run("verify_list", {v2.outFile->string()}, verifier);
+    EXPECT_EQ(r.rc, EXIT_SUCCESS) << r.out;
+
+    // A token whose falcon signing key is paired with a secret of another
+    // type's size does not sign
+    ToolOptions wrongSecret = signer;
+    wrongSecret.tokenFile = file("wrong-secret-token.txt");
+    writeFile(
+        *wrongSecret.tokenFile,
+        "[validator_token]\n" +
+            tokenToBase64(
+                ValidatorToken{
+                    .manifest = loadTokenFile(*tokenOut.outFile).manifest,
+                    .validationSecret = generateSecretKey(KeyType::Ed25519, randomSeed()),
+                }) +
+            "\n");
+    EXPECT_EQ(
+        commandError("sign_list", {unsignedList.string()}, wrongSecret),
+        "The token's secret does not match its manifest");
+}
+
+TEST_F(CommandsTest, falcon_on_the_command_line)
+{
+    auto const keyFile = file("cli-falcon.json");
+    auto const created =
+        runBinary(dir, {"--keyfile", keyFile.string(), "--key-type", "falcon", "create_keys"});
+    EXPECT_EQ(created.rc, EXIT_SUCCESS) << created.err;
+    EXPECT_EQ(publicKeyType(loadKeyFile(keyFile).publicKey()), KeyType::Falcon);
+
+    // The help names falcon for both key type options; the help wraps its
+    // lines, so runs of white space are read as one space
+    auto const help = runBinary(dir, {"--help"});
+    std::string text;
+    for (char const c : help.out)
+    {
+        bool const space = c == ' ' || c == '\n';
+        if (!space || (!text.empty() && text.back() != ' '))
+            text += space ? ' ' : c;
+    }
+    EXPECT_NE(text.find("ed25519 (default), secp256k1 or falcon (create_keys)"), std::string::npos)
+        << help.out;
+    EXPECT_NE(text.find("falcon (the default under a falcon master key;"), std::string::npos)
+        << help.out;
 }
 
 TEST_F(CommandsTest, token_sequence_of_a_new_key_file)
