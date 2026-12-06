@@ -94,8 +94,10 @@ class Event(StrEnum):
     # The events derived from context: a labeled pull request and the push of a tag.
     READY_TO_MERGE = "ready_to_merge"
     TAG = "tag"
-    # The event that on-weekly.yml passes in place of its GitHub event.
+    # The events that a workflow passes in place of its GitHub event: on-weekly.yml,
+    # and on-tag.yml for its sanitizer chain.
     WEEKLY = "weekly"
+    TAG_SANITIZERS = "tag_sanitizers"
 
 
 class RefType(StrEnum):
@@ -112,6 +114,9 @@ GITHUB_EVENTS = (
     Event.SCHEDULE,
     Event.WORKFLOW_DISPATCH,
 )
+
+# The events that a workflow can pass in place of its GitHub event.
+PASSED_EVENTS = (Event.WEEKLY, Event.TAG_SANITIZERS)
 
 # The labels that select READY_TO_MERGE and MERGE_GROUP on a pull request.
 READY_TO_MERGE_LABEL = "Ready to merge"
@@ -158,6 +163,10 @@ def _check_disabled(disabled: object) -> None:
 # Event. No event implies another. Every config lists 'workflow_dispatch' and
 # either 'schedule' or 'weekly', so a manual run builds every config, and the
 # nightly run and the weekly run build every config between them.
+#
+# A tag builds in two chains. 'tag' is the release chain, and lists no config
+# with a sanitizer. 'tag_sanitizers' is the chain of the packaged sanitizer
+# configs, which cannot delay a release. No config lists both.
 #
 # Configs may also opt into 'benchmark' to smoke-run the benchmarks, or carry a
 # 'package' map to be packaged as well. Either applies to every entry a config
@@ -415,9 +424,10 @@ def expand_linux_matrix(linux: LinuxFile, event: Event) -> list[MatrixEntry]:
 def publishes(cfg: LinuxConfig, event: Event) -> bool:
     """Tell whether 'event' can publish the package of a packaged config.
 
-    A push and a tag can publish each package that they build. The nightly run
-    builds every package, but can publish only those that no push builds, so
-    that it does not publish a package again that a push published already.
+    A push and both chains of a tag can publish each package that they build.
+    The nightly run builds every package, but can publish only those that no
+    push builds, so that it does not publish a package again that a push
+    published already.
     For every other event the publish job is a dry run.
 
     The calling workflow decides if the run publishes at all.
@@ -428,7 +438,7 @@ def publishes(cfg: LinuxConfig, event: Event) -> bool:
     """
     if event == Event.SCHEDULE:
         return Event.PUSH not in cfg.events
-    return event in (Event.PUSH, Event.TAG)
+    return event in (Event.PUSH, Event.TAG, Event.TAG_SANITIZERS)
 
 
 def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntry]:
@@ -591,7 +601,7 @@ if __name__ == "__main__":
         help="The GitHub event that triggered the run (github.event_name), or "
         "the event that the calling workflow passes in its place.",
         type=Event,
-        choices=(*GITHUB_EVENTS, Event.WEEKLY),
+        choices=(*GITHUB_EVENTS, *PASSED_EVENTS),
         required=True,
     )
     parser.add_argument(

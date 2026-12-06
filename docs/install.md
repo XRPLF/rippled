@@ -145,11 +145,15 @@ Install `xrpld` the same way to switch back.
 For diagnosing a problem on a non-production server, there are also DEB packages
 built with clang in Release mode, with assertions enabled and one sanitizer each:
 
-| Package                     | Sanitizer                  | Reports                           | Channels       |
-| --------------------------- | -------------------------- | --------------------------------- | -------------- |
-| `xrpld-clang-release-asan`  | AddressSanitizer           | memory errors and leaks           | every channel  |
-| `xrpld-clang-release-ubsan` | UndefinedBehaviorSanitizer | undefined behavior                | every channel  |
-| `xrpld-clang-release-tsan`  | ThreadSanitizer            | data races, lock order inversions | `develop` only |
+| Package                     | Sanitizer                  | Reports                           |
+| --------------------------- | -------------------------- | --------------------------------- |
+| `xrpld-clang-release-asan`  | AddressSanitizer           | memory errors and leaks           |
+| `xrpld-clang-release-ubsan` | UndefinedBehaviorSanitizer | undefined behavior                |
+| `xrpld-clang-release-tsan`  | ThreadSanitizer            | data races, lock order inversions |
+
+Every channel carries them.
+A release builds them apart from `xrpld`, so they appear later than the `xrpld` package of the same
+version, and a failed sanitizer build can leave a version without them.
 
 Each installs the same files as `xrpld` and replaces it, in the same way as `xrpld-assert`:
 
