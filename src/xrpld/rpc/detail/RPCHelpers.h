@@ -223,6 +223,38 @@ parseSubUnsubJson(
     json::StaticString const& name,
     beast::Journal j);
 
+/**
+ * The command of a request that refusedSubscriptionName() checks.
+ */
+enum class SubscriptionCommand {
+    /**
+     * `subscribe`.
+     */
+    Subscribe,
+
+    /**
+     * `unsubscribe`.
+     */
+    Unsubscribe,
+};
+
+/**
+ * Refuses the old names of a `subscribe` or `unsubscribe` request that is
+ * served at kApiMinimumSpecVersion or above.
+ *
+ * The old names are the stream `rt_transactions`, the field `rt_accounts`,
+ * and the fields `both_sides` and `state_now` of an entry of `books`.
+ *
+ * @param context The request.
+ * @param command The command of the request. `unsubscribe` does not read
+ *        `state_now`, so the field is refused for `subscribe` only.
+ * @return The `invalidParams` error with a message that names the first old
+ *         name and its replacement, or nullopt when the request has no old
+ *         name or is served at a lower version.
+ */
+[[nodiscard]] std::optional<json::Value>
+refusedSubscriptionName(JsonContext const& context, SubscriptionCommand command);
+
 }  // namespace rpc
 
 }  // namespace xrpl

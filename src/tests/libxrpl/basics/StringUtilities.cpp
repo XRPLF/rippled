@@ -4,6 +4,7 @@
 #include <xrpl/basics/ToString.h>
 
 #include <gtest/gtest.h>
+#include <helpers/Named.h>
 
 #include <array>
 #include <cstdint>
@@ -298,6 +299,91 @@ TEST_F(StringUtilitiesTest, parse_url_rejects_an_overlong_authority)
 {
     ParsedUrl parsed;
     EXPECT_FALSE(parseUrl(parsed, std::format("s://{}", std::string(8192, ':'))));
+}
+
+namespace {
+
+// A text and whether it has a login before its domain.
+struct UrlHoldsLoginCase
+{
+    std::string_view url;
+    bool holdsLogin;
+};
+
+constexpr auto kUrlHoldsLoginCases = std::to_array<test::Named<UrlHoldsLoginCase>>({
+    {
+        .value = {.url = "scheme://user:pass@domain/path", .holdsLogin = true},
+        .name = "user_and_password",
+    },
+    {.value = {.url = "scheme://user@domain", .holdsLogin = true}, .name = "user_only"},
+    {.value = {.url = "scheme://:pass@domain/", .holdsLogin = true}, .name = "password_only"},
+    {.value = {.url = "scheme://@domain/", .holdsLogin = true}, .name = "empty_login"},
+    {.value = {.url = " http://user:pass@domain:80/", .holdsLogin = true}, .name = "leading_space"},
+    // parseUrl() refuses these two texts.
+    {
+        .value = {.url = "scheme://user:pass@domain:65536/", .holdsLogin = true},
+        .name = "port_above_the_16_bit_range",
+    },
+    {.value = {.url = "//user@domain", .holdsLogin = true}, .name = "no_scheme_before_the_slashes"},
+    {.value = {.url = "", .holdsLogin = false}, .name = "empty"},
+    {.value = {.url = "nonsense", .holdsLogin = false}, .name = "no_scheme_separator"},
+    {.value = {.url = "user@domain", .holdsLogin = false}, .name = "no_slashes"},
+    {.value = {.url = "scheme:user@domain", .holdsLogin = false}, .name = "scheme_without_slashes"},
+    {.value = {.url = "scheme://domain", .holdsLogin = false}, .name = "domain_only"},
+    {.value = {.url = "scheme://domain:80/", .holdsLogin = false}, .name = "domain_and_port"},
+    {
+        .value = {.url = "scheme://domain/path/with/an@sign", .holdsLogin = false},
+        .name = "at_sign_in_the_path",
+    },
+    {
+        .value = {.url = "scheme://domain/user:pass@other//x@y", .holdsLogin = false},
+        .name = "login_form_in_the_path",
+    },
+    {
+        .value = {.url = "scheme:///user@domain", .holdsLogin = false},
+        .name = "at_sign_after_an_empty_authority",
+    },
+    {
+        .value = {.url = "scheme://domain?to=a@b", .holdsLogin = false},
+        .name = "at_sign_in_the_query",
+    },
+    {
+        .value = {.url = "scheme://domain#a@b", .holdsLogin = false},
+        .name = "at_sign_in_the_fragment",
+    },
+    {
+        .value = {.url = "scheme://user:pass@domain?to=a@b", .holdsLogin = true},
+        .name = "login_before_a_query",
+    },
+    {
+        .value = {.url = "scheme://user@domain#a", .holdsLogin = true},
+        .name = "login_before_a_fragment",
+    },
+});
+
+struct UrlHoldsLoginTest : ::testing::TestWithParam<test::Named<UrlHoldsLoginCase>>
+{
+};
+
+}  // namespace
+
+TEST_P(UrlHoldsLoginTest, url_holds_login_finds_an_at_sign_in_the_authority)
+{
+    auto const& testCase = GetParam().value;
+    EXPECT_EQ(urlHoldsLogin(testCase.url), testCase.holdsLogin);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    StringUtilities,
+    UrlHoldsLoginTest,
+    ::testing::ValuesIn(kUrlHoldsLoginCases),
+    test::CaseName());
+
+TEST_P(ParseUrlTest, url_holds_login_when_the_parsed_url_has_one)
+{
+    auto const& testCase = GetParam();
+    EXPECT_EQ(
+        urlHoldsLogin(testCase.url), !testCase.username.empty() || !testCase.password.empty());
 }
 
 TEST_F(StringUtilitiesTest, to_string)

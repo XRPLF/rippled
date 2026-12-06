@@ -1,4 +1,6 @@
+#include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
+#include <test/jtx/RawTransport.h>
 #include <test/jtx/RpcReply.h>
 #include <test/jtx/RpcRequests.h>
 #include <test/jtx/ThrowingLogs.h>
@@ -243,6 +245,58 @@ class ApiVersion3_test : public beast::unit_test::Suite
         json::Value params(json::ValueType::Object);
         params[jss::type] = "account";
         return makeRequest("ledger", std::move(params));
+    }
+
+    /**
+     * Builds a request that names its API version where the server reads
+     * that version: at the top level from rpc::kApiMinimumSpecVersion, else
+     * in its parameters.
+     *
+     * @param method The method.
+     * @param params The parameters.
+     * @param apiVersion The `api_version` to name.
+     * @return The request.
+     */
+    static json::Value
+    requestAt(std::string_view method, json::Value params, unsigned apiVersion)
+    {
+        if (rpc::isSpecVersion(apiVersion))
+            return atVersion3(makeRequest(method, std::move(params)));
+        params[jss::api_version] = apiVersion;
+        return makeRequest(method, std::move(params));
+    }
+
+    /**
+     * Names what the reply of a handler shows, in each envelope and on each
+     * transport.
+     *
+     * @param reply A whole reply.
+     * @return `success`, or the token of the error. An error of API version 3
+     *         also has its message: `<token>: <message>`.
+     */
+    static std::string
+    outcomeOf(json::Value const& reply)
+    {
+        auto const text = [](json::Value const& value) {
+            return value.isString() ? value.asString() : to_string(value);
+        };
+
+        if (isSpecEnvelope(reply))
+        {
+            if (!reply.isMember(jss::error))
+                return "success";
+            auto const& error = errorObject(reply);
+            return std::format(
+                "{}: {}",
+                text(memberOf(memberOf(error, jss::data), jss::error)),
+                text(memberOf(error, jss::message)));
+        }
+
+        // A WebSocket reply has `status` beside `result`. A JSON-RPC reply has it in `result`.
+        auto const& body = reply.isMember(jss::status) ? reply : memberOf(reply, jss::result);
+        if (memberOf(body, jss::status) == "success")
+            return "success";
+        return text(memberOf(body, jss::error));
     }
 
     void
@@ -1746,6 +1800,304 @@ class ApiVersion3_test : public beast::unit_test::Suite
         expectSpecError(*this, posted.json, rpc::kJsonRpcWrongVersion, "invalid_API_version");
     }
 
+    void
+    testOldSubscriptionNamesAreRefused()
+    {
+        testcase("API version 3 refuses the old names of subscribe and unsubscribe");
+
+        using namespace jtx;
+        Env env{*this};
+
+        json::Value book(json::ValueType::Object);
+        book[jss::taker_pays][jss::currency] = "XRP";
+        book[jss::taker_gets][jss::currency] = "USD";
+        book[jss::taker_gets][jss::issuer] = env.master.human();
+        auto const bookWith = [&book](json::StaticString const& name) {
+            json::Value params(json::ValueType::Object);
+            params[jss::books][0u] = book;
+            params[jss::books][0u][name] = true;
+            return params;
+        };
+        json::Value stream(json::ValueType::Object);
+        stream[jss::streams][0u] = "rt_transactions";
+        json::Value accounts(json::ValueType::Object);
+        accounts[jss::rt_accounts][0u] = env.master.human();
+        json::Value notABook(json::ValueType::Object);
+        notABook[jss::books][0u] = 1;
+
+        // Sends the parameters with a command and a version on a new connection.
+        auto const send = [&](std::string_view command, json::Value frame, unsigned apiVersion) {
+            frame[jss::command] = std::string{command};
+            frame[jss::api_version] = apiVersion;
+            return outcomeOf(exchangeWS(*this, env, frame));
+        };
+
+        struct Case
+        {
+            std::string_view label;
+            json::Value params;
+            std::string_view subscribe;    ///< What `subscribe` shows at version 3.
+            std::string_view unsubscribe;  ///< What `unsubscribe` shows at version 3.
+            std::string_view below3;       ///< What the two commands show at versions 1 and 2.
+        };
+        constexpr std::string_view kStream =
+            "invalidParams: Stream 'rt_transactions' is not supported. Use "
+            "'transactions_proposed'.";
+        constexpr std::string_view kAccounts =
+            "invalidParams: Field 'rt_accounts' is not supported. Use 'accounts_proposed'.";
+        constexpr std::string_view kBothSides =
+            "invalidParams: Field 'both_sides' is not supported. Use 'both'.";
+        constexpr std::string_view kInvalidParams = "invalidParams: Invalid parameters.";
+        std::vector<Case> const cases{
+            {
+                .label = "rt_transactions",
+                .params = stream,
+                .subscribe = kStream,
+                .unsubscribe = kStream,
+                .below3 = "success",
+            },
+            {
+                .label = "rt_accounts",
+                .params = accounts,
+                .subscribe = kAccounts,
+                .unsubscribe = kAccounts,
+                .below3 = "success",
+            },
+            {
+                .label = "both_sides",
+                .params = bookWith(jss::both_sides),
+                .subscribe = kBothSides,
+                .unsubscribe = kBothSides,
+                .below3 = "success",
+            },
+            // `unsubscribe` does not read `state_now`.
+            {
+                .label = "state_now",
+                .params = bookWith(jss::state_now),
+                .subscribe = "invalidParams: Field 'state_now' is not supported. Use 'snapshot'.",
+                .unsubscribe = "success",
+                .below3 = "success",
+            },
+            // A `books` entry that is not an object has no old name. The two commands refuse it
+            // with their own check at every version.
+            {
+                .label = "a book that is not an object",
+                .params = notABook,
+                .subscribe = kInvalidParams,
+                .unsubscribe = kInvalidParams,
+                .below3 = "invalidParams",
+            },
+        };
+        for (auto const& c : cases)
+        {
+            BEAST_EXPECTS(send("subscribe", c.params, kSpecVersion) == c.subscribe, c.label);
+            BEAST_EXPECTS(send("unsubscribe", c.params, kSpecVersion) == c.unsubscribe, c.label);
+
+            // Versions 1 and 2 do not refuse an old name.
+            for (auto const apiVersion : {1u, 2u})
+            {
+                BEAST_EXPECTS(send("subscribe", c.params, apiVersion) == c.below3, c.label);
+                BEAST_EXPECTS(send("unsubscribe", c.params, apiVersion) == c.below3, c.label);
+            }
+        }
+
+        // Version 3 serves the name that replaces each old name.
+        json::Value renamed(json::ValueType::Object);
+        renamed[jss::streams][0u] = "transactions_proposed";
+        renamed[jss::accounts_proposed][0u] = env.master.human();
+        renamed[jss::books][0u] = book;
+        renamed[jss::books][0u][jss::both] = true;
+        renamed[jss::books][0u][jss::snapshot] = true;
+        BEAST_EXPECT(send("subscribe", renamed, kSpecVersion) == "success");
+        BEAST_EXPECT(send("unsubscribe", renamed, kSpecVersion) == "success");
+
+        // The refusal fixes no API version for the connection.
+        RawWebSocket ws{env};
+        json::Value refused = wsFrame("subscribe", kSpecVersion);
+        refused[jss::rt_accounts][0u] = env.master.human();
+        BEAST_EXPECT(outcomeOf(exchangeWS(*this, ws, to_string(refused))) == kAccounts);
+        json::Value served = wsFrame("subscribe", 2u);
+        served[jss::streams][0u] = "ledger";
+        BEAST_EXPECT(outcomeOf(exchangeWS(*this, ws, to_string(served))) == "success");
+    }
+
+    void
+    testALoginOutsideTheUrlFieldsIsRefused()
+    {
+        testcase(
+            "API version 3 refuses a webhook login that is not in url_username and "
+            "url_password");
+
+        using namespace jtx;
+        // Receives each post of the subscription.
+        StandInHttpServer const webhook;
+        Env env{*this};
+
+        auto const send = [&](std::string_view method, json::Value const& params, unsigned v) {
+            return post(env, requestAt(method, params, v));
+        };
+        auto const urlParams = [](std::string const& url) {
+            json::Value params(json::ValueType::Object);
+            params[jss::url] = url;
+            params[jss::streams][0u] = "ledger";
+            return params;
+        };
+        auto const with = [](json::Value params, json::StaticString const& name) {
+            params[name] = "text";
+            return params;
+        };
+        auto const loginUrl = std::format("http://user:text@127.0.0.1:{}/", webhook.port());
+
+        struct Case
+        {
+            std::string_view label;
+            json::Value params;
+            std::string_view refusal;  ///< What `subscribe` shows at version 3.
+        };
+        std::vector<Case> const cases{
+            {
+                .label = "username",
+                .params = with(urlParams(webhook.url()), jss::username),
+                .refusal = "invalidParams: Field 'username' is not supported. Use 'url_username'.",
+            },
+            {
+                .label = "password",
+                .params = with(urlParams(webhook.url()), jss::password),
+                .refusal = "invalidParams: Field 'password' is not supported. Use 'url_password'.",
+            },
+            {
+                .label = "a login inside the url",
+                .params = urlParams(loginUrl),
+                .refusal = "invalidParams: Field 'url' has a login. Use 'url_username' and "
+                           "'url_password'.",
+            },
+            // A `url` with an `@` in its authority and no user is refused too.
+            {
+                .label = "an empty login inside the url",
+                .params = urlParams(std::format("http://@127.0.0.1:{}/", webhook.port())),
+                .refusal = "invalidParams: Field 'url' has a login. Use 'url_username' and "
+                           "'url_password'.",
+            },
+        };
+        for (auto const& c : cases)
+        {
+            auto const refused = send("subscribe", c.params, kSpecVersion);
+            BEAST_EXPECTS(refused.status == kBadRequest, c.label);
+            BEAST_EXPECTS(outcomeOf(refused.json) == c.refusal, refused.body);
+
+            // The refusal made no subscriber and fixed no version, so version 2 serves the same
+            // request.
+            auto const served = send("subscribe", c.params, 2u);
+            BEAST_EXPECTS(outcomeOf(served.json) == "success", served.body);
+
+            // `unsubscribe` at version 3 removes the subscriber of that `url`, so the `url`
+            // accepts another version.
+            auto const removed = send("unsubscribe", c.params, kSpecVersion);
+            BEAST_EXPECTS(outcomeOf(removed.json) == "success", removed.body);
+            auto const again = send("subscribe", c.params, 1u);
+            BEAST_EXPECTS(outcomeOf(again.json) == "success", again.body);
+            auto const cleared = send("unsubscribe", c.params, 1u);
+            BEAST_EXPECTS(outcomeOf(cleared.json) == "success", cleared.body);
+        }
+
+        // Version 3 serves a login in the two fields.
+        auto const login =
+            with(with(urlParams(webhook.url()), jss::url_username), jss::url_password);
+        auto const served = send("subscribe", login, kSpecVersion);
+        BEAST_EXPECTS(outcomeOf(served.json) == "success", served.body);
+        auto const removed = send("unsubscribe", login, kSpecVersion);
+        BEAST_EXPECTS(outcomeOf(removed.json) == "success", removed.body);
+
+        // The role of the request is checked before its login. An old name that is not about
+        // the `url` is checked before the role.
+        Env guarded{*this, withAdminCredentials(envconfig())};
+        auto const noRole = post(guarded, requestAt("subscribe", cases[0].params, kSpecVersion));
+        BEAST_EXPECTS(noRole.status == boost::beast::http::status::forbidden, noRole.body);
+        BEAST_EXPECTS(
+            outcomeOf(noRole.json) == "noPermission: You don't have permission for this command.",
+            noRole.body);
+
+        json::Value oldName = urlParams(webhook.url());
+        oldName[jss::rt_accounts][0u] = guarded.master.human();
+        auto const named = post(guarded, requestAt("subscribe", oldName, kSpecVersion));
+        BEAST_EXPECTS(
+            outcomeOf(named.json) ==
+                "invalidParams: Field 'rt_accounts' is not supported. Use 'accounts_proposed'.",
+            named.body);
+    }
+
+    void
+    testTheLedgerFieldIsRefused()
+    {
+        testcase("API version 3 refuses the ledger field of a request that selects a ledger");
+
+        using namespace jtx;
+        Env env{*this};
+        auto const account = env.master.human();
+        constexpr std::string_view kRefusal =
+            "invalidParams: Field 'ledger' is not supported. Use 'ledger_index' or "
+            "'ledger_hash'.";
+
+        // Each command, with the parameters that it needs beside the ledger.
+        auto const accountOnly = [&account] {
+            json::Value params(json::ValueType::Object);
+            params[jss::account] = account;
+            return params;
+        }();
+        auto const entry = [&account] {
+            json::Value params(json::ValueType::Object);
+            params[jss::account_root] = account;
+            return params;
+        }();
+        auto const path = [&account] {
+            json::Value params(json::ValueType::Object);
+            params[jss::source_account] = account;
+            params[jss::destination_account] = account;
+            params[jss::destination_amount] = "1000000";
+            return params;
+        }();
+        std::vector<std::pair<std::string_view, json::Value>> const commands{
+            {"account_info", accountOnly},
+            {"account_objects", accountOnly},
+            {"ledger", json::Value{json::ValueType::Object}},
+            {"ledger_entry", entry},
+            {"ripple_path_find", path},
+        };
+        for (auto const& [method, base] : commands)
+        {
+            json::Value old = base;
+            old[jss::ledger] = "current";
+            json::Value renamed = base;
+            renamed[jss::ledger_index] = "current";
+
+            auto const refused = post(env, requestAt(method, old, kSpecVersion));
+            BEAST_EXPECTS(refused.status == kBadRequest, method);
+            BEAST_EXPECTS(outcomeOf(refused.json) == kRefusal, refused.body);
+
+            // The refusal comes before the check of the number of selectors.
+            json::Value both = old;
+            both[jss::ledger_index] = "current";
+            auto const two = post(env, requestAt(method, both, kSpecVersion));
+            BEAST_EXPECTS(outcomeOf(two.json) == kRefusal, two.body);
+
+            auto const served = post(env, requestAt(method, renamed, kSpecVersion));
+            BEAST_EXPECTS(outcomeOf(served.json) == "success", served.body);
+
+            // Versions 1 and 2 serve the field.
+            for (auto const apiVersion : {1u, 2u})
+            {
+                auto const legacy = post(env, requestAt(method, old, apiVersion));
+                BEAST_EXPECTS(outcomeOf(legacy.json) == "success", legacy.body);
+            }
+        }
+
+        // A WebSocket request gets the same refusal.
+        json::Value frame = wsFrame("account_info", kSpecVersion);
+        frame[jss::account] = account;
+        frame[jss::ledger] = "current";
+        BEAST_EXPECT(outcomeOf(exchangeWS(*this, env, frame)) == kRefusal);
+    }
+
 public:
     void
     run() override
@@ -1770,6 +2122,9 @@ public:
         testSpecBatchOverload();
         testArrayBatchAnswersEachEntry();
         testArrayBatchWithoutVersion3();
+        testOldSubscriptionNamesAreRefused();
+        testALoginOutsideTheUrlFieldsIsRefused();
+        testTheLedgerFieldIsRefused();
     }
 };
 

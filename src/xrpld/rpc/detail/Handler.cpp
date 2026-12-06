@@ -3,6 +3,7 @@
 #include <xrpld/rpc/Context.h>
 #include <xrpld/rpc/MethodNames.h>
 #include <xrpld/rpc/Role.h>
+#include <xrpld/rpc/detail/RPCLedgerHelpers.h>
 #include <xrpld/rpc/detail/SpecBridge.hpp>
 #include <xrpld/rpc/handlers/Handlers.h>
 #include <xrpld/rpc/handlers/account/AccountChannels.h>
@@ -25,6 +26,7 @@
 #include <xrpl/protocol/ApiVersion.h>
 
 #include <rpcspec/Errors.hpp>
+#include <rpcspec/Ledger.hpp>
 #include <rpcspec/Types.hpp>
 
 #include <algorithm>
@@ -70,6 +72,14 @@ concept SpecBasedHandler = std::derived_from<HandlerImpl, HandlerFor<typename Ha
 template <typename HandlerImpl>
 concept InputlessHandler = requires(HandlerImpl& handler) { handler.process(); };
 
+/**
+ * The input of a handler whose request selects a ledger.
+ */
+template <typename Input>
+concept SelectsLedger = requires(Input const& input) {
+    { input.ledger } -> std::convertible_to<::rpc::spec::LedgerSpecifier const&>;
+};
+
 template <class HandlerImpl, class Output>
 ::rpc::Status
 respond(
@@ -92,6 +102,17 @@ respond(
     return ::rpc::Status::kOK;
 }
 
+/**
+ * Runs a handler that is written against a specification: parses the input,
+ * processes it, and writes the result or the error.
+ *
+ * A request that refusedLedgerField() refuses does not reach the parser of
+ * a handler whose input selects a ledger.
+ *
+ * @param context The request.
+ * @param object Receives the result, or the error.
+ * @return kOK, or the status of the error.
+ */
 template <class HandlerImpl>
 ::rpc::Status
 handle(JsonContext& context, json::Value& object)
@@ -99,6 +120,16 @@ handle(JsonContext& context, json::Value& object)
 {
     if constexpr (SpecBasedHandler<HandlerImpl>)
     {
+        // The parser of the input reads the member `ledger`, so the refusal comes first.
+        if constexpr (SelectsLedger<typename HandlerImpl::Input>)
+        {
+            if (auto const refused = refusedLedgerField(context))
+            {
+                injectSpecError(object, *refused);
+                return *refused;
+            }
+        }
+
         auto const input = HandlerImpl::parseInput(context.params, context.apiVersion);
         if (not input.has_value())
         {
