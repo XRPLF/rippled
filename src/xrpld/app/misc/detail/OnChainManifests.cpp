@@ -34,6 +34,23 @@
 
 namespace xrpl {
 
+namespace {
+
+// Reads the last validated ledger. Reads nothing when there is no validated
+// ledger or OnChainManifests is not enabled in it.
+ManifestLedgerReader
+validatedLedgerReader(LedgerMaster& ledgerMaster)
+{
+    return [&ledgerMaster](Keylet const& k) -> std::shared_ptr<SLE const> {
+        auto const ledger = ledgerMaster.getValidatedLedger();
+        if (!ledger || !ledger->rules().enabled(featureOnChainManifests))
+            return nullptr;
+        return ledger->read(k);
+    };
+}
+
+}  // namespace
+
 LedgerManifests
 applyLedgerManifests(
     ManifestCache& cache,
@@ -47,8 +64,7 @@ std::optional<PublicKey>
 validatorSigningReference(
     ReadView const& validated,
     PublicKey const& masterKey,
-    PublicKey const& signingKey,
-    beast::Journal j)
+    PublicKey const& signingKey)
 {
     if (!validated.rules().enabled(featureQuantum) ||
         !validated.rules().enabled(featureOnChainManifests))
@@ -64,8 +80,9 @@ validatorSigningReference(
 
     // The entry at the key of a master key can be the signing copy of another
     // manifest, so the manifest's own keys are compared.
-    auto const manifest = deserializeManifest(sle->at(sfManifestData), j);
-    if (!manifest || manifest->masterKey != masterKey || manifest->signingKey != signingKey)
+    auto const storedSigningKey = sle->at(~sfSigningPubKey);
+    if (sle->at(sfPublicKey) != masterKey.slice() || !storedSigningKey ||
+        *storedSigningKey != signingKey.slice())
         return std::nullopt;
 
     return reference;
@@ -76,6 +93,7 @@ makeHeldManifestTx(
     ManifestCache const& cache,
     PublicKey const& masterKey,
     std::uint32_t networkID,
+    std::uint32_t sequence,
     XRPAmount base,
     beast::Journal j)
 {
@@ -83,7 +101,7 @@ makeHeldManifestTx(
     if (!held)
         return std::nullopt;
 
-    auto tx = makeSetManifestTx(makeSlice(held->second), networkID, base, j);
+    auto tx = makeSetManifestTx(makeSlice(held->second), networkID, sequence, base, j);
     if (!tx)
         return std::nullopt;
 
@@ -96,14 +114,17 @@ applyLedgerSigningKey(ManifestCache& cache, LedgerMaster& ledgerMaster, PublicKe
     // The cache calls the reader at most one time for each key and ledger
     // sequence, so a repeated validation reads no ledger.
     return cache.applyLedgerSigningKey(
-        [&ledgerMaster](Keylet const& k) -> std::shared_ptr<SLE const> {
-            auto const ledger = ledgerMaster.getValidatedLedger();
-            if (!ledger || !ledger->rules().enabled(featureOnChainManifests))
-                return nullptr;
-            return ledger->read(k);
-        },
-        ledgerMaster.getValidLedgerIndex(),
-        signingKey);
+        validatedLedgerReader(ledgerMaster), ledgerMaster.getValidLedgerIndex(), signingKey);
+}
+
+ManifestDisposition
+applyGossipManifest(
+    ManifestCache& cache,
+    LedgerMaster& ledgerMaster,
+    Manifest&& m,
+    ManifestRateLimitCapPolicy policy)
+{
+    return cache.applyGossip(validatedLedgerReader(ledgerMaster), std::move(m), policy);
 }
 
 std::pair<ManifestIngressFee, std::string>
@@ -130,18 +151,33 @@ checkManifestIngressFee(ServiceRegistry& registry, STTx const& tx, Rules const& 
     // what preclaim enforces. A wrapper priced for any other fee setting
     // cannot apply on this server, so it is not worth verifying, and no
     // remembered setting widens the set of txids that reach manifest
-    // signature checks. The shape check read the Fee and the manifest, so
-    // neither read throws here.
+    // signature checks. The shape check found the Fee, the manifest, the
+    // Account and the Sequence in the envelope, so no read of them throws in
+    // this function.
     auto const open = registry.getOpenLedger().current();
     auto const fee = tx[sfFee].xrp();  // LCOV_EXCL_LINE the shape check found an XRP Fee
     if (auto const canonical = canonicalSetManifestFee(
             open->fees().base, tx.peekAtField(sfManifest).downcast<STObject>());
-        canonical && *canonical == fee)
-        return {ManifestIngressFee::Canonical, {}};
+        !canonical || *canonical != fee)
+    {
+        return {
+            ManifestIngressFee::Refused,
+            "Fee is not the canonical SetManifest fee for this server's open ledger"};
+    }
 
-    return {
-        ManifestIngressFee::Refused,
-        "Fee is not the canonical SetManifest fee for this server's open ledger"};
+    // The envelope carries the sequence of its Account, or 0 when the account
+    // does not exist. An envelope with another value cannot apply on this
+    // server, so it is not worth verifying.
+    auto const sleAccount = open->read(keylet::account(tx[sfAccount]));
+    std::uint32_t const sequence = sleAccount ? sleAccount->at(sfSequence) : 0;
+    if (tx[sfSequence] != sequence)
+    {
+        return {
+            ManifestIngressFee::Refused,
+            "Sequence is not the SetManifest sequence for this server's open ledger"};
+    }
+
+    return {ManifestIngressFee::Canonical, {}};
 }
 
 IngressValidity

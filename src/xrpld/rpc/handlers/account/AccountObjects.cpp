@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -38,6 +39,7 @@ namespace xrpl {
  * @param entryIndex Begin gathering objects from this directory node.
  * @param limit Maximum number of objects to find.
  * @param sponsoredFilter If set, only return objects whose sponsored state matches the value.
+ * @param deletionBlockersOnly If true, of the Manifest entries only a revocation is gathered.
  * @param jvResult A JSON result that holds the request objects.
  */
 bool
@@ -49,6 +51,7 @@ getAccountObjects(
     UInt256 entryIndex,
     std::uint32_t const limit,
     std::optional<bool> const sponsoredFilter,
+    bool const deletionBlockersOnly,
     json::Value& jvResult)
 {
     // check if dirIndex is valid
@@ -226,6 +229,12 @@ getAccountObjects(
             if (!sponsoredMatchesFilter(sponsor))
                 canAppend = false;
 
+            // AccountDelete deletes the Manifest entries of the account,
+            // unless the manifest is a revocation.
+            if (deletionBlockersOnly && sleNode->getType() == ltMANIFEST &&
+                sleNode->at(sfSequence) != std::numeric_limits<std::uint32_t>::max())
+                canAppend = false;
+
             if (canAppend)
                 jvObjects.append(sleNode->getJson(JsonOptions::Values::None));
 
@@ -294,8 +303,9 @@ doAccountObjects(rpc::JsonContext& context)
 
     std::optional<std::vector<LedgerEntryType>> typeFilter;
 
-    if (params.isMember(jss::deletion_blockers_only) &&
-        params[jss::deletion_blockers_only].asBool())
+    bool const deletionBlockersOnly = params.isMember(jss::deletion_blockers_only) &&
+        params[jss::deletion_blockers_only].asBool();
+    if (deletionBlockersOnly)
     {
         struct
         {
@@ -385,7 +395,15 @@ doAccountObjects(rpc::JsonContext& context)
     }
 
     if (!getAccountObjects(
-            *ledger, accountID, typeFilter, dirIndex, entryIndex, limit, sponsoredFilter, result))
+            *ledger,
+            accountID,
+            typeFilter,
+            dirIndex,
+            entryIndex,
+            limit,
+            sponsoredFilter,
+            deletionBlockersOnly,
+            result))
         return rpc::invalidFieldError(jss::marker);
 
     result[jss::account] = toBase58(accountID);

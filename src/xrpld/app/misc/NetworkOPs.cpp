@@ -475,9 +475,12 @@ private:
     bool
     checkLastClosedLedger(Overlay::PeerSequence const&, UInt256& networkClosed);
     // Submits a SetManifest for each key of `heldNewer`: the keys for which
-    // the manifest cache holds a newer manifest than `ledger`.
+    // the manifest cache holds a newer manifest than the last closed ledger.
+    // The account of the master key in the open ledger gives the Sequence and
+    // pays the Fee. No transaction is submitted for a key whose account is
+    // not in the open ledger or cannot pay the Fee.
     void
-    publishNewerManifests(ReadView const& ledger, std::vector<PublicKey> const& heldNewer);
+    publishNewerManifests(std::vector<PublicKey> const& heldNewer);
 
 public:
     bool
@@ -1474,12 +1477,11 @@ NetworkOPsImp::submitTransaction(std::shared_ptr<STTx const> const& iTrans)
 }
 
 void
-NetworkOPsImp::publishNewerManifests(
-    ReadView const& ledger,
-    std::vector<PublicKey> const& heldNewer)
+NetworkOPsImp::publishNewerManifests(std::vector<PublicKey> const& heldNewer)
 {
     auto const networkID = registry_.get().getNetworkIDService().getNetworkID();
-    auto const base = registry_.get().getOpenLedger().current()->fees().base;
+    auto const open = registry_.get().getOpenLedger().current();
+    auto const base = open->fees().base;
 
     // The ledger holds a manifest for each of these keys, so each validator
     // published on-ledger already. Submitting spends the balance of the
@@ -1487,6 +1489,13 @@ NetworkOPsImp::publishNewerManifests(
     // left alone.
     for (auto const& pk : heldNewer)
     {
+        // The envelope carries the account sequence of the open ledger, which
+        // is the ledger that the transaction is applied to. An account that
+        // is not in the open ledger cannot pay.
+        auto const sleOpenAccount = open->read(keylet::account(calcAccountID(pk)));
+        if (!sleOpenAccount)
+            continue;
+
         // The cache verified the manifest when it accepted it. No transaction
         // is built when the cache holds no manifest for the key, or when the
         // base fee gives no canonical Fee.
@@ -1494,6 +1503,7 @@ NetworkOPsImp::publishNewerManifests(
             registry_.get().getValidatorManifests(),
             pk,
             networkID,
+            sleOpenAccount->at(sfSequence),
             base,
             registry_.get().getJournal("Manifest"));
         if (!built)
@@ -1501,19 +1511,17 @@ NetworkOPsImp::publishNewerManifests(
         auto const sequence = built->first;
         auto const stTx = std::make_shared<STTx const>(std::move(built->second));
 
-        // One submission for each transaction ID. A new manifest sequence or
-        // a new fee setting gives a new ID.
+        // One submission for each transaction ID. A new manifest sequence, a
+        // new fee setting or a new account sequence gives a new ID.
         auto const id = stTx->getTransactionID();
         if (auto const published = publishedManifestTx_.find(pk);
             published != publishedManifestTx_.end() && published->second == id)
             continue;
 
-        // The master key account pays. Skip rather than submit something that
-        // can only fail.
-        auto const sleAccount = ledger.read(keylet::account(calcAccountID(pk)));
-        if (!sleAccount)
-            continue;
-        auto const balance = sleAccount->at(sfBalance).xrp();  // LCOV_EXCL_LINE a balance is XRP
+        // The transaction is charged in the open ledger, to the account of
+        // the master key. Skip rather than submit something that can only
+        // fail.
+        auto const balance = sleOpenAccount->at(sfBalance).xrp();  // LCOV_EXCL_LINE balance is XRP
         auto const fee = (*stTx)[sfFee].xrp();  // LCOV_EXCL_LINE the built Fee is XRP
         if (balance < fee)
             continue;
@@ -1863,8 +1871,13 @@ NetworkOPsImp::apply(std::unique_lock<std::mutex>& batchLock)
                 // numbers, or use tickets.
                 auto const& txCur = e.transaction->getSTransaction();
 
+                // A SetManifest does not consume the account sequence, so it
+                // makes no held transaction of the account applicable.
+                bool const consumedSequence = txCur->getTxnType() != ttMANIFEST_SET;
+
                 std::size_t count = 0;
-                for (auto txNext = ledgerMaster_.popAcctTransaction(txCur);
+                for (auto txNext = consumedSequence ? ledgerMaster_.popAcctTransaction(txCur)
+                                                    : std::shared_ptr<STTx const>{};
                      txNext && count < kMaxPoppedTransactions;
                      txNext = ledgerMaster_.popAcctTransaction(txCur), ++count)
                 {
@@ -2365,8 +2378,9 @@ NetworkOPsImp::beginConsensus(
     // Pull in any manifests published on-ledger before the trusted set is
     // recomputed, so a validator that rotated its ephemeral key on-chain is
     // resolved to the new signing key in this same round. The master keys come
-    // from the published lists, so this needs no bootstrap: only the ephemeral
-    // half of the mapping ever comes from a manifest.
+    // from the published lists and from the manifests the cache holds, so this
+    // needs no bootstrap: only the ephemeral half of the mapping ever comes
+    // from a manifest.
     if (prevLedger->rules().enabled(featureOnChainManifests))
     {
         auto const found = applyLedgerManifests(
@@ -2374,11 +2388,12 @@ NetworkOPsImp::beginConsensus(
             *prevLedger,
             registry_.get().getValidators().getTrustedMasterKeys());
 
-        // The reverse of applyLedger above. Manifests reach us by peer gossip
-        // and in published validator lists, both of which can arrive before
-        // the validator gets around to publishing on-chain, so the cache may
-        // hold something newer than the ledger does.
-        publishNewerManifests(*prevLedger, found.heldNewer);
+        // The reverse of applyLedgerManifests above. Manifests reach us by
+        // peer gossip and in published validator lists, both of which can
+        // arrive before the validator gets around to publishing on-chain, so
+        // the cache may hold something newer than `prevLedger` does. The
+        // open ledger gives the account of each transaction.
+        publishNewerManifests(found.heldNewer);
     }
 
     TrustChanges const changes = registry_.get().getValidators().updateTrusted(

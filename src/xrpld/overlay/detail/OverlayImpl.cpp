@@ -1,6 +1,7 @@
 #include <xrpld/overlay/detail/OverlayImpl.h>
 
 #include <xrpld/app/ledger/LedgerMaster.h>
+#include <xrpld/app/misc/OnChainManifests.h>
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/app/misc/ValidatorSite.h>
 #include <xrpld/overlay/Cluster.h>
@@ -689,7 +690,7 @@ OverlayImpl::onManifests(
             }
 
             auto const serialized = mo->serialized;
-            // Resolve trust before applyManifest takes the manifest-cache
+            // Resolve trust before applyGossipManifest takes the manifest-cache
             // lock: listed() takes the validator-list lock, so ordering it
             // first avoids holding the two locks in opposite orders.
             bool const isTrusted = app_.getValidators().listed(mo->masterKey);
@@ -707,14 +708,16 @@ OverlayImpl::onManifests(
                 ++untrusted;
             }
 
-            auto const result = app_.getValidatorManifests().applyManifest(
+            auto const result = applyGossipManifest(
+                app_.getValidatorManifests(),
+                app_.getLedgerMaster(),
                 std::move(*mo),
                 isTrusted ? ManifestRateLimitCapPolicy::Uncapped
                           : ManifestRateLimitCapPolicy::Capped);
 
             if (result == ManifestDisposition::Accepted)
             {
-                // N.B.: this is important; the applyManifest call above moves
+                // N.B.: this is important; the applyGossipManifest call above moves
                 //       the loaded Manifest out of the optional so we need to
                 //       reload it here.
                 mo = deserializeManifest(serialized);

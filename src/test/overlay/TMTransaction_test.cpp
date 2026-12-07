@@ -253,7 +253,7 @@ class TMTransaction_test : public beast::unit_test::Suite
                 return;
             STTx const stx{ttMANIFEST_SET, [&](STObject& obj) {
                                obj.setAccountID(sfAccount, master.id());
-                               obj.setFieldU32(sfSequence, 0);
+                               obj.setFieldU32(sfSequence, env.seq(master));
                                obj.setFieldU32(
                                    sfNetworkID, env.app().getNetworkIDService().getNetworkID());
                                obj.setFieldAmount(sfFee, *fee);

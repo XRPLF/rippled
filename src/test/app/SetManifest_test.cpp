@@ -14,6 +14,7 @@
 #include <test/jtx/noop.h>
 #include <test/jtx/pay.h>
 #include <test/jtx/proposal.h>
+#include <test/jtx/seq.h>
 #include <test/jtx/ter.h>
 #include <test/jtx/ticket.h>
 #include <test/overlay/CapturePeer.h>
@@ -176,10 +177,10 @@ class SetManifest_test : public beast::unit_test::Suite
     }
 
     // Checks the metadata of the transaction of `result` in the last closed
-    // ledger: it holds no signed manifest bytes, and it is small. The
-    // transaction carries the manifest, so the metadata does not repeat it.
+    // ledger: it names MasterSignature, a field of each Manifest entry that
+    // the transaction touched, and it is small.
     void
-    expectMetadataWithoutManifest(
+    expectMetadataWithMasterSignature(
         jtx::Env& env,
         json::Value const& result,
         std::source_location const location = std::source_location::current())
@@ -197,14 +198,7 @@ class SetManifest_test : public beast::unit_test::Suite
             return;
         }
         auto const text = to_string(meta->getJson(JsonOptions::Values::None));
-        for (std::string const name : {"ManifestData", "MasterSignature", "Signature"})
-        {
-            expect(
-                !text.contains('"' + name + '"'),
-                name + ": " + text,
-                location.file_name(),
-                location.line());
-        }
+        expect(text.contains("\"MasterSignature\""), text, location.file_name(), location.line());
         Serializer s;
         meta->add(s);
         expect(s.size() < 2'000, std::to_string(s.size()), location.file_name(), location.line());
@@ -215,6 +209,36 @@ class SetManifest_test : public beast::unit_test::Suite
     manifestOf(STTx const& tx)
     {
         return tx.peekAtField(sfManifest).downcast<STObject>();
+    }
+
+    // Checks that `sle` holds sfMasterSignature, sfSignature and sfDomain as
+    // the serialized `manifest` does: the same value, or absent in both.
+    void
+    expectSignedFields(
+        SLE const& sle,
+        std::string const& manifest,
+        std::source_location const location = std::source_location::current())
+    {
+        SerialIter sit{makeSlice(manifest)};
+        STObject const fields{sit, sfGeneric};
+        auto const text = [](std::optional<Slice> const& value) {
+            return value ? strHex(*value) : std::string{"absent"};
+        };
+        expect(
+            sle.at(sfMasterSignature) == fields.at(sfMasterSignature),
+            "MasterSignature: " + strHex(sle.at(sfMasterSignature)),
+            location.file_name(),
+            location.line());
+        expect(
+            sle.at(~sfSignature) == fields.at(~sfSignature),
+            "Signature: " + text(sle.at(~sfSignature)),
+            location.file_name(),
+            location.line());
+        expect(
+            sle.at(~sfDomain) == fields.at(~sfDomain),
+            "Domain: " + text(sle.at(~sfDomain)),
+            location.file_name(),
+            location.line());
     }
 
     // Fails with the engine result that `result` holds when it is not
@@ -259,6 +283,15 @@ class SetManifest_test : public beast::unit_test::Suite
         return std::string(static_cast<char const*>(s.data()), s.size());
     }
 
+    // The sfSequence of `account` in the open ledger of `env`, or 0 when
+    // that ledger has no such account. A SetManifest envelope carries it.
+    static std::uint32_t
+    accountSequence(jtx::Env& env, AccountID const& account)
+    {
+        auto const sle = env.current()->read(keylet::account(account));
+        return sle ? sle->at(sfSequence) : 0;
+    }
+
     // The envelope Submit would build for `manifest`, optionally tweaked.
     //
     // The manifest parameter of submit refuses any manifest that does not
@@ -278,7 +311,7 @@ class SetManifest_test : public beast::unit_test::Suite
         auto const build = [&](XRPAmount fee) {
             return std::make_shared<STTx const>(ttMANIFEST_SET, [&](STObject& obj) {
                 obj.setAccountID(sfAccount, account);
-                obj.setFieldU32(sfSequence, 0);
+                obj.setFieldU32(sfSequence, accountSequence(env, account));
                 obj.setFieldU32(sfNetworkID, env.app().getNetworkIDService().getNetworkID());
                 obj.setFieldAmount(sfFee, fee);
                 obj.setFieldVL(sfSigningPubKey, Blob{});
@@ -394,7 +427,10 @@ class SetManifest_test : public beast::unit_test::Suite
         if (!parsed || !parsed->verify())
             return nullptr;
         auto tx = makeSetManifestTx(
-            *parsed, env.app().getNetworkIDService().getNetworkID(), env.current()->fees().base);
+            *parsed,
+            env.app().getNetworkIDService().getNetworkID(),
+            accountSequence(env, calcAccountID(parsed->masterKey)),
+            env.current()->fees().base);
         if (!tx)
             return nullptr;
         return std::make_shared<STTx const>(std::move(*tx));
@@ -429,25 +465,25 @@ class SetManifest_test : public beast::unit_test::Suite
         return next;
     }
 
-    // A copy of `manifest`, as SetManifest writes it at `key` for the account
-    // of `master`. `signing` is absent for a revocation, and `partner` is the
-    // key of the other copy.
+    // A copy of the serialized `manifest`, as SetManifest writes it at `key`
+    // for the account of `master`. `partner` is the key of the other copy.
     static std::shared_ptr<SLE>
     manifestCopy(
         Keylet const& key,
         jtx::Account const& master,
-        std::optional<PublicKey> const& signing,
-        std::uint32_t sequence,
         std::string const& manifest,
         std::optional<UInt256> const& partner)
     {
+        SerialIter sit{makeSlice(manifest)};
+        STObject const fields{sit, sfGeneric};
         auto sle = std::make_shared<SLE>(key);
         sle->setAccountID(sfAccount, master.id());
-        sle->setFieldVL(sfPublicKey, master.pk().slice());
-        if (signing)
-            sle->setFieldVL(sfSigningPubKey, signing->slice());
-        sle->setFieldU32(sfSequence, sequence);
-        sle->setFieldVL(sfManifestData, makeSlice(manifest));
+        sle->at(sfPublicKey) = fields.at(sfPublicKey);
+        sle->at(~sfSigningPubKey) = fields.at(~sfSigningPubKey);
+        sle->at(sfSequence) = fields.at(sfSequence);
+        sle->at(~sfDomain) = fields.at(~sfDomain);
+        sle->at(sfMasterSignature) = fields.at(sfMasterSignature);
+        sle->at(~sfSignature) = fields.at(~sfSignature);
         if (partner)
             sle->setFieldH256(sfManifestID, *partner);
         sle->setFieldU64(sfOwnerNode, 0);
@@ -488,7 +524,7 @@ class SetManifest_test : public beast::unit_test::Suite
         expectEngineResult(result, "tesSUCCESS");
         BEAST_EXPECTS(result[jss::tx_json][jss::NetworkID] == 21337, result.toStyledString());
         env.close();
-        expectMetadataWithoutManifest(env, result);
+        expectMetadataWithMasterSignature(env, result);
 
         // 10 * (100 + 10 * 208)
         env.require(Balance(master, XRP(1000) - drops(21'800)));
@@ -529,12 +565,25 @@ class SetManifest_test : public beast::unit_test::Suite
             makeSlice(byEphemeral->getFieldVL(sfSigningPubKey)) == ephemeral.pk().slice(),
             strHex(byEphemeral->getFieldVL(sfSigningPubKey)));
 
-        // Each copy holds the bytes that the keys signed, so any node that
-        // reads it can verify it and serve it.
+        // Each copy holds the signatures of the manifest and no domain, so
+        // any node that reads it can rebuild the bytes that the keys signed,
+        // verify them and serve them.
         for (auto const& copy : {byMaster, byEphemeral})
         {
-            auto const stored = copy->getFieldVL(sfManifestData);
-            BEAST_EXPECTS(makeSlice(stored) == makeSlice(manifest), strHex(stored));
+            expectSignedFields(*copy, manifest);
+            BEAST_EXPECT(copy->isFieldPresent(sfSignature));
+            BEAST_EXPECT(!copy->isFieldPresent(sfDomain));
+        }
+        {
+            ManifestCache cache;
+            auto const accepted =
+                applyLedgerManifests(cache, *env.closed(), {master.pk()}).accepted;
+            BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
+            auto const raw = cache.getRawManifest(master.pk());
+            BEAST_EXPECT(raw);
+            if (!raw)
+                return;
+            BEAST_EXPECTS(raw->second == manifest, strHex(raw->second));
         }
 
         // Each copy holds one owner reserve of the account.
@@ -548,10 +597,9 @@ class SetManifest_test : public beast::unit_test::Suite
             sleAcct->getFieldH256(sfManifestID) == keylet::manifest(master.pk()).key,
             to_string(sleAcct->getFieldH256(sfManifestID)));
 
-        // The account sequence must be untouched: the transaction is unsigned
-        // and pinned to sequence 0, so consuming a sequence would let a third
-        // party burn the validator's sequence numbers -- and writing seq + 1
-        // would reset the account to 1.
+        // The account sequence must be untouched: the account did not sign
+        // the transaction, so consuming a sequence would let a third party
+        // burn the validator's sequence numbers.
         BEAST_EXPECTS(env.seq(master) == seqBefore, std::to_string(env.seq(master)));
     }
 
@@ -597,11 +645,25 @@ class SetManifest_test : public beast::unit_test::Suite
             auto const byEphemeral = env.le(keylet::manifest(ephemeral.pk()));
             if (!BEAST_EXPECT(byMaster) || !BEAST_EXPECT(byEphemeral))
                 return;
+            // Each copy holds the 1,312-byte keys and the 2,420-byte
+            // signatures, and the fields rebuild the signed bytes.
             for (auto const& copy : {byMaster, byEphemeral})
             {
-                auto const stored = copy->getFieldVL(sfManifestData);
-                BEAST_EXPECT(makeSlice(stored) == makeSlice(manifest));
+                BEAST_EXPECTS(
+                    copy->at(sfPublicKey) == master.pk().slice(),
+                    std::to_string(copy->at(sfPublicKey).size()));
+                BEAST_EXPECTS(
+                    copy->at(sfSigningPubKey) == ephemeral.pk().slice(),
+                    std::to_string(copy->at(sfSigningPubKey).size()));
+                expectSignedFields(*copy, manifest);
             }
+            ManifestCache cache;
+            auto const accepted =
+                applyLedgerManifests(cache, *env.closed(), {master.pk()}).accepted;
+            BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
+            auto const raw = cache.getRawManifest(master.pk());
+            if (BEAST_EXPECT(raw))
+                BEAST_EXPECT(raw->second == manifest);
         }
 
         {
@@ -640,7 +702,7 @@ class SetManifest_test : public beast::unit_test::Suite
             auto const result = submit(env, makeManifest(master, eph2, 2));
             expectEngineResult(result, "tesSUCCESS");
             env.close();
-            expectMetadataWithoutManifest(env, result);
+            expectMetadataWithMasterSignature(env, result);
         }
 
         BEAST_EXPECTS(env.seq(master) == seqBefore, std::to_string(env.seq(master)));
@@ -715,7 +777,7 @@ class SetManifest_test : public beast::unit_test::Suite
                 env, makeManifest(master, ephemeral, std::numeric_limits<std::uint32_t>::max()));
             expectEngineResult(result, "tesSUCCESS");
             env.close();
-            expectMetadataWithoutManifest(env, result);
+            expectMetadataWithMasterSignature(env, result);
         }
 
         // The first manifest has 208 bytes and the revocation has 107 bytes:
@@ -1110,51 +1172,476 @@ class SetManifest_test : public beast::unit_test::Suite
     void
     testAccountDelete(FeatureBitset features)
     {
-        testcase("Account delete");
         using namespace jtx;
 
-        Env env{*this, makeConfig(), features};
+        Account const master{"master", KeyType::Ed25519};
+        Account const eph1{"eph1", KeyType::Ed25519};
+        Account const eph2{"eph2", KeyType::Ed25519};
+        Account const dest{"dest"};
+        auto const revocationSequence = std::numeric_limits<std::uint32_t>::max();
+        auto const blockers = [&](Env& env) { return accountObjects(env, master, true); };
+
+        // The fee of each first manifest of 208 bytes is
+        // 10 * (100 + 10 * 208) = 21'800 drops.
+        {
+            testcase("Account delete: the Manifest entries go with the account");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master, dest);
+            env.close();
+
+            expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tesSUCCESS");
+            env.close();
+
+            // Neither entry blocks the deletion.
+            BEAST_EXPECTS(blockers(env).empty(), std::to_string(blockers(env).size()));
+
+            incLgrSeqForAccDel(env, master);
+            auto const deleteFee = drops(env.current()->fees().increment);
+            env(acctdelete(master, dest), Fee(deleteFee));
+            env.close();
+
+            BEAST_EXPECT(!env.le(keylet::account(master.id())));
+            BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
+            BEAST_EXPECT(!env.le(keylet::manifest(eph1.pk())));
+            BEAST_EXPECT(!env.le(keylet::ownerDir(master.id())));
+            env.require(Balance(dest, XRP(1000) + XRP(1000) - drops(21'800) - deleteFee));
+        }
+
+        {
+            testcase("Account delete: after a rotation");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master, dest);
+            env.close();
+
+            expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tesSUCCESS");
+            env.close();
+            expectEngineResult(submit(env, makeManifest(master, eph2, 2)), "tesSUCCESS");
+            env.close();
+
+            incLgrSeqForAccDel(env, master);
+            env(acctdelete(master, dest), Fee(drops(env.current()->fees().increment)));
+            env.close();
+
+            BEAST_EXPECT(!env.le(keylet::account(master.id())));
+            BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
+            BEAST_EXPECT(!env.le(keylet::manifest(eph1.pk())));
+            BEAST_EXPECT(!env.le(keylet::manifest(eph2.pk())));
+        }
+
+        // The fee of the revocation of 107 bytes is
+        // 10 * (100 + 10 * 107) = 11'700 drops.
+        {
+            testcase("Account delete: a revocation keeps the account");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master, dest);
+            env.close();
+
+            expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tesSUCCESS");
+            env.close();
+            expectEngineResult(
+                submit(env, makeManifest(master, eph1, revocationSequence)), "tesSUCCESS");
+            env.close();
+
+            incLgrSeqForAccDel(env, master);
+            auto const deleteFee = drops(env.current()->fees().increment);
+            env(acctdelete(master, dest), Fee(deleteFee), Ter(tecHAS_OBLIGATIONS));
+            env.close();
+
+            // The revocation is the one entry that blocks the deletion.
+            auto const masterKey = keylet::manifest(master.pk()).key;
+            BEAST_EXPECTS(
+                blockers(env) == std::set<std::string>{to_string(masterKey)},
+                std::to_string(blockers(env).size()));
+
+            BEAST_EXPECT(env.le(keylet::manifest(master.pk())));
+            if (auto const sle = env.le(master); BEAST_EXPECT(sle))
+            {
+                BEAST_EXPECTS(
+                    sle->getFieldH256(sfManifestID) == masterKey,
+                    to_string(sle->getFieldH256(sfManifestID)));
+            }
+            BEAST_EXPECTS(env.ownerCount(master) == 1, std::to_string(env.ownerCount(master)));
+
+            // A tec result claims the Fee of the refused delete.
+            env.require(Balance(master, XRP(1000) - drops(21'800) - drops(11'700) - deleteFee));
+        }
+
+        {
+            testcase("Account delete: the first envelope does not apply to the new account");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master, dest);
+            env.close();
+
+            auto const manifest = makeManifest(master, eph1, 1);
+            auto const first = canonicalTx(env, manifest);
+            if (!BEAST_EXPECT(first))
+                return;
+            expectEngineResult(submit(env, first), "tesSUCCESS");
+            env.close();
+
+            incLgrSeqForAccDel(env, master);
+            env(acctdelete(master, dest), Fee(drops(env.current()->fees().increment)));
+            env.close();
+            BEAST_EXPECT(!env.le(keylet::account(master.id())));
+
+            env(pay(env.master, master, XRP(1000)));
+            env.close();
+
+            // The new account starts at the sequence of its ledger, which is
+            // above the sequence that the first envelope carries.
+            {
+                auto const ter = applyDirect(env, first);
+                BEAST_EXPECTS(ter == tefPAST_SEQ, transToken(ter));
+            }
+
+            auto const second = canonicalTx(env, manifest);
+            if (!BEAST_EXPECT(second))
+                return;
+            BEAST_EXPECTS(
+                second->getTransactionID() != first->getTransactionID(),
+                to_string(second->getTransactionID()));
+            expectEngineResult(submit(env, second), "tesSUCCESS");
+            env.close();
+            BEAST_EXPECT(env.le(keylet::manifest(master.pk())));
+            BEAST_EXPECT(env.le(keylet::manifest(eph1.pk())));
+            BEAST_EXPECTS(env.ownerCount(master) == 2, std::to_string(env.ownerCount(master)));
+        }
+
+        {
+            testcase("Account delete: the signing key is free for another account");
+            Env env{*this, makeConfig(), features};
+            Account const other{"other", KeyType::Ed25519};
+            env.fund(XRP(1000), master, other, dest);
+            env.close();
+
+            expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tesSUCCESS");
+            env.close();
+
+            incLgrSeqForAccDel(env, master);
+            env(acctdelete(master, dest), Fee(drops(env.current()->fees().increment)));
+            env.close();
+
+            expectEngineResult(submit(env, makeManifest(other, eph1, 1)), "tesSUCCESS");
+            env.close();
+            if (auto const sle = env.le(keylet::manifest(eph1.pk())); BEAST_EXPECT(sle))
+            {
+                BEAST_EXPECTS(
+                    sle->getAccountID(sfAccount) == other.id(),
+                    to_string(sle->getAccountID(sfAccount)));
+            }
+        }
+
+        {
+            testcase("Account delete: an account with no manifest");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master, dest);
+            env.close();
+
+            incLgrSeqForAccDel(env, master);
+            auto const deleteFee = drops(env.current()->fees().increment);
+            env(acctdelete(master, dest), Fee(deleteFee));
+            env.close();
+
+            BEAST_EXPECT(!env.le(keylet::account(master.id())));
+            env.require(Balance(dest, XRP(1000) + XRP(1000) - deleteFee));
+        }
+
+        // The account names a master copy that is not in the ledger, and the
+        // owner directory still holds its key. No transaction builds such a
+        // ledger.
+        {
+            testcase("Account delete: the master copy is missing");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master, dest);
+            env.close();
+
+            expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tesSUCCESS");
+            env.close();
+
+            incLgrSeqForAccDel(env, master);
+            auto const jt =
+                env.jt(acctdelete(master, dest), Fee(drops(env.current()->fees().increment)));
+            if (!BEAST_EXPECT(jt.stx))
+                return;
+            auto const [ter, logText] = applyDirectLog(env, jt.stx, [&](OpenView& view) {
+                rawErase(view, keylet::manifest(master.pk()));
+            });
+            BEAST_EXPECTS(ter == tefBAD_LEDGER, transToken(ter));
+            BEAST_EXPECTS(logText.contains("has index to object that is missing"), logText);
+        }
+
+        // The master copy names a page of the owner directory that is not in
+        // the ledger. No transaction builds such a ledger.
+        {
+            testcase("Account delete: the master copy names a page that is missing");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master, dest);
+            env.close();
+
+            expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tesSUCCESS");
+            env.close();
+
+            incLgrSeqForAccDel(env, master);
+            auto const jt =
+                env.jt(acctdelete(master, dest), Fee(drops(env.current()->fees().increment)));
+            if (!BEAST_EXPECT(jt.stx))
+                return;
+            auto const [ter, logText] = applyDirectLog(env, jt.stx, [&](OpenView& view) {
+                auto replacement = rawCopy(view.read(keylet::manifest(master.pk())));
+                replacement->setFieldU64(sfOwnerNode, 7);
+                view.rawReplace(replacement);
+            });
+            BEAST_EXPECTS(ter == tefBAD_LEDGER, transToken(ter));
+            BEAST_EXPECTS(logText.contains("Unable to delete Manifest from owner."), logText);
+        }
+    }
+
+    void
+    testEnvelopeSequence(FeatureBitset features)
+    {
+        using namespace jtx;
 
         Account const master{"master", KeyType::Ed25519};
         Account const ephemeral{"ephemeral", KeyType::Ed25519};
-        Account const plain{"plain", KeyType::Ed25519};
-        Account const dest{"dest"};
-        env.fund(XRP(1000), master, plain, dest);
-        env.close();
+        auto const manifest = makeManifest(master, ephemeral, 1);
+        auto const withSequence = [](std::uint32_t sequence) {
+            return [sequence](STObject& obj) { obj.setFieldU32(sfSequence, sequence); };
+        };
 
-        expectEngineResult(submit(env, makeManifest(master, ephemeral, 1)), "tesSUCCESS");
-        env.close();
-
-        // Old enough to delete, so the manifest is the only obstacle.
-        incLgrSeqForAccDel(env, master);
-        incLgrSeqForAccDel(env, plain);
-
-        // An account that has published a manifest always holds at least
-        // the master copy of its manifest, so the account stays.
-        auto const deleteFee = drops(env.current()->fees().increment);
-        env(acctdelete(master, dest), Fee(deleteFee), Ter(tecHAS_OBLIGATIONS));
-        env.close();
-
-        BEAST_EXPECT(env.le(keylet::account(master.id())));
-        BEAST_EXPECT(env.le(keylet::manifest(master.pk())));
-        BEAST_EXPECT(env.le(keylet::manifest(ephemeral.pk())));
-        if (auto const sle = env.le(master); BEAST_EXPECT(sle))
         {
-            BEAST_EXPECTS(
-                sle->getFieldH256(sfManifestID) == keylet::manifest(master.pk()).key,
-                to_string(sle->getFieldH256(sfManifestID)));
+            testcase("Envelope sequence: the account sequence applies and is not consumed");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master);
+            env.close();
+
+            // The server builds the envelope of a submitted manifest with
+            // the account sequence.
+            auto const sequence = env.seq(master);
+            auto const result = submit(env, manifest);
+            expectEngineResult(result, "tesSUCCESS");
+            BEAST_EXPECTS(result[jss::tx_json][jss::Sequence] == sequence, result.toStyledString());
+            BEAST_EXPECTS(env.seq(master) == sequence, std::to_string(env.seq(master)));
+            env.close();
+            BEAST_EXPECT(env.le(keylet::manifest(master.pk())));
+            BEAST_EXPECTS(env.seq(master) == sequence, std::to_string(env.seq(master)));
         }
 
-        // The account paid for its manifest of 208 bytes,
-        // 10 * (100 + 10 * 208), and a tec result claims the Fee of the
-        // refused delete.
-        env.require(Balance(master, XRP(1000) - drops(21'800) - deleteFee));
+        {
+            testcase("Envelope sequence: another sequence does not apply");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master);
+            env.close();
 
-        // An account of the same age without one goes as usual.
-        env(acctdelete(plain, dest), Fee(drops(env.current()->fees().increment)));
-        env.close();
+            auto const sequence = env.seq(master);
+            auto const past = envelope(env, manifest, master.id(), withSequence(sequence - 1));
+            auto const future = envelope(env, manifest, master.id(), withSequence(sequence + 1));
+            {
+                auto const ter = applyDirect(env, past);
+                BEAST_EXPECTS(ter == tefPAST_SEQ, transToken(ter));
+            }
+            {
+                auto const ter = applyDirect(env, future);
+                BEAST_EXPECTS(ter == terPRE_SEQ, transToken(ter));
+            }
 
-        BEAST_EXPECT(!env.le(keylet::account(plain.id())));
+            // Neither result takes a fee. The account holds 1000 XRP.
+            for (auto const& tx : {past, future})
+            {
+                auto const closed = applyClosed(env, *tx);
+                BEAST_EXPECT(!closed.applied);
+                BEAST_EXPECTS(
+                    closed.balance == XRPAmount{1'000'000'000}, to_string(closed.balance));
+            }
+
+            // The server refuses each of them before it verifies the
+            // manifest.
+            auto const ingress = [&](std::shared_ptr<STTx const> const& tx) {
+                return checkManifestIngressFee(env.app(), *tx, env.current()->rules());
+            };
+            std::string const refusal{
+                "Sequence is not the SetManifest sequence for this server's open ledger"};
+            {
+                auto const [fee, reason] = ingress(envelope(env, manifest, master.id()));
+                BEAST_EXPECTS(
+                    fee == ManifestIngressFee::Canonical, std::to_string(std::to_underlying(fee)));
+                BEAST_EXPECTS(reason.empty(), reason);
+            }
+            {
+                auto const [fee, reason] = ingress(future);
+                BEAST_EXPECTS(
+                    fee == ManifestIngressFee::Refused, std::to_string(std::to_underlying(fee)));
+                BEAST_EXPECTS(reason == refusal, reason);
+            }
+            {
+                auto const result = submit(env, future);
+                BEAST_EXPECTS(result[jss::error] == "invalidTransaction", result.toStyledString());
+                BEAST_EXPECTS(
+                    result[jss::error_exception] == "fails local checks: " + refusal,
+                    result.toStyledString());
+            }
+
+            env.close();
+            BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
+            env.require(Balance(master, XRP(1000)));
+        }
+
+        {
+            testcase("Envelope sequence: no account");
+            Env env{*this, makeConfig(), features};
+            env.close();
+
+            // The builder gives 0 for an account that is not in the ledger.
+            auto const tx = canonicalTx(env, manifest);
+            if (!BEAST_EXPECT(tx))
+                return;
+            BEAST_EXPECTS((*tx)[sfSequence] == 0, std::to_string((*tx)[sfSequence]));
+            {
+                auto const ter = applyDirect(env, tx);
+                BEAST_EXPECTS(ter == terNO_ACCOUNT, transToken(ter));
+            }
+
+            auto const ingress = [&](std::shared_ptr<STTx const> const& candidate) {
+                return checkManifestIngressFee(env.app(), *candidate, env.current()->rules());
+            };
+            {
+                auto const fee = ingress(tx).first;
+                BEAST_EXPECTS(
+                    fee == ManifestIngressFee::Canonical, std::to_string(std::to_underlying(fee)));
+            }
+            {
+                auto const [fee, reason] =
+                    ingress(envelope(env, manifest, master.id(), withSequence(1)));
+                BEAST_EXPECTS(
+                    fee == ManifestIngressFee::Refused, std::to_string(std::to_underlying(fee)));
+                BEAST_EXPECTS(
+                    reason ==
+                        "Sequence is not the SetManifest sequence for this server's open ledger",
+                    reason);
+            }
+        }
+
+        {
+            testcase("Envelope sequence: processTransaction refuses another sequence");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master);
+            env.close();
+
+            auto const tx = envelope(env, manifest, master.id(), withSequence(env.seq(master) + 1));
+            std::string reason;
+            auto transaction = std::make_shared<Transaction>(tx, reason, env.app());
+            env.app().getOPs().processTransaction(
+                transaction, false, true, NetworkOPs::FailHard::No);
+            BEAST_EXPECTS(
+                transaction->getStatus() == TransStatus::INVALID,
+                std::to_string(std::to_underlying(transaction->getStatus())));
+            BEAST_EXPECTS(
+                transaction->getResult() == telMANIFEST_FEE_MISMATCH,
+                transToken(transaction->getResult()));
+            auto const flags = env.app().getHashRouter().getFlags(tx->getTransactionID());
+            BEAST_EXPECTS(
+                flags == HashRouterFlags::UNDEFINED, std::to_string(std::to_underlying(flags)));
+
+            env.close();
+            BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
+            env.require(Balance(master, XRP(1000)));
+        }
+
+        // The same bytes are canonical on a server whose open ledger holds
+        // another sequence for the account, so the ID is not marked bad.
+        {
+            testcase("Envelope sequence: a relayed envelope with another sequence is dropped");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master);
+            env.close();
+
+            auto const tx = envelope(env, manifest, master.id(), withSequence(env.seq(master) + 1));
+            auto const peer = makeCapturePeer(env);
+
+            relay(env, *peer, *tx);
+            if (!BEAST_EXPECTS(peer->charges().size() == 1, std::to_string(peer->charges().size())))
+                return;
+            BEAST_EXPECTS(
+                peer->charges().back() == resource::kFeeUselessData,
+                peer->charges().back().toString());
+            BEAST_EXPECT(!any(
+                env.app().getHashRouter().getFlags(tx->getTransactionID()) & HashRouterFlags::BAD));
+            env.close();
+            BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
+            env.require(Balance(master, XRP(1000)));
+        }
+
+        {
+            testcase("Envelope sequence: a transaction of the account ends the envelope");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master);
+            env.close();
+
+            auto const before = canonicalTx(env, manifest);
+            if (!BEAST_EXPECT(before))
+                return;
+            env(noop(master));
+
+            {
+                auto const ter = applyDirect(env, before);
+                BEAST_EXPECTS(ter == tefPAST_SEQ, transToken(ter));
+            }
+
+            auto const after = canonicalTx(env, manifest);
+            if (!BEAST_EXPECT(after))
+                return;
+            BEAST_EXPECTS(
+                after->getTransactionID() != before->getTransactionID(),
+                to_string(after->getTransactionID()));
+            {
+                auto const ter = applyDirect(env, after);
+                BEAST_EXPECTS(ter == tesSUCCESS, transToken(ter));
+            }
+        }
+
+        {
+            testcase("Envelope sequence: each sequence has the canonical shape");
+            Env env{*this, makeConfig(), features};
+            auto const networkID = env.app().getNetworkIDService().getNetworkID();
+            for (std::uint32_t const sequence :
+                 {std::uint32_t{0}, std::uint32_t{5}, std::numeric_limits<std::uint32_t>::max()})
+            {
+                BEAST_EXPECTS(
+                    hasCanonicalSetManifestShape(
+                        *envelope(env, manifest, master.id(), withSequence(sequence)), networkID),
+                    std::to_string(sequence));
+            }
+        }
+
+        // A held transaction of the account waits for the sequence before
+        // its own. A SetManifest does not consume that sequence, so the
+        // server does not submit the held transaction again after it.
+        {
+            testcase("Envelope sequence: a held transaction of the account stays held");
+            Env env{*this, makeConfig(), features};
+            env.fund(XRP(1000), master);
+            env.close();
+
+            auto const sequence = env.seq(master);
+            auto const held = env.jt(noop(master), Seq(sequence + 1));
+            if (!BEAST_EXPECT(held.stx))
+                return;
+            env(held, Ter(terPRE_SEQ));
+
+            expectEngineResult(submit(env, manifest), "tesSUCCESS");
+            env.app().getJobQueue().rendezvous();
+
+            // The server marks a transaction that it holds again after a
+            // new submission.
+            auto const flags = env.app().getHashRouter().getFlags(held.stx->getTransactionID());
+            BEAST_EXPECTS(
+                !any(flags & HashRouterFlags::HELD), std::to_string(std::to_underlying(flags)));
+
+            // The transaction with the sequence before it frees the held
+            // transaction.
+            env(noop(master), Seq(sequence));
+            env.app().getJobQueue().rendezvous();
+            BEAST_EXPECTS(env.seq(master) == sequence + 2, std::to_string(env.seq(master)));
+        }
     }
 
     void
@@ -1401,12 +1888,11 @@ class SetManifest_test : public beast::unit_test::Suite
         expectMalformed(
             envelope(env, good, other.id()), "non-canonical envelope", "another account");
 
-        // Every envelope field a relayer could otherwise choose is pinned: the
-        // envelope is one exact transaction, with Account and NetworkID derived
-        // rather than mirrored.
+        // The shape fixes every envelope field but the Fee and the Sequence,
+        // with Account and NetworkID derived rather than mirrored.
+        // testEnvelopeSequence covers the Sequence.
         for (auto const& [name, tweak] :
              std::vector<std::pair<char const*, std::function<void(STObject&)>>>{
-                 {"Sequence", [](STObject& obj) { obj.setFieldU32(sfSequence, 1); }},
                  {"AccountTxnID",
                   [](STObject& obj) { obj.setFieldH256(sfAccountTxnID, uint256{1}); }},
                  {"TicketSequence", [](STObject& obj) { obj.setFieldU32(sfTicketSequence, 1); }},
@@ -1602,24 +2088,30 @@ class SetManifest_test : public beast::unit_test::Suite
         auto const manifest = makeManifest(master, eph1, 1);
 
         // The transaction that a server with a base fee of 10 drops builds.
+        // The account has the same sequence on both servers, so only the Fee
+        // differs.
         std::shared_ptr<STTx const> ordinaryTx;
         {
             Env ordinary{*this, makeConfig(10), features};
+            ordinary.fund(XRP(10'000), master);
+            ordinary.close();
             ordinaryTx = canonicalTx(ordinary, manifest);
         }
         if (!BEAST_EXPECT(ordinaryTx))
             return;
 
         Env expensive{*this, makeConfig(100'000), features};
+        expensive.fund(XRP(10'000), master);
+        expensive.close();
         auto const expensiveTx = canonicalTx(expensive, manifest);
         if (!BEAST_EXPECT(expensiveTx))
             return;
+        BEAST_EXPECTS(
+            (*ordinaryTx)[sfSequence] == (*expensiveTx)[sfSequence],
+            std::to_string((*ordinaryTx)[sfSequence]));
         auto const ingressFeeText = [](ManifestIngressFee fee) {
             return std::to_string(std::to_underlying(fee));
         };
-
-        expensive.fund(XRP(10'000), master);
-        expensive.close();
 
         // A wrapper priced for another fee setting is a local miss, not a bad
         // signature: ingress drops it before manifest crypto without marking
@@ -2750,17 +3242,23 @@ class SetManifest_test : public beast::unit_test::Suite
             auto const sle = env.le(keylet::manifest(key));
             if (!BEAST_EXPECT(sle))
                 return;
-            // The domain is in the signed bytes only.
-            BEAST_EXPECT(!sle->isFieldPresent(sfDomain));
-            auto const stored = sle->getFieldVL(sfManifestData);
-            BEAST_EXPECTS(makeSlice(stored) == makeSlice(manifest), strHex(stored));
+            // The entry holds the domain that the master key signed.
+            if (!BEAST_EXPECT(sle->isFieldPresent(sfDomain)))
+                return;
+            BEAST_EXPECTS(sle->at(sfDomain) == makeSlice(domain), strHex(sle->at(sfDomain)));
+            expectSignedFields(*sle, manifest);
         }
 
-        // The manifest that the entry holds verifies, so the entry keeps the
-        // domain that the master key signed.
+        // The manifest that the fields of the entry make verifies, and it has
+        // the bytes that the keys signed.
         ManifestCache cache;
         auto const accepted = applyLedgerManifests(cache, *env.closed(), {master.pk()}).accepted;
         BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
+        auto const raw = cache.getRawManifest(master.pk());
+        BEAST_EXPECT(raw);
+        if (!raw)
+            return;
+        BEAST_EXPECTS(raw->second == manifest, strHex(raw->second));
 
         // 10 * (100 + 10 * 221)
         env.require(Balance(master, XRP(1000) - drops(23'100)));
@@ -2796,6 +3294,8 @@ class SetManifest_test : public beast::unit_test::Suite
             std::to_string(byMaster->getFieldU32(sfSequence)));
         BEAST_EXPECT(!byMaster->isFieldPresent(sfManifestID));
         BEAST_EXPECT(!byMaster->isFieldPresent(sfSigningPubKey));
+        BEAST_EXPECT(!byMaster->isFieldPresent(sfSignature));
+        expectSignedFields(*byMaster, revocation);
         BEAST_EXPECT(!env.le(keylet::manifest(ephemeral.pk())));
 
         auto const sleAcct = env.le(master);
@@ -2810,10 +3310,17 @@ class SetManifest_test : public beast::unit_test::Suite
         // 10 * (100 + 10 * 107)
         env.require(Balance(master, XRP(1000) - drops(11'700)));
 
+        // The manifest that the fields of the entry make verifies, and it has
+        // the bytes that the master key signed.
         ManifestCache cache;
         auto const accepted = applyLedgerManifests(cache, *env.closed(), {master.pk()}).accepted;
         BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
         BEAST_EXPECT(cache.revoked(master.pk()));
+        auto const raw = cache.getRawManifest(master.pk());
+        BEAST_EXPECT(raw);
+        if (!raw)
+            return;
+        BEAST_EXPECTS(raw->second == revocation, strHex(raw->second));
     }
 
     void
@@ -2946,13 +3453,42 @@ class SetManifest_test : public beast::unit_test::Suite
         expectNotApplied(rootReader, "account root");
         BEAST_EXPECT(!cache.applyLedgerSigningKey(rootReader, 5, ephemeral.pk()));
 
-        // A Manifest entry whose sfManifestData does not parse holds no
-        // manifest.
-        auto const partial = std::make_shared<SLE>(keylet::manifest(master.pk()));
-        partial->setAccountID(sfAccount, master.id());
-        partial->setFieldVL(sfPublicKey, master.pk().slice());
-        partial->setFieldU32(sfSequence, 1);
-        partial->setFieldVL(sfManifestData, Blob{0x01});
+        // A Manifest entry whose sfMasterSignature the master key did not
+        // make gives a manifest that does not verify: the empty value that
+        // the entry template gives, and other bytes of the length of a
+        // signature. Each has its own cache, because a cache does not read a
+        // refused sequence of a key again.
+        for (auto const& signature : {Blob{}, Blob(64, 0x01)})
+        {
+            auto const unsignedCopy = manifestCopy(
+                keylet::manifest(master.pk()),
+                master,
+                makeManifest(master, ephemeral, 1),
+                keylet::manifest(ephemeral.pk()).key);
+            unsignedCopy->at(sfMasterSignature) = makeSlice(signature);
+            ManifestLedgerReader const unsignedReader = [&](Keylet const&) {
+                return std::shared_ptr<SLE const>{unsignedCopy};
+            };
+            auto const name = "master signature of " + std::to_string(signature.size()) + " bytes";
+
+            ManifestCache unverified;
+            auto const accepted = unverified.applyLedger(unsignedReader, masterKeys).accepted;
+            BEAST_EXPECTS(accepted == 0, name + ": " + std::to_string(accepted));
+            BEAST_EXPECTS(
+                !unverified.applyLedgerSigningKey(unsignedReader, 5, ephemeral.pk()), name);
+            BEAST_EXPECTS(!unverified.getSequence(master.pk()), name);
+            auto const resolved = unverified.getMasterKey(ephemeral.pk());
+            BEAST_EXPECTS(resolved == ephemeral.pk(), name + ": " + keyText(resolved));
+        }
+
+        // A Manifest entry whose fields make no manifest: the sequence 1 is
+        // not that of a revocation, and the entry has no sfSigningPubKey.
+        auto const partial = manifestCopy(
+            keylet::manifest(master.pk()),
+            master,
+            makeManifest(master, ephemeral, 1),
+            keylet::manifest(ephemeral.pk()).key);
+        partial->at(~sfSigningPubKey) = std::nullopt;
         ManifestLedgerReader const partialReader = [&](Keylet const&) {
             return std::shared_ptr<SLE const>{partial};
         };
@@ -2982,18 +3518,14 @@ class SetManifest_test : public beast::unit_test::Suite
                 sequence == 1u, sequence ? std::to_string(*sequence) : std::string{"no sequence"});
         }
 
-        // A Manifest entry of `listed` with `sequence` in sfSequence that
-        // holds `manifest`.
+        // A reader that gives the master copy of `manifest` of `listed`.
         Account const listed{"listed", KeyType::Ed25519};
         Account const held{"held", KeyType::Ed25519};
         Account const shared{"shared", KeyType::Ed25519};
         Account const fresh{"fresh", KeyType::Ed25519};
-        auto const entryReader = [&](std::string const& manifest, std::uint32_t sequence) {
-            auto const sle = std::make_shared<SLE>(keylet::manifest(listed.pk()));
-            sle->setAccountID(sfAccount, listed.id());
-            sle->setFieldVL(sfPublicKey, listed.pk().slice());
-            sle->setFieldU32(sfSequence, sequence);
-            sle->setFieldVL(sfManifestData, makeSlice(manifest));
+        auto const entryReader = [&](std::string const& manifest) {
+            auto const sle =
+                manifestCopy(keylet::manifest(listed.pk()), listed, manifest, std::nullopt);
             return ManifestLedgerReader{
                 [sle](Keylet const&) { return std::shared_ptr<SLE const>{sle}; }};
         };
@@ -3015,29 +3547,12 @@ class SetManifest_test : public beast::unit_test::Suite
             ManifestCache refusing;
             BEAST_EXPECT(holds(refusing, makeManifest(held, shared, 1)));
             auto const refused =
-                refusing.applyLedger(entryReader(makeManifest(listed, shared, 1), 1), listedKeys);
+                refusing.applyLedger(entryReader(makeManifest(listed, shared, 1)), listedKeys);
             BEAST_EXPECTS(refused.accepted == 0, std::to_string(refused.accepted));
             auto const applied =
-                refusing.applyLedger(entryReader(makeManifest(listed, fresh, 2), 2), listedKeys);
+                refusing.applyLedger(entryReader(makeManifest(listed, fresh, 2)), listedKeys);
             BEAST_EXPECTS(applied.accepted == 1, std::to_string(applied.accepted));
             BEAST_EXPECTS(refusing.getSequence(listed.pk()) == 2u, sequenceOf(refusing));
-        }
-
-        // An entry whose sfSequence is 5 and whose manifest has the sequence
-        // 1. The cache holds sequence 2, so the manifest is stale. A stale
-        // copy is not remembered as refused, so a copy that has the sequence
-        // 5 in both places is applied.
-        {
-            ManifestCache ahead;
-            BEAST_EXPECT(holds(ahead, makeManifest(listed, shared, 2)));
-            auto const stale =
-                ahead.applyLedger(entryReader(makeManifest(listed, shared, 1), 5), listedKeys);
-            BEAST_EXPECTS(stale.accepted == 0, std::to_string(stale.accepted));
-            BEAST_EXPECTS(ahead.getSequence(listed.pk()) == 2u, sequenceOf(ahead));
-            auto const applied =
-                ahead.applyLedger(entryReader(makeManifest(listed, fresh, 5), 5), listedKeys);
-            BEAST_EXPECTS(applied.accepted == 1, std::to_string(applied.accepted));
-            BEAST_EXPECTS(ahead.getSequence(listed.pk()) == 5u, sequenceOf(ahead));
         }
     }
 
@@ -3102,8 +3617,6 @@ class SetManifest_test : public beast::unit_test::Suite
                 manifestCopy(
                     keylet::manifest(ephemeral.pk()),
                     master,
-                    ephemeral.pk(),
-                    1,
                     makeManifest(master, ephemeral, 1),
                     keylet::manifest(master.pk()).key));
             auto& ledgerMaster = env.app().getLedgerMaster();
@@ -3160,8 +3673,6 @@ class SetManifest_test : public beast::unit_test::Suite
             manifestCopy(
                 keylet::manifest(ephemeral.pk()),
                 master,
-                ephemeral.pk(),
-                1,
                 makeManifest(master, ephemeral, 1),
                 keylet::manifest(master.pk()).key));
         auto& ledgerMaster = env.app().getLedgerMaster();
@@ -3223,8 +3734,6 @@ class SetManifest_test : public beast::unit_test::Suite
             manifestCopy(
                 keylet::manifest(validator.pk()),
                 validator,
-                ephemeral.pk(),
-                1,
                 makeManifest(validator, ephemeral, 1),
                 keylet::manifest(ephemeral.pk()).key));
         auto& ledgerMaster = env.app().getLedgerMaster();
@@ -3303,8 +3812,6 @@ class SetManifest_test : public beast::unit_test::Suite
                 manifestCopy(
                     keylet::manifest(master.pk()),
                     master,
-                    eph1.pk(),
-                    1,
                     makeManifest(master, eph1, 1),
                     keylet::manifest(eph1.pk()).key));
             auto& ledgerMaster = env.app().getLedgerMaster();
@@ -3358,10 +3865,11 @@ class SetManifest_test : public beast::unit_test::Suite
         // The bytes of a manifest give its transaction.
         {
             auto const tx = makeSetManifestTx(
-                makeSlice(manifest), kManifestTestNetworkID, XRPAmount{10}, journal);
+                makeSlice(manifest), kManifestTestNetworkID, 5, XRPAmount{10}, journal);
             if (!BEAST_EXPECT(tx))
                 return;
             BEAST_EXPECTS((*tx)[sfAccount] == master.id(), to_string((*tx)[sfAccount]));
+            BEAST_EXPECTS((*tx)[sfSequence] == 5, std::to_string((*tx)[sfSequence]));
             // 10 * (100 + 10 * 208)
             auto const fee = (*tx)[sfFee].xrp();
             BEAST_EXPECTS(fee == XRPAmount{21'800}, to_string(fee));
@@ -3374,13 +3882,18 @@ class SetManifest_test : public beast::unit_test::Suite
         BEAST_EXPECT(!makeSetManifestTx(
             makeSlice(manifest.substr(0, manifest.size() - 1)),
             kManifestTestNetworkID,
+            5,
             XRPAmount{10},
             journal));
 
         // A base fee with no canonical Fee gives no transaction: 2.18e17
         // drops is more than the 1e17 drops that exist.
         BEAST_EXPECT(!makeSetManifestTx(
-            makeSlice(manifest), kManifestTestNetworkID, XRPAmount{100'000'000'000'000}, journal));
+            makeSlice(manifest),
+            kManifestTestNetworkID,
+            5,
+            XRPAmount{100'000'000'000'000},
+            journal));
     }
 
     void
@@ -3403,24 +3916,28 @@ class SetManifest_test : public beast::unit_test::Suite
             cache.applyManifest(std::move(*manifest), ManifestRateLimitCapPolicy::Uncapped);
         BEAST_EXPECTS(disposition == ManifestDisposition::Accepted, to_string(disposition));
 
-        // A key with a held manifest gives the sequence and the transaction.
+        // A key with a held manifest gives the sequence of the manifest and
+        // the transaction, which carries the account sequence it is built
+        // with.
         {
             auto const built = makeHeldManifestTx(
-                cache, master.pk(), kManifestTestNetworkID, XRPAmount{10}, journal);
+                cache, master.pk(), kManifestTestNetworkID, 9, XRPAmount{10}, journal);
             if (!BEAST_EXPECT(built))
                 return;
             BEAST_EXPECTS(built->first == 7, std::to_string(built->first));
+            BEAST_EXPECTS(
+                built->second[sfSequence] == 9, std::to_string(built->second[sfSequence]));
             auto const carried = strHex(manifestOf(built->second).getSerializer().slice());
             BEAST_EXPECTS(carried == strHex(serialized), carried);
         }
 
         // A key that the cache holds no manifest for gives nothing.
-        BEAST_EXPECT(
-            !makeHeldManifestTx(cache, other.pk(), kManifestTestNetworkID, XRPAmount{10}, journal));
+        BEAST_EXPECT(!makeHeldManifestTx(
+            cache, other.pk(), kManifestTestNetworkID, 9, XRPAmount{10}, journal));
 
         // A base fee with no canonical Fee gives nothing.
-        BEAST_EXPECT(
-            !makeHeldManifestTx(cache, master.pk(), kManifestTestNetworkID, XRPAmount{0}, journal));
+        BEAST_EXPECT(!makeHeldManifestTx(
+            cache, master.pk(), kManifestTestNetworkID, 9, XRPAmount{0}, journal));
     }
 
     void
@@ -3692,8 +4209,8 @@ class SetManifest_test : public beast::unit_test::Suite
         Account const master{"master", KeyType::Ed25519};
         Account const ephemeral{"ephemeral", KeyType::Ed25519};
 
-        // The envelope has no sequence, so a result that claims a fee and
-        // changes nothing else would claim again in each later ledger.
+        // The envelope consumes no sequence, so a result that claims a fee
+        // and changes nothing else would claim again in each later ledger.
         {
             testcase("Closed ledger: balance below the fee");
             Env env{*this, makeConfig(), features};
@@ -3951,7 +4468,10 @@ class SetManifest_test : public beast::unit_test::Suite
             env.ownerCount(account) == keys.size(),
             "owner count " + std::to_string(env.ownerCount(account)));
 
+        // Of the Manifest entries, only a revocation blocks the deletion of
+        // its account.
         std::set<std::string> expected;
+        std::set<std::string> revocations;
         for (auto const& key : keys)
         {
             expected.insert(to_string(key.key));
@@ -3961,6 +4481,8 @@ class SetManifest_test : public beast::unit_test::Suite
                 check(false, "no entry with sfOwnerNode at " + to_string(key.key));
                 continue;
             }
+            if (sle->getFieldU32(sfSequence) == std::numeric_limits<std::uint32_t>::max())
+                revocations.insert(to_string(key.key));
             auto const page =
                 env.le(keylet::page(keylet::ownerDir(account.id()), sle->getFieldU64(sfOwnerNode)));
             check(
@@ -3974,7 +4496,7 @@ class SetManifest_test : public beast::unit_test::Suite
             std::string text{deletionBlockersOnly ? "deletion blockers:" : "account_objects:"};
             for (auto const& index : listed)
                 text += ' ' + index;
-            check(listed == expected, text);
+            check(listed == (deletionBlockersOnly ? revocations : expected), text);
         }
     }
 
@@ -4125,6 +4647,406 @@ class SetManifest_test : public beast::unit_test::Suite
         }
     }
 
+    void
+    testLedgerReadOfHeldKeys(FeatureBitset features)
+    {
+        testcase("Round start reads the ledger for each master key that the cache holds");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+        env.close();
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const other{"other", KeyType::Ed25519};
+        Account const eph1{"eph1", KeyType::Ed25519};
+        Account const eph2{"eph2", KeyType::Ed25519};
+        Account const otherEph{"otherEph", KeyType::Ed25519};
+        auto const revocationSequence = std::numeric_limits<std::uint32_t>::max();
+
+        // A closed ledger that holds the master copy of `manifest`, which
+        // names the key of `signing`.
+        auto const ledgerWith = [&](std::string const& manifest,
+                                    std::optional<PublicKey> const& signing) {
+            return nextLedgerWith(
+                env,
+                manifestCopy(
+                    keylet::manifest(master.pk()),
+                    master,
+                    manifest,
+                    signing ? std::optional<UInt256>{keylet::manifest(*signing).key}
+                            : std::nullopt));
+        };
+        auto const hold = [&](ManifestCache& cache,
+                              std::string const& manifest,
+                              ManifestRateLimitCapPolicy policy) {
+            auto parsed = deserializeManifest(manifest);
+            if (!parsed)
+                Throw<std::runtime_error>("hold: the manifest does not parse");
+            return cache.applyManifest(std::move(*parsed), policy);
+        };
+
+        // The cache holds a manifest of a key that the caller does not give,
+        // and the ledger holds the revocation of the key.
+        {
+            ManifestCache cache;
+            auto const held =
+                hold(cache, makeManifest(master, eph1, 1), ManifestRateLimitCapPolicy::Capped);
+            BEAST_EXPECTS(held == ManifestDisposition::Accepted, to_string(held));
+
+            auto const ledger =
+                ledgerWith(makeManifest(master, eph1, revocationSequence), std::nullopt);
+            auto const found = applyLedgerManifests(cache, *ledger, {});
+            BEAST_EXPECTS(found.accepted == 1, std::to_string(found.accepted));
+            BEAST_EXPECT(cache.revoked(master.pk()));
+        }
+
+        // The cache holds a newer manifest than the ledger. The key is
+        // reported only when the caller gives it.
+        {
+            ManifestCache cache;
+            auto const held =
+                hold(cache, makeManifest(master, eph2, 2), ManifestRateLimitCapPolicy::Capped);
+            BEAST_EXPECTS(held == ManifestDisposition::Accepted, to_string(held));
+
+            auto const ledger = ledgerWith(makeManifest(master, eph1, 1), eph1.pk());
+            {
+                auto const found = applyLedgerManifests(cache, *ledger, {});
+                BEAST_EXPECTS(found.heldNewer.empty(), std::to_string(found.heldNewer.size()));
+                BEAST_EXPECTS(found.accepted == 0, std::to_string(found.accepted));
+            }
+            {
+                auto const found = applyLedgerManifests(cache, *ledger, {master.pk()});
+                if (BEAST_EXPECTS(
+                        found.heldNewer.size() == 1, std::to_string(found.heldNewer.size())))
+                {
+                    BEAST_EXPECTS(
+                        found.heldNewer.front() == master.pk(), keyText(found.heldNewer.front()));
+                }
+                BEAST_EXPECTS(found.accepted == 0, std::to_string(found.accepted));
+            }
+            BEAST_EXPECTS(
+                cache.getSequence(master.pk()) == 2u, sequenceText(cache.getSequence(master.pk())));
+        }
+
+        // A cache with room for one untrusted key holds one. The ledger's
+        // newer manifest of that key is applied, and the key keeps its place
+        // in the cap: a manifest of a second untrusted key is refused.
+        {
+            ManifestCache cache{beast::Journal{beast::Journal::getNullSink()}, 1};
+            auto const held =
+                hold(cache, makeManifest(master, eph1, 1), ManifestRateLimitCapPolicy::Capped);
+            BEAST_EXPECTS(held == ManifestDisposition::Accepted, to_string(held));
+
+            auto const ledger = ledgerWith(makeManifest(master, eph2, 2), eph2.pk());
+            auto const found = applyLedgerManifests(cache, *ledger, {});
+            BEAST_EXPECTS(found.accepted == 1, std::to_string(found.accepted));
+            BEAST_EXPECTS(
+                cache.getSequence(master.pk()) == 2u, sequenceText(cache.getSequence(master.pk())));
+
+            auto const second =
+                hold(cache, makeManifest(other, otherEph, 1), ManifestRateLimitCapPolicy::Capped);
+            BEAST_EXPECTS(second == ManifestDisposition::UntrustedCapacity, to_string(second));
+        }
+
+        // The cache holds a newer manifest than sfSequence of the entry, and
+        // the fields of the entry make no manifest: the sequence 1 is not
+        // that of a revocation, and the entry has no sfSigningPubKey. The key
+        // is not reported when the caller gives it.
+        {
+            ManifestCache cache;
+            auto const held =
+                hold(cache, makeManifest(master, eph2, 2), ManifestRateLimitCapPolicy::Capped);
+            BEAST_EXPECTS(held == ManifestDisposition::Accepted, to_string(held));
+
+            auto const sle = manifestCopy(
+                keylet::manifest(master.pk()),
+                master,
+                makeManifest(master, eph1, 1),
+                keylet::manifest(eph1.pk()).key);
+            sle->at(~sfSigningPubKey) = std::nullopt;
+            auto const ledger = nextLedgerWith(env, sle);
+            {
+                auto const found = applyLedgerManifests(cache, *ledger, {});
+                BEAST_EXPECTS(found.heldNewer.empty(), std::to_string(found.heldNewer.size()));
+                BEAST_EXPECTS(found.accepted == 0, std::to_string(found.accepted));
+            }
+            {
+                auto const found = applyLedgerManifests(cache, *ledger, {master.pk()});
+                BEAST_EXPECTS(found.heldNewer.empty(), std::to_string(found.heldNewer.size()));
+                BEAST_EXPECTS(found.accepted == 0, std::to_string(found.accepted));
+            }
+            BEAST_EXPECTS(
+                cache.getSequence(master.pk()) == 2u, sequenceText(cache.getSequence(master.pk())));
+        }
+
+        // The signing key of the ledger's newer manifest of `master` is the
+        // signing key of the manifest that the cache holds for `other`, so
+        // the cache refuses the ledger's manifest. The caller does not give
+        // the key of `master`. The cache verifies the refused manifest one
+        // time.
+        {
+            test::StreamSink sink{beast::Severity::Warning};
+            ManifestCache cache{beast::Journal{sink}};
+            auto const held =
+                hold(cache, makeManifest(master, eph1, 1), ManifestRateLimitCapPolicy::Capped);
+            BEAST_EXPECTS(held == ManifestDisposition::Accepted, to_string(held));
+            auto const heldOther =
+                hold(cache, makeManifest(other, otherEph, 1), ManifestRateLimitCapPolicy::Capped);
+            BEAST_EXPECTS(heldOther == ManifestDisposition::Accepted, to_string(heldOther));
+
+            auto const ledger = ledgerWith(makeManifest(master, otherEph, 2), otherEph.pk());
+            for (int round = 0; round < 2; ++round)
+            {
+                auto const found = applyLedgerManifests(cache, *ledger, {});
+                BEAST_EXPECTS(found.accepted == 0, std::to_string(found.accepted));
+            }
+
+            auto const text = sink.messages().str();
+            std::string const refusal{"Ephemeral key already used as ephemeral key"};
+            std::size_t refusals = 0;
+            for (auto at = text.find(refusal); at != std::string::npos;
+                 at = text.find(refusal, at + refusal.size()))
+                ++refusals;
+            BEAST_EXPECTS(refusals == 1, text);
+            BEAST_EXPECTS(
+                cache.getSequence(master.pk()) == 1u, sequenceText(cache.getSequence(master.pk())));
+        }
+    }
+
+    void
+    testLedgerOutranksGossip(FeatureBitset features)
+    {
+        testcase("A manifest from a peer does not replace a ledger manifest that is not older");
+        using namespace jtx;
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const other{"other", KeyType::Ed25519};
+        Account const eph1{"eph1", KeyType::Ed25519};
+        Account const eph3{"eph3", KeyType::Ed25519};
+        Account const eph5{"eph5", KeyType::Ed25519};
+        Account const eph7{"eph7", KeyType::Ed25519};
+        auto const revocationSequence = std::numeric_limits<std::uint32_t>::max();
+        auto const revocation = makeManifest(master, eph1, revocationSequence);
+        auto const gossip = makeManifest(master, eph5, 5);
+
+        // The entry at the key of `master` that holds `manifest` of `owner`,
+        // which names the key of `signing`.
+        auto const entry = [&](Account const& owner,
+                               std::string const& manifest,
+                               std::optional<PublicKey> const& signing) {
+            return manifestCopy(
+                keylet::manifest(master.pk()),
+                owner,
+                manifest,
+                signing ? std::optional<UInt256>{keylet::manifest(*signing).key} : std::nullopt);
+        };
+        auto const parse = [](std::string const& manifest) {
+            auto parsed = deserializeManifest(manifest);
+            if (!parsed)
+                Throw<std::runtime_error>("parse: the manifest does not parse");
+            return std::move(*parsed);
+        };
+
+        {
+            Env env{*this, makeConfig(), features};
+            env.close();
+
+            // Gives `manifest` to a new cache as a manifest from a peer, over
+            // a ledger that holds `sle`, or over the closed ledger of `env`
+            // when there is no `sle`. `holds` is in the cache before that.
+            // Returns the disposition, the number of ledger reads and the
+            // cache.
+            struct Outcome
+            {
+                ManifestDisposition disposition;
+                std::size_t reads;
+                std::unique_ptr<ManifestCache> cache;
+            };
+            auto const receive = [&](std::shared_ptr<SLE> const& sle,
+                                     std::string const& manifest,
+                                     ManifestRateLimitCapPolicy policy,
+                                     std::optional<std::string> const& holds =
+                                         std::nullopt) -> Outcome {
+                std::shared_ptr<Ledger const> const ledger = sle
+                    ? std::shared_ptr<Ledger const>{nextLedgerWith(env, sle)}
+                    : env.app().getLedgerMaster().getClosedLedger();
+                auto cache = std::make_unique<ManifestCache>();
+                if (holds &&
+                    cache->applyManifest(parse(*holds), policy) != ManifestDisposition::Accepted)
+                    Throw<std::runtime_error>("receive: the cache does not hold the manifest");
+                std::size_t reads = 0;
+                auto const disposition = cache->applyGossip(
+                    [&](Keylet const& k) {
+                        ++reads;
+                        return ledger->read(k);
+                    },
+                    parse(manifest),
+                    policy);
+                return {.disposition = disposition, .reads = reads, .cache = std::move(cache)};
+            };
+            auto const sequenceOf = [&](Outcome const& outcome) {
+                return sequenceText(outcome.cache->getSequence(master.pk()));
+            };
+            auto const uncapped = ManifestRateLimitCapPolicy::Uncapped;
+
+            // The ledger holds the revocation of the key.
+            {
+                auto const got = receive(entry(master, revocation, std::nullopt), gossip, uncapped);
+                BEAST_EXPECTS(
+                    got.disposition == ManifestDisposition::Stale, to_string(got.disposition));
+                BEAST_EXPECT(got.cache->revoked(master.pk()));
+                BEAST_EXPECTS(got.reads == 1, std::to_string(got.reads));
+            }
+
+            // The ledger holds a newer manifest.
+            {
+                auto const got = receive(
+                    entry(master, makeManifest(master, eph7, 7), eph7.pk()), gossip, uncapped);
+                BEAST_EXPECTS(
+                    got.disposition == ManifestDisposition::Stale, to_string(got.disposition));
+                BEAST_EXPECTS(got.cache->getSequence(master.pk()) == 7u, sequenceOf(got));
+            }
+
+            // The ledger holds an older manifest.
+            {
+                auto const got = receive(
+                    entry(master, makeManifest(master, eph3, 3), eph3.pk()), gossip, uncapped);
+                BEAST_EXPECTS(
+                    got.disposition == ManifestDisposition::Accepted, to_string(got.disposition));
+                BEAST_EXPECTS(got.cache->getSequence(master.pk()) == 5u, sequenceOf(got));
+            }
+
+            // The ledger holds no entry of the key.
+            {
+                auto const got = receive(nullptr, gossip, uncapped);
+                BEAST_EXPECTS(
+                    got.disposition == ManifestDisposition::Accepted, to_string(got.disposition));
+                BEAST_EXPECTS(got.cache->getSequence(master.pk()) == 5u, sequenceOf(got));
+            }
+
+            // The entry at the key holds the manifest of another master key.
+            {
+                auto const got = receive(
+                    entry(other, makeManifest(other, eph7, 7), eph7.pk()), gossip, uncapped);
+                BEAST_EXPECTS(
+                    got.disposition == ManifestDisposition::Accepted, to_string(got.disposition));
+                BEAST_EXPECTS(got.cache->getSequence(master.pk()) == 5u, sequenceOf(got));
+                BEAST_EXPECT(!got.cache->getSequence(other.pk()));
+            }
+
+            // The fields of the entry make the bytes that the peer sent.
+            {
+                auto const got = receive(entry(master, gossip, eph5.pk()), gossip, uncapped);
+                BEAST_EXPECTS(
+                    got.disposition == ManifestDisposition::Accepted, to_string(got.disposition));
+                BEAST_EXPECTS(got.cache->getSequence(master.pk()) == 5u, sequenceOf(got));
+            }
+
+            // The cache holds the sequence that the peer sent: no ledger
+            // read.
+            {
+                auto const got = receive(
+                    entry(master, makeManifest(master, eph7, 7), eph7.pk()),
+                    gossip,
+                    uncapped,
+                    gossip);
+                BEAST_EXPECTS(
+                    got.disposition == ManifestDisposition::Stale, to_string(got.disposition));
+                BEAST_EXPECTS(got.reads == 0, std::to_string(got.reads));
+                BEAST_EXPECTS(got.cache->getSequence(master.pk()) == 5u, sequenceOf(got));
+            }
+
+            // A key that the cache does not hold and that is subject to the
+            // untrusted cap: no ledger read.
+            {
+                auto const got = receive(
+                    entry(master, makeManifest(master, eph7, 7), eph7.pk()),
+                    gossip,
+                    ManifestRateLimitCapPolicy::Capped);
+                BEAST_EXPECTS(
+                    got.disposition == ManifestDisposition::Accepted, to_string(got.disposition));
+                BEAST_EXPECTS(got.reads == 0, std::to_string(got.reads));
+                BEAST_EXPECTS(got.cache->getSequence(master.pk()) == 5u, sequenceOf(got));
+            }
+
+            // The cache holds an older manifest of the key than the peer
+            // sent, and the ledger holds the revocation of the key. The
+            // ledger is read for each cap policy.
+            for (auto const policy : {uncapped, ManifestRateLimitCapPolicy::Capped})
+            {
+                auto const got = receive(
+                    entry(master, revocation, std::nullopt),
+                    gossip,
+                    policy,
+                    makeManifest(master, eph3, 3));
+                BEAST_EXPECTS(
+                    got.disposition == ManifestDisposition::Stale, to_string(got.disposition));
+                BEAST_EXPECTS(got.reads == 1, std::to_string(got.reads));
+                BEAST_EXPECT(got.cache->revoked(master.pk()));
+            }
+
+            // The signing key of the ledger's newer manifest is the signing
+            // key of the manifest that the cache holds for `other`, so the
+            // cache refuses the ledger's manifest. The manifest from the peer
+            // is applied.
+            {
+                auto const got = receive(
+                    entry(master, makeManifest(master, eph7, 7), eph7.pk()),
+                    gossip,
+                    uncapped,
+                    makeManifest(other, eph7, 1));
+                BEAST_EXPECTS(
+                    got.disposition == ManifestDisposition::Accepted, to_string(got.disposition));
+                BEAST_EXPECTS(got.reads == 1, std::to_string(got.reads));
+                BEAST_EXPECTS(got.cache->getSequence(master.pk()) == 5u, sequenceOf(got));
+            }
+        }
+
+        // The validated ledger of a server without OnChainManifests holds a
+        // newer manifest, which no transaction wrote. It is not read.
+        {
+            Env env{*this, makeConfig(), features - featureOnChainManifests};
+            env.close();
+
+            auto const ledger =
+                nextLedgerWith(env, entry(master, makeManifest(master, eph7, 7), eph7.pk()));
+            auto& ledgerMaster = env.app().getLedgerMaster();
+            ledgerMaster.checkAccept(ledger);
+            BEAST_EXPECT(ledgerMaster.getValidatedLedger() == ledger);
+
+            ManifestCache cache;
+            auto const disposition = applyGossipManifest(
+                cache, ledgerMaster, parse(gossip), ManifestRateLimitCapPolicy::Uncapped);
+            BEAST_EXPECTS(disposition == ManifestDisposition::Accepted, to_string(disposition));
+            BEAST_EXPECTS(
+                cache.getSequence(master.pk()) == 5u, sequenceText(cache.getSequence(master.pk())));
+        }
+
+        // The validated ledger of a server holds the revocation of a listed
+        // key, and no round has started since. A peer sends an older manifest
+        // of the key.
+        {
+            Env env{*this, makeConfig(), features};
+            env.close();
+            trust(env, master.pk());
+
+            auto const ledger = nextLedgerWith(env, entry(master, revocation, std::nullopt));
+            auto& ledgerMaster = env.app().getLedgerMaster();
+            ledgerMaster.checkAccept(ledger);
+            BEAST_EXPECT(ledgerMaster.getValidatedLedger() == ledger);
+
+            auto const& manifests = env.app().getValidatorManifests();
+            BEAST_EXPECT(!manifests.revoked(master.pk()));
+
+            auto const message = std::make_shared<protocol::TMManifests>();
+            message->add_list()->set_stobject(gossip);
+            makeCapturePeer(env)->onMessage(message);
+            env.app().getJobQueue().rendezvous();
+
+            BEAST_EXPECT(manifests.revoked(master.pk()));
+        }
+    }
+
 public:
     void
     run() override
@@ -4140,6 +5062,7 @@ public:
         testNoAccount(all);
         testKeyInUse(all);
         testAccountDelete(all);
+        testEnvelopeSequence(all);
         testRefusedFields(all);
         testBatchInner(all);
         testProposal(all);
@@ -4186,6 +5109,8 @@ public:
         testAccountTxnID(all);
         testClosedLedgerFee(all);
         testOwnerAndReserve(all);
+        testLedgerReadOfHeldKeys(all);
+        testLedgerOutranksGossip(all);
     }
 };
 

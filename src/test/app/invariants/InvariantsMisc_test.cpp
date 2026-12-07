@@ -35,6 +35,7 @@
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Protocol.h>
+#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
@@ -1673,7 +1674,6 @@ class InvariantsMisc_test : public InvariantsBase
                 sle->setAccountID(sfAccount, a1.id());
                 sle->setFieldVL(sfPublicKey, a1.pk().slice());
                 sle->setFieldU32(sfSequence, 1);
-                sle->setFieldVL(sfManifestData, Blob{0x01});
                 ac.view().insert(sle);
                 return true;
             });
@@ -1688,7 +1688,6 @@ class InvariantsMisc_test : public InvariantsBase
                 sle->setAccountID(sfAccount, a1.id());
                 sle->setFieldVL(sfPublicKey, a1.pk().slice());
                 sle->setFieldU32(sfSequence, 1);
-                sle->setFieldVL(sfManifestData, Blob{0x01});
                 ac.view().insert(sle);
                 return true;
             },
@@ -1742,6 +1741,101 @@ class InvariantsMisc_test : public InvariantsBase
             STTx{ttACCOUNT_SET, [](STObject&) {}},
             {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
             publishManifest);
+
+        // AccountDelete deletes the Manifest entries of its own account,
+        // both copies together, and no revocation. Each case below breaks one
+        // part of that rule.
+        std::string const accountDeleteLog{
+            "AccountDelete changed a Manifest entry that it may not change"};
+        auto const eraseManifest = [](ApplyContext& ac, PublicKey const& key) {
+            auto const sle = ac.view().peek(keylet::manifest(key));
+            if (!sle)
+                return false;
+            ac.view().erase(sle);
+            return true;
+        };
+
+        // The entries of another account.
+        doInvariantCheck(
+            makeNetworkEnv(),
+            {{accountDeleteLog}},
+            [&](Account const& a1, Account const&, ApplyContext& ac) {
+                return eraseManifest(ac, a1.pk()) && eraseManifest(ac, Account{"ephemeral"}.pk());
+            },
+            XRPAmount{},
+            STTx{ttACCOUNT_DELETE, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            publishManifest,
+            TxAccount::A2);
+
+        // A revocation.
+        doInvariantCheck(
+            makeNetworkEnv(),
+            {{accountDeleteLog}},
+            [&](Account const& a1, Account const&, ApplyContext& ac) {
+                return eraseManifest(ac, a1.pk());
+            },
+            XRPAmount{},
+            STTx{ttACCOUNT_DELETE, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            [this](Account const& a1, Account const&, Env& env) {
+                auto const result = submitManifest(
+                    env,
+                    makeManifest(
+                        a1, Account{"ephemeral"}, std::numeric_limits<std::uint32_t>::max()));
+                return BEAST_EXPECTS(
+                    result[jss::engine_result] == "tesSUCCESS", result.toStyledString());
+            },
+            TxAccount::A1);
+
+        // A new entry.
+        doInvariantCheck(
+            makeNetworkEnv(),
+            {{accountDeleteLog}},
+            [](Account const& a1, Account const&, ApplyContext& ac) {
+                auto const sle = std::make_shared<SLE>(keylet::manifest(a1.pk()));
+                sle->setAccountID(sfAccount, a1.id());
+                sle->setFieldVL(sfPublicKey, a1.pk().slice());
+                sle->setFieldU32(sfSequence, 1);
+                ac.view().insert(sle);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttACCOUNT_DELETE, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            {},
+            TxAccount::A1);
+
+        // A changed entry.
+        doInvariantCheck(
+            makeNetworkEnv(),
+            {{accountDeleteLog}},
+            [](Account const& a1, Account const&, ApplyContext& ac) {
+                auto const sle = ac.view().peek(keylet::manifest(a1.pk()));
+                if (!sle)
+                    return false;
+                sle->setFieldU32(sfSequence, 2);
+                ac.view().update(sle);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttACCOUNT_DELETE, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            publishManifest,
+            TxAccount::A1);
+
+        // The master copy without the signing copy.
+        doInvariantCheck(
+            makeNetworkEnv(),
+            {{accountDeleteLog}},
+            [&](Account const& a1, Account const&, ApplyContext& ac) {
+                return eraseManifest(ac, a1.pk());
+            },
+            XRPAmount{},
+            STTx{ttACCOUNT_DELETE, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            publishManifest,
+            TxAccount::A1);
     }
 
     void
@@ -1762,7 +1856,6 @@ class InvariantsMisc_test : public InvariantsBase
                 sle->setAccountID(sfAccount, a1.id());
                 sle->setFieldVL(sfPublicKey, a1.pk().slice());
                 sle->setFieldU32(sfSequence, 1);
-                sle->setFieldVL(sfManifestData, Blob{0x01});
                 if (partner)
                     sle->setFieldH256(sfManifestID, *partner);
                 ac.view().insert(sle);
@@ -1809,7 +1902,6 @@ class InvariantsMisc_test : public InvariantsBase
             sle->setAccountID(sfAccount, a1.id());
             sle->setFieldVL(sfPublicKey, a1.pk().slice());
             sle->setFieldU32(sfSequence, sequence);
-            sle->setFieldVL(sfManifestData, Blob{0x01});
             if (partner)
                 sle->setFieldH256(sfManifestID, *partner);
             ac.view().insert(sle);
@@ -2090,7 +2182,6 @@ class InvariantsMisc_test : public InvariantsBase
             sle->setAccountID(sfAccount, a1.id());
             sle->setFieldVL(sfPublicKey, a1.pk().slice());
             sle->setFieldU32(sfSequence, std::numeric_limits<std::uint32_t>::max());
-            sle->setFieldVL(sfManifestData, Blob{0x01});
             ac.view().insert(sle);
             sleAccount->setFieldH256(sfManifestID, sle->key());
             sleAccount->setFieldU32(sfOwnerCount, sleAccount->getFieldU32(sfOwnerCount) + owned);
@@ -2161,7 +2252,6 @@ class InvariantsMisc_test : public InvariantsBase
             sleManifest->setAccountID(sfAccount, created.id());
             sleManifest->setFieldVL(sfPublicKey, created.pk().slice());
             sleManifest->setFieldU32(sfSequence, std::numeric_limits<std::uint32_t>::max());
-            sleManifest->setFieldVL(sfManifestData, Blob{0x01});
             ac.view().insert(sleManifest);
 
             auto const sleAccount = std::make_shared<SLE>(keylet::account(created.id()));
@@ -2222,7 +2312,6 @@ class InvariantsMisc_test : public InvariantsBase
                 sle->setAccountID(sfAccount, a2.id());
                 sle->setFieldVL(sfPublicKey, a2.pk().slice());
                 sle->setFieldU32(sfSequence, 1);
-                sle->setFieldVL(sfManifestData, Blob{0x01});
                 ac.view().insert(sle);
                 return true;
             },

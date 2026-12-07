@@ -57,8 +57,9 @@ isSetManifestBeforeActivation(STTx const& tx, Rules const& rules, std::uint32_t 
  * Return whether every outer byte has the canonical SetManifest shape.
  *
  * Account is derived from the manifest's master key and NetworkID from
- * `networkID`, this server's network. Only the Fee is mirrored from the
- * candidate; checkFee pins it against the applying view.
+ * `networkID`, this server's network. The Fee and the Sequence are mirrored
+ * from the candidate. SetManifest::checkFee tests the Fee and
+ * Transactor::checkSeqProxy tests the Sequence against the applying view.
  *
  * @param tx The transaction to inspect.
  * @param networkID This server's network ID.
@@ -74,8 +75,7 @@ hasCanonicalSetManifestShape(STTx const& tx, std::uint32_t networkID) noexcept;
  * The Fee is `base * (100 + 10 * manifestBytes)`, where `base` is the voted
  * reference fee of the ledger the transaction is checked against, which is
  * its parent's. Every node reading the same ledger computes the same value,
- * so one manifest maps to one transaction ID per fee setting; local load
- * never enters it.
+ * so one manifest has one Fee per fee setting; local load never enters it.
  *
  * @param base The voted reference fee.
  * @param manifest The sfManifest object.
@@ -91,23 +91,30 @@ canonicalSetManifestFee(XRPAmount base, STObject const& manifest);
  *
  * A manifest transaction carries no account signature, so the whole envelope
  * is one exact transaction: Account is the manifest master key's account,
- * Sequence is 0, SigningPubKey and TxnSignature are empty, NetworkID is this
- * network's, and Fee is the canonical Fee for `base`. No other field is
- * allowed. SetManifest::preflight and SetManifest::checkFee reject anything
- * else, and every caller that submits a manifest builds it here.
+ * Sequence is `sequence`, SigningPubKey and TxnSignature are empty, NetworkID
+ * is this network's, and Fee is the canonical Fee for `base`. No other field
+ * is allowed. SetManifest::preflight, Transactor::checkSeqProxy and
+ * SetManifest::checkFee reject anything else, and every caller that submits a
+ * manifest builds it here. The transaction does not consume the sequence.
  *
  * The signatures of `manifest` are not verified here: the caller verified
  * `manifest`.
  *
  * @param manifest A parsed manifest
  * @param networkID Network the transaction is for
+ * @param sequence The sfSequence of the master key's account in the open
+ *     ledger the transaction is for, or 0 when that ledger has no such account
  * @param base The voted reference fee of the open ledger the Fee is priced
  *     against
  *
  * @return the transaction, or nullopt if there is no canonical Fee
  */
 [[nodiscard]] std::optional<STTx>
-makeSetManifestTx(Manifest const& manifest, std::uint32_t networkID, XRPAmount base);
+makeSetManifestTx(
+    Manifest const& manifest,
+    std::uint32_t networkID,
+    std::uint32_t sequence,
+    XRPAmount base);
 
 /**
  * Build the transaction that publishes the manifest in `serialized` on-ledger.
@@ -117,6 +124,8 @@ makeSetManifestTx(Manifest const& manifest, std::uint32_t networkID, XRPAmount b
  *
  * @param serialized The bytes of a manifest
  * @param networkID Network the transaction is for
+ * @param sequence The sfSequence of the master key's account in the open
+ *     ledger the transaction is for, or 0 when that ledger has no such account
  * @param base The voted reference fee of the open ledger the Fee is priced
  *     against
  * @param j Journal for the reason that the bytes do not parse
@@ -125,7 +134,12 @@ makeSetManifestTx(Manifest const& manifest, std::uint32_t networkID, XRPAmount b
  *     manifest or there is no canonical Fee
  */
 [[nodiscard]] std::optional<STTx>
-makeSetManifestTx(Slice serialized, std::uint32_t networkID, XRPAmount base, beast::Journal j);
+makeSetManifestTx(
+    Slice serialized,
+    std::uint32_t networkID,
+    std::uint32_t sequence,
+    XRPAmount base,
+    beast::Journal j);
 
 /**
  * Publishes a validator manifest in the ledger (OnChainManifests).
@@ -144,11 +158,6 @@ public:
     explicit SetManifest(ApplyContext& ctx) : Transactor(ctx)
     {
     }
-
-    // Hides Transactor::checkSeqProxy; applySteps dispatches this as
-    // T::checkSeqProxy.
-    static NotTEC
-    checkSeqProxy(ReadView const& view, STTx const& tx, beast::Journal j);
 
     // Hides Transactor::checkSign; applySteps dispatches this as T::checkSign.
     static NotTEC

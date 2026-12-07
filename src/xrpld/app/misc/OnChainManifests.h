@@ -22,14 +22,16 @@ class LedgerMaster;
 class ServiceRegistry;
 
 /**
- * Ingest the manifests stored in `view` for the given master keys.
+ * Ingest the manifests stored in `view` for the given master keys and for
+ * the master keys that `cache` holds a manifest of.
  *
  * @param cache The manifest cache to update
  * @param view The ledger to read
- * @param masterKeys Trusted master public keys to probe for
+ * @param masterKeys Trusted master public keys to probe for, besides the
+ *     master keys `cache` holds
  *
- * @return the number of manifests newly accepted, and the keys for which
- *     `cache` holds a newer manifest than `view`
+ * @return the number of manifests newly accepted, and the keys of
+ *     `masterKeys` for which `cache` holds a newer manifest than `view`
  *
  * @par Thread Safety
  *
@@ -71,6 +73,36 @@ applyLedgerSigningKey(
     PublicKey const& signingKey);
 
 /**
+ * Add a manifest received from a peer, unless the last validated ledger holds
+ * a manifest of the same master key that is not older.
+ *
+ * Servers agree on a validated ledger and can differ on an open ledger, so
+ * the open ledger is not read. Nothing is read while the validated ledger
+ * does not have OnChainManifests enabled, or when there is no validated
+ * ledger: `m` then goes through ManifestCache::applyManifest.
+ *
+ * @param cache The manifest cache to update
+ * @param ledgerMaster Gives the last validated ledger
+ * @param m Manifest received
+ * @param policy The cap policy for `m` and for the ledger's manifest
+ *
+ * @return `Stale` if `cache` now holds the ledger's manifest or a newer one,
+ *     else the result of ManifestCache::applyManifest for `m`
+ *
+ * @par Thread Safety
+ *
+ * May be called concurrently
+ *
+ * @see ManifestCache::applyGossip
+ */
+[[nodiscard]] ManifestDisposition
+applyGossipManifest(
+    ManifestCache& cache,
+    LedgerMaster& ledgerMaster,
+    Manifest&& m,
+    ManifestRateLimitCapPolicy policy);
+
+/**
  * The validator reference that this server's proposals and validations carry
  * in place of its signing key.
  *
@@ -82,7 +114,6 @@ applyLedgerSigningKey(
  * @param validated The last validated ledger
  * @param masterKey This server's master public key
  * @param signingKey This server's current signing public key
- * @param j Journal for a manifest that does not parse
  *
  * @return validatorReference(signingKey) when the conditions hold and
  *     `signingKey` is an ML-DSA-44 key; otherwise std::nullopt, and the
@@ -92,8 +123,7 @@ applyLedgerSigningKey(
 validatorSigningReference(
     ReadView const& validated,
     PublicKey const& masterKey,
-    PublicKey const& signingKey,
-    beast::Journal j);
+    PublicKey const& signingKey);
 
 /**
  * Build the SetManifest transaction for the manifest that `cache` holds for
@@ -105,6 +135,8 @@ validatorSigningReference(
  * @param cache The manifest cache to read
  * @param masterKey Master public key of the validator
  * @param networkID Network the transaction is for
+ * @param sequence The sfSequence of the master key's account in the open
+ *     ledger the transaction is for, or 0 when that ledger has no such account
  * @param base The voted reference fee of the open ledger the Fee is priced
  *     against
  * @param j Journal for the reason that the held bytes do not parse
@@ -122,11 +154,12 @@ makeHeldManifestTx(
     ManifestCache const& cache,
     PublicKey const& masterKey,
     std::uint32_t networkID,
+    std::uint32_t sequence,
     XRPAmount base,
     beast::Journal j);
 
 /**
- * Ingress fee outcome for a manifest-authorized SetManifest.
+ * Ingress fee and sequence outcome for a manifest-authorized SetManifest.
  *
  * @see checkManifestIngressFee
  */
@@ -137,14 +170,16 @@ enum class ManifestIngressFee {
      */
     NotApplicable,
     /**
-     * The Fee is canonical for the ledger this server would apply it to.
+     * The Fee and the Sequence are canonical for the ledger this server
+     * would apply it to.
      */
     Canonical,
     /**
-     * A canonically shaped envelope whose Fee is not the canonical Fee for
-     * this server's open ledger. Drop without verifying the manifest. Not a
-     * bad signature: the same bytes may be canonical on another node, or
-     * here once this node reaches the fee setting they were built for.
+     * A canonically shaped envelope whose Fee or Sequence is not the
+     * canonical value for this server's open ledger. Drop without verifying
+     * the manifest. Not a bad signature: the same bytes may be canonical on
+     * another node, or here once this node reaches the fee setting and the
+     * account sequence they were built for.
      */
     Refused,
     /**
@@ -156,7 +191,8 @@ enum class ManifestIngressFee {
 };
 
 /**
- * Checks an unsigned SetManifest's Fee before any manifest signature work.
+ * Checks an unsigned SetManifest's Fee and Sequence before any manifest
+ * signature work.
  *
  * The canonical Fee follows the voted base fee of the parent of the ledger
  * a transaction is applied to. Ingress accepts exactly the value for this
@@ -164,6 +200,11 @@ enum class ManifestIngressFee {
  * enforces, so nothing that passes here is refused there for its Fee. A
  * server with no validated ledger, or one that is amendment blocked, has no
  * trustworthy base and refuses.
+ *
+ * The canonical Sequence is the sfSequence of the envelope's Account in this
+ * server's open ledger, or 0 when the account does not exist there. Ingress
+ * accepts exactly that value, which is the value Transactor::checkSeqProxy
+ * accepts.
  *
  * @param registry The service registry of this server
  * @param tx The transaction received

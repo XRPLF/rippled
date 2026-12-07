@@ -273,7 +273,7 @@ RCLConsensus::Adaptor::signingKeyReference(ValidatorKeys::Keys const& keys) cons
     auto const validated = ledgerMaster_.getValidatedLedger();
     if (!validated)
         return std::nullopt;
-    return validatorSigningReference(*validated, keys.masterPublicKey, keys.publicKey, j_);
+    return validatorSigningReference(*validated, keys.masterPublicKey, keys.publicKey);
 }
 
 void

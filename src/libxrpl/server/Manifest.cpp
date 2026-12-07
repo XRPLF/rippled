@@ -442,12 +442,19 @@ ManifestCache::getRawManifest(PublicKey const& pk) const
 
 namespace {
 
-// The manifest that a ltMANIFEST entry holds, or nullopt when its
-// sfManifestData does not parse. The caller verifies it.
+// The manifest that the fields of a ltMANIFEST entry make, or nullopt when
+// they do not make one. The caller verifies it.
 std::optional<Manifest>
 manifestFromSLE(SLE const& sle, beast::Journal j)
 {
-    return deserializeManifest(sle.at(sfManifestData), j);
+    STObject st{sfGeneric};
+    st.at(sfSequence) = sle.at(sfSequence);
+    st.at(sfPublicKey) = sle.at(sfPublicKey);
+    st.at(sfMasterSignature) = sle.at(sfMasterSignature);
+    st.at(~sfSigningPubKey) = sle.at(~sfSigningPubKey);
+    st.at(~sfSignature) = sle.at(~sfSignature);
+    st.at(~sfDomain) = sle.at(~sfDomain);
+    return deserializeManifest(st, j);
 }
 
 }  // namespace
@@ -457,8 +464,21 @@ ManifestCache::applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> 
 {
     LedgerManifests found;
 
-    for (auto const& pk : masterKeys)
+    // The held keys are copied, because applyManifest() takes the write lock
+    // on mutex_ inside the loop.
+    std::vector<PublicKey> keys{masterKeys.begin(), masterKeys.end()};
     {
+        std::shared_lock const lock{mutex_};
+        for (auto const& [pk, held] : map_)
+        {
+            if (!masterKeys.contains(pk))
+                keys.push_back(pk);
+        }
+    }
+
+    for (auto const& pk : keys)
+    {
+        bool const given = masterKeys.contains(pk);
         auto const sle = read(keylet::manifest(pk));
         if (!sle || sle->getType() != ltMANIFEST)
             continue;
@@ -483,6 +503,10 @@ ManifestCache::applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> 
                 continue;
         }
 
+        // Only a key that the caller gave is reported.
+        if (heldNewer && !given)
+            continue;
+
         auto mo = manifestFromSLE(*sle, j_);
 
         // The entry at the key of a master key can be the signing copy of
@@ -498,8 +522,11 @@ ManifestCache::applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> 
             continue;
         }
 
-        auto const disposition =
-            applyManifest(std::move(*mo), ManifestRateLimitCapPolicy::Uncapped);
+        // An `Uncapped` update takes the key out of the untrusted cap, so a
+        // key that the caller did not give stays `Capped`.
+        auto const disposition = applyManifest(
+            std::move(*mo),
+            given ? ManifestRateLimitCapPolicy::Uncapped : ManifestRateLimitCapPolicy::Capped);
         if (disposition == ManifestDisposition::Accepted)
         {
             ++found.accepted;
@@ -512,6 +539,47 @@ ManifestCache::applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> 
     }
 
     return found;
+}
+
+ManifestDisposition
+ManifestCache::applyGossip(
+    ManifestLedgerReader const& read,
+    Manifest&& m,
+    ManifestRateLimitCapPolicy policy)
+{
+    // The ledger is read for a manifest that is newer than the held one of
+    // its master key. For a master key that the cache holds no manifest of,
+    // the ledger is read only when the policy is `Uncapped`. A new `Capped`
+    // key gets no read here. applyLedger() reads the entry of that key after
+    // the cache holds the key.
+    bool readLedger = false;
+    {
+        std::shared_lock const lock{mutex_};
+        auto const held = map_.find(m.masterKey);
+        readLedger = held == map_.end() ? policy == ManifestRateLimitCapPolicy::Uncapped
+                                        : held->second.sequence < m.sequence;
+    }
+
+    if (readLedger)
+    {
+        auto const sle = read(keylet::manifest(m.masterKey));
+        if (sle && sle->getType() == ltMANIFEST)
+        {
+            // When the fields of the entry make the bytes of `m`, `m` is
+            // applied as gossip, so that the caller sees it accepted.
+            if (auto onLedger = manifestFromSLE(*sle, j_); onLedger &&
+                onLedger->masterKey == m.masterKey && onLedger->serialized != m.serialized &&
+                onLedger->sequence >= m.sequence)
+            {
+                auto const disposition = applyManifest(std::move(*onLedger), policy);
+                if (disposition == ManifestDisposition::Accepted ||
+                    disposition == ManifestDisposition::Stale)
+                    return ManifestDisposition::Stale;
+            }
+        }
+    }
+
+    return applyManifest(std::move(m), policy);
 }
 
 std::optional<PublicKey>

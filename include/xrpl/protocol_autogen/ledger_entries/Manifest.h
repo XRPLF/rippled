@@ -103,14 +103,62 @@ public:
     }
 
     /**
-     * @brief Get sfManifestData (SoeRequired)
+     * @brief Get sfDomain (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_VL::type::value_type>
+    getDomain() const
+    {
+        if (hasDomain())
+            return this->sle_->at(sfDomain);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfDomain is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasDomain() const
+    {
+        return this->sle_->isFieldPresent(sfDomain);
+    }
+
+    /**
+     * @brief Get sfMasterSignature (SoeRequired)
      * @return The field value.
      */
     [[nodiscard]]
     SF_VL::type::value_type
-    getManifestData() const
+    getMasterSignature() const
     {
-        return this->sle_->at(sfManifestData);
+        return this->sle_->at(sfMasterSignature);
+    }
+
+    /**
+     * @brief Get sfSignature (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_VL::type::value_type>
+    getSignature() const
+    {
+        if (hasSignature())
+            return this->sle_->at(sfSignature);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfSignature is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasSignature() const
+    {
+        return this->sle_->isFieldPresent(sfSignature);
     }
 
     /**
@@ -186,18 +234,18 @@ public:
      * @param account The sfAccount field value.
      * @param publicKey The sfPublicKey field value.
      * @param sequence The sfSequence field value.
-     * @param manifestData The sfManifestData field value.
+     * @param masterSignature The sfMasterSignature field value.
      * @param ownerNode The sfOwnerNode field value.
      * @param previousTxnID The sfPreviousTxnID field value.
      * @param previousTxnLgrSeq The sfPreviousTxnLgrSeq field value.
      */
-    ManifestBuilder(std::decay_t<typename SF_ACCOUNT::type::value_type> const& account,std::decay_t<typename SF_VL::type::value_type> const& publicKey,std::decay_t<typename SF_UINT32::type::value_type> const& sequence,std::decay_t<typename SF_VL::type::value_type> const& manifestData,std::decay_t<typename SF_UINT64::type::value_type> const& ownerNode,std::decay_t<typename SF_UINT256::type::value_type> const& previousTxnID,std::decay_t<typename SF_UINT32::type::value_type> const& previousTxnLgrSeq)
+    ManifestBuilder(std::decay_t<typename SF_ACCOUNT::type::value_type> const& account,std::decay_t<typename SF_VL::type::value_type> const& publicKey,std::decay_t<typename SF_UINT32::type::value_type> const& sequence,std::decay_t<typename SF_VL::type::value_type> const& masterSignature,std::decay_t<typename SF_UINT64::type::value_type> const& ownerNode,std::decay_t<typename SF_UINT256::type::value_type> const& previousTxnID,std::decay_t<typename SF_UINT32::type::value_type> const& previousTxnLgrSeq)
         : LedgerEntryBuilderBase<ManifestBuilder>(ltMANIFEST)
     {
         setAccount(account);
         setPublicKey(publicKey);
         setSequence(sequence);
-        setManifestData(manifestData);
+        setMasterSignature(masterSignature);
         setOwnerNode(ownerNode);
         setPreviousTxnID(previousTxnID);
         setPreviousTxnLgrSeq(previousTxnLgrSeq);
@@ -266,13 +314,35 @@ public:
     }
 
     /**
-     * @brief Set sfManifestData (SoeRequired)
+     * @brief Set sfDomain (SoeOptional)
      * @return Reference to this builder for method chaining.
      */
     ManifestBuilder&
-    setManifestData(std::decay_t<typename SF_VL::type::value_type> const& value)
+    setDomain(std::decay_t<typename SF_VL::type::value_type> const& value)
     {
-        object_[sfManifestData] = value;
+        object_[sfDomain] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfMasterSignature (SoeRequired)
+     * @return Reference to this builder for method chaining.
+     */
+    ManifestBuilder&
+    setMasterSignature(std::decay_t<typename SF_VL::type::value_type> const& value)
+    {
+        object_[sfMasterSignature] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfSignature (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    ManifestBuilder&
+    setSignature(std::decay_t<typename SF_VL::type::value_type> const& value)
+    {
+        object_[sfSignature] = value;
         return *this;
     }
 

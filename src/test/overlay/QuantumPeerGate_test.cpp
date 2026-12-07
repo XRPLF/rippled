@@ -756,7 +756,7 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
             auto const validated = env.app().getLedgerMaster().getValidatedLedger();
             if (!validated)
                 return std::optional<PublicKey>{};
-            return validatorSigningReference(*validated, master.pk(), key.pk(), env.journal);
+            return validatorSigningReference(*validated, master.pk(), key.pk());
         };
         auto const publish = [&](Account const& key, std::uint32_t seq) {
             auto const result = submitManifest(env, makeManifest(master, key, seq));
@@ -790,7 +790,7 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
             [&](std::unordered_set<UInt256, beast::Uhash<>> const& presets) {
                 Rules const rules{presets};
                 OpenView const view{kOpenLedger, rules, validated};
-                return validatorSigningReference(view, master.pk(), nextSigning.pk(), env.journal);
+                return validatorSigningReference(view, master.pk(), nextSigning.pk());
             };
         auto const& features = env.app().config().features;
         BEAST_EXPECT(referenceUnder(features) == validatorReference(nextSigning.pk()));
