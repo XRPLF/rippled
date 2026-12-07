@@ -311,6 +311,20 @@ loadValidatorToken(std::vector<std::string> const& blob, beast::Journal journal)
     }
 }
 
+std::size_t
+ManifestCache::untrustedKeyCount() const
+{
+    std::shared_lock const lock{mutex_};
+    return untrustedKeys_.size();
+}
+
+std::size_t
+ManifestCache::uncappedKeyCount() const
+{
+    std::shared_lock const lock{mutex_};
+    return map_.size() - untrustedKeys_.size();
+}
+
 std::optional<PublicKey>
 ManifestCache::getSigningKey(PublicKey const& pk) const
 {
