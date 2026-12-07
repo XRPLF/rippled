@@ -19,7 +19,6 @@
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/Sign.h>
 #include <xrpl/protocol/TER.h>
-#include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/ApplyContext.h>
 #include <xrpl/tx/Transactor.h>
@@ -113,11 +112,11 @@ PQKeySet::preflight(PreflightContext const& ctx)
 NotTEC
 PQKeySet::preflightSigValidated(PreflightContext const& ctx)
 {
-    // preflight2 verifies PQKeySignature with the other signatures of a
-    // transaction. It checks no signature of a Batch inner transaction, so the
-    // possession signature of an inner PQKeySet is verified here.
+    // The only check of PQKeySignature. STTx::checkSign does not verify it, and
+    // preflight2 checks no signature of a Batch inner transaction, so this
+    // check is the one that runs for both. A simulation carries no signatures.
     auto const signature = ctx.tx[~sfPQKeySignature];
-    if (!signature || !ctx.tx.isFlag(tfInnerBatchTxn) || (ctx.flags & TapDryRun) != 0u)
+    if (!signature || (ctx.flags & TapDryRun) != 0u)
         return tesSUCCESS;
 
     auto const data = buildMultiSigningData(

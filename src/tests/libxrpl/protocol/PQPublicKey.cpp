@@ -385,10 +385,10 @@ TEST(PQPublicKeyTest, sttx_pq_key_signature)
         return tx;
     };
 
+    // checkSign verifies the account's own signature only: PQKeySet::preflightSigValidated
+    // verifies PQKeySignature.
     EXPECT_EQ(signatureCheck(make(key), quantumRules()), "Verified");
-    auto const bad = make(bobKey()).checkSign(quantumRules());
-    ASSERT_FALSE(bad.has_value());
-    EXPECT_EQ(bad.error(), "PQKeySignature: Invalid signature.");
+    EXPECT_EQ(signatureCheck(make(bobKey()), quantumRules()), "Verified");
 }
 
 TEST(PQPublicKeyTest, sttx_lists_its_references)

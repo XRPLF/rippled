@@ -156,7 +156,7 @@ class PQKeySet_test : public beast::unit_test::Suite
         env(pqkey::set(alice, pqkey::keyForm(key)),
             pqkey::KeySig(other),
             pqkey::setFee(env),
-            Ter(telENV_RPC_FAILED));
+            Ter(tefBAD_SIGNATURE));
         env.close();
         BEAST_EXPECT(!env.le(keylet::pqPublicKey(key.id())));
 
@@ -330,13 +330,12 @@ class PQKeySet_test : public beast::unit_test::Suite
         for (auto const& bad : {wrongType, wrongPrefix, shortForm})
             env(pqkey::set(alice, bad), pqkey::KeySig(key), pqkey::setFee(env), Ter(temMALFORMED));
 
-        // A PQKeySignature of the wrong length. Submit refuses it before preflight, as a
-        // signature that does not verify.
+        // A PQKeySignature of the wrong length.
         auto jv = pqkey::set(alice, form);
         jv[sfPQKeySignature] = "00";
         auto const shortSignature = preflightResult(env, env.jt(jv, pqkey::setFee(env)));
         BEAST_EXPECTS(shortSignature == temMALFORMED, transToken(shortSignature));
-        env(jv, pqkey::setFee(env), Ter(telENV_RPC_FAILED));
+        env(jv, pqkey::setFee(env), Ter(temMALFORMED));
         // PQKeySignature without PQPublicKey.
         auto del = pqkey::del(alice, key.id());
         del[sfPQKeySignature] = "00";
