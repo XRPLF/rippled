@@ -33,6 +33,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_set>
@@ -236,15 +237,15 @@ public:
     // Build a ledger whose transactions are OfferCreates carrying the supplied
     // consumed-offer deltas, then run computeBookChanges over it. Each pair is
     // (TakerGets, TakerPays) fully consumed off a resting offer. `order`, if
-    // not empty, holds one {SHAMap key, TransactionIndex} per crossing; when
-    // empty, the key is UInt256{seq} and no TransactionIndex is set.
+    // set, holds one {SHAMap key, TransactionIndex} per crossing; otherwise the
+    // key is UInt256{seq} and no TransactionIndex is set.
     static json::Value
     bookChangesFor(
         jtx::Env& env,
         std::vector<std::pair<STAmount, STAmount>> const& crossings,
-        std::vector<std::pair<UInt256, std::uint32_t>> const& order = {})
+        std::optional<std::vector<std::pair<UInt256, std::uint32_t>>> const& order = std::nullopt)
     {
-        if (!order.empty() && order.size() != crossings.size())
+        if (order && order->size() != crossings.size())
             Throw<std::runtime_error>("bookChangesFor: order needs one entry per crossing");
 
         auto const ledger = std::make_shared<Ledger>(
@@ -282,10 +283,10 @@ public:
 
             // Pin the SHAMap key and record the apply order in the metadata.
             UInt256 key{seq};
-            if (!order.empty())
+            if (order)
             {
-                key = order[seq - 1].first;
-                metadata->setFieldU32(sfTransactionIndex, order[seq - 1].second);
+                key = (*order)[seq - 1].first;
+                metadata->setFieldU32(sfTransactionIndex, (*order)[seq - 1].second);
             }
 
             STTx const tx{ttOFFER_CREATE, [](STObject&) {}};
@@ -420,11 +421,11 @@ public:
             auto const plain = bookChangesFor(env, {tradeFirst, tradeLast});
             if (BEAST_EXPECT(plain[jss::changes].size() == 1))
             {
-                auto const& p = plain[jss::changes][0u];
-                BEAST_EXPECT(change[jss::high] == p[jss::high]);
-                BEAST_EXPECT(change[jss::low] == p[jss::low]);
-                BEAST_EXPECT(change[jss::volume_a] == p[jss::volume_a]);
-                BEAST_EXPECT(change[jss::volume_b] == p[jss::volume_b]);
+                auto const& plainChange = plain[jss::changes][0u];
+                BEAST_EXPECT(change[jss::high] == plainChange[jss::high]);
+                BEAST_EXPECT(change[jss::low] == plainChange[jss::low]);
+                BEAST_EXPECT(change[jss::volume_a] == plainChange[jss::volume_a]);
+                BEAST_EXPECT(change[jss::volume_b] == plainChange[jss::volume_b]);
             }
         }
     }
