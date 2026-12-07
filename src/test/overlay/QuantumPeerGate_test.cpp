@@ -13,10 +13,12 @@
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/core/Config.h>
 #include <xrpld/overlay/Cluster.h>
+#include <xrpld/overlay/Compression.h>
 #include <xrpld/overlay/detail/OverlayImpl.h>
 #include <xrpld/overlay/detail/PeerImp.h>
 #include <xrpld/overlay/detail/ProtocolVersion.h>
 
+#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
@@ -29,6 +31,9 @@
 #include <xrpl/config/Constants.h>
 #include <xrpl/core/HashRouter.h>
 #include <xrpl/core/JobQueue.h>
+#include <xrpl/json/json_value.h>
+#include <xrpl/json/to_string.h>
+#include <xrpl/ledger/OpenView.h>
 #include <xrpl/peerfinder/Slot.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/HashPrefix.h>
@@ -59,6 +64,7 @@
 #include <xrpl.pb.h>
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <limits>
@@ -68,6 +74,7 @@
 #include <string>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace xrpl::test {
 
@@ -534,7 +541,7 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
             position.closeTime(),
             keys.first.slice(),
             Slice{sig.data(), sig.size()});
-        return {m, suppression};
+        return {.message = m, .suppression = suppression};
     }
 
     // A validation of ledger `seq` by `keys` that names its key by `reference` when one is given,
@@ -566,7 +573,26 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
 
         auto const m = std::make_shared<protocol::TMValidation>();
         m->set_validation(blob.data(), blob.size());
-        return {m, sha512Half(makeSlice(blob))};
+        return {.message = m, .suppression = sha512Half(makeSlice(blob))};
+    }
+
+    // The payloads of the messages of `type` sent to `peer`, in order.
+    static std::vector<std::string>
+    sentPayloads(CapturePeer const& peer, int type)
+    {
+        constexpr std::size_t kHeaderBytes = 6;
+        std::vector<std::string> payloads;
+        for (auto const& m : peer.sent())
+        {
+            auto const& buffer = m->getBuffer(compression::Compressed::Off);
+            if (buffer.size() >= kHeaderBytes && ((buffer[4] << 8) | buffer[5]) == type)
+            {
+                payloads.emplace_back(
+                    reinterpret_cast<char const*>(buffer.data() + kHeaderBytes),
+                    buffer.size() - kHeaderBytes);
+            }
+        }
+        return payloads;
     }
 
     // The peer was charged nothing: neither by a handler nor by a job it added.
@@ -603,7 +629,11 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
     testReferenceFromGossip()
     {
         testcase("Validator reference resolved from a gossiped manifest");
-        jtx::Env env{*this};
+        // Untrusted proposals are relayed, so the test sees whether each message is relayed.
+        jtx::Env env{*this, jtx::envconfig([](std::unique_ptr<Config> cfg) {
+                         cfg->relayUntrustedProposals = 1;
+                         return cfg;
+                     })};
         auto& overlay = dynamic_cast<OverlayImpl&>(env.app().getOverlay());
         auto const& manifests = env.app().getValidatorManifests();
 
@@ -615,8 +645,10 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
         // NOLINTBEGIN(bugprone-unchecked-optional-access) BEAST_EXPECT checked it
 
         // Before the manifest arrives the reference names no key: the proposal and the validation
-        // are dropped before the suppression step, and the peer is not charged.
+        // are dropped before the suppression step, the peer is not charged, and neither is
+        // relayed.
         {
+            auto const observer = createPeer(env);
             auto const peer = createPeer(env);
             auto const proposal = signedProposal(env, signing, *reference, 0);
             peer->onMessage(proposal.message);
@@ -627,6 +659,8 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
             BEAST_EXPECT(!suppressed(env, validation.suppression));
 
             expectNoCharge(env, *peer);
+            BEAST_EXPECT(sentPayloads(*observer, protocol::mtPROPOSE_LEDGER).empty());
+            BEAST_EXPECT(sentPayloads(*observer, protocol::mtVALIDATION).empty());
         }
 
         auto const m = std::make_shared<protocol::TMManifests>();
@@ -634,7 +668,18 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
         overlay.onManifests(m, createPeer(env));
         BEAST_EXPECT(manifests.getSigningKeyForm(*reference) == signing.first);
 
-        expectReferenceAccepted(env, signing, *reference);
+        // Resolved, the same messages are relayed with the reference they came with.
+        {
+            auto const observer = createPeer(env);
+            expectReferenceAccepted(env, signing, *reference);
+            auto const proposals = sentPayloads(*observer, protocol::mtPROPOSE_LEDGER);
+            auto const validations = sentPayloads(*observer, protocol::mtVALIDATION);
+            BEAST_EXPECTS(proposals.size() == 1, std::to_string(proposals.size()));
+            BEAST_EXPECTS(validations.size() == 1, std::to_string(validations.size()));
+            protocol::TMProposeSet relayed;
+            if (!proposals.empty() && BEAST_EXPECT(relayed.ParseFromString(proposals.front())))
+                BEAST_EXPECT(makeSlice(relayed.nodepubkey()) == reference->slice());
+        }
 
         // The full key is still accepted.
         {
@@ -735,6 +780,86 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
         env.close();
         BEAST_EXPECT(!reference(signing));
         BEAST_EXPECT(reference(nextSigning) == validatorReference(nextSigning.pk()));
+
+        // The same ledger read under rules without Quantum or without OnChainManifests gives no
+        // reference.
+        auto const validated = env.app().getLedgerMaster().getValidatedLedger();
+        if (!BEAST_EXPECT(validated))
+            return;
+        auto const referenceUnder =
+            [&](std::unordered_set<UInt256, beast::Uhash<>> const& presets) {
+                Rules const rules{presets};
+                OpenView const view{kOpenLedger, rules, validated};
+                return validatorSigningReference(view, master.pk(), nextSigning.pk(), env.journal);
+            };
+        auto const& features = env.app().config().features;
+        BEAST_EXPECT(referenceUnder(features) == validatorReference(nextSigning.pk()));
+        for (auto const& feature : {featureQuantum, featureOnChainManifests})
+        {
+            auto without = features;
+            without.erase(feature);
+            BEAST_EXPECT(!referenceUnder(without));
+        }
+    }
+
+    // A validator's own proposals and validations carry its signing key until the last validated
+    // ledger holds its manifest, and its validator reference after.
+    void
+    testConsensusSendsReference()
+    {
+        testcase("Consensus sends the validator reference once the manifest is validated");
+        using namespace jtx;
+
+        Account const master{"consensusMaster"};
+        Account const signing{"consensusSigning", KeyType::Dilithium};
+        auto const manifest = makeManifest(master, signing, 1);
+        auto const reference = validatorReference(signing.pk());
+        if (!BEAST_EXPECT(reference))
+            return;
+
+        Env env{*this, envconfig([&manifest, &signing](std::unique_ptr<Config> cfg) {
+                    cfg = networkID(std::move(cfg), kManifestTestNetworkID);
+                    json::Value token;
+                    token["manifest"] = base64Encode(manifest);
+                    token["validation_secret_key"] =
+                        strHex(Slice{signing.sk().data(), signing.sk().size()});
+                    cfg->section(Sections::kValidatorToken).append(base64Encode(to_string(token)));
+                    cfg->section(Sections::kValidatorKeyType).append("dilithium");
+                    return cfg;
+                })};
+        auto const peer = createPeer(env);
+
+        // The key that the last proposal and the last validation sent to `peer` name.
+        auto const sentKeys = [&peer] {
+            std::pair<Blob, Blob> keys;
+            auto const proposals = sentPayloads(*peer, protocol::mtPROPOSE_LEDGER);
+            protocol::TMProposeSet proposal;
+            if (!proposals.empty() && proposal.ParseFromString(proposals.back()))
+                keys.first = Blob(proposal.nodepubkey().begin(), proposal.nodepubkey().end());
+            auto const validations = sentPayloads(*peer, protocol::mtVALIDATION);
+            protocol::TMValidation validation;
+            if (!validations.empty() && validation.ParseFromString(validations.back()))
+            {
+                SerialIter sit{makeSlice(validation.validation())};
+                STObject const object{sit, sfValidation};
+                keys.second = object.getFieldVL(sfSigningPubKey);
+            }
+            return keys;
+        };
+        Blob const fullKey(signing.pk().begin(), signing.pk().end());
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access) BEAST_EXPECT checked it
+        Blob const referenceKey(reference->begin(), reference->end());
+
+        env.fund(XRP(1000), master);
+        env.close();
+        BEAST_EXPECT(sentKeys() == std::make_pair(fullKey, fullKey));
+
+        auto const result = submitManifest(env, manifest);
+        BEAST_EXPECTS(
+            result[jss::engine_result] == "tesSUCCESS", result[jss::engine_result].asString());
+        env.close();
+        env.close();
+        BEAST_EXPECT(sentKeys() == std::make_pair(referenceKey, referenceKey));
     }
 
     void
@@ -772,6 +897,7 @@ public:
         testReferenceFromGossip();
         testReferenceFromLedger();
         testSendingCondition();
+        testConsensusSendsReference();
         testReferenceSize();
     }
 };
