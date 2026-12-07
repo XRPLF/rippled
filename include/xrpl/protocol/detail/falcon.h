@@ -48,9 +48,10 @@ xrpl_falcon_keypair_from_seed(uint8_t* pk, uint8_t* sk, uint8_t const* seed, siz
 /**
  * Compute the public key of a Falcon-512 secret key.
  *
- * The secret key must decode completely, its F must give a G whose
- * coefficients fit (f G - g F = q), and f must be invertible, so that
- * h = g / f mod q exists.
+ * The secret key must decode completely, the G that f G - g F = q gives
+ * modulo q must have coefficients in [-127, 127], and f must be invertible
+ * modulo q, so that h = g / f mod q exists. The equation is not checked over
+ * the integers.
  *
  * @param pk receives XRPL_FALCON_PUBLIC_KEY_BYTES bytes
  * @param sk XRPL_FALCON_SECRET_KEY_BYTES bytes

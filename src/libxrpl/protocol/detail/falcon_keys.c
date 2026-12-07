@@ -2,7 +2,7 @@
 
 #include <inner.h>
 
-#include <string.h>
+#include <openssl/crypto.h>
 
 /* Falcon-512: n = 2^9. */
 enum { kLogN = 9, kN = 512 };
@@ -68,10 +68,10 @@ int xrpl_falcon_keypair_from_seed(uint8_t *pk, uint8_t *sk, uint8_t const *seed,
 
   result = encodeKeys(pk, sk, f, g, F, h);
 
-  memset(&tmp, 0, sizeof tmp);
-  memset(f, 0, sizeof f);
-  memset(g, 0, sizeof g);
-  memset(F, 0, sizeof F);
+  OPENSSL_cleanse(&tmp, sizeof tmp);
+  OPENSSL_cleanse(f, sizeof f);
+  OPENSSL_cleanse(g, sizeof g);
+  OPENSSL_cleanse(F, sizeof F);
   return result;
 }
 
@@ -129,10 +129,10 @@ int xrpl_falcon_public_from_secret(uint8_t *pk, uint8_t const *sk)
   result = 0;
 
 done:
-  memset(&tmp, 0, sizeof tmp);
-  memset(f, 0, sizeof f);
-  memset(g, 0, sizeof g);
-  memset(F, 0, sizeof F);
-  memset(G, 0, sizeof G);
+  OPENSSL_cleanse(&tmp, sizeof tmp);
+  OPENSSL_cleanse(f, sizeof f);
+  OPENSSL_cleanse(g, sizeof g);
+  OPENSSL_cleanse(F, sizeof F);
+  OPENSSL_cleanse(G, sizeof G);
   return result;
 }
