@@ -154,6 +154,13 @@ LoanPay::calculateBaseFee(ReadView const& view, STTx const& tx)
     // being fully paid off.
     auto const amount = tx[sfAmount];
     auto const loanID = tx[sfLoanID];
+    if (loanID == beast::kZero)
+    {
+        // The fee can be estimated over RPC before preflight has run, and
+        // reading a zero key from the ledger is not allowed. Let preflight
+        // worry about the error for this.
+        return normalCost;
+    }
 
     auto const loanSle = view.read(keylet::loan(loanID));
     if (!loanSle)
@@ -480,11 +487,8 @@ LoanPay::doApply()
         paymentParts->interestPaid >= 0,
         "xrpl::LoanPay::doApply",
         "valid interest paid");
-    XRPL_ASSERT_PARTS(
-        // It should not be possible to pay 0 total
-        paymentParts->principalPaid + paymentParts->interestPaid > 0,
-        "xrpl::LoanPay::doApply",
-        "valid total paid");
+    // principalPaid + interestPaid can be zero for a step that moves only the
+    // management fee, or nothing. The unchanged vault check below refuses it.
     XRPL_ASSERT_PARTS(paymentParts->feePaid >= 0, "xrpl::LoanPay::doApply", "valid fee paid");
 
     if (paymentParts->principalPaid < 0 || paymentParts->interestPaid < 0 ||

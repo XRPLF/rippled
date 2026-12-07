@@ -738,6 +738,21 @@ checkAMMPrecisionLoss(
     beast::Journal const j);
 
 /**
+ * Check the LP token floor after an AMM operation that burns LP tokens
+ * without changing the pool (bid). The mirror of checkAMMPrecisionLoss.
+ * Returns tecAMM_FAILED if newLPTokenBalance <
+ * sqrt(asset1 * asset2) / kLPTokenFloorDivisor, tesSUCCESS otherwise.
+ */
+TER
+checkLPTokenFloor(
+    ReadView const& view,
+    AccountID const& ammAccountID,
+    Asset const& asset1,
+    Asset const& asset2,
+    STAmount const& newLPTokenBalance,
+    beast::Journal const j);
+
+/**
  * Returns total amount held by AMM for the given token.
  */
 STAmount

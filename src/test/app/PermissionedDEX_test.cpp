@@ -191,7 +191,7 @@ class PermissionedDEX_test : public beast::unit_test::Suite
             auto const& [gw, domainOwner, alice, bob, carol, usd, domainID, credType] =
                 PermissionedDEX(env);
 
-            env(offer(bob, XRP(10), usd(10)), Domain(domainID), Ter(temDISABLED));
+            env(offer(bob, XRP(20), usd(20)), Domain(domainID), Ter(temDISABLED));
             env.close();
 
             env.enableFeature(featurePermissionedDEX);
@@ -1087,13 +1087,13 @@ class PermissionedDEX_test : public beast::unit_test::Suite
             auto const& [gw, domainOwner, alice, bob, carol, usd, domainID, credType] =
                 PermissionedDEX(env);
 
-            env(offer(bob, XRP(10), usd(10)),
+            env(offer(bob, XRP(20), usd(20)),
                 Domain(domainID),
                 Txflags(tfHybrid),
                 Ter(temDISABLED));
             env.close();
 
-            env(offer(bob, XRP(10), usd(10)), Txflags(tfHybrid), Ter(temINVALID_FLAG));
+            env(offer(bob, XRP(20), usd(20)), Txflags(tfHybrid), Ter(temINVALID_FLAG));
             env.close();
 
             env.enableFeature(featurePermissionedDEX);
@@ -2049,6 +2049,15 @@ class PermissionedDEX_test : public beast::unit_test::Suite
             auto extraOwner = ledger_state_fix::bookExchangeRate(carol, UInt256{1});
             extraOwner[sfOwner.jsonName] = carol.human();
             env(extraOwner, Ter(temINVALID));
+
+            // Post-fixCleanup3_5_0, a zero BookDirectory is malformed. The
+            // pre-fix path is not testable: preclaim would read a zero key,
+            // which trips a contract in Ledger::read.
+            if (features[fixCleanup3_5_0])
+            {
+                UInt256 const zeroBookDir{};
+                env(ledger_state_fix::bookExchangeRate(carol, zeroBookDir), Ter(temINVALID));
+            }
         }
 
         {

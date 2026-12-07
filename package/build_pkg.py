@@ -34,9 +34,19 @@ DEV_VERSION_CHANNELS = ("develop", "UNRELEASED")
 # on-disk paths (/usr/bin/xrpld, /etc/xrpld, xrpld.service).
 BASE_NAME = "xrpld"
 
+# A sanitizer variant names the compiler, the build type and the sanitizer of
+# its build, such as clang-release-asan. Only a Release build is packaged.
+# Each maps to the build metadata that its binary reports, as
+# cmake/XrplSanitizers.cmake names it.
+SANITIZER_VARIANTS = {
+    f"{compiler}-release-{sanitizer}": sanitizer.upper()
+    for compiler in ("gcc", "clang")
+    for sanitizer in ("asan", "ubsan", "tsan")
+}
+
 # The flavours that can be built, '' being the plain xrpld package. A variant
-# needs a config in linux.json to be built by CI; see package/README.md.
-VARIANTS = ("", "assert")
+# needs a config in linux.json to be built by CI. See package/README.md.
+VARIANTS = ("", "assert", *SANITIZER_VARIANTS)
 
 # Files both packaging systems consume, staged under the same names.
 STAGED_FROM_BUILD = ("xrpld", "validator-keys", "validator-keys-LICENSE")
@@ -150,6 +160,34 @@ def read_version(xrpld: Path) -> str:
     fields = capture(xrpld, "--version").partition("\n")[0].split()
     assert len(fields) >= 3, f"cannot read a version from {xrpld} --version"
     return fields[2]
+
+
+def strip_sanitizers(reported: str, variant: str) -> str:
+    """Fail unless the binary is built with the sanitizer that the variant names,
+    or with none for a variant that names none, and remove those names.
+
+    A sanitizer build appends the names of its sanitizers to the build metadata
+    of its version, last, so the trailing names are the binary's sanitizers.
+    The metadata of a tag stays.
+
+    @param reported The version that the binary reports.
+    @param variant The variant that the package is built as.
+    @return The version without the sanitizer names.
+    """
+    version, _, metadata = reported.partition("+")
+    tokens = metadata.split(".")
+    built: list[str] = []
+    while tokens and tokens[-1] in SANITIZER_VARIANTS.values():
+        built.insert(0, tokens.pop())
+    expected = [SANITIZER_VARIANTS[variant]] if variant in SANITIZER_VARIANTS else []
+    assert built == expected, (
+        f"xrpld reports {reported}, so it is built with "
+        f"{' and '.join(built) or 'no sanitizer'}, but --variant={variant!r} "
+        f"packages a build with {' and '.join(expected) or 'no sanitizer'}"
+    )
+    if not built:
+        return reported
+    return f"{version}+{'.'.join(tokens)}" if tokens else version
 
 
 def check_binaries(build_dir: Path) -> None:
@@ -320,8 +358,8 @@ def main() -> None:
         "--variant",
         default="",
         choices=VARIANTS,
-        help="the flavour of the package to build: 'assert' produces "
-        "xrpld-assert, which ships the same paths as xrpld and replaces it "
+        help="the flavour of the package to build: a variant <VARIANT> produces "
+        "xrpld-<VARIANT>, which ships the same paths as xrpld and replaces it "
         "(default: the plain xrpld package)",
     )
     parser.add_argument(
@@ -345,7 +383,9 @@ def main() -> None:
 
     check_binaries(build_dir)
     reported = read_version(build_dir / "xrpld")
-    version = package_version(reported, channel)
+    # Only the package version drops the sanitizer's metadata: the changelog
+    # still records the version the binary reports.
+    version = package_version(strip_sanitizers(reported, variant), channel)
     epoch = source_date_epoch()
 
     # rpmbuild and dpkg-buildpackage both honour this for file timestamps.
