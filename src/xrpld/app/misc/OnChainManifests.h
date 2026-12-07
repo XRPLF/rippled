@@ -10,7 +10,6 @@
 #include <xrpl/server/Manifest.h>
 #include <xrpl/tx/apply.h>
 
-#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -187,7 +186,7 @@ enum class ManifestIngressFee {
      * server is amendment blocked or has no validated ledger. Drop without
      * verifying the manifest. The cause is the state of this server.
      */
-    NoTrustedFee
+    NoTrustedFee,
 };
 
 /**
@@ -243,7 +242,7 @@ enum class IngressRefusal {
      * A canonical SetManifest envelope while OnChainManifests is not enabled.
      * The same transaction ID can verify once the amendment is enabled.
      */
-    BeforeActivation
+    BeforeActivation,
 };
 
 /**

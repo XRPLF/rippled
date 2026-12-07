@@ -1192,7 +1192,7 @@ public:
         BEAST_EXPECT(!env.closed()->exists(keylet::account(alice.id())));
         // dest's 10'000 XRP less its AccountSet fee, plus alice's 10'000 XRP
         // less two delete fees.
-        env.require(Balance(dest, XRP(10'000 + 10'000) - drops(10 + 2 * 200'000)));
+        env.require(Balance(dest, XRP(10'000 + 10'000) - drops(10 + (2 * 200'000))));
     }
 
     void
@@ -1251,7 +1251,7 @@ public:
         BEAST_EXPECT(!env.closed()->exists(aliceOwnerDirKey));
         // becky's 10'000 XRP, plus alice's 10'000 XRP less her two base fees
         // and one delete fee.
-        env.require(Balance(becky, XRP(10'000 + 10'000) - drops(2 * 10 + 200'000)));
+        env.require(Balance(becky, XRP(10'000 + 10'000) - drops((2 * 10) + 200'000)));
     }
 
     void

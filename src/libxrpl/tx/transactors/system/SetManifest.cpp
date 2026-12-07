@@ -40,7 +40,6 @@
 #include <limits>
 #include <memory>
 #include <optional>
-#include <string>
 
 namespace xrpl {
 
@@ -121,7 +120,8 @@ manifestKeys(STObject const& manifest)
     ManifestKeys keys{
         .sequence = manifest.getFieldU32(sfSequence),
         .masterKey = PublicKey{makeSlice(manifest.getFieldVL(sfPublicKey))},
-        .signingKey = std::nullopt};
+        .signingKey = std::nullopt,
+    };
     if (manifest.isFieldPresent(sfSigningPubKey))
         keys.signingKey.emplace(makeSlice(manifest.getFieldVL(sfSigningPubKey)));
     return keys;
@@ -609,7 +609,7 @@ SetManifest::finalizeInvariants(
     auto const sleAccount = view.read(keylet::account(accountID_));
     auto const masterID = sleAccount ? sleAccount->at(~sfManifestID) : std::nullopt;
     auto const sleMaster = masterID ? readOwn(*masterID) : nullptr;
-    if (!sleMaster)
+    if (!masterID || !sleMaster)
     {
         JLOG(j.fatal()) << "Invariant failed: SetManifest left an account that names no Manifest "
                            "entry of its own";

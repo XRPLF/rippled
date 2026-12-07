@@ -234,7 +234,7 @@ STValidation::STValidation(
     ResolveReference&& resolveReference,
     DeserializeOptions options)
     : STObject(validationFormat(), sit, sfValidation, options.requireCanonicalOrder)
-    , signingPubKey_([this, &resolveReference]() -> PublicKey {
+    , signingPubKey_([this, &resolveReference] -> PublicKey {
         auto const spk = getFieldVL(sfSigningPubKey);
 
         if (pq::isValidatorReference(makeSlice(spk)))

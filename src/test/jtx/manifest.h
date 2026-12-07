@@ -72,9 +72,11 @@ makeManifest(
     if (seq != std::numeric_limits<std::uint32_t>::max())
     {
         st[sfSigningPubKey] = ephemeral.pk();
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access) a jtx Account key has a key type
         sign(st, HashPrefix::Manifest, *publicKeyType(ephemeral.pk()), ephemeral.sk());
     }
 
+    // NOLINTNEXTLINE(bugprone-unchecked-optional-access) a jtx Account key has a key type
     sign(st, HashPrefix::Manifest, *publicKeyType(master.pk()), master.sk(), sfMasterSignature);
 
     Serializer s;

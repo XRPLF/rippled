@@ -873,8 +873,8 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
             return;
 
         auto const full = signedProposal(env, signing, signing.first, 0).message->ByteSizeLong();
-        // NOLINTNEXTLINE(bugprone-unchecked-optional-access) BEAST_EXPECT checked it
         auto const byReference =
+            // NOLINTNEXTLINE(bugprone-unchecked-optional-access) BEAST_EXPECT checked it
             signedProposal(env, signing, *reference, 0).message->ByteSizeLong();
         // 1,312 key bytes and a 2-byte length prefix against 33 bytes and a 1-byte prefix.
         BEAST_EXPECTS(full - byReference == 1'280, std::to_string(full - byReference));

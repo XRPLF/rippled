@@ -77,7 +77,8 @@ STTx::STTx(STObject&& object)
     setPublishedPqKeyID();
 }
 
-STTx::STTx(SerialIter& sit) : STObject(sfTransaction)
+// readFields sets txType_.
+STTx::STTx(SerialIter& sit) : STObject(sfTransaction), txType_{}
 {
     readFields(sit);
     tid_ = getHash(HashPrefix::TransactionId);
@@ -305,7 +306,8 @@ STTx::checkSign(Rules const& rules, PqKeyLookup const& lookup) const
         .lookup = lookup,
         .ownKeyID = publishedPqKeyID(),
         .ownKey = {},
-        .deferred = false};
+        .deferred = false,
+    };
     if (keys.ownKeyID)
         keys.ownKey = (*this)[sfPQPublicKey];
 

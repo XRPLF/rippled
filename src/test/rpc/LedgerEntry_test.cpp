@@ -2498,9 +2498,11 @@ class LedgerEntry_test : public beast::unit_test::Suite
                 env,
                 jss::manifest_entry,
                 {
-                    {.fieldName = jss::public_key,
-                     .malformedErrorMsg = "malformedRequest",
-                     .required = false},
+                    {
+                        .fieldName = jss::public_key,
+                        .malformedErrorMsg = "malformedRequest",
+                        .required = false,
+                    },
                 });
         }
     }

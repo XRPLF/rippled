@@ -26,7 +26,6 @@
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Manifest.h>
 
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -405,7 +404,9 @@ class RCLValidations_test : public beast::unit_test::Suite
             if (!BEAST_EXPECT(manifest))
                 return;
             auto const disposition = env.app().getValidatorManifests().applyManifest(
-                std::move(*manifest), ManifestRateLimitCapPolicy::Uncapped);
+                // NOLINTNEXTLINE(bugprone-unchecked-optional-access) BEAST_EXPECT checked it
+                std::move(*manifest),
+                ManifestRateLimitCapPolicy::Uncapped);
             BEAST_EXPECTS(disposition == ManifestDisposition::Accepted, to_string(disposition));
             env.close();
 

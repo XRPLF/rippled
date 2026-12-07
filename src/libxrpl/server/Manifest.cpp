@@ -15,7 +15,6 @@
 #include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/KeyAlgorithm.h>
-#include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
@@ -588,7 +587,7 @@ ManifestCache::applyLedgerSigningKey(
     std::uint32_t ledgerSeq,
     PublicKey const& signingKey)
 {
-    auto const held = [this, &signingKey]() -> std::optional<PublicKey> {
+    auto const held = [this, &signingKey] -> std::optional<PublicKey> {
         std::shared_lock const lock{mutex_};
 
         if (auto const iter = signingToMasterKeys_.find(signingKey);

@@ -6,7 +6,6 @@
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/beast/utility/Journal.h>
-#include <xrpl/core/HashRouter.h>
 #include <xrpl/core/NetworkIDService.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ReadView.h>
@@ -25,7 +24,6 @@
 #include <xrpl/tx/apply.h>
 #include <xrpl/tx/transactors/system/SetManifest.h>
 
-#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -189,15 +187,30 @@ checkIngressValidity(
 {
     auto [fee, feeReason] = checkManifestIngressFee(registry, tx, rules);
     if (fee == ManifestIngressFee::NoTrustedFee)
-        return {Validity::SigBad, std::move(feeReason), IngressRefusal::NoTrustedFee};
+    {
+        return {
+            .validity = Validity::SigBad,
+            .reason = std::move(feeReason),
+            .refusal = IngressRefusal::NoTrustedFee,
+        };
+    }
     if (fee == ManifestIngressFee::Refused)
-        return {Validity::SigBad, std::move(feeReason), IngressRefusal::FeeMismatch};
+    {
+        return {
+            .validity = Validity::SigBad,
+            .reason = std::move(feeReason),
+            .refusal = IngressRefusal::FeeMismatch,
+        };
+    }
 
     auto const networkID = registry.getNetworkIDService().getNetworkID();
     if (isSetManifestBeforeActivation(tx, rules, networkID))
     {
         return {
-            Validity::SigBad, "OnChainManifests is not enabled.", IngressRefusal::BeforeActivation};
+            .validity = Validity::SigBad,
+            .reason = "OnChainManifests is not enabled.",
+            .refusal = IngressRefusal::BeforeActivation,
+        };
     }
 
     auto [validity, reason] =
@@ -205,7 +218,8 @@ checkIngressValidity(
     return {
         .validity = validity,
         .reason = std::move(reason),
-        .refusal = validity == Validity::Valid ? IngressRefusal::None : IngressRefusal::Invalid};
+        .refusal = validity == Validity::Valid ? IngressRefusal::None : IngressRefusal::Invalid,
+    };
 }
 
 }  // namespace xrpl

@@ -550,7 +550,8 @@ public:
                 STValidation::DeserializeOptions{
                     .checkSignature = false,
                     .requireCanonicalOrder = true,
-                }};
+                },
+            };
         };
 
         // The resolved key is the signer, and it verifies the signature over

@@ -31,6 +31,7 @@
 #include <xrpld/app/main/Application.h>
 #include <xrpld/app/misc/TxQ.h>
 
+#include <xrpl/basics/Number.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
@@ -2595,6 +2596,7 @@ public:
 
         Account const alice{"alice"};
         std::vector<Account> masters;
+        masters.reserve(5);
         for (int i = 0; i < 5; ++i)
             masters.emplace_back("master" + std::to_string(i), KeyType::Ed25519);
 
