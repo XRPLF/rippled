@@ -10,11 +10,13 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/View.h>
 #include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/ledger/helpers/PermissionedDEXHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/AmountConversions.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Book.h>
 #include <xrpl/protocol/Concepts.h>
@@ -25,15 +27,18 @@
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Quality.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/paths/detail/Steps.h>
 
 #include <algorithm>
+#include <expected>
 #include <optional>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 
 namespace xrpl {
 
@@ -46,6 +51,14 @@ checkIssuers(ReadView const& view, Book const& book)
         return isXRP(issuer) || view.exists(keylet::account(issuer));
     };
     return issuerExists(view, book.in) && issuerExists(view, book.out);
+}
+
+std::expected<std::optional<std::pair<Asset, Asset>>, TER>
+lpTokenPoolAssets(ReadView const& view, Asset const& asset)
+{
+    if (!view.rules().enabled(fixCleanup3_5_0) || !asset.holds<Issue>() || isXRP(asset))
+        return std::nullopt;
+    return getLPTokenPoolAssets(view, asset.get<Issue>());
 }
 }  // namespace
 
@@ -62,6 +75,8 @@ TOfferStreamBase<TIn, TOut>::TOfferStreamBase(
     , cancelView_(cancelView)
     , book_(book)
     , validBook_(checkIssuers(view, book))
+    , lpTokenIn_(lpTokenPoolAssets(view, book.in))
+    , lpTokenOut_(lpTokenPoolAssets(view, book.out))
     , expire_(when)
     , tip_(view, book_)
     , counter_(counter)
@@ -132,6 +147,40 @@ accountFundsHelper(
     }
 
     return toAmount<T>(accountHolds(view, id, asset, freezeHandling, authHandling, j));
+}
+
+template <StepAmount T>
+static STAmount
+offerOwnerFundsAs(
+    ReadView const& view,
+    AccountID const& owner,
+    STAmount const& takerGets,
+    beast::Journal j)
+{
+    return toSTAmount(
+        accountFundsHelper(
+            view,
+            owner,
+            toAmount<T>(takerGets),
+            takerGets.asset(),
+            FreezeHandling::ZeroIfFrozen,
+            AuthHandling::ZeroIfUnauthorized,
+            j),
+        takerGets.asset());
+}
+
+STAmount
+offerOwnerFunds(
+    ReadView const& view,
+    AccountID const& owner,
+    STAmount const& takerGets,
+    beast::Journal j)
+{
+    if (takerGets.holds<MPTIssue>())
+        return offerOwnerFundsAs<MPTAmount>(view, owner, takerGets, j);
+    if (takerGets.native())
+        return offerOwnerFundsAs<XRPAmount>(view, owner, takerGets, j);
+    return offerOwnerFundsAs<IOUAmount>(view, owner, takerGets, j);
 }
 
 template <StepAmount TIn, StepAmount TOut>
@@ -217,6 +266,9 @@ TOfferStreamBase<TIn, TOut>::step()
         if (!tip_.step(j_))
             return false;
 
+        if (!rawTipQuality_)
+            rawTipQuality_ = tip_.quality();
+
         SLE::pointer const entry = tip_.entry();
 
         // If we exceed the maximum number of allowed steps, we're done.
@@ -257,6 +309,29 @@ TOfferStreamBase<TIn, TOut>::step()
         if (isDeepFrozen(view_, offer_.owner(), offer_.assetIn()))
         {
             JLOG(j_.trace()) << "Removing deep frozen unfunded offer " << entry->key();
+            permRmOffer(entry->key());
+            offer_ = TOffer<TIn, TOut>{};
+            continue;
+        }
+
+        // With fixCleanup3_5_0, the owner of an LPToken offer must be
+        // authorized for both pool assets of the AMM.
+        // The owner may have placed the offer before the amendment or lost a
+        // pool-asset authorization since. An unauthorized owner may neither
+        // receive the LPToken nor give it, as with the funds of an unauthorized
+        // IOU line.
+        auto const lpTokenAuthorized = [&](auto const& poolAssets) {
+            if (!poolAssets)
+                return false;  // LCOV_EXCL_LINE
+            return !*poolAssets ||
+                isTesSuccess(checkLPTokenAuthorization(cancelView_, offer_.owner(), **poolAssets));
+        };
+        if (view_.rules().enabled(fixCleanup3_5_0) &&
+            (!lpTokenAuthorized(lpTokenIn_) || !lpTokenAuthorized(lpTokenOut_)))
+        {
+            JLOG(j_.trace()) << "Removing offer of an owner not authorized for the "
+                                "LPToken's pool assets "
+                             << entry->key();
             permRmOffer(entry->key());
             offer_ = TOffer<TIn, TOut>{};
             continue;
@@ -311,16 +386,7 @@ TOfferStreamBase<TIn, TOut>::step()
             // If the owner's balance in the pristine view is the same,
             // we haven't modified the balance and therefore the
             // offer is "found unfunded" versus "became unfunded"
-            auto const originalFunds = accountFundsHelper(
-                cancelView_,
-                offer_.owner(),
-                amount.out,
-                offer_.assetOut(),
-                FreezeHandling::ZeroIfFrozen,
-                AuthHandling::ZeroIfUnauthorized,
-                j_);
-
-            if (originalFunds == *ownerFunds_)
+            if (ownerFundsUnchanged())
             {
                 permRmOffer(entry->key());
                 JLOG(j_.trace()) << "Removing unfunded offer " << entry->key();
@@ -370,16 +436,7 @@ TOfferStreamBase<TIn, TOut>::step()
 
         if (shouldRemoveSmallIncreasedQOffer)
         {
-            auto const originalFunds = accountFundsHelper(
-                cancelView_,
-                offer_.owner(),
-                amount.out,
-                offer_.assetOut(),
-                FreezeHandling::ZeroIfFrozen,
-                AuthHandling::ZeroIfUnauthorized,
-                j_);
-
-            if (originalFunds == *ownerFunds_)
+            if (ownerFundsUnchanged())
             {
                 permRmOffer(entry->key());
                 JLOG(j_.trace()) << "Removing tiny offer due to reduced quality " << entry->key();
@@ -399,6 +456,21 @@ TOfferStreamBase<TIn, TOut>::step()
     }
 
     return true;
+}
+
+template <StepAmount TIn, StepAmount TOut>
+bool
+TOfferStreamBase<TIn, TOut>::ownerFundsUnchanged() const
+{
+    return ownerFunds_ ==
+        accountFundsHelper(
+               cancelView_,
+               offer_.owner(),
+               offer_.amount().out,
+               offer_.assetOut(),
+               FreezeHandling::ZeroIfFrozen,
+               AuthHandling::ZeroIfUnauthorized,
+               j_);
 }
 
 template <StepAmount TIn, StepAmount TOut>
