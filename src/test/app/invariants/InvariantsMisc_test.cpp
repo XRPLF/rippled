@@ -1674,7 +1674,6 @@ class InvariantsMisc_test : public InvariantsBase
                 sle->setAccountID(sfAccount, a1.id());
                 sle->setFieldVL(sfPublicKey, a1.pk().slice());
                 sle->setFieldU32(sfSequence, 1);
-                sle->setFieldVL(sfManifestData, Blob{0x01});
                 ac.view().insert(sle);
                 return true;
             });
@@ -1689,7 +1688,6 @@ class InvariantsMisc_test : public InvariantsBase
                 sle->setAccountID(sfAccount, a1.id());
                 sle->setFieldVL(sfPublicKey, a1.pk().slice());
                 sle->setFieldU32(sfSequence, 1);
-                sle->setFieldVL(sfManifestData, Blob{0x01});
                 ac.view().insert(sle);
                 return true;
             },
@@ -1799,7 +1797,6 @@ class InvariantsMisc_test : public InvariantsBase
                 sle->setAccountID(sfAccount, a1.id());
                 sle->setFieldVL(sfPublicKey, a1.pk().slice());
                 sle->setFieldU32(sfSequence, 1);
-                sle->setFieldVL(sfManifestData, Blob{0x01});
                 ac.view().insert(sle);
                 return true;
             },
@@ -1859,7 +1856,6 @@ class InvariantsMisc_test : public InvariantsBase
                 sle->setAccountID(sfAccount, a1.id());
                 sle->setFieldVL(sfPublicKey, a1.pk().slice());
                 sle->setFieldU32(sfSequence, 1);
-                sle->setFieldVL(sfManifestData, Blob{0x01});
                 if (partner)
                     sle->setFieldH256(sfManifestID, *partner);
                 ac.view().insert(sle);
@@ -1906,7 +1902,6 @@ class InvariantsMisc_test : public InvariantsBase
             sle->setAccountID(sfAccount, a1.id());
             sle->setFieldVL(sfPublicKey, a1.pk().slice());
             sle->setFieldU32(sfSequence, sequence);
-            sle->setFieldVL(sfManifestData, Blob{0x01});
             if (partner)
                 sle->setFieldH256(sfManifestID, *partner);
             ac.view().insert(sle);
@@ -2187,7 +2182,6 @@ class InvariantsMisc_test : public InvariantsBase
             sle->setAccountID(sfAccount, a1.id());
             sle->setFieldVL(sfPublicKey, a1.pk().slice());
             sle->setFieldU32(sfSequence, std::numeric_limits<std::uint32_t>::max());
-            sle->setFieldVL(sfManifestData, Blob{0x01});
             ac.view().insert(sle);
             sleAccount->setFieldH256(sfManifestID, sle->key());
             sleAccount->setFieldU32(sfOwnerCount, sleAccount->getFieldU32(sfOwnerCount) + owned);
@@ -2258,7 +2252,6 @@ class InvariantsMisc_test : public InvariantsBase
             sleManifest->setAccountID(sfAccount, created.id());
             sleManifest->setFieldVL(sfPublicKey, created.pk().slice());
             sleManifest->setFieldU32(sfSequence, std::numeric_limits<std::uint32_t>::max());
-            sleManifest->setFieldVL(sfManifestData, Blob{0x01});
             ac.view().insert(sleManifest);
 
             auto const sleAccount = std::make_shared<SLE>(keylet::account(created.id()));
@@ -2319,7 +2312,6 @@ class InvariantsMisc_test : public InvariantsBase
                 sle->setAccountID(sfAccount, a2.id());
                 sle->setFieldVL(sfPublicKey, a2.pk().slice());
                 sle->setFieldU32(sfSequence, 1);
-                sle->setFieldVL(sfManifestData, Blob{0x01});
                 ac.view().insert(sle);
                 return true;
             },

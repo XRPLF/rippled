@@ -439,11 +439,9 @@ SetManifest::doApply()
         return tefBAD_LEDGER;
     }
 
-    // Each copy holds the signed bytes of the manifest, so any node can
-    // verify it (ManifestCache::applyLedger), and names the keys and the
-    // sequence that the ledger logic reads. Returns false when the owner
-    // directory has no room for the copy.
-    auto const manifestData = obj.getSerializer();
+    // Each copy holds the fields of the signed manifest, so any node can
+    // rebuild and verify it (ManifestCache::applyLedger). Returns false when
+    // the owner directory has no room for the copy.
     auto const write = [&](Keylet const& kl, std::optional<UInt256> const& other) {
         auto const sleManifest = std::make_shared<SLE>(kl);
         sleManifest->at(sfAccount) = accountID_;
@@ -451,7 +449,9 @@ SetManifest::doApply()
         if (manifest.signingKey)
             sleManifest->at(sfSigningPubKey) = manifest.signingKey->slice();
         sleManifest->at(sfSequence) = manifest.sequence;
-        sleManifest->at(sfManifestData) = manifestData.slice();
+        sleManifest->at(~sfDomain) = obj.at(~sfDomain);
+        sleManifest->at(sfMasterSignature) = obj.at(sfMasterSignature);
+        sleManifest->at(~sfSignature) = obj.at(~sfSignature);
         if (other)
             sleManifest->at(sfManifestID) = *other;
         auto const page = view().dirInsert(ownerDir, kl, describeOwnerDir(accountID_));

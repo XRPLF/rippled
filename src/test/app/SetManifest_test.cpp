@@ -177,10 +177,10 @@ class SetManifest_test : public beast::unit_test::Suite
     }
 
     // Checks the metadata of the transaction of `result` in the last closed
-    // ledger: it holds no signed manifest bytes, and it is small. The
-    // transaction carries the manifest, so the metadata does not repeat it.
+    // ledger: it names MasterSignature, a field of each Manifest entry that
+    // the transaction touched, and it is small.
     void
-    expectMetadataWithoutManifest(
+    expectMetadataWithMasterSignature(
         jtx::Env& env,
         json::Value const& result,
         std::source_location const location = std::source_location::current())
@@ -198,14 +198,7 @@ class SetManifest_test : public beast::unit_test::Suite
             return;
         }
         auto const text = to_string(meta->getJson(JsonOptions::Values::None));
-        for (std::string const name : {"ManifestData", "MasterSignature", "Signature"})
-        {
-            expect(
-                !text.contains('"' + name + '"'),
-                name + ": " + text,
-                location.file_name(),
-                location.line());
-        }
+        expect(text.contains("\"MasterSignature\""), text, location.file_name(), location.line());
         Serializer s;
         meta->add(s);
         expect(s.size() < 2'000, std::to_string(s.size()), location.file_name(), location.line());
@@ -216,6 +209,36 @@ class SetManifest_test : public beast::unit_test::Suite
     manifestOf(STTx const& tx)
     {
         return tx.peekAtField(sfManifest).downcast<STObject>();
+    }
+
+    // Checks that `sle` holds sfMasterSignature, sfSignature and sfDomain as
+    // the serialized `manifest` does: the same value, or absent in both.
+    void
+    expectSignedFields(
+        SLE const& sle,
+        std::string const& manifest,
+        std::source_location const location = std::source_location::current())
+    {
+        SerialIter sit{makeSlice(manifest)};
+        STObject const fields{sit, sfGeneric};
+        auto const text = [](std::optional<Slice> const& value) {
+            return value ? strHex(*value) : std::string{"absent"};
+        };
+        expect(
+            sle.at(sfMasterSignature) == fields.at(sfMasterSignature),
+            "MasterSignature: " + strHex(sle.at(sfMasterSignature)),
+            location.file_name(),
+            location.line());
+        expect(
+            sle.at(~sfSignature) == fields.at(~sfSignature),
+            "Signature: " + text(sle.at(~sfSignature)),
+            location.file_name(),
+            location.line());
+        expect(
+            sle.at(~sfDomain) == fields.at(~sfDomain),
+            "Domain: " + text(sle.at(~sfDomain)),
+            location.file_name(),
+            location.line());
     }
 
     // Fails with the engine result that `result` holds when it is not
@@ -442,25 +465,25 @@ class SetManifest_test : public beast::unit_test::Suite
         return next;
     }
 
-    // A copy of `manifest`, as SetManifest writes it at `key` for the account
-    // of `master`. `signing` is absent for a revocation, and `partner` is the
-    // key of the other copy.
+    // A copy of the serialized `manifest`, as SetManifest writes it at `key`
+    // for the account of `master`. `partner` is the key of the other copy.
     static std::shared_ptr<SLE>
     manifestCopy(
         Keylet const& key,
         jtx::Account const& master,
-        std::optional<PublicKey> const& signing,
-        std::uint32_t sequence,
         std::string const& manifest,
         std::optional<UInt256> const& partner)
     {
+        SerialIter sit{makeSlice(manifest)};
+        STObject const fields{sit, sfGeneric};
         auto sle = std::make_shared<SLE>(key);
         sle->setAccountID(sfAccount, master.id());
-        sle->setFieldVL(sfPublicKey, master.pk().slice());
-        if (signing)
-            sle->setFieldVL(sfSigningPubKey, signing->slice());
-        sle->setFieldU32(sfSequence, sequence);
-        sle->setFieldVL(sfManifestData, makeSlice(manifest));
+        sle->at(sfPublicKey) = fields.at(sfPublicKey);
+        sle->at(~sfSigningPubKey) = fields.at(~sfSigningPubKey);
+        sle->at(sfSequence) = fields.at(sfSequence);
+        sle->at(~sfDomain) = fields.at(~sfDomain);
+        sle->at(sfMasterSignature) = fields.at(sfMasterSignature);
+        sle->at(~sfSignature) = fields.at(~sfSignature);
         if (partner)
             sle->setFieldH256(sfManifestID, *partner);
         sle->setFieldU64(sfOwnerNode, 0);
@@ -501,7 +524,7 @@ class SetManifest_test : public beast::unit_test::Suite
         expectEngineResult(result, "tesSUCCESS");
         BEAST_EXPECTS(result[jss::tx_json][jss::NetworkID] == 21337, result.toStyledString());
         env.close();
-        expectMetadataWithoutManifest(env, result);
+        expectMetadataWithMasterSignature(env, result);
 
         // 10 * (100 + 10 * 208)
         env.require(Balance(master, XRP(1000) - drops(21'800)));
@@ -542,12 +565,25 @@ class SetManifest_test : public beast::unit_test::Suite
             makeSlice(byEphemeral->getFieldVL(sfSigningPubKey)) == ephemeral.pk().slice(),
             strHex(byEphemeral->getFieldVL(sfSigningPubKey)));
 
-        // Each copy holds the bytes that the keys signed, so any node that
-        // reads it can verify it and serve it.
+        // Each copy holds the signatures of the manifest and no domain, so
+        // any node that reads it can rebuild the bytes that the keys signed,
+        // verify them and serve them.
         for (auto const& copy : {byMaster, byEphemeral})
         {
-            auto const stored = copy->getFieldVL(sfManifestData);
-            BEAST_EXPECTS(makeSlice(stored) == makeSlice(manifest), strHex(stored));
+            expectSignedFields(*copy, manifest);
+            BEAST_EXPECT(copy->isFieldPresent(sfSignature));
+            BEAST_EXPECT(!copy->isFieldPresent(sfDomain));
+        }
+        {
+            ManifestCache cache;
+            auto const accepted =
+                applyLedgerManifests(cache, *env.closed(), {master.pk()}).accepted;
+            BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
+            auto const raw = cache.getRawManifest(master.pk());
+            BEAST_EXPECT(raw);
+            if (!raw)
+                return;
+            BEAST_EXPECTS(raw->second == manifest, strHex(raw->second));
         }
 
         // Each copy holds one owner reserve of the account.
@@ -592,7 +628,7 @@ class SetManifest_test : public beast::unit_test::Suite
             auto const result = submit(env, makeManifest(master, eph2, 2));
             expectEngineResult(result, "tesSUCCESS");
             env.close();
-            expectMetadataWithoutManifest(env, result);
+            expectMetadataWithMasterSignature(env, result);
         }
 
         BEAST_EXPECTS(env.seq(master) == seqBefore, std::to_string(env.seq(master)));
@@ -667,7 +703,7 @@ class SetManifest_test : public beast::unit_test::Suite
                 env, makeManifest(master, ephemeral, std::numeric_limits<std::uint32_t>::max()));
             expectEngineResult(result, "tesSUCCESS");
             env.close();
-            expectMetadataWithoutManifest(env, result);
+            expectMetadataWithMasterSignature(env, result);
         }
 
         // The first manifest has 208 bytes and the revocation has 107 bytes:
@@ -3132,17 +3168,23 @@ class SetManifest_test : public beast::unit_test::Suite
             auto const sle = env.le(keylet::manifest(key));
             if (!BEAST_EXPECT(sle))
                 return;
-            // The domain is in the signed bytes only.
-            BEAST_EXPECT(!sle->isFieldPresent(sfDomain));
-            auto const stored = sle->getFieldVL(sfManifestData);
-            BEAST_EXPECTS(makeSlice(stored) == makeSlice(manifest), strHex(stored));
+            // The entry holds the domain that the master key signed.
+            if (!BEAST_EXPECT(sle->isFieldPresent(sfDomain)))
+                return;
+            BEAST_EXPECTS(sle->at(sfDomain) == makeSlice(domain), strHex(sle->at(sfDomain)));
+            expectSignedFields(*sle, manifest);
         }
 
-        // The manifest that the entry holds verifies, so the entry keeps the
-        // domain that the master key signed.
+        // The manifest that the fields of the entry make verifies, and it has
+        // the bytes that the keys signed.
         ManifestCache cache;
         auto const accepted = applyLedgerManifests(cache, *env.closed(), {master.pk()}).accepted;
         BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
+        auto const raw = cache.getRawManifest(master.pk());
+        BEAST_EXPECT(raw);
+        if (!raw)
+            return;
+        BEAST_EXPECTS(raw->second == manifest, strHex(raw->second));
 
         // 10 * (100 + 10 * 221)
         env.require(Balance(master, XRP(1000) - drops(23'100)));
@@ -3178,6 +3220,8 @@ class SetManifest_test : public beast::unit_test::Suite
             std::to_string(byMaster->getFieldU32(sfSequence)));
         BEAST_EXPECT(!byMaster->isFieldPresent(sfManifestID));
         BEAST_EXPECT(!byMaster->isFieldPresent(sfSigningPubKey));
+        BEAST_EXPECT(!byMaster->isFieldPresent(sfSignature));
+        expectSignedFields(*byMaster, revocation);
         BEAST_EXPECT(!env.le(keylet::manifest(ephemeral.pk())));
 
         auto const sleAcct = env.le(master);
@@ -3192,10 +3236,17 @@ class SetManifest_test : public beast::unit_test::Suite
         // 10 * (100 + 10 * 107)
         env.require(Balance(master, XRP(1000) - drops(11'700)));
 
+        // The manifest that the fields of the entry make verifies, and it has
+        // the bytes that the master key signed.
         ManifestCache cache;
         auto const accepted = applyLedgerManifests(cache, *env.closed(), {master.pk()}).accepted;
         BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
         BEAST_EXPECT(cache.revoked(master.pk()));
+        auto const raw = cache.getRawManifest(master.pk());
+        BEAST_EXPECT(raw);
+        if (!raw)
+            return;
+        BEAST_EXPECTS(raw->second == revocation, strHex(raw->second));
     }
 
     void
@@ -3328,13 +3379,42 @@ class SetManifest_test : public beast::unit_test::Suite
         expectNotApplied(rootReader, "account root");
         BEAST_EXPECT(!cache.applyLedgerSigningKey(rootReader, 5, ephemeral.pk()));
 
-        // A Manifest entry whose sfManifestData does not parse holds no
-        // manifest.
-        auto const partial = std::make_shared<SLE>(keylet::manifest(master.pk()));
-        partial->setAccountID(sfAccount, master.id());
-        partial->setFieldVL(sfPublicKey, master.pk().slice());
-        partial->setFieldU32(sfSequence, 1);
-        partial->setFieldVL(sfManifestData, Blob{0x01});
+        // A Manifest entry whose sfMasterSignature the master key did not
+        // make gives a manifest that does not verify: the empty value that
+        // the entry template gives, and other bytes of the length of a
+        // signature. Each has its own cache, because a cache does not read a
+        // refused sequence of a key again.
+        for (auto const& signature : {Blob{}, Blob(64, 0x01)})
+        {
+            auto const unsignedCopy = manifestCopy(
+                keylet::manifest(master.pk()),
+                master,
+                makeManifest(master, ephemeral, 1),
+                keylet::manifest(ephemeral.pk()).key);
+            unsignedCopy->at(sfMasterSignature) = makeSlice(signature);
+            ManifestLedgerReader const unsignedReader = [&](Keylet const&) {
+                return std::shared_ptr<SLE const>{unsignedCopy};
+            };
+            auto const name = "master signature of " + std::to_string(signature.size()) + " bytes";
+
+            ManifestCache unverified;
+            auto const accepted = unverified.applyLedger(unsignedReader, masterKeys).accepted;
+            BEAST_EXPECTS(accepted == 0, name + ": " + std::to_string(accepted));
+            BEAST_EXPECTS(
+                !unverified.applyLedgerSigningKey(unsignedReader, 5, ephemeral.pk()), name);
+            BEAST_EXPECTS(!unverified.getSequence(master.pk()), name);
+            auto const resolved = unverified.getMasterKey(ephemeral.pk());
+            BEAST_EXPECTS(resolved == ephemeral.pk(), name + ": " + keyText(resolved));
+        }
+
+        // A Manifest entry whose fields make no manifest: the sequence 1 is
+        // not that of a revocation, and the entry has no sfSigningPubKey.
+        auto const partial = manifestCopy(
+            keylet::manifest(master.pk()),
+            master,
+            makeManifest(master, ephemeral, 1),
+            keylet::manifest(ephemeral.pk()).key);
+        partial->at(~sfSigningPubKey) = std::nullopt;
         ManifestLedgerReader const partialReader = [&](Keylet const&) {
             return std::shared_ptr<SLE const>{partial};
         };
@@ -3364,18 +3444,14 @@ class SetManifest_test : public beast::unit_test::Suite
                 sequence == 1u, sequence ? std::to_string(*sequence) : std::string{"no sequence"});
         }
 
-        // A Manifest entry of `listed` with `sequence` in sfSequence that
-        // holds `manifest`.
+        // A reader that gives the master copy of `manifest` of `listed`.
         Account const listed{"listed", KeyType::Ed25519};
         Account const held{"held", KeyType::Ed25519};
         Account const shared{"shared", KeyType::Ed25519};
         Account const fresh{"fresh", KeyType::Ed25519};
-        auto const entryReader = [&](std::string const& manifest, std::uint32_t sequence) {
-            auto const sle = std::make_shared<SLE>(keylet::manifest(listed.pk()));
-            sle->setAccountID(sfAccount, listed.id());
-            sle->setFieldVL(sfPublicKey, listed.pk().slice());
-            sle->setFieldU32(sfSequence, sequence);
-            sle->setFieldVL(sfManifestData, makeSlice(manifest));
+        auto const entryReader = [&](std::string const& manifest) {
+            auto const sle =
+                manifestCopy(keylet::manifest(listed.pk()), listed, manifest, std::nullopt);
             return ManifestLedgerReader{
                 [sle](Keylet const&) { return std::shared_ptr<SLE const>{sle}; }};
         };
@@ -3397,29 +3473,12 @@ class SetManifest_test : public beast::unit_test::Suite
             ManifestCache refusing;
             BEAST_EXPECT(holds(refusing, makeManifest(held, shared, 1)));
             auto const refused =
-                refusing.applyLedger(entryReader(makeManifest(listed, shared, 1), 1), listedKeys);
+                refusing.applyLedger(entryReader(makeManifest(listed, shared, 1)), listedKeys);
             BEAST_EXPECTS(refused.accepted == 0, std::to_string(refused.accepted));
             auto const applied =
-                refusing.applyLedger(entryReader(makeManifest(listed, fresh, 2), 2), listedKeys);
+                refusing.applyLedger(entryReader(makeManifest(listed, fresh, 2)), listedKeys);
             BEAST_EXPECTS(applied.accepted == 1, std::to_string(applied.accepted));
             BEAST_EXPECTS(refusing.getSequence(listed.pk()) == 2u, sequenceOf(refusing));
-        }
-
-        // An entry whose sfSequence is 5 and whose manifest has the sequence
-        // 1. The cache holds sequence 2, so the manifest is stale. A stale
-        // copy is not remembered as refused, so a copy that has the sequence
-        // 5 in both places is applied.
-        {
-            ManifestCache ahead;
-            BEAST_EXPECT(holds(ahead, makeManifest(listed, shared, 2)));
-            auto const stale =
-                ahead.applyLedger(entryReader(makeManifest(listed, shared, 1), 5), listedKeys);
-            BEAST_EXPECTS(stale.accepted == 0, std::to_string(stale.accepted));
-            BEAST_EXPECTS(ahead.getSequence(listed.pk()) == 2u, sequenceOf(ahead));
-            auto const applied =
-                ahead.applyLedger(entryReader(makeManifest(listed, fresh, 5), 5), listedKeys);
-            BEAST_EXPECTS(applied.accepted == 1, std::to_string(applied.accepted));
-            BEAST_EXPECTS(ahead.getSequence(listed.pk()) == 5u, sequenceOf(ahead));
         }
     }
 
@@ -3484,8 +3543,6 @@ class SetManifest_test : public beast::unit_test::Suite
                 manifestCopy(
                     keylet::manifest(ephemeral.pk()),
                     master,
-                    ephemeral.pk(),
-                    1,
                     makeManifest(master, ephemeral, 1),
                     keylet::manifest(master.pk()).key));
             auto& ledgerMaster = env.app().getLedgerMaster();
@@ -3542,8 +3599,6 @@ class SetManifest_test : public beast::unit_test::Suite
             manifestCopy(
                 keylet::manifest(ephemeral.pk()),
                 master,
-                ephemeral.pk(),
-                1,
                 makeManifest(master, ephemeral, 1),
                 keylet::manifest(master.pk()).key));
         auto& ledgerMaster = env.app().getLedgerMaster();
@@ -3605,8 +3660,6 @@ class SetManifest_test : public beast::unit_test::Suite
             manifestCopy(
                 keylet::manifest(validator.pk()),
                 validator,
-                ephemeral.pk(),
-                1,
                 makeManifest(validator, ephemeral, 1),
                 keylet::manifest(ephemeral.pk()).key));
         auto& ledgerMaster = env.app().getLedgerMaster();
@@ -3685,8 +3738,6 @@ class SetManifest_test : public beast::unit_test::Suite
                 manifestCopy(
                     keylet::manifest(master.pk()),
                     master,
-                    eph1.pk(),
-                    1,
                     makeManifest(master, eph1, 1),
                     keylet::manifest(eph1.pk()).key));
             auto& ledgerMaster = env.app().getLedgerMaster();
@@ -4541,15 +4592,12 @@ class SetManifest_test : public beast::unit_test::Suite
         // A closed ledger that holds the master copy of `manifest`, which
         // names the key of `signing`.
         auto const ledgerWith = [&](std::string const& manifest,
-                                    std::uint32_t sequence,
                                     std::optional<PublicKey> const& signing) {
             return nextLedgerWith(
                 env,
                 manifestCopy(
                     keylet::manifest(master.pk()),
                     master,
-                    signing,
-                    sequence,
                     manifest,
                     signing ? std::optional<UInt256>{keylet::manifest(*signing).key}
                             : std::nullopt));
@@ -4571,8 +4619,8 @@ class SetManifest_test : public beast::unit_test::Suite
                 hold(cache, makeManifest(master, eph1, 1), ManifestRateLimitCapPolicy::Capped);
             BEAST_EXPECTS(held == ManifestDisposition::Accepted, to_string(held));
 
-            auto const ledger = ledgerWith(
-                makeManifest(master, eph1, revocationSequence), revocationSequence, std::nullopt);
+            auto const ledger =
+                ledgerWith(makeManifest(master, eph1, revocationSequence), std::nullopt);
             auto const found = applyLedgerManifests(cache, *ledger, {});
             BEAST_EXPECTS(found.accepted == 1, std::to_string(found.accepted));
             BEAST_EXPECT(cache.revoked(master.pk()));
@@ -4586,7 +4634,7 @@ class SetManifest_test : public beast::unit_test::Suite
                 hold(cache, makeManifest(master, eph2, 2), ManifestRateLimitCapPolicy::Capped);
             BEAST_EXPECTS(held == ManifestDisposition::Accepted, to_string(held));
 
-            auto const ledger = ledgerWith(makeManifest(master, eph1, 1), 1, eph1.pk());
+            auto const ledger = ledgerWith(makeManifest(master, eph1, 1), eph1.pk());
             {
                 auto const found = applyLedgerManifests(cache, *ledger, {});
                 BEAST_EXPECTS(found.heldNewer.empty(), std::to_string(found.heldNewer.size()));
@@ -4615,7 +4663,7 @@ class SetManifest_test : public beast::unit_test::Suite
                 hold(cache, makeManifest(master, eph1, 1), ManifestRateLimitCapPolicy::Capped);
             BEAST_EXPECTS(held == ManifestDisposition::Accepted, to_string(held));
 
-            auto const ledger = ledgerWith(makeManifest(master, eph2, 2), 2, eph2.pk());
+            auto const ledger = ledgerWith(makeManifest(master, eph2, 2), eph2.pk());
             auto const found = applyLedgerManifests(cache, *ledger, {});
             BEAST_EXPECTS(found.accepted == 1, std::to_string(found.accepted));
             BEAST_EXPECTS(
@@ -4627,29 +4675,34 @@ class SetManifest_test : public beast::unit_test::Suite
         }
 
         // The cache holds a newer manifest than sfSequence of the entry, and
-        // the bytes of the entry do not parse. The bytes are parsed only when
-        // the caller gives the key.
+        // the fields of the entry make no manifest: the sequence 1 is not
+        // that of a revocation, and the entry has no sfSigningPubKey. The key
+        // is not reported when the caller gives it.
         {
-            test::StreamSink sink{beast::Severity::Warning};
-            ManifestCache cache{beast::Journal{sink}};
+            ManifestCache cache;
             auto const held =
                 hold(cache, makeManifest(master, eph2, 2), ManifestRateLimitCapPolicy::Capped);
             BEAST_EXPECTS(held == ManifestDisposition::Accepted, to_string(held));
 
-            auto const ledger = ledgerWith(makeManifestWithoutPublicKey(), 1, std::nullopt);
-            std::string const parseFailure{"Exception in deserializeManifest"};
+            auto const sle = manifestCopy(
+                keylet::manifest(master.pk()),
+                master,
+                makeManifest(master, eph1, 1),
+                keylet::manifest(eph1.pk()).key);
+            sle->at(~sfSigningPubKey) = std::nullopt;
+            auto const ledger = nextLedgerWith(env, sle);
             {
                 auto const found = applyLedgerManifests(cache, *ledger, {});
+                BEAST_EXPECTS(found.heldNewer.empty(), std::to_string(found.heldNewer.size()));
                 BEAST_EXPECTS(found.accepted == 0, std::to_string(found.accepted));
-                auto const text = sink.messages().str();
-                BEAST_EXPECTS(text.find(parseFailure) == std::string::npos, text);
             }
             {
                 auto const found = applyLedgerManifests(cache, *ledger, {master.pk()});
                 BEAST_EXPECTS(found.heldNewer.empty(), std::to_string(found.heldNewer.size()));
-                auto const text = sink.messages().str();
-                BEAST_EXPECTS(text.find(parseFailure) != std::string::npos, text);
+                BEAST_EXPECTS(found.accepted == 0, std::to_string(found.accepted));
             }
+            BEAST_EXPECTS(
+                cache.getSequence(master.pk()) == 2u, sequenceText(cache.getSequence(master.pk())));
         }
 
         // The signing key of the ledger's newer manifest of `master` is the
@@ -4667,7 +4720,7 @@ class SetManifest_test : public beast::unit_test::Suite
                 hold(cache, makeManifest(other, otherEph, 1), ManifestRateLimitCapPolicy::Capped);
             BEAST_EXPECTS(heldOther == ManifestDisposition::Accepted, to_string(heldOther));
 
-            auto const ledger = ledgerWith(makeManifest(master, otherEph, 2), 2, otherEph.pk());
+            auto const ledger = ledgerWith(makeManifest(master, otherEph, 2), otherEph.pk());
             for (int round = 0; round < 2; ++round)
             {
                 auto const found = applyLedgerManifests(cache, *ledger, {});
@@ -4703,16 +4756,13 @@ class SetManifest_test : public beast::unit_test::Suite
         auto const gossip = makeManifest(master, eph5, 5);
 
         // The entry at the key of `master` that holds `manifest` of `owner`,
-        // with `sequence` in sfSequence.
+        // which names the key of `signing`.
         auto const entry = [&](Account const& owner,
                                std::string const& manifest,
-                               std::uint32_t sequence,
                                std::optional<PublicKey> const& signing) {
             return manifestCopy(
                 keylet::manifest(master.pk()),
                 owner,
-                signing,
-                sequence,
                 manifest,
                 signing ? std::optional<UInt256>{keylet::manifest(*signing).key} : std::nullopt);
         };
@@ -4767,8 +4817,7 @@ class SetManifest_test : public beast::unit_test::Suite
 
             // The ledger holds the revocation of the key.
             {
-                auto const got = receive(
-                    entry(master, revocation, revocationSequence, std::nullopt), gossip, uncapped);
+                auto const got = receive(entry(master, revocation, std::nullopt), gossip, uncapped);
                 BEAST_EXPECTS(
                     got.disposition == ManifestDisposition::Stale, to_string(got.disposition));
                 BEAST_EXPECT(got.cache->revoked(master.pk()));
@@ -4778,7 +4827,7 @@ class SetManifest_test : public beast::unit_test::Suite
             // The ledger holds a newer manifest.
             {
                 auto const got = receive(
-                    entry(master, makeManifest(master, eph7, 7), 7, eph7.pk()), gossip, uncapped);
+                    entry(master, makeManifest(master, eph7, 7), eph7.pk()), gossip, uncapped);
                 BEAST_EXPECTS(
                     got.disposition == ManifestDisposition::Stale, to_string(got.disposition));
                 BEAST_EXPECTS(got.cache->getSequence(master.pk()) == 7u, sequenceOf(got));
@@ -4787,7 +4836,7 @@ class SetManifest_test : public beast::unit_test::Suite
             // The ledger holds an older manifest.
             {
                 auto const got = receive(
-                    entry(master, makeManifest(master, eph3, 3), 3, eph3.pk()), gossip, uncapped);
+                    entry(master, makeManifest(master, eph3, 3), eph3.pk()), gossip, uncapped);
                 BEAST_EXPECTS(
                     got.disposition == ManifestDisposition::Accepted, to_string(got.disposition));
                 BEAST_EXPECTS(got.cache->getSequence(master.pk()) == 5u, sequenceOf(got));
@@ -4804,26 +4853,16 @@ class SetManifest_test : public beast::unit_test::Suite
             // The entry at the key holds the manifest of another master key.
             {
                 auto const got = receive(
-                    entry(other, makeManifest(other, eph7, 7), 7, eph7.pk()), gossip, uncapped);
+                    entry(other, makeManifest(other, eph7, 7), eph7.pk()), gossip, uncapped);
                 BEAST_EXPECTS(
                     got.disposition == ManifestDisposition::Accepted, to_string(got.disposition));
                 BEAST_EXPECTS(got.cache->getSequence(master.pk()) == 5u, sequenceOf(got));
                 BEAST_EXPECT(!got.cache->getSequence(other.pk()));
             }
 
-            // sfSequence of the entry is 7 and its manifest has the sequence
-            // 1, so the manifest from the peer is the newer one.
+            // The fields of the entry make the bytes that the peer sent.
             {
-                auto const got = receive(
-                    entry(master, makeManifest(master, eph1, 1), 7, eph1.pk()), gossip, uncapped);
-                BEAST_EXPECTS(
-                    got.disposition == ManifestDisposition::Accepted, to_string(got.disposition));
-                BEAST_EXPECTS(got.cache->getSequence(master.pk()) == 5u, sequenceOf(got));
-            }
-
-            // The ledger holds the bytes that the peer sent.
-            {
-                auto const got = receive(entry(master, gossip, 5, eph5.pk()), gossip, uncapped);
+                auto const got = receive(entry(master, gossip, eph5.pk()), gossip, uncapped);
                 BEAST_EXPECTS(
                     got.disposition == ManifestDisposition::Accepted, to_string(got.disposition));
                 BEAST_EXPECTS(got.cache->getSequence(master.pk()) == 5u, sequenceOf(got));
@@ -4833,7 +4872,7 @@ class SetManifest_test : public beast::unit_test::Suite
             // read.
             {
                 auto const got = receive(
-                    entry(master, makeManifest(master, eph7, 7), 7, eph7.pk()),
+                    entry(master, makeManifest(master, eph7, 7), eph7.pk()),
                     gossip,
                     uncapped,
                     gossip);
@@ -4847,7 +4886,7 @@ class SetManifest_test : public beast::unit_test::Suite
             // untrusted cap: no ledger read.
             {
                 auto const got = receive(
-                    entry(master, makeManifest(master, eph7, 7), 7, eph7.pk()),
+                    entry(master, makeManifest(master, eph7, 7), eph7.pk()),
                     gossip,
                     ManifestRateLimitCapPolicy::Capped);
                 BEAST_EXPECTS(
@@ -4862,7 +4901,7 @@ class SetManifest_test : public beast::unit_test::Suite
             for (auto const policy : {uncapped, ManifestRateLimitCapPolicy::Capped})
             {
                 auto const got = receive(
-                    entry(master, revocation, revocationSequence, std::nullopt),
+                    entry(master, revocation, std::nullopt),
                     gossip,
                     policy,
                     makeManifest(master, eph3, 3));
@@ -4878,7 +4917,7 @@ class SetManifest_test : public beast::unit_test::Suite
             // is applied.
             {
                 auto const got = receive(
-                    entry(master, makeManifest(master, eph7, 7), 7, eph7.pk()),
+                    entry(master, makeManifest(master, eph7, 7), eph7.pk()),
                     gossip,
                     uncapped,
                     makeManifest(other, eph7, 1));
@@ -4896,7 +4935,7 @@ class SetManifest_test : public beast::unit_test::Suite
             env.close();
 
             auto const ledger =
-                nextLedgerWith(env, entry(master, makeManifest(master, eph7, 7), 7, eph7.pk()));
+                nextLedgerWith(env, entry(master, makeManifest(master, eph7, 7), eph7.pk()));
             auto& ledgerMaster = env.app().getLedgerMaster();
             ledgerMaster.checkAccept(ledger);
             BEAST_EXPECT(ledgerMaster.getValidatedLedger() == ledger);
@@ -4917,8 +4956,7 @@ class SetManifest_test : public beast::unit_test::Suite
             env.close();
             trust(env, master.pk());
 
-            auto const ledger =
-                nextLedgerWith(env, entry(master, revocation, revocationSequence, std::nullopt));
+            auto const ledger = nextLedgerWith(env, entry(master, revocation, std::nullopt));
             auto& ledgerMaster = env.app().getLedgerMaster();
             ledgerMaster.checkAccept(ledger);
             BEAST_EXPECT(ledgerMaster.getValidatedLedger() == ledger);

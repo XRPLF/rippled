@@ -428,12 +428,19 @@ ManifestCache::getRawManifest(PublicKey const& pk) const
 
 namespace {
 
-// The manifest that a ltMANIFEST entry holds, or nullopt when its
-// sfManifestData does not parse. The caller verifies it.
+// The manifest that the fields of a ltMANIFEST entry make, or nullopt when
+// they do not make one. The caller verifies it.
 std::optional<Manifest>
 manifestFromSLE(SLE const& sle, beast::Journal j)
 {
-    return deserializeManifest(sle.at(sfManifestData), j);
+    STObject st{sfGeneric};
+    st.at(sfSequence) = sle.at(sfSequence);
+    st.at(sfPublicKey) = sle.at(sfPublicKey);
+    st.at(sfMasterSignature) = sle.at(sfMasterSignature);
+    st.at(~sfSigningPubKey) = sle.at(~sfSigningPubKey);
+    st.at(~sfSignature) = sle.at(~sfSignature);
+    st.at(~sfDomain) = sle.at(~sfDomain);
+    return deserializeManifest(st, j);
 }
 
 }  // namespace
@@ -544,9 +551,8 @@ ManifestCache::applyGossip(
         auto const sle = read(keylet::manifest(m.masterKey));
         if (sle && sle->getType() == ltMANIFEST)
         {
-            // The same bytes are applied as gossip, so that the caller sees
-            // them accepted. The sequence is that of the parsed manifest:
-            // nothing verifies that sfSequence agrees with it.
+            // When the fields of the entry make the bytes of `m`, `m` is
+            // applied as gossip, so that the caller sees it accepted.
             if (auto onLedger = manifestFromSLE(*sle, j_); onLedger &&
                 onLedger->masterKey == m.masterKey && onLedger->serialized != m.serialized &&
                 onLedger->sequence >= m.sequence)

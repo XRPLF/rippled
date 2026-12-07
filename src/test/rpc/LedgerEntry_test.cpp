@@ -22,6 +22,7 @@
 #include <test/jtx/txflags.h>
 
 #include <xrpl/basics/Number.h>
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
@@ -49,6 +50,7 @@
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STVector256.h>
 #include <xrpl/protocol/SeqProxy.h>
+#include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/tokens.h>
@@ -2379,6 +2381,12 @@ class LedgerEntry_test : public beast::unit_test::Suite
         }
         env.close();
 
+        // The signatures that the keys made, which each copy holds.
+        SerialIter sit{makeSlice(manifest)};
+        STObject const signedFields{sit, sfGeneric};
+        auto const masterSignature = strHex(signedFields.at(sfMasterSignature));
+        auto const signature = strHex(signedFields.at(sfSignature));
+
         std::string const ledgerHash{to_string(env.closed()->header().hash)};
         auto const request = [&](json::Value const& field) {
             json::Value jvParams;
@@ -2400,9 +2408,11 @@ class LedgerEntry_test : public beast::unit_test::Suite
             BEAST_EXPECTS(
                 jrr[jss::index] == to_string(keylet::manifest(master.pk()).key),
                 jrr.toStyledString());
-            // The entry holds the signed manifest.
+            // The entry holds the signatures of the manifest.
             BEAST_EXPECTS(
-                jrr[jss::node][sfManifestData.jsonName] == strHex(manifest), jrr.toStyledString());
+                jrr[jss::node][sfMasterSignature.jsonName] == masterSignature,
+                jrr.toStyledString());
+            BEAST_EXPECTS(jrr[jss::node][sfSignature.jsonName] == signature, jrr.toStyledString());
         }
         {
             // The ephemeral key's copy, by its key in hex.
@@ -2413,7 +2423,9 @@ class LedgerEntry_test : public beast::unit_test::Suite
                 jrr[jss::index] == to_string(keylet::manifest(ephemeral.pk()).key),
                 jrr.toStyledString());
             BEAST_EXPECTS(
-                jrr[jss::node][sfManifestData.jsonName] == strHex(manifest), jrr.toStyledString());
+                jrr[jss::node][sfMasterSignature.jsonName] == masterSignature,
+                jrr.toStyledString());
+            BEAST_EXPECTS(jrr[jss::node][sfSignature.jsonName] == signature, jrr.toStyledString());
         }
         {
             // By object index.
