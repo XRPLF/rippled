@@ -43,6 +43,7 @@
 #include <xrpl/protocol/UintTypes.h>
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -277,6 +278,207 @@ class View_test : public beast::unit_test::Suite
         succ(v0, 5, 7);
         succ(v0, 6, 7);
         succ(v0, 7, std::nullopt);
+    }
+
+    // Counts the successor lookups a view above it makes against the base, so
+    // the erased-run memo and its invalidation can be observed directly. The
+    // returned key alone cannot tell them apart: the local successor scan
+    // surfaces a reinserted key even when the base walk jumps a stale run.
+    struct CountingSuccView : Sandbox
+    {
+        using Sandbox::Sandbox;
+        mutable std::size_t succCalls = 0;
+
+        std::optional<key_type>
+        succ(key_type const& key, std::optional<key_type> const& last = std::nullopt) const override
+        {
+            ++succCalls;
+            return Sandbox::succ(key, last);
+        }
+    };
+
+    // In Debug builds (NDEBUG unset) succ() runs an extra plain verification
+    // walk whenever it used the memo to jump a run, and that walk also goes
+    // through the counting base. Walks that did not jump are unaffected; for the
+    // ones that did, pick the higher count for the active build mode.
+    static std::size_t
+    expectLookups([[maybe_unused]] std::size_t release, [[maybe_unused]] std::size_t debug)
+    {
+#ifdef NDEBUG
+        return release;
+#else
+        return debug;
+#endif
+    }
+
+    // Exercise ApplyStateTable::succ's erased-run memoization and its
+    // invalidation when an erased key is brought back by insert().
+    void
+    testSuccErasedRuns()
+    {
+        testcase("Erased runs in succ");
+
+        using namespace jtx;
+        Env env(*this);
+        wipe(env.app().getOpenLedger());
+        auto const open = env.current();
+
+        // Base view holds a contiguous block of keys 1..10 and counts the base
+        // lookups made by the sandbox stacked on top of it.
+        CountingSuccView v0(&*open, TapNone);
+        for (std::uint64_t id = 1; id <= 10; ++id)
+            v0.rawInsert(sle(id));
+
+        // Erase the middle run 2..9 in a sandbox, leaving 1 and 10 live.
+        Sandbox v1(&v0);
+        for (std::uint64_t id = 2; id <= 9; ++id)
+            v1.erase(v1.peek(k(id)));
+
+        auto const baseLookups = [&](auto&& walk) {
+            v0.succCalls = 0;
+            walk();
+            return v0.succCalls;
+        };
+
+        // The first walk steps through every erased key 2..9 and then finds the
+        // live 10: nine base lookups. It memoizes the run 2..9.
+        BEAST_EXPECT(baseLookups([&] { succ(v1, 1, 10); }) == 9);
+        // A repeat walk jumps the memoized run: land on 2, jump to 9, find 10.
+        BEAST_EXPECT(baseLookups([&] { succ(v1, 1, 10); }) == expectLookups(2, 11));
+        // Starting inside the run misses the memo (it is keyed on the run's
+        // first key), so the walk re-steps 6..9 and then finds 10: five lookups.
+        BEAST_EXPECT(baseLookups([&] { succ(v1, 5, 10); }) == 5);
+
+        // A `last` bound falling inside the erased run yields no successor.
+        BEAST_EXPECT(!v1.succ(k(1).key, k(8).key));
+
+        // Invalidation: bring key 5 back to life inside the memoized run.
+        // insert() clears the memo, so the next walk must re-traverse 2, 3, 4
+        // and stop at 5 (four base lookups) instead of jumping the stale run to
+        // 9 (two lookups) and leaving the local scan to surface 5. The result
+        // is 5 either way; the lookup count is what shows the memo was cleared.
+        v1.insert(sle(5));
+        BEAST_EXPECT(baseLookups([&] { succ(v1, 1, 5); }) == 4);
+        // 5 is live again: starting at 4 finds it in a single base lookup.
+        BEAST_EXPECT(baseLookups([&] { succ(v1, 4, 5); }) == 1);
+        // Starting at 5 re-walks the erased tail 6..9 to reach 10: five lookups.
+        BEAST_EXPECT(baseLookups([&] { succ(v1, 5, 10); }) == 5);
+
+        // Erase the tail too: nothing live remains after 5. The walk lands on 6,
+        // jumps the memoized run 6..9, then finds 10 also erased: three lookups.
+        v1.erase(v1.peek(k(10)));
+        BEAST_EXPECT(baseLookups([&] { succ(v1, 5, std::nullopt); }) == expectLookups(3, 9));
+    }
+
+    // A child sandbox stacked on a parent that already holds a memo (the shape
+    // flow() uses) must see successors consistently through the parent's memo,
+    // and the child's own erasures stay scoped to the child.
+    void
+    testChildSandboxOnMemoParent()
+    {
+        testcase("Child sandbox on memoised parent");
+
+        using namespace jtx;
+        Env env(*this);
+        wipe(env.app().getOpenLedger());
+        auto const open = env.current();
+
+        ApplyViewImpl v0(&*open, TapNone);
+        for (std::uint64_t id = 1; id <= 10; ++id)
+            v0.rawInsert(sle(id));
+        Sandbox v1(&v0);
+        for (std::uint64_t id = 2; id <= 9; ++id)
+            v1.erase(v1.peek(k(id)));
+
+        // Populate the parent's memo.
+        succ(v1, 1, 10);
+
+        // A child sandbox on the memoised parent sees the same successors.
+        Sandbox v2(&v1);
+        succ(v2, 1, 10);
+        succ(v2, 5, 10);
+
+        // The child erasing the surviving key is scoped to the child: the child
+        // sees no successor after 1, the parent still sees 10.
+        v2.erase(v2.peek(k(10)));
+        succ(v2, 1, std::nullopt);
+        succ(v1, 1, 10);
+    }
+
+    // A run recorded while a `last` bound was in effect must not over-claim past
+    // the bound when the memo is later reused by an unbounded walk.
+    void
+    testRunRecordedUnderLastBound()
+    {
+        testcase("Erased run recorded under last bound");
+
+        using namespace jtx;
+        Env env(*this);
+        wipe(env.app().getOpenLedger());
+        auto const open = env.current();
+
+        // Keys 1..10 live in the base; erase 2..7 and 9, leaving 8 and 10 live.
+        ApplyViewImpl v0(&*open, TapNone);
+        for (std::uint64_t id = 1; id <= 10; ++id)
+            v0.rawInsert(sle(id));
+        Sandbox v1(&v0);
+        for (std::uint64_t id = 2; id <= 7; ++id)
+            v1.erase(v1.peek(k(id)));
+        v1.erase(v1.peek(k(9)));
+
+        // Bounded walk: last = 8 stops inside the erased run, so the memo can
+        // record only 2..7, not past the bound. Nothing live below 8.
+        BEAST_EXPECT(!v1.succ(k(1).key, k(8).key));
+
+        // Unbounded reuse must return the live key 8, not jump past it to 10.
+        // An over-claimed run (2..9) would wrongly skip 8 and return 10.
+        succ(v1, 1, 8);
+    }
+
+    // The same memo lives in RawStateTable, behind OpenView. Transactions in one
+    // open ledger erase pages that persist until the ledger closes, so later
+    // walks would be quadratic without it. A counting base confirms the memo and
+    // its invalidation on reinsert, as for ApplyStateTable above.
+    void
+    testRawStateTableErasedRuns()
+    {
+        testcase("Erased runs in RawStateTable succ");
+
+        using namespace jtx;
+        Env env(*this);
+        wipe(env.app().getOpenLedger());
+        auto const open = env.current();
+
+        // Counting base holds keys 1..10; an OpenView on top erases the middle.
+        CountingSuccView base(&*open, TapNone);
+        for (std::uint64_t id = 1; id <= 10; ++id)
+            base.rawInsert(sle(id));
+
+        OpenView ov(&base);
+        for (std::uint64_t id = 2; id <= 9; ++id)
+            ov.rawErase(sle(id));
+
+        auto const baseLookups = [&](auto&& walk) {
+            base.succCalls = 0;
+            walk();
+            return base.succCalls;
+        };
+
+        // First walk steps 2..9 then finds 10 (nine base lookups) and memoizes
+        // the run; the repeat jumps it (two lookups).
+        BEAST_EXPECT(baseLookups([&] { succ(ov, 1, 10); }) == 9);
+        BEAST_EXPECT(baseLookups([&] { succ(ov, 1, 10); }) == expectLookups(2, 11));
+
+        // Reinserting a key inside the run clears the memo, so the next walk
+        // re-traverses 2,3,4 and stops at 5 (four lookups) rather than jumping.
+        ov.rawInsert(sle(5));
+        BEAST_EXPECT(baseLookups([&] { succ(ov, 1, 5); }) == 4);
+
+        // OpenLedger::modify copies the published open view to build the next
+        // one, so the copy constructor must carry the memo across. A walk on the
+        // copy jumps the recorded run 2..4 instead of re-walking it: two lookups.
+        OpenView ov2(ov);
+        BEAST_EXPECT(baseLookups([&] { succ(ov2, 1, 5); }) == expectLookups(2, 6));
     }
 
     void
@@ -1057,6 +1259,10 @@ class View_test : public beast::unit_test::Suite
         testLedger();
         testMeta();
         testMetaSucc();
+        testSuccErasedRuns();
+        testChildSandboxOnMemoParent();
+        testRunRecordedUnderLastBound();
+        testRawStateTableErasedRuns();
         testStacked();
         testContext();
         testSles();

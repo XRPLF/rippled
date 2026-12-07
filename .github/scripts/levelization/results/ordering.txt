@@ -67,6 +67,7 @@ test.app > test.jtx
 test.app > tests.libxrpl
 test.app > test.unit_test
 test.app > xrpl.basics
+test.app > xrpl.conditions
 test.app > xrpl.config
 test.app > xrpl.consensus
 test.app > xrpl.core
@@ -196,6 +197,8 @@ tests.libxrpl > xrpl.resource
 tests.libxrpl > xrpl.server
 tests.libxrpl > xrpl.shamap
 tests.libxrpl > xrpl.tx
+tests.xrpld > xrpl.basics
+tests.xrpld > xrpld.overlay
 tests.xrpld > xrpld.rpc
 tests.xrpld > xrpl.json
 tests.xrpld > xrpl.protocol
