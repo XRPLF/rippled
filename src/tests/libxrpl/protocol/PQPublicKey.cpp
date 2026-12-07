@@ -27,6 +27,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -220,6 +221,47 @@ TEST(PQPublicKeyTest, validator_reference_is_f2_and_sha512_half_of_the_key_form)
     Blob wrongPrefix = reference;
     wrongPrefix[0] = 0xF1;
     EXPECT_FALSE(isValidatorReference(makeSlice(wrongPrefix)));
+}
+
+TEST(PQPublicKeyTest, validator_reference_of_a_key)
+{
+    // A key whose row has a key form gets 0xF2 and SHA-512-half of 0xF0, 0x02 and the key.
+    auto const& key = aliceKey();
+    Blob form{0xF0, 0x02};
+    form.insert(form.end(), key.pk.begin(), key.pk.end());
+    auto const hash = sha512Half(makeSlice(form));
+    auto const reference = validatorReference(key.pk);
+    ASSERT_TRUE(reference.has_value());
+    ASSERT_EQ(reference->size(), 33u);
+    EXPECT_EQ(*reference->begin(), 0xF2);
+    EXPECT_EQ(Slice(reference->data() + 1, 32), Slice(hash.data(), hash.size()));
+
+    // A key of a row with no key form, and a reference, have none.
+    auto const secp = generateKeyPair(KeyType::Secp256k1, generateSeed("secp")).first;
+    EXPECT_EQ(validatorReference(secp), std::nullopt);
+    EXPECT_EQ(validatorReference(*reference), std::nullopt);
+}
+
+TEST(PQPublicKeyTest, dilithium_key_storage)
+{
+    auto const& alice = aliceKey().pk;
+    auto const& bob = bobKey().pk;
+    EXPECT_EQ(alice.size(), 1'312u);
+
+    // A copy shares the bytes, which never change.
+    PublicKey const copy{alice};
+    EXPECT_EQ(copy.data(), alice.data());
+    EXPECT_EQ(copy, alice);
+    EXPECT_NE(alice, bob);
+
+    // A key built from the same bytes is equal and hashes alike; order follows the bytes.
+    PublicKey const rebuilt{alice.slice()};
+    EXPECT_NE(rebuilt.data(), alice.data());
+    EXPECT_EQ(rebuilt, alice);
+    EXPECT_EQ(beast::Uhash<>{}(rebuilt), beast::Uhash<>{}(alice));
+    EXPECT_EQ(
+        alice < bob,
+        std::lexicographical_compare(alice.begin(), alice.end(), bob.begin(), bob.end()));
 }
 
 TEST(PQPublicKeyTest, key_id_is_the_account_id_of_the_key)
