@@ -367,7 +367,8 @@ def test_install_test_names_the_self_test_of_a_sanitizer_build() -> None:
     )
     # The package keys its files by the name of the case in capitals.
     assert {case[0].upper() for case in cases} == set(build_pkg.SANITIZER_SUPPRESSIONS)
-    names = [path.group(1), "runSanitizerSelfTest"]
+    # A sanitizer sees the source file with its absolute path.
+    names = [path.group(1), str(SRC_DIR / path.group(1)), "runSanitizerSelfTest"]
     for sanitizer, function, variable, packaged in cases:
         shipped = build_pkg.SANITIZER_SUPPRESSIONS[sanitizer.upper()]
         assert shipped.get(variable) == packaged, (sanitizer, variable, packaged)
