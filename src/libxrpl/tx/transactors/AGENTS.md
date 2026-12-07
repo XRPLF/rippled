@@ -10,7 +10,7 @@ When a file or function checks more than one amendment, name local enablement bo
 
 ## Checks and result codes
 
-Put checks that need only the transaction's fields and the `Rules` in `preflight`, returning `tem*` codes, and checks that read the ledger in `preclaim`, returning `tec*` codes. Keep `doApply` for changing the ledger, and don't repeat `preclaim`'s checks there.
+Put checks that need only the transaction's fields and the `Rules` in `preflight`, which can't return a `tec*` code, and checks that read the ledger in `preclaim`. Keep `doApply` for changing the ledger, and don't repeat `preclaim`'s checks there.
 
 Return the result code that describes the actual failure, and propagate a helper's `TER` unchanged. Tolerate only the specific error you expect, and never let a cleanup failure override the primary result.
 
