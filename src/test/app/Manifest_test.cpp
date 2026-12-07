@@ -6,6 +6,7 @@
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/contract.h>
+#include <xrpl/basics/scope.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/config/Constants.h>
@@ -34,6 +35,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -361,6 +363,10 @@ public:
         testcase("load skips a malformed manifest");
 
         std::string const dbName("ManifestMalformedTestDB");
+        ScopeExit const removeDb([this, &dbName] {
+            std::error_code ec;
+            std::filesystem::remove(getDatabasePath() / std::filesystem::path(dbName), ec);
+        });
         {
             jtx::Env const env(*this);
             DatabaseCon::Setup setup;
@@ -380,7 +386,6 @@ public:
             loaded.forEachManifest([&count](Manifest const&) { ++count; });
             BEAST_EXPECTS(count == 0, std::to_string(count));
         }
-        std::filesystem::remove(getDatabasePath() / std::filesystem::path(dbName));
     }
 
     void
@@ -954,6 +959,8 @@ public:
                 SerialIter sit(m.serialized.data(), m.serialized.size());
                 st.set(sit);
                 auto sig = st.getFieldVL(*field);
+                if (!BEAST_EXPECT(!sig.empty()))
+                    continue;
                 sig.back() ^= 1;
                 st.setFieldVL(*field, sig);
 

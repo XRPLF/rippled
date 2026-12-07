@@ -242,6 +242,7 @@ TEST(KeyAlgorithm, operations_sign_and_verify)
         EXPECT_EQ(derivePublicKey(row.type, sk), pk);
 
         auto const sig = operations.signMessage(pk, sk, message);
+        ASSERT_FALSE(sig.empty());
         EXPECT_LE(sig.size(), row.maxSignatureSize);
         EXPECT_EQ(sig, sign(pk, sk, message));
         EXPECT_TRUE(operations.verifyMessage(pk, message, sig));
