@@ -284,7 +284,7 @@ signDigest(PublicKey const& pk, SecretKey const& sk, UInt256 const& digest)
 {
     auto const* const algorithm = keyAlgorithmOf(pk);
     if (algorithm == nullptr || algorithm->operations->signDigest == nullptr)
-        logicError("sign: secp256k1 required for digest signing");
+        logicError("signDigest: the algorithm of this key cannot sign a digest");
 
     return algorithm->operations->signDigest(sk, digest);
 }

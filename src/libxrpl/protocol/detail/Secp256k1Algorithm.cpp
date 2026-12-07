@@ -19,7 +19,7 @@ namespace xrpl::detail {
 namespace {
 
 Buffer
-signDigest(SecretKey const& sk, UInt256 const& digest)
+secp256k1SignDigest(SecretKey const& sk, UInt256 const& digest)
 {
     BOOST_ASSERT(sk.size() == 32);
     secp256k1_ecdsa_signature sigImp;
@@ -41,7 +41,7 @@ signDigest(SecretKey const& sk, UInt256 const& digest)
 }
 
 bool
-verifyDigest(
+secp256k1VerifyDigest(
     PublicKey const& publicKey,
     UInt256 const& digest,
     Slice const& sig,
@@ -88,21 +88,21 @@ verifyDigest(
 
 // The message is first hashed with SHA512-Half, and the digest is signed.
 Buffer
-signMessage(PublicKey const&, SecretKey const& sk, Slice const& m)
+secp256k1SignMessage(PublicKey const&, SecretKey const& sk, Slice const& m)
 {
     Sha512HalfHasher h;
     h(m.data(), m.size());
-    return signDigest(sk, Sha512HalfHasher::result_type(h));
+    return secp256k1SignDigest(sk, Sha512HalfHasher::result_type(h));
 }
 
 bool
-verifyMessage(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept
+secp256k1VerifyMessage(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept
 {
-    return detail::verifyDigest(publicKey, sha512Half(m), sig, true);
+    return secp256k1VerifyDigest(publicKey, sha512Half(m), sig, true);
 }
 
 PublicKey
-derivePublic(SecretKey const& sk)
+secp256k1DerivePublic(SecretKey const& sk)
 {
     secp256k1_pubkey pubkeyImp;
     if (secp256k1_ec_pubkey_create(
@@ -121,11 +121,11 @@ derivePublic(SecretKey const& sk)
 }  // namespace
 
 constinit KeyOperations const kSecp256k1Operations{
-    .signDigest = &signDigest,
-    .verifyDigest = &verifyDigest,
-    .signMessage = &signMessage,
-    .verifyMessage = &verifyMessage,
-    .derivePublic = &derivePublic,
+    .signDigest = &secp256k1SignDigest,
+    .verifyDigest = &secp256k1VerifyDigest,
+    .signMessage = &secp256k1SignMessage,
+    .verifyMessage = &secp256k1VerifyMessage,
+    .derivePublic = &secp256k1DerivePublic,
 };
 
 }  // namespace xrpl::detail

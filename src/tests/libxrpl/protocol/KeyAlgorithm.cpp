@@ -358,6 +358,7 @@ TEST(KeyAlgorithm, operations_sign_and_verify)
         bool const deterministic = row.type == KeyType::Secp256k1 || row.type == KeyType::Ed25519;
 
         auto const sig = operations.signMessage(pk, sk, message);
+        ASSERT_FALSE(sig.empty());
         EXPECT_GE(sig.size(), row.minSignatureSize);
         EXPECT_LE(sig.size(), row.maxSignatureSize);
         if (deterministic)

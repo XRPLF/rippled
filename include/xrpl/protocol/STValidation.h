@@ -294,7 +294,7 @@ STValidation::STValidation(
 
     // First, set our own public key:
     if (!isKeyAllowed(pk, KeyRole::ValidatorSigning, EnabledAlgorithms::compiled()))
-        logicError("Validation signing requires secp256k1 or dilithium key");
+        logicError("The algorithm of this key cannot sign validations");
 
     if (reference && reference != validatorReference(pk))
         logicError("Validation reference does not name the signing key");

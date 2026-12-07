@@ -35,7 +35,7 @@ canonical(Slice const& sig)
 }
 
 Buffer
-signMessage(PublicKey const& pk, SecretKey const& sk, Slice const& m)
+ed25519SignMessage(PublicKey const& pk, SecretKey const& sk, Slice const& m)
 {
     Buffer b(64);
     ed25519_sign(m.data(), m.size(), sk.data(), pk.data() + 1, b.data());
@@ -43,7 +43,7 @@ signMessage(PublicKey const& pk, SecretKey const& sk, Slice const& m)
 }
 
 bool
-verifyMessage(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept
+ed25519VerifyMessage(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept
 {
     if (!canonical(sig))
         return false;
@@ -56,7 +56,7 @@ verifyMessage(PublicKey const& publicKey, Slice const& m, Slice const& sig) noex
 }
 
 PublicKey
-derivePublic(SecretKey const& sk)
+ed25519DerivePublic(SecretKey const& sk)
 {
     unsigned char buf[33];
     buf[0] = 0xED;
@@ -69,9 +69,9 @@ derivePublic(SecretKey const& sk)
 constinit KeyOperations const kEd25519Operations{
     .signDigest = nullptr,
     .verifyDigest = nullptr,
-    .signMessage = &signMessage,
-    .verifyMessage = &verifyMessage,
-    .derivePublic = &derivePublic,
+    .signMessage = &ed25519SignMessage,
+    .verifyMessage = &ed25519VerifyMessage,
+    .derivePublic = &ed25519DerivePublic,
 };
 
 }  // namespace xrpl::detail
