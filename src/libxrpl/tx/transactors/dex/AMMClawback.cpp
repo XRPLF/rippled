@@ -262,8 +262,7 @@ AMMClawback::applyGuts(Sandbox& sb)
         }
     }
 
-    auto const res =
-        AMMWithdraw::deleteAMMAccountIfEmpty(sb, ammEntry, newLPTokenBalance, asset, asset2, j_);
+    auto const res = AMMWithdraw::deleteAMMAccountIfEmpty(ammEntry, newLPTokenBalance);
     if (!res.second)
         return res.first;  // LCOV_EXCL_LINE
 

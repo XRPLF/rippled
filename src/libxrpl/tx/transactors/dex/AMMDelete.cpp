@@ -5,7 +5,6 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/Sandbox.h>
 #include <xrpl/ledger/entries/AMMEntry.h>
-#include <xrpl/ledger/helpers/AMMHelpers.h>
 #include <xrpl/protocol/AMMCore.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/MPTIssue.h>
@@ -55,7 +54,17 @@ AMMDelete::doApply()
     // as we go on processing transactions.
     Sandbox sb(&ctx_.view());
 
-    auto const ter = deleteAMMAccount(sb, ctx_.tx[sfAsset], ctx_.tx[sfAsset2], j_);
+    AMMEntryW ammEntry(ctx_.tx[sfAsset], ctx_.tx[sfAsset2], sb, j_);
+    if (!ammEntry)
+    {
+        // LCOV_EXCL_START
+        JLOG(j_.error()) << "AMM Delete: AMM object does not exist " << ctx_.tx[sfAsset] << " "
+                         << ctx_.tx[sfAsset2];
+        return tecINTERNAL;
+        // LCOV_EXCL_STOP
+    }
+
+    auto const ter = ammEntry.deleteAccount();
     if (isTesSuccess(ter) || ter == tecINCOMPLETE)
         sb.apply(ctx_.rawView());
 

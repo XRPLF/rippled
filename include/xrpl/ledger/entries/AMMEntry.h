@@ -116,6 +116,18 @@ public:
     [[nodiscard]] std::expected<bool, TER>
     verifyAndAdjustLPTokenBalance(STAmount const& lpTokens, AccountID const& account)
         requires Base::kIsWritable;
+
+    /**
+     * Delete the AMM account's trust lines. If all of them are deleted, also
+     * delete the AMM account's MPTokens, this entry, and the AMM account.
+     *
+     * @return tesSUCCESS if everything is deleted. tecINCOMPLETE if trust
+     *         lines remain; this entry and the AMM account then still exist.
+     *         tecINTERNAL on an unexpected ledger state.
+     */
+    [[nodiscard]] TER
+    deleteAccount()
+        requires Base::kIsWritable;
 };
 
 using AMMEntryR = AMMEntry<ReadView>;
