@@ -24,6 +24,7 @@
 #include <boost/utility/string_view.hpp>
 
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -150,6 +151,15 @@ public:
     // Handler
     //
 
+    /**
+     * Largest request this handler accepts, in bytes.
+     *
+     * The WebSocket transport reads at most this much, so it refuses exactly
+     * what this handler would refuse.
+     */
+    static std::size_t
+    maxRequestSize();
+
     bool
     onAccept(Session& session, boost::asio::ip::tcp::endpoint endpoint);
 
@@ -209,6 +219,16 @@ private:
 
 ServerHandler::Setup
 setupServerHandler(Config const& c, std::ostream& log);
+
+/**
+ * Check that every line of [disabled_public_rpcs] names a method.
+ *
+ * @param config The config to check.
+ * @param log The stream that names every unknown method, on one line.
+ * @throws std::exception if a line is not the name of a method.
+ */
+void
+checkDisabledPublicRpcs(Config const& config, std::ostream& log);
 
 std::unique_ptr<ServerHandler>
 makeServerHandler(

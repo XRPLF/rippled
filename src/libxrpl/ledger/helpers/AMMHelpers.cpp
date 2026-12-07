@@ -441,6 +441,31 @@ checkAMMPrecisionLoss(
     return checkAMMPrecisionLoss(root2(amount * amount2), newLPTokenBalance);
 }
 
+TER
+checkLPTokenFloor(
+    ReadView const& view,
+    AccountID const& ammAccountID,
+    Asset const& asset1,
+    Asset const& asset2,
+    STAmount const& newLPTokenBalance,
+    beast::Journal const j)
+{
+    auto const [amount, amount2] = ammPoolHolds(
+        view,
+        ammAccountID,
+        asset1,
+        asset2,
+        FreezeHandling::IgnoreFreeze,
+        AuthHandling::IgnoreAuth,
+        j);
+    // newLPTokenBalance >= sqrt(amount * amount2) / kLPTokenFloorDivisor,
+    // compared squared to avoid the square root
+    auto const floorScaled = Number{newLPTokenBalance} * kLPTokenFloorDivisor;
+    if (amount * amount2 > floorScaled * floorScaled)
+        return tecAMM_FAILED;
+    return tesSUCCESS;
+}
+
 std::expected<std::tuple<STAmount, STAmount, STAmount>, TER>
 ammHolds(
     ReadView const& view,
