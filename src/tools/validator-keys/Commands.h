@@ -30,9 +30,10 @@ struct ToolOptions
     std::optional<std::uint32_t> tokenSequence;
     /**
      * Key type of a token's signing key. xrpld loads a secp256k1 validator
-     * token, or a falcon one under [validator_key_type] falcon; ed25519 is
-     * for a publisher's signing key. Unset is falcon under a falcon master
-     * key, and secp256k1 under another.
+     * token, a falcon one under [validator_key_type] falcon, or a sphincs one
+     * under [validator_key_type] sphincs; ed25519 is for a publisher's signing
+     * key. Unset is falcon under a falcon master key, sphincs under a sphincs
+     * master key, and secp256k1 under another.
      */
     std::optional<KeyType> tokenKeyType;
     std::optional<PublicKey> signingKey;             ///< External signing key a token delegates to.

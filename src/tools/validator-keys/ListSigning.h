@@ -35,7 +35,7 @@ parseManifest(std::string const& base64);
 
 /**
  * Parses a public key given as hex: a key of a type a server accepts, 33
- * bytes, or 897 for falcon.
+ * bytes (secp256k1, ed25519, sphincs), or 897 for falcon.
  *
  * @param hex The key as hex
  * @return The key, or nothing if @p hex is not one

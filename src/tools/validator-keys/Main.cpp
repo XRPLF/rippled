@@ -91,7 +91,8 @@ optionsDescription(ToolOptions& options)
             if (!options.keyType)
                 Throw<UsageError>("Unknown key type: " + name);
         }),
-        "Key type of a new master key: ed25519 (default), secp256k1 or falcon (create_keys).")(
+        "Key type of a new master key: ed25519 (default), secp256k1, falcon or sphincs "
+        "(create_keys).")(
         "token-key-type",
         po::value<std::string>()->notifier([&options](std::string const& name) {
             options.tokenKeyType = keyTypeFromString(name);
@@ -100,7 +101,9 @@ optionsDescription(ToolOptions& options)
         }),
         "Key type of a token's signing key: secp256k1 (the default under a secp256k1 or "
         "ed25519 master key), falcon (the default under a falcon master key; xrpld loads it "
-        "with [validator_key_type] falcon) or ed25519 (for a publisher's signing key).")(
+        "with [validator_key_type] falcon), sphincs (the default under a sphincs master key; "
+        "xrpld loads it with [validator_key_type] sphincs) or ed25519 (for a publisher's "
+        "signing key).")(
         "signing-key",
         setsKey(options.signingKey),
         "External signing key a token delegates to, as base58, hex or base64 (create_token).")(

@@ -226,17 +226,45 @@ TEST_F(ListSigningTest, unsigned_list_edges)
 
 TEST_F(ListSigningTest, falcon_manifest_at_the_listed_bound)
 {
-    // The largest manifest a server accepts: a falcon master and signing key,
-    // two falcon signatures and a 128-character domain, 3274 bytes. The bound
-    // of 3278 also counts a 4-byte sfVersion, which no accepted manifest
-    // holds: deserializeManifest refuses it at 0 (its default) and at any
-    // other value.
+    // The largest falcon manifest: a falcon master and signing key, two falcon
+    // signatures and a 128-character domain, 3274 bytes. The listed bound of
+    // 23544 base64 characters (17658 bytes) takes the largest key of any row
+    // (falcon) and the largest signature (sphincs); it also counts a 4-byte
+    // sfVersion, which no accepted manifest holds: deserializeManifest refuses
+    // it at 0 (its default) and at any other value.
     SigningKeys keys(KeyType::Falcon);
     keys.setDomain(std::string(63, 'a') + "." + std::string(60, 'b') + ".com");
     auto const token = keys.createToken(KeyType::Falcon);
     EXPECT_EQ(base64Decode(token.manifest).size(), 3274u);
     EXPECT_EQ(token.manifest.size(), 4368u);
-    EXPECT_EQ(kMaxManifestBase64, 4372u);
+    EXPECT_EQ(kMaxManifestBase64, 23544u);
+
+    // A list carries it, and its signature verifies
+    auto const parsed = parseUnsignedList(unsignedListText({token}, 1, now + 100));
+    ASSERT_EQ(parsed.validators.size(), 1u);
+    EXPECT_EQ(parsed.validators[0], keys.publicKey());
+    auto const doc = makeSignedList(
+        publisher.manifest,
+        parsed,
+        signList(parsed, publisher.signingKey, publisher.token.validationSecret),
+        1,
+        std::nullopt,
+        now);
+    auto const report = verifyList(doc, parsed, publisher.keys.publicKey(), now);
+    EXPECT_TRUE(report["ok"].asBool()) << report.toStyledString();
+}
+
+TEST_F(ListSigningTest, sphincs_manifest_within_the_listed_bound)
+{
+    // The largest sphincs manifest: a sphincs master and signing key, two
+    // 7856-byte signatures and a 128-character domain, 15924 bytes; 15928 by
+    // the bound's formula, which counts a 4-byte sfVersion.
+    SigningKeys keys(KeyType::Sphincs);
+    keys.setDomain(std::string(63, 'a') + "." + std::string(60, 'b') + ".com");
+    auto const token = keys.createToken(KeyType::Sphincs);
+    EXPECT_EQ(base64Decode(token.manifest).size(), 15924u);
+    EXPECT_EQ(token.manifest.size(), 21232u);
+    EXPECT_LE(token.manifest.size(), kMaxManifestBase64);
 
     // A list carries it, and its signature verifies
     auto const parsed = parseUnsignedList(unsignedListText({token}, 1, now + 100));

@@ -43,12 +43,19 @@ namespace {
 constexpr std::size_t kBlockLineLength = 72;
 constexpr std::string_view kForPublishers =
     "This token's signing key is ed25519: it is for sign_list --token-file; "
-    "xrpld loads only secp256k1 and falcon validator tokens";
+    "xrpld loads only secp256k1, falcon and sphincs validator tokens";
 constexpr std::string_view kFalconConfig =
     "This token's signing key is falcon: xrpld loads it only with\n\n"
     "[validator_key_type]\nfalcon\n\n"
     "in xrpld.cfg. Use it only where the QuantumFalcon amendment is enabled: until then "
     "servers refuse a falcon key. sign_list --token-file also takes it";
+constexpr std::string_view kSphincsConfig =
+    "This token's signing key is sphincs: xrpld loads it only with\n\n"
+    "[validator_key_type]\nsphincs\n\n"
+    "in xrpld.cfg. Use it only where the QuantumSphincs amendment is enabled: until then "
+    "servers refuse a sphincs key. A sphincs signature takes about half a second, and a "
+    "validator signs each proposal and validation with this key. sign_list --token-file also "
+    "takes it";
 
 using Args = std::vector<std::string>;
 
@@ -107,7 +114,7 @@ public:
     }
 
     // A config block in 72-character lines; an ed25519 token is for list
-    // signing, since xrpld loads only secp256k1 and falcon validator tokens.
+    // signing, since xrpld loads only secp256k1, falcon and sphincs validator tokens.
     void
     block(
         std::string const& section,
@@ -120,7 +127,10 @@ public:
             text.append(body, i, kBlockLineLength).push_back('\n');
 
         bool const forPublishers = tokenKeyType == KeyType::Ed25519;
-        bool const falcon = tokenKeyType == KeyType::Falcon;
+        // The [validator_key_type] note of a post-quantum token, or empty.
+        std::string_view const typeNote = tokenKeyType == KeyType::Falcon ? kFalconConfig
+            : tokenKeyType == KeyType::Sphincs                            ? kSphincsConfig
+                                                                          : std::string_view{};
         if (!file_)
         {
             if (forPublishers)
@@ -132,15 +142,15 @@ public:
                 out_ << "Update xrpld.cfg file with these values and restart xrpld:\n\n";
             }
             out_ << text << std::endl;
-            if (falcon)
-                out_ << kFalconConfig << "\n";
+            if (!typeNote.empty())
+                out_ << typeNote << "\n";
             return;
         }
         write(*file_, text, "[" + section + "]");
         if (forPublishers)
             out_ << kForPublishers << "\n";
-        if (falcon)
-            out_ << kFalconConfig << "\n";
+        if (!typeNote.empty())
+            out_ << typeNote << "\n";
     }
 
     // A base64 manifest alone: the file a list publisher names with --manifest-file.
@@ -213,13 +223,13 @@ nodePublic(SigningKeys const& keys)
 }
 
 // The signing key type of a token when --token-key-type is not given: falcon
-// under a falcon master key, so a falcon validator stays falcon, and secp256k1
-// under another.
+// under a falcon master key and sphincs under a sphincs one, so a post-quantum
+// validator keeps its type, and secp256k1 under another.
 [[nodiscard]] KeyType
 defaultTokenKeyType(SigningKeys const& keys)
 {
-    return publicKeyType(keys.publicKey()) == KeyType::Falcon ? KeyType::Falcon
-                                                              : KeyType::Secp256k1;
+    auto const type = publicKeyType(keys.publicKey());
+    return type == KeyType::Falcon || type == KeyType::Sphincs ? *type : KeyType::Secp256k1;
 }
 
 void

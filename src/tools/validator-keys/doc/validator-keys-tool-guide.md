@@ -27,7 +27,8 @@ its key pair:
 ```
 
 The master key is ed25519; `--key-type secp256k1` makes a secp256k1 one, and
-`--key-type falcon` a Falcon-512 one.
+`--key-type falcon` a Falcon-512 one, and `--key-type sphincs` a
+SLH-DSA-SHA2-128s (FIPS 205) one.
 
 Sample output:
 
@@ -201,7 +202,7 @@ that manifest and the signing key, so a publisher's setup is:
 ```
 
 `--token-key-type ed25519` matches what hardware signers support; it is for a
-publisher's signing key only, since xrpld loads secp256k1 and falcon tokens
+publisher's signing key only, since xrpld loads secp256k1, falcon and sphincs tokens
 from `[validator_token]` and no other. `--out` writes the token to a file
 readable only by its owner instead of printing it.
 
@@ -211,6 +212,15 @@ token's signing key is falcon unless `--token-key-type` says otherwise, and
 `--token-key-type falcon` gives a falcon signing key under any master key.
 xrpld loads a falcon token only with `[validator_key_type]` set to `falcon`.
 Before QuantumFalcon is enabled, servers refuse a falcon key.
+
+`sphincs` works the same way under the QuantumSphincs amendment: under a
+sphincs master key a token's signing key is sphincs unless `--token-key-type`
+says otherwise, and xrpld loads a sphincs token only with
+`[validator_key_type]` set to `sphincs`. A sphincs signature is 7856 bytes and
+takes about half a second to make, and a validator signs each proposal and
+validation with its token's key; `--token-key-type falcon` under a sphincs
+master key keeps the master key SLH-DSA and signs faster. A list publisher
+signs once per list, so a sphincs publisher key has no such cost.
 
 Each token's manifest has the next sequence after `token_sequence` in the key
 file. A server keeps the highest sequence it has seen for a master key, so a

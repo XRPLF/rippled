@@ -148,8 +148,8 @@ SigningKeys::fromJson(json::Value const& jKeys)
         }
         auto const secret =
             parseBase58<SecretKey>(TokenType::NodePrivate, jKeys["secret_key"].asString());
-        // A secret of another key type's size, such as a falcon secret under
-        // "key_type": "ed25519", derives no key.
+        // A secret of another key type's size, such as a falcon or a 64-byte
+        // sphincs secret under "key_type": "ed25519", derives no key.
         if (!secret || !tryDerivePublicKey(*keyType, *secret))
             Throw<std::runtime_error>(invalidField("secret_key"));
         return SigningKeys(*keyType, *secret, tokenSequence, revoked);

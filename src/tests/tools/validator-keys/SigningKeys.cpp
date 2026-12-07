@@ -295,6 +295,34 @@ TEST_F(SigningKeysTest, falcon_key_file)
     EXPECT_EQ(loadError(bad), invalidField("secret_key"));
 }
 
+TEST_F(SigningKeysTest, sphincs_key_file)
+{
+    // A sphincs key file reads back the same, and signs
+    SigningKeys const sphincs(KeyType::Sphincs);
+    saveKeyFile(keyFile, sphincs);
+    auto const loaded = loadKeyFile(keyFile);
+    EXPECT_EQ(loaded.publicKey(), sphincs.publicKey());
+    EXPECT_TRUE(verify(
+        sphincs.publicKey(),
+        makeSlice(std::string("data")),
+        makeSlice(required(strUnHex(loaded.sign("data"))))));
+
+    // A secret of another key type's size is refused: the 64-byte sphincs
+    // secret under ed25519, secp256k1 or falcon, and a 32-byte secret under
+    // sphincs
+    auto const sphincsSecret = keyFileJson()["secret_key"];
+    for (auto const* type : {"ed25519", "secp256k1", "falcon"})
+    {
+        auto bad = baseKeyFile(randomSecretKey());
+        bad["key_type"] = type;
+        bad["secret_key"] = sphincsSecret;
+        EXPECT_EQ(loadError(bad), invalidField("secret_key")) << type;
+    }
+    auto bad = baseKeyFile(randomSecretKey());
+    bad["key_type"] = "sphincs";
+    EXPECT_EQ(loadError(bad), invalidField("secret_key"));
+}
+
 TEST_F(SigningKeysTest, external_key_file_fields)
 {
     auto const kp = generateKeyPair(KeyType::Ed25519, randomSeed());
