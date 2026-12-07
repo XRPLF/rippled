@@ -402,7 +402,7 @@ public:
         testcase("load skips a malformed manifest");
 
         std::string const dbName("ManifestMalformedTestDB");
-        ScopeExit const removeDb([this, &dbName] {
+        ScopeExit const removeDb([&dbName] {
             std::error_code ec;
             std::filesystem::remove(getDatabasePath() / std::filesystem::path(dbName), ec);
         });
