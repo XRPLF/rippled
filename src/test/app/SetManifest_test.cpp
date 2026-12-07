@@ -4984,6 +4984,90 @@ class SetManifest_test : public beast::unit_test::Suite
         }
     }
 
+    void
+    testGossipOverNoLedgerManifest(FeatureBitset)
+    {
+        testcase("A manifest from a peer is applied over a ledger entry that makes no manifest");
+        using namespace jtx;
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const eph5{"eph5", KeyType::Ed25519};
+        Account const eph7{"eph7", KeyType::Ed25519};
+
+        // Gives the manifest with sequence 5 to a new cache as a manifest
+        // from a peer, over a ledger that gives `sle` for the key of `master`.
+        auto const expectApplied = [&](std::shared_ptr<SLE const> const& sle,
+                                       std::string const& name) {
+            ManifestCache cache;
+            auto gossip = deserializeManifest(makeManifest(master, eph5, 5));
+            if (!BEAST_EXPECTS(gossip.has_value(), name))
+                return;
+            auto const disposition = cache.applyGossip(
+                [&](Keylet const&) { return sle; },
+                std::move(*gossip),
+                ManifestRateLimitCapPolicy::Uncapped);
+            BEAST_EXPECTS(
+                disposition == ManifestDisposition::Accepted, name + ": " + to_string(disposition));
+            BEAST_EXPECTS(
+                cache.getSequence(master.pk()) == 5u,
+                name + ": " + sequenceText(cache.getSequence(master.pk())));
+        };
+
+        // The entry at the keylet is of another type.
+        expectApplied(std::make_shared<SLE>(keylet::account(master.id())), "account root");
+
+        // A Manifest entry whose fields make no manifest: the sequence 7 is
+        // not that of a revocation, and the entry has no sfSigningPubKey.
+        auto const partial = manifestCopy(
+            keylet::manifest(master.pk()),
+            master,
+            makeManifest(master, eph7, 7),
+            keylet::manifest(eph7.pk()).key);
+        partial->at(~sfSigningPubKey) = std::nullopt;
+        expectApplied(partial, "entry without a manifest");
+    }
+
+    void
+    testGossipCacheNewerAfterRead(FeatureBitset)
+    {
+        testcase("A manifest from a peer is stale when the cache holds a newer one after the read");
+        using namespace jtx;
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const eph5{"eph5", KeyType::Ed25519};
+        Account const eph7{"eph7", KeyType::Ed25519};
+        Account const eph9{"eph9", KeyType::Ed25519};
+
+        ManifestCache cache;
+        auto const sle = manifestCopy(
+            keylet::manifest(master.pk()),
+            master,
+            makeManifest(master, eph7, 7),
+            keylet::manifest(eph7.pk()).key);
+
+        // applyGossip holds no lock during the ledger read, so another thread
+        // can give the cache a manifest then. The reader does that here: the
+        // cache takes the manifest with sequence 9 before the ledger's
+        // manifest with sequence 7 is applied.
+        ManifestLedgerReader const reader = [&](Keylet const&) {
+            auto newer = deserializeManifest(makeManifest(master, eph9, 9));
+            BEAST_EXPECT(
+                newer &&
+                cache.applyManifest(std::move(*newer), ManifestRateLimitCapPolicy::Uncapped) ==
+                    ManifestDisposition::Accepted);
+            return std::shared_ptr<SLE const>{sle};
+        };
+
+        auto gossip = deserializeManifest(makeManifest(master, eph5, 5));
+        if (!BEAST_EXPECT(gossip.has_value()))
+            return;
+        auto const disposition =
+            cache.applyGossip(reader, std::move(*gossip), ManifestRateLimitCapPolicy::Uncapped);
+        BEAST_EXPECTS(disposition == ManifestDisposition::Stale, to_string(disposition));
+        BEAST_EXPECTS(
+            cache.getSequence(master.pk()) == 9u, sequenceText(cache.getSequence(master.pk())));
+    }
+
 public:
     void
     run() override
@@ -5047,6 +5131,8 @@ public:
         testOwnerAndReserve(all);
         testLedgerReadOfHeldKeys(all);
         testLedgerOutranksGossip(all);
+        testGossipOverNoLedgerManifest(all);
+        testGossipCacheNewerAfterRead(all);
     }
 };
 
