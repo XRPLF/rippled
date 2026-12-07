@@ -28,8 +28,8 @@ namespace {
 
 /**
  * The rule that publicKeyType() had before the table: 33 bytes, and a first
- * byte of 0xED (Ed25519) or of 0x02 or 0x03 (secp256k1); or 897 bytes and a
- * first byte of 0x09 (Falcon).
+ * byte of 0xED (Ed25519), of 0x02 or 0x03 (secp256k1) or of 0xF5 (SLH-DSA);
+ * or 897 bytes and a first byte of 0x09 (Falcon).
  */
 std::optional<KeyType>
 typeBeforeTable(Slice const& slice)
@@ -40,6 +40,8 @@ typeBeforeTable(Slice const& slice)
             return KeyType::Ed25519;
         if (slice[0] == 0x02 || slice[0] == 0x03)
             return KeyType::Secp256k1;
+        if (slice[0] == 0xF5)
+            return KeyType::Sphincs;
     }
     else if (slice.size() == 897 && slice[0] == 0x09)
     {
@@ -172,7 +174,7 @@ TEST(KeyAlgorithm, enabled_sets)
 
     static_assert(maxSignatureSize(EnabledAlgorithms::alwaysEnabled()) == 72);
     static_assert(maxPublicKeySize(EnabledAlgorithms::alwaysEnabled()) == 33);
-    EXPECT_EQ(maxSignatureSize(compiled), 666u);
+    EXPECT_EQ(maxSignatureSize(compiled), 7856u);
     EXPECT_EQ(maxPublicKeySize(compiled), 897u);
 }
 

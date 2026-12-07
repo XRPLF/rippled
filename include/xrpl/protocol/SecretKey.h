@@ -28,6 +28,8 @@ public:
     static constexpr std::size_t kSize = 32;
     // Falcon-512 secret keys are 1281 bytes: the header byte 0x59, f, g and F.
     static constexpr std::size_t kFalconSize = 1281;
+    // SLH-DSA-SHA2-128s secret keys are 64 bytes: SK.seed, SK.prf, PK.seed and PK.root.
+    static constexpr std::size_t kSphincsSize = 64;
 
 private:
     // Erases the `size` bytes of a heap block, then frees them.
@@ -191,6 +193,10 @@ randomSecretKey(KeyType type);
  * A Falcon key is generated from a SHAKE256 stream that absorbs the ASCII domain
  * "XRPL Falcon-512 key" and the 16 seed bytes, so it has at most 128 bits of seed entropy. A key
  * from randomSecretKey(KeyType::Falcon) draws 48 random bytes.
+ *
+ * A SLH-DSA key takes SK.seed, SK.prf and PK.seed, in that order, from the first 48 bytes of
+ * SHAKE256 of the ASCII domain "XRPL SLH-DSA-SHA2-128s key" and the 16 seed bytes. A key from
+ * randomSecretKey(KeyType::Sphincs) draws the 48 bytes at random.
  *
  * @param type the type of key to generate
  * @param seed the seed the key is derived from

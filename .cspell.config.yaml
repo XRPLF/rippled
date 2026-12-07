@@ -44,6 +44,7 @@ suggestWords:
   - synch->sync
 words:
   - abempty
+  - addrnd
   - AMMID
   - AMMMPT
   - AMMMPToken

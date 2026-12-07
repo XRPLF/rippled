@@ -62,3 +62,18 @@ KEY_ALGORITHM(
     KeyRole::Account | KeyRole::ValidatorMaster | KeyRole::ValidatorSigning |
         KeyRole::PublisherKey | KeyRole::NodeIdentity,
     &featureQuantumFalcon)
+
+// SLH-DSA-SHA2-128s (FIPS 205), pure, with an empty context; not round-3 SPHINCS+, whose
+// signatures differ. The key is 0xF5, PK.seed and PK.root. No NodeIdentity role: a node signs a
+// handshake for each peer connection, and a SLH-DSA signature takes about half a second.
+KEY_ALGORITHM(
+    Sphincs,
+    6,
+    "sphincs",
+    33,
+    (0xF5),
+    7856,
+    7856,
+    KeyRole::Account | KeyRole::ValidatorMaster | KeyRole::ValidatorSigning |
+        KeyRole::PublisherKey,
+    &featureQuantumSphincs)

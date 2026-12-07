@@ -6,6 +6,7 @@
 #include <xrpl/basics/base64.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -34,8 +35,9 @@ configuredValidatorKeyType(Config const& config)
 
     auto const& lines = config.section(Sections::kValidatorKeyType).lines();
     auto const type = lines.empty() ? std::nullopt : keyTypeFromString(lines.front());
-    if (!type || (*type != KeyType::Secp256k1 && *type != KeyType::Falcon))
-        return invalid("it must be secp256k1 or falcon");
+    auto const* const algorithm = type ? keyAlgorithm(*type) : nullptr;
+    if (algorithm == nullptr || !intersects(algorithm->roles, KeyRole::ValidatorSigning))
+        return invalid("it must be secp256k1, falcon or sphincs");
     if (std::ranges::any_of(
             lines, [&type](std::string const& line) { return keyTypeFromString(line) != type; }))
     {

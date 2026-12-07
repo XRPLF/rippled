@@ -226,6 +226,24 @@ lengthPrefixBytes(std::size_t bodyBytes)
  *                                                        -----
  *                                                         3278
  *
+ *   A SLH-DSA-SHA2-128s master and signing key (33 bytes each) with SLH-DSA
+ *   signatures (7856 bytes each):
+ *
+ *       Field                     header + length + body = bytes
+ *       sfVersion   (U16)            2          0      2      4
+ *       sfSequence  (U32)            1          0      4      5
+ *       sfPublicKey (33)             1          1     33     35
+ *       sfSigningPubKey (33)         1          1     33     35
+ *       sfSignature (7856)           1          2   7856   7859
+ *       sfMasterSignature (7856)     2          2   7856   7860
+ *       sfDomain    (128)            1          1    128    130
+ *                                                         -----
+ *                                                         15928
+ *
+ *   With every algorithm of this build the bound takes the largest key
+ *   (Falcon, 897 bytes) and the largest signature (SLH-DSA, 7856 bytes):
+ *   4 + 5 + 900 + 900 + 7859 + 7860 + 130 = 17658.
+ *
  * @param enabled The algorithms a key of the manifest can have.
  * @return The size in bytes.
  */
@@ -241,7 +259,7 @@ maxManifestBytes(EnabledAlgorithms enabled)
 }
 
 static_assert(maxManifestBytes(EnabledAlgorithms::alwaysEnabled()) == 358);
-static_assert(maxManifestBytes(EnabledAlgorithms::compiled()) == 3278);
+static_assert(maxManifestBytes(EnabledAlgorithms::compiled()) == 17658);
 
 /**
  * Default number of untrusted manifests to store in cache and allowed

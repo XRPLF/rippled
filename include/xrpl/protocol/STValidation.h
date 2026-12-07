@@ -236,7 +236,7 @@ STValidation::STValidation(
 
     // First, set our own public key:
     if (!isKeyAllowed(pk, KeyRole::ValidatorSigning, EnabledAlgorithms::compiled()))
-        logicError("Validation signing requires a secp256k1 or Falcon key");
+        logicError("Validation signing requires a key with the ValidatorSigning role");
 
     setFieldVL(sfSigningPubKey, pk.slice());
     setFieldU32(sfSigningTime, signTime.time_since_epoch().count());

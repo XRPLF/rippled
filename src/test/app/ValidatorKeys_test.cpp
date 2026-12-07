@@ -370,8 +370,8 @@ private:
         }
         BEAST_EXPECT(
             error ==
-            "Invalid key type specified in [validator_key_type]: it must be secp256k1 "
-            "or falcon");
+            "Invalid key type specified in [validator_key_type]: it must be secp256k1, "
+            "falcon or sphincs");
 
         // Two values that differ, as when the validators file names another type.
         config.deprecatedClearSection(Sections::kValidatorKeyType);

@@ -95,10 +95,11 @@ class ValidatorKeyShape_test : public beast::unit_test::Suite
         Env env{*this};
         auto const peer = makeCapturePeer(env);
 
-        // With the default counts: 600 manifests of 3,278 bytes, each with 8
+        // With the default counts: 600 manifests of 17,658 bytes (the largest
+        // key, Falcon's, and the largest signature, SLH-DSA's), each with 8
         // bytes of framing.
         BEAST_EXPECTS(
-            peer->maxManifestsMessageSize() == 1'971'600,
+            peer->maxManifestsMessageSize() == 10'599'600,
             std::to_string(peer->maxManifestsMessageSize()));
 
         auto const master = generateKeyPair(KeyType::Ed25519, generateSeed("master"));

@@ -6,6 +6,8 @@
 
 #include <xrpl/basics/contract.h>
 #include <xrpl/config/Constants.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/server/Wallet.h>
@@ -43,14 +45,21 @@ getNodeIdentity(Application& app, boost::program_options::variables_map const& c
         }
     }
 
-    auto const keyType = configuredValidatorKeyType(app.config());
-    if (!keyType)
-        Throw<std::runtime_error>(keyType.error());
+    auto const validatorKeyType = configuredValidatorKeyType(app.config());
+    if (!validatorKeyType)
+        Throw<std::runtime_error>(validatorKeyType.error());
+
+    // The node identity takes the validator's key type only when that type can sign a handshake;
+    // a SLH-DSA validator keeps a secp256k1 node identity.
+    auto const* const algorithm = keyAlgorithm(*validatorKeyType);
+    auto const keyType = algorithm != nullptr && intersects(algorithm->roles, KeyRole::NodeIdentity)
+        ? *validatorKeyType
+        : KeyType::Secp256k1;
 
     if (seed)
     {
-        auto const secretKey = generateSecretKey(*keyType, *seed);
-        auto const publicKey = derivePublicKey(*keyType, secretKey);
+        auto const secretKey = generateSecretKey(keyType, *seed);
+        auto const publicKey = derivePublicKey(keyType, secretKey);
 
         return {publicKey, secretKey};
     }
@@ -60,7 +69,7 @@ getNodeIdentity(Application& app, boost::program_options::variables_map const& c
     if (cmdline.contains("newnodeid"))
         clearNodeIdentity(*db);
 
-    return getNodeIdentity(*db, *keyType);
+    return getNodeIdentity(*db, keyType);
 }
 
 }  // namespace xrpl

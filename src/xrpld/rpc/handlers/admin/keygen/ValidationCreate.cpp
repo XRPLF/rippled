@@ -25,7 +25,7 @@ validationSeed(json::Value const& params)
 
 // {
 //   secret:   <string>  // optional
-//   key_type: <string>  // optional: "secp256k1" (default) or "falcon"
+//   key_type: <string>  // optional: "secp256k1" (default), "falcon" or "sphincs"
 // }
 //
 // This command requires Role::ADMIN access because it makes
@@ -40,15 +40,17 @@ doValidationCreate(rpc::JsonContext const& context)
     if (!seed)
         return rpcError(RpcBadSeed);
 
-    // A validator key is secp256k1 unless the caller asks for falcon; an Ed25519 key cannot
-    // sign validations, and [validator_key_type] defaults to secp256k1 for the returned seed.
+    // A validator key is secp256k1 unless the caller asks for a type that signs validations;
+    // an Ed25519 key cannot, and [validator_key_type] defaults to secp256k1 for the returned
+    // seed.
     KeyType keyType = KeyType::Secp256k1;
     if (context.params.isMember(jss::key_type))
     {
         if (!context.params[jss::key_type].isString())
             return rpc::expectedFieldError(jss::key_type, "string");
         auto const parsed = keyTypeFromString(context.params[jss::key_type].asString());
-        if (parsed != KeyType::Secp256k1 && parsed != KeyType::Falcon)
+        auto const* const algorithm = parsed ? keyAlgorithm(*parsed) : nullptr;
+        if (algorithm == nullptr || !intersects(algorithm->roles, KeyRole::ValidatorSigning))
             return rpcError(RpcBadKeyType);
         keyType = *parsed;
     }

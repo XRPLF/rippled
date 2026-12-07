@@ -19,6 +19,9 @@
 
 #include <boost/utility/string_view.hpp>
 
+#include <openssl/evp.h>
+#include <slh_dsa_c/slh_dsa.h>
+
 #include <secp256k1.h>
 
 #include <algorithm>
@@ -330,9 +333,47 @@ randomSecretKey()
     return sk;
 }
 
+namespace {
+
+// Size of the seed of a SLH-DSA-SHA2-128s key: SK.seed, SK.prf and PK.seed, 16 bytes each.
+constexpr std::size_t kSphincsSeedBytes = 48;
+
+// The SLH-DSA-SHA2-128s secret key of a 48-byte seed.
+SecretKey
+sphincsSecretKey(std::array<std::uint8_t, kSphincsSeedBytes> const& seed)
+{
+    std::array<std::uint8_t, SecretKey::kSphincsSize> sk{};
+    std::array<std::uint8_t, SecretKey::kSphincsSize / 2> pk{};
+    if (slh_keygen_internal(
+            sk.data(),
+            pk.data(),
+            seed.data(),
+            seed.data() + 16,
+            seed.data() + 32,
+            &slh_dsa_sha2_128s) != 0)
+    {
+        secureErase(sk.data(), sk.size());
+        logicError("generateSecretKey: SLH-DSA key generation failed");
+    }
+    SecretKey const result{Slice{sk.data(), sk.size()}};
+    secureErase(sk.data(), sk.size());
+    return result;
+}
+
+}  // namespace
+
 SecretKey
 randomSecretKey(KeyType type)
 {
+    if (type == KeyType::Sphincs)
+    {
+        std::array<std::uint8_t, kSphincsSeedBytes> seed{};
+        beast::rngfill(seed.data(), seed.size(), cryptoPrng());
+        auto sk = sphincsSecretKey(seed);
+        secureErase(seed.data(), seed.size());
+        return sk;
+    }
+
     if (type != KeyType::Falcon)
         return randomSecretKey();
 
@@ -349,6 +390,9 @@ namespace {
 
 // Domain of a seeded Falcon key: absorbed by SHAKE256 before the seed bytes.
 constexpr std::string_view kFalconSeedDomain = "XRPL Falcon-512 key";
+
+// Domain of a seeded SLH-DSA key: absorbed by SHAKE256 before the seed bytes.
+constexpr std::string_view kSphincsSeedDomain = "XRPL SLH-DSA-SHA2-128s key";
 
 // Size in bytes of a Seed.
 constexpr std::size_t kSeedBytes = 16;
@@ -394,6 +438,27 @@ generateSecretKey(KeyType type, Seed const& seed)
         return sk;
     }
 
+    if (type == KeyType::Sphincs)
+    {
+        std::array<std::uint8_t, kSphincsSeedDomain.size() + kSeedBytes> input{};
+        std::memcpy(input.data(), kSphincsSeedDomain.data(), kSphincsSeedDomain.size());
+        std::memcpy(input.data() + kSphincsSeedDomain.size(), seed.data(), kSeedBytes);
+
+        std::array<std::uint8_t, kSphincsSeedBytes> keySeed{};
+        std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> const ctx(
+            EVP_MD_CTX_new(), &EVP_MD_CTX_free);
+        bool const hashed = ctx && EVP_DigestInit_ex(ctx.get(), EVP_shake256(), nullptr) == 1 &&
+            EVP_DigestUpdate(ctx.get(), input.data(), input.size()) == 1 &&
+            EVP_DigestFinalXOF(ctx.get(), keySeed.data(), keySeed.size()) == 1;
+        secureErase(input.data(), input.size());
+        if (!hashed)
+            logicError("generateSecretKey: SHAKE256 failed");
+
+        auto sk = sphincsSecretKey(keySeed);
+        secureErase(keySeed.data(), keySeed.size());
+        return sk;
+    }
+
     logicError("generateSecretKey: unknown key type");
 }
 
@@ -417,6 +482,8 @@ secretKeySize(KeyType type)
             return SecretKey::kSize;
         case KeyType::Falcon:
             return SecretKey::kFalconSize;
+        case KeyType::Sphincs:
+            return SecretKey::kSphincsSize;
     }
     return 0;
 }

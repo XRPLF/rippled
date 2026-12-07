@@ -30,6 +30,8 @@ Version 3.6.0 is not yet released.
 
 - `validation_create`: Accepts an optional `key_type`, `secp256k1` (the default) or `falcon`, and returns the `key_type` it used. `ed25519` and unknown types return `badKeyType`, since an Ed25519 key cannot sign validations. A `key_type` that is not a string returns `invalidParams`.
 - `wallet_propose`, `sign`, `channel_authorize`: Accept `key_type` `falcon` (Falcon-512). A Falcon key is accepted by the ledger once the `QuantumFalcon` amendment is enabled.
+- `validation_create`: Also accepts `key_type` `sphincs`.
+- `wallet_propose`, `sign`, `channel_authorize`: Accept `key_type` `sphincs` (SLH-DSA-SHA2-128s, FIPS 205). A SLH-DSA key is accepted by the ledger once the `QuantumSphincs` amendment is enabled. Its public key is 33 bytes with the first byte `F5`; its signature is 7856 bytes.
 
 ### Bugfixes in 3.6.0
 

@@ -19,8 +19,9 @@ class Config;
 /**
  * The [validator_key_type] of `config`, which also sets the node identity's key type: secp256k1
  * when the section is absent. The section is invalid when it is empty, names a type other than
- * secp256k1 or falcon (an Ed25519 key cannot sign validations, proposals or handshakes), or
- * names two types that differ (the validators file's section is appended to the main file's).
+ * secp256k1, falcon or sphincs (an Ed25519 key cannot sign validations or proposals), or names
+ * two types that differ (the validators file's section is appended to the main file's). A sphincs
+ * validator's node identity is secp256k1: a SLH-DSA key does not sign handshakes.
  *
  * @param config The server's configuration.
  * @return The key type, or the error message that says why the section is invalid.

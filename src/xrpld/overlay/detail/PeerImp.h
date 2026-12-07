@@ -69,9 +69,10 @@ class Rules;
 namespace detail {
 
 /**
- * Whether a proposal's node key and signature have a shape the rules accept: a secp256k1 key with a
- * 64 to 72 byte signature, or, with featureQuantumFalcon, a Falcon key with a signature of exactly
- * PublicKey::kFalconSignatureSize (666) bytes.
+ * Whether a proposal's node key and signature have a shape the rules accept: a key whose row has
+ * the ValidatorSigning role and is enabled by the rules, with a signature of a size the row allows:
+ * a secp256k1 key with a 64 to 72 byte signature, a Falcon key (featureQuantumFalcon) with exactly
+ * 666 bytes, or a SLH-DSA key (featureQuantumSphincs) with exactly 7856 bytes.
  */
 [[nodiscard]] bool
 proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules const& rules);

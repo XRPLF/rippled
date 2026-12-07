@@ -70,7 +70,10 @@ WorkFile::run()
     }
 
     ErrorCode ec;
-    auto const fileContents = getFileContents(ec, path_, megabytes(1));
+    // A file:// list site is how a node reloads its own list cache, so a file may be as large as
+    // a validator list blob may be on the wire: 64 MiB, kMaximumMessageSize in
+    // xrpld/overlay/Message.h. A blob of SLH-DSA validators passes 1 MiB at about 36 validators.
+    auto const fileContents = getFileContents(ec, path_, megabytes(64));
 
     XRPL_ASSERT(cb_, "xrpl::detail::WorkFile::run : callback is set");
     cb_(ec, fileContents);
