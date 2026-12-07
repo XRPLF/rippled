@@ -273,28 +273,24 @@ parseSectionValue(std::string const& strSection, std::string const& strValue)
 /**
  * Read a single-value section and parse its value.
  *
+ * @tparam T The type to parse the value as.
  * @param secSource The parsed config file.
  * @param strSection The section to read.
- * @param value Receives the parsed value when the section holds one line.
  * @param j Journal for the warning when the section is present but empty.
- * @return true if the section holds exactly one line.
+ * @return The parsed value, or std::nullopt if the section does not hold
+ *         exactly one line.
  * @throws std::runtime_error if the section is repeated, or if its line does
  *         not parse as T.
  */
 template <class T>
-bool
-getSingleSection(
-    IniFileSections& secSource,
-    std::string const& strSection,
-    T& value,
-    beast::Journal j)
+std::optional<T>
+parseSingleSection(IniFileSections& secSource, std::string const& strSection, beast::Journal j)
 {
     std::string strValue;
     if (!getSingleSection(secSource, strSection, strValue, j))
-        return false;
+        return std::nullopt;
 
-    value = parseSectionValue<T>(strSection, strValue);
-    return true;
+    return parseSectionValue<T>(strSection, strValue);
 }
 
 //------------------------------------------------------------------------------
@@ -409,7 +405,7 @@ Config::setupControl(bool bQuiet, bool bSilent, bool bStandalone)
             nodeSize = std::min<std::size_t>(hc / 2, nodeSize);
     }
 
-    XRPL_ASSERT(nodeSize <= 4, "xrpl::Config::setupControl : node size is set");
+    XRPL_ASSERT(nodeSize <= kMaxNodeSize, "xrpl::Config::setupControl : node size is set");
 }
 
 void
@@ -614,9 +610,14 @@ Config::loadFromString(std::string const& fileContents)
         }
     }
 
-    getSingleSection(secConfig, Sections::kPeerPrivate, peerPrivate, j_);
+    if (auto const value = parseSingleSection<bool>(secConfig, Sections::kPeerPrivate, j_))
+        peerPrivate = *value;
 
-    if (!getSingleSection(secConfig, Sections::kPeersMax, peersMax, j_))
+    if (auto const value = parseSingleSection<std::size_t>(secConfig, Sections::kPeersMax, j_))
+    {
+        peersMax = *value;
+    }
+    else
     {
         std::optional<std::size_t> peersInMaxOpt{};
         if (getSingleSection(secConfig, Sections::kPeersInMax, strTemp, j_))
@@ -643,7 +644,7 @@ Config::loadFromString(std::string const& fileContents)
             }
         }
 
-        // if one section is configured then the other must be configured too
+        // If one section is configured, the other must be configured too.
         if ((peersInMaxOpt && !peersOutMaxOpt) || (peersOutMaxOpt && !peersInMaxOpt))
         {
             Throw<std::runtime_error>(std::format(
@@ -684,16 +685,18 @@ Config::loadFromString(std::string const& fileContents)
         else
         {
             nodeSize = std::min<std::size_t>(
-                4, parseSectionValue<std::size_t>(Sections::kNodeSize, strTemp));
+                kMaxNodeSize, parseSectionValue<std::size_t>(Sections::kNodeSize, strTemp));
         }
     }
 
-    getSingleSection(secConfig, Sections::kSigningSupport, signingEnabled_, j_);
+    if (auto const value = parseSingleSection<bool>(secConfig, Sections::kSigningSupport, j_))
+        signingEnabled_ = *value;
 
     if (auto const s = getIniFileSection(secConfig, Sections::kDisabledPublicRpcs))
         disabledPublicRpcs_.insert_range(*s);
 
-    getSingleSection(secConfig, Sections::kElbSupport, elbSupport, j_);
+    if (auto const value = parseSingleSection<bool>(secConfig, Sections::kElbSupport, j_))
+        elbSupport = *value;
 
     if (getSingleSection(secConfig, Sections::kLocalLoadFeeUpdates, strTemp, j_) &&
         !beast::lexicalCastChecked(localLoadFeeUpdatesEnabled, strTemp))
@@ -705,7 +708,8 @@ Config::loadFromString(std::string const& fileContents)
     getSingleSection(secConfig, Sections::kSslVerifyFile, sslVerifyFile, j_);
     getSingleSection(secConfig, Sections::kSslVerifyDir, sslVerifyDir, j_);
 
-    getSingleSection(secConfig, Sections::kSslVerify, sslVerify, j_);
+    if (auto const value = parseSingleSection<bool>(secConfig, Sections::kSslVerify, j_))
+        sslVerify = *value;
 
     if (getSingleSection(secConfig, Sections::kRelayValidations, strTemp, j_))
     {
@@ -757,7 +761,8 @@ Config::loadFromString(std::string const& fileContents)
             Sections::kValidatorToken));
     }
 
-    getSingleSection(secConfig, Sections::kNetworkQuorum, networkQuorum, j_);
+    if (auto const value = parseSingleSection<std::size_t>(secConfig, Sections::kNetworkQuorum, j_))
+        networkQuorum = *value;
 
     if (getSingleSection(secConfig, Sections::kMaxSubscriptionsPerConnection, strTemp, j_))
     {
@@ -811,10 +816,14 @@ Config::loadFromString(std::string const& fileContents)
     if (exists(Sections::kValidationSeed) || exists(Sections::kValidatorToken))
         pathSearchMax = 0;
 
-    getSingleSection(secConfig, Sections::kPathSearchOld, pathSearchOld, j_);
-    getSingleSection(secConfig, Sections::kPathSearch, pathSearch, j_);
-    getSingleSection(secConfig, Sections::kPathSearchFast, pathSearchFast, j_);
-    getSingleSection(secConfig, Sections::kPathSearchMax, pathSearchMax, j_);
+    if (auto const value = parseSingleSection<int>(secConfig, Sections::kPathSearchOld, j_))
+        pathSearchOld = *value;
+    if (auto const value = parseSingleSection<int>(secConfig, Sections::kPathSearch, j_))
+        pathSearch = *value;
+    if (auto const value = parseSingleSection<int>(secConfig, Sections::kPathSearchFast, j_))
+        pathSearchFast = *value;
+    if (auto const value = parseSingleSection<int>(secConfig, Sections::kPathSearchMax, j_))
+        pathSearchMax = *value;
 
     if (getSingleSection(secConfig, Sections::kDebugLogfile, strTemp, j_))
         debugLogfile_ = strTemp;
@@ -830,8 +839,10 @@ Config::loadFromString(std::string const& fileContents)
         }
     }
 
-    if (getSingleSection(secConfig, Sections::kWorkers, workers, j_))
+    if (auto const value = parseSingleSection<int>(secConfig, Sections::kWorkers, j_))
     {
+        workers = *value;
+
         if (workers < 1 || workers > 1024)
         {
             Throw<std::runtime_error>(std::format(
@@ -839,8 +850,10 @@ Config::loadFromString(std::string const& fileContents)
         }
     }
 
-    if (getSingleSection(secConfig, Sections::kIoWorkers, ioWorkers, j_))
+    if (auto const value = parseSingleSection<int>(secConfig, Sections::kIoWorkers, j_))
     {
+        ioWorkers = *value;
+
         if (ioWorkers < 1 || ioWorkers > 1024)
         {
             Throw<std::runtime_error>(std::format(
@@ -848,8 +861,10 @@ Config::loadFromString(std::string const& fileContents)
         }
     }
 
-    if (getSingleSection(secConfig, Sections::kPrefetchWorkers, prefetchWorkers, j_))
+    if (auto const value = parseSingleSection<int>(secConfig, Sections::kPrefetchWorkers, j_))
     {
+        prefetchWorkers = *value;
+
         if (prefetchWorkers < 1 || prefetchWorkers > 1024)
         {
             Throw<std::runtime_error>(std::format(
@@ -857,9 +872,11 @@ Config::loadFromString(std::string const& fileContents)
         }
     }
 
-    getSingleSection(secConfig, Sections::kCompression, compression, j_);
+    if (auto const value = parseSingleSection<bool>(secConfig, Sections::kCompression, j_))
+        compression = *value;
 
-    getSingleSection(secConfig, Sections::kLedgerReplay, ledgerReplay, j_);
+    if (auto const value = parseSingleSection<bool>(secConfig, Sections::kLedgerReplay, j_))
+        ledgerReplay = *value;
 
     if (exists(Sections::kLedgerBuild))
     {
@@ -1103,9 +1120,10 @@ Config::loadFromString(std::string const& fileContents)
         }
     }
 
-    getSingleSection(secConfig, Sections::kBetaRpcApi, betaRpcApi, j_);
+    if (auto const value = parseSingleSection<bool>(secConfig, Sections::kBetaRpcApi, j_))
+        betaRpcApi = *value;
 
-    // Do not load trusted validator configuration for standalone mode
+    // Standalone mode does not load the trusted validator configuration.
     if (!runStandalone_)
     {
         // If a file was explicitly specified, then throw if the
@@ -1229,7 +1247,7 @@ Config::loadFromString(std::string const& fileContents)
                     parseSectionValue<std::size_t>(Sections::kValidatorListThreshold, strTemp);
                 if (listThreshold == 0)
                 {
-                    return std::nullopt;  // NOTE: Explicitly ask for computed
+                    return std::nullopt;  // Zero asks for the computed threshold.
                 }
                 if (listThreshold > section(Sections::kValidatorListKeys).values().size())
                 {
@@ -1329,7 +1347,7 @@ Config::getValueFor(SizedItem item, std::optional<std::size_t> node) const
 {
     auto const index = static_cast<std::underlying_type_t<SizedItem>>(item);
     XRPL_ASSERT(index < kSizedItems.size(), "xrpl::Config::getValueFor : valid index input");
-    XRPL_ASSERT(!node || *node <= 4, "xrpl::Config::getValueFor : unset or valid node");
+    XRPL_ASSERT(!node || *node <= kMaxNodeSize, "xrpl::Config::getValueFor : unset or valid node");
     return kSizedItems.at(index).second.at(node.value_or(nodeSize));
 }
 

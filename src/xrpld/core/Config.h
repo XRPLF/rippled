@@ -285,6 +285,11 @@ public:
     // is 'tiny'.
     std::size_t nodeSize = 0;
 
+    /**
+     * The largest value of nodeSize.
+     */
+    static constexpr std::size_t kMaxNodeSize = 4;
+
     bool sslVerify = true;
     std::string sslVerifyFile;
     std::string sslVerifyDir;

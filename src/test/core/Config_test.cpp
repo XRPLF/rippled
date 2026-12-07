@@ -907,7 +907,7 @@ value = 2
             BEAST_EXPECT(error == expectedError);
         }
         {
-            // load should throw if [validator_list_threshold] is negative
+            // The load throws if [validator_list_threshold] is negative.
             Config c;
             std::string const toLoad(R"xrpldConfig(
 [validator_list_sites]
@@ -921,7 +921,8 @@ trust-these-validators.gov
 -1
 )xrpldConfig");
             std::string error;
-            auto const expectedError = "Invalid value '-1' in [validator_list_threshold] section";
+            auto const expectedError = std::format(
+                "Invalid value '-1' in [{}] section", Sections::kValidatorListThreshold);
             try
             {
                 c.loadFromString(toLoad);
@@ -1836,16 +1837,15 @@ r.ripple.com:51235
     {
         testcase("invalid value names the section");
 
-        // A value that does not parse must surface as std::runtime_error
-        // naming the section and the text, not as the std::bad_cast the
-        // underlying parse throws.
+        // A value that does not parse throws std::runtime_error, which names
+        // the section and the text.
         auto const load = [this](std::string const& section, std::string const& value) {
             std::string error;
             try
             {
                 Config c;
-                c.loadFromString("[" + section + "]\n" + value + "\n");
-                fail("no exception for [" + section + "] " + value);
+                c.loadFromString(std::format("[{}]\n{}\n", section, value));
+                fail(std::format("no exception for [{}] {}", section, value));
             }
             catch (std::runtime_error const& e)
             {
@@ -1869,9 +1869,8 @@ r.ripple.com:51235
     {
         testcase("valid value is parsed");
 
-        // The typed parse sites in Config::loadFromString had no test that
-        // supplied a numeric value. Each load below sets one section, then
-        // checks the member it fills and the clamp or bound applied to it.
+        // Each load below sets one section, then checks the member it fills
+        // and the clamp or bound applied to it.
         auto const load = [](std::string const& text) {
             Config c;
             c.loadFromString(text);
@@ -1891,8 +1890,28 @@ r.ripple.com:51235
             BEAST_EXPECT(c.peersOutMax == 20);
         }
 
+        // An absent section keeps the default of its member.
+        BEAST_EXPECT(load("").sslVerify == Config{}.sslVerify);
+
+        BEAST_EXPECT(single(Sections::kPeerPrivate, "1").peerPrivate);
+        BEAST_EXPECT(single(Sections::kPeersMax, "30").peersMax == 30);
+        BEAST_EXPECT(single(Sections::kSigningSupport, "1").canSign());
+        BEAST_EXPECT(single(Sections::kElbSupport, "1").elbSupport);
+        BEAST_EXPECT(!single(Sections::kSslVerify, "0").sslVerify);
+        BEAST_EXPECT(single(Sections::kNetworkQuorum, "5").networkQuorum == 5);
+        BEAST_EXPECT(single(Sections::kPathSearchOld, "7").pathSearchOld == 7);
+        BEAST_EXPECT(single(Sections::kPathSearch, "7").pathSearch == 7);
+        BEAST_EXPECT(single(Sections::kPathSearchFast, "7").pathSearchFast == 7);
+        BEAST_EXPECT(single(Sections::kPathSearchMax, "7").pathSearchMax == 7);
+        BEAST_EXPECT(single(Sections::kWorkers, "4").workers == 4);
+        BEAST_EXPECT(single(Sections::kIoWorkers, "4").ioWorkers == 4);
+        BEAST_EXPECT(single(Sections::kPrefetchWorkers, "4").prefetchWorkers == 4);
+        BEAST_EXPECT(single(Sections::kCompression, "1").compression);
+        BEAST_EXPECT(single(Sections::kLedgerReplay, "1").ledgerReplay);
+        BEAST_EXPECT(single(Sections::kBetaRpcApi, "1").betaRpcApi);
+
         BEAST_EXPECT(single(Sections::kNodeSize, "3").nodeSize == 3);
-        BEAST_EXPECT(single(Sections::kNodeSize, "9").nodeSize == 4);
+        BEAST_EXPECT(single(Sections::kNodeSize, "9").nodeSize == Config::kMaxNodeSize);
         BEAST_EXPECT(
             single(Sections::kMaxSubscriptionsPerConnection, "500").maxSubscriptionsPerConnection ==
             500);
