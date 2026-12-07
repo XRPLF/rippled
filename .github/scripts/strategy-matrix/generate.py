@@ -48,8 +48,6 @@ PACKAGE_TYPES = {"debian": "deb", "rhel": "rpm"}
 # the two have to agree, or the artifact globs miss what was built.
 BASE_NAME = "xrpld"
 
-CLANG = "clang"
-
 # Maps sanitizer names (as used in cmake) to short config-name suffixes.
 _SANITIZER_SUFFIX: dict[str, str] = {
     "address": "asan",
@@ -224,9 +222,9 @@ class LinuxConfig:
             f"use one or more of {', '.join(_SANITIZER_SUFFIX)}."
         )
         clang_only = [s for s in self.sanitizers if s in CLANG_ONLY_SANITIZERS]
-        assert not clang_only or self.compiler == [CLANG], (
+        assert not clang_only or self.compiler == ["clang"], (
             f"a config with the sanitizers {clang_only} must list only the "
-            f"'{CLANG}' compiler; got {self.compiler}."
+            f"'clang' compiler; got {self.compiler}."
         )
         self.events = _read_events(self.events)
         if isinstance(self.package, dict):

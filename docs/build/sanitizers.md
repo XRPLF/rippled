@@ -259,11 +259,15 @@ The `xrpld` binary of a sanitizer build has the option `--sanitizer`. A build wi
 sanitizer does not have it, and `xrpld --help` does not show it. With the option, `xrpld`
 causes one finding for each sanitizer of the build, in this order, and then exits:
 
-| Sanitizer                  | Finding                                            | Function                    |
-| -------------------------- | -------------------------------------------------- | --------------------------- |
-| ThreadSanitizer            | a data race                                        | `sanitizerSelfTestRace`     |
-| AddressSanitizer           | a memory leak, which LeakSanitizer reports at exit | `sanitizerSelfTestLeak`     |
-| UndefinedBehaviorSanitizer | a signed integer overflow                          | `sanitizerSelfTestOverflow` |
+| Sanitizer                  | Finding                                            | Function                         |
+| -------------------------- | -------------------------------------------------- | -------------------------------- |
+| ThreadSanitizer            | a data race                                        | `sanitizerSelfTestRace`          |
+| AddressSanitizer           | a memory leak, which LeakSanitizer reports at exit | `sanitizerSelfTestLeak`          |
+| MemorySanitizer            | a read of an uninitialized value                   | `sanitizerSelfTestUninitialized` |
+| UndefinedBehaviorSanitizer | a signed integer overflow                          | `sanitizerSelfTestOverflow`      |
+
+MemorySanitizer and UndefinedBehaviorSanitizer stop the process at a finding, so a build
+with both shows only the first of the two.
 
 The functions are in `src/xrpld/app/main/SanitizerSelfTest.cpp`. Use the option to see if
 a report names functions and source files, and if a suppression matches them:

@@ -256,8 +256,8 @@ def test_sanitizer_build_packages_as_its_own_variant() -> None:
 def test_clang_only_sanitizer_is_checked() -> None:
     for sanitizer in g.CLANG_ONLY_SANITIZERS:
         assert rejected(sanitizers=[sanitizer])
-        assert rejected(sanitizers=[sanitizer], compiler=["gcc", g.CLANG])
-        assert not rejected(sanitizers=[sanitizer], compiler=[g.CLANG])
+        assert rejected(sanitizers=[sanitizer], compiler=["gcc", "clang"])
+        assert not rejected(sanitizers=[sanitizer], compiler=["clang"])
         # A disabled config is checked too.
         assert rejected(sanitizers=[sanitizer], disabled="a reason")
 

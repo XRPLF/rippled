@@ -9,6 +9,10 @@
 #ifdef XRPL_UBSAN
 #include <limits>
 #endif
+#ifdef XRPL_MSAN
+#include <iostream>
+#include <memory>
+#endif
 #ifdef XRPL_TSAN
 #include <thread>
 #endif
@@ -71,6 +75,20 @@ sanitizerSelfTestOverflow()
 }
 #endif  // XRPL_UBSAN
 
+#ifdef XRPL_MSAN
+/**
+ * Branch on a value that was never written.
+ */
+[[gnu::noinline]] void
+sanitizerSelfTestUninitialized()
+{
+    // Volatile to keep the read.
+    auto const value = std::make_unique_for_overwrite<int volatile>();
+    if (*value > 0)
+        std::cout << "The value is positive." << std::endl;
+}
+#endif  // XRPL_MSAN
+
 }  // namespace
 
 void
@@ -88,6 +106,10 @@ runSanitizerSelfTest()
 
 #ifdef XRPL_ASAN
     sanitizerSelfTestLeak();
+#endif
+
+#ifdef XRPL_MSAN
+    sanitizerSelfTestUninitialized();
 #endif
 
 #ifdef XRPL_UBSAN
