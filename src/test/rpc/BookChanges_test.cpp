@@ -385,9 +385,10 @@ public:
         auto const usd = gw["USD"];
         auto const eur = gw["EUR"];
 
-        // One crossing per transaction, at two distinct rates.
-        std::pair<STAmount, STAmount> const tradeFirst{usd(2), eur(1)};  // applied first
-        std::pair<STAmount, STAmount> const tradeLast{usd(1), eur(2)};   // applied last
+        // One crossing per transaction, at two distinct rates. tradeFirst is
+        // applied before tradeLast.
+        std::pair<STAmount, STAmount> const tradeFirst{usd(2), eur(1)};
+        std::pair<STAmount, STAmount> const tradeLast{usd(1), eur(2)};
 
         // Each trade's rate string, read from a ledger holding only that trade,
         // so the test does not depend on how the book orients the ratio.
@@ -398,13 +399,14 @@ public:
             return;
         auto const rateFirst = soloFirst[jss::changes][0u][jss::open].asString();
         auto const rateLast = soloLast[jss::changes][0u][jss::open].asString();
-        BEAST_EXPECT(rateFirst != rateLast);
+        if (!BEAST_EXPECT(rateFirst != rateLast))
+            return;
 
         // tradeFirst has the higher key but TransactionIndex 0, so iterating by
         // key alone visits tradeLast first.
         std::vector<std::pair<UInt256, std::uint32_t>> const order{
-            {UInt256{2}, 0u},  // tradeFirst
-            {UInt256{1}, 1u},  // tradeLast
+            {UInt256{2}, 0u},
+            {UInt256{1}, 1u},
         };
 
         auto const result = bookChangesFor(env, {tradeFirst, tradeLast}, order);
