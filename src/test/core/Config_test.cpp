@@ -205,6 +205,8 @@ public:
 
 #endif  // _MSC_VER
 
+namespace {
+
 /**
  * Send a stream's output to a buffer of our own, and restore it when done.
  */
@@ -218,6 +220,14 @@ private:
     std::streambuf* const saved_;
 
 public:
+    /**
+     * Send the stream's output back where it went before.
+     */
+    ~StreamRedirectGuard()
+    {
+        stream_.rdbuf(saved_);
+    }
+
     /**
      * Send the stream's output to this guard's own buffer.
      *
@@ -242,15 +252,9 @@ public:
     {
         return captured_.str();
     }
-
-    /**
-     * Send the stream's output back where it went before.
-     */
-    ~StreamRedirectGuard()
-    {
-        stream_.rdbuf(saved_);
-    }
 };
+
+}  // namespace
 
 /**
  * Write an xrpld config file and remove when done.
@@ -292,7 +296,7 @@ public:
                 /* bQuiet */ true,
                 /* bSilent */ false,
                 /* bStandalone */ false),
-            "setup failed for " + file_.string());
+            std::format("setup failed for {}", file_.string()));
     }
 
     [[nodiscard]] Config const&
@@ -444,6 +448,13 @@ port_wss_admin
         using namespace std::filesystem;
         auto const cwd = current_path();
 
+        // Restore the working directory even when a call below throws, so that
+        // the suites that run after this one do not start in a removed one.
+        ScopeExit const restoreCwd{[&cwd] {
+            std::error_code ec;
+            current_path(cwd, ec);
+        }};
+
         // Config file in current directory.
         {
             // Use a temporary directory for testing.
@@ -479,7 +490,7 @@ port_wss_admin
             {
                 error = e.what();
             }
-            BEAST_EXPECT(error.starts_with("Failed to read '" + missing.string() + "'"));
+            BEAST_EXPECT(error.starts_with(std::format("Failed to read '{}'", missing.string())));
 
             // Nothing was read, so no data directory is created.
             BEAST_EXPECT(!exists(Path(td.path()) / std::string{Config::kDatabaseDirName}));
@@ -509,9 +520,9 @@ port_wss_admin
                 detail::EnvVarGuard const xdgGuard("XDG_CONFIG_HOME", tc.path());
 
                 // Create the config file in '${XDG_CONFIG_HOME}/[systemName]'.
-                Path p = tc.file(systemName());
+                Path p = Path(tc.path()) / systemName();
                 create_directory(p);
-                p = tc.file(systemName() + "/" + std::string{Config::kConfigFileName});
+                p /= Config::kConfigFileName;
                 std::ofstream o(p.string());
                 o << detail::configContents("", "");
                 o.close();
@@ -540,13 +551,11 @@ port_wss_admin
                 detail::EnvVarGuard const xdgGuard("XDG_CONFIG_HOME", std::nullopt);
 
                 // Create the config file in '${HOME}/.config/[systemName]'.
-                std::string s = ".config";
-                Path p = tc.file(s);
+                Path p = Path(tc.path()) / ".config";
                 create_directory(p);
-                s += "/" + systemName();
-                p = tc.file(s);
+                p /= systemName();
                 create_directory(p);
-                p = tc.file(s + "/" + std::string{Config::kConfigFileName});
+                p /= Config::kConfigFileName;
                 std::ofstream o(p.string());
                 o << detail::configContents("", "");
                 o.close();
@@ -591,7 +600,7 @@ port_wss_admin
                 // The three directories setup() reports. Read the working
                 // directory back, because current_path() can resolve a symlink.
                 Path const searchedCwd = current_path();
-                std::string const searchedXdgDir = tc.path() + "/.config/" + systemName();
+                Path const searchedXdgDir = Path(tc.path()) / ".config" / systemName();
                 std::string const searchedSystemDir = systemDir.string();
 
                 // Capture stderr around the setup() call only, so the
@@ -609,7 +618,7 @@ port_wss_admin
 
                 // Assert the directory paths, not the wording of the header.
                 BEAST_EXPECT(reported.contains(searchedCwd.string()));
-                BEAST_EXPECT(reported.contains(searchedXdgDir));
+                BEAST_EXPECT(reported.contains(searchedXdgDir.string()));
                 BEAST_EXPECT(reported.contains(searchedSystemDir));
 
                 // A run with no config file names no data directory. This call
@@ -619,9 +628,6 @@ port_wss_admin
             }
         }
 #endif  // _MSC_VER
-
-        // Restore the current working directory.
-        current_path(cwd);
     }
     void
     testConfigSearch()
