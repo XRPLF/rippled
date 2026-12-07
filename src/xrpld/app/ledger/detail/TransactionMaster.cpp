@@ -4,6 +4,7 @@
 #include <xrpld/app/misc/Transaction.h>
 
 #include <xrpl/basics/RangeSet.h>
+#include <xrpl/basics/TaggedCache.h>
 #include <xrpl/basics/TaggedCache.ipp>  // IWYU pragma: keep
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
@@ -26,6 +27,29 @@
 #include <variant>
 
 namespace xrpl {
+
+namespace {
+
+// Replaces `txn` with the cached transaction of `id`, or caches `txn` when there is none. A copy
+// without its signing fields is never cached, so it cannot stand in for the full transaction;
+// a cached full transaction stands in for it.
+void
+canonicalizeLoaded(
+    TaggedCache<UInt256, Transaction>& cache,
+    UInt256 const& id,
+    std::shared_ptr<Transaction>& txn)
+{
+    if (!signaturesOmitted(*txn->getSTransaction()))
+    {
+        cache.canonicalizeReplaceClient(id, txn);
+    }
+    else if (auto cached = cache.fetch(id))
+    {
+        txn = std::move(cached);
+    }
+}
+
+}  // namespace
 
 TransactionMaster::TransactionMaster(Application& app)
     : app_(app)
@@ -76,7 +100,7 @@ TransactionMaster::fetch(UInt256 const& txnID, ErrorCodeI& ec)
     auto [txn, txnMeta] = std::get<TxPair>(v);
 
     if (txn)
-        cache_.canonicalizeReplaceClient(txnID, txn);
+        canonicalizeLoaded(cache_, txnID, txn);
 
     return std::pair{std::move(txn), std::move(txnMeta)};
 }
@@ -100,7 +124,7 @@ TransactionMaster::fetch(
     auto [txn, txnMeta] = std::get<TxPair>(v);
 
     if (txn)
-        cache_.canonicalizeReplaceClient(txnID, txn);
+        canonicalizeLoaded(cache_, txnID, txn);
 
     return std::pair{std::move(txn), std::move(txnMeta)};
 }
@@ -148,7 +172,7 @@ TransactionMaster::canonicalize(std::shared_ptr<Transaction>* pTransaction)
     {
         auto txn = *pTransaction;
         // VFALCO NOTE canonicalize can change the value of txn!
-        cache_.canonicalizeReplaceClient(tid, txn);
+        canonicalizeLoaded(cache_, tid, txn);
         *pTransaction = txn;
     }
 }
