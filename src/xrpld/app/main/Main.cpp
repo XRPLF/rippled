@@ -587,7 +587,7 @@ run(int argc, char* const* argv)
         bool const configRead = config->setup(
             configFile, vm.contains("quiet"), vm.contains("silent"), vm.contains("standalone"));
 
-        if (missingConfigIsFatal(configRead, rpcClientMode))
+        if (missingConfigIsFatal(ConfigRead{configRead}, RpcClientMode{rpcClientMode}))
             return 1;
     }
     catch (std::exception const& e)

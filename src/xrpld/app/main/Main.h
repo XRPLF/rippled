@@ -3,6 +3,16 @@
 namespace xrpl {
 
 /**
+ * Whether setup read a config file.
+ */
+enum class ConfigRead : bool { No = false, Yes };
+
+/**
+ * Whether a positional argument selects the RPC client.
+ */
+enum class RpcClientMode : bool { No = false, Yes };
+
+/**
  * Whether the absence of a config file must end the run.
  *
  * Config::setup throws for a file it found but could not read, so reaching here
@@ -14,9 +24,9 @@ namespace xrpl {
  * @return True when the run cannot continue.
  */
 [[nodiscard]] inline bool
-missingConfigIsFatal(bool configRead, bool rpcClientMode)
+missingConfigIsFatal(ConfigRead configRead, RpcClientMode rpcClientMode)
 {
-    return !configRead && !rpcClientMode;
+    return configRead == ConfigRead::No && rpcClientMode == RpcClientMode::No;
 }
 
 }  // namespace xrpl

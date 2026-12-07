@@ -432,7 +432,7 @@ Config::setup(std::string const& strConf, bool bQuiet, bool bSilent, bool bStand
     if (configRead)
     {
         {
-            // load() may have set a new value for the dataDir
+            // The config file can name another data directory.
             std::string const dbPath(legacy(Sections::kDatabasePath));
             if (!dbPath.empty())
             {
@@ -508,9 +508,7 @@ Config::load(std::filesystem::path const& configFile)
     // quotes of its own.
     auto const fileName = configFile.string();
 
-    // NOTE: this writes to cerr because we want cout to be reserved
-    // for the writing of the json response (so that stdout can be part of a
-    // pipeline, for instance)
+    // This writes to cerr, because cout is reserved for the JSON response.
     if (!quiet_)
         std::cerr << std::format("Loading: '{}'\n", fileName);
 
