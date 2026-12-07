@@ -47,17 +47,29 @@ public:
     getSet(UInt256 const& setHash, bool acquire) = 0;
 
     /**
+     * Whether a transaction set is being acquired from the network.
+     *
+     * @param setHash The transaction set ID (digest of the SHAMap root node).
+     * @return Whether data for it is taken.
+     */
+    virtual bool
+    isAcquiring(UInt256 const& setHash) = 0;
+
+    /**
      * Add a transaction set from a LedgerData message.
      *
      * @param setHash The transaction set ID (digest of the SHAMap root node).
      * @param peer The peer that sent the message.
      * @param message The LedgerData message.
+     * @param requested Whether it answers a request this node made of `peer`;
+     *        only then is `peer` asked for more.
      */
     virtual void
     gotData(
         UInt256 const& setHash,
         std::shared_ptr<Peer> peer,
-        std::shared_ptr<protocol::TMLedgerData> message) = 0;
+        std::shared_ptr<protocol::TMLedgerData> message,
+        bool requested) = 0;
 
     /**
      * Add a transaction set.

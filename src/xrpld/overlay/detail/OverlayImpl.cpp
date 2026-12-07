@@ -23,6 +23,7 @@
 #include <xrpl/basics/contract.h>
 #include <xrpl/basics/make_SSLContext.h>
 #include <xrpl/basics/random.h>
+#include <xrpl/basics/scope.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/core/LexicalCast.h>
 #include <xrpl/beast/insight/Collector.h>
@@ -36,6 +37,7 @@
 #include <xrpl/config/BasicConfig.h>
 #include <xrpl/config/Constants.h>
 #include <xrpl/core/HashRouter.h>
+#include <xrpl/core/Job.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/peerfinder/Config.h>
 #include <xrpl/peerfinder/Slot.h>
@@ -84,6 +86,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <queue>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -601,6 +604,18 @@ OverlayImpl::stop()
 void
 OverlayImpl::onWrite(beast::PropertyStream::Map& stream)
 {
+    // Manifest intake queue metrics. Snapshot under the queue mutex in a single
+    // standalone lock (never nested with another) so an operator can tune the
+    // kMaxManifestQueue* caps and observe the two drop paths. Peak size is the
+    // one value needed to size the caps; the counts show sustained pressure.
+    {
+        std::scoped_lock const lock(manifestQueueMutex_);
+        stream["manifest_queue_peak_size"] = manifestQueueHighWater_;
+        stream["manifest_overflow_drops"] = manifestOverflowCount_;
+        stream["manifest_dead_peer_drops"] = manifestDeadPeerDrops_;
+        stream["manifest_per_peer_cap_hits"] = manifestPerPeerCapHits_;
+    }
+
     beast::PropertyStream::Set set("traffic", stream);
     auto const stats = traffic_.getCounts();
     for (auto const& pair : stats)
@@ -645,8 +660,282 @@ OverlayImpl::activate(std::shared_ptr<PeerImp> const& peer)
 void
 OverlayImpl::onPeerDeactivate(Peer::ID id)
 {
-    std::scoped_lock const lock(mutex_);
-    ids_.erase(id);
+    {
+        std::scoped_lock const lock(mutex_);
+        ids_.erase(id);
+    }
+    // Reset per-peer manifest state on disconnect.
+    std::scoped_lock const lock(manifestQueueMutex_);
+    manifestQueueByPeer_.erase(id);
+}
+
+void
+OverlayImpl::enqueueManifests(
+    std::shared_ptr<protocol::TMManifests> const& m,
+    std::shared_ptr<PeerImp> const& from,
+    std::size_t bytes)
+{
+    bool startJob = false;
+    auto const fromId = from->id();
+    // Per-peer cap on queued messages (count, not
+    // entries); global caps bound total memory.
+    auto const perPeerCap = tuning::kMaxManifestQueuedPerPeer;
+    bool perPeerCapExceeded = false;
+
+    // Overflow log values snapshotted under the lock and emitted after it is
+    // released: the overflow path fires precisely during a flood, the
+    // contention this change exists to relieve, so the lock must not be held
+    // across the log call. overflowDropped != 0 gates the (rate-limited) log.
+    std::size_t overflowDropped = 0;
+    std::size_t overflowQueued = 0;
+    std::size_t overflowBytes = 0;
+    {
+        std::scoped_lock const lock(manifestQueueMutex_);
+
+        // Per-peer quota, checked before globals. Excess is rejected, not
+        // enqueued. Looked up rather than default-inserted so a message that
+        // is then tail-dropped leaves no zero-count entry behind.
+        auto const peerIt = manifestQueueByPeer_.find(fromId);
+        if (peerIt != manifestQueueByPeer_.end() && peerIt->second.queued >= perPeerCap)
+        {
+            ++manifestPerPeerCapHits_;
+            perPeerCapExceeded = true;
+        }
+        // Tail-drop when either bound is reached: the message-count cap or the
+        // byte budget. The per-message wire size is already capped at ingress,
+        // but the count cap alone would still permit many GiB of queued
+        // payload, so the byte budget is the memory guard that matters. Either
+        // bound reached means a sustained flood, surfaced via the counter.
+        else if (
+            manifestQueue_.size() >= tuning::kMaxManifestQueue ||
+            manifestQueueBytes_ + bytes > tuning::kMaxManifestQueueBytes)
+        {
+            ++manifestOverflowCount_;
+            if (manifestOverflowCount_ % tuning::kManifestOverflowLogInterval == 1)
+            {
+                // Snapshot the values; emit the warn line after unlocking.
+                overflowDropped = manifestOverflowCount_;
+                overflowQueued = manifestQueue_.size();
+                overflowBytes = manifestQueueBytes_;
+            }
+        }
+        else
+        {
+            manifestQueue_.push({.message = m, .from = from, .fromId = fromId, .bytes = bytes});
+            manifestQueueBytes_ += bytes;
+            ++manifestQueueByPeer_[fromId].queued;
+            manifestQueueHighWater_ = std::max(manifestQueueHighWater_, manifestQueue_.size());
+
+            if (!manifestJobRunning_)
+            {
+                manifestJobRunning_ = true;
+                startJob = true;
+            }
+        }
+    }
+
+    // Only the flooder pays: one flat charge per rejected message. Whether the
+    // sender is disconnected is left to the resource manager's accumulation
+    // and decay, as for every other message type, so a sustained flood is
+    // dropped within seconds while a peer that overflows by a few messages
+    // during a drain stall is not.
+    if (perPeerCapExceeded)
+    {
+        from->charge(resource::kFeeHeavyBurdenPeer, "manifest intake per-peer cap");
+    }
+
+    if (overflowDropped != 0)
+    {
+        JLOG(journal_.warn()) << "Manifests: intake queue full (" << overflowQueued
+                              << " message(s), " << overflowBytes << " byte(s)); dropped "
+                              << overflowDropped << " message(s), this one " << bytes << " byte(s)";
+    }
+
+    if (startJob)
+    {
+        armManifestDrainJob();
+    }
+}
+
+void
+OverlayImpl::armManifestDrainJob()
+{
+    // addJob fails only once the JobQueue has
+    // stopped; clear the gate anyway so no
+    // failure mode can wedge intake.
+    if (!app_.getJobQueue().addJob(JtManifest, "RcvManifests", [this] { processManifestQueue(); }))
+    {
+        JLOG(journal_.debug()) << "Manifests: drain job rejected";
+        std::scoped_lock const lock(manifestQueueMutex_);
+        manifestJobRunning_ = false;
+    }
+}
+
+void
+OverlayImpl::processManifestQueue()
+{
+    // Aggregate counters for this drain pass, so the pass emits a single
+    // summary line rather than one per message. All are plain integer ops
+    // updated under the pop lock, so aggregating them adds no extra lock
+    // acquisition and no per-message logging.
+    std::size_t itemsDrained = 0;
+    std::size_t manifestsDrained = 0;
+    std::size_t maxDepth = 0;
+    std::size_t deadPeerDrops = 0;
+
+    // Process at most kManifestDrainBatch items before yielding this worker
+    // back to the pool. Counts every popped item (including messages skipped
+    // because their peer disconnected) so a queue full of dead-peer entries
+    // can't pin the thread either.
+    std::size_t processedThisBatch = 0;
+    bool reArm = false;
+
+    // Safety net: an escaping exception
+    // must not leave the gate set.
+    ScopeFail const clearGate([this] {
+        std::scoped_lock const lock(manifestQueueMutex_);
+        manifestJobRunning_ = false;
+    });
+
+    // Wall-clock start of this pass, for the elapsed bound checked at the batch
+    // boundary below (kManifestDrainMaxElapsed).
+    auto const drainStart = std::chrono::steady_clock::now();
+
+    for (;;)
+    {
+        // Yield if the JobQueue is stopping. Application::stop() stops the
+        // JobQueue (which waits for this running job) before it stops the
+        // overlay's peers, so an unbounded drain that keeps consuming messages
+        // from still-active peers could block shutdown indefinitely. On the
+        // stop signal, leave any remainder in the queue and return: it holds
+        // no peer references (QueuedManifest::from is a weak_ptr) and is
+        // released when the overlay tears the queue down moments later.
+        if (app_.getJobQueue().isStopping())
+        {
+            std::scoped_lock const lock(manifestQueueMutex_);
+            manifestJobRunning_ = false;
+            break;
+        }
+
+        // Batch boundary: hand the worker back to the pool so other jobs can
+        // interleave under a sustained flood. The pass ends at whichever bound
+        // is reached first: kManifestDrainBatch messages, or
+        // kManifestDrainMaxElapsed of wall-clock. Bounding wall-clock too means
+        // a burst of slow-to-verify manifests can't hold the worker long enough
+        // to overshoot the JtManifest load target even while under the count
+        // cap. If work remains, keep the gate set and re-arm a follow-up
+        // JtManifest job below; otherwise reset the gate. Under normal load the
+        // queue empties before either bound, so the whole queue is drained in
+        // one pass with no re-arm.
+        if (processedThisBatch == tuning::kManifestDrainBatch ||
+            std::chrono::steady_clock::now() - drainStart >= tuning::kManifestDrainMaxElapsed)
+        {
+            std::scoped_lock const lock(manifestQueueMutex_);
+            if (manifestQueue_.empty())
+            {
+                manifestJobRunning_ = false;
+            }
+            else
+            {
+                // manifestJobRunning_ stays true across the hand-off
+                reArm = true;
+            }
+            break;
+        }
+
+        QueuedManifest item;
+        {
+            std::scoped_lock const lock(manifestQueueMutex_);
+            if (manifestQueue_.empty())
+            {
+                manifestJobRunning_ = false;
+                break;
+            }
+            // Depth observed while this item is still queued, read under the
+            // lock we already hold for the pop (no second acquisition).
+            maxDepth = std::max(maxDepth, manifestQueue_.size());
+            item = std::move(manifestQueue_.front());
+            manifestQueue_.pop();
+            manifestQueueBytes_ -= item.bytes;
+            // Release this peer's slot; erase the entry once its queued count
+            // is zero. The entry may already be gone if the peer disconnected
+            // while the message was queued.
+            if (auto const peerIt = manifestQueueByPeer_.find(item.fromId);
+                peerIt != manifestQueueByPeer_.end())
+            {
+                if (peerIt->second.queued > 0)
+                    --peerIt->second.queued;
+                if (peerIt->second.queued == 0)
+                    manifestQueueByPeer_.erase(peerIt);
+            }
+        }
+        ++processedThisBatch;
+
+        // The sending peer may have disconnected while the message was queued.
+        // Lock the weak_ptr; if the peer is gone, skip the message rather than
+        // resurrect it. onManifests needs a live peer for its journal and to
+        // charge the sender.
+        auto const from = item.from.lock();
+        if (!from)
+        {
+            ++deadPeerDrops;
+            continue;
+        }
+
+        ++itemsDrained;
+        manifestsDrained += static_cast<std::size_t>(item.message ? item.message->list_size() : 0);
+
+        // Never let a single message's failure escape the drain loop: an
+        // exception here would skip the manifestJobRunning_ reset below and
+        // permanently wedge the gate, silently stalling all future manifest
+        // intake. Log and move on to the next queued message instead.
+        // Time one message: a downstream stall (DB/lock)
+        // pins this worker; batch caps miss in-message time.
+        auto const processStart = std::chrono::steady_clock::now();
+        try
+        {
+            onManifests(item.message, from);
+        }
+        catch (std::exception const& e)
+        {
+            JLOG(journal_.warn()) << "Manifests: processing exception: " << e.what();
+        }
+        // Surfaces an in-message stall the batch caps miss.
+        if (auto const elapsed = std::chrono::steady_clock::now() - processStart;
+            elapsed >= tuning::kManifestSlowProcessWarn)
+        {
+            JLOG(journal_.warn())
+                << "Manifests: slow processing "
+                << std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count()
+                << "ms for one message from peer " << from->id();
+        }
+    }
+
+    // Fold this pass's dead-peer skips into the cumulative counter so an
+    // operator can see the drop path that fires under reconnect storms. Only
+    // acquire the lock when there is something to add.
+    if (deadPeerDrops != 0)
+    {
+        std::scoped_lock const lock(manifestQueueMutex_);
+        manifestDeadPeerDrops_ += deadPeerDrops;
+    }
+
+    // One line per drain pass: how much this single JtManifest job chewed
+    // through, how many messages were dropped because their peer had gone, and
+    // how deep the intake queue backed up while it ran.
+    if (itemsDrained != 0 || deadPeerDrops != 0)
+    {
+        JLOG(journal_.debug()) << "Manifests: drained " << itemsDrained << " message(s), "
+                               << manifestsDrained << " manifest(s), " << deadPeerDrops
+                               << " dead-peer drop(s), max queue depth " << maxDepth;
+    }
+
+    // Re-arm outside the lock: the queue was non-empty at the batch boundary
+    // and the gate is still set, so this posts the follow-up job.
+    if (reArm)
+    {
+        armManifestDrainJob();
+    }
 }
 
 void
@@ -659,10 +948,15 @@ OverlayImpl::onManifests(
     // Process every trusted manifest, but stop processing untrusted ones once
     // the configured untrusted count has been handled, so the work stays
     // bounded. Trusted manifests are always processed: dropping one would delay
-    // a validator key rotation reaching this node.
+    // a validator key rotation reaching this node. The scan itself is not
+    // count-capped: a peer's connect-time message carries all of its trusted
+    // manifests, which may exceed this node's max_trusted_count, and the list
+    // is shuffled, so a count cap could skip a trusted rotation. The scan is
+    // bounded by the ingress byte cap (maxManifestsMessageSize) instead.
     auto const maxUntrusted = untrustedManifestCount(app_.config().maxUntrustedCount);
     auto const total = static_cast<std::size_t>(m->list_size());
     std::size_t untrusted = 0;
+    std::size_t throttled = 0;
     bool skippedUntrusted = false;
 
     protocol::TMManifests relay;
@@ -697,7 +991,21 @@ OverlayImpl::onManifests(
                 isTrusted ? ManifestRateLimitCapPolicy::Uncapped
                           : ManifestRateLimitCapPolicy::Capped);
 
-            if (result == ManifestDisposition::Accepted)
+            if (result == ManifestDisposition::Invalid)
+            {
+                // Every node verifies a manifest before relaying it, so a
+                // well-behaved peer never sends one that fails here. Charge the
+                // sender and stop: the rest of the message is not processed,
+                // so one message costs at most one failed check.
+                from->charge(resource::kFeeInvalidSignature, "invalid manifest");
+                JLOG(journal.debug())
+                    << "Manifests: stopped at #" << i + 1 << " of " << total << ": invalid";
+                break;
+            }
+
+            if (result == ManifestDisposition::Accepted ||
+                result == ManifestDisposition::AcceptedProbation ||
+                result == ManifestDisposition::UntrustedThrottled)
             {
                 // N.B.: this is important; the applyManifest call above moves
                 //       the loaded Manifest out of the optional so we need to
@@ -710,6 +1018,16 @@ OverlayImpl::onManifests(
                 // NOLINTBEGIN(bugprone-unchecked-optional-access) assert above
                 app_.getOPs().pubManifest(*mo);
                 // NOLINTEND(bugprone-unchecked-optional-access)
+
+                // Probation entries are held locally until the key validates;
+                // a throttled update is relayed by the cache once the key
+                // validates after the interval. Neither charges the sender.
+                if (result != ManifestDisposition::Accepted)
+                {
+                    if (result == ManifestDisposition::UntrustedThrottled)
+                        ++throttled;
+                    continue;
+                }
 
                 relay.add_list()->set_stobject(s);
 
@@ -740,6 +1058,12 @@ OverlayImpl::onManifests(
                              << " untrusted";
     }
 
+    if (throttled > 0)
+    {
+        JLOG(journal.debug()) << "Manifests: " << throttled << " of " << total
+                              << " untrusted updates stored with relay deferred";
+    }
+
     if (!relay.list().empty())
     {
         forEach([m2 = std::make_shared<Message>(relay, protocol::mtMANIFESTS)](
@@ -748,13 +1072,19 @@ OverlayImpl::onManifests(
 }
 
 void
-OverlayImpl::reportInboundTraffic(TrafficCount::Category cat, int size)
+OverlayImpl::reportInboundTraffic(TrafficCount::Category cat, std::size_t size)
 {
     traffic_.addCount(cat, true, size);
 }
 
 void
-OverlayImpl::reportOutboundTraffic(TrafficCount::Category cat, int size)
+OverlayImpl::reportInboundBytes(TrafficCount::Category cat, std::size_t bytes)
+{
+    traffic_.addInboundBytes(cat, bytes);
+}
+
+void
+OverlayImpl::reportOutboundTraffic(TrafficCount::Category cat, std::size_t size)
 {
     traffic_.addCount(cat, false, size);
 }
@@ -1221,18 +1551,57 @@ OverlayImpl::broadcast(protocol::TMValidation const& m)
     forEach([sm](std::shared_ptr<PeerImp> const& p) { p->send(sm); });
 }
 
-std::set<Peer::ID>
-OverlayImpl::relay(protocol::TMValidation const& m, UInt256 const& uid, PublicKey const& validator)
+template <class Work>
+void
+OverlayImpl::runOnSlotsStrand(Work&& work)
 {
+    if (!slots_.baseSquelchReady())
+        return;
+
+    if (!strand_.running_in_this_thread())
+    {
+        post(strand_, std::forward<Work>(work));
+        return;
+    }
+
+    std::forward<Work>(work)();
+}
+
+std::function<void()>
+OverlayImpl::ignoredSquelchCallback()
+{
+    return [this] { reportInboundTraffic(TrafficCount::Category::SquelchIgnored, 0); };
+}
+
+std::set<Peer::ID>
+OverlayImpl::relay(
+    protocol::TMValidation const& message,
+    UInt256 const& uid,
+    PublicKey const& validator,
+    bool isTrusted)
+{
+    // A copy that arrives after the relay reaches the squelch slots by uid
+    // alone. So the signer is recorded first. shouldRelay is the only place
+    // the relay time is set. The record is made, or posted to the strand,
+    // before shouldRelay runs. The strand runs posts in order. So a copy that
+    // sees the relay time finds the record in the slots. The exceptions are a
+    // record that has aged out and base squelching that became ready after
+    // the relay.
+    runOnSlotsStrand([this, uid, validator] { slots_.recordSigner(uid, validator); });
+
     if (auto const toSkip = app_.getHashRouter().shouldRelay(uid))
     {
-        auto const sm = std::make_shared<Message>(m, protocol::mtVALIDATION, validator);
-        forEach([&](std::shared_ptr<PeerImp> const& p) {
-            if (!toSkip->contains(p->id()))
-                p->send(sm);
+        auto const category = isTrusted ? TrafficCount::Category::Validation
+                                        : TrafficCount::Category::ValidationUntrusted;
+        auto const sm =
+            std::make_shared<Message>(message, protocol::mtVALIDATION, validator, category);
+        forEach([&](std::shared_ptr<PeerImp> const& peer) {
+            if (!toSkip->contains(peer->id()))
+                peer->send(sm);
         });
         return *toSkip;
     }
+
     return {};
 }
 
@@ -1249,6 +1618,7 @@ OverlayImpl::getManifestsMessage()
         // inside the callback would invert the lock order used elsewhere
         // (see onManifests) and risk deadlock. Capture the manifest hash now,
         // while we have the Manifest object, for the suppression key.
+        // Probation entries are local-only and never sent to peers.
         struct CachedManifest
         {
             PublicKey masterKey;
@@ -1258,7 +1628,9 @@ OverlayImpl::getManifestsMessage()
         std::vector<CachedManifest> cached;
         app_.getValidatorManifests().forEachManifest(
             [&cached](std::size_t s) { cached.reserve(s); },
-            [&cached](Manifest const& manifest) {
+            [&cached](Manifest const& manifest, std::optional<UntrustedTier> tier) {
+                if (tier == UntrustedTier::Probation)
+                    return;
                 cached.push_back({
                     .masterKey = manifest.masterKey,
                     .serialized = manifest.serialized,
@@ -1315,24 +1687,25 @@ OverlayImpl::getManifestsMessage()
 void
 OverlayImpl::relay(
     UInt256 const& hash,
-    std::optional<std::reference_wrapper<protocol::TMTransaction>> tx,
+    protocol::TMTransaction const& tx,
     std::set<Peer::ID> const& toSkip)
 {
-    if (tx)
+    try
     {
-        auto const& txn = tx->get();
-        SerialIter sit(makeSlice(txn.rawtransaction()));
-        try
+        SerialIter sit(makeSlice(tx.rawtransaction()));
+
+        // Pseudo-transactions are neither relayed nor queued for reduce-relay.
+        if (isPseudoTx(STTx{sit}))
         {
-            if (isPseudoTx(STTx{sit}))
-                tx.reset();
-        }
-        catch (std::exception const&)
-        {
-            // Could not construct STTx, not relaying
-            JLOG(journal_.debug()) << "Could not construct STTx: " << hash;
+            JLOG(journal_.debug()) << "Pseudo-transactions must not be relayed: " << hash;
             return;
         }
+    }
+    catch (std::exception const&)
+    {
+        // Could not construct STTx, not relaying
+        JLOG(journal_.debug()) << "Could not construct STTx: " << hash;
+        return;
     }
 
     relayChecked(hash, tx, toSkip);
@@ -1345,45 +1718,23 @@ OverlayImpl::relay(
     std::set<Peer::ID> const& toSkip)
 {
     if (isPseudoTx(tx))
-    {
-        relayChecked(tx.getTransactionID(), std::nullopt, toSkip);
-    }
-    else
-    {
-        relayChecked(tx.getTransactionID(), m, toSkip);
-    }
+        return;
+
+    relayChecked(tx.getTransactionID(), m, toSkip);
 }
 
 void
 OverlayImpl::relayChecked(
     UInt256 const& hash,
-    std::optional<std::reference_wrapper<protocol::TMTransaction const>> tx,
+    protocol::TMTransaction const& tx,
     std::set<Peer::ID> const& toSkip)
 {
-    bool const relay = tx.has_value();
-
     Overlay::PeerSequence peers = {};
     std::size_t total = 0;
     std::size_t disabled = 0;
     std::size_t enabledInSkip = 0;
 
-    if (!relay)
-    {
-        if (!app_.config().txReduceRelayEnable)
-            return;
-
-        peers = getActivePeers(toSkip, total, disabled, enabledInSkip);
-        JLOG(journal_.trace()) << "not relaying tx, total peers " << peers.size();
-        for (auto const& p : peers)
-        {
-            if (p->txReduceRelayEnabled())
-                p->addTxQueue(hash);
-        }
-        return;
-    }
-
-    auto const& txn = tx->get();
-    auto const sm = std::make_shared<Message>(txn, protocol::mtTRANSACTION);
+    auto const sm = std::make_shared<Message>(tx, protocol::mtTRANSACTION);
     peers = getActivePeers(toSkip, total, disabled, enabledInSkip);
     auto const minRelay = app_.config().txReduceRelayMinPeers + disabled;
 
@@ -1490,13 +1841,18 @@ OverlayImpl::sendEndpoints()
     for (auto const& e : result)
     {
         std::shared_ptr<PeerImp> peer;
+        bool activated{};
         {
             std::scoped_lock const lock(mutex_);
             auto const iter = peers_.find(e.first);
             if (iter != peers_.end())
                 peer = iter->second.lock();
+
+            // Only an activated peer (in ids_) is sent endpoints: an inbound one may still be
+            // writing its handshake response, and a send would start a second write on the stream.
+            activated = peer && ids_.contains(peer->id());
         }
-        if (peer)
+        if (activated)
             peer->sendEndpoints(e.second.begin(), e.second.end());
     }
 }
@@ -1511,13 +1867,13 @@ OverlayImpl::sendTxQueue() const
 }
 
 std::shared_ptr<Message>
-makeSquelchMessage(PublicKey const& validator, bool squelch, uint32_t squelchDuration)
+makeSquelchMessage(PublicKey const& validator, bool squelch, std::chrono::seconds squelchDuration)
 {
     protocol::TMSquelch m;
     m.set_squelch(squelch);
     m.set_validatorpubkey(validator.data(), validator.size());
     if (squelch)
-        m.set_squelchduration(squelchDuration);
+        m.set_squelchduration(squelchDuration.count());
     return std::make_shared<Message>(m, protocol::mtSQUELCH);
 }
 
@@ -1528,12 +1884,13 @@ OverlayImpl::unsquelch(PublicKey const& validator, Peer::ID id) const
     {
         // optimize - multiple message with different
         // validator might be sent to the same peer
-        peer->send(makeSquelchMessage(validator, false, 0));
+        peer->send(makeSquelchMessage(validator, false, std::chrono::seconds{0}));
     }
 }
 
 void
-OverlayImpl::squelch(PublicKey const& validator, Peer::ID id, uint32_t squelchDuration) const
+OverlayImpl::squelch(PublicKey const& validator, Peer::ID id, std::chrono::seconds squelchDuration)
+    const
 {
     if (auto const peer = findPeerByShortID(id); peer)
     {
@@ -1548,27 +1905,10 @@ OverlayImpl::updateSlotAndSquelch(
     std::set<Peer::ID>&& peers,
     protocol::MessageType type)
 {
-    if (!slots_.baseSquelchReady())
-        return;
-
-    if (!strand_.running_in_this_thread())
-    {
-        post(
-            strand_,
-            // Must capture copies of reference parameters (i.e. key, validator)
-            [this, key = key, validator = validator, peers = std::move(peers), type] mutable {
-                updateSlotAndSquelch(key, validator, std::move(peers), type);
-            });
-
-        return;
-    }
-
-    for (auto const id : peers)
-    {
-        slots_.updateSlotAndSquelch(key, validator, id, type, [&] {
-            reportInboundTraffic(TrafficCount::Category::SquelchIgnored, 0);
-        });
-    }
+    runOnSlotsStrand([this, key, validator, peers = std::move(peers), type] {
+        for (auto const id : peers)
+            slots_.updateSlotAndSquelch(key, validator, id, type, ignoredSquelchCallback());
+    });
 }
 
 void
@@ -1578,37 +1918,27 @@ OverlayImpl::updateSlotAndSquelch(
     Peer::ID peer,
     protocol::MessageType type)
 {
-    if (!slots_.baseSquelchReady())
-        return;
+    runOnSlotsStrand([this, key, validator, peer, type] {
+        slots_.updateSlotAndSquelch(key, validator, peer, type, ignoredSquelchCallback());
+    });
+}
 
-    if (!strand_.running_in_this_thread())
-    {
-        {
-            post(
-                strand_,
-                // Must capture copies of reference parameters (i.e. key, validator)
-                [this, key = key, validator = validator, peer, type] {
-                    updateSlotAndSquelch(key, validator, peer, type);
-                });
-        }
-        return;
-    }
-
-    slots_.updateSlotAndSquelch(key, validator, peer, type, [&] {
-        reportInboundTraffic(TrafficCount::Category::SquelchIgnored, 0);
+void
+OverlayImpl::updateSlotAndSquelch(UInt256 const& key, Peer::ID peer, protocol::MessageType type)
+{
+    runOnSlotsStrand([this, key, peer, type] {
+        slots_.updateSlotAndSquelch(key, peer, type, ignoredSquelchCallback());
     });
 }
 
 void
 OverlayImpl::deletePeer(Peer::ID id)
 {
-    if (!strand_.running_in_this_thread())
-    {
-        post(strand_, [this, id] { deletePeer(id); });
-        return;
-    }
-
-    slots_.deletePeer(id, true);
+    // Always a posted task, even when already on the strand: the caller is the
+    // peer's destructor, which can run inside a slot handler on this strand,
+    // and the slots must not change while they are being iterated. Peer ids are
+    // never reused, so the entry is harmless until the task runs.
+    post(strand_, [this, id] { slots_.deletePeer(id, true); });
 }
 
 void
