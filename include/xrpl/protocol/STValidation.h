@@ -236,7 +236,7 @@ STValidation::STValidation(
 
     // First, set our own public key:
     if (!isKeyAllowed(pk, KeyRole::ValidatorSigning, EnabledAlgorithms::compiled()))
-        logicError("We can only use secp256k1 keys for signing validations");
+        logicError("The algorithm of this key cannot sign validations");
 
     setFieldVL(sfSigningPubKey, pk.slice());
     setFieldU32(sfSigningTime, signTime.time_since_epoch().count());

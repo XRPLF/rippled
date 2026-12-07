@@ -198,7 +198,7 @@ verifyDigest(
 {
     auto const* const algorithm = keyAlgorithmOf(publicKey);
     if (algorithm == nullptr || algorithm->operations->verifyDigest == nullptr)
-        logicError("sign: secp256k1 required for digest signing");
+        logicError("verifyDigest: the algorithm of this key cannot verify a digest");
 
     return algorithm->operations->verifyDigest(publicKey, digest, sig, mustBeFullyCanonical);
 }
