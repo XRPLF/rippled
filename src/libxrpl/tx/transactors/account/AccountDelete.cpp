@@ -279,10 +279,8 @@ AccountDelete::preclaim(PreclaimContext const& ctx)
 
     auto const sleAccount = ctx.view.read(keylet::account(account));
     XRPL_ASSERT(sleAccount, "xrpl::AccountDelete::preclaim : non-null account");
-    // LCOV_EXCL_START checkSeqProxy returned terNO_ACCOUNT for a missing account
     if (!sleAccount)
         return terNO_ACCOUNT;
-    // LCOV_EXCL_STOP
 
     // If an issuer has any issued NFTs resident in the ledger then it
     // cannot be deleted.

@@ -331,9 +331,7 @@ doAccountObjects(rpc::JsonContext& context)
 
         for (auto [name, type] : kDeletionBlockers)
         {
-            // LCOV_EXCL_START the arcs not taken are the exceptions of the JSON reads
             if (params.isMember(jss::type) && name != params[jss::type])
-            // LCOV_EXCL_STOP
             {
                 continue;
             }

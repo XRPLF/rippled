@@ -718,14 +718,11 @@ transactionConstructImpl(
     {
         std::string reason;
         tpTrans = std::make_shared<Transaction>(stTx, reason, app);
-        // LCOV_EXCL_START getTransactionID() returns a member and does not
-        // throw, so the status is NEW
         if (tpTrans->getStatus() != TransStatus::NEW)
         {
             ret.first = rpc::makeError(RpcInternal, "Unable to construct transaction: " + reason);
             return ret;
         }
-        // LCOV_EXCL_STOP
     }
     try
     {
@@ -767,7 +764,7 @@ transactionConstructImpl(
             }
         }
     }
-    catch (std::exception&)  // LCOV_EXCL_LINE each throw here is a std::exception
+    catch (std::exception&)
     {
         // Assume that any exceptions are related to transaction sterilization.
         tpTrans.reset();

@@ -185,8 +185,6 @@ doSubmit(rpc::JsonContext& context)
 
     std::string reason;
     auto transaction = std::make_shared<Transaction>(stTx, reason, context.app);
-    // LCOV_EXCL_START getTransactionID() returns a member and does not
-    // throw, so the status is NEW
     if (transaction->getStatus() != TransStatus::NEW)
     {
         jvResult[jss::error] = "invalidTransaction";
@@ -194,7 +192,6 @@ doSubmit(rpc::JsonContext& context)
 
         return jvResult;
     }
-    // LCOV_EXCL_STOP
 
     try
     {
@@ -217,9 +214,7 @@ doSubmit(rpc::JsonContext& context)
         jvResult[jss::tx_json] = transaction->getJson(JsonOptions::Values::None);
         jvResult[jss::tx_blob] = strHex(transaction->getSTransaction()->getSerializer().peekData());
 
-        // LCOV_EXCL_START processTransaction gave the transaction a result
         if (temUNCERTAIN != transaction->getResult())
-        // LCOV_EXCL_STOP
         {
             std::string sToken;
             std::string sHuman;
@@ -252,7 +247,6 @@ doSubmit(rpc::JsonContext& context)
 
         return jvResult;
     }
-    // LCOV_EXCL_START the JSON build throws only when an allocation fails
     catch (std::exception& e)
     {
         jvResult[jss::error] = "internalJson";
@@ -260,7 +254,6 @@ doSubmit(rpc::JsonContext& context)
 
         return jvResult;
     }
-    // LCOV_EXCL_STOP
 }
 
 }  // namespace xrpl

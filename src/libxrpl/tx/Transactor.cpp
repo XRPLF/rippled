@@ -318,12 +318,10 @@ Transactor::preflight2(PreflightContext const& ctx)
     // batch.
     if (ctx.tx.isFlag(tfInnerBatchTxn))
     {
-        // LCOV_EXCL_START preflight1 returned for each of the two conditions
         if (!ctx.rules.enabled(featureBatchV1_1))
             return temINVALID_FLAG;
         if (!ctx.parentBatchId.has_value())
             return temINVALID_INNER_BATCH;
-        // LCOV_EXCL_STOP
         return tesSUCCESS;
     }
     // Do not add any checks after this point that are relevant for
@@ -741,7 +739,7 @@ Transactor::checkSeqProxy(ReadView const& view, STTx const& tx, beast::Journal j
             return tefPAST_SEQ;
         }
     }
-    else if (tSeqProx.isTicket())  // LCOV_EXCL_LINE a SeqProxy is a sequence or a ticket
+    else if (tSeqProx.isTicket())
     {
         // Bypass the type comparison. Apples and oranges.
         if (aSeq.value() <= tSeqProx.value())
@@ -958,11 +956,8 @@ Transactor::apply()
         preFeeBalance_ = STAmount{(*sle)[sfBalance]}.xrp();
 
         TER result = consumeSeqProxy(sle);
-        // LCOV_EXCL_START consumeSeqProxy returns an error only from ticketDelete, and
-        // each error of ticketDelete needs a ledger entry that is missing or damaged
         if (!isTesSuccess(result))
             return result;
-        // LCOV_EXCL_STOP
 
         result = payFee();
         if (!isTesSuccess(result))

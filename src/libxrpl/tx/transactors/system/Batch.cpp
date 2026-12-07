@@ -243,14 +243,12 @@ Batch::preflight(PreflightContext const& ctx)
 
     if (ctx.tx.isFieldPresent(sfSponsorFlags))
     {
-        // LCOV_EXCL_START preflight1 refused a reserve sponsor on a Batch
         if (isReserveSponsored(ctx.tx))
         {
             JLOG(ctx.j.debug()) << "BatchTrace[" << parentBatchId << "]:"
                                 << "spfSponsorReserve is not allowed on outer Batch.";
             return temINVALID_FLAG;
         }
-        // LCOV_EXCL_STOP
     }
 
     auto const& rawTxns = ctx.tx.getFieldArray(sfRawTransactions);

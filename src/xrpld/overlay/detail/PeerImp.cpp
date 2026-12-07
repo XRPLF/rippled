@@ -3085,10 +3085,7 @@ PeerImp::checkTransaction(
                 tx->getStatus() == TransStatus::NEW,
                 "xrpl::PeerImp::checkTransaction Transaction created "
                 "correctly");
-            // LCOV_EXCL_START getTransactionID() returns a member and does not
-            // throw, so the status is NEW
             if (tx->getStatus() == TransStatus::NEW)
-            // LCOV_EXCL_STOP
             {
                 JLOG(pJournal_.debug()) << "Processing " << (batch ? "batch" : "unsolicited")
                                         << " pseudo-transaction tx " << tx->getID();
@@ -3123,9 +3120,7 @@ PeerImp::checkTransaction(
                     checkIngressValidity(app_, *stx, validatedRules);
                 valid != Validity::Valid)
             {
-                // LCOV_EXCL_START each result that is not valid has a reason
                 if (!validReason.empty())
-                // LCOV_EXCL_STOP
                 {
                     JLOG(pJournal_.debug()) << "Exception checking transaction: " << validReason;
                 }
@@ -3178,8 +3173,6 @@ PeerImp::checkTransaction(
         std::string reason;
         auto tx = std::make_shared<Transaction>(stx, reason, app_);
 
-        // LCOV_EXCL_START getTransactionID() returns a member and does not
-        // throw, so the status is NEW
         if (tx->getStatus() == TransStatus::INVALID)
         {
             if (!reason.empty())
@@ -3190,7 +3183,6 @@ PeerImp::checkTransaction(
             charge(resource::kFeeInvalidSignature, "tx (impossible)");
             return;
         }
-        // LCOV_EXCL_STOP
 
         bool const trusted = any(flags & HashRouterFlags::TRUSTED);
         app_.getOPs().processTransaction(tx, trusted, false, NetworkOPs::FailHard::No);

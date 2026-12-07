@@ -237,7 +237,7 @@ transResults()
         MAKE_ERROR(terINSUF_RESERVE,          "The account cannot hold the reserve of this entry; it may succeed once it holds more XRP."),
 
         MAKE_ERROR(tesSUCCESS,                "The transaction was applied. Only final in a validated ledger."),
-    };  // LCOV_EXCL_LINE the arcs are the guard and the exceptions of the static initializer
+    };
     // clang-format on
 
 #undef MAKE_ERROR
