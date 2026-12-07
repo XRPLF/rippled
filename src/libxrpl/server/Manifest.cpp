@@ -557,9 +557,7 @@ ManifestCache::applyGossip(
                 onLedger->masterKey == m.masterKey && onLedger->serialized != m.serialized &&
                 onLedger->sequence >= m.sequence)
             {
-                auto const disposition = applyManifest(std::move(*onLedger), policy);
-                if (disposition == ManifestDisposition::Accepted ||
-                    disposition == ManifestDisposition::Stale)
+                if (applyManifest(std::move(*onLedger), policy) == ManifestDisposition::Accepted)
                     return ManifestDisposition::Stale;
             }
         }
