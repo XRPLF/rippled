@@ -63,6 +63,9 @@ SANITIZER_SUPPRESSIONS = {
 SANITIZER_DIR = f"/usr/share/{BASE_NAME}/sanitizers"
 SANITIZER_DIR_ARG = f"-Dsanitizer_suppressions_dir={SANITIZER_DIR}"
 
+# Where those files are in the source tree.
+SUPPRESSIONS_SRC_DIR = SRC_DIR / "sanitizers" / "suppressions"
+
 # Files both packaging systems consume, staged under the same names.
 STAGED_FROM_BUILD = ("xrpld", "validator-keys", "validator-keys-LICENSE")
 STAGED_FROM_SRC = {
@@ -96,7 +99,9 @@ def run(*command: object, cwd: Path | None = None) -> None:
 def capture(*command: object, env: dict[str, str] | None = None) -> str:
     """Run a command and return its stdout, stripped.
 
-    'env' adds variables to the environment of the command.
+    @param command The command and its arguments.
+    @param env Variables to add to the environment of the command.
+    @return The standard output of the command, stripped.
     """
     argv = [str(part) for part in command]
     # stderr is left alone so a failing command explains itself.
@@ -178,7 +183,12 @@ def package_name(variant: str) -> str:
 
 
 def read_version(xrpld: Path, variant: str) -> str:
-    """Read the version from the binary that is about to be packaged."""
+    """Read the version from the binary that is about to be packaged.
+
+    @param xrpld The binary.
+    @param variant The variant that the package is built as.
+    @return The version that the binary reports.
+    """
     env = sanitizer_environment(variant) if variant in SANITIZER_VARIANTS else {}
     fields = capture(xrpld, "--version", env=env).partition("\n")[0].split()
     assert len(fields) >= 3, f"cannot read a version from {xrpld} --version"
@@ -214,7 +224,11 @@ def strip_sanitizers(reported: str, variant: str) -> str:
 
 
 def sanitizer_suppressions(variant: str) -> dict[str, str]:
-    """The suppression files of a sanitizer variant, by environment variable."""
+    """The suppression files of a sanitizer variant.
+
+    @param variant The sanitizer variant that the package is built as.
+    @return The name of each suppression file, by environment variable.
+    """
     return SANITIZER_SUPPRESSIONS[SANITIZER_VARIANTS[variant]]
 
 
@@ -238,7 +252,7 @@ def sanitizer_environment(variant: str) -> dict[str, str]:
     @param variant The sanitizer variant that the package is built as.
     @return The option that names the suppression file, by environment variable.
     """
-    source = SRC_DIR / "sanitizers" / "suppressions"
+    source = SUPPRESSIONS_SRC_DIR
     return {
         variable: suppressions_option(source / name)
         for variable, name in sanitizer_suppressions(variant).items()
@@ -267,10 +281,15 @@ def check_sanitizer_dir(xrpld: Path, variant: str) -> None:
 
 
 def stage_sanitizer_suppressions(dest: Path, variant: str) -> None:
-    """Stage the suppression files of the variant's sanitizer in dest/sanitizers."""
+    """Stage the suppression files of the variant's sanitizer in dest/sanitizers.
+
+    @param dest The staging directory of the package.
+    @param variant The sanitizer variant that the package is built as.
+    @return None.
+    """
     staged = dest / "sanitizers"
     staged.mkdir(parents=True, exist_ok=True)
-    source = SRC_DIR / "sanitizers" / "suppressions"
+    source = SUPPRESSIONS_SRC_DIR
     for name in sanitizer_suppressions(variant).values():
         shutil.copy2(source / name, staged / name)
 
@@ -399,7 +418,18 @@ def build_deb(
     name: str,
     variant: str,
 ) -> None:
-    """Stage the debian directory and its sources, then build the binary DEBs."""
+    """Stage the debian directory and its sources, then build the binary DEBs.
+
+    @param build_dir The directory with the binaries, in which the package is built.
+    @param version The version of the package.
+    @param reported The version that the binary reports, for the changelog.
+    @param pkg_release The release number of the package.
+    @param channel The release channel of the package.
+    @param epoch The time for the timestamps of the package.
+    @param name The name of the package.
+    @param variant The variant that the package is built as.
+    @return None.
+    """
     staging = build_dir / "debbuild" / "source"
     stage_common(build_dir, staging)
     stage_debian(staging / "debian", name)
