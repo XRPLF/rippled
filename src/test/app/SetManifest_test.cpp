@@ -578,13 +578,20 @@ class SetManifest_test : public beast::unit_test::Suite
             expectEngineResult(result, "tesSUCCESS");
             env.close();
 
-            // A SetManifest has no top-level signing field to leave out, so a
-            // copy read from a WitnessSeparation leaf is not marked as stripped.
+            // The submitted SetManifest carries an empty TxnSignature, which a
+            // WitnessSeparation leaf leaves out like any other signing field.
             uint256 id;
             BEAST_EXPECT(id.parseHex(result[jss::tx_json][jss::hash].asString()));
             auto const [read, meta] = env.closed()->txRead(id);
             if (BEAST_EXPECT(read))
-                BEAST_EXPECT(!signaturesOmitted(*read));
+            {
+                BEAST_EXPECT(!read->isFieldPresent(sfTxnSignature));
+                BEAST_EXPECT(signaturesOmitted(*read));
+                BEAST_EXPECT(read->getTransactionID() == id);
+            }
+            auto const submitted = envelope(env, manifest, master.id());
+            BEAST_EXPECT(submitted->isFieldPresent(sfTxnSignature));
+            BEAST_EXPECT(!signaturesOmitted(*submitted));
 
             auto const byMaster = env.le(keylet::manifest(master.pk()));
             auto const byEphemeral = env.le(keylet::manifest(ephemeral.pk()));

@@ -342,8 +342,7 @@ isPseudoTx(STObject const& tx);
  * the top-level signing fields.
  *
  * True when the transaction has neither TxnSignature nor Signers and is neither a
- * pseudo-transaction, a Batch inner transaction nor a SetManifest (whose authority is the
- * manifest's own signatures, inside sfManifest). Every other transaction that a ledger applies
+ * pseudo-transaction nor a Batch inner transaction. Every other transaction that a ledger applies
  * carries one of those two fields, so the rule needs no ledger rules.
  */
 bool
