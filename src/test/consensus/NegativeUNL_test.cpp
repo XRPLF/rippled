@@ -656,6 +656,64 @@ class NegativeUNL_test : public beast::unit_test::Suite
         }
     }
 
+    // A Falcon validator key is taken by UNLModify and read back from the negative UNL only with
+    // QuantumFalcon; Quantum, QuantumUOV and OnChainManifests do not enable it. A Dilithium key is
+    // not taken with QuantumFalcon alone.
+    void
+    testUNLModifyFalcon()
+    {
+        auto const falcon = randomKeyPair(KeyType::Falcon).first;
+        auto const dilithium = randomKeyPair(KeyType::Dilithium).first;
+        auto const all = jtx::testableAmendments();
+        struct Case
+        {
+            char const* what;
+            FeatureBitset features;
+            PublicKey validator;
+            bool enabled;
+        };
+        for (auto const& c : {
+                 Case{"Falcon without QuantumFalcon", all - featureQuantumFalcon, falcon, false},
+                 Case{"Falcon with QuantumFalcon", all, falcon, true},
+                 Case{"Dilithium with QuantumFalcon only", all - featureQuantum, dilithium, false},
+             })
+        {
+            testcase << "UNLModify, " << c.what;
+            jtx::Env env(*this, c.features);
+            auto l = std::make_shared<Ledger>(
+                kCreateGenesis,
+                Rules{env.app().config().features},
+                env.app().config().fees.toFees(),
+                std::vector<UInt256>{},
+                env.app().getNodeFamily());
+            for (auto i = 0; i < 256 - 1; ++i)
+                l = std::make_shared<Ledger>(*l, env.app().getTimeKeeper().closeTime());
+            l->updateNegativeUNL();
+
+            // Disable at one flag ledger: validatorToDisable, then negativeUNL at the next.
+            {
+                OpenView accum(&*l);
+                BEAST_EXPECT(applyAndTestResult(
+                    env, accum, createTx(true, l->seq(), c.validator), c.enabled));
+                accum.apply(*l);
+            }
+            BEAST_EXPECT(l->validatorToDisable().has_value() == c.enabled);
+            for (auto i = 0; i < 256; ++i)
+                l = std::make_shared<Ledger>(*l, env.app().getTimeKeeper().closeTime());
+            l->updateNegativeUNL();
+            BEAST_EXPECT(l->negativeUNL().contains(c.validator) == c.enabled);
+            if (!c.enabled)
+                continue;
+
+            // Re-enable at the flag ledger after: validatorToReEnable.
+            OpenView accum(&*l);
+            BEAST_EXPECT(
+                applyAndTestResult(env, accum, createTx(false, l->seq(), c.validator), true));
+            accum.apply(*l);
+            BEAST_EXPECT(l->validatorToReEnable() == c.validator);
+        }
+    }
+
     void
     run() override
     {
@@ -663,6 +721,7 @@ class NegativeUNL_test : public beast::unit_test::Suite
         testUNLModifyDilithium();
         testUNLModifyUOV();
         testUNLModifyQuantumUOV();
+        testUNLModifyFalcon();
     }
 };
 
@@ -1815,10 +1874,51 @@ class NegativeUNLVoteOffline_test : public beast::unit_test::Suite
     }
 
     void
+    testDoVotingFalcon()
+    {
+        testcase("Do Voting with Falcon validator keys");
+        auto const all = jtx::testableAmendments();
+        for (bool const falcon : {false, true})
+        {
+            //== 2 validators named by Falcon keys offline, negativeUNL empty
+            //-- txSet.size = 1 with QuantumFalcon, 0 without
+            NetworkHistory history = {
+                *this,
+                {
+                    .numNodes = 20,
+                    .negUNLSize = 0,
+                    .hasToDisable = false,
+                    .hasToReEnable = false,
+                    .numLedgers = {},
+                    .features = falcon ? all : all - featureQuantumFalcon,
+                }};
+            BEAST_EXPECT(history.goodHistory);
+            if (!history.goodHistory)
+                continue;
+            for (std::size_t i = 0; i < 2; ++i)
+            {
+                history.unlKeySet.erase(history.unlKeys[i]);
+                history.unlNodeIdSet.erase(history.unlNodeIDs[i]);
+                history.unlKeys[i] = randomKeyPair(KeyType::Falcon).first;
+                history.unlKeySet.insert(history.unlKeys[i]);
+                history.unlNodeIDs[i] = calcNodeID(history.unlKeys[i]);
+                history.unlNodeIdSet.insert(history.unlNodeIDs[i]);
+            }
+            history.walkHistoryAndAddValidations(
+                [&](std::shared_ptr<Ledger const> const& l, std::size_t idx) -> bool {
+                    // skip node 0 and node 1
+                    return idx > 1;
+                });
+            BEAST_EXPECT(voteAndCheck(history, history.unlNodeIDs.back(), falcon ? 1 : 0));
+        }
+    }
+
+    void
     run() override
     {
         testDoVoting();
         testDoVotingUov();
+        testDoVotingFalcon();
     }
 };
 

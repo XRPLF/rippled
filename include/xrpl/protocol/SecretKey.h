@@ -30,6 +30,8 @@ public:
     // round-3 draft was 2528). SecretKey.cpp asserts this against the
     // library's CRYPTO_SECRETKEYBYTES.
     static constexpr std::size_t kDilithiumSize = 2560;
+    // Falcon-512 secret keys are 1281 bytes: the header byte 0x59, f, g and F.
+    static constexpr std::size_t kFalconSize = 1281;
 
 private:
     // Erases the kDilithiumSize bytes of a Dilithium key, then frees them.
@@ -41,9 +43,20 @@ private:
 
     using DilithiumBytes = std::unique_ptr<std::uint8_t[], SecureDelete>;
 
+    // Erases the kFalconSize bytes of a Falcon key, then frees them.
+    struct FalconSecureDelete
+    {
+        void
+        operator()(std::uint8_t* p) const noexcept;
+    };
+
+    using FalconBytes = std::unique_ptr<std::uint8_t[], FalconSecureDelete>;
+
     // The bytes of a Dilithium key, owned by this key alone, or null for a 32-byte key. They are
     // on the heap so that a SecretKey stays small on the stack.
     DilithiumBytes dilithium_;
+    // The bytes of a Falcon key, owned by this key alone, or null for every other key.
+    FalconBytes falcon_;
     // The bytes of a secp256k1 or Ed25519 key; all zero for a Dilithium key and after a move.
     std::uint8_t buf_[kSize]{};
 
@@ -98,12 +111,16 @@ public:
     [[nodiscard]] std::uint8_t const*
     data() const
     {
+        if (falcon_)
+            return falcon_.get();
         return dilithium_ ? dilithium_.get() : buf_;
     }
 
     [[nodiscard]] std::size_t
     size() const
     {
+        if (falcon_)
+            return kFalconSize;
         return dilithium_ ? kDilithiumSize : kSize;
     }
 
@@ -144,9 +161,14 @@ private:
     // Copies kDilithiumSize bytes into a new heap block.
     static DilithiumBytes
     makeDilithium(std::uint8_t const* bytes);
+
+    // Copies kFalconSize bytes into a new heap block.
+    static FalconBytes
+    makeFalcon(std::uint8_t const* bytes);
 };
 
 // A SecretKey of any type is a pointer and 32 bytes.
+// The pointer of a Falcon key is a second pointer.
 static_assert(sizeof(SecretKey) <= 48, "SecretKey must stay small");
 
 bool
@@ -190,6 +212,10 @@ randomSecretKey(KeyType type);
  * against Grover search, below the category 2 of ML-DSA-44. A key from
  * randomSecretKey(KeyType::Dilithium) has the full 256 bits.
  *
+ * A Falcon key is generated from a SHAKE256 stream that absorbs the ASCII
+ * domain "XRPL Falcon-512 key" and the 16 seed bytes, so it has at most 128
+ * bits of seed entropy.
+ *
  * @param type the type of key to generate
  * @param seed the seed the key is derived from
  * @return the secret key
@@ -202,6 +228,8 @@ generateSecretKey(KeyType type, Seed const& seed);
  *
  * @throws std::invalid_argument for a Dilithium secret key that is not 2560 bytes, or whose tr
  *     is not H(pk, 64).
+ * @throws std::invalid_argument for a Falcon secret key that is not 1281 bytes or is not a
+ *     Falcon-512 secret key.
  */
 PublicKey
 derivePublicKey(KeyType type, SecretKey const& sk);
@@ -246,6 +274,10 @@ randomKeyPair(KeyType type);
  * is hashed.
  *
  * @throws std::invalid_argument for a Dilithium key with a secret key that is not 2560 bytes.
+ *
+ * A Falcon key signs the 32 digest bytes as its message.
+ *
+ * @throws std::invalid_argument for a Falcon key with a secret key that is not 1281 bytes.
  */
 /** @{ */
 Buffer
@@ -265,6 +297,10 @@ signDigest(KeyType type, SecretKey const& sk, UInt256 const& digest)
  * reference, `sk` is the key's 32 byte seed.
  *
  * @throws std::invalid_argument for a Dilithium key with a secret key that is not 2560 bytes.
+ *
+ * A Falcon signature is the padded form, PublicKey::kFalconSignatureSize bytes.
+ *
+ * @throws std::invalid_argument for a Falcon key with a secret key that is not 1281 bytes.
  */
 /** @{ */
 Buffer

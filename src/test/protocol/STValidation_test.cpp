@@ -401,6 +401,37 @@ public:
         roundTrip(KeyType::Dilithium);
     }
 
+    // A validation signed with a Falcon key round-trips and verifies: the whole 666-byte
+    // signature and 897-byte key are kept, and verifyDigest checks it.
+    void
+    testFalconValidation()
+    {
+        testcase("falcon validation");
+
+        auto const [pk, sk] = randomKeyPair(KeyType::Falcon);
+        auto const signTime = NetClock::time_point{NetClock::duration{1}};
+        auto const signedValidation =
+            std::make_shared<STValidation>(signTime, pk, sk, calcNodeID(pk), [](STValidation& v) {
+                v.setFieldU32(sfLedgerSequence, 1);
+                v.setFieldH256(sfLedgerHash, uint256{});
+            });
+
+        Serializer s;
+        signedValidation->add(s);
+        SerialIter sit{s.slice()};
+        auto const parsed = std::make_shared<STValidation>(
+            sit,
+            [](PublicKey const& parsedPk) { return calcNodeID(parsedPk); },
+            STValidation::DeserializeOptions{
+                .checkSignature = true,
+                .requireCanonicalOrder = true,
+            });
+
+        BEAST_EXPECT(parsed->isValid());
+        BEAST_EXPECT(parsed->getSignerPublic() == pk);
+        BEAST_EXPECT(parsed->getSignature().size() == PublicKey::kFalconSignatureSize);
+    }
+
     void
     testUovReference()
     {
@@ -496,6 +527,7 @@ public:
     {
         testDeserialization();
         testMultiKeytypeAcceptance();
+        testFalconValidation();
         testUovReference();
     }
 };

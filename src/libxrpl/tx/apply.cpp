@@ -149,6 +149,13 @@ checkValidity(
     if (quantumGatesSignature(tx, rules))
         return {Validity::SigBad, "Invalid signature."};
 
+    // A transaction refused only because featureQuantumFalcon is disabled gets no cached verdict,
+    // so it is judged again once the amendment is enabled, and a good verdict reached with the
+    // amendment is not read without it. enabledPublicKeyType refuses its Falcon key, so no
+    // signature is verified.
+    if (falconGatesSignature(tx, rules))
+        return {Validity::SigBad, "Invalid signature."};
+
     // Pick the cache slot for this call's era; see kSfSiggoodOldPrefix above.
     // Only a transaction that carries a role signature, and only while the fix
     // is disabled, uses the separate slot. Every other transaction, and every
@@ -247,6 +254,8 @@ sigBadIsFinal(STTx const& tx, Rules const& rules)
     if (!rules.enabled(fixCleanup3_4_0) &&
         (tx.isFieldPresent(sfSponsorSignature) || tx.isFieldPresent(sfCounterpartySignature)))
         return false;
+    if (falconGatesSignature(tx, rules))
+        return false;
     return (pq::isEnabled(rules) || tx.pqKeyReferences().empty()) &&
         !quantumGatesSignature(tx, rules);
 }
@@ -281,6 +290,42 @@ quantumGatesSignature(STTx const& tx, Rules const& rules)
         for (auto const& batchSigner : tx.getFieldArray(sfBatchSigners))
         {
             if (signsWithDilithium(batchSigner))
+                return true;
+        }
+    }
+    return false;
+}
+
+bool
+falconGatesSignature(STTx const& tx, Rules const& rules)
+{
+    if (rules.enabled(featureQuantumFalcon))
+        return false;
+
+    auto const hasFalconKey = [](STObject const& sigObject) {
+        return sigObject.isFieldPresent(sfSigningPubKey) &&
+            publicKeyType(makeSlice(sigObject.getFieldVL(sfSigningPubKey))) == KeyType::Falcon;
+    };
+    // A signature object signs with its own key or through its Signers.
+    auto const signsWithFalcon = [&hasFalconKey](STObject const& sigObject) {
+        if (hasFalconKey(sigObject))
+            return true;
+        return sigObject.isFieldPresent(sfSigners) &&
+            std::ranges::any_of(sigObject.getFieldArray(sfSigners), hasFalconKey);
+    };
+
+    if (signsWithFalcon(tx))
+        return true;
+    for (auto const* field : {&sfCounterpartySignature, &sfSponsorSignature})
+    {
+        if (tx.isFieldPresent(*field) && signsWithFalcon(tx.getFieldObject(*field)))
+            return true;
+    }
+    if (tx.isFieldPresent(sfBatchSigners))
+    {
+        for (auto const& batchSigner : tx.getFieldArray(sfBatchSigners))
+        {
+            if (signsWithFalcon(batchSigner))
                 return true;
         }
     }

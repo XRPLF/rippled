@@ -271,6 +271,9 @@ class ValidatorList
     // pass getValidatedRules(), which can lag the ledger, and an amendment never turns off.
     bool quantumListsRebuilt_ = false;
 
+    // The same as quantumListsRebuilt_, for featureQuantumFalcon and Falcon keys.
+    bool falconListsRebuilt_ = false;
+
     // Set by the first updateTrusted call that reports QuantumUOV enabled. From then on a list
     // whose publisher manifest has a uov key is accepted whatever rules applyLists receives: the
     // fetch and peer paths pass getValidatedRules(), which can lag the ledger, and an amendment
@@ -536,6 +539,8 @@ public:
      * passes true re-parses the stored lists, whose Dilithium entries were dropped before
      * @param uovEnabled whether QuantumUOV is enabled in that ledger; the first call
      * that passes true applies the lists kept from publishers with a uov key
+     * @param falconEnabled whether featureQuantumFalcon is enabled in that ledger; the first call
+     * that passes true re-parses the stored lists, whose Falcon entries were dropped before
      *
      * @return TrustedKeyChanges instance with newly trusted or untrusted
      * node identities.
@@ -552,7 +557,8 @@ public:
         Overlay& overlay,
         HashRouter& hashRouter,
         bool quantumEnabled = false,
-        bool uovEnabled = false);
+        bool uovEnabled = false,
+        bool falconEnabled = false);
 
     /**
      * Get quorum value for current trusted key set
@@ -859,6 +865,9 @@ private:
      * @param uov Whether a publisher manifest with a uov key is accepted; without it the list is
      *     kept for rebuildListsForUov
      *
+     * @param falcon Whether a Falcon key is accepted, in the publisher manifest and in the
+     *     list's entries
+     *
      * @return `ListDisposition::Accepted`, plus some of the publisher
      *     information, if list was successfully applied
      *
@@ -877,6 +886,7 @@ private:
         std::optional<UInt256> const& hash,
         bool quantum,
         bool uov,
+        bool falcon,
         ScopedLock const&);
 
     // applyLists with the mutex held and the key types the lists are parsed with.
@@ -889,6 +899,7 @@ private:
         std::optional<UInt256> const& hash,
         bool quantum,
         bool uov,
+        bool falcon,
         ScopedLock const& lock);
 
     // Keeps a list whose publisher manifest `m` has a uov key, received before QuantumUOV was
@@ -916,6 +927,11 @@ private:
     // A uov reference in a list is accepted as it was before the rebuild: uovListsRebuilt_.
     void
     rebuildListsForQuantum(ScopedLock const& lock, NetClock::time_point closeTime);
+
+    // Re-parses the stored lists as rebuildListsForQuantum does, with featureQuantumFalcon
+    // enabled, and sets falconListsRebuilt_.
+    void
+    rebuildListsForFalcon(ScopedLock const& lock, NetClock::time_point closeTime);
 
     static void
     buildBlobInfos(

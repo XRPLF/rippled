@@ -129,6 +129,113 @@ class RCLCxPeerPos_test : public beast::unit_test::Suite
     }
 
     void
+    testFalconProposalSignature()
+    {
+        testcase("Falcon proposal signature verification");
+
+        // Generate falcon keypair
+        auto const [publicKey, secretKey] = randomKeyPair(KeyType::Falcon);
+
+        // Verify key type
+        BEAST_EXPECT(publicKeyType(publicKey) == KeyType::Falcon);
+
+        // Create a proposal with test data
+        uint256 const prevLedger{42};
+        uint256 const position{100};
+        std::uint32_t const proposeSeq = 5;
+        auto const closeTime = NetClock::time_point{NetClock::duration{123456}};
+        auto const now = NetClock::time_point{NetClock::duration{123456}};
+        NodeID const nodeID = calcNodeID(publicKey);
+
+        RCLCxPeerPos::Proposal const proposal{
+            prevLedger, proposeSeq, position, closeTime, now, nodeID};
+
+        // Calculate signing hash (same as ConsensusProposal::signingHash())
+        uint256 const signingHash = sha512Half(
+            HashPrefix::Proposal,
+            std::uint32_t(proposal.proposeSeq()),
+            proposal.closeTime().time_since_epoch().count(),
+            proposal.prevLedger(),
+            proposal.position());
+
+        // Sign the proposal
+        auto signature = signDigest(publicKey, secretKey, signingHash);
+
+        BEAST_EXPECT(!signature.empty());
+        BEAST_EXPECT(signature.size() == PublicKey::kFalconSignatureSize);
+
+        // Create unique suppression ID
+        Slice const sigSlice{signature.data(), signature.size()};
+        uint256 const suppression = proposalUniqueId(
+            proposal.position(),
+            proposal.prevLedger(),
+            proposal.proposeSeq(),
+            proposal.closeTime(),
+            publicKey.slice(),
+            sigSlice);
+
+        // Construct RCLCxPeerPos with the signature
+        RCLCxPeerPos const peerPos{publicKey, sigSlice, suppression, proposal};
+
+        // The whole 666-byte signature is kept, and it verifies
+        BEAST_EXPECT(peerPos.signature().size() == PublicKey::kFalconSignatureSize);
+        BEAST_EXPECT(peerPos.checkSign());
+    }
+
+    void
+    testInvalidFalconSignature()
+    {
+        testcase("Invalid falcon proposal signature");
+
+        // Generate falcon keypair
+        auto const [publicKey, secretKey] = randomKeyPair(KeyType::Falcon);
+
+        // Create a proposal
+        uint256 const prevLedger{42};
+        uint256 const position{100};
+        std::uint32_t const proposeSeq = 5;
+        auto const closeTime = NetClock::time_point{NetClock::duration{123456}};
+        auto const now = NetClock::time_point{NetClock::duration{123456}};
+        NodeID const nodeID = calcNodeID(publicKey);
+
+        RCLCxPeerPos::Proposal const proposal{
+            prevLedger, proposeSeq, position, closeTime, now, nodeID};
+
+        // Calculate signing hash
+        uint256 const signingHash = sha512Half(
+            HashPrefix::Proposal,
+            std::uint32_t(proposal.proposeSeq()),
+            proposal.closeTime().time_since_epoch().count(),
+            proposal.prevLedger(),
+            proposal.position());
+
+        // Sign the proposal
+        auto signature = signDigest(publicKey, secretKey, signingHash);
+
+        // Corrupt the signature
+        if (signature.size() > 10)
+        {
+            *const_cast<uint8_t*>(signature.data() + 10) ^= 0xFF;  // Flip bits
+        }
+
+        // Create unique suppression ID
+        Slice const sigSlice{signature.data(), signature.size()};
+        uint256 const suppression = proposalUniqueId(
+            proposal.position(),
+            proposal.prevLedger(),
+            proposal.proposeSeq(),
+            proposal.closeTime(),
+            publicKey.slice(),
+            sigSlice);
+
+        // Construct RCLCxPeerPos with the corrupted signature
+        RCLCxPeerPos const peerPos{publicKey, sigSlice, suppression, proposal};
+
+        // Verify the signature should fail
+        BEAST_EXPECT(!peerPos.checkSign());
+    }
+
+    void
     testWrongKeyProposalSignature()
     {
         testcase("Proposal signed with wrong key");
@@ -281,6 +388,8 @@ public:
     {
         testDilithiumProposalSignature();
         testInvalidDilithiumSignature();
+        testFalconProposalSignature();
+        testInvalidFalconSignature();
         testWrongKeyProposalSignature();
         testSecp256k1ProposalSignature();
         testUovProposalSignature();

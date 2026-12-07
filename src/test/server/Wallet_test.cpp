@@ -1,6 +1,8 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/dilithium.h>
 
+#include <xrpl/basics/Blob.h>
+#include <xrpl/basics/Slice.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -34,6 +36,15 @@ class Wallet_test : public beast::unit_test::Suite
         using namespace std::filesystem;
         if (!exists(dbDir()))
             create_directory(dbDir());
+    }
+
+    // A copy of a Falcon secret key whose header byte is changed, which derivePublicKey refuses.
+    static SecretKey
+    withChangedHeader(SecretKey const& sk)
+    {
+        Blob bytes(sk.begin(), sk.end());
+        bytes[0] ^= 0x01;
+        return SecretKey{makeSlice(bytes)};
     }
 
     static void
@@ -277,6 +288,44 @@ class Wallet_test : public beast::unit_test::Suite
         std::filesystem::remove(dbDir() / dbName);
     }
 
+    // A stored Falcon identity whose secret key the server refuses (a changed header byte, or
+    // a secret of another size) is not returned; getNodeIdentity generates a
+    // new identity of the requested type instead.
+    void
+    testRejectsRefusedFalconSecret()
+    {
+        testcase("rejects_refused_falcon_secret");
+
+        ensureDir();
+        std::string const dbName = "wallet_refused_falcon.sqlite";
+
+        {
+            jtx::Env const env(*this);
+            DatabaseCon::Setup setup;
+            setup.dataDir = dbDir();
+            auto dbCon = makeTestWalletDB(setup, dbName, env.journal);
+
+            auto const [pk, sk] = randomKeyPair(KeyType::Falcon);
+            auto const pkB58 = toBase58(TokenType::NodePublic, pk);
+
+            for (auto const& storedSk : {withChangedHeader(sk), randomSecretKey()})
+            {
+                {
+                    auto session = dbCon->checkoutDb();
+                    insertIdentity(*session, pkB58, toBase58(TokenType::NodePrivate, storedSk));
+                }
+
+                auto session = dbCon->checkoutDb();
+                auto const [returnedPk, returnedSk] = getNodeIdentity(*session, KeyType::Falcon);
+
+                BEAST_EXPECT(returnedPk != pk);
+                BEAST_EXPECT(returnedPk == derivePublicKey(KeyType::Falcon, returnedSk));
+            }
+        }
+
+        std::filesystem::remove(dbDir() / dbName);
+    }
+
     // A stored secp256k1 identity whose secret is not a valid scalar (zero, or the group order) is
     // not returned; getNodeIdentity generates a new identity of the requested type instead.
     void
@@ -329,12 +378,15 @@ class Wallet_test : public beast::unit_test::Suite
     {
         testPreservesLegacyIdentity(KeyType::Secp256k1, "secp256k1");
         testPreservesLegacyIdentity(KeyType::Dilithium, "dilithium");
+        testPreservesLegacyIdentity(KeyType::Falcon, "falcon");
         testGeneratesRequestedTypeWhenAbsent(KeyType::Secp256k1, "secp256k1");
         testGeneratesRequestedTypeWhenAbsent(KeyType::Dilithium, "dilithium");
+        testGeneratesRequestedTypeWhenAbsent(KeyType::Falcon, "falcon");
         testRecoversFromCorruptedRow();
         testRejectsEd25519Identity();
         testRejectsUnparsableIdentity();
         testRejectsRefusedDilithiumSecret();
+        testRejectsRefusedFalconSecret();
         testRejectsInvalidSecp256k1Secret();
     }
 };

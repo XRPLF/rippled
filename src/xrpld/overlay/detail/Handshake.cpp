@@ -296,6 +296,9 @@ verifyHandshake(
                 // validated ledger; Ed25519 has never been valid for node identity.
                 auto const kt =
                     enabledPublicKeyType(pk->slice(), app.getLedgerMaster().getValidatedRules());
+                // A Falcon node key is accepted once featureQuantumFalcon is enabled there.
+                if (kt == KeyType::Falcon)
+                    return *pk;
                 if (kt != KeyType::Secp256k1 && kt != KeyType::Dilithium)
                     throw std::runtime_error("Unsupported public key type");
 

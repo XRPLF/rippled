@@ -12,6 +12,7 @@
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/jss.h>
@@ -322,6 +323,39 @@ public:
             BEAST_EXPECT(result[jss::error_code] == RpcInvalidParams);
             BEAST_EXPECT(result[jss::error_message] == "Invalid field 'key_type', not string.");
         }
+    }
+
+    void
+    testFalcon()
+    {
+        testcase("falcon");
+
+        testRandomWallet(std::string("falcon"));
+
+        // A seed gives the same Falcon key to wallet_propose and to keypairForSignature.
+        json::Value params;
+        params[jss::key_type] = "falcon";
+        params[jss::seed] = kSecP256K1Strings.masterSeed;
+        auto const result = walletPropose(params);
+        BEAST_EXPECT(!containsError(result));
+        BEAST_EXPECT(result[jss::key_type] == "falcon");
+        auto const publicKey =
+            parseBase58<PublicKey>(TokenType::AccountPublic, result[jss::public_key].asString());
+        if (!BEAST_EXPECT(publicKey))
+            return;
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+        BEAST_EXPECT(publicKeyType(*publicKey) == KeyType::Falcon);
+        BEAST_EXPECT(result[jss::public_key_hex] == strHex(*publicKey));
+        BEAST_EXPECT(result[jss::account_id] == toBase58(calcAccountID(*publicKey)));
+
+        json::Value signParams;
+        json::Value error;
+        signParams[jss::key_type] = "falcon";
+        signParams[jss::seed] = kSecP256K1Strings.masterSeed;
+        auto const keys = keypairForSignature(signParams, error);
+        BEAST_EXPECT(!containsError(error));
+        if (BEAST_EXPECT(keys); keys.has_value())
+            BEAST_EXPECT(keys->first == *publicKey);
     }
 
     void
@@ -889,6 +923,8 @@ public:
         testXrplLibEd25519();
 
         testKeypairForSignatureErrors();
+
+        testFalcon();
     }
 };
 

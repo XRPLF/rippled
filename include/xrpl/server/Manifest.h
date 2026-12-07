@@ -254,6 +254,30 @@ constexpr std::size_t kMaxDilithiumManifestBytes = 7616;
 constexpr std::size_t kMaxDilithiumManifestBase64 = base64::encodedSize(kMaxDilithiumManifestBytes);
 
 /**
+ * Largest manifest with no dilithium or uov key, with falcon keys, in decoded bytes.
+ *
+ *   Taking every field at its largest, a falcon master and signing key
+ *   (897 bytes each) with falcon signatures (666 bytes each), gives the
+ *   maximum below.
+ *
+ *       Field                    header + length + body = bytes
+ *       sfVersion   (U16)           2          0      2      4
+ *       sfSequence  (U32)           1          0      4      5
+ *       sfPublicKey (897)           1          2    897    900
+ *       sfSigningPubKey (897)       1          2    897    900
+ *       sfSignature (666)           1          2    666    669
+ *       sfMasterSignature (666)     2          2    666    670
+ *       sfDomain    (128)           1          1    128    130
+ *                                                        -----
+ *                                                         3278
+ *
+ *   A list's manifest is held to it while QuantumFalcon is enabled and
+ *   Quantum is not: see maxListedValidatorManifestBytes. The bound with
+ *   Quantum is larger, so it holds a falcon manifest too.
+ */
+constexpr std::size_t kMaxFalconManifestBytes = 3278;
+
+/**
  * Largest manifest, in decoded bytes.
  *
  *   The largest manifest has a uov master key and a uov signing key, each a
@@ -291,6 +315,25 @@ constexpr std::size_t kMaxManifestBytes = 96000;
 maxListedValidatorManifestBytes(bool quantumEnabled)
 {
     return quantumEnabled ? kMaxDilithiumManifestBytes : kMaxClassicalManifestBytes;
+}
+
+/**
+ * Largest validator manifest a validator list carries, in decoded bytes, as
+ * the overload without `falconEnabled`. A manifest with a falcon key is listed
+ * only while QuantumFalcon is enabled.
+ *
+ * @param quantumEnabled Whether Quantum is enabled.
+ * @param falconEnabled Whether QuantumFalcon is enabled.
+ * @return @ref kMaxDilithiumManifestBytes with Quantum, else
+ *         @ref kMaxFalconManifestBytes with QuantumFalcon, else
+ *         @ref kMaxClassicalManifestBytes.
+ */
+[[nodiscard]] constexpr std::size_t
+maxListedValidatorManifestBytes(bool quantumEnabled, bool falconEnabled)
+{
+    if (!quantumEnabled && falconEnabled)
+        return kMaxFalconManifestBytes;
+    return maxListedValidatorManifestBytes(quantumEnabled);
 }
 
 /**
@@ -454,6 +497,8 @@ manifestFromLedgerEntry(STLedgerEntry const& sle, beast::Journal journal);
  * master may sign for a uov signing key, and a uov master signs only for a uov
  * signing key: it gives a classical signing key nothing.
  *
+ * QuantumFalcon adds falcon keys, as Quantum adds dilithium keys.
+ *
  * @param m The manifest.
  * @param rules The rules in force for manifests.
  * @return false when a key is of a type the rules do not accept.
@@ -467,10 +512,11 @@ validatorKeysEnabled(Manifest const& m, Rules const& rules);
  * @param m The manifest.
  * @param quantumEnabled Whether Quantum is enabled.
  * @param uovEnabled Whether QuantumUOV is enabled.
+ * @param falconEnabled Whether QuantumFalcon is enabled.
  * @return false when a key is of a type that is not accepted.
  */
 [[nodiscard]] bool
-manifestKeysEnabled(Manifest const& m, bool quantumEnabled, bool uovEnabled);
+manifestKeysEnabled(Manifest const& m, bool quantumEnabled, bool uovEnabled, bool falconEnabled);
 
 /**
  * The validator reference of a manifest's uov master key, read from its first

@@ -223,6 +223,7 @@ private:
         BEAST_EXPECT(keyTypeOf(std::nullopt) == KeyType::Secp256k1);
         BEAST_EXPECT(keyTypeOf(std::string("secp256k1")) == KeyType::Secp256k1);
         BEAST_EXPECT(keyTypeOf(std::string("dilithium")) == KeyType::Dilithium);
+        BEAST_EXPECT(keyTypeOf(std::string("falcon")) == KeyType::Falcon);
 
         for (std::string const value : {"ed25519", "bogus", ""})
         {
@@ -244,6 +245,44 @@ private:
             ValidatorKeys const k{c, journal};
             BEAST_EXPECT(k.configInvalid());
             BEAST_EXPECT(!k.keys);
+        }
+
+        {
+            // a 32-byte token secret is not a Falcon key
+            Config c;
+            c.section(Sections::kValidatorToken).append(tokenBlob_);
+            c.section(Sections::kValidatorKeyType).append("falcon");
+            ValidatorKeys const k{c, journal};
+            BEAST_EXPECT(k.configInvalid());
+            BEAST_EXPECT(!k.keys);
+        }
+
+        {
+            // a token with a Falcon signing key and its 1281-byte secret
+            auto const master = randomKeyPair(KeyType::Secp256k1);
+            auto const signing = randomKeyPair(KeyType::Falcon);
+            STObject st(sfGeneric);
+            st[sfSequence] = 1;
+            st[sfPublicKey] = master.first;
+            st[sfSigningPubKey] = signing.first;
+            sign(st, HashPrefix::Manifest, KeyType::Falcon, signing.second);
+            sign(st, HashPrefix::Manifest, KeyType::Secp256k1, master.second, sfMasterSignature);
+            Serializer ser;
+            st.add(ser);
+            json::Value token;
+            token["manifest"] =
+                base64Encode(std::string(static_cast<char const*>(ser.data()), ser.size()));
+            token["validation_secret_key"] = strHex(signing.second);
+            Config c;
+            c.section(Sections::kValidatorToken).append(base64Encode(to_string(token)));
+            c.section(Sections::kValidatorKeyType).append("falcon");
+            ValidatorKeys const k{c, journal};
+            BEAST_EXPECT(!k.configInvalid());
+            if (BEAST_EXPECT(k.keys); k.keys.has_value())
+            {
+                BEAST_EXPECT(k.keys->masterPublicKey == master.first);
+                BEAST_EXPECT(k.keys->publicKey == signing.first);
+            }
         }
 
         {
@@ -279,6 +318,15 @@ private:
             auto const [pk, sk] = getNodeIdentity(app, cmdline);
             BEAST_EXPECT(pk == derivePublicKey(type, generateSecretKey(type, seed)));
             BEAST_EXPECT(pk == derivePublicKey(type, sk));
+        }
+
+        // [validator_key_type] falcon gives a Falcon node identity from [node_seed].
+        {
+            config.legacy(Sections::kValidatorKeyType, to_string(KeyType::Falcon));
+            auto const [pk, sk] = getNodeIdentity(app, cmdline);
+            BEAST_EXPECT(
+                pk == derivePublicKey(KeyType::Falcon, generateSecretKey(KeyType::Falcon, seed)));
+            BEAST_EXPECT(pk == derivePublicKey(KeyType::Falcon, sk));
         }
 
         config.legacy(Sections::kValidatorKeyType, "ed25519");

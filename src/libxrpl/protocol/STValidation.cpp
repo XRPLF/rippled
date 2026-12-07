@@ -106,6 +106,7 @@ STValidation::isValid() const noexcept
         XRPL_ASSERT(
             (publicKeyType(getSignerPublic()) == KeyType::Secp256k1 ||
              publicKeyType(getSignerPublic()) == KeyType::Dilithium ||
+             publicKeyType(getSignerPublic()) == KeyType::Falcon ||
              pq::isValidatorReference(getSignerPublic().slice())),
             "xrpl::STValidation::isValid : valid key type");
 

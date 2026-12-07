@@ -746,8 +746,9 @@ transactionConstructImpl(
             // Signing is outside consensus. Without featureQuantum, checkValidity refuses a
             // Dilithium signature because the amendment is disabled, not because the signature is
             // bad, so the signed transaction is still returned; submitting it is refused until
-            // the amendment is enabled.
-            if (!quantumGatesSignature(*sttxNew, rules) &&
+            // the amendment is enabled. The same holds for a Falcon signature without
+            // featureQuantumFalcon.
+            if (!quantumGatesSignature(*sttxNew, rules) && !falconGatesSignature(*sttxNew, rules) &&
                 checkValidity(
                     app.getHashRouter(),
                     *sttxNew,

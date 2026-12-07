@@ -127,6 +127,8 @@ proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules co
             return std::clamp<std::size_t>(sig.size(), 64, 72) == sig.size();
         case KeyType::Dilithium:
             return sig.size() == PublicKey::kDilithiumSignatureSize;
+        case KeyType::Falcon:
+            return sig.size() == PublicKey::kFalconSignatureSize;
         default:
             return false;
     }
@@ -3342,10 +3344,12 @@ PeerImp::checkPropose(
 
     // A cluster peer is known by its node key, which stands in for no post-quantum signature:
     // a proposal by a Dilithium key or a uov validator reference is checked whatever the peer.
+    // So is a proposal by a Falcon key.
     auto const proposalKeyType = publicKeyType(peerPos.publicKey());
     bool const postQuantum =
         proposalKeyType == KeyType::Dilithium || proposalKeyType == KeyType::UOV;
-    if ((!cluster() || postQuantum) && !peerPos.checkSign())
+    bool const falcon = proposalKeyType == KeyType::Falcon;
+    if ((!cluster() || postQuantum || falcon) && !peerPos.checkSign())
     {
         std::string const desc{"Proposal fails sig check"};
         JLOG(pJournal_.warn()) << desc;

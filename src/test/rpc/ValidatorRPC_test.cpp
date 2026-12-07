@@ -609,6 +609,11 @@ public:
             BEAST_EXPECT(keyForm.size() == 2 * 46'593 && keyForm.starts_with("F001"));
         }
         {
+            auto const result = create(std::string("falcon"));
+            BEAST_EXPECT(keyTypeOf(result) == KeyType::Falcon);
+            BEAST_EXPECT(result[jss::key_type] == "falcon");
+        }
+        {
             auto const result = create(std::string("ed25519"));
             BEAST_EXPECT(result[jss::error] == "badKeyType");
         }

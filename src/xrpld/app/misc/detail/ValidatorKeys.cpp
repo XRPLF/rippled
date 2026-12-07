@@ -41,7 +41,8 @@ configuredValidatorKeyType(Config const& config)
 
     auto const& lines = config.section(Sections::kValidatorKeyType).lines();
     auto const type = lines.empty() ? std::nullopt : keyTypeFromString(lines.front());
-    if (!type || (*type != KeyType::Secp256k1 && *type != KeyType::Dilithium))
+    if (!type ||
+        (*type != KeyType::Secp256k1 && *type != KeyType::Dilithium && *type != KeyType::Falcon))
         return invalid("it must be secp256k1 or dilithium");
     if (std::ranges::any_of(
             lines, [&type](std::string const& line) { return keyTypeFromString(line) != type; }))
@@ -147,6 +148,10 @@ ValidatorKeys::ValidatorKeys(Config const& config, beast::Journal j)
         {
             secretSize = SecretKey::kDilithiumSize;
         }
+        else if (*keyType == KeyType::Falcon)
+        {
+            secretSize = SecretKey::kFalconSize;
+        }
         if (token->validationSecret.size() != secretSize)
         {
             configInvalid_ = true;
@@ -160,7 +165,8 @@ ValidatorKeys::ValidatorKeys(Config const& config, beast::Journal j)
         auto const m = deserializeManifest(base64Decode(token->manifest));
         // The keys must be a pair that a manifest may carry once Quantum and QuantumUOV are
         // enabled: a uov master key signs only for a uov signing key.
-        if (!m || !pk || *pk != m->signingKey || !manifestKeysEnabled(*m, true, true))
+        // A Falcon key is accepted too.
+        if (!m || !pk || *pk != m->signingKey || !manifestKeysEnabled(*m, true, true, true))
         {
             configInvalid_ = true;
             JLOG(j.fatal()) << "Invalid token specified in [" << Sections::kValidatorToken << "]";

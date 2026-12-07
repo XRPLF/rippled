@@ -30,6 +30,7 @@ validationSeed(json::Value const& params)
 // {
 //   secret:   <string>  // optional
 //   key_type: <string>  // optional: "secp256k1" (default), "dilithium" or "uov"
+//                       // or "falcon"
 // }
 //
 // This command requires Role::ADMIN access because it makes
@@ -53,7 +54,8 @@ doValidationCreate(rpc::JsonContext const& context)
         if (!context.params[jss::key_type].isString())
             return rpc::expectedFieldError(jss::key_type, "string");
         auto const parsed = keyTypeFromString(context.params[jss::key_type].asString());
-        if (parsed != KeyType::Secp256k1 && parsed != KeyType::Dilithium && parsed != KeyType::UOV)
+        if (parsed != KeyType::Secp256k1 && parsed != KeyType::Dilithium &&
+            parsed != KeyType::UOV && parsed != KeyType::Falcon)
             return rpcError(RpcBadKeyType);
         keyType = *parsed;
     }

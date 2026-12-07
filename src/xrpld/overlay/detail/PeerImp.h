@@ -72,6 +72,8 @@ namespace detail {
  * 64 to 72 byte signature; with featureQuantum, a Dilithium key with a signature of exactly
  * PublicKey::kDilithiumSignatureSize (2420) bytes; or, with featureQuantumUOV, a uov validator
  * reference with a 135 byte signature.
+ * With featureQuantumFalcon, a Falcon key with a signature of exactly
+ * PublicKey::kFalconSignatureSize (666) bytes.
  */
 [[nodiscard]] bool
 proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules const& rules);
@@ -80,6 +82,7 @@ proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules co
  * Whether a TMSquelch names its validator by a key the rules accept: a secp256k1 or Ed25519 key,
  * a Dilithium key while featureQuantum is enabled, or a uov validator reference while
  * featureQuantumUOV is enabled.
+ * A Falcon key while featureQuantumFalcon is enabled.
  *
  * @param key The validatorPubKey of the message.
  * @param rules The rules of the last validated ledger.

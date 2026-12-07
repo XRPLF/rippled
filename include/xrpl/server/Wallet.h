@@ -98,6 +98,7 @@ clearNodeIdentity(soci::session& session);
  * The node's public identity is a secp256k1 or Dilithium keypair that is
  * (normally) randomly generated. This function returns the stored keypair,
  * securely generating one of `newKeyType` if none is stored.
+ * A stored Falcon keypair is kept too.
  *
  * @param session Session with the database.
  * @param newKeyType The key type of a newly generated identity.

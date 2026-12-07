@@ -33,6 +33,18 @@ extern "C" {
 #include <api.h>
 }
 
+// The PQClean header declares C functions without extern "C".
+extern "C" {
+#include <pqclean_falcon-padded-512_clean/api.h>
+}
+
+static_assert(
+    PQCLEAN_FALCONPADDED512_CLEAN_CRYPTO_PUBLICKEYBYTES == xrpl::PublicKey::kFalconSize,
+    "Falcon public key size mismatch");
+static_assert(
+    PQCLEAN_FALCONPADDED512_CLEAN_CRYPTO_BYTES == xrpl::PublicKey::kFalconSignatureSize,
+    "Falcon signature size mismatch");
+
 // api.h declares every mode; this unit is bound to mode 2 (ML-DSA-44) by the
 // pqcrystals_dilithium2_* names. An archive built for another DILITHIUM_MODE
 // exports no pqcrystals_dilithium2_ref_verify, so the link fails.
@@ -229,6 +241,16 @@ PublicKey::PublicKey(Slice const& slice)
     if (!publicKeyType(slice))
         logicError("PublicKey::PublicKey invalid type");
 
+    // A Falcon key is held in the heap block of dilithium_, marked by falcon_.
+    if (slice.size() == kFalconSize)
+    {
+        auto bytes = std::make_shared<std::uint8_t[]>(kFalconSize);
+        std::memcpy(bytes.get(), slice.data(), kFalconSize);
+        dilithium_ = std::move(bytes);
+        falcon_ = true;
+        return;
+    }
+
     // publicKeyType accepts only 33 or kDilithiumSize bytes, or 21 for a uov account reference.
     if (slice.size() == kDilithiumSize)
     {
@@ -268,6 +290,9 @@ publicKeyType(Slice const& slice)
         return KeyType::Dilithium;
     }
 
+    if (slice.size() == PublicKey::kFalconSize && slice[0] == kFalconPublicKeyHeader)
+        return KeyType::Falcon;
+
     return std::nullopt;
 }
 
@@ -277,6 +302,8 @@ enabledPublicKeyType(Slice const& slice, Rules const& rules)
     auto const type = publicKeyType(slice);
     if (type == KeyType::UOV || (type == KeyType::Dilithium && !rules.enabled(featureQuantum)))
         return std::nullopt;
+    if (type == KeyType::Falcon && !rules.enabled(featureQuantumFalcon))
+        return std::nullopt;
     return type;
 }
 
@@ -285,6 +312,8 @@ enabledPublicKeyType(Slice const& slice)
 {
     auto const type = publicKeyType(slice);
     if (type == KeyType::UOV || type == KeyType::Dilithium)
+        return std::nullopt;
+    if (type == KeyType::Falcon)
         return std::nullopt;
     return type;
 }
@@ -299,10 +328,40 @@ validatorMasterKeyEnabled(Slice const& slice, bool quantumEnabled, bool uovEnabl
 }
 
 bool
+validatorMasterKeyEnabled(
+    Slice const& slice,
+    bool quantumEnabled,
+    bool uovEnabled,
+    bool falconEnabled)
+{
+    if (publicKeyType(slice) == KeyType::Falcon)
+        return falconEnabled;
+    return validatorMasterKeyEnabled(slice, quantumEnabled, uovEnabled);
+}
+
+bool
 validatorMasterKeyEnabled(Slice const& slice, Rules const& rules)
 {
+    if (publicKeyType(slice) == KeyType::Falcon)
+        return rules.enabled(featureQuantumFalcon);
     return validatorMasterKeyEnabled(slice, rules.enabled(featureQuantum), pq::isEnabled(rules));
 }
+
+namespace {
+
+// Verifies a Falcon signature on `m`. Only the padded form, exactly kFalconSignatureSize bytes, is
+// accepted: liboqs also accepts the compressed form of the same signature, and a second encoding
+// would let anyone change a transaction's ID.
+bool
+verifyFalcon(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept
+{
+    if (sig.size() != PublicKey::kFalconSignatureSize)
+        return false;
+    return PQCLEAN_FALCONPADDED512_CLEAN_crypto_sign_verify(
+               sig.data(), sig.size(), m.data(), m.size(), publicKey.data()) == 0;
+}
+
+}  // namespace
 
 bool
 verifyDigest(
@@ -324,6 +383,8 @@ verifyDigest(
                    0,
                    publicKey.data()) == 0;
     }
+    if (type == KeyType::Falcon)
+        return verifyFalcon(publicKey, Slice{digest.data(), digest.size()}, sig);
     if (type != KeyType::Secp256k1)
         return false;
 
@@ -392,6 +453,8 @@ verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept
                        sig.data(), sig.size(), m.data(), m.size(), nullptr, 0, publicKey.data()) ==
                 0;
         }
+        if (*type == KeyType::Falcon)
+            return verifyFalcon(publicKey, m, sig);
     }
     return false;
 }

@@ -179,6 +179,9 @@ getNodeIdentity(soci::session& session, KeyType newKeyType)
             if (sk && pk)
             {
                 auto const kt = publicKeyType(pk->slice());
+                // A Falcon pair is kept too.
+                if (kt == KeyType::Falcon && tryDerivePublicKey(*kt, *sk) == *pk)
+                    return {*pk, *sk};
                 if ((kt == KeyType::Secp256k1 || kt == KeyType::Dilithium) &&
                     (tryDerivePublicKey(*kt, *sk) == *pk))
                 {

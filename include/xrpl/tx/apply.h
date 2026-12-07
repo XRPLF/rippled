@@ -90,6 +90,7 @@ checkValidity(
  * signs with a UOV reference before QuantumUOV, which may verify once
  * QuantumUOV is enabled, nor for one that signs with a Dilithium key before
  * Quantum, which may verify once Quantum is enabled.
+ * Nor does it for one that signs with a Falcon key before QuantumFalcon.
  *
  * @param tx The transaction checkValidity refused.
  * @param rules The rules checkValidity was called with.
@@ -110,6 +111,19 @@ sigBadIsFinal(STTx const& tx, Rules const& rules);
  */
 [[nodiscard]] bool
 quantumGatesSignature(STTx const& tx, Rules const& rules);
+
+/**
+ * Whether the signature verdict for a transaction under a set of rules changes when
+ * featureQuantumFalcon is enabled: the amendment is not enabled in the rules and a signature object
+ * of the transaction has a Falcon key. Such a verdict is not cached, so the transaction is judged
+ * again once the amendment is enabled.
+ *
+ * @param tx The transaction.
+ * @param rules The rules its signatures are checked under.
+ * @return true when no verdict for the transaction under these rules may be cached.
+ */
+[[nodiscard]] bool
+falconGatesSignature(STTx const& tx, Rules const& rules);
 
 /**
  * Sets the validity of a given transaction in the cache.

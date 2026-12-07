@@ -37,12 +37,13 @@ namespace xrpl {
  * information needed to determine the cryptosystem
  * parameters used is stored inside the key.
  *
- * As of this writing four systems are supported:
+ * As of this writing five systems are supported:
  *
  *     secp256k1
  *     ed25519
  *     dilithium
  *     uov
+ *     falcon
  *
  * secp256k1 public keys consist of a 33 byte
  * compressed public key, with the lead byte equal
@@ -59,6 +60,10 @@ namespace xrpl {
  * holds one of the two references to the key's 46,593-byte key form (see
  * PQPublicKey.h): a 21 byte account reference, 0xF1 followed by the key id,
  * or a 33 byte validator reference, 0xF2 followed by the key hash.
+ *
+ * A falcon (Falcon-512) public key has kFalconSize bytes: the Falcon header
+ * byte 0x09, followed by the encoded polynomial h. It is held on the heap
+ * and shared by every copy, as a dilithium key is.
  */
 class PublicKey
 {
@@ -74,6 +79,9 @@ protected:
     std::uint8_t buf_[kSize]{};
     // The length of the key in buf_: kSize, or 21 for a uov account reference.
     std::uint8_t size_ = kSize;
+    // Whether the heap block of dilithium_ holds the kFalconSize bytes of a Falcon key. A Falcon
+    // key uses the same heap block so that a PublicKey keeps one pointer.
+    bool falcon_ = false;
 
 public:
     using const_iterator = std::uint8_t const*;
@@ -87,6 +95,16 @@ public:
      * Size in bytes of every Dilithium (ML-DSA-44) signature.
      */
     static constexpr std::size_t kDilithiumSignatureSize = 2420;
+
+    /**
+     * Size in bytes of every Falcon-512 public key.
+     */
+    static constexpr std::size_t kFalconSize = 897;
+
+    /**
+     * Size in bytes of every Falcon-512 signature xrpld accepts: the padded form.
+     */
+    static constexpr std::size_t kFalconSignatureSize = 666;
 
 public:
     PublicKey() = delete;
@@ -114,6 +132,8 @@ public:
     [[nodiscard]] std::size_t
     size() const noexcept
     {
+        if (falcon_)
+            return kFalconSize;
         return dilithium_ ? kDilithiumSize : size_;
     }
 
@@ -274,7 +294,8 @@ ecdsaCanonicality(Slice const& sig);
  * bytes with 0x02 or 0x03 is secp256k1, with 0xED Ed25519, with 0xF2 a uov
  * validator reference; 21 bytes with 0xF1 is a uov account reference;
  * PublicKey::kDilithiumSize bytes is dilithium. The 46,593-byte uov key form
- * is not a PublicKey; pq::inlineKeyType reads its type.
+ * is not a PublicKey; pq::inlineKeyType reads its type. PublicKey::kFalconSize
+ * bytes with the first byte 0x09 is falcon.
  *
  * @return std::nullopt If the public key does not
  *         represent a known type.
@@ -299,6 +320,8 @@ class Rules;
  * nullopt for a uov reference: a uov reference is resolved and verified with
  * the functions of PQPublicKey.h, each behind its own featureQuantumUOV check.
  *
+ * A falcon key is accepted while featureQuantumFalcon is enabled.
+ *
  * @param slice The key.
  * @param rules The rules in force.
  * @return The key type, or nullopt when the rules do not accept the key.
@@ -311,6 +334,8 @@ enabledPublicKeyType(Slice const& slice, Rules const& rules);
  *
  * Secp256k1 or Ed25519 only; nullopt for a dilithium key and a uov reference;
  * no amendment check.
+ *
+ * nullopt for a falcon key too.
  */
 [[nodiscard]] std::optional<KeyType>
 enabledPublicKeyType(Slice const& slice);
@@ -329,8 +354,26 @@ enabledPublicKeyType(Slice const& slice);
 validatorMasterKeyEnabled(Slice const& slice, bool quantumEnabled, bool uovEnabled);
 
 /**
+ * Whether `slice` is a validator master key: a falcon key while QuantumFalcon
+ * is enabled, or a key the overload without `falconEnabled` accepts.
+ *
+ * @param slice The key.
+ * @param quantumEnabled Whether Quantum is enabled.
+ * @param uovEnabled Whether QuantumUOV is enabled.
+ * @param falconEnabled Whether QuantumFalcon is enabled.
+ * @return true when `slice` is such a key.
+ */
+[[nodiscard]] bool
+validatorMasterKeyEnabled(
+    Slice const& slice,
+    bool quantumEnabled,
+    bool uovEnabled,
+    bool falconEnabled);
+
+/**
  * Whether `slice` is a validator master key under `rules`, as the overload
  * that takes the two amendments.
+ * A falcon key needs QuantumFalcon.
  *
  * @param slice The key.
  * @param rules The rules in force.
@@ -341,6 +384,9 @@ validatorMasterKeyEnabled(Slice const& slice, Rules const& rules);
 
 /**
  * Verify a secp256k1 signature on the digest of a message.
+ *
+ * A Falcon signature is checked on the 32 digest bytes as the message, and
+ * must be exactly PublicKey::kFalconSignatureSize bytes.
  */
 [[nodiscard]] bool
 verifyDigest(
@@ -355,6 +401,7 @@ verifyDigest(
  * SHA512-Half, and the resulting digest is signed.
  * A uov reference verifies nothing: pq::verify verifies with the key form
  * the reference resolves to.
+ * A Falcon signature must be exactly PublicKey::kFalconSignatureSize bytes.
  */
 [[nodiscard]] bool
 verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept;

@@ -711,6 +711,7 @@ OverlayImpl::onManifests(
         if (auto mo = deserializeManifest(s, journal, maxManifestBytes(rules)))
         {
             // A Dilithium key waits for featureQuantum and a uov key for featureQuantumUOV.
+            // A Falcon key waits for featureQuantumFalcon.
             if (!validatorKeysEnabled(*mo, rules))
             {
                 JLOG(journal.debug()) << "Manifest: a key the rules do not accept";
