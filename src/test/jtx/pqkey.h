@@ -108,6 +108,11 @@ struct MultiSigner
     Account account;
     Account key;
     bool byReference = true;
+    /**
+     * The account whose key signs in place of `key`: a signature that does
+     * not verify with `key`.
+     */
+    std::optional<Account> signedWith = std::nullopt;
 };
 
 /**
@@ -134,9 +139,20 @@ class BatchSig
 private:
     Account account_;
     Account key_;
+    Account signer_;
 
 public:
     BatchSig(Account account, Account key);
+
+    /**
+     * Sign with another key under this key's reference: a signature that
+     * does not verify with the key.
+     *
+     * @param signer The account whose key signs.
+     * @return The changed funclet.
+     */
+    [[nodiscard]] BatchSig
+    signedWith(Account signer) const;
 
     void
     operator()(Env&, JTx& jt) const;

@@ -10,6 +10,7 @@
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/strHex.h>
+#include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Batch.h>
@@ -138,14 +139,22 @@ Msig::operator()(Env&, JTx& jt) const
             jo[sfSigningPubKey] =
                 signer.byReference ? strHex(reference(signer.key)) : strHex(signer.key.pk());
             auto const data = buildMultiSigningData(st, signer.account.id(), prefix);
-            jo[sfTxnSignature] = signHex(signer.key, data.slice());
+            jo[sfTxnSignature] = signHex(signer.signedWith.value_or(signer.key), data.slice());
         }
     });
 }
 
 BatchSig::BatchSig(Account account, Account key)
-    : account_(std::move(account)), key_(std::move(key))
+    : account_(std::move(account)), key_(key), signer_(std::move(key))
 {
+}
+
+BatchSig
+BatchSig::signedWith(Account signer) const
+{
+    BatchSig sig = *this;
+    sig.signer_ = std::move(signer);
+    return sig;
 }
 
 void
@@ -166,7 +175,7 @@ BatchSig::operator()(Env&, JTx& jt) const
     auto& jo = signers[signers.size()][sfBatchSigner];
     jo[sfAccount] = account_.human();
     jo[sfSigningPubKey] = strHex(reference(key_));
-    jo[sfTxnSignature] = signHex(key_, msg.slice());
+    jo[sfTxnSignature] = signHex(signer_, msg.slice());
 }
 
 KeySig::KeySig(Account key, std::optional<AccountID> signedFor)

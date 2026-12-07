@@ -631,6 +631,95 @@ class PQKeySet_test : public beast::unit_test::Suite
         env.require(Balance(bob, XRP(10'001)));
     }
 
+    void
+    testForgedSigners(FeatureBitset features)
+    {
+        testcase("A forged signature by reference in each signer field is refused");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        Account const carol{"carol", KeyType::Dilithium};
+        Account const forger{"forger", KeyType::Dilithium};
+        fundAndPublish(env, carol);
+        env.fund(XRP(10'000), alice, bob);
+        env.close();
+        env(signers(alice, 1, {{carol, 1}}));
+        env.close();
+
+        // carol's reference with forger's signature: preclaim verifies it against the view.
+        auto const expectRefused = [&](JTx const& jt) {
+            auto const ter = applyDirect(env, jt);
+            BEAST_EXPECTS(ter == tefBAD_SIGNATURE, transToken(ter));
+        };
+
+        expectRefused(env.jt(
+            noop(alice),
+            pqkey::Msig({{.account = carol, .key = carol, .signedWith = forger}}),
+            Fee(drops(baseFee(env) * 2))));
+
+        auto const seq = env.seq(alice);
+        expectRefused(env.jt(
+            batch::outer(alice, seq, batch::calcBatchFee(env, 1, 2), tfAllOrNothing),
+            batch::Inner(pay(alice, bob, XRP(1)), seq + 1),
+            batch::Inner(pay(carol, bob, XRP(2)), env.seq(carol)),
+            pqkey::BatchSig(carol, carol).signedWith(forger)));
+
+        expectRefused(env.jt(
+            noop(alice),
+            sponsor::As(carol, spfSponsorFee),
+            pqkey::Sig(carol, &sfSponsorSignature).signedWith(forger),
+            Fee(drops(baseFee(env)))));
+
+        auto loanSet = loan::set(alice, UInt256{1}, Number{100});
+        loanSet[sfCounterparty] = carol.human();
+        expectRefused(env.jt(
+            loanSet,
+            pqkey::Sig(carol, &sfCounterpartySignature).signedWith(forger),
+            Fee(drops(baseFee(env) * 2))));
+
+        env.close();
+        env.require(Balance(bob, XRP(10'000)));
+        BEAST_EXPECTS(env.seq(alice) == seq, std::to_string(env.seq(alice)));
+    }
+
+    void
+    testSignChecksReference(FeatureBitset features)
+    {
+        testcase("sign verifies a signature by reference with the open ledger's key");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const alice{"alice"};
+        Account const sponsorAccount{"sponsor", KeyType::Dilithium};
+        Account const forger{"forger", KeyType::Dilithium};
+        fundAndPublish(env, sponsorAccount);
+        env.fund(XRP(10'000), alice);
+        env.close();
+
+        // `sign` of a transaction of alice that already carries a sponsor signature by reference.
+        auto const sign = [&](pqkey::Sig const& sponsorSig) {
+            auto jt = env.jt(
+                noop(alice),
+                sponsor::As(sponsorAccount, spfSponsorFee),
+                sponsorSig,
+                Fee(drops(baseFee(env))));
+            jt.jv.removeMember(sfTxnSignature.jsonName);
+            json::Value params;
+            params[jss::tx_json] = jt.jv;
+            params[jss::secret] = alice.name();
+            return env.rpc("json", "sign", to_string(params))[jss::result];
+        };
+
+        auto const good = sign(pqkey::Sig(sponsorAccount, &sfSponsorSignature));
+        BEAST_EXPECTS(good[jss::status] == "success", to_string(good));
+
+        auto const forged =
+            sign(pqkey::Sig(sponsorAccount, &sfSponsorSignature).signedWith(forger));
+        BEAST_EXPECTS(forged[jss::error_message] == "Invalid signature.", to_string(forged));
+    }
+
 public:
     void
     run() override
@@ -655,6 +744,8 @@ public:
         testAccountDelete(all);
         testRefusalSites(all);
         testSize(all);
+        testForgedSigners(all);
+        testSignChecksReference(all);
     }
 };
 
