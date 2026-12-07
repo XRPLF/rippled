@@ -171,6 +171,11 @@ def render(template: Path, dest: Path, values: dict[str, str]) -> None:
 
     A token left without a value fails the build rather than reaching dpkg. A
     token with an empty value that is alone on its line leaves no line.
+
+    @param template The template file.
+    @param dest The file to write.
+    @param values The value of each token, by token name.
+    @return None.
     """
     text = template.read_text()
     for token, value in values.items():
@@ -412,7 +417,13 @@ def build_rpm(build_dir: Path, *, version: str, pkg_release: str, variant: str) 
 
 
 def stage_debian(dest: Path, name: str, variant: str) -> None:
-    """Stage the debian directory for the package name and the variant being built."""
+    """Stage the debian directory for the package name and the variant being built.
+
+    @param dest The debian directory in the staging directory.
+    @param name The name of the package.
+    @param variant The variant that the package is built as.
+    @return None.
+    """
     source = SRC_DIR / "package" / "debian"
     shutil.copytree(
         source, dest, ignore=shutil.ignore_patterns("*.in", *DEBIAN_PKG_FILES)

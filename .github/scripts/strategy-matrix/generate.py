@@ -348,7 +348,7 @@ class PackagingEntry:
     package_type: str  # A value of PACKAGE_TYPES; drives the format-specific steps.
     package_variant: str  # Passed to build_pkg.py --variant; empty for xrpld.
     package_name: str  # The name it builds under, which the artifact globs use.
-    sanitizer: str  # "asan", "ubsan" or "tsan"; empty for a build without one.
+    sanitizer: str  # A value of _SANITIZER_SUFFIX; empty for a build without one.
     publish: bool  # If false, the publish job of this run is a dry run.
 
 
