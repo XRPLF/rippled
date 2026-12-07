@@ -665,6 +665,8 @@ class InvariantsPermissioned_test : public InvariantsBase
 
         UInt256 const domainDir{1};
         UInt256 const openDir{2};
+        std::uint64_t const domainPage = 0;
+        std::uint64_t const openPage = 1;
 
         auto const before =
             std::make_shared<SLE>(keylet::offer(a2.id(), SeqProxy::rawSequence(10)));
@@ -672,20 +674,21 @@ class InvariantsPermissioned_test : public InvariantsBase
         before->setFieldAmount(sfTakerPays, a1["USD"](10));
         before->setFieldAmount(sfTakerGets, XRP(1));
         before->setFieldH256(sfBookDirectory, domainDir);
-        before->setFieldU64(sfBookNode, 0);
+        before->setFieldU64(sfBookNode, domainPage);
         before->setFieldH256(sfDomainID, pd1);
         before->setFlag(lsfHybrid);
         STObject openBook = STObject::makeInnerObject(sfBook);
         openBook.setFieldH256(sfBookDirectory, openDir);
-        openBook.setFieldU64(sfBookNode, 0);
+        openBook.setFieldU64(sfBookNode, openPage);
         STArray openBooks(sfAdditionalBooks, 1);
         openBooks.pushBack(std::move(openBook));
         before->setFieldArray(sfAdditionalBooks, openBooks);
 
         // The regular offer a correct removal leaves in the open book.
-        auto const regularOffer = [&before, &openDir] {
+        auto const regularOffer = [&before, &openDir, &openPage] {
             auto after = std::make_shared<SLE>(*before);
             after->setFieldH256(sfBookDirectory, openDir);
+            after->setFieldU64(sfBookNode, openPage);
             after->makeFieldAbsent(sfAdditionalBooks);
             after->makeFieldAbsent(sfDomainID);
             after->clearFlag(lsfHybrid);
@@ -730,6 +733,10 @@ class InvariantsPermissioned_test : public InvariantsBase
         auto const otherDirectory = regularOffer();
         otherDirectory->setFieldH256(sfBookDirectory, UInt256{3});
         check(otherDirectory, pd1, regularOffers);
+
+        auto const otherPage = regularOffer();
+        otherPage->setFieldU64(sfBookNode, domainPage);
+        check(otherPage, pd1, regularOffers);
 
         auto const otherAmount = regularOffer();
         otherAmount->setFieldAmount(sfTakerPays, a1["USD"](5));

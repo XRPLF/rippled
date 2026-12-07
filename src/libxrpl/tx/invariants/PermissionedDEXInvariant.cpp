@@ -20,8 +20,8 @@ namespace xrpl {
 
 namespace {
 
-// A hybrid offer removed from its domain book: it is a regular offer in the
-// open book it was linked to, with the same amounts.
+// A hybrid offer removed from its domain book: it is a regular offer on the
+// open book page it was linked to, with the same amounts.
 bool
 isRemovedFromDomainBook(SLE::ConstRef before, STLedgerEntry const& after)
 {
@@ -33,6 +33,7 @@ isRemovedFromDomainBook(SLE::ConstRef before, STLedgerEntry const& after)
     return openBooks.size() == 1 && !after.isFlag(lsfHybrid) && !after.isFieldPresent(sfDomainID) &&
         !after.isFieldPresent(sfAdditionalBooks) &&
         after.getFieldH256(sfBookDirectory) == openBooks[0].getFieldH256(sfBookDirectory) &&
+        after.getFieldU64(sfBookNode) == openBooks[0].getFieldU64(sfBookNode) &&
         after.getFieldAmount(sfTakerPays) == before->getFieldAmount(sfTakerPays) &&
         after.getFieldAmount(sfTakerGets) == before->getFieldAmount(sfTakerGets);
 }

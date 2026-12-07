@@ -66,11 +66,16 @@ offerDelete(ApplyView& view, SLE::Ref sle, beast::Journal j)
 TER
 offerRemoveFromDomainBook(ApplyView& view, SLE::Ref sle)
 {
-    if (!sle || !sle->isFlag(lsfHybrid) || !sle->isFieldPresent(sfDomainID) ||
+    XRPL_ASSERT(sle && sle->getType() == ltOFFER, "xrpl::offerRemoveFromDomainBook : valid offer");
+    if (!sle || sle->getType() != ltOFFER)
+        return tefINTERNAL;  // LCOV_EXCL_LINE
+
+    // A malformed hybrid offer can reach here from a domain book walk.
+    if (!sle->isFlag(lsfHybrid) || !sle->isFieldPresent(sfDomainID) ||
         !sle->isFieldPresent(sfAdditionalBooks) ||
         sle->getFieldArray(sfAdditionalBooks).size() != 1)
     {
-        return tefINTERNAL;  // LCOV_EXCL_LINE
+        return tefINTERNAL;
     }
 
     if (!view.dirRemove(
