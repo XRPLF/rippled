@@ -18,6 +18,7 @@
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/UintTypes.h>
+#include <xrpl/protocol/detail/DilithiumAlgorithm.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Manifest.h>
 
@@ -756,7 +757,7 @@ class ValidatorKeysV2_test : public beast::unit_test::Suite
 
         auto const secret =
             parseBase58<SecretKey>(TokenType::NodePrivate, dilithiumData_.tokenSecretStr);
-        if (!BEAST_EXPECT(secret && secret->size() == SecretKey::kDilithiumSize))
+        if (!BEAST_EXPECT(secret && secret->size() == xrpl::detail::kDilithiumSecretKeySize))
             return;
 
         // clang-tidy does not see that BEAST_EXPECT checks `secret`

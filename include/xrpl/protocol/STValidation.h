@@ -9,7 +9,7 @@
 #include <xrpl/basics/contract.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/protocol/KeyAlgorithm.h>
-#include <xrpl/protocol/PQPublicKey.h>
+#include <xrpl/protocol/KeyForm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/SOTemplate.h>
@@ -237,7 +237,7 @@ STValidation::STValidation(
     , signingPubKey_([this, &resolveReference] -> PublicKey {
         auto const spk = getFieldVL(sfSigningPubKey);
 
-        if (pq::isValidatorReference(makeSlice(spk)))
+        if (isValidatorReference(makeSlice(spk)))
         {
             auto const key = resolveReference(PublicKey{makeSlice(spk)});
             if (!key ||

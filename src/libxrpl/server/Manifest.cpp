@@ -311,8 +311,7 @@ loadValidatorToken(std::vector<std::string> const& blob, beast::Journal journal)
             {
                 auto const key = strUnHex(k.asString());
 
-                if (key &&
-                    (key->size() == SecretKey::kSize || key->size() == SecretKey::kDilithiumSize))
+                if (key && isSecretKeySize(key->size()))
                 {
                     return ValidatorToken{
                         .manifest = m.asString(),

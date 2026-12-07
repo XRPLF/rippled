@@ -7,6 +7,8 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
+#include <xrpl/protocol/KeyForm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
@@ -66,7 +68,7 @@ DilithiumKey
 dilithiumKey(std::string const& passphrase)
 {
     auto [pk, sk] = generateKeyPair(KeyType::Dilithium, generateSeed(passphrase));
-    auto keyForm = pq::makeKeyForm(pq::ParameterSet::MlDsa44, pk.slice());
+    auto keyForm = makeKeyForm(*keyAlgorithm(KeyType::Dilithium), pk.slice());
     auto const keyID = calcAccountID(pk);
     return {.pk = pk, .sk = std::move(sk), .keyForm = std::move(keyForm), .keyID = keyID};
 }
@@ -120,7 +122,7 @@ signedByReference(
         object.setAccountID(sfAccount, account);
         object.setFieldU32(sfSequence, 1);
         object.setFieldAmount(sfFee, STAmount{XRPAmount{10}});
-        object.setFieldVL(sfSigningPubKey, pq::makeAccountReference(reference.keyID));
+        object.setFieldVL(sfSigningPubKey, makeAccountReference(reference.keyID));
         if (assemble)
             assemble(object);
     };
@@ -150,13 +152,13 @@ signatureCheck(STTx const& tx, Rules const& rules, STTx::PqKeyLookup const& look
 TEST(PQPublicKeyTest, key_form_layout)
 {
     auto const& key = aliceKey();
-    ASSERT_EQ(key.keyForm.size(), 2 + PublicKey::kDilithiumSize);
+    ASSERT_EQ(key.keyForm.size(), 2 + key.pk.size());
     EXPECT_EQ(key.keyForm.size(), 1'314u);
     EXPECT_EQ(key.keyForm[0], 0xF0);
     EXPECT_EQ(key.keyForm[1], 0x02);
-    EXPECT_EQ(pq::rawKey(makeSlice(key.keyForm)), key.pk.slice());
-    EXPECT_EQ(pq::keyFormParameterSet(makeSlice(key.keyForm)), pq::ParameterSet::MlDsa44);
-    EXPECT_TRUE(pq::isKeyForm(makeSlice(key.keyForm)));
+    EXPECT_EQ(rawKey(makeSlice(key.keyForm)), key.pk.slice());
+    EXPECT_EQ(keyAlgorithmOfKeyForm(makeSlice(key.keyForm)), keyAlgorithm(KeyType::Dilithium));
+    EXPECT_EQ(keyAlgorithmOfKeyFormType(0x02), keyAlgorithm(KeyType::Dilithium));
 }
 
 TEST(PQPublicKeyTest, key_form_of_a_wrong_prefix_type_or_size)
@@ -174,26 +176,25 @@ TEST(PQPublicKeyTest, key_form_of_a_wrong_prefix_type_or_size)
 
     for (auto const& bad : {wrongPrefix, wrongType, shortForm, longForm})
     {
-        EXPECT_EQ(pq::keyFormParameterSet(makeSlice(bad)), std::nullopt);
-        EXPECT_FALSE(pq::isKeyForm(makeSlice(bad)));
+        EXPECT_EQ(keyAlgorithmOfKeyForm(makeSlice(bad)), nullptr);
     }
     // The raw key alone is not a key form.
-    EXPECT_FALSE(pq::isKeyForm(aliceKey().pk.slice()));
+    EXPECT_EQ(keyAlgorithmOfKeyForm(aliceKey().pk.slice()), nullptr);
 }
 
 TEST(PQPublicKeyTest, account_reference_layout)
 {
     auto const& key = aliceKey();
-    auto const reference = pq::makeAccountReference(key.keyID);
-    ASSERT_EQ(reference.size(), pq::kAccountReferenceBytes);
+    auto const reference = makeAccountReference(key.keyID);
+    ASSERT_EQ(reference.size(), kAccountReferenceBytes);
     EXPECT_EQ(reference.size(), 21u);
     EXPECT_EQ(reference[0], 0xF1);
-    EXPECT_TRUE(pq::isAccountReference(makeSlice(reference)));
-    EXPECT_EQ(pq::accountReferenceKeyID(makeSlice(reference)), key.keyID);
+    EXPECT_TRUE(isAccountReference(makeSlice(reference)));
+    EXPECT_EQ(accountReferenceKeyID(makeSlice(reference)), key.keyID);
 
     // Serialized as a VL field, a reference with its 1-byte length is 1,292 bytes shorter than
     // the raw key with its 2-byte length.
-    EXPECT_EQ((2 + PublicKey::kDilithiumSize) - (1 + reference.size()), 1'292u);
+    EXPECT_EQ((2 + key.pk.size()) - (1 + reference.size()), 1'292u);
 
     Blob wrongPrefix = reference;
     wrongPrefix[0] = 0xF2;
@@ -201,45 +202,44 @@ TEST(PQPublicKeyTest, account_reference_layout)
     Blob longRef = reference;
     longRef.push_back(0);
     for (auto const& bad : {wrongPrefix, shortRef, longRef})
-        EXPECT_FALSE(pq::isAccountReference(makeSlice(bad)));
+        EXPECT_FALSE(isAccountReference(makeSlice(bad)));
 }
 
 TEST(PQPublicKeyTest, validator_reference_is_f2_and_sha512_half_of_the_key_form)
 {
     auto const& key = aliceKey();
-    auto const reference = pq::makeValidatorReference(makeSlice(key.keyForm));
-    ASSERT_EQ(reference.size(), pq::kValidatorReferenceBytes);
+    auto const reference = makeValidatorReference(makeSlice(key.keyForm));
+    ASSERT_EQ(reference.size(), kValidatorReferenceBytes);
     EXPECT_EQ(reference.size(), 33u);
     EXPECT_EQ(reference[0], 0xF2);
     auto const hash = sha512Half(makeSlice(key.keyForm));
     EXPECT_EQ(Slice(reference.data() + 1, 32), Slice(hash.data(), hash.size()));
-    EXPECT_TRUE(pq::isValidatorReference(makeSlice(reference)));
-    EXPECT_FALSE(pq::isAccountReference(makeSlice(reference)));
+    EXPECT_TRUE(isValidatorReference(makeSlice(reference)));
+    EXPECT_FALSE(isAccountReference(makeSlice(reference)));
 
     Blob wrongPrefix = reference;
     wrongPrefix[0] = 0xF1;
-    EXPECT_FALSE(pq::isValidatorReference(makeSlice(wrongPrefix)));
+    EXPECT_FALSE(isValidatorReference(makeSlice(wrongPrefix)));
 }
 
 TEST(PQPublicKeyTest, key_id_is_the_account_id_of_the_key)
 {
     auto const& key = aliceKey();
-    EXPECT_EQ(pq::calcKeyID(pq::ParameterSet::MlDsa44, key.pk.slice()), calcAccountID(key.pk));
-    EXPECT_NE(
-        pq::calcKeyID(pq::ParameterSet::MlDsa44, key.pk.slice()),
-        pq::calcKeyID(pq::ParameterSet::MlDsa44, bobKey().pk.slice()));
+    auto const& row = *keyAlgorithm(KeyType::Dilithium);
+    EXPECT_EQ(calcKeyID(row, key.pk.slice()), calcAccountID(key.pk));
+    EXPECT_NE(calcKeyID(row, key.pk.slice()), calcKeyID(row, bobKey().pk.slice()));
 }
 
 TEST(PQPublicKeyTest, references_as_public_keys)
 {
     auto const& key = aliceKey();
-    auto const account = pq::makeAccountReference(key.keyID);
+    auto const account = makeAccountReference(key.keyID);
     PublicKey const accountKey{makeSlice(account)};
     EXPECT_EQ(accountKey.size(), 21u);
     EXPECT_EQ(accountKey.slice(), makeSlice(account));
     EXPECT_EQ(calcAccountID(accountKey), key.keyID);
 
-    auto const validator = pq::makeValidatorReference(makeSlice(key.keyForm));
+    auto const validator = makeValidatorReference(makeSlice(key.keyForm));
     PublicKey const validatorKey{makeSlice(validator)};
     EXPECT_EQ(validatorKey.size(), 33u);
     EXPECT_EQ(validatorKey.slice(), makeSlice(validator));
@@ -251,12 +251,12 @@ TEST(PQPublicKeyTest, references_as_public_keys)
 TEST(PQPublicKeyTest, public_key_type_with_and_without_rules)
 {
     auto const& key = aliceKey();
-    auto const account = pq::makeAccountReference(key.keyID);
-    auto const validator = pq::makeValidatorReference(makeSlice(key.keyForm));
+    auto const account = makeAccountReference(key.keyID);
+    auto const validator = makeValidatorReference(makeSlice(key.keyForm));
 
-    // With no rules, a reference is a Dilithium key: the type of the key it names.
-    EXPECT_EQ(publicKeyType(makeSlice(account)), KeyType::Dilithium);
-    EXPECT_EQ(publicKeyType(makeSlice(validator)), KeyType::Dilithium);
+    // A reference has no row, so it has no type with or without rules.
+    EXPECT_EQ(publicKeyType(makeSlice(account)), std::nullopt);
+    EXPECT_EQ(publicKeyType(makeSlice(validator)), std::nullopt);
 
     // The rules of a ledger accept no reference, with or without Quantum.
     for (auto const* rules : {&quantumRules(), &noQuantumRules()})
@@ -270,8 +270,8 @@ TEST(PQPublicKeyTest, public_key_type_with_and_without_rules)
 TEST(PQPublicKeyTest, signing_key_account_id)
 {
     auto const& key = aliceKey();
-    auto const account = pq::makeAccountReference(key.keyID);
-    auto const validator = pq::makeValidatorReference(makeSlice(key.keyForm));
+    auto const account = makeAccountReference(key.keyID);
+    auto const validator = makeValidatorReference(makeSlice(key.keyForm));
     auto const secp = generateKeyPair(KeyType::Secp256k1, generateSeed("secp")).first;
 
     EXPECT_EQ(pq::signingKeyAccountID(makeSlice(account), quantumRules()), key.keyID);
@@ -397,7 +397,7 @@ TEST(PQPublicKeyTest, sttx_lists_its_references)
     auto const& bob = bobKey();
     auto const tx = signedByReference(ttACCOUNT_SET, alice.keyID, alice, alice, [&](STObject& o) {
         auto sponsor = STObject::makeInnerObject(sfSponsorSignature);
-        sponsor.setFieldVL(sfSigningPubKey, pq::makeAccountReference(bob.keyID));
+        sponsor.setFieldVL(sfSigningPubKey, makeAccountReference(bob.keyID));
         o.setFieldObject(sfSponsorSignature, sponsor);
     });
     std::vector<AccountID> const expected{alice.keyID, bob.keyID};

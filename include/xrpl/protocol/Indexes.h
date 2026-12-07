@@ -396,7 +396,7 @@ manifest(PublicKey const& pk) noexcept;
 /**
  * The PQPublicKey entry of a post-quantum public key.
  *
- * @param keyID The key id (pq::calcKeyID).
+ * @param keyID The key id (calcKeyID).
  * @return The keylet of the entry.
  */
 [[nodiscard]] Keylet

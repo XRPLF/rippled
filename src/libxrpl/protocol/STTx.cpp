@@ -13,6 +13,8 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Batch.h>
 #include <xrpl/protocol/HashPrefix.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
+#include <xrpl/protocol/KeyForm.h>
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Protocol.h>
@@ -319,7 +321,7 @@ STTx::checkSign(Rules const& rules, PqKeyLookup const& lookup) const
     {
         auto const data = buildMultiSigningData(
             *this, getAccountID(sfAccount), signingPrefix(SignatureRole::Transaction, true, rules));
-        if (!verify(PublicKey(pq::rawKey(keys.ownKey)), data.slice(), (*this)[sfPQKeySignature]))
+        if (!verify(PublicKey(rawKey(keys.ownKey)), data.slice(), (*this)[sfPQKeySignature]))
             return std::unexpected("PQKeySignature: Invalid signature.");
     }
 
@@ -403,8 +405,8 @@ STTx::pqKeyReferences() const
 {
     std::vector<AccountID> ids;
     auto const addKey = [&ids](STObject const& object) {
-        if (auto const key = object[~sfSigningPubKey]; key && pq::isAccountReference(*key))
-            ids.push_back(pq::accountReferenceKeyID(*key));
+        if (auto const key = object[~sfSigningPubKey]; key && isAccountReference(*key))
+            ids.push_back(accountReferenceKeyID(*key));
     };
     auto const addSignatureObject = [&addKey](STObject const& object) {
         addKey(object);
@@ -442,8 +444,8 @@ STTx::setPublishedPqKeyID()
         return;
     if (auto const key = (*this)[~sfPQPublicKey])
     {
-        if (auto const type = pq::keyFormParameterSet(*key))
-            publishedPqKeyID_ = pq::calcKeyID(*type, pq::rawKey(*key));
+        if (auto const* const algorithm = keyAlgorithmOfKeyForm(*key))
+            publishedPqKeyID_ = calcKeyID(*algorithm, rawKey(*key));
     }
 }
 
@@ -463,12 +465,12 @@ verifyAnyKey(Slice const& key, Slice const& data, Slice const& signature, STTx::
     if (publicKeyType(key, keys.rules))
         return verify(PublicKey(key), data, signature);
 
-    if (!pq::isEnabled(keys.rules) || !pq::isAccountReference(key))
+    if (!pq::isEnabled(keys.rules) || !isAccountReference(key))
         return false;
 
-    auto const id = pq::accountReferenceKeyID(key);
+    auto const id = accountReferenceKeyID(key);
     if (id == keys.ownKeyID)
-        return verify(PublicKey(pq::rawKey(keys.ownKey)), data, signature);
+        return verify(PublicKey(rawKey(keys.ownKey)), data, signature);
 
     auto const sle = keys.lookup ? keys.lookup(id) : nullptr;
     if (!sle)
@@ -479,10 +481,10 @@ verifyAnyKey(Slice const& key, Slice const& data, Slice const& signature, STTx::
 
     // The ledger, or whoever answered the lookup, is not trusted: the key must
     // be one that the key id names.
-    auto constexpr kType = pq::ParameterSet::MlDsa44;
+    auto const* const algorithm = keyAlgorithmOfKeyFormType(sle->at(sfPQPublicKeyType));
     Slice const rawKey = sle->at(sfPQPublicKeyData);
-    if (sle->at(sfPQPublicKeyType) != std::to_underlying(kType) ||
-        rawKey.size() != PublicKey::kDilithiumSize || pq::calcKeyID(kType, rawKey) != id)
+    if (algorithm == nullptr || rawKey.size() != algorithm->publicKeySize ||
+        calcKeyID(*algorithm, rawKey) != id)
         return false;
     return verify(PublicKey(rawKey), data, signature);
 }

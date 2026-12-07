@@ -13,6 +13,7 @@
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/detail/DilithiumAlgorithm.h>
+#include <xrpl/protocol/detail/SecretKeyBytes.h>
 #include <xrpl/protocol/detail/secp256k1.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
@@ -23,103 +24,97 @@
 
 #include <algorithm>
 #include <array>
-#include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <iterator>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <utility>
 
 namespace xrpl {
 
-void
-SecretKey::SecureDelete::operator()(std::uint8_t* p) const noexcept
+namespace detail {
+
+SecretKeyBytes::SecretKeyBytes(Slice const& bytes) : size_(bytes.size())
 {
-    secureErase(p, kDilithiumSize);
-    delete[] p;
+    if (size_ <= kInlineSize)
+    {
+        // The data pointer of an empty slice can be null.
+        if (!bytes.empty())
+            std::memcpy(inline_, bytes.data(), size_);
+        return;
+    }
+
+    heap_ = std::make_unique_for_overwrite<std::uint8_t[]>(size_);
+    std::memcpy(heap_.get(), bytes.data(), size_);
 }
 
-SecretKey::DilithiumBytes
-SecretKey::makeDilithium(std::uint8_t const* bytes)
+SecretKeyBytes::SecretKeyBytes(SecretKeyBytes const& other)
+    : SecretKeyBytes(Slice{other.data(), other.size()})
 {
-    DilithiumBytes result(new std::uint8_t[kDilithiumSize]);
-    std::memcpy(result.get(), bytes, kDilithiumSize);
-    return result;
 }
+
+SecretKeyBytes&
+SecretKeyBytes::operator=(SecretKeyBytes const& other)
+{
+    if (this != &other)
+    {
+        // The copy is made first: if it throws, this object keeps its bytes.
+        SecretKeyBytes copy{other};
+        *this = std::move(copy);
+    }
+    return *this;
+}
+
+SecretKeyBytes::SecretKeyBytes(SecretKeyBytes&& other) noexcept
+    : heap_(std::move(other.heap_)), size_(other.size_)
+{
+    std::memcpy(inline_, other.inline_, kInlineSize);
+    secureErase(other.inline_, kInlineSize);
+    other.size_ = kInlineSize;
+}
+
+SecretKeyBytes&
+SecretKeyBytes::operator=(SecretKeyBytes&& other) noexcept
+{
+    if (this != &other)
+    {
+        if (heap_)
+            secureErase(heap_.get(), size_);
+        heap_ = std::move(other.heap_);
+        size_ = other.size_;
+        std::memcpy(inline_, other.inline_, kInlineSize);
+        secureErase(other.inline_, kInlineSize);
+        other.size_ = kInlineSize;
+    }
+    return *this;
+}
+
+SecretKeyBytes::~SecretKeyBytes()
+{
+    if (heap_)
+        secureErase(heap_.get(), size_);
+    secureErase(inline_, kInlineSize);
+}
+
+}  // namespace detail
 
 SecretKey::SecretKey(std::array<std::uint8_t, kSize> const& key)
-{
-    std::memcpy(buf_, key.data(), key.size());
-}
-
-SecretKey::SecretKey(std::array<std::uint8_t, kDilithiumSize> const& key)
-    : dilithium_(makeDilithium(key.data()))
+    : bytes_(Slice{key.data(), key.size()})
 {
 }
 
-SecretKey::SecretKey(Slice const& slice)
+// Refuse a slice that is not a secret key before its bytes are copied.
+static Slice
+checkedSecretKey(Slice const& slice)
 {
-    if (slice.size() == kSize)
-    {
-        std::memcpy(buf_, slice.data(), kSize);
-    }
-    else if (slice.size() == kDilithiumSize)
-    {
-        dilithium_ = makeDilithium(slice.data());
-    }
-    else
-    {
+    if (!isSecretKeySize(slice.size()))
         logicError("SecretKey::SecretKey: invalid size");
-    }
+    return slice;
 }
 
-SecretKey::~SecretKey()
+SecretKey::SecretKey(Slice const& slice) : bytes_(checkedSecretKey(slice))
 {
-    secureErase(buf_, sizeof(buf_));
-}
-
-SecretKey::SecretKey(SecretKey const& other)
-    : dilithium_(other.dilithium_ ? makeDilithium(other.dilithium_.get()) : nullptr)
-{
-    std::memcpy(buf_, other.buf_, kSize);
-}
-
-SecretKey&
-SecretKey::operator=(SecretKey const& other)
-{
-    // The copy is made first, so a failed allocation leaves this key unchanged.
-    SecretKey copy(other);
-    swap(copy);
-    return *this;
-}
-
-SecretKey::SecretKey(SecretKey&& other) noexcept : dilithium_(std::move(other.dilithium_))
-{
-    std::memcpy(buf_, other.buf_, kSize);
-    secureErase(other.buf_, kSize);
-}
-
-SecretKey&
-SecretKey::operator=(SecretKey&& other) noexcept
-{
-    if (this == &other)
-        return *this;
-
-    // The unique_ptr assignment frees the old Dilithium block through SecureDelete and leaves
-    // other.dilithium_ null.
-    dilithium_ = std::move(other.dilithium_);
-    secureErase(buf_, kSize);
-    std::memcpy(buf_, other.buf_, kSize);
-    secureErase(other.buf_, kSize);
-    return *this;
-}
-
-void
-SecretKey::swap(SecretKey& other) noexcept
-{
-    dilithium_.swap(other.dilithium_);
-    std::swap_ranges(std::begin(buf_), std::end(buf_), std::begin(other.buf_));
 }
 
 std::string
@@ -315,10 +310,10 @@ randomSecretKey(KeyType type)
     if (type != KeyType::Dilithium)
         return randomSecretKey();
 
-    std::uint8_t pk[PublicKey::kDilithiumSize];
-    std::uint8_t buf[SecretKey::kDilithiumSize];
+    std::uint8_t pk[detail::kDilithiumPublicKeySize];
+    std::uint8_t buf[detail::kDilithiumSecretKeySize];
     detail::dilithiumRandomKeypair(pk, buf);
-    SecretKey const sk(Slice{buf, SecretKey::kDilithiumSize});
+    SecretKey const sk(Slice{buf, detail::kDilithiumSecretKeySize});
     secureErase(buf, sizeof(buf));
     return sk;
 }
@@ -344,12 +339,12 @@ generateSecretKey(KeyType type, Seed const& seed)
 
     if (type == KeyType::Dilithium)
     {
-        std::uint8_t pk[PublicKey::kDilithiumSize];
-        std::uint8_t buf[SecretKey::kDilithiumSize];
+        std::uint8_t pk[detail::kDilithiumPublicKeySize];
+        std::uint8_t buf[detail::kDilithiumSecretKeySize];
         auto key = sha512HalfS(Slice(seed.data(), seed.size()));
         detail::dilithiumKeypairFromSeed(pk, buf, key.data());
-        SecretKey const sk{Slice{buf, SecretKey::kDilithiumSize}};
-        secureErase(buf, SecretKey::kDilithiumSize);
+        SecretKey const sk{Slice{buf, detail::kDilithiumSecretKeySize}};
+        secureErase(buf, detail::kDilithiumSecretKeySize);
         secureErase(key.data(), key.size());
         return sk;
     }
@@ -418,7 +413,7 @@ parseBase58(TokenType type, std::string const& s)
     auto result = decodeBase58Token(s, type);
     if (result.empty())
         return std::nullopt;
-    if (result.size() != SecretKey::kSize && result.size() != SecretKey::kDilithiumSize)
+    if (!isSecretKeySize(result.size()))
         return std::nullopt;
     SecretKey sk(makeSlice(result));
     secureErase(result.data(), result.size());

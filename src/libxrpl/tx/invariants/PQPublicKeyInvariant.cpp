@@ -5,9 +5,10 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
+#include <xrpl/protocol/KeyForm.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/PQPublicKey.h>
-#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STTx.h>
@@ -17,7 +18,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <utility>
 
 namespace xrpl {
 
@@ -63,19 +63,19 @@ ValidPQPublicKey::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef 
         createdEntry_ = after;
 
         // The one place that hashes a key: an entry that exists keeps its key.
-        auto constexpr kType = pq::ParameterSet::MlDsa44;
-        if (after->at(sfPQPublicKeyType) != std::to_underlying(kType))
+        auto const* const algorithm = keyAlgorithmOfKeyFormType(after->at(sfPQPublicKeyType));
+        if (algorithm == nullptr)
         {
             setFault("has an unknown key type");
             return;
         }
         auto const data = after->at(sfPQPublicKeyData);
-        if (data.size() != PublicKey::kDilithiumSize)
+        if (data.size() != algorithm->publicKeySize)
         {
             setFault("has key data of the wrong size");
             return;
         }
-        if (after->key() != keylet::pqPublicKey(pq::calcKeyID(kType, data)).key)
+        if (after->key() != keylet::pqPublicKey(calcKeyID(*algorithm, data)).key)
             setFault("is not at the keylet of its key id");
         return;
     }

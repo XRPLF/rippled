@@ -29,8 +29,8 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyForm.h>
 #include <xrpl/protocol/KeyType.h>
-#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STObject.h>
@@ -343,7 +343,7 @@ class TMTransaction_test : public beast::unit_test::Suite
         // marked bad.
         {
             STTx local = *env.jt(pay(alice, bob, XRP(1)), pqkey::Sig(alice)).stx;
-            local.setFieldVL(sfSigningPubKey, pq::makeAccountReference(AccountID{0x5A}));
+            local.setFieldVL(sfSigningPubKey, makeAccountReference(AccountID{0x5A}));
             Serializer bytes;
             local.add(bytes);
             SerialIter sit{bytes.slice()};

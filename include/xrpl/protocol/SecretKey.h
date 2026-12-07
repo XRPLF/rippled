@@ -6,12 +6,12 @@
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Seed.h>
+#include <xrpl/protocol/detail/SecretKeyBytes.h>
 #include <xrpl/protocol/tokens.h>
 
 #include <array>
 #include <cstdint>
 #include <cstring>
-#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -24,87 +24,37 @@ namespace xrpl {
 class SecretKey
 {
 public:
-    // ed25519 and secp256k1 secret keys are 32 bytes.
     static constexpr std::size_t kSize = 32;
-    // Dilithium secret keys are 2560 bytes (FIPS 204 ML-DSA-44; the earlier
-    // round-3 draft was 2528). SecretKey.cpp asserts this against the
-    // library's CRYPTO_SECRETKEYBYTES.
-    static constexpr std::size_t kDilithiumSize = 2560;
 
 private:
-    // Erases the kDilithiumSize bytes of a Dilithium key, then frees them.
-    struct SecureDelete
-    {
-        void
-        operator()(std::uint8_t* p) const noexcept;
-    };
-
-    using DilithiumBytes = std::unique_ptr<std::uint8_t[], SecureDelete>;
-
-    // The bytes of a Dilithium key, owned by this key alone, or null for a 32-byte key. They are
-    // on the heap so that a SecretKey stays small on the stack.
-    DilithiumBytes dilithium_;
-    // The bytes of a secp256k1 or Ed25519 key; all zero for a Dilithium key and after a move.
-    std::uint8_t buf_[kSize]{};
+    detail::SecretKeyBytes bytes_;
 
 public:
     using const_iterator = std::uint8_t const*;
 
     SecretKey() = delete;
-
-    SecretKey(std::array<std::uint8_t, kSize> const& data);
-    SecretKey(std::array<std::uint8_t, kDilithiumSize> const& data);
-    SecretKey(Slice const& slice);
-
-    ~SecretKey();
-
-    SecretKey(SecretKey const& other);
+    SecretKey(SecretKey const&) = default;
     SecretKey&
-    operator=(SecretKey const& other);
-
-    /**
-     * Move a key, leaving the source as 32 zero bytes.
-     *
-     * A moved-from key may only be assigned to or destroyed.
-     *
-     * @param other the key to move from
-     */
-    SecretKey(SecretKey&& other) noexcept;
-
-    /**
-     * Move-assign a key, leaving the source as 32 zero bytes.
-     *
-     * The old bytes of this key are erased. Assigning a key to itself does nothing.
-     *
-     * @param other the key to move from
-     * @return this key
-     */
-    SecretKey&
-    operator=(SecretKey&& other) noexcept;
+    operator=(SecretKey const&) = default;
 
     bool
     operator==(SecretKey const&) = delete;
     bool
     operator!=(SecretKey const&) = delete;
 
-    /**
-     * Exchange the bytes of two keys.
-     *
-     * @param other the key to exchange with
-     */
-    void
-    swap(SecretKey& other) noexcept;
+    SecretKey(std::array<std::uint8_t, kSize> const& data);
+    SecretKey(Slice const& slice);
 
     [[nodiscard]] std::uint8_t const*
     data() const
     {
-        return dilithium_ ? dilithium_.get() : buf_;
+        return bytes_.data();
     }
 
     [[nodiscard]] std::size_t
     size() const
     {
-        return dilithium_ ? kDilithiumSize : kSize;
+        return bytes_.size();
     }
 
     /**
@@ -119,35 +69,27 @@ public:
     [[nodiscard]] const_iterator
     begin() const noexcept
     {
-        return data();
+        return bytes_.data();
     }
 
     [[nodiscard]] const_iterator
     cbegin() const noexcept
     {
-        return data();
+        return bytes_.data();
     }
 
     [[nodiscard]] const_iterator
     end() const noexcept
     {
-        return data() + size();
+        return bytes_.data() + bytes_.size();
     }
 
     [[nodiscard]] const_iterator
     cend() const noexcept
     {
-        return data() + size();
+        return bytes_.data() + bytes_.size();
     }
-
-private:
-    // Copies kDilithiumSize bytes into a new heap block.
-    static DilithiumBytes
-    makeDilithium(std::uint8_t const* bytes);
 };
-
-// A SecretKey of any type is a pointer and 32 bytes.
-static_assert(sizeof(SecretKey) <= 48, "SecretKey must stay small");
 
 bool
 operator==(SecretKey const& lhs, SecretKey const& rhs) = delete;

@@ -14,7 +14,9 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Batch.h>
-#include <xrpl/protocol/PQPublicKey.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
+#include <xrpl/protocol/KeyForm.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -47,13 +49,13 @@ signHex(Account const& key, Slice const& data)
 Blob
 keyForm(Account const& key)
 {
-    return pq::makeKeyForm(pq::ParameterSet::MlDsa44, key.pk().slice());
+    return makeKeyForm(*keyAlgorithm(KeyType::Dilithium), key.pk().slice());
 }
 
 Blob
 reference(Account const& key)
 {
-    return pq::makeAccountReference(key.id());
+    return makeAccountReference(key.id());
 }
 
 json::Value

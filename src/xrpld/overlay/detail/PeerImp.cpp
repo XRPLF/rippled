@@ -48,8 +48,8 @@
 #include <xrpl/peerfinder/Types.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyAlgorithm.h>
+#include <xrpl/protocol/KeyForm.h>
 #include <xrpl/protocol/LedgerHeader.h>
-#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
@@ -1945,7 +1945,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
     // reference and is relayed as it came. A reference that names no key is
     // dropped without a charge: its manifest may not have reached this server.
     std::optional<PublicKey> referencedKey;
-    if (pq::isValidatorReference(nodePubKey))
+    if (isValidatorReference(nodePubKey))
     {
         referencedKey = app_.getValidatorManifests().getSigningKeyForm(PublicKey{nodePubKey});
         if (!referencedKey)

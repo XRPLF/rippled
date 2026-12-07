@@ -12,10 +12,12 @@
 #include <xrpl/protocol/STBlob.h>
 #include <xrpl/protocol/STExchange.h>
 #include <xrpl/protocol/UintTypes.h>
+#include <xrpl/protocol/detail/KeyBytes.h>
 #include <xrpl/protocol/json_get_or_throw.h>
 #include <xrpl/protocol/tokens.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -23,7 +25,6 @@
 #include <ostream>
 #include <sstream>
 #include <string>
-#include <type_traits>
 
 namespace xrpl {
 
@@ -37,111 +38,73 @@ namespace xrpl {
  * information needed to determine the cryptosystem
  * parameters used is stored inside the key.
  *
- * As of this writing three systems are supported:
+ * The size of a key, and its first byte when the row has header bytes,
+ * select its row of key_algorithms.macro; no two rows accept one key.
  *
- *     secp256k1
- *     ed25519
- *     dilithium
- *
- * secp256k1 public keys consist of a 33 byte
- * compressed public key, with the lead byte equal
- * to 0x02 or 0x03.
- *
- * The ed25519 public keys consist of a 1 byte
- * prefix constant 0xED, followed by 32 bytes of
- * public key data.
- *
- * The dilithium public keys will have their own specific format.
- *
- * A PublicKey also holds a reference to a dilithium key published in the
- * ledger (see PQPublicKey.h): a 21 byte account reference, 0xF1 followed by
- * the key id, or a 33 byte validator reference, 0xF2 followed by the key
- * hash. A reference verifies no signature.
+ * A PublicKey also holds a reference to a key form published in the ledger
+ * (see KeyForm.h): an account reference or a validator reference. A
+ * reference has no row and verifies no signature.
  */
 class PublicKey
 {
-protected:
-    // Size of a secp256k1 or Ed25519 public key.
-    static constexpr std::size_t kSize = 33;
-    // The bytes of a Dilithium key, shared by every copy, or null for a 33-byte key. They are
-    // on the heap so that a PublicKey stays small on the stack and in containers.
-    std::shared_ptr<std::uint8_t const[]> dilithium_;
-    // The bytes of a secp256k1 or Ed25519 key or of a reference; all zero for a Dilithium key. A
-    // 21 byte account reference fills the first 21.
-    std::uint8_t buf_[kSize]{};
-    // The length of the key in buf_: kSize, or 21 for an account reference.
-    std::uint8_t size_ = kSize;
+private:
+    detail::KeyBytes bytes_;
 
 public:
     using const_iterator = std::uint8_t const*;
 
-    /**
-     * Size in bytes of every Dilithium (ML-DSA-44) public key.
-     */
-    static constexpr std::size_t kDilithiumSize = 1312;
-
-    /**
-     * Size in bytes of every Dilithium (ML-DSA-44) signature.
-     */
-    static constexpr std::size_t kDilithiumSignatureSize = 2420;
-
 public:
     PublicKey() = delete;
-
-    // A copy shares the Dilithium bytes, which never change. No move members are declared, so a
-    // move copies and a moved-from key keeps its value.
-    PublicKey(PublicKey const& other) noexcept = default;
-    PublicKey&
-    operator=(PublicKey const& other) noexcept = default;
 
     /**
      * Create a public key.
      *
      * Preconditions:
-     *     publicKeyType(slice) != std::nullopt
+     *     publicKeyType(slice) != std::nullopt, or the slice is an account
+     *     reference or a validator reference
      */
     explicit PublicKey(Slice const& slice);
 
     [[nodiscard]] std::uint8_t const*
     data() const noexcept
     {
-        return dilithium_ ? dilithium_.get() : buf_;
+        return bytes_.data();
     }
 
     [[nodiscard]] std::size_t
     size() const noexcept
     {
-        return dilithium_ ? kDilithiumSize : size_;
+        return bytes_.size();
     }
 
     [[nodiscard]] const_iterator
     begin() const noexcept
     {
-        return data();
+        return bytes_.data();
     }
 
     [[nodiscard]] const_iterator
     cbegin() const noexcept
     {
-        return data();
+        return bytes_.data();
     }
 
     [[nodiscard]] const_iterator
     end() const noexcept
     {
-        return data() + size();
+        return bytes_.data() + bytes_.size();
     }
 
     [[nodiscard]] const_iterator
     cend() const noexcept
     {
-        return data() + size();
+        return bytes_.data() + bytes_.size();
     }
 
     [[nodiscard]] Slice
     slice() const noexcept
     {
-        return {data(), size()};
+        return {bytes_.data(), bytes_.size()};
     }
 
     operator Slice() const noexcept
@@ -149,10 +112,6 @@ public:
         return slice();
     }
 };
-
-// A PublicKey of any type is a pointer, 33 bytes and a length, and a copy cannot throw.
-static_assert(sizeof(PublicKey) <= 64, "PublicKey must stay small");
-static_assert(std::is_nothrow_copy_constructible_v<PublicKey>, "PublicKey copy must not throw");
 
 /**
  * Print the public key to a stream.
@@ -163,7 +122,7 @@ operator<<(std::ostream& os, PublicKey const& pk);
 inline bool
 operator==(PublicKey const& lhs, PublicKey const& rhs)
 {
-    return lhs.size() == rhs.size() && std::memcmp(lhs.data(), rhs.data(), rhs.size()) == 0;
+    return lhs.size() == rhs.size() && std::memcmp(lhs.data(), rhs.data(), lhs.size()) == 0;
 }
 
 inline bool
@@ -212,47 +171,13 @@ template <>
 std::optional<PublicKey>
 parseBase58(TokenType type, std::string const& s);
 
-enum class ECDSACanonicality { Canonical, FullyCanonical };
-
-/**
- * Determines the canonicality of a signature.
- *
- * A canonical signature is in its most reduced form.
- * For example the R and S components do not contain
- * additional leading zeroes. However, even in
- * canonical form, (R,S) and (R,G-S) are both
- * valid signatures for message M.
- *
- * Therefore, to prevent malleability attacks we
- * define a fully canonical signature as one where:
- *
- *     R < G - S
- *
- * where G is the curve order.
- *
- * This routine returns std::nullopt if the format
- * of the signature is invalid (for example, the
- * points are encoded incorrectly).
- *
- * @return std::nullopt if the signature fails
- *         validity checks.
- *
- * @note Only the format of the signature is checked,
- *       no verification cryptography is performed.
- */
-std::optional<ECDSACanonicality>
-ecdsaCanonicality(Slice const& sig);
-
 /**
  * Returns the type of public key.
  *
- * Reads no amendment, and returns KeyType::Dilithium for a 21 byte account
- * reference and a 33 byte validator reference. A caller that takes a key to
- * verify a signature with uses publicKeyType(slice, rules), which accepts no
- * reference.
+ * Reads no amendment.
  *
  * @return std::nullopt If the public key does not
- *         represent a known type.
+ *         represent a known type, or is a reference.
  */
 /** @{ */
 [[nodiscard]] std::optional<KeyType>
@@ -273,15 +198,22 @@ class Rules;
  * @param slice The bytes of a public key.
  * @param rules The rules of the ledger.
  * @return std::nullopt if the public key does not represent a known type, if
- *         its type needs an amendment that `rules` does not enable (a
- *         Dilithium key while featureQuantum is disabled), or if it is a
- *         reference to a key in the ledger.
+ *         its row needs an amendment that `rules` does not enable, or if it
+ *         is a reference.
  */
 [[nodiscard]] std::optional<KeyType>
 publicKeyType(Slice const& slice, Rules const& rules);
 
 /**
- * Verify a secp256k1 signature on the digest of a message.
+ * Verify a signature on the digest of a message.
+ *
+ * @param publicKey The key of the signer.
+ * @param digest The digest that was signed.
+ * @param sig The signature.
+ * @param mustBeFullyCanonical `true` to refuse a signature that is valid but
+ *        not in the one form that the algorithm calls fully canonical.
+ * @return `true` if `sig` is a signature of `digest` by the key. `false` if
+ *         the key is a reference or its algorithm cannot verify a digest.
  */
 [[nodiscard]] bool
 verifyDigest(
@@ -292,8 +224,12 @@ verifyDigest(
 
 /**
  * Verify a signature on a message.
- * With secp256k1 signatures, the data is first hashed with
- * SHA512-Half, and the resulting digest is signed.
+ *
+ * @param publicKey The key of the signer.
+ * @param m The message that was signed.
+ * @param sig The signature.
+ * @return `true` if `sig` is a signature of `m` by the key. `false` if the
+ *         algorithm of the key cannot verify a message.
  */
 [[nodiscard]] bool
 verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept;
@@ -306,11 +242,11 @@ calcNodeID(PublicKey const&);
 
 /**
  * The validator reference that names a signing key in proposals and
- * validations: 0xF2 and SHA-512-half of the key form (pq::makeKeyForm).
+ * validations: 0xF2 and SHA-512-half of the key form (makeKeyForm).
  *
  * @param signingKey A validator signing key.
- * @return The 33-byte reference for an ML-DSA-44 key; std::nullopt for a key
- *         of any other type and for a reference.
+ * @return The validator reference of a key whose row has a key form;
+ *         std::nullopt for a key of any other row and for a reference.
  */
 [[nodiscard]] std::optional<PublicKey>
 validatorReference(PublicKey const& signingKey);

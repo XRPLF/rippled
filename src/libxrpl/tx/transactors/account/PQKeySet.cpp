@@ -12,6 +12,8 @@
 #include <xrpl/ledger/helpers/SponsorHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
+#include <xrpl/protocol/KeyForm.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
@@ -25,7 +27,6 @@
 #include <xrpl/tx/Transactor.h>
 
 #include <cstdint>
-#include <utility>
 
 namespace xrpl {
 
@@ -81,7 +82,8 @@ PQKeySet::preflight(PreflightContext const& ctx)
         return tesSUCCESS;
     }
 
-    if (!pq::isKeyForm(*key))
+    auto const* const algorithm = keyAlgorithmOfKeyForm(*key);
+    if (algorithm == nullptr)
     {
         JLOG(ctx.j.debug()) << "PQKeySet: PQPublicKey is not a key form.";
         return temMALFORMED;
@@ -89,7 +91,8 @@ PQKeySet::preflight(PreflightContext const& ctx)
 
     if (signature)
     {
-        if (signature->size() != PublicKey::kDilithiumSignatureSize)
+        if (signature->size() < algorithm->minSignatureSize ||
+            signature->size() > algorithm->maxSignatureSize)
         {
             JLOG(ctx.j.debug()) << "PQKeySet: PQKeySignature has the wrong length.";
             return temMALFORMED;
@@ -100,7 +103,7 @@ PQKeySet::preflight(PreflightContext const& ctx)
     // Without PQKeySignature, the key proves that its holder publishes it by
     // signing the transaction itself.
     auto const keyID = ctx.tx.publishedPqKeyID();
-    if (!keyID || ctx.tx.getSigningPubKey() != pq::makeAccountReference(*keyID))
+    if (!keyID || ctx.tx.getSigningPubKey() != makeAccountReference(*keyID))
     {
         JLOG(ctx.j.debug()) << "PQKeySet: the key signs neither the transaction nor "
                                "PQKeySignature.";
@@ -123,7 +126,7 @@ PQKeySet::preflightSigValidated(PreflightContext const& ctx)
 
     auto const data = buildMultiSigningData(
         ctx.tx, ctx.tx[sfAccount], signingPrefix(SignatureRole::Transaction, true, ctx.rules));
-    if (!verify(PublicKey(pq::rawKey(ctx.tx[sfPQPublicKey])), data.slice(), *signature))
+    if (!verify(PublicKey(rawKey(ctx.tx[sfPQPublicKey])), data.slice(), *signature))
     {
         JLOG(ctx.j.debug()) << "PQKeySet: PQKeySignature does not verify.";
         return tefBAD_SIGNATURE;
@@ -182,15 +185,15 @@ PQKeySet::doApply()
         return ter;
 
     auto const key = ctx_.tx[sfPQPublicKey];
-    auto const type = pq::keyFormParameterSet(key);
+    auto const* const algorithm = keyAlgorithmOfKeyForm(key);
     auto const keyID = ctx_.tx.publishedPqKeyID();
-    if (!type || !keyID)
+    if (algorithm == nullptr || !keyID)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
     PQPublicKeyEntryW sle(*keyID, view(), j_);
     sle.newSle();
-    sle->at(sfPQPublicKeyType) = std::to_underlying(*type);
-    sle->at(sfPQPublicKeyData) = pq::rawKey(key);
+    sle->at(sfPQPublicKeyType) = algorithm->keyFormType;
+    sle->at(sfPQPublicKeyData) = rawKey(key);
     sle->at(sfOwner) = accountID_;
     sle.insertIntoView();
 

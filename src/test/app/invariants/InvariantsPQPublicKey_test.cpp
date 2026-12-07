@@ -13,9 +13,9 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyForm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/Keylet.h>
-#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
@@ -62,7 +62,7 @@ class InvariantsPQPublicKey_test : public InvariantsBase
     {
         auto sle = std::make_shared<SLE>(entryKeylet);
         sle->at(sfPQPublicKeyType) = std::uint8_t{0x02};
-        sle->at(sfPQPublicKeyData) = pq::rawKey(makeSlice(keyForm_));
+        sle->at(sfPQPublicKeyData) = rawKey(makeSlice(keyForm_));
         sle->at(sfOwner) = owner;
         sle->at(sfOwnerNode) = std::uint64_t{0};
         view.insert(sle);
@@ -140,7 +140,7 @@ class InvariantsPQPublicKey_test : public InvariantsBase
             {{"PQPublicKey has key data of the wrong size"}},
             [&](Account const& a1, Account const&, ApplyContext& ac) {
                 auto const sle = insertEntry(ac.view(), entryKeylet, a1.id());
-                auto const data = pq::rawKey(makeSlice(keyForm_));
+                auto const data = rawKey(makeSlice(keyForm_));
                 sle->at(sfPQPublicKeyData) = Slice(data.data(), data.size() - 1);
                 return true;
             },
@@ -287,7 +287,7 @@ class InvariantsPQPublicKey_test : public InvariantsBase
             [&](Account const& a1, Account const&, ApplyContext& ac) {
                 insertEntry(ac.view(), first, a1.id())->at(sfPQPublicKeyType) = std::uint8_t{0x01};
                 auto const sle = insertEntry(ac.view(), second, a1.id());
-                auto const data = pq::rawKey(makeSlice(keyForm_));
+                auto const data = rawKey(makeSlice(keyForm_));
                 sle->at(sfPQPublicKeyData) = Slice(data.data(), data.size() - 1);
                 return true;
             },

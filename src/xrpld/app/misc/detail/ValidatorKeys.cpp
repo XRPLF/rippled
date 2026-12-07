@@ -6,6 +6,7 @@
 #include <xrpl/basics/base64.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -79,9 +80,8 @@ ValidatorKeys::ValidatorKeys(Config const& config, beast::Journal j)
             return;
         }
 
-        auto const secretSize =
-            *keyType == KeyType::Dilithium ? SecretKey::kDilithiumSize : SecretKey::kSize;
-        if (token->validationSecret.size() != secretSize)
+        // keyTypeFromString returns only a type that has a row.
+        if (token->validationSecret.size() != keyAlgorithm(*keyType)->secretKeySize)
         {
             configInvalid_ = true;
             JLOG(j.fatal()) << "The secret in [" << Sections::kValidatorToken << "] is not a "

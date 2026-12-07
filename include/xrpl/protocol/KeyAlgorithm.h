@@ -116,6 +116,43 @@ struct KeyOperations
 };
 
 /**
+ * How a signed object carries a public key of an algorithm.
+ *
+ * The key form of a key is the byte string that publishes the key: see
+ * <xrpl/protocol/KeyForm.h>. A reference names a published key form.
+ */
+enum class KeyCarriage : std::uint8_t {
+    /**
+     * A signed object carries the key itself. The key has no key form.
+     */
+    Inline,
+    /**
+     * A signed object carries the key itself or a reference to its
+     * published key form.
+     */
+    ReferenceAllowed,
+    /**
+     * A signed object carries only a reference. The key form travels in the
+     * fields made for it.
+     */
+    ReferenceRequired,
+};
+
+/**
+ * The bytes that the key id of a key is the RIPEMD-160 of the SHA-256 of.
+ */
+enum class KeyIdRule : std::uint8_t {
+    /**
+     * The key alone.
+     */
+    RawKey,
+    /**
+     * The key form of the key.
+     */
+    KeyForm,
+};
+
+/**
  * The data of one signature algorithm: a row of key_algorithms.macro.
  */
 struct KeyAlgorithm
@@ -134,7 +171,8 @@ struct KeyAlgorithm
      */
     std::span<std::uint8_t const> headers;
     /**
-     * The size of the smallest signature.
+     * The smallest signature size that a size check accepts before the
+     * signature is verified.
      */
     std::size_t minSignatureSize;
     /**
@@ -149,6 +187,23 @@ struct KeyAlgorithm
      * The amendment that enables the algorithm, or null when it needs none.
      */
     UInt256 const* amendment;
+    /**
+     * The type byte of the key form of a key. 0 when the keys have no key
+     * form.
+     */
+    std::uint8_t keyFormType;
+    /**
+     * How a signed object carries a key of this algorithm.
+     */
+    KeyCarriage carriage;
+    /**
+     * The bytes that the key id of a key is the hash of.
+     */
+    KeyIdRule keyIdRule;
+    /**
+     * The size of the bytes a SecretKey of this algorithm holds.
+     */
+    std::size_t secretKeySize;
     /**
      * The cryptography of the algorithm.
      */
@@ -200,7 +255,11 @@ inline constexpr std::array kKeyAlgorithms{
     minSignatureSize,             \
     maxSignatureSize,             \
     roles,                        \
-    amendment)                    \
+    amendment,                    \
+    keyFormType,                  \
+    carriage,                     \
+    keyIdRule,                    \
+    secretKeySize)                \
     KeyAlgorithm{                 \
         KeyType::type,            \
         publicKeySize,            \
@@ -209,6 +268,10 @@ inline constexpr std::array kKeyAlgorithms{
         maxSignatureSize,         \
         roles,                    \
         amendment,                \
+        keyFormType,              \
+        carriage,                 \
+        keyIdRule,                \
+        secretKeySize,            \
         &detail::k##type##Operations},
 
 #include <xrpl/protocol/detail/key_algorithms.macro>
@@ -234,6 +297,23 @@ static_assert([] {
             if (lhs.headers.empty() || rhs.headers.empty())
                 return false;
             if (std::ranges::find_first_of(lhs.headers, rhs.headers) != lhs.headers.end())
+                return false;
+        }
+    }
+    return true;
+}());
+
+// A row has a key form exactly when a signed object can carry a reference to
+// it, and a type byte names one row.
+static_assert([] {
+    for (std::size_t i = 0; i != kKeyAlgorithms.size(); ++i)
+    {
+        auto const& row = kKeyAlgorithms[i];
+        if ((row.carriage == KeyCarriage::Inline) != (row.keyFormType == 0))
+            return false;
+        for (std::size_t j = i + 1; j != kKeyAlgorithms.size(); ++j)
+        {
+            if (row.keyFormType != 0 && row.keyFormType == kKeyAlgorithms[j].keyFormType)
                 return false;
         }
     }
@@ -353,6 +433,34 @@ maxPublicKeySize(EnabledAlgorithms enabled)
             result = std::max(result, algorithm.publicKeySize);
     }
     return result;
+}
+
+static_assert(!kKeyAlgorithms.empty());
+
+/**
+ * The size of the smallest public key an algorithm of this build has.
+ *
+ * @return The size in bytes.
+ */
+[[nodiscard]] constexpr std::size_t
+minPublicKeySize()
+{
+    std::size_t result = kKeyAlgorithms.front().publicKeySize;
+    for (auto const& algorithm : kKeyAlgorithms)
+        result = std::min(result, algorithm.publicKeySize);
+    return result;
+}
+
+/**
+ * Check whether a secret key of an algorithm of this build has a size.
+ *
+ * @param size A size in bytes.
+ * @return `true` if a row of kKeyAlgorithms has `size` as its secretKeySize.
+ */
+[[nodiscard]] constexpr bool
+isSecretKeySize(std::size_t size)
+{
+    return std::ranges::contains(kKeyAlgorithms, size, &KeyAlgorithm::secretKeySize);
 }
 
 /**

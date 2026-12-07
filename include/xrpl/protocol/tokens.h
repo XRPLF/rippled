@@ -70,29 +70,52 @@ std::string
 decodeBase58(std::string const& s);
 
 /**
- * The largest payload of a token of `type` that the reference codec carries for the fast one: a
- * Dilithium public key (1312 bytes) or secret key (2560 bytes); 0 for every other type.
+ * The size of the largest key that a token of a type carries.
+ *
+ * @param type The token type.
+ * @return For a public key type, the largest publicKeySize of a row of
+ *         kKeyAlgorithms that has a role of that type and whose key a signed
+ *         object can carry. For a secret key type, the largest secretKeySize
+ *         of a row. 0 for each other type.
  */
 [[nodiscard]] std::size_t
 maxTokenPayload(TokenType type);
 
 /**
- * The Base58 length of a token of `type` carrying a Dilithium payload: 1799 characters for a
- * public key, 3503 for a secret key; 0 for every other type.
+ * The size of the longest Base58 text of a key token of a type.
+ *
+ * @param type The token type.
+ * @return The number of characters that encode the type byte,
+ *         maxTokenPayload(type) bytes and the checksum. 0 if
+ *         maxTokenPayload(type) is 0.
  */
 [[nodiscard]] std::size_t
 maxTokenChars(TokenType type);
 
 /**
- * Whether a decode the fast codec declined with `error` runs again in the reference codec: only
- * a Dilithium-sized input of at most `maxTokenChars(type)` characters.
+ * Check whether the reference codec decodes a text that the fast codec
+ * refused.
+ *
+ * @param type The token type.
+ * @param error The error of the fast codec.
+ * @param chars The size of the text.
+ * @return `true` if `error` is TokenCodecErrc::InputTooLarge, a key of `type`
+ *         can be larger than the fast codec takes, and `chars` is not more
+ *         than maxTokenChars(type).
  */
 [[nodiscard]] bool
 decodeFallbackAllowed(TokenType type, std::error_code const& error, std::size_t chars);
 
 /**
- * Whether an encode the fast codec declined with `error` runs again in the reference codec: only
- * a payload of at most `maxTokenPayload(type)` bytes.
+ * Check whether the reference codec encodes a payload that the fast codec
+ * refused.
+ *
+ * @param type The token type.
+ * @param error The error of the fast codec.
+ * @param bytes The size of the payload.
+ * @return `true` if `error` is TokenCodecErrc::InputTooLarge, a key of `type`
+ *         can be larger than the fast codec takes, and `bytes` is not more
+ *         than maxTokenPayload(type).
  */
 [[nodiscard]] bool
 encodeFallbackAllowed(TokenType type, std::error_code const& error, std::size_t bytes);

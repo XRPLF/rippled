@@ -10,8 +10,8 @@
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/xor_shift_engine.h>
 #include <xrpl/json/to_string.h>  // IWYU pragma: keep
+#include <xrpl/protocol/KeyForm.h>
 #include <xrpl/protocol/KeyType.h>
-#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STValidation.h>
@@ -611,8 +611,7 @@ public:
         BEAST_EXPECT(makeSlice(full.getFieldVL(sfSigningPubKey)) == pk.slice());
         auto const saved = full.getSerialized().size() - blob.size();
         BEAST_EXPECTS(
-            saved == PublicKey::kDilithiumSize + 2 - (pq::kValidatorReferenceBytes + 1),
-            std::to_string(saved));
+            saved == pk.size() + 2 - (kValidatorReferenceBytes + 1), std::to_string(saved));
         // NOLINTEND(bugprone-unchecked-optional-access)
     }
 

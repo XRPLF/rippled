@@ -5,7 +5,6 @@
 #include <xrpl/beast/hash/uhash.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyType.h>
-#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -15,12 +14,14 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 using namespace xrpl;
@@ -112,10 +113,7 @@ TEST(KeyAlgorithm, recognition_is_the_rule_before_the_table)
             SCOPED_TRACE(std::to_string(size) + " bytes, first byte " + std::to_string(first));
 
             auto const expected = typeBeforeTable(slice);
-            // A reference matches no row; publicKeyType() without rules gives the type of the
-            // key it names.
-            bool const reference = pq::isAccountReference(slice) || pq::isValidatorReference(slice);
-            EXPECT_EQ(publicKeyType(slice), reference ? KeyType::Dilithium : expected);
+            EXPECT_EQ(publicKeyType(slice), expected);
 
             auto const* const row = keyAlgorithmOf(slice);
             ASSERT_EQ(row != nullptr, expected.has_value());
@@ -150,6 +148,43 @@ TEST(KeyAlgorithm, row_data)
     EXPECT_EQ(dilithium->minSignatureSize, 2420u);
     EXPECT_EQ(dilithium->maxSignatureSize, 2420u);
     EXPECT_EQ(dilithium->amendment, &featureQuantum);
+    EXPECT_EQ(dilithium->keyFormType, 0x02u);
+    EXPECT_EQ(dilithium->carriage, KeyCarriage::ReferenceAllowed);
+    EXPECT_EQ(dilithium->keyIdRule, KeyIdRule::RawKey);
+    EXPECT_EQ(dilithium->secretKeySize, 2560u);
+
+    // secp256k1 and Ed25519 have no key form: a signed object carries the key itself. A SecretKey
+    // of each holds 32 bytes.
+    for (auto const type : {KeyType::Secp256k1, KeyType::Ed25519})
+    {
+        SCOPED_TRACE(to_string(type));
+        auto const* const row = keyAlgorithm(type);
+        ASSERT_NE(row, nullptr);
+        EXPECT_EQ(row->keyFormType, 0u);
+        EXPECT_EQ(row->carriage, KeyCarriage::Inline);
+        EXPECT_EQ(row->keyIdRule, KeyIdRule::RawKey);
+        EXPECT_EQ(row->secretKeySize, 32u);
+        EXPECT_EQ(generateKeyPair(type, generateSeed("masterpassphrase")).second.size(), 32u);
+    }
+    EXPECT_EQ(randomSecretKey().size(), 32u);
+    EXPECT_EQ(randomSecretKey(KeyType::Dilithium).size(), 2560u);
+    static_assert(isSecretKeySize(32));
+    static_assert(isSecretKeySize(2560));
+    static_assert(!isSecretKeySize(0));
+    static_assert(!isSecretKeySize(31));
+    static_assert(!isSecretKeySize(33));
+
+    // A move of a SecretKey is a copy: the source keeps its bytes.
+    {
+        auto const expected = randomSecretKey();
+        // NOLINTNEXTLINE(misc-const-correctness) a const source cannot show a move
+        SecretKey source = expected;
+        // NOLINTNEXTLINE(performance-move-const-arg) the test shows that a move is a copy
+        SecretKey const target = std::move(source);
+        // NOLINTNEXTLINE(bugprone-use-after-move): the source keeps its bytes
+        EXPECT_EQ(source.toString(), expected.toString());
+        EXPECT_EQ(target.toString(), expected.toString());
+    }
 
     EXPECT_EQ(keyAlgorithm(static_cast<KeyType>(99)), nullptr);
 }
@@ -402,4 +437,70 @@ TEST(KeyAlgorithm, operations_sign_and_verify)
     EXPECT_NE(keyAlgorithm(KeyType::Secp256k1)->operations->signDigest, nullptr);
     EXPECT_EQ(keyAlgorithm(KeyType::Ed25519)->operations->signDigest, nullptr);
     EXPECT_NE(keyAlgorithm(KeyType::Dilithium)->operations->signDigest, nullptr);
+}
+
+TEST(KeyAlgorithm, public_key_holds_a_key_of_each_row)
+{
+    static_assert(minPublicKeySize() == 33);
+
+    for (auto const& row : kKeyAlgorithms)
+    {
+        SCOPED_TRACE(to_string(row.type));
+        for (auto const header : row.headers)
+        {
+            std::vector<std::uint8_t> bytes(row.publicKeySize);
+            for (std::size_t i = 0; i != bytes.size(); ++i)
+                bytes[i] = static_cast<std::uint8_t>(1 + (i * 7));
+            bytes[0] = header;
+            auto const input = makeSlice(bytes);
+
+            PublicKey const pk{input};
+            EXPECT_EQ(pk.size(), row.publicKeySize);
+            EXPECT_EQ(pk.slice(), input);
+
+            PublicKey const same{input};
+            EXPECT_EQ(pk, same);
+            EXPECT_EQ(beast::Uhash<>{}(pk), beast::Uhash<>{}(same));
+
+            PublicKey movedFrom{input};
+            PublicKey const moved{std::move(movedFrom)};
+            EXPECT_EQ(moved.slice(), input);
+            // NOLINTNEXTLINE(bugprone-use-after-move) the test reads the source of the move
+            EXPECT_EQ(movedFrom.slice(), input);
+        }
+    }
+}
+
+TEST(KeyAlgorithm, public_key_order_is_the_order_of_the_bytes)
+{
+    // Two keys for each header of each row: they differ in the last byte.
+    std::vector<std::vector<std::uint8_t>> keys;
+    for (auto const& row : kKeyAlgorithms)
+    {
+        for (auto const header : row.headers)
+        {
+            for (auto const last : {std::uint8_t{0x00}, std::uint8_t{0x01}})
+            {
+                std::vector<std::uint8_t> bytes(row.publicKeySize, 0);
+                bytes.front() = header;
+                bytes.back() = last;
+                keys.push_back(std::move(bytes));
+            }
+        }
+    }
+
+    for (std::size_t i = 0; i != keys.size(); ++i)
+    {
+        for (std::size_t j = 0; j != keys.size(); ++j)
+        {
+            SCOPED_TRACE("keys " + std::to_string(i) + " and " + std::to_string(j));
+            PublicKey const lhs{makeSlice(keys[i])};
+            PublicKey const rhs{makeSlice(keys[j])};
+            EXPECT_EQ(
+                lhs < rhs,
+                std::lexicographical_compare(
+                    keys[i].begin(), keys[i].end(), keys[j].begin(), keys[j].end()));
+            EXPECT_EQ(lhs == rhs, keys[i] == keys[j]);
+        }
+    }
 }

@@ -9,10 +9,123 @@
 #include <xrpl/protocol/digest.h>
 
 #include <boost/assert.hpp>
+#include <boost/multiprecision/number.hpp>
 
 #include <secp256k1.h>
 
 #include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+
+namespace xrpl {
+
+// Parse a length-prefixed number
+//  Format: 0x02 <length-byte> <number>
+static std::optional<Slice>
+sigPart(Slice& buf)
+{
+    if (buf.size() < 3 || buf[0] != 0x02)
+        return std::nullopt;
+    auto const len = buf[1];
+    buf += 2;
+    if (len > buf.size() || len < 1 || len > 33)
+        return std::nullopt;
+    // Can't be negative
+    if ((buf[0] & 0x80) != 0)
+        return std::nullopt;
+    if (buf[0] == 0)
+    {
+        // Can't be zero
+        if (len == 1)
+            return std::nullopt;
+        // Can't be padded
+        if ((buf[1] & 0x80) == 0)
+            return std::nullopt;
+    }
+    std::optional<Slice> number = Slice(buf.data(), len);
+    buf += len;
+    return number;
+}
+
+static std::string
+sliceToHex(Slice const& slice)
+{
+    std::string s;
+    if ((slice[0] & 0x80) != 0)
+    {
+        s.reserve(2 * (slice.size() + 2));
+        s = "0x00";
+    }
+    else
+    {
+        s.reserve(2 * (slice.size() + 1));
+        s = "0x";
+    }
+    for (std::uint8_t const byte : slice)
+    {
+        static constexpr char kHex[] = "0123456789ABCDEF";
+        s += kHex[((byte & 0xf0) >> 4)];
+        s += kHex[((byte & 0x0f) >> 0)];
+    }
+    return s;
+}
+
+/**
+ * Determine whether a signature is canonical.
+ * Canonical signatures are important to protect against signature morphing
+ * attacks.
+ * @param vSig the signature data
+ * @param sigLen the length of the signature
+ * @param strict_param whether to enforce strictly canonical semantics
+ *
+ * @note For more details please see:
+ * https://xrpl.org/transaction-malleability.html
+ * https://bitcointalk.org/index.php?topic=8392.msg127623#msg127623
+ * https://github.com/sipa/bitcoin/commit/58bc86e37fda1aec270bccb3df6c20fbd2a6591c
+ */
+std::optional<ECDSACanonicality>
+ecdsaCanonicality(Slice const& sig)
+{
+    using UInt264 = boost::multiprecision::number<boost::multiprecision::cpp_int_backend<
+        264,
+        264,
+        boost::multiprecision::signed_magnitude,
+        boost::multiprecision::unchecked,
+        void>>;
+
+    static UInt264 const kG(
+        "0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141");  // NOLINT(readability-identifier-naming)
+
+    // The format of a signature should be:
+    // <30> <len> [ <02> <lenR> <R> ] [ <02> <lenS> <S> ]
+    if ((sig.size() < 8) || (sig.size() > 72))
+        return std::nullopt;
+    if ((sig[0] != 0x30) || (sig[1] != (sig.size() - 2)))
+        return std::nullopt;
+    Slice p = sig + 2;
+    auto r = sigPart(p);
+    auto s = sigPart(p);
+    if (!r || !s || !p.empty())
+        return std::nullopt;
+
+    UInt264 const rNum(sliceToHex(*r));
+    if (rNum >= kG)
+        return std::nullopt;
+
+    UInt264 const sNum(sliceToHex(*s));
+    if (sNum >= kG)
+        return std::nullopt;
+
+    // (R,S) and (R,G-S) are canonical,
+    // but is fully canonical when S <= G-S
+    auto const Sp = kG - sNum;  // NOLINT(readability-identifier-naming)
+    if (sNum > Sp)
+        return ECDSACanonicality::Canonical;
+    return ECDSACanonicality::FullyCanonical;
+}
+
+}  // namespace xrpl
 
 namespace xrpl::detail {
 

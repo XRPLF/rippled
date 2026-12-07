@@ -57,13 +57,13 @@ extern "C" {
 // propagated to this translation unit fails the build instead of corrupting
 // SecretKey's fixed-size buffer at runtime.
 static_assert(
-    CRYPTO_PUBLICKEYBYTES == xrpl::PublicKey::kDilithiumSize,
+    CRYPTO_PUBLICKEYBYTES == xrpl::detail::kDilithiumPublicKeySize,
     "Dilithium public key size mismatch");
 static_assert(
-    CRYPTO_SECRETKEYBYTES == xrpl::SecretKey::kDilithiumSize,
+    CRYPTO_SECRETKEYBYTES == xrpl::detail::kDilithiumSecretKeySize,
     "Dilithium secret key size mismatch");
 static_assert(
-    CRYPTO_BYTES == xrpl::PublicKey::kDilithiumSignatureSize,
+    CRYPTO_BYTES == xrpl::detail::kDilithiumSignatureSize,
     "Dilithium signature size mismatch");
 
 #ifndef crypto_sign_keypair
@@ -182,11 +182,12 @@ constexpr KeyAlgorithm kRow =
 static_assert(kRow.publicKeySize == CRYPTO_PUBLICKEYBYTES);
 static_assert(kRow.minSignatureSize == CRYPTO_BYTES);
 static_assert(kRow.maxSignatureSize == CRYPTO_BYTES);
+static_assert(kRow.secretKeySize == CRYPTO_SECRETKEYBYTES);
 
 Buffer
 signDigest(SecretKey const& sk, UInt256 const& digest)
 {
-    if (sk.size() != SecretKey::kDilithiumSize)
+    if (sk.size() != kDilithiumSecretKeySize)
     {
         Throw<std::invalid_argument>("signDigest: a Dilithium key needs a 2560-byte secret key");
     }
@@ -227,7 +228,7 @@ verifyDigest(PublicKey const& publicKey, UInt256 const& digest, Slice const& sig
 Buffer
 signMessage(PublicKey const&, SecretKey const& sk, Slice const& m)
 {
-    if (sk.size() != SecretKey::kDilithiumSize)
+    if (sk.size() != kDilithiumSecretKeySize)
         Throw<std::invalid_argument>("sign: a Dilithium key needs a 2560-byte secret key");
 
     uint8_t sig[CRYPTO_BYTES];
@@ -247,7 +248,7 @@ verifyMessage(PublicKey const& publicKey, Slice const& m, Slice const& sig) noex
 PublicKey
 derivePublic(SecretKey const& sk)
 {
-    if (sk.size() != SecretKey::kDilithiumSize)
+    if (sk.size() != kDilithiumSecretKeySize)
     {
         Throw<std::invalid_argument>(
             "derivePublicKey: a Dilithium key needs a 2560-byte secret key");

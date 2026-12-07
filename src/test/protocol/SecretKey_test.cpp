@@ -12,6 +12,8 @@
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
+#include <xrpl/protocol/detail/DilithiumAlgorithm.h>
+#include <xrpl/protocol/detail/secp256k1.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
 
@@ -23,7 +25,6 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -443,7 +444,7 @@ public:
     void
     testArrayConstructors()
     {
-        testcase("Construction from fixed-size arrays");
+        testcase("Construction from an array and from a Dilithium-sized slice");
 
         std::array<std::uint8_t, SecretKey::kSize> small{};
         small.fill(0x11);
@@ -451,10 +452,10 @@ public:
         BEAST_EXPECT(smallKey.size() == SecretKey::kSize);
         BEAST_EXPECT(std::equal(small.begin(), small.end(), smallKey.data()));
 
-        std::array<std::uint8_t, SecretKey::kDilithiumSize> large{};
+        std::array<std::uint8_t, xrpl::detail::kDilithiumSecretKeySize> large{};
         large.fill(0x22);
-        SecretKey const largeKey(large);
-        BEAST_EXPECT(largeKey.size() == SecretKey::kDilithiumSize);
+        SecretKey const largeKey(Slice{large.data(), large.size()});
+        BEAST_EXPECT(largeKey.size() == xrpl::detail::kDilithiumSecretKeySize);
         BEAST_EXPECT(std::equal(large.begin(), large.end(), largeKey.data()));
     }
 
@@ -463,7 +464,7 @@ public:
     {
         testcase("parseBase58 accepts only secret key sizes");
 
-        for (std::size_t const size : {SecretKey::kSize, SecretKey::kDilithiumSize})
+        for (std::size_t const size : {SecretKey::kSize, xrpl::detail::kDilithiumSecretKeySize})
         {
             std::vector<std::uint8_t> const payload(size, 0x33);
             auto const token = encodeBase58Token(TokenType::NodePrivate, payload.data(), size);
@@ -482,19 +483,12 @@ public:
     {
         testcase("Copy, assignment and move across key sizes");
 
-        static_assert(std::is_nothrow_move_constructible_v<SecretKey>);
-        static_assert(std::is_nothrow_move_assignable_v<SecretKey>);
         static_assert(sizeof(SecretKey) <= 48);
 
         auto const dil = randomSecretKey(KeyType::Dilithium);
         auto const small = randomSecretKey(KeyType::Secp256k1);
         auto const dilHex = dil.toString();
         auto const smallHex = small.toString();
-
-        auto const isMovedFrom = [](SecretKey const& key) {
-            return key.size() == SecretKey::kSize &&
-                std::ranges::all_of(key, [](std::uint8_t b) { return b == 0; });
-        };
 
         // A copy of either size has its own bytes with the same value.
         for (SecretKey const* key : {&dil, &small})
@@ -511,18 +505,20 @@ public:
         BEAST_EXPECTS(key.size() == SecretKey::kSize, std::to_string(key.size()));
         BEAST_EXPECT(key.toString() == smallHex);
         key = dil;
-        BEAST_EXPECTS(key.size() == SecretKey::kDilithiumSize, std::to_string(key.size()));
+        BEAST_EXPECTS(
+            key.size() == xrpl::detail::kDilithiumSecretKeySize, std::to_string(key.size()));
         BEAST_EXPECT(key.toString() == dilHex);
         BEAST_EXPECT(key.data() != dil.data());
 
-        // A move takes the value and leaves the source as 32 zero bytes.
+        // A move is a copy: the target takes the value and the source keeps it.
         for (SecretKey const* original : {&dil, &small})
         {
             SecretKey source{*original};
+            // NOLINTNEXTLINE(performance-move-const-arg) the test shows that a move is a copy
             SecretKey const target{std::move(source)};
             BEAST_EXPECT(test::equal(target, *original));
             // NOLINTNEXTLINE(bugprone-use-after-move) the test checks the moved-from state
-            BEAST_EXPECT(isMovedFrom(source));
+            BEAST_EXPECT(test::equal(source, *original));
         }
 
         // A move assignment across sizes, both ways.
@@ -531,10 +527,11 @@ public:
         {
             SecretKey source{*from};
             SecretKey target{*to};
+            // NOLINTNEXTLINE(performance-move-const-arg) the test shows that a move is a copy
             target = std::move(source);
             BEAST_EXPECT(test::equal(target, *from));
             // NOLINTNEXTLINE(bugprone-use-after-move) the test checks the moved-from state
-            BEAST_EXPECT(isMovedFrom(source));
+            BEAST_EXPECT(test::equal(source, *from));
         }
 
         // A move assignment of a key to itself leaves it unchanged.

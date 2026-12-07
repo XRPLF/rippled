@@ -1,5 +1,6 @@
 #pragma once
 
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/SecretKey.h>
 
 #include <cstring>
@@ -14,8 +15,7 @@ namespace xrpl::test {
 inline bool
 equal(SecretKey const& lhs, SecretKey const& rhs)
 {
-    return lhs.size() == rhs.size() &&
-        (lhs.size() == SecretKey::kSize || lhs.size() == SecretKey::kDilithiumSize) &&
+    return lhs.size() == rhs.size() && isSecretKeySize(lhs.size()) &&
         std::memcmp(lhs.data(), rhs.data(), lhs.size()) == 0;
 }
 

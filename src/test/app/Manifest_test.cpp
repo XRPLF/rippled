@@ -13,8 +13,8 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/HashPrefix.h>
+#include <xrpl/protocol/KeyForm.h>
 #include <xrpl/protocol/KeyType.h>
-#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STObject.h>
@@ -22,6 +22,7 @@
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/Sign.h>
+#include <xrpl/protocol/detail/DilithiumAlgorithm.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Manifest.h>
 #include <xrpl/server/Wallet.h>
@@ -531,7 +532,7 @@ public:
         if (!BEAST_EXPECT(ref0) || !BEAST_EXPECT(ref1))
             return;
         // NOLINTBEGIN(bugprone-unchecked-optional-access) BEAST_EXPECT checked both
-        BEAST_EXPECT(ref0->size() == pq::kValidatorReferenceBytes);
+        BEAST_EXPECT(ref0->size() == kValidatorReferenceBytes);
         BEAST_EXPECT(!cache.getSigningKeyForm(*ref0));
 
         // A secp256k1 key has no reference.
@@ -616,7 +617,7 @@ public:
             BEAST_EXPECT(!loadValidatorToken(tokenWithSecret(std::string(66, '1'))));
             BEAST_EXPECT(loadValidatorToken(tokenWithSecret(std::string(64, '1'))));
             BEAST_EXPECT(loadValidatorToken(
-                tokenWithSecret(std::string(2 * SecretKey::kDilithiumSize, '1'))));
+                tokenWithSecret(std::string(2 * xrpl::detail::kDilithiumSecretKeySize, '1'))));
         }
     }
 

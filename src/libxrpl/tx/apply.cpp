@@ -13,6 +13,7 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyForm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
@@ -229,9 +230,13 @@ quantumGatesSignature(STTx const& tx, Rules const& rules)
     if (rules.enabled(featureQuantum))
         return false;
 
+    // A reference names a key that only featureQuantum publishes.
     auto const hasDilithiumKey = [](STObject const& sigObject) {
-        return sigObject.isFieldPresent(sfSigningPubKey) &&
-            publicKeyType(makeSlice(sigObject.getFieldVL(sfSigningPubKey))) == KeyType::Dilithium;
+        if (!sigObject.isFieldPresent(sfSigningPubKey))
+            return false;
+        auto const key = sigObject.getFieldVL(sfSigningPubKey);
+        return publicKeyType(makeSlice(key)) == KeyType::Dilithium ||
+            isAccountReference(makeSlice(key)) || isValidatorReference(makeSlice(key));
     };
     // A signature object signs with its own key or through its Signers.
     auto const signsWithDilithium = [&hasDilithiumKey](STObject const& sigObject) {

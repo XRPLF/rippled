@@ -183,7 +183,8 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
         BEAST_EXPECT(xrpl::detail::proposalKeyAndSignatureValid(dil.slice(), makeSlice(s2420), on));
         BEAST_EXPECT(
             !xrpl::detail::proposalKeyAndSignatureValid(dil.slice(), makeSlice(s2420), off));
-        // A Dilithium signature is exactly PublicKey::kDilithiumSignatureSize bytes.
+        // A Dilithium signature is exactly 2420 bytes: the row's minSignatureSize and
+        // maxSignatureSize.
         BEAST_EXPECT(!xrpl::detail::proposalKeyAndSignatureValid(dil.slice(), makeSlice(s64), on));
         BEAST_EXPECT(
             !xrpl::detail::proposalKeyAndSignatureValid(dil.slice(), makeSlice(s2419), on));

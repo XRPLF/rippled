@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 #ifndef _MSC_VER
 
@@ -505,7 +506,7 @@ TEST(Base58Test, length_ceiling)
     EXPECT_FALSE(xrpl::b58_ref::detail::decodeBase58(legacySized).empty());
 }
 
-TEST(Base58Test, reference_fallback)
+TEST(Base58Test, key_token_caps_are_the_sizes_of_the_key_algorithm_table)
 {
     using namespace xrpl::b58_ref::detail;
     using xrpl::TokenCodecErrc;
