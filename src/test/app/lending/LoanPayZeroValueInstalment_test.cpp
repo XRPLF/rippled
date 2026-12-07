@@ -2,13 +2,11 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
-#include <test/jtx/ter.h>
 
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Zero.h>
-#include <xrpl/json/json_value.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/SField.h>
@@ -20,7 +18,6 @@
 #include <cstdint>
 #include <ostream>
 #include <string>
-#include <tuple>
 
 namespace xrpl {
 
@@ -54,15 +51,6 @@ class LoanPayZeroValueInstalment_test : public LoanFixedPrecisionBase
     static constexpr std::uint32_t kGracePeriod = 60;
     // 0.2 years.
     static constexpr NetClock::duration kSecondsLate{kPaymentInterval / 5};
-
-    static TER
-    submitAndClose(test::jtx::Env& env, json::Value const& tx)
-    {
-        env(tx, test::jtx::Ter(std::ignore));
-        TER const result = env.ter();
-        env.close();
-        return result;
-    }
 
     static TER
     payLoan(

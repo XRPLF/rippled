@@ -14,7 +14,6 @@
 #include <xrpl/basics/chrono.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Zero.h>
-#include <xrpl/json/json_value.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Keylet.h>
@@ -31,7 +30,6 @@
 #include <cstdint>
 #include <optional>
 #include <string>
-#include <tuple>
 
 namespace xrpl {
 
@@ -53,6 +51,9 @@ class VaultCoarsenedFixedPrecision_test : public LoanPayFixedPrecisionBase
     static constexpr std::uint32_t kLateGracePeriod = 60;
     static constexpr NetClock::duration kTwoYears{2 * 365 * 24 * 60 * 60};
 
+    // Whether the MPT issuance lets the issuer claw it back.
+    enum class Clawback { Disabled, Enabled };
+
     struct LateInterestMptVault
     {
         test::jtx::Account issuer;
@@ -61,17 +62,8 @@ class VaultCoarsenedFixedPrecision_test : public LoanPayFixedPrecisionBase
         LendingFixture fixture;
     };
 
-    static TER
-    submitAndClose(test::jtx::Env& env, json::Value const& tx)
-    {
-        env(tx, test::jtx::Ter(std::ignore));
-        TER const result = env.ter();
-        env.close();
-        return result;
-    }
-
     std::optional<LateInterestMptVault>
-    setupLateInterestMptVault(test::jtx::Env& env, Number const& deposit, bool clawback)
+    setupLateInterestMptVault(test::jtx::Env& env, Number const& deposit, Clawback clawback)
     {
         using namespace test::jtx;
 
@@ -83,7 +75,8 @@ class VaultCoarsenedFixedPrecision_test : public LoanPayFixedPrecisionBase
         env.close();
 
         MPTTester mpt{env, issuer, kMptInitNoFund};
-        mpt.create({.flags = tfMPTCanTransfer | (clawback ? tfMPTCanClawback : 0u)});
+        mpt.create(
+            {.flags = tfMPTCanTransfer | (clawback == Clawback::Enabled ? tfMPTCanClawback : 0u)});
         PrettyAsset const asset = mpt.issuanceID();
         mpt.authorize({.account = owner});
         mpt.authorize({.account = depositor});
@@ -163,7 +156,8 @@ class VaultCoarsenedFixedPrecision_test : public LoanPayFixedPrecisionBase
 
         using namespace test::jtx;
         Env env{*this, features()};
-        auto const late = setupLateInterestMptVault(env, Number{8'999'999'999'999'942LL}, false);
+        auto const late =
+            setupLateInterestMptVault(env, Number{8'999'999'999'999'942LL}, Clawback::Disabled);
         if (!late)
             return;
 
@@ -199,7 +193,7 @@ class VaultCoarsenedFixedPrecision_test : public LoanPayFixedPrecisionBase
         for (std::int64_t const deposit : {8'999'999'999'999'942LL, 8'999'999'999'999'916LL})
         {
             Env env{*this, features()};
-            auto const late = setupLateInterestMptVault(env, Number{deposit}, true);
+            auto const late = setupLateInterestMptVault(env, Number{deposit}, Clawback::Enabled);
             if (!late)
                 return;
 

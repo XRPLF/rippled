@@ -16,14 +16,14 @@
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/json/json_value.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/Indexes.h>
-#include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/SeqProxy.h>
-#include <xrpl/protocol/TxFlags.h>
+#include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/Units.h>
 
 #include <array>
@@ -76,37 +76,7 @@ protected:
     // For an IOU or an MPT both get 1,000,000 XRP and the depositor gets depositorFunds of the
     // asset. For XRP both get xrpFunds.
     static AssetAccounts
-    setupAssetAccounts(test::jtx::Env& env, AssetKind kind, AssetAccountsParams const& params)
-    {
-        using namespace test::jtx;
-
-        switch (kind)
-        {
-            case AssetKind::Iou:
-                return setupIou(
-                    env,
-                    {
-                        .clawback = params.clawback,
-                        .depositorTrust = Number{static_cast<std::int64_t>(params.depositorFunds)},
-                    });
-            case AssetKind::Mpt:
-                return setupMpt(
-                    env,
-                    {
-                        .maxAmt = params.depositorFunds,
-                        .withDepositor = true,
-                        .holderFunds = params.depositorFunds,
-                        .clawback = params.clawback,
-                    });
-            case AssetKind::Xrp:
-                break;
-        }
-        AssetAccounts accounts;
-        accounts.asset = xrpIssue();
-        env.fund(XRP(params.xrpFunds), accounts.owner, accounts.depositor);
-        env.close();
-        return accounts;
-    }
+    setupAssetAccounts(test::jtx::Env& env, AssetKind kind, AssetAccountsParams const& params);
 
     static AssetAccounts
     setupAssetAccounts(test::jtx::Env& env, AssetKind kind)
@@ -276,6 +246,10 @@ protected:
         return openLoan(env, fixture, principal, paymentTotal, OpenLoanParams{});
     }
 
+    // Submits tx whatever its result, closes the ledger and returns the result.
+    static TER
+    submitAndClose(test::jtx::Env& env, json::Value const& tx);
+
     // Has the broker owner impair the loans once they have missed missedDueDates more due dates.
     // The ledger closes half a payment interval after the last of those due dates. The clock
     // follows the last loan, and a loan opened a few seconds before it has missed as many.
@@ -284,19 +258,7 @@ protected:
         test::jtx::Env& env,
         LendingFixture const& fixture,
         std::vector<Keylet> const& loanKeylets,
-        std::uint32_t missedDueDates)
-    {
-        auto const loanSle = env.le(loanKeylets.back());
-        std::uint32_t const nextDueDate = loanSle->at(sfNextPaymentDueDate);
-        std::uint32_t const interval = loanSle->at(sfPaymentInterval);
-        std::uint32_t const lateTime =
-            nextDueDate + ((missedDueDates - 1) * interval) + (interval / 2);
-        env.close(NetClock::time_point{NetClock::duration{lateTime}});
-
-        for (Keylet const& loanKeylet : loanKeylets)
-            env(test::jtx::loan::manage(fixture.owner, loanKeylet.key, tfLoanImpair));
-        env.close();
-    }
+        std::uint32_t missedDueDates);
 
     // Fails the test unless the fixture's vault is FixedPrecision. checkVaultLoanSums checks
     // nothing on any other vault type, so a suite calls this where it builds its fixture.

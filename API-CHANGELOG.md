@@ -22,6 +22,33 @@ API version 2 is available in `xrpld` version 2.0.0 and later. See [API-VERSION-
 
 This version is supported by all `xrpld` versions. For WebSocket and HTTP JSON-RPC requests, it is currently the default API version used when no `api_version` is specified.
 
+## Unreleased
+
+### Behavior changes
+
+These transaction changes take effect once the `fixLendingV1_2` amendment is enabled:
+
+- `VaultCreate` transaction: A new vault is FixedPrecision when `LendingProtocolV1_1` and `fixCleanup3_4_0` are enabled. Previously it also needed `LendingProtocolV1_2`.
+- `VaultCreate` transaction: Vault shares no longer get `lsfMPTCanEscrow`.
+- `VaultCreate` transaction: The Investment phase of a closed-ended vault (`RedemptionDate` minus `SubscriptionDate`) must last at least 481 seconds, up from 180, or the transaction returns `temMALFORMED`. Existing vaults are not checked again.
+- `EscrowCreate` transaction: Escrowing vault shares returns `tecNO_PERMISSION`, including shares of vaults created before the amendment.
+- `VaultDeposit`, `VaultWithdraw` and `VaultClawback` transactions: Conversions between assets and shares are exact and round in the vault's favour, so a payout or recovery can be zero.
+- `VaultDeposit` transaction: A deposit that rounds to no change in the depositor's balance returns `tecPRECISION_LOSS`. The asset's issuer is not checked.
+- `VaultWithdraw` and `VaultClawback` transactions: A withdrawal or clawback that burns shares for zero assets returns `tecPRECISION_LOSS` while the vault holds any assets, unless it burns a holder's whole balance of shares that are worth less than one unit of the asset.
+- `VaultWithdraw` and `LoanBrokerCoverWithdraw` transactions: A payout to an account other than the submitter or the asset's issuer requires the submitter to be authorized to hold the asset.
+- `VaultSet` transaction: On a FixedPrecision vault, `AssetsMaximum` must be exactly representable at the vault's scale, or the transaction returns `tecPRECISION_LOSS`. Previously this was checked only under `LendingProtocolV1_2`.
+- `LoanSet` transaction: A loan whose late or full payment, including fixed fees, is too large to hold at the loan's scale returns `tecPRECISION_LOSS`.
+- `LoanSet` transaction: A loan funded by a closed-ended vault must reach the end of its final grace period at least 121 seconds before the vault's `RedemptionDate`, or the transaction returns `tecNO_PERMISSION`. Previously the grace period was not counted and the final payment had to be due at least 60 seconds before `RedemptionDate`.
+- `LoanSet`, `LoanPay` and `LoanManage` transactions: Loan schedules, payment splits and amortization factors are computed with more precision, so amounts can differ in the last rounding unit.
+- `LoanPay` transaction: A payment covers only the installments whose total stays within the size limit at the loan's scale. The first installment is always covered.
+- `LoanPay` transaction: An installment that is all management fee can be paid. Previously it returned `tecPRECISION_LOSS`.
+- `LoanPay` transaction: On a FixedPrecision vault, a late payment whose vault credit rounds to zero is credited one unit of the vault's grid, and `Amount` must cover it. Previously it returned `tecPRECISION_LOSS`.
+- `LoanPay` transaction: A deep-frozen LoanBroker pseudo-account fails a payment only when a nonzero fee would go to it.
+- `LoanPay` transaction: On a FixedPrecision vault, a payment on an impaired loan clears `lsfLoanImpaired` only when the loan is no longer late afterwards. Otherwise the loan stays impaired and the vault's `LossUnrealized` drops by the principal repaid. Previously any payment cleared the impairment.
+- `LoanManage` transaction: `tfLoanUnimpair` on a loan whose next payment is overdue returns `tecNO_PERMISSION`. Previously it succeeded.
+- `LoanManage` transaction: On a FixedPrecision vault, the first-loss cover paid on a default rounds up to the vault's grid when the broker's `CoverAvailable` can pay it. Otherwise it rounds down as before.
+- `LoanBrokerCoverClawback` transaction: The amount clawed back rounds down, so `CoverAvailable` cannot drop below the minimum cover.
+
 ## XRP Ledger server version 3.5.0
 
 Version 3.5.0 is not yet released.

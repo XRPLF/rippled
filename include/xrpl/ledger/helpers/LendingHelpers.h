@@ -665,7 +665,10 @@ computePowerMinusOneHybrid(Number const& periodicRate, std::uint32_t paymentsRem
  * Relative error is below 2^-80 before conversion, so on the Large mantissa scale the result is
  * the nearest Number except within 2^-80 of a rounding boundary; the Small scale rounds twice.
  * Cost grows with r * n (intermediates have about 1.44 * r * n bits).
- * @return 0 if r <= 0 or n == 0.
+ * @param r The periodic rate. Must not be negative (asserted); a release build returns 0 for a
+ *        negative r.
+ * @param n The number of periods.
+ * @return (1 + r)^n - 1: 0 when r == 0 or n == 0, and r itself when n == 1.
  * @throws std::overflow_error if r * n exceeds 75,000.
  */
 [[nodiscard]] Number
@@ -752,6 +755,15 @@ operator+(LoanState const& lhs, detail::LoanStateDeltas const& rhs);
 /**
  * Scheduled TotalValueOutstanding: periodicPayment * paymentsRemaining on loanScale,
  * rounded as LoanSet does (upward with interest, to nearest when periodicRate == 0).
+ *
+ * @param asset The loan asset.
+ * @param periodicPayment The unrounded payment due each period.
+ * @param periodicRate The interest rate per period. Only selects the rounding: upward when it is
+ *        not zero, to nearest when it is zero.
+ * @param paymentsRemaining The number of payments left.
+ * @param loanScale The exponent an IOU result is rounded to. XRP and MPT results are whole units.
+ * @return The product, first rounded to an amount of the asset and then to loanScale, both in the
+ *         rounding direction periodicRate selects.
  */
 Number
 scheduledValue(
@@ -791,6 +803,9 @@ isRounded(Asset const& asset, Number const& value, std::int32_t scale);
  * An IOU total must be below 10^(16 + loanScale), an MPT total at most kMaxMpTokenAmount, and an
  * XRP total at most kInitialXrp in drops.
  *
+ * @param asset The loan asset. Selects the limit.
+ * @param total The total to check, in units of the asset (drops for XRP).
+ * @param loanScale The loan scale, an exponent. Only used for an IOU.
  * @return true if the total is within the limit.
  */
 [[nodiscard]] bool

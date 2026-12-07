@@ -6,12 +6,10 @@
 #include <test/jtx/amount.h>
 #include <test/jtx/fee.h>
 #include <test/jtx/sig.h>
-#include <test/jtx/ter.h>
 
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/beast/unit_test/suite.h>
-#include <xrpl/json/json_value.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
@@ -27,7 +25,6 @@
 #include <cstdint>
 #include <ostream>
 #include <string>
-#include <tuple>
 
 namespace xrpl {
 
@@ -78,15 +75,6 @@ class LoanPayCoarsenedInstalment_test : public LoanFixedPrecisionBase
     instalment()
     {
         return Number{1, -1};
-    }
-
-    static TER
-    submitAndClose(test::jtx::Env& env, json::Value const& tx)
-    {
-        env(tx, test::jtx::Ter(std::ignore));
-        TER const ter = env.ter();
-        env.close();
-        return ter;
     }
 
     // A zero-interest loan from the fixture's broker, countersigned by the broker owner.

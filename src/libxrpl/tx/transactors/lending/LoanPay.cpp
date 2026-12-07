@@ -489,11 +489,11 @@ LoanPay::doApply()
     Number const lossReleased = impairedDuringPayment ? paymentParts->principalPaid : kNumZero;
     if (impairedDuringPayment && !isPaymentLate(view, loanSle))
     {
-        if (auto const ret = LoanManage::unimpairLoan(view, loanSle, vaultSle, asset, j_))
+        if (LoanManage::unimpairLoan(view, loanSle, vaultSle, asset, j_))
         {
             // LCOV_EXCL_START
             JLOG(j_.fatal()) << "Failed to unimpair loan after payment.";
-            return ret;
+            return tecINTERNAL;
             // LCOV_EXCL_STOP
         }
     }

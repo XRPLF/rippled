@@ -504,6 +504,10 @@ isSoleShareholder(ReadView const& view, AccountID const& account, SLE::ConstRef 
  * @param holder The account whose shares are burned.
  * @param shares The shares burned.
  * @param j Journal for reading the holder's balance.
+ * @return true if the burn is a dust exit: fixLendingV1_2 is enabled, shares are the holder's
+ *         whole balance but not every outstanding share, the vault has value, and shares convert
+ *         to zero assets. false otherwise, including when the amendment is not enabled or the
+ *         conversion fails.
  */
 [[nodiscard]] bool
 isDustExit(
@@ -624,6 +628,9 @@ isValidClosedEndedGap(Rules const& rules, std::uint32_t sub, std::uint32_t red);
  * @param paymentTotal The number of scheduled payments.
  * @param gracePeriod The value of sfGracePeriod.
  * @param redemptionDate The value of sfRedemptionDate.
+ * @return true if the schedule, with the grace period under fixLendingV1_2, ends at least the
+ *         required buffer before redemptionDate; false otherwise, including when the final due
+ *         date is after redemptionDate.
  */
 [[nodiscard]] bool
 isValidClosedEndedLoanSchedule(

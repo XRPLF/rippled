@@ -3107,15 +3107,6 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         return Number{519'846'137'986LL, -2};
     }
 
-    static TER
-    submitAndClose(test::jtx::Env& env, json::Value const& tx)
-    {
-        env(tx, test::jtx::Ter(std::ignore));
-        TER const ter = env.ter();
-        env.close();
-        return ter;
-    }
-
     // TotalValueOutstanding - PrincipalOutstanding - ManagementFeeOutstanding.
     static Number
     interestDue(test::jtx::Env& env, Keylet const& loanKeylet)

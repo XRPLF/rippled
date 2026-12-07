@@ -378,6 +378,9 @@ ownerCount(test::jtx::Env const& env, test::jtx::Account const& account);
  * unpredictable. Close at least one ledger before calling this function.
  *
  * @param env The test environment.
+ * @return The last closed ledger's close time plus the next close time resolution: the time
+ *         transactions see while the next ledger is built, not the close time recorded in the
+ *         accepted ledger.
  * @throws std::runtime_error if the closed ledger has no close time.
  */
 [[nodiscard]] NetClock::time_point

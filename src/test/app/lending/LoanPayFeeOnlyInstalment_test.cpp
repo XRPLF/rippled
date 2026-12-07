@@ -5,13 +5,11 @@
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/fee.h>
-#include <test/jtx/ter.h>
 #include <test/jtx/trust.h>
 
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/beast/unit_test/suite.h>
-#include <xrpl/json/json_value.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
@@ -29,7 +27,6 @@
 #include <optional>
 #include <ostream>
 #include <string>
-#include <tuple>
 #include <utility>
 
 namespace xrpl {
@@ -80,15 +77,6 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
         Number owner{0};
         Number cover{0};
     };
-
-    static TER
-    submitAndClose(test::jtx::Env& env, json::Value const& tx)
-    {
-        env(tx, test::jtx::Ter(std::ignore));
-        TER const result = env.ter();
-        env.close();
-        return result;
-    }
 
     // Pays 1, the amount of every instalment.
     static TER
