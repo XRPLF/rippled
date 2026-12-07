@@ -86,14 +86,16 @@ main(int argc, char* const* argv)
         "key-type",
         po::value<std::string>(),
         "Key type of the master key create_keys makes: ed25519 (default), secp256k1, "
-        "dilithium (peers accept a dilithium key only once the Quantum amendment is enabled) "
-        "or uov (for a validator or a publisher; a server names it by its reference).")(
+        "dilithium (peers accept a dilithium key only once the Quantum amendment is enabled), "
+        "uov (for a validator or a publisher; a server names it by its reference) or falcon "
+        "(peers accept a falcon key only once the QuantumFalcon amendment is enabled).")(
         "token-key-type",
         po::value<std::string>(),
         "Key type of a token's signing key: secp256k1 (default), dilithium (xrpld loads it "
         "with [validator_key_type] dilithium), uov (xrpld loads it with "
         "[validator_ephemeral_key_type] uov; the default and the only type under a uov master "
-        "key) or ed25519 (for a publisher's signing key).")(
+        "key), falcon (xrpld loads it with [validator_key_type] falcon; the default under a "
+        "falcon master key) or ed25519 (for a publisher's signing key).")(
         "signing-key",
         po::value<std::string>(),
         "External signing key a token delegates to, as base58, hex or base64 (start_token).")(

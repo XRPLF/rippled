@@ -49,14 +49,15 @@ namespace {
 // previous_signing_keys, about 1,800 characters for a dilithium key.
 constexpr std::size_t kMaxKeyFileBytes = 1024 * 1024;
 
-// A new secret of @p type. A uov seed is 32 random bytes, and a dilithium key is drawn
-// from the full ML-DSA-44 key generation input; a seed would give either only 128 bits.
+// A new secret of @p type. A uov seed is 32 random bytes, and a dilithium or falcon key
+// is drawn from its scheme's full key generation input; a seed would give each only 128
+// bits.
 SecretKey
 newSecretKey(KeyType type)
 {
     if (type == KeyType::UOV)
         return randomSecretKey();
-    if (type == KeyType::Dilithium)
+    if (type == KeyType::Dilithium || type == KeyType::Falcon)
         return randomKeyPair(type).second;
     return generateKeyPair(type, randomSeed()).second;
 }
@@ -85,7 +86,11 @@ parseSecretText(KeyType type, std::string const& text)
     if (type != KeyType::UOV)
     {
         auto secret = parseBase58<SecretKey>(TokenType::NodePrivate, text);
-        auto const size = type == KeyType::Dilithium ? SecretKey::kDilithiumSize : SecretKey::kSize;
+        auto size = SecretKey::kSize;
+        if (type == KeyType::Dilithium)
+            size = SecretKey::kDilithiumSize;
+        else if (type == KeyType::Falcon)
+            size = SecretKey::kFalconSize;
         if (!secret || secret->size() != size)
             return std::nullopt;
         return secret;

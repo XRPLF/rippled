@@ -283,6 +283,34 @@ TEST_F(ListSigningTest, unsigned_list_edges)
         "\"manifest\" does not verify for " + strHex(key));
 }
 
+TEST_F(ListSigningTest, falcon_manifest_at_the_listed_bound)
+{
+    // The largest manifest a server accepts with falcon keys: a falcon master
+    // and signing key, two falcon signatures and a 128-character domain, 3274
+    // bytes, within the bound a server with Quantum enabled reads in a list.
+    SigningKeys keys(KeyType::Falcon);
+    keys.domain(std::string(63, 'a') + "." + std::string(60, 'b') + ".com");
+    auto const token = keys.createToken(KeyType::Falcon);
+    EXPECT_EQ(base64Decode(token.manifest).size(), 3274u);
+    EXPECT_EQ(token.manifest.size(), 4368u);
+    EXPECT_LE(3274u, maxListedValidatorManifestBytes(true));
+
+    // A list carries it, and its signature verifies
+    auto const parsed = parseUnsignedList(unsignedListText({token}, 1, now_ + 100));
+    ASSERT_EQ(parsed.validators.size(), 1u);
+    EXPECT_EQ(parsed.validators[0], keys.publicKey());
+    auto const doc = makeSignedList(
+        publisher_.token.manifest,
+        publisher_.manifest.masterKey,
+        parsed,
+        signList(parsed, publisher_.signingKey, publisher_.token.validationSecret),
+        1,
+        std::nullopt,
+        now_);
+    auto const report = verifyList(doc, parsed, publisher_.keys.publicKey(), now_);
+    EXPECT_TRUE(report["ok"].asBool()) << to_string(report);
+}
+
 TEST_F(ListSigningTest, files)
 {
     TempDir const dir;

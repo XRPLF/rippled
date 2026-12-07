@@ -435,6 +435,33 @@ TEST_F(SigningKeysTest, secret_of_another_key_type_is_refused)
         std::string::npos);
 }
 
+TEST_F(SigningKeysTest, falcon_key_file)
+{
+    // A falcon key file reads back the same
+    SigningKeys const falcon(KeyType::Falcon);
+    falcon.writeToFile(keyFile_);
+    auto const loaded = SigningKeys::makeSigningKeys(keyFile_);
+    EXPECT_EQ(loaded.publicKey(), falcon.publicKey());
+    EXPECT_TRUE(verify(
+        falcon.publicKey(),
+        makeSlice(std::string("data")),
+        makeSlice(required(strUnHex(loaded.sign("data"))))));
+
+    // A secret of another key type's size is refused: a falcon secret under
+    // ed25519 or secp256k1, and a 32-byte secret under falcon
+    auto const falconSecret = keyFileJson()["secret_key"];
+    for (auto const* type : {"ed25519", "secp256k1"})
+    {
+        auto bad = baseKeyFile(randomSecretKey());
+        bad["key_type"] = type;
+        bad["secret_key"] = falconSecret;
+        EXPECT_EQ(loadError(bad), invalidField("secret_key")) << type;
+    }
+    auto bad = baseKeyFile(randomSecretKey());
+    bad["key_type"] = "falcon";
+    EXPECT_EQ(loadError(bad), invalidField("secret_key"));
+}
+
 TEST_F(SigningKeysTest, write_past_file_size_limit)
 {
     OwnerOnlyFile file(keyFile_, "key file");

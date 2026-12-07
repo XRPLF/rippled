@@ -16,7 +16,8 @@ namespace xrpl {
 
 /**
  * Parses a public key: 33 bytes with a type byte a server accepts, a uov key's
- * validator reference among them, or the 1312 bytes of a dilithium key.
+ * validator reference among them, the 1312 bytes of a dilithium key, or the 897
+ * bytes of a falcon key.
  */
 std::optional<PublicKey>
 parseKeyBytes(Slice const& bytes);

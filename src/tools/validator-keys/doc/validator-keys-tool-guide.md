@@ -187,9 +187,9 @@ that manifest and the signing key, so a publisher's setup is:
 ```
 
 `--token-key-type ed25519` matches what hardware signers support; it is for a
-publisher's signing key only, since xrpld loads secp256k1, dilithium and uov
-tokens from `[validator_token]` and no other. `--out` writes the token to a
-file readable only by its owner instead of printing it.
+publisher's signing key only, since xrpld loads secp256k1, dilithium, uov and
+falcon tokens from `[validator_token]` and no other. `--out` writes the token
+to a file readable only by its owner instead of printing it.
 
 On a network where the Quantum amendment is enabled, `create_keys --key-type
 dilithium` makes a dilithium master key, and `--token-key-type dilithium` a
@@ -222,6 +222,15 @@ master key without its manifest: a server reads a listed validator manifest
 of at most 358 bytes, and a manifest with a uov key is larger.
 
 Servers accept uov keys only where the QuantumUOV amendment is enabled.
+
+On a network where the QuantumFalcon amendment is enabled, `create_keys
+--key-type falcon` makes a falcon (Falcon-512) master key, and
+`--token-key-type falcon` a falcon signing key under any master key. Under a
+falcon master key a token's signing key is falcon unless `--token-key-type`
+says otherwise. xrpld loads a falcon token only with `[validator_key_type]`
+set to `falcon`, which also makes the node identity falcon. Before
+QuantumFalcon is enabled, peers refuse a falcon node, its manifest and a list
+signed by a falcon key.
 
 The manifest's sequence is `token_sequence` in the key file. A server keeps
 the highest sequence it has seen for a master key, so a key migrated from

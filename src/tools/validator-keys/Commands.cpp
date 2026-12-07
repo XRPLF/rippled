@@ -55,7 +55,7 @@ constexpr std::size_t kMaxDocumentBytes = 4 * 1024 * 1024;
 constexpr std::size_t kBlockLineLength = 72;
 constexpr std::string_view kForPublishers =
     "This token's signing key is ed25519: it is for sign_list --token-file; "
-    "xrpld loads secp256k1, dilithium and uov validator tokens only";
+    "xrpld loads secp256k1, dilithium, uov and falcon validator tokens only";
 constexpr std::string_view kDilithiumConfig =
     "This token's signing key is dilithium: xrpld loads it only with\n\n"
     "[validator_key_type]\ndilithium\n\n"
@@ -67,6 +67,12 @@ constexpr std::string_view kUovConfig =
     "[validator_ephemeral_key_type]\nuov\n\n"
     "in xrpld.cfg, under a secp256k1, ed25519, dilithium or uov master key. Use it only "
     "where the QuantumUOV amendment is enabled. sign_list --token-file also takes it";
+constexpr std::string_view kFalconConfig =
+    "This token's signing key is falcon: xrpld loads it only with\n\n"
+    "[validator_key_type]\nfalcon\n\n"
+    "in xrpld.cfg, which also makes the node identity falcon. Use it only where the "
+    "QuantumFalcon amendment is enabled: until then peers refuse a falcon node, its manifest "
+    "and a list signed by a falcon key. sign_list --token-file also takes it";
 constexpr std::string_view kUovReference =
     "A server names this key by its reference, in [validators] for a validator or in "
     "[validator_list_keys] for a publisher:";
@@ -189,7 +195,7 @@ public:
 
     // A config block in 72-character lines, under a token's @p signingKey; an
     // ed25519 token is for list signing, since xrpld loads only secp256k1,
-    // dilithium and uov validator tokens.
+    // dilithium, uov and falcon validator tokens.
     void
     block(
         std::string const& section,
@@ -207,6 +213,7 @@ public:
         bool const forPublishers = tokenKeyType == KeyType::Ed25519;
         bool const dilithium = tokenKeyType == KeyType::Dilithium;
         bool const uov = tokenKeyType == KeyType::UOV;
+        bool const falcon = tokenKeyType == KeyType::Falcon;
         if (!file_)
         {
             if (forPublishers)
@@ -222,6 +229,8 @@ public:
                 out_ << kDilithiumConfig << "\n";
             if (uov)
                 out_ << kUovConfig << "\n";
+            if (falcon)
+                out_ << kFalconConfig << "\n";
             return;
         }
         write(text, "[" + section + "]");
@@ -231,6 +240,8 @@ public:
             out_ << kDilithiumConfig << "\n";
         if (uov)
             out_ << kUovConfig << "\n";
+        if (falcon)
+            out_ << kFalconConfig << "\n";
     }
 
     // A base64 manifest alone: the file a list publisher names with --manifest-file.
@@ -392,11 +403,16 @@ emitAttestation(SigningKeys const& keys, Context const& ctx)
 }
 
 // The signing key type of a token when --token-key-type is unset: uov under a uov
-// master key, which signs only for a uov signing key, and secp256k1 under another.
+// master key, which signs only for a uov signing key, falcon under a falcon master key,
+// so a falcon validator stays falcon, and secp256k1 under another.
 KeyType
 defaultTokenKeyType(SigningKeys const& keys)
 {
-    return uovMaster(keys) ? KeyType::UOV : KeyType::Secp256k1;
+    if (uovMaster(keys))
+        return KeyType::UOV;
+    if (publicKeyType(keys.publicKey()) == KeyType::Falcon)
+        return KeyType::Falcon;
+    return KeyType::Secp256k1;
 }
 
 // The signing key type of @p keys' stored manifest; defaultTokenKeyType when none is
@@ -756,7 +772,11 @@ cmdSignList(Args const& args, Context const& ctx)
     auto const signingKey = *manifest->signingKey;
     // Every PublicKey has a type, so value_or never falls back.
     auto const keyType = publicKeyType(signingKey).value_or(KeyType::Secp256k1);
-    if (publicKeyOf(keyType, token.validationSecret) != signingKey)
+    // A secret of another key type's size derives no key.
+    auto const derived = keyType == KeyType::UOV
+        ? std::optional(publicKeyOf(keyType, token.validationSecret))
+        : tryDerivePublicKey(keyType, token.validationSecret);
+    if (derived != signingKey)
         throw std::runtime_error("The token's secret does not match its manifest");
 
     auto const list = loadUnsignedList(args[0]);
