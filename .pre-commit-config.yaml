@@ -129,7 +129,7 @@ repos:
     rev: ad26ebfa797fcb9b8f83275937c1c1d6e126719c # frozen: v2.4.1
     hooks:
       - id: mypy
-        args: [--strict]
+        args: [--strict, --python-version, "3.13"]
         exclude: |
           (?x)^(
             \.github/scripts/format-inline-bash\.py|
