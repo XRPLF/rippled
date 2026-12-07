@@ -312,6 +312,15 @@ STTx::checkSign(Rules const& rules, PqKeyLookup const& lookup) const
     if (auto const ret = checkSign(*this, SignatureRole::Transaction, keys); !ret)
         return std::unexpected(ret.error());
 
+    // The key that a PQKeySet publishes signs for the account that publishes it.
+    if (keys.ownKeyID && isFieldPresent(sfPQKeySignature))
+    {
+        auto const data = buildMultiSigningData(
+            *this, getAccountID(sfAccount), signingPrefix(SignatureRole::Transaction, true, rules));
+        if (!verify(PublicKey(pq::rawKey(keys.ownKey)), data.slice(), (*this)[sfPQKeySignature]))
+            return std::unexpected("PQKeySignature: Invalid signature.");
+    }
+
     if (isFieldPresent(sfCounterpartySignature))
     {
         auto const counterSig = getFieldObject(sfCounterpartySignature);

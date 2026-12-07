@@ -375,6 +375,36 @@ class TMTransaction_test : public beast::unit_test::Suite
     }
 
     void
+    testKeySignature()
+    {
+        testcase("A PQKeySet with a PQKeySignature of another key");
+
+        Env env{*this};
+        Account const alice{"alice"};
+        Account const key{"key", KeyType::Dilithium};
+        Account const other{"other", KeyType::Dilithium};
+        env.fund(XRP(10'000), alice);
+        env.close();
+
+        // alice's TxnSignature verifies; the PQKeySignature does not. The peer is charged for
+        // an invalid signature, and the transaction is marked bad and neither applied nor
+        // relayed.
+        STTx const stx = *env.jt(pqkey::set(alice, pqkey::keyForm(key)),
+                                 pqkey::KeySig(other),
+                                 pqkey::setFee(env))
+                              .stx;
+        auto const observer = makeCapturePeer(env);
+        auto const peer = makeCapturePeer(env);
+        relay(env, *peer, stx);
+        BEAST_EXPECT(peer->charges() == std::vector{resource::kFeeInvalidSignature});
+        BEAST_EXPECT(markedBad(env, stx));
+        BEAST_EXPECT(!env.current()->txExists(stx.getTransactionID()));
+        BEAST_EXPECT(!sentTo(*observer, stx));
+        env.close();
+        BEAST_EXPECT(!env.le(keylet::pqPublicKey(key.id())));
+    }
+
+    void
     run() override
     {
         testFailureDeserializingTransactionIsCharged();
@@ -383,6 +413,7 @@ class TMTransaction_test : public beast::unit_test::Suite
         testClusterPeer();
         testBadSignatureVerdict();
         testKeyReference();
+        testKeySignature();
     }
 };
 

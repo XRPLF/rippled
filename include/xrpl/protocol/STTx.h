@@ -179,8 +179,8 @@ public:
      *
      * In a PQKeySet that publishes a key, a reference to that key is
      * verified with its PQPublicKey field, so the key can sign the
-     * transaction that publishes it. PQKeySignature is not checked here:
-     * PQKeySet::preflightSigValidated verifies it.
+     * transaction that publishes it, and PQKeySignature is verified with
+     * that key.
      *
      * @param rules The current ledger rules.
      * @param lookup Gives the PQPublicKey entries of account references;

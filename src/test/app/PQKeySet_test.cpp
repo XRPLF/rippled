@@ -17,6 +17,7 @@
 #include <test/jtx/seq.h>
 #include <test/jtx/sponsor.h>
 #include <test/jtx/ter.h>
+#include <test/jtx/utility.h>
 
 #include <xrpld/app/ledger/OpenLedger.h>
 
@@ -36,7 +37,10 @@
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STTx.h>
+#include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Serializer.h>
+#include <xrpl/protocol/Sign.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/XRPAmount.h>
@@ -152,7 +156,7 @@ class PQKeySet_test : public beast::unit_test::Suite
         env(pqkey::set(alice, pqkey::keyForm(key)),
             pqkey::KeySig(other),
             pqkey::setFee(env),
-            Ter(tefBAD_SIGNATURE));
+            Ter(telENV_RPC_FAILED));
         env.close();
         BEAST_EXPECT(!env.le(keylet::pqPublicKey(key.id())));
 
@@ -326,12 +330,13 @@ class PQKeySet_test : public beast::unit_test::Suite
         for (auto const& bad : {wrongType, wrongPrefix, shortForm})
             env(pqkey::set(alice, bad), pqkey::KeySig(key), pqkey::setFee(env), Ter(temMALFORMED));
 
-        // A PQKeySignature of the wrong length.
+        // A PQKeySignature of the wrong length. Submit refuses it before preflight, as a
+        // signature that does not verify.
         auto jv = pqkey::set(alice, form);
         jv[sfPQKeySignature] = "00";
         auto const shortSignature = preflightResult(env, env.jt(jv, pqkey::setFee(env)));
         BEAST_EXPECTS(shortSignature == temMALFORMED, transToken(shortSignature));
-        env(jv, pqkey::setFee(env), Ter(temMALFORMED));
+        env(jv, pqkey::setFee(env), Ter(telENV_RPC_FAILED));
         // PQKeySignature without PQPublicKey.
         auto del = pqkey::del(alice, key.id());
         del[sfPQKeySignature] = "00";
@@ -429,6 +434,71 @@ class PQKeySet_test : public beast::unit_test::Suite
             pqkey::BatchSig(carol, carol));
         env.close();
         env.require(Balance(bob, XRP(10'003)));
+    }
+
+    void
+    testBatchInnerKeySignature(FeatureBitset features)
+    {
+        testcase("A Batch inner PQKeySet with a PQKeySignature of another key is refused");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        Account const key{"key", KeyType::Dilithium};
+        Account const other{"other", KeyType::Dilithium};
+        env.fund(XRP(10'000), alice, bob);
+        env.close();
+
+        // A Batch of alice: a Payment, then a PQKeySet that publishes `key` with a
+        // PQKeySignature by `signer`.
+        auto const seq = env.seq(alice);
+        auto const batchOf = [&](Account const& signer) {
+            batch::Inner keySet(pqkey::set(alice, pqkey::keyForm(key)), seq + 2);
+            auto const data = buildMultiSigningData(
+                STTx{parse(keySet.getTxn())},
+                alice.id(),
+                signingPrefix(SignatureRole::Transaction, true, env.current()->rules()));
+            auto const signature = xrpl::sign(signer.pk(), signer.sk(), data.slice());
+            keySet[sfPQKeySignature.jsonName] = strHex(Slice{signature.data(), signature.size()});
+            // The outer fee also pays for the bytes of the published key.
+            return env.jt(
+                batch::outer(
+                    alice,
+                    seq,
+                    batch::calcBatchFee(env, 0, 2) + baseFee(env) * 200,
+                    tfAllOrNothing),
+                batch::Inner(pay(alice, bob, XRP(1)), seq + 1),
+                keySet);
+        };
+
+        // preflight2 checks no signature of an inner transaction: PQKeySet refuses it.
+        auto const innerResult = [&](JTx const& jt) {
+            return preflight(
+                       env.app(),
+                       env.current()->rules(),
+                       jt.stx->getTransactionID(),
+                       *jt.stx->getBatchTransactions()[1],
+                       TapBatch,
+                       env.journal)
+                .ter;
+        };
+
+        auto const forged = batchOf(other);
+        auto const forgedInner = innerResult(forged);
+        BEAST_EXPECTS(forgedInner == tefBAD_SIGNATURE, transToken(forgedInner));
+        env(forged, Ter(temINVALID_INNER_BATCH));
+        env.close();
+        BEAST_EXPECT(!env.le(keylet::pqPublicKey(key.id())));
+        env.require(Balance(bob, XRP(10'000)));
+
+        auto const good = batchOf(key);
+        auto const goodInner = innerResult(good);
+        BEAST_EXPECTS(goodInner == tesSUCCESS, transToken(goodInner));
+        env(good);
+        env.close();
+        BEAST_EXPECT(env.le(keylet::pqPublicKey(key.id())));
+        env.require(Balance(bob, XRP(10'001)));
     }
 
     void
@@ -733,6 +803,7 @@ public:
         testWrongKeyID(all);
         testMultiSign(all);
         testBatchSigner(all);
+        testBatchInnerKeySignature(all);
         testSponsor(all);
         testCounterparty(all);
         testDelegate(all);
