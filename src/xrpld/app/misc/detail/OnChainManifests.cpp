@@ -43,25 +43,6 @@ applyLedgerManifests(
     return cache.applyLedger([&view](Keylet const& k) { return view.read(k); }, masterKeys);
 }
 
-std::optional<std::pair<std::uint32_t, STTx>>
-makeHeldManifestTx(
-    ManifestCache const& cache,
-    PublicKey const& masterKey,
-    std::uint32_t networkID,
-    XRPAmount base,
-    beast::Journal j)
-{
-    auto const held = cache.getRawManifest(masterKey);
-    if (!held)
-        return std::nullopt;
-
-    auto tx = makeSetManifestTx(makeSlice(held->second), networkID, base, j);
-    if (!tx)
-        return std::nullopt;
-
-    return std::make_pair(held->first, std::move(*tx));
-}
-
 std::optional<PublicKey>
 validatorSigningReference(
     ReadView const& validated,
