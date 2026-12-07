@@ -12,6 +12,8 @@ When a file or function checks more than one amendment, name local enablement bo
 
 Put checks that need only the transaction's fields and the `Rules` in `preflight`, which can't return a `tec*` code, and checks that read the ledger in `preclaim`. Keep `doApply` for changing the ledger, and don't repeat `preclaim`'s checks there.
 
+Choose the result class by what should happen to the transaction, as the [transaction results reference](https://xrpl.org/docs/references/protocol/transactions/transaction-results) describes.
+
 Return the result code that describes the actual failure, and propagate a helper's `TER` unchanged. Tolerate only the specific error you expect, and never let a cleanup failure override the primary result.
 
 Prefer an existing specific result code (`temINVALID_FLAG`, `tecPATH_DRY`, `tecNO_PERMISSION`) over a generic `temMALFORMED` or a new `tec*` code; the code space is limited.
