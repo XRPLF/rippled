@@ -4,6 +4,7 @@
 #include <xrpld/overlay/Overlay.h>
 #include <xrpld/rpc/RPCHandler.h>
 #include <xrpld/rpc/Role.h>
+#include <xrpld/rpc/detail/Handler.h>
 #include <xrpld/rpc/detail/Tuning.h>
 #include <xrpld/rpc/detail/WSInfoSub.h>
 
@@ -48,6 +49,8 @@
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/beast/core/buffers_prefix.hpp>
+#include <boost/beast/core/buffers_to_string.hpp>
 #include <boost/beast/core/multi_buffer.hpp>
 #include <boost/beast/http/fields.hpp>
 #include <boost/beast/http/status.hpp>
@@ -55,11 +58,13 @@
 #include <boost/beast/http/verb.hpp>
 #include <boost/beast/websocket/impl/rfc6455.hpp>
 #include <boost/beast/websocket/rfc6455.hpp>
+#include <boost/locale/utf.hpp>
 #include <boost/system/detail/error_code.hpp>
 
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstddef>
 #include <exception>
 #include <map>
 #include <memory>
@@ -188,6 +193,12 @@ ServerHandler::stop()
 
 //------------------------------------------------------------------------------
 
+std::size_t
+ServerHandler::maxRequestSize()
+{
+    return rpc::tuning::kMaxRequestSize;
+}
+
 bool
 ServerHandler::onAccept(Session& session, boost::asio::ip::tcp::endpoint endpoint)
 {
@@ -284,18 +295,34 @@ buildMap(boost::beast::http::fields const& h)
     return c;
 }
 
+/**
+ * Returns the leading bytes of a buffer sequence, cut on a character boundary.
+ *
+ * Cutting at a byte offset can land in the middle of a multi-byte UTF-8
+ * character, so the cut is moved back to the start of that character. A sequence
+ * short enough to copy whole is returned untouched.
+ *
+ * @param bs Buffer sequence to copy from.
+ * @param nMaxBytes Most bytes to copy; a shorter sequence is copied whole.
+ * @return The copied prefix, never longer than nMaxBytes, and valid UTF-8 when
+ * the sequence held valid UTF-8.
+ */
 template <class ConstBufferSequence>
 static std::string
-buffersToString(ConstBufferSequence const& bs)
+buffersToStringPrefix(ConstBufferSequence const& bs, std::size_t nMaxBytes)
 {
-    using boost::asio::buffer_size;
-    std::string s;
-    s.reserve(buffer_size(bs));
-    // Use auto&& so the right thing happens whether bs returns a copy or
-    // a reference
-    for (auto&& b : bs)
-        s.append(static_cast<char const*>(b.data()), buffer_size(b));
-    return s;
+    // Copy one byte past the limit: it shows whether the cut splits a character.
+    auto prefix = boost::beast::buffers_to_string(boost::beast::buffers_prefix(nMaxBytes + 1, bs));
+    if (prefix.size() <= nMaxBytes)
+        return prefix;
+
+    // A continuation byte right after the cut means the cut is inside a character,
+    // so move the cut back to where that character starts.
+    auto nCut = nMaxBytes;
+    while (nCut > 0 && boost::locale::utf::utf_traits<char>::is_trail(prefix[nCut]))
+        --nCut;
+    prefix.resize(nCut);
+    return prefix;
 }
 
 void
@@ -337,19 +364,29 @@ ServerHandler::onWSMessage(
     std::vector<boost::asio::const_buffer> const& buffers)
 {
     json::Value jv;
-    auto const size = boost::asio::buffer_size(buffers);
-    if (size > rpc::tuning::kMaxRequestSize || !json::Reader{}.parse(jv, buffers) || !jv.isObject())
+    if (!json::Reader{}.parse(jv, buffers) || !jv.isObject())
     {
         json::Value jvResult(json::ValueType::Object);
         jvResult[jss::type] = jss::error;
         jvResult[jss::error] = "jsonInvalid";
-        jvResult[jss::value] = buffersToString(buffers);
+        jvResult[jss::value] = buffersToStringPrefix(buffers, rpc::tuning::kMaxEchoedRequestSize);
         boost::beast::multi_buffer sb;
         json::stream(jvResult, [&sb](auto const p, auto const n) {
             sb.commit(boost::asio::buffer_copy(sb.prepare(n), boost::asio::buffer(p, n)));
         });
         JLOG(journal_.trace()) << "Websocket sending '" << jvResult << "'";
         session->send(std::make_shared<StreambufWSMsg<decltype(sb)>>(std::move(sb)));
+
+        // Send first, then charge: close() lets a queued reply drain, so the
+        // sender still receives this error even when the charge drops it.
+        auto const is = std::static_pointer_cast<WSInfoSub>(session->appDefined);
+        is->getConsumer().charge(resource::kFeeMalformedRpc);
+        if (is->getConsumer().disconnect(journal_))
+        {
+            session->close({boost::beast::websocket::policy_error, "threshold exceeded"});
+            return;
+        }
+
         session->complete();
         return;
     }
@@ -561,7 +598,7 @@ ServerHandler::processSession(
 {
     processRequest(
         session->port(),
-        buffersToString(session->request().body().data()),
+        boost::beast::buffers_to_string(session->request().body().data()),
         session->remoteAddress().atPort(0),
         makeOutput(*session),
         coro,
@@ -611,12 +648,32 @@ ServerHandler::processRequest(
 {
     auto const rpcJ = app_.getJournal("RPC");
 
+    // The parameter object passed to requestRole for a request that has none.
+    static json::Value const kNoParams(json::ValueType::Object);
+
+    // Charges kFeeMalformedRpc for a request rejected before its method is read.
+    // The consumer charged is the one for the role that the port, the remote address and
+    // `params` give. Returns that consumer.
+    // Doesn't call disconnect(), since each call over the drop threshold charges kFeeDrop.
+    // A caller calls it only when a drop would stop further work, as in a batch.
+    auto const chargeMalformed = [&](json::Value const& params) {
+        resource::Consumer usage = requestInboundEndpoint(
+            resourceManager_,
+            remoteIPAddress,
+            requestRole(Role::GUEST, port, params, remoteIPAddress, user),
+            user,
+            forwardedFor);
+        usage.charge(resource::kFeeMalformedRpc);
+        return usage;
+    };
+
     json::Value jsonOrig;
     {
         json::Reader reader;
         if ((request.size() > rpc::tuning::kMaxRequestSize) || !reader.parse(request, jsonOrig) ||
             !jsonOrig || !jsonOrig.isObject())
         {
+            chargeMalformed(kNoParams);
             httpReply(
                 400,
                 "Unable to parse request: " + reader.getFormattedErrorMessages(),
@@ -633,26 +690,46 @@ ServerHandler::processRequest(
         batch = true;
         if (!jsonOrig.isMember(jss::params) || !jsonOrig[jss::params].isArray())
         {
+            chargeMalformed(kNoParams);
             httpReply(400, "Malformed batch request", output, rpcJ);
             return;
         }
         size = jsonOrig[jss::params].size();
+        if (size > rpc::tuning::kMaxBatchEntries)
+        {
+            chargeMalformed(kNoParams);
+            httpReply(400, "Batch has too many entries", output, rpcJ);
+            return;
+        }
     }
 
     json::Value reply(batch ? json::ValueType::Array : json::ValueType::Object);
     auto const start(std::chrono::high_resolution_clock::now());
+
     for (unsigned i = 0; i < size; ++i)
     {
         json::Value const& jsonRPC = batch ? jsonOrig[jss::params][i] : jsonOrig;
 
         if (!jsonRPC.isObject())
         {
+            bool const dropped = chargeMalformed(kNoParams).disconnect(journal_);
             json::Value r(json::ValueType::Object);
             r[jss::request] = jsonRPC;
             r[jss::error] = makeJsonError(kMethodNotFound, "Method not found");
             reply.append(r);
+            if (dropped)
+            {
+                break;
+            }
             continue;
         }
+
+        // The parameter object requestRole reads credentials from, or kNoParams if there is none.
+        json::Value const& credentials = jsonRPC.isMember(jss::params) &&
+                jsonRPC[jss::params].isArray() && jsonRPC[jss::params].size() > 0 &&
+                jsonRPC[jss::params][json::UInt(0)].isObjectOrNull()
+            ? jsonRPC[jss::params][json::UInt(0)]
+            : kNoParams;
 
         unsigned apiVersion = rpc::kApiVersionIfUnspecified;
         if (jsonRPC.isMember(jss::params) && jsonRPC[jss::params].isArray() &&
@@ -670,20 +747,25 @@ ServerHandler::processRequest(
 
         if (apiVersion == rpc::kApiInvalidVersion)
         {
+            resource::Consumer usage = chargeMalformed(credentials);
             if (!batch)
             {
                 httpReply(400, jss::invalid_API_version.cStr(), output, rpcJ);
                 return;
             }
+            bool const dropped = usage.disconnect(journal_);
             json::Value r(json::ValueType::Object);
             r[jss::request] = jsonRPC;
             r[jss::error] = makeJsonError(kWrongVersion, jss::invalid_API_version.cStr());
             reply.append(r);
+            if (dropped)
+            {
+                break;
+            }
             continue;
         }
 
         /* ------------------------------------------------------------------ */
-        auto role = Role::FORBID;
         auto required = Role::FORBID;
         if (jsonRPC.isMember(jss::method) && jsonRPC[jss::method].isString())
         {
@@ -691,38 +773,21 @@ ServerHandler::processRequest(
                 apiVersion, app_.config().betaRpcApi, jsonRPC[jss::method].asString());
         }
 
-        if (jsonRPC.isMember(jss::params) && jsonRPC[jss::params].isArray() &&
-            jsonRPC[jss::params].size() > 0 && jsonRPC[jss::params][json::UInt(0)].isObjectOrNull())
-        {
-            role = requestRole(
-                required, port, jsonRPC[jss::params][json::UInt(0)], remoteIPAddress, user);
-        }
-        else
-        {
-            role = requestRole(required, port, json::ValueType::Object, remoteIPAddress, user);
-        }
+        auto const role = requestRole(required, port, credentials, remoteIPAddress, user);
 
-        resource::Consumer usage;
-        if (isUnlimited(role))
+        resource::Consumer usage =
+            requestInboundEndpoint(resourceManager_, remoteIPAddress, role, user, forwardedFor);
+        if (!isUnlimited(role) && usage.disconnect(journal_))
         {
-            usage = resourceManager_.newUnlimitedEndpoint(remoteIPAddress);
-        }
-        else
-        {
-            usage = resourceManager_.newInboundEndpoint(
-                remoteIPAddress, role == Role::PROXY, forwardedFor);
-            if (usage.disconnect(journal_))
+            if (!batch)
             {
-                if (!batch)
-                {
-                    httpReply(503, "Server is overloaded", output, rpcJ);
-                    return;
-                }
-                json::Value r = jsonRPC;
-                r[jss::error] = makeJsonError(kServerOverloaded, "Server is overloaded");
-                reply.append(r);
-                continue;
+                httpReply(503, "Server is overloaded", output, rpcJ);
+                return;
             }
+            json::Value r = jsonRPC;
+            r[jss::error] = makeJsonError(kServerOverloaded, "Server is overloaded");
+            reply.append(r);
+            break;
         }
 
         if (role == Role::FORBID)
@@ -1253,6 +1318,26 @@ setupServerHandler(Config const& config, std::ostream& log)
     setupOverlay(setup);
 
     return setup;
+}
+
+void
+checkDisabledPublicRpcs(Config const& config, std::ostream& log)
+{
+    std::vector<std::string_view> unknown;
+    for (auto const& name : config.disabledPublicRpcs())
+    {
+        if (!std::ranges::binary_search(
+                rpc::getHandlerNames(), std::string_view{name}, {}, &NullTerminatedView::view))
+            unknown.emplace_back(name);
+    }
+
+    if (unknown.empty())
+        return;
+
+    log << "Unknown methods in [" << Sections::kDisabledPublicRpcs << "]: ";
+    for (std::size_t i = 0; i < unknown.size(); ++i)
+        log << (i == 0 ? "'" : ", '") << unknown[i] << "'";
+    Throw<std::exception>();
 }
 
 std::unique_ptr<ServerHandler>

@@ -103,6 +103,11 @@ private:
      */
     std::size_t baseTxCount_ = 0;
 
+    /**
+     * Open ledger only: the number of inner transactions of inserted batches.
+     */
+    std::size_t innerTxCount_ = 0;
+
     bool open_ = true;
 
 public:
@@ -199,10 +204,25 @@ public:
     txCount() const;
 
     /**
+     * Add the number of inner transactions of an inserted batch.
+     *
+     * Has no effect unless this is an open ledger view.
+     */
+    void
+    addInnerTxCount(std::size_t count);
+
+    /**
      * Apply changes.
+     * Use apply(OpenView) when applying to OpenView to carry on innerTxCount_
      */
     void
     apply(TxsRawView& to) const;
+
+    /**
+     * Apply changes, including the inner transaction count.
+     */
+    void
+    apply(OpenView& to) const;
 
     // ReadView
 

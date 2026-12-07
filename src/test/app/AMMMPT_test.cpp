@@ -3673,8 +3673,9 @@ private:
         }
 
         // burn all the LPTokens through a AMMBid transaction
+        // fixCleanup3_5_0 keeps the LPToken balance above a floor
         {
-            Env env(*this);
+            Env env(*this, testableAmendments() - fixCleanup3_5_0);
             env.fund(XRP(2'000), gw_, alice_);
             MPTTester const btc({
                 .env = env,

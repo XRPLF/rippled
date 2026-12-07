@@ -101,7 +101,8 @@ LoanSet::preflight(PreflightContext const& ctx)
 
     if (counterPartySig)
     {
-        if (auto const ret = xrpl::detail::preflightCheckSigningKey(*counterPartySig, ctx.j))
+        if (auto const ret = xrpl::detail::preflightCheckSigningKeys(
+                *counterPartySig, ctx.rules, ctx.j, !tx.isFlag(tfInnerBatchTxn)))
             return ret;
     }
 
@@ -129,6 +130,18 @@ LoanSet::preflight(PreflightContext const& ctx)
         return temINVALID;
     if (!validNumericRange(tx[~sfOverpaymentInterestRate], kMaxOverpaymentInterestRate))
         return temINVALID;
+
+    // When the overpayment interest and fee together take the whole overpayment, no part of it
+    // can reduce principal, so LoanPay would silently skip every overpayment. Both rates are
+    // range-checked above, so the sum cannot overflow.
+    if (ctx.rules.enabled(fixCleanup3_5_0) && tx.isFlag(tfLoanOverpayment) &&
+        tx[~sfOverpaymentInterestRate].value_or(0) + tx[~sfOverpaymentFee].value_or(0) >=
+            percentageToTenthBips(100).value())
+    {
+        JLOG(ctx.j.debug()) << "LoanSet: OverpaymentInterestRate plus OverpaymentFee must be "
+                               "below 100% when tfLoanOverpayment is set.";
+        return temINVALID;
+    }
 
     if (auto const paymentTotal = tx[~sfPaymentTotal]; paymentTotal && *paymentTotal <= 0)
         return temINVALID;

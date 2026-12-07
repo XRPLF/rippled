@@ -162,16 +162,33 @@ dirNext(
 
 /**
  * Iterate all items in the given directory.
+ *
+ * @param view The view to read.
+ * @param root The root (first page) of the directory.
+ * @param func Invoked with each item, in directory order.
  */
 void
-forEachItem(ReadView const& view, Keylet const& root, std::function<void(SLE::ConstRef)> const& f);
+forEachItem(
+    ReadView const& view,
+    Keylet const& root,
+    std::function<void(SLE::ConstRef)> const& func);
 
 /**
- * Iterate all items after an item in the given directory.
- * @param after The key of the item to start after
- * @param hint The directory page containing `after`
- * @param limit The maximum number of items to return
- * @return `false` if the iteration failed
+ * Iterate the items after an item in the given directory.
+ *
+ * @param view The view to read.
+ * @param root The root (first page) of the directory.
+ * @param after The key of the item to start after, or zero to start at the
+ *              first item.
+ * @param hint The page of the directory that may hold `after`. If the hinted
+ *             page does not hold `after`, the directory is scanned from the
+ *             first page to find it. Ignored when `after` is zero.
+ * @param limit The number of items for which `func` returns `true` after which
+ *              iteration stops. Items for which `func` returns `false` do not
+ *              count against it. A `limit` of zero behaves as one.
+ * @param func Invoked with each item after `after`, in directory order.
+ * @return `false` if `after` is non-zero and is not in the directory, or if
+ *         `root` is not a directory; `true` otherwise.
  */
 bool
 forEachItemAfter(
@@ -180,23 +197,40 @@ forEachItemAfter(
     UInt256 const& after,
     std::uint64_t const hint,
     unsigned int limit,
-    std::function<bool(SLE::ConstRef)> const& f);
+    std::function<bool(SLE::ConstRef)> const& func);
 
 /**
  * Iterate all items in an account's owner directory.
+ *
+ * @param view The view to read.
+ * @param id The account whose owner directory is iterated.
+ * @param func Invoked with each item, in directory order.
  */
 inline void
-forEachItem(ReadView const& view, AccountID const& id, std::function<void(SLE::ConstRef)> const& f)
+forEachItem(
+    ReadView const& view,
+    AccountID const& id,
+    std::function<void(SLE::ConstRef)> const& func)
 {
-    forEachItem(view, keylet::ownerDir(id), f);
+    forEachItem(view, keylet::ownerDir(id), func);
 }
 
 /**
- * Iterate all items after an item in an owner directory.
- * @param after The key of the item to start after
- * @param hint The directory page containing `after`
- * @param limit The maximum number of items to return
- * @return `false` if the iteration failed
+ * Iterate the items after an item in an account's owner directory.
+ *
+ * @param view The view to read.
+ * @param id The account whose owner directory is iterated.
+ * @param after The key of the item to start after, or zero to start at the
+ *              first item.
+ * @param hint The page of the owner directory that may hold `after`. If the
+ *             hinted page does not hold `after`, the directory is scanned from
+ *             the first page to find it. Ignored when `after` is zero.
+ * @param limit The number of items for which `func` returns `true` after which
+ *              iteration stops. Items for which `func` returns `false` do not
+ *              count against it. A `limit` of zero behaves as one.
+ * @param func Invoked with each item after `after`, in directory order.
+ * @return `false` if `after` is non-zero and is not in the owner directory;
+ *         `true` otherwise.
  */
 inline bool
 forEachItemAfter(
@@ -205,9 +239,9 @@ forEachItemAfter(
     UInt256 const& after,
     std::uint64_t const hint,
     unsigned int limit,
-    std::function<bool(SLE::ConstRef)> const& f)
+    std::function<bool(SLE::ConstRef)> const& func)
 {
-    return forEachItemAfter(view, keylet::ownerDir(id), after, hint, limit, f);
+    return forEachItemAfter(view, keylet::ownerDir(id), after, hint, limit, func);
 }
 
 /**

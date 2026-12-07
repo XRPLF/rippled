@@ -1,6 +1,7 @@
 #pragma once
 
 #include <xrpl/basics/Number.h>
+#include <xrpl/json/Secret.h>
 #include <xrpl/json/json_forwards.h>
 
 #include <concepts>
@@ -116,10 +117,17 @@ operator==(StaticString x, std::string const& y)
  *
  * It is possible to iterate over the list of a ValueType::Object values using
  * the getMemberNames() method.
+ *
+ * A value can carry a secret mark (see secretOrigin()). A copy, a move and an
+ * assignment carry the mark. A null value that becomes an array or an object
+ * on its first access keeps its mark. The comparison operators ignore it.
  */
 class Value
 {
     friend class ValueIteratorBase;
+
+    friend void
+    markSecretMembers(Value& value, SecretOrigin origin);
 
 public:
     using Members = std::vector<std::string>;
@@ -233,14 +241,40 @@ public:
 
     Value(Value&& other) noexcept;
 
-    /**
-     * Swap values.
-     */
-    void
-    swap(Value& other) noexcept;
-
     [[nodiscard]] ValueType
     type() const;
+
+    /**
+     * Makes a string value that holds a secret of a reply, for example a key
+     * that `wallet_propose` generates.
+     *
+     * @param text The secret. The characters are copied.
+     * @return A string value with the origin SecretOrigin::Reply.
+     */
+    [[nodiscard]] static Value
+    secret(std::string_view text);
+
+    /**
+     * @return The message that the secret in this value belongs to, or
+     *         SecretOrigin::None when the value is not a secret. See
+     *         SecretPolicy.
+     */
+    [[nodiscard]] SecretOrigin
+    secretOrigin() const noexcept
+    {
+        return secretOrigin_;
+    }
+
+    /**
+     * Reports whether this value holds a secret.
+     *
+     * @return True if secretOrigin() is not SecretOrigin::None.
+     */
+    [[nodiscard]] bool
+    isSecret() const noexcept
+    {
+        return secretOrigin_ != SecretOrigin::None;
+    }
 
     [[nodiscard]] char const*
     asCString() const;
@@ -473,6 +507,23 @@ private:
     Value&
     resolveReference(char const* key, bool isStatic);
 
+    /**
+     * Turns this null value into an empty container. The value keeps its
+     * secret mark.
+     *
+     * @param type ValueType::Array or ValueType::Object.
+     */
+    void
+    makeContainer(ValueType type);
+
+    /**
+     * Exchanges the content and the secret mark of two values.
+     *
+     * @param other The value to exchange with.
+     */
+    void
+    swap(Value& other) noexcept;
+
 private:
     union ValueHolder
     {
@@ -485,6 +536,7 @@ private:
     } value_;
     ValueType type_ : 8;
     int allocated_ : 1 {};  // Notes: if declared as bool, bitfield is useless.
+    SecretOrigin secretOrigin_ : detail::kSecretOriginBits{};
 };
 
 inline Value

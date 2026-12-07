@@ -9,7 +9,6 @@
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
-#include <xrpl/protocol/TxMeta.h>
 
 #include <cstddef>
 #include <functional>
@@ -21,7 +20,7 @@ ApplyViewImpl::ApplyViewImpl(ReadView const* base, ApplyFlags flags) : ApplyView
 {
 }
 
-std::optional<TxMeta>
+ApplyOutcome
 ApplyViewImpl::apply(
     OpenView& to,
     STTx const& tx,

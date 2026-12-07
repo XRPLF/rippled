@@ -4,6 +4,7 @@
 #include <xrpl/basics/contract.h>  // IWYU pragma: keep
 #include <xrpl/beast/core/LexicalCast.h>
 #include <xrpl/beast/utility/instrumentation.h>
+#include <xrpl/json/Secret.h>
 #include <xrpl/json/detail/json_assert.h>
 #include <xrpl/json/json_errors.h>  // IWYU pragma: keep
 #include <xrpl/json/json_forwards.h>
@@ -21,6 +22,9 @@
 namespace json {
 
 Value const Value::kNull;
+
+// The type tags and the secret mark share the padding after the payload.
+static_assert(sizeof(Value) == 16);
 
 class DefaultValueAllocator : public ValueAllocator
 {
@@ -266,7 +270,7 @@ Value::Value(bool value) : type_(ValueType::Boolean)
     value_.boolVal = value;
 }
 
-Value::Value(Value const& other) : type_(other.type_)
+Value::Value(Value const& other) : type_(other.type_), secretOrigin_(other.secretOrigin_)
 {
     switch (type_)
     {
@@ -341,10 +345,14 @@ Value::operator=(Value const& other)
 }
 
 Value::Value(Value&& other) noexcept
-    : value_(other.value_), type_(other.type_), allocated_(other.allocated_)
+    : value_(other.value_)
+    , type_(other.type_)
+    , allocated_(other.allocated_)
+    , secretOrigin_(other.secretOrigin_)
 {
     other.type_ = ValueType::Null;
     other.allocated_ = 0;
+    other.secretOrigin_ = SecretOrigin::None;
 }
 
 Value&
@@ -367,6 +375,28 @@ Value::swap(Value& other) noexcept
     int const temp2 = allocated_;
     allocated_ = other.allocated_;
     other.allocated_ = temp2;
+
+    SecretOrigin const origin = secretOrigin_;
+    secretOrigin_ = other.secretOrigin_;
+    other.secretOrigin_ = origin;
+}
+
+void
+Value::makeContainer(ValueType type)
+{
+    XRPL_ASSERT(type_ == ValueType::Null, "json::Value::makeContainer : null value");
+
+    SecretOrigin const origin = secretOrigin_;
+    *this = Value(type);
+    secretOrigin_ = origin;
+}
+
+Value
+Value::secret(std::string_view text)
+{
+    Value value{text};
+    value.secretOrigin_ = SecretOrigin::Reply;
+    return value;
 }
 
 ValueType
@@ -884,7 +914,7 @@ Value::operator[](UInt index)
         "json::Value::operator[](UInt) : valid type");
 
     if (type_ == ValueType::Null)
-        *this = Value(ValueType::Array);
+        makeContainer(ValueType::Array);
 
     CZString const key(index);
     auto it = value_.mapVal->lower_bound(key);
@@ -930,7 +960,7 @@ Value::resolveReference(char const* key, bool isStatic)
         "json::Value::resolveReference : valid type");
 
     if (type_ == ValueType::Null)
-        *this = Value(ValueType::Object);
+        makeContainer(ValueType::Object);
 
     CZString const actualKey(
         key,

@@ -17,6 +17,7 @@
 #include <secp256k1.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <optional>
@@ -204,6 +205,40 @@ PublicKey::operator=(PublicKey const& other)
 }
 
 //------------------------------------------------------------------------------
+
+// Returns true iff the Ed25519 key encoding is one of the known invalid
+// encodings rejected under the fixCleanup3_5_0 amendment.
+// Returns false for non-Ed25519 keys (wrong prefix or size).
+bool
+isWeakEd25519Key(Slice const keyData)
+{
+    if (keyData.size() != 33 || keyData[0] != 0xED)
+        return false;
+
+    // Check against the known invalid point encodings.
+    for (auto const& point : kEd25519SmallOrderPoints)
+    {
+        if (std::memcmp(keyData.data(), point.data(), 33) == 0)
+            return true;
+    }
+
+    // Reject y-coordinates that are not fully reduced (y >= p = 2^255 - 19).
+    auto const* keyBytes = keyData.data() + 1;
+    // p = 2^255 - 19, big-endian (same convention as Order in
+    // ed25519Canonical above).
+    // NOLINTNEXTLINE(readability-identifier-naming)
+    static constexpr std::array<std::uint8_t, 32> P = {
+        0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xed,
+    };
+    // Byte-reverse y to big-endian and clear the x-sign bit.
+    std::array<std::uint8_t, 32> y{};  // NOLINT(readability-identifier-naming)
+    std::reverse_copy(keyBytes, keyBytes + 32, y.begin());
+    y[0] &= 0x7f;
+    // true if y >= p (i.e. NOT strictly less than p).
+    return !std::ranges::lexicographical_compare(y, P);
+}
 
 std::optional<KeyType>
 publicKeyType(Slice const& slice)

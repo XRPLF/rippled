@@ -1623,10 +1623,9 @@ computePaymentComponents(
         "xrpl::detail::computePaymentComponents",
         "valid fee result");
 
-    XRPL_ASSERT_PARTS(
-        deltas.principal + deltas.interest + deltas.managementFee > beast::kZero,
-        "xrpl::detail::computePaymentComponents",
-        "payment parts add to payment");
+    // The three deltas can all be zero: at a coarse loan scale each rounded
+    // target can land on the stored balance even though the true value moved.
+    // The payment paths decide what to do with such a step.
 
     // Final safety clamp to ensure no value exceeds its outstanding balance
     return PaymentComponents{

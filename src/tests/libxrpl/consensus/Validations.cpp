@@ -548,6 +548,34 @@ TEST(ValidationsTest, get_current_public_keys)
     EXPECT_TRUE(harness.vals().getCurrentNodeIDs().empty());
 }
 
+TEST(ValidationsTest, laggards_after_key_rotation)
+{
+    SCOPED_TRACE("Laggards after key rotation");
+
+    LedgerHistoryHelper history;
+    Ledger const ledgerA = history["a"];
+    Ledger const ledgerAB = history["ab"];
+
+    TestHarness harness(history.oracle);
+    Node rotated = harness.makeNode();
+    Node const current = harness.makeNode();
+    Node const silent = harness.makeNode();
+    Node const untrusted = harness.makeNode();
+
+    // rotated validates behind under a new signing key; current is up to date; silent sends
+    // nothing; untrusted validates behind but is not in the trusted set
+    rotated.advanceKey();
+    EXPECT_TRUE(ValStatus::Current == harness.add(rotated.validate(ledgerA)));
+    EXPECT_TRUE(ValStatus::Current == harness.add(current.validate(ledgerAB)));
+    EXPECT_TRUE(ValStatus::Current == harness.add(untrusted.validate(ledgerA)));
+
+    HashSet<PeerID> trusted = {rotated.nodeID(), current.nodeID(), silent.nodeID()};
+    EXPECT_TRUE(harness.vals().laggards(ledgerAB.seq(), trusted) == 1);
+
+    // Nodes heard from leave the set; the silent node stays as offline
+    EXPECT_TRUE(trusted == HashSet<PeerID>{silent.nodeID()});
+}
+
 TEST(ValidationsTest, trusted_by_ledger_functions)
 {
     // Test the Validations functions that calculate a value by ledger ID

@@ -49,7 +49,7 @@ public:
     operator=(STArray&&);
 
     STArray(SField const& f, std::size_t n);
-    STArray(SerialIter& sit, SField const& f, int depth = 0);
+    STArray(SerialIter& sit, SField const& f, std::size_t depth = 0);
     explicit STArray(int n);
     explicit STArray(SField const& f);
 

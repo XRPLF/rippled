@@ -102,9 +102,9 @@ TEST_F(ApplyContextTests, discard_drops_pending_state_and_keeps_the_context_usab
     auto const fresh = makeTicket(2);
     ctx.view().insert(fresh);
     ctx.destroyXRP(keptBurn);
-    auto const meta = ctx.apply(tesSUCCESS);
-    ASSERT_TRUE(meta.has_value());
-    EXPECT_FALSE(meta->getDeliveredAmount().has_value());
+    auto const outcome = ctx.apply(tesSUCCESS);
+    ASSERT_TRUE(outcome.metadata.has_value());
+    EXPECT_FALSE(outcome.metadata->getDeliveredAmount().has_value());
     EXPECT_FALSE(open.exists(keylet::unchecked(stale->key())));
     EXPECT_TRUE(open.exists(keylet::unchecked(fresh->key())));
     auto const applied = open.read(keylet::account(alice_.id()));

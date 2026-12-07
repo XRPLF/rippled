@@ -677,7 +677,6 @@ class AccountTx_test : public beast::unit_test::Suite
                 payChanClaim[jss::Flags] = tfClose;
                 payChanClaim[jss::Account] = gw.human();
                 payChanClaim[sfChannel.jsonName] = payChanIndex;
-                payChanClaim[sfPublicKey.jsonName] = strHex(alice.pk().slice());
                 env(payChanClaim);
                 env.close();
             }

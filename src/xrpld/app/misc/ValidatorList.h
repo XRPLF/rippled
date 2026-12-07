@@ -247,6 +247,9 @@ class ValidatorList
     std::atomic<std::size_t> quorum_;
     std::optional<std::size_t> minimumQuorum_;
 
+    // Revocations accepted by verify() during the current applyLists() call
+    std::vector<std::string> acceptedRevocations_;
+
     // Published lists stored by publisher master public key
     HashMap<PublicKey, PublisherListCollection> publisherLists_;
 
@@ -256,13 +259,12 @@ class ValidatorList
     // The current list of trusted master keys
     HashSet<PublicKey> trustedMasterKeys_;
 
+    // The NodeIDs of trustedMasterKeys_, replaced whenever that set changes
+    std::shared_ptr<HashSet<NodeID> const> trustedNodeIDs_ =
+        std::make_shared<HashSet<NodeID> const>();
+
     // Minimum number of lists on which a trusted validator must appear on
     std::size_t listThreshold_{1};
-
-    // The current list of trusted signing keys. For those validators using
-    // a manifest, the signing key is the ephemeral key. For the ones using
-    // a seed, the signing key is the same as the master key.
-    HashSet<PublicKey> trustedSigningKeys_;
 
     std::optional<PublicKey> localPubKey_;
 
@@ -281,13 +283,14 @@ class ValidatorList
 
     // Currently supported versions of publisher list format
     static constexpr std::uint32_t kSupportedListVersions[]{1, 2};
-    // In the initial release, to prevent potential abuse and attacks, any VL
-    // collection with more than 5 entries will be considered malformed.
-    static constexpr std::size_t kMaxSupportedBlobs = 5;
     // Prefix of the file name used to store cache files.
     static std::string const kFilePrefix;
 
 public:
+    // The most blobs a collection may hold; more is malformed. Also checked
+    // before a collection is parsed (see MessageLimits).
+    static constexpr std::size_t kMaxSupportedBlobs{5};
+
     ValidatorList(
         ManifestCache& validatorManifests,
         ManifestCache& publisherManifests,
@@ -322,6 +325,9 @@ public:
         std::optional<PublicKey> publisherKey;
         PublisherStatus status = PublisherStatus::Unavailable;
         std::size_t sequence = 0;
+        // Serialized revocation manifests accepted while processing. The
+        // caller saves them to the wallet DB.
+        std::vector<std::string> revocations;
     };
 
     struct MessageWithHash
@@ -587,6 +593,19 @@ public:
     trustedPublisher(PublicKey const& identity) const;
 
     /**
+     * Returns `true` if public key is a configured publisher, whatever its
+     * status.
+     *
+     * @param identity Publisher public key
+     *
+     * @par Thread Safety
+     *
+     * May be called concurrently
+     */
+    bool
+    isConfiguredPublisher(PublicKey const& identity) const;
+
+    /**
      * This function returns the local validator public key
      * or a std::nullopt
      *
@@ -689,18 +708,17 @@ public:
     json::Value
     getJson() const;
 
-    using QuorumKeys = std::pair<std::size_t const, HashSet<PublicKey>>;
+    using QuorumKeys = std::pair<std::size_t const, HashSet<NodeID>>;
     /**
-     * Get the quorum and all of the trusted keys.
+     * Get the quorum and the NodeIDs of all trusted validators.
      *
-     * @return quorum and keys.
+     * A NodeID derives from the master key, so a validator keeps it across
+     * signing key rotations.
+     *
+     * @return quorum and NodeIDs.
      */
     QuorumKeys
-    getQuorumKeys() const
-    {
-        SharedLock const readLock{mutex_};
-        return {quorum_, trustedSigningKeys_};
-    }
+    getQuorumKeys() const;
 
     /**
      * get the trusted master public keys
@@ -790,6 +808,8 @@ private:
      *
      * @param manifest base64-encoded publisher key manifest
      *
+     * @param globalMasterKey Master key of the verified collection manifest
+     *
      * @param blob base64-encoded json containing published validator list
      *
      * @param signature Signature of the decoded blob
@@ -811,6 +831,7 @@ private:
     PublisherListStats
     applyList(
         std::string const& globalManifest,
+        PublicKey const& globalMasterKey,
         std::optional<std::string> const& localManifest,
         std::string const& blob,
         std::string const& signature,

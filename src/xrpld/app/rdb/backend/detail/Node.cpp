@@ -22,6 +22,7 @@
 #include <xrpl/core/NetworkIDService.h>
 #include <xrpl/core/StartUpType.h>
 #include <xrpl/json/to_string.h>  // IWYU pragma: keep
+#include <xrpl/ledger/LedgerTiming.h>
 #include <xrpl/ledger/PendingSaves.h>
 #include <xrpl/nodestore/NodeObject.h>
 #include <xrpl/protocol/AccountID.h>
@@ -488,12 +489,20 @@ getLedgerInfo(soci::session& session, std::string const& sqlSuffix, beast::Journ
         return {};
     }
 
+    // A missing or unknown close time resolution is corruption, not something
+    // to default.
+    if (!closeTimeResolution || !isValidTimeResolution(std::chrono::seconds{*closeTimeResolution}))
+    {
+        JLOG(j.warn()) << "Invalid close time resolution for ledger: " << sqlSuffix;
+        return {};
+    }
+
     info.seq = rangeCheckedCast<std::uint32_t>(seq.value_or(0));
     info.drops = drops.value_or(0);
     info.closeTime = TimePoint{Duration{closeTime.value_or(0)}};
     info.parentCloseTime = TimePoint{Duration{parentCloseTime.value_or(0)}};
     info.closeFlags = closeFlags.value_or(0);
-    info.closeTimeResolution = Duration{closeTimeResolution.value_or(0)};
+    info.closeTimeResolution = Duration{*closeTimeResolution};
 
     return info;
 }
