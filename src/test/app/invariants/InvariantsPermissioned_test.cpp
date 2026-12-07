@@ -685,7 +685,7 @@ class InvariantsPermissioned_test : public InvariantsBase
         before->setFieldArray(sfAdditionalBooks, openBooks);
 
         // The regular offer a correct removal leaves in the open book.
-        auto const regularOffer = [&before, &openDir, &openPage] {
+        auto const regularOffer = [&] {
             auto after = std::make_shared<SLE>(*before);
             after->setFieldH256(sfBookDirectory, openDir);
             after->setFieldU64(sfBookNode, openPage);
