@@ -4,7 +4,6 @@
 #include <xrpld/core/Config.h>
 
 #include <xrpl/basics/FileUtilities.h>
-#include <xrpl/basics/scope.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/config/BasicConfig.h>
 #include <xrpl/config/Constants.h>
@@ -254,6 +253,37 @@ public:
     }
 };
 
+/**
+ * Restore the working directory of the process when done.
+ */
+class CurrentPathGuard
+{
+private:
+    std::filesystem::path const saved_;
+
+public:
+    /**
+     * Change back to the saved working directory.
+     */
+    ~CurrentPathGuard()
+    {
+        // A destructor must not throw, so a failure is ignored.
+        std::error_code ec;
+        std::filesystem::current_path(saved_, ec);
+    }
+
+    /**
+     * Save the working directory of the process.
+     */
+    CurrentPathGuard() : saved_(std::filesystem::current_path())
+    {
+    }
+
+    CurrentPathGuard(CurrentPathGuard const&) = delete;
+    CurrentPathGuard&
+    operator=(CurrentPathGuard const&) = delete;
+};
+
 }  // namespace
 
 /**
@@ -446,14 +476,10 @@ port_wss_admin
         testcase("config_file");
 
         using namespace std::filesystem;
-        auto const cwd = current_path();
 
         // Restore the working directory even when a call below throws, so that
         // the suites that run after this one do not start in a removed one.
-        ScopeExit const restoreCwd{[&cwd] {
-            std::error_code ec;
-            current_path(cwd, ec);
-        }};
+        detail::CurrentPathGuard const restoreCwd;
 
         // Config file in current directory.
         {
@@ -638,7 +664,6 @@ port_wss_admin
         // set from a test.
 #ifndef _MSC_VER
         using namespace std::filesystem;
-        auto const cwd = current_path();
 
         // Write a config file into a directory, creating the directory first.
         auto const writeConfig = [](Path const& dir) {
@@ -653,10 +678,7 @@ port_wss_admin
         // working directory is restored even when a call below throws, so that
         // td never deletes the directory the process is in.
         TempDir const td;
-        ScopeExit const restoreCwd{[&cwd] {
-            std::error_code ec;
-            current_path(cwd, ec);
-        }};
+        detail::CurrentPathGuard const restoreCwd;
         current_path(td.path());
         TempDir const home;
         TempDir const xdgConfig;
