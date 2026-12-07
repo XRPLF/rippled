@@ -209,26 +209,6 @@ LedgerReplayer::gotReplayDelta(
 }
 
 void
-LedgerReplayer::gotStrippedReplayDelta(LedgerHeader const& info)
-{
-    std::shared_ptr<LedgerDeltaAcquire> delta;
-    {
-        std::scoped_lock const lock(mtx_);
-        auto const i = deltas_.find(info.hash);
-        if (i == deltas_.end())
-            return;
-        delta = i->second.lock();
-        if (!delta)
-        {
-            deltas_.erase(i);
-            return;
-        }
-    }
-
-    delta->fallBackToInboundLedgers();
-}
-
-void
 LedgerReplayer::sweep()
 {
     auto const start = std::chrono::steady_clock::now();

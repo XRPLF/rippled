@@ -105,16 +105,6 @@ public:
         std::map<std::uint32_t, std::shared_ptr<STTx const>>&& txns);
 
     /**
-     * Process a ledger delta whose transactions have no signing fields: the ledger's parent has
-     * WitnessSeparation enabled. Such a delta can be neither checked against the ledger's
-     * transaction tree nor replayed, so the ledger's LedgerDeltaAcquire falls back to
-     * InboundLedgers.
-     * @param info  ledger info, verified against the ledger hash
-     */
-    void
-    gotStrippedReplayDelta(LedgerHeader const& info);
-
-    /**
      * Remove completed tasks
      */
     void

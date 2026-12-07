@@ -18,6 +18,8 @@
 #include <xrpl/core/Job.h>
 #include <xrpl/core/JobQueue.h>
 #include <xrpl/ledger/ApplyView.h>
+#include <xrpl/ledger/Ledger.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/LedgerHeader.h>
 #include <xrpl/protocol/Rules.h>
 
@@ -170,19 +172,6 @@ LedgerDeltaAcquire::processData(
 }
 
 void
-LedgerDeltaAcquire::fallBackToInboundLedgers()
-{
-    ScopedLockType sl(mtx_);
-    if (isDone() || fallBack_)
-        return;
-
-    JLOG(journal_.debug()) << "Fall back for " << hash_ << ": the delta has no signing fields";
-    timerInterval_ = ledger_replay_parameters::kSubTaskFallbackTimeout;
-    fallBack_ = true;
-    trigger(0, sl);
-}
-
-void
 LedgerDeltaAcquire::addDataCallback(InboundLedger::Reason reason, OnDeltaDataCB&& cb)
 {
     ScopedLockType sl(mtx_);
@@ -209,7 +198,33 @@ LedgerDeltaAcquire::tryBuild(std::shared_ptr<Ledger const> const& parent)
     if (fullLedger_)
         return fullLedger_;
 
-    if (failed_ || !complete_ || !replayTemp_)
+    if (failed_)
+        return {};
+
+    // The ledger stores its transactions without their signing fields, so replaying them would not
+    // give the same results: it is acquired from InboundLedgers, as when no peer supports replay.
+    if (parent->rules().enabled(featureWitnessSeparation))
+    {
+        if (!fallBack_)
+        {
+            JLOG(journal_.debug())
+                << "Fall back for " << hash_ << ": the parent has WitnessSeparation enabled";
+            bool const wasDone = isDone();
+            complete_ = false;
+            replayTemp_.reset();
+            orderedTxns_.clear();
+            timerInterval_ = ledger_replay_parameters::kSubTaskFallbackTimeout;
+            fallBack_ = true;
+            inboundLedgers_.acquire(hash_, ledgerSeq_, InboundLedger::Reason::GENERIC);
+            // The timer stopped when the delta was complete; trigger() on the timer finds the
+            // acquired ledger.
+            if (wasDone)
+                setTimer(sl);
+        }
+        return {};
+    }
+
+    if (!complete_ || !replayTemp_)
         return {};
 
     XRPL_ASSERT(

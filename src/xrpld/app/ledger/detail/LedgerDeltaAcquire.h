@@ -80,18 +80,16 @@ public:
         std::map<std::uint32_t, std::shared_ptr<STTx const>>&& orderedTxns);
 
     /**
-     * Stop asking peers for the delta and acquire the ledger from InboundLedgers, as when the
-     * peers do not support ledger replay. Called when a peer's delta holds transactions without
-     * their signing fields, which cannot be replayed. Does nothing once the task is done.
-     */
-    void
-    fallBackToInboundLedgers();
-
-    /**
      * Try to build the ledger if not already
+     *
+     * When `parent` has WitnessSeparation enabled, the ledger's transactions
+     * have no signing fields and cannot be replayed: the delta drops any data
+     * it holds and acquires the ledger from InboundLedgers instead.
+     *
      * @param parent  parent ledger
      * @return  the ledger if built, nullptr otherwise (e.g. waiting for peers'
-     *          replies of the ledger info (header) and Txns.)
+     *          replies of the ledger info (header) and Txns, or for
+     *          InboundLedgers.)
      * @note may throw runtime_error if the replay failed due to data error
      */
     std::shared_ptr<Ledger const>
