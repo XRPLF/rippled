@@ -65,7 +65,8 @@ rebuilt against the pinned custom glibc (see [`nix/linux.nix`](../../nix/linux.n
 Building that toolchain the first time is slow unless it is fetched from a Nix binary cache.
 If you don't need the custom glibc, the Linux-only `.#gcc-plain` and `.#clang-plain`
 give you the stock nixpkgs compilers of the same versions.
-On macOS there is no custom glibc, so `.#gcc` and `.#clang` are already the plain nixpkgs toolchain,
+On macOS there is no custom glibc, so `.#gcc` and `.#clang` are already the plain nixpkgs toolchain
+(except that `.#clang` uses the macOS 26 SDK's libc++, see [`nix/packages.nix`](../../nix/packages.nix)),
 and the `-plain` variants do not exist.
 
 Use `nix flake show` to see all the available development shells.
@@ -149,7 +150,7 @@ separate from the Apple Clang ones. The
 on pushes to `develop` and on manual runs — its nightly run rebuilds everything
 from source but uploads nothing — so once a set has been published `nix develop`
 can reuse it instead of compiling every dependency locally. These configurations
-run outside the reduced pull-request matrix, so label a PR `Full CI build` when it
+run outside the reduced pull-request matrix, so label a PR `Merge CI` when it
 touches `flake.lock` or `nix/`.
 
 To compile everything from source, add `--build '*'` to the `conan install`
@@ -191,9 +192,12 @@ writes the store into `PT_INTERP` and `RUNPATH`. That is fine for the pinned
 glibc, whose path does not move, but not for the GCC runtime, which moves with
 every GCC update. So [`conan/profiles/default`](../../conan/profiles/default)
 links build-context packages, whose executables run during the build, with
-`-static-libstdc++ -static-libgcc -Wl,--as-needed`, and
+`-static-libstdc++ -Wl,--as-needed`. They still load `libgcc_s.so.1` from the
+store, but from the pinned glibc output, which bundles it and precedes the GCC
+runtime in `RUNPATH`. `-static-libgcc` is not an option: it makes an exception
+thrown from a `std::call_once` callable hang or crash.
 [`conan/profiles/sanitizers`](../../conan/profiles/sanitizers) does not
-instrument them. CI checks that they load nothing from the store but glibc, from
+instrument build-context packages. CI checks that they load nothing from the store but glibc, from
 the graph `conan install --format=json` writes:
 
 ```bash
