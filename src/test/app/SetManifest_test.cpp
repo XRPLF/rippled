@@ -1020,6 +1020,17 @@ class SetManifest_test : public beast::unit_test::Suite
             BEAST_EXPECTS(ter == terNO_ACCOUNT, transToken(ter));
         }
 
+        // preclaim refuses the account itself. The submission above stops at
+        // Transactor::checkSeqProxy, so preclaim is called here with no check
+        // before it.
+        {
+            auto const tx = envelope(env, makeManifest(unfunded, ephemeral, 1), unfunded.id());
+            PreclaimContext const ctx{
+                env.app(), *env.current(), tesSUCCESS, *tx, TapNone, env.journal};
+            auto const ter = SetManifest::preclaim(ctx);
+            BEAST_EXPECTS(ter == terNO_ACCOUNT, transToken(ter));
+        }
+
         env.close();
         BEAST_EXPECT(!env.le(keylet::account(unfunded.id())));
         BEAST_EXPECT(!env.le(keylet::manifest(unfunded.pk())));

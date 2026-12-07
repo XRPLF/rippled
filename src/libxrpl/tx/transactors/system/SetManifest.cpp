@@ -235,10 +235,8 @@ SetManifest::preclaim(PreclaimContext const& ctx)
 
     // The account must exist: it pays the fee and anchors sfManifestID.
     auto const sle = ctx.view.read(keylet::account(id));
-    // LCOV_EXCL_START Transactor::checkSeqProxy returned terNO_ACCOUNT for a missing account
     if (!sle)
         return terNO_ACCOUNT;
-    // LCOV_EXCL_STOP
 
     auto const newManifest = manifestKeys(manifestObject(ctx.tx));
 
