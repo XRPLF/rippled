@@ -46,16 +46,22 @@ public:
     virtual std::shared_ptr<InboundLedger>
     find(LedgerHash const& hash) = 0;
 
+    /**
+     * Hands ledger data from a peer to its acquisition, or discards it if the
+     * ledger is no longer being acquired. Data for a ledger being acquired
+     * consumes one of the peer's requests for the ledger, if it has one.
+     *
+     * @param ledgerHash The ledger the data is for.
+     * @param peer The peer that sent it.
+     * @param packet The data.
+     * @return Whether the ledger is being acquired.
+     */
     // VFALCO TODO Remove the dependency on the Peer object.
-    //
     virtual bool
     gotLedgerData(
         LedgerHash const& ledgerHash,
-        std::shared_ptr<Peer>,
-        std::shared_ptr<protocol::TMLedgerData>) = 0;
-
-    virtual void
-    gotStaleData(std::shared_ptr<protocol::TMLedgerData> packet) = 0;
+        std::shared_ptr<Peer> peer,
+        std::shared_ptr<protocol::TMLedgerData> packet) = 0;
 
     virtual void
     logFailure(UInt256 const& h, std::uint32_t seq) = 0;

@@ -5,14 +5,18 @@
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/basics/chrono.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <list>
+#include <mutex>
 #include <optional>
 #include <shared_mutex>
 #include <string>
@@ -51,9 +55,11 @@ namespace xrpl {
     entry (which contains the manifest for this validator) is decoded and
     added to the manifest cache.  Other manifests are added as "gossip"
     received from xrpld peers, including ones for validators this node does not
-    trust. Manifests for untrusted validators are capped (kMaxUntrustedCount)
-    so peer gossip cannot grow the cache without bound; trusted validators are
-    not capped. Entries are never evicted, so a stored revocation is permanent.
+    trust. Manifests for untrusted validators are held in two capped tiers
+    (see UntrustedTier) so peer gossip cannot grow the cache without bound;
+    trusted validators are not capped and their entries are never evicted, so
+    a stored revocation for one is permanent. An untrusted entry can be evicted
+    from probation, and a revocation held there is lost with it.
 
     When an ephemeral key is compromised, a new signing key pair is created,
     along with a new manifest vouching for it (with a higher sequence number),
@@ -201,19 +207,36 @@ constexpr std::size_t kMaxManifestBytes = 358;
 constexpr std::size_t kMaxManifestBase64 = base64::encodedSize(kMaxManifestBytes);
 
 /**
- * Default number of untrusted manifests to store in cache and allowed
+ * Default number of live untrusted manifests to store in cache and allowed
  * in one Manifest message.
  *
- * Bounds unlisted validators two ways. In the cache, a manifest for a
- * brand-new unlisted key is rejected once this many are held, so peer gossip
- * cannot grow the cache without end. In a TMManifests message, this many are
- * sent and processed, so a peer sending its whole cache cannot force unbounded
+ * Bounds unlisted validators two ways. In the cache, this many keys may hold
+ * a live slot; the rest wait in probation, which is bounded separately (see
+ * @ref kProbationMultiplier). In a TMManifests message, this many are sent
+ * and processed, so a peer sending its whole cache cannot force unbounded
  * work.
  *
  * Operators can override this with `[overlay] max_untrusted_count`. Both users
  * read the configured value and fall back to this default.
  */
 constexpr std::size_t kMaxUntrustedCount = 300;
+
+/**
+ * Probation keys kept per live slot.
+ *
+ * Probation is LRU, refreshed by each validation. Once full, a new key is
+ * admitted only if its signing key has validated within the liveness window.
+ * Sized above live because honest keys wait here while live is full.
+ */
+constexpr std::size_t kProbationMultiplier = 4;
+
+/**
+ * Unknown signers remembered per live slot.
+ *
+ * Lets a manifest that arrives after its key's validation enter live at
+ * once. Entries are small, so this is sized to outlive that gap.
+ */
+constexpr std::size_t kRecentValidatorsMultiplier = 10;
 
 /**
  * Default number of trusted manifests allowed in a Manifest message.
@@ -230,6 +253,28 @@ constexpr std::size_t kMaxUntrustedCount = 300;
  * Operators can override this with `[overlay] max_trusted_count`.
  */
 constexpr std::size_t kMaxTrustedCount = 300;
+
+/**
+ * Minimum time between relayed updates to one untrusted key.
+ *
+ * Legitimate key rotations are days apart. Bounds the network-wide relayed
+ * untrusted-update rate to at most N per interval. An update inside the
+ * interval is stored but not relayed until the key next validates after the
+ * interval. Revocations are exempt.
+ */
+constexpr std::chrono::seconds kUntrustedUpdateMinInterval{60};
+
+/**
+ * How recently an untrusted key must have signed a valid validation to be
+ * considered active. Also bounds how long a validation seen before its
+ * manifest is remembered.
+ */
+constexpr std::chrono::seconds kLivenessWindow{3600};
+
+/**
+ * Minimum time between sweeps of the live untrusted tier.
+ */
+constexpr std::chrono::seconds kUntrustedSweepMinInterval{10};
 
 /**
  * Number of untrusted manifests to store in cache and allowed
@@ -328,7 +373,11 @@ enum class ManifestDisposition {
 
     Invalid,  ///< Timely, but invalid signature
 
-    UntrustedCapacity,  ///< Unlisted and limit reached
+    UntrustedCapacity,  ///< New unlisted key refused at the probation cap
+
+    AcceptedProbation,  ///< Valid; stored locally, not relayed
+
+    UntrustedThrottled,  ///< Valid; stored locally, relay deferred
 };
 
 inline std::string
@@ -348,10 +397,23 @@ to_string(ManifestDisposition m)
             return "invalid";
         case ManifestDisposition::UntrustedCapacity:
             return "untrustedCapacity";
+        case ManifestDisposition::AcceptedProbation:
+            return "acceptedProbation";
+        case ManifestDisposition::UntrustedThrottled:
+            return "untrustedThrottled";
         default:
             return "unknown";
     }
 }
+
+/**
+ * Tier of a cached manifest for an unlisted key.
+ *
+ * `Probation` entries are held locally only: never relayed and never sent to
+ * connecting peers. A signature-valid validation from the key's signing key
+ * promotes it to `Live`, which is relayed and served like any other manifest.
+ */
+enum class UntrustedTier : std::uint8_t { Probation, Live };
 
 /**
  * Whether a manifest counts against the 'untrusted' cache cap.
@@ -389,25 +451,77 @@ private:
     std::atomic<std::uint32_t> seq_{0};
 
     /**
-     * Master keys of cached manifests for validators this node does not list.
+     * Per-key state for a cached manifest of an unlisted validator.
      *
-     * One entry per capped key in `map_`; its size enforces the cap below.
-     * A key is added when first cached under `Capped` and removed when it
-     * becomes listed (see `promoteToTrusted`) or an `Uncapped` update arrives,
-     * never re-added on de-listing. Uncapped keys are not tracked here.
+     * `lastAccepted` is when the key's manifest was last relayed (or first
+     * cached); `relayPending` marks a stored update the throttle held back.
+     * `lastUse` is atomic so `noteKeyUse` can store it under the shared lock.
+     * `lruPos` is valid only while `tier == Probation`, and `lastPlaced` is
+     * the `lastUse` value that position reflects; it is written only under
+     * the unique lock.
      */
-    HashSet<PublicKey> untrustedKeys_;
+    struct UntrustedKeyState
+    {
+        UntrustedTier tier;
+        Stopwatch::time_point lastAccepted;
+        bool relayPending{};
+        std::atomic<Stopwatch::rep> lastUse;
+        std::list<PublicKey>::iterator lruPos;
+        Stopwatch::time_point lastPlaced;
+
+        UntrustedKeyState(UntrustedTier t, Stopwatch::time_point now)
+            : tier{t}, lastAccepted{now}, lastUse{now.time_since_epoch().count()}, lastPlaced{now}
+        {
+        }
+    };
 
     /**
-     * Maximum number of untrusted master keys kept in the cache.
+     * Tier state of cached manifests for validators this node does not list.
      *
-     * Once reached, a manifest for a brand-new unlisted key is rejected. Set
-     * from the config, defaulting to @ref kMaxUntrustedCount.
+     * One entry per capped key in `map_`. A key is added when first cached
+     * under `Capped` and removed when it becomes listed (see
+     * `promoteToTrusted`), an `Uncapped` update arrives, or it is evicted.
+     * Never re-added on de-listing. Uncapped keys are not tracked here.
+     */
+    HashMap<PublicKey, UntrustedKeyState> untrustedKeys_;
+
+    /**
+     * Probation keys by `lastUse`, oldest first. Bounded by
+     * `maxProbationCount()`. A key's position may lag its `lastUse` by up
+     * to `kUntrustedSweepMinInterval`: `noteKeyUse` moves it only that often
+     * while the live tier is full, to keep the write lock off the
+     * validation path.
+     */
+    std::list<PublicKey> probationOrder_;
+
+    /**
+     * Number of `untrustedKeys_` entries in the live tier.
+     */
+    std::size_t liveUntrustedCount_ = 0;
+
+    /**
+     * Maximum number of untrusted master keys in the live tier.
+     *
+     * Live demotes stale keys; probation holds @ref kProbationMultiplier
+     * times this many and displaces its oldest entry when full. Set from the
+     * config, defaulting to @ref kMaxUntrustedCount.
      */
     std::size_t const maxUntrustedCount_;
 
+    std::size_t
+    maxProbationCount() const
+    {
+        return maxUntrustedCount_ * kProbationMultiplier;
+    }
+
+    std::size_t
+    maxRecentValidators() const
+    {
+        return maxUntrustedCount_ * kRecentValidatorsMultiplier;
+    }
+
     /**
-     * Running count of manifests rejected because the untrusted cap was full.
+     * Running count of live-slot requests the sweep could not satisfy.
      *
      * Drives throttled logging (see `kUntrustedRejectCount`). Atomic because
      * `applyManifest` may run concurrently.
@@ -421,18 +535,121 @@ private:
      */
     static constexpr std::uint64_t kUntrustedRejectCount = 10000;
 
+    /**
+     * When the live tier was last swept. Guarded by the unique lock.
+     */
+    std::optional<Stopwatch::time_point> lastSweep_;
+
+    /**
+     * Lifetime tier transitions and relay decisions. Guarded by the unique
+     * lock.
+     */
+    std::uint64_t promotedTotal_ = 0;
+    std::uint64_t demotedTotal_ = 0;
+    std::uint64_t probationEvictedTotal_ = 0;
+    std::uint64_t throttledTotal_ = 0;
+    std::uint64_t deferredRelayTotal_ = 0;
+
+    Stopwatch& clock_;
+
+    struct RecentValidator
+    {
+        Stopwatch::time_point seen;
+        std::list<PublicKey>::iterator lruPos;
+    };
+
+    /**
+     * Signing keys of valid validations whose manifest is not cached yet.
+     *
+     * Guarded by `recentMutex_`, taken alone or inside `mutex_`, never the
+     * other way round.
+     * Bounded by `maxRecentValidators()`, oldest first in `recentOrder_`.
+     */
+    std::mutex mutable recentMutex_;
+    HashMap<PublicKey, RecentValidator> recentValidators_;
+    std::list<PublicKey> recentOrder_;
+
+    /**
+     * Whether `signingKey` signed a valid validation within `kLivenessWindow`.
+     * Takes `recentMutex_`; must not be called with `mutex_` held.
+     */
+    bool
+    recentlyValidated(PublicKey const& signingKey, Stopwatch::time_point now) const;
+
+    /**
+     * Record a valid validation from a signing key with no cached manifest.
+     * Takes `recentMutex_`; must not be called with `mutex_` held.
+     */
+    void
+    noteUnknownSigner(PublicKey const& signingKey, Stopwatch::time_point now);
+
+    /**
+     * Remove a manifest from `map_` and `signingToMasterKeys_`.
+     * Requires the unique lock.
+     */
+    void
+    eraseManifest(PublicKey const& masterKey);
+
+    /**
+     * Drop a key's tier entry, adjusting `liveUntrustedCount_` or
+     * `probationOrder_`. The manifest itself stays in `map_`. Requires the
+     * unique lock.
+     */
+    void
+    eraseUntrusted(HashMap<PublicKey, UntrustedKeyState>::iterator it);
+
+    /**
+     * Evict the oldest probation keys entirely until the tier is within
+     * `maxProbationCount()`. Call after inserting into `probationOrder_`.
+     */
+    void
+    trimProbation(std::unique_lock<std::shared_mutex> const& lock);
+
+    /**
+     * Ensure a live slot exists, sweeping first if the sweep interval has
+     * elapsed.
+     *
+     * @return true if `liveUntrustedCount_ < maxUntrustedCount_` on return.
+     */
+    bool
+    liveSlotAvailable(Stopwatch::time_point now, std::unique_lock<std::shared_mutex> const& lock);
+
+    /**
+     * Demote stale live keys to probation at their `lastUse` position,
+     * trimming the probation tier if over the cap. Bumps `seq_` if anything
+     * changed.
+     */
+    void
+    sweepLive(Stopwatch::time_point now, std::unique_lock<std::shared_mutex> const& lock);
+
+    /**
+     * Tier occupancy suffix for log lines.
+     */
+    std::string
+    tierCounts(std::unique_lock<std::shared_mutex> const& lock) const;
+
+    /**
+     * Cached sequence for `pk`, or 0 if absent.
+     */
+    std::uint32_t
+    cachedSeq(PublicKey const& pk, std::unique_lock<std::shared_mutex> const& lock) const;
+
 public:
     /**
      * @param j Journal for logging.
      *
-     * @param maxUntrustedCount Untrusted master keys to keep. Pass the
-     *     configured value; defaults to @ref kMaxUntrustedCount. Taken as a
-     *     parameter because this module cannot depend on the config.
+     * @param maxUntrustedCount Untrusted master keys to keep per tier. Pass
+     *     the configured value; defaults to @ref kMaxUntrustedCount. Taken as
+     *     a parameter because this module cannot depend on the config.
+     *
+     * @param clock Clock for the update throttle, liveness window, and sweep
+     *     interval. Tests inject a `TestStopwatch`.
      */
     explicit ManifestCache(
         beast::Journal j = beast::Journal(beast::Journal::getNullSink()),
-        std::size_t maxUntrustedCount = kMaxUntrustedCount)
-        : j_(j), maxUntrustedCount_(maxUntrustedCount)
+        std::size_t maxUntrustedCount = kMaxUntrustedCount,
+        Stopwatch& clock = stopwatch())
+        : j_(j), maxUntrustedCount_(maxUntrustedCount), clock_(clock)
     {
     }
 
@@ -551,22 +768,29 @@ public:
     /**
      * Add manifest to cache.
      *
-     * A brand-new unlisted key is rejected once the untrusted cap is full;
-     * updates to a cached key and `Uncapped` manifests bypass the cap. The
+     * A brand-new `Capped` key lands in probation (displacing the oldest
+     * probation entry when full), or directly in the live tier if its signing
+     * key recently signed a valid validation. Updates to a tiered key are
+     * always stored, but relayed at most once per
+     * @ref kUntrustedUpdateMinInterval: an update inside the interval is
+     * held back until the key next validates after it (see `noteKeyUse`).
+     * Revocations are exempt. `Uncapped` manifests bypass all of this. The
      * caller decides `cap` before calling so the cache lock is not held while
-     * consulting the validator list, which would risk a lock-ordering deadlock.
+     * consulting the validator list, which would risk a lock-ordering
+     * deadlock.
      *
      * @param m Manifest to add
      *
-     * @param cap `Uncapped` skips the untrusted cap; use it for keys that are
-     *     listed, configured, or loaded from the DB. Note `Uncapped` does not
-     *     assert the key is currently trusted (a DB entry may predate a
+     * @param cap `Uncapped` skips the untrusted tiers; use it for keys that
+     *     are listed, configured, or loaded from the DB. Note `Uncapped` does
+     *     not assert the key is currently trusted (a DB entry may predate a
      *     de-listing). Callers must state this explicitly so a manifest is
      *     never left uncapped by omission.
      *
-     * @return `Accepted` if stored, `Stale` if superseded, `Invalid`/
-     *         `BadEphemeralKey` if malformed, or `UntrustedCapacity` if the
-     *         untrusted cap is full.
+     * @return `Accepted` if stored and eligible for relay,
+     *         `AcceptedProbation` if stored locally only, `UntrustedThrottled`
+     *         if stored with relay deferred, `Stale` if superseded, or
+     *         `Invalid`/`BadEphemeralKey` if malformed.
      *
      * @par Thread Safety
      *
@@ -576,10 +800,32 @@ public:
     applyManifest(Manifest m, ManifestRateLimitCapPolicy cap);
 
     /**
-     * Stop counting a master key against the untrusted cap.
+     * Record a signature-valid validation from an unlisted signing key.
+     *
+     * Refreshes liveness of a live key and releases its deferred relay once
+     * @ref kUntrustedUpdateMinInterval has passed; promotes a probation key
+     * to live when a slot is available; remembers an unknown signing key so
+     * its manifest is admitted live on arrival. The caller has already
+     * verified the validation's signature.
+     *
+     * @param signingKey Signing key of the validation
+     *
+     * @return The serialized manifest if this call promoted the key or
+     *     released a deferred relay, so the caller can relay it once;
+     *     otherwise `std::nullopt`.
+     *
+     * @par Thread Safety
+     *
+     * May be called concurrently
+     */
+    std::optional<std::string>
+    noteKeyUse(PublicKey const& signingKey);
+
+    /**
+     * Stop tracking a master key in the untrusted tiers.
      *
      * Called when a cached untrusted key becomes listed, freeing its slot.
-     * Idempotent and a no-op for keys that were never counted.
+     * Idempotent and a no-op for keys that were never tracked.
      *
      * @param pk Master public key that is now listed/trusted
      *
@@ -633,7 +879,8 @@ public:
      *
      * @param dbCon Database connection with `ValidatorManifests` table
      *
-     * @param isTrusted Function that returns true if manifest is trusted
+     * @param shouldSave Function that returns true if the manifest for this
+     *        master key should be saved
      *
      * @par Thread Safety
      *
@@ -643,7 +890,7 @@ public:
     save(
         DatabaseCon& dbCon,
         std::string const& dbTable,
-        std::function<bool(PublicKey const&)> const& isTrusted);
+        std::function<bool(PublicKey const&)> const& shouldSave);
 
     /**
      * Invokes the callback once for every populated manifest.
@@ -682,7 +929,8 @@ public:
      * @param pf Pre-function called with the maximum number of times f will be
      *     called (useful for memory allocations)
      *
-     * @param f Function called for each manifest
+     * @param f Function called for each manifest with its untrusted tier, or
+     *     `std::nullopt` for keys not tracked in the untrusted tiers
      *
      * @par Thread Safety
      *
@@ -694,10 +942,12 @@ public:
     {
         std::shared_lock const lock{mutex_};
         pf(map_.size());
-        for (auto const& [_, manifest] : map_)
+        for (auto const& [masterKey, manifest] : map_)
         {
-            (void)_;
-            f(manifest);
+            std::optional<UntrustedTier> tier;
+            if (auto const it = untrustedKeys_.find(masterKey); it != untrustedKeys_.end())
+                tier = it->second.tier;
+            f(manifest, tier);
         }
     }
 };

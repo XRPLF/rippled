@@ -16,6 +16,7 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/jss.h>
+#include <xrpl/server/Wallet.h>
 
 #include <boost/asio/error.hpp>
 #include <boost/beast/http/field.hpp>
@@ -437,6 +438,21 @@ ValidatorSite::parseJsonResponse(
         app_.getOverlay(),
         app_.getHashRouter(),
         app_.getOPs());
+
+    // Save new revocations to the wallet DB
+    if (!applyResult.revocations.empty())
+    {
+        try
+        {
+            auto db = app_.getWalletDB().checkoutDb();
+            for (auto const& revocation : applyResult.revocations)
+                addPublisherManifest(*db, revocation);
+        }
+        catch (std::exception const& e)
+        {
+            JLOG(j_.error()) << "Failed to save publisher revocation: " << e.what();
+        }
+    }
 
     sites_[siteIdx].lastRefreshStatus.emplace(
         Site::Status{

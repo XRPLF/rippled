@@ -34,7 +34,7 @@ public:
 
 private:
     [[nodiscard]] bool
-    finalizeBid(bool enforce, beast::Journal const&) const;
+    finalizeBid(STTx const&, ReadView const&, bool enforce, beast::Journal const&) const;
     [[nodiscard]] bool
     finalizeVote(bool enforce, beast::Journal const&) const;
     [[nodiscard]] bool
