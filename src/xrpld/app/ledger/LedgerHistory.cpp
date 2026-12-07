@@ -19,11 +19,13 @@
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/RippleLedgerHash.h>
 #include <xrpl/protocol/Rules.h>
+#include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/TxMeta.h>
 #include <xrpl/shamap/SHAMapItem.h>
 
 #include <algorithm>
 #include <cstddef>
+#include <exception>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -173,7 +175,17 @@ struct MismatchInputs
 static void
 logOne(ReadView const& ledger, UInt256 const& tx, char const* msg, beast::Journal const& j)
 {
-    auto const metaData = ledger.txRead(tx).second;
+    std::shared_ptr<STObject const> metaData;
+    try
+    {
+        metaData = ledger.txRead(tx).second;
+    }
+    catch (std::exception const& e)
+    {
+        JLOG(j.error()) << "MISMATCH on TX " << tx << ": " << msg
+                        << " is missing this transaction, which cannot be parsed: " << e.what();
+        return;
+    }
 
     if (metaData != nullptr)
     {
@@ -202,8 +214,18 @@ logMetadataDifference(
         return ret;
     };
 
-    auto validMetaData = getMeta(validLedger, tx);
-    auto builtMetaData = getMeta(builtLedger, tx);
+    std::optional<TxMeta> validMetaData;
+    std::optional<TxMeta> builtMetaData;
+    try
+    {
+        validMetaData = getMeta(validLedger, tx);
+        builtMetaData = getMeta(builtLedger, tx);
+    }
+    catch (std::exception const& e)
+    {
+        JLOG(j.error()) << "MISMATCH on TX " << tx << ": cannot be parsed: " << e.what();
+        return;
+    }
 
     XRPL_ASSERT(
         validMetaData || builtMetaData, "xrpl::logMetadataDifference : some metadata present");

@@ -25,6 +25,7 @@
 #include <xrpl/json/json_writer.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ApiVersion.h>
+#include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
@@ -274,11 +275,15 @@ checkPayment(
 
     if (!txJson.isMember(jss::Paths) && params.isMember(jss::build_path))
     {
+        if (!validAsset(amount.asset()))
+            return rpc::invalidFieldError("tx_json.Amount");
+
         STAmount sendMax;
 
         if (txJson.isMember(jss::SendMax))
         {
-            if (!amountFromJsonNoThrow(sendMax, txJson[jss::SendMax]))
+            if (!amountFromJsonNoThrow(sendMax, txJson[jss::SendMax]) ||
+                !validAsset(sendMax.asset()))
                 return rpc::invalidFieldError("tx_json.SendMax");
         }
         else
@@ -581,9 +586,11 @@ transactionPreProcessImpl(
     }
 
     // If multisigning there should not be a single signature and vice versa.
+    auto const& sigJson = signatureTarget ? std::as_const(txJson)[signatureTarget->get().jsonName]
+                                          : std::as_const(txJson);
     if (signingArgs.isMultiSigning())
     {
-        if (txJson.isMember(jss::TxnSignature))
+        if (sigJson.isMember(jss::TxnSignature))
             return rpcError(RpcAlreadySingleSig);
 
         // If multisigning then we need to return the public key.
@@ -591,7 +598,7 @@ transactionPreProcessImpl(
     }
     else if (signingArgs.isSingleSigning())
     {
-        if (txJson.isMember(jss::Signers))
+        if (sigJson.isMember(jss::Signers))
             return rpcError(RpcAlreadyMultisig);
     }
 
@@ -668,8 +675,15 @@ transactionPreProcessImpl(
             }
             sigObject = &parsed.object->peekFieldObject(*signatureTarget);
         }
-        sigObject->setFieldVL(
-            sfSigningPubKey, signingArgs.isMultiSigning() ? Slice(nullptr, 0) : pk.slice());
+        if (signatureTarget && signingArgs.isMultiSigning())
+        {
+            sigObject->makeFieldAbsent(sfSigningPubKey);
+        }
+        else
+        {
+            sigObject->setFieldVL(
+                sfSigningPubKey, signingArgs.isMultiSigning() ? Slice(nullptr, 0) : pk.slice());
+        }
 
         stTx = std::make_shared<STTx>(std::move(parsed.object.value()));
     }
@@ -933,6 +947,16 @@ getCurrentNetworkFee(
     }
 
     return fee.jsonClipped();
+}
+
+std::expected<NetworkOPs::FailHard, json::Value>
+getFailHard(json::Value const& params)
+{
+    if (!params.isMember(jss::fail_hard))
+        return NetworkOPs::FailHard::No;
+    if (!params[jss::fail_hard].isBool())
+        return std::unexpected(expectedFieldError(jss::fail_hard, "boolean"));
+    return NetworkOPs::doFailHard(params[jss::fail_hard].asBool());
 }
 
 json::Value

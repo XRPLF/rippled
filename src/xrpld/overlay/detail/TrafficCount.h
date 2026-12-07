@@ -27,10 +27,16 @@ namespace xrpl {
  * There are two special categories:
  *     1. category::total - this category is used to report the total traffic
  * amount. It should be incremented once just after receiving a new message, and
- * once just before sending a message to a peer. Messages whose category is not
- * in TrafficCount::categorize are not included in the total.
+ * once just before sending a message to a peer. Every message that reaches a
+ * handler is counted in the total, including messages whose type has no
+ * handler and messages rejected from their header or after parsing. A frame
+ * handled from its header is counted with the payload bytes received so far,
+ * and the rest is added as it arrives (TrafficCount::addInboundBytes). A frame
+ * whose header fails validation, or whose payload cannot be parsed, closes the
+ * connection and is not counted.
  *     2. category::unknown - this category is used to report traffic for
- * messages of unknown type.
+ * messages of unknown type, and for rejected messages, because
+ * TrafficCount::categorize needs a parsed message to pick a category.
  */
 class TrafficCount
 {
@@ -219,9 +225,13 @@ public:
 
     /**
      * Account for traffic associated with the given category
+     *
+     * @param cat The category to account the traffic under.
+     * @param inbound Whether the traffic was received rather than sent.
+     * @param bytes The number of bytes to add to the category.
      */
     void
-    addCount(Category cat, bool inbound, int bytes)
+    addCount(Category cat, bool inbound, std::size_t bytes)
     {
         XRPL_ASSERT(
             cat <= Category::Unknown, "xrpl::TrafficCount::addCount : valid category input");
@@ -242,6 +252,23 @@ public:
             it->second.bytesOut += bytes;
             ++it->second.messagesOut;
         }
+    }
+
+    /**
+     * Add received bytes to a category without counting another message: the rest of a message
+     * already counted that arrived after it was handled.
+     *
+     * @param cat The category the message was counted under.
+     * @param bytes The number of bytes received.
+     */
+    void
+    addInboundBytes(Category cat, std::size_t bytes)
+    {
+        XRPL_ASSERT(
+            cat <= Category::Unknown, "xrpl::TrafficCount::addInboundBytes : valid category input");
+
+        if (auto const it = counts_.find(cat); it != counts_.end())
+            it->second.bytesIn += bytes;
     }
 
     /**
