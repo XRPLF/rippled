@@ -199,8 +199,8 @@ canTransferLPToken(
     if (!sleIssuer || !sleIssuer->isFieldPresent(sfAMMID))
         return tesSUCCESS;
 
-    AMMEntryR const sleAmm(sleIssuer->at(sfAMMID), view);
-    if (!sleAmm)
+    AMMEntryR const ammEntry(sleIssuer->at(sfAMMID), view);
+    if (!ammEntry)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
     auto const transferable = [&](Asset const& a) -> TER {
@@ -208,9 +208,9 @@ canTransferLPToken(
             return tesSUCCESS;
         return canTransfer(view, a.get<MPTIssue>(), from, to);
     };
-    if (auto const err = transferable(sleAmm->at(sfAsset)); !isTesSuccess(err))
+    if (auto const err = transferable(ammEntry->at(sfAsset)); !isTesSuccess(err))
         return err;
-    return transferable(sleAmm->at(sfAsset2));
+    return transferable(ammEntry->at(sfAsset2));
 }
 
 std::expected<std::optional<std::pair<Asset, Asset>>, TER>
@@ -220,8 +220,8 @@ getLPTokenPoolAssets(ReadView const& view, Issue const& issue)
     if (!sleIssuer || !sleIssuer->isFieldPresent(sfAMMID))
         return std::nullopt;
 
-    AMMEntryR const sleAmm(sleIssuer->at(sfAMMID), view);
-    if (!sleAmm)
+    AMMEntryR const ammEntry(sleIssuer->at(sfAMMID), view);
+    if (!ammEntry)
     {
         // LCOV_EXCL_START
         UNREACHABLE("xrpl::getLPTokenPoolAssets : AMM object missing");
@@ -229,10 +229,10 @@ getLPTokenPoolAssets(ReadView const& view, Issue const& issue)
         // LCOV_EXCL_STOP
     }
 
-    if (issue != sleAmm->at(sfLPTokenBalance).get<Issue>())
+    if (issue != ammEntry->at(sfLPTokenBalance).get<Issue>())
         return std::nullopt;
 
-    return std::pair{sleAmm->at(sfAsset), sleAmm->at(sfAsset2)};
+    return std::pair{ammEntry->at(sfAsset), ammEntry->at(sfAsset2)};
 }
 
 TER

@@ -286,23 +286,23 @@ applyCreate(ApplyContext& ctx, Sandbox& sb, AccountID const& account, beast::Jou
     auto const lpTokens = ammLPTokens(amount, amount2, lptIss);
 
     // Create ltAMM
-    AMMEntryW ammSle(ammKeylet, sb, j);
-    ammSle.newSle();
-    ammSle->setAccountID(sfAccount, accountId);
-    ammSle->setFieldAmount(sfLPTokenBalance, lpTokens);
+    AMMEntryW ammEntry(ammKeylet, sb, j);
+    ammEntry.newSle();
+    ammEntry->setAccountID(sfAccount, accountId);
+    ammEntry->setFieldAmount(sfLPTokenBalance, lpTokens);
     auto const& [asset1, asset2] = std::minmax(amount.asset(), amount2.asset());
-    ammSle->setFieldIssue(sfAsset, STIssue{sfAsset, asset1});
-    ammSle->setFieldIssue(sfAsset2, STIssue{sfAsset2, asset2});
+    ammEntry->setFieldIssue(sfAsset, STIssue{sfAsset, asset1});
+    ammEntry->setFieldIssue(sfAsset2, STIssue{sfAsset2, asset2});
     // AMM creator gets the auction slot and the voting slot.
-    ammSle.initializeFeeAuctionVote(account, lptIss, ctx.tx[sfTradingFee]);
+    ammEntry.initializeFeeAuctionVote(account, lptIss, ctx.tx[sfTradingFee]);
 
     // Add owner directory to link the root account and AMM object.
-    if (auto const ter = dirLink(sb, accountId, ammSle.mutableRawSle()); ter)
+    if (auto const ter = dirLink(sb, accountId, ammEntry.mutableRawSle()); ter)
     {
         JLOG(j.debug()) << "AMM Instance: failed to insert owner dir";
         return {ter, false};
     }
-    ammSle.insertIntoView();
+    ammEntry.insertIntoView();
 
     // Send LPT to LP.
     auto res = accountSend(sb, accountId, account, lpTokens, ctx.journal);
