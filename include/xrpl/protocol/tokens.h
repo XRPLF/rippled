@@ -68,6 +68,57 @@ encodeBase58(void const* message, std::size_t size, void* temp, std::size_t temp
 
 std::string
 decodeBase58(std::string const& s);
+
+/**
+ * The size of the largest key that a token of a type carries.
+ *
+ * @param type The token type.
+ * @return For a public key type, the largest publicKeySize of a row of
+ *         kKeyAlgorithms that has a role of that type and whose key a signed
+ *         object can carry. For a secret key type, the largest secretKeySize
+ *         of a row. 0 for each other type.
+ */
+[[nodiscard]] std::size_t
+maxTokenPayload(TokenType type);
+
+/**
+ * The size of the longest Base58 text of a key token of a type.
+ *
+ * @param type The token type.
+ * @return The number of characters that encode the type byte,
+ *         maxTokenPayload(type) bytes and the checksum. 0 if
+ *         maxTokenPayload(type) is 0.
+ */
+[[nodiscard]] std::size_t
+maxTokenChars(TokenType type);
+
+/**
+ * Check whether the reference codec decodes a text that the fast codec
+ * refused.
+ *
+ * @param type The token type.
+ * @param error The error of the fast codec.
+ * @param chars The size of the text.
+ * @return `true` if `error` is TokenCodecErrc::InputTooLarge, a key of `type`
+ *         can be larger than the fast codec takes, and `chars` is not more
+ *         than maxTokenChars(type).
+ */
+[[nodiscard]] bool
+decodeFallbackAllowed(TokenType type, std::error_code const& error, std::size_t chars);
+
+/**
+ * Check whether the reference codec encodes a payload that the fast codec
+ * refused.
+ *
+ * @param type The token type.
+ * @param error The error of the fast codec.
+ * @param bytes The size of the payload.
+ * @return `true` if `error` is TokenCodecErrc::InputTooLarge, a key of `type`
+ *         can be larger than the fast codec takes, and `bytes` is not more
+ *         than maxTokenPayload(type).
+ */
+[[nodiscard]] bool
+encodeFallbackAllowed(TokenType type, std::error_code const& error, std::size_t bytes);
 }  // namespace detail
 }  // namespace b58_ref
 

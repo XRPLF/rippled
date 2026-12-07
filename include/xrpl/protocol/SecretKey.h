@@ -6,6 +6,7 @@
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Seed.h>
+#include <xrpl/protocol/detail/SecretKeyBytes.h>
 #include <xrpl/protocol/tokens.h>
 
 #include <array>
@@ -26,7 +27,7 @@ public:
     static constexpr std::size_t kSize = 32;
 
 private:
-    std::uint8_t buf_[kSize]{};
+    detail::SecretKeyBytes bytes_;
 
 public:
     using const_iterator = std::uint8_t const*;
@@ -41,21 +42,19 @@ public:
     bool
     operator!=(SecretKey const&) = delete;
 
-    ~SecretKey();
-
     SecretKey(std::array<std::uint8_t, kSize> const& data);
     SecretKey(Slice const& slice);
 
     [[nodiscard]] std::uint8_t const*
     data() const
     {
-        return buf_;
+        return bytes_.data();
     }
 
     [[nodiscard]] std::size_t
     size() const
     {
-        return sizeof(buf_);
+        return bytes_.size();
     }
 
     /**
@@ -70,25 +69,25 @@ public:
     [[nodiscard]] const_iterator
     begin() const noexcept
     {
-        return buf_;
+        return bytes_.data();
     }
 
     [[nodiscard]] const_iterator
     cbegin() const noexcept
     {
-        return buf_;
+        return bytes_.data();
     }
 
     [[nodiscard]] const_iterator
     end() const noexcept
     {
-        return buf_ + sizeof(buf_);
+        return bytes_.data() + bytes_.size();
     }
 
     [[nodiscard]] const_iterator
     cend() const noexcept
     {
-        return buf_ + sizeof(buf_);
+        return bytes_.data() + bytes_.size();
     }
 };
 
