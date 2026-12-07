@@ -1432,9 +1432,11 @@ NetworkOPsImp::submitTransaction(std::shared_ptr<STTx const> const& iTrans)
 
     try
     {
-        auto const validated = ledgerMaster_.getValidatedLedger();
+        // Account references resolve against the open ledger, which holds a key published since
+        // the last validated ledger.
+        auto const open = registry_.get().getOpenLedger().current();
         auto const [validity, reason, refusal] = checkIngressValidity(
-            registry_.get(), *trans, ledgerMaster_.getValidatedRules(), validated.get());
+            registry_.get(), *trans, ledgerMaster_.getValidatedRules(), open.get());
 
         if (validity != Validity::Valid)
         {
@@ -1959,14 +1961,20 @@ NetworkOPsImp::apply(std::unique_lock<std::mutex>& batchLock)
                 e.transaction->setKept();
             }
 
-            if ((e.applied ||
-                 ((mode_ != OperatingMode::FULL) && (e.failType != FailHard::Yes) && e.local) ||
-                 (e.result == terQUEUED)) &&
-                !enforceFailHard)
+            auto const& sttx = *e.transaction->getSTransaction();
+            // A node that is not synced relays a local transaction it could not apply, but not
+            // one that signs by a key reference its open ledger cannot resolve: that signature
+            // was not verified.
+            bool const relayUnapplied = (mode_ != OperatingMode::FULL) &&
+                (e.failType != FailHard::Yes) && e.local &&
+                !hasUnresolvedPQKeyReference(sttx, *newOL);
+            // A copy without its signing fields is never relayed: no peer can verify it.
+            if ((e.applied || relayUnapplied || (e.result == terQUEUED)) && !enforceFailHard &&
+                !signaturesOmitted(sttx))
             {
                 auto const toSkip =
                     registry_.get().getHashRouter().shouldRelay(e.transaction->getID());
-                if (auto const& sttx = *e.transaction->getSTransaction(); toSkip &&
+                if (toSkip &&
                     // Skip relaying if it's an inner batch txn. The flag should
                     // only be set if the Batch feature is enabled. If Batch is
                     // not enabled, the flag is always invalid, so don't relay

@@ -750,9 +750,16 @@ transactionConstructImpl(
             // Dilithium signature because the amendment is disabled, not because the signature is
             // bad, so the signed transaction is still returned; submitting it is refused until
             // the amendment is enabled.
+            // A signature by an account reference is verified with the key that the open
+            // ledger holds for it.
+            auto const openLedger = app.getOpenLedger().current();
             if (!quantumGatesSignature(*sttxNew, rules) &&
                 checkValidity(
-                    app.getHashRouter(), *sttxNew, rules, app.getNetworkIDService().getNetworkID())
+                    app.getHashRouter(),
+                    *sttxNew,
+                    rules,
+                    app.getNetworkIDService().getNetworkID(),
+                    openLedger.get())
                         .first != Validity::Valid)
             {
                 ret.first = rpc::makeError(RpcInternal, "Invalid signature.");

@@ -259,6 +259,15 @@ quantumGatesSignature(STTx const& tx, Rules const& rules)
     return false;
 }
 
+bool
+hasUnresolvedPQKeyReference(STTx const& tx, ReadView const& view)
+{
+    auto const ownKeyID = tx.publishedPqKeyID();
+    return std::ranges::any_of(tx.pqKeyReferences(), [&](AccountID const& keyID) {
+        return keyID != ownKeyID && !view.exists(keylet::pqPublicKey(keyID));
+    });
+}
+
 void
 forceValidity(HashRouter& router, UInt256 const& txid, Validity validity)
 {

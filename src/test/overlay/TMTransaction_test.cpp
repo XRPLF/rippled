@@ -8,12 +8,15 @@
 #include <test/jtx/last_ledger_sequence.h>
 #include <test/jtx/manifest.h>
 #include <test/jtx/pay.h>
+#include <test/jtx/pqkey.h>
 #include <test/jtx/sig.h>
 #include <test/jtx/sponsor.h>
 #include <test/overlay/CapturePeer.h>
 
 #include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/overlay/Cluster.h>
+#include <xrpld/overlay/Compression.h>
+#include <xrpld/overlay/Message.h>
 #include <xrpld/overlay/detail/Handshake.h>
 
 #include <xrpl/basics/Number.h>
@@ -27,6 +30,7 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STObject.h>
@@ -43,6 +47,7 @@
 #include <xrpl.pb.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -300,6 +305,75 @@ class TMTransaction_test : public beast::unit_test::Suite
         env.require(Balance(bob, XRP(10'000)));
     }
 
+    // Whether `peer` was sent `stx` in a transaction message.
+    static bool
+    sentTo(CapturePeer const& peer, STTx const& stx)
+    {
+        Serializer s;
+        stx.add(s);
+        std::string const raw(static_cast<char const*>(s.data()), s.size());
+        return std::ranges::any_of(peer.sent(), [&raw](std::shared_ptr<Message> const& m) {
+            auto const& buffer = m->getBuffer(compression::Compressed::Off);
+            constexpr std::size_t kHeaderBytes = 6;
+            if (buffer.size() < kHeaderBytes ||
+                ((buffer[4] << 8) | buffer[5]) != protocol::mtTRANSACTION)
+                return false;
+            protocol::TMTransaction message;
+            return message.ParseFromArray(
+                       buffer.data() + kHeaderBytes,
+                       static_cast<int>(buffer.size() - kHeaderBytes)) &&
+                message.rawtransaction() == raw;
+        });
+    }
+
+    void
+    testKeyReference()
+    {
+        testcase("Signature by an account reference");
+
+        Env env{*this};
+        Account const alice{"alice", KeyType::Dilithium};
+        Account const bob{"bob"};
+        env.fund(XRP(10'000), noripple(alice), bob);
+        env.close();
+
+        // A reference to a random key id, which no PQPublicKey entry holds: the signature is not
+        // verified. The peer is charged, and the transaction is neither applied nor relayed, nor
+        // marked bad.
+        {
+            STTx local = *env.jt(pay(alice, bob, XRP(1)), pqkey::Sig(alice)).stx;
+            local.setFieldVL(sfSigningPubKey, pq::makeAccountReference(AccountID{0x5A}));
+            Serializer bytes;
+            local.add(bytes);
+            SerialIter sit{bytes.slice()};
+            STTx const stx{sit};
+
+            auto const observer = makeCapturePeer(env);
+            auto const peer = makeCapturePeer(env);
+            relay(env, *peer, stx);
+            BEAST_EXPECT(peer->charges() == std::vector{resource::kFeeUselessData});
+            BEAST_EXPECT(!markedBad(env, stx));
+            BEAST_EXPECT(!env.current()->txExists(stx.getTransactionID()));
+            BEAST_EXPECT(!sentTo(*observer, stx));
+        }
+
+        // alice's key published in the open ledger only: the reference resolves there, so the
+        // transaction is applied and relayed, and the peer is not charged.
+        env(pqkey::set(alice, pqkey::keyForm(alice)), pqkey::Sig(alice), pqkey::setFee(env));
+        BEAST_EXPECT(!env.closed()->exists(keylet::pqPublicKey(alice.id())));
+        {
+            STTx const stx = *env.jt(pay(alice, bob, XRP(2)), pqkey::Sig(alice)).stx;
+            auto const observer = makeCapturePeer(env);
+            auto const peer = makeCapturePeer(env);
+            relay(env, *peer, stx);
+            BEAST_EXPECT(peer->charges().empty());
+            BEAST_EXPECT(env.current()->txExists(stx.getTransactionID()));
+            BEAST_EXPECT(sentTo(*observer, stx));
+        }
+        env.close();
+        env.require(Balance(bob, XRP(10'002)));
+    }
+
     void
     run() override
     {
@@ -308,6 +382,7 @@ class TMTransaction_test : public beast::unit_test::Suite
         testPseudoTransaction();
         testClusterPeer();
         testBadSignatureVerdict();
+        testKeyReference();
     }
 };
 

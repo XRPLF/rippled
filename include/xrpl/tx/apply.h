@@ -51,8 +51,8 @@ enum class Validity {
  * @param rules The rules to check it under
  * @param networkID This server's network ID
  * @param pqKeyLedger The ledger that resolves the account references the
- *     transaction signs with: the open ledger for sign and submit, the
- *     validated ledger for a transaction from a peer, the applied view for
+ *     transaction signs with: the open ledger for sign, submit and a
+ *     transaction from a peer, the applied view for
  *     Transactor::checkSign. Without it (preflight2) a reference is not
  *     verified, except the reference of a publishing PQKeySet to its own key,
  *     which is verified with the PQPublicKey field. A good verdict is kept
@@ -90,6 +90,20 @@ checkValidity(
  */
 [[nodiscard]] bool
 quantumGatesSignature(STTx const& tx, Rules const& rules);
+
+/**
+ * Whether a signature of a transaction names an account reference that a view cannot resolve.
+ *
+ * checkValidity does not verify such a signature and keeps no good verdict for the transaction,
+ * and Transactor::checkSign returns terNO_PQ_KEY for it.
+ *
+ * @param tx The transaction.
+ * @param view The view that holds the PQPublicKey entries.
+ * @return true when a 0xF1 SigningPubKey of the transaction (STTx::pqKeyReferences) names a key id
+ *     that has no PQPublicKey entry in `view` and is not the key that the transaction publishes.
+ */
+[[nodiscard]] bool
+hasUnresolvedPQKeyReference(STTx const& tx, ReadView const& view);
 
 /**
  * Sets the validity of a given transaction in the cache.

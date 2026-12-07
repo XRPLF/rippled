@@ -992,18 +992,13 @@ checkPQKeyReferences(PreclaimContext const& ctx)
     if (!pq::isEnabled(rules))
         return tesSUCCESS;
 
-    auto const references = ctx.tx.pqKeyReferences();
-    if (references.empty())
+    if (ctx.tx.pqKeyReferences().empty())
         return tesSUCCESS;
 
-    auto const ownKeyID = ctx.tx.publishedPqKeyID();
-    for (auto const& keyID : references)
+    if (hasUnresolvedPQKeyReference(ctx.tx, ctx.view))
     {
-        if (keyID != ownKeyID && !ctx.view.exists(keylet::pqPublicKey(keyID)))
-        {
-            JLOG(ctx.j.trace()) << "checkSign: no PQPublicKey entry for " << toBase58(keyID);
-            return terNO_PQ_KEY;
-        }
+        JLOG(ctx.j.trace()) << "checkSign: a key reference has no PQPublicKey entry";
+        return terNO_PQ_KEY;
     }
 
     // A simulation carries no signatures.

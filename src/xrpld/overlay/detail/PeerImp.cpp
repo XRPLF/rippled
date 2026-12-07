@@ -6,6 +6,7 @@
 #include <xrpld/app/ledger/InboundTransactions.h>
 #include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/ledger/LedgerNodeHelpers.h>
+#include <xrpld/app/ledger/OpenLedger.h>
 #include <xrpld/app/ledger/TransactionMaster.h>
 #include <xrpld/app/misc/OnChainManifests.h>
 #include <xrpld/app/misc/Transaction.h>
@@ -3190,11 +3191,13 @@ PeerImp::checkTransaction(
         if (checkSignature || hasManifestAuthorityMarkers(*stx))
         {
             auto const& validatedRules = app_.getLedgerMaster().getValidatedRules();
-            auto const validated = app_.getLedgerMaster().getValidatedLedger();
+            // Account references resolve against the open ledger, which holds a key published
+            // since the last validated ledger.
+            auto const open = app_.getOpenLedger().current();
 
             // Check the signature before handing off to the job queue.
             if (auto const [valid, validReason, refusal] =
-                    checkIngressValidity(app_, *stx, validatedRules, validated.get());
+                    checkIngressValidity(app_, *stx, validatedRules, open.get());
                 valid != Validity::Valid)
             {
                 // LCOV_EXCL_START each result that is not valid has a reason
@@ -3243,6 +3246,17 @@ PeerImp::checkTransaction(
                     app_.getHashRouter().setFlags(stx->getTransactionID(), HashRouterFlags::BAD);
                 }
                 charge(resource::kFeeInvalidSignature, "check transaction signature failure");
+                return;
+            }
+
+            // A signature by a key reference that the open ledger cannot resolve was not
+            // verified, and checkValidity kept no verdict. The transaction is not processed, so
+            // this server neither applies nor relays it.
+            if (hasUnresolvedPQKeyReference(*stx, *open))
+            {
+                JLOG(pJournal_.debug()) << "Transaction " << stx->getTransactionID()
+                                        << " signs by an unresolved key reference";
+                charge(resource::kFeeUselessData, "unresolved key reference");
                 return;
             }
         }
