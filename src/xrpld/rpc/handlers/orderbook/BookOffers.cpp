@@ -23,7 +23,6 @@
 #include <rpcspec/handlers/book_offers/Types.hpp>
 
 #include <expected>
-#include <memory>
 #include <optional>
 
 namespace xrpl::rpc {

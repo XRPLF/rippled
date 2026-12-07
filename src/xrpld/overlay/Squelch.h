@@ -8,8 +8,18 @@
 #include <xrpl/protocol/PublicKey.h>
 
 #include <chrono>
+#include <cstdint>
 
 namespace xrpl::reduce_relay {
+
+/**
+ * Outcome of Squelch::addSquelch
+ */
+enum class AddSquelchResult : std::uint8_t {
+    Added,            // squelch stored or refreshed
+    InvalidDuration,  // duration outside the allowed range, squelch removed
+    LimitReached,     // kMaxSquelchedValidators already squelched
+};
 
 /**
  * Maintains squelching of relaying messages from validators
@@ -29,9 +39,11 @@ public:
      * Squelch validation/proposal relaying for the validator
      * @param validator The validator's public key
      * @param squelchDuration Squelch duration in seconds
-     * @return false if invalid squelch duration
+     * @return Added on success, InvalidDuration if the duration is out of
+     *         range, LimitReached if the validator is new and
+     *         kMaxSquelchedValidators are already squelched
      */
-    bool
+    AddSquelchResult
     addSquelch(PublicKey const& validator, std::chrono::seconds const& squelchDuration);
 
     /**
@@ -51,6 +63,14 @@ public:
 
 private:
     /**
+     * Remove every expired squelch to make room for a new one once the
+     * map is full. Squelches are otherwise only removed when a message
+     * from the squelched validator is about to be sent.
+     */
+    void
+    expireSquelches();
+
+    /**
      * Maintains the list of squelched relaying to downstream peers.
      * Expiration time is included in the TMSquelch message.
      */
@@ -59,23 +79,40 @@ private:
 };
 
 template <typename ClockType>
-bool
+AddSquelchResult
 Squelch<ClockType>::addSquelch(
     PublicKey const& validator,
     std::chrono::seconds const& squelchDuration)
 {
-    if (squelchDuration >= kMinUnsquelchExpire && squelchDuration <= kMaxUnsquelchExpirePeers)
+    if (squelchDuration < kMinUnsquelchExpire || squelchDuration > kMaxUnsquelchExpirePeers)
     {
-        squelched_[validator] = ClockType::now() + squelchDuration;
-        return true;
+        JLOG(journal_.error()) << "squelch: invalid squelch duration " << squelchDuration.count();
+
+        // unsquelch if invalid duration
+        removeSquelch(validator);
+
+        return AddSquelchResult::InvalidDuration;
     }
 
-    JLOG(journal_.error()) << "squelch: invalid squelch duration " << squelchDuration.count();
+    auto const expire = ClockType::now() + squelchDuration;
 
-    // unsquelch if invalid duration
-    removeSquelch(validator);
+    if (auto const it = squelched_.find(validator); it != squelched_.end())
+    {
+        it->second = expire;
+        return AddSquelchResult::Added;
+    }
 
-    return false;
+    if (squelched_.size() >= kMaxSquelchedValidators)
+        expireSquelches();
+
+    if (squelched_.size() >= kMaxSquelchedValidators)
+    {
+        JLOG(journal_.debug()) << "squelch: too many squelched validators " << squelched_.size();
+        return AddSquelchResult::LimitReached;
+    }
+
+    squelched_.emplace(validator, expire);
+    return AddSquelchResult::Added;
 }
 
 template <typename ClockType>
@@ -101,6 +138,15 @@ Squelch<ClockType>::expireSquelch(PublicKey const& validator)
     squelched_.erase(it);
 
     return true;
+}
+
+template <typename ClockType>
+void
+Squelch<ClockType>::expireSquelches()
+{
+    auto const now = ClockType::now();
+
+    std::erase_if(squelched_, [&now](auto const& entry) { return entry.second <= now; });
 }
 
 }  // namespace xrpl::reduce_relay
