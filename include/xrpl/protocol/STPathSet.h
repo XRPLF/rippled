@@ -11,6 +11,7 @@
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/UintTypes.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -676,6 +677,18 @@ inline bool
 STPathSet::emplaceBack(Args&&... args)
 {
     return appendUnique([&](auto& value) { value.emplace_back(std::forward<Args>(args)...); });
+}
+
+[[nodiscard]] inline bool
+isCanonical(STPath const& path)
+{
+    return std::ranges::all_of(path, [](auto const& elem) { return !elem.isNone(); });
+}
+
+[[nodiscard]] inline bool
+isCanonical(STPathSet const& paths)
+{
+    return std::ranges::all_of(paths, [](auto const& path) { return isCanonical(path); });
 }
 
 }  // namespace xrpl
