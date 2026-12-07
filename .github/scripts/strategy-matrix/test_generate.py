@@ -286,7 +286,7 @@ def test_install_test_finds_the_debug_symbols_of_a_sanitizer_package() -> None:
             ]
             assert matched == [entry], (event, entry)
             checked.add(entry.sanitizer)
-    assert checked == {"asan", "ubsan", "tsan"}
+    assert checked == {name.lower() for name in sanitizer_variants.values()}
 
 
 def suppression_matches(template: str, text: str) -> bool:
@@ -295,6 +295,10 @@ def suppression_matches(template: str, text: str) -> bool:
     The template matches a part of the text. A '*' stands for any characters,
     a '^' at the start for the start of the text and a '$' at the end for its
     end.
+
+    @param template The template of a suppression.
+    @param text The text that the sanitizer compares it with.
+    @return True if the template matches the text.
     """
     pattern = ".*".join(re.escape(part) for part in template.strip("^$").split("*"))
     if template.startswith("^"):
@@ -305,8 +309,11 @@ def suppression_matches(template: str, text: str) -> bool:
 
 
 def macros_around(source: str, wanted: str) -> list[str] | None:
-    """List the macros of the '#ifdef' blocks that enclose a line of a source
-    text, outermost first, or return None when the text does not have the line.
+    """List the macros of the '#ifdef' blocks that enclose a line of a source text.
+
+    @param source The source text.
+    @param wanted The line to find.
+    @return The macros, outermost first, or None if the text does not have the line.
     """
     macros: list[str] = []
     for line in source.splitlines():

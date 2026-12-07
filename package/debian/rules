@@ -21,9 +21,10 @@ BASE_NAME = xrpld
 BINARIES = $(BASE_NAME) validator-keys
 CONFIGS = $(BASE_NAME).cfg validators.txt
 
-# Staged by build_pkg.py for a sanitizer variant only, and installed to its
-# SANITIZER_DIR.
+# Staged by build_pkg.py for a sanitizer variant only, and installed to
+# SANITIZER_DIR, which has to match the one of build_pkg.py.
 SANITIZER_FILES = sanitizers
+SANITIZER_DIR = /usr/share/$(BASE_NAME)/sanitizers
 
 %:
 	dh $@
@@ -59,8 +60,8 @@ override_dh_install:
 		install -D -m 0644 "$$config" "$(PKG_DIR)/etc/$(BASE_NAME)/$$config"; \
 	done
 	if [ -d "$(SANITIZER_FILES)" ]; then \
-		install -d "$(PKG_DIR)/usr/share/$(BASE_NAME)/sanitizers"; \
-		install -m 0644 "$(SANITIZER_FILES)"/* "$(PKG_DIR)/usr/share/$(BASE_NAME)/sanitizers/"; \
+		install -d "$(PKG_DIR)$(SANITIZER_DIR)"; \
+		install -m 0644 "$(SANITIZER_FILES)"/* "$(PKG_DIR)$(SANITIZER_DIR)/"; \
 	fi
 
 override_dh_shlibdeps:
