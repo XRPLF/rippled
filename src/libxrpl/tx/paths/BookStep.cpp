@@ -76,6 +76,10 @@ protected:
      * be partially consumed multiple times during a payment.
      */
     std::uint32_t offersUsed_ = 0;
+    // Per-pass state shared by the whole flow. Its multiPath() flag says
+    // whether more than one strand is active in the current pass, i.e. the
+    // strands were ranked by qualityUpperBound().
+    AMMContext& ammContext_;
     // If set, AMM liquidity might be available
     // if AMM offer quality is better than CLOB offer
     // quality or there is no CLOB offer.
@@ -107,6 +111,7 @@ private:
         , strandDst_(ctx.strandDst)
         , prevStep_(ctx.prevStep)
         , ownerPaysTransferFee_(ctx.ownerPaysTransferFee)
+        , ammContext_(ctx.ammContext)
         , j_(ctx.j)
         , strandDeliver_(ctx.strandDeliver)
     {
@@ -282,6 +287,18 @@ private:
     // whichever is a better quality.
     [[nodiscard]] std::optional<QualityFunction>
     tipOfferQualityF(ReadView const& view) const;
+    // The tip quality composed with the transfer rates. Unseated if the
+    // composition leaves the representable range (an offer priced at the
+    // limit of the range on a book whose input issuer charges a transfer
+    // fee), so the strand is not ranked on it. Legacy behavior: the overflow
+    // escapes flow() and the transaction fails with tecINTERNAL.
+    [[nodiscard]] std::optional<Quality>
+    adjustedTipQuality(
+        ReadView const& v,
+        Quality const& ofrQ,
+        DebtDirection prevStepDir,
+        WaiveTransferFee waiveFee,
+        OfferType offerType) const;
 
     // Check that takerPays/takerGets can be transferred/traded.
     // Applies to MPT assets.
@@ -596,7 +613,7 @@ BookStep<TIn, TOut, TDerived>::qualityUpperBound(ReadView const& v, DebtDirectio
     auto const waiveFee = (std::get<OfferType>(*res) == OfferType::Amm) ? WaiveTransferFee::Yes
                                                                         : WaiveTransferFee::No;
 
-    Quality const q = static_cast<TDerived const*>(this)->adjustQualityWithFees(
+    auto const q = adjustedTipQuality(
         v, std::get<Quality>(*res), prevStepDir, waiveFee, std::get<OfferType>(*res));
     return {q, dir};
 }
@@ -615,24 +632,53 @@ BookStep<TIn, TOut, TDerived>::getQualityFunc(ReadView const& v, DebtDirection p
     if (!res->isConst())
     {
         auto static const kQOne = Quality{STAmount::kURateOne};
-        auto const q = static_cast<TDerived const*>(this)->adjustQualityWithFees(
-            v, kQOne, prevStepDir, WaiveTransferFee::Yes, OfferType::Amm);
-        if (q == kQOne)
+        auto const q =
+            adjustedTipQuality(v, kQOne, prevStepDir, WaiveTransferFee::Yes, OfferType::Amm);
+        if (!q.has_value())
+            return {std::nullopt, dir};
+        if (*q == kQOne)
             return {res, dir};
-        QualityFunction qf{q, QualityFunction::CLOBLikeTag{}};
+        QualityFunction qf{*q, QualityFunction::CLOBLikeTag{}};
         qf.combine(*res);
         return {qf, dir};
     }
 
     // CLOB
-    Quality const q = static_cast<TDerived const*>(this)->adjustQualityWithFees(
+    auto const q = adjustedTipQuality(
         v,
         *res->quality(),  // NOLINT(bugprone-unchecked-optional-access) CLOB QualityFunction
                           // always has quality set
         prevStepDir,
         WaiveTransferFee::No,
         OfferType::Clob);
-    return {QualityFunction{q, QualityFunction::CLOBLikeTag{}}, dir};
+    if (!q.has_value())
+        return {std::nullopt, dir};
+    return {QualityFunction{*q, QualityFunction::CLOBLikeTag{}}, dir};
+}
+
+template <class TIn, class TOut, class TDerived>
+std::optional<Quality>
+BookStep<TIn, TOut, TDerived>::adjustedTipQuality(
+    ReadView const& v,
+    Quality const& ofrQ,
+    DebtDirection prevStepDir,
+    WaiveTransferFee waiveFee,
+    OfferType offerType) const
+{
+    try
+    {
+        return static_cast<TDerived const*>(this)->adjustQualityWithFees(
+            v, ofrQ, prevStepDir, waiveFee, offerType);
+    }
+    catch (std::overflow_error const&)
+    {
+        // Nothing can be delivered through an offer whose fee-adjusted
+        // quality is not representable, so leave the strand out of the
+        // ranking. The offer itself is removed when a step walks into it.
+        if (v.rules().enabled(fixCleanup3_5_0))
+            return std::nullopt;
+        throw;
+    }
 }
 
 template <class TIn, class TOut, class TDerived>
@@ -746,14 +792,31 @@ BookStep<TIn, TOut, TDerived>::forEachOffer(
 
     FlowOfferStream<TIn, TOut> offers(sb, afView, book_, sb.parentCloseTime(), counter, j_);
 
+    // With more than one strand active, the strands were ranked by the raw
+    // book tip, and the step only consumes offers in that quality directory.
+    // The stream reads the same raw tip. If the first usable offer is in a
+    // worse directory (the tip offers were unfunded, expired, or otherwise
+    // unusable), the step consumes nothing; flow() removes those offers and
+    // ranks the strands again, so the pass is filled at the quality the
+    // ranking saw. Offers the step itself removes (see removeOffer below)
+    // are all removed in this pass, whatever their directory, so the next
+    // pass does not start on another unusable tip. A single strand is not
+    // ranked and runs as before.
+    bool const strandsRanked = ammContext_.multiPath() && sb.rules().enabled(fixCleanup3_5_0);
+
     bool offerAttempted = false;
     std::optional<Quality> ofrQ;
+    // The quality of the first offer seen, which is the quality the strand
+    // was ranked by. ofrQ moves past it only after a removal.
+    std::optional<Quality> rankedQ;
     auto execOffer = [&](auto& offer) {
         // Note that offer.quality() returns a (non-optional) Quality.  So
         // ofrQ is always safe to use below this point in the lambda.
         if (!ofrQ)
         {
             ofrQ = offer.quality();
+            if (!rankedQ)
+                rankedQ = ofrQ;
         }
         else if (*ofrQ != offer.quality())
         {
@@ -768,17 +831,21 @@ BookStep<TIn, TOut, TDerived>::forEachOffer(
         bool const isAssetInMPT = assetIn.holds<MPTIssue>();
         auto const& owner = offer.owner();
 
-        auto const removeOffer = [&](std::string_view logMessage = {}) {
+        // When an offer is force removed, it stays removed even if the
+        // payment fails. Otherwise it is only stepped over.
+        auto const removeOffer = [&](std::string_view logMessage = {}, bool forceRemove = true) {
             auto const key = offer.key();
             if (!logMessage.empty())
             {
                 JLOG(j_.trace()) << logMessage << (key ? " " + to_string(*key) : "");
             }
-            if (key)
+            if (key && forceRemove)
                 offers.permRmOffer(*key);
             if (!offerAttempted)
             {
-                // Change quality only if no previous offers were tried.
+                // Change quality only if no previous offers were tried. The
+                // walk goes on removing unusable offers in worse directories,
+                // but a ranked strand does not fill there (see rankedQ).
                 ofrQ = std::nullopt;
             }
         };
@@ -817,13 +884,21 @@ BookStep<TIn, TOut, TDerived>::forEachOffer(
         // even though a fill at the cap does.
         bool const capInMPT = prevStep_ && maxIn_ && offer.owner() != assetIn.getIssuer();
         auto const amtIn = [&](TIn const& in) { return capInMPT && *maxIn_ < in ? *maxIn_ : in; };
+        // Set once the callback runs. From then on an overflow can leave the
+        // callback's accounting changed (its step totals are summed after
+        // they are updated), so fixCleanup3_5_0 does not remove the offer
+        // and the exception propagates as before.
+        bool callbackEntered = false;
         try
         {
-            // A crafted MPTokensV2 offer can overflow while transfer rates or
-            // crossing limits are applied, here or in the callback's
-            // limitStepIn()/limitStepOut(); remove that unusable offer instead
-            // of letting it persist as a tecINTERNAL source. Overflows while
-            // consuming the offer are handled by tryConsumeOffer().
+            // A crafted offer can overflow while transfer rates or crossing
+            // limits are applied: an MPT offer near the 63-bit limit (here or
+            // in the callback's limitStepIn()/limitStepOut()), or an IOU
+            // offer priced at the limit of the representable range on a book
+            // whose input issuer charges a transfer fee (here). Remove that
+            // unusable offer instead of letting it persist as a tecINTERNAL
+            // source. Overflows while consuming the offer are handled by
+            // tryConsumeOffer().
             stpAmt.in = mulRatio(amtIn(ofrAmt.in), ofrInRate, QUALITY_ONE, /*roundUp*/ true);
 
             // owner pays the transfer fee. An MPT gross-up that doesn't fit in
@@ -870,9 +945,15 @@ BookStep<TIn, TOut, TDerived>::forEachOffer(
                 if (sb.rules().enabled(featureMPTokensV2) &&
                     (stpAmt.out <= beast::kZero || ofrAmt.in <= beast::kZero))
                 {
+                    // The owner's funds differ from the start of the pass, so
+                    // this strand spent some of them. The offer may round to
+                    // zero only because of that, and a failed payment
+                    // restores the funds: step over it without force
+                    // removing it. Earlier passes are handled in flow().
                     removeOffer(
                         "Removing offer whose fee-clipped amount rounds to "
-                        "zero");
+                        "zero",
+                        offers.ownerFundsUnchanged());
                     return true;
                 }
 
@@ -937,16 +1018,27 @@ BookStep<TIn, TOut, TDerived>::forEachOffer(
                 !capInMPT || ofrAmt.in <= *maxIn_,
                 "xrpl::BookStep::forEachOffer : capped offer input is limited");
 
+            // A ranked strand fills only at the quality it was ranked by.
+            // This offer is usable but in a worse directory than the offers
+            // removed ahead of it, so it waits for the next pass, when those
+            // removals are applied and the strands are ranked again. The
+            // removals are what make flow() retry the pass; with none, a
+            // retry would change nothing, so the fill goes ahead.
+            if (strandsRanked && *ofrQ != *rankedQ && !offers.permToRemove().empty())
+                return false;
+
             offerAttempted = true;
+            callbackEntered = true;
             return callback(offer, ofrAmt, stpAmt, ownerGives, ofrInRate, ofrOutRate, inLimited);
         }
         catch (std::overflow_error const&)
         {
-            if (sb.rules().enabled(featureMPTokensV2))
+            if (sb.rules().enabled(featureMPTokensV2) ||
+                (!callbackEntered && sb.rules().enabled(fixCleanup3_5_0)))
             {
                 SOMETIMES(
                     true,
-                    "BookStep::forEachOffer removed MPT offer after "
+                    "BookStep::forEachOffer removed offer after "
                     "overflow during crossing");
                 removeOffer("Removing offer with overflowing amount calculation");
                 return true;
@@ -976,7 +1068,21 @@ BookStep<TIn, TOut, TDerived>::forEachOffer(
 
     if (offers.step())
     {
-        if (tryAMM(offers.tip().quality()))
+        // The stream removed the tip offers it stepped over, and the first
+        // usable offer is in a worse quality directory than the raw tip the
+        // strand was ranked by. (An entry skipped without removal would be at
+        // the tip again next pass, so that case fills as before.)
+        auto const rawTipQuality = offers.rawTipQuality();
+        bool const staleTip = strandsRanked && !offers.permToRemove().empty() &&
+            rawTipQuality.has_value() && *rawTipQuality != offers.tip().quality();
+        if (staleTip)
+        {
+            // AMM only, at the ranked quality. The order book offers wait for
+            // the next pass, once the removed offers are gone and the strands
+            // are ranked again.
+            tryAMM(rawTipQuality);
+        }
+        else if (tryAMM(offers.tip().quality()))
         {
             do
             {
@@ -987,8 +1093,12 @@ BookStep<TIn, TOut, TDerived>::forEachOffer(
     }
     else
     {
-        // Might have AMM offer if there are no LOB offers.
-        tryAMM(std::nullopt);
+        // Might have AMM offer if there are no LOB offers. If the stream
+        // removed every offer it stepped over, the strand was ranked by the
+        // raw tip, and the AMM fills at that quality or waits for the next
+        // pass, as above.
+        bool const rankedTipRemoved = strandsRanked && !offers.permToRemove().empty();
+        tryAMM(rankedTipRemoved ? offers.rawTipQuality() : std::nullopt);
     }
 
     return {offers.permToRemove(), counter.count()};
@@ -1171,14 +1281,14 @@ BookStep<TIn, TOut, TDerived>::tipOfferQualityF(ReadView const& view) const
 
 template <class TCollection>
 static auto
-sum(TCollection const& col)
+sum(TCollection const& col, bool checkIOU)
 {
     using TResult = std::decay_t<decltype(*col.begin())>;
     if (col.empty())
         return TResult{beast::kZero};
     return std::accumulate(
-        col.begin() + 1, col.end(), *col.begin(), [](TResult const& a, TResult const& b) {
-            return checkedStepAdd(a, b);
+        col.begin() + 1, col.end(), *col.begin(), [checkIOU](TResult const& a, TResult const& b) {
+            return checkedStepAdd(a, b, checkIOU);
         });
 };
 
@@ -1201,6 +1311,8 @@ BookStep<TIn, TOut, TDerived>::revImp(
     boost::container::flat_multiset<TOut> savedOuts;
     savedOuts.reserve(64);
 
+    bool const checkIOU = sb.rules().enabled(fixCleanup3_5_0);
+
     /* amt fed will be adjusted by owner funds (and may differ from the offer's
       amounts - tho always <=)
       Return true to continue to receive offers, false to stop receiving offers.
@@ -1219,7 +1331,7 @@ BookStep<TIn, TOut, TDerived>::revImp(
         {
             savedIns.insert(stpAmt.in);
             savedOuts.insert(stpAmt.out);
-            result = TAmounts<TIn, TOut>(sum(savedIns), sum(savedOuts));
+            result = TAmounts<TIn, TOut>(sum(savedIns, checkIOU), sum(savedOuts, checkIOU));
             remainingOut = out - result.out;
             this->tryConsumeOffer(sb, offer, ofrAmt, stpAmt, ownerGives);
             // return true b/c even if the payment is satisfied,
@@ -1234,8 +1346,8 @@ BookStep<TIn, TOut, TDerived>::revImp(
         auto stpAdjAmt = stpAmt;
         auto ownerGivesAdj = ownerGives;
         // This reduction can overflow via the transfer-rate mulRatio() on a
-        // 63-bit MPT amount (IOU rescales instead of throwing, and XRP stays
-        // under the int64 limit, so only MPT reaches it today), but
+        // 63-bit MPT amount (an IOU amount is only scaled down here and XRP
+        // stays under the int64 limit, so only MPT reaches it), but
         // savedIns/savedOuts are not updated until after it succeeds. The outer
         // execOffer() catch can therefore remove the offer under
         // featureMPTokensV2 (legacy propagate-the-exception behavior otherwise)
@@ -1251,7 +1363,7 @@ BookStep<TIn, TOut, TDerived>::revImp(
         remainingOut = beast::kZero;
         savedIns.insert(stpAdjAmt.in);
         savedOuts.insert(remainingOut);
-        result.in = sum(savedIns);
+        result.in = sum(savedIns, checkIOU);
         result.out = out;
         this->tryConsumeOffer(sb, offer, ofrAdjAmt, stpAdjAmt, ownerGivesAdj);
 
@@ -1323,6 +1435,8 @@ BookStep<TIn, TOut, TDerived>::fwdImp(
     boost::container::flat_multiset<TOut> savedOuts;
     savedOuts.reserve(64);
 
+    bool const checkIOU = sb.rules().enabled(fixCleanup3_5_0);
+
     // amt fed will be adjusted by owner funds (and may differ from the offer's
     // amounts - tho always <=)
     auto eachOffer = [&](auto& offer,
@@ -1343,11 +1457,11 @@ BookStep<TIn, TOut, TDerived>::fwdImp(
         auto ownerGivesAdj = ownerGives;
 
         // limitStepIn()/limitStepOut() can throw std::overflow_error from the
-        // transfer-rate mulRatio() on a 63-bit MPT amount. (IOUAmount::mulRatio
-        // rescales rather than throwing, and XRP amounts/rates stay under the
-        // int64 limit, so in practice only MPT reaches this today.) execOffer()
-        // catches it: under featureMPTokensV2 the offending offer is removed;
-        // otherwise the legacy behavior (propagate the exception) is preserved.
+        // transfer-rate mulRatio() on a 63-bit MPT amount (an IOU amount is
+        // only scaled down here and XRP stays under the int64 limit, so only
+        // MPT reaches it). execOffer() catches it: under featureMPTokensV2 the
+        // offending offer is removed; otherwise the legacy behavior (propagate
+        // the exception) is preserved.
         // Keep candidate accumulator changes local until those calls succeed so
         // the catch path does not observe partially updated state. Re-sum the
         // staged sets to preserve historical flat_multiset summing behavior.
@@ -1360,7 +1474,8 @@ BookStep<TIn, TOut, TDerived>::fwdImp(
         {
             savedInsAdj.insert(stpAmt.in);
             lastOut = savedOutsAdj.insert(stpAmt.out);
-            resultAdj = TAmounts<TIn, TOut>(sum(savedInsAdj), sum(savedOutsAdj));
+            resultAdj =
+                TAmounts<TIn, TOut>(sum(savedInsAdj, checkIOU), sum(savedOutsAdj, checkIOU));
             // consume the offer even if stepAmt.in == remainingIn, unless it
             // was limited by what the issuer can issue: its remainder is
             // still funded and must stay on the book.
@@ -1378,7 +1493,7 @@ BookStep<TIn, TOut, TDerived>::fwdImp(
                 remainingIn);
             savedInsAdj.insert(remainingIn);
             lastOut = savedOutsAdj.insert(stpAdjAmt.out);
-            resultAdj.out = sum(savedOutsAdj);
+            resultAdj.out = sum(savedOutsAdj, checkIOU);
             resultAdj.in = in;
 
             processMore = false;
@@ -1395,7 +1510,7 @@ BookStep<TIn, TOut, TDerived>::fwdImp(
             // requested from the reverse step.
             auto const lastOutAmt = *lastOut;
             savedOutsAdj.erase(lastOut);
-            auto const remainingOut = cache_->out - sum(savedOutsAdj);
+            auto const remainingOut = cache_->out - sum(savedOutsAdj, checkIOU);
             auto ofrAdjAmtRev = ofrAmt;
             auto stpAdjAmtRev = stpAmt;
             auto ownerGivesAdjRev = ownerGives;
