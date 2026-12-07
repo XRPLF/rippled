@@ -4,6 +4,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>  // keylet::account
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/KeyType.h>
@@ -104,6 +105,13 @@ class WasmLedger
 {
 public:
     TxTest ledger;
+
+    WasmLedger() = default;
+
+    // A ledger with only `features` enabled, for a host function that reads the rules.
+    explicit WasmLedger(FeatureBitset const& features) : ledger(features)
+    {
+    }
 
     Account
     fund(char const* name, XRPAmount amount = XRP(1000));

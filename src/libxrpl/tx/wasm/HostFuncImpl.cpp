@@ -1,6 +1,8 @@
 #include <xrpl/tx/wasm/HostFuncImpl.h>
 
 #include <xrpl/basics/Slice.h>
+#include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/digest.h>
@@ -36,7 +38,11 @@ WasmHostFunctionsImpl::checkSignature(
     Slice const& signature,
     Slice const& pubkey) const
 {
-    if (!publicKeyType(pubkey))
+    auto const keyType = publicKeyType(pubkey);
+    if (!keyType)
+        return std::unexpected(HostFunctionError::InvalidParams);
+    // A Falcon key is not a valid key type until QuantumFalcon is enabled.
+    if (keyType == KeyType::Falcon && !ctx_.view().rules().enabled(featureQuantumFalcon))
         return std::unexpected(HostFunctionError::InvalidParams);
 
     PublicKey const pk(pubkey);

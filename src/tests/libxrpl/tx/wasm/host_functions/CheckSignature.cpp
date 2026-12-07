@@ -1,9 +1,13 @@
+#include <xrpl/basics/Slice.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
 
 #include <gtest/gtest.h>
+#include <helpers/TxTest.h>
 #include <tx/wasm/fixtures/RealHostFixture.h>
+#include <tx/wasm/fixtures/WasmLedger.h>
 
 #include <cstdint>
 
@@ -11,6 +15,13 @@ namespace xrpl::test {
 
 struct CheckSignatureImpl : RealHostFixture
 {
+};
+
+struct CheckSignatureWithoutFalcon : testing::Test, WasmLedger
+{
+    CheckSignatureWithoutFalcon() : WasmLedger(allFeatures() - featureQuantumFalcon)
+    {
+    }
 };
 
 TEST_F(CheckSignatureImpl, valid_signature)
@@ -75,6 +86,24 @@ TEST_F(CheckSignatureImpl, empty_message)
 
     auto const result = makeHost()->checkSignature(Slice{}, Slice{sig.data(), sig.size()}, pk);
     expectValue(result, std::int32_t{0});
+}
+
+TEST_F(CheckSignatureImpl, falcon_signature_with_quantum_falcon)
+{
+    auto const msg = signMessage("hello signature", KeyType::Falcon);
+
+    auto const result = makeHost()->checkSignature(
+        makeSlice(msg.message), makeSlice(msg.signature), makeSlice(msg.publicKey));
+    expectValue(result, std::int32_t{1});
+}
+
+TEST_F(CheckSignatureWithoutFalcon, falcon_key_without_quantum_falcon)
+{
+    auto const msg = signMessage("hello signature", KeyType::Falcon);
+
+    auto const result = makeHost()->checkSignature(
+        makeSlice(msg.message), makeSlice(msg.signature), makeSlice(msg.publicKey));
+    expectError(result, HostFunctionError::InvalidParams);
 }
 
 }  // namespace xrpl::test
