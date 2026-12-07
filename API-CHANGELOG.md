@@ -29,7 +29,7 @@ Version 3.6.0 is not yet released.
 ### Bugfixes in 3.6.0
 
 - `log_level`: The `severity` and `partition` parameters now return `invalidParams` when supplied with non-string values, instead of causing an internal error. ([#7595](https://github.com/XRPLF/rippled/pull/7595))
-- `book_changes`: The `open` and `close` rates of an order book now follow the order in which the ledger's transactions were applied, instead of transaction hash order. This affects both the `book_changes` method and the `book_changes` stream.
+- `book_changes`: The `open` and `close` rates of an order book now follow the order in which the ledger's transactions were applied, instead of transaction hash order. This affects both the `book_changes` method and the `book_changes` stream. ([#8846](https://github.com/XRPLF/rippled/pull/8846))
 
 ## XRP Ledger server version 3.5.0
 
