@@ -12,11 +12,9 @@
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/Feature.h>
-#include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
-#include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/Units.h>
@@ -91,9 +89,7 @@ class LoanPayCoarsenedInstalment_test : public LoanFixedPrecisionBase
         using namespace test::jtx;
         using namespace loan;
 
-        auto const brokerSle = env.le(fixture.brokerKeylet);
-        auto const loanKeylet = keylet::loan(
-            fixture.brokerKeylet.key, SeqProxy::rawSequence(brokerSle->at(sfLoanSequence)));
+        auto const loanKeylet = nextLoanKeylet(env, fixture);
         env(set(borrower, fixture.brokerKeylet.key, principal),
             kInterestRate(TenthBips32(0)),
             kLateInterestRate(lateInterestRate),

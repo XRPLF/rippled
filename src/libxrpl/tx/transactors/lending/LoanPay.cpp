@@ -493,6 +493,7 @@ LoanPay::doApply()
         {
             // LCOV_EXCL_START
             JLOG(j_.fatal()) << "Failed to unimpair loan after payment.";
+            UNREACHABLE("xrpl::LoanPay::doApply : unimpair after payment failed");
             return tecINTERNAL;
             // LCOV_EXCL_STOP
         }

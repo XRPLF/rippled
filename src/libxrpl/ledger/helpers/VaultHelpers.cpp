@@ -811,6 +811,14 @@ isDustExit(
     STAmount const& shares,
     beast::Journal j)
 {
+    XRPL_ASSERT(vault && vault->getType() == ltVAULT, "xrpl::isDustExit : valid Vault sle");
+    XRPL_ASSERT(
+        issuance && issuance->getType() == ltMPTOKEN_ISSUANCE,
+        "xrpl::isDustExit : valid issuance SLE");
+    if (!vault || vault->getType() != ltVAULT || !issuance ||
+        issuance->getType() != ltMPTOKEN_ISSUANCE)
+        return false;  // LCOV_EXCL_LINE
+
     if (!view.rules().enabled(fixLendingV1_2))
         return false;
 

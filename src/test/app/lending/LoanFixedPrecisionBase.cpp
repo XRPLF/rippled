@@ -8,9 +8,11 @@
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 
@@ -54,6 +56,14 @@ LoanFixedPrecisionBase::setupAssetAccounts(
     env.fund(XRP(params.xrpFunds), accounts.owner, accounts.depositor);
     env.close();
     return accounts;
+}
+
+Keylet
+LoanFixedPrecisionBase::nextLoanKeylet(test::jtx::Env& env, LendingFixture const& fixture)
+{
+    auto const brokerSle = env.le(fixture.brokerKeylet);
+    return keylet::loan(
+        fixture.brokerKeylet.key, SeqProxy::rawSequence(brokerSle->at(sfLoanSequence)));
 }
 
 TER

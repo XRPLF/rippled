@@ -420,9 +420,14 @@ computeFullPaymentInterest(
 [[nodiscard]] bool
 isPaymentLate(ReadView const& view, SLE::ConstRef loanSle);
 
-// Returns true if LoanPay keeps an impaired loan impaired through the payment while the
-// loan is late: only on a FixedPrecision Vault under fixLendingV1_2. Otherwise LoanPay
-// unimpairs the loan before the payment.
+/**
+ * Whether LoanPay keeps an impaired loan impaired through the payment while the loan is late.
+ * Otherwise LoanPay unimpairs the loan before the payment.
+ *
+ * @param rules The ledger rules, checked for fixLendingV1_2.
+ * @param vaultSle The loan's Vault, checked for its version.
+ * @return true only on a FixedPrecision Vault under fixLendingV1_2.
+ */
 [[nodiscard]] bool
 keepsLateLoanImpaired(Rules const& rules, SLE::ConstRef vaultSle);
 

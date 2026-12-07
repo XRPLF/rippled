@@ -178,12 +178,7 @@ protected:
 
     // The keylet of the next Loan the fixture's broker originates.
     static Keylet
-    nextLoanKeylet(test::jtx::Env& env, LendingFixture const& fixture)
-    {
-        auto const brokerSle = env.le(fixture.brokerKeylet);
-        return keylet::loan(
-            fixture.brokerKeylet.key, SeqProxy::rawSequence(brokerSle->at(sfLoanSequence)));
-    }
+    nextLoanKeylet(test::jtx::Env& env, LendingFixture const& fixture);
 
     // The terms of the LoanSet that openLoan submits, other than principal and PaymentTotal.
     struct OpenLoanParams

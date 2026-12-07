@@ -1800,11 +1800,17 @@ digitCount(BigInt const& v)
     return static_cast<int>(v.str().size());
 }
 
-// Rounds (num / den) * 10^shift to an integer, once: down, or up when roundUp and there is a
-// remainder. magnitudeDigits is digits(num) - digits(den), which bounds the size of the quotient.
+// Rounds (num / den) * 10^shift to an integer, once: down, or up when mode is Upward and there is
+// a remainder. magnitudeDigits is digits(num) - digits(den), which bounds the size of the quotient.
 BigInt
-roundedQuotient(BigInt const& num, BigInt const& den, int shift, int magnitudeDigits, bool roundUp)
+roundedQuotient(
+    BigInt const& num,
+    BigInt const& den,
+    int shift,
+    int magnitudeDigits,
+    Number::RoundingMode mode)
 {
+    bool const roundUp = mode == Number::RoundingMode::Upward;
     // The quotient is below 10^(magnitudeDigits + 1 + shift). Two digits past that it is 0 with
     // a non-zero remainder, so avoid building a huge power of ten.
     if (shift < 0 && -shift > magnitudeDigits + 2)
@@ -1872,7 +1878,7 @@ mulDivRound(
         if (top - 1 - grid >= 20)
             Throw<std::overflow_error>("mulDivRound: result out of range");
 
-        BigInt const units = roundedQuotient(num, den, exponent - grid, magnitudeDigits, roundUp);
+        BigInt const units = roundedQuotient(num, den, exponent - grid, magnitudeDigits, mode);
         if (units == 0)
             return STAmount{asset};
         std::uint64_t const limit = asset.native() ? STAmount::kMaxNativeN : kMaxMpTokenAmount;
@@ -1891,11 +1897,11 @@ mulDivRound(
     int const finest = std::max(top - 16, STAmount::kMinOffset);
     int grid = std::max(targetExponent.value_or(finest), finest);
     constexpr std::uint64_t maxMantissa = 10'000'000'000'000'000ULL;
-    BigInt mantissa = roundedQuotient(num, den, exponent - grid, magnitudeDigits, roundUp);
+    BigInt mantissa = roundedQuotient(num, den, exponent - grid, magnitudeDigits, mode);
     if (mantissa > maxMantissa)
     {
         ++grid;
-        mantissa = roundedQuotient(num, den, exponent - grid, magnitudeDigits, roundUp);
+        mantissa = roundedQuotient(num, den, exponent - grid, magnitudeDigits, mode);
         // 10^16 is a 16-digit mantissa at the next exponent, and STAmount drops its zero digit.
         XRPL_ASSERT(mantissa <= maxMantissa, "xrpl::mulDivRound : coarsened mantissa fits");
     }

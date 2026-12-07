@@ -3341,9 +3341,7 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
             std::chrono::seconds{1'000'000},
             kFactorScale);
 
-        auto const brokerSle = env.le(fixture.brokerKeylet);
-        auto const loanKeylet = keylet::loan(
-            fixture.brokerKeylet.key, SeqProxy::rawSequence(brokerSle->at(sfLoanSequence)));
+        auto const loanKeylet = nextLoanKeylet(env, fixture);
         env(loan::set(
                 fixture.depositor,
                 fixture.brokerKeylet.key,
@@ -4481,9 +4479,7 @@ public:
         using namespace test::jtx;
         using namespace loan;
 
-        auto const brokerSle = env.le(fixture.brokerKeylet);
-        auto const loanKeylet = keylet::loan(
-            fixture.brokerKeylet.key, SeqProxy::rawSequence(brokerSle->at(sfLoanSequence)));
+        auto const loanKeylet = nextLoanKeylet(env, fixture);
         env(set(borrower, fixture.brokerKeylet.key, principal),
             kInterestRate(interestRate),
             fields...,

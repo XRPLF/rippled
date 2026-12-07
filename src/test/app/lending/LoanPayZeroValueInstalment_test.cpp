@@ -52,6 +52,9 @@ class LoanPayZeroValueInstalment_test : public LoanFixedPrecisionBase
     // 0.2 years.
     static constexpr NetClock::duration kSecondsLate{kPaymentInterval / 5};
 
+    // When an instalment is paid: before its due date, or after it.
+    enum class Timing { Early, Late };
+
     static TER
     payLoan(
         test::jtx::Env& env,
@@ -155,10 +158,11 @@ class LoanPayZeroValueInstalment_test : public LoanFixedPrecisionBase
 
         // Each instalment, paid early or late, takes exactly one unit off TVO. A late one also
         // pays one unit of late interest.
-        auto const payInstalment = [&](std::uint32_t instalment, bool late) {
+        auto const payInstalment = [&](std::uint32_t instalment, Timing timing) {
             Number const before = valueOutstanding();
-            TER const result = late ? payLate(env, fixture, asset, loanA, Number{2})
-                                    : payLoan(env, fixture, asset, loanA, Number{1});
+            TER const result = timing == Timing::Late
+                ? payLate(env, fixture, asset, loanA, Number{2})
+                : payLoan(env, fixture, asset, loanA, Number{1});
             logLoan(
                 env, loanA, fixture.vaultKeylet, "after instalment " + std::to_string(instalment));
             BEAST_EXPECTS(
@@ -169,15 +173,15 @@ class LoanPayZeroValueInstalment_test : public LoanFixedPrecisionBase
 
         // 3. Installments 1 to 3, paid early.
         for (std::uint32_t instalment = 1; instalment <= 3; ++instalment)
-            payInstalment(instalment, false);
+            payInstalment(instalment, Timing::Early);
 
         // 4 and 5. Installments 4 and 5, paid late.
-        payInstalment(4, true);
-        payInstalment(5, true);
+        payInstalment(4, Timing::Late);
+        payInstalment(5, Timing::Late);
 
         // The rest, paid early.
         for (std::uint32_t instalment = 6; instalment <= kPaymentTotal; ++instalment)
-            payInstalment(instalment, false);
+            payInstalment(instalment, Timing::Early);
 
         auto const loanSle = env.le(loanA);
         if (!BEAST_EXPECT(loanSle))
