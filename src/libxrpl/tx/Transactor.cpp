@@ -29,6 +29,7 @@
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/Serializer.h>  // IWYU pragma: keep
@@ -51,6 +52,7 @@
 #include <map>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <unordered_set>
 #include <utility>
@@ -116,19 +118,60 @@ preflight0(PreflightContext const& ctx, std::uint32_t flagMask)
 namespace detail {
 
 /**
- * Checks the validity of the transactor signing key.
+ * Checks the validity of the transactor signing keys.
  *
  * Normally called from preflight1.
  */
 NotTEC
-preflightCheckSigningKey(STObject const& sigObject, beast::Journal j)
+preflightCheckSigningKeys(
+    STObject const& sigObject,
+    Rules const& rules,
+    beast::Journal j,
+    bool innerSigObject)
 {
-    if (auto const spk = sigObject.getFieldVL(sfSigningPubKey);
-        !spk.empty() && !publicKeyType(makeSlice(spk)))
+    auto const signingPubKey = sigObject.getFieldVL(sfSigningPubKey);
+
+    if (innerSigObject && rules.enabled(fixCleanup3_5_0) && signingPubKey.empty() &&
+        sigObject.isFieldPresent(sfSigningPubKey) && sigObject.isFieldPresent(sfSigners))
     {
-        JLOG(j.debug()) << "preflightCheckSigningKey: invalid signing key";
+        JLOG(j.debug()) << "preflightCheckSigningKeys: empty SigningPubKey in inner signature";
         return temBAD_SIGNATURE;
     }
+
+    if (!signingPubKey.empty())
+    {
+        if (!publicKeyType(makeSlice(signingPubKey)))
+        {
+            JLOG(j.debug()) << "preflightCheckSigningKeys: invalid signing key";
+            return temBAD_SIGNATURE;
+        }
+        if (rules.enabled(fixCleanup3_5_0) && isWeakEd25519Key(makeSlice(signingPubKey)))
+        {
+            JLOG(j.debug()) << "preflightCheckSigningKeys: weak Ed25519 signing key";
+            return temBAD_SIGNATURE;
+        }
+    }
+
+    if (sigObject.isFieldPresent(sfSigners))
+    {
+        for (auto const& signer : sigObject.getFieldArray(sfSigners))
+        {
+            auto const spk = signer.getFieldVL(sfSigningPubKey);
+            if (spk.empty())
+                continue;
+            if (!publicKeyType(makeSlice(spk)))
+            {
+                JLOG(j.debug()) << "preflightCheckSigningKeys: invalid multi-sig signing key";
+                return temBAD_SIGNATURE;
+            }
+            if (rules.enabled(fixCleanup3_5_0) && isWeakEd25519Key(makeSlice(spk)))
+            {
+                JLOG(j.debug()) << "preflightCheckSigningKeys: weak Ed25519 multi-sig signing key";
+                return temBAD_SIGNATURE;
+            }
+        }
+    }
+
     return tesSUCCESS;
 }
 
@@ -161,7 +204,7 @@ preflightCheckSimulateKeys(ApplyFlags flags, STObject const& sigObject, beast::J
             }
         }
 
-        Slice const signingPubKey = sigObject[sfSigningPubKey];
+        auto const signingPubKey = sigObject.getFieldVL(sfSigningPubKey);
         if (!signingPubKey.empty())
         {
             // trying to single-sign _and_ multi-sign a transaction
@@ -223,6 +266,14 @@ preflight1Sponsor(PreflightContext const& ctx)
         return temMALFORMED;
     }
 
+    if (hasSponsorSig)
+    {
+        auto const sponsorSig = ctx.tx.getFieldObject(sfSponsorSignature);
+        if (auto const ret = detail::preflightCheckSigningKeys(
+                sponsorSig, ctx.rules, ctx.j, !ctx.tx.isFlag(tfInnerBatchTxn)))
+            return ret;
+    }
+
     return tesSUCCESS;
 }
 
@@ -269,7 +320,7 @@ Transactor::preflight1(PreflightContext const& ctx, std::uint32_t flagMask)
         return temBAD_FEE;
     }
 
-    if (auto const ret = detail::preflightCheckSigningKey(ctx.tx, ctx.j))
+    if (auto const ret = detail::preflightCheckSigningKeys(ctx.tx, ctx.rules, ctx.j))
         return ret;
 
     // An AccountTxnID field constrains transaction ordering more than the
@@ -293,6 +344,15 @@ Transactor::preflight1(PreflightContext const& ctx, std::uint32_t flagMask)
 
     if (auto const ter = preflight1Sponsor(ctx); !isTesSuccess(ter))
         return ter;
+
+    if (ctx.rules.enabled(fixCleanup3_5_0))
+    {
+        if (std::string reason; !isArrayElementOkay(ctx.tx, reason))
+        {
+            JLOG(ctx.j.debug()) << "preflight1: " << reason;
+            return temMALFORMED;
+        }
+    }
 
     return tesSUCCESS;
 }
@@ -1043,9 +1103,20 @@ Transactor::checkSign(
 NotTEC
 Transactor::checkSign(PreclaimContext const& ctx)
 {
-    auto const idAccount = ctx.tx.isFieldPresent(sfDelegate) ? ctx.tx.getAccountID(sfDelegate)
-                                                             : ctx.tx.getAccountID(sfAccount);
-    return checkSign(ctx.view, ctx.flags, ctx.parentBatchId, idAccount, ctx.tx, ctx.j);
+    return checkSign(ctx.view, ctx.flags, ctx.parentBatchId, ctx.tx.getInitiator(), ctx.tx, ctx.j);
+}
+
+NotTEC
+Transactor::checkSignerAuthorization(ReadView const& view, STTx const& tx, beast::Journal j)
+{
+    // `checkSign` asserts a signing key unless the transaction is multi-signed.
+    if (tx.getFieldVL(sfSigningPubKey).empty() && !tx.isFieldPresent(sfSigners))
+        return tefBAD_AUTH;
+
+    if (NotTEC const result = xrpl::invokeCheckPermission(view, tx); !isTesSuccess(result))
+        return result;
+
+    return checkSign(view, TapNone, std::nullopt, tx.getInitiator(), tx, j);
 }
 
 NotTEC
@@ -1410,6 +1481,24 @@ Transactor::reset(XRPAmount fee)
     return {ter, fee};
 }
 
+std::pair<TER, XRPAmount>
+Transactor::resetToFeeClaim(TER result, XRPAmount fee)
+{
+    auto const [resetResult, resetFee] = reset(fee);
+    if (!isTesSuccess(resetResult))
+        return {resetResult, resetFee};
+
+    // Re-check invariants against the post-reset (fee-claim only) state.
+    // The transaction's effects are gone, so the transaction-specific
+    // invariants no longer apply and only the protocol invariants are
+    // re-run. A failure here excludes the tx from the ledger, whatever the
+    // result being claimed was.
+    if (checkInvariants(result, resetFee, InvariantScope::ProtocolOnly) != result)
+        return {tefINVARIANT_FAILED, resetFee};
+
+    return {result, resetFee};
+}
+
 FeePayer
 Transactor::getFeePayer(ReadView const& view, STTx const& tx)
 {
@@ -1680,21 +1769,8 @@ Transactor::operator()()
     if (result == tecINVARIANT_FAILED)
     {
         // Fee-claim reset: roll the transaction's effects back so that
-        // only the fee deduction remains. This is the reset referenced
-        // by InvariantScope::ProtocolOnly.
-        auto const resetResult = reset(fee);
-        if (!isTesSuccess(resetResult.first))
-            result = resetResult.first;
-
-        fee = resetResult.second;
-
-        // Re-check invariants against the post-reset (fee-claim only)
-        // state. The transaction's effects are gone, so the
-        // transaction-specific invariants no longer apply and only the
-        // protocol invariants are re-run. A failure here escalates to
-        // tefINVARIANT_FAILED and excludes the tx from the ledger.
-        if (isTesSuccess(result) || isTecClaim(result))
-            result = checkInvariants(result, fee, InvariantScope::ProtocolOnly);
+        // only the fee deduction remains.
+        std::tie(result, fee) = resetToFeeClaim(result, fee);
     }
 
     // We ran through the invariant checker, which can, in some cases,
@@ -1721,7 +1797,36 @@ Transactor::operator()()
         ctx_.destroyXRP(fee);
 
     // Once we call apply, we will no longer be able to look at view()
-    metadata = ctx_.apply(result);
+    auto outcome = ctx_.apply(result);
+
+    if (outcome.metaDataTooLarge)
+    {
+        // The metadata does not fit in a transaction entry, so nothing was
+        // written. Replace the result with a tecOVERSIZE fee claim from a
+        // plain reset.
+        //
+        // TapFailHard is not re-checked here. It is only ever set on the
+        // open-ledger submission path, and metadata is only built on a
+        // closed ledger or in a dry run, so this branch cannot run with it.
+        std::tie(result, fee) = resetToFeeClaim(tecOVERSIZE, fee);
+        if (result != tecOVERSIZE)
+            return logger(result, false);
+
+        // The reset discarded the fee destroyed above along with the view.
+        if (!view().open() && fee != beast::kZero)
+            ctx_.destroyXRP(fee);
+
+        outcome = ctx_.apply(result);
+        if (outcome.metaDataTooLarge)
+        {
+            // Fee claims also consume the Ticket and delete its proposal. If that
+            // metadata cannot fit, reject without charging or applying anything.
+            ctx_.discard();
+            return logger(tefTOO_BIG, false);
+        }
+    }
+
+    metadata = std::move(outcome.metadata);
 
     if ((ctx_.flags() & TapDryRun) != 0u)
         return logger(result, false, std::move(metadata));
