@@ -4144,7 +4144,7 @@ private:
                     env.app().getOPs(),
                     env.app().getOverlay(),
                     env.app().getHashRouter(),
-                    falcon);
+                    falcon ? EnabledAlgorithms::compiled() : EnabledAlgorithms::alwaysEnabled());
             };
 
         {

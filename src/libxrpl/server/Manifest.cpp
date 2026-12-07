@@ -298,8 +298,8 @@ loadValidatorToken(std::vector<std::string> const& blob, beast::Journal journal)
             {
                 auto const key = strUnHex(k.asString());
 
-                if (key &&
-                    (key->size() == SecretKey::kSize || key->size() == SecretKey::kFalconSize))
+                // A secret of a size no key type has would make SecretKey abort.
+                if (key && isSecretKeySize(key->size()))
                 {
                     return ValidatorToken{
                         .manifest = m.asString(),

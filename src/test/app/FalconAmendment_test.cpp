@@ -499,7 +499,7 @@ class FalconAmendment_test : public beast::unit_test::Suite
     testFalconGatesSignature()
     {
         using namespace jtx;
-        testcase("falconGatesSignature reads every signature object");
+        testcase("keyGatesSignature reads every signature object");
 
         Env env{*this, features(false)};
         Account const alice{"alice"};
@@ -514,7 +514,7 @@ class FalconAmendment_test : public beast::unit_test::Suite
         Rules const off{none};
         Rules const on{falconSet};
         auto const gated = [&off](JTx const& jt) {
-            return jt.stx && falconGatesSignature(*jt.stx, off);
+            return jt.stx && keyGatesSignature(*jt.stx, off);
         };
 
         // A Falcon key in each signature object, and in the Signers of each.
@@ -547,7 +547,7 @@ class FalconAmendment_test : public beast::unit_test::Suite
         // No Falcon key, or featureQuantumFalcon enabled.
         BEAST_EXPECT(!gated(env.jt(noop(alice))));
         auto const falTx = env.jt(noop(fal));
-        BEAST_EXPECT(falTx.stx && !falconGatesSignature(*falTx.stx, on));
+        BEAST_EXPECT(falTx.stx && !keyGatesSignature(*falTx.stx, on));
     }
 
 public:

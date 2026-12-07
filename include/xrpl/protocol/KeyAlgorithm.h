@@ -281,6 +281,26 @@ public:
         }
         return false;
     }
+
+    /**
+     * The union of two sets.
+     *
+     * @param lhs One set.
+     * @param rhs The other set.
+     * @return The set of every algorithm of `lhs` or `rhs`.
+     */
+    [[nodiscard]] friend constexpr EnabledAlgorithms
+    operator|(EnabledAlgorithms lhs, EnabledAlgorithms rhs)
+    {
+        lhs.rows_ |= rhs.rows_;
+        return lhs;
+    }
+
+    /**
+     * Check whether two sets have the same algorithms.
+     */
+    [[nodiscard]] friend constexpr bool
+    operator==(EnabledAlgorithms lhs, EnabledAlgorithms rhs) = default;
 };
 
 /**

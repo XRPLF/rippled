@@ -63,15 +63,15 @@ namespace xrpl {
 void
 SecretKey::SecureDelete::operator()(std::uint8_t* p) const noexcept
 {
-    secureErase(p, kFalconSize);
+    secureErase(p, size);
     delete[] p;
 }
 
-SecretKey::FalconBytes
-SecretKey::makeFalcon(std::uint8_t const* bytes)
+SecretKey::HeapBytes
+SecretKey::makeHeap(Slice const& slice)
 {
-    FalconBytes result(new std::uint8_t[kFalconSize]);
-    std::memcpy(result.get(), bytes, kFalconSize);
+    HeapBytes result(new std::uint8_t[slice.size()], SecureDelete{.size = slice.size()});
+    std::memcpy(result.get(), slice.data(), slice.size());
     return result;
 }
 
@@ -82,17 +82,16 @@ SecretKey::SecretKey(std::array<std::uint8_t, kSize> const& key)
 
 SecretKey::SecretKey(Slice const& slice)
 {
+    if (!isSecretKeySize(slice.size()))
+        logicError("SecretKey::SecretKey: invalid size");
+
     if (slice.size() == kSize)
     {
         std::memcpy(buf_, slice.data(), kSize);
     }
-    else if (slice.size() == kFalconSize)
-    {
-        falcon_ = makeFalcon(slice.data());
-    }
     else
     {
-        logicError("SecretKey::SecretKey: invalid size");
+        heap_ = makeHeap(slice);
     }
 }
 
@@ -102,7 +101,7 @@ SecretKey::~SecretKey()
 }
 
 SecretKey::SecretKey(SecretKey const& other)
-    : falcon_(other.falcon_ ? makeFalcon(other.falcon_.get()) : nullptr)
+    : heap_(other.heap_ ? makeHeap(Slice{other.data(), other.size()}) : HeapBytes{})
 {
     std::memcpy(buf_, other.buf_, kSize);
 }
@@ -116,7 +115,7 @@ SecretKey::operator=(SecretKey const& other)
     return *this;
 }
 
-SecretKey::SecretKey(SecretKey&& other) noexcept : falcon_(std::move(other.falcon_))
+SecretKey::SecretKey(SecretKey&& other) noexcept : heap_(std::move(other.heap_))
 {
     std::memcpy(buf_, other.buf_, kSize);
     secureErase(other.buf_, kSize);
@@ -128,9 +127,9 @@ SecretKey::operator=(SecretKey&& other) noexcept
     if (this == &other)
         return *this;
 
-    // The unique_ptr assignment frees the old Falcon block through SecureDelete and leaves
-    // other.falcon_ null.
-    falcon_ = std::move(other.falcon_);
+    // The unique_ptr assignment frees the old heap block through SecureDelete, takes the size in
+    // other's deleter and leaves other.heap_ null.
+    heap_ = std::move(other.heap_);
     secureErase(buf_, kSize);
     std::memcpy(buf_, other.buf_, kSize);
     secureErase(other.buf_, kSize);
@@ -140,7 +139,7 @@ SecretKey::operator=(SecretKey&& other) noexcept
 void
 SecretKey::swap(SecretKey& other) noexcept
 {
-    falcon_.swap(other.falcon_);
+    heap_.swap(other.heap_);
     std::swap_ranges(std::begin(buf_), std::end(buf_), std::begin(other.buf_));
 }
 
@@ -408,13 +407,35 @@ derivePublicKey(KeyType type, SecretKey const& sk)
     return algorithm->operations->derivePublic(sk);
 }
 
+std::size_t
+secretKeySize(KeyType type)
+{
+    switch (type)
+    {
+        case KeyType::Secp256k1:
+        case KeyType::Ed25519:
+            return SecretKey::kSize;
+        case KeyType::Falcon:
+            return SecretKey::kFalconSize;
+    }
+    return 0;
+}
+
+bool
+isSecretKeySize(std::size_t size)
+{
+    return std::ranges::any_of(kKeyAlgorithms, [size](auto const& algorithm) {
+        return secretKeySize(algorithm.type) == size;
+    });
+}
+
 std::optional<PublicKey>
 tryDerivePublicKey(KeyType type, SecretKey const& sk)
 {
     // derivePublicKey calls logicError, which aborts, for a secp256k1 secret that is not a valid
     // scalar (zero, or not below the group order), and for a secret of the wrong size; refuse
     // those first.
-    if (type != KeyType::Falcon && sk.size() != SecretKey::kSize)
+    if (sk.size() != secretKeySize(type))
         return std::nullopt;
     if (type == KeyType::Secp256k1 &&
         secp256k1_ec_seckey_verify(
@@ -462,7 +483,7 @@ parseBase58(TokenType type, std::string const& s)
     auto result = decodeBase58Token(s, type);
     if (result.empty())
         return std::nullopt;
-    if (result.size() != SecretKey::kSize && result.size() != SecretKey::kFalconSize)
+    if (!isSecretKeySize(result.size()))
     {
         secureErase(result.data(), result.size());
         return std::nullopt;

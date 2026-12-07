@@ -87,6 +87,7 @@
 #include <xrpl/protocol/Fees.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/MPTAmount.h>
@@ -1499,8 +1500,8 @@ NetworkOPsImp::preProcessTransaction(std::shared_ptr<Transaction>& transaction)
         // See the matching guard in PeerImp::checkTransaction: only cache
         // BAD for a role-signature transaction once fixCleanup3_4_0 is
         // enabled on this node. Remove together with the amendment. Never
-        // cache BAD for a verdict falconGatesSignature names.
-        if (!falconGatesSignature(sttx, viewRules) &&
+        // cache BAD for a verdict keyGatesSignature names.
+        if (!keyGatesSignature(sttx, viewRules) &&
             (viewRules.enabled(fixCleanup3_4_0) ||
              (!sttx.isFieldPresent(sfSponsorSignature) &&
               !sttx.isFieldPresent(sfCounterpartySignature))))
@@ -2265,7 +2266,7 @@ NetworkOPsImp::beginConsensus(
         *this,
         registry_.get().getOverlay(),
         registry_.get().getHashRouter(),
-        prevLedger->rules().enabled(featureQuantumFalcon));
+        EnabledAlgorithms{prevLedger->rules()});
 
     if (!changes.added.empty() || !changes.removed.empty())
     {

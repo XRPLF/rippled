@@ -2514,8 +2514,8 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
                 KeyRole::ValidatorSigning,
                 app_.getLedgerMaster().getValidatedRules()))
         {
-            JLOG(pJournal_.debug()) << "Validation: Falcon key before featureQuantumFalcon";
-            fee_.update(resource::kFeeInvalidData, "falcon validation");
+            JLOG(pJournal_.debug()) << "Validation: key before its amendment";
+            fee_.update(resource::kFeeInvalidData, "gated key validation");
             return;
         }
 
@@ -3146,9 +3146,9 @@ PeerImp::checkTransaction(
                 // era-scoped cache handles the repeat lookups; setting BAD
                 // would block a correctly new-prefix-signed transaction until
                 // the router entry ages out. Remove the guard together with
-                // the amendment. A verdict falconGatesSignature names flips
-                // when featureQuantumFalcon is enabled, so it is never cached.
-                if (!falconGatesSignature(*stx, validatedRules) &&
+                // the amendment. A verdict keyGatesSignature names flips
+                // when a key row's amendment is enabled, so it is never cached.
+                if (!keyGatesSignature(*stx, validatedRules) &&
                     (validatedRules.enabled(fixCleanup3_4_0) ||
                      (!stx->isFieldPresent(sfSponsorSignature) &&
                       !stx->isFieldPresent(sfCounterpartySignature))))

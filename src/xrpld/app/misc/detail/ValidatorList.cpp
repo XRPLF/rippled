@@ -20,7 +20,6 @@
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
-#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
@@ -62,31 +61,29 @@ namespace xrpl {
 
 namespace {
 
-// Whether `key` is a public key a list accepts: a Falcon key waits for featureQuantumFalcon.
+// Whether `key` is a public key a list accepts: a key of a gated row waits for its amendment.
 bool
-keyEnabled(Slice const& key, bool falcon)
+keyEnabled(Slice const& key, EnabledAlgorithms enabled)
 {
     return isKeyAllowed(
-        key,
-        KeyRole::ValidatorMaster | KeyRole::ValidatorSigning | KeyRole::PublisherKey,
-        falcon ? EnabledAlgorithms::compiled() : EnabledAlgorithms::alwaysEnabled());
+        key, KeyRole::ValidatorMaster | KeyRole::ValidatorSigning | KeyRole::PublisherKey, enabled);
 }
 
-// Whether every key of `m` is accepted: a Falcon key waits for featureQuantumFalcon.
+// Whether every key of `m` is accepted: a key of a gated row waits for its amendment.
 bool
-manifestKeysEnabled(Manifest const& m, bool falcon)
+manifestKeysEnabled(Manifest const& m, EnabledAlgorithms enabled)
 {
-    return keyEnabled(m.masterKey.slice(), falcon) &&
-        (!m.signingKey || keyEnabled(m.signingKey->slice(), falcon));
+    return keyEnabled(m.masterKey.slice(), enabled) &&
+        (!m.signingKey || keyEnabled(m.signingKey->slice(), enabled));
 }
 
 // Replaces `list` with the sorted validator keys of a list's `validators` array and appends their
-// manifests to `manifests`. Without `falcon`, a key or a manifest with a Falcon key is left
-// out.
+// manifests to `manifests`. A key, or a manifest with a key, of an algorithm `enabled` does not
+// have is left out.
 void
 parseListEntries(
     json::Value const& validators,
-    bool falcon,
+    EnabledAlgorithms enabled,
     std::vector<PublicKey>& list,
     std::vector<std::string>& manifests,
     beast::Journal j)
@@ -100,7 +97,7 @@ parseListEntries(
         {
             std::optional<Blob> const ret = strUnHex(val[jss::validation_public_key].asString());
 
-            if (!ret || !keyEnabled(makeSlice(*ret), falcon))
+            if (!ret || !keyEnabled(makeSlice(*ret), enabled))
             {
                 JLOG(j.error()) << "Invalid node identity: "
                                 << val[jss::validation_public_key].asString();
@@ -115,7 +112,7 @@ parseListEntries(
                 auto const valManifest = val[jss::manifest].asString();
                 auto const mo = deserializeManifest(base64Decode(valManifest));
                 // an undecodable manifest is reported by updatePublisherList
-                if (!mo || manifestKeysEnabled(*mo, falcon))
+                if (!mo || manifestKeysEnabled(*mo, enabled))
                     manifests.push_back(valManifest);
             }
         }
@@ -1129,11 +1126,11 @@ ValidatorList::applyList(
         JLOG(j_.warn()) << "UNL manifest cannot be deserialized";
         return PublisherListStats{ListDisposition::Invalid};
     }
-    // Once updateTrusted has seen featureQuantumFalcon enabled, lists are parsed with it enabled.
-    bool const falcon = rules.enabled(featureQuantumFalcon) || falconListsRebuilt_;
-    if (!manifestKeysEnabled(*m, falcon))
+    // Once updateTrusted has seen a row enabled, lists are parsed with it enabled.
+    auto const enabled = EnabledAlgorithms{rules} | listsParsedWith_;
+    if (!manifestKeysEnabled(*m, enabled))
     {
-        JLOG(j_.warn()) << "UNL manifest has a Falcon key before featureQuantumFalcon";
+        JLOG(j_.warn()) << "UNL manifest has a key before its amendment";
         return PublisherListStats{ListDisposition::Invalid};
     }
 
@@ -1230,7 +1227,7 @@ ValidatorList::applyList(
         // Copy the old validator list
         oldList = std::move(publisher.list);
         // Build the new validator list from "newList"
-        parseListEntries(newList, falcon, publisher.list, publisher.manifests, j_);
+        parseListEntries(newList, enabled, publisher.list, publisher.manifests, j_);
     }
     // If this publisher has ever sent a more updated version than the one
     // in this file, keep it. This scenario is unlikely, but legal.
@@ -1254,13 +1251,14 @@ ValidatorList::applyList(
 }
 
 void
-ValidatorList::rebuildListsForFalcon(
+ValidatorList::rebuildLists(
     ValidatorList::ScopedLock const& lock,
-    NetClock::time_point closeTime)
+    NetClock::time_point closeTime,
+    EnabledAlgorithms enabled)
 {
-    // Re-parse a stored blob with featureQuantumFalcon enabled. verify() accepted the blob when it
+    // Re-parse a stored blob with the algorithms of `enabled`. verify() accepted the blob when it
     // was applied, so it parses; a blob that does not is left as it is.
-    auto const reparse = [this](PublisherList& publisher) {
+    auto const reparse = [this, enabled](PublisherList& publisher) {
         json::Value list;
         json::Reader r;
         if (!r.parse(base64Decode(publisher.rawBlob), list) || !list.isMember(jss::validators) ||
@@ -1268,7 +1266,7 @@ ValidatorList::rebuildListsForFalcon(
             return false;
         std::vector<PublicKey> keys;
         std::vector<std::string> manifests;
-        parseListEntries(list[jss::validators], true, keys, manifests, j_);
+        parseListEntries(list[jss::validators], enabled, keys, manifests, j_);
         publisher.list = std::move(keys);
         publisher.manifests = std::move(manifests);
         return true;
@@ -1287,14 +1285,13 @@ ValidatorList::rebuildListsForFalcon(
             collection.current.validUntil <= closeTime)
             continue;
 
-        // Re-parsing with QuantumFalcon enabled only adds keys, so oldList is a subset of the new
-        // list.
+        // Re-parsing with more algorithms only adds keys, so oldList is a subset of the new list.
         auto const oldList = collection.current.list;
         if (reparse(collection.current))
             updatePublisherList(pubKey, collection.current, oldList, lock);
     }
 
-    falconListsRebuilt_ = true;
+    listsParsedWith_ = enabled;
 }
 
 std::vector<std::string>
@@ -1917,7 +1914,7 @@ ValidatorList::updateTrusted(
     NetworkOPs& ops,
     Overlay& overlay,
     HashRouter& hashRouter,
-    bool falconEnabled)
+    EnabledAlgorithms enabled)
 {
     using namespace std::chrono_literals;
     if (timeKeeper_.now() > closeTime + 30s)
@@ -1925,11 +1922,12 @@ ValidatorList::updateTrusted(
 
     std::scoped_lock const lock{mutex_};
 
-    // The first round with featureQuantumFalcon enabled re-parses the stored lists, whose Falcon
-    // entries were dropped before it was.
-    bool const rebuiltForFalcon = falconEnabled && !falconListsRebuilt_;
-    if (rebuiltForFalcon)
-        rebuildListsForFalcon(lock, closeTime);
+    // The first round with a row's amendment enabled re-parses the stored lists, whose entries
+    // with a key of that row were dropped before it was.
+    auto const parseWith = enabled | listsParsedWith_;
+    bool const rebuilt = parseWith != listsParsedWith_;
+    if (rebuilt)
+        rebuildLists(lock, closeTime, parseWith);
 
     // Rotate pending and remove expired published lists
     bool good = true;
@@ -2038,9 +2036,9 @@ ValidatorList::updateTrusted(
     }
 
     // If there were any changes, we need to update the ephemeral signing
-    // keys. The QuantumFalcon rebuild can apply a signing-key manifest for a master
-    // key that is already trusted, so it updates them too.
-    if (rebuiltForFalcon || !trustChanges.added.empty() || !trustChanges.removed.empty())
+    // keys. A rebuild for a newly enabled row can apply a signing-key manifest for a
+    // master key that is already trusted, so it updates them too.
+    if (rebuilt || !trustChanges.added.empty() || !trustChanges.removed.empty())
     {
         trustedSigningKeys_.clear();
 

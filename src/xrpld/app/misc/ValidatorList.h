@@ -8,6 +8,7 @@
 #include <xrpl/basics/chrono.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/UintTypes.h>
@@ -260,11 +261,11 @@ class ValidatorList
     // Minimum number of lists on which a trusted validator must appear on
     std::size_t listThreshold_{1};
 
-    // Set by the first updateTrusted call that reports featureQuantumFalcon enabled. From then on
-    // lists are parsed with QuantumFalcon enabled whatever rules applyLists receives: the fetch and
-    // peer paths pass getValidatedRules(), which can lag the ledger, and an amendment never turns
-    // off.
-    bool falconListsRebuilt_ = false;
+    // The key algorithms the stored lists were last parsed with. updateTrusted adds the rows its
+    // ledger enables. From then on lists are parsed with those rows whatever rules applyLists
+    // receives: the fetch and peer paths pass getValidatedRules(), which can lag the ledger, and an
+    // amendment never turns off.
+    EnabledAlgorithms listsParsedWith_ = EnabledAlgorithms::alwaysEnabled();
 
     // The current list of trusted signing keys. For those validators using
     // a manifest, the signing key is the ephemeral key. For the ones using
@@ -504,8 +505,9 @@ public:
      *
      * @param hashRouter router that suppresses a relayed list
      *
-     * @param falconEnabled whether featureQuantumFalcon is enabled in that ledger; the first call
-     * that passes true re-parses the stored lists, whose Falcon entries were dropped before
+     * @param enabled the key algorithms the rules of that ledger enable; the first call that
+     * passes a row the stored lists were not parsed with re-parses them, since their entries with
+     * a key of that row were dropped before
      *
      * @return TrustedKeyChanges instance with newly trusted or untrusted
      * node identities.
@@ -521,7 +523,7 @@ public:
         NetworkOPs& ops,
         Overlay& overlay,
         HashRouter& hashRouter,
-        bool falconEnabled = false);
+        EnabledAlgorithms enabled = EnabledAlgorithms::alwaysEnabled());
 
     /**
      * Get quorum value for current trusted key set
@@ -851,10 +853,10 @@ private:
         ScopedLock const&);
 
     // Re-parses each available, unexpired publisher's current and pending lists from their stored
-    // blobs with featureQuantumFalcon enabled, applies the current lists, and sets
-    // falconListsRebuilt_.
+    // blobs with the algorithms of `enabled`, applies the current lists, and sets
+    // listsParsedWith_ to `enabled`.
     void
-    rebuildListsForFalcon(ScopedLock const& lock, NetClock::time_point closeTime);
+    rebuildLists(ScopedLock const& lock, NetClock::time_point closeTime, EnabledAlgorithms enabled);
 
     static void
     buildBlobInfos(

@@ -30,19 +30,22 @@ public:
     static constexpr std::size_t kFalconSize = 1281;
 
 private:
-    // Erases the kFalconSize bytes of a Falcon key, then frees them.
+    // Erases the `size` bytes of a heap block, then frees them.
     struct SecureDelete
     {
+        std::size_t size = 0;
+
         void
         operator()(std::uint8_t* p) const noexcept;
     };
 
-    using FalconBytes = std::unique_ptr<std::uint8_t[], SecureDelete>;
+    using HeapBytes = std::unique_ptr<std::uint8_t[], SecureDelete>;
 
-    // The bytes of a Falcon key, owned by this key alone, or null for a 32-byte key. They are on
-    // the heap so that a SecretKey stays small on the stack.
-    FalconBytes falcon_;
-    // The bytes of a secp256k1 or Ed25519 key; all zero for a Falcon key and after a move.
+    // The bytes of a key that is not 32 bytes, owned by this key alone, or null for a 32-byte key.
+    // The deleter holds their size. They are on the heap so that a SecretKey stays small on the
+    // stack.
+    HeapBytes heap_;
+    // The bytes of a secp256k1 or Ed25519 key; all zero for a key on the heap and after a move.
     std::uint8_t buf_[kSize]{};
 
 public:
@@ -95,13 +98,13 @@ public:
     [[nodiscard]] std::uint8_t const*
     data() const
     {
-        return falcon_ ? falcon_.get() : buf_;
+        return heap_ ? heap_.get() : buf_;
     }
 
     [[nodiscard]] std::size_t
     size() const
     {
-        return falcon_ ? kFalconSize : kSize;
+        return heap_ ? heap_.get_deleter().size : kSize;
     }
 
     /**
@@ -138,12 +141,12 @@ public:
     }
 
 private:
-    // Copies kFalconSize bytes into a new heap block.
-    static FalconBytes
-    makeFalcon(std::uint8_t const* bytes);
+    // Copies the bytes of `slice` into a new heap block.
+    static HeapBytes
+    makeHeap(Slice const& slice);
 };
 
-// A SecretKey of any type is a pointer and 32 bytes.
+// A SecretKey of any type is a pointer, a size and 32 bytes.
 static_assert(sizeof(SecretKey) <= 48, "SecretKey must stay small");
 
 bool
@@ -204,6 +207,24 @@ generateSecretKey(KeyType type, Seed const& seed);
  */
 PublicKey
 derivePublicKey(KeyType type, SecretKey const& sk);
+
+/**
+ * The size of a secret key of a type.
+ *
+ * @param type The key type.
+ * @return The size in bytes, or 0 for a value that is not a key type.
+ */
+[[nodiscard]] std::size_t
+secretKeySize(KeyType type);
+
+/**
+ * Whether a size is the size of a secret key of a type this build has.
+ *
+ * @param size The size in bytes.
+ * @return Whether a key type's secret key has `size` bytes.
+ */
+[[nodiscard]] bool
+isSecretKeySize(std::size_t size);
 
 /**
  * Derive the public key from a secret key that was read from configuration or storage.

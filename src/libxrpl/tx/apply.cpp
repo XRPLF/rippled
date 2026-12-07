@@ -10,8 +10,7 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/protocol/Feature.h>
-#include <xrpl/protocol/KeyType.h>
-#include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STArray.h>
@@ -80,11 +79,11 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules)
         return {Validity::SigBad, "Batch inner transactions are never considered validly signed."};
     }
 
-    // A transaction refused only because featureQuantumFalcon is disabled gets no cached verdict,
-    // so it is judged again once the amendment is enabled, and a good verdict reached with the
-    // amendment is not read without it. publicKeyType refuses its Falcon key under those rules, so
-    // no signature is verified.
-    if (falconGatesSignature(tx, rules))
+    // A transaction refused only because the amendment of a key's row is disabled gets no cached
+    // verdict, so it is judged again once the amendment is enabled, and a good verdict reached
+    // with the amendment is not read without it. publicKeyType refuses the key under those rules,
+    // so no signature is verified.
+    if (keyGatesSignature(tx, rules))
         return {Validity::SigBad, "Invalid signature."};
 
     // Pick the cache slot for this call's era; see kSfSiggoodOldPrefix above.
@@ -151,35 +150,42 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules)
 }
 
 bool
-falconGatesSignature(STTx const& tx, Rules const& rules)
+keyGatesSignature(STTx const& tx, Rules const& rules)
 {
-    if (rules.enabled(featureQuantumFalcon))
+    EnabledAlgorithms const enabled{rules};
+    if (enabled == EnabledAlgorithms::compiled())
         return false;
 
-    auto const hasFalconKey = [](STObject const& sigObject) {
-        return sigObject.isFieldPresent(sfSigningPubKey) &&
-            publicKeyType(makeSlice(sigObject.getFieldVL(sfSigningPubKey))) == KeyType::Falcon;
+    // A key of a row this build has and the rules do not enable.
+    auto const hasGatedKey = [&enabled](STObject const& sigObject) {
+        if (!sigObject.isFieldPresent(sfSigningPubKey))
+            return false;
+        auto const* const algorithm = keyAlgorithmFor(
+            makeSlice(sigObject.getFieldVL(sfSigningPubKey)),
+            KeyRole::Account,
+            EnabledAlgorithms::compiled());
+        return algorithm != nullptr && !enabled.contains(*algorithm);
     };
     // A signature object signs with its own key or through its Signers.
-    auto const signsWithFalcon = [&hasFalconKey](STObject const& sigObject) {
-        if (hasFalconKey(sigObject))
+    auto const signsWithGatedKey = [&hasGatedKey](STObject const& sigObject) {
+        if (hasGatedKey(sigObject))
             return true;
         return sigObject.isFieldPresent(sfSigners) &&
-            std::ranges::any_of(sigObject.getFieldArray(sfSigners), hasFalconKey);
+            std::ranges::any_of(sigObject.getFieldArray(sfSigners), hasGatedKey);
     };
 
-    if (signsWithFalcon(tx))
+    if (signsWithGatedKey(tx))
         return true;
     for (auto const* field : {&sfCounterpartySignature, &sfSponsorSignature})
     {
-        if (tx.isFieldPresent(*field) && signsWithFalcon(tx.getFieldObject(*field)))
+        if (tx.isFieldPresent(*field) && signsWithGatedKey(tx.getFieldObject(*field)))
             return true;
     }
     if (tx.isFieldPresent(sfBatchSigners))
     {
         for (auto const& batchSigner : tx.getFieldArray(sfBatchSigners))
         {
-            if (signsWithFalcon(batchSigner))
+            if (signsWithGatedKey(batchSigner))
                 return true;
         }
     }

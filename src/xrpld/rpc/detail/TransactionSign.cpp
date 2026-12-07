@@ -743,11 +743,11 @@ transactionConstructImpl(
                 forceValidity(
                     app.getHashRouter(), sttxNew->getTransactionID(), Validity::SigGoodOnly);
             }
-            // Signing is outside consensus. Without featureQuantumFalcon, checkValidity refuses a
-            // Falcon signature because the amendment is disabled, not because the signature is
-            // bad, so the signed transaction is still returned; submitting it is refused until
+            // Signing is outside consensus. Without the amendment of a key's row, checkValidity
+            // refuses the signature because the amendment is disabled, not because the signature
+            // is bad, so the signed transaction is still returned; submitting it is refused until
             // the amendment is enabled.
-            if (!falconGatesSignature(*sttxNew, rules) &&
+            if (!keyGatesSignature(*sttxNew, rules) &&
                 checkValidity(app.getHashRouter(), *sttxNew, rules).first != Validity::Valid)
             {
                 ret.first = rpc::makeError(RpcInternal, "Invalid signature.");

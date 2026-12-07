@@ -54,17 +54,17 @@ std::pair<Validity, std::string>
 checkValidity(HashRouter& router, STTx const& tx, Rules const& rules);
 
 /**
- * Whether the signature verdict for a transaction under a set of rules changes when
- * featureQuantumFalcon is enabled: the amendment is not enabled in the rules and a signature object
- * of the transaction has a Falcon key. Such a verdict is not cached, so the transaction is judged
- * again once the amendment is enabled.
+ * Whether the signature verdict for a transaction under a set of rules changes when an amendment
+ * is enabled: a signature object of the transaction has a key whose row of the key algorithm
+ * table this build has and the rules do not enable. Such a verdict is not cached, so the
+ * transaction is judged again once the row's amendment is enabled.
  *
  * @param tx The transaction.
  * @param rules The rules its signatures are checked under.
  * @return true when no verdict for the transaction under these rules may be cached.
  */
 [[nodiscard]] bool
-falconGatesSignature(STTx const& tx, Rules const& rules);
+keyGatesSignature(STTx const& tx, Rules const& rules);
 
 /**
  * Sets the validity of a given transaction in the cache.

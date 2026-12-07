@@ -677,14 +677,14 @@ OverlayImpl::onManifests(
 
         if (auto mo = deserializeManifest(s))
         {
-            // A Falcon master or signing key waits for featureQuantumFalcon
+            // A master or signing key waits for its row's amendment
             if (!isKeyAllowed(
                     mo->masterKey, KeyRole::ValidatorMaster | KeyRole::PublisherKey, enabled) ||
                 (mo->signingKey &&
                  !isKeyAllowed(
                      *mo->signingKey, KeyRole::ValidatorSigning | KeyRole::PublisherKey, enabled)))
             {
-                JLOG(journal.debug()) << "Manifest: Falcon key before featureQuantumFalcon";
+                JLOG(journal.debug()) << "Manifest: key before its amendment";
                 continue;
             }
 

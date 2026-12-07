@@ -79,9 +79,7 @@ ValidatorKeys::ValidatorKeys(Config const& config, beast::Journal j)
             return;
         }
 
-        auto const secretSize =
-            *keyType == KeyType::Falcon ? SecretKey::kFalconSize : SecretKey::kSize;
-        if (token->validationSecret.size() != secretSize)
+        if (token->validationSecret.size() != secretKeySize(*keyType))
         {
             configInvalid_ = true;
             JLOG(j.fatal()) << "The secret in [" << Sections::kValidatorToken << "] is not a "
