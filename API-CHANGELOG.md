@@ -30,7 +30,7 @@ Version 3.5.1 is not yet released.
 
 These transaction changes take effect once the `fixLendingProtocolV1_2` amendment is enabled:
 
-- `VaultCreate` transaction: A new vault is FixedPrecision when `LendingProtocolV1_1` and `fixCleanup3_4_0` are enabled. Previously it also needed `LendingProtocolV1_3`.
+- `VaultCreate` transaction: A new vault is FixedPrecision when `LendingProtocolV1_1` and `fixCleanup3_4_0` are enabled. Previously it also needed `LendingProtocolV1_3` (called `LendingProtocolV1_2` in 3.5.0). Creating a FixedPrecision vault with a `Scale` above 10 returns `temMALFORMED`, and with an `AssetsMaximum` that is not exactly representable at the vault's scale returns `tecPRECISION_LOSS`. A `VaultDeposit` or `LoanSet` that would take a FixedPrecision vault's assets past 9·10^(15−`Scale`) returns `tecLIMIT_EXCEEDED` (9,000,000,000 at the default IOU `Scale` of 6).
 - `VaultCreate` transaction: Vault shares no longer get `lsfMPTCanEscrow`.
 - `VaultCreate` transaction: The Investment phase of a closed-ended vault (`RedemptionDate` minus `SubscriptionDate`) must last at least 481 seconds, up from 180, or the transaction returns `temMALFORMED`. Existing vaults are not checked again.
 - `EscrowCreate` transaction: Escrowing vault shares returns `tecNO_PERMISSION`, including shares of vaults created before the amendment.
@@ -38,7 +38,7 @@ These transaction changes take effect once the `fixLendingProtocolV1_2` amendmen
 - `VaultDeposit` transaction: A deposit that rounds to no change in the depositor's balance returns `tecPRECISION_LOSS`. The asset's issuer is not checked.
 - `VaultWithdraw` and `VaultClawback` transactions: A withdrawal or clawback that burns shares for zero assets returns `tecPRECISION_LOSS` while the vault holds any assets, unless it burns a holder's whole balance of shares that are worth less than one unit of the asset.
 - `VaultWithdraw` and `LoanBrokerCoverWithdraw` transactions: A payout to an account other than the submitter or the asset's issuer requires the submitter to be authorized to hold the asset.
-- `VaultSet` transaction: On a FixedPrecision vault, `AssetsMaximum` must be exactly representable at the vault's scale, or the transaction returns `tecPRECISION_LOSS`. Previously this was checked only under `LendingProtocolV1_3`.
+- `VaultSet` transaction: On a FixedPrecision vault, `AssetsMaximum` must be exactly representable at the vault's scale, or the transaction returns `tecPRECISION_LOSS`. Previously this was checked only under `LendingProtocolV1_3` (called `LendingProtocolV1_2` in 3.5.0).
 - `LoanSet` transaction: A loan whose late or full payment, including fixed fees, is too large to hold at the loan's scale returns `tecPRECISION_LOSS`.
 - `LoanSet` transaction: A loan funded by a closed-ended vault must reach the end of its final grace period at least 121 seconds before the vault's `RedemptionDate`, or the transaction returns `tecNO_PERMISSION`. Previously the grace period was not counted and the final payment had to be due at least 60 seconds before `RedemptionDate`.
 - `LoanSet`, `LoanPay` and `LoanManage` transactions: Loan schedules, payment splits and amortization factors are computed with more precision, so amounts can differ in the last rounding unit.

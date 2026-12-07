@@ -356,7 +356,7 @@ constexpr std::uint8_t kFixedPrecisionVaultMaximumIouScale = 10;
  * Absent sfLEVersion is implicit Legacy (version 0): instant interest
  * recognition and a dynamic AssetsTotal scale. CashBasis (V1.1) uses
  * cash-basis recognition on the same dynamic scale. FixedPrecision
- * (fixLendingProtocolV1_2 or V1.2) keeps cash-basis recognition and adds the lifetime base
+ * (fixLendingProtocolV1_2 or V1.3) keeps cash-basis recognition and adds the lifetime base
  * grid.
  */
 enum class VaultVersion : uint8_t {

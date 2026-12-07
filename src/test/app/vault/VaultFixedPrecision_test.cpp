@@ -881,11 +881,11 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
     // follows its AssetsTotal, so this uses a cap with more digits than an
     // STAmount holds.
     void
-    testAssetsMaximumRejectedOnExistingVaultAfterV12()
+    testAssetsMaximumRejectedOnExistingVaultAfterV13()
     {
         using namespace test::jtx;
 
-        testcase("Existing CashBasis vault after V1.2: VaultSet rejects an unrepresentable cap");
+        testcase("Existing CashBasis vault after V1.3: VaultSet rejects an unrepresentable cap");
 
         Account const issuer{"issuer"};
         Account const owner{"owner"};
@@ -921,15 +921,15 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
     }
 
     // A Vault created before featureLendingProtocolV1_3 keeps an AssetsMaximum
-    // that is off the 10^-Scale grid. After V1.2 the stored cap does not block
+    // that is off the 10^-Scale grid. After V1.3 the stored cap does not block
     // VaultSet, the owner can replace it with an on-grid cap, and the new cap is
     // enforced on deposit.
     void
-    testOffGridAssetsMaximumReplacedAfterV12()
+    testOffGridAssetsMaximumReplacedAfterV13()
     {
         using namespace test::jtx;
 
-        testcase("Existing vault with an off-grid cap: VaultSet replaces it after V1.2");
+        testcase("Existing vault with an off-grid cap: VaultSet replaces it after V1.3");
 
         Account const issuer{"issuer"};
         Account const owner{"owner"};
@@ -1228,8 +1228,8 @@ public:
         testAssetsMaximumNotCheckedOnSetWithoutFix();
         testAssetsMaximumIntegralAssets();
         testAssetsMaximumOffGridAcceptedOnCashBasis();
-        testAssetsMaximumRejectedOnExistingVaultAfterV12();
-        testOffGridAssetsMaximumReplacedAfterV12();
+        testAssetsMaximumRejectedOnExistingVaultAfterV13();
+        testOffGridAssetsMaximumReplacedAfterV13();
         testDepositCoarseningRefusedInsteadOfAssociateAssetRounding();
         testShareCountMovesRequestedAmount();
         testShareCountClawbackOfEverything();

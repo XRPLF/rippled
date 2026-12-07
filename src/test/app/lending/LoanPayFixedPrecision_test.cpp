@@ -3452,7 +3452,7 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
             };
         };
 
-        // CashBasis vault: V1_1 without V1_2, and without the fix.
+        // CashBasis vault: V1_1 without V1_3, and without the fix.
         auto const oldResult =
             run((testableAmendments() | featureLendingProtocolV1_1) - featureLendingProtocolV1_3 -
                 fixLendingProtocolV1_2);

@@ -75,9 +75,9 @@ class LoanBroker_test : public beast::unit_test::Suite
     // Ensure that all the features needed for Lending Protocol are included,
     // even if they are set to unsupported.
     //
-    // V1.1 and V1.2 are excluded from the default set: V1.1 adds the
+    // V1.1 and V1.3 are excluded from the default set: V1.1 adds the
     // closed-ended Vault gate (and, with fixLendingProtocolV1_2, FixedPrecision
-    // Vaults) and V1.2 adds LoanBroker domains, while this suite primarily
+    // Vaults) and V1.3 adds LoanBroker domains, while this suite primarily
     // exercises legacy LoanBroker mechanics on open-ended Vaults. Tests for
     // the new behavior opt the amendments back in explicitly.
     FeatureBitset const all_{
