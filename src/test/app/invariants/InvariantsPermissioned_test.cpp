@@ -730,12 +730,14 @@ class InvariantsPermissioned_test : public InvariantsBase
 
         testcase << "PermissionedDEX directory page domain";
 
+        enum class ExpectedInvariant { Pass, Fail };
+
         // Tx is OfferCreate on pd2; the visited page is a book directory page of pd1.
         auto const check = [this](
                                FeatureBitset features,
                                std::optional<std::vector<UInt256>> const& entriesBefore,
                                std::vector<UInt256> const& entriesAfter,
-                               bool const expectInvariantFailure) {
+                               ExpectedInvariant const expected) {
             Env env(*this, features);
 
             Account const a1{"A1"};
@@ -773,8 +775,8 @@ class InvariantsPermissioned_test : public InvariantsBase
             beast::Journal const jlog{sink};
             bool const passed =
                 invariant.finalize(tx, tesSUCCESS, XRPAmount{}, *env.current(), jlog);
-            BEAST_EXPECT(passed != expectInvariantFailure);
-            if (expectInvariantFailure)
+            BEAST_EXPECT(passed == (expected == ExpectedInvariant::Pass));
+            if (expected == ExpectedInvariant::Fail)
             {
                 BEAST_EXPECT(sink.messages().str().contains("transaction consumed wrong domains"));
             }
@@ -791,19 +793,19 @@ class InvariantsPermissioned_test : public InvariantsBase
         UInt256 const k3{3};
 
         // The page lost an entry: an offer left pd1's book.
-        check(pre, {{k1, k2}}, {k1}, true);
-        check(post, {{k1, k2}}, {k1}, false);
+        check(pre, {{k1, k2}}, {k1}, ExpectedInvariant::Fail);
+        check(post, {{k1, k2}}, {k1}, ExpectedInvariant::Pass);
 
         // The page kept its entries and was only relinked.
-        check(pre, {{k1, k2}}, {k1, k2}, true);
-        check(post, {{k1, k2}}, {k1, k2}, false);
+        check(pre, {{k1, k2}}, {k1, k2}, ExpectedInvariant::Fail);
+        check(post, {{k1, k2}}, {k1, k2}, ExpectedInvariant::Pass);
 
         // The page gained an entry, even while losing another: an offer entered pd1's book.
-        check(post, {{k1, k2}}, {k1, k2, k3}, true);
-        check(post, {{k1, k2}}, {k1, k3}, true);
+        check(post, {{k1, k2}}, {k1, k2, k3}, ExpectedInvariant::Fail);
+        check(post, {{k1, k2}}, {k1, k3}, ExpectedInvariant::Fail);
 
         // The page is new.
-        check(post, std::nullopt, {k1}, true);
+        check(post, std::nullopt, {k1}, ExpectedInvariant::Fail);
     }
 
     void
