@@ -919,7 +919,8 @@ class InvariantsPermissioned_test : public InvariantsBase
     {
         using namespace test::jtx;
         testcase << "book directory base"
-                 << (features[fixCleanup3_6_0] ? "" : " (pre-fixCleanup3_6_0)");
+                 << (features[fixCleanup3_6_0] ? "" : " (pre-fixCleanup3_6_0)")
+                 << (features[fixCleanup3_2_0] ? "" : " (pre-fixCleanup3_2_0)");
 
         Env env{*this, features};
         Account const a1{"A1"};
@@ -1030,6 +1031,29 @@ class InvariantsPermissioned_test : public InvariantsBase
         }
         expectMismatch(iouBook, rootFor(iouBook, Book{usd1, usd1, std::nullopt}));
 
+        // A root whose sfExchangeRate differs from its key quality, as a
+        // hybrid OfferCreate wrote it before fixCleanup3_2_0, still names the
+        // right book. Only the quality check, under fixCleanup3_2_0, rejects
+        // it.
+        {
+            auto const dir = keylet::quality(keylet::book(iouBook), quality);
+            auto const root = makeBookRootPage(dir, iouBook, quality + 1);
+
+            ValidBookDirectory invariant;
+            invariant.visitEntry(false, nullptr, root);
+            test::StreamSink sink{beast::Severity::Warning};
+            beast::Journal const jlog{sink};
+            bool const passed = invariant.finalize(tx, tesSUCCESS, XRPAmount{}, view, jlog);
+
+            bool const fix320Enabled = features[fixCleanup3_2_0];
+            BEAST_EXPECT(passed == !fix320Enabled);
+            if (fix320Enabled)
+            {
+                BEAST_EXPECT(sink.messages().str().contains(
+                    "book directory exchange rate does not match directory quality"));
+            }
+        }
+
         // A root modified without changing sfRootIndex is not rechecked, so
         // existing roots are never rejected retroactively.
         {
@@ -1107,6 +1131,8 @@ class InvariantsPermissioned_test : public InvariantsBase
         testBookDirectoryExchangeRate();
         testBookDirectoryBase(all_);
         testBookDirectoryBase(all_ - fixCleanup3_6_0);
+        testBookDirectoryBase(all_ - fixCleanup3_2_0);
+        testBookDirectoryBase(all_ - fixCleanup3_2_0 - fixCleanup3_6_0);
     }
 };
 
