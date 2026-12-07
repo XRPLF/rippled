@@ -198,7 +198,7 @@ TSAN_OPTIONS=suppressions=/tmp/test.supp ./xrpld --sanitizer
 ```
 
 - The report must have a frame with the function, the file and a line, such as
-  `#0 xrpl::(anonymous namespace)::sanitizerSelfTestRace() /.../src/xrpld/app/main/SanitizerSelfTest.cpp:33`.
+  `#0 xrpl::(anonymous namespace)::sanitizerSelfTestRace() /.../src/xrpld/app/main/SanitizerSelfTest.cpp:<line>`.
 - UndefinedBehaviorSanitizer prints the stack of a finding only with
   `UBSAN_OPTIONS=print_stacktrace=1`. The type of its suppression is
   `signed-integer-overflow`, that of LeakSanitizer is `leak`, in `LSAN_OPTIONS`.
