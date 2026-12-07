@@ -314,8 +314,8 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
         }
     }
 
-    // With fixLendingV1_2 the broker can not unimpair a loan while a payment is overdue. The
-    // loan stays impaired and the vault keeps its paper loss of the 300 lent.
+    // With fixLendingProtocolV1_2 the broker can not unimpair a loan while a payment is overdue.
+    // The loan stays impaired and the vault keeps its paper loss of the 300 lent.
     void
     testUnimpairLateLoanRejected(AssetKind kind)
     {
@@ -344,9 +344,10 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
         checkVaultLoanSums(env, fixture, {loanKeylet});
     }
 
-    // Without fixLendingV1_2 the broker can still unimpair a late loan, which clears the paper
-    // loss and leaves the due date alone. The vault is created with the amendment on, which makes
-    // it FixedPrecision, and the amendment is switched off before the broker unimpairs the loan.
+    // Without fixLendingProtocolV1_2 the broker can still unimpair a late loan, which clears the
+    // paper loss and leaves the due date alone. The vault is created with the amendment on, which
+    // makes it FixedPrecision, and the amendment is switched off before the broker unimpairs the
+    // loan.
     void
     testUnimpairLateLoanWithoutFix(AssetKind kind)
     {
@@ -354,7 +355,7 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
         using namespace loan;
 
         testcase(
-            "Lending: a late loan can be unimpaired without fixLendingV1_2, " +
+            "Lending: a late loan can be unimpaired without fixLendingProtocolV1_2, " +
             getAssetKindName(kind));
 
         Env env(*this, features());
@@ -362,7 +363,7 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
         auto const fixture = setupLendingVault(env, owner, depositor, asset, Number{1'000});
         auto const loanKeylet = openLoan(env, fixture, Number{300}, 3);
         impairWhenLate(env, owner, loanKeylet);
-        env.disableFeature(fixLendingV1_2);
+        env.disableFeature(fixLendingProtocolV1_2);
         env.close();
         std::uint32_t const dueDateBefore = env.le(loanKeylet)->at(sfNextPaymentDueDate);
 
@@ -1292,13 +1293,15 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
         BEAST_EXPECT(out.coverAvailableAfter == Number{4});
     }
 
-    // Without fixLendingV1_2, on a FixedPrecision vault created under LendingProtocolV1_3, the
-    // cover of 0.5 floors to the grid of 1 as in 3.5.0: the broker pays nothing and the vault
+    // Without fixLendingProtocolV1_2, on a FixedPrecision vault created under LendingProtocolV1_3,
+    // the cover of 0.5 floors to the grid of 1 as in 3.5.0: the broker pays nothing and the vault
     // writes off the whole principal.
     void
     testDefaultCoverBelowOneGridUnitFloorsWithoutFix()
     {
-        testcase("Lending: without fixLendingV1_2, a default's cover below one grid unit floors");
+        testcase(
+            "Lending: without fixLendingProtocolV1_2, a default's cover below one grid unit "
+            "floors");
 
         using namespace test::jtx;
         Env env(*this, fixedPrecisionAsIn350(features()));
@@ -1591,7 +1594,7 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
             },
             Case{
                 .name = "CashBasis",
-                // Keeps the Vault CashBasis once FixedPrecision moves to fixLendingV1_2.
+                // Keeps the Vault CashBasis once FixedPrecision moves to fixLendingProtocolV1_2.
                 .features = withoutFixedPrecision(base),
                 .version = VaultVersion::CashBasis,
             },
@@ -2023,7 +2026,7 @@ public:
 
     // A clawback of all cover above the minimum built the clawed amount
     // rounding to nearest, so it could round up and leave CoverAvailable below
-    // the minimum. With fixLendingV1_2 it rounds down. CashBasis has the same
+    // the minimum. With fixLendingProtocolV1_2 it rounds down. CashBasis has the same
     // bug without FixedPrecision's cover grid. Legacy vaults take the CashBasis
     // path but cannot be closed-ended, which this broker setup needs.
     void
@@ -2037,9 +2040,10 @@ public:
             FeatureBitset features;
             VaultVersion version;
         };
-        // Under fixLendingV1_2 LoanSet refuses loan B's fee, as it needs 17 digits, so every
-        // vault is created without the fix and meets it after loan B, as an existing vault does on
-        // the network. The FixedPrecision vault comes from LendingProtocolV1_3, as in 3.5.0.
+        // Under fixLendingProtocolV1_2 LoanSet refuses loan B's fee, as it needs 17 digits, so
+        // every vault is created without the fix and meets it after loan B, as an existing vault
+        // does on the network. The FixedPrecision vault comes from LendingProtocolV1_3, as
+        // in 3.5.0.
         std::vector<VersionCase> const versions{
             {
                 .name = "CashBasis",
@@ -2057,9 +2061,9 @@ public:
             for (bool const fix : {true, false})
             {
                 testcase << "Cover clawback keeps the minimum cover: " << v.name
-                         << (fix ? "" : " without fixLendingV1_2");
+                         << (fix ? "" : " without fixLendingProtocolV1_2");
 
-                Env env(*this, v.features - fixLendingV1_2);
+                Env env(*this, v.features - fixLendingProtocolV1_2);
                 auto const [issuer, owner, depositor, asset] = setupIou(
                     env,
                     {
@@ -2102,7 +2106,7 @@ public:
                 // LoanSet refuses B's fee under the fix, so B is created before it.
                 if (fix)
                 {
-                    env.enableFeature(fixLendingV1_2);
+                    env.enableFeature(fixLendingProtocolV1_2);
                     env.close();
                 }
 

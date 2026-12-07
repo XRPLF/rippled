@@ -112,13 +112,13 @@ private:
             env.close();
         }
 
-        // From FIND-010. The fees are small enough for the size bound of fixLendingV1_2. The
-        // original fees are far past it, so they run without the amendment, and without
+        // From FIND-010. The fees are small enough for the size bound of fixLendingProtocolV1_2.
+        // The original fees are far past it, so they run without the amendment, and without
         // LendingProtocolV1_3 so no FixedPrecision vault is built.
         for (bool const largeFees : {false, true})
         {
             testcase << "xrpl::loanComputePaymentParts : valid total interest"
-                     << (largeFees ? ", large fees without fixLendingV1_2" : "");
+                     << (largeFees ? ", large fees without fixLendingProtocolV1_2" : "");
 
             Env env(*this, largeFees ? withoutFixedPrecision(features) : features);
 
@@ -694,10 +694,11 @@ private:
                 Number const clawbackAmount =
                     Number{c.brokerParams.coverDeposit} - expectedCoverAfter;
                 // Before fixCleanup3_2_0 the requested amount is just above the
-                // allowed maximum and is clipped to it. With fixLendingV1_2 the
+                // allowed maximum and is clipped to it. With fixLendingProtocolV1_2 the
                 // clipped amount rounds down, so the cover lands one unit
                 // higher, still below the rounded minimum.
-                Number const expectedCoverAfterClawback = !withAmendment && features[fixLendingV1_2]
+                Number const expectedCoverAfterClawback =
+                    !withAmendment && features[fixLendingProtocolV1_2]
                     ? Number{1330651855688459000, -15}
                     : expectedCoverAfter;
 

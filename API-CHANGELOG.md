@@ -28,7 +28,7 @@ Version 3.5.1 is not yet released.
 
 ### Behavior changes in 3.5.1
 
-These transaction changes take effect once the `fixLendingV1_2` amendment is enabled:
+These transaction changes take effect once the `fixLendingProtocolV1_2` amendment is enabled:
 
 - `VaultCreate` transaction: A new vault is FixedPrecision when `LendingProtocolV1_1` and `fixCleanup3_4_0` are enabled. Previously it also needed `LendingProtocolV1_3`.
 - `VaultCreate` transaction: Vault shares no longer get `lsfMPTCanEscrow`.

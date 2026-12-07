@@ -267,7 +267,7 @@ vaultOpenZoneCapacity(SLE::ConstRef vault, Number const& roundedAmount);
  * @param vault The vault SLE.
  * @param issuance The MPTokenIssuance SLE for the vault's shares.
  * @param assets The amount of assets to convert.
- * @param rules The ledger rules. fixLendingV1_2 selects the exact conversion.
+ * @param rules The ledger rules. fixLendingProtocolV1_2 selects the exact conversion.
  *
  * @return The number of shares, or nullopt on error.
  */
@@ -286,7 +286,7 @@ assetsToSharesDeposit(
  * @param vault The vault SLE.
  * @param issuance The MPTokenIssuance SLE for the vault's shares.
  * @param shares The amount of shares to convert.
- * @param rules The ledger rules. fixLendingV1_2 selects the exact conversion.
+ * @param rules The ledger rules. fixLendingProtocolV1_2 selects the exact conversion.
  *
  * @return The number of assets, or nullopt on error.
  */
@@ -386,7 +386,7 @@ isOnVaultBaseGrid(Asset const& asset, Number const& value, int baseScale);
 checkAssetsMaximum(SLE::ConstRef vault, Number const& amount);
 
 /**
- * Controls whether to truncate shares instead of rounding. Ignored under fixLendingV1_2.
+ * Controls whether to truncate shares instead of rounding. Ignored under fixLendingProtocolV1_2.
  */
 enum class TruncateShares : bool { No = false, Yes = true };
 
@@ -440,7 +440,7 @@ checkDebitNotDust(
  * @param vault The vault SLE.
  * @param issuance The MPTokenIssuance SLE for the vault's shares.
  * @param assets The amount of assets to convert.
- * @param rules The ledger rules. fixLendingV1_2 selects the exact conversion, which always
+ * @param rules The ledger rules. fixLendingProtocolV1_2 selects the exact conversion, which always
  *              truncates and ignores truncate.
  * @param truncate Whether to truncate instead of rounding.
  * @param waive Whether to waive the unrealized-loss discount when computing
@@ -465,7 +465,7 @@ assetsToSharesWithdraw(
  * @param vault The vault SLE.
  * @param issuance The MPTokenIssuance SLE for the vault's shares.
  * @param shares The amount of shares to convert.
- * @param rules The ledger rules. fixLendingV1_2 selects the exact conversion.
+ * @param rules The ledger rules. fixLendingProtocolV1_2 selects the exact conversion.
  * @param waive Whether to waive (i.e. not subtract) the vault's unrealized
  *              loss when computing the exchange rate.
  *
@@ -493,7 +493,7 @@ sharesToAssetsWithdraw(
 isSoleShareholder(ReadView const& view, AccountID const& account, SLE::ConstRef issuance);
 
 /**
- * fixLendingV1_2 dust exit: shares are the holder's whole balance but not every outstanding
+ * fixLendingProtocolV1_2 dust exit: shares are the holder's whole balance but not every outstanding
  * share, and convert to zero assets (priced without the unrealized loss) while the vault still
  * has value. They burn for nothing; their value stays with the other holders. Callers check
  * their own request shape; ValidVault re-checks independently. Always false without the fix.
@@ -504,10 +504,10 @@ isSoleShareholder(ReadView const& view, AccountID const& account, SLE::ConstRef 
  * @param holder The account whose shares are burned.
  * @param shares The shares burned.
  * @param j Journal for reading the holder's balance.
- * @return true if the burn is a dust exit: fixLendingV1_2 is enabled, shares are the holder's
- *         whole balance but not every outstanding share, the vault has value, and shares convert
- *         to zero assets. false otherwise, including when the amendment is not enabled or the
- *         conversion fails.
+ * @return true if the burn is a dust exit: fixLendingProtocolV1_2 is enabled, shares are
+ *         the holder's whole balance but not every outstanding share, the vault has value, and
+ *         shares convert to zero assets. false otherwise, including when the amendment is not
+ *         enabled or the conversion fails.
  */
 [[nodiscard]] bool
 isDustExit(
@@ -556,7 +556,7 @@ decodeVaultVersion(std::optional<std::uint8_t> leVersion);
  * @param rules The active ledger rules.
  *
  * @return VaultVersion::FixedPrecision once featureLendingProtocolV1_1, fixCleanup3_4_0, and
- * fixLendingV1_2 or featureLendingProtocolV1_3 are enabled; VaultVersion::CashBasis
+ * fixLendingProtocolV1_2 or featureLendingProtocolV1_3 are enabled; VaultVersion::CashBasis
  * once featureLendingProtocolV1_1 is enabled; VaultVersion::Legacy otherwise.
  */
 [[nodiscard]] VaultVersion
@@ -597,7 +597,7 @@ isValidVaultKind(STTx const& tx);
 /**
  * Returns true iff the gap of a closed-ended vault satisfies
  * kMinInvestmentPeriod <= (red - sub) < kMaxInvestmentPeriod. Before
- * fixLendingV1_2 the lower bound is kLegacyMinInvestmentPeriod.
+ * fixLendingProtocolV1_2 the lower bound is kLegacyMinInvestmentPeriod.
  *
  * The arithmetic is performed in std::int64_t so that @p sub near UINT32_MAX
  * does not overflow. Shared by VaultCreate::preflight and the ValidVault
@@ -615,7 +615,7 @@ isValidClosedEndedGap(Rules const& rules, std::uint32_t sub, std::uint32_t red);
  * a loan with the given schedule. Shared by LoanSet::preclaim and the
  * ValidLoan invariant.
  *
- * With fixLendingV1_2 the final grace period must end kLoanRedemptionBuffer
+ * With fixLendingProtocolV1_2 the final grace period must end kLoanRedemptionBuffer
  * seconds before RedemptionDate: startDate + paymentInterval * paymentTotal +
  * gracePeriod + kLoanRedemptionBuffer <= redemptionDate.
  *
@@ -628,9 +628,9 @@ isValidClosedEndedGap(Rules const& rules, std::uint32_t sub, std::uint32_t red);
  * @param paymentTotal The number of scheduled payments.
  * @param gracePeriod The value of sfGracePeriod.
  * @param redemptionDate The value of sfRedemptionDate.
- * @return true if the schedule, with the grace period under fixLendingV1_2, ends at least the
- *         required buffer before redemptionDate; false otherwise, including when the final due
- *         date is after redemptionDate.
+ * @return true if the schedule, with the grace period under fixLendingProtocolV1_2, ends at
+ *         least the required buffer before redemptionDate; false otherwise, including when the
+ *         final due date is after redemptionDate.
  */
 [[nodiscard]] bool
 isValidClosedEndedLoanSchedule(

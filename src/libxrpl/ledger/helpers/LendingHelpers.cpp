@@ -386,7 +386,7 @@ isPaymentLate(ReadView const& view, SLE::ConstRef loanSle)
 [[nodiscard]] bool
 keepsLateLoanImpaired(Rules const& rules, SLE::ConstRef vaultSle)
 {
-    return rules.enabled(fixLendingV1_2) &&
+    return rules.enabled(fixLendingProtocolV1_2) &&
         getVaultVersion(vaultSle) == VaultVersion::FixedPrecision;
 }
 
@@ -802,7 +802,7 @@ computePaymentFactor(
 
     if (rules.enabled(fixCleanup3_2_0))
     {
-        Number const raisedRateMinusOne = rules.enabled(fixLendingV1_2)
+        Number const raisedRateMinusOne = rules.enabled(fixLendingProtocolV1_2)
             ? computePowerMinusOneExact(periodicRate, paymentsRemaining)
             : computePowerMinusOneHybrid(periodicRate, paymentsRemaining);
         Number const raisedRate = 1 + raisedRateMinusOne;
@@ -1091,7 +1091,7 @@ doPayment(ExtendedPaymentComponents const& payment, SLE::Ref loan)
  * in a "sandbox" using temporary variables, allowing the caller to validate
  * the result before committing changes to the actual ledger.
  *
- * Without fixLendingV1_2 the function preserves accumulated rounding errors
+ * Without fixLendingProtocolV1_2 the function preserves accumulated rounding errors
  * across the re-amortization. With it, TotalValueOutstanding is reset to the
  * scheduled value of the new PeriodicPayment (the principal for a
  * zero-interest loan), never above the old value nor below the principal.
@@ -1113,8 +1113,8 @@ tryOverpayment(
     auto const theoreticalState = computeTheoreticalLoanState(
         rules, periodicPayment, periodicRate, paymentRemaining, managementFeeRate);
 
-    // Rounding errors accumulated so far. Without fixLendingV1_2 they carry into the new value
-    // and fee.
+    // Rounding errors accumulated so far. Without fixLendingProtocolV1_2 they carry into the new
+    // value and fee.
     auto const errors = roundedOldState - theoreticalState;
 
     // Compute the new principal by applying the overpayment to the theoretical
@@ -1185,7 +1185,7 @@ tryOverpayment(
             Number::RoundingMode::Upward),
         kNumZero,
         roundedOldState.principalOutstanding);
-    bool const scheduledValueEnabled = rules.enabled(fixLendingV1_2);
+    bool const scheduledValueEnabled = rules.enabled(fixLendingProtocolV1_2);
     auto const [totalValueOutstanding, managementFeeOutstanding] = [&] {
         if (!scheduledValueEnabled)
         {
@@ -1712,7 +1712,7 @@ PaymentComponents::trackedInterestPart() const
 
 namespace {
 
-/* Splits a regular, non-final payment under fixLendingV1_2.
+/* Splits a regular, non-final payment under fixLendingProtocolV1_2.
  *
  * The value part brings TotalValueOutstanding down to the scheduled value with
  * one payment fewer, but never by more than the rounded periodic payment. The
@@ -1799,7 +1799,7 @@ computeScheduledPaymentComponents(
  *
  * This function determines how a single scheduled payment should be split among
  * the three tracked loan components. The calculation accounts for accumulated
- * rounding errors. With fixLendingV1_2, regular payments use
+ * rounding errors. With fixLendingProtocolV1_2, regular payments use
  * computeScheduledPaymentComponents instead.
  *
  * The algorithm:
@@ -1851,7 +1851,7 @@ computePaymentComponents(
         };
     }
 
-    if (rules.enabled(fixLendingV1_2))
+    if (rules.enabled(fixLendingProtocolV1_2))
     {
         return computeScheduledPaymentComponents(
             rules,
@@ -2235,7 +2235,7 @@ makeRegularPayment(
 {
     using namespace lending;
 
-    bool const paymentSizeBounded = view.rules().enabled(fixLendingV1_2);
+    bool const paymentSizeBounded = view.rules().enabled(fixLendingProtocolV1_2);
 
     XRPL_ASSERT_PARTS(
         paymentType == LoanPaymentType::Regular || paymentType == LoanPaymentType::Overpayment,
@@ -2277,9 +2277,10 @@ makeRegularPayment(
         if (amount < totalPaid + periodic.totalDue)
             break;
 
-        // fixLendingV1_2 bounds the payment size: stop before an installment whose total passes the
-        // limit. The first is always paid. Round up, so a total just past the MPT maximum is not
-        // rounded back down to it. The overpayment below has its own check against the same limit.
+        // fixLendingProtocolV1_2 bounds the payment size: stop before an installment whose total
+        // passes the limit. The first is always paid. Round up, so a total just past the MPT
+        // maximum is not rounded back down to it. The overpayment below has its own check against
+        // the same limit.
         if (paymentSizeBounded && numPayments > 0)
         {
             NumberRoundModeGuard const mg(Number::RoundingMode::Upward);
@@ -2582,10 +2583,10 @@ computeFullPaymentInterest(
     std::uint32_t startDate,
     TenthBips32 closeInterestRate)
 {
-    // fixLendingV1_2: round every step down. ToNearest can lift an intermediate onto a grid
+    // fixLendingProtocolV1_2: round every step down. ToNearest can lift an intermediate onto a grid
     // point that the final floor keeps. Operands are non-negative.
     std::optional<NumberRoundModeGuard> guard;
-    if (rules.enabled(fixLendingV1_2))
+    if (rules.enabled(fixLendingProtocolV1_2))
         guard.emplace(Number::RoundingMode::Downward);
 
     auto const accruedInterest = detail::loanAccruedInterest(
@@ -2739,10 +2740,10 @@ computeManagementFee(
     TenthBips32 managementFeeRate,
     std::int32_t scale)
 {
-    // fixLendingV1_2: round the product and quotient down. ToNearest can round the extra digit
-    // up, which the final floor cannot undo.
+    // fixLendingProtocolV1_2: round the product and quotient down. ToNearest can round the extra
+    // digit up, which the final floor cannot undo.
     std::optional<NumberRoundModeGuard> guard;
-    if (rules.enabled(fixLendingV1_2))
+    if (rules.enabled(fixLendingProtocolV1_2))
         guard.emplace(Number::RoundingMode::Downward);
     return roundToAsset(
         asset, tenthBipsOfValue(value, managementFeeRate), scale, Number::RoundingMode::Downward);

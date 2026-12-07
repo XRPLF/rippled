@@ -317,8 +317,8 @@ bool
 ValidVault::isDustExit(ReadView const& view, AccountID const& holder, Shares const& beforeShares)
     const
 {
-    // A dust exit exists only under fixLendingV1_2.
-    if (!view.rules().enabled(fixLendingV1_2))
+    // A dust exit exists only under fixLendingProtocolV1_2.
+    if (!view.rules().enabled(fixLendingProtocolV1_2))
         return false;
 
     auto const& beforeVault = beforeVault_[0];
@@ -543,7 +543,7 @@ ValidVault::finalize(
     bool const enforce = view.rules().enabled(featureSingleAssetVault);
     bool const fix340Enabled = view.rules().enabled(fixCleanup3_4_0);
     bool const fix350Enabled = view.rules().enabled(fixCleanup3_5_0);
-    bool const lendingFixEnabled = view.rules().enabled(fixLendingV1_2);
+    bool const lendingFixEnabled = view.rules().enabled(fixLendingProtocolV1_2);
 
     if (!isTesSuccess(ret))
         return true;  // Do not perform checks
@@ -1120,7 +1120,7 @@ ValidVault::finalize(
                         return false;
                     }
                     // Same rounding rule as VaultDeposit's roundsToZeroForDepositor under
-                    // fixLendingV1_2; change both together.
+                    // fixLendingProtocolV1_2; change both together.
                     auto const localMinScale =
                         std::max(minScale, computeCoarsestScale({*maybeAccDeltaAssets}));
 
@@ -1241,7 +1241,7 @@ ValidVault::finalize(
                 // the pool still held positive effective value indicates a
                 // real accounting bug, not this exception.
                 //
-                // Post-fixLendingV1_2: only a vault that holds nothing qualifies. A fully
+                // Post-fixLendingProtocolV1_2: only a vault that holds nothing qualifies. A fully
                 // impaired vault still holds its loans, which back the shares if they recover.
                 // The stored AssetsTotal is zero exactly when AssetsAvailable + AssetsDeployed is.
                 bool const nothingBacksShares = lendingFixEnabled
@@ -1372,14 +1372,14 @@ ValidVault::finalize(
                             rate != kParityRate;
                         auto expectedDestinationDelta = localPseudoDeltaAssets * -1;
                         // Without fixCleanup3_5_0 the transfer fee stays waived, whatever
-                        // fixLendingV1_2 says.
+                        // fixLendingProtocolV1_2 says.
                         if (feeAdjustedWithdrawal)
                         {
-                            // fixLendingV1_2: subtract the fee from the exact vault outflow, as
-                            // VaultWithdraw does, and only then round to the destination grid. The
-                            // expected value must sit on the same grid as the rounded destination
-                            // delta; rounding before taking off the fee leaves it off the grid, so
-                            // the two can differ by more than one unit.
+                            // fixLendingProtocolV1_2: subtract the fee from the exact vault
+                            // outflow, as VaultWithdraw does, and only then round to the
+                            // destination grid. The expected value must sit on the same grid as the
+                            // rounded destination delta; rounding before taking off the fee leaves
+                            // it off the grid, so the two can differ by more than one unit.
                             expectedDestinationDelta = lendingFixEnabled
                                 ? roundToAsset(
                                       vaultAsset,

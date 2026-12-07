@@ -145,9 +145,9 @@ escrowLockPreclaimHelper<MPTIssue>(
         return tecOBJECT_NOT_FOUND;
 
     // Escrowed vault shares are out of VaultClawback's reach, so shares cannot be escrowed. Checks
-    // the issuer, not lsfMPTCanEscrow, because share issuances created before fixLendingV1_2 have
-    // that flag.
-    if (view.rules().enabled(fixLendingV1_2))
+    // the issuer, not lsfMPTCanEscrow, because share issuances created before
+    // fixLendingProtocolV1_2 have that flag.
+    if (view.rules().enabled(fixLendingProtocolV1_2))
     {
         auto const sleIssuer = view.read(keylet::account(issuer));
         if (!sleIssuer)

@@ -519,12 +519,12 @@ class LendingHelpers_test : public beast::unit_test::Suite
         BEAST_EXPECT(abs(buggyFactor - reference) > Number(1, -12));
     }
 
-    // Under fixLendingV1_2 computePaymentFactor uses the exact function.
+    // Under fixLendingProtocolV1_2 computePaymentFactor uses the exact function.
     // Without it the factor is what the hybrid evaluator gives.
     void
     testComputePaymentFactorGating()
     {
-        testcase("computePaymentFactor: fixLendingV1_2 selects the exact factor");
+        testcase("computePaymentFactor: fixLendingProtocolV1_2 selects the exact factor");
         using namespace jtx;
         using namespace xrpl::detail;
 
@@ -532,7 +532,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
         Number const r = loanPeriodicRate(TenthBips32{60}, 60);
         std::uint32_t const n = 30;
 
-        Env const envOld{*this, testableAmendments() - fixLendingV1_2};
+        Env const envOld{*this, testableAmendments() - fixLendingProtocolV1_2};
         Env const envNew{*this};
         auto const& rulesOld = envOld.current()->rules();
         auto const& rulesNew = envNew.current()->rules();
@@ -566,7 +566,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
 
     // The principal part of a payment may not exceed the value part minus the
     // fee part, so the interest part is never negative. The cap is in
-    // computeScheduledPaymentComponents (fixLendingV1_2). A loan whose
+    // computeScheduledPaymentComponents (fixLendingProtocolV1_2). A loan whose
     // principal is ahead of its schedule by more than the interest of one
     // period has a target principal step larger than the instalment.
     void
@@ -626,18 +626,19 @@ class LendingHelpers_test : public beast::unit_test::Suite
     }
 
     // Without fixCleanup3_2_0 the factor is the original one, whatever
-    // fixLendingV1_2 says.
+    // fixLendingProtocolV1_2 says.
     void
     testComputePaymentFactorWithoutCleanup320()
     {
-        testcase("computePaymentFactor: fixLendingV1_2 does not change the pre-3_2_0 factor");
+        testcase(
+            "computePaymentFactor: fixLendingProtocolV1_2 does not change the pre-3_2_0 factor");
         using namespace jtx;
         using namespace xrpl::detail;
 
         Env const env{*this, testableAmendments() - fixCleanup3_2_0};
         auto const& rules = env.current()->rules();
         BEAST_EXPECT(!rules.enabled(fixCleanup3_2_0));
-        BEAST_EXPECT(rules.enabled(fixLendingV1_2));
+        BEAST_EXPECT(rules.enabled(fixLendingProtocolV1_2));
         for (auto const& [rate, total] : {
                  std::pair{loanPeriodicRate(TenthBips32{60}, 60), 30U},
                  std::pair{loanPeriodicRate(TenthBips32{5'000}, 30 * 24 * 3600), 12U},
@@ -776,7 +777,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
     }
 
     // Random loans, and the 16-digit loans below, run to the end under
-    // fixLendingV1_2: created under it, and created without it (stored
+    // fixLendingProtocolV1_2: created under it, and created without it (stored
     // PeriodicPayment and value from the old factor) and paid under it.
     void
     testScheduleSweep()
@@ -784,7 +785,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
         testcase("Schedule sweep: every payment under the exact factor is valid");
         using namespace jtx;
 
-        Env const envOld{*this, testableAmendments() - fixLendingV1_2};
+        Env const envOld{*this, testableAmendments() - fixLendingProtocolV1_2};
         Env const envNew{*this};
         Rules const& rulesOld = envOld.current()->rules();
         Rules const& rulesNew = envNew.current()->rules();
@@ -1082,7 +1083,8 @@ class LendingHelpers_test : public beast::unit_test::Suite
 
             Env const env{
                 *this,
-                tc.fixEnabled ? testableAmendments() : testableAmendments() - fixLendingV1_2};
+                tc.fixEnabled ? testableAmendments()
+                              : testableAmendments() - fixLendingProtocolV1_2};
             auto const fee =
                 computeManagementFee(env.current()->rules(), iou, tc.value, tc.rate, tc.scale);
             BEAST_EXPECTS(
@@ -1272,7 +1274,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
             std::uint32_t startDate;
             TenthBips32 closeInterestRate;
             Number expectedFullPaymentInterest;
-            // With fixLendingV1_2 every step rounds down.
+            // With fixLendingProtocolV1_2 every step rounds down.
             Number expectedFullPaymentInterestFixed;
         };
 
@@ -1324,7 +1326,8 @@ class LendingHelpers_test : public beast::unit_test::Suite
 
                 Env const env{
                     *this,
-                    fixEnabled ? testableAmendments() : testableAmendments() - fixLendingV1_2};
+                    fixEnabled ? testableAmendments()
+                               : testableAmendments() - fixLendingProtocolV1_2};
                 auto const expected = fixEnabled ? tc.expectedFullPaymentInterestFixed
                                                  : tc.expectedFullPaymentInterest;
                 auto const computedFullPaymentInterest = computeFullPaymentInterest(
@@ -1347,7 +1350,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
     // The full payment interest is rounded down to the loan scale. Each case
     // has an exact value just below a whole unit, so that ToNearest at 19
     // digits lands on the unit and the round down keeps it. The expected
-    // result is floor(exact) with fixLendingV1_2 and floor(exact) + 1 without.
+    // result is floor(exact) with fixLendingProtocolV1_2 and floor(exact) + 1 without.
     void
     testComputeFullPaymentInterestRoundsDown()
     {
@@ -1429,7 +1432,8 @@ class LendingHelpers_test : public beast::unit_test::Suite
 
                 Env const env{
                     *this,
-                    fixEnabled ? testableAmendments() : testableAmendments() - fixLendingV1_2};
+                    fixEnabled ? testableAmendments()
+                               : testableAmendments() - fixLendingProtocolV1_2};
                 auto const interest = computeFullPaymentInterest(
                     env.current()->rules(),
                     tc.principal,
@@ -2059,10 +2063,10 @@ class LendingHelpers_test : public beast::unit_test::Suite
             };
         };
 
-        // fixLendingV1_2 sets the new value to the scheduled value; it is
+        // fixLendingProtocolV1_2 sets the new value to the scheduled value; it is
         // checked separately below.
-        auto const fixedOpt = run(testableAmendments() - fixLendingV1_2);
-        auto const legacyOpt = run(testableAmendments() - fixCleanup3_2_0 - fixLendingV1_2);
+        auto const fixedOpt = run(testableAmendments() - fixLendingProtocolV1_2);
+        auto const legacyOpt = run(testableAmendments() - fixCleanup3_2_0 - fixLendingProtocolV1_2);
         auto const scheduledOpt = run(testableAmendments());
         if (!fixedOpt || !legacyOpt || !scheduledOpt)
         {
@@ -2072,7 +2076,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
             return;
         }
         Outcome const& scheduled = *scheduledOpt;
-        // Under fixLendingV1_2 the new value is the scheduled value of the
+        // Under fixLendingProtocolV1_2 the new value is the scheduled value of the
         // new periodic payment, and the management fee is rounded down from the
         // new interest.
         BEAST_EXPECT((scheduled.newState.valueOutstanding == Number{100'393'005, -5}));

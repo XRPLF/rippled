@@ -45,10 +45,10 @@
 
 namespace xrpl {
 
-// fixLendingV1_2 rounds share conversions down to the vault's conversion grid: one drop of XRP,
-// one MPT, or one unit of a FixedPrecision IOU vault's base Scale. After a near-total loss every
-// holder's shares can convert to zero, and a VaultWithdraw or VaultClawback that burns shares for
-// nothing is refused unless it burns every outstanding share. With two or more such holders the
+// fixLendingProtocolV1_2 rounds share conversions down to the vault's conversion grid: one drop of
+// XRP, one MPT, or one unit of a FixedPrecision IOU vault's base Scale. After a near-total loss
+// every holder's shares can convert to zero, and a VaultWithdraw or VaultClawback that burns shares
+// for nothing is refused unless it burns every outstanding share. With two or more such holders the
 // vault could never be emptied. A dust exit lets a holder burn its whole balance for nothing.
 class VaultDustExit_test : public VaultFixedPrecisionBase
 {
@@ -88,9 +88,9 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
         // tfLoanDefault, then the loan is deleted and the vault reaches its Redemption phase;
         // tfLoanImpair leaves the loan open.
         std::uint32_t loanManageFlag = tfLoanDefault;
-        // A CashBasis or Legacy vault is created without fixLendingV1_2, which is then enabled
-        // when fix is set. A FixedPrecision vault is created under fixLendingV1_2, or under
-        // LendingProtocolV1_3 when fix is not set (featuresFor).
+        // A CashBasis or Legacy vault is created without fixLendingProtocolV1_2, which is then
+        // enabled when fix is set. A FixedPrecision vault is created under fixLendingProtocolV1_2,
+        // or under LendingProtocolV1_3 when fix is not set (featuresFor).
         bool fix = true;
         // The vault owner is the first holder.
         bool ownerHolds = false;
@@ -174,7 +174,7 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
                 return withoutFixedPrecision(features());
             case VaultVersion::Legacy:
                 return features() - featureLendingProtocolV1_1 - featureLendingProtocolV1_3 -
-                    fixLendingV1_2;
+                    fixLendingProtocolV1_2;
         }
         return features();
     }
@@ -332,12 +332,12 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
         {
             BEAST_EXPECT(getVaultVersion(sle) == s.version);
         }
-        if (s.fix && !env.current()->rules().enabled(fixLendingV1_2))
+        if (s.fix && !env.current()->rules().enabled(fixLendingProtocolV1_2))
         {
-            env.enableFeature(fixLendingV1_2);
+            env.enableFeature(fixLendingProtocolV1_2);
             env.close();
         }
-        BEAST_EXPECT(env.current()->rules().enabled(fixLendingV1_2) == s.fix);
+        BEAST_EXPECT(env.current()->rules().enabled(fixLendingProtocolV1_2) == s.fix);
 
         Number principal{0};
         for (std::size_t i = 0; i < w.holders.size(); ++i)
@@ -768,13 +768,14 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
         }
     }
 
-    // Without fixLendingV1_2 there is no dust exit. The share conversions round to nearest, and
-    // half a unit rounds to zero: fixCleanup3_4_0 refuses the zero-payout withdrawal, and the
+    // Without fixLendingProtocolV1_2 there is no dust exit. The share conversions round to nearest,
+    // and half a unit rounds to zero: fixCleanup3_4_0 refuses the zero-payout withdrawal, and the
     // zero-recovery clawback still fails ValidVault, as before.
     void
     testWithoutFix(VaultVersion version)
     {
-        testcase("No dust exit without fixLendingV1_2, " + versionName(version) + " MPT vault");
+        testcase(
+            "No dust exit without fixLendingProtocolV1_2, " + versionName(version) + " MPT vault");
         test::jtx::Env env{*this, featuresFor(version, false)};
         Scenario s = integralScenario(version, AssetType::MPT);
         s.fix = false;
@@ -828,15 +829,15 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
     }
 
     // In a fully impaired vault, a redemption would burn shares for nothing while they still claim
-    // half of the loan. fixLendingV1_2 refuses it, in any form; once the loan is repaid both
-    // holders get their 1000 back. Without the fix the first holder's shares burn for nothing and
-    // the second, now the only holder, takes all 2000 after the repayment.
+    // half of the loan. fixLendingProtocolV1_2 refuses it, in any form; once the loan is repaid
+    // both holders get their 1000 back. Without the fix the first holder's shares burn for nothing
+    // and the second, now the only holder, takes all 2000 after the repayment.
     void
     testFullyImpairedRedemption(VaultVersion version, AssetType assetType, bool fix)
     {
         testcase(
             "Redemption from a fully impaired " + versionName(version) + " " + name(assetType) +
-            " vault" + (fix ? "" : " without fixLendingV1_2"));
+            " vault" + (fix ? "" : " without fixLendingProtocolV1_2"));
         using namespace test::jtx;
         Env env{*this, featuresFor(version, fix)};
         World const w = setupFullyImpaired(env, version, assetType, fix);
@@ -890,13 +891,13 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
 
     // The fully impaired loan defaults with no cover: the loss is realized and the vault holds
     // nothing. Both holders burn their shares for nothing, the second by a final withdrawal, and
-    // the vault is deleted. The same with or without fixLendingV1_2.
+    // the vault is deleted. The same with or without fixLendingProtocolV1_2.
     void
     testFullyImpairedDefault(VaultVersion version, AssetType assetType, bool fix)
     {
         testcase(
             "Exit after a fully impaired " + versionName(version) + " " + name(assetType) +
-            " vault defaults" + (fix ? "" : " without fixLendingV1_2"));
+            " vault defaults" + (fix ? "" : " without fixLendingProtocolV1_2"));
         using namespace test::jtx;
         Env env{*this, featuresFor(version, fix)};
         World const w = setupFullyImpaired(env, version, assetType, fix);

@@ -365,9 +365,10 @@ private:
         auto const initialVaultAssets = *maybeInitialVaultAssets;
 
         // 5. Execution Loop
-        // fixLendingV1_2 re-aligns the value after an overpayment and computes
+        // fixLendingProtocolV1_2 re-aligns the value after an overpayment and computes
         // the amortization factor exactly, so the first overpayment is applied.
-        int const firstAppliedOverpayment = env.current()->rules().enabled(fixLendingV1_2) ? 0 : 2;
+        int const firstAppliedOverpayment =
+            env.current()->rules().enabled(fixLendingProtocolV1_2) ? 0 : 2;
         int yieldTheftCount = 0;
         auto previousAssetsTotal = initialVaultAssets;
 
@@ -814,11 +815,12 @@ private:
             .vaultScale = std::nullopt,
         };
 
-        // fixLendingV1_2 sets the new value to the scheduled value, which
+        // fixLendingProtocolV1_2 sets the new value to the scheduled value, which
         // moves the legacy management fee by one unit; leave it out to isolate
         // fixCleanup3_2_0.
-        Result const feeFixed = runScenario(all_ - fixLendingV1_2, feeCase);
-        Result const feeLegacy = runScenario(all_ - fixCleanup3_2_0 - fixLendingV1_2, feeCase);
+        Result const feeFixed = runScenario(all_ - fixLendingProtocolV1_2, feeCase);
+        Result const feeLegacy =
+            runScenario(all_ - fixCleanup3_2_0 - fixLendingProtocolV1_2, feeCase);
 
         // With the fix the principal is the exact reduction; without it the lossy
         // (P * factor) / factor round-trip leaves it one scale-unit high.
@@ -918,8 +920,8 @@ private:
     {
         testcase << "bug: tryOverpayment asserts 'other values add up correctly', "
                  << overpaymentPercent << "% overpayment, fixCleanup3_2_0 "
-                 << (features[fixCleanup3_2_0] ? "on" : "off") << ", fixLendingV1_2 "
-                 << (features[fixLendingV1_2] ? "on" : "off");
+                 << (features[fixCleanup3_2_0] ? "on" : "off") << ", fixLendingProtocolV1_2 "
+                 << (features[fixLendingProtocolV1_2] ? "on" : "off");
 
         using namespace jtx;
         using namespace loan;
@@ -1011,7 +1013,7 @@ private:
     // IOU case: loan drew 100% of the vault and is fully impaired, so
     // AssetsTotal == LossUnrealized exactly -> pool value net of the loss is
     // zero -> zero-value withdrawal -> tesSUCCESS under fixCleanup3_4_0.
-    // fixLendingV1_2 refuses it (tecPRECISION_LOSS): the vault still holds the
+    // fixLendingProtocolV1_2 refuses it (tecPRECISION_LOSS): the vault still holds the
     // loan, which backs the share if it recovers.
     void
     testBugVaultWithdrawFixedSharesRoundsToZero(FeatureBitset features)
@@ -1074,14 +1076,15 @@ private:
         BEAST_EXPECT(vaultSle->at(sfLossUnrealized) > beast::kZero);
 
         // (AssetsTotal 4M - LossUnrealized 2M) * 1 share / 4M shares = 0.5,
-        // rounds down to zero drops. fixLendingV1_2 refuses a zero payout on
+        // rounds down to zero drops. fixLendingProtocolV1_2 refuses a zero payout on
         // either withdrawal branch, so it fails cleanly without fixCleanup3_4_0
         // too.
         auto const shareAsset = vaultSle->at(sfShareMPTID);
         STAmount const oneShare{MPTIssue{shareAsset}, Number(1)};
 
         env(v.withdraw({.depositor = lender, .id = broker.vaultKeylet().key, .amount = oneShare}),
-            Ter(fixed || features[fixLendingV1_2] ? tecPRECISION_LOSS : tecINVARIANT_FAILED));
+            Ter(fixed || features[fixLendingProtocolV1_2] ? tecPRECISION_LOSS
+                                                          : tecINVARIANT_FAILED));
         env.close();
 
         // Same bug, IOU asset. Needs a 2nd, minimal depositor: a sole
@@ -1166,7 +1169,7 @@ private:
                 return;
             auto const iouSharesOutstandingBefore = iouIssuanceBefore->at(sfOutstandingAmount);
             TER expected = fixed ? TER{tesSUCCESS} : TER{tecINVARIANT_FAILED};
-            if (features[fixLendingV1_2])
+            if (features[fixLendingProtocolV1_2])
                 expected = tecPRECISION_LOSS;
             env(v.withdraw({
                     .depositor = iouLender,
@@ -1176,9 +1179,9 @@ private:
                 Ter(expected));
             env.close();
 
-            // fixLendingV1_2 refuses the burn: the share still claims part of the loan should
-            // it recover.
-            if (features[fixLendingV1_2])
+            // fixLendingProtocolV1_2 refuses the burn: the share still claims part of the loan
+            // should it recover.
+            if (features[fixLendingProtocolV1_2])
             {
                 BEAST_EXPECT(lenderShares() == iouLenderSharesBefore);
             }
@@ -1348,7 +1351,7 @@ private:
         env.close();
     }
 
-    // ---- fixLendingV1_2 schedule: on-time payments and overpayments ----
+    // ---- fixLendingProtocolV1_2 schedule: on-time payments and overpayments ----
 
     static constexpr std::uint32_t kThirtyDays = 30 * 24 * 60 * 60;
 
@@ -1359,7 +1362,7 @@ private:
     };
 
     // The vault version is fixed when the vault is created; the vault keeps it
-    // after fixLendingV1_2 is enabled.
+    // after fixLendingProtocolV1_2 is enabled.
     [[nodiscard]] std::vector<VersionCase>
     versionCases() const
     {
@@ -1368,7 +1371,7 @@ private:
             {
                 .name = "CashBasis",
                 .features = (all_ | featureLendingProtocolV1_1) - featureLendingProtocolV1_3 -
-                    fixLendingV1_2,
+                    fixLendingProtocolV1_2,
             },
             {
                 .name = "FixedPrecision",
@@ -1409,7 +1412,7 @@ private:
         jtx::Account pseudoAccount;
     };
 
-    // Creates a vault under features, enables fixLendingV1_2 if
+    // Creates a vault under features, enables fixLendingProtocolV1_2 if
     // enableFix is set, creates the loan, funds the borrower, and runs test.
     void
     withLoan(
@@ -1454,9 +1457,9 @@ private:
 
         auto const loan = createLoan(
             env, row.assetType, brokerParams, loanParams, issuer, lender, borrower, [&](Env& e) {
-                if (enableFix && !e.current()->rules().enabled(fixLendingV1_2))
+                if (enableFix && !e.current()->rules().enabled(fixLendingProtocolV1_2))
                 {
-                    e.enableFeature(fixLendingV1_2);
+                    e.enableFeature(fixLendingProtocolV1_2);
                     e.close();
                 }
             });
@@ -1584,7 +1587,7 @@ private:
         };
     }
 
-    // With fixLendingV1_2 every on-time payment brings
+    // With fixLendingProtocolV1_2 every on-time payment brings
     // TotalValueOutstanding down to the scheduled value with one payment
     // fewer. makeLoanPayments checks each payment against the rounded
     // PeriodicPayment, the last one included.
@@ -1631,7 +1634,7 @@ private:
         };
         for (auto const& version : versionCases())
         {
-            if (version.features[fixLendingV1_2])
+            if (version.features[fixLendingProtocolV1_2])
                 continue;
             testcase << "Schedule guarantees: " << version.name << " " << row.name;
             withLoan(version.features, true, row, 0, [&](jtx::Env& env, LoanContext const& c) {
@@ -1772,7 +1775,7 @@ private:
         }
     }
 
-    // Without fixLendingV1_2 the parts are rounded separately: the second
+    // Without fixLendingProtocolV1_2 the parts are rounded separately: the second
     // payment of the 16-digit loan is one unit below floor(PeriodicPayment),
     // and a fifth overpayment leaves the value one unit off the schedule.
     void
@@ -1796,10 +1799,10 @@ private:
 
         for (auto const& version : versionCases())
         {
-            if (version.features[fixLendingV1_2])
+            if (version.features[fixLendingProtocolV1_2])
                 continue;
 
-            testcase << "Without fixLendingV1_2: " << version.name;
+            testcase << "Without fixLendingProtocolV1_2: " << version.name;
             withLoan(
                 version.features, false, schedule, 0, [&](jtx::Env& env, LoanContext const& c) {
                     auto const loan = env.le(c.loanKeylet);
@@ -1856,7 +1859,7 @@ private:
         }
     }
 
-    // A loan created without fixLendingV1_2 that carries one unit above
+    // A loan created without fixLendingProtocolV1_2 that carries one unit above
     // its rounded schedule after payment 10. The amendment is then enabled and
     // the rest of the loan is paid with and without an overpayment.
     void
@@ -1871,11 +1874,11 @@ private:
         };
         for (auto const& version : versionCases())
         {
-            if (version.features[fixLendingV1_2])
+            if (version.features[fixLendingProtocolV1_2])
                 continue;
             for (bool const overpay : {false, true})
             {
-                testcase << "Loan created before fixLendingV1_2: " << version.name
+                testcase << "Loan created before fixLendingProtocolV1_2: " << version.name
                          << (overpay ? ", with an overpayment" : "");
                 withLoan(
                     version.features,
@@ -1897,7 +1900,7 @@ private:
                         Number const unit{1, -5};
                         BEAST_EXPECT(excess() == unit);
 
-                        env.enableFeature(fixLendingV1_2);
+                        env.enableFeature(fixLendingProtocolV1_2);
                         env.close();
 
                         if (!overpay)
@@ -1926,7 +1929,7 @@ private:
 
     // An MPT loan whose PeriodicPayment is below one unit and whose management
     // fee is one unit, so one instalment is all management fee. Without
-    // fixLendingV1_2 that instalment (the ninth) is rejected and the loan
+    // fixLendingProtocolV1_2 that instalment (the ninth) is rejected and the loan
     // can only default. With it the first instalment is fee-only: the borrower
     // pays the fee, and the vault, owed nothing, receives nothing.
     void
@@ -1956,12 +1959,12 @@ private:
 
         for (auto const& version : versionCases())
         {
-            if (version.features[fixLendingV1_2])
+            if (version.features[fixLendingProtocolV1_2])
                 continue;
             for (bool const enableFix : {false, true})
             {
                 testcase << "Fee-only instalment: " << version.name
-                         << (enableFix ? ", with" : ", without") << " fixLendingV1_2";
+                         << (enableFix ? ", with" : ", without") << " fixLendingProtocolV1_2";
                 withLoan(
                     version.features, enableFix, row, 0, [&](jtx::Env& env, LoanContext const& c) {
                         auto const assetsAvailable = [&] {
@@ -2115,7 +2118,8 @@ private:
     }
 
     // Loans whose last payment needed a unit above the rounded PeriodicPayment. Only a
-    // FixedPrecision vault (fixLendingV1_2 or LendingProtocolV1_3) gives them this LoanScale.
+    // FixedPrecision vault (fixLendingProtocolV1_2 or LendingProtocolV1_3) gives them this
+    // LoanScale.
     void
     testLastPaymentExtraUnit()
     {
@@ -2147,7 +2151,7 @@ private:
         }
     }
 
-    // ---- fixLendingV1_2 amortization factor: loans that predate it ----
+    // ---- fixLendingProtocolV1_2 amortization factor: loans that predate it ----
 
     struct LoanSnapshot
     {
@@ -2279,7 +2283,7 @@ private:
     }
 
     // A loan is created and two installments are paid without
-    // fixLendingV1_2, on a vault without it. The amendment is enabled and the
+    // fixLendingProtocolV1_2, on a vault without it. The amendment is enabled and the
     // loan is paid to the end with the given kind of payment. Rates and terms
     // are chosen so that the old amortization factor is measurably off: the
     // stored PeriodicPayment differs from the one the exact factor gives.
@@ -2313,7 +2317,8 @@ private:
         };
         for (auto const& version : versionCases())
         {
-            if (version.features[fixLendingV1_2] || version.features[featureLendingProtocolV1_3])
+            if (version.features[fixLendingProtocolV1_2] ||
+                version.features[featureLendingProtocolV1_3])
                 continue;
             VaultVersion const expectedVersion = std::string_view{version.name} == "Legacy"
                 ? VaultVersion::Legacy
@@ -2327,7 +2332,7 @@ private:
                          UpgradePayment::FullPayment,
                      })
                 {
-                    testcase << "Loan created before fixLendingV1_2, exact factor after: "
+                    testcase << "Loan created before fixLendingProtocolV1_2, exact factor after: "
                              << version.name << ", " << row.name << ", " << toString(payment);
                     withLoan(
                         version.features,
@@ -2357,7 +2362,7 @@ private:
         if (!BEAST_EXPECT(vault))
             return;
         BEAST_EXPECT(getVaultVersion(vault) == expectedVersion);
-        BEAST_EXPECT(!env.current()->rules().enabled(fixLendingV1_2));
+        BEAST_EXPECT(!env.current()->rules().enabled(fixLendingProtocolV1_2));
 
         std::string const where = toString(payment);
         std::int32_t const scale = env.le(c.loanKeylet)->at(sfLoanScale);
@@ -2372,9 +2377,9 @@ private:
         payAndCheck(env, c, installments(env, c, 2), 0, where + ": before the amendment");
         BEAST_EXPECT(snapshotOf(env, c.loanKeylet).remaining == row.paymentTotal - 2);
 
-        env.enableFeature(fixLendingV1_2);
+        env.enableFeature(fixLendingProtocolV1_2);
         env.close();
-        BEAST_EXPECT(env.current()->rules().enabled(fixLendingV1_2));
+        BEAST_EXPECT(env.current()->rules().enabled(fixLendingProtocolV1_2));
         BEAST_EXPECT(getVaultVersion(env.le(c.broker.vaultKeylet())) == expectedVersion);
 
         // The exact factor gives another PeriodicPayment: this is a loan
@@ -2451,7 +2456,7 @@ private:
         }
     }
 
-    // Pinned, accepted behaviour: a pre-fixLendingV1_2 loan keeps its slightly low
+    // Pinned, accepted behaviour: a pre-fixLendingProtocolV1_2 loan keeps its slightly low
     // PeriodicPayment. After the fix, overpayments re-amortize from that base: ~6% overpaid sheds
     // nearly all interest, later overpayments are ignored, and the loan still pays off. The loss is
     // bounded by the remaining interest.
@@ -2471,7 +2476,7 @@ private:
             .mptAssetScale = 1,
         };
         auto const cashBasis = withoutFixedPrecision(all_ | featureLendingProtocolV1_1);
-        testcase << "Loan created before fixLendingV1_2, under-charged, overpaid after";
+        testcase << "Loan created before fixLendingProtocolV1_2, under-charged, overpaid after";
         withLoan(cashBasis, false, row, tfLoanOverpayment, [&](Env& env, LoanContext const& c) {
             BEAST_EXPECT(
                 getVaultVersion(env.le(c.broker.vaultKeylet())) == VaultVersion::CashBasis);
@@ -2503,7 +2508,7 @@ private:
             Number const createdPayment{2'500'000'003'287'679'468LL, -6};
             BEAST_EXPECT(periodicPayment() == createdPayment);
 
-            env.enableFeature(fixLendingV1_2);
+            env.enableFeature(fixLendingProtocolV1_2);
             env.close();
 
             // The first regular payment re-syncs the loan: it is all principal.
@@ -2726,7 +2731,7 @@ private:
         char const* name;
         Number principal;
         std::uint32_t paymentTotal;
-        // The management fee stored by LoanSet without and with fixLendingV1_2.
+        // The management fee stored by LoanSet without and with fixLendingProtocolV1_2.
         Number feeBefore;
         Number feeAfter;
     };
@@ -2778,7 +2783,7 @@ private:
         };
     }
 
-    // LoanSet rounds the management fee down exactly with fixLendingV1_2.
+    // LoanSet rounds the management fee down exactly with fixLendingProtocolV1_2.
     // Without it the fee can be one unit high.
     void
     testManagementFeeRoundsDown()
@@ -2787,12 +2792,12 @@ private:
         {
             for (bool const fix : {false, true})
             {
-                if (!fix && version.features[fixLendingV1_2])
+                if (!fix && version.features[fixLendingProtocolV1_2])
                     continue;
                 for (auto const& row : managementFeeRows())
                 {
                     testcase << "Management fee of " << row.name << ": " << version.name
-                             << (fix ? " with" : " without") << " fixLendingV1_2";
+                             << (fix ? " with" : " without") << " fixLendingProtocolV1_2";
                     withLoan(
                         version.features,
                         fix,
@@ -2813,7 +2818,7 @@ private:
         }
     }
 
-    // A loan created without fixLendingV1_2 can store a management fee one
+    // A loan created without fixLendingProtocolV1_2 can store a management fee one
     // unit above the exact one. After the amendment the fee recomputed on an
     // overpayment is rounded down exactly. The loan must still pay off to zero,
     // with and without an overpayment.
@@ -2822,7 +2827,7 @@ private:
     {
         for (auto const& version : versionCases())
         {
-            if (version.features[fixLendingV1_2])
+            if (version.features[fixLendingProtocolV1_2])
                 continue;
             for (auto const& row : managementFeeRows())
             {
@@ -2830,8 +2835,9 @@ private:
                 {
                     if (overpay && row.paymentTotal == 1)
                         continue;
-                    testcase << "Management fee of loan created before fixLendingV1_2: " << row.name
-                             << ", " << version.name << (overpay ? ", with an overpayment" : "");
+                    testcase << "Management fee of loan created before fixLendingProtocolV1_2: "
+                             << row.name << ", " << version.name
+                             << (overpay ? ", with an overpayment" : "");
                     withLoan(
                         version.features,
                         false,
@@ -2843,7 +2849,7 @@ private:
                                 return;
                             BEAST_EXPECT(loan->at(sfManagementFeeOutstanding) == row.feeBefore);
 
-                            env.enableFeature(fixLendingV1_2);
+                            env.enableFeature(fixLendingProtocolV1_2);
                             env.close();
 
                             for (std::uint32_t n = 0; n < row.paymentTotal; ++n)
@@ -2908,7 +2914,7 @@ private:
     }
 
     // The full payment interest is rounded down at every step with
-    // fixLendingV1_2. Without it the borrower pays one unit more on this
+    // fixLendingProtocolV1_2. Without it the borrower pays one unit more on this
     // loan. The management fee rate is zero, so the charge is the interest.
     void
     testFullPaymentInterest()
@@ -2917,7 +2923,7 @@ private:
         for (auto const& version : versionCases())
         {
             testcase << "Full payment interest rounds down: " << version.name;
-            bool const fixed = version.features[fixLendingV1_2];
+            bool const fixed = version.features[fixLendingProtocolV1_2];
             Number const withFix = fullPaymentInterestCharged(version.features, true);
             BEAST_EXPECT(withFix == roundedDown);
             if (fixed)
@@ -2934,7 +2940,8 @@ private:
             testYieldTheftRounding(flags);
         testBugOverpaymentPrincipalChange();
         testBugOverpayUnroundedAmount();
-        testBugVaultWithdrawFixedSharesRoundsToZero(all_ - fixCleanup3_4_0 - fixLendingV1_2);
+        testBugVaultWithdrawFixedSharesRoundsToZero(
+            all_ - fixCleanup3_4_0 - fixLendingProtocolV1_2);
         testBugVaultWithdrawFixedSharesRoundsToZero(all_ - fixCleanup3_4_0);
         testBugVaultWithdrawFixedSharesRoundsToZero(all_);
         testBugVaultWithdrawDustVsAssetsTotal(all_ - fixCleanup3_4_0);
@@ -2942,9 +2949,9 @@ private:
         testBugInterestDueDeltaCrash();
         testBugOverpayTheoreticalInterest(all_ - fixCleanup3_2_0, 4);
         testBugOverpayTheoreticalInterest(all_, 60);
-        // Without fixLendingV1_2 the off-grid interest also sets the new value.
-        testBugOverpayTheoreticalInterest(all_ - fixCleanup3_2_0 - fixLendingV1_2, 4);
-        testBugOverpayTheoreticalInterest(all_ - fixLendingV1_2, 60);
+        // Without fixLendingProtocolV1_2 the off-grid interest also sets the new value.
+        testBugOverpayTheoreticalInterest(all_ - fixCleanup3_2_0 - fixLendingProtocolV1_2, 4);
+        testBugOverpayTheoreticalInterest(all_ - fixLendingProtocolV1_2, 60);
         // all_ excludes V1.1; amendmentCombinations never pairs it with the
         // sticking schedule. Run that combination explicitly.
         testIntegerScalePrincipalSticks(all_ | featureLendingProtocolV1_1);

@@ -172,7 +172,7 @@ LoanBrokerCoverWithdraw::preclaim(PreclaimContext const& ctx)
     // submitter must be authorized to hold the asset, as a Payment checks its
     // sender. Legacy refuses an unauthorized MPToken and a missing one. A
     // payout to the issuer only returns the asset, so it is not checked.
-    if (ctx.view.rules().enabled(fixLendingV1_2) && account != dstAcct &&
+    if (ctx.view.rules().enabled(fixLendingProtocolV1_2) && account != dstAcct &&
         dstAcct != vaultAsset.getIssuer())
     {
         if (auto const ter = requireAuth(ctx.view, vaultAsset, account, AuthType::Legacy);

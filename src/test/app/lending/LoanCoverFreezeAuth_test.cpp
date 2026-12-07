@@ -796,7 +796,7 @@ private:
 
     // When the broker owner can't take the fee, the broker pseudo-account is the payee. A deep
     // frozen (IOU) or locked (MPT) pseudo-account must block the payment only if a fee would
-    // actually reach it; before fixLendingV1_2 it blocked every payment.
+    // actually reach it; before fixLendingProtocolV1_2 it blocked every payment.
     void
     testLoanPayFrozenBrokerPseudoAccount(FeatureBitset features)
     {
@@ -840,7 +840,7 @@ private:
                 auto const pseudoBalanceBefore = env.balance(pseudo, asset);
                 auto const ownerBalanceBefore = env.balance(broker, asset);
 
-                bool const blocked = withFee || !features[fixLendingV1_2];
+                bool const blocked = withFee || !features[fixLendingProtocolV1_2];
                 TER const frozen = isMpt ? TER{tecLOCKED} : TER{tecFROZEN};
                 env(pay(borrower, loanKeylet.key, asset(1'000)),
                     Fee(XRP(100)),
@@ -860,10 +860,10 @@ private:
     }
 
     // An overdue payment without tfLoanLatePayment fails in the payment computation with
-    // tecEXPIRED. Before fixLendingV1_2 the frozen pseudo-account payee is checked first and the
-    // payment fails with tecFROZEN (IOU) or tecLOCKED (MPT); afterwards the payee is checked only
-    // once a nonzero fee is known, so the payment fails with tecEXPIRED. The late payment that
-    // follows carries a fee, so it fails on the frozen payee either way.
+    // tecEXPIRED. Before fixLendingProtocolV1_2 the frozen pseudo-account payee is checked first
+    // and the payment fails with tecFROZEN (IOU) or tecLOCKED (MPT); afterwards the payee is
+    // checked only once a nonzero fee is known, so the payment fails with tecEXPIRED. The late
+    // payment that follows carries a fee, so it fails on the frozen payee either way.
     void
     testLoanPayOverdueFrozenBrokerPseudoAccount(FeatureBitset features)
     {
@@ -915,7 +915,7 @@ private:
             TER const frozen = isMpt ? TER{tecLOCKED} : TER{tecFROZEN};
             env(pay(borrower, loanKeylet.key, asset(1'000)),
                 Fee(XRP(100)),
-                Ter(features[fixLendingV1_2] ? TER{tecEXPIRED} : frozen));
+                Ter(features[fixLendingProtocolV1_2] ? TER{tecEXPIRED} : frozen));
             env.close();
             expectUnchanged();
 
@@ -1020,7 +1020,7 @@ private:
         auto const pseudoBalanceBefore = env.balance(pseudo, iou);
         auto const ownerBalanceBefore = env.balance(broker, iou);
 
-        bool const blocked = !features[fixLendingV1_2];
+        bool const blocked = !features[fixLendingProtocolV1_2];
         env(pay(borrower, smallFeeLoan.key, iou(1'000)),
             Fee(XRP(100)),
             Ter(blocked ? TER{tecFROZEN} : TER{tesSUCCESS}));
@@ -1247,13 +1247,13 @@ public:
         auto const fixedPrecision = all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_3;
         for (auto const& base : {all_, all_ - fixCleanup3_4_0, fixedPrecision})
         {
-            for (auto const& features : {base, base - fixLendingV1_2})
+            for (auto const& features : {base, base - fixLendingProtocolV1_2})
             {
                 testLoanPayFrozenBrokerPseudoAccount(features);
                 testLoanPayOverdueFrozenBrokerPseudoAccount(features);
             }
         }
-        for (auto const& features : {fixedPrecision, fixedPrecision - fixLendingV1_2})
+        for (auto const& features : {fixedPrecision, fixedPrecision - fixLendingProtocolV1_2})
             testLoanPayFrozenBrokerPseudoAccountFeeRoundsToZero(features);
     }
 };

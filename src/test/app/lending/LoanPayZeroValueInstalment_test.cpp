@@ -24,7 +24,7 @@ namespace xrpl {
 // Every instalment of a loan whose PeriodicPayment is below one unit is worth one unit, so a late
 // payment always moves the loan.
 //
-// Without fixLendingV1_2 an instalment could be worth 0, and a late payment of it failed
+// Without fixLendingProtocolV1_2 an instalment could be worth 0, and a late payment of it failed
 // LoanInvariant, so the loan could only be defaulted:
 //
 // AA = AssetsAvailable, TVO = TotalValueOutstanding, PO = PrincipalOutstanding,
@@ -41,8 +41,8 @@ namespace xrpl {
 //    LoanInvariant fails with "loan pay must decrease PrincipalOutstanding or
 //    TotalValueOutstanding on a non-full-repayment".
 //
-// With fixLendingV1_2 Guard 4 makes TVO exactly 16 units for a rounded PeriodicPayment of 1,
-// and each instalment brings TVO down by one unit, so instalment 5 is worth 1.
+// With fixLendingProtocolV1_2 Guard 4 makes TVO exactly 16 units for a rounded PeriodicPayment of
+// 1, and each instalment brings TVO down by one unit, so instalment 5 is worth 1.
 class LoanPayZeroValueInstalment_test : public LoanFixedPrecisionBase
 {
     static constexpr std::uint8_t kScale = 0;

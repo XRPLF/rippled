@@ -897,7 +897,7 @@ private:
         // 5. A vault whose Investment window is exactly the minimum can originate a minimum
         // loan at the start of Investment, and rejects the same schedule once StartDate no
         // longer leaves the required gap. Env::close rounds to the close time resolution, so
-        // the test reads env.now() and never pins an unrounded instant. With fixLendingV1_2
+        // the test reads env.now() and never pins an unrounded instant. With fixLendingProtocolV1_2
         // the gap also covers the grace period, and the minimum window grows to match.
         struct MinPeriodCase
         {
@@ -908,7 +908,7 @@ private:
         };
         for (auto const& testCase : {
                  MinPeriodCase{
-                     .features = postFix - fixLendingV1_2,
+                     .features = postFix - fixLendingProtocolV1_2,
                      .minInvestmentPeriod = kLegacyMinInvestmentPeriod,
                      .minScheduleLength =
                          lending::kMinLoanPaymentInterval + kLegacyLoanRedemptionBuffer,
@@ -965,7 +965,7 @@ private:
     }
 
     // The maturity bound of a closed-ended LoanSet, at its exact boundary, with and without
-    // fixLendingV1_2. isValidClosedEndedLoanSchedule describes both bounds.
+    // fixLendingProtocolV1_2. isValidClosedEndedLoanSchedule describes both bounds.
     void
     testLoanSetClosedEndedMaturityBound()
     {
@@ -976,7 +976,7 @@ private:
         Account const lender{"lender"};
         Account const borrower{"borrower"};
         FeatureBitset const postFix{testableAmendments() | featureLendingProtocolV1_1};
-        FeatureBitset const preFix{postFix - fixLendingV1_2};
+        FeatureBitset const preFix{postFix - fixLendingProtocolV1_2};
         constexpr std::uint32_t kGrace = 3600u;
         // More than one payment, and a grace period that differs from the interval, so a bound
         // that drops or mixes up a term gives a different result.
@@ -1328,7 +1328,7 @@ private:
     // r * n is just above the threshold at which computePowerMinusOneHybrid
     // leaves the series expansion for the closed form power(1 + r, n) - 1.
     // Rounding 1 + r to a Number keeps only about eight digits of r, so the
-    // pre-fixLendingV1_2 payment factor is far off: the interest is about
+    // pre-fixLendingProtocolV1_2 payment factor is far off: the interest is about
     // twelve times too high at InterestRate 2 and negative at InterestRate 3, where
     // the LoanSet fails with tecPRECISION_LOSS. With the amendment the factor
     // is exact and the interest is the true value rounded up to the loan
@@ -1339,10 +1339,10 @@ private:
         using namespace jtx;
         using namespace loan;
 
-        bool const withFix = features[fixLendingV1_2];
+        bool const withFix = features[fixLendingProtocolV1_2];
         testcase(
             std::string("LoanSet tiny interest rate with a short interval (") +
-            (withFix ? "post" : "pre") + "-fixLendingV1_2)");
+            (withFix ? "post" : "pre") + "-fixLendingProtocolV1_2)");
 
         Number const principal{1'000};
         std::uint32_t const paymentTotal = 50;
@@ -1459,7 +1459,7 @@ public:
         testPrincipalRequestedOutOfRange(all_ - fixCleanup3_5_0);
 
         testLoanSetTinyInterestRateShortInterval(all_);
-        testLoanSetTinyInterestRateShortInterval(all_ - fixLendingV1_2);
+        testLoanSetTinyInterestRateShortInterval(all_ - fixLendingProtocolV1_2);
     }
 };
 

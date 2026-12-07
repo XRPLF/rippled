@@ -234,7 +234,7 @@ VaultWithdraw::preclaim(PreclaimContext const& ctx)
     // submitter must be authorized to hold it, as a Payment checks its sender.
     // Legacy refuses an unauthorized MPToken and a missing one. A payout to the
     // issuer only returns the asset, so it is not checked.
-    if (ctx.view.rules().enabled(fixLendingV1_2) && account != dstAcct &&
+    if (ctx.view.rules().enabled(fixLendingProtocolV1_2) && account != dstAcct &&
         dstAcct != vaultAsset.getIssuer())
     {
         if (auto const ter = requireAuth(ctx.view, vaultAsset, account, AuthType::Legacy);
@@ -444,10 +444,10 @@ VaultWithdraw::doApply()
     // A non-final zero payout burns shares without a debit, failing ValidVault; refuse it unless it
     // is a dust exit. fixCleanup3_4_0 refuses it on the fixed-shares branch only (the fixed-assets
     // payout rounds to nearest), and only while value is left after the unrealized loss. Under
-    // fixLendingV1_2 both conversions round down, so both branches can hit it, and it is refused
-    // whenever the vault holds anything, as VaultClawback does: shares that an impairment prices
-    // at zero still claim the vault's loans if they recover.
-    bool const lendingFixEnabled = view().rules().enabled(fixLendingV1_2);
+    // fixLendingProtocolV1_2 both conversions round down, so both branches can hit it, and it is
+    // refused whenever the vault holds anything, as VaultClawback does: shares that an impairment
+    // prices at zero still claim the vault's loans if they recover.
+    bool const lendingFixEnabled = view().rules().enabled(fixLendingProtocolV1_2);
     bool const zeroPayout = [&] {
         if (isFinalWithdrawal || assetsWithdrawn != beast::kZero)
             return false;
@@ -496,8 +496,8 @@ VaultWithdraw::doApply()
     // (trust line / MPT, sfAssetsAvailable, sfAssetsTotal) change by the same representable delta.
     // Skip when assetsWithdrawn is already zero: the zero-payout guard above deliberately permits
     // a dust exit and a zero-asset withdrawal when nothing backs the shares (an empty vault, or
-    // pre-fixLendingV1_2 a fully impaired one), and clamping-then-rejecting would undo that.
-    // Also skip on the final-withdrawal path, which overwrites assetsWithdrawn with
+    // pre-fixLendingProtocolV1_2 a fully impaired one), and clamping-then-rejecting would undo
+    // that. Also skip on the final-withdrawal path, which overwrites assetsWithdrawn with
     // sfAssetsAvailable below.
     if (fix340Enabled && !isFinalWithdrawal && assetsWithdrawn > beast::kZero)
     {

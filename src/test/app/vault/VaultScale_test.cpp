@@ -53,7 +53,7 @@ class VaultScale_test : public VaultTestBase
     // 16-digit mantissa cliff (~1e16). FixedPrecision's Open-zone cap
     // (9e(15-Scale)) makes that value unreachable at any Scale, so these
     // scenarios cannot be reproduced on a FixedPrecision Vault by construction.
-    // Each test drops featureLendingProtocolV1_1 or fixLendingV1_2 so its Vaults
+    // Each test drops featureLendingProtocolV1_1 or fixLendingProtocolV1_2 so its Vaults
     // are not FixedPrecision.
     FeatureBitset const cashBasisAll_{all_ - featureLendingProtocolV1_3};
 
@@ -1385,8 +1385,8 @@ public:
     run() override
     {
         testScaleIOU();
-        testAssetsMaximum(cashBasisAll_ - fixCleanup3_5_0 - fixLendingV1_2);
-        // With fixLendingV1_2 a new Vault under featureLendingProtocolV1_1 is
+        testAssetsMaximum(cashBasisAll_ - fixCleanup3_5_0 - fixLendingProtocolV1_2);
+        // With fixLendingProtocolV1_2 a new Vault under featureLendingProtocolV1_1 is
         // FixedPrecision, whose AssetsMaximum checks VaultFixedPrecision_test covers.
         // Drop featureLendingProtocolV1_1 to keep these Vaults Legacy.
         testAssetsMaximum(cashBasisAll_ - featureLendingProtocolV1_1);

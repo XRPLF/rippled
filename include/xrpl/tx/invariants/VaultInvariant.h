@@ -211,7 +211,7 @@ private:
     deltaShares(AccountID const& id) const;
 
     /**
-     * @brief Independent re-check of a fixLendingV1_2 dust exit (see xrpl::isDustExit),
+     * @brief Independent re-check of a fixLendingProtocolV1_2 dust exit (see xrpl::isDustExit),
      * priced from the vault before the transaction. Deliberately not shared with the transactors.
      *
      * @param view         Read-only view of the ledger after the transaction.

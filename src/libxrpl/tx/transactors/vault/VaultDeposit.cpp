@@ -38,9 +38,9 @@ namespace xrpl {
 // answers, because that magnitude is what governs the rounding, and it is not the same as the
 // spendable amount, which also counts what the counterparty's limit allows.
 //
-// With fixLendingV1_2, "unchanged" is judged as ValidVault judges a deposit: the change rounded
-// to nearest on the coarser of the balance's grids before and after (a debit can move the balance
-// onto a finer grid yet round to zero on the coarser one). The issuer is skipped, as in
+// With fixLendingProtocolV1_2, "unchanged" is judged as ValidVault judges a deposit: the change
+// rounded to nearest on the coarser of the balance's grids before and after (a debit can move the
+// balance onto a finer grid yet round to zero on the coarser one). The issuer is skipped, as in
 // ValidVault; the vault side is not repeated. Kept independent of ValidVault::finalize's deposit
 // check on purpose; change both together.
 [[nodiscard]]
@@ -67,7 +67,7 @@ roundsToZeroForDepositor(
     bool const unchanged = [&] {
         if (after == balance)
             return true;
-        if (!view.rules().enabled(fixLendingV1_2) || account == assets.getIssuer())
+        if (!view.rules().enabled(fixLendingProtocolV1_2) || account == assets.getIssuer())
             return false;
         auto const coarserScale = std::max(balance.exponent(), after.exponent());
         return roundToAsset(
@@ -337,8 +337,8 @@ VaultDeposit::doApply()
         {
             return tecINTERNAL;  // LCOV_EXCL_LINE
         }
-        // Never charge more than offered. Before fixLendingV1_2 the 19-digit maths can round past
-        // amount; after it this is defensive.
+        // Never charge more than offered. Before fixLendingProtocolV1_2 the 19-digit maths can
+        // round past amount; after it this is defensive.
         if (*maybeAssets > amount)
         {
             // LCOV_EXCL_START

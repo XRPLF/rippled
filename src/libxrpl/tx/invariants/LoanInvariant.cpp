@@ -66,7 +66,8 @@ ValidLoan::finalize(
         // A closed-ended vault must not accept a loan whose schedule ends too close to the
         // vault's RedemptionDate. This mirrors the LoanSet::preclaim gate and only fires on loan
         // creation. The schedule fields are immutable and PaymentRemaining only decreases, so
-        // the bound is preserved. A loan created before fixLendingV1_2 keeps the legacy bound.
+        // the bound is preserved. A loan created before fixLendingProtocolV1_2 keeps the legacy
+        // bound.
         if (!before && isTesSuccess(result))
         {
             auto const broker = view.read(keylet::loanBroker(after->at(sfLoanBrokerID)));

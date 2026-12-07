@@ -1851,7 +1851,7 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         checkVaultLoanSums(env, impaired.fixture, {impaired.loanKeylet});
     }
 
-    // Without fixLendingV1_2 a late payment clears the impairment and the whole paper loss
+    // Without fixLendingProtocolV1_2 a late payment clears the impairment and the whole paper loss
     // even though the loan is still late. The vault is created with the amendment on, which
     // makes it FixedPrecision, and the amendment is switched off before the payment.
     void
@@ -1860,12 +1860,12 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         using namespace test::jtx;
 
         testcase(
-            "Lending: a late payment unimpairs a late loan without fixLendingV1_2, " +
+            "Lending: a late payment unimpairs a late loan without fixLendingProtocolV1_2, " +
             getAssetKindName(kind));
 
         Env env(*this, features());
         auto const impaired = setupImpairedLoan(env, {.kind = kind, .missedDueDates = 3});
-        env.disableFeature(fixLendingV1_2);
+        env.disableFeature(fixLendingProtocolV1_2);
         env.close();
 
         payLateInstalments(env, impaired);
@@ -1879,7 +1879,7 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         checkVaultLoanSums(env, impaired.fixture, {impaired.loanKeylet});
     }
 
-    // On a CashBasis vault created before fixLendingV1_2, a late payment still clears the
+    // On a CashBasis vault created before fixLendingProtocolV1_2, a late payment still clears the
     // impairment and the whole paper loss while the loan is late, as in 3.5.0. The broker can
     // not unimpair the late loan.
     void
@@ -2852,10 +2852,10 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
     }
 
     // A loan on a vault coarsened past its Open limit has a late installment whose vault part
-    // floors to zero. Under fixLendingV1_2 the vault part rounds up to one grid step: Amount must
-    // cover it, the Loan advances and the late fee still goes to the broker. Credits of a step or
-    // more floor as usual. testCoarsenedVaultLateInstallmentBelowGridWithoutFix pins the 3.5.0
-    // rejection.
+    // floors to zero. Under fixLendingProtocolV1_2 the vault part rounds up to one grid step:
+    // Amount must cover it, the Loan advances and the late fee still goes to the broker. Credits of
+    // a step or more floor as usual. testCoarsenedVaultLateInstallmentBelowGridWithoutFix pins
+    // the 3.5.0 rejection.
     //
     // The first loan is impaired each time it is late. A refused payment leaves the impairment
     // and the paper loss alone, and a payment that succeeds clears both.
@@ -3035,15 +3035,18 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         }
     }
 
-    // Without fixLendingV1_2, on a FixedPrecision vault created under LendingProtocolV1_3, a late
-    // installment whose vault part floors to zero is rejected as in 3.5.0, however much is sent.
+    // Without fixLendingProtocolV1_2, on a FixedPrecision vault created under LendingProtocolV1_3,
+    // a late installment whose vault part floors to zero is rejected as in 3.5.0, however much is
+    // sent.
     void
     testCoarsenedVaultLateInstallmentBelowGridWithoutFix()
     {
         using namespace test::jtx;
         using namespace loan;
 
-        testcase("Lending: without fixLendingV1_2, a late installment below the grid is rejected");
+        testcase(
+            "Lending: without fixLendingProtocolV1_2, a late installment below the grid is "
+            "rejected");
 
         Env env(*this, fixedPrecisionAsIn350(features()));
         Number const lateFee{3};
@@ -3091,7 +3094,7 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         BEAST_EXPECT(env.balance(small, asset).value() == smallBefore);
     }
 
-    // ---- fixLendingV1_2 amortization factor ----
+    // ---- fixLendingProtocolV1_2 amortization factor ----
     //
     // The loans below lend 5,198,461,379.86 at
     // Scale 2, 30 installments 60 seconds apart. At these rates (1 + r)^n - 1
@@ -3395,12 +3398,12 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         BEAST_EXPECTS(interestAfter <= interestBefore, msg.str());
     }
 
-    // Without fixLendingV1_2 the factor, and so PeriodicPayment, is the old one.
+    // Without fixLendingProtocolV1_2 the factor, and so PeriodicPayment, is the old one.
     // On a CashBasis vault the loan keeps the old PeriodicPayment.
     void
     testFactorUnchangedWithoutFix()
     {
-        testcase("Factor: without fixLendingV1_2 PeriodicPayment is the old one");
+        testcase("Factor: without fixLendingProtocolV1_2 PeriodicPayment is the old one");
         using namespace test::jtx;
 
         auto const run = [&](FeatureBitset const& amendments) {
@@ -3452,7 +3455,7 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         // CashBasis vault: V1_1 without V1_2, and without the fix.
         auto const oldResult =
             run((testableAmendments() | featureLendingProtocolV1_1) - featureLendingProtocolV1_3 -
-                fixLendingV1_2);
+                fixLendingProtocolV1_2);
         BEAST_EXPECT(oldResult.periodicPayment == oldResult.expectedOld);
         log << "old PeriodicPayment " << oldResult.periodicPayment << std::endl;
 
@@ -3480,7 +3483,7 @@ public:
         return "";
     }
 
-    // The amendments for a vault of kind, with fixLendingV1_2 on or off. Without the fix a
+    // The amendments for a vault of kind, with fixLendingProtocolV1_2 on or off. Without the fix a
     // FixedPrecision vault comes from LendingProtocolV1_3, as in 3.5.0, and its loans are not held
     // to the size limit.
     static FeatureBitset
@@ -3502,7 +3505,7 @@ public:
             return base;
         if (kind == VKind::Fixed)
             return fixedPrecisionAsIn350(base);
-        return base - fixLendingV1_2;
+        return base - fixLendingProtocolV1_2;
     }
 
     // A vault of kind with a deposit and a broker. Legacy uses an open-ended vault, which a broker
@@ -3537,12 +3540,12 @@ public:
             env.close();
             return {keylet, brokerKeylet};
         }
-        // A vault created under fixLendingV1_2 is FixedPrecision, so a CashBasis vault is created
-        // before the fix, which is enabled after.
-        bool const fixAfterVault = kind == VKind::CashBasis && env.enabled(fixLendingV1_2);
+        // A vault created under fixLendingProtocolV1_2 is FixedPrecision, so a CashBasis vault is
+        // created before the fix, which is enabled after.
+        bool const fixAfterVault = kind == VKind::CashBasis && env.enabled(fixLendingProtocolV1_2);
         if (fixAfterVault)
         {
-            env.disableFeature(fixLendingV1_2);
+            env.disableFeature(fixLendingProtocolV1_2);
             env.close();
         }
         auto const fixture = setupLendingVault(
@@ -3558,7 +3561,7 @@ public:
             managementFeeRate);
         if (fixAfterVault)
         {
-            env.enableFeature(fixLendingV1_2);
+            env.enableFeature(fixLendingProtocolV1_2);
             env.close();
         }
         if (kind == VKind::CashBasis)
@@ -3625,7 +3628,7 @@ public:
     }
 
     // The LoanSet bound takes the last installment to be at most one loan unit more than the
-    // rounded periodic payment R. Without fixLendingV1_2, where nothing is bounded, each
+    // rounded periodic payment R. Without fixLendingProtocolV1_2, where nothing is bounded, each
     // installment before it leaves the loan within 1.5 units of its theoretical
     // value, or pays R when capped, which only lowers the excess. So the last one is below the
     // periodic payment plus 1.5 units, which on the loan's grid is at most R plus one unit. These
@@ -3750,7 +3753,7 @@ public:
         }
     }
 
-    // LoanSet bounds each payment's fixed fees under fixLendingV1_2:
+    // LoanSet bounds each payment's fixed fees under fixLendingProtocolV1_2:
     // a regular or late payment's largest installment plus the service and late fees, and a full
     // payment's principal, close interest and close fee, must fit the size limit.
     struct BoundCase
@@ -4062,11 +4065,12 @@ public:
     }
 
     // One LoanPay offers four installments, each 5 * 10^12 plus a service fee of 2.3 * 10^13.
-    // Three fit below 10^14 and the fourth would not, so under fixLendingV1_2 three are paid.
-    // The rest of the amount is not used, even with the overpayment flag. Every amount fits in 16
-    // digits at 0.1, so the trust lines move exactly. With partialOffer the amount lies between
-    // three and four installments, so the fourth is both too large and unaffordable, and the rest
-    // must still not be applied as an overpayment, as it would take the total past the limit.
+    // Three fit below 10^14 and the fourth would not, so under fixLendingProtocolV1_2 three are
+    // paid. The rest of the amount is not used, even with the overpayment flag. Every amount fits
+    // in 16 digits at 0.1, so the trust lines move exactly. With partialOffer the amount lies
+    // between three and four installments, so the fourth is both too large and unaffordable, and
+    // the rest must still not be applied as an overpayment, as it would take the total past the
+    // limit.
     void
     testInstallmentLoopStop(VKind kind, bool overpayment, bool fix, bool partialOffer = false)
     {
@@ -4154,7 +4158,8 @@ public:
     }
 
     // Three installments of 2.8 * 10^13 are paid and the rest of the amount is a small
-    // overpayment. The total stays below 10^14, so under fixLendingV1_2 the overpayment applies.
+    // overpayment. The total stays below 10^14, so under fixLendingProtocolV1_2 the overpayment
+    // applies.
     void
     testOverpaymentWithinLimit(VKind kind)
     {
@@ -4280,10 +4285,10 @@ public:
         return borrowerDebit;
     }
 
-    // Loans created before fixLendingV1_2 with fixed fees LoanSet now rejects stay repayable
-    // after it is enabled. Each fee is 10^14, the size limit at LoanScale -2, and each installment
-    // is 2 * 10^12, so one installment with its fees is already past the limit. The deposit stays
-    // below 10^14 so the vault does not raise the loans' scale.
+    // Loans created before fixLendingProtocolV1_2 with fixed fees LoanSet now rejects stay
+    // repayable after it is enabled. Each fee is 10^14, the size limit at LoanScale -2, and each
+    // installment is 2 * 10^12, so one installment with its fees is already past the limit. The
+    // deposit stays below 10^14 so the vault does not raise the loans' scale.
     //
     // Loan A is paid by regular payments. A LoanPay offering three installments pays one, and
     // nine more single installments pay it off. Loan B is paid in full. Loan C makes a late
@@ -4321,9 +4326,9 @@ public:
             BEAST_EXPECT(sle->at(sfLoanScale) == -2);
         }
 
-        env.enableFeature(fixLendingV1_2);
+        env.enableFeature(fixLendingProtocolV1_2);
         env.close();
-        BEAST_EXPECT(env.current()->rules().enabled(fixLendingV1_2));
+        BEAST_EXPECT(env.current()->rules().enabled(fixLendingProtocolV1_2));
 
         // Loan A: the offer of three installments stops after the first.
         Number const firstDebit = payLimitLoan(env, s, loanA, (installment + fee) * 3);
@@ -4510,8 +4515,8 @@ public:
     // The vault books an installment that no account paid. A LatePaymentFee of 10^30 on a late
     // payment does the same.
     //
-    // With fixLendingV1_2, LoanSet rejects such a fee with tecPRECISION_LOSS. Without it the
-    // behaviour above is unchanged.
+    // With fixLendingProtocolV1_2, LoanSet rejects such a fee with tecPRECISION_LOSS. Without it
+    // the behaviour above is unchanged.
     void
     testFeeSwampsInstallment(bool latePaymentFee, bool fix)
     {
@@ -4621,8 +4626,8 @@ public:
     //
     // Same as testFeeSwampsInstallment, with ClosePaymentFee in place of LoanServiceFee.
     //
-    // With fixLendingV1_2, LoanSet rejects such a fee with tecPRECISION_LOSS. Without it the
-    // behaviour above is unchanged.
+    // With fixLendingProtocolV1_2, LoanSet rejects such a fee with tecPRECISION_LOSS. Without it
+    // the behaviour above is unchanged.
     void
     testCloseFeeSwampsPayoff(bool fix)
     {

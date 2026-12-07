@@ -463,16 +463,17 @@ VaultClawback::doApply()
     if (sharesDestroyed == beast::kZero)
         return tecPRECISION_LOSS;
 
-    // fixLendingV1_2 dust exit (see isDustExit): the issuer claws back a whole worthless balance.
+    // fixLendingProtocolV1_2 dust exit (see isDustExit): the issuer claws back a whole worthless
+    // balance.
     bool const dustExit = amount.asset() == vaultAsset && amount == beast::kZero &&
         assetsRecovered == beast::kZero &&
         isDustExit(view(), vault, sleIssuance, holder, sharesDestroyed, j_);
 
-    // Under fixLendingV1_2 recovery rounds down and can be zero; burning shares without debiting a
-    // non-empty vault fails ValidVault, so refuse unless a dust exit. "Non-empty" is ValidVault's
-    // test.
-    if (view().rules().enabled(fixLendingV1_2) && amount.asset() == vaultAsset && !dustExit &&
-        assetsRecovered == beast::kZero &&
+    // Under fixLendingProtocolV1_2 recovery rounds down and can be zero; burning shares without
+    // debiting a non-empty vault fails ValidVault, so refuse unless a dust exit. "Non-empty" is
+    // ValidVault's test.
+    if (view().rules().enabled(fixLendingProtocolV1_2) && amount.asset() == vaultAsset &&
+        !dustExit && assetsRecovered == beast::kZero &&
         (getAssetsTotal(vault) != beast::kZero ||
          Number(vault->at(sfAssetsAvailable)) != beast::kZero))
     {

@@ -53,7 +53,7 @@ public:
      * @brief Compute the First-Loss Capital cover amount for a defaulted Loan on a FixedPrecision
      * Vault, capped at the LoanBroker's CoverAvailable.
      *
-     * With fixLendingV1_2 the cover is rounded up so AssetsAvailable + cover lands on its
+     * With fixLendingProtocolV1_2 the cover is rounded up so AssetsAvailable + cover lands on its
      * posterior grid, if CoverAvailable can pay it; otherwise, and without the amendment, it is
      * floored. Rounding up stops a floor from removing a cover below one posterior unit or across a
      * power of ten. The cover can then exceed the formula (and PrincipalOutstanding) by under one

@@ -213,9 +213,9 @@ class VaultCoarsenedFixedPrecision_test : public LoanPayFixedPrecisionBase
         }
     }
 
-    // Pins the payout of a share withdrawal at a fractional share price, with fixLendingV1_2. A
-    // pre-fix run would need a FixedPrecision vault created under LendingProtocolV1_3; it is not
-    // run here.
+    // Pins the payout of a share withdrawal at a fractional share price, with
+    // fixLendingProtocolV1_2. A pre-fix run would need a FixedPrecision vault created under
+    // LendingProtocolV1_3; it is not run here.
     void
     testWithdrawSharesRoundsDownToBaseScale()
     {

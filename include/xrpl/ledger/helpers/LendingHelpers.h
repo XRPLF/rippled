@@ -401,7 +401,7 @@ computeManagementFee(
     TenthBips32 managementFeeRate,
     std::int32_t scale);
 
-// With fixLendingV1_2 enabled in rules, the interest is evaluated rounding
+// With fixLendingProtocolV1_2 enabled in rules, the interest is evaluated rounding
 // down, so the result is never above the exact value.
 Number
 computeFullPaymentInterest(
@@ -424,9 +424,9 @@ isPaymentLate(ReadView const& view, SLE::ConstRef loanSle);
  * Whether LoanPay keeps an impaired loan impaired through the payment while the loan is late.
  * Otherwise LoanPay unimpairs the loan before the payment.
  *
- * @param rules The ledger rules, checked for fixLendingV1_2.
+ * @param rules The ledger rules, checked for fixLendingProtocolV1_2.
  * @param vaultSle The loan's Vault, checked for its version.
- * @return true only on a FixedPrecision Vault under fixLendingV1_2.
+ * @return true only on a FixedPrecision Vault under fixLendingProtocolV1_2.
  */
 [[nodiscard]] bool
 keepsLateLoanImpaired(Rules const& rules, SLE::ConstRef vaultSle);
@@ -659,8 +659,8 @@ tryOverpayment(
 computePowerMinusOne(Number const& periodicRate, std::uint32_t paymentsRemaining);
 
 /**
- * (1 + r)^n - 1 with the pre-fixLendingV1_2 evaluator.
- * @deprecated Replays pre-amendment state; remove once fixLendingV1_2 is canonical.
+ * (1 + r)^n - 1 with the pre-fixLendingProtocolV1_2 evaluator.
+ * @deprecated Replays pre-amendment state; remove once fixLendingProtocolV1_2 is canonical.
  */
 [[nodiscard]] Number
 computePowerMinusOneHybrid(Number const& periodicRate, std::uint32_t paymentsRemaining);

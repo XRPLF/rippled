@@ -42,7 +42,7 @@ class LoanPayRounding_test : public beast::unit_test::Suite
     jtx::Account const depositor_{"depositor"};
     jtx::Account const borrower_{"borrower"};
 
-    // LoanSet refuses fees this large under fixLendingV1_2, so these loans are created on a
+    // LoanSet refuses fees this large under fixLendingProtocolV1_2, so these loans are created on a
     // CashBasis vault before the fix, as on the network. (A FixedPrecision vault created under
     // LendingProtocolV1_3 without the fix would also take them; that case is not run here.)
     static FeatureBitset
@@ -51,11 +51,11 @@ class LoanPayRounding_test : public beast::unit_test::Suite
         return withoutFixedPrecision(jtx::testableAmendments());
     }
 
-    // Enables fixLendingV1_2 on a loan created without it.
+    // Enables fixLendingProtocolV1_2 on a loan created without it.
     static void
     enableFix(jtx::Env& env)
     {
-        env.enableFeature(fixLendingV1_2);
+        env.enableFeature(fixLendingProtocolV1_2);
         env.close();
     }
 
@@ -408,8 +408,9 @@ class LoanPayRounding_test : public beast::unit_test::Suite
                 .features = withoutFixedPrecision(testableAmendments()),
                 .version = VaultVersion::CashBasis,
             },
-            // No FixedPrecision case: LoanSet refuses this close fee under fixLendingV1_2, and a
-            // FixedPrecision vault without the fix (created under LendingProtocolV1_3) is not run.
+            // No FixedPrecision case: LoanSet refuses this close fee under fixLendingProtocolV1_2,
+            // and a FixedPrecision vault without the fix (created under LendingProtocolV1_3) is not
+            // run.
         };
         for (auto const& c : cases)
         {

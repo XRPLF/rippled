@@ -1863,9 +1863,13 @@ private:
             Number const trustLimit{1, 11};
             Number const lenderAmount{5, 10};
             Number const borrowerAmount{2, 9};
-            // The Vault is created before fixLendingV1_2, so it is not FixedPrecision.
+            // The Vault is created before fixLendingProtocolV1_2, so it is not FixedPrecision.
             FixedPrecisionIOU f{
-                *this, row.features - fixLendingV1_2, trustLimit, lenderAmount, borrowerAmount};
+                *this,
+                row.features - fixLendingProtocolV1_2,
+                trustLimit,
+                lenderAmount,
+                borrowerAmount};
             auto& [env, issuer, lender, borrower, asset] = f;
 
             BrokerParameters brokerParams;
@@ -1873,7 +1877,7 @@ private:
             auto const broker = createVaultAndBroker(env, asset, lender, brokerParams);
             if (auto const vault = env.le(broker.vaultKeylet()); BEAST_EXPECT(vault))
                 BEAST_EXPECT(getVaultVersion(vault) != VaultVersion::FixedPrecision);
-            env.enableFeature(fixLendingV1_2);
+            env.enableFeature(fixLendingProtocolV1_2);
             env.close();
 
             // 16 significant digits, so any smaller fee overflows the mantissa.

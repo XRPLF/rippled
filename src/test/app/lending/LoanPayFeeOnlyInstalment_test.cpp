@@ -32,8 +32,8 @@
 namespace xrpl {
 
 // An instalment that is all management fee. Its vault part is exactly 0, so nothing is owed to the
-// vault. Without fixLendingV1_2 LoanPay rejects it with tecPRECISION_LOSS, as in 3.5.0; there the
-// schedule is rounded differently and loan A's fee-only instalment is the ninth
+// vault. Without fixLendingProtocolV1_2 LoanPay rejects it with tecPRECISION_LOSS, as in 3.5.0;
+// there the schedule is rounded differently and loan A's fee-only instalment is the ninth
 // (testFeeOnlyInstalmentWithoutFix). The other tests run with the fix.
 //
 // AA = AssetsAvailable, AD = AssetsDeployed, YU = YieldUnrealized, TVO = TotalValueOutstanding,
@@ -42,7 +42,7 @@ namespace xrpl {
 // 1. A vault at Scale 0 holds AA = 10^12. Its broker has ManagementFeeRate = 10%.
 // 2. Loan A lends PO = 2 at InterestRate = 45.5% in 12 yearly installments. At LoanScale 0
 //    TVO = 12 and MFO = 1.
-// 3. With fixLendingV1_2 the first instalment of 1 is the management fee and nothing else.
+// 3. With fixLendingProtocolV1_2 the first instalment of 1 is the management fee and nothing else.
 //    It all goes to the broker, so AA, AD and YU don't change, TVO and PaymentRemaining drop by
 //    one, and the vault is not forgiven anything. A payment whose vault part is positive but
 //    rounds to 0 is still rejected (LoanPayCoarsenedInstalment).
@@ -311,13 +311,14 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
             "the late payment");
     }
 
-    // Without fixLendingV1_2 the schedule is rounded as in 3.5.0: installments 1 to 8 each credit
-    // the vault 1 and instalment 9 is all management fee. LoanPay rejects it with
+    // Without fixLendingProtocolV1_2 the schedule is rounded as in 3.5.0: installments 1 to 8 each
+    // credit the vault 1 and instalment 9 is all management fee. LoanPay rejects it with
     // tecPRECISION_LOSS, on time or late, as in 3.5.0, and the Loan is unchanged.
     void
     testFeeOnlyInstalmentWithoutFix()
     {
-        testcase("Without fixLendingV1_2, an instalment that is all management fee is rejected");
+        testcase(
+            "Without fixLendingProtocolV1_2, an instalment that is all management fee is rejected");
 
         using namespace test::jtx;
         Env env{*this, fixedPrecisionAsIn350(all_ | featureLendingProtocolV1_1)};
@@ -440,7 +441,7 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
     // redirected into cover is not capped: loan B's service fee of 1e15 takes CoverAvailable from
     // 9e15 to 1e16, where the cover grid is 10. Loan A's fee of 1 then floors to 0 and is
     // forgiven: the instalment is paid and nothing moves. Fee-only instalments only exist with
-    // fixLendingV1_2, so there is no leg without it.
+    // fixLendingProtocolV1_2, so there is no leg without it.
     void
     testFeeOnlyInstalmentIntoCoarsenedCover(FeatureBitset features)
     {

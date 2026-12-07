@@ -830,7 +830,7 @@ private:
         // Test pre-fixCleanup3_1_3 legacy path: zero-amount clawback
         // returns early without clamping to assetsAvailable. This needs a
         // Legacy/CashBasis Vault, so it runs against its own Env that creates the
-        // Vault before fixLendingV1_2. The FixedPrecision version of
+        // Vault before fixLendingProtocolV1_2. The FixedPrecision version of
         // this scenario is LoanSetFixedPrecision_test's
         // testLendingFullClawbackClampsInsteadOfHasObligations.
         {
@@ -841,7 +841,7 @@ private:
             Env legacyEnv(*this, all_);
             legacyEnv.disableFeature(fixCleanup3_1_3);
             legacyEnv.disableFeature(featureLendingProtocolV1_3);
-            legacyEnv.disableFeature(fixLendingV1_2);
+            legacyEnv.disableFeature(fixLendingProtocolV1_2);
             legacyEnv.fund(XRP(10000), issuer, owner, depositor);
             legacyEnv.close();
 
@@ -1004,8 +1004,8 @@ private:
             env.close();
         }
 
-        // Share escrows exist only on a vault created before fixLendingV1_2. Each case runs on
-        // legacy rules throughout, and with the fix enabled after the escrow.
+        // Share escrows exist only on a vault created before fixLendingProtocolV1_2. Each case runs
+        // on legacy rules throughout, and with the fix enabled after the escrow.
         Account const owner{"owner"};
         Account const depositor{"depositor"};
         Account const issuer{"issuer"};
@@ -1018,63 +1018,64 @@ private:
             PrettyAsset shares;
         };
 
-        auto const escrowedShares =
-            [&](FeatureBitset const& features, std::string const& name, auto&& check) {
-                testcase(name + (features[fixLendingV1_2] ? ", fix enabled after escrow" : ""));
+        auto const escrowedShares = [&](FeatureBitset const& features,
+                                        std::string const& name,
+                                        auto&& check) {
+            testcase(name + (features[fixLendingProtocolV1_2] ? ", fix enabled after escrow" : ""));
 
-                Env env{*this, withoutFixedPrecision(features)};
-                auto const baseFee = env.current()->fees().base;
+            Env env{*this, withoutFixedPrecision(features)};
+            auto const baseFee = env.current()->fees().base;
 
-                env.fund(XRP(10000), issuer, owner, depositor, bob);
-                env.close();
+            env.fund(XRP(10000), issuer, owner, depositor, bob);
+            env.close();
 
-                MPTTester mptt{env, issuer, kMptInitNoFund};
-                mptt.create(
-                    {.flags = tfMPTCanClawback | tfMPTCanTransfer | tfMPTCanLock | tfMPTCanEscrow});
-                mptt.authorize({.account = owner});
-                mptt.authorize({.account = depositor});
-                PrettyAsset const asset = mptt.issuanceID();
-                env(pay(issuer, depositor, asset(100)));
-                env.close();
+            MPTTester mptt{env, issuer, kMptInitNoFund};
+            mptt.create(
+                {.flags = tfMPTCanClawback | tfMPTCanTransfer | tfMPTCanLock | tfMPTCanEscrow});
+            mptt.authorize({.account = owner});
+            mptt.authorize({.account = depositor});
+            PrettyAsset const asset = mptt.issuanceID();
+            env(pay(issuer, depositor, asset(100)));
+            env.close();
 
-                Vault const vault{env};
-                auto [tx, vaultKeylet] = vault.create({.owner = owner, .asset = asset});
-                env(tx, Ter(tesSUCCESS));
-                env.close();
+            Vault const vault{env};
+            auto [tx, vaultKeylet] = vault.create({.owner = owner, .asset = asset});
+            env(tx, Ter(tesSUCCESS));
+            env.close();
 
-                // Deposit 100 → get shares
-                env(vault.deposit(
-                        {.depositor = depositor, .id = vaultKeylet.key, .amount = asset(100)}),
-                    Ter(tesSUCCESS));
-                env.close();
+            // Deposit 100 → get shares
+            env(vault.deposit(
+                    {.depositor = depositor, .id = vaultKeylet.key, .amount = asset(100)}),
+                Ter(tesSUCCESS));
+            env.close();
 
-                auto const vaultSle = env.le(vaultKeylet);
-                if (!BEAST_EXPECT(vaultSle))
-                    return;
-                env.memoize(Account("vault", vaultSle->at(sfAccount)));
-                MPTID const shareMPTID = vaultSle->at(sfShareMPTID);
-                PrettyAsset const shares = MPTIssue(shareMPTID);
+            auto const vaultSle = env.le(vaultKeylet);
+            if (!BEAST_EXPECT(vaultSle))
+                return;
+            env.memoize(Account("vault", vaultSle->at(sfAccount)));
+            MPTID const shareMPTID = vaultSle->at(sfShareMPTID);
+            PrettyAsset const shares = MPTIssue(shareMPTID);
 
-                // Authorize bob for share MPT so he can receive escrowed shares
-                env(MPTTester::authorizeJV({.account = bob, .id = shareMPTID}), Ter(tesSUCCESS));
-                env.close();
+            // Authorize bob for share MPT so he can receive escrowed shares
+            env(MPTTester::authorizeJV({.account = bob, .id = shareMPTID}), Ter(tesSUCCESS));
+            env.close();
 
-                // Escrow 60% of shares
-                auto const escrowAmount = shares(Number{6, vaultSle->at(sfScale) + 1});
-                env(escrow::create(depositor, bob, escrowAmount),
-                    escrow::kCondition(escrow::kCb1),
-                    escrow::kFinishTime(env.now() + 1s),
-                    Fee(baseFee * 150),
-                    Ter(tesSUCCESS));
-                env.close();
+            // Escrow 60% of shares
+            auto const escrowAmount = shares(Number{6, vaultSle->at(sfScale) + 1});
+            env(escrow::create(depositor, bob, escrowAmount),
+                escrow::kCondition(escrow::kCb1),
+                escrow::kFinishTime(env.now() + 1s),
+                Fee(baseFee * 150),
+                Ter(tesSUCCESS));
+            env.close();
 
-                enableFixAfterCreate(env, features, vaultKeylet);
+            enableFixAfterCreate(env, features, vaultKeylet);
 
-                check(env, EscrowedVault{.keylet = vaultKeylet, .asset = asset, .shares = shares});
-            };
+            check(env, EscrowedVault{.keylet = vaultKeylet, .asset = asset, .shares = shares});
+        };
 
         for (auto const& features :
-             {testableAmendments() - fixLendingV1_2, FeatureBitset{testableAmendments()}})
+             {testableAmendments() - fixLendingProtocolV1_2, FeatureBitset{testableAmendments()}})
         {
             escrowedShares(
                 features,

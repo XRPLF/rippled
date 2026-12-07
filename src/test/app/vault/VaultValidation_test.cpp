@@ -1193,8 +1193,9 @@ private:
         bool const withFix = features[fixCleanup3_5_0];
         testcase(
             std::string("AssetsMaximum out of range for the asset (") + (withFix ? "post" : "pre") +
-            "-fixCleanup3_5_0, fixLendingV1_2 " + (features[fixLendingV1_2] ? "on" : "off") +
-            ", LendingProtocolV1_3 " + (features[featureLendingProtocolV1_3] ? "on" : "off") + ")");
+            "-fixCleanup3_5_0, fixLendingProtocolV1_2 " +
+            (features[fixLendingProtocolV1_2] ? "on" : "off") + ", LendingProtocolV1_3 " +
+            (features[featureLendingProtocolV1_3] ? "on" : "off") + ")");
 
         Env env{*this, features};
         Account const issuer{"issuer"};
@@ -1207,7 +1208,7 @@ private:
         // Without the fix, rounding an out-of-range AssetsMaximum to the vault
         // asset throws. FixedPrecision Vaults check AssetsMaximum against the
         // base grid in preclaim first, which rejects it without throwing. A
-        // FixedPrecision Vault exists only under fixLendingV1_2 or
+        // FixedPrecision Vault exists only under fixLendingProtocolV1_2 or
         // featureLendingProtocolV1_3, and VaultSet checks under either.
         bool const fixedPrecision =
             getVaultDefaultVersion(env.current()->rules()) == VaultVersion::FixedPrecision;

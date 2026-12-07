@@ -356,7 +356,7 @@ constexpr std::uint8_t kFixedPrecisionVaultMaximumIouScale = 10;
  * Absent sfLEVersion is implicit Legacy (version 0): instant interest
  * recognition and a dynamic AssetsTotal scale. CashBasis (V1.1) uses
  * cash-basis recognition on the same dynamic scale. FixedPrecision
- * (fixLendingV1_2 or V1.2) keeps cash-basis recognition and adds the lifetime base
+ * (fixLendingProtocolV1_2 or V1.2) keeps cash-basis recognition and adds the lifetime base
  * grid.
  */
 enum class VaultVersion : uint8_t {
@@ -393,7 +393,7 @@ enum class VaultPhase : std::uint8_t {
 
 /**
  * Minimum gap between a closed-ended loan's final scheduled payment and the
- * vault's RedemptionDate before fixLendingV1_2. It ignores GracePeriod and
+ * vault's RedemptionDate before fixLendingProtocolV1_2. It ignores GracePeriod and
  * is shorter than the coarsest ledger close time resolution.
  *
  * The schedule is checked only when a loan is created, so a loan created
@@ -418,7 +418,7 @@ constexpr std::uint32_t kLoanRedemptionBuffer = std::chrono::seconds{121}.count(
 
 /**
  * Lower bound on the length of a closed-ended vault's Investment phase before
- * fixLendingV1_2. It is kept only for rules without the fix, where it can be
+ * fixLendingProtocolV1_2. It is kept only for rules without the fix, where it can be
  * too short to fund any loan. kMinInvestmentPeriod replaces it.
  */
 constexpr std::uint32_t kLegacyMinInvestmentPeriod = std::chrono::seconds{180}.count();

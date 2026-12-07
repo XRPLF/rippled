@@ -38,8 +38,8 @@ class VaultFixedPrecisionBase : public VaultTestBase
 {
 protected:
     // FixedPrecision needs featureLendingProtocolV1_1, fixCleanup3_4_0, and
-    // fixLendingV1_2 or featureLendingProtocolV1_3. featureLendingProtocolV1_3 is
-    // left off to show that fixLendingV1_2 is enough.
+    // fixLendingProtocolV1_2 or featureLendingProtocolV1_3. featureLendingProtocolV1_3 is
+    // left off to show that fixLendingProtocolV1_2 is enough.
     static FeatureBitset
     features()
     {

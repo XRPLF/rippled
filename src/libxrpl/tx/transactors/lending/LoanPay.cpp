@@ -429,10 +429,10 @@ LoanPay::doApply()
         }
         return ret;
     };
-    // Before fixLendingV1_2 a deep frozen pseudo-account payee fails the
+    // Before fixLendingProtocolV1_2 a deep frozen pseudo-account payee fails the
     // payment even when no fee would reach it. Afterwards the check is done
     // below, only once a nonzero fee is known.
-    bool const lendingFixEnabled = view.rules().enabled(fixLendingV1_2);
+    bool const lendingFixEnabled = view.rules().enabled(fixLendingProtocolV1_2);
     if (!sendBrokerFeeToOwner && !lendingFixEnabled)
     {
         if (auto const ret = checkPayeeDeepFrozen())
@@ -442,7 +442,7 @@ LoanPay::doApply()
     //------------------------------------------------------
     // Loan object state changes
 
-    // fixLendingV1_2 keeps an impaired loan on a FixedPrecision vault impaired through the
+    // fixLendingProtocolV1_2 keeps an impaired loan on a FixedPrecision vault impaired through the
     // payment, and lowers the paper loss once the payment is known. See lossReleased below.
     bool const wasImpaired = loanSle->isFlag(lsfLoanImpaired);
     bool const impairedDuringPayment = wasImpaired && keepsLateLoanImpaired(view.rules(), vaultSle);
@@ -551,10 +551,10 @@ LoanPay::doApply()
         : STAmount{
               asset,
               roundToAsset(asset, totalPaidToVaultRaw, vaultScale, Number::RoundingMode::Downward)};
-    // fixLendingV1_2: on a vault coarsened past its Open limit, a late installment's vault credit
-    // can floor to zero. A late Loan accepts only late payments of one installment each, so round
-    // it up to one unit; the excess (under one unit) is the Vault's gain. This includes a late
-    // final payment. Credits of one unit or more floor as usual.
+    // fixLendingProtocolV1_2: on a vault coarsened past its Open limit, a late installment's vault
+    // credit can floor to zero. A late Loan accepts only late payments of one installment each, so
+    // round it up to one unit; the excess (under one unit) is the Vault's gain. This includes a
+    // late final payment. Credits of one unit or more floor as usual.
     bool const lateCreditRoundedUp = fixedPrecision && lendingFixEnabled &&
         paymentType == LoanPaymentType::Late && flooredCredit == beast::kZero &&
         totalPaidToVaultRaw > beast::kZero;
@@ -659,10 +659,10 @@ LoanPay::doApply()
     {
         // Credit rounded to zero. On FixedPrecision a payment that closes the Loan (XLS-66 3.2.8)
         // goes through and the Vault forgives the sub-unit remainder; Vault totals were updated
-        // above and a broker fee is still paid below. With fixLendingV1_2 a fee-only installment
-        // also goes through (below). Any other zero-credit payment is rejected, as it would
-        // advance the schedule without paying the Vault (the borrower can pay more installments
-        // at once). Under fixLendingV1_2 a late payment never gets here.
+        // above and a broker fee is still paid below. With fixLendingProtocolV1_2 a fee-only
+        // installment also goes through (below). Any other zero-credit payment is rejected, as it
+        // would advance the schedule without paying the Vault (the borrower can pay more
+        // installments at once). Under fixLendingProtocolV1_2 a late payment never gets here.
         bool const terminal = loanSle->at(sfPaymentRemaining) == 0;
         if (fixedPrecision && terminal)
         {
@@ -769,7 +769,7 @@ LoanPay::doApply()
     if (totalPaidToBroker != beast::kZero)
     {
         // The owner is chosen only when it isn't deep frozen, so only the
-        // pseudo-account needs the check. Before fixLendingV1_2 it was checked
+        // pseudo-account needs the check. Before fixLendingProtocolV1_2 it was checked
         // above.
         if (lendingFixEnabled && !sendBrokerFeeToOwner)
         {

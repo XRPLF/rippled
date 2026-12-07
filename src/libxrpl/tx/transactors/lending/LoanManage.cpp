@@ -80,7 +80,8 @@ LoanManage::preclaim(PreclaimContext const& ctx)
     // Impairment only allows certain transitions.
     // 1. Once it's in default, it can't be changed.
     // 2. It can get worse: unimpaired -> impaired -> default, or unimpaired -> default.
-    // 3. It can get better: impaired -> unimpaired. fixLendingV1_2 rejects this for a late loan.
+    // 3. It can get better: impaired -> unimpaired. fixLendingProtocolV1_2 rejects this for a late
+    // loan.
     // 4. If it's in a state, it can't be put in that state again.
     if (loanSle->isFlag(lsfLoanDefault))
     {
@@ -106,7 +107,7 @@ LoanManage::preclaim(PreclaimContext const& ctx)
     }
     // A late loan stays impaired until a payment brings it up to date. The broker can not clear
     // the impairment, and the paper loss that comes with it, while a payment is overdue.
-    if (tx.isFlag(tfLoanUnimpair) && ctx.view.rules().enabled(fixLendingV1_2) &&
+    if (tx.isFlag(tfLoanUnimpair) && ctx.view.rules().enabled(fixLendingProtocolV1_2) &&
         isPaymentLate(ctx.view, loanSle))
     {
         JLOG(ctx.j.warn()) << "Loan is late. A late loan can not be unimpaired.";
@@ -167,8 +168,9 @@ LoanManage::calculateDefaultCover(
     // AssetsAvailable + cover lands on its grid, whether rounded up or floored.
     Number const cappedCover = std::min(rawCover, *brokerSle->at(sfCoverAvailable));
 
-    // fixLendingV1_2: round up when CoverAvailable can pay it (see the header); else floor below.
-    if (rules.enabled(fixLendingV1_2))
+    // fixLendingProtocolV1_2: round up when CoverAvailable can pay it (see the header); else floor
+    // below.
+    if (rules.enabled(fixLendingProtocolV1_2))
     {
         STAmount const roundedUp =
             creditToPosteriorAvailableScale(vaultSle, rawCover, Number::RoundingMode::Upward);
