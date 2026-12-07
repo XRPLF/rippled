@@ -7,8 +7,10 @@
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/PaymentSandbox.h>
+#include <xrpl/ledger/View.h>
 #include <xrpl/ledger/helpers/AMMHelpers.h>
 #include <xrpl/ledger/helpers/OfferHelpers.h>
+#include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Concepts.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/IOUAmount.h>
@@ -16,9 +18,11 @@
 #include <xrpl/protocol/MPTAmount.h>
 #include <xrpl/protocol/Quality.h>
 #include <xrpl/protocol/QualityFunction.h>
+#include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/XRPAmount.h>
+#include <xrpl/tx/paths/OfferStream.h>
 #include <xrpl/tx/paths/detail/FlatSets.h>
 #include <xrpl/tx/paths/detail/Steps.h>
 #include <xrpl/tx/transactors/dex/AMMContext.h>
@@ -79,8 +83,14 @@ struct StrandResult
     {
     }
 
+    // A failed strand still reports inactive steps, so that a strand which
+    // hit a step's offer limit without filling is not run again.
     StrandResult(Strand const& strand, boost::container::flat_set<UInt256> ofrsToRemoveMember)
-        : ofrsToRm(std::move(ofrsToRemoveMember)), ofrsUsed(offersUsed(strand))
+        : ofrsToRm(std::move(ofrsToRemoveMember))
+        , ofrsUsed(offersUsed(strand))
+        , inactive(std::any_of(strand.begin(), strand.end(), [](std::unique_ptr<Step> const& step) {
+            return step->inactive();
+        }))
     {
     }
 };
@@ -443,6 +453,55 @@ limitOut(
 /** @endcond */
 
 /** @cond INTERNAL */
+/* Return true if an offer that a strand marked for removal may be removable
+   only because of the passes already taken, which are in view and not in
+   baseView. That is the case if the owner's funds for the offer's TakerGets
+   differ between the two views. It is also the case if the owner is
+   authorized for an LPToken's pool assets in baseView and not in view. The
+   funds are read the way OfferStream reads them. An expired offer is
+   removable whatever the funds are. An offer that is not in baseView reports
+   false.
+
+   A strand does not report why it marked an offer. An offer marked for
+   another reason that does not depend on funds (bad amount, deep freeze,
+   domain, authorization, overflow) also reports true if the funds differ. A
+   failed payment then leaves it for the next transaction that reaches it.
+ */
+inline bool
+isRemovalCausedByPriorPasses(
+    ReadView const& baseView,
+    ReadView const& view,
+    uint256 const& offerKey,
+    beast::Journal j)
+{
+    // The only caller is already gated, but the check is cheap and makes the
+    // gate obvious without tracing every caller.
+    if (!view.rules().enabled(fixCleanup3_5_0))
+        return false;
+
+    auto const offerSle = baseView.read(keylet::offer(offerKey));
+    if (!offerSle)
+        return false;  // LCOV_EXCL_LINE
+    if (hasExpired(baseView, (*offerSle)[~sfExpiration]))
+        return false;
+    AccountID const owner = (*offerSle)[sfAccount];
+    STAmount const takerGets = (*offerSle)[sfTakerGets];
+    if (offerOwnerFunds(baseView, owner, takerGets, j) !=
+        offerOwnerFunds(view, owner, takerGets, j))
+        return true;
+
+    auto const lpTokenAuthorized = [&](ReadView const& v, STAmount const& amount) {
+        return !amount.holds<Issue>() || isXRP(amount) ||
+            isTesSuccess(checkLPTokenAuthorization(v, owner, amount.get<Issue>()));
+    };
+    auto const lostAuth = [&](STAmount const& amount) {
+        return lpTokenAuthorized(baseView, amount) && !lpTokenAuthorized(view, amount);
+    };
+    return lostAuth(takerGets) || lostAuth((*offerSle)[sfTakerPays]);
+}
+/** @endcond */
+
+/** @cond INTERNAL */
 /* Track the non-dry strands
 
    flow will search the non-dry strands (stored in `cur_`) for the best
@@ -644,14 +703,16 @@ flow(
 
     // Returns std::nullopt if the aggregate overflows; callers treat that as a
     // dry path.
-    auto const sum = [](auto const& col) -> std::optional<std::decay_t<decltype(*col.begin())>> {
+    bool const fix350Enabled = sb.rules().enabled(fixCleanup3_5_0);
+    auto const sum =
+        [fix350Enabled](auto const& col) -> std::optional<std::decay_t<decltype(*col.begin())>> {
         using TResult = std::decay_t<decltype(*col.begin())>;
         if (col.empty())
             return TResult{beast::kZero};
         TResult total = *col.begin();
         for (auto it = col.begin() + 1; it != col.end(); ++it)
         {
-            auto const next = checkedStepAddOpt(total, *it);
+            auto const next = checkedStepAddOpt(total, *it, fix350Enabled);
             if (!next)
                 return std::nullopt;
             total = *next;
@@ -688,6 +749,13 @@ flow(
 
         boost::container::flat_set<UInt256> ofrsToRm;
         std::optional<BestStrand> best;
+        // A strand ranked by unusable offers at a book tip consumes nothing
+        // (see BookStep::forEachOffer). The pass ends without a fill, those
+        // offers are removed, and the next pass ranks the strands again. A
+        // pass that starts over the offer budget may still fill, but it does
+        // not rank the strands again, so at most one pass runs over budget.
+        bool const budgetLeft = offersConsidered < maxOffersToConsider;
+        bool retried = false;
         for (size_t strandIndex = 0, sie = activeStrands.size(); strandIndex != sie; ++strandIndex)
         {
             Strand const* strand = activeStrands.get(strandIndex);
@@ -714,7 +782,21 @@ flow(
             offersConsidered += f.ofrsUsed;
 
             if (!f.success || f.out == beast::kZero)
+            {
+                // With more than one strand, a strand that removed offers
+                // but filled nothing may have been ranked by a tip it could
+                // not fill. Rank again before treating it as dry. Every such
+                // pass removes an offer, so this terminates.
+                if (ammContext.multiPath() && budgetLeft && !f.inactive && !f.ofrsToRm.empty() &&
+                    fix350Enabled)
+                {
+                    JLOG(j.trace()) << "Unusable tip, strands ranked again next pass";
+                    activeStrands.pushRemainingCurToNext(strandIndex);
+                    retried = true;
+                    break;
+                }
                 continue;
+            }
 
             XRPL_ASSERT(
                 f.out <= remainingOut && f.sandbox && (!remainingIn || f.in <= *remainingIn),
@@ -744,7 +826,15 @@ flow(
             break;
         }
 
-        bool const shouldBreak = !best || offersConsidered >= maxOffersToConsider;
+        // A retried pass fills nothing, so neither the dry check nor the offer
+        // cap ends the payment on it. The next pass cannot retry once the
+        // budget is spent (see budgetLeft), so the cap ends the payment there.
+        bool const shouldBreak = !retried && (!best || offersConsidered >= maxOffersToConsider);
+
+        // The strands of this pass judged offers "found unfunded" against sb.
+        // Once a pass was taken, sb no longer holds the balances the payment
+        // started with, and the offers removed below are checked.
+        bool const checkFunds = !savedOuts.empty() && fix350Enabled;
 
         if (best)
         {
@@ -769,7 +859,7 @@ flow(
             best->sb.apply(sb);
             ammContext.update();
         }
-        else
+        else if (!retried)
         {
             JLOG(j.trace()) << "All strands dry.";
         }
@@ -777,9 +867,15 @@ flow(
         best.reset();  // view in best must be destroyed before modifying base view
         if (!ofrsToRm.empty())
         {
-            setUnion(ofrsToRmOnFail, ofrsToRm);
             for (auto const& o : ofrsToRm)
             {
+                // If a pass changed the owner's funds, the offer may be
+                // unfunded only because of a pass that a failed payment
+                // rolls back, so it is removed only on success. A
+                // PaymentSandbox defers credits, so funds a pass took are
+                // never seen restored and sb can be read at any later time.
+                if (!checkFunds || !isRemovalCausedByPriorPasses(baseView, sb, o, j))
+                    ofrsToRmOnFail.insert(o);
                 if (auto const ok = sb.peek(keylet::offer(o)))
                     offerDelete(sb, ok, j);
             }
