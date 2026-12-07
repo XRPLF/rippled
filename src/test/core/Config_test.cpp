@@ -520,9 +520,9 @@ port_wss_admin
                 detail::EnvVarGuard const xdgGuard("XDG_CONFIG_HOME", tc.path());
 
                 // Create the config file in '${XDG_CONFIG_HOME}/[systemName]'.
-                Path p = tc.file(systemName());
+                Path p = Path(tc.path()) / systemName();
                 create_directory(p);
-                p = tc.file(systemName() + "/" + std::string{Config::kConfigFileName});
+                p /= Config::kConfigFileName;
                 std::ofstream o(p.string());
                 o << detail::configContents("", "");
                 o.close();
@@ -551,13 +551,11 @@ port_wss_admin
                 detail::EnvVarGuard const xdgGuard("XDG_CONFIG_HOME", std::nullopt);
 
                 // Create the config file in '${HOME}/.config/[systemName]'.
-                std::string s = ".config";
-                Path p = tc.file(s);
+                Path p = Path(tc.path()) / ".config";
                 create_directory(p);
-                s += "/" + systemName();
-                p = tc.file(s);
+                p /= systemName();
                 create_directory(p);
-                p = tc.file(s + "/" + std::string{Config::kConfigFileName});
+                p /= Config::kConfigFileName;
                 std::ofstream o(p.string());
                 o << detail::configContents("", "");
                 o.close();
