@@ -33,8 +33,11 @@ extern "C" {
 /**
  * Generate a Falcon-512 key pair from a seed.
  *
- * SHAKE256 absorbs the seed bytes, and Falcon's key generation draws from
- * that stream, so the same seed always gives the same key pair.
+ * The keygen seed is the first 48 bytes of SHAKE256 of the seed bytes.
+ * Falcon's key generation then runs on it as PQClean's crypto_sign_keypair
+ * runs on the 48 bytes it draws from randombytes, so a Falcon library that
+ * takes that 48-byte seed gives the same key pair, and the same seed always
+ * gives the same key pair.
  *
  * @param pk receives XRPL_FALCON_PUBLIC_KEY_BYTES bytes
  * @param sk receives XRPL_FALCON_SECRET_KEY_BYTES bytes

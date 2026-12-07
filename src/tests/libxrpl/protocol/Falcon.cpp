@@ -164,12 +164,14 @@ constexpr char const* kKatSignature =
     "71"
     "A575915636635B9969DBD6D220B24C3D99CEBBBD834B88222BD08C3ABE124E8000000000000000000000";
 
-// SHA-512Half of the public key generateKeyPair(KeyType::Falcon, kSeed) makes. The same value
-// comes from falcon_keys.c built for x86-64 and for arm64 with liboqs's SHA-3 in place of OpenSSL
+// SHA-512Half of the public key generateKeyPair(KeyType::Falcon, testSeed()) makes. The same value
+// comes from falcon_keys.c built for x86-64 and for arm64 with liboqs's SHA-3 in place of OpenSSL,
+// and from liboqs's crypto_sign_keypair given the 48-byte keygen seed
+// 68DC67934BD02718BCEC8544A58FD3D36F39365C7BB5BBAD77067E5B4ED129F02227E83337617C3488F6131F42198D57
 // (the harness quantum-signatures/harness/falcon-kat in the owner's sandbox), so it pins key
 // generation's emulated floating point across CPUs.
 constexpr char const* kSeededPublicKeyHash =
-    "F194D09E053020FB3580F81FF020FBA8AF0355A186DD116DD97C190AA0EEDD31";
+    "0415C929CDCA57C24F0B33C35A9B21D51EB7F524C196ED2457DA2475C823A0DE";
 
 Blob
 unhex(char const* hex)

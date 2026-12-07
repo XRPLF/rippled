@@ -7,6 +7,9 @@
 /* Falcon-512: n = 2^9. */
 enum { kLogN = 9, kN = 512 };
 
+/* Size of the seed crypto_sign_keypair draws from randombytes. */
+enum { kKeygenSeedBytes = 48 };
+
 /* Encodes f, g, F into sk and h into pk, as crypto_sign_keypair does. */
 static int encodeKeys(uint8_t *pk, uint8_t *sk, int8_t const *f,
                       int8_t const *g, int8_t const *F, uint16_t const *h)
@@ -57,17 +60,28 @@ int xrpl_falcon_keypair_from_seed(uint8_t *pk, uint8_t *sk, uint8_t const *seed,
   int8_t g[kN];
   int8_t F[kN];
   uint16_t h[kN];
+  uint8_t keygenSeed[kKeygenSeedBytes];
   inner_shake256_context rng;
   int result = 0;
 
+  /* The 48-byte keygen seed: the first bytes of SHAKE256 of the seed. */
   inner_shake256_init(&rng);
   inner_shake256_inject(&rng, seed, seedLen);
+  inner_shake256_flip(&rng);
+  inner_shake256_extract(&rng, keygenSeed, sizeof keygenSeed);
+  inner_shake256_ctx_release(&rng);
+
+  /* The steps of crypto_sign_keypair, with keygenSeed in place of its
+   * randombytes call. */
+  inner_shake256_init(&rng);
+  inner_shake256_inject(&rng, keygenSeed, sizeof keygenSeed);
   inner_shake256_flip(&rng);
   PQCLEAN_FALCONPADDED512_CLEAN_keygen(&rng, f, g, F, NULL, h, kLogN, tmp.b);
   inner_shake256_ctx_release(&rng);
 
   result = encodeKeys(pk, sk, f, g, F, h);
 
+  OPENSSL_cleanse(keygenSeed, sizeof keygenSeed);
   OPENSSL_cleanse(&tmp, sizeof tmp);
   OPENSSL_cleanse(f, sizeof f);
   OPENSSL_cleanse(g, sizeof g);
