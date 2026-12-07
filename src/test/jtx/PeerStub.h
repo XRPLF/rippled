@@ -2,6 +2,7 @@
 
 #include <xrpld/overlay/Message.h>
 #include <xrpld/overlay/Peer.h>
+#include <xrpld/overlay/PeerRequests.h>
 
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/net/IPEndpoint.h>
@@ -14,6 +15,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 
 namespace xrpl::test {
@@ -43,6 +45,24 @@ public:
     void
     send(std::shared_ptr<Message> const&) override
     {
+    }
+
+    [[nodiscard]] bool
+    sendRelayed(std::shared_ptr<Message> const&) override
+    {
+        return true;
+    }
+
+    [[nodiscard]] bool
+    isSendQueueBusy() const override
+    {
+        return false;
+    }
+
+    [[nodiscard]] bool
+    isSendQueueOverBytes() const override
+    {
+        return false;
     }
 
     [[nodiscard]] beast::ip::Endpoint
@@ -162,6 +182,33 @@ public:
     hasRange(std::uint32_t, std::uint32_t) override
     {
         return false;
+    }
+
+    void
+    addObjectRequests(std::span<ObjectRequest const>) override
+    {
+    }
+
+    void
+    addLedgerDataRequest(UInt256 const&) override
+    {
+    }
+
+    [[nodiscard]] PeerRequests<UInt256>::Answer
+    takeLedgerDataRequest(UInt256 const&) override
+    {
+        return PeerRequests<UInt256>::Answer::Unrequested;
+    }
+
+    void
+    addTxSetRequest(UInt256 const&) override
+    {
+    }
+
+    [[nodiscard]] PeerRequests<UInt256>::Answer
+    takeTxSetRequest(UInt256 const&) override
+    {
+        return PeerRequests<UInt256>::Answer::Unrequested;
     }
 
     [[nodiscard]] bool

@@ -158,7 +158,7 @@ Ledger::Ledger(
     , stateMap_(SHAMapType::STATE, family)
     , fees_(fees)
     , rules_(std::move(rules))
-    , j_(beast::Journal(beast::Journal::getNullSink()))
+    , j_(family.journal())
 {
     header_.seq = 1;
     header_.drops = kInitialXrp;
@@ -183,23 +183,9 @@ Ledger::Ledger(
 
     {
         auto const sle = std::make_shared<SLE>(keylet::feeSettings());
-        // Whether featureXRPFees is supported will depend on startup options.
-        if (std::ranges::find(amendments, featureXRPFees) != amendments.end())
-        {
-            sle->at(sfBaseFeeDrops) = fees.base;
-            sle->at(sfReserveBaseDrops) = fees.reserve;
-            sle->at(sfReserveIncrementDrops) = fees.increment;
-        }
-        else
-        {
-            if (auto const f = fees.base.dropsAs<std::uint64_t>())
-                sle->at(sfBaseFee) = *f;
-            if (auto const f = fees.reserve.dropsAs<std::uint32_t>())
-                sle->at(sfReserveBase) = *f;
-            if (auto const f = fees.increment.dropsAs<std::uint32_t>())
-                sle->at(sfReserveIncrement) = *f;
-            sle->at(sfReferenceFeeUnits) = kFeeUnitsDeprecated;
-        }
+        sle->at(sfBaseFeeDrops) = fees.base;
+        sle->at(sfReserveBaseDrops) = fees.reserve;
+        sle->at(sfReserveIncrementDrops) = fees.increment;
         if (std::ranges::find(amendments, featureSmartEscrow) != amendments.end())
         {
             sle->at(sfGasLimit) = fees.gasLimit;
@@ -283,7 +269,7 @@ Ledger::Ledger(Ledger const& prevLedger, NetClock::time_point closeTime)
     , stateMap_(prevLedger.stateMap_, true)
     , fees_(prevLedger.fees_)
     , rules_(prevLedger.rules_)
-    , j_(beast::Journal(beast::Journal::getNullSink()))
+    , j_(prevLedger.j_)
 {
     header_.seq = prevLedger.header_.seq + 1;
     header_.parentCloseTime = prevLedger.header_.closeTime;
@@ -310,7 +296,7 @@ Ledger::Ledger(LedgerHeader const& info, Rules rules, Family& family)
     , stateMap_(SHAMapType::STATE, info.accountHash, family)
     , rules_(std::move(rules))
     , header_(info)
-    , j_(beast::Journal(beast::Journal::getNullSink()))
+    , j_(family.journal())
 {
     header_.hash = calculateLedgerHash(header_);
 }
@@ -326,7 +312,7 @@ Ledger::Ledger(
     , stateMap_(SHAMapType::STATE, family)
     , fees_(fees)
     , rules_(std::move(rules))
-    , j_(beast::Journal(beast::Journal::getNullSink()))
+    , j_(family.journal())
 {
     header_.seq = ledgerSeq;
     header_.closeTime = closeTime;
@@ -373,7 +359,19 @@ Ledger::setImmutable(bool rehash)
 
     // Set last, so isImmutable() reports only a ledger whose maps are both immutable.
     immutable_ = true;
-    setup();
+
+    // The maps are already immutable and the header may have been rehashed, so a failure
+    // here cannot be undone; every caller discards the ledger on false, which is why the
+    // state it is left in does not matter.
+    try
+    {
+        setup();
+    }
+    catch (std::exception const& ex)
+    {
+        JLOG(j_.error()) << "Ledger " << header_.seq << " setup failed: " << ex.what();
+        return false;
+    }
     return true;
 }
 
@@ -611,9 +609,8 @@ Ledger::setup()
     {
         ret = false;
     }
-    catch (std::exception const& ex)
+    catch (std::exception const&)
     {
-        JLOG(j_.error()) << "Exception in " << __func__ << ": " << ex.what();
         rethrow();
     }
 
@@ -677,11 +674,6 @@ Ledger::setup()
                 // Should be all of one or the other, but not both
                 ret = false;
             }
-            if (!rules_.enabled(featureXRPFees) && newFees)
-            {
-                // Can't populate the new fees before the amendment is enabled
-                ret = false;
-            }
             if (!rules_.enabled(featureSmartEscrow) && extensionFees)
             {
                 // Can't populate the extension fees before the amendment is
@@ -694,9 +686,8 @@ Ledger::setup()
     {
         ret = false;
     }
-    catch (std::exception const& ex)
+    catch (std::exception const&)
     {
-        JLOG(j_.error()) << "Exception in " << __func__ << ": " << ex.what();
         rethrow();
     }
 

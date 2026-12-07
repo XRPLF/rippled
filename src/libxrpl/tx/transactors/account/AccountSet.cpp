@@ -140,12 +140,17 @@ AccountSet::preflight(PreflightContext const& ctx)
         }
     }
 
-    if (auto const mk = tx[~sfMessageKey])
+    if (auto const mk = tx[~sfMessageKey]; mk && !mk->empty())
     {
-        if (!mk->empty() && !publicKeyType({mk->data(), mk->size()}))
+        if (!publicKeyType(*mk))
         {
             JLOG(j.trace()) << "Invalid message key specified.";
             return telBAD_PUBLIC_KEY;
+        }
+        if (ctx.rules.enabled(fixCleanup3_5_0) && isWeakEd25519Key(*mk))
+        {
+            JLOG(j.trace()) << "Weak Ed25519 message key specified.";
+            return temMALFORMED;
         }
     }
 

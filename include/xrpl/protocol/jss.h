@@ -1,6 +1,11 @@
 #pragma once
 
+#include <xrpl/json/Secret.h>
 #include <xrpl/json/json_value.h>
+
+#include <algorithm>
+#include <array>
+#include <string_view>
 
 namespace xrpl::jss {
 
@@ -113,6 +118,8 @@ JSS(active);                      // out: OverlayImpl
 JSS(actor);                       // in/out: AccountTx
 JSS(acquiring);                   // out: LedgerRequest
 JSS(address);                     // out: PeerImp
+JSS(admin_password);              // in: Role; out: RPCCall
+JSS(admin_user);                  // in: Role; out: RPCCall
 JSS(affected);                    // out: AcceptedLedgerTx
 JSS(age);                         // out: NetworkOPs, Peers
 JSS(alternatives);                // out: PathRequest, RipplePathFind
@@ -159,7 +166,6 @@ JSS(both);                        // in: Subscribe, Unsubscribe
 JSS(both_sides);                  // in: Subscribe, Unsubscribe
 JSS(branch);                      // out: server_info
 JSS(broadcast);                   // out: SubmitTransaction
-JSS(bridge_account);              // in: LedgerEntry
 JSS(build_path);                  // in: TransactionSign
 JSS(build_version);               // out: NetworkOPs
 JSS(cancel_after);                // out: AccountChannels
@@ -263,7 +269,6 @@ JSS(fee_base);                       // out: NetworkOPs
 JSS(fee_div_max);                    // in: TransactionSign
 JSS(fee_level);                      // out: AccountInfo
 JSS(fee_mult_max);                   // in: TransactionSign
-JSS(fee_ref);                        // out: NetworkOPs, DEPRECATED
 JSS(fetch_pack);                     // out: NetworkOPs
 JSS(FIELDS);                         // out: RPC server_definitions
                                      // matches definitions.json format
@@ -727,6 +732,31 @@ JSS(write_load);                  // out: GetCounts
 #pragma pop_macro("LEDGER_ENTRY_DUPLICATE")
 
 #undef JSS
+
+// Each literal of json::kSecretFields must equal its entry in this header.
+static_assert(
+    std::ranges::equal(
+        json::kSecretFields,
+        std::to_array<std::string_view>({
+            admin_password.cStr(),
+            admin_user.cStr(),
+            master_key.cStr(),
+            master_seed.cStr(),
+            master_seed_hex.cStr(),
+            passphrase.cStr(),
+            password.cStr(),
+            secret.cStr(),
+            seed.cStr(),
+            seed_hex.cStr(),
+            url.cStr(),
+            url_password.cStr(),
+            url_username.cStr(),
+            username.cStr(),
+            validation_key.cStr(),
+            validation_private_key.cStr(),
+            validation_seed.cStr(),
+        })),
+    "kSecretFields must name the same fields as their jss entries, in the same order");
 
 // NOLINTEND(readability-identifier-naming)
 

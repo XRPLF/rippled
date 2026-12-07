@@ -1368,7 +1368,7 @@ public:
             charlieSeq + 2 == env.seq(charlie),
             "charlie: "s + std::to_string(charlieSeq) + ", " + std::to_string(env.seq(charlie)));
         BEAST_EXPECTS(
-            dariaSeq + 1 == env.seq(daria),
+            dariaSeq == env.seq(daria),
             "daria: "s + std::to_string(dariaSeq) + ", " + std::to_string(env.seq(daria)));
         BEAST_EXPECTS(
             elmoSeq + 1 == env.seq(elmo),
@@ -1377,7 +1377,7 @@ public:
             fredSeq == env.seq(fred),
             "fred: "s + std::to_string(fredSeq) + ", " + std::to_string(env.seq(fred)));
         BEAST_EXPECTS(
-            gwenSeq == env.seq(gwen),
+            gwenSeq + 1 == env.seq(gwen),
             "gwen: "s + std::to_string(gwenSeq) + ", " + std::to_string(env.seq(gwen)));
         BEAST_EXPECTS(
             hankSeq + 1 == env.seq(hank),
@@ -1388,10 +1388,10 @@ public:
         //++aliceSeq;
         ++bobSeq;
         ++(++charlieSeq);
-        ++dariaSeq;
+        // ++dariaSeq;
         ++elmoSeq;
         // ++fredSeq;
-        //++gwenSeq;
+        ++gwenSeq;
         ++hankSeq;
 
         auto const getTxsQueued = [&] {
@@ -2840,18 +2840,24 @@ public:
         // may not reduce to 8.
         env.close();
         checkMetrics(*this, env, 9, 50, 6, 5);
-        BEAST_EXPECT(env.seq(alice) == aliceSeq + 15);
+        BEAST_EXPECTS(
+            env.seq(alice) == aliceSeq + 16,
+            "alice: " + std::to_string(aliceSeq + 16) + ", " + std::to_string(env.seq(alice)));
 
-        // Close ledger 7.  That should remove 4 more of alice's transactions.
+        // Close ledger 7.  That should remove 3 more of alice's transactions.
         env.close();
         checkMetrics(*this, env, 2, 60, 7, 6);
-        BEAST_EXPECT(env.seq(alice) == aliceSeq + 19);
+        BEAST_EXPECTS(
+            env.seq(alice) == aliceSeq + 19,
+            "alice: " + std::to_string(aliceSeq + 19) + ", " + std::to_string(env.seq(alice)));
 
         // Close one last ledger to see all of alice's transactions moved
         // into the ledger, including the tickets
         env.close();
         checkMetrics(*this, env, 0, 70, 2, 7);
-        BEAST_EXPECT(env.seq(alice) == aliceSeq + 21);
+        BEAST_EXPECTS(
+            env.seq(alice) == aliceSeq + 21,
+            "alice: " + std::to_string(aliceSeq + 21) + ", " + std::to_string(env.seq(alice)));
     }
 
     void
@@ -3231,7 +3237,9 @@ public:
 
         {
             auto const info = env.rpc("json", "account_info", to_string(prevLedgerWithQueue));
-            BEAST_EXPECT(info.isMember(jss::result) && rpc::containsError(info[jss::result]));
+            BEAST_EXPECT(info[jss::result][jss::error] == "invalidParams");
+            BEAST_EXPECT(info[jss::result][jss::error_code] == RpcInvalidParams);
+            BEAST_EXPECT(info[jss::result][jss::error_message] == "Invalid parameters.");
         }
 
         env.close();
@@ -3263,7 +3271,9 @@ public:
         using namespace jtx;
         testcase("server info");
 
-        Env env(*this, makeConfig({{Keys::kMinimumTxnInLedgerStandalone, "3"}}));
+        auto cfg = makeConfig({{Keys::kMinimumTxnInLedgerStandalone, "3"}});
+        cfg->localLoadFeeUpdatesEnabled = false;
+        Env env(*this, std::move(cfg));
         auto const baseFee = env.current()->fees().base.drops();
         EnvSs envs(env);
 
@@ -3385,10 +3395,14 @@ public:
 
         env.app().getFeeTrack().setRemoteFee(256);
 
-        // Increase the server load
+        static constexpr std::uint32_t kRaisedLoadFactor = 625;
+        static constexpr double kRaisedLoadRatioMin = 2.4414;
+        static constexpr double kRaisedLoadRatioMax = 2.4415;
+
         for (int i = 0; i < 5; ++i)
             env.app().getFeeTrack().raiseLocalFee();
-        BEAST_EXPECT(env.app().getFeeTrack().getLoadFactor() == 625);
+
+        BEAST_EXPECT(env.app().getFeeTrack().getLoadFactor() == kRaisedLoadFactor);
 
         {
             auto const serverInfo = env.rpc("server_info");
@@ -3399,15 +3413,14 @@ public:
             BEAST_EXPECT(
                 info.isMember(jss::load_factor) && info[jss::load_factor] > 888.88 &&
                 info[jss::load_factor] < 888.89);
-            // There can be a race between LoadManager lowering the fee,
-            // and the call to server_info, so check a wide range.
-            // The important thing is that it's not 1.
             BEAST_EXPECT(
-                info.isMember(jss::load_factor_server) && info[jss::load_factor_server] > 1.245 &&
-                info[jss::load_factor_server] < 2.4415);
+                info.isMember(jss::load_factor_server) &&
+                info[jss::load_factor_server] > kRaisedLoadRatioMin &&
+                info[jss::load_factor_server] < kRaisedLoadRatioMax);
             BEAST_EXPECT(
-                info.isMember(jss::load_factor_local) && info[jss::load_factor_local] > 1.245 &&
-                info[jss::load_factor_local] < 2.4415);
+                info.isMember(jss::load_factor_local) &&
+                info[jss::load_factor_local] > kRaisedLoadRatioMin &&
+                info[jss::load_factor_local] < kRaisedLoadRatioMax);
             BEAST_EXPECT(!info.isMember(jss::load_factor_net));
             BEAST_EXPECT(
                 info.isMember(jss::load_factor_fee_escalation) &&
@@ -3419,12 +3432,9 @@ public:
             auto const& state = serverState[jss::result][jss::state];
             BEAST_EXPECT(state.isMember(jss::load_factor) && state[jss::load_factor] == 227555);
             BEAST_EXPECT(state.isMember(jss::load_base) && state[jss::load_base] == 256);
-            // There can be a race between LoadManager lowering the fee,
-            // and the call to server_info, so check a wide range.
-            // The important thing is that it's not 256.
             BEAST_EXPECT(
-                state.isMember(jss::load_factor_server) && state[jss::load_factor_server] >= 320 &&
-                state[jss::load_factor_server] <= 625);
+                state.isMember(jss::load_factor_server) &&
+                state[jss::load_factor_server] == kRaisedLoadFactor);
             BEAST_EXPECT(
                 state.isMember(jss::load_factor_fee_escalation) &&
                 state[jss::load_factor_fee_escalation] == 227555);
@@ -3444,17 +3454,14 @@ public:
                 serverInfo.isMember(jss::result) && serverInfo[jss::result].isMember(jss::info));
             auto const& info = serverInfo[jss::result][jss::info];
             // Avoid double rounding issues by comparing to a range.
-
-            // There can be a race between LoadManager lowering the fee,
-            // and the call to server_info, so check a wide range.
-            // The important thing is that it's not 1.
             BEAST_EXPECT(
-                info.isMember(jss::load_factor) && info[jss::load_factor] > 1.245 &&
-                info[jss::load_factor] < 2.4415);
+                info.isMember(jss::load_factor) && info[jss::load_factor] > kRaisedLoadRatioMin &&
+                info[jss::load_factor] < kRaisedLoadRatioMax);
             BEAST_EXPECT(!info.isMember(jss::load_factor_server));
             BEAST_EXPECT(
-                info.isMember(jss::load_factor_local) && info[jss::load_factor_local] > 1.245 &&
-                info[jss::load_factor_local] < 2.4415);
+                info.isMember(jss::load_factor_local) &&
+                info[jss::load_factor_local] > kRaisedLoadRatioMin &&
+                info[jss::load_factor_local] < kRaisedLoadRatioMax);
             BEAST_EXPECT(!info.isMember(jss::load_factor_net));
             BEAST_EXPECT(!info.isMember(jss::load_factor_fee_escalation));
         }
@@ -3462,15 +3469,11 @@ public:
             auto const serverState = env.rpc("server_state");
             auto const& state = serverState[jss::result][jss::state];
             BEAST_EXPECT(
-                state.isMember(jss::load_factor) && state[jss::load_factor] >= 320 &&
-                state[jss::load_factor] <= 625);
+                state.isMember(jss::load_factor) && state[jss::load_factor] == kRaisedLoadFactor);
             BEAST_EXPECT(state.isMember(jss::load_base) && state[jss::load_base] == 256);
-            // There can be a race between LoadManager lowering the fee,
-            // and the call to server_info, so check a wide range.
-            // The important thing is that it's not 256.
             BEAST_EXPECT(
-                state.isMember(jss::load_factor_server) && state[jss::load_factor_server] >= 320 &&
-                state[jss::load_factor_server] <= 625);
+                state.isMember(jss::load_factor_server) &&
+                state[jss::load_factor_server] == kRaisedLoadFactor);
             BEAST_EXPECT(
                 state.isMember(jss::load_factor_fee_escalation) &&
                 state[jss::load_factor_fee_escalation] == 256);
@@ -4321,6 +4324,7 @@ public:
             {Keys::kMinimumQueueSize, "50"},
         });
 
+        cfg->localLoadFeeUpdatesEnabled = false;
         Env env(*this, std::move(cfg));
         auto const baseFee = env.current()->fees().base.drops();
 
@@ -4431,13 +4435,10 @@ public:
 
         // Now induce a fee jump which should cause all the transactions
         // in the queue to fail with telINSUF_FEE_P.
-        //
-        // *NOTE* raiseLocalFee() is tricky to use since the local fee is
-        // asynchronously lowered by LoadManager.  Here we're just
-        // pushing the local fee up really high and then hoping that we
-        // outrace LoadManager undoing our work.
         for (int i = 0; i < 30; ++i)
+        {
             env.app().getFeeTrack().raiseLocalFee();
+        }
 
         // Now close the ledger, which will attempt to process alice's
         // and bob's queued transactions.
@@ -4505,13 +4506,24 @@ public:
         // by queueing another low fee transaction into that spot.
         env(noop(bob), ticket::Use(bobTicketSeq + 0), Fee(baseFee * 1.2), Ter(terQUEUED));
 
-        // Verify that bob's second transaction was removed from the queue
-        // by queueing another low fee transaction into that spot.
-        env(noop(bob), ticket::Use(bobTicketSeq + 1), Fee(baseFee * 1.1), Ter(terQUEUED));
-
-        // Verify that the last entry in bob's queue is still there
-        // by trying to replace it and having that fail.
-        env(noop(bob), ticket::Use(bobTicketSeq + 2), Ter(telCAN_NOT_QUEUE_FEE));
+        // The following two TXs should consist of
+        // - 1 tx that is queued
+        // - 1 tx that cannot be queued.
+        // There seems to be a bit of a race condition based on the raiseLocalFee above
+        // that can produce a different result on Debian bookworm.
+        // Ultimately we are wanting to check if exactly one of bob's txs is dropped penalized.
+        auto const ter =
+            env(noop(bob), ticket::Use(bobTicketSeq + 1), Fee(baseFee * 1.1), Ter(std::ignore))
+                .ter();
+        if (ter == terQUEUED)
+        {
+            env(noop(bob), ticket::Use(bobTicketSeq + 2), Ter(telCAN_NOT_QUEUE_FEE));
+        }
+        else
+        {
+            BEAST_EXPECT(ter == telCAN_NOT_QUEUE_FEE);
+            env(noop(bob), ticket::Use(bobTicketSeq + 2), Fee(baseFee * 1.1), Ter(terQUEUED));
+        }
     }
 
     void

@@ -5,12 +5,16 @@
 #include <test/jtx/batch.h>
 #include <test/jtx/credentials.h>
 #include <test/jtx/envconfig.h>
+#include <test/jtx/fee.h>
 #include <test/jtx/flags.h>
 #include <test/jtx/multisign.h>
 #include <test/jtx/noop.h>
+#include <test/jtx/offer.h>
 #include <test/jtx/pay.h>
+#include <test/jtx/permissioned_dex.h>
 #include <test/jtx/regkey.h>
 #include <test/jtx/sig.h>
+#include <test/jtx/ter.h>
 #include <test/jtx/token.h>
 
 #include <xrpld/app/rdb/backend/SQLiteDatabase.h>
@@ -24,12 +28,16 @@
 #include <xrpl/config/Constants.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
+#include <xrpl/ledger/OrderBookDB.h>
+#include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STBase.h>
 #include <xrpl/protocol/STParsedJSON.h>
 #include <xrpl/protocol/Serializer.h>
+#include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/jss.h>
@@ -183,6 +191,8 @@ class Simulate_test : public beast::unit_test::Suite
             // No params
             json::Value const params = json::ValueType::Object;
             auto const resp = env.rpc("json", "simulate", to_string(params));
+            BEAST_EXPECT(resp[jss::result][jss::error] == "invalidParams");
+            BEAST_EXPECT(resp[jss::result][jss::error_code] == RpcInvalidParams);
             BEAST_EXPECT(
                 resp[jss::result][jss::error_message] ==
                 "Neither `tx_blob` nor `tx_json` included.");
@@ -194,6 +204,8 @@ class Simulate_test : public beast::unit_test::Suite
             params[jss::tx_blob] = "1200";
 
             auto const resp = env.rpc("json", "simulate", to_string(params));
+            BEAST_EXPECT(resp[jss::result][jss::error] == "invalidParams");
+            BEAST_EXPECT(resp[jss::result][jss::error_code] == RpcInvalidParams);
             BEAST_EXPECT(
                 resp[jss::result][jss::error_message] ==
                 "Can only include one of `tx_blob` and `tx_json`.");
@@ -204,6 +216,8 @@ class Simulate_test : public beast::unit_test::Suite
             params[jss::tx_blob] = "1200";
             params[jss::binary] = "100";
             auto const resp = env.rpc("json", "simulate", to_string(params));
+            BEAST_EXPECT(resp[jss::result][jss::error] == "invalidParams");
+            BEAST_EXPECT(resp[jss::result][jss::error_code] == RpcInvalidParams);
             BEAST_EXPECT(resp[jss::result][jss::error_message] == "Invalid field 'binary'.");
         }
         {
@@ -212,6 +226,8 @@ class Simulate_test : public beast::unit_test::Suite
             params[jss::tx_blob] = "12";
 
             auto const resp = env.rpc("json", "simulate", to_string(params));
+            BEAST_EXPECT(resp[jss::result][jss::error] == "invalidParams");
+            BEAST_EXPECT(resp[jss::result][jss::error_code] == RpcInvalidParams);
             BEAST_EXPECT(resp[jss::result][jss::error_message] == "Invalid field 'tx_blob'.");
         }
         {
@@ -220,6 +236,8 @@ class Simulate_test : public beast::unit_test::Suite
             params[jss::tx_json] = json::ValueType::Object;
 
             auto const resp = env.rpc("json", "simulate", to_string(params));
+            BEAST_EXPECT(resp[jss::result][jss::error] == "invalidParams");
+            BEAST_EXPECT(resp[jss::result][jss::error_code] == RpcInvalidParams);
             BEAST_EXPECT(
                 resp[jss::result][jss::error_message] == "Missing field 'tx.TransactionType'.");
         }
@@ -231,6 +249,8 @@ class Simulate_test : public beast::unit_test::Suite
             params[jss::tx_json] = txJson;
 
             auto const resp = env.rpc("json", "simulate", to_string(params));
+            BEAST_EXPECT(resp[jss::result][jss::error] == "invalidParams");
+            BEAST_EXPECT(resp[jss::result][jss::error_code] == RpcInvalidParams);
             BEAST_EXPECT(resp[jss::result][jss::error_message] == "Missing field 'tx.Account'.");
         }
         {
@@ -239,6 +259,8 @@ class Simulate_test : public beast::unit_test::Suite
             params[jss::tx_blob] = "";
 
             auto const resp = env.rpc("json", "simulate", to_string(params));
+            BEAST_EXPECT(resp[jss::result][jss::error] == "invalidParams");
+            BEAST_EXPECT(resp[jss::result][jss::error_code] == RpcInvalidParams);
             BEAST_EXPECT(resp[jss::result][jss::error_message] == "Invalid field 'tx_blob'.");
         }
         {
@@ -247,6 +269,8 @@ class Simulate_test : public beast::unit_test::Suite
             params[jss::tx_blob] = 1.1;
 
             auto const resp = env.rpc("json", "simulate", to_string(params));
+            BEAST_EXPECT(resp[jss::result][jss::error] == "invalidParams");
+            BEAST_EXPECT(resp[jss::result][jss::error_code] == RpcInvalidParams);
             BEAST_EXPECT(resp[jss::result][jss::error_message] == "Invalid field 'tx_blob'.");
         }
         {
@@ -255,6 +279,8 @@ class Simulate_test : public beast::unit_test::Suite
             params[jss::tx_json] = "";
 
             auto const resp = env.rpc("json", "simulate", to_string(params));
+            BEAST_EXPECT(resp[jss::result][jss::error] == "invalidParams");
+            BEAST_EXPECT(resp[jss::result][jss::error_code] == RpcInvalidParams);
             BEAST_EXPECT(
                 resp[jss::result][jss::error_message] == "Invalid field 'tx_json', not object.");
         }
@@ -267,6 +293,8 @@ class Simulate_test : public beast::unit_test::Suite
             txJson[jss::Account] = env.master.human();
             params[jss::tx_json] = txJson;
             auto const resp = env.rpc("json", "simulate", to_string(params));
+            BEAST_EXPECT(resp[jss::result][jss::error] == "invalidParams");
+            BEAST_EXPECT(resp[jss::result][jss::error_code] == RpcInvalidParams);
             BEAST_EXPECT(resp[jss::result][jss::error_message] == "Invalid field 'seed'.");
         }
         {
@@ -278,6 +306,8 @@ class Simulate_test : public beast::unit_test::Suite
             txJson[jss::Account] = env.master.human();
             params[jss::tx_json] = txJson;
             auto const resp = env.rpc("json", "simulate", to_string(params));
+            BEAST_EXPECT(resp[jss::result][jss::error] == "invalidParams");
+            BEAST_EXPECT(resp[jss::result][jss::error_code] == RpcInvalidParams);
             BEAST_EXPECT(resp[jss::result][jss::error_message] == "Invalid field 'secret'.");
         }
         {
@@ -289,6 +319,8 @@ class Simulate_test : public beast::unit_test::Suite
             txJson[jss::Account] = env.master.human();
             params[jss::tx_json] = txJson;
             auto const resp = env.rpc("json", "simulate", to_string(params));
+            BEAST_EXPECT(resp[jss::result][jss::error] == "invalidParams");
+            BEAST_EXPECT(resp[jss::result][jss::error_code] == RpcInvalidParams);
             BEAST_EXPECT(resp[jss::result][jss::error_message] == "Invalid field 'seed_hex'.");
         }
         {
@@ -300,6 +332,8 @@ class Simulate_test : public beast::unit_test::Suite
             txJson[jss::Account] = env.master.human();
             params[jss::tx_json] = txJson;
             auto const resp = env.rpc("json", "simulate", to_string(params));
+            BEAST_EXPECT(resp[jss::result][jss::error] == "invalidParams");
+            BEAST_EXPECT(resp[jss::result][jss::error_code] == RpcInvalidParams);
             BEAST_EXPECT(resp[jss::result][jss::error_message] == "Invalid field 'passphrase'.");
         }
         {
@@ -311,6 +345,9 @@ class Simulate_test : public beast::unit_test::Suite
             params[jss::tx_json] = txJson;
 
             auto const resp = env.rpc("json", "simulate", to_string(params));
+            BEAST_EXPECT(resp[jss::result][jss::error] == "invalidTransaction");
+            BEAST_EXPECT(!resp[jss::result].isMember(jss::error_code));
+            BEAST_EXPECT(resp[jss::result][jss::error_message].isNull());
             BEAST_EXPECT(
                 resp[jss::result][jss::error_exception] ==
                 "Field 'Destination' is required but missing.");
@@ -327,6 +364,7 @@ class Simulate_test : public beast::unit_test::Suite
             BEAST_EXPECTS(
                 resp[jss::result][jss::error] == "srcActMalformed",
                 resp[jss::result][jss::error].toStyledString());
+            BEAST_EXPECT(resp[jss::result][jss::error_code] == RpcSrcActMalformed);
             BEAST_EXPECT(resp[jss::result][jss::error_message] == "Invalid field 'tx.Account'.");
         }
         {
@@ -338,6 +376,8 @@ class Simulate_test : public beast::unit_test::Suite
             params[jss::tx_json] = txJson;
 
             auto const resp = env.rpc("json", "simulate", to_string(params));
+            BEAST_EXPECT(resp[jss::result][jss::error] == "srcActNotFound");
+            BEAST_EXPECT(resp[jss::result][jss::error_code] == RpcSrcActNotFound);
             BEAST_EXPECT(resp[jss::result][jss::error_message] == "Source account not found.");
         }
         {
@@ -350,6 +390,8 @@ class Simulate_test : public beast::unit_test::Suite
             params[jss::tx_json] = txJson;
 
             auto const resp = env.rpc("json", "simulate", to_string(params));
+            BEAST_EXPECT(resp[jss::result][jss::error] == "invalidParams");
+            BEAST_EXPECT(resp[jss::result][jss::error_code] == RpcInvalidParams);
             BEAST_EXPECT(resp[jss::result][jss::error_message] == "Invalid field 'tx.Signers'.");
         }
         {
@@ -363,6 +405,8 @@ class Simulate_test : public beast::unit_test::Suite
             params[jss::tx_json] = txJson;
 
             auto const resp = env.rpc("json", "simulate", to_string(params));
+            BEAST_EXPECT(resp[jss::result][jss::error] == "invalidParams");
+            BEAST_EXPECT(resp[jss::result][jss::error_code] == RpcInvalidParams);
             BEAST_EXPECT(resp[jss::result][jss::error_message] == "Invalid field 'tx.Signers[0]'.");
         }
         {
@@ -375,6 +419,8 @@ class Simulate_test : public beast::unit_test::Suite
             params[jss::tx_json] = txJson;
 
             auto const resp = env.rpc("json", "simulate", to_string(params));
+            BEAST_EXPECT(resp[jss::result][jss::error] == "invalidParams");
+            BEAST_EXPECT(resp[jss::result][jss::error_code] == RpcInvalidParams);
             BEAST_EXPECT(
                 resp[jss::result][jss::error_message] ==
                 "Invalid field 'SponsorSignature', not object.");
@@ -391,6 +437,8 @@ class Simulate_test : public beast::unit_test::Suite
             params[jss::tx_json] = txJson;
 
             auto const resp = env.rpc("json", "simulate", to_string(params));
+            BEAST_EXPECT(resp[jss::result][jss::error] == "invalidParams");
+            BEAST_EXPECT(resp[jss::result][jss::error_code] == RpcInvalidParams);
             BEAST_EXPECTS(
                 resp[jss::result][jss::error_message] ==
                     "Invalid field 'tx.SponsorSignature.Signers'.",
@@ -406,6 +454,8 @@ class Simulate_test : public beast::unit_test::Suite
             params[jss::tx_json] = txJson;
 
             auto const resp = env.rpc("json", "simulate", to_string(params));
+            BEAST_EXPECT(resp[jss::result][jss::error] == "invalidParams");
+            BEAST_EXPECT(resp[jss::result][jss::error_code] == RpcInvalidParams);
             BEAST_EXPECT(
                 resp[jss::result][jss::error_message] == "Field 'tx_json.foo' is unknown.");
         }
@@ -415,6 +465,8 @@ class Simulate_test : public beast::unit_test::Suite
             txJson[jss::TransactionType] = jss::AccountSet;
             txJson[jss::Account] = alice.human();
             auto const resp = env.rpc("simulate", to_string(txJson), "1");
+            BEAST_EXPECT(resp[jss::error] == "invalidParams");
+            BEAST_EXPECT(resp[jss::error_code] == RpcInvalidParams);
             BEAST_EXPECT(resp[jss::error_message] == "Invalid parameters.");
         }
         {
@@ -427,6 +479,8 @@ class Simulate_test : public beast::unit_test::Suite
             params[jss::tx_json] = txJson;
 
             auto const resp = env.rpc("json", "simulate", to_string(params));
+            BEAST_EXPECT(resp[jss::result][jss::error] == "transactionSigned");
+            BEAST_EXPECT(resp[jss::result][jss::error_code] == RpcTxSigned);
             BEAST_EXPECT(
                 resp[jss::result][jss::error_message] == "Transaction should not be signed.");
         }
@@ -449,6 +503,8 @@ class Simulate_test : public beast::unit_test::Suite
             params[jss::tx_json] = txJson;
 
             auto const resp = env.rpc("json", "simulate", to_string(params));
+            BEAST_EXPECT(resp[jss::result][jss::error] == "transactionSigned");
+            BEAST_EXPECT(resp[jss::result][jss::error_code] == RpcTxSigned);
             BEAST_EXPECT(
                 resp[jss::result][jss::error_message] == "Transaction should not be signed.");
         }
@@ -462,6 +518,8 @@ class Simulate_test : public beast::unit_test::Suite
             params[jss::tx_json] = txJson;
 
             auto const resp = env.rpc("json", "simulate", to_string(params));
+            BEAST_EXPECT(resp[jss::result][jss::error] == "invalidParams");
+            BEAST_EXPECT(resp[jss::result][jss::error_code] == RpcInvalidParams);
             BEAST_EXPECT(
                 resp[jss::result][jss::error_message] ==
                 "tfInnerBatchTxn flag is not allowed on top-level transactions.");
@@ -530,6 +588,7 @@ class Simulate_test : public beast::unit_test::Suite
             {
                 auto const resp = simulate(env, tx);
                 BEAST_EXPECT(resp[jss::error] == "noPermission");
+                BEAST_EXPECT(resp[jss::error_code] == RpcNoPermission);
                 BEAST_EXPECT(
                     resp[jss::error_message] ==
                     "WASM transactions are only supported in admin mode.");
@@ -559,7 +618,10 @@ class Simulate_test : public beast::unit_test::Suite
 
         using namespace jtx;
 
+        // Pin the reference fee so the asserted error message doesn't depend on
+        // UNIT_TEST_REFERENCE_FEE.
         Env env(*this, envconfig([](std::unique_ptr<Config> cfg) {
+            cfg->fees.referenceFee = 10;
             cfg->section(Sections::kTransactionQueue).set(Keys::kMinimumTxnInLedgerStandalone, "3");
             return cfg;
         }));
@@ -579,11 +641,10 @@ class Simulate_test : public beast::unit_test::Suite
 
             auto const resp = env.rpc("json", "simulate", to_string(params));
             auto const result = resp[jss::result];
-            if (BEAST_EXPECT(result.isMember(jss::error)))
-            {
-                BEAST_EXPECT(result[jss::error] == "highFee");
-                BEAST_EXPECT(result[jss::error_code] == RpcHighFee);
-            }
+            BEAST_EXPECT(result[jss::error] == "highFee");
+            BEAST_EXPECT(result[jss::error_code] == RpcHighFee);
+            BEAST_EXPECT(
+                result[jss::error_message] == "Fee of 8889 exceeds the requested tx limit of 100");
         }
     }
 
@@ -613,6 +674,7 @@ class Simulate_test : public beast::unit_test::Suite
         params[jss::tx_json] = jt.jv;
         auto const resp = env.rpc("json", "simulate", to_string(params));
         BEAST_EXPECT(resp[jss::result][jss::error] == "notImpl");
+        BEAST_EXPECT(resp[jss::result][jss::error_code] == RpcNotImpl);
         BEAST_EXPECT(resp[jss::result][jss::error_message] == "Not implemented.");
     }
 
@@ -1421,6 +1483,201 @@ class Simulate_test : public beast::unit_test::Suite
         }
     }
 
+    void
+    testDryRunQueuing()
+    {
+        testcase("Dry-run transaction queuing during fee escalation");
+
+        using namespace jtx;
+
+        Env env(*this, envconfig([](std::unique_ptr<Config> cfg) {
+            cfg->section("transaction_queue").set("minimum_txn_in_ledger_standalone", "3");
+            return cfg;
+        }));
+
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        env.fund(XRP(1000000), alice, bob);
+        env.close();
+
+        // Fill the open ledger to trigger fee escalation.
+        auto const metrics = env.app().getTxQ().getMetrics(*env.current());
+        for (int i = metrics.txInLedger; i <= metrics.txPerLedger; ++i)
+            env(noop(alice));
+
+        // Verify escalation is active: a low-fee tx gets queued.
+        auto const baseFee = env.current()->fees().base.drops();
+        env(noop(bob), Fee(baseFee * 2), Ter(terQUEUED));
+
+        auto const queueSizeBefore = env.app().getTxQ().getMetrics(*env.current()).txCount;
+        BEAST_EXPECT(queueSizeBefore == 1);
+
+        // Call simulate with a fee above base but below escalated.
+        {
+            json::Value tx;
+            tx[jss::Account] = alice.human();
+            tx[jss::TransactionType] = jss::AccountSet;
+            tx[jss::Fee] = std::to_string(baseFee * 2);
+
+            json::Value params;
+            params[jss::tx_json] = tx;
+
+            auto const resp = env.rpc("json", "simulate", to_string(params));
+            auto const result = resp[jss::result];
+
+            // A dry run cannot be queued, so simulate reports telCAN_NOT_QUEUE
+            // instead of terQUEUED.
+            BEAST_EXPECT(result[jss::engine_result] == "telCAN_NOT_QUEUE");
+        }
+
+        // The simulated transaction was not added to the queue.
+        auto const queueSizeAfter = env.app().getTxQ().getMetrics(*env.current()).txCount;
+        BEAST_EXPECT(queueSizeAfter == queueSizeBefore);
+    }
+
+    // Simulate `tx` and check that it would have succeeded without being
+    // applied.
+    void
+    simulateSuccess(jtx::Env& env, json::Value const& tx)
+    {
+        json::Value params;
+        params[jss::tx_json] = tx;
+        auto const result = env.rpc("json", "simulate", to_string(params))[jss::result];
+
+        BEAST_EXPECT(result[jss::engine_result] == "tesSUCCESS");
+        BEAST_EXPECT(result[jss::applied] == false);
+    }
+
+    void
+    testSimulateOfferCreateDoesNotMutateOrderBookDB()
+    {
+        // Simulating an OfferCreate for a brand-new order book
+        // must not register that book with the shared, process-wide
+        // OrderBookDB, since simulated transactions are not applied.
+        testcase("simulate OfferCreate does not mutate OrderBookDB");
+
+        using namespace jtx;
+        Env env{*this};
+
+        Account const alice("alice");
+        env.fund(XRP(10000), alice);
+        env.close();
+
+        IOU const usd = alice["USD"];
+        Asset const asset = usd.issue();
+
+        // Sanity check: no book exists for this brand-new asset yet.
+        BEAST_EXPECT(env.app().getOrderBookDB().getBookSize(asset) == 0);
+        BEAST_EXPECT(!env.app().getOrderBookDB().isBookToXRP(asset));
+
+        simulateSuccess(env, offer(alice, usd(10), XRP(10)));
+
+        // The simulated OfferCreate must not have registered a new order
+        // book in OrderBookDB: a real transaction hasn't been applied yet.
+        BEAST_EXPECT(env.app().getOrderBookDB().getBookSize(asset) == 0);
+        BEAST_EXPECT(!env.app().getOrderBookDB().isBookToXRP(asset));
+
+        // Sanity check that applying the same transaction for real does
+        // register the book -- this proves the checks above would fail
+        // without the TapDryRun guard in ApplyContext::addOrderBook.
+        env(offer(alice, usd(10), XRP(10)));
+        env.close();
+        BEAST_EXPECT(env.app().getOrderBookDB().isBookToXRP(asset));
+    }
+
+    void
+    testSimulateHybridOfferCreateDoesNotMutateOrderBookDB()
+    {
+        // A hybrid offer registers two books: the domain book (from
+        // `applyGuts`) and the open book (from `applyHybrid`). Neither may be
+        // registered when the transaction is only simulated.
+        testcase("simulate hybrid OfferCreate does not mutate OrderBookDB");
+
+        using namespace jtx;
+        Env env{*this};
+
+        PermissionedDEX const pdex(env);
+        Account const& bob = pdex.bob;
+        IOU const& usd = pdex.usd;
+        UInt256 const& domainID = pdex.domainID;
+        Asset const asset = usd.issue();
+
+        auto& obDB = env.app().getOrderBookDB();
+
+        // Sanity check: neither the open book nor the domain book exists yet.
+        BEAST_EXPECT(obDB.getBookSize(asset) == 0);
+        BEAST_EXPECT(!obDB.isBookToXRP(asset));
+        BEAST_EXPECT(obDB.getBookSize(asset, domainID) == 0);
+        BEAST_EXPECT(!obDB.isBookToXRP(asset, domainID));
+
+        json::Value tx = offer(bob, usd(10), XRP(10), tfHybrid);
+        tx[sfDomainID] = to_string(domainID);
+
+        simulateSuccess(env, tx);
+
+        BEAST_EXPECT(obDB.getBookSize(asset) == 0);
+        BEAST_EXPECT(!obDB.isBookToXRP(asset));
+        BEAST_EXPECT(obDB.getBookSize(asset, domainID) == 0);
+        BEAST_EXPECT(!obDB.isBookToXRP(asset, domainID));
+
+        // Sanity check that applying the same transaction for real registers
+        // both books.
+        env(tx);
+        env.close();
+        BEAST_EXPECT(obDB.isBookToXRP(asset));
+        BEAST_EXPECT(obDB.isBookToXRP(asset, domainID));
+    }
+
+    void
+    testSimulateAMMCreateDoesNotMutateOrderBookDB()
+    {
+        // AMMCreate registers a book in each direction. Neither may be
+        // registered when the transaction is only simulated.
+        testcase("simulate AMMCreate does not mutate OrderBookDB");
+
+        using namespace jtx;
+        Env env{*this};
+
+        Account const gw("gw");
+        Account const alice("alice");
+        env.fund(XRP(10000), gw, alice);
+        env.close();
+
+        IOU const usd = gw["USD"];
+        env.trust(usd(10000), alice);
+        env(pay(gw, alice, usd(1000)));
+        env.close();
+
+        Asset const asset = usd.issue();
+        auto& obDB = env.app().getOrderBookDB();
+
+        // Sanity check: no book exists for this asset pair yet.
+        BEAST_EXPECT(obDB.getBookSize(asset) == 0);
+        BEAST_EXPECT(!obDB.isBookToXRP(asset));
+        BEAST_EXPECT(obDB.getBookSize(xrpIssue()) == 0);
+
+        json::Value tx;
+        tx[jss::Account] = alice.human();
+        tx[jss::TransactionType] = jss::AMMCreate;
+        tx[jss::Amount] = XRP(100).value().getJson(JsonOptions::Values::None);
+        tx[jss::Amount2] = usd(100).value().getJson(JsonOptions::Values::None);
+        tx[jss::TradingFee] = 0;
+        tx[jss::Fee] = std::to_string(env.current()->fees().increment.drops());
+
+        simulateSuccess(env, tx);
+
+        BEAST_EXPECT(obDB.getBookSize(asset) == 0);
+        BEAST_EXPECT(!obDB.isBookToXRP(asset));
+        BEAST_EXPECT(obDB.getBookSize(xrpIssue()) == 0);
+
+        // Sanity check that applying the same transaction for real registers
+        // both directions of the book.
+        env(tx);
+        env.close();
+        BEAST_EXPECT(obDB.isBookToXRP(asset));
+        BEAST_EXPECT(obDB.getBookSize(xrpIssue()) == 1);
+    }
+
 public:
     void
     run() override
@@ -1440,6 +1697,10 @@ public:
         testDeleteExpiredCredentials();
         testSuccessfulTransactionNetworkID();
         testSuccessfulTransactionAdditionalMetadata();
+        testDryRunQueuing();
+        testSimulateOfferCreateDoesNotMutateOrderBookDB();
+        testSimulateHybridOfferCreateDoesNotMutateOrderBookDB();
+        testSimulateAMMCreateDoesNotMutateOrderBookDB();
     }
 };
 

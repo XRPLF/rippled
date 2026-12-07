@@ -24,6 +24,9 @@ constexpr std::uint32_t kAuctionSlotDiscountedFeeFraction = 10;
 constexpr std::uint32_t kAuctionSlotMinFeeFraction = 25;
 constexpr std::uint32_t kAuctionSlotIntervalDuration =
     kTotalTimeSlotSecs / kAuctionSlotTimeIntervals;
+// A bid can't leave the LPToken balance below sqrt(amount * amount2) / this divisor.
+// At AMM creation the LPToken balance equals sqrt(amount * amount2).
+constexpr std::uint32_t kLPTokenFloorDivisor = 10'000;
 
 // Votes
 constexpr std::uint16_t kVoteMaxSlots = 8;
@@ -73,12 +76,6 @@ invalidAMMAssetPair(
  */
 std::optional<std::uint8_t>
 ammAuctionTimeSlot(std::uint64_t current, STObject const& auctionSlot);
-
-/**
- * Return true if required AMM amendment is enabled
- */
-bool
-ammEnabled(Rules const&);
 
 /**
  * Convert to the fee from the basis points

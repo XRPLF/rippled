@@ -14,7 +14,26 @@ let
   llvmVersion = 23;
 
   gccPackage = pkgs."gcc${toString gccVersion}";
-  llvmPackages = pkgs."llvmPackages_${toString llvmVersion}";
+  llvmPackages =
+    let
+      stock = pkgs."llvmPackages_${toString llvmVersion}";
+      # libc++ 22 (macOS 27 SDK) breaks Boost.ICL < 1.92 (boostorg/icl#51); keep the 26 SDK's.
+      # TODO: drop once Boost >= 1.92.0.
+      libcxx = pkgs.darwin.libcxx.overrideAttrs {
+        version = "21.1.6+apple-sdk-${pkgs.apple-sdk_26.version}";
+        inherit (pkgs.apple-sdk_26) src;
+      };
+      clang = stock.clang.override { inherit libcxx; };
+    in
+    if pkgs.stdenv.hostPlatform.isDarwin then
+      stock
+      // {
+        inherit clang;
+        stdenv = pkgs.overrideCC stock.stdenv clang;
+        clang-tools = stock.clang-tools.override { inherit clang; };
+      }
+    else
+      stock;
 
   # Bound explicitly so it tracks llvmPackages above, not the `with pkgs` default.
   # isLinux first: darwin must not evaluate the custom glibc.
@@ -23,12 +42,6 @@ let
       inherit (import ./linux.nix { inherit pkgs customGlibc; }) clang;
     }
   );
-
-  # In LLVM 22, run-clang-tidy.py moved from share/clang/ to bin/, so nixpkgs
-  # clang-tools no longer links it. Wrap it manually.
-  runClangTidy = pkgs.writeShellScriptBin "run-clang-tidy" ''
-    exec ${pkgs.python3}/bin/python3 ${llvmPackages.clang-unwrapped}/bin/run-clang-tidy "$@"
-  '';
 
   # Conan 2.33 is the first release whose settings.yml accepts clang 23.
   # TODO: drop once nixpkgs ships it.
@@ -52,8 +65,8 @@ let
   # version-suffixed name first and fall back to a system binary on the PATH
   # when Nix doesn't provide it:
   #   - Conan's Boost recipe looks up `g++-<major>` before plain `g++`.
-  #   - bin/pre-commit/clang_tidy_check.py looks up `run-clang-tidy-<v>` and
-  #     `clang-apply-replacements-<v>` before the unsuffixed names.
+  #   - bin/pre-commit/clang_tidy_check.py looks up `run-clang-tidy-<v>`
+  #     before the unsuffixed name.
   # On a host that also has the matching system binary
   # (e.g. Ubuntu's `/usr/bin/g++-<v>` or `clang-tidy-<v>`),
   # the probe escapes Nix and mixes a system tool into the Nix environment.
@@ -103,16 +116,12 @@ let
       "clang-tidy"
       "clang-apply-replacements"
       "clang-format"
+      "run-clang-tidy"
     ];
-  };
-  runClangTidyLink = mkVersionedToolLinks {
-    name = "run-clang-tidy";
-    package = runClangTidy;
-    version = llvmVersion;
-    tools = [ "run-clang-tidy" ];
   };
 in
 {
+  inherit (pkgs) cacert;
   inherit
     gccVersion
     llvmVersion
@@ -125,7 +134,6 @@ in
   commonPackages =
     (with pkgs; [
       clangToolLinks
-      runClangTidyLink
       ccache
       clangbuildanalyzer
       clangTools
@@ -152,7 +160,6 @@ in
       pkg-config
       pre-commit
       python3
-      runClangTidy
       vim
       zip
     ])

@@ -176,14 +176,6 @@ pathTypeToString(Pathfinder::PathType const& type)
     return ret;
 }
 
-// Return the smallest amount of useful liquidity for a given amount, and the
-// total number of paths we have to evaluate.
-STAmount
-smallestUsefulAmount(STAmount const& amount, int maxPaths)
-{
-    return divide(amount, STAmount(maxPaths + 2), amount.asset());
-}
-
 STAmount
 amountFromPathAsset(
     PathAsset const& pathAsset,
@@ -705,7 +697,18 @@ Pathfinder::getBestPaths(
         // last path must fill
         {
             --iPathsLeft;
-            remaining -= pathRank.liquidity;
+            // Remaining is a coverage estimate; do not drive it negative.
+            if (remaining > beast::kZero)
+            {
+                if (pathRank.liquidity >= remaining)
+                {
+                    remaining = remaining.zeroed();
+                }
+                else
+                {
+                    remaining -= pathRank.liquidity;
+                }
+            }
             bestPaths.pushBack(startsWithIssuer ? removeIssuer(path) : path);
         }
         else if (iPathsLeft == 0 && pathRank.liquidity >= dstAmount_ && fullLiquidityPath.empty())

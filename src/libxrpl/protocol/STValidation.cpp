@@ -33,6 +33,16 @@ STValidation::move(std::size_t n, void* buf)
     return emplace(n, buf, std::move(*this));
 }
 
+STObject
+STValidation::deserializeInCanonicalOrder(SerialIter& sit)
+{
+    STObject obj{sfValidation};
+    obj.reserve(validationFormat().size());
+    obj.set(sit, 0, /* requireCanonicalOrder */ true);
+    obj.applyTemplate(validationFormat());  // May throw
+    return obj;
+}
+
 SOTemplate const&
 STValidation::validationFormat()
 {
@@ -47,9 +57,6 @@ STValidation::validationFormat()
         {sfCloseTime,           SoeOptional},
         {sfLoadFee,             SoeOptional},
         {sfAmendments,          SoeOptional},
-        {sfBaseFee,             SoeOptional},
-        {sfReserveBase,         SoeOptional},
-        {sfReserveIncrement,    SoeOptional},
         {sfSigningTime,         SoeRequired},
         {sfSigningPubKey,       SoeRequired},
         {sfSignature,           SoeRequired},
@@ -57,7 +64,6 @@ STValidation::validationFormat()
         {sfCookie,              SoeDefault},
         {sfValidatedHash,       SoeOptional},
         {sfServerVersion,       SoeOptional},
-        // featureXRPFees
         {sfBaseFeeDrops,          SoeOptional},
         {sfReserveBaseDrops,      SoeOptional},
         {sfReserveIncrementDrops, SoeOptional},

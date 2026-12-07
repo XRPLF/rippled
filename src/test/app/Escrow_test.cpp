@@ -1,5 +1,6 @@
 
 #include <test/jtx/Env.h>
+#include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/balance.h>
 #include <test/jtx/credentials.h>
@@ -15,8 +16,8 @@
 
 #include <xrpl/basics/Slice.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/conditions/Fulfillment.h>
 #include <xrpl/ledger/ApplyView.h>
-#include <xrpl/ledger/Dir.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/SField.h>
@@ -707,6 +708,11 @@ struct Escrow_test : public beast::unit_test::Suite
         using namespace jtx;
         using namespace std::chrono;
 
+        // A fulfillment that does not deserialize is rejected in preflight once
+        // fixCleanup3_5_0 is enabled.
+        TER const badFulfillmentTer =
+            features[fixCleanup3_5_0] ? TER{temMALFORMED} : TER{tecCRYPTOCONDITION_ERROR};
+
         {  // Test cryptoconditions
             Env env(*this, features);
             auto const baseFee = env.current()->fees().base;
@@ -731,19 +737,19 @@ struct Escrow_test : public beast::unit_test::Suite
                 escrow::kCondition(escrow::kCb1),
                 escrow::kFulfillment(escrow::kCb1),
                 Fee(150 * baseFee),
-                Ter(tecCRYPTOCONDITION_ERROR));
+                Ter(badFulfillmentTer));
             BEAST_EXPECT((*env.le("alice"))[sfOwnerCount] == 1);
             env(escrow::finish("bob", "alice", seq),
                 escrow::kCondition(escrow::kCb1),
                 escrow::kFulfillment(escrow::kCb2),
                 Fee(150 * baseFee),
-                Ter(tecCRYPTOCONDITION_ERROR));
+                Ter(badFulfillmentTer));
             BEAST_EXPECT((*env.le("alice"))[sfOwnerCount] == 1);
             env(escrow::finish("bob", "alice", seq),
                 escrow::kCondition(escrow::kCb1),
                 escrow::kFulfillment(escrow::kCb3),
                 Fee(150 * baseFee),
-                Ter(tecCRYPTOCONDITION_ERROR));
+                Ter(badFulfillmentTer));
             BEAST_EXPECT((*env.le("alice"))[sfOwnerCount] == 1);
 
             // Attempt to finish with an incorrect kCondition and various
@@ -984,42 +990,37 @@ struct Escrow_test : public beast::unit_test::Suite
                 escrow::kCondition(Slice{cp + 1, cs - 2}),
                 escrow::kFulfillment(Slice{fp, fs}),
                 Fee(150 * baseFee),
-                Ter(tecCRYPTOCONDITION_ERROR));
+                Ter(badFulfillmentTer));
             env(escrow::finish("bob", "alice", seq),
                 escrow::kCondition(Slice{cp + 1, cs - 2}),
                 escrow::kFulfillment(Slice{fp, fs - 1}),
                 Fee(150 * baseFee),
-                Ter(tecCRYPTOCONDITION_ERROR));
+                Ter(badFulfillmentTer));
             env(escrow::finish("bob", "alice", seq),
                 escrow::kCondition(Slice{cp + 1, cs - 2}),
                 escrow::kFulfillment(Slice{fp, fs - 2}),
                 Fee(150 * baseFee),
-                Ter(tecCRYPTOCONDITION_ERROR));
+                Ter(badFulfillmentTer));
             env(escrow::finish("bob", "alice", seq),
                 escrow::kCondition(Slice{cp + 1, cs - 2}),
                 escrow::kFulfillment(Slice{fp + 1, fs - 1}),
                 Fee(150 * baseFee),
-                Ter(tecCRYPTOCONDITION_ERROR));
+                Ter(badFulfillmentTer));
             env(escrow::finish("bob", "alice", seq),
                 escrow::kCondition(Slice{cp + 1, cs - 2}),
                 escrow::kFulfillment(Slice{fp + 1, fs - 3}),
                 Fee(150 * baseFee),
-                Ter(tecCRYPTOCONDITION_ERROR));
-            env(escrow::finish("bob", "alice", seq),
-                escrow::kCondition(Slice{cp + 1, cs - 2}),
-                escrow::kFulfillment(Slice{fp + 1, fs - 3}),
-                Fee(150 * baseFee),
-                Ter(tecCRYPTOCONDITION_ERROR));
+                Ter(badFulfillmentTer));
             env(escrow::finish("bob", "alice", seq),
                 escrow::kCondition(Slice{cp + 1, cs - 2}),
                 escrow::kFulfillment(Slice{fp + 2, fs - 2}),
                 Fee(150 * baseFee),
-                Ter(tecCRYPTOCONDITION_ERROR));
+                Ter(badFulfillmentTer));
             env(escrow::finish("bob", "alice", seq),
                 escrow::kCondition(Slice{cp + 1, cs - 2}),
                 escrow::kFulfillment(Slice{fp + 2, fs - 3}),
                 Fee(150 * baseFee),
-                Ter(tecCRYPTOCONDITION_ERROR));
+                Ter(badFulfillmentTer));
 
             // Now try for the right one
             env(escrow::finish("bob", "alice", seq),
@@ -1056,7 +1057,7 @@ struct Escrow_test : public beast::unit_test::Suite
                 escrow::kCondition(escrow::kCb3),
                 escrow::kFulfillment(Slice{}),
                 Fee(150 * baseFee),
-                Ter(tecCRYPTOCONDITION_ERROR));
+                Ter(badFulfillmentTer));
             env(escrow::finish("bob", "alice", seq),
                 escrow::kCondition(Slice{}),
                 escrow::kFulfillment(escrow::kFb3),
@@ -1136,6 +1137,54 @@ struct Escrow_test : public beast::unit_test::Suite
                 Balance("bob", fixEnabled ? bobBalance : bobBalance - drops(150 * baseFee)));
             BEAST_EXPECT(env.le(keylet::escrow(Account("alice").id(), SeqProxy::rawSequence(seq))));
         }
+        {  // Test finish with an oversized fulfillment
+            using namespace xrpl::cryptoconditions;
+            Env env(*this, features);
+            env.fund(XRP(5000), "alice", "bob");
+            env.close();
+
+            auto const seq = env.seq("alice");
+            env(escrow::create("alice", "bob", XRP(1000)),
+                escrow::kCondition(escrow::kCb1),
+                escrow::kCancelTime(env.now() + 100s));
+            env.close();
+
+            auto const baseFee = env.current()->fees().base;
+            bool const fixEnabled = features[fixCleanup3_5_0];
+            TER const oversizeTer = fixEnabled ? TER{temMALFORMED} : TER{tecCRYPTOCONDITION_ERROR};
+
+            // A well-formed header whose payload is over the fulfillment size limit.
+            std::size_t const payload = Fulfillment::kMaxSerializedFulfillment + 1;
+            std::vector<std::uint8_t> consistent = {
+                0xA0,
+                0x82,
+                static_cast<std::uint8_t>(payload >> 8),
+                static_cast<std::uint8_t>(payload & 0xFF),
+            };
+            consistent.resize(consistent.size() + payload, 0x80);
+            env(escrow::finish("bob", "alice", seq),
+                escrow::kCondition(escrow::kCb1),
+                escrow::kFulfillment(Slice{consistent.data(), consistent.size()}),
+                Fee(150 * baseFee),
+                Ter(oversizeTer));
+
+            // A large blob whose header does not match its length.
+            std::vector<std::uint8_t> const mismatched(2000, 0xA0);
+            env(escrow::finish("bob", "alice", seq),
+                escrow::kCondition(escrow::kCb1),
+                escrow::kFulfillment(Slice{mismatched.data(), mismatched.size()}),
+                Fee(200 * baseFee),
+                Ter(oversizeTer));
+
+            // An oversized condition is already rejected by the malformed condition check.
+            std::vector<std::uint8_t> const bigCondition(1000, 0xA0);
+            env(escrow::finish("bob", "alice", seq),
+                escrow::kCondition(Slice{bigCondition.data(), bigCondition.size()}),
+                escrow::kFulfillment(escrow::kFb1),
+                Fee(150 * baseFee),
+                Ter(fixEnabled ? TER{temMALFORMED} : TER{tecCRYPTOCONDITION_ERROR}));
+            env.close();
+        }
     }
 
     void
@@ -1166,7 +1215,7 @@ struct Escrow_test : public beast::unit_test::Suite
             BEAST_EXPECT(aa);
 
             {
-                xrpl::Dir const aod(*env.current(), keylet::ownerDir(alice.id()));
+                auto const aod = ownerDirEntries(*env.current(), alice);
                 BEAST_EXPECT(std::distance(aod.begin(), aod.end()) == 1);
                 BEAST_EXPECT(
                     // NOLINTNEXTLINE(modernize-use-ranges)
@@ -1183,7 +1232,7 @@ struct Escrow_test : public beast::unit_test::Suite
             BEAST_EXPECT(bb);
 
             {
-                xrpl::Dir const bod(*env.current(), keylet::ownerDir(bruce.id()));
+                auto const bod = ownerDirEntries(*env.current(), bruce);
                 BEAST_EXPECT(std::distance(bod.begin(), bod.end()) == 1);
                 BEAST_EXPECT(
                     // NOLINTNEXTLINE(modernize-use-ranges)
@@ -1197,13 +1246,13 @@ struct Escrow_test : public beast::unit_test::Suite
                 BEAST_EXPECT(
                     (*env.meta())[sfTransactionResult] == static_cast<std::uint8_t>(tesSUCCESS));
 
-                xrpl::Dir const aod(*env.current(), keylet::ownerDir(alice.id()));
+                auto const aod = ownerDirEntries(*env.current(), alice);
                 BEAST_EXPECT(std::distance(aod.begin(), aod.end()) == 0);
                 BEAST_EXPECT(
                     // NOLINTNEXTLINE(modernize-use-ranges)
                     std::find(aod.begin(), aod.end(), aa) == aod.end());
 
-                xrpl::Dir const bod(*env.current(), keylet::ownerDir(bruce.id()));
+                auto const bod = ownerDirEntries(*env.current(), bruce);
                 BEAST_EXPECT(std::distance(bod.begin(), bod.end()) == 1);
                 BEAST_EXPECT(
                     // NOLINTNEXTLINE(modernize-use-ranges)
@@ -1217,7 +1266,7 @@ struct Escrow_test : public beast::unit_test::Suite
                 BEAST_EXPECT(
                     (*env.meta())[sfTransactionResult] == static_cast<std::uint8_t>(tesSUCCESS));
 
-                xrpl::Dir const bod(*env.current(), keylet::ownerDir(bruce.id()));
+                auto const bod = ownerDirEntries(*env.current(), bruce);
                 BEAST_EXPECT(std::distance(bod.begin(), bod.end()) == 0);
                 BEAST_EXPECT(
                     // NOLINTNEXTLINE(modernize-use-ranges)
@@ -1250,13 +1299,13 @@ struct Escrow_test : public beast::unit_test::Suite
             BEAST_EXPECT(bc);
 
             {
-                xrpl::Dir const aod(*env.current(), keylet::ownerDir(alice.id()));
+                auto const aod = ownerDirEntries(*env.current(), alice);
                 BEAST_EXPECT(std::distance(aod.begin(), aod.end()) == 1);
                 BEAST_EXPECT(
                     // NOLINTNEXTLINE(modernize-use-ranges)
                     std::find(aod.begin(), aod.end(), ab) != aod.end());
 
-                xrpl::Dir const bod(*env.current(), keylet::ownerDir(bruce.id()));
+                auto const bod = ownerDirEntries(*env.current(), bruce);
                 BEAST_EXPECT(std::distance(bod.begin(), bod.end()) == 2);
                 BEAST_EXPECT(
                     // NOLINTNEXTLINE(modernize-use-ranges)
@@ -1265,7 +1314,7 @@ struct Escrow_test : public beast::unit_test::Suite
                     // NOLINTNEXTLINE(modernize-use-ranges)
                     std::find(bod.begin(), bod.end(), bc) != bod.end());
 
-                xrpl::Dir const cod(*env.current(), keylet::ownerDir(carol.id()));
+                auto const cod = ownerDirEntries(*env.current(), carol);
                 BEAST_EXPECT(std::distance(cod.begin(), cod.end()) == 1);
                 BEAST_EXPECT(
                     // NOLINTNEXTLINE(modernize-use-ranges)
@@ -1278,13 +1327,13 @@ struct Escrow_test : public beast::unit_test::Suite
                 BEAST_EXPECT(!env.le(keylet::escrow(alice.id(), SeqProxy::rawSequence(aseq))));
                 BEAST_EXPECT(env.le(keylet::escrow(bruce.id(), SeqProxy::rawSequence(bseq))));
 
-                xrpl::Dir const aod(*env.current(), keylet::ownerDir(alice.id()));
+                auto const aod = ownerDirEntries(*env.current(), alice);
                 BEAST_EXPECT(std::distance(aod.begin(), aod.end()) == 0);
                 BEAST_EXPECT(
                     // NOLINTNEXTLINE(modernize-use-ranges)
                     std::find(aod.begin(), aod.end(), ab) == aod.end());
 
-                xrpl::Dir const bod(*env.current(), keylet::ownerDir(bruce.id()));
+                auto const bod = ownerDirEntries(*env.current(), bruce);
                 BEAST_EXPECT(std::distance(bod.begin(), bod.end()) == 1);
                 BEAST_EXPECT(
                     // NOLINTNEXTLINE(modernize-use-ranges)
@@ -1293,7 +1342,7 @@ struct Escrow_test : public beast::unit_test::Suite
                     // NOLINTNEXTLINE(modernize-use-ranges)
                     std::find(bod.begin(), bod.end(), bc) != bod.end());
 
-                xrpl::Dir const cod(*env.current(), keylet::ownerDir(carol.id()));
+                auto const cod = ownerDirEntries(*env.current(), carol);
                 BEAST_EXPECT(std::distance(cod.begin(), cod.end()) == 1);
             }
 
@@ -1303,13 +1352,13 @@ struct Escrow_test : public beast::unit_test::Suite
                 BEAST_EXPECT(!env.le(keylet::escrow(alice.id(), SeqProxy::rawSequence(aseq))));
                 BEAST_EXPECT(!env.le(keylet::escrow(bruce.id(), SeqProxy::rawSequence(bseq))));
 
-                xrpl::Dir const aod(*env.current(), keylet::ownerDir(alice.id()));
+                auto const aod = ownerDirEntries(*env.current(), alice);
                 BEAST_EXPECT(std::distance(aod.begin(), aod.end()) == 0);
                 BEAST_EXPECT(
                     // NOLINTNEXTLINE(modernize-use-ranges)
                     std::find(aod.begin(), aod.end(), ab) == aod.end());
 
-                xrpl::Dir const bod(*env.current(), keylet::ownerDir(bruce.id()));
+                auto const bod = ownerDirEntries(*env.current(), bruce);
                 BEAST_EXPECT(std::distance(bod.begin(), bod.end()) == 0);
                 BEAST_EXPECT(
                     // NOLINTNEXTLINE(modernize-use-ranges)
@@ -1318,7 +1367,7 @@ struct Escrow_test : public beast::unit_test::Suite
                     // NOLINTNEXTLINE(modernize-use-ranges)
                     std::find(bod.begin(), bod.end(), bc) == bod.end());
 
-                xrpl::Dir const cod(*env.current(), keylet::ownerDir(carol.id()));
+                auto const cod = ownerDirEntries(*env.current(), carol);
                 BEAST_EXPECT(std::distance(cod.begin(), cod.end()) == 0);
             }
         }

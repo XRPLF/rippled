@@ -12,7 +12,6 @@
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
-#include <xrpl/protocol/TxMeta.h>
 #include <xrpl/protocol/XRPAmount.h>
 
 #include <cstddef>
@@ -54,6 +53,10 @@ public:
         XRPL_ASSERT((flags & TapBatch) == 0, "Batch apply flag should not be set");
     }
 
+    // viewRef_ points into view_, so a copied or moved context would alias the original.
+    ApplyContext(ApplyContext const&) = delete;
+    ApplyContext(ApplyContext&&) = delete;
+
     std::reference_wrapper<ServiceRegistry> registry;
     STTx const& tx;
     TER const preclaimResult;
@@ -63,20 +66,20 @@ public:
     ApplyView&
     view()
     {
-        return *view_;  // NOLINT(bugprone-unchecked-optional-access) view_ emplaced in constructor
+        return viewRef_.get();
     }
 
     [[nodiscard]] ApplyView const&
     view() const
     {
-        return *view_;  // NOLINT(bugprone-unchecked-optional-access) view_ emplaced in constructor
+        return viewRef_.get();
     }
 
     // VFALCO Unfortunately this is necessary
     RawView&
     rawView()
     {
-        return *view_;  // NOLINT(bugprone-unchecked-optional-access) view_ emplaced in constructor
+        return viewRef_.get();
     }
 
     [[nodiscard]] ApplyFlags const&
@@ -91,8 +94,7 @@ public:
     void
     deliver(STAmount const& amount)
     {
-        // NOLINTNEXTLINE(bugprone-unchecked-optional-access) view_ emplaced in constructor
-        view_->deliver(amount);
+        viewRef_.get().deliver(amount);
     }
 
     /**
@@ -103,8 +105,11 @@ public:
 
     /**
      * Apply the transaction result to the base.
+     *
+     * If the outcome says the metadata is too large to record, nothing was
+     * written. Call discard() before touching the view again.
      */
-    std::optional<TxMeta> apply(TER);
+    [[nodiscard]] ApplyOutcome apply(TER);
 
     /**
      * Get the number of unapplied changes.
@@ -126,8 +131,7 @@ public:
     void
     destroyXRP(XRPAmount const& fee)
     {
-        // NOLINTNEXTLINE(bugprone-unchecked-optional-access) view_ emplaced in constructor
-        view_->rawDestroyXRP(fee);
+        viewRef_.get().rawDestroyXRP(fee);
     }
 
     /**
@@ -141,16 +145,17 @@ public:
     ApplyViewContext
     getApplyViewContext()
     {
-        XRPL_ASSERT(
-            view_.has_value(),
-            "xrpl::ApplyContext::getApplyViewContext : view_ emplaced in constructor");
-        return {.view = *view_, .tx = tx};
+        return {.view = viewRef_.get(), .tx = tx};
     }
 
 private:
     OpenView& base_;
     ApplyFlags flags_;
+
+    // view_ and viewRef_ always represent the same view. Update viewRef_ whenever view_ is
+    // re-emplaced.
     std::optional<ApplyViewImpl> view_;
+    std::reference_wrapper<ApplyViewImpl> viewRef_;
 
     // The ID of the batch transaction we are executing under, if set.
     std::optional<UInt256 const> parentBatchId_;
