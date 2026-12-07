@@ -1,8 +1,7 @@
 #!/bin/bash
 # Run pre-compiled sanitizer binaries and confirm each emits its expected diagnostic.
 # Binaries must already exist in <bins_dir> with the layout:
-# <name>-g++ and <name>-clang++ for name in {regular,asan,tsan,ubsan}, and
-# msan-clang++
+# <name>-<compiler>, for each name and compiler of the loop below.
 
 set -eo pipefail
 
@@ -62,8 +61,8 @@ declare -A expect=(
     [tsan]="data race"
     [ubsan]="signed integer overflow"
 
-    # A false report in the libc++ part stops the msan binary before the
-    # first line.
+    # The first line is kLibraryUsePassed of msan.cpp. A false report in the
+    # libc++ part stops the binary before it prints that line.
     [msan]=$'libc++ use passed\nuse-of-uninitialized-value'
 )
 

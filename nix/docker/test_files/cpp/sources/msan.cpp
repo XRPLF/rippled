@@ -8,7 +8,9 @@
 
 #include <cstddef>
 #include <cstdlib>
+#include <format>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -28,7 +30,7 @@ constexpr std::size_t kNumValues = 5;
  * @return kPrefix followed by the number.
  */
 std::string
-format(int number)
+formatWithStream(int number)
 {
     std::ostringstream stream;
     stream << kPrefix << number;
@@ -48,9 +50,9 @@ roundTripThroughException(std::string const& message)
     {
         throw std::runtime_error(message);
     }
-    catch (std::runtime_error const& e)
+    catch (std::runtime_error const& exception)
     {
-        return e.what();
+        return exception.what();
     }
 }
 
@@ -73,8 +75,8 @@ isPositive(int const volatile* values, std::size_t index)
 int
 main()
 {
-    std::string const expected = std::string{kPrefix} + std::to_string(kNumber);
-    std::string const text = format(kNumber);
+    std::string const expected = std::format("{}{}", kPrefix, kNumber);
+    std::string const text = formatWithStream(kNumber);
     if (text != expected)
     {
         return EXIT_FAILURE;
@@ -91,12 +93,11 @@ main()
     std::cout << kLibraryUsePassed << std::endl;
 
     // The deliberate defect: the values are never written.
-    int const* values = new int[kNumValues];
-    if (isPositive(values, kNumValues / 2))
+    auto const values = std::make_unique_for_overwrite<int[]>(kNumValues);
+    if (isPositive(values.get(), kNumValues / 2))
     {
         std::cout << "The value is positive." << std::endl;
     }
-    delete[] values;
 
     return EXIT_SUCCESS;
 }
