@@ -1858,10 +1858,19 @@ r.ripple.com:51235
         // One site of each shape: a typed read, a typed read followed by a
         // range check, a read whose named values come first, and a read
         // whose target type differs from the member.
-        load(Sections::kPeerPrivate, "maybe");
-        load(Sections::kWorkers, "many");
-        load(Sections::kNetworkId, "abc!");
-        load(Sections::kFeeDefault, "ten");
+        struct InvalidCase
+        {
+            std::string section;
+            std::string value;
+        };
+        auto const cases = std::to_array<InvalidCase>({
+            {.section = Sections::kPeerPrivate, .value = "maybe"},
+            {.section = Sections::kWorkers, .value = "many"},
+            {.section = Sections::kNetworkId, .value = "abc!"},
+            {.section = Sections::kFeeDefault, .value = "ten"},
+        });
+        for (auto const& [section, value] : cases)
+            load(section, value);
     }
 
     void
@@ -1893,22 +1902,45 @@ r.ripple.com:51235
         // An absent section keeps the default of its member.
         BEAST_EXPECT(load("").sslVerify == Config{}.sslVerify);
 
-        BEAST_EXPECT(single(Sections::kPeerPrivate, "1").peerPrivate);
+        // Each of these sections fills one bool member, which is off by
+        // default.
+        struct BoolCase
+        {
+            std::string section;
+            bool Config::* member;
+        };
+        auto const boolCases = std::to_array<BoolCase>({
+            {.section = Sections::kPeerPrivate, .member = &Config::peerPrivate},
+            {.section = Sections::kElbSupport, .member = &Config::elbSupport},
+            {.section = Sections::kCompression, .member = &Config::compression},
+            {.section = Sections::kLedgerReplay, .member = &Config::ledgerReplay},
+            {.section = Sections::kBetaRpcApi, .member = &Config::betaRpcApi},
+        });
+        for (auto const& [section, member] : boolCases)
+            BEAST_EXPECTS(single(section, "1").*member, section);
+
+        // Each of these sections fills one int member, and no default is 7.
+        struct IntCase
+        {
+            std::string section;
+            int Config::* member;
+        };
+        auto const intCases = std::to_array<IntCase>({
+            {.section = Sections::kPathSearchOld, .member = &Config::pathSearchOld},
+            {.section = Sections::kPathSearch, .member = &Config::pathSearch},
+            {.section = Sections::kPathSearchFast, .member = &Config::pathSearchFast},
+            {.section = Sections::kPathSearchMax, .member = &Config::pathSearchMax},
+            {.section = Sections::kWorkers, .member = &Config::workers},
+            {.section = Sections::kIoWorkers, .member = &Config::ioWorkers},
+            {.section = Sections::kPrefetchWorkers, .member = &Config::prefetchWorkers},
+        });
+        for (auto const& [section, member] : intCases)
+            BEAST_EXPECTS(single(section, "7").*member == 7, section);
+
         BEAST_EXPECT(single(Sections::kPeersMax, "30").peersMax == 30);
         BEAST_EXPECT(single(Sections::kSigningSupport, "1").canSign());
-        BEAST_EXPECT(single(Sections::kElbSupport, "1").elbSupport);
         BEAST_EXPECT(!single(Sections::kSslVerify, "0").sslVerify);
         BEAST_EXPECT(single(Sections::kNetworkQuorum, "5").networkQuorum == 5);
-        BEAST_EXPECT(single(Sections::kPathSearchOld, "7").pathSearchOld == 7);
-        BEAST_EXPECT(single(Sections::kPathSearch, "7").pathSearch == 7);
-        BEAST_EXPECT(single(Sections::kPathSearchFast, "7").pathSearchFast == 7);
-        BEAST_EXPECT(single(Sections::kPathSearchMax, "7").pathSearchMax == 7);
-        BEAST_EXPECT(single(Sections::kWorkers, "4").workers == 4);
-        BEAST_EXPECT(single(Sections::kIoWorkers, "4").ioWorkers == 4);
-        BEAST_EXPECT(single(Sections::kPrefetchWorkers, "4").prefetchWorkers == 4);
-        BEAST_EXPECT(single(Sections::kCompression, "1").compression);
-        BEAST_EXPECT(single(Sections::kLedgerReplay, "1").ledgerReplay);
-        BEAST_EXPECT(single(Sections::kBetaRpcApi, "1").betaRpcApi);
 
         BEAST_EXPECT(single(Sections::kNodeSize, "3").nodeSize == 3);
         BEAST_EXPECT(single(Sections::kNodeSize, "9").nodeSize == Config::kMaxNodeSize);
