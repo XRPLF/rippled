@@ -69,13 +69,14 @@ target_compile_options(
 )
 target_link_options(common INTERFACE ${sanitizers_linker_flags})
 
+# The sanitizer files of the source tree.
+set(sanitizer_source_dir "${CMAKE_SOURCE_DIR}/sanitizers/suppressions")
+
 # This module appends -fsanitize-ignorelist=<path> for Clang builds.
 # The ignorelist path contains CMAKE_SOURCE_DIR, so it must be set here, rather than in the Conan profile.
 # GCC does not support -fsanitize-ignorelist.
 if(is_any_clang)
-    set(ignorelist_path
-        "${CMAKE_SOURCE_DIR}/sanitizers/suppressions/sanitizer-ignorelist.txt"
-    )
+    set(ignorelist_path "${sanitizer_source_dir}/sanitizer-ignorelist.txt")
     if(NOT EXISTS "${ignorelist_path}")
         message(
             FATAL_ERROR
@@ -117,7 +118,7 @@ if(sanitizers_list)
 endif()
 
 set(sanitizer_suppressions_dir
-    "${CMAKE_SOURCE_DIR}/sanitizers/suppressions"
+    "${sanitizer_source_dir}"
     CACHE PATH
     "Directory of the sanitizer suppression files at run time"
 )
@@ -141,9 +142,7 @@ Arguments:
     option: Options to add after those of the option file.
 ]=]
 function(add_sanitizer_default_hook name)
-    set(options_file
-        "${CMAKE_SOURCE_DIR}/sanitizers/suppressions/runtime-${name}-options.txt"
-    )
+    set(options_file "${sanitizer_source_dir}/runtime-${name}-options.txt")
     set_property(
         DIRECTORY
         APPEND
@@ -163,7 +162,7 @@ function(add_sanitizer_default_hook name)
     string(
         APPEND sanitizer_default_hooks
         "\n"
-        "// NOLINTNEXTLINE(bugprone-reserved-identifier, readability-identifier-naming)\n"
+        "// NOLINTNEXTLINE(bugprone-reserved-identifier, readability-identifier-naming) The sanitizer runtime sets this name.\n"
         "[[gnu::used, gnu::visibility(\"default\")]] char const*\n"
         "__${name}_default_options()\n"
         "{\n"
@@ -173,8 +172,8 @@ function(add_sanitizer_default_hook name)
     set(sanitizer_default_hooks "${sanitizer_default_hooks}" PARENT_SCOPE)
 endfunction()
 
-# Only for the active sanitizers: the clang ASan and TSan runtimes also call
-# the UBSan hook, and stop when its suppression file is missing.
+# Only the active sanitizers get a hook. The clang ASan and TSan runtimes also
+# call the UBSan hook, and stop when its suppression file is missing.
 set(sanitizer_default_hooks "")
 if(enable_asan)
     # GCC reports a mismatch between the allocation functions of its runtime.

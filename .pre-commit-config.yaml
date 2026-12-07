@@ -149,7 +149,7 @@ repos:
           )$
       - id: mypy
         name: mypy (levelization)
-        args: [--strict, --ignore-missing-imports]
+        args: [--strict, --ignore-missing-imports, --python-version, "3.13"]
         files: ^\.github/scripts/levelization/generate\.py$
 
   - repo: https://github.com/scop/pre-commit-shfmt
