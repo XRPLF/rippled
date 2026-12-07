@@ -71,20 +71,26 @@ public:
      * Process the data extracted from a peer's reply
      * @param info  info (header) of the ledger
      * @param orderedTxns  set of Txns of the ledger
+     * @param signaturesOmitted  the peer sent the Txns without their signing
+     *        fields. Unless the delta has fallen back to InboundLedgers, it
+     *        then asks no peer and counts no timeout until tryBuild.
      *
      * @note info and Txns must have been verified against the ledger hash
      */
     void
     processData(
         LedgerHeader const& info,
-        std::map<std::uint32_t, std::shared_ptr<STTx const>>&& orderedTxns);
+        std::map<std::uint32_t, std::shared_ptr<STTx const>>&& orderedTxns,
+        bool signaturesOmitted);
 
     /**
      * Try to build the ledger if not already
      *
      * When `parent` has WitnessSeparation enabled, the ledger's transactions
      * have no signing fields and cannot be replayed: the delta drops any data
-     * it holds and acquires the ledger from InboundLedgers instead.
+     * it holds and acquires the ledger from InboundLedgers instead. When it
+     * does not, and a peer sent the transactions without their signing
+     * fields, the delta asks peers again on its timer.
      *
      * @param parent  parent ledger
      * @return  the ledger if built, nullptr otherwise (e.g. waiting for peers'
@@ -148,6 +154,8 @@ private:
     std::set<InboundLedger::Reason> reasons_;
     std::uint32_t noFeaturePeerCount_ = 0;
     bool fallBack_ = false;
+    // A peer sent the transactions without their signing fields; tryBuild clears it.
+    bool signaturesOmitted_ = false;
 
     friend class LedgerReplayTask;  // for asserts only
     friend class test::LedgerReplayClient;

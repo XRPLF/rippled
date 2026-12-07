@@ -123,6 +123,9 @@ void
 LedgerDeltaAcquire::onTimer(bool progress, ScopedLockType& sl)
 {
     JLOG(journal_.trace()) << "timeouts_=" << timeouts_ << " for " << hash_;
+    // tryBuild decides what a delta without signing fields needs.
+    if (signaturesOmitted_)
+        return;
     if (timeouts_ > ledger_replay_parameters::kSubTaskMaxTimeouts)
     {
         failed_ = true;
@@ -144,7 +147,8 @@ LedgerDeltaAcquire::pmDowncast()
 void
 LedgerDeltaAcquire::processData(
     LedgerHeader const& info,
-    std::map<std::uint32_t, std::shared_ptr<STTx const>>&& orderedTxns)
+    std::map<std::uint32_t, std::shared_ptr<STTx const>>&& orderedTxns,
+    bool signaturesOmitted)
 {
     ScopedLockType sl(mtx_);
     JLOG(journal_.trace()) << "got data for " << hash_;
@@ -153,6 +157,16 @@ LedgerDeltaAcquire::processData(
 
     if (info.seq == ledgerSeq_)
     {
+        if (signaturesOmitted)
+        {
+            if (!fallBack_)
+            {
+                JLOG(journal_.debug()) << "transactions without signing fields for " << hash_;
+                signaturesOmitted_ = true;
+            }
+            return;
+        }
+
         // create a temporary ledger for building a LedgerReplay object later
         Rules const rules{app_.config().features};
         replayTemp_ = std::make_shared<Ledger>(info, rules, app_.getNodeFamily());
@@ -200,6 +214,12 @@ LedgerDeltaAcquire::tryBuild(std::shared_ptr<Ledger const> const& parent)
 
     if (failed_)
         return {};
+
+    // A peer sent the transactions without their signing fields. With the parent's rules known,
+    // the delta acquires the ledger from InboundLedgers (WitnessSeparation) or, the peer being
+    // wrong, asks peers again on its timer, with a new count of timeouts either way.
+    if (std::exchange(signaturesOmitted_, false))
+        timeouts_ = 0;
 
     // The ledger stores its transactions without their signing fields, so replaying them would not
     // give the same results: it is acquired from InboundLedgers, as when no peer supports replay.

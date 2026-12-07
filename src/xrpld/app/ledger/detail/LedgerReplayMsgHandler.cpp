@@ -295,7 +295,8 @@ LedgerReplayMsgHandler::processReplayDeltaResponse(
             // cannot be checked. A ledger stores its transactions so only when its parent has
             // WitnessSeparation enabled; LedgerDeltaAcquire::tryBuild acquires such a ledger from
             // InboundLedgers. When the parent is local and does not have it, the peer sent data
-            // no honest peer sends. When the parent is not local, the delta is dropped uncharged.
+            // no honest peer sends. Otherwise the delta gets the checked header alone, marked,
+            // and tryBuild decides from the parent's rules.
             if (signaturesOmitted(*tx))
             {
                 auto const parent = app_.getLedgerMaster().getLedgerByHash(info.parentHash);
@@ -304,7 +305,8 @@ LedgerReplayMsgHandler::processReplayDeltaResponse(
                     JLOG(journal_.debug()) << "ReplayDeltaResponse: malformed (stripped tx)";
                     return ReplayMsgStatus::Malformed;
                 }
-                JLOG(journal_.debug()) << "ReplayDeltaResponse: stripped transactions dropped";
+                JLOG(journal_.debug()) << "ReplayDeltaResponse: stripped transactions";
+                replayer_.gotReplayDelta(info, {}, true);
                 return ReplayMsgStatus::Ok;
             }
             auto const tid = tx->getTransactionID();
@@ -332,7 +334,7 @@ LedgerReplayMsgHandler::processReplayDeltaResponse(
         return ReplayMsgStatus::Malformed;
     }
 
-    replayer_.gotReplayDelta(info, std::move(orderedTxns));
+    replayer_.gotReplayDelta(info, std::move(orderedTxns), false);
     return ReplayMsgStatus::Ok;
 }
 
