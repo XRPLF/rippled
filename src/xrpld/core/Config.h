@@ -15,7 +15,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -165,12 +167,27 @@ private:
      */
     bool signingEnabled_ = false;
 
+    /**
+     * The methods from [disabled_public_rpcs], which the server will not run for
+     * non-admin users.
+     */
+    std::set<std::string, std::less<>> disabledPublicRpcs_;
+
     // The amount of RAM, in bytes, that we detected on this system.
     std::uint64_t const ramSize_;
 
 public:
     bool doImport = false;
     bool elbSupport = false;
+
+    /**
+     * Whether the LoadManager raises and lowers the local load fee once a
+     * second. Set by the [local_load_fee_updates] stanza, which takes 0, 1,
+     * true or false in any letter case. True when the stanza is absent. When
+     * false, the local fee stays normal. Then LoadFeeTrack::isLoadedLocal()
+     * stays false too.
+     */
+    bool localLoadFeeUpdatesEnabled = true;
 
     // Entries from [ips] config stanza
     std::vector<std::string> ips;
@@ -194,9 +211,36 @@ public:
     std::size_t networkQuorum = 1;
 
     // Peer networking parameters
-    // 1 = relay, 0 = do not relay (but process), -1 = drop completely (do NOT
-    // process)
+
+    /**
+     * How to handle a validation from an untrusted validator, set by
+     * `[relay_validations]`. 1 ("all") processes it. It relays it when
+     * `Validations::add` stores it as current. It also relays it when `add`
+     * finds it `Conflicting` or `Multiple` and its signer is listed, and when
+     * its signer is not listed, so it is not stored.
+     * 0 ("trusted") processes it without relaying it. -1 ("drop_untrusted")
+     * drops it unprocessed.
+     *
+     * Under 1 and 0, `PeerImp::checkValidation` also relays one from a cluster
+     * peer, whatever its outcome. Being a cluster peer exempts it from none of
+     * the earlier checks. In particular, it is still dropped if the sending
+     * peer is tracked as `Diverged` or this node is locally loaded
+     * (`PeerImp::queueValidation`), or if its signature fails
+     * (`PeerImp::checkValidation`).
+     */
     int relayUntrustedValidations = 1;
+
+    /**
+     * How to handle a proposal from an untrusted validator, set by
+     * `[relay_proposals]`. 1 ("all") relays it, 0 ("trusted") does not, and
+     * -1 ("drop_untrusted") drops it unprocessed.
+     *
+     * Under 1 and 0, `PeerImp::checkPropose` also relays one from a cluster
+     * peer. Unlike a validation, a proposal from a cluster peer skips the
+     * local-load check (`PeerImp::onMessage`) and the signature check
+     * (`PeerImp::checkPropose`). It is still dropped if the sending peer is
+     * tracked as `Diverged`.
+     */
     int relayUntrustedProposals = 0;
 
     // True to ask peers not to relay current IP.
@@ -250,6 +294,14 @@ public:
 
     // Enable the experimental Ledger Replay functionality
     bool ledgerReplay = false;
+
+    // [ledger_build] max_cached_items: the most keys the cache of
+    // BuildReadView holds while a ledger is built. BuildReadView parses each
+    // ledger entry once per build instead of on every read. Unset means use
+    // the built-in default (kDefaultMaxEntries in BuildReadView.h); 0 turns
+    // the cache off.
+    std::optional<std::size_t> ledgerBuildEntryCacheMaxEntries;
+    static constexpr std::size_t kMaxLedgerBuildEntryCacheMaxEntries = 10'000'000;
 
     // Work queue limits
     int maxTransactions = 250;
@@ -335,7 +387,8 @@ public:
     // network or a deliberately tight limit; note that setting a count below
     // what peers actually send means their manifest messages are dropped for
     // being oversized. The upper bound keeps the implied message size well
-    // under the overall protocol message limit.
+    // under the overall protocol message limit. Peers charge a TMManifests
+    // larger than the upper bound allows as oversized (MessageLimits).
     static constexpr std::size_t kMinManifestCount = 50;
     static constexpr std::size_t kMaxManifestCount = 1000;
 
@@ -412,6 +465,12 @@ public:
     canSign() const
     {
         return signingEnabled_;
+    }
+
+    [[nodiscard]] std::set<std::string, std::less<>> const&
+    disabledPublicRpcs() const
+    {
+        return disabledPublicRpcs_;
     }
 
     /**
