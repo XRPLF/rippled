@@ -6,12 +6,18 @@
 
 #include <xrpld/app/misc/ValidatorSite.h>
 
+#include <xrpl/basics/ByteUtilities.h>
+#include <xrpl/basics/base64.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/config/Constants.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
+#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/jss.h>
 
 #include <boost/algorithm/string/join.hpp>
@@ -376,6 +382,82 @@ private:
                 {missingPath, "Problem retrieving from file://" + missingPath},
             });
         }
+    }
+
+    // A node reloads its own list cache from a file:// site. A list of SLH-DSA validators passes
+    // 1 MiB at about 36 validators; the file read takes up to the size a list blob may have on
+    // the wire.
+    void
+    testLargeFileList()
+    {
+        testcase("File list of 40 SLH-DSA validators, above 1 MiB");
+        using namespace jtx;
+        using namespace std::chrono_literals;
+
+        auto const publisherSecret = randomSecretKey(KeyType::Secp256k1);
+        auto const publisherPublic = derivePublicKey(KeyType::Secp256k1, publisherSecret);
+        auto const publisherSigning = randomKeyPair(KeyType::Secp256k1);
+        Env env{*this, envconfig([&publisherPublic](std::unique_ptr<Config> cfg) {
+                    cfg->section(Sections::kValidatorListKeys).append(strHex(publisherPublic));
+                    return cfg;
+                })};
+
+        // Each entry is a distinct SLH-DSA key with a full-size SLH-DSA manifest (both keys
+        // SLH-DSA, two 7856-byte signatures). The manifest is made once, for the first key, and
+        // carried by every entry: a manifest takes two signatures of about half a second each.
+        auto const master = randomKeyPair(KeyType::Sphincs);
+        auto const signing = randomKeyPair(KeyType::Sphincs);
+        auto const manifest = TrustedPublisherServer::makeManifestString(
+            master.first, master.second, signing.first, signing.second, 1);
+
+        constexpr int kValidators = 40;
+        std::vector<PublicKey> keys;
+        json::Value validators{json::ValueType::Array};
+        for (int i = 0; i < kValidators; ++i)
+        {
+            keys.push_back(i == 0 ? master.first : randomKeyPair(KeyType::Sphincs).first);
+            json::Value entry;
+            entry[jss::validation_public_key] = strHex(keys.back());
+            entry[jss::manifest] = manifest;
+            validators.append(entry);
+        }
+        json::Value list;
+        list[jss::sequence] = 1;
+        list[jss::expiration] =
+            static_cast<std::uint32_t>((env.timeKeeper().now() + 3600s).time_since_epoch().count());
+        list[jss::validators] = validators;
+        auto const blob = to_string(list);
+        auto const sig = sign(publisherSigning.first, publisherSigning.second, makeSlice(blob));
+
+        json::Value file;
+        file[jss::public_key] = strHex(publisherPublic);
+        file[jss::manifest] = TrustedPublisherServer::makeManifestString(
+            publisherPublic, publisherSecret, publisherSigning.first, publisherSigning.second, 1);
+        file[jss::blob] = base64Encode(blob);
+        file[jss::signature] = strHex(sig);
+        file[jss::version] = 1;
+        auto const contents = to_string(file);
+        BEAST_EXPECTS(contents.size() > megabytes(1), std::to_string(contents.size()));
+
+        detail::FileDirGuard const guard(*this, "test_val", "sphincs_vl.txt", contents);
+        auto path = absolute(guard.file()).string();
+        if (path.front() != '/')
+            path.insert(path.begin(), '/');
+
+        test::StreamSink sink;
+        beast::Journal const journal{sink};
+        auto sites = std::make_unique<ValidatorSite>(env.app(), journal);
+        sites->load({"file://" + path});
+        sites->start();
+        sites->join();
+
+        auto const jv = sites->getJson();
+        BEAST_EXPECTS(jv[jss::validator_sites].size() == 1, to_string(jv));
+        BEAST_EXPECTS(
+            jv[jss::validator_sites][0u][jss::last_refresh_message].asString().empty(),
+            to_string(jv));
+        for (auto const& key : keys)
+            BEAST_EXPECT(env.app().getValidators().listed(key));
     }
 
 public:
@@ -858,6 +940,7 @@ public:
         }
 
         testFileURLs();
+        testLargeFileList();
     }
 };
 

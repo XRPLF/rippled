@@ -337,6 +337,39 @@ public:
     }
 
     void
+    testSphincs()
+    {
+        testcase("sphincs");
+
+        testRandomWallet(std::string("sphincs"));
+
+        // A seed gives the same SLH-DSA key to wallet_propose and to keypairForSignature.
+        json::Value params;
+        params[jss::key_type] = "sphincs";
+        params[jss::seed] = kSecP256K1Strings.masterSeed;
+        auto const result = walletPropose(params);
+        BEAST_EXPECT(!containsError(result));
+        BEAST_EXPECT(result[jss::key_type] == "sphincs");
+        auto const publicKey =
+            parseBase58<PublicKey>(TokenType::AccountPublic, result[jss::public_key].asString());
+        if (!BEAST_EXPECT(publicKey))
+            return;
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+        BEAST_EXPECT(publicKeyType(*publicKey) == KeyType::Sphincs);
+        BEAST_EXPECT(result[jss::public_key_hex] == strHex(*publicKey));
+        BEAST_EXPECT(result[jss::account_id] == toBase58(calcAccountID(*publicKey)));
+
+        json::Value signParams;
+        json::Value error;
+        signParams[jss::key_type] = "sphincs";
+        signParams[jss::seed] = kSecP256K1Strings.masterSeed;
+        auto const keys = keypairForSignature(signParams, error);
+        BEAST_EXPECT(!containsError(error));
+        if (BEAST_EXPECT(keys); keys.has_value())
+            BEAST_EXPECT(keys->first == *publicKey);
+    }
+
+    void
     testKeypairForSignature(std::optional<std::string> keyType, KeyStrings const& strings)
     {
         testcase("keypairForSignature - " + (keyType ? *keyType : "no key_type"));
@@ -870,6 +903,7 @@ public:
         testKeypairForSignatureErrors();
 
         testFalcon();
+        testSphincs();
     }
 };
 

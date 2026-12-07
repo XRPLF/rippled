@@ -585,6 +585,11 @@ public:
             BEAST_EXPECT(result[jss::key_type] == "falcon");
         }
         {
+            auto const result = create(std::string("sphincs"));
+            BEAST_EXPECT(keyTypeOf(result) == KeyType::Sphincs);
+            BEAST_EXPECT(result[jss::key_type] == "sphincs");
+        }
+        {
             auto const result = create(std::string("ed25519"));
             BEAST_EXPECT(result[jss::error] == "badKeyType");
         }

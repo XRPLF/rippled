@@ -272,6 +272,7 @@ private:
         BEAST_EXPECT(keyTypeOf(std::nullopt) == KeyType::Secp256k1);
         BEAST_EXPECT(keyTypeOf(std::string("secp256k1")) == KeyType::Secp256k1);
         BEAST_EXPECT(keyTypeOf(std::string("falcon")) == KeyType::Falcon);
+        BEAST_EXPECT(keyTypeOf(std::string("sphincs")) == KeyType::Sphincs);
 
         for (std::string const value : {"ed25519", "bogus", ""})
         {
@@ -324,6 +325,39 @@ private:
         }
 
         {
+            // a token with a SLH-DSA master and signing key and its 64-byte secret
+            auto const master = randomKeyPair(KeyType::Sphincs);
+            auto const signing = randomKeyPair(KeyType::Sphincs);
+            STObject st(sfGeneric);
+            st[sfSequence] = 1;
+            st[sfPublicKey] = master.first;
+            st[sfSigningPubKey] = signing.first;
+            sign(st, HashPrefix::Manifest, KeyType::Sphincs, signing.second);
+            sign(st, HashPrefix::Manifest, KeyType::Sphincs, master.second, sfMasterSignature);
+            Serializer ser;
+            st.add(ser);
+            json::Value token;
+            token["manifest"] =
+                base64Encode(std::string(static_cast<char const*>(ser.data()), ser.size()));
+            token["validation_secret_key"] = strHex(signing.second);
+            auto const tokenBlob = base64Encode(to_string(token));
+            for (std::string const type : {"sphincs", "falcon", "secp256k1"})
+            {
+                Config c;
+                c.section(Sections::kValidatorToken).append(tokenBlob);
+                c.section(Sections::kValidatorKeyType).append(type);
+                ValidatorKeys const k{c, journal};
+                // the secret is a SLH-DSA key only under [validator_key_type] sphincs
+                BEAST_EXPECT(k.configInvalid() == (type != "sphincs"));
+                if (type == "sphincs" && BEAST_EXPECT(k.keys) && k.keys.has_value())
+                {
+                    BEAST_EXPECT(k.keys->masterPublicKey == master.first);
+                    BEAST_EXPECT(k.keys->publicKey == signing.first);
+                }
+            }
+        }
+
+        {
             // a token whose manifest does not deserialize
             auto const secret = parseBase58<SecretKey>(TokenType::NodePrivate, tokenSecretStr_);
             BEAST_EXPECT(secret);
@@ -356,6 +390,17 @@ private:
             auto const [pk, sk] = getNodeIdentity(app, cmdline);
             BEAST_EXPECT(pk == derivePublicKey(type, generateSecretKey(type, seed)));
             BEAST_EXPECT(pk == derivePublicKey(type, sk));
+        }
+
+        // A SLH-DSA key has no NodeIdentity role: a sphincs validator's node identity is
+        // secp256k1.
+        config.legacy(Sections::kValidatorKeyType, "sphincs");
+        {
+            auto const [pk, sk] = getNodeIdentity(app, cmdline);
+            BEAST_EXPECT(publicKeyType(pk) == KeyType::Secp256k1);
+            BEAST_EXPECT(
+                pk ==
+                derivePublicKey(KeyType::Secp256k1, generateSecretKey(KeyType::Secp256k1, seed)));
         }
 
         config.legacy(Sections::kValidatorKeyType, "ed25519");

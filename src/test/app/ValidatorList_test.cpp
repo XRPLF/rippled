@@ -12,6 +12,7 @@
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/strHex.h>
+#include <xrpl/beast/hash/uhash.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
@@ -52,6 +53,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -4280,6 +4282,120 @@ private:
     }
 
     void
+    testGatesByRow()
+    {
+        testcase("Each key in a list waits for its own row's amendment");
+        using namespace std::chrono_literals;
+
+        auto const makeValidator = [](KeyType type) {
+            auto const secret = randomSecretKey(type);
+            auto const master = derivePublicKey(type, secret);
+            auto const signing = randomKeyPair(type);
+            return Validator{
+                .masterPublic = master,
+                .signingPublic = signing.first,
+                .manifest = base64Encode(
+                    makeManifestString(master, secret, signing.first, signing.second, 1)),
+            };
+        };
+        // Made once: a SLH-DSA manifest takes two signatures of about half a second each.
+        auto const sphincsValidator = makeValidator(KeyType::Sphincs);
+        auto const falconValidator = makeValidator(KeyType::Falcon);
+        auto const publisherSecret = randomSecretKey(KeyType::Secp256k1);
+        auto const publisherPublic = derivePublicKey(KeyType::Secp256k1, publisherSecret);
+        auto const signingKeys = randomKeyPair(KeyType::Secp256k1);
+        auto const manifest = base64Encode(makeManifestString(
+            publisherPublic, publisherSecret, signingKeys.first, signingKeys.second, 1));
+        std::vector<std::string> const noKeys;
+        std::vector<std::string> const publisherKeys{strHex(publisherPublic)};
+
+        auto const all = jtx::testableAmendments();
+        auto const featuresOf = [&all](bool sphincs, bool falcon) {
+            auto result = all;
+            if (!sphincs)
+                result = result - featureQuantumSphincs;
+            if (!falcon)
+                result = result - featureQuantumFalcon;
+            return result;
+        };
+        auto const makeTrustedKeys = [&](jtx::Env& env, ManifestCache& manifests) {
+            auto trustedKeys = std::make_unique<ValidatorList>(
+                manifests,
+                manifests,
+                env.app().getTimeKeeper(),
+                env.app().config().legacy("database_path"),
+                env.journal);
+            BEAST_EXPECT(trustedKeys->load({}, noKeys, publisherKeys));
+            return trustedKeys;
+        };
+        auto const apply = [&](jtx::Env& env,
+                               ValidatorList& trustedKeys,
+                               std::uint32_t sequence,
+                               Rules const& rules) {
+            auto const validUntil = env.timeKeeper().now() + 3600s;
+            auto const blob = makeList(
+                {sphincsValidator, falconValidator},
+                sequence,
+                validUntil.time_since_epoch().count());
+            return trustedKeys
+                .applyLists(
+                    rules,
+                    manifest,
+                    1,
+                    {{.blob = blob, .signature = signList(blob, signingKeys), .manifest = {}}},
+                    "rows.test")
+                .bestDisposition();
+        };
+
+        // The four states of the two amendments: each key is listed only under its own.
+        for (bool const sphincs : {false, true})
+        {
+            for (bool const falcon : {false, true})
+            {
+                testcase << "QuantumSphincs " << sphincs << ", QuantumFalcon " << falcon;
+                jtx::Env env(*this, featuresOf(sphincs, falcon));
+                ManifestCache manifests;
+                auto const trustedKeys = makeTrustedKeys(env, manifests);
+                BEAST_EXPECT(
+                    apply(env, *trustedKeys, 1, env.current()->rules()) ==
+                    ListDisposition::Accepted);
+                BEAST_EXPECT(trustedKeys->listed(sphincsValidator.masterPublic) == sphincs);
+                BEAST_EXPECT(trustedKeys->listed(falconValidator.masterPublic) == falcon);
+            }
+        }
+
+        // Lists stored with neither amendment are parsed again for each row a ledger enables, and
+        // a later list keeps the rows the lists were parsed with.
+        jtx::Env env(*this, featuresOf(false, false));
+        Rules const neither = env.current()->rules();
+        ManifestCache manifests;
+        auto const trustedKeys = makeTrustedKeys(env, manifests);
+        BEAST_EXPECT(apply(env, *trustedKeys, 1, neither) == ListDisposition::Accepted);
+        auto const updateTrusted = [&](std::unordered_set<uint256, beast::Uhash<>> const& presets) {
+            trustedKeys->updateTrusted(
+                {},
+                env.timeKeeper().now(),
+                env.app().getOPs(),
+                env.app().getOverlay(),
+                env.app().getHashRouter(),
+                EnabledAlgorithms{Rules{presets}});
+        };
+
+        updateTrusted({featureQuantumFalcon});
+        BEAST_EXPECT(!trustedKeys->listed(sphincsValidator.masterPublic));
+        BEAST_EXPECT(trustedKeys->listed(falconValidator.masterPublic));
+
+        updateTrusted({featureQuantumSphincs});
+        BEAST_EXPECT(trustedKeys->listed(sphincsValidator.masterPublic));
+        BEAST_EXPECT(trustedKeys->listed(falconValidator.masterPublic));
+
+        updateTrusted({});
+        BEAST_EXPECT(apply(env, *trustedKeys, 2, neither) == ListDisposition::Accepted);
+        BEAST_EXPECT(trustedKeys->listed(sphincsValidator.masterPublic));
+        BEAST_EXPECT(trustedKeys->listed(falconValidator.masterPublic));
+    }
+
+    void
     testCacheFileName()
     {
         testcase("Publisher cache file names");
@@ -4416,6 +4532,7 @@ public:
         }
         testFalconGate();
         testFalconActivation();
+        testGatesByRow();
         testCacheFileName();
         testMalformedLists();
     }

@@ -80,6 +80,16 @@ TEST(STValidation, is_valid_accepts_a_falcon_signed_validation)
     EXPECT_TRUE(val->isValid());
 }
 
+// A validation signed with a SLH-DSA key round-trips and verifies: the whole
+// 7856-byte signature is kept.
+TEST(STValidation, is_valid_accepts_a_sphincs_signed_validation)
+{
+    auto const val = makeRoundTrippedValidation(KeyType::Sphincs);
+    EXPECT_EQ(publicKeyType(val->getSignerPublic()), KeyType::Sphincs);
+    EXPECT_EQ(val->getSignature().size(), 7856u);
+    EXPECT_TRUE(val->isValid());
+}
+
 // isValid() checks the signature by re-serializing the signed fields, which can
 // throw on a field large enough that its length has no encoding. isValid() is
 // noexcept, so it must report the validation as invalid rather than propagate.

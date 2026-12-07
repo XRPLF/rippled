@@ -7,6 +7,7 @@
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/protocol/HashPrefix.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -23,15 +24,15 @@ namespace xrpl::test {
 class RCLCxPeerPos_test : public beast::unit_test::Suite
 {
     void
-    testFalconProposalSignature()
+    testProposalSignature(KeyType type)
     {
-        testcase("Falcon proposal signature verification");
+        testcase << to_string(type) << " proposal signature verification";
 
-        // Generate falcon keypair
-        auto const [publicKey, secretKey] = randomKeyPair(KeyType::Falcon);
-
-        // Verify key type
-        BEAST_EXPECT(publicKeyType(publicKey) == KeyType::Falcon);
+        auto const [publicKey, secretKey] = randomKeyPair(type);
+        BEAST_EXPECT(publicKeyType(publicKey) == type);
+        auto const* const algorithm = keyAlgorithm(type);
+        if (!BEAST_EXPECT(algorithm))
+            return;
 
         // Create a proposal with test data
         uint256 const prevLedger{42};
@@ -56,7 +57,7 @@ class RCLCxPeerPos_test : public beast::unit_test::Suite
         auto signature = signDigest(publicKey, secretKey, signingHash);
 
         BEAST_EXPECT(!signature.empty());
-        BEAST_EXPECT(signature.size() == PublicKey::kFalconSignatureSize);
+        BEAST_EXPECT(signature.size() == algorithm->maxSignatureSize);
 
         // Create unique suppression ID
         Slice const sigSlice{signature.data(), signature.size()};
@@ -71,8 +72,8 @@ class RCLCxPeerPos_test : public beast::unit_test::Suite
         // Construct RCLCxPeerPos with the signature
         RCLCxPeerPos const peerPos{publicKey, sigSlice, suppression, proposal};
 
-        // The whole 666-byte signature is kept, and it verifies
-        BEAST_EXPECT(peerPos.signature().size() == PublicKey::kFalconSignatureSize);
+        // The whole signature is kept, and it verifies
+        BEAST_EXPECT(peerPos.signature().size() == algorithm->maxSignatureSize);
         BEAST_EXPECT(peerPos.checkSign());
     }
 
@@ -284,7 +285,8 @@ public:
     void
     run() override
     {
-        testFalconProposalSignature();
+        testProposalSignature(KeyType::Falcon);
+        testProposalSignature(KeyType::Sphincs);
         testInvalidFalconSignature();
         testWrongKeyProposalSignature();
         testSecp256k1ProposalSignature();

@@ -924,14 +924,15 @@ public:
     }
 
     void
-    testFalconManifest()
+    testLargeKeyManifest(KeyType type)
     {
-        testcase("Falcon keys");
+        testcase << to_string(type) << " keys";
 
-        // A Falcon master key and a Falcon signing key: the largest keys and signatures a manifest
-        // carries.
-        auto const master = randomKeyPair(KeyType::Falcon);
-        auto const signing = randomKeyPair(KeyType::Falcon);
+        // A master key and a signing key of `type`: Falcon has the largest keys, SLH-DSA the
+        // largest signatures. deserializeManifest takes them under any rules (it uses
+        // EnabledAlgorithms::compiled()); the rules are read where a manifest is applied.
+        auto const master = randomKeyPair(type);
+        auto const signing = randomKeyPair(type);
         auto const encoded =
             makeManifestString(master.first, master.second, signing.first, signing.second, 1);
         auto const raw = base64Decode(encoded);
@@ -1135,7 +1136,8 @@ public:
         testManifestDeserialization();
         testManifestDomainNames();
         testManifestVersioning();
-        testFalconManifest();
+        testLargeKeyManifest(KeyType::Falcon);
+        testLargeKeyManifest(KeyType::Sphincs);
         testManifestVectors();
     }
 };

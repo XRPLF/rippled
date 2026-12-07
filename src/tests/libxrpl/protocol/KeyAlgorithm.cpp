@@ -133,6 +133,16 @@ TEST(KeyAlgorithm, row_data)
     EXPECT_EQ(falcon->maxSignatureSize, 666u);
     EXPECT_EQ(falcon->amendment, &featureQuantumFalcon);
 
+    auto const* const sphincs = keyAlgorithm(KeyType::Sphincs);
+    ASSERT_NE(sphincs, nullptr);
+    EXPECT_EQ(sphincs->publicKeySize, 33u);
+    ASSERT_EQ(sphincs->headers.size(), 1u);
+    EXPECT_EQ(sphincs->headers[0], 0xF5);
+    EXPECT_EQ(sphincs->minSignatureSize, 7856u);
+    EXPECT_EQ(sphincs->maxSignatureSize, 7856u);
+    EXPECT_FALSE(intersects(sphincs->roles, KeyRole::NodeIdentity));
+    EXPECT_EQ(sphincs->amendment, &featureQuantumSphincs);
+
     EXPECT_EQ(keyAlgorithm(static_cast<KeyType>(99)), nullptr);
 }
 
@@ -176,6 +186,18 @@ TEST(KeyAlgorithm, enabled_sets)
     static_assert(maxPublicKeySize(EnabledAlgorithms::alwaysEnabled()) == 33);
     EXPECT_EQ(maxSignatureSize(compiled), 7856u);
     EXPECT_EQ(maxPublicKeySize(compiled), 897u);
+
+    // The union of two sets, and equality.
+    std::unordered_set<UInt256, beast::Uhash<>> const falconPresets{featureQuantumFalcon};
+    std::unordered_set<UInt256, beast::Uhash<>> const sphincsPresets{featureQuantumSphincs};
+    EnabledAlgorithms const falcon{Rules{falconPresets}};
+    EnabledAlgorithms const sphincs{Rules{sphincsPresets}};
+    EXPECT_TRUE((always | EnabledAlgorithms{}) == always);
+    EXPECT_FALSE(falcon == sphincs);
+    EXPECT_TRUE((falcon | sphincs) == compiled);
+    EXPECT_FALSE((falcon | always) == compiled);
+    EXPECT_TRUE(falcon.contains(*keyAlgorithm(KeyType::Falcon)));
+    EXPECT_FALSE(falcon.contains(*keyAlgorithm(KeyType::Sphincs)));
 }
 
 TEST(KeyAlgorithm, gate_checks_role_and_set)
