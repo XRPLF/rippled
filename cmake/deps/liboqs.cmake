@@ -1,13 +1,13 @@
 include(FetchContent)
 
-# Falcon-512 (FN-DSA) from liboqs. Pin to an explicit commit, not a moving
+# Falcon-512 (FN-DSA) and SLH-DSA-SHA2-128s (FIPS 205) from liboqs. Pin to an explicit commit, not a moving
 # branch ref. Bumping this SHA is a supply-chain decision that must be
 # reviewed. 5a1a854 is the liboqs 0.16.0 release tag.
 #   https://github.com/open-quantum-safe/liboqs/commit/5a1a854b0dc9f2141bdc771c555ee60c37950183
 #
 # Only the sources are fetched (SOURCE_SUBDIR names a directory that does not
 # exist, so the liboqs CMake project is not added). CMake compiles the
-# portable Falcon-padded-512 code below.
+# portable Falcon-padded-512 code and the slhdsa-c SHA2 code below.
 FetchContent_Declare(
     liboqs_src
     GIT_REPOSITORY https://github.com/open-quantum-safe/liboqs.git
@@ -81,11 +81,52 @@ endforeach()
 
 # Usage requirements only: xrpld code includes
 # <pqclean_falcon-padded-512_clean/api.h>. cmake/XrplCore.cmake adds the
-# objects of falcon_object_targets to xrpl.libxrpl, so the installed libxrpl
+# objects of liboqs_object_targets to xrpl.libxrpl, so the installed libxrpl
 # carries the PQCLEAN_FALCONPADDED512_CLEAN_* symbols.
 add_library(falcon_interface INTERFACE)
 target_include_directories(falcon_interface SYSTEM INTERFACE "${falcon_dir}")
 target_link_libraries(falcon_interface INTERFACE OpenSSL::Crypto)
 add_library(falcon::falcon ALIAS falcon_interface)
 
-set(falcon_object_targets falcon_padded512_clean xrpl_falcon_glue)
+# SLH-DSA from slhdsa-c, the SHA2 parameter sets only. slh_sha2.c defines
+# every SHA2 set, and its 192 and 256 sets use SHA-512, so sha2_512.c is
+# compiled too. The SHAKE sets (slh_shake.c, sha3_*.c), HashSLH-DSA
+# (slh_prehash.c) and the liboqs wrappers are not called and not compiled.
+# SHA-256 is slhdsa-c's own portable C.
+set(slhdsa_dir "${liboqs_src_SOURCE_DIR}/src/sig/slh_dsa")
+set(slhdsa_c_dir "${slhdsa_dir}/slh_dsa_c")
+set(sphincs_shims_dir "${CMAKE_CURRENT_LIST_DIR}/sphincs_shims")
+
+add_library(
+    slhdsa_sha2_c
+    OBJECT
+    "${slhdsa_c_dir}/slh_dsa.c"
+    "${slhdsa_c_dir}/slh_sha2.c"
+    "${slhdsa_c_dir}/sha2_256.c"
+    "${slhdsa_c_dir}/sha2_512.c"
+)
+# The shim's oqs/oqs.h defines OQS_API, the only liboqs name the compiled
+# sources use.
+target_include_directories(
+    slhdsa_sha2_c
+    SYSTEM
+    PRIVATE "${sphincs_shims_dir}" "${slhdsa_c_dir}"
+)
+if(MSVC)
+    target_compile_options(slhdsa_sha2_c PRIVATE /w)
+else()
+    target_compile_options(slhdsa_sha2_c PRIVATE -w)
+endif()
+set_target_properties(slhdsa_sha2_c PROPERTIES UNITY_BUILD OFF)
+
+# Usage requirements only: xrpld code includes <slh_dsa_c/slh_dsa.h>, which
+# includes <oqs/oqs.h> from the shim.
+add_library(sphincs_interface INTERFACE)
+target_include_directories(
+    sphincs_interface
+    SYSTEM
+    INTERFACE "${slhdsa_dir}" "${sphincs_shims_dir}"
+)
+add_library(sphincs::sphincs ALIAS sphincs_interface)
+
+set(liboqs_object_targets falcon_padded512_clean xrpl_falcon_glue slhdsa_sha2_c)

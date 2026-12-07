@@ -69,6 +69,7 @@ target_link_libraries(
         Xrpl::syslibs
         falcon::falcon
         secp256k1::secp256k1
+        sphincs::sphincs
         xrpl.libpb
         xxHash::xxhash
         $<$<BOOL:${voidstar}>:antithesis-sdk-cpp>
@@ -235,9 +236,9 @@ file(
     "${CMAKE_CURRENT_SOURCE_DIR}/src/libxrpl/*.cpp"
 )
 target_sources(xrpl.libxrpl PRIVATE ${sources})
-# The Falcon objects (cmake/deps/liboqs.cmake) go into libxrpl itself, so a
-# consumer of the installed library needs no other archive.
-foreach(target IN LISTS falcon_object_targets)
+# The Falcon and SLH-DSA objects (cmake/deps/liboqs.cmake) go into libxrpl
+# itself, so a consumer of the installed library needs no other archive.
+foreach(target IN LISTS liboqs_object_targets)
     target_sources(xrpl.libxrpl PRIVATE $<TARGET_OBJECTS:${target}>)
 endforeach()
 
