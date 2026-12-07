@@ -92,10 +92,9 @@ if(is_any_clang)
     message(STATUS "  Ignorelist: ${ignorelist_path}")
 endif()
 
-# Define the SANITIZERS macro for BuildInfo.cpp, plus one of XRPL_ASAN,
-# XRPL_TSAN, XRPL_UBSAN and XRPL_MSAN per active sanitizer, so that code can
-# test for a specific one with #ifdef instead of parsing the dot-joined
-# SANITIZERS string.
+# Define the SANITIZERS macro for BuildInfo.cpp, plus one XRPL_<NAME> macro per
+# active sanitizer, so that code can test for a specific one with #ifdef
+# instead of parsing the dot-joined SANITIZERS string.
 set(sanitizers_list)
 if(SANITIZERS MATCHES "address")
     set(enable_asan ON)

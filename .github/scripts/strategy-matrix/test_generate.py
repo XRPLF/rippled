@@ -283,7 +283,9 @@ def test_build_pkg_accepts_every_generated_variant() -> None:
     assert {
         g.sanitizer_variant(compiler, "Release", sanitizer)
         for compiler in ("gcc", "clang")
-        for sanitizer in ("address", "undefinedbehavior", "thread")
+        for sanitizer in g._SANITIZER_SUFFIX
+        # No variant exists for a sanitizer that gcc does not implement.
+        if sanitizer not in g.CLANG_ONLY_SANITIZERS
     } == set(build_pkg.SANITIZER_VARIANTS)
     for event in EVENTS:
         for entry in g.expand_linux_packaging(LINUX, event):
