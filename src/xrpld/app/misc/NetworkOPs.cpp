@@ -1454,7 +1454,7 @@ NetworkOPsImp::submitTransaction(std::shared_ptr<STTx const> const& iTrans)
             return;
         }
     }
-    // LCOV_EXCL_START no check throws for a transaction that was constructed
+    // LCOV_EXCL_START each check reports a transaction that it refuses by its return value
     catch (std::exception const& ex)
     {
         JLOG(journal_.warn()) << "Exception checking transaction " << txid << ": " << ex.what();

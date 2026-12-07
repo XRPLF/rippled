@@ -958,7 +958,8 @@ Transactor::apply()
         preFeeBalance_ = STAmount{(*sle)[sfBalance]}.xrp();
 
         TER result = consumeSeqProxy(sle);
-        // LCOV_EXCL_START preclaim checked the same sequence in the same view
+        // LCOV_EXCL_START consumeSeqProxy returns an error only from ticketDelete, and
+        // each error of ticketDelete needs a ledger entry that is missing or damaged
         if (!isTesSuccess(result))
             return result;
         // LCOV_EXCL_STOP

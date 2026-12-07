@@ -508,7 +508,7 @@ SetManifest::checkFee(PreclaimContext const& ctx, XRPAmount baseFee)
     // claim again in a later ledger.
     if (auto const sleAccount = ctx.view.read(keylet::account(ctx.tx[sfAccount])))
     {
-        auto const balance = sleAccount->at(sfBalance).xrp();  // LCOV_EXCL_LINE a balance is XRP
+        auto const balance = sleAccount->at(sfBalance).xrp();  // LCOV_EXCL_LINE the balance is XRP
         if (balance < *canonical)
         {
             JLOG(ctx.j.debug()) << "SetManifest: balance below the fee.";
