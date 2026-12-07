@@ -11,7 +11,7 @@ on:
         required: true
         type: string
       packages:
-        description: 'JSON array of the packages built for this format, each with its "package_name" and its "sanitizer" ("asan", "ubsan", "tsan" or empty).'
+        description: 'JSON array of the packages built for this format, each with its "package_name" and its "sanitizer" (the suffix of the sanitizer in the package name, or empty).'
         required: true
         type: string
       images:

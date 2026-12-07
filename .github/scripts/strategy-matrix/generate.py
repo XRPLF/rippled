@@ -101,8 +101,7 @@ class Event(StrEnum):
     # The events derived from context: a labeled pull request and the push of a tag.
     READY_TO_MERGE = "ready_to_merge"
     TAG = "tag"
-    # The events that a workflow passes in place of its GitHub event: on-weekly.yml,
-    # and on-tag.yml for its sanitizer chain.
+    # The events that a workflow passes in place of its GitHub event.
     WEEKLY = "weekly"
     TAG_SANITIZERS = "tag_sanitizers"
 
@@ -372,7 +371,7 @@ class PackagingEntry:
     package_type: str  # A value of PACKAGE_TYPES; drives the format-specific steps.
     package_variant: str  # Passed to build_pkg.py --variant; empty for xrpld.
     package_name: str  # The name it builds under, which the artifact globs use.
-    sanitizer: str  # "asan", "ubsan" or "tsan"; empty for a build without one.
+    sanitizer: str  # A value of _SANITIZER_SUFFIX; empty for a build without one.
     publish: bool  # If false, the publish job of this run is a dry run.
 
 
