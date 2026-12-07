@@ -3,6 +3,7 @@
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
@@ -29,6 +30,10 @@ dirOnlyLostEntries(SLE::ConstRef before, SLE::ConstRef after)
 {
     if (!before || !after)
         return false;
+
+    XRPL_ASSERT(
+        before->getType() == ltDIR_NODE && after->getType() == ltDIR_NODE,
+        "xrpl::dirOnlyLostEntries : directory nodes");
 
     auto const& entriesBefore = before->getFieldV256(sfIndexes);
     return std::ranges::all_of(after->getFieldV256(sfIndexes), [&](UInt256 const& key) {
@@ -63,9 +68,16 @@ ValidPermissionedDEX::visitEntry(bool isDelete, SLE::ConstRef before, SLE::Const
             // leaving that domain's book, such as the account's own offer cancelled by this tx.
             // Pre-fixCleanup3_6_0: such a page counts as an active domain unless it was erased.
             // Post-fixCleanup3_6_0: it counts only toward the pre-fixCleanup3_4_0 set.
-            if (fix360Enabled && dirOnlyLostEntries(before, after))
+            if (fix360Enabled)
             {
-                domainsOld_.insert(domain);
+                if (dirOnlyLostEntries(before, after))
+                {
+                    domainsOld_.insert(domain);
+                }
+                else
+                {
+                    trackDomain(domain);
+                }
             }
             else
             {
