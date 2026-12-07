@@ -1129,10 +1129,9 @@ class InvariantsPermissioned_test : public InvariantsBase
         testPermissionedDEX(all_ - fixCleanup3_1_3);
         testPermissionedDEXDeletedOfferFallback();
         testBookDirectoryExchangeRate();
-        testBookDirectoryBase(all_);
-        testBookDirectoryBase(all_ - fixCleanup3_6_0);
-        testBookDirectoryBase(all_ - fixCleanup3_2_0);
-        testBookDirectoryBase(all_ - fixCleanup3_2_0 - fixCleanup3_6_0);
+        for (auto const& features :
+             test::jtx::amendmentCombinations({fixCleanup3_2_0, fixCleanup3_6_0}, all_))
+            testBookDirectoryBase(features);
     }
 };
 
