@@ -236,6 +236,7 @@ words:
   - nunl
   - Nyffenegger
   - onlatest
+  - oqsconfig
   - ostr
   - otool
   - oxalica
@@ -251,6 +252,8 @@ words:
   - polyveck
   - polyvecl
   - populator
+  - pqclean
+  - PQCLEAN
   - pqcrystals
   - pqkey
   - preauth

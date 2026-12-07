@@ -118,6 +118,8 @@ find_package(xrpl-rpc-spec REQUIRED)
 
 # After find_package(OpenSSL): pqov takes SHAKE256 and randombytes() from it.
 include(deps/pqov)
+# After find_package(OpenSSL): Falcon takes SHAKE256 from OpenSSL.
+include(deps/liboqs)
 
 target_link_libraries(
     xrpl_libs

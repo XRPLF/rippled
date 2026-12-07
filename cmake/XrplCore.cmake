@@ -68,6 +68,7 @@ target_link_libraries(
         Xrpl::opts
         Xrpl::syslibs
         pqov::pqov
+        falcon::falcon
         secp256k1::secp256k1
         NIH::dilithium2_ref
         xrpl.libpb
@@ -247,6 +248,11 @@ target_sources(
 # The pqov objects (cmake/deps/pqov.cmake) go into libxrpl itself, so a
 # consumer of the installed library needs no other archive.
 foreach(target IN LISTS pqov_object_targets)
+    target_sources(xrpl.libxrpl PRIVATE $<TARGET_OBJECTS:${target}>)
+endforeach()
+# The Falcon objects (cmake/deps/liboqs.cmake) go into libxrpl itself, so a
+# consumer of the installed library needs no other archive.
+foreach(target IN LISTS falcon_object_targets)
     target_sources(xrpl.libxrpl PRIVATE $<TARGET_OBJECTS:${target}>)
 endforeach()
 
