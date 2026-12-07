@@ -1020,7 +1020,7 @@ class SetManifest_test : public beast::unit_test::Suite
             BEAST_EXPECTS(ter == terNO_ACCOUNT, transToken(ter));
         }
 
-        // preclaim refuses the account itself. The submission above stops at
+        // preclaim itself refuses a missing account. The submission above stops at
         // Transactor::checkSeqProxy, so preclaim is called here with no check
         // before it.
         {
@@ -4995,17 +4995,25 @@ class SetManifest_test : public beast::unit_test::Suite
         Account const eph7{"eph7", KeyType::Ed25519};
 
         // Gives the manifest with sequence 5 to a new cache as a manifest
-        // from a peer, over a ledger that gives `sle` for the key of `master`.
+        // from a peer, over a ledger that gives `sle` for each key. The cache
+        // reads the ledger one time, for the key of `master`.
         auto const expectApplied = [&](std::shared_ptr<SLE const> const& sle,
                                        std::string const& name) {
             ManifestCache cache;
             auto gossip = deserializeManifest(makeManifest(master, eph5, 5));
             if (!BEAST_EXPECTS(gossip.has_value(), name))
                 return;
+            std::vector<UInt256> reads;
             auto const disposition = cache.applyGossip(
-                [&](Keylet const&) { return sle; },
+                [&](Keylet const& k) {
+                    reads.push_back(k.key);
+                    return sle;
+                },
                 std::move(*gossip),
                 ManifestRateLimitCapPolicy::Uncapped);
+            BEAST_EXPECTS(
+                reads == std::vector<UInt256>{keylet::manifest(master.pk()).key},
+                name + ": " + std::to_string(reads.size()) + " reads");
             BEAST_EXPECTS(
                 disposition == ManifestDisposition::Accepted, name + ": " + to_string(disposition));
             BEAST_EXPECTS(
