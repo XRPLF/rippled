@@ -59,7 +59,7 @@ class VaultBugs_test : public VaultTestBase
     // scenarios cannot be reproduced on a FixedPrecision Vault by construction.
     // The Vaults are created before fixLendingV1_2 (withoutFixedPrecision) and
     // the fix is enabled afterwards, so they stay CashBasis.
-    FeatureBitset const cashBasisAll_{all_ - featureLendingProtocolV1_2};
+    FeatureBitset const cashBasisAll_{all_ - featureLendingProtocolV1_3};
     // cashBasisAll_ without fixCleanup3_4_0 and fixLendingV1_2.
     FeatureBitset const pre340_{cashBasisAll_ - fixCleanup3_4_0 - fixLendingV1_2};
     // cashBasisAll_ without fixLendingV1_2: the old share conversions with fixCleanup3_4_0's

@@ -135,7 +135,7 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
                 .version = cashVersion,
             },
             {
-                .name = "LendingProtocolV1_2 without fixLendingV1_2 creates a FixedPrecision "
+                .name = "LendingProtocolV1_3 without fixLendingV1_2 creates a FixedPrecision "
                         "Vault, as in 3.5.0",
                 .amendments = fixedPrecisionAsIn350(features()),
                 .scale = aboveFixed,
@@ -143,7 +143,7 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
                 .version = fixedVersion,
             },
             {
-                .name = "LendingProtocolV1_2 without fixLendingV1_2 accepts fixed Scale maximum",
+                .name = "LendingProtocolV1_3 without fixLendingV1_2 accepts fixed Scale maximum",
                 .amendments = fixedPrecisionAsIn350(features()),
                 .scale = kFixedPrecisionVaultMaximumIouScale,
                 .ter = tesSUCCESS,
@@ -725,7 +725,7 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
 
     // A FixedPrecision Vault created under fixLendingV1_2, then the fix is
     // switched off. As in 3.5.0, VaultSet does not check AssetsMaximum without
-    // LendingProtocolV1_2, so caps the check would refuse are accepted.
+    // LendingProtocolV1_3, so caps the check would refuse are accepted.
     void
     testAssetsMaximumNotCheckedOnSetWithoutFix()
     {
@@ -824,7 +824,7 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
         }
     }
 
-    // Control: without featureLendingProtocolV1_2 a CashBasis vault has no
+    // Control: without featureLendingProtocolV1_3 a CashBasis vault has no
     // AssetsMaximum grid check, so an off-grid cap is accepted on both
     // VaultCreate and VaultSet, also after fixLendingV1_2.
     void
@@ -860,7 +860,7 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
             BEAST_EXPECT(Number(sle->at(sfAssetsMaximum)) == offGrid);
 
         // VaultSet with a different off-grid value on the same CashBasis vault, with
-        // fixLendingV1_2 on and featureLendingProtocolV1_2 off.
+        // fixLendingV1_2 on and featureLendingProtocolV1_3 off.
         Number const offGrid2{10000003, -7};
         auto tx = vault.set({.owner = owner, .id = keylet.key});
         tx[sfAssetsMaximum] = offGrid2;
@@ -871,7 +871,7 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
             BEAST_EXPECT(Number(sle2->at(sfAssetsMaximum)) == offGrid2);
     }
 
-    // With featureLendingProtocolV1_2 enabled, VaultSet rejects an
+    // With featureLendingProtocolV1_3 enabled, VaultSet rejects an
     // AssetsMaximum that is not representable at the Vault's scale on an
     // existing CashBasis Vault too. A Legacy/CashBasis Vault's scale
     // follows its AssetsTotal, so this uses a cap with more digits than an
@@ -897,7 +897,7 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
         env.close();
         enableFixAfterCreate(env, features(), keylet);
 
-        env.enableFeature(featureLendingProtocolV1_2);
+        env.enableFeature(featureLendingProtocolV1_3);
         env.close();
 
         // 17 significant digits.
@@ -916,7 +916,7 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
             BEAST_EXPECT(Number(sle->at(sfAssetsMaximum)) == Number{1'000});
     }
 
-    // A Vault created before featureLendingProtocolV1_2 keeps an AssetsMaximum
+    // A Vault created before featureLendingProtocolV1_3 keeps an AssetsMaximum
     // that is off the 10^-Scale grid. After V1.2 the stored cap does not block
     // VaultSet, the owner can replace it with an on-grid cap, and the new cap is
     // enforced on deposit.
@@ -953,7 +953,7 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
         env(vault.deposit({.depositor = owner, .id = keylet.key, .amount = asset(1)}));
         env.close();
 
-        env.enableFeature(featureLendingProtocolV1_2);
+        env.enableFeature(featureLendingProtocolV1_3);
         env.close();
 
         auto const before = env.le(keylet);

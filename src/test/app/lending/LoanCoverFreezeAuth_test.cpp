@@ -1244,7 +1244,7 @@ public:
         // FixedPrecision vaults, where the broker fee is rounded to the cover scale before the
         // zero check. testLoanPayFrozenBrokerPseudoAccountFeeRoundsToZero has a nonzero fee that
         // rounds to zero there.
-        auto const fixedPrecision = all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_2;
+        auto const fixedPrecision = all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_3;
         for (auto const& base : {all_, all_ - fixCleanup3_4_0, fixedPrecision})
         {
             for (auto const& features : {base, base - fixLendingV1_2})

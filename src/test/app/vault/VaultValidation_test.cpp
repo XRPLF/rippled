@@ -1011,7 +1011,7 @@ private:
             testcase("VaultCreate LEVersion: featureLendingProtocolV1_1 disabled, field absent");
             Env env{
                 *this,
-                testableAmendments() - featureLendingProtocolV1_1 - featureLendingProtocolV1_2};
+                testableAmendments() - featureLendingProtocolV1_1 - featureLendingProtocolV1_3};
             env.fund(XRP(1'000'000), owner);
             env.close();
 
@@ -1194,7 +1194,7 @@ private:
         testcase(
             std::string("AssetsMaximum out of range for the asset (") + (withFix ? "post" : "pre") +
             "-fixCleanup3_5_0, fixLendingV1_2 " + (features[fixLendingV1_2] ? "on" : "off") +
-            ", LendingProtocolV1_2 " + (features[featureLendingProtocolV1_2] ? "on" : "off") + ")");
+            ", LendingProtocolV1_3 " + (features[featureLendingProtocolV1_3] ? "on" : "off") + ")");
 
         Env env{*this, features};
         Account const issuer{"issuer"};
@@ -1208,13 +1208,13 @@ private:
         // asset throws. FixedPrecision Vaults check AssetsMaximum against the
         // base grid in preclaim first, which rejects it without throwing. A
         // FixedPrecision Vault exists only under fixLendingV1_2 or
-        // featureLendingProtocolV1_2, and VaultSet checks under either.
+        // featureLendingProtocolV1_3, and VaultSet checks under either.
         bool const fixedPrecision =
             getVaultDefaultVersion(env.current()->rules()) == VaultVersion::FixedPrecision;
         TER const preFixErr = fixedPrecision ? TER{tecPRECISION_LOSS} : TER{tefEXCEPTION};
         TER const createErr = withFix ? TER{temMALFORMED} : preFixErr;
         TER const setErr =
-            withFix || features[featureLendingProtocolV1_2] ? TER{tecPRECISION_LOSS} : preFixErr;
+            withFix || features[featureLendingProtocolV1_3] ? TER{tecPRECISION_LOSS} : preFixErr;
 
         auto const test = [&](Asset const& asset, Number const& maxValid, Number const& overMax) {
             {

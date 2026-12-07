@@ -55,7 +55,7 @@ class VaultScale_test : public VaultTestBase
     // scenarios cannot be reproduced on a FixedPrecision Vault by construction.
     // Each test drops featureLendingProtocolV1_1 or fixLendingV1_2 so its Vaults
     // are not FixedPrecision.
-    FeatureBitset const cashBasisAll_{all_ - featureLendingProtocolV1_2};
+    FeatureBitset const cashBasisAll_{all_ - featureLendingProtocolV1_3};
 
 private:
     void

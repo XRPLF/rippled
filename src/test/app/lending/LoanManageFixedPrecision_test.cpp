@@ -1292,7 +1292,7 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
         BEAST_EXPECT(out.coverAvailableAfter == Number{4});
     }
 
-    // Without fixLendingV1_2, on a FixedPrecision vault created under LendingProtocolV1_2, the
+    // Without fixLendingV1_2, on a FixedPrecision vault created under LendingProtocolV1_3, the
     // cover of 0.5 floors to the grid of 1 as in 3.5.0: the broker pays nothing and the vault
     // writes off the whole principal.
     void
@@ -1586,7 +1586,7 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
         std::array<Case, 2> const cases{
             Case{
                 .name = "Legacy",
-                .features = base - featureLendingProtocolV1_1 - featureLendingProtocolV1_2,
+                .features = base - featureLendingProtocolV1_1 - featureLendingProtocolV1_3,
                 .version = VaultVersion::Legacy,
             },
             Case{
@@ -2039,16 +2039,16 @@ public:
         };
         // Under fixLendingV1_2 LoanSet refuses loan B's fee, as it needs 17 digits, so every
         // vault is created without the fix and meets it after loan B, as an existing vault does on
-        // the network. The FixedPrecision vault comes from LendingProtocolV1_2, as in 3.5.0.
+        // the network. The FixedPrecision vault comes from LendingProtocolV1_3, as in 3.5.0.
         std::vector<VersionCase> const versions{
             {
                 .name = "CashBasis",
-                .features = features() - featureLendingProtocolV1_2,
+                .features = features() - featureLendingProtocolV1_3,
                 .version = VaultVersion::CashBasis,
             },
             {
                 .name = "FixedPrecision",
-                .features = features() | featureLendingProtocolV1_2,
+                .features = features() | featureLendingProtocolV1_3,
                 .version = VaultVersion::FixedPrecision,
             },
         };

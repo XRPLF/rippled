@@ -502,7 +502,7 @@ private:
         // From FIND-001
         testcase << "Batch Bypass Counterparty";
 
-        bool const lendingBatchEnabled = features[featureLendingProtocolV1_2];
+        bool const lendingBatchEnabled = features[featureLendingProtocolV1_3];
 
         using namespace jtx;
         using namespace std::chrono_literals;

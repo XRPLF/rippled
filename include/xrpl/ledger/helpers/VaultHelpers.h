@@ -556,7 +556,7 @@ decodeVaultVersion(std::optional<std::uint8_t> leVersion);
  * @param rules The active ledger rules.
  *
  * @return VaultVersion::FixedPrecision once featureLendingProtocolV1_1, fixCleanup3_4_0, and
- * fixLendingV1_2 or featureLendingProtocolV1_2 are enabled; VaultVersion::CashBasis
+ * fixLendingV1_2 or featureLendingProtocolV1_3 are enabled; VaultVersion::CashBasis
  * once featureLendingProtocolV1_1 is enabled; VaultVersion::Legacy otherwise.
  */
 [[nodiscard]] VaultVersion

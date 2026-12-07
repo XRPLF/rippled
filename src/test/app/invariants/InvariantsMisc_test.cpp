@@ -769,11 +769,11 @@ class InvariantsMisc_test : public InvariantsBase
             }
         }
 
-        // LoanBroker sfFlags immutability is gated on featureLendingProtocolV1_2,
+        // LoanBroker sfFlags immutability is gated on featureLendingProtocolV1_3,
         // so without it a flag change is not caught by this invariant.
         {
             doInvariantCheck(
-                Env{*this, all_ - featureLendingProtocolV1_2},
+                Env{*this, all_ - featureLendingProtocolV1_3},
                 {},
                 [&](Account const&, Account const&, ApplyContext& ac) {
                     auto const sle = ac.view().peek(loanBrokerKeylet);

@@ -90,7 +90,7 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
         std::uint32_t loanManageFlag = tfLoanDefault;
         // A CashBasis or Legacy vault is created without fixLendingV1_2, which is then enabled
         // when fix is set. A FixedPrecision vault is created under fixLendingV1_2, or under
-        // LendingProtocolV1_2 when fix is not set (featuresFor).
+        // LendingProtocolV1_3 when fix is not set (featuresFor).
         bool fix = true;
         // The vault owner is the first holder.
         bool ownerHolds = false;
@@ -162,7 +162,7 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
     };
 
     // The amendments under which VaultCreate makes a vault of this version. Without fix, a
-    // FixedPrecision vault comes from LendingProtocolV1_2, as in 3.5.0.
+    // FixedPrecision vault comes from LendingProtocolV1_3, as in 3.5.0.
     static FeatureBitset
     featuresFor(VaultVersion version, bool fix = true)
     {
@@ -173,7 +173,7 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
             case VaultVersion::CashBasis:
                 return withoutFixedPrecision(features());
             case VaultVersion::Legacy:
-                return features() - featureLendingProtocolV1_1 - featureLendingProtocolV1_2 -
+                return features() - featureLendingProtocolV1_1 - featureLendingProtocolV1_3 -
                     fixLendingV1_2;
         }
         return features();

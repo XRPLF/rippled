@@ -1367,12 +1367,12 @@ private:
             {.name = "Legacy", .features = withoutFixedPrecision(all_)},
             {
                 .name = "CashBasis",
-                .features = (all_ | featureLendingProtocolV1_1) - featureLendingProtocolV1_2 -
+                .features = (all_ | featureLendingProtocolV1_1) - featureLendingProtocolV1_3 -
                     fixLendingV1_2,
             },
             {
                 .name = "FixedPrecision",
-                .features = all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_2,
+                .features = all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_3,
             },
         };
     }
@@ -2115,13 +2115,13 @@ private:
     }
 
     // Loans whose last payment needed a unit above the rounded PeriodicPayment. Only a
-    // FixedPrecision vault (fixLendingV1_2 or LendingProtocolV1_2) gives them this LoanScale.
+    // FixedPrecision vault (fixLendingV1_2 or LendingProtocolV1_3) gives them this LoanScale.
     void
     testLastPaymentExtraUnit()
     {
         auto const rows = scheduleRows();
         FeatureBitset const fixedPrecision =
-            all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_2;
+            all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_3;
         for (auto const& name : {"A: scale 8, last payment needs a unit", "B: default scale"})
         {
             auto const it = std::ranges::find_if(
@@ -2313,7 +2313,7 @@ private:
         };
         for (auto const& version : versionCases())
         {
-            if (version.features[fixLendingV1_2] || version.features[featureLendingProtocolV1_2])
+            if (version.features[fixLendingV1_2] || version.features[featureLendingProtocolV1_3])
                 continue;
             VaultVersion const expectedVersion = std::string_view{version.name} == "Legacy"
                 ? VaultVersion::Legacy

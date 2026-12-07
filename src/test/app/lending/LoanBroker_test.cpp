@@ -81,7 +81,7 @@ class LoanBroker_test : public beast::unit_test::Suite
     // exercises legacy LoanBroker mechanics on open-ended Vaults. Tests for
     // the new behavior opt the amendments back in explicitly.
     FeatureBitset const all_{
-        jtx::testableAmendments() - featureLendingProtocolV1_1 - featureLendingProtocolV1_2,
+        jtx::testableAmendments() - featureLendingProtocolV1_1 - featureLendingProtocolV1_3,
     };
 
     void
@@ -133,10 +133,10 @@ class LoanBroker_test : public beast::unit_test::Suite
         failAll(all_ - featureSingleAssetVault);
         failAll(all_ - featureLendingProtocol, true);
 
-        // Without featureLendingProtocolV1_2, private brokers and DomainID
+        // Without featureLendingProtocolV1_3, private brokers and DomainID
         // are rejected in preflight.
         {
-            Env env(*this, all_ - featureLendingProtocolV1_2);
+            Env env(*this, all_ - featureLendingProtocolV1_3);
 
             Account const alice{"alice"};
             env.fund(XRP(10000), alice);
@@ -3886,8 +3886,8 @@ class LoanBroker_test : public beast::unit_test::Suite
         Account const credIssuer{"credIssuer"};
         std::string const credType = "LoanCredential";
 
-        // DomainID and private Loan Brokers require featureLendingProtocolV1_2.
-        Env env{*this, all_ | featureLendingProtocolV1_2};
+        // DomainID and private Loan Brokers require featureLendingProtocolV1_3.
+        Env env{*this, all_ | featureLendingProtocolV1_3};
         Vault const vault{env};
 
         env.fund(XRP(100'000), issuer, alice, credIssuer);
@@ -3966,8 +3966,8 @@ class LoanBroker_test : public beast::unit_test::Suite
         Account const credIssuer{"credIssuer"};
         std::string const credType = "LoanCredential";
 
-        // DomainID and private Loan Brokers require featureLendingProtocolV1_2.
-        Env env{*this, all_ | featureLendingProtocolV1_2};
+        // DomainID and private Loan Brokers require featureLendingProtocolV1_3.
+        Env env{*this, all_ | featureLendingProtocolV1_3};
         Vault const vault{env};
 
         env.fund(XRP(100'000), issuer, alice, credIssuer);

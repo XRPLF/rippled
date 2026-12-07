@@ -82,8 +82,8 @@ private:
     FeatureBitset
     fixedPrecisionFeatures() const
     {
-        // featureLendingProtocolV1_2 is not needed for FixedPrecision.
-        return (all_ | featureLendingProtocolV1_1) - featureLendingProtocolV1_2;
+        // featureLendingProtocolV1_3 is not needed for FixedPrecision.
+        return (all_ | featureLendingProtocolV1_1) - featureLendingProtocolV1_3;
     }
 
     // Scale-6 vault and no management fee; tests override what they need.
@@ -1849,11 +1849,11 @@ private:
         Row const rows[] = {
             {
                 .name = "Legacy redirected fee is rounded into CoverAvailable",
-                .features = all_ - featureLendingProtocolV1_1 - featureLendingProtocolV1_2,
+                .features = all_ - featureLendingProtocolV1_1 - featureLendingProtocolV1_3,
             },
             {
                 .name = "CashBasis redirected fee is rounded into CoverAvailable",
-                .features = (all_ | featureLendingProtocolV1_1) - featureLendingProtocolV1_2,
+                .features = (all_ | featureLendingProtocolV1_1) - featureLendingProtocolV1_3,
             },
         };
         for (auto const& row : rows)

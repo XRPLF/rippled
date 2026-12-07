@@ -114,7 +114,7 @@ private:
 
         // From FIND-010. The fees are small enough for the size bound of fixLendingV1_2. The
         // original fees are far past it, so they run without the amendment, and without
-        // LendingProtocolV1_2 so no FixedPrecision vault is built.
+        // LendingProtocolV1_3 so no FixedPrecision vault is built.
         for (bool const largeFees : {false, true})
         {
             testcase << "xrpl::loanComputePaymentParts : valid total interest"

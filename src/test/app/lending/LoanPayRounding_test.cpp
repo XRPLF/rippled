@@ -44,7 +44,7 @@ class LoanPayRounding_test : public beast::unit_test::Suite
 
     // LoanSet refuses fees this large under fixLendingV1_2, so these loans are created on a
     // CashBasis vault before the fix, as on the network. (A FixedPrecision vault created under
-    // LendingProtocolV1_2 without the fix would also take them; that case is not run here.)
+    // LendingProtocolV1_3 without the fix would also take them; that case is not run here.)
     static FeatureBitset
     preFix()
     {
@@ -409,7 +409,7 @@ class LoanPayRounding_test : public beast::unit_test::Suite
                 .version = VaultVersion::CashBasis,
             },
             // No FixedPrecision case: LoanSet refuses this close fee under fixLendingV1_2, and a
-            // FixedPrecision vault without the fix (created under LendingProtocolV1_2) is not run.
+            // FixedPrecision vault without the fix (created under LendingProtocolV1_3) is not run.
         };
         for (auto const& c : cases)
         {

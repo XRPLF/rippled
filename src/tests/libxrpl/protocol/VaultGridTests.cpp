@@ -349,7 +349,7 @@ TEST(VaultGrid, get_vault_default_version)
         },
         {
             .name = "V1_1, V1_2 and fixCleanup3_4_0 without fixLendingV1_2: FixedPrecision (3.5.0)",
-            .enabled = {featureLendingProtocolV1_1, featureLendingProtocolV1_2, fixCleanup3_4_0},
+            .enabled = {featureLendingProtocolV1_1, featureLendingProtocolV1_3, fixCleanup3_4_0},
             .expected = VaultVersion::FixedPrecision,
         },
         {
@@ -359,7 +359,7 @@ TEST(VaultGrid, get_vault_default_version)
         },
         {
             .name = "V1_1, V1_2 and fixLendingV1_2 without fixCleanup3_4_0: CashBasis",
-            .enabled = {featureLendingProtocolV1_1, featureLendingProtocolV1_2, fixLendingV1_2},
+            .enabled = {featureLendingProtocolV1_1, featureLendingProtocolV1_3, fixLendingV1_2},
             .expected = VaultVersion::CashBasis,
         },
         {
@@ -368,7 +368,7 @@ TEST(VaultGrid, get_vault_default_version)
             .enabled =
                 {
                     featureLendingProtocolV1_1,
-                    featureLendingProtocolV1_2,
+                    featureLendingProtocolV1_3,
                     fixCleanup3_2_0,
                     fixCleanup3_4_0,
                     fixLendingV1_2,

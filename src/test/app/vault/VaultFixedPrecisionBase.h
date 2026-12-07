@@ -38,12 +38,12 @@ class VaultFixedPrecisionBase : public VaultTestBase
 {
 protected:
     // FixedPrecision needs featureLendingProtocolV1_1, fixCleanup3_4_0, and
-    // fixLendingV1_2 or featureLendingProtocolV1_2. featureLendingProtocolV1_2 is
+    // fixLendingV1_2 or featureLendingProtocolV1_3. featureLendingProtocolV1_3 is
     // left off to show that fixLendingV1_2 is enough.
     static FeatureBitset
     features()
     {
-        return test::jtx::testableAmendments() - featureLendingProtocolV1_2;
+        return test::jtx::testableAmendments() - featureLendingProtocolV1_3;
     }
 
     // Creates an open-ended vault at the given fixed Scale and closes the ledger.

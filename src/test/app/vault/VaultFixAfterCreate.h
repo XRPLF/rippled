@@ -10,7 +10,7 @@
 
 namespace xrpl {
 
-// A Vault created under fixLendingV1_2 or featureLendingProtocolV1_2 (with
+// A Vault created under fixLendingV1_2 or featureLendingProtocolV1_3 (with
 // featureLendingProtocolV1_1 and fixCleanup3_4_0) is FixedPrecision. A test of a Legacy or
 // CashBasis Vault with the fix on starts its Env with withoutFixedPrecision(features), creates the
 // Vault, then calls enableFixAfterCreate with the same features. This is how an existing Vault
@@ -19,15 +19,15 @@ namespace xrpl {
 [[nodiscard]] inline FeatureBitset
 withoutFixedPrecision(FeatureBitset const& features)
 {
-    return features - fixLendingV1_2 - featureLendingProtocolV1_2;
+    return features - fixLendingV1_2 - featureLendingProtocolV1_3;
 }
 
-// The amendments under which 3.5.0 made a Vault FixedPrecision: featureLendingProtocolV1_2 on and
+// The amendments under which 3.5.0 made a Vault FixedPrecision: featureLendingProtocolV1_3 on and
 // fixLendingV1_2 off. Pins 3.5.0 behaviour on such a Vault.
 [[nodiscard]] inline FeatureBitset
 fixedPrecisionAsIn350(FeatureBitset const& features)
 {
-    return (features | featureLendingProtocolV1_2) - fixLendingV1_2;
+    return (features | featureLendingProtocolV1_3) - fixLendingV1_2;
 }
 
 // Checks that the Vault is not FixedPrecision, then enables what withoutFixedPrecision removed
@@ -45,9 +45,9 @@ enableFixAfterCreate(
     }
     if (features[fixLendingV1_2])
         env.enableFeature(fixLendingV1_2);
-    if (features[featureLendingProtocolV1_2])
-        env.enableFeature(featureLendingProtocolV1_2);
-    if (features[fixLendingV1_2] || features[featureLendingProtocolV1_2])
+    if (features[featureLendingProtocolV1_3])
+        env.enableFeature(featureLendingProtocolV1_3);
+    if (features[fixLendingV1_2] || features[featureLendingProtocolV1_3])
         env.close();
 }
 

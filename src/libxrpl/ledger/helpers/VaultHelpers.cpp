@@ -868,9 +868,9 @@ getVaultDefaultVersion(Rules const& rules)
 {
     // FixedPrecision requires featureLendingProtocolV1_1 (closed-ended Vaults and cash-basis
     // accounting), fixCleanup3_4_0, and fixLendingV1_2 (exact share conversions) or, as in 3.5.0,
-    // featureLendingProtocolV1_2. fixCleanup3_2_0 is already enabled on the network.
+    // featureLendingProtocolV1_3. fixCleanup3_2_0 is already enabled on the network.
     if (rules.enabled(featureLendingProtocolV1_1) && rules.enabled(fixCleanup3_4_0) &&
-        (rules.enabled(fixLendingV1_2) || rules.enabled(featureLendingProtocolV1_2)))
+        (rules.enabled(fixLendingV1_2) || rules.enabled(featureLendingProtocolV1_3)))
         return VaultVersion::FixedPrecision;
     if (rules.enabled(featureLendingProtocolV1_1))
         return VaultVersion::CashBasis;

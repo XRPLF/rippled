@@ -1300,8 +1300,8 @@ NoModifiedUnmodifiableFields::finalize(
                     kFieldChanged(before, after, sfCoverRateMinimum) ||
                     kFieldChanged(before, after, sfCoverRateLiquidation);
                 // LoanBroker flags (lsfLoanBrokerPrivate) only exist from
-                // featureLendingProtocolV1_2 onwards and are set at creation.
-                if (view.rules().enabled(featureLendingProtocolV1_2))
+                // featureLendingProtocolV1_3 onwards and are set at creation.
+                if (view.rules().enabled(featureLendingProtocolV1_3))
                     bad = bad || kFieldChanged(before, after, sfFlags);
                 break;
             case ltLOAN:

@@ -46,7 +46,7 @@ namespace xrpl {
 //    credit also rounds to zero, but a late loan has no other way to be cured, so the credit is
 //    rounded up to one unit: the borrower pays 1, AA rises by 1 and AD drops by 0.1. An Amount of
 //    0.1 is refused. A regular or full payment returns tecEXPIRED. Without fixLendingV1_2, on a
-//    vault made FixedPrecision by LendingProtocolV1_2, the late payment fails like step 4, as in
+//    vault made FixedPrecision by LendingProtocolV1_3, the late payment fails like step 4, as in
 //    3.5.0: with no LateInterestRate a late loan B can't be repaid, and only a default remains.
 //
 // At LateInterestRate 100%, loan B paid two years late owes 0.1 + 0.5 * 2 = 1.1; the vault gets 1.

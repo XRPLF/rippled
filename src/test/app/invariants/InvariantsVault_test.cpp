@@ -67,7 +67,7 @@ namespace xrpl::test {
 
 class InvariantsVault_test : public InvariantsBase
 {
-    FeatureBitset const all_{test::jtx::testableAmendments() | featureLendingProtocolV1_2};
+    FeatureBitset const all_{test::jtx::testableAmendments() | featureLendingProtocolV1_3};
 
     void
     testVault()  // NOLINT(readability-function-size)
@@ -1110,7 +1110,7 @@ class InvariantsVault_test : public InvariantsBase
         // under V1_1 must be silently accepted here. Without V1_1 the Vault is
         // Legacy, not FixedPrecision, whose AssetsTotal-sync invariant would fire.
         doInvariantCheck(
-            makeEnv(all_ - featureLendingProtocolV1_1 - featureLendingProtocolV1_2),
+            makeEnv(all_ - featureLendingProtocolV1_1 - featureLendingProtocolV1_3),
             {},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
                 auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));

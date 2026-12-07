@@ -359,9 +359,9 @@ Batch::preflight(PreflightContext const& ctx)
         }
 
         auto const txType = stx.getFieldU16(sfTransactionType);
-        // Pre-LendingProtocolV1_2: SAV and Lending transactions cannot be Batch inners.
-        // Post-LendingProtocolV1_2: they continue through the normal Batch checks.
-        bool const rejectedPreV12 = !ctx.rules.enabled(featureLendingProtocolV1_2) &&
+        // Pre-LendingProtocolV1_3: SAV and Lending transactions cannot be Batch inners.
+        // Post-LendingProtocolV1_3: they continue through the normal Batch checks.
+        bool const rejectedPreV12 = !ctx.rules.enabled(featureLendingProtocolV1_3) &&
             std::ranges::any_of(
                 kDisabledTxTypes, [txType](auto const& disabled) { return txType == disabled; });
         if (rejectedPreV12)

@@ -3035,7 +3035,7 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         }
     }
 
-    // Without fixLendingV1_2, on a FixedPrecision vault created under LendingProtocolV1_2, a late
+    // Without fixLendingV1_2, on a FixedPrecision vault created under LendingProtocolV1_3, a late
     // installment whose vault part floors to zero is rejected as in 3.5.0, however much is sent.
     void
     testCoarsenedVaultLateInstallmentBelowGridWithoutFix()
@@ -3451,7 +3451,7 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
 
         // CashBasis vault: V1_1 without V1_2, and without the fix.
         auto const oldResult =
-            run((testableAmendments() | featureLendingProtocolV1_1) - featureLendingProtocolV1_2 -
+            run((testableAmendments() | featureLendingProtocolV1_1) - featureLendingProtocolV1_3 -
                 fixLendingV1_2);
         BEAST_EXPECT(oldResult.periodicPayment == oldResult.expectedOld);
         log << "old PeriodicPayment " << oldResult.periodicPayment << std::endl;
@@ -3481,7 +3481,7 @@ public:
     }
 
     // The amendments for a vault of kind, with fixLendingV1_2 on or off. Without the fix a
-    // FixedPrecision vault comes from LendingProtocolV1_2, as in 3.5.0, and its loans are not held
+    // FixedPrecision vault comes from LendingProtocolV1_3, as in 3.5.0, and its loans are not held
     // to the size limit.
     static FeatureBitset
     conserveFeatures(VKind kind, bool fix = true)
@@ -3490,9 +3490,9 @@ public:
             switch (kind)
             {
                 case VKind::Legacy:
-                    return features() - featureLendingProtocolV1_1 - featureLendingProtocolV1_2;
+                    return features() - featureLendingProtocolV1_1 - featureLendingProtocolV1_3;
                 case VKind::CashBasis:
-                    return features() - featureLendingProtocolV1_2;
+                    return features() - featureLendingProtocolV1_3;
                 case VKind::Fixed:
                     return features();
             }
@@ -4289,7 +4289,7 @@ public:
     // nine more single installments pay it off. Loan B is paid in full. Loan C makes a late
     // payment. Every amount is a multiple of 10^12, so the trust lines move exactly.
     //
-    // A FixedPrecision vault created under LendingProtocolV1_2 without the fix, as in 3.5.0, can
+    // A FixedPrecision vault created under LendingProtocolV1_3 without the fix, as in 3.5.0, can
     // hold such loans too. An MPT loan whose installment and fee pass the MPT maximum can not be
     // paid with or without the fix, as no account can hold it.
     void
@@ -4459,7 +4459,7 @@ public:
     {
         using namespace test::jtx;
         // With the fix the vault is FixedPrecision. Without it the vault is CashBasis.
-        return fix ? (all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_2)
+        return fix ? (all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_3)
                    : withoutFixedPrecision(all_ | featureLendingProtocolV1_1);
     }
 
