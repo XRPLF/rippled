@@ -224,8 +224,8 @@ MSAN_LIBCXX_DIR="${HOME}/libcxx-msan" SANITIZERS=memory conan install .. --outpu
     --build missing --settings build_type=Debug --profile:all sanitizers
 ```
 
-The profile fails if `MSAN_LIBCXX_DIR` is set but is not an absolute path, or has no
-`include/c++/v1`.
+The profile fails if `MSAN_LIBCXX_DIR` is set but is not an absolute path, contains
+whitespace, or has no `include/c++/v1` or no `lib` directory.
 
 MSan has no runtime suppressions file, and `MSAN_OPTIONS` needs no setting. By default, MSan stops
 at the first report and exits with an error. To skip instrumenting a file, add it under a `[memory]`

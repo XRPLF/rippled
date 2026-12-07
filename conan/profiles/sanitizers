@@ -45,9 +45,10 @@ include(default)
     {# install prefix of such a libc++; see docs/build/sanitizers.md. Unset, the #}
     {# build keeps the uninstrumented libstdc++, and its reports can be false. #}
     {% set msan_libcxx_dir = os.getenv("MSAN_LIBCXX_DIR") %}
-    {# Absolute, because every package builds in a directory of its own. #}
-    {% if msan_libcxx_dir and (not os.path.isabs(msan_libcxx_dir) or not os.path.isdir(msan_libcxx_dir ~ "/include/c++/v1")) %}
-        {{ "MSAN_LIBCXX_DIR must be the absolute install prefix of an MSan-instrumented libc++ (with include/c++/v1); got '" ~ msan_libcxx_dir ~ "'." }}
+    {# Absolute, because every package builds in a directory of its own. Without #}
+    {# whitespace, because the linker flags are joined into one string. #}
+    {% if msan_libcxx_dir and (not os.path.isabs(msan_libcxx_dir) or msan_libcxx_dir.split() | length != 1 or not os.path.isdir(msan_libcxx_dir ~ "/include/c++/v1") or not os.path.isdir(msan_libcxx_dir ~ "/lib")) %}
+        {{ "MSAN_LIBCXX_DIR must be the absolute install prefix of an MSan-instrumented libc++ (with include/c++/v1 and lib, and no whitespace); got '" ~ msan_libcxx_dir ~ "'." }}
     {% endif %}
 {% endif %}
 
