@@ -9,7 +9,6 @@
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/digest.h>
 
-#include <cstdint>
 #include <optional>
 #include <utility>
 

@@ -167,9 +167,9 @@ checkIngressValidity(
     auto [validity, reason] =
         checkValidity(registry.getHashRouter(), tx, rules, networkID, pqKeyLedger);
     return {
-        validity,
-        std::move(reason),
-        validity == Validity::Valid ? IngressRefusal::None : IngressRefusal::Invalid};
+        .validity = validity,
+        .reason = std::move(reason),
+        .refusal = validity == Validity::Valid ? IngressRefusal::None : IngressRefusal::Invalid};
 }
 
 }  // namespace xrpl

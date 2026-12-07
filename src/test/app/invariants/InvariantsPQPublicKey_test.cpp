@@ -27,7 +27,6 @@
 
 #include <cstdint>
 #include <memory>
-#include <numeric>
 #include <stdexcept>
 
 namespace xrpl::test {

@@ -17,7 +17,6 @@
 #include <test/jtx/seq.h>
 #include <test/jtx/sponsor.h>
 #include <test/jtx/ter.h>
-#include <test/jtx/utility.h>
 
 #include <xrpld/app/ledger/OpenLedger.h>
 
@@ -29,16 +28,14 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
+#include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/KeyType.h>
-#include <xrpl/protocol/LedgerFormats.h>
-#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
-#include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
@@ -47,7 +44,6 @@
 #include <xrpl/tx/apply.h>
 #include <xrpl/tx/applySteps.h>
 
-#include <chrono>
 #include <cstddef>
 #include <string>
 
@@ -503,14 +499,14 @@ class PQKeySet_test : public beast::unit_test::Suite
         Env env{*this, features};
         Account const alice{"alice"};
         Account const bob{"bob"};
-        Account const delegateAccount{"delegate", KeyType::Dilithium};
-        fundAndPublish(env, delegateAccount);
+        Account const agent{"delegate", KeyType::Dilithium};
+        fundAndPublish(env, agent);
         env.fund(XRP(10'000), alice, bob);
         env.close();
-        env(delegate::set(alice, delegateAccount, {"Payment"}));
+        env(delegate::set(alice, agent, {"Payment"}));
         env.close();
 
-        env(pay(alice, bob, XRP(50)), delegate::As(delegateAccount), pqkey::Sig(delegateAccount));
+        env(pay(alice, bob, XRP(50)), delegate::As(agent), pqkey::Sig(agent));
         env.close();
         env.require(Balance(bob, XRP(10'050)));
     }

@@ -740,8 +740,10 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
                 *m.signingKey, m.masterKey);  // NOLINT(bugprone-unchecked-optional-access)
                                               // non-revoked manifest always has signingKey
             if (reference)
+            {
                 referenceToSigningKey_.emplace(
                     *reference, *m.signingKey);  // NOLINT(bugprone-unchecked-optional-access)
+            }
         }
 
         auto const masterKey = m.masterKey;
@@ -782,8 +784,10 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
             *m.signingKey, m.masterKey);  // NOLINT(bugprone-unchecked-optional-access)
                                           // non-revoked manifest always has signingKey
         if (reference)
+        {
             referenceToSigningKey_.emplace(
                 *reference, *m.signingKey);  // NOLINT(bugprone-unchecked-optional-access)
+        }
     }
 
     iter->second = std::move(m);

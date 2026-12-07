@@ -85,7 +85,8 @@ STTx::STTx(SerialIter& sit) : STObject(sfTransaction)
     setPublishedPqKeyID();
 }
 
-STTx::STTx(SerialIter& sit, UInt256 const& id) : STObject(sfTransaction), tid_(id)
+// readFields sets txType_.
+STTx::STTx(SerialIter& sit, UInt256 const& id) : STObject(sfTransaction), tid_(id), txType_{}
 {
     readFields(sit);
     buildBatchTxns();

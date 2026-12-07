@@ -12,7 +12,6 @@
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
-#include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
@@ -27,6 +26,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -41,17 +41,17 @@ namespace {
 Rules const&
 quantumRules()
 {
-    static std::unordered_set<uint256, beast::Uhash<>> const presets{featureQuantum};
-    static Rules const rules{presets};
-    return rules;
+    static std::unordered_set<uint256, beast::Uhash<>> const kPresets{featureQuantum};
+    static Rules const kRules{kPresets};
+    return kRules;
 }
 
 Rules const&
 noQuantumRules()
 {
-    static std::unordered_set<uint256, beast::Uhash<>> const presets;
-    static Rules const rules{presets};
-    return rules;
+    static std::unordered_set<uint256, beast::Uhash<>> const kPresets;
+    static Rules const kRules{kPresets};
+    return kRules;
 }
 
 struct DilithiumKey
@@ -74,15 +74,15 @@ dilithiumKey(std::string const& passphrase)
 DilithiumKey const&
 aliceKey()
 {
-    static DilithiumKey const key = dilithiumKey("alice");
-    return key;
+    static DilithiumKey const kKey = dilithiumKey("alice");
+    return kKey;
 }
 
 DilithiumKey const&
 bobKey()
 {
-    static DilithiumKey const key = dilithiumKey("bob");
-    return key;
+    static DilithiumKey const kKey = dilithiumKey("bob");
+    return kKey;
 }
 
 // A PQPublicKey entry of `keyID` that holds `rawKey` with the type byte `type`.
@@ -124,10 +124,10 @@ signedByReference(
         if (assemble)
             assemble(object);
     };
-    STTx const unsigned_{type, fill};
+    STTx const unsignedTx{type, fill};
     Serializer data;
     data.add32(signingPrefix(SignatureRole::Transaction, false, quantumRules()));
-    unsigned_.addWithoutSigningFields(data);
+    unsignedTx.addWithoutSigningFields(data);
     auto const signature = sign(signer.pk, signer.sk, data.slice());
     return STTx{type, [&](STObject& object) {
                     fill(object);
@@ -197,7 +197,7 @@ TEST(PQPublicKeyTest, account_reference_layout)
 
     Blob wrongPrefix = reference;
     wrongPrefix[0] = 0xF2;
-    Blob shortRef(reference.begin(), reference.end() - 1);
+    Blob const shortRef(reference.begin(), reference.end() - 1);
     Blob longRef = reference;
     longRef.push_back(0);
     for (auto const& bad : {wrongPrefix, shortRef, longRef})
@@ -373,9 +373,9 @@ TEST(PQPublicKeyTest, sttx_pq_key_signature)
             object.setFieldVL(sfPQPublicKey, key.keyForm);
             object.setFieldVL(sfSigningPubKey, sender.first.slice());
         };
-        STTx const unsigned_{ttPQ_KEY_SET, fill};
+        STTx const unsignedTx{ttPQ_KEY_SET, fill};
         auto const keyData = buildMultiSigningData(
-            unsigned_, account, signingPrefix(SignatureRole::Transaction, true, quantumRules()));
+            unsignedTx, account, signingPrefix(SignatureRole::Transaction, true, quantumRules()));
         auto const keySignature = sign(signer.pk, signer.sk, keyData.slice());
         STTx tx{ttPQ_KEY_SET, [&](STObject& object) {
                     fill(object);
@@ -422,7 +422,7 @@ TEST(PQPublicKeyTest, published_key_id_of_each_constructor)
     STTx const fromBytes{sit};
     EXPECT_EQ(fromBytes.publishedPqKeyID(), key.keyID);
 
-    STTx const fromObject{STObject{assembled}};
+    STTx const fromObject{STObject{SerialIter{serialized.slice()}, sfTransaction}};
     EXPECT_EQ(fromObject.publishedPqKeyID(), key.keyID);
 
     // A delete, a malformed key form and another transaction type publish no key.
