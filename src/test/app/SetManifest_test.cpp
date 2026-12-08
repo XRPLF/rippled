@@ -4511,9 +4511,10 @@ class SetManifest_test : public beast::unit_test::Suite
             BEAST_EXPECT(!env.le(keylet::manifest(eph1.pk())));
             expectOwned(env, master, {});
 
-            // A balance equal to the reserve is sufficient. The server holds
-            // a transaction that it refused with a ter result, and applies
-            // it to the open ledger that follows the payment. The fee is
+            // A balance equal to the reserve is sufficient. The submit RPC
+            // made the transaction local, so the server applies it again to
+            // each new open ledger (LocalTxs). It is not a held transaction.
+            // The open ledger that follows the payment takes it. The fee is
             // 10 * (100 + 10 * 208) = 21'800 drops.
             env(pay(env.master, master, drops(1)));
             env.close();
@@ -4545,7 +4546,8 @@ class SetManifest_test : public beast::unit_test::Suite
             BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
             expectOwned(env, master, {});
 
-            // The server applies the held transaction after the payment.
+            // The server applies the local transaction again to the open
+            // ledger that follows the payment (LocalTxs).
             // The fee is 10 * (100 + 10 * 107) = 11'700 drops.
             env(pay(env.master, master, drops(1)));
             env.close();
