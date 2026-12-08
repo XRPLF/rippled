@@ -37,11 +37,12 @@ namespace xrpl {
  * information needed to determine the cryptosystem
  * parameters used is stored inside the key.
  *
- * As of this writing three systems are supported:
+ * As of this writing four systems are supported:
  *
  *     secp256k1
  *     ed25519
  *     falcon
+ *     sphincs
  *
  * secp256k1 public keys consist of a 33 byte
  * compressed public key, with the lead byte equal
@@ -54,16 +55,20 @@ namespace xrpl {
  * Falcon-512 public keys consist of 897 bytes: the
  * Falcon header byte 0x09, followed by the encoded
  * polynomial h.
+ *
+ * SLH-DSA-SHA2-128s public keys consist of 33 bytes:
+ * the prefix byte 0xF5, followed by the 16-byte
+ * PK.seed and the 16-byte PK.root.
  */
 class PublicKey
 {
 protected:
-    // Size of a secp256k1 or Ed25519 public key.
+    // Size of a secp256k1, Ed25519 or SLH-DSA public key.
     static constexpr std::size_t kSize = 33;
     // The bytes of a Falcon key, shared by every copy, or null for a 33-byte key. They are on the
     // heap so that a PublicKey stays small on the stack and in containers.
     std::shared_ptr<std::uint8_t const[]> falcon_;
-    // The bytes of a secp256k1 or Ed25519 key; all zero for a Falcon key.
+    // The bytes of a secp256k1, Ed25519 or SLH-DSA key; all zero for a Falcon key.
     std::uint8_t buf_[kSize]{};
 
 public:
@@ -263,7 +268,8 @@ class Rules;
  * @param rules The rules of the ledger.
  * @return std::nullopt if the public key does not represent a known type, or
  *         if its type needs an amendment that `rules` does not enable: a
- *         Falcon key while featureQuantumFalcon is disabled.
+ *         Falcon key while featureQuantumFalcon is disabled, or a SLH-DSA
+ *         key while featureQuantumSphincs is disabled.
  */
 [[nodiscard]] std::optional<KeyType>
 publicKeyType(Slice const& slice, Rules const& rules);
@@ -271,8 +277,9 @@ publicKeyType(Slice const& slice, Rules const& rules);
 /**
  * Verify a signature on the digest of a message.
  *
- * A secp256k1 signature is checked against the digest. A Falcon signature is checked on the 32
- * digest bytes as the message, and must be exactly PublicKey::kFalconSignatureSize bytes.
+ * A secp256k1 signature is checked against the digest. A Falcon or SLH-DSA signature is checked on
+ * the 32 digest bytes as the message. A Falcon signature must be exactly
+ * PublicKey::kFalconSignatureSize bytes, and a SLH-DSA signature exactly 7856 bytes.
  *
  * @param publicKey the signer's key
  * @param digest the digest that was signed
@@ -291,7 +298,8 @@ verifyDigest(
  * Verify a signature on a message.
  * With secp256k1 signatures, the data is first hashed with
  * SHA512-Half, and the resulting digest is signed.
- * A Falcon signature must be exactly PublicKey::kFalconSignatureSize bytes.
+ * A Falcon signature must be exactly PublicKey::kFalconSignatureSize bytes,
+ * and a SLH-DSA signature exactly 7856 bytes.
  */
 [[nodiscard]] bool
 verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept;

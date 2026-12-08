@@ -209,7 +209,8 @@ generateSecretKey(KeyType type, Seed const& seed);
  * Derive the public key from a secret key.
  *
  * @throws std::invalid_argument for a Falcon secret key that is not 1281 bytes or is not a
- *     Falcon-512 secret key.
+ *     Falcon-512 secret key, or a SLH-DSA secret key that is not 64 bytes or whose PK.root does
+ *     not match its SK.seed and PK.seed.
  */
 PublicKey
 derivePublicKey(KeyType type, SecretKey const& sk);
@@ -262,12 +263,13 @@ randomKeyPair(KeyType type);
 
 /**
  * Generate a signature for a message digest.
- * This can be used with secp256k1, and with Falcon, which signs
- * the 32 digest bytes as its message. It cannot be used with
- * Ed25519, since Ed25519's security properties come, in part,
- * from how the message is hashed.
+ * This can be used with secp256k1, and with Falcon and SLH-DSA,
+ * which sign the 32 digest bytes as their message. It cannot be
+ * used with Ed25519, since Ed25519's security properties come, in
+ * part, from how the message is hashed.
  *
- * @throws std::invalid_argument for a Falcon key with a secret key that is not 1281 bytes.
+ * @throws std::invalid_argument for a Falcon key with a secret key that is not 1281 bytes, or a
+ *     SLH-DSA key with a secret key that is not 64 bytes.
  */
 /** @{ */
 Buffer
@@ -285,8 +287,10 @@ signDigest(KeyType type, SecretKey const& sk, UInt256 const& digest)
  * With secp256k1 signatures, the data is first hashed with
  * SHA512-Half, and the resulting digest is signed.
  * A Falcon signature is the padded form, PublicKey::kFalconSignatureSize bytes.
+ * A SLH-DSA signature is 7856 bytes.
  *
- * @throws std::invalid_argument for a Falcon key with a secret key that is not 1281 bytes.
+ * @throws std::invalid_argument for a Falcon key with a secret key that is not 1281 bytes, or a
+ *     SLH-DSA key with a secret key that is not 64 bytes.
  */
 /** @{ */
 Buffer
