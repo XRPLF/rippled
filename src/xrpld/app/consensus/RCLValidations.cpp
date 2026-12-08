@@ -34,7 +34,6 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
-#include <tuple>
 
 namespace xrpl {
 
@@ -186,17 +185,15 @@ handleNewValidation(
     // agree on, and not of the open ledger.
     if (app.getValidatorManifests().getMasterKey(signingKey) == signingKey)
     {
-        std::ignore =
-            applyLedgerSigningKey(app.getValidatorManifests(), app.getLedgerMaster(), signingKey);
-
         // The cache applies the ledger's manifest as `Capped`, because the
         // master key is not known before the read. That puts a master key
         // that the cache did not hold in an untrusted tier, from which the
         // cache can evict it. A listed key has no tier.
-        if (app.getValidators().listed(signingKey))
+        if (auto const master = applyLedgerSigningKey(
+                app.getValidatorManifests(), app.getLedgerMaster(), signingKey);
+            master && app.getValidators().listed(*master))
         {
-            app.getValidatorManifests().promoteToTrusted(
-                app.getValidatorManifests().getMasterKey(signingKey));
+            app.getValidatorManifests().promoteToTrusted(*master);
         }
     }
 
