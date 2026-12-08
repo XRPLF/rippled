@@ -1218,7 +1218,7 @@ public:
             BEAST_EXPECT(first[jss::account_nfts].size() == 1u);
             BEAST_EXPECT(first[jss::limit] == 1);
             BEAST_EXPECT(first.isMember(jss::marker));
-            BEAST_EXPECT(!first.isMember(jss::account));
+            BEAST_EXPECT(first[jss::account] == alice.human());
 
             params[jss::limit] = 3;
             params[jss::marker] = first[jss::marker];

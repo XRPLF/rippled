@@ -35,7 +35,7 @@ public:
     struct Output
     {
         std::shared_ptr<ReadView const> ledger;  ///< The ledger the request selected.
-        AccountID account;                       ///< The account; written only on the last page.
+        AccountID account;                       ///< The account; written on every page.
         std::uint32_t limit = 0;                 ///< The limit used; written only with a marker.
         std::vector<STObject> nfts;              ///< The NFTs on this page.
         std::optional<uint256> marker;           ///< Where the next page starts, if there is one.

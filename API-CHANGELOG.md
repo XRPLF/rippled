@@ -22,6 +22,12 @@ API version 2 is available in `xrpld` version 2.0.0 and later. See [API-VERSION-
 
 This version is supported by all `xrpld` versions. For WebSocket and HTTP JSON-RPC requests, it is currently the default API version used when no `api_version` is specified.
 
+## Unreleased
+
+### Bugfixes
+
+- `account_nfts`: The `account` field is now returned on every page. It was previously left out of any response that included a `marker`, so only the last page of a paginated result named the account. ([#PR](https://github.com/XRPLF/rippled/pull/PR))
+
 ## XRP Ledger server version 3.6.0
 
 Version 3.6.0 is not yet released.
