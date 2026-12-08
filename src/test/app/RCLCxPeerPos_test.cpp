@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <utility>
 
 namespace xrpl::test {
@@ -236,6 +237,36 @@ class RCLCxPeerPos_test : public beast::unit_test::Suite
     }
 
     void
+    testSphincsProposalSignature()
+    {
+        testcase("SLH-DSA proposal signature verification");
+
+        auto const [publicKey, secretKey] = randomKeyPair(KeyType::Sphincs);
+        BEAST_EXPECT(publicKeyType(publicKey) == KeyType::Sphincs);
+
+        auto const closeTime = NetClock::time_point{NetClock::duration{123456}};
+        RCLCxPeerPos::Proposal const proposal{
+            uint256{42}, 5, uint256{100}, closeTime, closeTime, calcNodeID(publicKey)};
+        auto const signature = signDigest(publicKey, secretKey, proposal.signingHash());
+        BEAST_EXPECT(signature.size() == 7856);
+
+        Slice const sigSlice{signature.data(), signature.size()};
+        uint256 const suppression = proposalUniqueId(
+            proposal.position(),
+            proposal.prevLedger(),
+            proposal.proposeSeq(),
+            proposal.closeTime(),
+            publicKey.slice(),
+            sigSlice);
+        RCLCxPeerPos const peerPos{publicKey, sigSlice, suppression, proposal};
+
+        // The whole 7,856-byte signature is kept, and it verifies.
+        BEAST_EXPECTS(
+            peerPos.signature().size() == 7856, std::to_string(peerPos.signature().size()));
+        BEAST_EXPECT(peerPos.checkSign());
+    }
+
+    void
     testWrongKeyProposalSignature()
     {
         testcase("Proposal signed with wrong key");
@@ -390,6 +421,7 @@ public:
         testInvalidDilithiumSignature();
         testFalconProposalSignature();
         testInvalidFalconSignature();
+        testSphincsProposalSignature();
         testWrongKeyProposalSignature();
         testSecp256k1ProposalSignature();
         testUovProposalSignature();
