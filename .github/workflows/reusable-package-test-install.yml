@@ -1,3 +1,4 @@
+# cspell:words minrate mirrorlist
 # Install one package format on every distro family it targets, one job per
 # package name and image, and run the binaries there. Called once per format by
 # reusable-package.yml, which owns the names and the image lists.
@@ -37,7 +38,11 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-latest
-    container: ${{ matrix.image }}
+    container:
+      image: ${{ matrix.image }}
+      # TSan re-executes itself with ASLR disabled when the kernel's address
+      # layout does not suit it, which Docker's default seccomp profile blocks.
+      options: ${{ endsWith(matrix.package_name, '-tsan') && '--security-opt seccomp=unconfined' || '' }}
     timeout-minutes: 5
 
     steps:
