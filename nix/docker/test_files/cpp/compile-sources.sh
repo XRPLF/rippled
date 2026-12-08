@@ -46,9 +46,17 @@ declare -A sanitize=(
 )
 
 for name in regular asan tsan ubsan; do
-    san_flag="${sanitize[${name}]}"
     for compiler in g++ clang++; do
+        san_flag="${sanitize[${name}]}"
+        # Link the sanitizer runtime statically, as xrpld does; clang does it by default.
+        if [ "${compiler}" = "g++" ] && [ -n "${san_flag}" ]; then
+            san_flag+=" -static-lib${name}"
+        fi
         compile "${compiler}" "${name}" "${san_flag}"
+        if readelf -d "${dst_dir}/${name}-${compiler}" | grep -q "lib${name}\.so"; then
+            echo "ERROR: ${name}-${compiler} needs lib${name}.so" >&2
+            exit 1
+        fi
     done
 done
 
