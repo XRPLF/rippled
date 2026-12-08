@@ -42,13 +42,6 @@ public:
     isUnlimited() const;
 
     /**
-     * Raise the Consumer's privilege level to a Named endpoint.
-     * The reference to the original endpoint descriptor is released.
-     */
-    void
-    elevate(std::string const& name);
-
-    /**
      * Returns the current disposition of this consumer.
      * This should be checked upon creation to determine if the consumer
      * should be disconnected immediately.
