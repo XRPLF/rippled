@@ -1159,6 +1159,14 @@ protected:
 
         topUpBorrower(env, broker, issuer, borrower, state, loanParams.serviceFee);
 
+        // Periodic payment amount will consist of
+        // 1. principal outstanding (1000)
+        // 2. interest rate (at 12%)
+        // 3. payment interval (600s)
+        // 4. loan service fee (2)
+        // Calculate these values without the helper functions
+        // to verify they're working correctly. The numbers in
+        // the below BEAST_EXPECTs may not hold across assets.
         auto const periodicRate = loanPeriodicRate(state.interestRate, state.paymentInterval);
         STAmount const roundedPeriodicPayment{
             broker.asset,
@@ -2788,7 +2796,7 @@ protected:
 
                 // Periodic payment amount will consist of
                 // 1. principal outstanding (1000)
-                // 2. interest interest rate (at 12%)
+                // 2. interest rate (at 12%)
                 // 3. payment interval (600s)
                 // 4. loan service fee (2)
                 // Calculate these values without the helper functions
