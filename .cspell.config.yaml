@@ -12,7 +12,6 @@ ignorePaths:
 language: en
 ignoreRandomStrings: true
 minWordLength: 5
-# cspell's own dictionary ids: `en_us` has an underscore, `en-gb` a hyphen.
 dictionaries:
   - cpp
   - en_us
