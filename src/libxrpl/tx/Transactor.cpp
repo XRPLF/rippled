@@ -1598,6 +1598,9 @@ Transactor::replayPersistentDeletes(TER result, XRPAmount fee)
         return {result, fee, false};
 
     auto const typesToApply = typesForResult(result);
+    if (typesToApply.empty())
+        return {result, fee, true};
+
     std::size_t erased = 0;
     auto const viewJ = ctx_.registry.get().getJournal("View");
     for (auto const& key : keys)
