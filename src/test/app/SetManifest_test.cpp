@@ -3178,9 +3178,10 @@ class SetManifest_test : public beast::unit_test::Suite
         }
         BEAST_EXPECTS(cache.untrustedKeyCount() == 0, std::to_string(cache.untrustedKeyCount()));
 
-        // Five keys that are not listed enter the probation tier, which
-        // evicts its oldest key for the fifth.
-        for (int number = 0; number < 5; ++number)
+        // The listed key holds no place in the probation tier: four keys
+        // that are not listed fill it, and it refuses the fifth.
+        int const probationCount = 4;
+        for (int number = 0; number <= probationCount; ++number)
         {
             Account const stranger{"stranger" + std::to_string(number), KeyType::Ed25519};
             Account const strangerEphemeral{
@@ -3190,8 +3191,9 @@ class SetManifest_test : public beast::unit_test::Suite
                 return;
             auto const disposition =
                 cache.applyManifest(std::move(*manifest), ManifestRateLimitCapPolicy::Capped);
-            BEAST_EXPECTS(
-                disposition == ManifestDisposition::AcceptedProbation, to_string(disposition));
+            auto const expected = number < probationCount ? ManifestDisposition::AcceptedProbation
+                                                          : ManifestDisposition::UntrustedCapacity;
+            BEAST_EXPECTS(disposition == expected, to_string(disposition));
         }
         {
             auto const resolved = cache.getMasterKey(ephemeral.pk());
