@@ -26,6 +26,7 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/peerfinder/PeerfinderManager.h>
 #include <xrpl/peerfinder/Slot.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/resource/ResourceManager.h>
 #include <xrpl/server/Handoff.h>
 #include <xrpl/server/Writer.h>
@@ -61,8 +62,10 @@ namespace xrpl {
 // within the overall protocol message limit. The same check for the defaults
 // lives in Message.h.
 static_assert(
-    maximumManifestsMessageSize(Config::kMaxManifestCount, Config::kMaxManifestCount) <
-    kMaximumMessageSize);
+    maximumManifestsMessageSize(
+        EnabledAlgorithms::compiled(),
+        Config::kMaxManifestCount,
+        Config::kMaxManifestCount) < kMaximumMessageSize);
 
 class PeerImp;
 class BasicConfig;
