@@ -1,3 +1,4 @@
+// cspell:words smoketest
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/PathSet.h>
@@ -102,7 +103,7 @@ public:
         // quality.  The bad quality path needs two offer books in a row.
         // Each offer book should have two offers at the same quality, the
         // offers should be completely consumed, and the payment should
-        // should require both offers to be satisfied. The first offer must
+        // require both offers to be satisfied. The first offer must
         // be "taker gets" XRP. Old, broken would remove the first
         // "taker gets" xrp offer, even though the offer is still funded and
         // not used for the payment.
@@ -1807,7 +1808,7 @@ public:
         BEAST_EXPECT(jro[jss::error_message] == "Entry not found.");
 
         // verify balances look right after the partial payment
-        // only 300 XRP should be have been payed since that's all
+        // only 300 XRP should have been paid since that's all
         // that remained in the offer from bob. The alice balance is now
         // 100 USD because another 60 USD were transferred to bob in the second
         // payment
@@ -2269,8 +2270,7 @@ public:
         BEAST_EXPECT(jrr[jss::result][jss::engine_result] == "tesSUCCESS");
         if (wsc->version() == 2)
         {
-            BEAST_EXPECT(jrr.isMember(jss::jsonrpc) && jrr[jss::jsonrpc] == "2.0");
-            BEAST_EXPECT(jrr.isMember(jss::ripplerpc) && jrr[jss::ripplerpc] == "2.0");
+            BEAST_EXPECT(hasEnvelope2(jrr));
             BEAST_EXPECT(jrr.isMember(jss::id) && jrr[jss::id] == 5);
         }
 
@@ -4022,7 +4022,7 @@ public:
         };
         struct TestData
         {
-            // The first three three integers give the *index* in actors
+            // The first three integers give the *index* in actors
             // to assign each of the three roles.  By using indices it is
             // easy for alice to own the offer in the first leg, the second
             // leg, or both.
@@ -4170,7 +4170,7 @@ public:
         };
         struct TestData
         {
-            // The first three three integers give the *index* in actors
+            // The first three integers give the *index* in actors
             // to assign each of the three roles.  By using indices it is
             // easy for alice to own the offer in the first leg, the second
             // leg, or both.

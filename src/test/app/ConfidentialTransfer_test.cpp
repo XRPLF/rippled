@@ -1133,7 +1133,7 @@ class ConfidentialTransfer_test : public ConfidentialTransferTestBase
             });
         }
 
-        // Verification of Issuer and and holder ciphertexts
+        // Verification of Issuer and holder ciphertexts
         {
             Env env{*this, features};
             Account const alice("alice");
@@ -4884,7 +4884,7 @@ class ConfidentialTransfer_test : public ConfidentialTransferTestBase
                 });
 
             // proof failure for incorrect amount when clawbacking from
-            // carol carol: 100 in inbox, 300 in spending
+            // carol: 100 in inbox, 300 in spending
             checkBadProofs(
                 mptAlice,
                 carol,
