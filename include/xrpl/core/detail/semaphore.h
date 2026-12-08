@@ -28,9 +28,12 @@
 
 #pragma once
 
+#include <xrpl/basics/CondVarWait.h>
+
 #include <condition_variable>
 #include <cstddef>
 #include <mutex>
+#include <type_traits>
 
 namespace xrpl {
 
@@ -72,7 +75,15 @@ public:
     {
         std::unique_lock lock{mutex_};
         while (count_ == 0)
-            cond_.wait(lock);
+        {
+            // Idle JobQueue workers wait here; see waitOnCondVar.
+            if constexpr (
+                std::is_same_v<Mutex, std::mutex> &&
+                std::is_same_v<CondVar, std::condition_variable>)
+                waitOnCondVar(cond_, lock, "BasicSemaphore::wait");
+            else
+                cond_.wait(lock);
+        }
         --count_;
     }
 

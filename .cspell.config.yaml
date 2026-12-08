@@ -116,11 +116,15 @@ words:
   - doxyfile
   - dsymutil
   - dxrpl
+  - EBUSY
+  - EINTR
+  - EINVAL
   - elgamal
   - enabled
   - enablerepo
   - endmacro
   - envrc
+  - ETIMEDOUT
   - exceptioned
   - EXPECT_STREQ
   - Falco
