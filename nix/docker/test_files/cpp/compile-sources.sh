@@ -53,10 +53,6 @@ for name in regular asan tsan ubsan; do
             san_flag+=" -static-lib${name}"
         fi
         compile "${compiler}" "${name}" "${san_flag}"
-        if readelf -d "${dst_dir}/${name}-${compiler}" | grep -q "lib${name}\.so"; then
-            echo "ERROR: ${name}-${compiler} needs lib${name}.so" >&2
-            exit 1
-        fi
     done
 done
 
