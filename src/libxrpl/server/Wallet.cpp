@@ -104,7 +104,7 @@ void
 saveManifests(
     soci::session& session,
     std::string const& dbTable,
-    std::function<bool(PublicKey const&)> const& isTrusted,
+    std::function<bool(PublicKey const&)> const& shouldSave,
     HashMap<PublicKey, Manifest> const& map,
     beast::Journal j)
 {
@@ -115,9 +115,9 @@ saveManifests(
     std::size_t skipped = 0;
     for (auto const& v : map)
     {
-        // Persist only trusted keys. Untrusted gossip is left out so a flood
-        // cannot survive a restart on disk.
-        if (!isTrusted(v.second.masterKey))
+        // Persist only keys shouldSave accepts. Untrusted gossip is left out so
+        // a flood cannot survive a restart on disk.
+        if (!shouldSave(v.second.masterKey))
         {
             ++skipped;
             continue;
@@ -138,6 +138,14 @@ addValidatorManifest(soci::session& session, std::string const& serialized)
 {
     soci::transaction tr(session);
     saveManifest(session, "ValidatorManifests", serialized);
+    tr.commit();
+}
+
+void
+addPublisherManifest(soci::session& session, std::string const& serialized)
+{
+    soci::transaction tr(session);
+    saveManifest(session, "PublisherManifests", serialized);
     tr.commit();
 }
 

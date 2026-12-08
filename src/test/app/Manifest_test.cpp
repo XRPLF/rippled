@@ -400,7 +400,7 @@ public:
             ManifestDisposition::Accepted ==
             cache.applyManifest(
                 makeManifest(sk, KeyType::Ed25519, kp0.second, KeyType::Secp256k1, 0),
-                ManifestRateLimitCapPolicy::Capped));
+                ManifestRateLimitCapPolicy::Uncapped));
         BEAST_EXPECT(cache.getSigningKey(pk) == kp0.first);
         BEAST_EXPECT(cache.getMasterKey(kp0.first) == pk);
 
@@ -413,7 +413,7 @@ public:
             ManifestDisposition::Accepted ==
             cache.applyManifest(
                 makeManifest(sk, KeyType::Ed25519, kp1.second, KeyType::Secp256k1, 1),
-                ManifestRateLimitCapPolicy::Capped));
+                ManifestRateLimitCapPolicy::Uncapped));
         BEAST_EXPECT(cache.getSigningKey(pk) == kp1.first);
         BEAST_EXPECT(cache.getMasterKey(kp1.first) == pk);
         BEAST_EXPECT(cache.getMasterKey(kp0.first) == kp0.first);
@@ -424,7 +424,7 @@ public:
             ManifestDisposition::BadEphemeralKey ==
             cache.applyManifest(
                 makeManifest(sk, KeyType::Ed25519, kp1.second, KeyType::Secp256k1, 2),
-                ManifestRateLimitCapPolicy::Capped));
+                ManifestRateLimitCapPolicy::Uncapped));
         BEAST_EXPECT(cache.getSigningKey(pk) == kp1.first);
         BEAST_EXPECT(cache.getMasterKey(kp1.first) == pk);
         BEAST_EXPECT(cache.getMasterKey(kp0.first) == kp0.first);
@@ -435,7 +435,7 @@ public:
         BEAST_EXPECT(
             ManifestDisposition::Accepted ==
             cache.applyManifest(
-                makeRevocation(sk, KeyType::Ed25519), ManifestRateLimitCapPolicy::Capped));
+                makeRevocation(sk, KeyType::Ed25519), ManifestRateLimitCapPolicy::Uncapped));
         BEAST_EXPECT(cache.revoked(pk));
         BEAST_EXPECT(cache.getSigningKey(pk) == pk);
         BEAST_EXPECT(cache.getMasterKey(kp0.first) == kp0.first);
@@ -909,28 +909,28 @@ public:
             // higher sequence numbers
             auto const seq0 = cache.sequence();
             BEAST_EXPECT(
-                cache.applyManifest(clone(sA0), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sA0), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Accepted);
             BEAST_EXPECT(cache.sequence() > seq0);
 
             auto const seq1 = cache.sequence();
             BEAST_EXPECT(
-                cache.applyManifest(clone(sA0), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sA0), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Stale);
             BEAST_EXPECT(cache.sequence() == seq1);
 
             BEAST_EXPECT(
-                cache.applyManifest(clone(sA1), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sA1), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Accepted);
             BEAST_EXPECT(
-                cache.applyManifest(clone(sA1), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sA1), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Stale);
             BEAST_EXPECT(
-                cache.applyManifest(clone(sA0), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sA0), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Stale);
 
             BEAST_EXPECT(
-                cache.applyManifest(clone(sA2), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sA2), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::BadEphemeralKey);
 
             // applyManifest should accept manifests with max sequence numbers
@@ -938,38 +938,38 @@ public:
             BEAST_EXPECT(!cache.revoked(pkA));
             BEAST_EXPECT(sAMax.revoked());
             BEAST_EXPECT(
-                cache.applyManifest(clone(sAMax), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sAMax), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Accepted);
             BEAST_EXPECT(
-                cache.applyManifest(clone(sAMax), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sAMax), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Stale);
             BEAST_EXPECT(
-                cache.applyManifest(clone(sA1), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sA1), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Stale);
             BEAST_EXPECT(
-                cache.applyManifest(clone(sA0), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sA0), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Stale);
             BEAST_EXPECT(cache.revoked(pkA));
 
             // applyManifest should reject manifests with invalid signatures
             BEAST_EXPECT(
-                cache.applyManifest(clone(sB0), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sB0), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Accepted);
             BEAST_EXPECT(
-                cache.applyManifest(clone(sB0), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sB0), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Stale);
             BEAST_EXPECT(!deserializeManifest(fake));
             BEAST_EXPECT(
-                cache.applyManifest(clone(sB1), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sB1), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Invalid);
             BEAST_EXPECT(
-                cache.applyManifest(clone(sB2), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sB2), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Accepted);
 
             auto const sC0 = makeManifest(
                 kpB2.second, KeyType::Ed25519, randomSecretKey(), KeyType::Ed25519, 47);
             BEAST_EXPECT(
-                cache.applyManifest(clone(sC0), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sC0), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::BadMasterKey);
         }
 
