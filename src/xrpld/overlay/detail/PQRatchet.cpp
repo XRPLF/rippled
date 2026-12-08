@@ -6,10 +6,14 @@
 #include <xrpl/basics/Slice.h>
 #include <xrpl/crypto/MLKEM.h>
 #include <xrpl/crypto/secure_erase.h>
+#include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/jss.h>
 
-#include <openssl/ssl.h>
+#include <openssl/tls1.h>
+#include <openssl/types.h>
+
+#include <xrpl.pb.h>
 
 #include <chrono>
 #include <cstddef>
@@ -63,7 +67,7 @@ PQRatchet::PQRatchet(Side side, SymmetricKey const& epochKey, Clock::time_point 
 }
 
 std::unique_ptr<PQRatchet>
-PQRatchet::fromExporter(ssl_st* ssl, Side side, Clock::time_point now)
+PQRatchet::fromExporter(SSL* ssl, Side side, Clock::time_point now)
 {
     SymmetricKey key{};
     if (SSL_export_keying_material(

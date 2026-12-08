@@ -14,6 +14,8 @@
 #include <boost/system/errc.hpp>
 #include <boost/system/error_code.hpp>
 
+#include <openssl/types.h>
+
 #include <xrpl.pb.h>
 
 #include <array>
@@ -26,8 +28,6 @@
 #include <optional>
 #include <string>
 #include <utility>
-
-struct ssl_st;  // NOLINT(readability-identifier-naming)
 
 namespace xrpl {
 
@@ -91,7 +91,7 @@ public:
      * @return nullptr when OpenSSL cannot export.
      */
     [[nodiscard]] static std::unique_ptr<PQRatchet>
-    fromExporter(ssl_st* ssl, Side side, Clock::time_point now);
+    fromExporter(SSL* ssl, Side side, Clock::time_point now);
 
     PQRatchet(PQRatchet const&) = delete;
     PQRatchet&
@@ -160,7 +160,7 @@ private:
         std::uint64_t counter = 0;
     };
 
-    void
+    static void
     setKey(Direction& direction, SymmetricKey const& epochKey, bool outboundToInbound);
 
     void

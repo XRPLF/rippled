@@ -3,14 +3,14 @@
 #include <xrpl/basics/Buffer.h>
 #include <xrpl/basics/Slice.h>
 
+#include <openssl/types.h>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string_view>
-
-struct evp_pkey_st;  // NOLINT(readability-identifier-naming)
 
 namespace xrpl {
 
@@ -113,13 +113,13 @@ private:
     struct Deleter
     {
         void
-        operator()(evp_pkey_st* key) const;
+        operator()(EVP_PKEY* key) const;
     };
 
-    MLKEMKeyPair(MLKEMVariant variant, evp_pkey_st* key);
+    MLKEMKeyPair(MLKEMVariant variant, EVP_PKEY* key);
 
     MLKEMVariant variant_;
-    std::unique_ptr<evp_pkey_st, Deleter> key_;
+    std::unique_ptr<EVP_PKEY, Deleter> key_;
 };
 
 /**
