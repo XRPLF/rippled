@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstdint>
 
 using namespace xrpl;
@@ -9,9 +10,13 @@ using namespace xrpl;
 TEST(Csprng, get_values)
 {
     auto& engine = cryptoPrng();
-    auto const randVal = engine();
-    EXPECT_GE(randVal, engine.min());
-    EXPECT_LE(randVal, engine.max());
-    uint16_t twoByte{0};
-    engine(&twoByte, sizeof(uint16_t));
+
+    // Two 64-bit draws that match would mean the engine is not producing output.
+    EXPECT_NE(engine(), engine());
+
+    std::array<std::uint8_t, 32> a{};
+    std::array<std::uint8_t, 32> b{};
+    engine(a.data(), a.size());
+    engine(b.data(), b.size());
+    EXPECT_NE(a, b);
 }

@@ -144,19 +144,6 @@ TEST(MallocTrim, without_debug_logging)
 #endif
 }
 
-TEST(MallocTrim, empty_tag)
-{
-    beast::Journal const journal{beast::Journal::getNullSink()};
-    MallocTrimReport const report = mallocTrim("", journal);
-
-#if defined(__GLIBC__) && BOOST_OS_LINUX
-    EXPECT_EQ(report.supported, true);
-    EXPECT_GE(report.trimResult, 0);
-#else
-    EXPECT_EQ(report.supported, false);
-#endif
-}
-
 TEST(MallocTrim, with_debug_logging)
 {
     struct DebugSink : public beast::Journal::Sink

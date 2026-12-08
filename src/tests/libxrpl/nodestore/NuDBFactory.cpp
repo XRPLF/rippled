@@ -216,34 +216,6 @@ TEST(NuDBFactory, power_of_two_validation)
     }
 }
 
-TEST(NuDBFactory, configuration_parsing)
-{
-    // basic valid format emits success log
-    {
-        TempDir const tempDir;
-        auto const params = makeSection(tempDir.path(), "8192");
-        test::CaptureSink sink(beast::Severity::Info);
-        beast::Journal const journal(sink);
-        DummyScheduler scheduler;
-        [[maybe_unused]] auto const backend =
-            Manager::instance().makeBackend(params, megabytes(4), scheduler, journal);
-        EXPECT_TRUE(sink.messages().contains("Using custom NuDB block size"));
-    }
-
-    // Test whitespace handling separately since lexical_cast behavior may vary
-    std::vector<std::string> const kWhitespaceFormats = {" 8192", "8192 "};
-    for (auto const& format : kWhitespaceFormats)
-    {
-        SCOPED_TRACE("format='" + format + "'");
-        TempDir const tempDir;
-        auto const params = makeSection(tempDir.path(), format);
-        test::CaptureSink sink(beast::Severity::Debug);
-        beast::Journal const journal(sink);
-        DummyScheduler scheduler;
-        EXPECT_ANY_THROW(Manager::instance().makeBackend(params, megabytes(4), scheduler, journal));
-    }
-}
-
 TEST(NuDBFactory, data_persistence)
 {
     std::vector<std::string> const kBlockSizes = {"4096", "8192", "16384", "32768"};

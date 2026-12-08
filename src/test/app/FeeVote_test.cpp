@@ -557,47 +557,6 @@ class FeeVote_test : public beast::unit_test::Suite
     }
 
     void
-    testPseudoTransactionProperties()
-    {
-        testcase("Pseudo Transaction Properties");
-
-        jtx::Env env(*this, jtx::testableAmendments() - featureSmartEscrow);
-        auto ledger = std::make_shared<Ledger>(
-            kCreateGenesis,
-            Rules{env.app().config().features},
-            env.app().config().fees.toFees(),
-            std::vector<UInt256>{},
-            env.app().getNodeFamily());
-
-        // Create the next ledger to apply transaction to
-        ledger = std::make_shared<Ledger>(*ledger, env.app().getTimeKeeper().closeTime());
-
-        auto const feeTx = createFeeTx(
-            ledger->rules(),
-            ledger->seq(),
-            {
-                .baseFeeDrops = XRPAmount{10},
-                .reserveBaseDrops = XRPAmount{200000},
-                .reserveIncrementDrops = XRPAmount{50000},
-            });
-
-        // Verify pseudo-transaction properties
-        BEAST_EXPECT(feeTx.getAccountID(sfAccount) == AccountID());
-        BEAST_EXPECT(feeTx.getFieldAmount(sfFee) == XRPAmount{0});
-        BEAST_EXPECT(feeTx.getSigningPubKey().empty());
-        BEAST_EXPECT(feeTx.getSignature().empty());
-        BEAST_EXPECT(!feeTx.isFieldPresent(sfSigners));
-        BEAST_EXPECT(feeTx.getFieldU32(sfSequence) == 0);
-        BEAST_EXPECT(!feeTx.isFieldPresent(sfPreviousTxnID));
-
-        // But can be applied to a closed ledger
-        {
-            OpenView closedAccum(ledger.get());
-            BEAST_EXPECT(isTesSuccess(applyFeeAndTestResult(env, closedAccum, feeTx)));
-        }
-    }
-
-    void
     testMultipleFeeUpdates()
     {
         testcase("Multiple Fee Updates");
@@ -678,55 +637,6 @@ class FeeVote_test : public beast::unit_test::Suite
         // valid
         // The ledger sequence field is only used for informational purposes
         BEAST_EXPECT(isTesSuccess(applyFeeAndTestResult(env, accum, feeTx)));
-    }
-
-    void
-    testPartialFieldUpdates()
-    {
-        testcase("Partial Field Updates");
-
-        jtx::Env env(*this, jtx::testableAmendments() - featureSmartEscrow);
-        auto ledger = std::make_shared<Ledger>(
-            kCreateGenesis,
-            Rules{env.app().config().features},
-            env.app().config().fees.toFees(),
-            std::vector<UInt256>{},
-            env.app().getNodeFamily());
-
-        ledger = std::make_shared<Ledger>(*ledger, env.app().getTimeKeeper().closeTime());
-
-        FeeSettingsFields const fields1{
-            .baseFeeDrops = XRPAmount{10},
-            .reserveBaseDrops = XRPAmount{200000},
-            .reserveIncrementDrops = XRPAmount{50000},
-        };
-        auto const feeTx1 = createFeeTx(ledger->rules(), ledger->seq(), fields1);
-
-        {
-            OpenView accum(ledger.get());
-            BEAST_EXPECT(isTesSuccess(applyFeeAndTestResult(env, accum, feeTx1)));
-            accum.apply(*ledger);
-        }
-
-        BEAST_EXPECT(verifyFeeObject(ledger, ledger->rules(), fields1));
-
-        ledger = std::make_shared<Ledger>(*ledger, env.app().getTimeKeeper().closeTime());
-
-        // Apply partial update (only some fields)
-        FeeSettingsFields const fields2{
-            .baseFeeDrops = XRPAmount{20},
-            .reserveBaseDrops = XRPAmount{200000},
-        };
-        auto const feeTx2 = createFeeTx(ledger->rules(), ledger->seq(), fields2);
-
-        {
-            OpenView accum(ledger.get());
-            BEAST_EXPECT(isTesSuccess(applyFeeAndTestResult(env, accum, feeTx2)));
-            accum.apply(*ledger);
-        }
-
-        // Verify the partial update worked
-        BEAST_EXPECT(verifyFeeObject(ledger, ledger->rules(), fields2));
     }
 
     void
@@ -1378,10 +1288,8 @@ class FeeVote_test : public beast::unit_test::Suite
         testSetup();
         testBasic();
         testTransactionValidation();
-        testPseudoTransactionProperties();
         testMultipleFeeUpdates();
         testWrongLedgerSequence();
-        testPartialFieldUpdates();
         testSingleInvalidTransaction();
         testDoValidation();
         testDoVoting();

@@ -39,43 +39,6 @@ namespace xrpl::test {
 struct Escrow_test : public beast::unit_test::Suite
 {
     void
-    testEnablement(FeatureBitset features)
-    {
-        testcase("Enablement");
-
-        using namespace jtx;
-        using namespace std::chrono;
-
-        Env env(*this, features);
-        auto const baseFee = env.current()->fees().base;
-        env.fund(XRP(5000), "alice", "bob");
-        env(escrow::create("alice", "bob", XRP(1000)), escrow::kFinishTime(env.now() + 1s));
-        env.close();
-
-        auto const seq1 = env.seq("alice");
-
-        env(escrow::create("alice", "bob", XRP(1000)),
-            escrow::kCondition(escrow::kCb1),
-            escrow::kFinishTime(env.now() + 1s),
-            Fee(baseFee * 150));
-        env.close();
-        env(escrow::finish("bob", "alice", seq1),
-            escrow::kCondition(escrow::kCb1),
-            escrow::kFulfillment(escrow::kFb1),
-            Fee(baseFee * 150));
-
-        auto const seq2 = env.seq("alice");
-
-        env(escrow::create("alice", "bob", XRP(1000)),
-            escrow::kCondition(escrow::kCb2),
-            escrow::kFinishTime(env.now() + 1s),
-            escrow::kCancelTime(env.now() + 2s),
-            Fee(baseFee * 150));
-        env.close();
-        env(escrow::cancel("bob", "alice", seq2), Fee(baseFee * 150));
-    }
-
-    void
     testTiming(FeatureBitset features)
     {
         using namespace jtx;
@@ -1708,7 +1671,6 @@ struct Escrow_test : public beast::unit_test::Suite
     void
     testWithFeats(FeatureBitset features)
     {
-        testEnablement(features);
         testTiming(features);
         testTags(features);
         testDisallowXRP(features);

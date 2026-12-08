@@ -162,9 +162,9 @@ public:
     static void
     check()
     {
-        T t{};
-        HardenedHash<>()(t);
-        SUCCEED();
+        T const t{};
+        HardenedHash<> const h;
+        EXPECT_EQ(h(t), h(T{}));
     }
 
     template <template <class T> class U>
@@ -196,17 +196,12 @@ public:
     static void
     checkContainer()
     {
-        {
-            C<detail::TestUserTypeMember<std::string>> const c;
-        }
-
-        SUCCEED();
-
-        {
-            C<detail::TestUserTypeFree<std::string>> const c;
-        }
-
-        SUCCEED();
+        // Instantiating these containers is the check: hash_append must
+        // resolve for both user types.
+        C<detail::TestUserTypeMember<std::string>> const member;
+        C<detail::TestUserTypeFree<std::string>> const free;
+        EXPECT_TRUE(member.empty());
+        EXPECT_TRUE(free.empty());
     }
 };
 
