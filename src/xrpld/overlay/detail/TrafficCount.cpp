@@ -25,6 +25,7 @@ std::unordered_map<protocol::MessageType, TrafficCount::Category> const kTypeLoo
     {protocol::mtHAVE_TRANSACTIONS, TrafficCount::Category::HaveTransactions},
     {protocol::mtTRANSACTIONS, TrafficCount::Category::RequestedTransactions},
     {protocol::mtSQUELCH, TrafficCount::Category::Squelch},
+    {protocol::mtPQ_RATCHET, TrafficCount::Category::PQRatchet},
 };
 
 TrafficCount::Category

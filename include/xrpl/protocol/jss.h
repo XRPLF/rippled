@@ -242,6 +242,7 @@ JSS(duration_us);                    // out: NetworkOPs
 JSS(effective);                      // out: ValidatorList
                                      // in: UNL
 JSS(enabled);                        // out: AmendmentTable
+JSS(epoch);                          // out: PeerImp
 JSS(engine_result);                  // out: NetworkOPs, TransactionSign, Submit
 JSS(engine_result_code);             // out: NetworkOPs, TransactionSign, Submit
 JSS(engine_result_message);          // out: NetworkOPs, TransactionSign, Submit
@@ -331,6 +332,7 @@ JSS(jobs);                           //
 JSS(jsonrpc);                        // json version
 JSS(jq_trans_overflow);              // JobQueue transaction limit overflow.
 JSS(kept);                           // out: SubmitTransaction
+JSS(kem);                            // out: PeerImp
 JSS(key);                            // out
 JSS(key_form);                       // out: WalletPropose, ValidationCreate
 JSS(key_type);                       // in/out: WalletPropose, TransactionSign
@@ -464,6 +466,7 @@ JSS(open);                        // out: handlers/Ledger
 JSS(open_ledger_cost);            // out: SubmitTransaction
 JSS(open_ledger_fee);             // out: TxQ
 JSS(open_ledger_level);           // out: TxQ
+JSS(opened_in);                   // out: PeerImp
 JSS(optionality);                 // out: server_definitions
 JSS(oracles);                     // in: get_aggregate_price
 JSS(oracle_document_id);          // in: get_aggregate_price
@@ -496,6 +499,7 @@ JSS(problems);                    // out: noripple_check
 JSS(proof);                       // in: BookOffers
 JSS(propose_seq);                 // out: LedgerPropose
 JSS(proposers);                   // out: NetworkOPs, LedgerConsensus
+JSS(pq_ratchet);                  // out: PeerImp
 JSS(protocol);                    // out: NetworkOPs, PeerImp
 JSS(proxied);                     // out: RPC ping
 JSS(pseudo_account);              // out: AccountInfo
@@ -540,6 +544,7 @@ JSS(role);                        // out: Ping.cpp
 JSS(rpc);                         //
 JSS(rt_accounts);                 // in: Subscribe, Unsubscribe
 JSS(running_duration_us);         //
+JSS(sealed_out);                  // out: PeerImp
 JSS(search_depth);                // in: RipplePathFind
 JSS(searched_all);                // out: Tx
 JSS(secret);                      // in: TransactionSign, ValidationCreate, ValidationSeed,
@@ -608,6 +613,7 @@ JSS(time);                        //
 JSS(timeouts);                    // out: InboundLedger
 JSS(time_threshold);              // in/out: Oracle aggregate
 JSS(time_interval);               // out: AMM Auction Slot
+JSS(tls_group);                   // out: PeerImp
 JSS(track);                       // out: PeerImp
 JSS(traffic);                     // out: Overlay
 JSS(trim);                        // in: get_aggregate_price

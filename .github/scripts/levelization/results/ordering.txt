@@ -141,6 +141,7 @@ test.overlay > test.unit_test
 test.overlay > xrpl.basics
 test.overlay > xrpl.config
 test.overlay > xrpl.core
+test.overlay > xrpl.crypto
 test.overlay > xrpld.app
 test.overlay > xrpld.core
 test.overlay > xrpld.overlay
@@ -282,6 +283,7 @@ xrpld.overlay > xrpl.basics
 xrpld.overlay > xrpl.config
 xrpld.overlay > xrpl.consensus
 xrpld.overlay > xrpl.core
+xrpld.overlay > xrpl.crypto
 xrpld.overlay > xrpld.core
 xrpld.overlay > xrpld.peerfinder
 xrpld.overlay > xrpl.json

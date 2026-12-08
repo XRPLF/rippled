@@ -2,6 +2,7 @@
 
 #include <xrpl/shamap/SHAMapInnerNode.h>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 
@@ -63,6 +64,13 @@ static constexpr auto kMaxQueryDepth = 3;
  * Size of buffer used to read from the socket.
  */
 constexpr std::size_t kReadBufferBytes = 16384;
+
+/**
+ * A sealed peer link starts an ML-KEM-768 ratchet after this many sealed messages or this
+ * time since the last one, whichever comes first.
+ */
+constexpr std::uint64_t kPQRatchetMessages = 10'000;
+constexpr std::chrono::seconds kPQRatchetInterval{300};
 
 /**
  * TMGetObjectByHash differential pricing.

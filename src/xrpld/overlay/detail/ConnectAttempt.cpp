@@ -5,6 +5,7 @@
 #include <xrpld/overlay/Peer.h>
 #include <xrpld/overlay/detail/Handshake.h>
 #include <xrpld/overlay/detail/OverlayImpl.h>
+#include <xrpld/overlay/detail/PQRatchet.h>
 #include <xrpld/overlay/detail/PeerImp.h>
 #include <xrpld/overlay/detail/ProtocolVersion.h>
 
@@ -460,6 +461,20 @@ ConnectAttempt::processResponse()
             JLOG(journal_.info()) << "Cluster name: " << *member;
         }
 
+        std::unique_ptr<PQRatchet> ratchet;
+        if (featureEnabled(response_, kFeaturePQRatchet))
+        {
+            ratchet = PQRatchet::fromExporter(
+                streamPtr_->native_handle(),
+                PQRatchet::Side::Outbound,
+                std::chrono::steady_clock::now());
+            if (!ratchet)
+            {
+                fail("PQ ratchet: TLS exporter failed");
+                return;
+            }
+        }
+
         auto const result =
             overlay_.peerFinder().activate(slot_, publicKey, static_cast<bool>(member));
         if (result != peer_finder::Result::Success)
@@ -478,7 +493,8 @@ ConnectAttempt::processResponse()
             publicKey,
             *negotiatedProtocol,
             id_,
-            overlay_);
+            overlay_,
+            std::move(ratchet));
 
         overlay_.addActive(peer);
     }

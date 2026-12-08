@@ -468,6 +468,25 @@ public:
     }
 
     void
+    testPQRatchetFeature()
+    {
+        testcase("PQ ratchet in the feature headers");
+
+        auto const request = makeFeaturesRequestHeader(false, false, false, false);
+        BEAST_EXPECT(request == "pqratchet=1;");
+
+        HttpRequestType offered;
+        offered.insert("X-Protocol-Ctl", request);
+        BEAST_EXPECT(
+            makeFeaturesResponseHeader(offered, false, false, false, false) == "pqratchet=1;");
+
+        HttpRequestType notOffered;
+        notOffered.insert("X-Protocol-Ctl", "txrr=1;");
+        BEAST_EXPECT(
+            makeFeaturesResponseHeader(notOffered, false, false, true, false) == "txrr=1;");
+    }
+
+    void
     run() override
     {
         testFeatureParsing();
@@ -481,6 +500,7 @@ public:
         testSphincsRefused();
         testMLDSA65Refused();
         testNodeKeyTypes();
+        testPQRatchetFeature();
     }
 };
 

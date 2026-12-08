@@ -178,6 +178,9 @@ public:
         // TMTransactions
         RequestedTransactions,
 
+        // TMPQRatchet
+        PQRatchet,
+
         // The total p2p bytes sent and received on the wire
         Total,
 
@@ -314,6 +317,7 @@ public:
             {Category::ReplayDeltaResponse, "replay_delta_response"},
             {Category::HaveTransactions, "have_transactions"},
             {Category::RequestedTransactions, "requested_transactions"},
+            {Category::PQRatchet, "pq_ratchet"},
             {Category::Total, "total"},
         };
 
@@ -380,6 +384,7 @@ protected:
         {Category::ReplayDeltaResponse, {Category::ReplayDeltaResponse}},
         {Category::HaveTransactions, {Category::HaveTransactions}},
         {Category::RequestedTransactions, {Category::RequestedTransactions}},
+        {Category::PQRatchet, {Category::PQRatchet}},
         {Category::Total, {Category::Total}},
         {Category::Unknown, {Category::Unknown}},
     };
