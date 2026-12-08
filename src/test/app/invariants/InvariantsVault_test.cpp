@@ -4263,8 +4263,6 @@ class InvariantsVault_test : public InvariantsBase
     {
         using namespace test::jtx;
 
-        testcase("Loan assets available: existing difference between holding and assets available");
-
         FeatureBitset const legacy =
             testableAmendments() - featureLendingProtocolV1_1 - featureLendingProtocolV1_2;
         Number const seededTotal{1, -16};
