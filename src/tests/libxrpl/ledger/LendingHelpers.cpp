@@ -166,10 +166,9 @@ TEST(LendingHelpers, late_interest_of_the_final_instalment_charges_the_whole_pri
     std::uint32_t const dueDate = 1'000'000;
     std::uint32_t const now = dueDate + (5 * kMonth) + 17;
 
-    EXPECT_TRUE(withinTolerance(
+    EXPECT_EQ(
         lateInterest(Number{1'000}, Number{1'000}, now, dueDate, kMonth),
-        wholePrincipalLateInterest(Number{1'000}, now, dueDate),
-        Number{1, -12}));
+        wholePrincipalLateInterest(Number{1'000}, now, dueDate));
 }
 
 // An instalment that repays no principal, such as one that is all management fee, pays late
