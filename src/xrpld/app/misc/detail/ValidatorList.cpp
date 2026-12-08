@@ -883,7 +883,7 @@ ValidatorList::applyLists(
 
     // The collection manifest is stored, relayed, cached and served even when
     // every blob carries its own manifest, so it must be checked up front.
-    if (manifest.size() > kMaxManifestBase64)
+    if (manifest.size() > base64::encodedSize(maxManifestBytes(EnabledAlgorithms::alwaysEnabled())))
     {
         JLOG(j_.warn()) << "UNL collection manifest exceeds maximum size";
         return PublisherListStats{ListDisposition::Invalid};

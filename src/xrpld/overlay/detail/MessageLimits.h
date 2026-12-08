@@ -9,6 +9,7 @@
 #include <xrpl/basics/ByteUtilities.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/instrumentation.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/shamap/SHAMap.h>
 #include <xrpl/shamap/SHAMapInnerNode.h>
@@ -453,8 +454,10 @@ struct MessageLimits<protocol::TMPing> : SmallMessageLimits
 template <>
 struct MessageLimits<protocol::TMManifests> : MessageLimitsBase
 {
-    static constexpr std::size_t kMaxPayloadBytes =
-        maximumManifestsMessageSize(Config::kMaxManifestCount, Config::kMaxManifestCount);
+    static constexpr std::size_t kMaxPayloadBytes = maximumManifestsMessageSize(
+        EnabledAlgorithms::compiled(),
+        Config::kMaxManifestCount,
+        Config::kMaxManifestCount);
     // A TMManifest holds only its manifest, and the parser would keep up to kMaxUnknownFields
     // more fields' storage for each of the thousands of entries a message can list. No release
     // sends one with unknown fields: each builds the entries it sends or relays. So a field later

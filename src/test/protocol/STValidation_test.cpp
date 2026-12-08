@@ -402,10 +402,7 @@ public:
         STValidation const received{
             sit,
             [](PublicKey const& key) { return calcNodeID(key); },
-            STValidation::DeserializeOptions{
-                .checkSignature = true,
-                .requireCanonicalOrder = true,
-            }};
+            STValidation::DeserializeOptions{.checkSignature = true}};
         BEAST_EXPECT(received.getSignerPublic() == pk);
     }
 

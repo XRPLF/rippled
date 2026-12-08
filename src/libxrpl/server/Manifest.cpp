@@ -72,7 +72,7 @@ namespace {
  * Building the object to find out costs an exception and a log line for each run of bytes a peer
  * sends that is not a manifest.
  *
- * @param slice The serialized object, no larger than kMaxManifestBytes.
+ * @param slice The serialized object, no larger than the largest manifest of this build.
  * @param format The template. Its fields must be UINT16, UINT32 or VL.
  * @return true if the object can be built and the template applied.
  */
@@ -80,9 +80,9 @@ bool
 fitsTemplate(Slice const slice, SOTemplate const& format)
 {
     // A 3-byte VL header gives a length no manifest has room for, so such a field never fits.
-    static_assert(kMaxManifestBytes < Serializer::kMinValueOfLengthFor3ByteHeader);
-    XRPL_ASSERT(
-        slice.size() <= kMaxManifestBytes, "xrpl::fitsTemplate : no larger than a manifest");
+    static constexpr auto kLargestManifest = maxManifestBytes(EnabledAlgorithms::compiled());
+    static_assert(kLargestManifest < Serializer::kMinValueOfLengthFor3ByteHeader);
+    XRPL_ASSERT(slice.size() <= kLargestManifest, "xrpl::fitsTemplate : no larger than a manifest");
 
     static constexpr std::size_t kMaxFields{16};
     if (format.size() > kMaxFields)
