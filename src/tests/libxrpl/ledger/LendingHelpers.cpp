@@ -63,7 +63,7 @@ wholePrincipalLateInterest(Number const& principal, std::uint32_t now, std::uint
 
 // |a - b| <= tolerance.
 bool
-near(Number const& a, Number const& b, Number const& tolerance)
+withinTolerance(Number const& a, Number const& b, Number const& tolerance)
 {
     Number const difference = a - b;
     return (difference < beast::kZero ? -difference : difference) <= tolerance;
@@ -149,10 +149,10 @@ TEST(LendingHelpers, late_interest_of_a_catch_up_charges_each_overdue_second_onc
     Number const third =
         lateInterest(Number{1'000}, Number{100}, now, firstDue + (2 * kMonth), kMonth);
 
-    EXPECT_TRUE(near(first, Number{12'854'794'520'547LL, -12}, tolerance)) << first;
-    EXPECT_TRUE(near(second, Number{10'882'191'780'822LL, -12}, tolerance)) << second;
-    EXPECT_TRUE(near(third, Number{328'767'123'288LL, -12}, tolerance)) << third;
-    EXPECT_TRUE(near(
+    EXPECT_TRUE(withinTolerance(first, Number{12'854'794'520'547LL, -12}, tolerance)) << first;
+    EXPECT_TRUE(withinTolerance(second, Number{10'882'191'780'822LL, -12}, tolerance)) << second;
+    EXPECT_TRUE(withinTolerance(third, Number{328'767'123'288LL, -12}, tolerance)) << third;
+    EXPECT_TRUE(withinTolerance(
         first + second + third,
         wholePrincipalLateInterest(Number{1'200}, now, firstDue),
         tolerance))
@@ -166,7 +166,7 @@ TEST(LendingHelpers, late_interest_of_the_final_instalment_charges_the_whole_pri
     std::uint32_t const dueDate = 1'000'000;
     std::uint32_t const now = dueDate + (5 * kMonth) + 17;
 
-    EXPECT_TRUE(near(
+    EXPECT_TRUE(withinTolerance(
         lateInterest(Number{1'000}, Number{1'000}, now, dueDate, kMonth),
         wholePrincipalLateInterest(Number{1'000}, now, dueDate),
         Number{1, -12}));
