@@ -1813,7 +1813,9 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMPQRatchet> const& m)
         return;
     }
     if (ratchet_->epoch() != epoch)
+    {
         JLOG(journal_.info()) << "PQ ratchet: epoch " << ratchet_->epoch();
+    }
 }
 
 boost::asio::const_buffer
