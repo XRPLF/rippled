@@ -214,6 +214,17 @@ public:
     }
 
     /**
+     * Add the offers that this step removed because the taker crossed its own
+     * offer. Those removals are caused by the transaction.
+     *
+     * @param offers collection the offers are added to
+     */
+    virtual void
+    addSelfCrossedOffers(boost::container::flat_set<UInt256>& offers) const
+    {
+    }
+
+    /**
      * If this step is a BookStep, return the book.
      */
     [[nodiscard]] virtual std::optional<Book>

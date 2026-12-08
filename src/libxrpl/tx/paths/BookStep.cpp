@@ -46,6 +46,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -76,6 +77,8 @@ protected:
      * be partially consumed multiple times during a payment.
      */
     std::uint32_t offersUsed_ = 0;
+    // Offers removed because the taker crossed its own offer, over all runs.
+    boost::container::flat_set<UInt256> selfCrossedOffers_;
     // Per-pass state shared by the whole flow. Its multiPath() flag says
     // whether more than one strand is active in the current pass, i.e. the
     // strands were ranked by qualityUpperBound().
@@ -179,6 +182,9 @@ public:
     [[nodiscard]] std::uint32_t
     offersUsed() const override;
 
+    void
+    addSelfCrossedOffers(boost::container::flat_set<UInt256>& offers) const override;
+
     std::pair<TIn, TOut>
     revImp(
         PaymentSandbox& sb,
@@ -240,9 +246,13 @@ private:
     // Unfunded offers and bad offers are skipped (and returned).
     // callback is called with the offer SLE, taker pays, taker gets.
     // If callback returns false, don't process any more offers.
-    // Return the unfunded, bad offers and the number of offers consumed.
+    // Return the unfunded, bad offers, the number of offers consumed, and the
+    // self-crossed offers among the removed ones.
     template <class Callback>
-    std::pair<boost::container::flat_set<UInt256>, std::uint32_t>
+    std::tuple<
+        boost::container::flat_set<UInt256>,
+        std::uint32_t,
+        boost::container::flat_set<UInt256>>
     forEachOffer(
         PaymentSandbox& sb,
         ApplyView& afView,
@@ -478,7 +488,7 @@ public:
         {
             // Remove this offer even if no crossing occurs.
             if (auto const key = offer.key())
-                offers.permRmOffer(*key);
+                offers.rmSelfCrossedOffer(*key);
 
             // If no offers have been attempted yet then it's okay to move to
             // a different quality.
@@ -688,6 +698,14 @@ BookStep<TIn, TOut, TDerived>::offersUsed() const
     return offersUsed_;
 }
 
+template <class TIn, class TOut, class TDerived>
+void
+BookStep<TIn, TOut, TDerived>::addSelfCrossedOffers(
+    boost::container::flat_set<UInt256>& offers) const
+{
+    setUnion(offers, selfCrossedOffers_);
+}
+
 // Limit the offer to the given input (net of the taker's transfer fee), and
 // the step output and owner's charge with it. The caller sets stpAmt.in.
 template <class TIn, class TOut, class Offer>
@@ -770,7 +788,7 @@ limitStepOut(
 
 template <class TIn, class TOut, class TDerived>
 template <class Callback>
-std::pair<boost::container::flat_set<UInt256>, std::uint32_t>
+std::tuple<boost::container::flat_set<UInt256>, std::uint32_t, boost::container::flat_set<UInt256>>
 BookStep<TIn, TOut, TDerived>::forEachOffer(
     PaymentSandbox& sb,
     ApplyView& afView,
@@ -1101,7 +1119,7 @@ BookStep<TIn, TOut, TDerived>::forEachOffer(
         tryAMM(rankedTipRemoved ? offers.rawTipQuality() : std::nullopt);
     }
 
-    return {offers.permToRemove(), counter.count()};
+    return {offers.permToRemove(), counter.count(), offers.selfCrossed()};
 }
 
 template <class TIn, class TOut, class TDerived>
@@ -1386,6 +1404,7 @@ BookStep<TIn, TOut, TDerived>::revImp(
         std::uint32_t const offersConsumed = std::get<1>(r);
         offersUsed_ = offersConsumed;
         setUnion(ofrsToRm, toRm);
+        setUnion(selfCrossedOffers_, std::get<2>(r));
 
         // Too many iterations, mark this strand as inactive
         if (offersConsumed >= kMaxOffersToConsume)
@@ -1572,6 +1591,7 @@ BookStep<TIn, TOut, TDerived>::fwdImp(
         std::uint32_t const offersConsumed = std::get<1>(r);
         offersUsed_ = offersConsumed;
         setUnion(ofrsToRm, toRm);
+        setUnion(selfCrossedOffers_, std::get<2>(r));
 
         // Too many iterations, mark this strand as inactive (dry)
         if (offersConsumed >= kMaxOffersToConsume)
