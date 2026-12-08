@@ -197,11 +197,6 @@ public:
     }
 
     void
-    gotStaleData(std::shared_ptr<protocol::TMLedgerData> packet) override
-    {
-    }
-
-    void
     logFailure(UInt256 const& h, std::uint32_t seq) override
     {
     }
@@ -330,6 +325,7 @@ struct TestPeerSet : public PeerSet
     addPeers(
         std::size_t limit,
         std::function<bool(std::shared_ptr<Peer> const&)> hasItem,
+        Candidates candidates,
         std::function<void(std::shared_ptr<Peer> const&)> onPeerAdded) override
     {
         hasItem(dummyPeer);

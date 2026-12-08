@@ -1,18 +1,16 @@
+// cspell:words callgraph
 #include <xrpld/app/ledger/InboundLedgers.h>
 
 #include <xrpld/app/ledger/InboundLedger.h>
-#include <xrpld/app/ledger/LedgerMaster.h>
-#include <xrpld/app/ledger/LedgerNodeHelpers.h>
 #include <xrpld/app/main/Application.h>
+#include <xrpld/overlay/Peer.h>
 #include <xrpld/overlay/PeerSet.h>
 
-#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/CanProcess.h>
 #include <xrpl/basics/DecayingSample.h>
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base_uint.h>
-#include <xrpl/basics/scope.h>
 #include <xrpl/beast/container/aged_map.h>
 #include <xrpl/beast/container/detail/aged_ordered_container.h>
 #include <xrpl/beast/insight/Collector.h>
@@ -22,16 +20,13 @@
 #include <xrpl/core/PerfLog.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/RippleLedgerHash.h>
-#include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/server/NetworkOPs.h>
-#include <xrpl/shamap/SHAMapTreeNode.h>
 
 #include <xrpl.pb.h>
 
 #include <chrono>
 #include <cstddef>
-#include <cstdint>
 #include <exception>
 #include <functional>
 #include <memory>
@@ -202,9 +197,6 @@ public:
     // means "We got some data from an inbound ledger"
 
     // VFALCO TODO Remove the dependency on the Peer object.
-    /**
-     * We received a TMLedgerData from a peer.
-     */
     bool
     gotLedgerData(
         LedgerHash const& hash,
@@ -216,9 +208,12 @@ public:
             JLOG(j_.trace()) << "Got data (" << packet->nodes().size()
                              << ") for acquiring ledger: " << hash;
 
+            // The data is used whether or not it answers a request.
+            bool const requested{consumeLedgerDataRequest(*peer, hash)};
+
             // Stash the data for later processing and see if we need to
             // dispatch
-            if (ledger->gotData(std::weak_ptr<Peer>(peer), packet))
+            if (ledger->gotData(std::weak_ptr<Peer>(peer), packet, requested))
             {
                 app_.getJobQueue().addJob(
                     JtLedgerData, "ProcessLData", [ledger] { ledger->runData(); });
@@ -227,16 +222,8 @@ public:
             return true;
         }
 
-        JLOG(j_.trace()) << "Got data for ledger " << hash << " which we're no longer acquiring";
-
-        // If it's state node data, stash it because it still might be
-        // useful.
-        if (packet->type() == protocol::liAS_NODE)
-        {
-            app_.getJobQueue().addJob(
-                JtLedgerData, "GotStaleData", [this, packet] { gotStaleData(packet); });
-        }
-
+        JLOG(j_.trace()) << "Discarded data for ledger " << hash
+                         << " which we're no longer acquiring";
         return false;
     }
 
@@ -257,37 +244,6 @@ public:
         return recentFailures_.find(h) != recentFailures_.end();
     }
 
-    /**
-     * We got some data for a ledger we are no longer acquiring Since we paid
-     * the price to receive it, we might as well stash it in case we need it.
-     *
-     * Nodes are received in wire format and must be stashed/hashed in prefix
-     * format
-     */
-    void
-    gotStaleData(std::shared_ptr<protocol::TMLedgerData> packetPtr) override
-    {
-        Serializer s;
-        try
-        {
-            for (auto const& ledgerNode : packetPtr->nodes())
-            {
-                auto const treeNode = getTreeNode(ledgerNode.nodedata());
-                if (!treeNode)
-                    return;
-
-                s.erase();
-                treeNode->serializeWithPrefix(s);
-
-                app_.getLedgerMaster().addFetchPack(
-                    treeNode->getHash().asUInt256(), std::make_shared<Blob>(s.begin(), s.end()));
-            }
-        }
-        catch (std::exception const&)  // NOLINT(bugprone-empty-catch)
-        {
-        }
-    }
-
     void
     clearFailures() override
     {
@@ -304,7 +260,7 @@ public:
         return 60 * fetchRate_.value(clock_.now());
     }
 
-    // Should only be called with an inboundledger that has
+    // Should only be called with an InboundLedger that has
     // a reason of history
     void
     onLedgerFetched() override

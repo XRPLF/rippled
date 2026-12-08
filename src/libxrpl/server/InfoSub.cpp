@@ -49,7 +49,7 @@ safeUnsub(std::uint64_t seq, F&& f, beast::Journal j) noexcept
 // is free.
 template <typename T>
 [[nodiscard]] std::size_t
-countNew(HashSet<T> const& requested, HashSet<T> const& existing)
+countNew(HardenedHashSet<T> const& requested, HardenedHashSet<T> const& existing)
 {
     std::size_t fresh = 0;
     for (auto const& entry : requested)
@@ -113,13 +113,12 @@ InfoSub::~InfoSub()
     }
 
     // Book subscriptions are torn down inline here, keyed on seq_, rather than
-    // through the chunked account cleanup below. The book set is not capped, so
-    // it can be large; but each unsubBookInternal takes bookLock_ for a single
-    // O(1) erase and releases it, so even a large set never holds a lock across
-    // the whole loop - a competing book publish can interleave between erases.
-    // The disconnect thread still does O(N) brief acquisitions. Use the internal
-    // variant so it does not write back to bookSubscriptions_ on this
-    // partially-destroyed object.
+    // through the chunked account cleanup below. The set is capped, and each
+    // unsubBookInternal takes bookLock_ for a single O(1) erase and releases it,
+    // so the loop never holds a lock across the whole set and a competing book
+    // publish can interleave between erases. Use the internal variant so it
+    // does not write back to bookSubscriptions_ on this partially-destroyed
+    // object.
     for (auto const& book : bookSubscriptions_)
     {
         safeUnsub(seq_, [&] { source_.unsubBookInternal(seq_, book); }, j);
@@ -177,7 +176,7 @@ std::size_t
 InfoSub::subscriptionCount(ScopedLock const&) const
 {
     return normalSubscriptions_.size() + realTimeSubscriptions_.size() +
-        accountHistorySubscriptions_.size() + mptSubscriptions_.size();
+        accountHistorySubscriptions_.size() + mptSubscriptions_.size() + bookSubscriptions_.size();
 }
 
 std::size_t
@@ -192,8 +191,8 @@ InfoSub::totalSubscriptionCount() const
 
 bool
 InfoSub::tryReserveAccountSubscriptions(
-    HashSet<AccountID> const& proposedAccounts,
-    HashSet<AccountID> const& normalAccounts,
+    HardenedHashSet<AccountID> const& proposedAccounts,
+    HardenedHashSet<AccountID> const& normalAccounts,
     std::size_t cap)
 {
     // One lock hold covers the count, the check and the insert.
@@ -211,7 +210,7 @@ InfoSub::tryReserveAccountSubscriptions(
 }
 
 bool
-InfoSub::tryReserveMPTSubscriptions(HashSet<MPTID> const& mptIDs, std::size_t cap)
+InfoSub::tryReserveMPTSubscriptions(HardenedHashSet<MPTID> const& mptIDs, std::size_t cap)
 {
     // One lock hold covers the count, the check and the insert.
     std::scoped_lock const sl(lock_);
@@ -220,6 +219,19 @@ InfoSub::tryReserveMPTSubscriptions(HashSet<MPTID> const& mptIDs, std::size_t ca
         return false;
 
     mptSubscriptions_.insert(mptIDs.begin(), mptIDs.end());
+    return true;
+}
+
+bool
+InfoSub::tryReserveBookSubscriptions(HardenedHashSet<Book> const& books, std::size_t cap)
+{
+    // One lock hold covers the count, the check and the insert.
+    std::scoped_lock const sl(lock_);
+
+    if (exceedsSubscriptionCap(subscriptionCount(sl), countNew(books, bookSubscriptions_), cap))
+        return false;
+
+    bookSubscriptions_.insert(books.begin(), books.end());
     return true;
 }
 
