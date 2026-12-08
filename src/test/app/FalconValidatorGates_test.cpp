@@ -137,8 +137,12 @@ class FalconValidatorGates_test : public beast::unit_test::Suite
                 continue;
             BEAST_EXPECTS(validatorKeysEnabled(*m, withoutFalcon) == c.withoutFalcon, c.what);
             BEAST_EXPECTS(validatorKeysEnabled(*m, withFalconOnly) == c.withFalconOnly, c.what);
-            BEAST_EXPECTS(manifestKeysEnabled(*m, true, true, false) == c.withoutFalcon, c.what);
-            BEAST_EXPECTS(manifestKeysEnabled(*m, false, false, true) == c.withFalconOnly, c.what);
+            BEAST_EXPECTS(
+                manifestKeysEnabled(*m, true, true, false, false, false) == c.withoutFalcon,
+                c.what);
+            BEAST_EXPECTS(
+                manifestKeysEnabled(*m, false, false, true, false, false) == c.withFalconOnly,
+                c.what);
         }
     }
 

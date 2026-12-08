@@ -77,6 +77,8 @@ namespace detail {
  * With featureQuantumShrincs, a SHRINCS key with a stateful signature of
  * PublicKey::kShrincsMinSignatureSize (548) to kShrincsMaxStatefulSignatureSize (4619) bytes, or a
  * stateless signature of exactly PublicKey::kShrincsStatelessSignatureSize (5777) bytes.
+ * With featureQuantumSphincs, a SLH-DSA key with a signature of exactly
+ * PublicKey::kSphincsSignatureSize (7856) bytes.
  */
 [[nodiscard]] bool
 proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules const& rules);
@@ -87,6 +89,7 @@ proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules co
  * featureQuantumUOV is enabled.
  * A Falcon key while featureQuantumFalcon is enabled.
  * A SHRINCS key while featureQuantumShrincs is enabled.
+ * A SLH-DSA key while featureQuantumSphincs is enabled.
  *
  * @param key The validatorPubKey of the message.
  * @param rules The rules of the last validated ledger.

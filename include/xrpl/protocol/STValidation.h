@@ -274,6 +274,9 @@ STValidation::STValidation(
         // So is a shrincs key (with QuantumShrincs).
         if (publicKeyType(makeSlice(spk)) == KeyType::Shrincs)
             return PublicKey{makeSlice(spk)};
+        // So is a sphincs key (with QuantumSphincs).
+        if (publicKeyType(makeSlice(spk)) == KeyType::Sphincs)
+            return PublicKey{makeSlice(spk)};
         auto const kt = publicKeyType(makeSlice(spk));
         if (kt != KeyType::Secp256k1 && kt != KeyType::Dilithium &&
             !pq::isValidatorReference(makeSlice(spk)))
@@ -341,9 +344,10 @@ STValidation::STValidation(
     // First, set our own public key. Only secp256k1, dilithium and a uov
     // validator reference are valid for signing validations; Ed25519 has never
     // been supported here.
-    // A falcon key is valid too, and a shrincs key.
+    // A falcon key is valid too, and a shrincs key and a sphincs key.
     if (auto const kt = publicKeyType(pk); kt != KeyType::Secp256k1 && kt != KeyType::Dilithium &&
-        kt != KeyType::Falcon && kt != KeyType::Shrincs && !pq::isValidatorReference(pk.slice()))
+        kt != KeyType::Falcon && kt != KeyType::Shrincs && kt != KeyType::Sphincs &&
+        !pq::isValidatorReference(pk.slice()))
         logicError("Validation signing requires a secp256k1, dilithium or uov key");
 
     setFieldVL(sfSigningPubKey, pk.slice());

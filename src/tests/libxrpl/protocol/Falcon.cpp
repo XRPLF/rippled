@@ -486,17 +486,20 @@ TEST(FalconTest, gate_functions_follow_quantum_falcon)
     EXPECT_FALSE(validatorMasterKeyEnabled(dilithium.slice(), falconOnly));
 
     EXPECT_FALSE(validatorMasterKeyEnabled(falcon.slice(), true, true));
-    EXPECT_FALSE(validatorMasterKeyEnabled(falcon.slice(), true, true, false));
-    EXPECT_TRUE(validatorMasterKeyEnabled(falcon.slice(), false, false, true));
-    EXPECT_FALSE(validatorMasterKeyEnabled(dilithium.slice(), false, false, true));
-    EXPECT_TRUE(validatorMasterKeyEnabled(dilithium.slice(), true, false, false));
+    EXPECT_FALSE(validatorMasterKeyEnabled(falcon.slice(), true, true, false, false, false));
+    EXPECT_TRUE(validatorMasterKeyEnabled(falcon.slice(), false, false, true, false, false));
+    EXPECT_FALSE(validatorMasterKeyEnabled(dilithium.slice(), false, false, true, false, false));
+    EXPECT_TRUE(validatorMasterKeyEnabled(dilithium.slice(), true, false, false, false, false));
 
     // A list holds a Falcon manifest to its own bound with QuantumFalcon and no Quantum.
     EXPECT_EQ(kMaxFalconManifestBytes, 3278u);
-    EXPECT_EQ(maxListedValidatorManifestBytes(false, false), kMaxClassicalManifestBytes);
-    EXPECT_EQ(maxListedValidatorManifestBytes(false, true), kMaxFalconManifestBytes);
-    EXPECT_EQ(maxListedValidatorManifestBytes(true, false), kMaxDilithiumManifestBytes);
-    EXPECT_EQ(maxListedValidatorManifestBytes(true, true), kMaxDilithiumManifestBytes);
+    EXPECT_EQ(
+        maxListedValidatorManifestBytes(false, false, false, false), kMaxClassicalManifestBytes);
+    EXPECT_EQ(maxListedValidatorManifestBytes(false, true, false, false), kMaxFalconManifestBytes);
+    EXPECT_EQ(
+        maxListedValidatorManifestBytes(true, false, false, false), kMaxDilithiumManifestBytes);
+    EXPECT_EQ(
+        maxListedValidatorManifestBytes(true, true, false, false), kMaxDilithiumManifestBytes);
 }
 
 }  // namespace xrpl

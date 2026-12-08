@@ -110,7 +110,7 @@ private:
     UInt256 suppression_;
     Proposal proposal_;
     // Holds a secp256k1 signature, at most 72 bytes, in the object; a larger
-    // signature (uov 135, dilithium 2420, SHRINCS 548 to 5777) goes on the heap.
+    // signature (uov 135, dilithium 2420, SHRINCS 548 to 5777, SLH-DSA 7856) goes on the heap.
     boost::container::small_vector<std::uint8_t, 72> signature_;
 
     template <class Hasher>

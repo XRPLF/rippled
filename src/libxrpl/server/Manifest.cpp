@@ -214,19 +214,24 @@ manifestKeysEnabled(
     bool quantumEnabled,
     bool uovEnabled,
     bool falconEnabled,
-    bool shrincsEnabled)
+    bool shrincsEnabled,
+    bool sphincsEnabled)
 {
     // A key held as a PublicKey: secp256k1 or Ed25519, or dilithium with Quantum.
     // A falcon key needs QuantumFalcon.
     // A shrincs key needs QuantumShrincs.
-    auto const keyEnabled = [quantumEnabled, falconEnabled, shrincsEnabled](PublicKey const& key) {
-        if (publicKeyType(key) == KeyType::Shrincs)
-            return shrincsEnabled;
-        if (publicKeyType(key) == KeyType::Falcon)
-            return falconEnabled;
-        return enabledPublicKeyType(key.slice()) ||
-            (quantumEnabled && publicKeyType(key) == KeyType::Dilithium);
-    };
+    // A sphincs key needs QuantumSphincs.
+    auto const keyEnabled =
+        [quantumEnabled, falconEnabled, shrincsEnabled, sphincsEnabled](PublicKey const& key) {
+            if (publicKeyType(key) == KeyType::Shrincs)
+                return shrincsEnabled;
+            if (publicKeyType(key) == KeyType::Sphincs)
+                return sphincsEnabled;
+            if (publicKeyType(key) == KeyType::Falcon)
+                return falconEnabled;
+            return enabledPublicKeyType(key.slice()) ||
+                (quantumEnabled && publicKeyType(key) == KeyType::Dilithium);
+        };
 
     if (m.masterKeyForm ? !uovEnabled : !keyEnabled(m.masterKey))
         return false;
@@ -279,7 +284,8 @@ validatorKeysEnabled(Manifest const& m, Rules const& rules)
         rules.enabled(featureQuantum),
         pq::isEnabled(rules),
         rules.enabled(featureQuantumFalcon),
-        rules.enabled(featureQuantumShrincs));
+        rules.enabled(featureQuantumShrincs),
+        rules.enabled(featureQuantumSphincs));
 }
 
 std::size_t
@@ -436,7 +442,8 @@ loadValidatorToken(std::vector<std::string> const& blob, beast::Journal journal)
 
                 if (key &&
                     (key->size() == SecretKey::kSize || key->size() == SecretKey::kDilithiumSize ||
-                     key->size() == SecretKey::kFalconSize))
+                     key->size() == SecretKey::kFalconSize ||
+                     key->size() == SecretKey::kSphincsSize))
                 {
                     return ValidatorToken{
                         .manifest = m.asString(),

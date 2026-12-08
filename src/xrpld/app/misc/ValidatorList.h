@@ -544,6 +544,9 @@ public:
      * @param shrincsEnabled whether featureQuantumShrincs is enabled in that ledger; the stored
      * lists that the Quantum, Falcon and QuantumUOV rebuilds parse again take SHRINCS entries
      * with it
+     * @param sphincsEnabled whether featureQuantumSphincs is enabled in that ledger; the stored
+     * lists that the Quantum, Falcon and QuantumUOV rebuilds parse again take SLH-DSA entries
+     * with it
      *
      * @return TrustedKeyChanges instance with newly trusted or untrusted
      * node identities.
@@ -562,7 +565,8 @@ public:
         bool quantumEnabled = false,
         bool uovEnabled = false,
         bool falconEnabled = false,
-        bool shrincsEnabled = false);
+        bool shrincsEnabled = false,
+        bool sphincsEnabled = false);
 
     /**
      * Get quorum value for current trusted key set
@@ -875,6 +879,9 @@ private:
      * @param shrincs Whether a SHRINCS key is accepted, in the publisher manifest and in the
      *     list's entries
      *
+     * @param sphincs Whether a SLH-DSA key is accepted, in the publisher manifest and in the
+     *     list's entries
+     *
      * @return `ListDisposition::Accepted`, plus some of the publisher
      *     information, if list was successfully applied
      *
@@ -895,6 +902,7 @@ private:
         bool uov,
         bool falcon,
         bool shrincs,
+        bool sphincs,
         ScopedLock const&);
 
     // applyLists with the mutex held and the key types the lists are parsed with.
@@ -909,6 +917,7 @@ private:
         bool uov,
         bool falcon,
         bool shrincs,
+        bool sphincs,
         ScopedLock const& lock);
 
     // Keeps a list whose publisher manifest `m` has a uov key, received before QuantumUOV was
@@ -920,8 +929,9 @@ private:
 
     // Applies the lists keepUovList kept, as if they were received now, and sets uovListsRebuilt_.
     // A SHRINCS key is accepted when `shrincs` is true.
+    // A SLH-DSA key is accepted when `sphincs` is true.
     void
-    rebuildListsForUov(ScopedLock const& lock, bool shrincs);
+    rebuildListsForUov(ScopedLock const& lock, bool shrincs, bool sphincs);
 
     // This function updates the keyListings_ counts for all the trusted
     // master keys
@@ -936,13 +946,22 @@ private:
     // blobs with featureQuantum enabled, applies the current lists, and sets quantumListsRebuilt_.
     // A uov reference in a list is accepted as it was before the rebuild: uovListsRebuilt_.
     // A SHRINCS key is accepted when `shrincs` is true.
+    // A SLH-DSA key is accepted when `sphincs` is true.
     void
-    rebuildListsForQuantum(ScopedLock const& lock, NetClock::time_point closeTime, bool shrincs);
+    rebuildListsForQuantum(
+        ScopedLock const& lock,
+        NetClock::time_point closeTime,
+        bool shrincs,
+        bool sphincs);
 
     // Re-parses the stored lists as rebuildListsForQuantum does, with featureQuantumFalcon
     // enabled, and sets falconListsRebuilt_.
     void
-    rebuildListsForFalcon(ScopedLock const& lock, NetClock::time_point closeTime, bool shrincs);
+    rebuildListsForFalcon(
+        ScopedLock const& lock,
+        NetClock::time_point closeTime,
+        bool shrincs,
+        bool sphincs);
 
     static void
     buildBlobInfos(

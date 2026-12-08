@@ -35,6 +35,8 @@ public:
     // SHRINCS secret keys are 82 bytes: sk_seed, sk_prf, pk_seed, sl_root, the two structure bytes
     // of the stateful tree and sf_root.
     static constexpr std::size_t kShrincsSize = 82;
+    // SLH-DSA-SHA2-128s secret keys are 64 bytes: SK.seed, SK.prf, PK.seed and PK.root.
+    static constexpr std::size_t kSphincsSize = 64;
 
 private:
     // Erases the kDilithiumSize bytes of a Dilithium key, then frees them.
@@ -64,6 +66,15 @@ private:
 
     using ShrincsBytes = std::unique_ptr<std::uint8_t[], ShrincsSecureDelete>;
 
+    // Erases the kSphincsSize bytes of a SLH-DSA key, then frees them.
+    struct SphincsSecureDelete
+    {
+        void
+        operator()(std::uint8_t* p) const noexcept;
+    };
+
+    using SphincsBytes = std::unique_ptr<std::uint8_t[], SphincsSecureDelete>;
+
     // The bytes of a Dilithium key, owned by this key alone, or null for a 32-byte key. They are
     // on the heap so that a SecretKey stays small on the stack.
     DilithiumBytes dilithium_;
@@ -71,6 +82,8 @@ private:
     FalconBytes falcon_;
     // The bytes of a SHRINCS key, owned by this key alone, or null for every other key.
     ShrincsBytes shrincs_;
+    // The bytes of a SLH-DSA key, owned by this key alone, or null for every other key.
+    SphincsBytes sphincs_;
     // The bytes of a secp256k1 or Ed25519 key; all zero for a Dilithium key and after a move.
     std::uint8_t buf_[kSize]{};
 
@@ -127,6 +140,8 @@ public:
     {
         if (shrincs_)
             return shrincs_.get();
+        if (sphincs_)
+            return sphincs_.get();
         if (falcon_)
             return falcon_.get();
         return dilithium_ ? dilithium_.get() : buf_;
@@ -137,6 +152,8 @@ public:
     {
         if (shrincs_)
             return kShrincsSize;
+        if (sphincs_)
+            return kSphincsSize;
         if (falcon_)
             return kFalconSize;
         return dilithium_ ? kDilithiumSize : kSize;
@@ -187,12 +204,17 @@ private:
     // Copies kShrincsSize bytes into a new heap block.
     static ShrincsBytes
     makeShrincs(std::uint8_t const* bytes);
+
+    // Copies kSphincsSize bytes into a new heap block.
+    static SphincsBytes
+    makeSphincs(std::uint8_t const* bytes);
 };
 
 // A SecretKey of any type is a pointer and 32 bytes.
 // The pointer of a Falcon key is a second pointer.
 // The pointer of a SHRINCS key is a third.
-static_assert(sizeof(SecretKey) <= 56, "SecretKey must stay small");
+// The pointer of a SLH-DSA key is a fourth.
+static_assert(sizeof(SecretKey) <= 64, "SecretKey must stay small");
 
 bool
 operator==(SecretKey const& lhs, SecretKey const& rhs) = delete;
@@ -244,6 +266,10 @@ randomSecretKey(KeyType type);
  * depth 31 (structure bytes 0x00 0x1F). A key from randomSecretKey(KeyType::Shrincs) draws the
  * SHRINCS seed at random and has the same tree.
  *
+ * A SLH-DSA key takes SK.seed, SK.prf and PK.seed, in that order, from the first 48 bytes of
+ * SHAKE256 of the ASCII domain "XRPL SLH-DSA-SHA2-128s key" and the 16 seed bytes. A key from
+ * randomSecretKey(KeyType::Sphincs) draws the 48 bytes at random.
+ *
  * @param type the type of key to generate
  * @param seed the seed the key is derived from
  * @return the secret key
@@ -286,6 +312,8 @@ shrincsValidatorSecretKey(Slice const& shrincsSeed);
  *     Falcon-512 secret key.
  * @throws std::invalid_argument for a SHRINCS secret key that is not 82 bytes, or whose roots do
  *     not match its first 48 bytes and structure bytes.
+ * @throws std::invalid_argument for a SLH-DSA secret key that is not 64 bytes, or whose PK.root
+ *     is not the one its SK.seed and PK.seed give.
  */
 PublicKey
 derivePublicKey(KeyType type, SecretKey const& sk);
@@ -338,6 +366,10 @@ randomKeyPair(KeyType type);
  * A SHRINCS key signs the 32 digest bytes as its message too, on the stateless path.
  *
  * @throws std::invalid_argument for a SHRINCS key with a secret key that is not 82 bytes.
+ *
+ * A SLH-DSA key signs the 32 digest bytes as its message too.
+ *
+ * @throws std::invalid_argument for a SLH-DSA key with a secret key that is not 64 bytes.
  */
 /** @{ */
 Buffer
@@ -366,6 +398,10 @@ signDigest(KeyType type, SecretKey const& sk, UInt256 const& digest)
  * of the SHA512-Half of the data.
  *
  * @throws std::invalid_argument for a SHRINCS key with a secret key that is not 82 bytes.
+ *
+ * A SLH-DSA signature is hedged and PublicKey::kSphincsSignatureSize bytes.
+ *
+ * @throws std::invalid_argument for a SLH-DSA key with a secret key that is not 64 bytes.
  */
 /** @{ */
 Buffer

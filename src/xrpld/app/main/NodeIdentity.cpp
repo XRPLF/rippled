@@ -72,9 +72,11 @@ getNodeIdentity(Application& app, boost::program_options::variables_map const& c
         if (!keyType)
             Throw<std::runtime_error>(keyType.error());
 
-        // A node signs a handshake for each peer connection, and a stateless SHRINCS signature
-        // takes about 0.1 to 0.5 seconds, so a SHRINCS validator keeps a secp256k1 node identity.
-        return *keyType == KeyType::Shrincs ? KeyType::Secp256k1 : *keyType;
+        // A node signs a handshake for each peer connection. A stateless SHRINCS signature takes
+        // about 0.1 to 0.5 seconds and a SLH-DSA signature about half a second, so a SHRINCS or
+        // SLH-DSA validator keeps a secp256k1 node identity.
+        return *keyType == KeyType::Shrincs || *keyType == KeyType::Sphincs ? KeyType::Secp256k1
+                                                                            : *keyType;
     }();
 
     if (seed)

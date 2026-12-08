@@ -11,6 +11,7 @@ enum class KeyType {
     Dilithium = 3,
     UOV = 4,
     Falcon = 5,
+    Sphincs = 6,
     Shrincs = 7,
 };
 
@@ -29,6 +30,8 @@ keyTypeFromString(std::string const& s)
         return KeyType::UOV;
     if (s == "falcon")
         return KeyType::Falcon;
+    if (s == "sphincs")
+        return KeyType::Sphincs;
     if (s == "shrincs")
         return KeyType::Shrincs;
 
@@ -50,6 +53,8 @@ to_string(KeyType type)
         return "uov";
     if (type == KeyType::Falcon)
         return "falcon";
+    if (type == KeyType::Sphincs)
+        return "sphincs";
     if (type == KeyType::Shrincs)
         return "shrincs";
 

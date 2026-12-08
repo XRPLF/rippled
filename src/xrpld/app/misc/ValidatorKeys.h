@@ -28,6 +28,7 @@ class Config;
  * The type falcon is valid too.
  * The type shrincs is valid too; the node identity is then secp256k1, and a [validation_seed]
  * gives a validator signing key (generateValidatorSecretKey).
+ * The type sphincs is valid too; the node identity is then secp256k1.
  *
  * @param config The server's configuration.
  * @return The key type, or the error message that says why the section is invalid.

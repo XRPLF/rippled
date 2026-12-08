@@ -658,14 +658,15 @@ class ShrincsAmendment_test : public beast::unit_test::Suite
                             enabledPublicKeyType(slice, rules).has_value() == expected, what);
                         BEAST_EXPECTS(validatorMasterKeyEnabled(slice, rules) == expected, what);
                         BEAST_EXPECTS(
-                            validatorMasterKeyEnabled(slice, quantum, false, falcon, shrincs) ==
-                                expected,
+                            validatorMasterKeyEnabled(
+                                slice, quantum, false, falcon, shrincs, false) == expected,
                             what);
                         auto const m = deserializeManifest(manifestString);
                         if (!BEAST_EXPECTS(m && m->verify(), what))
                             continue;
                         BEAST_EXPECTS(
-                            manifestKeysEnabled(*m, quantum, false, falcon, shrincs) == expected,
+                            manifestKeysEnabled(*m, quantum, false, falcon, shrincs, false) ==
+                                expected,
                             what);
                     }
                 }

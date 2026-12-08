@@ -43,7 +43,7 @@ configuredValidatorKeyType(Config const& config)
     auto const type = lines.empty() ? std::nullopt : keyTypeFromString(lines.front());
     if (!type ||
         (*type != KeyType::Secp256k1 && *type != KeyType::Dilithium && *type != KeyType::Falcon &&
-         *type != KeyType::Shrincs))
+         *type != KeyType::Shrincs && *type != KeyType::Sphincs))
         return invalid("it must be secp256k1 or dilithium");
     if (std::ranges::any_of(
             lines, [&type](std::string const& line) { return keyTypeFromString(line) != type; }))
@@ -157,6 +157,10 @@ ValidatorKeys::ValidatorKeys(Config const& config, beast::Journal j)
         {
             secretSize = SecretKey::kShrincsSize;
         }
+        else if (*keyType == KeyType::Sphincs)
+        {
+            secretSize = SecretKey::kSphincsSize;
+        }
         if (token->validationSecret.size() != secretSize)
         {
             configInvalid_ = true;
@@ -170,8 +174,9 @@ ValidatorKeys::ValidatorKeys(Config const& config, beast::Journal j)
         auto const m = deserializeManifest(base64Decode(token->manifest));
         // The keys must be a pair that a manifest may carry once Quantum and QuantumUOV are
         // enabled: a uov master key signs only for a uov signing key.
-        // A Falcon key is accepted too, and a SHRINCS key.
-        if (!m || !pk || *pk != m->signingKey || !manifestKeysEnabled(*m, true, true, true, true))
+        // A Falcon key is accepted too, and a SHRINCS key and a SLH-DSA key.
+        if (!m || !pk || *pk != m->signingKey ||
+            !manifestKeysEnabled(*m, true, true, true, true, true))
         {
             configInvalid_ = true;
             JLOG(j.fatal()) << "Invalid token specified in [" << Sections::kValidatorToken << "]";

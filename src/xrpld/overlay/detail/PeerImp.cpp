@@ -135,6 +135,8 @@ proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules co
                     sig.size(),
                     PublicKey::kShrincsMinSignatureSize,
                     PublicKey::kShrincsMaxStatefulSignatureSize) == sig.size();
+        case KeyType::Sphincs:
+            return sig.size() == PublicKey::kSphincsSignatureSize;
         default:
             return false;
     }
@@ -3350,13 +3352,14 @@ PeerImp::checkPropose(
 
     // A cluster peer is known by its node key, which stands in for no post-quantum signature:
     // a proposal by a Dilithium key or a uov validator reference is checked whatever the peer.
-    // So is a proposal by a Falcon key, and by a SHRINCS key.
+    // So is a proposal by a Falcon key, by a SHRINCS key and by a SLH-DSA key.
     auto const proposalKeyType = publicKeyType(peerPos.publicKey());
     bool const postQuantum =
         proposalKeyType == KeyType::Dilithium || proposalKeyType == KeyType::UOV;
     bool const falcon = proposalKeyType == KeyType::Falcon;
     bool const shrincs = proposalKeyType == KeyType::Shrincs;
-    if ((!cluster() || postQuantum || falcon || shrincs) && !peerPos.checkSign())
+    bool const sphincs = proposalKeyType == KeyType::Sphincs;
+    if ((!cluster() || postQuantum || falcon || shrincs || sphincs) && !peerPos.checkSign())
     {
         std::string const desc{"Proposal fails sig check"};
         JLOG(pJournal_.warn()) << desc;
