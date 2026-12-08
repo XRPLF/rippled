@@ -288,8 +288,9 @@ public:
      * on a cache of tens of millions of entries that hold lasts seconds,
      * during which every other user of the cache waits.
      *
-     * `f` is called once per partition, in partition order, with that
-     * partition's keys as they were when that partition was copied. There is
+     * `f` is called once per partition that holds keys, in partition order,
+     * with that partition's keys as they were when that partition was copied.
+     * An empty partition is skipped, so an empty cache never calls `f`. There is
      * no single instant at which the whole cache was observed, so the snapshot
      * is weaker than getKeys() in one direction and stronger in the other: a
      * key inserted into a partition already copied is not visited, while one
@@ -304,7 +305,8 @@ public:
      *
      * @param f Callable taking `std::vector<key_type> const&` and returning
      *          false to stop the walk before the next partition.
-     * @return true if every partition was visited, false if `f` stopped early.
+     * @return true if the walk reached the last partition, including on an
+     *         empty cache. false if `f` stopped it early.
      */
     template <class F>
     [[nodiscard]] bool
