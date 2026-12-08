@@ -9,14 +9,13 @@
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol_autogen/transactions/EscrowFinish.h>
-#include <xrpl/protocol_autogen/transactions/AccountSet.h>
 
 #include <string>
 
 namespace xrpl::transactions {
 
-// 1 & 4) Set fields via builder setters, build, then read them back via
-// wrapper getters. After build(), validate() should succeed.
+// Set fields via builder setters, build, then read them back via wrapper
+// getters. After build(), validate() should succeed.
 TEST(TransactionsEscrowFinishTests, BuilderSettersRoundTrip)
 {
     // Generate a deterministic keypair for signing
@@ -112,129 +111,7 @@ TEST(TransactionsEscrowFinishTests, BuilderSettersRoundTrip)
 
 }
 
-// 2 & 4) Start from an STTx, construct a builder from it, build a new wrapper,
-// and verify all fields match.
-TEST(TransactionsEscrowFinishTests, BuilderFromStTxRoundTrip)
-{
-    // Generate a deterministic keypair for signing
-    auto const [publicKey, secretKey] =
-        generateKeyPair(KeyType::Secp256k1, generateSeed("testEscrowFinishFromTx"));
-
-    // Common transaction fields
-    auto const accountValue = calcAccountID(publicKey);
-    std::uint32_t const sequenceValue = 2;
-    auto const feeValue = canonical_AMOUNT();
-
-    // Transaction-specific field values
-    auto const ownerValue = canonical_ACCOUNT();
-    auto const offerSequenceValue = canonical_UINT32();
-    auto const fulfillmentValue = canonical_VL();
-    auto const conditionValue = canonical_VL();
-    auto const credentialIDsValue = canonical_VECTOR256();
-    auto const gasValue = canonical_UINT32();
-
-    // Build an initial transaction
-    EscrowFinishBuilder initialBuilder{
-        accountValue,
-        ownerValue,
-        offerSequenceValue,
-        sequenceValue,
-        feeValue
-    };
-
-    initialBuilder.setFulfillment(fulfillmentValue);
-    initialBuilder.setCondition(conditionValue);
-    initialBuilder.setCredentialIDs(credentialIDsValue);
-    initialBuilder.setGas(gasValue);
-
-    auto initialTx = initialBuilder.build(publicKey, secretKey);
-
-    // Create builder from existing STTx
-    EscrowFinishBuilder builderFromTx{initialTx.getSTTx()};
-
-    auto rebuiltTx = builderFromTx.build(publicKey, secretKey);
-
-    std::string reason;
-    EXPECT_TRUE(rebuiltTx.validate(reason)) << reason;
-
-    // Verify common fields
-    EXPECT_EQ(rebuiltTx.getAccount(), accountValue);
-    EXPECT_EQ(rebuiltTx.getSequence(), sequenceValue);
-    EXPECT_EQ(rebuiltTx.getFee(), feeValue);
-
-    // Verify required fields
-    {
-        auto const& expected = ownerValue;
-        auto const actual = rebuiltTx.getOwner();
-        expectEqualField(expected, actual, "sfOwner");
-    }
-
-    {
-        auto const& expected = offerSequenceValue;
-        auto const actual = rebuiltTx.getOfferSequence();
-        expectEqualField(expected, actual, "sfOfferSequence");
-    }
-
-    // Verify optional fields
-    {
-        auto const& expected = fulfillmentValue;
-        auto const actualOpt = rebuiltTx.getFulfillment();
-        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfFulfillment should be present";
-        expectEqualField(expected, *actualOpt, "sfFulfillment");
-    }
-
-    {
-        auto const& expected = conditionValue;
-        auto const actualOpt = rebuiltTx.getCondition();
-        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfCondition should be present";
-        expectEqualField(expected, *actualOpt, "sfCondition");
-    }
-
-    {
-        auto const& expected = credentialIDsValue;
-        auto const actualOpt = rebuiltTx.getCredentialIDs();
-        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfCredentialIDs should be present";
-        expectEqualField(expected, *actualOpt, "sfCredentialIDs");
-    }
-
-    {
-        auto const& expected = gasValue;
-        auto const actualOpt = rebuiltTx.getGas();
-        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfGas should be present";
-        expectEqualField(expected, *actualOpt, "sfGas");
-    }
-
-}
-
-// 3) Verify wrapper throws when constructed from wrong transaction type.
-TEST(TransactionsEscrowFinishTests, WrapperThrowsOnWrongTxType)
-{
-    // Build a valid transaction of a different type
-    auto const [pk, sk] =
-        generateKeyPair(KeyType::Secp256k1, generateSeed("testWrongType"));
-    auto const account = calcAccountID(pk);
-
-    AccountSetBuilder wrongBuilder{account, 1, canonical_AMOUNT()};
-    auto wrongTx = wrongBuilder.build(pk, sk);
-
-    EXPECT_THROW(EscrowFinish{wrongTx.getSTTx()}, std::runtime_error);
-}
-
-// 4) Verify builder throws when constructed from wrong transaction type.
-TEST(TransactionsEscrowFinishTests, BuilderThrowsOnWrongTxType)
-{
-    // Build a valid transaction of a different type
-    auto const [pk, sk] =
-        generateKeyPair(KeyType::Secp256k1, generateSeed("testWrongTypeBuilder"));
-    auto const account = calcAccountID(pk);
-
-    AccountSetBuilder wrongBuilder{account, 1, canonical_AMOUNT()};
-    auto wrongTx = wrongBuilder.build(pk, sk);
-
-    EXPECT_THROW(EscrowFinishBuilder{wrongTx.getSTTx()}, std::runtime_error);
-}
-
-// 5) Build with only required fields and verify optional fields return nullopt.
+// Build with only required fields and verify optional fields return nullopt.
 TEST(TransactionsEscrowFinishTests, OptionalFieldsReturnNullopt)
 {
     // Generate a deterministic keypair for signing

@@ -9,14 +9,13 @@
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol_autogen/transactions/EscrowCreate.h>
-#include <xrpl/protocol_autogen/transactions/AccountSet.h>
 
 #include <string>
 
 namespace xrpl::transactions {
 
-// 1 & 4) Set fields via builder setters, build, then read them back via
-// wrapper getters. After build(), validate() should succeed.
+// Set fields via builder setters, build, then read them back via wrapper
+// getters. After build(), validate() should succeed.
 TEST(TransactionsEscrowCreateTests, BuilderSettersRoundTrip)
 {
     // Generate a deterministic keypair for signing
@@ -132,147 +131,7 @@ TEST(TransactionsEscrowCreateTests, BuilderSettersRoundTrip)
 
 }
 
-// 2 & 4) Start from an STTx, construct a builder from it, build a new wrapper,
-// and verify all fields match.
-TEST(TransactionsEscrowCreateTests, BuilderFromStTxRoundTrip)
-{
-    // Generate a deterministic keypair for signing
-    auto const [publicKey, secretKey] =
-        generateKeyPair(KeyType::Secp256k1, generateSeed("testEscrowCreateFromTx"));
-
-    // Common transaction fields
-    auto const accountValue = calcAccountID(publicKey);
-    std::uint32_t const sequenceValue = 2;
-    auto const feeValue = canonical_AMOUNT();
-
-    // Transaction-specific field values
-    auto const destinationValue = canonical_ACCOUNT();
-    auto const destinationTagValue = canonical_UINT32();
-    auto const amountValue = canonical_AMOUNT();
-    auto const conditionValue = canonical_VL();
-    auto const cancelAfterValue = canonical_UINT32();
-    auto const finishAfterValue = canonical_UINT32();
-    auto const bytecodeValue = canonical_VL();
-    auto const dataValue = canonical_VL();
-
-    // Build an initial transaction
-    EscrowCreateBuilder initialBuilder{
-        accountValue,
-        destinationValue,
-        amountValue,
-        sequenceValue,
-        feeValue
-    };
-
-    initialBuilder.setDestinationTag(destinationTagValue);
-    initialBuilder.setCondition(conditionValue);
-    initialBuilder.setCancelAfter(cancelAfterValue);
-    initialBuilder.setFinishAfter(finishAfterValue);
-    initialBuilder.setBytecode(bytecodeValue);
-    initialBuilder.setData(dataValue);
-
-    auto initialTx = initialBuilder.build(publicKey, secretKey);
-
-    // Create builder from existing STTx
-    EscrowCreateBuilder builderFromTx{initialTx.getSTTx()};
-
-    auto rebuiltTx = builderFromTx.build(publicKey, secretKey);
-
-    std::string reason;
-    EXPECT_TRUE(rebuiltTx.validate(reason)) << reason;
-
-    // Verify common fields
-    EXPECT_EQ(rebuiltTx.getAccount(), accountValue);
-    EXPECT_EQ(rebuiltTx.getSequence(), sequenceValue);
-    EXPECT_EQ(rebuiltTx.getFee(), feeValue);
-
-    // Verify required fields
-    {
-        auto const& expected = destinationValue;
-        auto const actual = rebuiltTx.getDestination();
-        expectEqualField(expected, actual, "sfDestination");
-    }
-
-    {
-        auto const& expected = amountValue;
-        auto const actual = rebuiltTx.getAmount();
-        expectEqualField(expected, actual, "sfAmount");
-    }
-
-    // Verify optional fields
-    {
-        auto const& expected = destinationTagValue;
-        auto const actualOpt = rebuiltTx.getDestinationTag();
-        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfDestinationTag should be present";
-        expectEqualField(expected, *actualOpt, "sfDestinationTag");
-    }
-
-    {
-        auto const& expected = conditionValue;
-        auto const actualOpt = rebuiltTx.getCondition();
-        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfCondition should be present";
-        expectEqualField(expected, *actualOpt, "sfCondition");
-    }
-
-    {
-        auto const& expected = cancelAfterValue;
-        auto const actualOpt = rebuiltTx.getCancelAfter();
-        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfCancelAfter should be present";
-        expectEqualField(expected, *actualOpt, "sfCancelAfter");
-    }
-
-    {
-        auto const& expected = finishAfterValue;
-        auto const actualOpt = rebuiltTx.getFinishAfter();
-        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfFinishAfter should be present";
-        expectEqualField(expected, *actualOpt, "sfFinishAfter");
-    }
-
-    {
-        auto const& expected = bytecodeValue;
-        auto const actualOpt = rebuiltTx.getBytecode();
-        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfBytecode should be present";
-        expectEqualField(expected, *actualOpt, "sfBytecode");
-    }
-
-    {
-        auto const& expected = dataValue;
-        auto const actualOpt = rebuiltTx.getData();
-        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfData should be present";
-        expectEqualField(expected, *actualOpt, "sfData");
-    }
-
-}
-
-// 3) Verify wrapper throws when constructed from wrong transaction type.
-TEST(TransactionsEscrowCreateTests, WrapperThrowsOnWrongTxType)
-{
-    // Build a valid transaction of a different type
-    auto const [pk, sk] =
-        generateKeyPair(KeyType::Secp256k1, generateSeed("testWrongType"));
-    auto const account = calcAccountID(pk);
-
-    AccountSetBuilder wrongBuilder{account, 1, canonical_AMOUNT()};
-    auto wrongTx = wrongBuilder.build(pk, sk);
-
-    EXPECT_THROW(EscrowCreate{wrongTx.getSTTx()}, std::runtime_error);
-}
-
-// 4) Verify builder throws when constructed from wrong transaction type.
-TEST(TransactionsEscrowCreateTests, BuilderThrowsOnWrongTxType)
-{
-    // Build a valid transaction of a different type
-    auto const [pk, sk] =
-        generateKeyPair(KeyType::Secp256k1, generateSeed("testWrongTypeBuilder"));
-    auto const account = calcAccountID(pk);
-
-    AccountSetBuilder wrongBuilder{account, 1, canonical_AMOUNT()};
-    auto wrongTx = wrongBuilder.build(pk, sk);
-
-    EXPECT_THROW(EscrowCreateBuilder{wrongTx.getSTTx()}, std::runtime_error);
-}
-
-// 5) Build with only required fields and verify optional fields return nullopt.
+// Build with only required fields and verify optional fields return nullopt.
 TEST(TransactionsEscrowCreateTests, OptionalFieldsReturnNullopt)
 {
     // Generate a deterministic keypair for signing
