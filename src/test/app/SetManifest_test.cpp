@@ -3392,6 +3392,44 @@ class SetManifest_test : public beast::unit_test::Suite
     }
 
     void
+    testSigningKeyAtFullProbation(FeatureBitset)
+    {
+        testcase("A signing key resolves from the ledger at a full probation tier");
+        using namespace jtx;
+
+        // The probation tier holds 4 keys for each key of this count.
+        ManifestCache cache{beast::Journal{beast::Journal::getNullSink()}, 1};
+        for (int number = 0; number < 4; ++number)
+        {
+            Account const stranger{"stranger" + std::to_string(number), KeyType::Ed25519};
+            Account const strangerEphemeral{
+                "strangerEphemeral" + std::to_string(number), KeyType::Ed25519};
+            auto manifest = deserializeManifest(makeManifest(stranger, strangerEphemeral, 1));
+            if (BEAST_EXPECT(manifest); !manifest.has_value())
+                return;
+            auto const disposition =
+                cache.applyManifest(std::move(*manifest), ManifestRateLimitCapPolicy::Capped);
+            BEAST_EXPECTS(
+                disposition == ManifestDisposition::AcceptedProbation, to_string(disposition));
+        }
+
+        // The ledger holds the signing copy of the manifest of `master`.
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+        auto const sle = manifestCopy(
+            keylet::manifest(ephemeral.pk()),
+            master,
+            makeManifest(master, ephemeral, 1),
+            keylet::manifest(master.pk()).key);
+        ManifestLedgerReader const reader = [&](Keylet const&) {
+            return std::shared_ptr<SLE const>{sle};
+        };
+
+        auto const resolved = cache.applyLedgerSigningKey(reader, 5, ephemeral.pk());
+        BEAST_EXPECTS(resolved == master.pk(), keyText(resolved));
+    }
+
+    void
     testZeroBaseFee(FeatureBitset features)
     {
         testcase("No canonical Fee with a base fee of zero");
@@ -5232,6 +5270,7 @@ public:
         testDomain(all);
         testRevocationFirst(all);
         testSigningKeyProbeLimit(all);
+        testSigningKeyAtFullProbation(all);
         testZeroBaseFee(all);
         testLedgerReaderEdges(all);
         testLedgerCopyUnderOtherMaster(all);

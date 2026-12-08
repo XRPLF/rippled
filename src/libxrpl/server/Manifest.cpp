@@ -783,8 +783,21 @@ ManifestCache::applyLedgerSigningKey(
     // key that is what was asked about. Ingesting either is correct, and
     // applyManifest() verifies both signatures, so nothing found here can
     // assert a binding its key holder did not sign for.
-    if (auto mo = manifestFromSLE(*sle, j_))
-        std::ignore = applyManifest(std::move(*mo), ManifestRateLimitCapPolicy::Capped);
+    auto const apply = [this, &sle] {
+        auto mo = manifestFromSLE(*sle, j_);
+        return mo ? applyManifest(std::move(*mo), ManifestRateLimitCapPolicy::Capped)
+                  : ManifestDisposition::Invalid;
+    };
+
+    // At a full probation tier the cache refuses a new `Capped` key, before
+    // the signature check, unless its signing key validated recently. The
+    // caller verified a validation that signingKey signed, and records it only
+    // after this call.
+    if (apply() == ManifestDisposition::UntrustedCapacity)
+    {
+        noteUnknownSigner(signingKey, clock_.now());
+        std::ignore = apply();
+    }
 
     // Only a signing key resolves: a master key is its own master.
     return held();

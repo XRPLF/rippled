@@ -1038,9 +1038,13 @@ public:
      * A key is probed at most once per ledger, and a key that resolves is
      * answered from the cache thereafter without any ledger read.
      *
+     * The caller must have verified a validation that `signingKey` signed.
+     * When the probation tier is full, that validation is recorded for
+     * `signingKey`, so that the cap admits the manifest that names it.
+     *
      * @param read Reads an entry from the ledger to probe
      * @param ledgerSeq Sequence of the ledger `read` reads
-     * @param signingKey Ephemeral public key to resolve
+     * @param signingKey Public key that signed the validation
      *
      * @return the master key now associated with signingKey, if any
      *

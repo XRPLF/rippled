@@ -53,9 +53,11 @@ applyLedgerManifests(
  * does not have OnChainManifests enabled, or when there is no validated
  * ledger.
  *
+ * The caller must have verified a validation that `signingKey` signed.
+ *
  * @param cache The manifest cache to update
  * @param ledgerMaster Gives the last validated ledger
- * @param signingKey Ephemeral public key to resolve
+ * @param signingKey Public key that signed the validation
  *
  * @return the master key now associated with `signingKey`, if any
  *
