@@ -5,6 +5,7 @@
 #include <xrpl/basics/chrono.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/jss.h>
@@ -22,13 +23,15 @@ RCLCxPeerPos::RCLCxPeerPos(
     Proposal const& proposal)  // trivially copyable
     : publicKey_(publicKey), suppression_(suppression), proposal_(proposal)
 {
-    // The maximum allowed size of a signature is 72 bytes; we verify
-    // this elsewhere, but we want to be extra careful here:
+    // The maximum allowed size of a signature is the largest signature of any
+    // key algorithm of this build; we verify this elsewhere, but we want to be
+    // extra careful here:
+    constexpr auto maxSize = maxSignatureSize(EnabledAlgorithms::compiled());
     XRPL_ASSERT(
-        !signature.empty() && signature.size() <= signature_.capacity(),
+        !signature.empty() && signature.size() <= maxSize,
         "xrpl::RCLCxPeerPos::RCLCxPeerPos : valid signature size");
 
-    if (!signature.empty() && signature.size() <= signature_.capacity())
+    if (!signature.empty() && signature.size() <= maxSize)
         signature_.assign(signature.begin(), signature.end());
 }
 

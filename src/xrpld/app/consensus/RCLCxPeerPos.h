@@ -7,11 +7,10 @@
 #include <xrpl/consensus/ConsensusProposal.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/HashPrefix.h>
-#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/UintTypes.h>
 
-#include <boost/container/static_vector.hpp>
+#include <boost/container/small_vector.hpp>
 
 #include <cstdint>
 #include <string>
@@ -102,9 +101,9 @@ private:
     PublicKey publicKey_;
     UInt256 suppression_;
     Proposal proposal_;
-    // Holds the largest signature of any key algorithm of this build.
-    boost::container::static_vector<std::uint8_t, maxSignatureSize(EnabledAlgorithms::compiled())>
-        signature_;
+    // Holds a secp256k1 signature, at most 72 bytes, in the object; a larger
+    // signature goes on the heap, so each proposal costs only its own size.
+    boost::container::small_vector<std::uint8_t, 72> signature_;
 
     template <class Hasher>
     void
