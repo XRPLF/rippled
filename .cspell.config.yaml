@@ -106,6 +106,8 @@ words:
   - dcmake
   - DDILITHIUM
   - dearmor
+  - decapsulate
+  - decapsulation
   - decryptor
   - dedented
   - dedup
@@ -195,6 +197,7 @@ words:
   - misprediction
   - missingok
   - mldsa
+  - mlkem
   - mptbalance
   - MPTDEX
   - mptflags
