@@ -224,9 +224,6 @@ public:
     static std::optional<RPCTrustLine>
     makeItem(AccountID const& accountID, SLE::ConstRef sle);
 
-    static std::vector<RPCTrustLine>
-    getItems(AccountID const& accountID, ReadView const& view);
-
 private:
     Rate lowQualityIn_;
     Rate lowQualityOut_;

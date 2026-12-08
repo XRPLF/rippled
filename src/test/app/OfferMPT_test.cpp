@@ -1,3 +1,4 @@
+// cspell:words fundable
 #include <test/jtx/AMM.h>
 #include <test/jtx/CaptureLogs.h>
 #include <test/jtx/Env.h>
@@ -538,9 +539,9 @@ public:
                 // carol's offer can be partially crossed when EUR is IOU:
                 // 10e-3EUR/1USD
                 using TEur = std::decay_t<decltype(eur)>;
-                static constexpr bool kIsEuriou = std::is_same_v<TEur, IOU>;
+                static constexpr bool kIsEurIou = std::is_same_v<TEur, IOU>;
                 // partially crossed if IOU, removed but not taken if MPT
-                auto const balanceCarolUSD = kIsEuriou ? usd(0) : initialCarolUSD;
+                auto const balanceCarolUSD = kIsEurIou ? usd(0) : initialCarolUSD;
 
                 env.require(Offers(carol, 0), Balance(carol, balanceCarolUSD));
                 if (crossBothOffers)
@@ -551,7 +552,7 @@ public:
                 else
                 {
                     // partially crossed if IOU, not crossed if MPT
-                    auto const balanceAliceUSD = kIsEuriou ? usd(1) : usd(0);
+                    auto const balanceAliceUSD = kIsEurIou ? usd(1) : usd(0);
                     env.require(Offers(alice, 1), Balance(alice, balanceAliceUSD));
                 }
             }
@@ -608,9 +609,9 @@ public:
                     // carol's offer can be partially crossed when EUR is IOU:
                     // 10e-3EUR/1USD
                     using TEur = std::decay_t<decltype(eur)>;
-                    static constexpr bool kIsEuriou = std::is_same_v<TEur, IOU>;
+                    static constexpr bool kIsEurIou = std::is_same_v<TEur, IOU>;
                     // partially crossed if IOU, removed but not taken if MPT
-                    auto const balanceCarolUSD = kIsEuriou ? usd(0) : initialCarolUSD;
+                    auto const balanceCarolUSD = kIsEurIou ? usd(0) : initialCarolUSD;
                     env.require(Offers(carol, 0));
                     env.require(Balance(carol, balanceCarolUSD));
                 }
@@ -2540,7 +2541,7 @@ public:
     testNegativeBalance(FeatureBitset features)
     {
         // This test creates an offer test for negative balance
-        // with transfer fees and miniscule funds.
+        // with transfer fees and minuscule funds.
         testcase("Negative Balance");
 
         using namespace jtx;
@@ -5617,7 +5618,7 @@ public:
                 //  takerGets:2230.682446713524, takerPays: 0.035378
                 // MPT test has the same order of magnitude for the scaled
                 // values and the first 5 digits match. Is the difference due to
-                // int arithmetics?
+                // int arithmetic?
                 BEAST_EXPECT(offer[sfTakerGets] == jpy(2'230'659'191'281'247));
                 BEAST_EXPECT(offer[sfTakerPays] == btc(3'537'743'015'958'622));
             }
