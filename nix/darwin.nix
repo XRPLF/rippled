@@ -6,10 +6,16 @@
 { pkgs }:
 let
   inherit (import ./packages.nix { inherit pkgs; })
+    gccPackage
     llvmVersion
     llvmPackages
+    mkGcov
     mkVersionedToolLinks
+    patchGccCc
     ;
+
+  # nixpkgs' gcc with the libsanitizer patch.
+  gccCc = patchGccCc gccPackage.cc;
 
   # nixpkgs keeps libresolv out of the macOS SDK, so neither c-ares' `-lresolv`
   # nor grpc's <arpa/nameser.h> resolves. Headers can come from nixpkgs; the
@@ -59,6 +65,13 @@ in
       ];
     })
   ];
+
+  # For the dev shell, built like nixpkgs' gcc<version>Stdenv.
+  gccStdenv = pkgs.overrideCC pkgs.gccStdenv (pkgs.wrapCC gccCc);
+  gcov = mkGcov {
+    name = "darwin";
+    cc = gccCc;
+  };
 
   # Without these CMake asks `xcrun` and gets the Command Line Tools SDK, whose
   # headers clash with the Nix libc++ ones.

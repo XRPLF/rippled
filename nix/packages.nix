@@ -15,6 +15,15 @@ let
   llvmVersion = 23;
 
   gccPackage = pkgs."gcc${toString gccVersion}";
+
+  # Backports UBSan's __ubsan_default_suppressions() hook to an unwrapped gcc.
+  # TODO: drop it with GCC 17.
+  patchGccCc =
+    cc:
+    cc.overrideAttrs (old: {
+      patches = (old.patches or [ ]) ++ [ ./patches/gcc-ubsan-default-suppressions.patch ];
+    });
+
   llvmPackages =
     let
       stock = pkgs."llvmPackages_${toString llvmVersion}";
@@ -130,6 +139,7 @@ in
     llvmPackages
     mkVersionedToolLinks
     mkGcov
+    patchGccCc
     ;
 
   commonPackages =

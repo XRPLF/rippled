@@ -2,7 +2,7 @@
 # cspell:words seccomp
 # Run pre-compiled sanitizer binaries and confirm each emits its expected diagnostic.
 # Binaries must already exist in <bins_dir> with the layout:
-# <name>-g++ and <name>-clang++ for name in {regular,asan,tsan,ubsan}
+# <name>-g++ and <name>-clang++ for name in {regular,asan,tsan,ubsan,ubsan_suppressions}
 
 set -eo pipefail
 
@@ -57,10 +57,11 @@ declare -A expect=(
     [asan]="heap-use-after-free"
     [tsan]="data race"
     [ubsan]="signed integer overflow"
+    [ubsan_suppressions]="Suppressed overflow"
 )
 
 for compiler in g++ clang++; do
-    for name in regular asan tsan ubsan; do
+    for name in regular asan tsan ubsan ubsan_suppressions; do
         binary="${bins_dir}/${name}-${compiler}"
 
         if [ "${name}" = "tsan" ] && [ "${compiler}" = "g++" ] &&
@@ -71,7 +72,7 @@ for compiler in g++ clang++; do
             continue
         fi
 
-        if [ "${name}" = "regular" ]; then
+        if [ "${name}" = "regular" ] || [ "${name}" = "ubsan_suppressions" ]; then
             expected_rc=0
         else
             expected_rc=nonzero

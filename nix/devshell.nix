@@ -22,7 +22,8 @@ let
 
   # Custom-glibc stdenvs, matching the CI environment. darwin has no custom
   # glibc, so there they fall back to the plain nixpkgs stdenvs.
-  customGccStdenv = if pkgs.stdenv.hostPlatform.isLinux then linux.gccStdenv else plainGccStdenv;
+  # Either way, gcc carries the libsanitizer patch (see patchGccCc in packages.nix).
+  customGccStdenv = if pkgs.stdenv.hostPlatform.isLinux then linux.gccStdenv else darwin.gccStdenv;
   customClangStdenv =
     if pkgs.stdenv.hostPlatform.isLinux then linux.clangStdenv else plainClangStdenv;
 
@@ -31,7 +32,7 @@ let
     name = "plain";
     cc = gccPackage.cc;
   };
-  customGccGcov = if pkgs.stdenv.hostPlatform.isLinux then linux.gcov else plainGcov;
+  customGccGcov = if pkgs.stdenv.hostPlatform.isLinux then linux.gcov else darwin.gcov;
 
   # commonPackages whose clang tools parse with the custom toolchain's headers.
   customCommonPackages = (import ./packages.nix { inherit pkgs customGlibc; }).commonPackages;
@@ -150,7 +151,7 @@ rec {
   default = if pkgs.stdenv.hostPlatform.isDarwin then clang else gcc;
 
   # gcc/clang use the custom-glibc toolchain, matching CI. On darwin there is no
-  # custom glibc, so they fall back to the plain nixpkgs toolchain.
+  # custom glibc, so they fall back to the plain nixpkgs toolchain, with gcc patched.
   gcc = makeShell {
     shellName = "gcc";
     stdenv = customGccStdenv;
@@ -190,8 +191,9 @@ rec {
   apple-clang = no-compiler;
 }
 # The *-plain shells (stock nixpkgs toolchain) exist only on Linux: on darwin
-# gcc/clang are already plain, so these would be redundant and are omitted, which
-# makes `nix develop .#gcc-plain` fail there rather than silently aliasing gcc.
+# gcc/clang are already plain (bar gcc's libsanitizer patch), so these would be
+# redundant and are omitted, which makes `nix develop .#gcc-plain` fail there
+# rather than silently aliasing gcc.
 // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
   gcc-plain = makeShell {
     shellName = "gcc-plain";

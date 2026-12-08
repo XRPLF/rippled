@@ -69,6 +69,9 @@ On macOS there is no custom glibc, so `.#gcc` and `.#clang` are already the plai
 (except that `.#clang` uses the macOS 26 SDK's libc++, see [`nix/packages.nix`](../../nix/packages.nix)),
 and the `-plain` variants do not exist.
 
+On both platforms, `.#gcc` is patched to support UBSan's `__ubsan_default_suppressions()` hook,
+which stock GCC lacks until version 17.
+
 Use `nix flake show` to see all the available development shells.
 
 Use `nix develop .#no-compiler` to use the compiler from your system.
