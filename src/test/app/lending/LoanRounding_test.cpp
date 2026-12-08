@@ -2271,6 +2271,57 @@ private:
         }
     }
 
+    // FN-475's reproduction (FV_16), on an XRP vault, which is FixedPrecision with the fix. A
+    // loan of 1,200 XRP at 0% in 12 monthly instalments of 100 XRP, with a LateInterestRate of
+    // 12%. The borrower misses three instalments and pays them in one ledger a day after the
+    // third due date. 12% on the whole principal for the 61 days (plus the close time's
+    // rounding) is 1,200 x 12% x 61 / 365 = 24.07 XRP, charged once: the three payments may
+    // charge at most one drop more each. Charging the whole principal from each due date gave
+    // 35.6 XRP.
+    void
+    testLateInterestOverlap()
+    {
+        testcase("Late interest on overlapping overdue instalments is charged once");
+
+        LoanRow const row{
+            .name = "1,200 XRP in 12 instalments",
+            .assetType = AssetType::XRP,
+            .principal = Number{1'200},
+            .paymentTotal = 12,
+            .lateInterestRate = TenthBips32{12'000},
+            .borrowerFunds = Number{1'000},
+        };
+        auto const fixedPrecision = versionCases()[2].features;
+        withLoan(fixedPrecision, false, row, 0, [&](jtx::Env& env, LoanContext const& c) {
+            BEAST_EXPECT(
+                getVaultVersion(env.le(c.broker.vaultKeylet())) == VaultVersion::FixedPrecision);
+            std::uint32_t const month = kThirtyDays;
+            std::uint32_t const firstDue = env.le(c.loanKeylet)->at(sfNextPaymentDueDate);
+            env.close(
+                NetClock::time_point{NetClock::duration{firstDue + (2 * month) + (24 * 60 * 60)}});
+            std::int64_t const now = env.current()->parentCloseTime().time_since_epoch().count();
+            Number const principalBefore = env.le(c.loanKeylet)->at(sfPrincipalOutstanding);
+
+            Number lateInterest{0};
+            for (int instalment = 0; instalment < 3; ++instalment)
+            {
+                LatePayment const paid = payLate(env, c, principalBefore / 6, true);
+                BEAST_EXPECT(paid.ter == tesSUCCESS);
+                lateInterest += paid.lateInterest;
+            }
+            env.close();
+
+            Number const wholePrincipalOnce = principalBefore *
+                loanPeriodicRate(*row.lateInterestRate, static_cast<std::uint32_t>(now - firstDue));
+            log << "late interest " << lateInterest << " drops, whole principal once "
+                << wholePrincipalOnce << std::endl;
+            BEAST_EXPECTS(
+                lateInterest <= wholePrincipalOnce + 3 && lateInterest >= wholePrincipalOnce - 3,
+                "late interest " + to_string(lateInterest) + " drops, whole principal once " +
+                    to_string(wholePrincipalOnce));
+        });
+    }
+
     // Single late payments the new formula leaves as they were, and one it changes:
     // - A loan with one instalment and a PaymentInterval of 25 years, paid a day late. The
     //   payment is far less than one interval late: it pays a day of late interest on its whole
@@ -3351,6 +3402,7 @@ private:
         testUpgrade();
         testFeeOnlyInstalment();
         testLateInterestCatchUp();
+        testLateInterestOverlap();
         testSingleLatePayments();
         testFeeOnlyInstalmentPaidLate();
         testLatePaymentsKeepSchedule();
