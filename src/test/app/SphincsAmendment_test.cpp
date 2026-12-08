@@ -43,7 +43,6 @@
 
 #include <cstddef>
 #include <string>
-#include <tuple>
 #include <unordered_set>
 #include <vector>
 
@@ -125,37 +124,46 @@ class SphincsAmendment_test : public beast::unit_test::Suite
     {
         using namespace jtx;
         testcase("32 SLH-DSA multisign signers");
-
-        Env env{*this, features(true)};
-        Account const alice{"alice"};
-        env.fund(XRP(1000), alice);
-        env.close();
-
-        std::vector<Signer> list;
-        std::vector<Reg> regs;
-        for (std::size_t i = 0; i < STTx::kMaxMultiSigners; ++i)
+        for (bool const sphincs : {false, true})
         {
-            Account const signer{"signer" + std::to_string(i), KeyType::Sphincs};
-            list.emplace_back(signer, 1);
-            regs.emplace_back(signer);
-        }
-        env(signers(alice, STTx::kMaxMultiSigners, list));
-        env.close();
+            Env env{*this, features(sphincs)};
+            Account const alice{"alice"};
+            env.fund(XRP(1000), alice);
+            env.close();
 
-        auto const seq = env.seq(alice);
-        auto const jt = env.jt(
-            noop(alice),
-            Msig(regs),
-            Fee((STTx::kMaxMultiSigners + 1) * env.current()->fees().base));
-        if (!BEAST_EXPECT(jt.stx))
-            return;
-        Serializer s;
-        jt.stx->add(s);
-        BEAST_EXPECTS(s.size() < kTxMaxSizeBytes, std::to_string(s.size()));
-        BEAST_EXPECTS(s.size() > STTx::kMaxMultiSigners * 7856, std::to_string(s.size()));
-        env(jt);
-        env.close();
-        BEAST_EXPECT(env.seq(alice) == seq + 1);
+            std::vector<Signer> list;
+            std::vector<Reg> regs;
+            for (std::size_t i = 0; i < STTx::kMaxMultiSigners; ++i)
+            {
+                Account const signer{"signer" + std::to_string(i), KeyType::Sphincs};
+                list.emplace_back(signer, 1);
+                regs.emplace_back(signer);
+            }
+            env(signers(alice, STTx::kMaxMultiSigners, list));
+            env.close();
+
+            auto const seq = env.seq(alice);
+            auto const jt = env.jt(
+                noop(alice),
+                Msig(regs),
+                Fee((STTx::kMaxMultiSigners + 1) * env.current()->fees().base));
+            if (!BEAST_EXPECT(jt.stx))
+                continue;
+            Serializer s;
+            jt.stx->add(s);
+            BEAST_EXPECTS(s.size() < kTxMaxSizeBytes, std::to_string(s.size()));
+            BEAST_EXPECTS(s.size() > STTx::kMaxMultiSigners * 7856, std::to_string(s.size()));
+            if (sphincs)
+            {
+                env(jt);
+            }
+            else
+            {
+                env(jt, Rpc("invalidTransaction", "fails local checks: Invalid signature."));
+            }
+            env.close();
+            BEAST_EXPECT(env.seq(alice) == (sphincs ? seq + 1 : seq));
+        }
     }
 
     void
@@ -188,7 +196,17 @@ class SphincsAmendment_test : public beast::unit_test::Suite
                 jv[jss::RawTransactions][i][jss::RawTransaction] =
                     batch::Inner(pay(senders[i], bob, XRP(1)), env.seq(senders[i])).getTxn();
             }
-            env(jv, batch::Sig(std::vector<Reg>(senders.begin(), senders.end())), Ter(std::ignore));
+            batch::Sig const batchSigners{std::vector<Reg>(senders.begin(), senders.end())};
+            if (sphincs)
+            {
+                env(jv, batchSigners);
+            }
+            else
+            {
+                env(jv,
+                    batchSigners,
+                    Rpc("invalidTransaction", "fails local checks: Invalid signature."));
+            }
             env.close();
             BEAST_EXPECT(env.balance(bob) == (sphincs ? XRP(1000 + kMaxBatchTxCount) : XRP(1000)));
         }
@@ -312,26 +330,41 @@ class SphincsAmendment_test : public beast::unit_test::Suite
         using namespace jtx;
         testcase("sign RPC with key_type sphincs");
 
-        Env env{*this, features(true)};
-        Account const alice{"alice", KeyType::Sphincs};
-        Account const bob{"bob"};
-        env.fund(XRP(1000), noripple(alice), bob);
-        env.close();
+        // Signing is outside consensus: sign returns a SLH-DSA signature with or without
+        // QuantumSphincs, and submit refuses the signed blob until the amendment is enabled.
+        for (bool const sphincs : {false, true})
+        {
+            Env env{*this, features(sphincs)};
+            Account const alice{"alice", KeyType::Sphincs};
+            Account const bob{"bob"};
+            env.fund(XRP(1000), noripple(alice), bob);
+            env.close();
 
-        json::Value params;
-        params[jss::key_type] = "sphincs";
-        params[jss::passphrase] = "alice";
-        params[jss::tx_json] = pay(alice, bob, XRP(10));
-        auto const signedTx = env.rpc("json", "sign", to_string(params))[jss::result];
-        BEAST_EXPECTS(!signedTx.isMember(jss::error), signedTx.toStyledString());
-        BEAST_EXPECT(signedTx[jss::tx_json][jss::SigningPubKey] == strHex(alice.pk()));
+            json::Value params;
+            params[jss::key_type] = "sphincs";
+            params[jss::passphrase] = "alice";
+            params[jss::tx_json] = pay(alice, bob, XRP(10));
+            auto const signedTx = env.rpc("json", "sign", to_string(params))[jss::result];
+            BEAST_EXPECTS(!signedTx.isMember(jss::error), signedTx.toStyledString());
+            BEAST_EXPECT(signedTx[jss::tx_json][jss::SigningPubKey] == strHex(alice.pk()));
 
-        json::Value submit;
-        submit[jss::tx_blob] = signedTx[jss::tx_blob];
-        auto const applied = env.rpc("json", "submit", to_string(submit))[jss::result];
-        BEAST_EXPECTS(applied[jss::engine_result] == "tesSUCCESS", applied.toStyledString());
-        env.close();
-        BEAST_EXPECT(env.balance(bob) == XRP(1010));
+            json::Value submit;
+            submit[jss::tx_blob] = signedTx[jss::tx_blob];
+            auto const result = env.rpc("json", "submit", to_string(submit))[jss::result];
+            if (sphincs)
+            {
+                BEAST_EXPECTS(result[jss::engine_result] == "tesSUCCESS", result.toStyledString());
+            }
+            else
+            {
+                BEAST_EXPECTS(result[jss::error] == "invalidTransaction", result.toStyledString());
+                BEAST_EXPECTS(
+                    result[jss::error_exception] == "fails local checks: Invalid signature.",
+                    result.toStyledString());
+            }
+            env.close();
+            BEAST_EXPECT(env.balance(bob) == (sphincs ? XRP(1010) : XRP(1000)));
+        }
     }
 
     void

@@ -19,6 +19,7 @@
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/jss.h>
+#include <xrpl/server/Manifest.h>
 
 #include <boost/algorithm/string/join.hpp>
 #include <boost/range/adaptor/transformed.hpp>
@@ -458,6 +459,8 @@ private:
             to_string(jv));
         for (auto const& key : keys)
             BEAST_EXPECT(env.app().getValidators().listed(key));
+        BEAST_EXPECT(
+            env.app().getValidatorManifests().getSigningKey(master.first) == signing.first);
     }
 
 public:

@@ -1704,6 +1704,33 @@ struct PayChan_test : public beast::unit_test::Suite
     }
 
     void
+    testAuthVerifySphincs(FeatureBitset features)
+    {
+        testcase("PayChan Auth/Verify RPC with key_type sphincs");
+        using namespace jtx;
+
+        // channel_authorize and channel_verify read no ledger rules: a SLH-DSA key signs and
+        // verifies an authorization with or without QuantumSphincs.
+        for (bool const sphincs : {false, true})
+        {
+            Env env{*this, sphincs ? features : features - featureQuantumSphincs};
+            auto const alice = Account("alice", KeyType::Sphincs);
+            auto const bob = Account("bob");
+            auto const chan = to_string(channel(alice, bob, 1));
+
+            auto const rs = env.rpc("channel_authorize", "alice", "sphincs", chan, "1000");
+            auto const sig = rs[jss::result][jss::signature].asString();
+            BEAST_EXPECTS(sig.size() == 2 * 7856, rs.toStyledString());
+
+            auto const pkHex = strHex(alice.pk());
+            auto const rv = env.rpc("channel_verify", pkHex, chan, "1000", sig);
+            BEAST_EXPECTS(rv[jss::result][jss::signature_verified].asBool(), rv.toStyledString());
+            auto const rvOther = env.rpc("channel_verify", pkHex, chan, "1001", sig);
+            BEAST_EXPECT(!rvOther[jss::result][jss::signature_verified].asBool());
+        }
+    }
+
+    void
     testOptionalFields(FeatureBitset features)
     {
         testcase("Optional Fields");
@@ -2281,6 +2308,7 @@ struct PayChan_test : public beast::unit_test::Suite
         testAccountChannelsRPCSenderOnly(features);
         testAccountChannelAuthorize(features);
         testAuthVerifyRPC(features);
+        testAuthVerifySphincs(features);
         testOptionalFields(features);
         testMalformedPK(features);
         testMetaAndOwnership(features);

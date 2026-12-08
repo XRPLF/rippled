@@ -4361,6 +4361,10 @@ private:
                     ListDisposition::Accepted);
                 BEAST_EXPECT(trustedKeys->listed(sphincsValidator.masterPublic) == sphincs);
                 BEAST_EXPECT(trustedKeys->listed(falconValidator.masterPublic) == falcon);
+                // The SLH-DSA manifest the list carries reaches the cache only with its amendment.
+                BEAST_EXPECT(
+                    manifests.getSigningKey(sphincsValidator.masterPublic) ==
+                    (sphincs ? sphincsValidator.signingPublic : sphincsValidator.masterPublic));
             }
         }
 
