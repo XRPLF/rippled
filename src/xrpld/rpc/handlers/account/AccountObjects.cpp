@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -301,31 +302,34 @@ doAccountObjects(rpc::JsonContext& context)
         {
             json::StaticString name;
             LedgerEntryType type;
+            bool isDeletionBlocker;
         } static constexpr kDeletionBlockers[] = {
-            {.name = jss::check, .type = ltCHECK},
-            {.name = jss::escrow, .type = ltESCROW},
-            {.name = jss::nft_page, .type = ltNFTOKEN_PAGE},
-            {.name = jss::payment_channel, .type = ltPAYCHAN},
-            {.name = jss::state, .type = ltRIPPLE_STATE},
-            {.name = jss::mpt_issuance, .type = ltMPTOKEN_ISSUANCE},
-            {.name = jss::mptoken, .type = ltMPTOKEN},
-            {.name = jss::permissioned_domain, .type = ltPERMISSIONED_DOMAIN},
-            {.name = jss::vault, .type = ltVAULT},
-            {.name = jss::sponsorship, .type = ltSPONSORSHIP},
-            {.name = jss::transaction_proposal, .type = ltTRANSACTION_PROPOSAL},
+#pragma push_macro("LEDGER_ENTRY")
+#undef LEDGER_ENTRY
+
+#define LEDGER_ENTRY(tag, value, name, rpcName, deletionBlocker, ...) \
+    {jss::rpcName, tag, deletionBlocker == DeletionBlocker::Yes},
+
+#include <xrpl/protocol/detail/ledger_entries.macro>
+
+#undef LEDGER_ENTRY
+#pragma pop_macro("LEDGER_ENTRY")
         };
 
         typeFilter.emplace();
         typeFilter->reserve(std::size(kDeletionBlockers));
 
-        for (auto [name, type] : kDeletionBlockers)
+        for (auto [name, type, isDeletionBlocker] : kDeletionBlockers)
         {
-            if (params.isMember(jss::type) && name != params[jss::type])
+            if (isDeletionBlocker)
             {
-                continue;
-            }
+                if (params.isMember(jss::type) && name != params[jss::type])
+                {
+                    continue;
+                }
 
-            typeFilter->push_back(type);
+                typeFilter->push_back(type);
+            }
         }
     }
     else
