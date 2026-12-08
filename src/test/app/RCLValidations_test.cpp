@@ -709,8 +709,8 @@ class RCLValidations_test : public beast::unit_test::Suite
                 BEAST_EXPECTS(trusted == 2, std::to_string(trusted));
             }
 
-            // A report about a validator that is not trusted has info
-            // severity, so this server writes none.
+            // The handler does not keep a validation of a validator that is
+            // not listed, so it reports no fault for one.
             handleNewValidation(
                 env.app(), peerValidation(stranger, now, hash, seq), "test", env.journal);
             handleNewValidation(
@@ -760,6 +760,11 @@ class RCLValidations_test : public beast::unit_test::Suite
                 std::make_unique<CaptureLogs>(&logs),
                 beast::Severity::Info};
             env.close();
+
+            // The server lists `stranger` and does not trust it, because no
+            // round starts after the load. The handler does not keep a
+            // validation of a validator that is not listed.
+            BEAST_EXPECT(env.app().getValidators().load(std::nullopt, {key}, {}));
 
             auto const now = env.timeKeeper().now();
             auto const hash = env.closed()->header().hash;
