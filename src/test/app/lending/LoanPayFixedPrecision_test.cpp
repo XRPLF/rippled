@@ -2635,7 +2635,7 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
     //   1,000 x 250,020 / 31,536,000 = 7.9280822, so 7.928082 of an IOU, 8 of an MPT or XRP.
     //
     // With the fix only the principal repaid comes off the paper loss, so it drops from 1,000 to
-    // 800.
+    // 800. Without it LoanPay unimpairs the loan before the payment, so the paper loss is 0.
     void
     testLatePenaltyKeepsLossOfStillLateLoan(AssetKind kind, bool fix)
     {
@@ -2672,11 +2672,8 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         BEAST_EXPECTS(
             state.vaultAssetsTotal == Number{10'000} + lateInterest,
             "AssetsTotal " + to_string(state.vaultAssetsTotal));
-        if (fix)
-        {
-            BEAST_EXPECT(state.loanImpaired);
-            BEAST_EXPECT(state.vaultLoss == Number{800});
-        }
+        BEAST_EXPECT(state.loanImpaired == fix);
+        BEAST_EXPECT(state.vaultLoss == (fix ? Number{800} : Number{0}));
         checkVaultLoanSums(env, impaired.fixture, {impaired.loanKeylet});
     }
 
@@ -2707,18 +2704,22 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
             setupIou(env, {.depositorTrust = deposit * 100, .depositorFunds = deposit * 10});
 
         std::uint32_t const day = 24 * 60 * 60;
-        std::uint32_t const paymentTotal = late ? 1 : 3;
-        auto const fixture = setupLendingVault(
-            env, owner, depositor, asset, deposit, std::chrono::seconds{3 * 365 * day}, scale);
+        // A late payment is made inside one interval of its due date, so the whole principal is
+        // charged for every overdue second with or without fixLendingProtocolV1_2. The late loan
+        // carries no interest, so that its value over the long intervals fits the vault's limit.
+        std::uint32_t const paymentInterval = late ? 731 * day : 30 * day;
+        std::chrono::seconds const investmentWindow{late ? ((3 * 731) + 30) * day : 3 * 365 * day};
+        auto const fixture =
+            setupLendingVault(env, owner, depositor, asset, deposit, investmentWindow, scale);
         auto const loanKeylet = nextLoanKeylet(env, fixture);
         std::uint32_t const gracePeriod = 60;
         env(set(depositor, fixture.brokerKeylet.key, principal),
-            kInterestRate(percentageToTenthBips(10)),
+            kInterestRate(late ? TenthBips32{0} : percentageToTenthBips(10)),
             kLateInterestRate(lending::kMaxLateInterestRate),
             kCloseInterestRate(lending::kMaxCloseInterestRate),
             kGracePeriod(gracePeriod),
-            kPaymentInterval(30 * day),
-            kPaymentTotal(paymentTotal),
+            kPaymentInterval(paymentInterval),
+            kPaymentTotal(3),
             Sig(sfCounterpartySignature, owner),
             Fee(env.current()->fees().base * 2));
         env.close();
@@ -2727,8 +2728,6 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
             return;
 
         // Late: two years past the grace period, so late interest alone is twice the principal.
-        // With fixLendingProtocolV1_2 a late payment charges the principal it does not repay for
-        // at most one interval, so the late loan repays all of its principal in that payment.
         // Close: five days in, so the 100% close interest about doubles what is owed.
         std::uint32_t const payAt = late
             ? loanSle->at(sfNextPaymentDueDate) + gracePeriod + (730 * day)
@@ -2739,7 +2738,7 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         env(
             pay(depositor,
                 loanKeylet.key,
-                asset(principal * 4).value(),
+                asset(principal * 3).value(),
                 late ? tfLoanLatePayment : tfLoanFullPayment));
         env.close();
 
@@ -2749,7 +2748,7 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         auto const loanAfter = env.le(loanKeylet);
         if (!BEAST_EXPECT(loanAfter))
             return;
-        BEAST_EXPECT(loanAfter->at(sfPaymentRemaining) == 0);
+        BEAST_EXPECT(loanAfter->at(sfPaymentRemaining) == (late ? 2 : 0));
         checkVaultLoanSums(env, fixture, {loanKeylet}, "testPaymentDuePastSixteenDigits");
     }
 
@@ -4044,6 +4043,7 @@ public:
     {
         Number principal;
         std::uint32_t paymentTotal = 10;
+        std::uint32_t paymentInterval = 600;
         Number serviceFee{0};
         Number lateFee{0};
         Number closeFee{0};
@@ -4070,7 +4070,7 @@ public:
             kClosePaymentFee(l.closeFee),
             kLateInterestRate(l.lateInterestRate),
             kGracePeriod(60),
-            kPaymentInterval(600),
+            kPaymentInterval(l.paymentInterval),
             kPaymentTotal(l.paymentTotal),
             Sig(sfCounterpartySignature, s.owner),
             Fee(env.current()->fees().base * 2));
@@ -4400,9 +4400,12 @@ public:
     }
 
     // A late payment whose total grows past the size limit from late interest. Fixed fees are
-    // small, so LoanSet takes the loan. The payment succeeds, the invariants hold, and the value
-    // the trust lines create is within the ledger's rounding: half a unit of the payment total
-    // plus half a unit of each line it touches.
+    // small, so LoanSet takes the loan. The payment is made 49,400,000 seconds late, inside one
+    // interval, so the whole principal is charged for every overdue second with or without
+    // fixLendingProtocolV1_2: 5 * 10^13 * 49,400,000 / 31,536,000 is about 7.8 * 10^13 of late
+    // interest, on an instalment of 2.5 * 10^13. Two intervals fit the vault's investment window.
+    // The payment succeeds, the invariants hold, and the value the trust lines create is within the
+    // ledger's rounding: half a unit of the payment total plus half a unit of each line it touches.
     void
     testLateInterestPastLimit(VKind kind)
     {
@@ -4418,10 +4421,8 @@ public:
             kind,
             {
                 .principal = Number{5'000'000'000'000'001LL, -2},
-                // A single instalment: with fixLendingProtocolV1_2 a late payment charges the
-                // principal it does not repay for at most one interval, so only a payment that
-                // repays all of it is charged for every overdue second.
-                .paymentTotal = 1,
+                .paymentTotal = 2,
+                .paymentInterval = 49'500'000,
                 .lateFee = Number{12'345, -2},
                 .lateInterestRate = lending::kMaxLateInterestRate,
                 .deposit = Number{9, 13},
@@ -4432,7 +4433,7 @@ public:
             return;
         env.close(
             NetClock::time_point{
-                NetClock::duration{loanBefore->at(sfNextPaymentDueDate) + 160'000'000}});
+                NetClock::duration{loanBefore->at(sfNextPaymentDueDate) + 49'400'000}});
 
         auto const vaultBefore = env.le(s.vault);
         if (!BEAST_EXPECT(vaultBefore))
