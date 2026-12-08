@@ -651,6 +651,9 @@ TxQApplyImpl::retrieveTxToReplace()
     {
         // Only a regular tx can replace a queued regular tx. A Batch or an inner tx can't replace,
         // and can't be replaced.
+        // This also rejects a tfOnlyOne or tfIndependent Batch whose inner txs share a sequence or
+        // ticket as alternatives: the queue holds one entry per sequence or ticket, so such a Batch
+        // can only be applied directly.
         if (parentTx_ || tx_->getTxnType() == ttBATCH || !isRegular(existingIter->second))
             return ApplyResult{telCAN_NOT_QUEUE, false};
 
@@ -1067,22 +1070,27 @@ TxQApplyImpl::processQueueIsFull()
             return ApplyResult{telCAN_NOT_QUEUE_FULL, false};
         }
 
+        // A Batch and its inner txs can't be evicted. Evicting an earlier entry instead would
+        // leave the last one behind a sequence gap, so skip accounts whose last entry is part of a
+        // Batch.
         auto lastRIter = txq_.byFee_.rbegin();
-        while (lastRIter != txq_.byFee_.rend() && lastRIter->account == accID_)
+        while (lastRIter != txq_.byFee_.rend() &&
+               (lastRIter->account == accID_ ||
+                !isRegular(txq_.byAccount_.at(lastRIter->account).transactions.rbegin()->second)))
         {
             ++lastRIter;
         }
         if (lastRIter == txq_.byFee_.rend())
         {
-            // The only way this condition can happen is if the entire
-            // queue is filled with transactions from this account. This
-            // is impossible with default settings - minimum queue size
+            // The queue is filled with transactions from this account and
+            // accounts whose last entry is part of a Batch. Without Batches,
+            // this is impossible with default settings - minimum queue size
             // is 2000, and an account can only have 10 transactions
             // queued. However, it can occur if settings are changed,
             // and there is unit test coverage.
             JLOG(j_.info()) << "Queue is full, and transaction " << txID_
                             << " would kick a transaction from the same account (" << accID_
-                            << ") out of the queue.";
+                            << ") or a Batch out of the queue.";
             return ApplyResult{telCAN_NOT_QUEUE_FULL, false};
         }
         auto const& endAccount = txq_.byAccount_.at(lastRIter->account);
@@ -1128,16 +1136,6 @@ TxQApplyImpl::processQueueIsFull()
             XRPL_ASSERT(
                 dropRIter->second.account == lastRIter->account,
                 "xrpl::TxQApplyImpl::processQueueIsFull : cheapest transaction found");
-
-            // A Batch and its inner txs can't be evicted. Evicting an earlier entry instead would
-            // leave the last one behind a sequence gap.
-            if (!isRegular(dropRIter->second))
-            {
-                JLOG(j_.info()) << "Queue is full, and transaction " << txID_
-                                << " can't evict the last item of account " << lastRIter->account
-                                << ", which is part of a Batch.";
-                return ApplyResult{telCAN_NOT_QUEUE_FULL, false};
-            }
 
             JLOG(j_.info()) << "Removing last item of account " << lastRIter->account
                             << " from queue with average fee of " << endEffectiveFeeLevel
@@ -1191,6 +1189,7 @@ TxQApplyImpl::applyImplPrelockInner()
 {
     std::vector<TxQApplyImpl> vec;
     vec.reserve(tx_->getBatchTransactions().size());
+    TER staleTer = tesSUCCESS;
 
     for (auto const& tx : tx_->getBatchTransactions())
     {
@@ -1218,6 +1217,9 @@ TxQApplyImpl::applyImplPrelockInner()
                 (err->ter != tefPAST_SEQ && err->ter != tefNO_TICKET))
                 return std::unexpected(*err);
 
+            if (isTesSuccess(staleTer))
+                staleTer = err->ter;
+
             // The inner tx can never apply, so drop its processor and don't queue it.
             vec.pop_back();
 
@@ -1227,9 +1229,10 @@ TxQApplyImpl::applyImplPrelockInner()
         }
     }
 
-    // No inner tx can apply.
+    // No inner tx can apply. The Batch is well formed, so report the stale sequence or ticket,
+    // which is not cached as a malformed tx.
     if (vec.empty())
-        return std::unexpected(ApplyResult{temINVALID_INNER_BATCH, false});
+        return std::unexpected(ApplyResult{staleTer, false});
 
     return vec;
 }
@@ -1774,25 +1777,12 @@ TxQ::erase(
     TxQ::TxQAccount::TxMap::const_iterator begin,
     TxQ::TxQAccount::TxMap::const_iterator end) -> TxQAccount::TxMap::iterator
 {
-    auto const endSeq =
-        end == txQAccount.transactions.end() ? std::nullopt : std::optional<SeqProxy>(end->first);
-    std::vector<std::shared_ptr<STTx const>> batches;
-
     for (auto it = begin; it != end; ++it)
     {
-        XRPL_ASSERT(it->second.txn, "xrpl::TxQ::erase : transaction exists");
-        XRPL_ASSERT(!it->second.parentTx, "xrpl::TxQ::erase : erase regular tx (not batch inner)");
-        if (it->second.txn->getTxnType() == ttBATCH)
-            batches.push_back(it->second.txn);
-
+        XRPL_ASSERT(TxQApplyImpl::isRegular(it->second), "xrpl::TxQ::erase : regular tx");
         byFee_.erase(byFee_.iterator_to(it->second));
     }
-    txQAccount.transactions.erase(begin, end);
-
-    for (auto const& batch : batches)
-        TxQApplyImpl::removeUnit(byAccount_, byFee_, batch);
-
-    return endSeq ? txQAccount.transactions.lower_bound(*endSeq) : txQAccount.transactions.end();
+    return txQAccount.transactions.erase(begin, end);
 }
 
 ApplyResult
@@ -1819,10 +1809,11 @@ TxQ::tryClearAccountQueueUpThruTx(
     auto endTxIter = accountIter->second.transactions.lower_bound(tSeqProx);
     auto const dist = std::distance(beginTxIter, endTxIter);
 
-    // Can't clean if there is inner tx in queue
+    // Can't clear through a Batch or an inner tx: applying a Batch here would skip the check that
+    // its inner txs are ready on their own accounts.
     for (auto it = beginTxIter; it != endTxIter; ++it)
     {
-        if (it->second.parentTx)
+        if (!TxQApplyImpl::isRegular(it->second))
             return {telINSUF_FEE_P, false};
     }
 
@@ -2074,10 +2065,11 @@ TxQApplyImpl::apply()
     for (auto& inner : inners)
     {
         inner.txqLock_ = txqLock_;
-        if (inner.applyImpl().ter != terQUEUED)
+        // Report the inner tx's own result: it reflects the current queue, not a malformed Batch.
+        if (auto const innerRes = inner.applyImpl(); innerRes.ter != terQUEUED)
         {
             rollback();
-            return {temINVALID_INNER_BATCH, false};
+            return {innerRes.ter, false};
         }
     }
 

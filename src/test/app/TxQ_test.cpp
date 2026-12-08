@@ -5033,7 +5033,7 @@ public:
         // 4) Multi-account Batch that fails to queue all inners. The first
         //    inner (bob) queues, but the second inner (carol) fails during
         //    processInnerBatch (carol's inner carries a future sequence, so it
-        //    is not runnable).
+        //    is not runnable). The Batch reports carol's inner result.
         {
             Env env(
                 *this,
@@ -5074,7 +5074,7 @@ public:
                 batch::Inner(pay(bob, alice, XRP(1)), bobSeq),
                 batch::Inner(pay(carol, alice, XRP(1)), carolSeq + 5),
                 batch::Sig(bob, carol),
-                Ter(temINVALID_INNER_BATCH));
+                Ter(terPRE_SEQ));
 
             // The Batch was rolled back: nothing remains queued.
             BEAST_EXPECT(env.seq(bob) == bobSeq);
@@ -5395,7 +5395,7 @@ public:
         //     whose bob inner sits at bob@bobSeq. The inner attempts to replace
         //     bob's queued tx, which is refused with telCAN_NOT_QUEUE; this
         //     fails the whole Batch, which the outer surfaces as
-        //     temINVALID_INNER_BATCH.
+        //     telCAN_NOT_QUEUE.
         {
             Env env(
                 *this,
@@ -5427,12 +5427,12 @@ public:
 
             // Submit a Batch (outer alice) whose bob inner sits at bob@bobSeq,
             // colliding with bob's queued regular tx. The inner cannot replace
-            // it, so the Batch fails as temINVALID_INNER_BATCH.
+            // it, so the Batch fails as telCAN_NOT_QUEUE.
             env(batch::outer(alice, aliceSeq, batchFee, tfAllOrNothing),
                 batch::Inner(noop(alice), aliceSeq + 1),
                 batch::Inner(noop(bob), bobSeq),
                 batch::Sig(bob),
-                Ter(temINVALID_INNER_BATCH));
+                Ter(telCAN_NOT_QUEUE));
         }
 
         // 12) Full-queue eviction must not select a Batch inner tx.
@@ -5445,7 +5445,8 @@ public:
         //     low-fee regular tx at bobSeq and a Batch inner at bobSeq+1 (its
         //     highest seq). The inner can't be evicted, and dropping bob's
         //     regular tx at bobSeq instead would leave the inner behind a
-        //     sequence gap, so the incoming tx is rejected.
+        //     sequence gap, so bob is skipped and the next cheapest account
+        //     (alice, whose last entry is a regular tx) is evicted from.
         //     maxSize_ = max(2 * 3, 6) = 6.
         {
             Env env(
@@ -5499,24 +5500,28 @@ public:
             // Top the queue up with higher-fee alice txs (behind the Batch)
             // until byFee_ is full (maxSize_ == 6). bob's regular tx stays the
             // cheapest byFee_ entry.
-            for (std::uint32_t seq = aliceSeq + 2;
-                 env.app().getTxQ().getMetrics(*env.current()).txCount < 6;
-                 ++seq)
-            {
-                env(noop(alice), Seq(seq), Fee(baseFee * 2), Ter(terQUEUED));
-            }
+            auto const missing = static_cast<std::uint32_t>(
+                6 -
+                std::min<std::size_t>(6, env.app().getTxQ().getMetrics(*env.current()).txCount));
+            for (std::uint32_t i = 0; i < missing; ++i)
+                env(noop(alice), Seq(aliceSeq + 2 + i), Fee(baseFee * 2), Ter(terQUEUED));
             BEAST_EXPECT(env.app().getTxQ().getMetrics(*env.current()).txCount == 6);
+
+            auto const preAliceQueue = env.app().getTxQ().getAccountTxs(alice.id()).size();
 
             // A high-fee tx from carol triggers processQueueIsFull(). The
             // cheapest account (bob) has a Batch inner at its highest seq
-            // (bobSeq+1); the eviction logic skips it, and refuses to drop bob's
-            // regular tx at bobSeq since the inner depends on it.
-            env(noop(carol), Seq(carolSeq), Fee(baseFee * 100), Ter(telCAN_NOT_QUEUE_FULL));
+            // (bobSeq+1), so bob is skipped, and alice's last regular tx is
+            // evicted instead.
+            env(noop(carol), Seq(carolSeq), Fee(baseFee * 100), Ter(terQUEUED));
 
-            // Nothing was evicted: bob keeps both entries without a gap.
+            // bob keeps both entries without a gap; alice lost her last tx.
             BEAST_EXPECT(env.app().getTxQ().getMetrics(*env.current()).txCount == 6);
+            BEAST_EXPECT(env.app().getTxQ().getAccountTxs(carol.id()).size() == 1);
+            BEAST_EXPECT(env.app().getTxQ().getAccountTxs(alice.id()).size() == preAliceQueue - 1);
             auto const bobQueue = env.app().getTxQ().getAccountTxs(bob.id());
-            BEAST_EXPECT(bobQueue.size() == 2);
+            if (!BEAST_EXPECT(bobQueue.size() == 2))
+                return;
             BEAST_EXPECT(bobQueue.front().seqProxy == SeqProxy::rawSequence(bobSeq));
             BEAST_EXPECT(bobQueue.back().seqProxy == SeqProxy::rawSequence(bobSeq + 1));
         }
@@ -5968,7 +5973,10 @@ public:
             // A single low-fee payment of 0.1 XRP to dest.
             env(pay(alice, dest, XRP(0.1)), Seq(aliceSeq), Ter(terQUEUED));
         }
-        auto const replacedId = txQ.getAccountTxs(alice.id()).front().txn->getTransactionID();
+        auto const replacedQueue = txQ.getAccountTxs(alice.id());
+        if (!BEAST_EXPECT(!replacedQueue.empty()))
+            return;
+        auto const replacedId = replacedQueue.front().txn->getTransactionID();
 
         // The incoming Batch (outer alice) is submitted at the same aliceSeq,
         // paying a fee above the retry bump but below the open-ledger fee level
@@ -6121,9 +6129,9 @@ public:
     // Helper for testBatchQueueEviction. Fills the queue so that the cheapest
     // entry is victim's (a simple tx, or a Batch when victimIsBatch), then
     // submits an incoming tx paying enough to evict it (a regular tx from
-    // carol, or a Batch from alice when incomingIsBatch). Only a regular tx can
-    // evict a regular tx. Otherwise the incoming tx is refused with
-    // telCAN_NOT_QUEUE_FULL and the queue is unchanged.
+    // carol, or a Batch from alice when incomingIsBatch). A Batch never evicts,
+    // and is refused with telCAN_NOT_QUEUE_FULL. A regular tx evicts the
+    // victim's tx, or, when the victim is a Batch, padder's last tx.
     void
     testBatchQueueEvictionCase(bool victimIsBatch, bool incomingIsBatch)
     {
@@ -6185,14 +6193,17 @@ public:
 
         // Top the queue up with higher-fee padder txs (fee level above the
         // victim's) until byFee_ is full. The victim stays the cheapest entry.
-        for (std::uint32_t seq = padderSeq; txQ.getMetrics(*env.current()).txCount < 6; ++seq)
-            env(noop(padder), Seq(seq), Fee(baseFee * 2), Ter(terQUEUED));
+        auto const missing = static_cast<std::uint32_t>(
+            6 - std::min<std::size_t>(6, txQ.getMetrics(*env.current()).txCount));
+        for (std::uint32_t i = 0; i < missing; ++i)
+            env(noop(padder), Seq(padderSeq + i), Fee(baseFee * 2), Ter(terQUEUED));
         BEAST_EXPECT(txQ.getMetrics(*env.current()).txCount == 6);
 
         // The incoming tx pays more than the victim, but below the open-ledger
         // fee level.
-        bool const evicts = !victimIsBatch && !incomingIsBatch;
+        bool const evicts = !incomingIsBatch;
         TER const expected = evicts ? TER{terQUEUED} : TER{telCAN_NOT_QUEUE_FULL};
+        auto const prePadderQueue = txQ.getAccountTxs(padder.id()).size();
         if (incomingIsBatch)
         {
             env(batch::outer(alice, aliceSeq, batch::calcBatchFee(env, 1, 2) * 8, tfAllOrNothing),
@@ -6206,12 +6217,19 @@ public:
             env(noop(carol), Seq(carolSeq), Fee(baseFee * 100), Ter(expected));
         }
 
-        // The queue is still full. On eviction carol's tx took the victim's
-        // slot; otherwise the victim (a Batch has its outer plus two inners) is
-        // intact and nothing was queued for the incoming tx.
+        // The queue is still full. On eviction carol's tx took the slot of the
+        // victim, or of padder's last tx when the victim is a Batch (its outer
+        // plus two inners stay intact). Otherwise nothing was queued for the
+        // incoming tx.
+        bool const victimEvicted = evicts && !victimIsBatch;
+        bool const padderEvicted = evicts && victimIsBatch;
         BEAST_EXPECT(txQ.getMetrics(*env.current()).txCount == 6);
         BEAST_EXPECT(
-            txQ.getAccountTxs(victim.id()).size() == (evicts ? 0u : (victimIsBatch ? 3u : 1u)));
+            txQ.getAccountTxs(victim.id()).size() ==
+            (victimEvicted ? 0u : (victimIsBatch ? 3u : 1u)));
+        BEAST_EXPECT(
+            txQ.getAccountTxs(padder.id()).size() ==
+            (padderEvicted ? prePadderQueue - 1 : prePadderQueue));
         BEAST_EXPECT(txQ.getAccountTxs(carol.id()).size() == (evicts ? 1u : 0u));
         BEAST_EXPECT(txQ.getAccountTxs(alice.id()).empty());
         BEAST_EXPECT(txQ.getAccountTxs(bob.id()).empty());
@@ -6222,10 +6240,11 @@ public:
     {
         testcase("batch queue eviction");
 
-        // When the queue is full, a regular tx may evict the cheapest queued
-        // entry only if that entry is a regular tx (see processQueueIsFull). A
-        // Batch never evicts, and is never evicted. An account whose last entry
-        // is a Batch inner is not evicted either (see testBatch).
+        // When the queue is full, a regular tx evicts the last tx of the
+        // cheapest account whose last entry is a regular tx (see
+        // processQueueIsFull). A Batch never evicts, and is never evicted. An
+        // account whose last entry is a Batch inner is skipped too (see
+        // testBatch).
 
         // parameters: victimIsBatch, incomingIsBatch
         // 1) A regular tx evicts a regular tx.
@@ -6234,7 +6253,8 @@ public:
         // 2) A Batch can't evict a regular tx.
         testBatchQueueEvictionCase(false, true);
 
-        // 3) A regular tx can't evict a Batch.
+        // 3) A regular tx can't evict a Batch, so it evicts the next cheapest
+        //    regular tx.
         testBatchQueueEvictionCase(true, false);
 
         // 4) A Batch can't evict a Batch.
@@ -6292,12 +6312,13 @@ public:
             BEAST_EXPECT(env.app().getTxQ().getAccountTxs(alice.id()).size() == 4);
         }
 
-        // 2) A Batch with ticket-based inners is cleared from the queue.
+        // 2) A queued Batch is not cleared, even with ticket-based inners.
         //    alice queues a Batch at aliceSeq whose inners use tickets (which
-        //    sort after all sequences). A regular tx at aliceSeq+1 pays enough
-        //    to clear the queue. The cleared range is
-        //    [Batch, lower_bound(aliceSeq+1)), whose `end` is the Batch's first
-        //    ticket inner.
+        //    sort after all sequences, so they are outside the range
+        //    [Batch, lower_bound(aliceSeq+1))). A regular tx at aliceSeq+1 pays
+        //    enough to clear the queue, but clearing would apply the Batch
+        //    without checking that its inners are ready, so the tx is queued
+        //    behind the Batch instead.
         {
             Env env(
                 *this,
@@ -6330,10 +6351,16 @@ public:
                 Ter(terQUEUED));
             BEAST_EXPECT(env.app().getTxQ().getAccountTxs(alice.id()).size() == 3);
 
-            env(noop(alice), Seq(aliceSeq + 1), Fee(openLedgerCost(env) * 10), Ter(tesSUCCESS));
+            env(noop(alice), Seq(aliceSeq + 1), Fee(openLedgerCost(env) * 10), Ter(terQUEUED));
 
-            // The Batch (outer + both ticket inners) and the regular tx
-            // applied, and nothing is left in the queue.
+            // Nothing applied: the Batch (outer + both ticket inners) and the
+            // regular tx are queued.
+            BEAST_EXPECT(env.seq(alice) == aliceSeq);
+            BEAST_EXPECT(env.app().getTxQ().getAccountTxs(alice.id()).size() == 4);
+
+            // Both apply from the queue.
+            for (int i = 0; i < 4; ++i)
+                env.close();
             BEAST_EXPECT(env.seq(alice) == aliceSeq + 2);
             BEAST_EXPECT(env.app().getTxQ().getAccountTxs(alice.id()).empty());
             BEAST_EXPECT(env.app().getTxQ().getMetrics(*env.current()).txCount == 0);
@@ -6464,9 +6491,10 @@ public:
         testBatchStaleInnerCase(tfIndependent, true, true, true, terQUEUED);
 
         // 4) tfUntilFailure with the stale inner first can never apply an
-        //    inner, so it is rejected both directly and from the queue.
-        testBatchStaleInnerCase(tfUntilFailure, false, true, false, temINVALID_INNER_BATCH);
-        testBatchStaleInnerCase(tfUntilFailure, true, true, false, temINVALID_INNER_BATCH);
+        //    inner, so it is rejected both directly and from the queue, with
+        //    the stale inner's result.
+        testBatchStaleInnerCase(tfUntilFailure, false, true, false, tefPAST_SEQ);
+        testBatchStaleInnerCase(tfUntilFailure, true, true, false, tefPAST_SEQ);
 
         // 5) The stale inner's account has queued txs; the Batch pays the
         //    open-ledger fee.
@@ -6628,7 +6656,7 @@ public:
             batch::Inner(noop(alice), aliceSeq + 1),
             bobInner,
             batch::Sig(bob),
-            Ter(temINVALID_INNER_BATCH));
+            Ter(telCAN_NOT_QUEUE));
 
         // Nothing applied and the queued entry (and carol's Batch) is intact.
         BEAST_EXPECT(env.seq(alice) == aliceSeq);
@@ -6646,6 +6674,93 @@ public:
             BEAST_EXPECT(env.seq(bob) == bobSeq + 1);
         if (collision == Collision::BatchInner)
             BEAST_EXPECT(env.seq(carol) == carolSeq + 2);
+    }
+
+    // Helper for testBatchSharedSlot. alice submits a Batch (mode tfOnlyOne or
+    // tfIndependent) with two inners paying dest 1 and 2 XRP that share a
+    // sequence, or a ticket when useTicket. When congested the Batch can't be
+    // queued, because the queue holds one entry per sequence or ticket.
+    // Otherwise it applies directly and only the first alternative pays.
+    void
+    testBatchSharedSlotCase(std::uint32_t mode, bool useTicket, bool congested)
+    {
+        using namespace jtx;
+
+        Env env(
+            *this,
+            makeConfig({
+                {Keys::kMinimumTxnInLedgerStandalone, "2"},
+                {Keys::kLedgersInQueue, "3"},
+                {Keys::kMaximumTxnPerAccount, "10"},
+            }));
+
+        auto const alice = Account("alice");
+        auto const dest = Account("dest");
+        auto const filler = Account("filler");
+
+        env.fund(XRP(10000), alice);
+        env.close();
+        env.fund(XRP(10000), dest);
+        env.close();
+        env.fund(XRP(10000), filler);
+        env.close();
+
+        std::uint32_t const aliceTicket{env.seq(alice) + 1};
+        if (useTicket)
+        {
+            env(ticket::create(alice, 1));
+            env.close();
+        }
+
+        if (congested)
+            fillQueue(env, filler);
+
+        auto const& txQ = env.app().getTxQ();
+        auto const aliceSeq = env.seq(alice);
+        auto const preDest = env.balance(dest);
+        auto const preTxCount = txQ.getMetrics(*env.current()).txCount;
+
+        auto const inner = [&](auto const& amount) {
+            return useTicket ? batch::Inner(pay(alice, dest, amount), 0, aliceTicket)
+                             : batch::Inner(pay(alice, dest, amount), aliceSeq + 1);
+        };
+        env(batch::outer(alice, aliceSeq, batch::calcBatchFee(env, 0, 2), mode),
+            inner(XRP(1)),
+            inner(XRP(2)),
+            Ter(congested ? TER{telCAN_NOT_QUEUE} : TER{tesSUCCESS}));
+
+        if (congested)
+        {
+            // Nothing was queued or applied.
+            BEAST_EXPECT(txQ.getAccountTxs(alice.id()).empty());
+            BEAST_EXPECT(txQ.getMetrics(*env.current()).txCount == preTxCount);
+            BEAST_EXPECT(env.seq(alice) == aliceSeq);
+            return;
+        }
+
+        // Only the first alternative applied; the second found its sequence or
+        // ticket used.
+        env.close();
+        BEAST_EXPECT(env.balance(dest) == preDest + XRP(1));
+        BEAST_EXPECT(env.seq(alice) == aliceSeq + (useTicket ? 1 : 2));
+    }
+
+    void
+    testBatchSharedSlot()
+    {
+        testcase("batch shared slot");
+
+        // Batch::preflight lets tfOnlyOne and tfIndependent inner txs share a
+        // sequence or ticket as alternatives. The queue holds one entry per
+        // sequence or ticket, so such a Batch can only be applied directly.
+        for (auto const mode : {tfOnlyOne, tfIndependent})
+        {
+            for (bool const useTicket : {false, true})
+            {
+                testBatchSharedSlotCase(mode, useTicket, false);
+                testBatchSharedSlotCase(mode, useTicket, true);
+            }
+        }
     }
 
     void
@@ -6984,7 +7099,7 @@ public:
                 blockerInner,
                 batch::Inner(noop(bob), bobSeq),
                 batch::Sig(bob),
-                Ter(temINVALID_INNER_BATCH));
+                Ter(telCAN_NOT_QUEUE_BLOCKS));
             BEAST_EXPECT(txQ.getAccountTxs(alice.id()).size() == 1);
             BEAST_EXPECT(txQ.getAccountTxs(bob.id()).empty());
             return;
@@ -7077,6 +7192,7 @@ public:
         testBatchQueueEviction();
         testBatchClearQueue();
         testBatchStaleInner();
+        testBatchSharedSlot();
         testBatchDirectCollision();
         testBatchInnerCreates();
         testBatchBlocker();
