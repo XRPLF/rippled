@@ -10,7 +10,6 @@
 #include <cstdint>
 #include <limits>  // IWYU pragma: keep
 #include <optional>
-#include <stdexcept>
 
 namespace xrpl {
 
@@ -86,9 +85,8 @@ Quality::ceilInStrict(Amounts const& amount, STAmount const& limit, bool roundUp
 }
 
 // Returns std::nullopt if a native result can't be represented, instead of
-// throwing. Pathfinding runs without transaction
-// rules, so default to the fixed behavior there to match transactions once the
-// amendment is enabled.
+// throwing. Pathfinding runs without transaction rules, so default to the
+// fixed behavior there to match transactions once the amendment is enabled.
 template <STAmount (*MulRoundFunc)(STAmount const&, STAmount const&, Asset const&, bool)>
 static std::optional<STAmount>
 tryMulRound(STAmount const& v1, STAmount const& v2, Asset const& asset, bool roundUp)
@@ -97,16 +95,11 @@ tryMulRound(STAmount const& v1, STAmount const& v2, Asset const& asset, bool rou
     {
         return MulRoundFunc(v1, v2, asset, roundUp);
     }
-    catch (std::overflow_error const&)
+    catch (AmountOutOfRange const&)
     {
-        // std::overflow_error is a std::runtime_error, so it must be caught
-        // first to keep the handler below from swallowing it. It means the
-        // computation itself overflowed, not that the result is out of range.
-        // Callers handle it, e.g. BookStep removes the offer.
-        throw;
-    }
-    catch (std::runtime_error const&)
-    {
+        // Only the result is out of range. A std::overflow_error means the
+        // computation itself overflowed and passes through to the caller,
+        // e.g. BookStep removes the offer.
         if (!asset.native() || !isFeatureEnabled(fixCleanup3_5_0, /*resultIfNoRules*/ true))
             throw;
         return std::nullopt;

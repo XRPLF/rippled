@@ -33,6 +33,37 @@
 
 namespace xrpl {
 
+/**
+ * Thrown when a value lies outside the range the asset can represent, e.g.
+ * XRP above `STAmount::kMaxNativeN`, or an XRP or MPT product that exceeds the
+ * asset's maximum.
+ *
+ * This is a protocol limit rather than an arithmetic one. `Number` and the
+ * fixed width amount types throw `std::overflow_error` when the computation
+ * itself overflows.
+ *
+ * The exception type alone does not tell the two apart. A value that does not
+ * fit the asset can throw either one, depending on which check it reaches
+ * first:
+ *
+ * 1. `AmountOutOfRange` comes from the range checks in
+ *    `STAmount::canonicalize`, e.g. XRP above `kMaxNativeN` or an MPT with an
+ *    exponent above 18, and from the XRP and MPT fast paths in `multiply` and
+ *    `mulRound`.
+ * 2. `std::overflow_error` comes from the conversion to `std::int64_t`, which
+ *    runs before some of those range checks. XRP above the `std::int64_t`
+ *    limit can throw it. So can an MPT above `kMaxMpTokenAmount` assigned from
+ *    a `Number`, because the MPT limit is the `std::int64_t` limit.
+ *
+ * A caller that must handle every value that does not fit the asset should
+ * catch both types. `catch (std::runtime_error)` also handles both.
+ */
+class AmountOutOfRange : public std::runtime_error
+{
+public:
+    using std::runtime_error::runtime_error;
+};
+
 // Internal form:
 // 1: If amount is zero, then value is zero and offset is -100
 // 2: Otherwise:
@@ -809,8 +840,8 @@ roundToAsset(
  * of a given Asset without exceeding the asset's range.
  *
  * Use this before `roundToAsset` or `STAmount{asset, value}` on unchecked
- * input, since those throw for out-of-range values, e.g. XRP above
- * `STAmount::kMaxNativeN`.
+ * input, since those throw for out-of-range values, e.g. `AmountOutOfRange`
+ * for XRP above `STAmount::kMaxNativeN`.
  *
  * @param asset The relevant asset
  * @param value The value to be checked
