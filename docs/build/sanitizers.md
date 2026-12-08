@@ -1,3 +1,5 @@
+<!-- cspell:words mainfile -->
+
 # Sanitizer Configuration for Xrpld
 
 This document explains how to properly configure and run sanitizers (`AddressSanitizer`, `UndefinedBehaviorSanitizer`, `ThreadSanitizer`) with the xrpld project.
