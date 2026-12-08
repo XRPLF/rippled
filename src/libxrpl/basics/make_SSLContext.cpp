@@ -89,6 +89,11 @@ static constexpr char kDefaultDh[] =
  */
 std::string const kDefaultCipherList = "TLSv1.2:!CBC:!DSS:!PSK:!eNULL:!aNULL";
 
+/**
+ * The TLS 1.3 key exchange groups, most preferred first.
+ */
+constexpr char kDefaultGroupList[] = "SecP384r1MLKEM1024:X25519MLKEM768:X25519:secp256r1:secp384r1";
+
 static void
 initAnonymous(boost::asio::ssl::context& context)
 {
@@ -338,6 +343,12 @@ getContext(std::string cipherList)
     if (auto const result = SSL_CTX_set_cipher_list(c->native_handle(), cipherList.c_str());
         result != 1)
         logicError("SSL_CTX_set_cipher_list failed");
+
+    // TLS 1.3 key exchange: the hybrid ML-KEM groups first, so two nodes of this build agree on
+    // SecP384r1MLKEM1024; the classical groups stay so a client without ML-KEM still connects.
+    if (auto const result = SSL_CTX_set1_groups_list(c->native_handle(), kDefaultGroupList);
+        result != 1)
+        logicError("SSL_CTX_set1_groups_list failed");
 
     c->use_tmp_dh({std::addressof(detail::kDefaultDh), sizeof(kDefaultDh)});
 
