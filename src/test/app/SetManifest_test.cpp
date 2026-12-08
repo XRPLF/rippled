@@ -5003,7 +5003,10 @@ class SetManifest_test : public beast::unit_test::Suite
 
             auto const message = std::make_shared<protocol::TMManifests>();
             message->add_list()->set_stobject(gossip);
-            makeCapturePeer(env)->onMessage(message);
+            // The overlay drops a queued message when its peer is gone, so
+            // the peer lives until the job has run.
+            auto const peer = makeCapturePeer(env);
+            peer->onMessage(message);
             env.app().getJobQueue().rendezvous();
 
             BEAST_EXPECT(manifests.revoked(master.pk()));
