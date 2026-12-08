@@ -3,6 +3,7 @@
 #include <xrpl/basics/Buffer.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/contract.h>
+#include <xrpl/crypto/secure_erase.h>
 
 #include <openssl/core_names.h>
 #include <openssl/evp.h>
@@ -12,9 +13,11 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 
 namespace xrpl {
@@ -66,14 +69,15 @@ generateKey(MLKEMVariant variant, Slice seed)
 
     if (!seed.empty())
     {
+        // OSSL_PARAM takes a non-const pointer, so the seed is copied.
+        Buffer seedCopy(seed.data(), seed.size());
         std::array<OSSL_PARAM, 2> params = {
             OSSL_PARAM_construct_octet_string(
-                OSSL_PKEY_PARAM_ML_KEM_SEED,
-                const_cast<std::uint8_t*>(
-                    seed.data()),  // NOLINT(cppcoreguidelines-pro-type-const-cast)
-                seed.size()),
+                OSSL_PKEY_PARAM_ML_KEM_SEED, seedCopy.data(), seedCopy.size()),
             OSSL_PARAM_construct_end()};
-        if (EVP_PKEY_CTX_set_params(ctx.get(), params.data()) != 1)
+        int const ok = EVP_PKEY_CTX_set_params(ctx.get(), params.data());
+        secureErase(seedCopy.data(), seedCopy.size());
+        if (ok != 1)
             Throw<std::runtime_error>("ML-KEM key generation seed refused");
     }
 
@@ -99,12 +103,12 @@ importKey(MLKEMVariant variant, Slice encapsulationKey)
 }  // namespace
 
 void
-MLKEMKeyPair::Deleter::operator()(evp_pkey_st* key) const
+MLKEMKeyPair::Deleter::operator()(EVP_PKEY* key) const
 {
     EVP_PKEY_free(key);
 }
 
-MLKEMKeyPair::MLKEMKeyPair(MLKEMVariant variant, evp_pkey_st* key) : variant_(variant), key_(key)
+MLKEMKeyPair::MLKEMKeyPair(MLKEMVariant variant, EVP_PKEY* key) : variant_(variant), key_(key)
 {
 }
 
@@ -196,27 +200,30 @@ hkdfSha256(Slice salt, Slice ikm, std::string_view info)
     if (ctx == nullptr)
         Throw<std::runtime_error>("HKDF setup failed");
 
-    // OSSL_PARAM takes non-const pointers; OpenSSL only reads these buffers.
-    // NOLINTBEGIN(cppcoreguidelines-pro-type-const-cast)
+    // OSSL_PARAM takes non-const pointers, so the inputs are copied; the key material is
+    // erased after the derivation.
+    std::string digest{"SHA256"};
+    Buffer ikmCopy(ikm.data(), ikm.size());
+    Buffer saltCopy(salt.data(), salt.size());
+    std::string infoCopy{info};
     std::array<OSSL_PARAM, 5> params = {
-        OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST, const_cast<char*>("SHA256"), 0),
-        OSSL_PARAM_construct_octet_string(
-            OSSL_KDF_PARAM_KEY, const_cast<std::uint8_t*>(ikm.data()), ikm.size()),
-        OSSL_PARAM_construct_octet_string(
-            OSSL_KDF_PARAM_INFO, const_cast<char*>(info.data()), info.size()),
+        OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST, digest.data(), 0),
+        OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_KEY, ikmCopy.data(), ikmCopy.size()),
+        OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_INFO, infoCopy.data(), infoCopy.size()),
         OSSL_PARAM_construct_end(),
         OSSL_PARAM_construct_end()};
     // OpenSSL refuses an empty salt; with none it uses RFC 5869's default of zero bytes.
-    if (!salt.empty())
+    if (!saltCopy.empty())
     {
         params[3] = OSSL_PARAM_construct_octet_string(
-            OSSL_KDF_PARAM_SALT, const_cast<std::uint8_t*>(salt.data()), salt.size());
+            OSSL_KDF_PARAM_SALT, saltCopy.data(), saltCopy.size());
     }
-    // NOLINTEND(cppcoreguidelines-pro-type-const-cast)
 
     SymmetricKey out{};
     int const ok = EVP_KDF_derive(ctx, out.data(), out.size(), params.data());
     EVP_KDF_CTX_free(ctx);
+    secureErase(ikmCopy.data(), ikmCopy.size());
+    secureErase(saltCopy.data(), saltCopy.size());
     if (ok != 1)
         Throw<std::runtime_error>("HKDF failed");
     return out;
@@ -238,7 +245,8 @@ aes256GcmSeal(SymmetricKey const& key, AesGcmNonce const& nonce, Slice plaintext
             plaintext.data(),
             static_cast<int>(plaintext.size())) != 1 ||
         EVP_EncryptFinal_ex(ctx.get(), sealed.data() + outSize, &finalSize) != 1 ||
-        static_cast<std::size_t>(outSize + finalSize) != plaintext.size() ||
+        static_cast<std::size_t>(outSize) + static_cast<std::size_t>(finalSize) !=
+            plaintext.size() ||
         EVP_CIPHER_CTX_ctrl(
             ctx.get(), EVP_CTRL_GCM_GET_TAG, kAesGcmTagSize, sealed.data() + plaintext.size()) != 1)
         Throw<std::runtime_error>("AES-256-GCM seal failed");
@@ -256,14 +264,14 @@ aes256GcmOpen(SymmetricKey const& key, AesGcmNonce const& nonce, Slice sealed)
     CipherCtx const ctx(EVP_CIPHER_CTX_new());
     int outSize = 0;
     int finalSize = 0;
-    // The tag is only read; EVP_CIPHER_CTX_ctrl takes a non-const pointer.
-    auto* const tag = const_cast<std::uint8_t*>(
-        sealed.data() + size);  // NOLINT(cppcoreguidelines-pro-type-const-cast)
+    // EVP_CIPHER_CTX_ctrl takes a non-const pointer, so the tag is copied.
+    std::array<std::uint8_t, kAesGcmTagSize> tag{};
+    std::memcpy(tag.data(), sealed.data() + size, kAesGcmTagSize);
     if (!ctx ||
         EVP_DecryptInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, key.data(), nonce.data()) != 1 ||
         EVP_DecryptUpdate(
             ctx.get(), plaintext.data(), &outSize, sealed.data(), static_cast<int>(size)) != 1 ||
-        EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_TAG, kAesGcmTagSize, tag) != 1 ||
+        EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_TAG, kAesGcmTagSize, tag.data()) != 1 ||
         EVP_DecryptFinal_ex(ctx.get(), plaintext.data() + outSize, &finalSize) != 1)
         return std::nullopt;
     return plaintext;

@@ -104,8 +104,10 @@ class PQRatchet_test : public beast::unit_test::Suite
                 if (ec)
                     return ec;
                 if (error)
+                {
                     return boost::system::errc::make_error_code(
                         boost::system::errc::protocol_error);
+                }
                 if (consumed == 0)
                     return {};
                 received.erase(received.begin(), received.begin() + consumed);

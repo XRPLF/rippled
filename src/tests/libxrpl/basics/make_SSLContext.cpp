@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 #include <openssl/bio.h>
 #include <openssl/ssl.h>
+#include <openssl/types.h>
 
 #include <memory>
 #include <string>

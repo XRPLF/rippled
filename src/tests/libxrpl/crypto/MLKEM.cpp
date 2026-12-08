@@ -27,11 +27,17 @@ expectRoundTrip(MLKEMVariant variant, std::size_t keySize, std::size_t ciphertex
     EXPECT_EQ(key.size(), keySize);
 
     auto const sent = mlkemEncapsulate(variant, key);
-    ASSERT_TRUE(sent);
+    if (!sent)
+    {
+        FAIL() << "encapsulation refused a valid key";
+    }
     EXPECT_EQ(sent->ciphertext.size(), ciphertextSize);
 
     auto const received = pair.decapsulate(sent->ciphertext);
-    ASSERT_TRUE(received);
+    if (!received)
+    {
+        FAIL() << "decapsulation refused a ciphertext of the right size";
+    }
     EXPECT_EQ(strHex(*received), strHex(sent->sharedSecret));
 }
 
@@ -51,11 +57,17 @@ TEST(MLKEM, changed_ciphertext_gives_another_secret)
 {
     auto const pair = MLKEMKeyPair::generate(MLKEMVariant::MLKEM768);
     auto sent = mlkemEncapsulate(MLKEMVariant::MLKEM768, pair.encapsulationKey());
-    ASSERT_TRUE(sent);
+    if (!sent)
+    {
+        FAIL() << "encapsulation refused a valid key";
+    }
     sent->ciphertext.data()[100] ^= 0x01;
 
     auto const received = pair.decapsulate(sent->ciphertext);
-    ASSERT_TRUE(received);
+    if (!received)
+    {
+        FAIL() << "decapsulation refused a ciphertext of the right size";
+    }
     EXPECT_NE(strHex(*received), strHex(sent->sharedSecret));
 }
 
@@ -149,7 +161,10 @@ TEST(MLKEM, aes_gcm_seal_open)
     EXPECT_EQ(sealed.size(), text.size() + 16);
 
     auto const opened = aes256GcmOpen(key, nonce, sealed);
-    ASSERT_TRUE(opened);
+    if (!opened)
+    {
+        FAIL() << "the sealed text did not open";
+    }
     EXPECT_EQ(
         std::string_view(reinterpret_cast<char const*>(opened->data()), opened->size()), text);
 
