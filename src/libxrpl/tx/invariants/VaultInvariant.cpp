@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -68,6 +69,7 @@ ValidVault::Vault::make(SLE const& from)
     self.assetsDeployed = from[~sfAssetsDeployed].value_or(Number{0});
     self.yieldUnrealized = from[~sfYieldUnrealized].value_or(Number{0});
     self.version = decodeVaultVersion(from[~sfLEVersion]);
+    self.baseScale = vaultBaseScale(self.asset, from[~sfScale].value_or(0));
     self.vaultKind = from[~sfVaultKind];
     self.subscriptionDate = from[~sfSubscriptionDate];
     self.redemptionDate = from[~sfRedemptionDate];
@@ -312,6 +314,59 @@ ValidVault::deltaShares(AccountID const& id) const
 }
 
 bool
+ValidVault::isDustExit(ReadView const& view, AccountID const& holder, Shares const& beforeShares)
+    const
+{
+    // A dust exit exists only under fixLendingProtocolV1_2.
+    if (!view.rules().enabled(fixLendingProtocolV1_2))
+        return false;
+
+    auto const& beforeVault = beforeVault_[0];
+
+    auto const holderDelta = deltaShares(holder);
+    if (!holderDelta || holderDelta->delta >= kZero)
+        return false;
+    Number const burned = -holderDelta->delta;
+    Number const sharesTotal{static_cast<std::int64_t>(beforeShares.sharesTotal)};
+    // Burning every outstanding share is a final withdrawal, not a dust exit.
+    if (burned >= sharesTotal)
+        return false;
+    // The whole balance: the holder's share MPToken is gone, or empty.
+    if (auto const token = view.read(keylet::mptoken(beforeVault.shareMPTID, holder));
+        token && token->getFieldU64(sfMPTAmount) != 0)
+        return false;
+
+    // Price the shares as assetsTotalForWithdrawal and sharesToAssetsWithdraw do, without the
+    // unrealized loss.
+    bool const isFixedPrecision = beforeVault.version == VaultVersion::FixedPrecision;
+    Number assetsTotal = beforeVault.assetsTotal;
+    if (isFixedPrecision)
+    {
+        NumberRoundModeGuard const rg(Number::RoundingMode::Downward);
+        assetsTotal = beforeVault.assetsAvailable + beforeVault.assetsDeployed;
+    }
+    // Nothing backs the shares: that zero payout is fixCleanup3_4_0's, not a dust exit.
+    if (assetsTotal <= kZero)
+        return false;
+
+    try
+    {
+        return mulDivRound(
+                   assetsTotal,
+                   burned,
+                   sharesTotal,
+                   beforeVault.asset,
+                   Number::RoundingMode::Downward,
+                   isFixedPrecision ? std::optional<int>{beforeVault.baseScale} : std::nullopt) ==
+            beast::kZero;
+    }
+    catch (std::overflow_error const&)
+    {
+        return false;  // LCOV_EXCL_LINE
+    }
+}
+
+bool
 ValidVault::isVaultEmpty(Vault const& vault)
 {
     return vault.assetsAvailable == 0 && vault.assetsTotal == 0;
@@ -488,6 +543,7 @@ ValidVault::finalize(
     bool const enforce = view.rules().enabled(featureSingleAssetVault);
     bool const fix340Enabled = view.rules().enabled(fixCleanup3_4_0);
     bool const fix350Enabled = view.rules().enabled(fixCleanup3_5_0);
+    bool const lendingFixEnabled = view.rules().enabled(fixLendingProtocolV1_2);
 
     if (!isTesSuccess(ret))
         return true;  // Do not perform checks
@@ -913,7 +969,9 @@ ValidVault::finalize(
                         result = false;
                     }
                     else if (!isValidClosedEndedGap(
-                                 *afterVault.subscriptionDate, *afterVault.redemptionDate))
+                                 view.rules(),
+                                 *afterVault.subscriptionDate,
+                                 *afterVault.redemptionDate))
                     {
                         JLOG(j.fatal())  //
                             << "Invariant failed: closed-ended vault RedemptionDate - "
@@ -1061,6 +1119,8 @@ ValidVault::finalize(
                             << "Invariant failed: deposit must change depositor balance";
                         return false;
                     }
+                    // Same rounding rule as VaultDeposit's roundsToZeroForDepositor under
+                    // fixLendingProtocolV1_2; change both together.
                     auto const localMinScale =
                         std::max(minScale, computeCoarsestScale({*maybeAccDeltaAssets}));
 
@@ -1180,8 +1240,16 @@ ValidVault::finalize(
                 // value merely rounds down to zero, so a missing delta while
                 // the pool still held positive effective value indicates a
                 // real accounting bug, not this exception.
-                bool const zeroDeltaIsLegitimate = fix340Enabled && !maybeVaultDeltaAssets &&
-                    beforeVault.assetsTotal == beforeVault.lossUnrealized;
+                //
+                // Post-fixLendingProtocolV1_2: only a vault that holds nothing qualifies. A fully
+                // impaired vault still holds its loans, which back the shares if they recover.
+                // The stored AssetsTotal is zero exactly when AssetsAvailable + AssetsDeployed is.
+                bool const nothingBacksShares = lendingFixEnabled
+                    ? beforeVault.assetsTotal == kZero
+                    : beforeVault.assetsTotal == beforeVault.lossUnrealized;
+                bool const zeroDeltaIsLegitimate = !maybeVaultDeltaAssets &&
+                    ((fix340Enabled && nothingBacksShares) ||
+                     (beforeShares && isDustExit(view, tx[sfAccount], *beforeShares)));
 
                 if (!maybeVaultDeltaAssets && !zeroDeltaIsLegitimate)
                 {
@@ -1303,12 +1371,26 @@ ValidVault::finalize(
                             !vaultAsset.native() && tx[sfAccount] != vaultAsset.getIssuer() &&
                             rate != kParityRate;
                         auto expectedDestinationDelta = localPseudoDeltaAssets * -1;
+                        // Without fixCleanup3_5_0 the transfer fee stays waived, whatever
+                        // fixLendingProtocolV1_2 says.
                         if (feeAdjustedWithdrawal)
                         {
-                            expectedDestinationDelta =
-                                subtractTransferFee(
-                                    STAmount{vaultAsset, expectedDestinationDelta}, rate)
-                                    .value();
+                            // fixLendingProtocolV1_2: subtract the fee from the exact vault
+                            // outflow, as VaultWithdraw does, and only then round to the
+                            // destination grid. The expected value must sit on the same grid as the
+                            // rounded destination delta; rounding before taking off the fee leaves
+                            // it off the grid, so the two can differ by more than one unit.
+                            expectedDestinationDelta = lendingFixEnabled
+                                ? roundToAsset(
+                                      vaultAsset,
+                                      subtractTransferFee(
+                                          STAmount{vaultAsset, -vaultDeltaAssets.delta}, rate)
+                                          .value(),
+                                      localMinScale)
+                                // 3.5.0: fee taken off the rounded outflow.
+                                : subtractTransferFee(
+                                      STAmount{vaultAsset, expectedDestinationDelta}, rate)
+                                      .value();
                         }
                         // For IOU assets near a precision boundary the destination's STAmount
                         // exponent can shift, making part of the sent value unrepresentable at
@@ -1442,7 +1524,9 @@ ValidVault::finalize(
                             j))
                         result = false;
                 }
-                else if (!isVaultEmpty(beforeVault))
+                else if (
+                    !isVaultEmpty(beforeVault) &&
+                    !(beforeShares && isDustExit(view, tx[sfHolder], *beforeShares)))
                 {
                     JLOG(j.fatal()) <<  //
                         "Invariant failed: clawback must change vault balance";

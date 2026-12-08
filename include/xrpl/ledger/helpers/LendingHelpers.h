@@ -125,9 +125,9 @@ creditToPosteriorBrokerCoverScale(
  *
  * LoanPay's fee redirect into cover is a mandatory inflow and does not call
  * this check, so it can push CoverAvailable past the Open zone limit this
- * check enforces. Once that happens, every subsequent LoanBrokerCoverDeposit
- * returns tecLIMIT_EXCEEDED until the owner withdraws cover back under the
- * limit; LoanBrokerCoverWithdraw and LoanBrokerCoverClawback are unaffected.
+ * check enforces (see getVaultOpenLimit for the other uncapped inflows). Once that happens, every
+ * subsequent LoanBrokerCoverDeposit returns tecLIMIT_EXCEEDED until the owner withdraws cover back
+ * under the limit; LoanBrokerCoverWithdraw and LoanBrokerCoverClawback are unaffected.
  */
 [[nodiscard]] TER
 checkOptionalBrokerCoverInflow(SLE::ConstRef vault, SLE::ConstRef broker, STAmount const& amount);
@@ -395,13 +395,17 @@ constructLoanState(SLE::ConstRef loan);
 
 Number
 computeManagementFee(
+    Rules const& rules,
     Asset const& asset,
     Number const& interest,
     TenthBips32 managementFeeRate,
     std::int32_t scale);
 
+// With fixLendingProtocolV1_2 enabled in rules, the interest is evaluated rounding
+// down, so the result is never above the exact value.
 Number
 computeFullPaymentInterest(
+    Rules const& rules,
     Number const& theoreticalPrincipalOutstanding,
     Number const& periodicRate,
     NetClock::time_point parentCloseTime,
@@ -410,11 +414,22 @@ computeFullPaymentInterest(
     std::uint32_t startDate,
     TenthBips32 closeInterestRate);
 
-// Returns true if the loan's next payment is late per protocol rules. The
-// boundary is amendment-gated: with fixCleanup3_4_0 the due date must be
-// strictly in the past, otherwise the exact due-date instant counts as late.
+// Returns true if the loan has a payment left and that payment is late. With
+// fixCleanup3_4_0 the due date must be strictly in the past, otherwise the
+// exact due-date instant counts as late.
 [[nodiscard]] bool
 isPaymentLate(ReadView const& view, SLE::ConstRef loanSle);
+
+/**
+ * Whether LoanPay keeps an impaired loan impaired through the payment while the loan is late.
+ * Otherwise LoanPay unimpairs the loan before the payment.
+ *
+ * @param rules The ledger rules, checked for fixLendingProtocolV1_2.
+ * @param vaultSle The loan's Vault, checked for its version.
+ * @return true only on a FixedPrecision Vault under fixLendingProtocolV1_2.
+ */
+[[nodiscard]] bool
+keepsLateLoanImpaired(Rules const& rules, SLE::ConstRef vaultSle);
 
 // Deltas applied to Vault.AssetsTotal and LoanBroker.DebtTotal at a single
 // accounting touch point (origination, payment, impair/unimpair/default).
@@ -636,11 +651,33 @@ tryOverpayment(
     TenthBips16 const managementFeeRate,
     beast::Journal j);
 
+/**
+ * (1 + r)^n - 1 by binomial expansion; avoids cancellation near r = 0.
+ * @deprecated Used only by computePowerMinusOneHybrid; remove with it.
+ */
 [[nodiscard]] Number
 computePowerMinusOne(Number const& periodicRate, std::uint32_t paymentsRemaining);
 
+/**
+ * (1 + r)^n - 1 with the pre-fixLendingProtocolV1_2 evaluator.
+ * @deprecated Replays pre-amendment state; remove once fixLendingProtocolV1_2 is canonical.
+ */
 [[nodiscard]] Number
 computePowerMinusOneHybrid(Number const& periodicRate, std::uint32_t paymentsRemaining);
+
+/**
+ * (1 + r)^n - 1 in exact integer arithmetic, independent of the caller's rounding mode.
+ * Relative error is below 2^-80 before conversion, so on the Large mantissa scale the result is
+ * the nearest Number except within 2^-80 of a rounding boundary; the Small scale rounds twice.
+ * Cost grows with r * n (intermediates have about 1.44 * r * n bits).
+ * @param r The periodic rate. Must not be negative (asserted); a release build returns 0 for a
+ *        negative r.
+ * @param n The number of periods.
+ * @return (1 + r)^n - 1: 0 when r == 0 or n == 0, and r itself when n == 1.
+ * @throws std::overflow_error if r * n exceeds 75,000.
+ */
+[[nodiscard]] Number
+computePowerMinusOneExact(Number const& r, std::uint32_t n);
 
 [[nodiscard]] Number
 computePaymentFactor(
@@ -650,6 +687,7 @@ computePaymentFactor(
 
 std::pair<Number, Number>
 computeInterestAndFeeParts(
+    Rules const& rules,
     Asset const& asset,
     Number const& interest,
     TenthBips16 managementFeeRate,
@@ -719,6 +757,27 @@ operator-(LoanState const& lhs, detail::LoanStateDeltas const& rhs);
 LoanState
 operator+(LoanState const& lhs, detail::LoanStateDeltas const& rhs);
 
+/**
+ * Scheduled TotalValueOutstanding: periodicPayment * paymentsRemaining on loanScale,
+ * rounded as LoanSet does (upward with interest, to nearest when periodicRate == 0).
+ *
+ * @param asset The loan asset.
+ * @param periodicPayment The unrounded payment due each period.
+ * @param periodicRate The interest rate per period. Only selects the rounding: upward when it is
+ *        not zero, to nearest when it is zero.
+ * @param paymentsRemaining The number of payments left.
+ * @param loanScale The exponent an IOU result is rounded to. XRP and MPT results are whole units.
+ * @return The product, first rounded to an amount of the asset and then to loanScale, both in the
+ *         rounding direction periodicRate selects.
+ */
+Number
+scheduledValue(
+    Asset const& asset,
+    Number const& periodicPayment,
+    Number const& periodicRate,
+    std::uint32_t paymentsRemaining,
+    std::int32_t loanScale);
+
 LoanProperties
 computeLoanProperties(
     Rules const& rules,
@@ -742,6 +801,20 @@ computeLoanProperties(
 
 bool
 isRounded(Asset const& asset, Number const& value, std::int32_t scale);
+
+/**
+ * @brief Checks that a payment total is within the size limit for the asset.
+ *
+ * An IOU total must be below 10^(16 + loanScale), an MPT total at most kMaxMpTokenAmount, and an
+ * XRP total at most kInitialXrp in drops.
+ *
+ * @param asset The loan asset. Selects the limit.
+ * @param total The total to check, in units of the asset (drops for XRP).
+ * @param loanScale The loan scale, an exponent. Only used for an IOU.
+ * @return true if the total is within the limit.
+ */
+[[nodiscard]] bool
+fitsAtLoanScale(Asset const& asset, Number const& total, std::int32_t loanScale);
 
 // Indicates what type of payment is being made.
 // regular, late, and full are mutually exclusive.

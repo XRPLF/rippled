@@ -79,9 +79,9 @@ LoanManage::preclaim(PreclaimContext const& ctx)
     }
     // Impairment only allows certain transitions.
     // 1. Once it's in default, it can't be changed.
-    // 2. It can get worse: unimpaired -> impaired -> default
-    //      or unimpaired -> default
-    // 3. It can get better: impaired -> unimpaired
+    // 2. It can get worse: unimpaired -> impaired -> default, or unimpaired -> default.
+    // 3. It can get better: impaired -> unimpaired. fixLendingProtocolV1_2 rejects this for a late
+    // loan.
     // 4. If it's in a state, it can't be put in that state again.
     if (loanSle->isFlag(lsfLoanDefault))
     {
@@ -103,6 +103,14 @@ LoanManage::preclaim(PreclaimContext const& ctx)
     {
         JLOG(ctx.j.warn()) << "Loan is fully paid. A loan can not be modified "
                               "after it is fully paid.";
+        return tecNO_PERMISSION;
+    }
+    // A late loan stays impaired until a payment brings it up to date. The broker can not clear
+    // the impairment, and the paper loss that comes with it, while a payment is overdue.
+    if (tx.isFlag(tfLoanUnimpair) && ctx.view.rules().enabled(fixLendingProtocolV1_2) &&
+        isPaymentLate(ctx.view, loanSle))
+    {
+        JLOG(ctx.j.warn()) << "Loan is late. A late loan can not be unimpaired.";
         return tecNO_PERMISSION;
     }
     if (tx.isFlag(tfLoanDefault) &&
@@ -134,10 +142,12 @@ LoanManage::preclaim(PreclaimContext const& ctx)
 }
 
 STAmount
-LoanManage::calculateDefaultCover(SLE::Ref loanSle, SLE::Ref brokerSle, SLE::Ref vaultSle)
+LoanManage::calculateDefaultCover(
+    SLE::Ref loanSle,
+    SLE::Ref brokerSle,
+    SLE::Ref vaultSle,
+    Rules const& rules)
 {
-    auto const vaultAsset = vaultSle->at(sfAsset);
-
     Number const principalOutstanding = loanSle->at(sfPrincipalOutstanding);
 
     TenthBips32 const coverRateMinimum{brokerSle->at(sfCoverRateMinimum)};
@@ -154,35 +164,35 @@ LoanManage::calculateDefaultCover(SLE::Ref loanSle, SLE::Ref brokerSle, SLE::Ref
     }();
 
     // rawCover is a product of multiplication and can carry more digits than STAmount's. Keep the
-    // cap as an exact Number: rounding it to 16 digits first could drop digits that change
-    // floor16(AssetsAvailable + cover).
+    // cap as an exact Number: rounding it to 16 digits first could drop digits that change where
+    // AssetsAvailable + cover lands on its grid, whether rounded up or floored.
     Number const cappedCover = std::min(rawCover, *brokerSle->at(sfCoverAvailable));
 
-    if (Asset{vaultAsset}.integral())
+    // fixLendingProtocolV1_2: round up when CoverAvailable can pay it (see the header); else floor
+    // below.
+    if (rules.enabled(fixLendingProtocolV1_2))
     {
-        // Fix the mode so the STAmount conversion truncates the fractional part.
-        NumberRoundModeGuard const mg(Number::RoundingMode::TowardsZero);
-        return STAmount{vaultAsset, cappedCover};
+        STAmount const roundedUp =
+            creditToPosteriorAvailableScale(vaultSle, rawCover, Number::RoundingMode::Upward);
+        if (Number(roundedUp) <= *brokerSle->at(sfCoverAvailable))
+            return roundedUp;
     }
 
     // Floor AssetsAvailable + cover at its posterior grid so the Vault side is exact, unless
     // AssetsAvailable has digits finer than the 16-digit cover can carry. The LoanBroker absorbs
     // the rounding: CoverAvailable - cover may need finer digits than its posterior grid and
-    // rounds to nearest, as the broker's trust line does. Downward also keeps the 19-digit
-    // AssetsAvailable + cover sum from rounding up past cappedCover.
-    NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
+    // rounds to nearest, as the broker's trust line does.
     return creditToPosteriorAvailableScale(vaultSle, cappedCover, Number::RoundingMode::Downward);
 }
 
 namespace {
 
-// Defaults a Loan on a FixedPrecision Vault. Cover is the raw XLS-66
-// First-Loss Capital amount, capped at the LoanBroker's CoverAvailable and
-// floored so AssetsAvailable + cover lands exactly on its posterior grid (a
-// no-op for integral assets). AssetsAvailable rises by cover through the cash writer;
-// AssetsDeployed drops by the Loan's full PrincipalOutstanding exactly, and
-// AssetsTotal is re-derived from AssetsAvailable + AssetsDeployed by the
-// writer's sync -- this function never touches sfAssetsTotal directly.
+// Defaults a Loan on a FixedPrecision Vault. Cover is the raw XLS-66 First-Loss Capital amount,
+// capped at the LoanBroker's CoverAvailable and put on AssetsAvailable's posterior grid by
+// calculateDefaultCover. AssetsAvailable rises by cover through the cash writer; AssetsDeployed
+// drops by the Loan's full PrincipalOutstanding exactly, and AssetsTotal is re-derived from
+// AssetsAvailable + AssetsDeployed by the writer's sync -- this function never touches
+// sfAssetsTotal directly.
 [[nodiscard]] TER
 defaultLoanFixedPrecision(
     ApplyView& view,
@@ -195,7 +205,8 @@ defaultLoanFixedPrecision(
     Number const scheduledInterest = loanSle->at(sfTotalValueOutstanding) - principalOutstanding -
         loanSle->at(sfManagementFeeOutstanding);
 
-    STAmount const coverAmount = LoanManage::calculateDefaultCover(loanSle, brokerSle, vaultSle);
+    STAmount const coverAmount =
+        LoanManage::calculateDefaultCover(loanSle, brokerSle, vaultSle, view.rules());
 
     // The broker's CoverAvailable decrease and the broker-to-vault transfer
     // both use this amount. AssetsAvailable + cover is exact unless

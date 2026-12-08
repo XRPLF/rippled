@@ -123,12 +123,13 @@ VaultSet::preclaim(PreclaimContext const& ctx)
         }
     }
 
-    // With featureLendingProtocolV1_2, AssetsMaximum must be exactly
-    // representable at the Vault's scale (the base grid on FixedPrecision
-    // Vaults, the live scale on existing Legacy/CashBasis Vaults), otherwise
-    // associateAsset would silently round the cap the owner asked for.
-    if (auto const assetMax = ctx.tx[~sfAssetsMaximum];
-        assetMax && ctx.view.rules().enabled(featureLendingProtocolV1_2))
+    // AssetsMaximum must be representable at the Vault's scale, or
+    // associateAsset would round the owner's cap. FixedPrecision Vaults check
+    // under fixLendingProtocolV1_2; every Vault checks under featureLendingProtocolV1_3.
+    if (auto const assetMax = ctx.tx[~sfAssetsMaximum]; assetMax &&
+        ((ctx.view.rules().enabled(fixLendingProtocolV1_2) &&
+          getVaultVersion(vault) == VaultVersion::FixedPrecision) ||
+         ctx.view.rules().enabled(featureLendingProtocolV1_3)))
     {
         if (auto const ter = checkAssetsMaximum(vault, *assetMax); !isTesSuccess(ter))
         {

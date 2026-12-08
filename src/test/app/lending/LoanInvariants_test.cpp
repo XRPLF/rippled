@@ -1,4 +1,5 @@
 #include <test/app/lending/LoanTestBase.h>
+#include <test/app/vault/VaultFixAfterCreate.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
@@ -111,11 +112,15 @@ private:
             env.close();
         }
 
-        // From FIND-010
+        // From FIND-010. The fees are small enough for the size bound of fixLendingProtocolV1_2.
+        // The original fees are far past it, so they run without the amendment, and without
+        // LendingProtocolV1_3 so no FixedPrecision vault is built.
+        for (bool const largeFees : {false, true})
         {
-            testcase << "xrpl::loanComputePaymentParts : valid total interest";
+            testcase << "xrpl::loanComputePaymentParts : valid total interest"
+                     << (largeFees ? ", large fees without fixLendingProtocolV1_2" : "");
 
-            Env env(*this, features);
+            Env env(*this, largeFees ? withoutFixedPrecision(features) : features);
 
             Account const issuer{"issuer"};
             Account const lender{"lender"};
@@ -136,11 +141,11 @@ private:
                 Json(sfCounterpartySignature, json::ValueType::Object));
 
             createJson["CloseInterestRate"] = 47299;
-            createJson["ClosePaymentFee"] = "3985819770";
+            createJson["ClosePaymentFee"] = largeFees ? "3985819770" : "0.000004";
             createJson["InterestRate"] = 92;
-            createJson["LatePaymentFee"] = "3866894865";
+            createJson["LatePaymentFee"] = largeFees ? "3866894865" : "0.000004";
             createJson["LoanOriginationFee"] = "0";
-            createJson["LoanServiceFee"] = "2348810240";
+            createJson["LoanServiceFee"] = largeFees ? "2348810240" : "0.000002";
             createJson["OverpaymentFee"] = 58545;
             createJson["PaymentInterval"] = 60;
             createJson["PaymentTotal"] = 1;
@@ -688,6 +693,14 @@ private:
                                                                 : Number{1330651855688458000, -15};
                 Number const clawbackAmount =
                     Number{c.brokerParams.coverDeposit} - expectedCoverAfter;
+                // Before fixCleanup3_2_0 the requested amount is just above the
+                // allowed maximum and is clipped to it. With fixLendingProtocolV1_2 the
+                // clipped amount rounds down, so the cover lands one unit
+                // higher, still below the rounded minimum.
+                Number const expectedCoverAfterClawback =
+                    !withAmendment && features[fixLendingProtocolV1_2]
+                    ? Number{1330651855688459000, -15}
+                    : expectedCoverAfter;
 
                 env(coverClawback(c.issuer),
                     kLoanBrokerId(c.broker.brokerID),
@@ -696,7 +709,7 @@ private:
 
                 auto const brokerSle = env.le(keylet::loanBroker(c.broker.brokerID));
                 if (!BEAST_EXPECT(brokerSle) ||
-                    !BEAST_EXPECT(brokerSle->at(sfCoverAvailable) == expectedCoverAfter))
+                    !BEAST_EXPECT(brokerSle->at(sfCoverAvailable) == expectedCoverAfterClawback))
                     return std::nullopt;
 
                 return LoanKeylets{.tiny = tinyLoanKeylet, .big = bigLoanKeylet};

@@ -180,6 +180,7 @@ private:
         // Accrued + prepayment-penalty interest based on current periodic
         // schedule
         auto const fullPaymentInterest = computeFullPaymentInterest(
+            env.current()->rules(),
             xrpl::detail::loanPrincipalFromPeriodicPayment(
                 env.current()->rules(),
                 after.periodicPayment,
@@ -193,10 +194,14 @@ private:
             closeInterestRate);
 
         // Round to asset scale and split interest/fee parts
-        auto const roundedInterest =
-            roundToAsset(asset.raw(), fullPaymentInterest, after.loanScale);
-        Number const roundedFullMgmtFee =
-            computeManagementFee(asset.raw(), roundedInterest, managementFeeRate, after.loanScale);
+        auto const roundedInterest = roundToAsset(
+            asset.raw(), fullPaymentInterest, after.loanScale, Number::RoundingMode::Downward);
+        Number const roundedFullMgmtFee = computeManagementFee(
+            env.current()->rules(),
+            asset.raw(),
+            roundedInterest,
+            managementFeeRate,
+            after.loanScale);
         Number const roundedFullInterest = roundedInterest - roundedFullMgmtFee;
 
         // Show both signed and unsigned deltas to highlight the underflow.
@@ -216,6 +221,7 @@ private:
         // window by clamping prevPaymentDate to 'now' for the full-pay path.
         auto const prevClamped = std::min(after.previousPaymentDate, nowSecs);
         auto const fullPaymentInterestClamped = computeFullPaymentInterest(
+            env.current()->rules(),
             xrpl::detail::loanPrincipalFromPeriodicPayment(
                 env.current()->rules(),
                 after.periodicPayment,
@@ -227,10 +233,17 @@ private:
             prevClamped,
             startSecs,
             closeInterestRate);
-        auto const roundedInterestClamped =
-            roundToAsset(asset.raw(), fullPaymentInterestClamped, after.loanScale);
+        auto const roundedInterestClamped = roundToAsset(
+            asset.raw(),
+            fullPaymentInterestClamped,
+            after.loanScale,
+            Number::RoundingMode::Downward);
         Number const roundedFullMgmtFeeClamped = computeManagementFee(
-            asset.raw(), roundedInterestClamped, managementFeeRate, after.loanScale);
+            env.current()->rules(),
+            asset.raw(),
+            roundedInterestClamped,
+            managementFeeRate,
+            after.loanScale);
         Number const roundedFullInterestClamped =
             roundedInterestClamped - roundedFullMgmtFeeClamped;
         STAmount const fullDueClamped{
@@ -559,7 +572,6 @@ private:
     // Verify that with fixCleanup3_4_0:
     // 1. A loan cannot be impaired before its payment is late.
     // 2. Impairing a late loan does not change sfNextPaymentDueDate.
-    // 3. The unimpair operation does not change sfNextPaymentDueDate.
     void
     testImpairmentPaymentDateUnchanged()
     {
@@ -641,17 +653,6 @@ private:
             BEAST_EXPECT(loan->isFlag(lsfLoanImpaired));
             BEAST_EXPECT(loan->at(sfNextPaymentDueDate) == originalNextDueDate);
         }
-
-        // 3. Unimpair also does not change sfNextPaymentDueDate
-        env(manage(lender, loanKeylet.key, tfLoanUnimpair), Ter(tesSUCCESS));
-
-        {
-            auto const loan = env.le(loanKeylet);
-            if (!BEAST_EXPECT(loan))
-                return;
-            BEAST_EXPECT(!loan->isFlag(lsfLoanImpaired));
-            BEAST_EXPECT(loan->at(sfNextPaymentDueDate) == originalNextDueDate);
-        }
     }
 
     // Verify that without fixCleanup3_4_0, the pre-amendment
@@ -671,7 +672,9 @@ private:
 
         testcase("Pre-amendment impair/unimpair date restoration");
 
-        Env env(*this, all_ - fixCleanup3_4_0);
+        // fixLendingProtocolV1_2 does not let the broker unimpair a late loan and is only meant to
+        // run on top of fixCleanup3_4_0, so it is removed as well.
+        Env env(*this, all_ - fixCleanup3_4_0 - fixLendingProtocolV1_2);
         BEAST_EXPECT(!env.enabled(fixCleanup3_4_0));
 
         Account const lender{"lender"};

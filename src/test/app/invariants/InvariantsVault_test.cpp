@@ -1,10 +1,12 @@
 #include <test/app/invariants/InvariantsBase.h>
+#include <test/app/vault/VaultFixAfterCreate.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/fee.h>
 #include <test/jtx/pay.h>
+#include <test/jtx/rate.h>
 #include <test/jtx/sig.h>
 #include <test/jtx/trust.h>
 #include <test/jtx/vault.h>
@@ -20,6 +22,8 @@
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/DirectoryHelpers.h>
+#include <xrpl/ledger/helpers/TokenHelpers.h>
+#include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
@@ -51,6 +55,7 @@
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -62,7 +67,7 @@ namespace xrpl::test {
 
 class InvariantsVault_test : public InvariantsBase
 {
-    FeatureBitset const all_{test::jtx::testableAmendments() | featureLendingProtocolV1_2};
+    FeatureBitset const all_{test::jtx::testableAmendments() | featureLendingProtocolV1_3};
 
     void
     testVault()  // NOLINT(readability-function-size)
@@ -264,6 +269,19 @@ class InvariantsVault_test : public InvariantsBase
             return true;
         };
 
+        // Like precloseXrp, but enables fixLendingProtocolV1_2 once the Vault exists, so
+        // the Vault stays CashBasis while the fix is on. The extra closes move the
+        // ledger sequence, so the Vault's keylet is recorded here for the precheck.
+        std::optional<Keylet> cashBasisVaultKeylet;
+        auto const precloseXrpThenFix = [&](Account const& a1, Account const& a2, Env& env) {
+            cashBasisVaultKeylet = keylet::vault(a1.id(), SeqProxy::rawSequence(env.seq(a1)));
+            bool const ok = precloseXrp(a1, a2, env);
+            env.close();
+            env.enableFeature(fixLendingProtocolV1_2);
+            env.close();
+            return ok;
+        };
+
         auto const createClosedXrpBroker =
             [&](Account const& owner, Env& env) -> std::optional<std::pair<Keylet, Keylet>> {
             PrettyAsset const xrpAsset{xrpIssue(), 1'000'000};
@@ -274,6 +292,81 @@ class InvariantsVault_test : public InvariantsBase
             auto const vaultKeylet = keylet::vault(sleBroker->at(sfVaultID));
             env.close(std::chrono::seconds{61});
             return std::pair{vaultKeylet, brokerKeylet};
+        };
+
+        // What the invariants returned for a hand-made change to a loan, and what they logged.
+        struct LoanChangeOutcome
+        {
+            TER result;
+            std::string logs;
+        };
+        // Edits a loan. The number is the close time of the parent ledger.
+        using EditLoan = std::function<void(SLE&, std::uint32_t)>;
+
+        // Puts a loan of 100 with one payment left under a new closed XRP broker, lets tx change
+        // it and runs every invariant. seedLoan completes the loan before tx, and changeLoan is
+        // what tx does to it. The vault is created with every amendment, so it is FixedPrecision.
+        auto const runLoanChange = [&](STTx const& tx,
+                                       EditLoan const& seedLoan,
+                                       EditLoan const& changeLoan,
+                                       std::optional<UInt256> const& disabledAfterSetup =
+                                           std::nullopt) -> std::optional<LoanChangeOutcome> {
+            Env env{*this, all_};
+            Account const a1{"A1"};
+            Account const a2{"A2"};
+            env.fund(XRP(1000), a1, a2);
+            auto const keys = createClosedXrpBroker(a1, env);
+            if (!keys)
+                return std::nullopt;
+            auto const& brokerKeylet = keys->second;
+            auto const sleVault = env.le(keys->first);
+            if (!BEAST_EXPECT(
+                    sleVault && getVaultVersion(sleVault) == VaultVersion::FixedPrecision))
+                return std::nullopt;
+            if (disabledAfterSetup)
+            {
+                env.disableFeature(*disabledAfterSetup);
+                env.close();
+            }
+
+            OpenView ov{*env.current()};
+            std::uint32_t const now = ov.parentCloseTime().time_since_epoch().count();
+            auto const loanKeylet = keylet::loan(brokerKeylet.key, SeqProxy::rawSequence(1));
+            {
+                auto const sleLoan = makeLoanSle(brokerKeylet.key, 1, a1.id());
+                sleLoan->at(sfPrincipalOutstanding) = Number(100);
+                sleLoan->at(sfTotalValueOutstanding) = Number(150);
+                sleLoan->setFieldU32(sfPaymentRemaining, 1);
+                seedLoan(*sleLoan, now);
+                ov.rawInsert(sleLoan);
+            }
+
+            test::StreamSink sink{beast::Severity::Warning};
+            beast::Journal const jlog{sink};
+            ApplyContext ac{
+                env.app(), ov, tx, tesSUCCESS, env.current()->fees().base, TapNone, jlog};
+            CurrentTransactionRulesGuard const rulesGuard(ov.rules());
+
+            auto const sleLoan = ac.view().peek(loanKeylet);
+            auto transactor = makeTransactor(ac);
+            if (!BEAST_EXPECT(sleLoan && transactor))
+                return std::nullopt;
+            changeLoan(*sleLoan, now);
+            ac.view().update(sleLoan);
+
+            // ValidVault requires a payment to write the vault. The vault is empty and the loan
+            // is not booked in it, so a write that changes nothing is the valid one.
+            if (tx.getTxnType() == ttLOAN_PAY)
+            {
+                auto const sleWrittenVault = ac.view().peek(keys->first);
+                if (!BEAST_EXPECT(sleWrittenVault))
+                    return std::nullopt;
+                ac.view().update(sleWrittenVault);
+            }
+
+            TER const result = transactor->checkInvariants(
+                tesSUCCESS, XRPAmount{}, Transactor::InvariantScope::Full);
+            return LoanChangeOutcome{.result = result, .logs = sink.messages().str()};
         };
 
         testcase << "Vault general checks";
@@ -1014,12 +1107,10 @@ class InvariantsVault_test : public InvariantsBase
         // ttLOAN_SET pre-featureLendingProtocolV1_1: finalizeLoanSet short-
         // circuits and returns success without inspecting the loan or the
         // vault. The same state that trips the principal-outstanding check
-        // under V1_1 must be silently accepted here.
-        //
-        // V1_2 is disabled too: it alone makes VaultCreate pick FixedPrecision,
-        // whose AssetsTotal-sync invariant would fire on this scenario.
+        // under V1_1 must be silently accepted here. Without V1_1 the Vault is
+        // Legacy, not FixedPrecision, whose AssetsTotal-sync invariant would fire.
         doInvariantCheck(
-            makeEnv(all_ - featureLendingProtocolV1_1 - featureLendingProtocolV1_2),
+            makeEnv(all_ - featureLendingProtocolV1_1 - featureLendingProtocolV1_3),
             {},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
                 auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
@@ -1107,46 +1198,144 @@ class InvariantsVault_test : public InvariantsBase
 
             for (auto const& c : cases)
             {
-                Env env{*this, all_};
-                Account const a1{"A1"};
-                Account const a2{"A2"};
-                env.fund(XRP(1000), a1, a2);
-                auto const keys = createClosedXrpBroker(a1, env);
-                if (!keys)
+                auto const outcome = runLoanChange(
+                    STTx{ttACCOUNT_SET, [](STObject&) {}},
+                    [&c](SLE& sle, std::uint32_t) { sle.setFieldU32(sfFlags, c.before); },
+                    [&c](SLE& sle, std::uint32_t) { sle.setFieldU32(sfFlags, c.after); });
+                if (!outcome)
                     continue;
-                auto const& brokerKeylet = keys->second;
+                BEAST_EXPECT(outcome->result == tecINVARIANT_FAILED);
+                BEAST_EXPECT(outcome->logs.contains(c.expected));
+            }
+        }
 
-                OpenView ov{*env.current()};
-                auto const loanKeylet = keylet::loan(brokerKeylet.key, SeqProxy::rawSequence(1));
+        // On a FixedPrecision vault, neither a payment nor LoanManage may clear lsfLoanImpaired on
+        // a loan that has payments remaining and is late. Every other way of clearing the flag must
+        // be let through.
+        {
+            // The state of the loan once lsfLoanImpaired has been cleared.
+            enum class AfterImage {
+                // The next payment is overdue.
+                Late,
+                // The next payment is not due yet.
+                UpToDate,
+                // No payments are left. The balances and the due date are zero,
+                // and a due date of zero reads as overdue.
+                PaidOff,
+            };
+            struct Case
+            {
+                bool fixEnabled;
+                TxType txType;
+                AfterImage afterImage;
+                bool expectFailure;
+            };
+            auto const cases = std::to_array<Case>({
                 {
-                    auto const sleLoan = makeLoanSle(brokerKeylet.key, 1, a1.id());
-                    sleLoan->at(sfPrincipalOutstanding) = Number(100);
-                    sleLoan->at(sfTotalValueOutstanding) = Number(150);
-                    sleLoan->setFieldU32(sfPaymentRemaining, 1);
-                    sleLoan->setFieldU32(sfFlags, c.before);
-                    ov.rawInsert(sleLoan);
-                }
+                    .fixEnabled = true,
+                    .txType = ttLOAN_PAY,
+                    .afterImage = AfterImage::Late,
+                    .expectFailure = true,
+                },
+                {
+                    .fixEnabled = true,
+                    .txType = ttLOAN_PAY,
+                    .afterImage = AfterImage::UpToDate,
+                    .expectFailure = false,
+                },
+                {
+                    .fixEnabled = true,
+                    .txType = ttLOAN_PAY,
+                    .afterImage = AfterImage::PaidOff,
+                    .expectFailure = false,
+                },
+                // The same change as the failing case, without the amendment.
+                {
+                    .fixEnabled = false,
+                    .txType = ttLOAN_PAY,
+                    .afterImage = AfterImage::Late,
+                    .expectFailure = false,
+                },
+                // The failing change made by the broker, with and without the amendment.
+                {
+                    .fixEnabled = true,
+                    .txType = ttLOAN_MANAGE,
+                    .afterImage = AfterImage::Late,
+                    .expectFailure = true,
+                },
+                {
+                    .fixEnabled = false,
+                    .txType = ttLOAN_MANAGE,
+                    .afterImage = AfterImage::Late,
+                    .expectFailure = false,
+                },
+            });
 
-                STTx const tx{ttACCOUNT_SET, [](STObject&) {}};
-                test::StreamSink sink{beast::Severity::Warning};
-                beast::Journal const jlog{sink};
-                ApplyContext ac{
-                    env.app(), ov, tx, tesSUCCESS, env.current()->fees().base, TapNone, jlog};
-                CurrentTransactionRulesGuard const rulesGuard(ov.rules());
+            for (auto const& c : cases)
+            {
+                auto const fillTx = [&c](STObject& obj) {
+                    if (c.txType == ttLOAN_MANAGE)
+                    {
+                        obj.setFieldU32(sfFlags, tfLoanUnimpair);
+                    }
+                    else
+                    {
+                        obj.setFieldAmount(sfAmount, XRPAmount(50));
+                    }
+                };
+                // Writes what is left of the loan. Each payment is worth 30 of principal and 50 in
+                // total.
+                auto const setSchedule =
+                    [](SLE& sle, std::uint32_t remaining, std::uint32_t dueDate) {
+                        sle.setFieldU32(sfPaymentRemaining, remaining);
+                        sle.at(sfPrincipalOutstanding) = Number(30 * remaining);
+                        sle.at(sfTotalValueOutstanding) = Number(50 * remaining);
+                        sle.setFieldU32(sfNextPaymentDueDate, dueDate);
+                    };
+                // Three payments are left and the next one is a period and a half overdue.
+                auto const seedLateImpairedLoan = [&setSchedule](SLE& sle, std::uint32_t now) {
+                    sle.at(sfPaymentInterval) = 10u;
+                    setSchedule(sle, 3, now - 15);
+                    sle.setFieldU32(sfFlags, lsfLoanImpaired);
+                };
+                auto const clearImpairment = [&c, &setSchedule](SLE& sle, std::uint32_t now) {
+                    sle.setFieldU32(sfFlags, 0);
+                    // The broker changes the flag only. A payment also pays the loan down and
+                    // moves the due date by one period for each payment made.
+                    if (c.txType != ttLOAN_PAY)
+                        return;
+                    switch (c.afterImage)
+                    {
+                        case AfterImage::Late:
+                            setSchedule(sle, 2, now - 5);
+                            break;
+                        case AfterImage::UpToDate:
+                            setSchedule(sle, 1, now + 5);
+                            break;
+                        case AfterImage::PaidOff:
+                            setSchedule(sle, 0, 0);
+                            break;
+                    }
+                };
 
-                auto const sleLoan = ac.view().peek(loanKeylet);
-                if (!BEAST_EXPECT(sleLoan))
+                // The cases without fixLendingProtocolV1_2 switch it off once the vault exists, so
+                // the vault is FixedPrecision in every case.
+                auto const outcome = runLoanChange(
+                    STTx{c.txType, fillTx},
+                    seedLateImpairedLoan,
+                    clearImpairment,
+                    c.fixEnabled ? std::nullopt : std::optional{fixLendingProtocolV1_2});
+                if (!outcome)
                     continue;
-                sleLoan->setFieldU32(sfFlags, c.after);
-                ac.view().update(sleLoan);
 
-                auto transactor = makeTransactor(ac);
-                if (!BEAST_EXPECT(transactor))
-                    continue;
-                TER const result = transactor->checkInvariants(
-                    tesSUCCESS, XRPAmount{}, Transactor::InvariantScope::Full);
-                BEAST_EXPECT(result == tecINVARIANT_FAILED);
-                BEAST_EXPECT(sink.messages().str().contains(c.expected));
+                // Every other invariant accepts these changes, so the result depends on this check
+                // alone.
+                TER const expectedResult =
+                    c.expectFailure ? TER{tecINVARIANT_FAILED} : TER{tesSUCCESS};
+                BEAST_EXPECT(outcome->result == expectedResult);
+                BEAST_EXPECT(
+                    outcome->logs.contains("lsfLoanImpaired cleared while the loan is late") ==
+                    c.expectFailure);
             }
         }
 
@@ -1451,7 +1640,8 @@ class InvariantsVault_test : public InvariantsBase
         // AssetsAvailable plus the vault's AssetsDeployed, which the FixedPrecision
         // sync invariant rejects.
         {
-            Env env{*this, (all_ | featureLendingProtocolV1_1) - featureLendingProtocolV1_2};
+            // The Vault is created before fixLendingProtocolV1_2, so it stays CashBasis.
+            Env env{*this, withoutFixedPrecision(all_ | featureLendingProtocolV1_1)};
             Account const issuer{"issuer"};
             Account const owner{"owner"};
             Account const borrower{"borrower"};
@@ -1464,6 +1654,10 @@ class InvariantsVault_test : public InvariantsBase
             if (!BEAST_EXPECT(sleBrokerBase))
                 return;
             auto const vaultKeylet = keylet::vault(sleBrokerBase->at(sfVaultID));
+            env.close();
+            if (auto const sleVault = env.le(vaultKeylet); BEAST_EXPECT(sleVault))
+                BEAST_EXPECT(getVaultVersion(sleVault) == VaultVersion::CashBasis);
+            env.enableFeature(fixLendingProtocolV1_2);
             env.close();
 
             Number const assetsTotalBefore{1, 1};
@@ -2400,14 +2594,16 @@ class InvariantsVault_test : public InvariantsBase
         // AssetsTotal alone is wrong. FixedPrecision does not compare it per
         // transaction, so this exercises the Legacy/CashBasis path.
         doInvariantCheck(
-            makeEnv(all_ - featureLendingProtocolV1_2),
+            makeEnv(withoutFixedPrecision(all_)),
             {"deposit and assets outstanding must add up"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
                 auto const sleA3 = ac.view().peek(keylet::account(a3.id()));
                 (*sleA3)[sfBalance] = *(*sleA3)[sfBalance] - 2000;
                 ac.view().update(sleA3);
 
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                if (!BEAST_EXPECT(cashBasisVaultKeylet))
+                    return false;
+                auto const keylet = *cashBasisVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), 10, [&](Adjustments& sample) {
                                    sample.assetsTotal = 11;
                                }));
@@ -2421,7 +2617,7 @@ class InvariantsVault_test : public InvariantsBase
                     tx[sfFee] = XRPAmount(2000);
                 }},
             {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
-            precloseXrp,
+            precloseXrpThenFix,
             TxAccount::A2);
 
         doInvariantCheck(
@@ -2606,14 +2802,16 @@ class InvariantsVault_test : public InvariantsBase
         // AssetsTotal alone is wrong. FixedPrecision does not compare it per
         // transaction, so this exercises the Legacy/CashBasis path.
         doInvariantCheck(
-            makeEnv(all_ - featureLendingProtocolV1_2),
+            makeEnv(withoutFixedPrecision(all_)),
             {"withdrawal and assets outstanding must add up"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
                 auto const sleA3 = ac.view().peek(keylet::account(a3.id()));
                 (*sleA3)[sfBalance] = *(*sleA3)[sfBalance] - 2000;
                 ac.view().update(sleA3);
 
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                if (!BEAST_EXPECT(cashBasisVaultKeylet))
+                    return false;
+                auto const keylet = *cashBasisVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), -10, [&](Adjustments& sample) {
                                    sample.assetsTotal = -7;
                                }));
@@ -2627,7 +2825,7 @@ class InvariantsVault_test : public InvariantsBase
                     tx[sfFee] = XRPAmount(2000);
                 }},
             {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
-            precloseXrp,
+            precloseXrpThenFix,
             TxAccount::A2);
 
         auto const precloseMpt = [&](Account const& a1, Account const& a2, Env& env) -> bool {
@@ -2694,6 +2892,50 @@ class InvariantsVault_test : public InvariantsBase
             {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
             precloseMpt,
             TxAccount::A2);
+
+        // fixLendingProtocolV1_2 dust exit: a holder may burn its whole share balance with no
+        // change to the vault only when that balance is worth less than one unit. A2's 10 shares of
+        // 30 are worth 10 units, so the burn must still fail.
+        testcase << "Vault dust exit";
+        doInvariantCheck(
+            {"withdrawal must change vault balance"},
+            [&](Account const& a1, Account const& a2, ApplyContext& ac) {
+                auto const keylet =
+                    keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq() - 2));
+                return kAdjust(ac.view(), keylet, kArgs(a2.id(), -10, [](Adjustments& sample) {
+                                   sample.assetsTotal.reset();
+                                   sample.assetsAvailable.reset();
+                                   sample.vaultAssets.reset();
+                                   sample.accountAssets.reset();
+                               }));
+            },
+            XRPAmount{},
+            STTx{ttVAULT_WITHDRAW, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            precloseMpt,
+            TxAccount::A2);
+
+        doInvariantCheck(
+            {"clawback must change vault balance"},
+            [&](Account const& a1, Account const& a2, ApplyContext& ac) {
+                auto const keylet =
+                    keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq() - 2));
+                return kAdjust(ac.view(), keylet, kArgs(a2.id(), -10, [](Adjustments& sample) {
+                                   sample.assetsTotal.reset();
+                                   sample.assetsAvailable.reset();
+                                   sample.vaultAssets.reset();
+                                   sample.accountAssets.reset();
+                               }));
+            },
+            XRPAmount{},
+            STTx{
+                ttVAULT_CLAWBACK,
+                [&](STObject& tx) {
+                    tx[sfAccount] = a3.id();
+                    tx[sfHolder] = Account{"A2"}.id();
+                }},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            precloseMpt);
 
         testcase << "Vault clawback";
         doInvariantCheck(
@@ -3017,80 +3259,138 @@ class InvariantsVault_test : public InvariantsBase
             {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
             precloseClosedEnded(/*advanceBySub=*/-1, /*doDeposit=*/false));
 
-        testcase << "Vault loan set - closed-ended final payment past "
-                    "RedemptionDate";
+        testcase << "Vault loan set - closed-ended schedule bound with and without "
+                    "fixLendingProtocolV1_2";
 
-        // A newly-created loan against a closed-ended vault must satisfy StartDate +
-        // PaymentInterval * PaymentRemaining + kLoanRedemptionBuffer <= RedemptionDate.
-        // LoanSet::preclaim enforces the same bound; this test synthesises a loan whose
-        // final payment is still before RedemptionDate (so the old unbuffered check would
-        // pass) but inside the buffer zone.
-        Keylet closedEndedBrokerKeylet = keylet::amendments();
-        std::uint32_t closedEndedRed = 0;
-        doInvariantCheck(
+        // Each case puts a new loan one second inside the bound that applies to it, or exactly
+        // on it. The grace period is longer than both buffers, and the loan has several payments
+        // and an interval that differs from the grace period, so a check that drops or mixes up
+        // a term flips at least one case. The last case sets every schedule field to its
+        // maximum, where a check that sums the terms wraps past 64 bits.
+        {
+            constexpr std::uint32_t kInterval = 60;
+            constexpr std::uint32_t kPayments = 3;
+            constexpr std::uint32_t kGrace = 600;
+            constexpr std::uint32_t kMaxField = std::numeric_limits<std::uint32_t>::max();
+            std::string const scheduleLog =
+                "closed-ended loan schedule ends too close to RedemptionDate";
+
+            struct Schedule
             {
-                "closed-ended loan final payment must precede RedemptionDate by at least "
-                "kLoanRedemptionBuffer",
-            },
-            [&](Account const& a1, Account const&, ApplyContext& ac) {
-                // Touch the vault so ValidVault::finalizeLoanSet sees an
-                // entry in afterVault_; the vault is in Investment, so
-                // finalizeLoanSet itself passes.
-                auto const sleVault = ac.view().peek(closedEndedKeylet);
-                if (!sleVault)
-                    return false;
-                ac.view().update(sleVault);
+                std::uint32_t startDate;
+                std::uint32_t interval;
+                std::uint32_t payments;
+                std::uint32_t grace;
+            };
+            // Builds a schedule whose final due date is dueToRedemption seconds before the
+            // vault's RedemptionDate.
+            auto const makeScheduleDueBefore = [](std::uint32_t dueToRedemption) {
+                return [dueToRedemption](std::uint32_t redemptionDate) {
+                    return Schedule{
+                        .startDate = redemptionDate - dueToRedemption - (kInterval * kPayments),
+                        .interval = kInterval,
+                        .payments = kPayments,
+                        .grace = kGrace,
+                    };
+                };
+            };
 
-                // Read the broker's next loan sequence to build the loan
-                // keylet the same way LoanSet::doApply would.
-                auto const sleBroker = ac.view().peek(closedEndedBrokerKeylet);
-                if (!sleBroker)
-                    return false;
-                std::uint32_t const loanSeq = sleBroker->at(sfLoanSequence);
-
-                // Final payment at RedemptionDate - (kLoanRedemptionBuffer - 1): still
-                // strictly before RedemptionDate, but inside the buffer.
-                auto const sleLoan = makeLoanSle(closedEndedBrokerKeylet.key, loanSeq, a1.id());
-                sleLoan->at(sfLoanBrokerID) = closedEndedBrokerKeylet.key;
-                sleLoan->at(sfLoanSequence) = loanSeq;
-                sleLoan->at(sfBorrower) = a1.id();
-                sleLoan->at(sfStartDate) = closedEndedRed - kLoanRedemptionBuffer;
-                sleLoan->at(sfPaymentInterval) = 1;
-                sleLoan->at(sfPaymentRemaining) = 1;
-                sleLoan->at(sfTotalValueOutstanding) = Number(100);
-                sleLoan->at(sfPeriodicPayment) = Number(1);
-                ac.view().insert(sleLoan);
-                return true;
-            },
-            XRPAmount{},
-            STTx{ttLOAN_SET, [](STObject&) {}},
-            {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
-            [&](Account const& a1, Account const&, Env& env) -> bool {
-                auto const sub = env.now().time_since_epoch().count() + 60;
-                auto const red = sub + kMinInvestmentPeriod + 1'000'000;
-                closedEndedRed = red;
-
-                Vault const vault{env};
-                auto [tx, keylet] = vault.create({
-                    .owner = a1,
-                    .asset = xrpIssue(),
-                    .vaultKind = closedEnded,
-                    .subscriptionDate = sub,
-                    .redemptionDate = red,
-                });
-                env(tx);
-                closedEndedKeylet = keylet;
-
-                // Create the loan broker; LoanBrokerSet has no phase gate.
-                closedEndedBrokerKeylet =
-                    keylet::loanBroker(a1.id(), SeqProxy::rawSequence(env.seq(a1)));
-                env(loan_broker::set(a1, keylet.key));
-
-                // Advance parent close time into Investment so
-                // ValidVault::finalizeLoanSet is satisfied.
-                env.close(Tp{D{sub + 1}});
-                return true;
+            struct Case
+            {
+                std::string name;
+                FeatureBitset features;
+                // Builds the loan's schedule from the vault's RedemptionDate.
+                std::function<Schedule(std::uint32_t)> makeSchedule;
+                bool expectFailure;
+            };
+            auto const cases = std::to_array<Case>({
+                {
+                    .name = "grace period ends inside the buffer",
+                    .features = all_,
+                    .makeSchedule = makeScheduleDueBefore(kGrace + kLoanRedemptionBuffer - 1),
+                    .expectFailure = true,
+                },
+                {
+                    .name = "grace period ends exactly at the buffer",
+                    .features = all_,
+                    .makeSchedule = makeScheduleDueBefore(kGrace + kLoanRedemptionBuffer),
+                    .expectFailure = false,
+                },
+                {
+                    .name = "legacy: final due date inside the buffer",
+                    .features = all_ - fixLendingProtocolV1_2,
+                    .makeSchedule = makeScheduleDueBefore(kLegacyLoanRedemptionBuffer - 1),
+                    .expectFailure = true,
+                },
+                {
+                    .name = "legacy: grace period is ignored",
+                    .features = all_ - fixLendingProtocolV1_2,
+                    .makeSchedule = makeScheduleDueBefore(kLegacyLoanRedemptionBuffer),
+                    .expectFailure = false,
+                },
+                {
+                    .name = "schedule too long for 64 bits",
+                    .features = all_,
+                    .makeSchedule =
+                        [](std::uint32_t) {
+                            return Schedule{
+                                .startDate = kMaxField,
+                                .interval = kMaxField,
+                                .payments = kMaxField,
+                                .grace = kMaxField,
+                            };
+                        },
+                    .expectFailure = true,
+                },
             });
+
+            for (auto const& c : cases)
+            {
+                Env env{*this, c.features};
+                Account const a1{"A1"};
+                env.fund(XRP(1000), a1);
+                auto const keys = createClosedXrpBroker(a1, env);
+                if (!BEAST_EXPECT(keys))
+                    continue;
+                // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+                auto const& [vaultKeylet, brokerKeylet] = *keys;
+
+                OpenView ov{*env.current()};
+                STTx const tx{ttLOAN_SET, [](STObject&) {}};
+                test::StreamSink sink{beast::Severity::Warning};
+                beast::Journal const jlog{sink};
+                ApplyContext ac{
+                    env.app(), ov, tx, tesSUCCESS, env.current()->fees().base, TapNone, jlog};
+                CurrentTransactionRulesGuard const rulesGuard(ov.rules());
+
+                // ValidVault::finalizeLoanSet needs the vault among the modified entries.
+                auto const sleVault = ac.view().peek(vaultKeylet);
+                if (!BEAST_EXPECT(sleVault))
+                    continue;
+                ac.view().update(sleVault);
+                auto const schedule = c.makeSchedule(sleVault->at(sfRedemptionDate));
+
+                auto const sleLoan = makeLoanSle(brokerKeylet.key, 1, a1.id());
+                sleLoan->at(sfStartDate) = schedule.startDate;
+                sleLoan->at(sfPaymentInterval) = schedule.interval;
+                sleLoan->at(sfPaymentRemaining) = schedule.payments;
+                sleLoan->at(sfGracePeriod) = schedule.grace;
+                sleLoan->at(sfTotalValueOutstanding) = Number(100);
+                ac.view().insert(sleLoan);
+
+                auto transactor = makeTransactor(ac);
+                if (!BEAST_EXPECT(transactor))
+                    continue;
+
+                TER const result = transactor->checkInvariants(
+                    tesSUCCESS, XRPAmount{}, Transactor::InvariantScope::Full);
+
+                TER const expected = c.expectFailure ? TER{tecINVARIANT_FAILED} : TER{tesSUCCESS};
+                BEAST_EXPECTS(result == expected, c.name);
+                BEAST_EXPECTS(
+                    sink.messages().str().contains(scheduleLog) == c.expectFailure, c.name);
+            }
+        }
     }
 
     // Minimal impaired-loan setup for testVaultLossExceedsGap.  Kept
@@ -3291,6 +3591,124 @@ class InvariantsVault_test : public InvariantsBase
                     {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
                     preclose,
                     TxAccount::A1);
+            }
+        }
+    }
+
+    // A withdrawal that burns shares without moving assets, from a fully impaired vault
+    // (AssetsTotal == LossUnrealized). fixCleanup3_4_0 accepts it, as nothing is left to back the
+    // shares. Under fixLendingProtocolV1_2 only an empty vault (AssetsTotal zero) qualifies: the
+    // impaired loan still backs the shares.
+    void
+    testVaultFullyImpairedZeroDeltaWithdrawal()
+    {
+        using namespace test::jtx;
+
+        // LendingProtocolV1_1 allows a broker only on a closed-ended vault, which refuses a
+        // withdrawal during the Investment phase. Leave it off to use an open-ended vault.
+        FeatureBitset const features = testableAmendments() - featureLendingProtocolV1_1;
+        for (bool const withFix : {false, true})
+        {
+            testcase << "Vault fully impaired zero-delta withdrawal"
+                     << (withFix ? ", with" : ", without") << " fixLendingProtocolV1_2";
+
+            Keylet vaultKeylet = keylet::vault(UInt256{});
+            Account const borrower{"borrower"};
+
+            // A2 deposits 100 XRP, all of it lent to the borrower in one zero-interest loan,
+            // which is then impaired.
+            auto const preclose = [&](Account const& a1, Account const& a2, Env& env) -> bool {
+                env.fund(XRP(1'000), borrower);
+                env.close();
+
+                Vault const vault{env};
+                auto [tx, keylet] = vault.create({.owner = a1, .asset = xrpIssue()});
+                env(tx);
+                vaultKeylet = keylet;
+                env(vault.deposit({.depositor = a2, .id = keylet.key, .amount = XRP(100)}));
+                env.close();
+
+                auto const brokerKeylet =
+                    keylet::loanBroker(a1.id(), SeqProxy::rawSequence(env.seq(a1)));
+                env(loan_broker::set(a1, keylet.key));
+                env.close();
+                auto const brokerSle = env.le(brokerKeylet);
+                if (!BEAST_EXPECT(brokerSle))
+                    return false;
+                auto const loanKeylet = keylet::loan(
+                    brokerKeylet.key, SeqProxy::rawSequence(brokerSle->at(sfLoanSequence)));
+                env(loan::set(borrower, brokerKeylet.key, XRP(100).value()),
+                    loan::kInterestRate(TenthBips32{0}),
+                    loan::kGracePeriod(60),
+                    loan::kPaymentInterval(120),
+                    loan::kPaymentTotal(1),
+                    Sig(sfCounterpartySignature, a1),
+                    Fee(env.current()->fees().base * 2));
+                env.close();
+
+                // Impair requires the payment to be late.
+                auto const loanSle = env.le(loanKeylet);
+                if (!BEAST_EXPECT(loanSle))
+                    return false;
+                std::uint32_t const dueDate = loanSle->at(sfNextPaymentDueDate);
+                env.close(
+                    NetClock::time_point{NetClock::duration{dueDate}} + std::chrono::seconds{1});
+                env(loan::manage(a1, loanKeylet.key, tfLoanImpair));
+
+                if (withFix)
+                    env.enableFeature(fixLendingProtocolV1_2);
+
+                auto const sleVault = env.le(vaultKeylet);
+                if (!BEAST_EXPECT(sleVault))
+                    return false;
+                Number const assetsTotal = sleVault->at(sfAssetsTotal);
+                return BEAST_EXPECT(assetsTotal != beast::kZero) &&
+                    BEAST_EXPECT(assetsTotal == Number(sleVault->at(sfLossUnrealized)));
+            };
+
+            // Burn 100 of A2's shares and move no assets. The vault is touched, unchanged, as
+            // VaultWithdraw does.
+            auto const burnShares = [&](Account const&, Account const& a2, ApplyContext& ac) {
+                auto const sleVault = ac.view().peek(vaultKeylet);
+                if (!sleVault)
+                    return false;
+                ac.view().update(sleVault);
+                auto const shareID = sleVault->at(sfShareMPTID);
+                auto const sleIssuance = ac.view().peek(keylet::mptokenIssuance(shareID));
+                auto const sleShares = ac.view().peek(keylet::mptoken(shareID, a2.id()));
+                if (!sleIssuance || !sleShares)
+                    return false;
+                (*sleIssuance)[sfOutstandingAmount] = (*sleIssuance)[sfOutstandingAmount] - 100;
+                (*sleShares)[sfMPTAmount] = (*sleShares)[sfMPTAmount] - 100;
+                ac.view().update(sleIssuance);
+                ac.view().update(sleShares);
+                return true;
+            };
+
+            STTx const tx{ttVAULT_WITHDRAW, [](STObject&) {}};
+            if (withFix)
+            {
+                doInvariantCheck(
+                    makeEnv(features - fixLendingProtocolV1_2),
+                    {"withdrawal must change vault balance"},
+                    burnShares,
+                    XRPAmount{},
+                    tx,
+                    {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+                    preclose,
+                    TxAccount::A2);
+            }
+            else
+            {
+                doInvariantCheck(
+                    makeEnv(features - fixLendingProtocolV1_2),
+                    {},
+                    burnShares,
+                    XRPAmount{},
+                    tx,
+                    {tesSUCCESS, tesSUCCESS},
+                    preclose,
+                    TxAccount::A2);
             }
         }
     }
@@ -3845,15 +4263,111 @@ class InvariantsVault_test : public InvariantsBase
             TxAccount::A1);
     }
 
+    // A third-party withdrawal of an IOU with a transfer fee must deliver the
+    // net amount. The sub-ULP exemption is switched off on that path, so the
+    // comparison of the expected and the actual destination delta is the only
+    // check that catches a wrong payout. Hand the destination the gross amount
+    // on a trust line coarser than the vault's and expect a rejection.
+    void
+    testVaultWithdrawRejectsGrossWithTransferFee()
+    {
+        testcase(
+            "vault withdrawal with transfer fee: gross payout to a coarser trust line is "
+            "rejected");
+        using namespace test::jtx;
+
+        Account const issuer{"issuer"};
+        Account const charlie{"charlie"};
+        PrettyAsset const asset = issuer["IOU"];
+        Keylet vaultKeylet = keylet::vault(uint256{});
+
+        auto const preclose = [&](Account const& owner, Account const&, Env& env) -> bool {
+            env.fund(XRP(1000), issuer, charlie);
+            env.close();
+
+            // Charlie's balance uses all 16 mantissa digits, so any inflow moves the
+            // trust line to a grid of 10 while the vault stays on a much finer one.
+            env.trust(asset(1'000), owner);
+            env.trust(asset(100'000'000'000'000'000), charlie);
+            env(pay(issuer, owner, asset(1'000)));
+            env(pay(issuer, charlie, asset(9'999'999'999'999'995)));
+            env.close();
+
+            // The issuer charges a 25% transfer fee, so 500 gross delivers 400 net.
+            env(rate(issuer, 1.25));
+            env.close();
+
+            Vault const vault{env};
+            auto [tx, keylet] = vault.create({.owner = owner, .asset = asset});
+            env(tx);
+            env(vault.deposit({.depositor = owner, .id = keylet.key, .amount = asset(1'000)}));
+            vaultKeylet = keylet;
+            return true;
+        };
+
+        doInvariantCheck(
+            {"withdrawal must change vault and destination balance by equal amount"},
+            [&](Account const& owner, Account const&, ApplyContext& ac) -> bool {
+                auto const sleVault = ac.view().peek(vaultKeylet);
+                if (!sleVault)
+                {
+                    return false;
+                }
+                AccountID const pseudoId = sleVault->at(sfAccount);
+
+                // The vault gives up 500 and the owner burns the matching shares
+                // (1:1 initial price at the default IOU share scale of 6).
+                STAmount const gross = asset(500);
+                STAmount const shares{MPTIssue{sleVault->at(sfShareMPTID)}, Number{500'000'000}};
+                if (!isTesSuccess(adjustVaultCash(sleVault, -gross, ac.journal)))
+                {
+                    return false;
+                }
+                ac.view().update(sleVault);
+                if (!isTesSuccess(accountSend(
+                        ac.view(),
+                        owner.id(),
+                        pseudoId,
+                        shares,
+                        ac.journal,
+                        {},
+                        WaiveTransferFee::Yes)))
+                {
+                    return false;
+                }
+
+                // Waiving the fee hands charlie the whole 500 instead of the 400 net.
+                // That is 10 units of charlie's grid away from the expected value,
+                // well outside the one-unit tolerance.
+                return isTesSuccess(accountSend(
+                    ac.view(),
+                    pseudoId,
+                    charlie.id(),
+                    gross,
+                    ac.journal,
+                    {},
+                    WaiveTransferFee::Yes));
+            },
+            XRPAmount{},
+            STTx{
+                ttVAULT_WITHDRAW,
+                [&](STObject& tx) { tx.setAccountID(sfDestination, charlie.id()); }},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            preclose,
+            TxAccount::A1);
+    }
+
     void
     run() override
     {
         testVault();
         testVaultLossExceedsGap();
+        testVaultFullyImpairedZeroDeltaWithdrawal();
         testVaultComputeCoarsestScale();
         testVaultAssetsDeployedInvariants();
         testVaultYieldUnrealizedInvariants();
         testVaultAvailableOffByOneSubUnit();
+        testVaultWithdrawRejectsGrossWithTransferFee();
     }
 };
 

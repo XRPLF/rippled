@@ -5,6 +5,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/MPTIssue.h>
@@ -80,6 +81,7 @@ class ValidVault
         Number assetsDeployed = 0;
         Number yieldUnrealized = 0;
         VaultVersion version = VaultVersion::Legacy;
+        int baseScale = 0;
         std::optional<std::uint8_t> vaultKind;
         std::optional<std::uint32_t> subscriptionDate;
         std::optional<std::uint32_t> redemptionDate;
@@ -209,6 +211,18 @@ private:
     deltaShares(AccountID const& id) const;
 
     /**
+     * @brief Independent re-check of a fixLendingProtocolV1_2 dust exit (see xrpl::isDustExit),
+     * priced from the vault before the transaction. Deliberately not shared with the transactors.
+     *
+     * @param view         Read-only view of the ledger after the transaction.
+     * @param holder       Account whose shares were burned.
+     * @param beforeShares The vault's share issuance before the transaction.
+     * @return @c true when the burn is a dust exit.
+     */
+    [[nodiscard]] bool
+    isDustExit(ReadView const& view, AccountID const& holder, Shares const& beforeShares) const;
+
+    /**
      * @brief Check whether a vault holds no assets.
      *
      * @param vault Snapshot of the vault to test.
@@ -223,8 +237,8 @@ private:
      *
      * For a closed-ended vault, a loan may only be originated while the vault is in the Investment
      * phase (strictly past @c SubscriptionDate and before @c RedemptionDate). Open-ended vaults (@c
-     * NoPhase) are unaffected. The complementary maturity bound (final payment precedes @c
-     * RedemptionDate by at least @c kLoanRedemptionBuffer) is enforced by @c ValidLoan.
+     * NoPhase) are unaffected. The complementary maturity bound (the schedule ends early enough
+     * before @c RedemptionDate, see @c isValidClosedEndedLoanSchedule) is enforced by @c ValidLoan.
      */
     [[nodiscard]] bool
     finalizeLoanSet(ReadView const& view, beast::Journal const& j) const;

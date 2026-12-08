@@ -44,6 +44,8 @@ namespace xrpl {
  *          `PaymentRemaining` strictly decreases;
  *          `NextPaymentDueDate` advances by N * `PaymentInterval`, N > 0.
  *       `PaymentRemaining == 0` after: pinned by checks 1 and 5b.
+ *    h. With `fixLendingProtocolV1_2`, the `lsfLoanImpaired` flag must not be
+ *       cleared on a late Loan whose Vault is FixedPrecision.
  *
  */
 class ValidLoan

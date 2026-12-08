@@ -5,6 +5,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/helpers/LendingHelpers.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
@@ -62,11 +63,11 @@ ValidLoan::finalize(
     // Ledger entry validation checks.
     for (auto const& [before, after] : loans_)
     {
-        // A closed-ended vault must not accept a loan whose final scheduled payment falls fewer
-        // than kLoanRedemptionBuffer seconds before the vault's RedemptionDate. This mirrors the
-        // LoanSet::preclaim gate and only fires on loan creation; once the loan exists, its
-        // StartDate / PaymentInterval are immutable and PaymentRemaining only decreases, so the
-        // bound is preserved.
+        // A closed-ended vault must not accept a loan whose schedule ends too close to the
+        // vault's RedemptionDate. This mirrors the LoanSet::preclaim gate and only fires on loan
+        // creation. The schedule fields are immutable and PaymentRemaining only decreases, so
+        // the bound is preserved. A loan created before fixLendingProtocolV1_2 keeps the legacy
+        // bound.
         if (!before && isTesSuccess(result))
         {
             auto const broker = view.read(keylet::loanBroker(after->at(sfLoanBrokerID)));
@@ -77,17 +78,16 @@ ValidLoan::finalize(
                 // not exist without the amendment enabled
                 if (vault && getVaultKind(vault) == VaultKind::ClosedEnded)
                 {
-                    std::uint32_t const startDate = after->at(sfStartDate);
-                    std::uint32_t const interval = after->at(sfPaymentInterval);
-                    std::uint32_t const remaining = after->at(sfPaymentRemaining);
-                    std::uint32_t const redemption = vault->at(sfRedemptionDate);
-                    if (std::uint64_t{startDate} + (std::uint64_t{interval} * remaining) +
-                            kLoanRedemptionBuffer >
-                        redemption)
+                    if (!isValidClosedEndedLoanSchedule(
+                            view.rules(),
+                            after->at(sfStartDate),
+                            after->at(sfPaymentInterval),
+                            after->at(sfPaymentRemaining),
+                            after->at(sfGracePeriod),
+                            vault->at(sfRedemptionDate)))
                     {
-                        JLOG(j.fatal()) << "Invariant failed: closed-ended loan final payment "
-                                           "must precede RedemptionDate by at least "
-                                           "kLoanRedemptionBuffer";
+                        JLOG(j.fatal()) << "Invariant failed: closed-ended loan schedule ends "
+                                           "too close to RedemptionDate";
                         return false;
                     }
                 }
@@ -170,6 +170,22 @@ ValidLoan::finalize(
                 return false;
             }
 
+            // A loan must reference a live loan broker, and that broker must
+            // reference a live vault; otherwise the loan is orphaned and its
+            // balances have no counterparty on the ledger.
+            auto const brokerSle = view.read(keylet::loanBroker(after->at(sfLoanBrokerID)));
+            if (!brokerSle)
+            {
+                JLOG(j.fatal()) << "Invariant failed: Loan broker does not exist";
+                return false;
+            }
+            auto const vaultSle = view.read(keylet::vault(brokerSle->at(sfVaultID)));
+            if (!vaultSle)
+            {
+                JLOG(j.fatal()) << "Invariant failed: Loan broker vault does not exist";
+                return false;
+            }
+
             if (before)
             {
                 bool const wasImpaired = before->isFlag(lsfLoanImpaired);
@@ -189,22 +205,15 @@ ValidLoan::finalize(
                                        "outside LoanManage";
                     return false;
                 }
-            }
-
-            // A loan must reference a live loan broker, and that broker must
-            // reference a live vault; otherwise the loan is orphaned and its
-            // balances have no counterparty on the ledger.
-            auto const brokerSle = view.read(keylet::loanBroker(after->at(sfLoanBrokerID)));
-            if (!brokerSle)
-            {
-                JLOG(j.fatal()) << "Invariant failed: Loan broker does not exist";
-                return false;
-            }
-            auto const vaultSle = view.read(keylet::vault(brokerSle->at(sfVaultID)));
-            if (!vaultSle)
-            {
-                JLOG(j.fatal()) << "Invariant failed: Loan broker vault does not exist";
-                return false;
+                // On a FixedPrecision Vault the impairment of a late loan must not be cleared,
+                // neither by the broker nor by a payment. This matches LoanPay.
+                if (wasImpaired && !isImpaired && keepsLateLoanImpaired(view.rules(), vaultSle) &&
+                    isPaymentLate(view, after))
+                {
+                    JLOG(j.fatal()) << "Invariant failed: lsfLoanImpaired cleared "
+                                       "while the loan is late";
+                    return false;
+                }
             }
 
             // Interest due (the total value owed less principal and management fee)

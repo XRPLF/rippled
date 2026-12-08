@@ -164,14 +164,15 @@ posteriorAssetScale(
 
 /**
  * Shared core of creditToPosteriorAvailableScale and
- * creditToPosteriorBrokerCoverScale: floors reference + raw at the sum's
- * own live scale (never finer than baseScale) and returns the difference
- * from reference, so the delta applied is exactly what moves reference onto
- * the floored sum. See creditToPosteriorAvailableScale's doc for why the
- * sum, not raw alone, must be floored. raw is the exact amount; it is not
+ * creditToPosteriorBrokerCoverScale: rounds reference + raw in roundingMode
+ * at the sum's own live scale (never finer than baseScale) and returns the
+ * difference from reference, so the delta applied is exactly what moves
+ * reference onto the rounded sum. See creditToPosteriorAvailableScale's doc
+ * for why the sum, not raw alone, must be rounded. raw is the exact amount; it is not
  * rounded on its own before being added to reference. The sum and its scale
- * are computed once, in roundingMode, so a Downward credit is always
- * between zero and raw.
+ * are computed once, in roundingMode. A Downward credit is in [0, raw]. An Upward credit is
+ * >= raw and lands reference + credit within one unit above the grid point (under two units
+ * above raw when reference has digits finer than the grid).
  */
 [[nodiscard]] STAmount
 creditToPosteriorScale(
@@ -186,8 +187,8 @@ creditToPosteriorScale(
 /**
  * Round a FixedPrecision cash inflow (LoanPay's credit, LoanManage's
  * default cover credit) into AssetsAvailable, never AssetsTotal, which is
- * a derived cache, by flooring the sum rather than the delta:
- * credit equals floor16(AssetsAvailable + raw) minus AssetsAvailable, never
+ * a derived cache, by rounding the sum rather than the delta in roundingMode:
+ * credit equals round16(AssetsAvailable + raw) minus AssetsAvailable, never
  * finer than the Vault's base exponent (-Scale).
  *
  * Flooring only the delta at its own posterior grid is not enough: the sum
@@ -197,11 +198,16 @@ creditToPosteriorScale(
  * floors to 0.00001 on its own (finer) grid, but 9999999999.999999 plus
  * 0.00001 equals 10000000000.000009, which still needs 17 digits. Flooring
  * the sum instead, floor16(9999999999.999999 + 0.000011) minus
- * 9999999999.999999, is exact by construction, since STAmount's own
- * 16-digit canonical form of the sum is what gets subtracted from.
+ * 9999999999.999999, lands AssetsAvailable on the floored sum, since
+ * STAmount's own 16-digit canonical form of the sum is what gets subtracted
+ * from.
+ *
+ * Exact only while the credit fits 16 digits: a 17-digit credit (e.g. Scale
+ * 0, above 10^16) is rounded again in roundingMode when stored. Downward,
+ * that credits up to one grid step less, and the credit never exceeds raw.
  *
  * raw is taken as an exact Number: rounding it to 16 digits before adding
- * it to AssetsAvailable could drop a tail that moves the floored sum.
+ * it to AssetsAvailable could drop a tail that moves the rounded sum.
  */
 [[nodiscard]] STAmount
 creditToPosteriorAvailableScale(
@@ -213,6 +219,12 @@ creditToPosteriorAvailableScale(
  * Open-zone capacity ceiling: 9 * 10^(15 + baseScale).
  *
  * Defined only for FixedPrecision Vaults, where this is 9 * 10^(15 - P).
+ *
+ * Caps only optional inflows (VaultDeposit, LoanSet, LoanBrokerCoverDeposit).
+ * Mandatory interest, penalty and redirected-fee inflows can push a Vault or
+ * its cover past it onto a coarser grid, where credits floor to that grid (a
+ * late payment's zero credit rounds up to one step instead) and new LoanSets
+ * and deposits are refused until it shrinks.
  */
 [[nodiscard]] Number
 getVaultOpenLimit(SLE::ConstRef vault);
@@ -255,11 +267,16 @@ vaultOpenZoneCapacity(SLE::ConstRef vault, Number const& roundedAmount);
  * @param vault The vault SLE.
  * @param issuance The MPTokenIssuance SLE for the vault's shares.
  * @param assets The amount of assets to convert.
+ * @param rules The ledger rules. fixLendingProtocolV1_2 selects the exact conversion.
  *
  * @return The number of shares, or nullopt on error.
  */
 [[nodiscard]] std::optional<STAmount>
-assetsToSharesDeposit(SLE::ConstRef vault, SLE::ConstRef issuance, STAmount const& assets);
+assetsToSharesDeposit(
+    SLE::ConstRef vault,
+    SLE::ConstRef issuance,
+    STAmount const& assets,
+    Rules const& rules);
 
 /**
  * From the perspective of a vault, return the number of assets to take from
@@ -269,11 +286,16 @@ assetsToSharesDeposit(SLE::ConstRef vault, SLE::ConstRef issuance, STAmount cons
  * @param vault The vault SLE.
  * @param issuance The MPTokenIssuance SLE for the vault's shares.
  * @param shares The amount of shares to convert.
+ * @param rules The ledger rules. fixLendingProtocolV1_2 selects the exact conversion.
  *
  * @return The number of assets, or nullopt on error.
  */
 [[nodiscard]] std::optional<STAmount>
-sharesToAssetsDeposit(SLE::ConstRef vault, SLE::ConstRef issuance, STAmount const& shares);
+sharesToAssetsDeposit(
+    SLE::ConstRef vault,
+    SLE::ConstRef issuance,
+    STAmount const& shares,
+    Rules const& rules);
 
 /**
  * Adjusts a requested asset change (delta) to match the decimal scale of the
@@ -364,7 +386,7 @@ isOnVaultBaseGrid(Asset const& asset, Number const& value, int baseScale);
 checkAssetsMaximum(SLE::ConstRef vault, Number const& amount);
 
 /**
- * Controls whether to truncate shares instead of rounding.
+ * Controls whether to truncate shares instead of rounding. Ignored under fixLendingProtocolV1_2.
  */
 enum class TruncateShares : bool { No = false, Yes = true };
 
@@ -418,6 +440,8 @@ checkDebitNotDust(
  * @param vault The vault SLE.
  * @param issuance The MPTokenIssuance SLE for the vault's shares.
  * @param assets The amount of assets to convert.
+ * @param rules The ledger rules. fixLendingProtocolV1_2 selects the exact conversion, which always
+ *              truncates and ignores truncate.
  * @param truncate Whether to truncate instead of rounding.
  * @param waive Whether to waive the unrealized-loss discount when computing
  *              the exchange rate.
@@ -429,6 +453,7 @@ assetsToSharesWithdraw(
     SLE::ConstRef vault,
     SLE::ConstRef issuance,
     STAmount const& assets,
+    Rules const& rules,
     TruncateShares truncate = TruncateShares::No,
     WaiveUnrealizedLoss waive = WaiveUnrealizedLoss::No);
 
@@ -440,6 +465,7 @@ assetsToSharesWithdraw(
  * @param vault The vault SLE.
  * @param issuance The MPTokenIssuance SLE for the vault's shares.
  * @param shares The amount of shares to convert.
+ * @param rules The ledger rules. fixLendingProtocolV1_2 selects the exact conversion.
  * @param waive Whether to waive (i.e. not subtract) the vault's unrealized
  *              loss when computing the exchange rate.
  *
@@ -450,6 +476,7 @@ sharesToAssetsWithdraw(
     SLE::ConstRef vault,
     SLE::ConstRef issuance,
     STAmount const& shares,
+    Rules const& rules,
     WaiveUnrealizedLoss waive = WaiveUnrealizedLoss::No);
 
 /**
@@ -464,6 +491,32 @@ sharesToAssetsWithdraw(
  */
 [[nodiscard]] bool
 isSoleShareholder(ReadView const& view, AccountID const& account, SLE::ConstRef issuance);
+
+/**
+ * fixLendingProtocolV1_2 dust exit: shares are the holder's whole balance but not every outstanding
+ * share, and convert to zero assets (priced without the unrealized loss) while the vault still
+ * has value. They burn for nothing; their value stays with the other holders. Callers check
+ * their own request shape; ValidVault re-checks independently. Always false without the fix.
+ *
+ * @param view The ledger view.
+ * @param vault The vault SLE.
+ * @param issuance The MPTokenIssuance SLE for the vault's shares.
+ * @param holder The account whose shares are burned.
+ * @param shares The shares burned.
+ * @param j Journal for reading the holder's balance.
+ * @return true if the burn is a dust exit: fixLendingProtocolV1_2 is enabled, shares are
+ *         the holder's whole balance but not every outstanding share, the vault has value, and
+ *         shares convert to zero assets. false otherwise, including when the amendment is not
+ *         enabled or the conversion fails.
+ */
+[[nodiscard]] bool
+isDustExit(
+    ReadView const& view,
+    SLE::ConstRef vault,
+    SLE::ConstRef issuance,
+    AccountID const& holder,
+    STAmount const& shares,
+    beast::Journal j);
 
 /**
  * Resolves a Vault's LEVersion.
@@ -502,9 +555,8 @@ decodeVaultVersion(std::optional<std::uint8_t> leVersion);
  *
  * @param rules The active ledger rules.
  *
- * @return VaultVersion::FixedPrecision once featureLendingProtocolV1_1,
- * featureLendingProtocolV1_2 and fixCleanup3_4_0 are all enabled;
- * VaultVersion::CashBasis
+ * @return VaultVersion::FixedPrecision once featureLendingProtocolV1_1, fixCleanup3_4_0, and
+ * fixLendingProtocolV1_2 or featureLendingProtocolV1_3 are enabled; VaultVersion::CashBasis
  * once featureLendingProtocolV1_1 is enabled; VaultVersion::Legacy otherwise.
  */
 [[nodiscard]] VaultVersion
@@ -543,17 +595,51 @@ getVaultKind(STTx const& tx);
 isValidVaultKind(STTx const& tx);
 
 /**
- * Returns true iff the (SubscriptionDate, RedemptionDate) gap of a
- * closed-ended vault satisfies
- * kMinInvestmentPeriod <= (red - sub) < kMaxInvestmentPeriod. The arithmetic
- * is performed in std::int64_t so that @p sub near UINT32_MAX does not
- * overflow. Shared by VaultCreate::preflight and the ValidVault invariant.
+ * Returns true iff the gap of a closed-ended vault satisfies
+ * kMinInvestmentPeriod <= (red - sub) < kMaxInvestmentPeriod. Before
+ * fixLendingProtocolV1_2 the lower bound is kLegacyMinInvestmentPeriod.
  *
+ * The arithmetic is performed in std::int64_t so that @p sub near UINT32_MAX
+ * does not overflow. Shared by VaultCreate::preflight and the ValidVault
+ * invariant.
+ *
+ * @param rules The rules that select the lower bound.
  * @param sub The value of sfSubscriptionDate.
  * @param red The value of sfRedemptionDate.
  */
 [[nodiscard]] bool
-isValidClosedEndedGap(std::uint32_t sub, std::uint32_t red);
+isValidClosedEndedGap(Rules const& rules, std::uint32_t sub, std::uint32_t red);
+
+/**
+ * Returns true iff a closed-ended vault with the given RedemptionDate may fund
+ * a loan with the given schedule. Shared by LoanSet::preclaim and the
+ * ValidLoan invariant.
+ *
+ * With fixLendingProtocolV1_2 the final grace period must end kLoanRedemptionBuffer
+ * seconds before RedemptionDate: startDate + paymentInterval * paymentTotal +
+ * gracePeriod + kLoanRedemptionBuffer <= redemptionDate.
+ *
+ * Before the fix the grace period is ignored and the final due date must
+ * precede RedemptionDate by kLegacyLoanRedemptionBuffer seconds.
+ *
+ * @param rules The rules that select the bound.
+ * @param startDate The value of sfStartDate.
+ * @param paymentInterval The value of sfPaymentInterval.
+ * @param paymentTotal The number of scheduled payments.
+ * @param gracePeriod The value of sfGracePeriod.
+ * @param redemptionDate The value of sfRedemptionDate.
+ * @return true if the schedule, with the grace period under fixLendingProtocolV1_2, ends at
+ *         least the required buffer before redemptionDate; false otherwise, including when the
+ *         final due date is after redemptionDate.
+ */
+[[nodiscard]] bool
+isValidClosedEndedLoanSchedule(
+    Rules const& rules,
+    std::uint32_t startDate,
+    std::uint32_t paymentInterval,
+    std::uint32_t paymentTotal,
+    std::uint32_t gracePeriod,
+    std::uint32_t redemptionDate);
 
 /**
  * Returns the current lifecycle phase of a vault. Open-ended

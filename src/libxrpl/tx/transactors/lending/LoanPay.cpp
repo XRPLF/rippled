@@ -32,6 +32,7 @@
 #include <bit>
 #include <cstdint>
 #include <expected>
+#include <initializer_list>
 #include <vector>
 
 namespace xrpl {
@@ -393,8 +394,9 @@ LoanPay::doApply()
     // block the payment, add it to the cover balance (send it to the broker
     // pseudo account).
     //
-    // Normally freeze status is checked in preclaim, but we do it here to
-    // avoid duplicating the check. It'll claim a fee either way.
+    // The owner's freeze status is checked here rather than in preclaim
+    // because it only decides where the fee goes, not whether the payment
+    // can proceed.
     bool const sendBrokerFeeToOwner = [&] {
         // In the fixCleanup3_2_0 path, vault-related values (for example,
         // DebtTotal) use vaultScale. The legacy path below intentionally retains
@@ -418,25 +420,36 @@ LoanPay::doApply()
 
     auto const brokerPayee = sendBrokerFeeToOwner ? brokerOwner : brokerPseudoAccount;
     auto const brokerPayeeSle = view.peek(keylet::account(brokerPayee));
-    if (!sendBrokerFeeToOwner)
-    {
-        // If we can't send the fee to the owner, and the pseudo-account is
-        // frozen, then we have to fail the payment.
-        if (auto const ret = checkDeepFrozen(view, brokerPayee, asset))
+    auto const checkPayeeDeepFrozen = [&] {
+        auto const ret = checkDeepFrozen(view, brokerPayee, asset);
+        if (ret)
         {
             JLOG(j_.warn()) << "Both Loan Broker and Loan Broker pseudo-account "
                                "can not receive funds (deep frozen).";
-            return ret;
         }
+        return ret;
+    };
+    // Before fixLendingProtocolV1_2 a deep frozen pseudo-account payee fails the
+    // payment even when no fee would reach it. Afterwards the check is done
+    // below, only once a nonzero fee is known.
+    bool const lendingFixEnabled = view.rules().enabled(fixLendingProtocolV1_2);
+    if (!sendBrokerFeeToOwner && !lendingFixEnabled)
+    {
+        if (auto const ret = checkPayeeDeepFrozen())
+            return ret;
     }
 
     //------------------------------------------------------
     // Loan object state changes
 
-    // Unimpair the loan if it was impaired. Do this before the payment is
-    // attempted, so the original values can be used. If the payment fails, this
-    // change will be discarded.
-    if (loanSle->isFlag(lsfLoanImpaired))
+    // fixLendingProtocolV1_2 keeps an impaired loan on a FixedPrecision vault impaired through the
+    // payment, and lowers the paper loss once the payment is known. See lossReleased below.
+    bool const wasImpaired = loanSle->isFlag(lsfLoanImpaired);
+    bool const impairedDuringPayment = wasImpaired && keepsLateLoanImpaired(view.rules(), vaultSle);
+
+    // Otherwise unimpair the loan before the payment is attempted, so the original values can
+    // be used. If the payment fails, this change will be discarded.
+    if (wasImpaired && !impairedDuringPayment)
     {
         if (auto const ret = LoanManage::unimpairLoan(view, loanSle, vaultSle, asset, j_))
         {
@@ -471,6 +484,21 @@ LoanPay::doApply()
         return paymentParts.error();
     }
 
+    // The payment gives back the paper loss on the principal it repaid. A loan that is still late
+    // stays impaired. Otherwise unimpairLoan gives back the loss on the principal still owed.
+    Number const lossReleased = impairedDuringPayment ? paymentParts->principalPaid : kNumZero;
+    if (impairedDuringPayment && !isPaymentLate(view, loanSle))
+    {
+        if (LoanManage::unimpairLoan(view, loanSle, vaultSle, asset, j_))
+        {
+            // LCOV_EXCL_START
+            JLOG(j_.fatal()) << "Failed to unimpair loan after payment.";
+            UNREACHABLE("xrpl::LoanPay::doApply : unimpair after payment failed");
+            return tecINTERNAL;
+            // LCOV_EXCL_STOP
+        }
+    }
+
     // If the payment computation completed without error, the loanSle object has been modified.
     view.update(loanSle);
 
@@ -488,7 +516,8 @@ LoanPay::doApply()
         "xrpl::LoanPay::doApply",
         "valid interest paid");
     // principalPaid + interestPaid can be zero for a step that moves only the
-    // management fee, or nothing. The unchanged vault check below refuses it.
+    // management fee, or nothing. The unchanged vault check below decides
+    // whether to accept it.
     XRPL_ASSERT_PARTS(paymentParts->feePaid >= 0, "xrpl::LoanPay::doApply", "valid fee paid");
 
     if (paymentParts->principalPaid < 0 || paymentParts->interestPaid < 0 ||
@@ -514,7 +543,7 @@ LoanPay::doApply()
     // Legacy/CashBasis below.
     Number const assetsTotalDelta = fixedPrecision ? kNumZero : deltas.assetsTotalDelta;
     Number const debtTotalDelta = deltas.debtTotalDelta;
-    STAmount const totalPaidToVaultRounded = fixedPrecision
+    STAmount const flooredCredit = fixedPrecision
         // Pass the exact Number sum: rounding it to 16 digits first could drop
         // a tail that moves floor16(AssetsAvailable + sum).
         ? creditToPosteriorAvailableScale(
@@ -522,6 +551,17 @@ LoanPay::doApply()
         : STAmount{
               asset,
               roundToAsset(asset, totalPaidToVaultRaw, vaultScale, Number::RoundingMode::Downward)};
+    // fixLendingProtocolV1_2: on a vault coarsened past its Open limit, a late installment's vault
+    // credit can floor to zero. A late Loan accepts only late payments of one installment each, so
+    // round it up to one unit; the excess (under one unit) is the Vault's gain. This includes a
+    // late final payment. Credits of one unit or more floor as usual.
+    bool const lateCreditRoundedUp = fixedPrecision && lendingFixEnabled &&
+        paymentType == LoanPaymentType::Late && flooredCredit == beast::kZero &&
+        totalPaidToVaultRaw > beast::kZero;
+    STAmount const totalPaidToVaultRounded = lateCreditRoundedUp
+        ? creditToPosteriorAvailableScale(
+              vaultSle, totalPaidToVaultRaw, Number::RoundingMode::Upward)
+        : flooredCredit;
     XRPL_ASSERT_PARTS(
         !asset.integral() || totalPaidToVaultRaw == Number(totalPaidToVaultRounded),
         "xrpl::LoanPay::doApply",
@@ -536,6 +576,15 @@ LoanPay::doApply()
         ? Number(creditToPosteriorBrokerCoverScale(
               vaultSle, brokerSle, totalPaidToBrokerRaw, Number::RoundingMode::Downward))
         : totalPaidToBrokerRaw;
+
+    // The vault part rounded up can be more than Amount covers.
+    if (lateCreditRoundedUp && Number(totalPaidToVaultRounded) + totalPaidToBroker > Number(amount))
+    {
+        JLOG(j_.warn()) << "LoanPay: Amount does not cover the rounded payment. Amount: " << amount
+                        << ", Vault: " << totalPaidToVaultRounded
+                        << ", Broker: " << totalPaidToBroker;
+        return tecINSUFFICIENT_PAYMENT;
+    }
 
     JLOG(j_.debug()) << "Loan Pay: principal paid: " << paymentParts->principalPaid
                      << ", interest paid: " << paymentParts->interestPaid
@@ -562,15 +611,15 @@ LoanPay::doApply()
 
     if (fixedPrecision)
     {
-        // AssetsDeployed drops by exactly the principal paid this payment,
-        // taken from the Loan's own payment split rather than the
-        // broker-side debtTotalDelta.
+        // AssetsDeployed drops by the principal paid in the Loan's own split, not debtTotalDelta.
+        // The paper loss drops in the same call, so it is checked against the new AssetsDeployed.
         if (auto const ter = adjustVaultBalances(
                 vaultSle,
                 {
                     .cash = totalPaidToVaultRounded,
                     .deployed = -paymentParts->principalPaid,
                     .yield = scheduledInterestDelta,
+                    .loss = -lossReleased,
                 },
                 j_);
             !isTesSuccess(ter))
@@ -608,21 +657,21 @@ LoanPay::doApply()
 
     if (assetsAvailableAfter == assetsAvailableBefore)
     {
-        // Credit rounded to zero. On FixedPrecision, if this payment also
-        // closes the Loan (XLS-66 section 3.2.8's terminal exception), let
-        // it through: AssetsDeployed (vault) and DebtTotal (broker) already
-        // dropped by the exact remaining principal, and YieldUnrealized was already
-        // reduced by this payment's scheduled interest, above. No cash moves for the sub-unit
-        // remainder; the Vault forgives it. A non-terminal zero-credit payment is still rejected:
-        // letting it through would change the Loan's schedule with no cash movement at all.
-        if (fixedPrecision && loanSle->at(sfPaymentRemaining) == 0)
+        // Credit rounded to zero. On FixedPrecision a payment that closes the Loan (XLS-66 3.2.8)
+        // goes through and the Vault forgives the sub-unit remainder; Vault totals were updated
+        // above and a broker fee is still paid below. With fixLendingProtocolV1_2 a fee-only
+        // installment also goes through (below). Any other zero-credit payment is rejected, as it
+        // would advance the schedule without paying the Vault (the borrower can pay more
+        // installments at once). Under fixLendingProtocolV1_2 a late payment never gets here.
+        bool const terminal = loanSle->at(sfPaymentRemaining) == 0;
+        if (fixedPrecision && terminal)
         {
-            JLOG(j_.debug()) << "LoanPay: terminal payment closed the Loan with a zero cash "
-                                "credit; the sub-unit remainder is forgiven. Principal: "
+            JLOG(j_.debug()) << "LoanPay: terminal payment with a zero cash credit; the sub-unit "
+                                "remainder is forgiven. Principal: "
                              << paymentParts->principalPaid
                              << ", Interest: " << paymentParts->interestPaid;
 
-            // Nothing moves for this terminal close when the sub-unit remainder is forgiven and
+            // Nothing moves for this payment when the sub-unit remainder is forgiven and
             // either no fee is owed or the fee goes to the broker owner who is also the borrower,
             // i.e. the owner would pay itself. Return before the transfer and its conservation
             // checks, since they assume some transfer happens.
@@ -631,6 +680,17 @@ LoanPay::doApply()
             {
                 return tesSUCCESS;
             }
+        }
+        else if (lendingFixEnabled && totalPaidToVaultRaw == 0 && paymentParts->feePaid > 0)
+        {
+            // Fee-only instalment: the Vault is owed nothing. On FixedPrecision a fee redirected
+            // to CoverAvailable past the Open limit can floor to zero; forgive it rather than
+            // block the borrower on the broker owner's freeze or authorization.
+            JLOG(j_.debug()) << "LoanPay: fee-only instalment, no credit to the Vault";
+
+            // Owner-borrower pays itself: nothing moves; skip the transfer and its checks.
+            if (brokerPayee == accountID_)
+                return tesSUCCESS;
         }
         else
         {
@@ -708,6 +768,14 @@ LoanPay::doApply()
 
     if (totalPaidToBroker != beast::kZero)
     {
+        // The owner is chosen only when it isn't deep frozen, so only the
+        // pseudo-account needs the check. Before fixLendingProtocolV1_2 it was checked
+        // above.
+        if (lendingFixEnabled && !sendBrokerFeeToOwner)
+        {
+            if (auto const ret = checkPayeeDeepFrozen())
+                return ret;
+        }
         if (brokerPayee == accountID_)
         {
             // The broker may have deleted their holding. Recreate it if needed
@@ -840,20 +908,26 @@ LoanPay::doApply()
 
     // Each trust line rounds its own change to 16 digits, so a side can move by up to one unit
     // of its balance less or more than was sent. Integral assets move exactly.
-    auto const roundingUnit = [&](STAmount const& before, STAmount const& after) {
+    auto const roundingUnit = [&](std::initializer_list<STAmount> amounts) {
         Number unit{0};
         if (asset.integral())
             return unit;
-        for (auto const& balance : {before, after})
+        for (auto const& amount : amounts)
         {
-            if (balance != beast::kZero)
-                unit = std::max(unit, Number{1, balance.exponent()});
+            if (amount != beast::kZero)
+                unit = std::max(unit, Number{1, amount.exponent()});
         }
         return unit;
     };
-    Number const accountUnit = roundingUnit(accountBalanceBefore, accountBalanceAfter);
-    Number const vaultUnit = roundingUnit(vaultBalanceBefore, vaultBalanceAfter);
-    Number const brokerUnit = roundingUnit(brokerBalanceBefore, brokerBalanceAfter);
+    // A fee the owner-borrower pays to itself does not leave its balance.
+    Number const feeDebit = brokerPayee == accountID_ ? Number{0} : totalPaidToBroker;
+    Number const payerUnit = roundingUnit({accountBalanceBefore, accountBalanceAfter});
+    // The payer is debited the sum of what it routes through the issuer, rounded to 16 digits,
+    // so the debit can miss the credits by a unit of that sum, which can exceed the payer's unit.
+    Number const accountUnit = std::max(
+        payerUnit, roundingUnit({STAmount{asset, Number(totalPaidToVaultRounded) + feeDebit}}));
+    Number const vaultUnit = roundingUnit({vaultBalanceBefore, vaultBalanceAfter});
+    Number const brokerUnit = roundingUnit({brokerBalanceBefore, brokerBalanceAfter});
 
     bool const goodRounding = totalBalanceBeforeRounded == totalBalanceAfterRounded ||
         totalBalanceChangeRounded == beast::kZero ||
@@ -878,13 +952,13 @@ LoanPay::doApply()
         goodRounding, "xrpl::LoanPay::doApply", "funds are conserved (with rounding)");
 
     XRPL_ASSERT_PARTS(
-        // A payment below one unit of the payer's balance can round away on its trust line. A fee
-        // the owner-borrower pays to itself does not leave its balance.
+        // A debit below one unit of the payer's balance can round away on its trust line. A fee
+        // paid to the issuer is debited apart from the vault payment, so each can round away.
         accountBalanceAfter < accountBalanceBefore || accountID_ == asset.getIssuer() ||
             (accountBalanceAfter == accountBalanceBefore &&
-             totalPaidToVaultRounded +
-                     (brokerPayee == accountID_ ? Number{0} : totalPaidToBroker) <=
-                 accountUnit),
+             (brokerPayee == asset.getIssuer()
+                  ? Number(totalPaidToVaultRounded) <= payerUnit && feeDebit <= payerUnit
+                  : Number(totalPaidToVaultRounded) + feeDebit <= payerUnit)),
         "xrpl::LoanPay::doApply",
         "account balance decreased");
     XRPL_ASSERT_PARTS(

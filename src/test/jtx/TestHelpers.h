@@ -367,6 +367,25 @@ checkArraySize(json::Value const& val, unsigned int size);
 std::uint32_t
 ownerCount(test::jtx::Env const& env, test::jtx::Account const& account);
 
+/**
+ * Returns the close time that transactions see while the open ledger is being closed.
+ *
+ * That time is one resolution after the parent's close time. The open ledger still carries the
+ * parent's close time, so a transaction sees a value one resolution earlier on submit. The
+ * close time recorded in the accepted ledger can differ, for example after Env::close(time).
+ *
+ * A new Env starts with a closed ledger whose close time is zero, which makes the result
+ * unpredictable. Close at least one ledger before calling this function.
+ *
+ * @param env The test environment.
+ * @return The last closed ledger's close time plus the next close time resolution: the time
+ *         transactions see while the next ledger is built, not the close time recorded in the
+ *         accepted ledger.
+ * @throws std::runtime_error if the closed ledger has no close time.
+ */
+[[nodiscard]] NetClock::time_point
+getClosingLedgerTime(Env& env);
+
 /* Token (IOU/MPT) Locking */
 /******************************************************************************/
 uint64_t

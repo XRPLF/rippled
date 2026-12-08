@@ -74,6 +74,8 @@ namespace xrpl::test {
 //    exactly equals the sum of the given brokers' DebtTotal;
 //  - YieldUnrealized exactly equals the sum of the given loans'
 //    TotalValueOutstanding - PrincipalOutstanding - ManagementFeeOutstanding;
+//  - LossUnrealized exactly equals the sum of PrincipalOutstanding over the
+//    given loans that are impaired;
 //  - stored AssetsTotal <= derived getAssetsTotal, with the gap under one
 //    live unit (equal below coarsening), since the stored field is a
 //    Downward-rounded cache;
@@ -109,6 +111,7 @@ checkFixedPrecisionVaultAssetsDeployed(
 
     Number principalSum{0};
     Number scheduledInterestSum{0};
+    Number impairedPrincipalSum{0};
     for (auto const& loanKeylet : loanKeylets)
     {
         if (auto const loanSle = env.le(loanKeylet))
@@ -116,6 +119,8 @@ checkFixedPrecisionVaultAssetsDeployed(
             principalSum += loanSle->at(sfPrincipalOutstanding);
             scheduledInterestSum += loanSle->at(sfTotalValueOutstanding) -
                 loanSle->at(sfPrincipalOutstanding) - loanSle->at(sfManagementFeeOutstanding);
+            if (loanSle->isFlag(lsfLoanImpaired))
+                impairedPrincipalSum += loanSle->at(sfPrincipalOutstanding);
         }
     }
     suite.expect(
@@ -126,6 +131,10 @@ checkFixedPrecisionVaultAssetsDeployed(
         Number(vaultSle->at(sfYieldUnrealized)) == scheduledInterestSum,
         (label.empty() ? "" : label + ": ") +
             std::string{"YieldUnrealized vs scheduled interest sum mismatch"});
+    suite.expect(
+        Number(vaultSle->at(sfLossUnrealized)) == impairedPrincipalSum,
+        (label.empty() ? "" : label + ": ") +
+            std::string{"LossUnrealized vs impaired PrincipalOutstanding sum mismatch"});
 
     if (!brokerKeylets.empty())
     {
@@ -229,14 +238,16 @@ protected:
         // (VaultCreate::preclaim rejects SubscriptionDate <= parentCloseTime).
         std::uint32_t subscriptionOffset = 60;
         // Seconds between SubscriptionDate and RedemptionDate. Must be >= kMinInvestmentPeriod, <
-        // kMaxInvestmentPeriod, and generous enough to fit any loan schedule the test runs
-        // (finalPayment must precede RedemptionDate by at least kLoanRedemptionBuffer). Default
-        // sized to comfortably exceed any schedule realistic tests are likely to configure.
+        // kMaxInvestmentPeriod, and long enough for any loan schedule the test runs (see
+        // isValidClosedEndedLoanSchedule). The default comfortably exceeds realistic schedules.
         std::uint32_t redemptionOffset = 10u * 365u * 24u * 60u * 60u;
         // When true, createVaultAndBroker skips its automatic clock advance past SubscriptionDate.
         // Useful for tests that need to observe the vault while it is still in the Subscription
         // phase. Ignored for open-ended vaults.
         bool skipPhaseAdvance = false;
+        // Scale of the PrettyAsset createAsset returns for an MPT: one unit of the asset is this
+        // many MPT units. Use 1 for amounts near the MPT maximum.
+        std::uint32_t mptAssetScale = 10'000;
 
         [[nodiscard]] Number
         maxCoveredLoanValue(Number const& currentDebt) const
@@ -777,6 +788,7 @@ protected:
         BEAST_EXPECT(
             state.managementFeeOutstanding ==
             computeManagementFee(
+                env.current()->rules(),
                 broker.asset,
                 state.totalValue - state.principalOutstanding,
                 broker.params.managementFeeRate,
@@ -876,7 +888,7 @@ protected:
                 MPTTester mptt{env, issuer, kMptInitNoFund};
                 mptt.create({.flags = tfMPTCanClawback | tfMPTCanTransfer | tfMPTCanLock});
                 // Scale the MPT asset so interest is interesting
-                PrettyAsset const asset{mptt.issuanceID(), 10'000};
+                PrettyAsset const asset{mptt.issuanceID(), brokerParams.mptAssetScale};
                 // Need to do the authorization here because mptt isn't
                 // accessible outside
                 if (lender != issuer)
@@ -1026,7 +1038,8 @@ protected:
         LoanParameters const& loanParams,
         jtx::Account const& issuer,
         jtx::Account const& lender,
-        jtx::Account const& borrower)
+        jtx::Account const& borrower,
+        std::function<void(jtx::Env&)> const& beforeLoanSet = {})
     {
         using namespace jtx;
 
@@ -1082,6 +1095,9 @@ protected:
         if (!loanKeyletOpt)
             return std::nullopt;
         Keylet const& loanKeylet = *loanKeyletOpt;
+
+        if (beforeLoanSet)
+            beforeLoanSet(env);
 
         env(loanParams(env, broker));
 
@@ -1229,6 +1245,7 @@ protected:
             STAmount{broker.asset, totalDue * paymentParams.overpaymentFactor} + extraAmount;
 
         auto const borrowerInitialBalance = env.balance(borrower, broker.asset).number();
+        auto const initialBalanceExponent = env.balance(borrower, broker.asset).value().exponent();
         auto const initialState = state;
         xrpl::detail::PaymentComponents totalPaid{
             .trackedValueDelta = 0,
@@ -1249,12 +1266,22 @@ protected:
         auto const validateBorrowerBalance = [&] {
             if (borrower == issuer || !paymentParams.validateBalances)
                 return;
+            auto const balance = env.balance(borrower, broker.asset).value();
             auto const totalSpent =
                 (totalPaid.trackedValueDelta + totalFeesPaid +
                  (broker.asset.native() ? Number(baseFee) * totalPaymentsMade : kNumZero));
-            BEAST_EXPECT(
-                env.balance(borrower, broker.asset).number() ==
-                borrowerInitialBalance - totalSpent);
+            Number const expected = borrowerInitialBalance - totalSpent;
+            // An IOU balance holds 16 digits: once it is too large to hold every
+            // digit at the loan scale, each payment can round it by up to one
+            // unit at the balance's exponent.
+            auto const exponent = std::max(balance.exponent(), initialBalanceExponent);
+            if (!balance.integral() && exponent > state.loanScale)
+            {
+                Number const tolerance{static_cast<std::int64_t>(totalPaymentsMade), exponent};
+                BEAST_EXPECT(abs(Number{balance} - expected) <= tolerance);
+                return;
+            }
+            BEAST_EXPECT(Number{balance} == expected);
         };
 
         auto const defaultRound = broker.asset.integral() ? 3 : 0;
@@ -1286,6 +1313,24 @@ protected:
                 paymentComponents.trackedValueDelta <= roundedPeriodicPayment ||
                 (paymentComponents.specialCase == xrpl::detail::PaymentSpecialCase::Final &&
                  paymentComponents.trackedValueDelta >= roundedPeriodicPayment));
+            if (env.current()->rules().enabled(fixLendingProtocolV1_2))
+            {
+                // Every on-time payment takes the floor or the ceiling of the
+                // periodic payment, at least one unit, and the last one takes
+                // exactly the rounded periodic payment.
+                auto const floorPayment = roundToAsset(
+                    broker.asset.raw(),
+                    state.periodicPayment,
+                    state.loanScale,
+                    Number::RoundingMode::Downward);
+                Number const delta = paymentComponents.trackedValueDelta;
+                BEAST_EXPECT(delta == floorPayment || delta == Number{roundedPeriodicPayment});
+                BEAST_EXPECT(delta >= Number(1, state.loanScale));
+                BEAST_EXPECT(
+                    paymentComponents.specialCase != xrpl::detail::PaymentSpecialCase::Final ||
+                    state.interestRate == TenthBips32{0} ||
+                    delta == Number{roundedPeriodicPayment});
+            }
             BEAST_EXPECT(
                 paymentComponents.trackedValueDelta ==
                 paymentComponents.trackedPrincipalDelta + paymentComponents.trackedInterestPart() +
@@ -2060,28 +2105,28 @@ protected:
         // sfPaymentInterval: good value, bad account
         env(set(evan, broker.brokerID, principalRequest),
             Sig(sfCounterpartySignature, borrower),
-            kPaymentInterval(LoanSet::kMinPaymentInterval),
+            kPaymentInterval(lending::kMinLoanPaymentInterval),
             loanSetFee,
             Ter(tefBAD_AUTH));
         // sfPaymentInterval: too small (there is no max)
         env(set(evan, broker.brokerID, principalRequest),
             Sig(sfCounterpartySignature, lender),
-            kPaymentInterval(LoanSet::kMinPaymentInterval - 1),
+            kPaymentInterval(lending::kMinLoanPaymentInterval - 1),
             loanSetFee,
             Ter(temINVALID));
 
         // sfGracePeriod: good value, bad account
         env(set(evan, broker.brokerID, principalRequest),
             Sig(sfCounterpartySignature, borrower),
-            kPaymentInterval(LoanSet::kMinPaymentInterval * 2),
-            kGracePeriod(LoanSet::kMinPaymentInterval * 2),
+            kPaymentInterval(lending::kMinLoanPaymentInterval * 2),
+            kGracePeriod(lending::kMinLoanPaymentInterval * 2),
             loanSetFee,
             Ter(tefBAD_AUTH));
         // sfGracePeriod: larger than paymentInterval
         env(set(evan, broker.brokerID, principalRequest),
             Sig(sfCounterpartySignature, lender),
-            kPaymentInterval(LoanSet::kMinPaymentInterval * 2),
-            kGracePeriod(LoanSet::kMinPaymentInterval * 3),
+            kPaymentInterval(lending::kMinLoanPaymentInterval * 2),
+            kGracePeriod(lending::kMinLoanPaymentInterval * 3),
             loanSetFee,
             Ter(temINVALID));
 
@@ -2619,9 +2664,15 @@ protected:
                     auto state = getCurrentState(env, broker, loanKeylet, verifyLoanStatus);
                     env.close();
 
+                    // fixLendingProtocolV1_2, on top of fixCleanup3_2_0, computes the amortization
+                    // factor exactly, which changes PeriodicPayment from the 14th digit on.
+                    bool const exactFactor = env.current()->rules().enabled(fixCleanup3_2_0) &&
+                        env.current()->rules().enabled(fixLendingProtocolV1_2);
                     BEAST_EXPECT(
                         STAmount(broker.asset, state.periodicPayment) ==
-                        broker.asset(Number(8333457002039338267, -17)));
+                        broker.asset(
+                            exactFactor ? Number(8333457002039706442, -17)
+                                        : Number(8333457002039338267, -17)));
 
                     // Make all the payments in one transaction
                     // service fee is 2
@@ -2632,7 +2683,10 @@ protected:
                             startingPayments * (state.periodicPayment + broker.asset(2).value());
                         STAmount payoffAmount{broker.asset, rawPayoff};
                         BEAST_EXPECTS(
-                            payoffAmount == broker.asset(Number(1024014840244721, -12)),
+                            payoffAmount ==
+                                broker.asset(
+                                    exactFactor ? Number(1024014840244765, -12)
+                                                : Number(1024014840244721, -12)),
                             to_string(payoffAmount));
                         BEAST_EXPECT(payoffAmount > state.principalOutstanding);
 

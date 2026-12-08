@@ -82,7 +82,8 @@ private:
     FeatureBitset
     fixedPrecisionFeatures() const
     {
-        return all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_2;
+        // featureLendingProtocolV1_3 is not needed for FixedPrecision.
+        return (all_ | featureLendingProtocolV1_1) - featureLendingProtocolV1_3;
     }
 
     // Scale-6 vault and no management fee; tests override what they need.
@@ -260,6 +261,7 @@ private:
             static_cast<std::uint32_t>(state.startDate.time_since_epoch().count());
 
         Number const fullPaymentInterest = computeFullPaymentInterest(
+            env.current()->rules(),
             rawLoanState.principalOutstanding,
             periodicRate,
             parentCloseTime,
@@ -268,10 +270,14 @@ private:
             startDateSeconds,
             closeInterestRateValue);
 
-        Number const roundedFullInterestAmount =
-            roundToAsset(broker.asset, fullPaymentInterest, state.loanScale);
+        Number const roundedFullInterestAmount = roundToAsset(
+            broker.asset, fullPaymentInterest, state.loanScale, Number::RoundingMode::Downward);
         Number const roundedFullManagementFee = computeManagementFee(
-            broker.asset, roundedFullInterestAmount, managementFeeRate, state.loanScale);
+            env.current()->rules(),
+            broker.asset,
+            roundedFullInterestAmount,
+            managementFeeRate,
+            state.loanScale);
         Number const roundedFullInterest = roundedFullInterestAmount - roundedFullManagementFee;
 
         Number const trackedValueDelta =
@@ -293,7 +299,11 @@ private:
         Number const lateInterestRounded =
             roundToAsset(broker.asset, lateInterestRaw, state.loanScale);
         Number const lateManagementFeeRounded = computeManagementFee(
-            broker.asset, lateInterestRounded, managementFeeRate, state.loanScale);
+            env.current()->rules(),
+            broker.asset,
+            lateInterestRounded,
+            managementFeeRate,
+            state.loanScale);
         Number const penaltyDue =
             lateInterestRounded + lateManagementFeeRounded + latePaymentFeeRounded;
         BEAST_EXPECT(penaltyDue > Number{});
@@ -1839,11 +1849,11 @@ private:
         Row const rows[] = {
             {
                 .name = "Legacy redirected fee is rounded into CoverAvailable",
-                .features = all_ - featureLendingProtocolV1_1 - featureLendingProtocolV1_2,
+                .features = all_ - featureLendingProtocolV1_1 - featureLendingProtocolV1_3,
             },
             {
                 .name = "CashBasis redirected fee is rounded into CoverAvailable",
-                .features = (all_ | featureLendingProtocolV1_1) - featureLendingProtocolV1_2,
+                .features = (all_ | featureLendingProtocolV1_1) - featureLendingProtocolV1_3,
             },
         };
         for (auto const& row : rows)
@@ -1853,12 +1863,22 @@ private:
             Number const trustLimit{1, 11};
             Number const lenderAmount{5, 10};
             Number const borrowerAmount{2, 9};
-            FixedPrecisionIOU f{*this, row.features, trustLimit, lenderAmount, borrowerAmount};
+            // The Vault is created before fixLendingProtocolV1_2, so it is not FixedPrecision.
+            FixedPrecisionIOU f{
+                *this,
+                row.features - fixLendingProtocolV1_2,
+                trustLimit,
+                lenderAmount,
+                borrowerAmount};
             auto& [env, issuer, lender, borrower, asset] = f;
 
             BrokerParameters brokerParams;
             brokerParams.coverDeposit = 0;
             auto const broker = createVaultAndBroker(env, asset, lender, brokerParams);
+            if (auto const vault = env.le(broker.vaultKeylet()); BEAST_EXPECT(vault))
+                BEAST_EXPECT(getVaultVersion(vault) != VaultVersion::FixedPrecision);
+            env.enableFeature(fixLendingProtocolV1_2);
+            env.close();
 
             // 16 significant digits, so any smaller fee overflows the mantissa.
             Number const coverDepositAmount{1'234'567'890'123'456, -5};
@@ -2516,8 +2536,7 @@ private:
         testFixedPrecisionIntegralPayments();
         testFixedPrecisionYieldAcrossLoans();
         testFixedPrecisionYieldAfterOverpaymentAndLatePayment();
-        testOverpaymentManagementFee(
-            all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_2);
+        testOverpaymentManagementFee(fixedPrecisionFeatures());
     }
 
     // Tests run under each entry in amendmentCombinations().

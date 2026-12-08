@@ -43,12 +43,6 @@
 
 namespace xrpl {
 
-// StartDate is strictly after SubscriptionDate. A min-gap vault must still
-// fit a minimum-interval loan plus kLoanRedemptionBuffer. The interval and
-// buffer constants are independent; only their sum (plus the +1 for a
-// strictly-later StartDate) is required to fit in kMinInvestmentPeriod.
-static_assert(kMinInvestmentPeriod >= LoanSet::kMinPaymentInterval + kLoanRedemptionBuffer + 1);
-
 bool
 LoanSet::checkExtraFeatures(PreflightContext const& ctx)
 {
@@ -147,12 +141,13 @@ LoanSet::preflight(PreflightContext const& ctx)
         return temINVALID;
 
     auto const paymentInterval = tx[~sfPaymentInterval];
-    if (!validNumericMinimum(paymentInterval, LoanSet::kMinPaymentInterval))
-        return temINVALID;  // Grace period is between min default value and payment interval
+    if (!validNumericMinimum(paymentInterval, kMinLoanPaymentInterval))
+        return temINVALID;
+    // The grace period is between its minimum and the payment interval.
     if (auto const gracePeriod = tx[~sfGracePeriod]; !validNumericRange(
             gracePeriod,
             paymentInterval.value_or(LoanSet::kDefaultPaymentInterval),
-            kDefaultGracePeriod))
+            kMinLoanGracePeriod))
     {
         return temINVALID;
     }
@@ -241,6 +236,12 @@ LoanSet::getValueFields()
     return kValueFields;
 }
 
+// Returns the StartDate of a loan created in the given view. preclaim and
+// doApply both call this, so preclaim checks the schedule that doApply stores.
+//
+// The open ledger still carries its parent's close time, while a ledger being
+// built adds one close time resolution to it. A schedule within one resolution
+// of a limit can therefore succeed in the open ledger and fail when it closes.
 static std::uint32_t
 getStartDate(ReadView const& view)
 {
@@ -253,6 +254,7 @@ LoanSet::preclaim(PreclaimContext const& ctx)
     auto const& tx = ctx.tx;
     auto const interval = ctx.tx.at(~sfPaymentInterval).value_or(kDefaultPaymentInterval);
     auto const total = ctx.tx.at(~sfPaymentTotal).value_or(kDefaultPaymentTotal);
+    auto const grace = ctx.tx.at(~sfGracePeriod).value_or(kDefaultGracePeriod);
 
     {
         // Check for numeric overflow of the schedule before we load any
@@ -266,7 +268,6 @@ LoanSet::preclaim(PreclaimContext const& ctx)
         static_assert(kMaxTime == 4'294'967'295);
 
         auto const timeAvailable = kMaxTime - getStartDate(ctx.view);
-        auto const grace = ctx.tx.at(~sfGracePeriod).value_or(kDefaultGracePeriod);
 
         // The grace period can't be larger than the interval. Check it first,
         // mostly so that unit tests can test that specific case.
@@ -352,13 +353,16 @@ LoanSet::preclaim(PreclaimContext const& ctx)
         }
         if (phase == VaultPhase::Investment)
         {
-            auto const finalPayment =
-                std::uint64_t{getStartDate(ctx.view)} + (std::uint64_t{interval} * total);
-            if (finalPayment + kLoanRedemptionBuffer > vault->at(sfRedemptionDate))
+            if (!isValidClosedEndedLoanSchedule(
+                    ctx.view.rules(),
+                    getStartDate(ctx.view),
+                    interval,
+                    total,
+                    grace,
+                    vault->at(sfRedemptionDate)))
             {
                 JLOG(ctx.j.warn())
-                    << "Final loan payment date is fewer than " << kLoanRedemptionBuffer
-                    << " seconds before the vault's redemption date.";
+                    << "Loan schedule ends too close to the vault's redemption date.";
                 return tecNO_PERMISSION;
             }
         }
@@ -575,6 +579,51 @@ LoanSet::doApply()
                             << properties.loanState.valueOutstanding << " with a scale of "
                             << properties.loanScale;
             return tecPRECISION_LOSS;
+        }
+    }
+
+    // fixLendingProtocolV1_2: LoanSet and LoanPay hold every payment to fitsAtLoanScale.
+    if (view.rules().enabled(fixLendingProtocolV1_2))
+    {
+        // A fixed fee must not push one payment past the size limit. Only fixed amounts are
+        // bounded here. Interest that depends on time, such as the accrued interest of a full
+        // payment or late interest, is not, and can push a payment slightly past the limit. That
+        // only costs rounding.
+        auto const serviceFee = tx[~sfLoanServiceFee].value_or(Number{});
+        auto const lateFee = tx[~sfLatePaymentFee].value_or(Number{});
+        auto const closeFee = tx[~sfClosePaymentFee].value_or(Number{});
+
+        // A late payment carries the installment and both fixed fees. With several installments
+        // the last one can be one loan unit larger than the rounded periodic payment. A single
+        // installment is the loan's whole value, which is never more than that payment.
+        NumberRoundModeGuard const mg(Number::RoundingMode::Upward);
+        Number const roundedPeriodicPayment =
+            roundPeriodicPayment(vaultAsset, properties.periodicPayment, properties.loanScale);
+        Number const largestInstallment = paymentTotal == 1
+            ? roundedPeriodicPayment
+            : roundedPeriodicPayment + Number{1, properties.loanScale};
+        if ((serviceFee != beast::kZero || lateFee != beast::kZero) &&
+            !fitsAtLoanScale(
+                vaultAsset, largestInstallment + serviceFee + lateFee, properties.loanScale))
+        {
+            JLOG(j_.warn()) << "LoanServiceFee and LatePaymentFee are too large for the loan.";
+            return tecPRECISION_LOSS;
+        }
+
+        // A full payment carries the principal, the close interest and the close fee. A loan with
+        // a single installment can not be paid in full, so its close fee is never charged.
+        if (closeFee != beast::kZero && paymentTotal > 1)
+        {
+            TenthBips32 const closeInterestRate{tx[~sfCloseInterestRate].value_or(0)};
+            if (!fitsAtLoanScale(
+                    vaultAsset,
+                    principalRequested + tenthBipsOfValue(principalRequested, closeInterestRate) +
+                        closeFee,
+                    properties.loanScale))
+            {
+                JLOG(j_.warn()) << "ClosePaymentFee is too large for the loan.";
+                return tecPRECISION_LOSS;
+            }
         }
     }
 

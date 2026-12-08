@@ -52,7 +52,7 @@ TEST(VaultGrid, base_and_live_scale)
     EXPECT_EQ(getVaultBaseScale(coarsened), -6);
 }
 
-TEST(VaultGrid, pre_v12_behavior_is_preserved)
+TEST(VaultGrid, pre_fixed_precision_behavior_is_preserved)
 {
     test::Account const issuer{"issuer"};
     Issue const iou{toCurrency("USD"), issuer.id()};
@@ -82,7 +82,7 @@ TEST(VaultGrid, pre_v12_behavior_is_preserved)
     }
 }
 
-TEST(VaultGrid, pre_v12_credit_clamp_floors_posterior_total)
+TEST(VaultGrid, pre_fixed_precision_credit_clamp_floors_posterior_total)
 {
     test::Account const issuer{"issuer"};
     Issue const iou{toCurrency("USD"), issuer.id()};
@@ -333,35 +333,55 @@ TEST(VaultGrid, get_vault_default_version)
             .expected = VaultVersion::CashBasis,
         },
         {
-            .name = "V1_1 and V1_2 without the cleanups: CashBasis",
-            .enabled = {featureLendingProtocolV1_1, featureLendingProtocolV1_2},
+            .name = "V1_1 and fixCleanup3_4_0 without fixLendingProtocolV1_2: CashBasis",
+            .enabled = {featureLendingProtocolV1_1, fixCleanup3_4_0},
             .expected = VaultVersion::CashBasis,
         },
         {
-            .name = "V1_1, V1_2 and fixCleanup3_2_0 without fixCleanup3_4_0: CashBasis",
-            .enabled = {featureLendingProtocolV1_1, featureLendingProtocolV1_2, fixCleanup3_2_0},
+            .name = "V1_1 and fixLendingProtocolV1_2 without fixCleanup3_4_0: CashBasis",
+            .enabled = {featureLendingProtocolV1_1, fixLendingProtocolV1_2},
             .expected = VaultVersion::CashBasis,
         },
         {
-            .name = "V1_1, V1_2 and fixCleanup3_4_0: FixedPrecision",
-            .enabled = {featureLendingProtocolV1_1, featureLendingProtocolV1_2, fixCleanup3_4_0},
+            .name = "V1_1, fixCleanup3_4_0 and fixLendingProtocolV1_2: FixedPrecision",
+            .enabled = {featureLendingProtocolV1_1, fixCleanup3_4_0, fixLendingProtocolV1_2},
             .expected = VaultVersion::FixedPrecision,
         },
         {
-            .name = "V1_2 and both cleanups without V1_1: Legacy",
-            .enabled = {featureLendingProtocolV1_2, fixCleanup3_2_0, fixCleanup3_4_0},
-            .expected = VaultVersion::Legacy,
+            .name = "V1_1, V1_3 and fixCleanup3_4_0 without fixLendingProtocolV1_2: FixedPrecision "
+                    "(3.5.0)",
+            .enabled = {featureLendingProtocolV1_1, featureLendingProtocolV1_3, fixCleanup3_4_0},
+            .expected = VaultVersion::FixedPrecision,
         },
         {
-            .name = "V1_1, V1_2 and both cleanups: FixedPrecision",
+            .name = "V1_1, fixCleanup3_4_0 and fixCleanup3_5_0 without fixLendingProtocolV1_2: "
+                    "CashBasis",
+            .enabled = {featureLendingProtocolV1_1, fixCleanup3_4_0, fixCleanup3_5_0},
+            .expected = VaultVersion::CashBasis,
+        },
+        {
+            .name = "V1_1, V1_3 and fixLendingProtocolV1_2 without fixCleanup3_4_0: CashBasis",
+            .enabled =
+                {featureLendingProtocolV1_1, featureLendingProtocolV1_3, fixLendingProtocolV1_2},
+            .expected = VaultVersion::CashBasis,
+        },
+        {
+            .name = "V1_1, V1_3, fixCleanup3_2_0, fixCleanup3_4_0 and fixLendingProtocolV1_2: "
+                    "FixedPrecision",
             .enabled =
                 {
                     featureLendingProtocolV1_1,
-                    featureLendingProtocolV1_2,
+                    featureLendingProtocolV1_3,
                     fixCleanup3_2_0,
                     fixCleanup3_4_0,
+                    fixLendingProtocolV1_2,
                 },
             .expected = VaultVersion::FixedPrecision,
+        },
+        {
+            .name = "fixCleanup3_4_0 and fixLendingProtocolV1_2 without V1_1: Legacy",
+            .enabled = {fixCleanup3_4_0, fixLendingProtocolV1_2},
+            .expected = VaultVersion::Legacy,
         },
     };
     for (auto const& row : rows)

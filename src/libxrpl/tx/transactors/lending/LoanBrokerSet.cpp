@@ -35,7 +35,7 @@ namespace xrpl {
 bool
 LoanBrokerSet::checkExtraFeatures(PreflightContext const& ctx)
 {
-    if (!ctx.rules.enabled(featureLendingProtocolV1_2) && ctx.tx.isFieldPresent(sfDomainID))
+    if (!ctx.rules.enabled(featureLendingProtocolV1_3) && ctx.tx.isFieldPresent(sfDomainID))
         return false;
     return checkLendingProtocolDependencies(ctx.rules, ctx.tx);
 }
@@ -124,7 +124,7 @@ LoanBrokerSet::getValueFields()
 std::uint32_t
 LoanBrokerSet::getFlagsMask(PreflightContext const& ctx)
 {
-    if (ctx.rules.enabled(featureLendingProtocolV1_2))
+    if (ctx.rules.enabled(featureLendingProtocolV1_3))
     {
         return tfLoanBrokerSetMask;
     }

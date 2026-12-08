@@ -5,14 +5,17 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
+#include <xrpl/ledger/LedgerTiming.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/View.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
+#include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>  // IWYU pragma: keep
+#include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
@@ -22,6 +25,7 @@
 #include <xrpl/protocol/TER.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <expected>
 #include <optional>
@@ -199,15 +203,16 @@ creditToPosteriorScale(
     Number const& raw,
     Number::RoundingMode roundingMode)
 {
-    // Floor the SUM (reference + raw), not just raw. See
+    // Round the SUM (reference + raw), not just raw. See
     // creditToPosteriorAvailableScale's doc: a delta floored on its own grid
     // can still leave a 17-digit sum once the reference has crossed a power
     // of ten.
     //
-    // Both reference + raw and flooredSum - reference can carry more digits
+    // Both reference + raw and roundedSum - reference can carry more digits
     // than Number holds (the sum is on the posterior grid, the reference on
     // the finer one). Compute both under roundingMode, not the caller's
-    // ambient mode, so the credit this returns never exceeds raw.
+    // ambient mode, so a Downward credit never exceeds raw and an Upward
+    // credit is never below it.
     //
     // Take the grid from this same sum. A sum just under a power of ten that
     // rounds up to it in another mode would pick the coarser grid, and
@@ -215,13 +220,23 @@ creditToPosteriorScale(
     NumberRoundModeGuard const rg(roundingMode);
     Number const sum = reference + raw;
     int const atScale = liveScale(sum, asset, baseScale);
-    Number const flooredSum = roundToAsset(asset, sum, atScale, roundingMode);
-    STAmount const credit{asset, flooredSum - reference};
+    Number const roundedSum = roundToAsset(asset, sum, atScale, roundingMode);
+    STAmount const credit{asset, roundedSum - reference};
     XRPL_ASSERT_PARTS(
         roundingMode != Number::RoundingMode::Downward ||
             (credit >= beast::kZero && Number(credit) <= raw),
         "xrpl::detail::creditToPosteriorScale",
-        "credit is between zero and raw");
+        "Downward credit is between zero and raw");
+    // Add Downward so the check does not depend on how the sum rounds up.
+    XRPL_ASSERT_PARTS(
+        roundingMode != Number::RoundingMode::Upward ||
+            [&] {
+                NumberRoundModeGuard const checkMode(Number::RoundingMode::Downward);
+                Number const posterior = reference + Number(credit);
+                return roundedSum <= posterior && posterior < roundedSum + Number(1, atScale);
+            }(),
+        "xrpl::detail::creditToPosteriorScale",
+        "Upward credit lands within one unit above the grid point");
     return credit;
 }
 
@@ -495,8 +510,26 @@ checkDebitNotDust(
     return tesSUCCESS;
 }
 
+namespace {
+
+// The grid a fixLendingProtocolV1_2 conversion rounds its result to. FixedPrecision rounds straight
+// to the Vault's base scale; Legacy and CashBasis round to what the asset can represent.
+std::optional<int>
+conversionGrid(SLE::ConstRef vault)
+{
+    if (getVaultVersion(vault) == VaultVersion::FixedPrecision)
+        return getVaultBaseScale(vault);
+    return std::nullopt;
+}
+
+}  // namespace
+
 [[nodiscard]] std::optional<STAmount>
-assetsToSharesDeposit(SLE::ConstRef vault, SLE::ConstRef issuance, STAmount const& assets)
+assetsToSharesDeposit(
+    SLE::ConstRef vault,
+    SLE::ConstRef issuance,
+    STAmount const& assets,
+    Rules const& rules)
 {
     XRPL_ASSERT(!assets.negative(), "xrpl::assetsToSharesDeposit : non-negative assets");
     XRPL_ASSERT(
@@ -515,12 +548,22 @@ assetsToSharesDeposit(SLE::ConstRef vault, SLE::ConstRef issuance, STAmount cons
     }
 
     Number const shareTotal = issuance->at(sfOutstandingAmount);
+    // Exact, rounded once: shares to the depositor round down.
+    if (rules.enabled(fixLendingProtocolV1_2))
+    {
+        return mulDivRound(
+            shareTotal, assets, assetTotal, shares.asset(), Number::RoundingMode::Downward);
+    }
     shares = ((shareTotal * assets) / assetTotal).truncate();
     return shares;
 }
 
 [[nodiscard]] std::optional<STAmount>
-sharesToAssetsDeposit(SLE::ConstRef vault, SLE::ConstRef issuance, STAmount const& shares)
+sharesToAssetsDeposit(
+    SLE::ConstRef vault,
+    SLE::ConstRef issuance,
+    STAmount const& shares,
+    Rules const& rules)
 {
     XRPL_ASSERT(!shares.negative(), "xrpl::sharesToAssetsDeposit : non-negative shares");
     XRPL_ASSERT(
@@ -538,6 +581,17 @@ sharesToAssetsDeposit(SLE::ConstRef vault, SLE::ConstRef issuance, STAmount cons
     }
 
     Number const shareTotal = issuance->at(sfOutstandingAmount);
+    // Exact, rounded once: assets taken for shares round up.
+    if (rules.enabled(fixLendingProtocolV1_2))
+    {
+        return mulDivRound(
+            assetTotal,
+            shares,
+            shareTotal,
+            assets.asset(),
+            Number::RoundingMode::Upward,
+            conversionGrid(vault));
+    }
     assets = (assetTotal * shares) / shareTotal;
     return assets;
 }
@@ -664,6 +718,7 @@ assetsToSharesWithdraw(
     SLE::ConstRef vault,
     SLE::ConstRef issuance,
     STAmount const& assets,
+    Rules const& rules,
     TruncateShares truncate,
     WaiveUnrealizedLoss waive)
 {
@@ -679,6 +734,12 @@ assetsToSharesWithdraw(
     if (assetTotal == 0)
         return shares;
     Number const shareTotal = issuance->at(sfOutstandingAmount);
+    // Exact, rounded once and always down, so truncate is ignored.
+    if (rules.enabled(fixLendingProtocolV1_2))
+    {
+        return mulDivRound(
+            shareTotal, assets, assetTotal, shares.asset(), Number::RoundingMode::Downward);
+    }
     Number result = (shareTotal * assets) / assetTotal;
     if (truncate == TruncateShares::Yes)
         result = result.truncate();
@@ -691,6 +752,7 @@ sharesToAssetsWithdraw(
     SLE::ConstRef vault,
     SLE::ConstRef issuance,
     STAmount const& shares,
+    Rules const& rules,
     WaiveUnrealizedLoss waive)
 {
     XRPL_ASSERT(!shares.negative(), "xrpl::sharesToAssetsWithdraw : non-negative shares");
@@ -705,6 +767,17 @@ sharesToAssetsWithdraw(
     if (assetTotal == 0)
         return assets;
     Number const shareTotal = issuance->at(sfOutstandingAmount);
+    // Exact, rounded once: assets paid out round down.
+    if (rules.enabled(fixLendingProtocolV1_2))
+    {
+        return mulDivRound(
+            assetTotal,
+            shares,
+            shareTotal,
+            assets.asset(),
+            Number::RoundingMode::Downward,
+            conversionGrid(vault));
+    }
     assets = (assetTotal * shares) / shareTotal;
     return assets;
 }
@@ -727,6 +800,45 @@ isSoleShareholder(ReadView const& view, AccountID const& account, SLE::ConstRef 
         return false;  // LCOV_EXCL_LINE
 
     return sleToken->getFieldU64(sfMPTAmount) == outstanding;
+}
+
+[[nodiscard]] bool
+isDustExit(
+    ReadView const& view,
+    SLE::ConstRef vault,
+    SLE::ConstRef issuance,
+    AccountID const& holder,
+    STAmount const& shares,
+    beast::Journal j)
+{
+    XRPL_ASSERT(vault && vault->getType() == ltVAULT, "xrpl::isDustExit : valid Vault sle");
+    XRPL_ASSERT(
+        issuance && issuance->getType() == ltMPTOKEN_ISSUANCE,
+        "xrpl::isDustExit : valid issuance SLE");
+    if (!vault || vault->getType() != ltVAULT || !issuance ||
+        issuance->getType() != ltMPTOKEN_ISSUANCE)
+        return false;  // LCOV_EXCL_LINE
+
+    if (!view.rules().enabled(fixLendingProtocolV1_2))
+        return false;
+
+    // Burning every outstanding share is a final withdrawal, not a dust exit.
+    if (shares == STAmount{shares.asset(), issuance->at(sfOutstandingAmount)})
+        return false;
+
+    // Nothing backs the shares: that zero payout is fixCleanup3_4_0's, not a dust exit.
+    if (assetsTotalForWithdrawal(vault, WaiveUnrealizedLoss::Yes) == beast::kZero)
+        return false;
+
+    MPTIssue const share{vault->at(sfShareMPTID)};
+    if (shares !=
+        accountHolds(
+            view, holder, share, FreezeHandling::IgnoreFreeze, AuthHandling::IgnoreAuth, j))
+        return false;
+
+    auto const assets =
+        sharesToAssetsWithdraw(vault, issuance, shares, view.rules(), WaiveUnrealizedLoss::Yes);
+    return assets && *assets == beast::kZero;
 }
 
 [[nodiscard]] VaultVersion
@@ -754,11 +866,11 @@ getVaultVersion(SLE::ConstRef vault)
 [[nodiscard]] VaultVersion
 getVaultDefaultVersion(Rules const& rules)
 {
-    // FixedPrecision requires featureLendingProtocolV1_1 (closed-ended Vaults and
-    // cash-basis accounting) and fixCleanup3_4_0, so a FixedPrecision Vault always
-    // sees both enabled. fixCleanup3_2_0 is already enabled on the network.
-    if (rules.enabled(featureLendingProtocolV1_1) && rules.enabled(featureLendingProtocolV1_2) &&
-        rules.enabled(fixCleanup3_4_0))
+    // FixedPrecision requires featureLendingProtocolV1_1 (closed-ended Vaults and cash-basis
+    // accounting), fixCleanup3_4_0, and fixLendingProtocolV1_2 (exact share conversions) or, as
+    // in 3.5.0, featureLendingProtocolV1_3. fixCleanup3_2_0 is already enabled on the network.
+    if (rules.enabled(featureLendingProtocolV1_1) && rules.enabled(fixCleanup3_4_0) &&
+        (rules.enabled(fixLendingProtocolV1_2) || rules.enabled(featureLendingProtocolV1_3)))
         return VaultVersion::FixedPrecision;
     if (rules.enabled(featureLendingProtocolV1_1))
         return VaultVersion::CashBasis;
@@ -788,12 +900,55 @@ isValidVaultKind(STTx const& tx)
         *kindField == std::to_underlying(VaultKind::ClosedEnded);
 }
 
+// These tie two fixed numbers in Protocol.h to the limits they are derived
+// from. Transaction validity depends on both numbers, so if a check fails,
+// changing the number to match needs an amendment.
+static_assert(
+    std::chrono::seconds{kLoanRedemptionBuffer} ==
+    std::ranges::max(kLedgerPossibleTimeResolutions) + std::chrono::seconds{1});
+static_assert(
+    std::chrono::seconds{kMinInvestmentPeriod} ==
+    2 * std::ranges::max(kLedgerPossibleTimeResolutions) +
+        std::chrono::seconds{
+            lending::kMinLoanPaymentInterval + lending::kMinLoanGracePeriod +
+            kLoanRedemptionBuffer});
+
 [[nodiscard]] bool
-isValidClosedEndedGap(std::uint32_t sub, std::uint32_t red)
+isValidClosedEndedGap(Rules const& rules, std::uint32_t sub, std::uint32_t red)
 {
     auto const s = static_cast<std::int64_t>(sub);
     auto const r = static_cast<std::int64_t>(red);
-    return r >= s + kMinInvestmentPeriod && r < s + kMaxInvestmentPeriod;
+    // The longer floor leaves room for the grace period and the wider buffer
+    // that isValidClosedEndedLoanSchedule requires under the same amendment.
+    auto const minPeriod =
+        rules.enabled(fixLendingProtocolV1_2) ? kMinInvestmentPeriod : kLegacyMinInvestmentPeriod;
+    return r >= s + minPeriod && r < s + kMaxInvestmentPeriod;
+}
+
+[[nodiscard]] bool
+isValidClosedEndedLoanSchedule(
+    Rules const& rules,
+    std::uint32_t startDate,
+    std::uint32_t paymentInterval,
+    std::uint32_t paymentTotal,
+    std::uint32_t gracePeriod,
+    std::uint32_t redemptionDate)
+{
+    auto const finalDueDate =
+        std::uint64_t{startDate} + (std::uint64_t{paymentInterval} * paymentTotal);
+
+    // finalDueDate fits in 64 bits, but adding the grace period and the buffer
+    // can wrap. They are compared against the time left to RedemptionDate.
+    if (finalDueDate > redemptionDate)
+        return false;
+    auto const timeToRedemption = redemptionDate - finalDueDate;
+
+    if (!rules.enabled(fixLendingProtocolV1_2))
+        return timeToRedemption >= kLegacyLoanRedemptionBuffer;
+
+    // A loan can be defaulted only after its grace period ends, so the grace
+    // period has to fit before RedemptionDate as well.
+    return timeToRedemption >= std::uint64_t{gracePeriod} + kLoanRedemptionBuffer;
 }
 
 [[nodiscard]] VaultPhase

@@ -26,6 +26,7 @@
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
 
+#include <algorithm>
 #include <optional>
 #include <stdexcept>
 
@@ -36,6 +37,12 @@ namespace xrpl {
 // notices the debit avoids having to infer the rounding step: it has to be the stored balance that
 // answers, because that magnitude is what governs the rounding, and it is not the same as the
 // spendable amount, which also counts what the counterparty's limit allows.
+//
+// With fixLendingProtocolV1_2, "unchanged" is judged as ValidVault judges a deposit: the change
+// rounded to nearest on the coarser of the balance's grids before and after (a debit can move the
+// balance onto a finer grid yet round to zero on the coarser one). The issuer is skipped, as in
+// ValidVault; the vault side is not repeated. Kept independent of ValidVault::finalize's deposit
+// check on purpose; change both together.
 [[nodiscard]]
 static bool
 roundsToZeroForDepositor(
@@ -56,7 +63,20 @@ roundsToZeroForDepositor(
         j,
         SpendableHandling::SimpleBalance);
 
-    if (balance - assets != balance)
+    STAmount const after = balance - assets;
+    bool const unchanged = [&] {
+        if (after == balance)
+            return true;
+        if (!view.rules().enabled(fixLendingProtocolV1_2) || account == assets.getIssuer())
+            return false;
+        auto const coarserScale = std::max(balance.exponent(), after.exponent());
+        return roundToAsset(
+                   assets.asset(),
+                   Number(after) - Number(balance),
+                   coarserScale,
+                   Number::RoundingMode::ToNearest) == beast::kZero;
+    }();
+    if (!unchanged)
         return false;
 
     JLOG(j.warn()) << "VaultDeposit: amount " << assets.getFullText()
@@ -298,7 +318,8 @@ VaultDeposit::doApply()
     {
         // Compute exchange before transferring any amounts.
         {
-            auto const maybeShares = assetsToSharesDeposit(vault, sleIssuance, amount);
+            auto const maybeShares =
+                assetsToSharesDeposit(vault, sleIssuance, amount, view().rules());
             if (!maybeShares)
                 return tecINTERNAL;  // LCOV_EXCL_LINE
             sharesCreated = *maybeShares;
@@ -310,13 +331,14 @@ VaultDeposit::doApply()
         // Convert shares back to assets so the depositor is debited for the amount actually minted.
         // The truncated share count is worth <= amount; without this the difference would be
         // credited to the vault for free.
-        auto const maybeAssets = sharesToAssetsDeposit(vault, sleIssuance, sharesCreated);
+        auto const maybeAssets =
+            sharesToAssetsDeposit(vault, sleIssuance, sharesCreated, view().rules());
         if (!maybeAssets)
         {
             return tecINTERNAL;  // LCOV_EXCL_LINE
         }
-        // The round-trip must never return more than the original amount. If it does, a conversion
-        // helper is broken. Reject rather than overcharge the depositor.
+        // Never charge more than offered. Before fixLendingProtocolV1_2 the 19-digit maths can
+        // round past amount; after it this is defensive.
         if (*maybeAssets > amount)
         {
             // LCOV_EXCL_START
