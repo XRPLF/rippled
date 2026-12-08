@@ -16,6 +16,7 @@
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
+#include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/TxFormats.h>
@@ -178,6 +179,57 @@ Batch::calculateBaseFee(ReadView const& view, STTx const& tx)
     // The fee could not be computed, so return a placeholder the account can
     // pay; preclaim rejects the transaction with tecINSUFF_FEE.
     return view.fees().base;  // LCOV_EXCL_LINE
+}
+
+NotTEC
+Batch::checkSeqProxy(ReadView const& view, STTx const& tx, beast::Journal j)
+{
+    if (auto const ret = Transactor::checkSeqProxy(view, tx, j))
+        return ret;
+
+    // In other modes, the batch can still apply the other inner transactions.
+    // Check only in the open ledger. Inner transactions do not run there, so
+    // batches in the same open ledger can use the same Sequence or Ticket.
+    // When the ledger is built, the batches that lose must still pay the fee,
+    // so they must not get a tef result there.
+    if (!view.rules().enabled(fixCleanup3_5_0) || !view.open() || !tx.isFlag(tfAllOrNothing))
+        return tesSUCCESS;
+
+    // Reject an all-or-nothing batch if an inner transaction uses a Sequence or
+    // Ticket that is already consumed. No earlier inner transaction can make it
+    // valid, so the batch would always fail after the outer fee is charged.
+    // Only tef results are final. A ter result (such as a future Sequence or
+    // Ticket, or an account that does not exist yet) is not checked here,
+    // because an earlier inner transaction can make it valid.
+    auto const outerAccount = tx.getAccountID(sfAccount);
+    auto const outerSeqProxy = tx.getSeqProxy();
+    for (auto const& stx : tx.getBatchTransactions())
+    {
+        auto const seqProxy = stx->getSeqProxy();
+        NotTEC ret = tesSUCCESS;
+        // The outer transaction consumes its Sequence or Ticket first. Compare
+        // only the values: if the outer uses Sequence N, an inner Ticket N
+        // cannot exist now and cannot be created after the outer applies.
+        if (stx->getAccountID(sfAccount) == outerAccount &&
+            seqProxy.value() == outerSeqProxy.value())
+        {
+            ret = seqProxy.isSeq() ? tefPAST_SEQ : tefNO_TICKET;
+        }
+        else
+        {
+            ret = Transactor::checkSeqProxy(view, *stx, j);
+        }
+
+        if (isTefFailure(ret))
+        {
+            JLOG(j.debug()) << "BatchTrace[" << tx.getTransactionID() << "]: "
+                            << "inner txn has a consumed Sequence or Ticket: " << transToken(ret)
+                            << ". txID: " << stx->getTransactionID();
+            return ret;
+        }
+    }
+
+    return tesSUCCESS;
 }
 
 TER
@@ -489,34 +541,26 @@ Batch::preflightSigValidated(PreflightContext const& ctx)
     {
         STArray const& signers = ctx.tx.getFieldArray(sfBatchSigners);
 
-        // Batch signers must be strictly ascending and match the required
-        // signers exactly; since both are sorted, each must be the next
-        // required signer.
-        AccountID lastBatchSigner{beast::kZero};
+        // Batch signers must match the required signers exactly. Both are
+        // sorted, so each signer must be the next required signer. This also
+        // rejects unsorted and duplicate signers, and the outer account, which
+        // is never a required signer.
         for (auto const& signer : signers)
         {
             AccountID const signerAccount = signer.getAccountID(sfAccount);
-            if (signerAccount == outerAccount)
+
+            // An inner txn with a zero Delegate makes zero a required signer,
+            // so the membership check alone does not reject a zero signer.
+            if (signerAccount == beast::kZero)
             {
                 JLOG(ctx.j.debug()) << "BatchTrace[" << parentBatchId << "]: "
-                                    << "signer cannot be the outer account: " << signerAccount;
+                                    << "signer cannot be the zero account.";
                 return temBAD_SIGNER;
             }
 
-            if (lastBatchSigner == signerAccount)
-            {
-                JLOG(ctx.j.debug()) << "BatchTrace[" << parentBatchId << "]: "
-                                    << "duplicate signer found: " << signerAccount;
-                return temBAD_SIGNER;
-            }
-
-            if (lastBatchSigner > signerAccount)
-            {
-                JLOG(ctx.j.debug()) << "BatchTrace[" << parentBatchId << "]: "
-                                    << "unsorted signers array: " << signerAccount;
-                return temBAD_SIGNER;
-            }
-            lastBatchSigner = signerAccount;
+            if (auto const ret =
+                    xrpl::detail::preflightCheckSigningKeys(signer, ctx.rules, ctx.j, true))
+                return ret;
 
             if (numReqSignersMatched >= requiredSigners.size() ||
                 requiredSigners[numReqSignersMatched] != signerAccount)

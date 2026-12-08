@@ -657,8 +657,7 @@ run(int argc, char* const* argv)
         config->startUp = StartUpType::Fresh;
     }
 
-    if (vm.contains("import"))
-        config->doImport = true;
+    config->doImport = vm.contains("import");
 
     if (vm.contains("ledger"))
     {
