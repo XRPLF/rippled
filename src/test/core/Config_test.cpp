@@ -1839,6 +1839,7 @@ r.ripple.com:51235
         testcase("invalid value names the section");
 
         constexpr std::uint64_t kMaxDrops = std::numeric_limits<XRPAmount::value_type>::max();
+        constexpr std::uint64_t kWrappedInterval = (std::uint64_t{1} << 32) + 60;
 
         // A value that does not parse throws std::runtime_error, which names
         // the section and the text.
@@ -1860,8 +1861,9 @@ r.ripple.com:51235
 
         // One site of each shape: a typed read, a typed read followed by a
         // range check, a read whose named values come first, and a read
-        // whose target type differs from the member. The last row is one
-        // more than the largest count of drops that an XRPAmount holds.
+        // whose target type differs from the member. The last two rows are
+        // one more than the largest count of drops that an XRPAmount holds,
+        // and a sweep interval whose low 32 bits are a valid interval.
         struct InvalidCase
         {
             std::string section;
@@ -1873,6 +1875,7 @@ r.ripple.com:51235
             {.section = Sections::kNetworkId, .value = "abc!"},
             {.section = Sections::kFeeDefault, .value = "ten"},
             {.section = Sections::kFeeDefault, .value = std::to_string(kMaxDrops + 1)},
+            {.section = Sections::kSweepInterval, .value = std::to_string(kWrappedInterval)},
         });
         for (auto const& [section, value] : cases)
             load(section, value);

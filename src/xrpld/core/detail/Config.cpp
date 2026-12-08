@@ -853,7 +853,7 @@ Config::loadFromString(std::string const& fileContents)
 
     if (getSingleSection(secConfig, Sections::kSweepInterval, strTemp, j_))
     {
-        sweepInterval = parseSectionValue<std::size_t>(Sections::kSweepInterval, strTemp);
+        sweepInterval = parseSectionValue<int>(Sections::kSweepInterval, strTemp);
 
         if (sweepInterval < 10 || sweepInterval > 600)
         {
