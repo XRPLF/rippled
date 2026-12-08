@@ -381,10 +381,21 @@ signsWithDilithium(STTx const& tx);
 signsWithFalcon(STTx const& tx);
 
 /**
+ * Whether the transaction signs with a sphincs (SLH-DSA) key: a SigningPubKey, as
+ * STTx::pqKeyReferences walks them, that is one.
+ *
+ * @param tx The transaction.
+ * @return true when any of its signing keys is a sphincs key.
+ */
+[[nodiscard]] bool
+signsWithSphincs(STTx const& tx);
+
+/**
  * Whether the transaction signs with a post-quantum key: a SigningPubKey, as
  * STTx::pqKeyReferences walks them, that is a dilithium key or a uov account
  * reference.
  * A falcon key is post-quantum too.
+ * So is a sphincs key.
  *
  * A cluster peer is known by its secp256k1 node key, which stands in for no
  * post-quantum signature, so such a transaction is checked whatever the peer.

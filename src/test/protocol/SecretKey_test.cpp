@@ -483,7 +483,7 @@ public:
 
         static_assert(std::is_nothrow_move_constructible_v<SecretKey>);
         static_assert(std::is_nothrow_move_assignable_v<SecretKey>);
-        static_assert(sizeof(SecretKey) <= 48);
+        static_assert(sizeof(SecretKey) <= 56);
 
         auto const dil = randomSecretKey(KeyType::Dilithium);
         auto const small = randomSecretKey(KeyType::Secp256k1);

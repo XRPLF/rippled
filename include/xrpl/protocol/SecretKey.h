@@ -32,6 +32,8 @@ public:
     static constexpr std::size_t kDilithiumSize = 2560;
     // Falcon-512 secret keys are 1281 bytes: the header byte 0x59, f, g and F.
     static constexpr std::size_t kFalconSize = 1281;
+    // SLH-DSA-SHA2-128s secret keys are 64 bytes: SK.seed, SK.prf, PK.seed and PK.root.
+    static constexpr std::size_t kSphincsSize = 64;
 
 private:
     // Erases the kDilithiumSize bytes of a Dilithium key, then frees them.
@@ -52,11 +54,22 @@ private:
 
     using FalconBytes = std::unique_ptr<std::uint8_t[], FalconSecureDelete>;
 
+    // Erases the kSphincsSize bytes of a SLH-DSA key, then frees them.
+    struct SphincsSecureDelete
+    {
+        void
+        operator()(std::uint8_t* p) const noexcept;
+    };
+
+    using SphincsBytes = std::unique_ptr<std::uint8_t[], SphincsSecureDelete>;
+
     // The bytes of a Dilithium key, owned by this key alone, or null for a 32-byte key. They are
     // on the heap so that a SecretKey stays small on the stack.
     DilithiumBytes dilithium_;
     // The bytes of a Falcon key, owned by this key alone, or null for every other key.
     FalconBytes falcon_;
+    // The bytes of a SLH-DSA key, owned by this key alone, or null for every other key.
+    SphincsBytes sphincs_;
     // The bytes of a secp256k1 or Ed25519 key; all zero for a Dilithium key and after a move.
     std::uint8_t buf_[kSize]{};
 
@@ -111,6 +124,8 @@ public:
     [[nodiscard]] std::uint8_t const*
     data() const
     {
+        if (sphincs_)
+            return sphincs_.get();
         if (falcon_)
             return falcon_.get();
         return dilithium_ ? dilithium_.get() : buf_;
@@ -119,6 +134,8 @@ public:
     [[nodiscard]] std::size_t
     size() const
     {
+        if (sphincs_)
+            return kSphincsSize;
         if (falcon_)
             return kFalconSize;
         return dilithium_ ? kDilithiumSize : kSize;
@@ -165,11 +182,16 @@ private:
     // Copies kFalconSize bytes into a new heap block.
     static FalconBytes
     makeFalcon(std::uint8_t const* bytes);
+
+    // Copies kSphincsSize bytes into a new heap block.
+    static SphincsBytes
+    makeSphincs(std::uint8_t const* bytes);
 };
 
 // A SecretKey of any type is a pointer and 32 bytes.
 // The pointer of a Falcon key is a second pointer.
-static_assert(sizeof(SecretKey) <= 48, "SecretKey must stay small");
+// The pointer of a SLH-DSA key is a third.
+static_assert(sizeof(SecretKey) <= 56, "SecretKey must stay small");
 
 bool
 operator==(SecretKey const& lhs, SecretKey const& rhs) = delete;
@@ -216,6 +238,10 @@ randomSecretKey(KeyType type);
  * domain "XRPL Falcon-512 key" and the 16 seed bytes, so it has at most 128
  * bits of seed entropy.
  *
+ * A SLH-DSA key takes SK.seed, SK.prf and PK.seed, in that order, from the first 48 bytes of
+ * SHAKE256 of the ASCII domain "XRPL SLH-DSA-SHA2-128s key" and the 16 seed bytes. A key from
+ * randomSecretKey(KeyType::Sphincs) draws the 48 bytes at random.
+ *
  * @param type the type of key to generate
  * @param seed the seed the key is derived from
  * @return the secret key
@@ -230,6 +256,8 @@ generateSecretKey(KeyType type, Seed const& seed);
  *     is not H(pk, 64).
  * @throws std::invalid_argument for a Falcon secret key that is not 1281 bytes or is not a
  *     Falcon-512 secret key.
+ * @throws std::invalid_argument for a SLH-DSA secret key that is not 64 bytes, or whose PK.root
+ *     is not the one its SK.seed and PK.seed give.
  */
 PublicKey
 derivePublicKey(KeyType type, SecretKey const& sk);
@@ -278,6 +306,10 @@ randomKeyPair(KeyType type);
  * A Falcon key signs the 32 digest bytes as its message.
  *
  * @throws std::invalid_argument for a Falcon key with a secret key that is not 1281 bytes.
+ *
+ * A SLH-DSA key signs the 32 digest bytes as its message too.
+ *
+ * @throws std::invalid_argument for a SLH-DSA key with a secret key that is not 64 bytes.
  */
 /** @{ */
 Buffer
@@ -301,6 +333,10 @@ signDigest(KeyType type, SecretKey const& sk, UInt256 const& digest)
  * A Falcon signature is the padded form, PublicKey::kFalconSignatureSize bytes.
  *
  * @throws std::invalid_argument for a Falcon key with a secret key that is not 1281 bytes.
+ *
+ * A SLH-DSA signature is hedged and PublicKey::kSphincsSignatureSize bytes.
+ *
+ * @throws std::invalid_argument for a SLH-DSA key with a secret key that is not 64 bytes.
  */
 /** @{ */
 Buffer

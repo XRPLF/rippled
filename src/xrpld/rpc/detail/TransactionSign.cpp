@@ -747,8 +747,9 @@ transactionConstructImpl(
             // Dilithium signature because the amendment is disabled, not because the signature is
             // bad, so the signed transaction is still returned; submitting it is refused until
             // the amendment is enabled. The same holds for a Falcon signature without
-            // featureQuantumFalcon.
+            // featureQuantumFalcon, and for a SLH-DSA signature without featureQuantumSphincs.
             if (!quantumGatesSignature(*sttxNew, rules) && !falconGatesSignature(*sttxNew, rules) &&
+                !sphincsGatesSignature(*sttxNew, rules) &&
                 checkValidity(
                     app.getHashRouter(),
                     *sttxNew,

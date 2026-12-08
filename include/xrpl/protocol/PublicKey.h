@@ -37,13 +37,14 @@ namespace xrpl {
  * information needed to determine the cryptosystem
  * parameters used is stored inside the key.
  *
- * As of this writing five systems are supported:
+ * As of this writing six systems are supported:
  *
  *     secp256k1
  *     ed25519
  *     dilithium
  *     uov
  *     falcon
+ *     sphincs
  *
  * secp256k1 public keys consist of a 33 byte
  * compressed public key, with the lead byte equal
@@ -64,6 +65,9 @@ namespace xrpl {
  * A falcon (Falcon-512) public key has kFalconSize bytes: the Falcon header
  * byte 0x09, followed by the encoded polynomial h. It is held on the heap
  * and shared by every copy, as a dilithium key is.
+ *
+ * A sphincs (SLH-DSA-SHA2-128s, FIPS 205) public key has kSphincsSize bytes:
+ * the header byte 0xF5, followed by PK.seed and PK.root, 16 bytes each.
  */
 class PublicKey
 {
@@ -105,6 +109,16 @@ public:
      * Size in bytes of every Falcon-512 signature xrpld accepts: the padded form.
      */
     static constexpr std::size_t kFalconSignatureSize = 666;
+
+    /**
+     * Size in bytes of every SLH-DSA-SHA2-128s public key.
+     */
+    static constexpr std::size_t kSphincsSize = 33;
+
+    /**
+     * Size in bytes of every SLH-DSA-SHA2-128s signature (FIPS 205, Table 2).
+     */
+    static constexpr std::size_t kSphincsSignatureSize = 7856;
 
 public:
     PublicKey() = delete;
@@ -296,6 +310,7 @@ ecdsaCanonicality(Slice const& sig);
  * PublicKey::kDilithiumSize bytes is dilithium. The 46,593-byte uov key form
  * is not a PublicKey; pq::inlineKeyType reads its type. PublicKey::kFalconSize
  * bytes with the first byte 0x09 is falcon.
+ * 33 bytes with 0xF5 is sphincs.
  *
  * @return std::nullopt If the public key does not
  *         represent a known type.
@@ -322,6 +337,8 @@ class Rules;
  *
  * A falcon key is accepted while featureQuantumFalcon is enabled.
  *
+ * A sphincs key is accepted while featureQuantumSphincs is enabled.
+ *
  * @param slice The key.
  * @param rules The rules in force.
  * @return The key type, or nullopt when the rules do not accept the key.
@@ -336,6 +353,8 @@ enabledPublicKeyType(Slice const& slice, Rules const& rules);
  * no amendment check.
  *
  * nullopt for a falcon key too.
+ *
+ * nullopt for a sphincs key too.
  */
 [[nodiscard]] std::optional<KeyType>
 enabledPublicKeyType(Slice const& slice);
@@ -356,11 +375,13 @@ validatorMasterKeyEnabled(Slice const& slice, bool quantumEnabled, bool uovEnabl
 /**
  * Whether `slice` is a validator master key: a falcon key while QuantumFalcon
  * is enabled, or a key the overload without `falconEnabled` accepts.
+ * A sphincs key while QuantumSphincs is enabled.
  *
  * @param slice The key.
  * @param quantumEnabled Whether Quantum is enabled.
  * @param uovEnabled Whether QuantumUOV is enabled.
  * @param falconEnabled Whether QuantumFalcon is enabled.
+ * @param sphincsEnabled Whether QuantumSphincs is enabled.
  * @return true when `slice` is such a key.
  */
 [[nodiscard]] bool
@@ -368,12 +389,14 @@ validatorMasterKeyEnabled(
     Slice const& slice,
     bool quantumEnabled,
     bool uovEnabled,
-    bool falconEnabled);
+    bool falconEnabled,
+    bool sphincsEnabled = false);
 
 /**
  * Whether `slice` is a validator master key under `rules`, as the overload
  * that takes the two amendments.
  * A falcon key needs QuantumFalcon.
+ * A sphincs key needs QuantumSphincs.
  *
  * @param slice The key.
  * @param rules The rules in force.
@@ -387,6 +410,9 @@ validatorMasterKeyEnabled(Slice const& slice, Rules const& rules);
  *
  * A Falcon signature is checked on the 32 digest bytes as the message, and
  * must be exactly PublicKey::kFalconSignatureSize bytes.
+ *
+ * A SLH-DSA signature too, and must be exactly PublicKey::kSphincsSignatureSize
+ * bytes.
  */
 [[nodiscard]] bool
 verifyDigest(
@@ -402,6 +428,7 @@ verifyDigest(
  * A uov reference verifies nothing: pq::verify verifies with the key form
  * the reference resolves to.
  * A Falcon signature must be exactly PublicKey::kFalconSignatureSize bytes.
+ * A SLH-DSA signature must be exactly PublicKey::kSphincsSignatureSize bytes.
  */
 [[nodiscard]] bool
 verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept;

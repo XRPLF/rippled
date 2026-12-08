@@ -454,9 +454,21 @@ pq::signsWithFalcon(STTx const& tx)
 }
 
 bool
+pq::signsWithSphincs(STTx const& tx)
+{
+    bool found = false;
+    forEachSigningPubKey(tx, [&found](Blob const& key) {
+        found = found || publicKeyType(makeSlice(key)) == xrpl::KeyType::Sphincs;
+    });
+    return found;
+}
+
+bool
 pq::hasPostQuantumSignature(STTx const& tx)
 {
     if (signsWithFalcon(tx))
+        return true;
+    if (signsWithSphincs(tx))
         return true;
     return signsWithDilithium(tx) || !tx.pqKeyReferences().empty();
 }

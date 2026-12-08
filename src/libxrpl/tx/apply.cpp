@@ -156,6 +156,10 @@ checkValidity(
     if (falconGatesSignature(tx, rules))
         return {Validity::SigBad, "Invalid signature."};
 
+    // The same for a SLH-DSA key while featureQuantumSphincs is disabled.
+    if (sphincsGatesSignature(tx, rules))
+        return {Validity::SigBad, "Invalid signature."};
+
     // Pick the cache slot for this call's era; see kSfSiggoodOldPrefix above.
     // Only a transaction that carries a role signature, and only while the fix
     // is disabled, uses the separate slot. Every other transaction, and every
@@ -256,6 +260,8 @@ sigBadIsFinal(STTx const& tx, Rules const& rules)
         return false;
     if (falconGatesSignature(tx, rules))
         return false;
+    if (sphincsGatesSignature(tx, rules))
+        return false;
     return (pq::isEnabled(rules) || tx.pqKeyReferences().empty()) &&
         !quantumGatesSignature(tx, rules);
 }
@@ -330,6 +336,12 @@ falconGatesSignature(STTx const& tx, Rules const& rules)
         }
     }
     return false;
+}
+
+bool
+sphincsGatesSignature(STTx const& tx, Rules const& rules)
+{
+    return !rules.enabled(featureQuantumSphincs) && pq::signsWithSphincs(tx);
 }
 
 void

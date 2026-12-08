@@ -278,6 +278,30 @@ constexpr std::size_t kMaxDilithiumManifestBase64 = base64::encodedSize(kMaxDili
 constexpr std::size_t kMaxFalconManifestBytes = 3278;
 
 /**
+ * Largest manifest with no uov key, with sphincs keys, in decoded bytes.
+ *
+ *   Taking every field at its largest, a SLH-DSA-SHA2-128s master and
+ *   signing key (33 bytes each) with SLH-DSA signatures (7856 bytes each),
+ *   gives the maximum below.
+ *
+ *       Field                     header + length + body = bytes
+ *       sfVersion   (U16)            2          0      2      4
+ *       sfSequence  (U32)            1          0      4      5
+ *       sfPublicKey (33)             1          1     33     35
+ *       sfSigningPubKey (33)         1          1     33     35
+ *       sfSignature (7856)           1          2   7856   7859
+ *       sfMasterSignature (7856)     2          2   7856   7860
+ *       sfDomain    (128)            1          1    128    130
+ *                                                         -----
+ *                                                         15928
+ *
+ *   A list's manifest is held to it while QuantumSphincs is enabled: see
+ *   maxListedValidatorManifestBytes. It is larger than the dilithium and
+ *   falcon bounds, so it holds those manifests too.
+ */
+constexpr std::size_t kMaxSphincsManifestBytes = 15928;
+
+/**
  * Largest manifest, in decoded bytes.
  *
  *   The largest manifest has a uov master key and a uov signing key, each a
@@ -321,16 +345,24 @@ maxListedValidatorManifestBytes(bool quantumEnabled)
  * Largest validator manifest a validator list carries, in decoded bytes, as
  * the overload without `falconEnabled`. A manifest with a falcon key is listed
  * only while QuantumFalcon is enabled.
+ * A manifest with a sphincs key is listed only while QuantumSphincs is enabled.
  *
  * @param quantumEnabled Whether Quantum is enabled.
  * @param falconEnabled Whether QuantumFalcon is enabled.
- * @return @ref kMaxDilithiumManifestBytes with Quantum, else
+ * @param sphincsEnabled Whether QuantumSphincs is enabled.
+ * @return @ref kMaxSphincsManifestBytes with QuantumSphincs, else
+ *         @ref kMaxDilithiumManifestBytes with Quantum, else
  *         @ref kMaxFalconManifestBytes with QuantumFalcon, else
  *         @ref kMaxClassicalManifestBytes.
  */
 [[nodiscard]] constexpr std::size_t
-maxListedValidatorManifestBytes(bool quantumEnabled, bool falconEnabled)
+maxListedValidatorManifestBytes(
+    bool quantumEnabled,
+    bool falconEnabled,
+    bool sphincsEnabled = false)
 {
+    if (sphincsEnabled)
+        return kMaxSphincsManifestBytes;
     if (!quantumEnabled && falconEnabled)
         return kMaxFalconManifestBytes;
     return maxListedValidatorManifestBytes(quantumEnabled);
@@ -498,6 +530,7 @@ manifestFromLedgerEntry(STLedgerEntry const& sle, beast::Journal journal);
  * signing key: it gives a classical signing key nothing.
  *
  * QuantumFalcon adds falcon keys, as Quantum adds dilithium keys.
+ * QuantumSphincs adds sphincs keys, as QuantumFalcon adds falcon keys.
  *
  * @param m The manifest.
  * @param rules The rules in force for manifests.
@@ -513,10 +546,16 @@ validatorKeysEnabled(Manifest const& m, Rules const& rules);
  * @param quantumEnabled Whether Quantum is enabled.
  * @param uovEnabled Whether QuantumUOV is enabled.
  * @param falconEnabled Whether QuantumFalcon is enabled.
+ * @param sphincsEnabled Whether QuantumSphincs is enabled.
  * @return false when a key is of a type that is not accepted.
  */
 [[nodiscard]] bool
-manifestKeysEnabled(Manifest const& m, bool quantumEnabled, bool uovEnabled, bool falconEnabled);
+manifestKeysEnabled(
+    Manifest const& m,
+    bool quantumEnabled,
+    bool uovEnabled,
+    bool falconEnabled,
+    bool sphincsEnabled = false);
 
 /**
  * The validator reference of a manifest's uov master key, read from its first

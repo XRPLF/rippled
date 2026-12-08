@@ -209,11 +209,19 @@ deserializeManifest(Slice s, beast::Journal journal, std::size_t maxBytes)
 }
 
 bool
-manifestKeysEnabled(Manifest const& m, bool quantumEnabled, bool uovEnabled, bool falconEnabled)
+manifestKeysEnabled(
+    Manifest const& m,
+    bool quantumEnabled,
+    bool uovEnabled,
+    bool falconEnabled,
+    bool sphincsEnabled)
 {
     // A key held as a PublicKey: secp256k1 or Ed25519, or dilithium with Quantum.
     // A falcon key needs QuantumFalcon.
-    auto const keyEnabled = [quantumEnabled, falconEnabled](PublicKey const& key) {
+    // A sphincs key needs QuantumSphincs.
+    auto const keyEnabled = [quantumEnabled, falconEnabled, sphincsEnabled](PublicKey const& key) {
+        if (publicKeyType(key) == KeyType::Sphincs)
+            return sphincsEnabled;
         if (publicKeyType(key) == KeyType::Falcon)
             return falconEnabled;
         return enabledPublicKeyType(key.slice()) ||
@@ -270,7 +278,8 @@ validatorKeysEnabled(Manifest const& m, Rules const& rules)
         m,
         rules.enabled(featureQuantum),
         pq::isEnabled(rules),
-        rules.enabled(featureQuantumFalcon));
+        rules.enabled(featureQuantumFalcon),
+        rules.enabled(featureQuantumSphincs));
 }
 
 std::size_t
@@ -427,7 +436,8 @@ loadValidatorToken(std::vector<std::string> const& blob, beast::Journal journal)
 
                 if (key &&
                     (key->size() == SecretKey::kSize || key->size() == SecretKey::kDilithiumSize ||
-                     key->size() == SecretKey::kFalconSize))
+                     key->size() == SecretKey::kFalconSize ||
+                     key->size() == SecretKey::kSphincsSize))
                 {
                     return ValidatorToken{
                         .manifest = m.asString(),

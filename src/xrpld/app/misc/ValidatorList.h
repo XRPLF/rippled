@@ -541,6 +541,9 @@ public:
      * that passes true applies the lists kept from publishers with a uov key
      * @param falconEnabled whether featureQuantumFalcon is enabled in that ledger; the first call
      * that passes true re-parses the stored lists, whose Falcon entries were dropped before
+     * @param sphincsEnabled whether featureQuantumSphincs is enabled in that ledger; the stored
+     * lists that the Quantum, Falcon and QuantumUOV rebuilds parse again take SLH-DSA entries
+     * with it
      *
      * @return TrustedKeyChanges instance with newly trusted or untrusted
      * node identities.
@@ -558,7 +561,8 @@ public:
         HashRouter& hashRouter,
         bool quantumEnabled = false,
         bool uovEnabled = false,
-        bool falconEnabled = false);
+        bool falconEnabled = false,
+        bool sphincsEnabled = false);
 
     /**
      * Get quorum value for current trusted key set
@@ -868,6 +872,9 @@ private:
      * @param falcon Whether a Falcon key is accepted, in the publisher manifest and in the
      *     list's entries
      *
+     * @param sphincs Whether a SLH-DSA key is accepted, in the publisher manifest and in the
+     *     list's entries
+     *
      * @return `ListDisposition::Accepted`, plus some of the publisher
      *     information, if list was successfully applied
      *
@@ -887,6 +894,7 @@ private:
         bool quantum,
         bool uov,
         bool falcon,
+        bool sphincs,
         ScopedLock const&);
 
     // applyLists with the mutex held and the key types the lists are parsed with.
@@ -900,6 +908,7 @@ private:
         bool quantum,
         bool uov,
         bool falcon,
+        bool sphincs,
         ScopedLock const& lock);
 
     // Keeps a list whose publisher manifest `m` has a uov key, received before QuantumUOV was
@@ -910,8 +919,9 @@ private:
     keepUovList(Manifest const& m, KeptList kept, ScopedLock const&);
 
     // Applies the lists keepUovList kept, as if they were received now, and sets uovListsRebuilt_.
+    // A SLH-DSA key is accepted when `sphincs` is true.
     void
-    rebuildListsForUov(ScopedLock const& lock);
+    rebuildListsForUov(ScopedLock const& lock, bool sphincs);
 
     // This function updates the keyListings_ counts for all the trusted
     // master keys
@@ -925,13 +935,14 @@ private:
     // Re-parses each available, unexpired publisher's current and pending lists from their stored
     // blobs with featureQuantum enabled, applies the current lists, and sets quantumListsRebuilt_.
     // A uov reference in a list is accepted as it was before the rebuild: uovListsRebuilt_.
+    // A SLH-DSA key is accepted when `sphincs` is true.
     void
-    rebuildListsForQuantum(ScopedLock const& lock, NetClock::time_point closeTime);
+    rebuildListsForQuantum(ScopedLock const& lock, NetClock::time_point closeTime, bool sphincs);
 
     // Re-parses the stored lists as rebuildListsForQuantum does, with featureQuantumFalcon
     // enabled, and sets falconListsRebuilt_.
     void
-    rebuildListsForFalcon(ScopedLock const& lock, NetClock::time_point closeTime);
+    rebuildListsForFalcon(ScopedLock const& lock, NetClock::time_point closeTime, bool sphincs);
 
     static void
     buildBlobInfos(

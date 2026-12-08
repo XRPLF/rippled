@@ -74,6 +74,8 @@ namespace detail {
  * reference with a 135 byte signature.
  * With featureQuantumFalcon, a Falcon key with a signature of exactly
  * PublicKey::kFalconSignatureSize (666) bytes.
+ * With featureQuantumSphincs, a SLH-DSA key with a signature of exactly
+ * PublicKey::kSphincsSignatureSize (7856) bytes.
  */
 [[nodiscard]] bool
 proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules const& rules);
@@ -83,6 +85,7 @@ proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules co
  * a Dilithium key while featureQuantum is enabled, or a uov validator reference while
  * featureQuantumUOV is enabled.
  * A Falcon key while featureQuantumFalcon is enabled.
+ * A SLH-DSA key while featureQuantumSphincs is enabled.
  *
  * @param key The validatorPubKey of the message.
  * @param rules The rules of the last validated ledger.

@@ -109,9 +109,9 @@ private:
     std::shared_ptr<Blob const> keyForm_;
     UInt256 suppression_;
     Proposal proposal_;
-    // A dilithium signature, the longest: a uov signature takes 135 bytes and a secp256k1
-    // signature at most 72.
-    boost::container::static_vector<std::uint8_t, PublicKey::kDilithiumSignatureSize> signature_;
+    // A SLH-DSA signature, the longest: a dilithium signature takes 2420 bytes, a uov signature
+    // 135 and a secp256k1 signature at most 72.
+    boost::container::static_vector<std::uint8_t, PublicKey::kSphincsSignatureSize> signature_;
 
     template <class Hasher>
     void

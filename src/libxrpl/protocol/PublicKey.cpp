@@ -12,6 +12,7 @@
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/detail/secp256k1.h>
+#include <xrpl/protocol/detail/sphincs.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
 
@@ -280,6 +281,9 @@ publicKeyType(Slice const& slice)
 
         if (pq::isValidatorReference(slice))
             return KeyType::UOV;
+
+        if (slice[0] == kSphincsPublicKeyHeader)
+            return KeyType::Sphincs;
     }
     else if (pq::isKeyReference(slice))
     {
@@ -304,6 +308,8 @@ enabledPublicKeyType(Slice const& slice, Rules const& rules)
         return std::nullopt;
     if (type == KeyType::Falcon && !rules.enabled(featureQuantumFalcon))
         return std::nullopt;
+    if (type == KeyType::Sphincs && !rules.enabled(featureQuantumSphincs))
+        return std::nullopt;
     return type;
 }
 
@@ -314,6 +320,8 @@ enabledPublicKeyType(Slice const& slice)
     if (type == KeyType::UOV || type == KeyType::Dilithium)
         return std::nullopt;
     if (type == KeyType::Falcon)
+        return std::nullopt;
+    if (type == KeyType::Sphincs)
         return std::nullopt;
     return type;
 }
@@ -332,8 +340,11 @@ validatorMasterKeyEnabled(
     Slice const& slice,
     bool quantumEnabled,
     bool uovEnabled,
-    bool falconEnabled)
+    bool falconEnabled,
+    bool sphincsEnabled)
 {
+    if (publicKeyType(slice) == KeyType::Sphincs)
+        return sphincsEnabled;
     if (publicKeyType(slice) == KeyType::Falcon)
         return falconEnabled;
     return validatorMasterKeyEnabled(slice, quantumEnabled, uovEnabled);
@@ -342,6 +353,8 @@ validatorMasterKeyEnabled(
 bool
 validatorMasterKeyEnabled(Slice const& slice, Rules const& rules)
 {
+    if (publicKeyType(slice) == KeyType::Sphincs)
+        return rules.enabled(featureQuantumSphincs);
     if (publicKeyType(slice) == KeyType::Falcon)
         return rules.enabled(featureQuantumFalcon);
     return validatorMasterKeyEnabled(slice, rules.enabled(featureQuantum), pq::isEnabled(rules));
@@ -385,6 +398,8 @@ verifyDigest(
     }
     if (type == KeyType::Falcon)
         return verifyFalcon(publicKey, Slice{digest.data(), digest.size()}, sig);
+    if (type == KeyType::Sphincs)
+        return detail::sphincsVerify(publicKey, Slice{digest.data(), digest.size()}, sig);
     if (type != KeyType::Secp256k1)
         return false;
 
@@ -455,6 +470,8 @@ verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept
         }
         if (*type == KeyType::Falcon)
             return verifyFalcon(publicKey, m, sig);
+        if (*type == KeyType::Sphincs)
+            return detail::sphincsVerify(publicKey, m, sig);
     }
     return false;
 }

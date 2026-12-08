@@ -597,4 +597,9 @@ constexpr std::uint8_t kEcCompressedPrefixOddY = 0x03;
  */
 constexpr std::uint8_t kFalconPublicKeyHeader = 0x09;
 
+/**
+ * First byte of a SLH-DSA-SHA2-128s public key, before PK.seed and PK.root
+ */
+constexpr std::uint8_t kSphincsPublicKeyHeader = 0xF5;
+
 }  // namespace xrpl
