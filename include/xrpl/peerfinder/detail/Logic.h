@@ -55,7 +55,6 @@ class Logic
 {
 public:
     // Maps remote endpoints to slots.
-    //
     using Slots = std::map<beast::ip::Endpoint, std::shared_ptr<SlotImp>>;
 
     beast::Journal journal;
