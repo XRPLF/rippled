@@ -32,9 +32,12 @@
 
 #include <boost/program_options/variables_map.hpp>
 
+#include <array>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -224,6 +227,25 @@ private:
         BEAST_EXPECT(keyTypeOf(std::string("secp256k1")) == KeyType::Secp256k1);
         BEAST_EXPECT(keyTypeOf(std::string("dilithium")) == KeyType::Dilithium);
         BEAST_EXPECT(keyTypeOf(std::string("falcon")) == KeyType::Falcon);
+        BEAST_EXPECT(keyTypeOf(std::string("shrincs")) == KeyType::Shrincs);
+
+        {
+            // [validation_seed] with shrincs gives the validator signing role's key: the expected
+            // key comes from the reference SHRINCS/shrincs-bip f6ec72b impl/shrincs.py
+            Config c;
+            c.section(Sections::kValidationSeed).append(seed_);
+            c.section(Sections::kValidatorKeyType).append("shrincs");
+            ValidatorKeys const k{c, journal};
+            BEAST_EXPECT(!k.configInvalid());
+            if (BEAST_EXPECT(k.keys) && k.keys.has_value())
+            {
+                BEAST_EXPECT(
+                    strHex(k.keys->publicKey) ==
+                    "F7439F5C5A1EC5D836F576D0D7049AFDFC9864573E8C9C49F138937FBB10739313103CC30E26"
+                    "F9C295457E72FEBCAB4722");
+                BEAST_EXPECT(k.keys->masterPublicKey == k.keys->publicKey);
+            }
+        }
 
         for (std::string const value : {"ed25519", "bogus", ""})
         {
@@ -286,6 +308,49 @@ private:
         }
 
         {
+            // a token with a SHRINCS master key and the 48-byte SHRINCS seed of its signing key;
+            // the expected signing key comes from the reference impl/shrincs.py, structure 00 00
+            std::array<std::uint8_t, 48> shrincsSeed{};
+            std::iota(shrincsSeed.begin(), shrincsSeed.end(), 0);
+            auto const signingSecret =
+                shrincsValidatorSecretKey(Slice{shrincsSeed.data(), shrincsSeed.size()});
+            if (!BEAST_EXPECT(signingSecret))
+                return;
+            auto const signing = derivePublicKey(KeyType::Shrincs, *signingSecret);
+            auto const master = randomKeyPair(KeyType::Shrincs);
+            STObject st(sfGeneric);
+            st[sfSequence] = 1;
+            st[sfPublicKey] = master.first;
+            st[sfSigningPubKey] = signing;
+            sign(st, HashPrefix::Manifest, KeyType::Shrincs, *signingSecret);
+            sign(st, HashPrefix::Manifest, KeyType::Shrincs, master.second, sfMasterSignature);
+            Serializer ser;
+            st.add(ser);
+            json::Value token;
+            token["manifest"] =
+                base64Encode(std::string(static_cast<char const*>(ser.data()), ser.size()));
+            token["validation_secret_key"] = strHex(shrincsSeed);
+            auto const tokenBlob = base64Encode(to_string(token));
+            for (std::string const type : {"shrincs", "falcon", "secp256k1"})
+            {
+                Config c;
+                c.section(Sections::kValidatorToken).append(tokenBlob);
+                c.section(Sections::kValidatorKeyType).append(type);
+                ValidatorKeys const k{c, journal};
+                // the secret is a SHRINCS key only under [validator_key_type] shrincs
+                BEAST_EXPECT(k.configInvalid() == (type != "shrincs"));
+                if (type == "shrincs" && BEAST_EXPECT(k.keys) && k.keys.has_value())
+                {
+                    BEAST_EXPECT(k.keys->masterPublicKey == master.first);
+                    BEAST_EXPECT(
+                        strHex(k.keys->publicKey) ==
+                        "F7202122232425262728292A2B2C2D2E2F017BD5A63A0EC4689A6E7AB02A58182B5E9F32"
+                        "7B1A1F0911749BD72E9C504663");
+                }
+            }
+        }
+
+        {
             // a token whose manifest does not deserialize
             auto const secret = parseBase58<SecretKey>(TokenType::NodePrivate, tokenSecretStr_);
             BEAST_EXPECT(secret);
@@ -327,6 +392,17 @@ private:
             BEAST_EXPECT(
                 pk == derivePublicKey(KeyType::Falcon, generateSecretKey(KeyType::Falcon, seed)));
             BEAST_EXPECT(pk == derivePublicKey(KeyType::Falcon, sk));
+        }
+
+        // [validator_key_type] shrincs gives a secp256k1 node identity from [node_seed]: a peer
+        // refuses a SHRINCS Public-Key in the handshake.
+        {
+            config.legacy(Sections::kValidatorKeyType, to_string(KeyType::Shrincs));
+            auto const [pk, sk] = getNodeIdentity(app, cmdline);
+            BEAST_EXPECT(
+                pk ==
+                derivePublicKey(KeyType::Secp256k1, generateSecretKey(KeyType::Secp256k1, seed)));
+            BEAST_EXPECT(pk == derivePublicKey(KeyType::Secp256k1, sk));
         }
 
         config.legacy(Sections::kValidatorKeyType, "ed25519");

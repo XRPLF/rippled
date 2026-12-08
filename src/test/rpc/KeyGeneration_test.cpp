@@ -359,6 +359,38 @@ public:
     }
 
     void
+    testShrincs()
+    {
+        testcase("shrincs");
+
+        testRandomWallet(std::string("shrincs"));
+
+        // The cross test of the SHRINCS drill: xrpl.js derives the same key and account from this
+        // seed. The expected values come from the reference SHRINCS/shrincs-bip f6ec72b
+        // impl/shrincs.py, with the account role tag and structure 00 1F.
+        json::Value params;
+        params[jss::key_type] = "shrincs";
+        params[jss::seed] = kSecP256K1Strings.masterSeed;
+        auto const result = walletPropose(params);
+        BEAST_EXPECT(!containsError(result));
+        BEAST_EXPECT(result[jss::key_type] == "shrincs");
+        BEAST_EXPECT(
+            result[jss::public_key_hex] ==
+            "F74526AC2F0C2CAEE6FD6CE52E362E8B09ADCB2C1D64112F1A037BBDC3659CAF3C758F54C69FB4F5"
+            "2AC9D82880941A69A2");
+        BEAST_EXPECT(result[jss::account_id] == "rp4sjGtLGKoMGNri5vHmhx93U3hMW7gkAj");
+
+        json::Value signParams;
+        json::Value error;
+        signParams[jss::key_type] = "shrincs";
+        signParams[jss::seed] = kSecP256K1Strings.masterSeed;
+        auto const keys = keypairForSignature(signParams, error);
+        BEAST_EXPECT(!containsError(error));
+        if (BEAST_EXPECT(keys); keys.has_value())
+            BEAST_EXPECT(strHex(keys->first) == result[jss::public_key_hex].asString());
+    }
+
+    void
     testKeypairForSignature(std::optional<std::string> keyType, KeyStrings const& strings)
     {
         testcase("keypairForSignature - " + (keyType ? *keyType : "no key_type"));
@@ -925,6 +957,7 @@ public:
         testKeypairForSignatureErrors();
 
         testFalcon();
+        testShrincs();
     }
 };
 

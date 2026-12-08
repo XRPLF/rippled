@@ -614,6 +614,22 @@ public:
             BEAST_EXPECT(result[jss::key_type] == "falcon");
         }
         {
+            // a SHRINCS key is the validator signing role's, and [validation_seed] with
+            // [validator_key_type] shrincs gives the reported key
+            auto const result = create(std::string("shrincs"));
+            BEAST_EXPECT(keyTypeOf(result) == KeyType::Shrincs);
+            BEAST_EXPECT(result[jss::key_type] == "shrincs");
+
+            Config c;
+            c.section(Sections::kValidationSeed).append(result[jss::validation_seed].asString());
+            c.section(Sections::kValidatorKeyType).append("shrincs");
+            ValidatorKeys const k{c, env.journal};
+            BEAST_EXPECT(
+                k.keys &&
+                toBase58(TokenType::NodePublic, k.keys->publicKey) ==
+                    result[jss::validation_public_key].asString());
+        }
+        {
             auto const result = create(std::string("ed25519"));
             BEAST_EXPECT(result[jss::error] == "badKeyType");
         }
