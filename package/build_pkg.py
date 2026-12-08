@@ -66,6 +66,12 @@ SANITIZER_DIR_ARG = f"-Dsanitizer_suppressions_dir={SANITIZER_DIR}"
 # Where those files are in the source tree.
 SUPPRESSIONS_SRC_DIR = SRC_DIR / "sanitizers" / "suppressions"
 
+# The package with llvm-symbolizer, which a sanitizer needs to name functions
+# and source files. A versioned package such as 'llvm-19' installs only
+# 'llvm-symbolizer-19', which a sanitizer does not find, and addr2line cannot
+# read the line tables of clang on the older distributions.
+SANITIZER_SYMBOLIZER = "llvm"
+
 # Files both packaging systems consume, staged under the same names.
 STAGED_FROM_BUILD = ("xrpld", "validator-keys", "validator-keys-LICENSE")
 STAGED_FROM_SRC = {
@@ -163,10 +169,19 @@ def package_version(reported: str, channel: str) -> str:
 def render(template: Path, dest: Path, values: dict[str, str]) -> None:
     """Write template to dest with its @TOKEN@ placeholders substituted.
 
-    A token left without a value fails the build rather than reaching dpkg.
+    A token left without a value fails the build rather than reaching dpkg. A
+    token with an empty value that is alone on its line leaves no line.
+
+    @param template The template file.
+    @param dest The file to write.
+    @param values The value of each token, by token name.
+    @return None.
     """
     text = template.read_text()
     for token, value in values.items():
+        # A blank line would end the stanza.
+        if not value:
+            text = re.sub(rf"^@{token}@\n", "", text, flags=re.MULTILINE)
         text = text.replace(f"@{token}@", value)
 
     missing = sorted(set(TOKEN.findall(text)))
@@ -280,6 +295,18 @@ def check_sanitizer_dir(xrpld: Path, variant: str) -> None:
             )
 
 
+def sanitizer_depends(name: str) -> str:
+    """The lines that a sanitizer package adds to the Depends field of control.in.
+
+    A sanitizer needs the debug symbols, which dh_strip moves into the -dbgsym
+    package, and a symbolizer to name functions and source files.
+
+    @param name The name of the package.
+    @return The lines for its -dbgsym package and SANITIZER_SYMBOLIZER.
+    """
+    return f" {name}-dbgsym (= ${{binary:Version}}),\n {SANITIZER_SYMBOLIZER},"
+
+
 def stage_sanitizer_suppressions(dest: Path, variant: str) -> None:
     """Stage the suppression files of the variant's sanitizer in dest/sanitizers.
 
@@ -389,8 +416,14 @@ def build_rpm(build_dir: Path, *, version: str, pkg_release: str, variant: str) 
     )
 
 
-def stage_debian(dest: Path, name: str) -> None:
-    """Stage the debian directory for the package name being built."""
+def stage_debian(dest: Path, name: str, variant: str) -> None:
+    """Stage the debian directory for the package name and the variant being built.
+
+    @param dest The debian directory in the staging directory.
+    @param name The name of the package.
+    @param variant The variant that the package is built as.
+    @return None.
+    """
     source = SRC_DIR / "package" / "debian"
     shutil.copytree(
         source, dest, ignore=shutil.ignore_patterns("*.in", *DEBIAN_PKG_FILES)
@@ -399,6 +432,9 @@ def stage_debian(dest: Path, name: str) -> None:
     values = {
         "PKG": name,
         "VARIANT_FIELDS": "" if name == BASE_NAME else DEB_VARIANT_FIELDS,
+        "SANITIZER_DEPENDS": (
+            sanitizer_depends(name) if variant in SANITIZER_VARIANTS else ""
+        ),
     }
     render(source / "control.in", dest / "control", values)
     render(source / "lintian-overrides.in", dest / f"{name}.lintian-overrides", values)
@@ -432,7 +468,7 @@ def build_deb(
     """
     staging = build_dir / "debbuild" / "source"
     stage_common(build_dir, staging)
-    stage_debian(staging / "debian", name)
+    stage_debian(staging / "debian", name, variant)
     if variant in SANITIZER_VARIANTS:
         stage_sanitizer_suppressions(staging, variant)
 

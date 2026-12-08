@@ -68,8 +68,8 @@ jobs:
     outputs:
       matrix: ${{ steps.generate.outputs.matrix }}
       count: ${{ steps.generate.outputs.count }}
-      deb_package_names: ${{ steps.generate.outputs.deb_package_names }}
-      rpm_package_names: ${{ steps.generate.outputs.rpm_package_names }}
+      deb_packages: ${{ steps.generate.outputs.deb_packages }}
+      rpm_packages: ${{ steps.generate.outputs.rpm_packages }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -187,7 +187,7 @@ jobs:
     uses: ./.github/workflows/reusable-package-test-install.yml
     with:
       package_type: deb
-      package_names: ${{ needs.generate-matrix.outputs.deb_package_names }}
+      packages: ${{ needs.generate-matrix.outputs.deb_packages }}
       images: |
         [
           "debian:11",
@@ -205,7 +205,7 @@ jobs:
     uses: ./.github/workflows/reusable-package-test-install.yml
     with:
       package_type: rpm
-      package_names: ${{ needs.generate-matrix.outputs.rpm_package_names }}
+      packages: ${{ needs.generate-matrix.outputs.rpm_packages }}
       images: |
         [
           "almalinux:9",

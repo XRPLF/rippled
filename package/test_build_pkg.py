@@ -2,9 +2,9 @@
 """
 Tests for build_pkg.py: the version a sanitizer package gets, the sanitizer
 names it removes against those that cmake/XrplSanitizers.cmake defines, the
-check that a variant names the sanitizer of the binary, and the suppression
-files a sanitizer package ships against those that CI tests with and those that
-the build compiles in.
+check that a variant names the sanitizer of the binary, the suppression files a
+sanitizer package ships against those that CI tests with and those that the
+build compiles in, and the packages a sanitizer package depends on.
 
 Run directly (no test framework needed):
     ./package/test_build_pkg.py
@@ -156,6 +156,30 @@ def test_sanitizer_binary_must_read_the_installed_files() -> None:
             except AssertionError:
                 continue
             raise AssertionError(content)
+
+
+def test_only_a_sanitizer_package_depends_on_its_symbols_and_a_symbolizer() -> None:
+    always = {"ca-certificates", "${shlibs:Depends}", "${misc:Depends}"}
+    for variant in b.VARIANTS:
+        name = b.package_name(variant)
+        with tempfile.TemporaryDirectory() as directory:
+            staged = Path(directory) / "debian"
+            b.stage_debian(staged, name, variant)
+            control = (staged / "control").read_text()
+
+        # A second blank line would end the binary stanza early.
+        assert control.count("\n\n") == 1, variant
+
+        depends = re.search(r"^Depends:\n((?: .*\n)+)", control, re.MULTILINE)
+        assert depends, variant
+        added = {entry.strip() for entry in depends.group(1).split(",")} - always
+        # Stated here, so that a wrong name in build_pkg.py fails.
+        expected = (
+            {f"{name}-dbgsym (= ${{binary:Version}})", "llvm"}
+            if variant in b.SANITIZER_VARIANTS
+            else set()
+        )
+        assert added == expected, (variant, added)
 
 
 def main() -> int:

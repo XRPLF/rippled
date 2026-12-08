@@ -159,6 +159,20 @@ sudo apt -y install xrpld-clang-release-asan # APT removes xrpld itself
 
 A sanitizer build runs slower than `xrpld` and uses more memory.
 
+A sanitizer package also installs its debug symbols, which are the `-dbgsym` package of the same
+name and version, and the `llvm` package.
+The sanitizer needs both to name the functions and the source files in a report, and to apply the
+suppressions that name a function or a source file.
+The `llvm` package and the packages that it recommends use between 250 MB and 830 MB of disk space,
+depending on the distribution.
+The symbolizer works without the recommended packages, which leaves 85 MB to 290 MB.
+To leave them out, install `llvm` first:
+
+```bash
+sudo apt -y install --no-install-recommends llvm
+sudo apt -y install xrpld-clang-release-asan
+```
+
 The binary of a sanitizer package has the runtime options of its sanitizer built in,
 and the package installs the suppressions of that sanitizer in `/usr/share/xrpld/sanitizers`.
 These are the options and the suppressions that CI runs the tests with.
@@ -173,6 +187,8 @@ journalctl -u xrpld.service
 ```
 
 See [Sanitizer Configuration for Xrpld](./build/sanitizers.md) for how to read a report.
+To see a report of the installed build, run `xrpld --sanitizer`, which causes one finding on purpose
+and then exits.
 
 To change an option, set the environment variable of the sanitizer:
 `ASAN_OPTIONS`, `LSAN_OPTIONS`, `UBSAN_OPTIONS` or `TSAN_OPTIONS`.
