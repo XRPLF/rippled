@@ -432,11 +432,11 @@ isPaymentLate(ReadView const& view, SLE::ConstRef loanSle);
 keepsLateLoanImpaired(Rules const& rules, SLE::ConstRef vaultSle);
 
 /**
- * Whether a loan payment rounds in the vault's favour: late interest is charged once per overdue
- * second, and the payment's amounts round towards the vault and the broker.
+ * Whether a late loan payment charges late interest once per overdue second, on the principal
+ * outstanding at that second. The same rule as keepsLateLoanImpaired, read through the broker.
  *
  * @param view The ledger view, checked for fixLendingProtocolV1_2 and read for the broker's Vault.
- * @param brokerSle The loan's LoanBroker.
+ * @param brokerSle The loan's LoanBroker; must not be null.
  * @return true only on a FixedPrecision Vault under fixLendingProtocolV1_2.
  */
 [[nodiscard]] bool

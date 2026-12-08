@@ -393,12 +393,16 @@ keepsLateLoanImpaired(Rules const& rules, SLE::ConstRef vaultSle)
 [[nodiscard]] bool
 vaultFavourRounding(ReadView const& view, SLE::ConstRef brokerSle)
 {
+    XRPL_ASSERT(
+        brokerSle && brokerSle->getType() == ltLOAN_BROKER,
+        "xrpl::vaultFavourRounding : valid broker");
+    // The same rule as keepsLateLoanImpaired. Checking the amendment first skips the vault read.
     if (!view.rules().enabled(fixLendingProtocolV1_2))
         return false;
 
     auto const vaultSle = view.read(keylet::vault(brokerSle->at(sfVaultID)));
     XRPL_ASSERT(vaultSle, "xrpl::vaultFavourRounding : vault exists");
-    return vaultSle && getVaultVersion(vaultSle) == VaultVersion::FixedPrecision;
+    return vaultSle && keepsLateLoanImpaired(view.rules(), vaultSle);
 }
 
 namespace instant_recognition {
