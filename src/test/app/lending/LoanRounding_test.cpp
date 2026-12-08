@@ -2038,9 +2038,9 @@ private:
     // A vault version, and whether fixLendingProtocolV1_2 is on for the loan. Only a
     // FixedPrecision vault with the fix charges each overdue second once (newFormula); every other
     // case charges the whole principal from each due date, as before. enableFixAfterLoan enables
-    // the fix after the loan is made and before its first late payment. A FixedPrecision vault
-    // books late interest at the loan's scale; Legacy and CashBasis at 16 digits of the vault's
-    // AssetsAvailable.
+    // the fix after the loan is made and before its first late payment. Late interest is rounded
+    // to the loan's scale on every vault version; a loan on a Legacy or CashBasis vault has a
+    // finer scale than one on a FixedPrecision vault, so fixedPrecision picks the pinned value.
     struct LateInterestCase
     {
         char const* name;
@@ -2084,15 +2084,28 @@ private:
         };
     }
 
-    // Enables fixLendingProtocolV1_2 on a loan made without it, if the case asks for it.
+    // Runs test on a loan of row made for version. Every late interest test goes through here, so
+    // that a loan made before fixLendingProtocolV1_2 gets it before its first late payment, and
+    // so that the formula the case expects is the one the ledger uses.
     void
-    enableFixAfterLoan(jtx::Env& env, LateInterestCase const& version)
+    withLateLoan(
+        LateInterestCase const& version,
+        LoanRow const& row,
+        std::function<void(jtx::Env&, LoanContext const&)> const& test)
     {
-        if (!version.enableFixAfterLoan)
-            return;
-        BEAST_EXPECT(!env.current()->rules().enabled(fixLendingProtocolV1_2));
-        env.enableFeature(fixLendingProtocolV1_2);
-        env.close();
+        withLoan(
+            version.features, version.enableFix, row, 0, [&](jtx::Env& env, LoanContext const& c) {
+                if (version.enableFixAfterLoan)
+                {
+                    BEAST_EXPECT(!env.current()->rules().enabled(fixLendingProtocolV1_2));
+                    env.enableFeature(fixLendingProtocolV1_2);
+                    env.close();
+                }
+                BEAST_EXPECT(
+                    vaultFavourRounding(*env.current(), env.le(c.broker.brokerKeylet())) ==
+                    version.newFormula);
+                test(env, c);
+            });
     }
 
     struct LatePayment
@@ -2146,7 +2159,8 @@ private:
     // the next ledger. Day 0 is the first due date; the close times add a few seconds:
     // - Three paid on day 61. Charging the whole principal from each due date gives
     //   1,200 x 61 days + 1,100 x 31 days + 1,000 x 1 day = 35.6. Once per overdue second it is
-    //   1,200 x 61 days = 24.07.
+    //   1,200 x 61 days = 24.07: 1,200 x 30 days + 100 x 31 days = 12.85, 1,100 x 30 days + 100 x
+    //   1 day = 10.88, then 1,000 x 1 day = 0.33, each pinned.
     // - One paid on day 45, then two on day 61: 1,200 x 45 days + 1,100 x 16 days = 23.54 once
     //   per overdue second; 29.29 from each due date.
     // - Two paid on day 45, which brings the loan up to date, then the third on day 63, three
@@ -2174,6 +2188,8 @@ private:
             Number fromEachDueDate;
             Number fromEachDueDateUnrounded;
             Number oncePerSecond;
+            // What each payment charges once per overdue second, where pinned.
+            std::vector<Number> eachOncePerSecond;
         };
         std::vector<Schedule> const schedules{
             {
@@ -2185,6 +2201,8 @@ private:
                 .fromEachDueDate = Number{35'605'605, -6},
                 .fromEachDueDateUnrounded = Number{35'605'605'022'831LL, -12},
                 .oncePerSecond = Number{24'065'799, -6},
+                .eachOncePerSecond =
+                    {Number{12'854'798, -6}, Number{10'882'196, -6}, Number{328'805, -6}},
             },
             {
                 .name = "one on day 45, two on day 61",
@@ -2196,6 +2214,7 @@ private:
                 .fromEachDueDate = Number{29'293'276, -6},
                 .fromEachDueDateUnrounded = Number{29'293'276'255'708LL, -12},
                 .oncePerSecond = Number{23'539'772, -6},
+                .eachOncePerSecond = {},
             },
             {
                 .name = "two on day 45, one on day 63",
@@ -2207,6 +2226,7 @@ private:
                 .fromEachDueDate = Number{24'164'508, -6},
                 .fromEachDueDateUnrounded = Number{24'164'509'132'420LL, -12},
                 .oncePerSecond = Number{18'739'809, -6},
+                .eachOncePerSecond = {},
             },
         };
         LoanRow const row{
@@ -2222,83 +2242,76 @@ private:
             {
                 testcase << "Late interest of a catch-up, " << schedule.name << ": "
                          << version.name;
-                withLoan(
-                    version.features,
-                    version.enableFix,
-                    row,
-                    0,
-                    [&](jtx::Env& env, LoanContext const& c) {
-                        enableFixAfterLoan(env, version);
-                        std::uint32_t const firstDue =
-                            env.le(c.loanKeylet)->at(sfNextPaymentDueDate);
-                        TenthBips32 const rate{*row.lateInterestRate};
-                        Number total{0};
-                        // The late interest on the principal outstanding at each overdue second.
-                        Number exact{0};
-                        std::int64_t lastPayment = 0;
-                        int payments = 0;
-                        for (auto const& step : schedule.steps)
+                withLateLoan(version, row, [&](jtx::Env& env, LoanContext const& c) {
+                    std::uint32_t const firstDue = env.le(c.loanKeylet)->at(sfNextPaymentDueDate);
+                    TenthBips32 const rate{*row.lateInterestRate};
+                    Number total{0};
+                    std::vector<Number> charged;
+                    // The late interest on the principal outstanding at each overdue second.
+                    Number exact{0};
+                    std::int64_t lastPayment = 0;
+                    int payments = 0;
+                    for (auto const& step : schedule.steps)
+                    {
+                        env.close(
+                            NetClock::time_point{
+                                NetClock::duration{firstDue + step.secondsAfterFirstDue}});
+                        for (int n = 0; n < step.payments; ++n)
                         {
-                            env.close(
-                                NetClock::time_point{
-                                    NetClock::duration{firstDue + step.secondsAfterFirstDue}});
-                            for (int n = 0; n < step.payments; ++n)
+                            std::uint32_t const dueDate = firstDue +
+                                (static_cast<std::uint32_t>(payments) * row.paymentInterval);
+                            LatePayment const paid = payLate(env, c, Number{200});
+                            ++payments;
+                            BEAST_EXPECTS(
+                                paid.ter == tesSUCCESS,
+                                "payment " + std::to_string(payments) + " returned " +
+                                    transToken(paid.ter));
+                            BEAST_EXPECT(paid.principalRepaid == Number{100});
+                            auto const loan = env.le(c.loanKeylet);
+                            Number const principalLeft = Number{1'200 - (100 * payments)};
+                            BEAST_EXPECT(loan->at(sfPrincipalOutstanding) == principalLeft);
+                            BEAST_EXPECT(loan->at(sfTotalValueOutstanding) == principalLeft);
+                            BEAST_EXPECT(
+                                loan->at(sfNextPaymentDueDate) ==
+                                firstDue +
+                                    (static_cast<std::uint32_t>(payments) * row.paymentInterval));
+                            total += paid.lateInterest;
+                            charged.push_back(paid.lateInterest);
+                            std::int64_t const overdueSince =
+                                std::max<std::int64_t>(lastPayment, dueDate);
+                            if (paid.now > overdueSince)
                             {
-                                std::uint32_t const dueDate = firstDue +
-                                    (static_cast<std::uint32_t>(payments) * row.paymentInterval);
-                                LatePayment const paid = payLate(env, c, Number{200});
-                                ++payments;
-                                BEAST_EXPECTS(
-                                    paid.ter == tesSUCCESS,
-                                    "payment " + std::to_string(payments) + " returned " +
-                                        transToken(paid.ter));
-                                BEAST_EXPECT(paid.principalRepaid == Number{100});
-                                auto const loan = env.le(c.loanKeylet);
-                                Number const principalLeft = Number{1'200 - (100 * payments)};
-                                BEAST_EXPECT(loan->at(sfPrincipalOutstanding) == principalLeft);
-                                BEAST_EXPECT(loan->at(sfTotalValueOutstanding) == principalLeft);
-                                BEAST_EXPECT(
-                                    loan->at(sfNextPaymentDueDate) ==
-                                    firstDue +
-                                        (static_cast<std::uint32_t>(payments) *
-                                         row.paymentInterval));
-                                total += paid.lateInterest;
-                                std::int64_t const overdueSince =
-                                    std::max<std::int64_t>(lastPayment, dueDate);
-                                if (paid.now > overdueSince)
-                                {
-                                    exact +=
-                                        paid.principalBefore *
-                                        loanPeriodicRate(
-                                            rate,
-                                            static_cast<std::uint32_t>(paid.now - overdueSince));
-                                }
-                                lastPayment = paid.now;
+                                exact +=
+                                    paid.principalBefore *
+                                    loanPeriodicRate(
+                                        rate, static_cast<std::uint32_t>(paid.now - overdueSince));
                             }
-                            env.close();
+                            lastPayment = paid.now;
                         }
-                        log << schedule.name << ", " << version.name << ": late interest " << total
-                            << ", once per overdue second " << exact << std::endl;
-                        Number const expected = [&] {
-                            if (version.newFormula)
-                                return schedule.oncePerSecond;
-                            return version.fixedPrecision ? schedule.fromEachDueDate
-                                                          : schedule.fromEachDueDateUnrounded;
-                        }();
-                        BEAST_EXPECTS(
-                            total == expected,
-                            "late interest " + to_string(total) + ", expected " +
-                                to_string(expected));
-                        if (!version.newFormula)
-                            return;
-                        auto const loan = env.le(c.loanKeylet);
-                        Number const tolerance =
-                            Number{payments} * Number{1, loan->at(sfLoanScale)};
-                        BEAST_EXPECTS(
-                            total >= exact - tolerance && total <= exact + tolerance,
-                            "late interest " + to_string(total) + ", once per overdue second " +
-                                to_string(exact));
-                    });
+                        env.close();
+                    }
+                    log << schedule.name << ", " << version.name << ": late interest " << total
+                        << ", once per overdue second " << exact << std::endl;
+                    Number const expected = [&] {
+                        if (version.newFormula)
+                            return schedule.oncePerSecond;
+                        return version.fixedPrecision ? schedule.fromEachDueDate
+                                                      : schedule.fromEachDueDateUnrounded;
+                    }();
+                    BEAST_EXPECTS(
+                        total == expected,
+                        "late interest " + to_string(total) + ", expected " + to_string(expected));
+                    if (!version.newFormula)
+                        return;
+                    if (!schedule.eachOncePerSecond.empty())
+                        BEAST_EXPECT(charged == schedule.eachOncePerSecond);
+                    auto const loan = env.le(c.loanKeylet);
+                    Number const tolerance = Number{payments} * Number{1, loan->at(sfLoanScale)};
+                    BEAST_EXPECTS(
+                        total >= exact - tolerance && total <= exact + tolerance,
+                        "late interest " + to_string(total) + ", once per overdue second " +
+                            to_string(exact));
+                });
             }
         }
     }
@@ -2386,46 +2399,33 @@ private:
         {
             testcase << "Late interest of a one-instalment loan with a long interval: "
                      << version.name;
-            withLoan(
-                version.features,
-                version.enableFix,
-                longRow,
-                0,
-                [&](jtx::Env& env, LoanContext const& c) {
-                    enableFixAfterLoan(env, version);
-                    std::uint32_t const dueDate = env.le(c.loanKeylet)->at(sfNextPaymentDueDate);
-                    env.close(NetClock::time_point{NetClock::duration{dueDate + day}});
-                    LatePayment const paid = payLate(env, c, Number{1'100});
-                    BEAST_EXPECT(paid.ter == tesSUCCESS);
-                    BEAST_EXPECT(paid.principalRepaid == Number{1'000});
-                    Number const expected = version.fixedPrecision ? Number{328'805, -6}
-                                                                   : Number{328'805'175'038LL, -12};
-                    BEAST_EXPECTS(
-                        paid.lateInterest == expected, "charged " + to_string(paid.lateInterest));
-                });
+            withLateLoan(version, longRow, [&](jtx::Env& env, LoanContext const& c) {
+                std::uint32_t const dueDate = env.le(c.loanKeylet)->at(sfNextPaymentDueDate);
+                env.close(NetClock::time_point{NetClock::duration{dueDate + day}});
+                LatePayment const paid = payLate(env, c, Number{1'100});
+                BEAST_EXPECT(paid.ter == tesSUCCESS);
+                BEAST_EXPECT(paid.principalRepaid == Number{1'000});
+                Number const expected =
+                    version.fixedPrecision ? Number{328'805, -6} : Number{328'805'175'038LL, -12};
+                BEAST_EXPECTS(
+                    paid.lateInterest == expected, "charged " + to_string(paid.lateInterest));
+            });
 
             testcase << "Late interest of a final instalment: " << version.name;
-            withLoan(
-                version.features,
-                version.enableFix,
-                finalRow,
-                0,
-                [&](jtx::Env& env, LoanContext const& c) {
-                    enableFixAfterLoan(env, version);
-                    BEAST_EXPECT(payInstalment(env, c) == tesSUCCESS);
-                    std::uint32_t const dueDate = env.le(c.loanKeylet)->at(sfNextPaymentDueDate);
-                    env.close(NetClock::time_point{NetClock::duration{dueDate + (75 * day)}});
-                    LatePayment const paid = payLate(env, c, Number{1'000});
-                    BEAST_EXPECT(paid.ter == tesSUCCESS);
-                    BEAST_EXPECT(paid.principalRepaid == paid.principalBefore);
-                    Number const expected = version.fixedPrecision
-                        ? Number{12'328'786, -6}
-                        : Number{12'328'786'149'163LL, -12};
-                    BEAST_EXPECTS(
-                        paid.lateInterest == expected, "charged " + to_string(paid.lateInterest));
-                    env.close();
-                    expectPaidOff(env, c.loanKeylet);
-                });
+            withLateLoan(version, finalRow, [&](jtx::Env& env, LoanContext const& c) {
+                BEAST_EXPECT(payInstalment(env, c) == tesSUCCESS);
+                std::uint32_t const dueDate = env.le(c.loanKeylet)->at(sfNextPaymentDueDate);
+                env.close(NetClock::time_point{NetClock::duration{dueDate + (75 * day)}});
+                LatePayment const paid = payLate(env, c, Number{1'000});
+                BEAST_EXPECT(paid.ter == tesSUCCESS);
+                BEAST_EXPECT(paid.principalRepaid == paid.principalBefore);
+                Number const expected = version.fixedPrecision ? Number{12'328'786, -6}
+                                                               : Number{12'328'786'149'163LL, -12};
+                BEAST_EXPECTS(
+                    paid.lateInterest == expected, "charged " + to_string(paid.lateInterest));
+                env.close();
+                expectPaidOff(env, c.loanKeylet);
+            });
         }
     }
 
@@ -2451,44 +2451,38 @@ private:
             if (!version.enableFix && !version.newFormula)
                 continue;
             testcase << "Late interest of a fee-only instalment: " << version.name;
-            withLoan(
-                version.features,
-                version.enableFix,
-                row,
-                0,
-                [&](jtx::Env& env, LoanContext const& c) {
-                    enableFixAfterLoan(env, version);
-                    auto const before = env.le(c.loanKeylet);
-                    std::uint32_t const dueDate = before->at(sfNextPaymentDueDate);
-                    std::uint32_t const interval = before->at(sfPaymentInterval);
-                    env.close(
-                        NetClock::time_point{
-                            NetClock::duration{dueDate + (2 * interval) + (interval / 2)}});
+            withLateLoan(version, row, [&](jtx::Env& env, LoanContext const& c) {
+                auto const before = env.le(c.loanKeylet);
+                std::uint32_t const dueDate = before->at(sfNextPaymentDueDate);
+                std::uint32_t const interval = before->at(sfPaymentInterval);
+                env.close(
+                    NetClock::time_point{
+                        NetClock::duration{dueDate + (2 * interval) + (interval / 2)}});
 
-                    std::vector<Number> charged;
-                    LatePayment const first = payLate(env, c, Number{10});
-                    BEAST_EXPECT(first.ter == tesSUCCESS);
-                    charged.push_back(first.lateInterest);
-                    auto const afterFirst = env.le(c.loanKeylet);
-                    // The instalment is all management fee: no principal, one unit of fee.
-                    BEAST_EXPECT(first.principalRepaid == beast::kZero);
-                    BEAST_EXPECT(
-                        before->at(sfManagementFeeOutstanding) -
-                            afterFirst->at(sfManagementFeeOutstanding) ==
-                        1);
-                    for (int n = 2; n <= 3; ++n)
-                    {
-                        LatePayment const paid = payLate(env, c, Number{10});
-                        BEAST_EXPECT(paid.ter == tesSUCCESS);
-                        charged.push_back(paid.lateInterest);
-                    }
-                    env.close();
+                std::vector<Number> charged;
+                LatePayment const first = payLate(env, c, Number{10});
+                BEAST_EXPECT(first.ter == tesSUCCESS);
+                charged.push_back(first.lateInterest);
+                auto const afterFirst = env.le(c.loanKeylet);
+                // The instalment is all management fee: no principal, one unit of fee.
+                BEAST_EXPECT(first.principalRepaid == beast::kZero);
+                BEAST_EXPECT(
+                    before->at(sfManagementFeeOutstanding) -
+                        afterFirst->at(sfManagementFeeOutstanding) ==
+                    1);
+                for (int n = 2; n <= 3; ++n)
+                {
+                    LatePayment const paid = payLate(env, c, Number{10});
+                    BEAST_EXPECT(paid.ter == tesSUCCESS);
+                    charged.push_back(paid.lateInterest);
+                }
+                env.close();
 
-                    std::vector<Number> const expected = version.newFormula
-                        ? std::vector<Number>{2, 2, 1}
-                        : std::vector<Number>{5, 3, 1};
-                    BEAST_EXPECT(charged == expected);
-                });
+                std::vector<Number> const expected = version.newFormula
+                    ? std::vector<Number>{2, 2, 1}
+                    : std::vector<Number>{5, 3, 1};
+                BEAST_EXPECT(charged == expected);
+            });
         }
     }
 
