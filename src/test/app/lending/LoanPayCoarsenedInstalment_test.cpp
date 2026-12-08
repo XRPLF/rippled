@@ -60,6 +60,8 @@ class LoanPayCoarsenedInstalment_test : public LoanFixedPrecisionBase
     static constexpr std::uint32_t kLoanBInstallments = 5;
     // Loan B's first due date comes after loan A's 800-day late payment.
     static constexpr std::uint32_t kLoanBInterval = 1'000 * kOneDay;
+    // How late loan A's first payment is: 800 days past its grace period.
+    static constexpr std::uint32_t kLoanAOverdue = kLoanGracePeriod + (800 * kOneDay);
 
     struct Setup
     {
@@ -117,7 +119,6 @@ class LoanPayCoarsenedInstalment_test : public LoanFixedPrecisionBase
     setupCoarsenedVault(test::jtx::Env& env, TenthBips32 loanBLateInterestRate = TenthBips32(0))
     {
         using namespace test::jtx;
-        using namespace std::chrono_literals;
 
         auto const accounts = setupIou(
             env,
@@ -140,15 +141,20 @@ class LoanPayCoarsenedInstalment_test : public LoanFixedPrecisionBase
             std::chrono::seconds{(kLoanBInstallments + 1) * std::uint64_t{kLoanBInterval}},
             kScale);
 
-        // 2. Loans A and B.
+        // 2. Loans A and B. With fixLendingProtocolV1_2 a late payment charges the principal
+        //    still outstanding after it for at most one interval past the due date, so loan A's
+        //    interval spans its 800 overdue days: its one late payment then charges late interest
+        //    on all of its principal for all of them. Loan B starts one day before loan A's due
+        //    date, as if loan A's interval were one day.
         Keylet const loanA = createLoan(
             env,
             fixture,
             accounts.depositor,
             Number{700'000'000'000'000LL},
             5,
-            kOneDay,
+            kLoanAOverdue + kOneDay,
             lending::kMaxLateInterestRate);
+        env.close(nextDueDate(env, loanA) - NetClock::duration{kOneDay});
         Keylet const loanB = createLoan(
             env,
             fixture,
@@ -159,7 +165,7 @@ class LoanPayCoarsenedInstalment_test : public LoanFixedPrecisionBase
             loanBLateInterestRate);
 
         // 3. Loan A's first payment, 800 days late, plus its late interest.
-        env.close(nextDueDate(env, loanA) + NetClock::duration{kLoanGracePeriod} + 800 * 24h);
+        env.close(nextDueDate(env, loanA) + NetClock::duration{kLoanAOverdue});
         TER const ter = submitAndClose(
             env,
             loan::pay(
