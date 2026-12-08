@@ -1,12 +1,16 @@
 #include <xrpld/app/main/LoadManager.h>
 
 #include <xrpld/app/main/Application.h>
+#include <xrpld/core/Config.h>
 
 #include <xrpl/basics/Log.h>
+#include <xrpl/basics/chrono.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/beast/core/CurrentThreadName.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/instrumentation.h>
+#include <xrpl/core/Job.h>
+#include <xrpl/core/JobQueue.h>
 #include <xrpl/json/to_string.h>  // IWYU pragma: keep
 #include <xrpl/server/LoadFeeTrack.h>
 #include <xrpl/server/NetworkOPs.h>
@@ -19,9 +23,16 @@
 
 namespace xrpl {
 
-LoadManager::LoadManager(Application& app, beast::Journal journal)
-    : app_(app), journal_(journal), armed_(false)
+LoadManager::LoadManager(
+    Application& app,
+    beast::Journal journal,
+    Stopwatch const& clock,
+    std::chrono::milliseconds tickInterval)
+    : app_(app), journal_(journal), clock_(clock), tickInterval_(tickInterval), armed_(false)
 {
+    XRPL_ASSERT(
+        tickInterval_ > std::chrono::milliseconds::zero() && tickInterval_ <= kTickInterval,
+        "xrpl::LoadManager::LoadManager : valid tick interval");
 }
 
 LoadManager::~LoadManager()
@@ -44,13 +55,13 @@ LoadManager::activateStallDetector()
 {
     std::scoped_lock const sl(mutex_);
     armed_ = true;
-    lastHeartbeat_ = std::chrono::steady_clock::now();
+    lastHeartbeat_ = clock_.now();
 }
 
 void
 LoadManager::heartbeat()
 {
-    auto const heartbeat = std::chrono::steady_clock::now();
+    auto const heartbeat = clock_.now();
     std::scoped_lock const sl(mutex_);
     lastHeartbeat_ = heartbeat;
 }
@@ -92,14 +103,20 @@ LoadManager::run()
     using namespace std::chrono_literals;
     using ClockType = std::chrono::steady_clock;
 
-    auto t = ClockType::now();
+    auto nextTick = ClockType::now();
+    bool const localLoadFeeUpdatesEnabled = app_.config().localLoadFeeUpdatesEnabled;
 
     while (true)
     {
-        t += 1s;
+        // After a late wakeup, wait a full interval from now rather than
+        // replaying every missed tick back-to-back, which would raise the
+        // fee several times at once.
+        nextTick += tickInterval_;
+        if (auto const now = ClockType::now(); nextTick < now)
+            nextTick = now + tickInterval_;
 
         std::unique_lock sl(mutex_);
-        if (cv_.wait_until(sl, t, [this] { return stop_; }))
+        if (cv_.wait_until(sl, nextTick, [this] { return stop_; }))
             break;
 
         // Copy out shared data under a lock.  Use copies outside lock.
@@ -109,16 +126,15 @@ LoadManager::run()
 
         // Measure the amount of time we have been stalled, in seconds.
         using namespace std::chrono;
-        auto const timeSpentStalled = duration_cast<seconds>(steady_clock::now() - lastHeartbeat);
+        auto const timeSpentStalled = duration_cast<seconds>(clock_.now() - lastHeartbeat);
 
-        static constexpr auto kReportingIntervalSeconds = 10s;
         static constexpr auto kStallFatalLogMessageTimeLimit = 90s;
         static constexpr auto kStallLogicErrorTimeLimit = 600s;
 
-        if (armed && (timeSpentStalled >= kReportingIntervalSeconds))
+        if (armed && (timeSpentStalled >= kStallReportInterval))
         {
-            // Report the stalled condition every reportingIntervalSeconds
-            if ((timeSpentStalled % kReportingIntervalSeconds) == 0s)
+            // Report the stalled condition every kStallReportInterval
+            if ((timeSpentStalled % kStallReportInterval) == 0s)
             {
                 if (timeSpentStalled < kStallFatalLogMessageTimeLimit)
                 {
@@ -138,9 +154,8 @@ LoadManager::run()
                 }
             }
 
-            // If we go over the stallLogicErrorTimeLimit spent stalled, it
-            // means that the stall resolution code has failed, which qualifies
-            // as a LogicError
+            // A stall that reaches kStallLogicErrorTimeLimit means the stall
+            // resolution code has failed. That is a logic error.
             if (timeSpentStalled >= kStallLogicErrorTimeLimit)
             {
                 JLOG(journal_.fatal()) << "LogicError: Fatal server stall detected. Stalled time: "
@@ -149,34 +164,46 @@ LoadManager::run()
                 logicError("Fatal server stall detected");
             }
         }
-    }
 
-    bool change = false;
-    if (app_.getJobQueue().isOverloaded())
-    {
-        JLOG(journal_.info()) << "Raising local fee (JQ overload): "
-                              << app_.getJobQueue().getJson(0);
-        change = app_.getFeeTrack().raiseLocalFee();
-    }
-    else
-    {
-        change = app_.getFeeTrack().lowerLocalFee();
-    }
+        if (!localLoadFeeUpdatesEnabled)
+            continue;
 
-    if (change)
-    {
-        // VFALCO TODO replace this with a Listener / observer and
-        // subscribe in NetworkOPs or Application.
-        app_.getOPs().reportFeeChange();
+        bool change = false;
+        if (app_.getJobQueue().isOverloaded())
+        {
+            JLOG(journal_.info()) << "Raising local fee (JQ overload): "
+                                  << app_.getJobQueue().getJson(0);
+            change = app_.getFeeTrack().raiseLocalFee();
+        }
+        else
+        {
+            change = app_.getFeeTrack().lowerLocalFee();
+        }
+
+        if (change)
+        {
+            // VFALCO TODO replace this with a Listener / observer and
+            // subscribe in NetworkOPs or Application.
+            //
+            // Report from a job. A stall that holds the TxQ lock then cannot
+            // block this thread or its stall checks. NetworkOPs outlives every
+            // job. The queue refuses jobs only once it starts to stop.
+            app_.getJobQueue().addJob(
+                JtClientFeeChange, "ReportFee", [&ops = app_.getOPs()] { ops.reportFeeChange(); });
+        }
     }
 }
 
 //------------------------------------------------------------------------------
 
 std::unique_ptr<LoadManager>
-makeLoadManager(Application& app, beast::Journal journal)
+makeLoadManager(
+    Application& app,
+    beast::Journal journal,
+    Stopwatch const& clock,
+    std::chrono::milliseconds tickInterval)
 {
-    return std::unique_ptr<LoadManager>{new LoadManager{app, journal}};
+    return std::unique_ptr<LoadManager>{new LoadManager{app, journal, clock, tickInterval}};
 }
 
 }  // namespace xrpl

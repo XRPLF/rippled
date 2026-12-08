@@ -281,10 +281,11 @@ jobs:
         if: ${{ inputs.toolchain == 'nix' }}
         run: ./bin/nix/check-nix-store-refs.sh "${CONAN_HOME}"
 
-      # Only what PatchNixBinary.cmake retargets: the toolchain in the Linux
-      # images always references the store. Same condition it uses.
+      # Only what PatchNixBinary.cmake retargets, under the same condition:
+      # the toolchain in the Linux images always references the store,
+      # and a gcc build combining sanitizers keeps the store loader for its shared runtimes.
       - name: Check for Nix store references (Linux)
-        if: ${{ runner.os == 'Linux' && env.SANITIZERS_ENABLED == 'false' }}
+        if: ${{ runner.os == 'Linux' && !(inputs.compiler == 'gcc' && contains(inputs.sanitizers, ',')) }}
         run: |
           ./bin/nix/check-nix-store-refs.sh "${BUILD_DIR}/xrpld"
           ./bin/nix/check-nix-store-refs.sh "${BUILD_DIR}/xrpl_tests"
@@ -349,8 +350,9 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+      # A gcc build combining sanitizers links shared runtimes; see above.
       - name: Check `libstdc++` is statically linked (Linux)
-        if: ${{ runner.os == 'Linux' && env.SANITIZERS_ENABLED == 'false' }}
+        if: ${{ runner.os == 'Linux' && !(inputs.compiler == 'gcc' && contains(inputs.sanitizers, ',')) }}
         working-directory: ${{ env.BUILD_DIR }}
         run: |
           ldd ./xrpld

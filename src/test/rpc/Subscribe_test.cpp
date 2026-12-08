@@ -1,3 +1,4 @@
+// cspell:words parsedseed
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/WSClient.h>
@@ -1834,7 +1835,7 @@ public:
         testcase("books cap is independent of account count");
 
         using namespace jtx;
-        Env env{*this, envconfig(cappedConfig(5))};
+        Env env{*this, envconfig(cappedConfig(6))};
         Account const alice{"alice"};
         env.fund(XRP(10000), alice);
         BEAST_EXPECT(env.syncClose());
