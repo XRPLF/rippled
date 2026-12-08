@@ -227,6 +227,7 @@ private:
         BEAST_EXPECT(keyTypeOf(std::string("secp256k1")) == KeyType::Secp256k1);
         BEAST_EXPECT(keyTypeOf(std::string("dilithium")) == KeyType::Dilithium);
         BEAST_EXPECT(keyTypeOf(std::string("falcon")) == KeyType::Falcon);
+        BEAST_EXPECT(keyTypeOf(std::string("sphincs")) == KeyType::Sphincs);
         BEAST_EXPECT(keyTypeOf(std::string("shrincs")) == KeyType::Shrincs);
 
         {
@@ -398,6 +399,17 @@ private:
         // refuses a SHRINCS Public-Key in the handshake.
         {
             config.legacy(Sections::kValidatorKeyType, to_string(KeyType::Shrincs));
+            auto const [pk, sk] = getNodeIdentity(app, cmdline);
+            BEAST_EXPECT(
+                pk ==
+                derivePublicKey(KeyType::Secp256k1, generateSecretKey(KeyType::Secp256k1, seed)));
+            BEAST_EXPECT(pk == derivePublicKey(KeyType::Secp256k1, sk));
+        }
+
+        // [validator_key_type] sphincs gives a secp256k1 node identity from [node_seed]: a peer
+        // refuses a SLH-DSA Public-Key in the handshake.
+        {
+            config.legacy(Sections::kValidatorKeyType, to_string(KeyType::Sphincs));
             auto const [pk, sk] = getNodeIdentity(app, cmdline);
             BEAST_EXPECT(
                 pk ==

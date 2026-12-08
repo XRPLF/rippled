@@ -333,6 +333,47 @@ public:
         }
     }
 
+    // A peer refuses a SLH-DSA node key whether or not featureQuantumSphincs is enabled: a
+    // SLH-DSA validator's node identity is secp256k1.
+    void
+    testSphincsRefused()
+    {
+        testcase("SLH-DSA node key is refused");
+
+        using namespace jtx;
+        for (bool const sphincs : {false, true})
+        {
+            auto const all = testableAmendments();
+            Env env(*this, sphincs ? all : all - featureQuantumSphincs);
+
+            UInt256 sharedValue;
+            for (std::size_t i = 0; i < sharedValue.size(); ++i)
+                sharedValue.data()[i] = static_cast<std::uint8_t>(randInt<unsigned>(0, 255));
+
+            boost::beast::http::fields headers;
+            auto const localIP = boost::asio::ip::make_address("127.0.0.1");
+            auto const remoteIP = boost::asio::ip::make_address("192.168.1.100");
+            buildHandshake(headers, sharedValue, std::nullopt, localIP, remoteIP, env.app());
+
+            auto const keys = randomKeyPair(KeyType::Sphincs);
+            auto const sig = signDigest(keys.first, keys.second, sharedValue);
+            headers.set("Public-Key", toBase58(TokenType::NodePublic, keys.first));
+            headers.set("Session-Signature", base64Encode(sig.data(), sig.size()));
+
+            std::string error;
+            try
+            {
+                std::ignore = verifyHandshake(
+                    headers, sharedValue, std::nullopt, localIP, remoteIP, env.app());
+            }
+            catch (std::runtime_error const& e)
+            {
+                error = e.what();
+            }
+            BEAST_EXPECTS(error == "Unsupported public key type", error);
+        }
+    }
+
     void
     testNodeKeyTypes()
     {
@@ -395,6 +436,7 @@ public:
         testDilithiumGate();
         testFalconGate();
         testShrincsRefused();
+        testSphincsRefused();
         testNodeKeyTypes();
     }
 };
