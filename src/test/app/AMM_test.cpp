@@ -2523,8 +2523,9 @@ private:
         }
 
         // burn all the LPTokens through a AMMBid transaction
+        // fixCleanup3_5_0 keeps the LPToken balance above a floor
         {
-            Env env(*this);
+            Env env(*this, testableAmendments() - fixCleanup3_5_0);
             fund(env, gw_, {alice_}, XRP(2'000), {USD(2'000)});
             AMM amm(env, gw_, XRP(1'000), USD(1'000), false, 1'000);
 
@@ -6828,7 +6829,7 @@ private:
         testFeeVote();
         testInvalidBid();
         testBid(all);
-        testBid(all - fixCleanup3_4_0);
+        testBid(all - fixCleanup3_4_0 - fixCleanup3_5_0);
         testBid(all - fixAMMv1_3);
         testInvalidAMMPayment();
         testBasicPaymentEngine(all);

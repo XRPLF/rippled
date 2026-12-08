@@ -90,13 +90,17 @@ words:
   - clippy
   - clusternodes
   - cmaketoolchain
+  - cofactor
   - coeffs
   - coldwallet
+  - COMPILERCHECK
   - compr
   - conanfile
   - conanrun
   - confs
   - connectability
+  - consteval
+  - copydoc
   - copyonly
   - coro
   - coros
@@ -191,6 +195,7 @@ words:
   - keylet
   - keylets
   - keyvadb
+  - kuznetsss
   - kwarg
   - kwargs
   - ledgerentry
@@ -248,6 +253,7 @@ words:
   - multisigner
   - murmurhash
   - Nakamoto
+  - nbougalis
   - nextest
   - nftid
   - nftoffer
@@ -284,6 +290,7 @@ words:
   - ostr
   - otool
   - oxalica
+  - packable
   - pargs
   - partitioner
   - patchelf
@@ -431,6 +438,7 @@ words:
   - umant
   - unacquired
   - unambiguity
+  - unawaited
   - unauthorizes
   - unauthorizing
   - undefinedbehavior
