@@ -1,6 +1,5 @@
 #pragma once
 
-#include <xrpl/basics/ByteUtilities.h>
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/safe_cast.h>
@@ -34,8 +33,12 @@ constexpr std::size_t kTxMinSizeBytes = 32;
 
 /**
  * Largest legal byte size of a transaction.
+ *
+ * Capped at the largest length the ledger's variable-length encoder can write,
+ * Serializer::kMaxValueOfLengthFor3ByteHeader. A static_assert in STTx.cpp pins
+ * the two together.
  */
-constexpr std::size_t kTxMaxSizeBytes = megabytes(1);
+constexpr std::size_t kTxMaxSizeBytes = 918744;
 
 /**
  * The maximum number of unfunded offers to delete at once

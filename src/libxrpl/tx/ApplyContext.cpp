@@ -10,7 +10,6 @@
 #include <xrpl/protocol/Book.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
-#include <xrpl/protocol/TxMeta.h>
 #include <xrpl/protocol/XRPAmount.h>
 
 #include <cstddef>
@@ -49,7 +48,7 @@ ApplyContext::discard()
     viewRef_ = view_.emplace(&base_, flags_);
 }
 
-std::optional<TxMeta>
+ApplyOutcome
 ApplyContext::apply(TER ter)
 {
     return viewRef_.get().apply(
