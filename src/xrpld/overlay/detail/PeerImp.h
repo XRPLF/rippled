@@ -8,8 +8,10 @@
 #include <xrpld/overlay/Peer.h>
 #include <xrpld/overlay/Squelch.h>
 #include <xrpld/overlay/detail/OverlayImpl.h>
+#include <xrpld/overlay/detail/PQRatchet.h>
 #include <xrpld/overlay/detail/ProtocolVersion.h>
 
+#include <xrpl/basics/Buffer.h>
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/Slice.h>
@@ -226,7 +228,14 @@ private:
     HttpRequestType request_;
     HttpResponseType response_;
     boost::beast::http::fields const& headers_;
-    std::queue<std::shared_ptr<Message>> sendQueue_;
+
+    struct QueuedMessage
+    {
+        std::shared_ptr<Message> message;
+        // The record of the message on a link with the PQ ratchet; empty otherwise.
+        Buffer sealed;
+    };
+    std::queue<QueuedMessage> sendQueue_;
     bool gracefulClose_ = false;
     int largeSendq_ = 0;
     std::unique_ptr<LoadEvent> loadEvent_;
@@ -245,6 +254,12 @@ private:
 
     bool ledgerReplayEnabled_ = false;
     LedgerReplayMsgHandler ledgerReplayMsgHandler_;
+
+    // The TLS key exchange group, read once after the handshake.
+    std::string const tlsGroup_;
+    // The record layer and ML-KEM-768 ratchet when the handshake negotiated kFeaturePQRatchet:
+    // set before the peer is activated and not changed after.
+    std::unique_ptr<PQRatchet> ratchet_;
 
     friend class OverlayImpl;
 
@@ -302,6 +317,9 @@ public:
 
     /**
      * Create outgoing, handshaked peer.
+     *
+     * @param ratchet the link's PQ ratchet when the response accepted kFeaturePQRatchet;
+     *     null otherwise.
      */
     // VFALCO legacyPublicKey should be implied by the Slot
     template <class Buffers>
@@ -315,7 +333,8 @@ public:
         PublicKey const& publicKey,
         ProtocolVersion protocol,
         ID id,
-        OverlayImpl& overlay);
+        OverlayImpl& overlay,
+        std::unique_ptr<PQRatchet> ratchet = nullptr);
 
     ~PeerImp() override;
 
@@ -680,8 +699,22 @@ public:
     onMessage(std::shared_ptr<protocol::TMReplayDeltaRequest> const& m);
     void
     onMessage(std::shared_ptr<protocol::TMReplayDeltaResponse> const& m);
+    void
+    onMessage(std::shared_ptr<protocol::TMPQRatchet> const& m);
 
 private:
+    /**
+     * Sends a ratchet step; on the strand, so it is sealed before this returns.
+     */
+    void
+    sendRatchet(protocol::TMPQRatchet const& m);
+
+    /**
+     * The bytes a queued message puts on the wire: its record, else its buffer.
+     */
+    static boost::asio::const_buffer
+    wireBuffer(QueuedMessage const& queued, Compressed compressed);
+
     //--------------------------------------------------------------------------
     // lockedRecentLock is passed as a reminder to callers that recentLock_
     // must be locked.
@@ -825,7 +858,8 @@ PeerImp::PeerImp(
     PublicKey const& publicKey,
     ProtocolVersion protocol,
     ID id,
-    OverlayImpl& overlay)
+    OverlayImpl& overlay,
+    std::unique_ptr<PQRatchet> ratchet)
     : Child(overlay)
     , app_(app)
     , id_(id)
@@ -864,6 +898,8 @@ PeerImp::PeerImp(
     , ledgerReplayEnabled_(
           peerFeatureEnabled(headers_, kFeatureLedgerReplay, app_.config().ledgerReplay))
     , ledgerReplayMsgHandler_(app, app.getLedgerReplayer())
+    , tlsGroup_(negotiatedGroup(stream_))
+    , ratchet_(std::move(ratchet))
 {
     raiseSocketBuffers();
     readBuffer_.commit(

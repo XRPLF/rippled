@@ -208,6 +208,7 @@ PeerImp::PeerImp(
     , ledgerReplayEnabled_(
           peerFeatureEnabled(headers_, kFeatureLedgerReplay, app_.config().ledgerReplay))
     , ledgerReplayMsgHandler_(app, app.getLedgerReplayer())
+    , tlsGroup_(negotiatedGroup(stream_))
 {
     raiseSocketBuffers();
 
@@ -388,14 +389,17 @@ PeerImp::send(std::shared_ptr<Message> const& m)
             sink << n << " sendq: " << sendqSize;
         }
 
-        self->sendQueue_.push(m);
+        auto const& buffer = m->getBuffer(self->compressionEnabled_);
+        self->sendQueue_.push(
+            {.message = m,
+             .sealed = self->ratchet_ ? self->ratchet_->seal(makeSlice(buffer)) : Buffer{}});
 
         if (sendqSize != 0)
             return;
 
         boost::asio::async_write(
             self->stream_,
-            boost::asio::buffer(self->sendQueue_.front()->getBuffer(self->compressionEnabled_)),
+            wireBuffer(self->sendQueue_.front(), self->compressionEnabled_),
             bind_executor(self->strand_, [self](ErrorCode const& ec, std::size_t bytesTransferred) {
                 self->onWriteMessage(ec, bytesTransferred);
             }));
@@ -534,6 +538,10 @@ PeerImp::json()
 
     ret[jss::uptime] =
         static_cast<json::UInt>(std::chrono::duration_cast<std::chrono::seconds>(uptime()).count());
+
+    ret[jss::tls_group] = tlsGroup_;
+    if (ratchet_)
+        ret[jss::pq_ratchet] = ratchet_->json(ClockType::now());
 
     std::uint32_t minSeq = 0, maxSeq = 0;
     ledgerRange(minSeq, maxSeq);
@@ -823,6 +831,16 @@ PeerImp::onTimer(ErrorCode const& ec)
 
     send(std::make_shared<Message>(message, protocol::mtPING));
 
+    if (ratchet_)
+    {
+        if (auto const error =
+                ratchet_->onTimer(ClockType::now(), [this](auto const& m) { sendRatchet(m); }))
+        {
+            fail(*error);
+            return;
+        }
+    }
+
     setTimer();
 }
 
@@ -876,6 +894,17 @@ PeerImp::doAccept()
             name_ = *member;
         }
         JLOG(journal_.info()) << "Cluster name: " << *member;
+    }
+
+    if (featureEnabled(headers_, kFeaturePQRatchet))
+    {
+        ratchet_ = PQRatchet::fromExporter(
+            stream_.native_handle(), PQRatchet::Side::Inbound, ClockType::now());
+        if (!ratchet_)
+        {
+            fail("PQ ratchet: TLS exporter failed");
+            return;
+        }
     }
 
     overlay_.activate(shared_from_this());
@@ -1021,7 +1050,10 @@ PeerImp::onReadMessage(ErrorCode ec, std::size_t bytesTransferred)
 
         using namespace std::chrono_literals;
         std::tie(bytesConsumed, ec) = perf::measureDurationAndLog(
-            [&] { return invokeProtocolMessage(readBuffer_.data(), *this, hint); },
+            [&] {
+                return ratchet_ ? invokeSealedMessage(*ratchet_, readBuffer_.data(), *this, hint)
+                                : invokeProtocolMessage(readBuffer_.data(), *this, hint);
+            },
             "invokeProtocolMessage",
             350ms,
             journal_);
@@ -1082,7 +1114,7 @@ PeerImp::onWriteMessage(ErrorCode ec, std::size_t bytesTransferred)
         // Timeout on writes only
         boost::asio::async_write(
             stream_,
-            boost::asio::buffer(sendQueue_.front()->getBuffer(compressionEnabled_)),
+            wireBuffer(sendQueue_.front(), compressionEnabled_),
             bind_executor(
                 strand_,
                 [self = shared_from_this()](ErrorCode const& ec, std::size_t bytesTransferred) {
@@ -1762,6 +1794,42 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMReplayDeltaResponse> const& m)
             fee_.update(resource::kFeeMalformedData, "replay_delta_response malformed");
             break;
     }
+}
+
+void
+PeerImp::onMessage(std::shared_ptr<protocol::TMPQRatchet> const& m)
+{
+    if (!ratchet_)
+    {
+        fail("PQ ratchet: message on a link without the ratchet");
+        return;
+    }
+
+    auto const epoch = ratchet_->epoch();
+    if (auto const error =
+            ratchet_->onRatchet(*m, ClockType::now(), [this](auto const& r) { sendRatchet(r); }))
+    {
+        fail(*error);
+        return;
+    }
+    if (ratchet_->epoch() != epoch)
+        JLOG(journal_.info()) << "PQ ratchet: epoch " << ratchet_->epoch();
+}
+
+boost::asio::const_buffer
+PeerImp::wireBuffer(QueuedMessage const& queued, Compressed compressed)
+{
+    if (!queued.sealed.empty())
+        return {queued.sealed.data(), queued.sealed.size()};
+    return boost::asio::buffer(queued.message->getBuffer(compressed));
+}
+
+void
+PeerImp::sendRatchet(protocol::TMPQRatchet const& m)
+{
+    XRPL_ASSERT(
+        strand_.running_in_this_thread(), "xrpl::PeerImp::sendRatchet : strand in this thread");
+    send(std::make_shared<Message>(m, protocol::mtPQ_RATCHET));
 }
 
 void

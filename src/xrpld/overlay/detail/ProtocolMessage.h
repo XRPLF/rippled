@@ -91,6 +91,8 @@ protocolMessageName(int type)
             return "replay_delta_request";
         case protocol::mtREPLAY_DELTA_RESPONSE:
             return "replay_delta_response";
+        case protocol::mtPQ_RATCHET:
+            return "pq_ratchet";
         default:
             break;
     }
@@ -451,6 +453,9 @@ invokeProtocolMessage(Buffers const& buffers, Handler& handler, std::size_t& hin
             break;
         case protocol::mtREPLAY_DELTA_RESPONSE:
             success = detail::invoke<protocol::TMReplayDeltaResponse>(*header, buffers, handler);
+            break;
+        case protocol::mtPQ_RATCHET:
+            success = detail::invoke<protocol::TMPQRatchet>(*header, buffers, handler);
             break;
         default:
             handler.onMessageUnknown(header->messageType);

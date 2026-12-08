@@ -40,6 +40,14 @@ std::optional<UInt256>
 makeSharedValue(StreamType& ssl, beast::Journal journal);
 
 /**
+ * The key exchange group the TLS handshake negotiated, as OpenSSL names it
+ * (SecP384r1MLKEM1024, X25519MLKEM768, ...); empty before the handshake finished or when
+ * OpenSSL names none.
+ */
+std::string
+negotiatedGroup(StreamType& ssl);
+
+/**
  * Insert fields headers necessary for upgrading the link to the peer protocol.
  */
 void
@@ -129,6 +137,8 @@ static constexpr char kFeatureVprr[] = "vprr";
 static constexpr char kFeatureTxrr[] = "txrr";
 // ledger replay
 static constexpr char kFeatureLedgerReplay[] = "ledgerreplay";
+// ML-KEM-768 key ratchet and AES-256-GCM record layer under TLS
+static constexpr char kFeaturePQRatchet[] = "pqratchet";
 static constexpr char kDelimFeature[] = ";";
 static constexpr char kDelimValue[] = ",";
 
@@ -206,7 +216,7 @@ peerFeatureEnabled(Headers const& request, std::string const& feature, bool conf
  * enabled
  * @param vpReduceRelayEnabled if true then validation/proposal reduce-relay
  * base squelch feature is enabled
- * @return X-Protocol-Ctl header value
+ * @return X-Protocol-Ctl header value; it always offers the PQ ratchet
  */
 std::string
 makeFeaturesRequestHeader(
@@ -227,7 +237,7 @@ makeFeaturesRequestHeader(
  * enabled
  * @param vpReduceRelayEnabled if true then validation/proposal reduce-relay
  * base squelch feature is enabled
- * @return X-Protocol-Ctl header value
+ * @return X-Protocol-Ctl header value; it accepts the PQ ratchet whenever the request offers it
  */
 std::string
 makeFeaturesResponseHeader(

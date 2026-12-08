@@ -95,6 +95,7 @@ makeFeaturesRequestHeader(
         str << kFeatureTxrr << "=1" << kDelimFeature;
     if (vpReduceRelayEnabled)
         str << kFeatureVprr << "=1" << kDelimFeature;
+    str << kFeaturePQRatchet << "=1" << kDelimFeature;
     return str.str();
 }
 
@@ -115,6 +116,8 @@ makeFeaturesResponseHeader(
         str << kFeatureTxrr << "=1" << kDelimFeature;
     if (vpReduceRelayEnabled && featureEnabled(headers, kFeatureVprr))
         str << kFeatureVprr << "=1" << kDelimFeature;
+    if (featureEnabled(headers, kFeaturePQRatchet))
+        str << kFeaturePQRatchet << "=1" << kDelimFeature;
     return str.str();
 }
 
@@ -179,6 +182,17 @@ makeSharedValue(StreamType& ssl, beast::Journal journal)
     }
 
     return sha512Half(Slice(result.data(), result.size()));
+}
+
+std::string
+negotiatedGroup(StreamType& ssl)
+{
+    // SSL_get0_group_name reads the session, which a stream that never shook hands lacks.
+    SSL* const handle = ssl.native_handle();
+    if (SSL_is_init_finished(handle) != 1 || SSL_get_session(handle) == nullptr)
+        return {};
+    char const* const name = SSL_get0_group_name(handle);
+    return name != nullptr ? name : "";
 }
 
 void

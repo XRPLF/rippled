@@ -25,6 +25,7 @@ enum MessageType {
   mtREPLAY_DELTA_RESPONSE = 60;
   mtHAVE_TRANSACTIONS = 63;
   mtTRANSACTIONS = 64;
+  mtPQ_RATCHET = 65;
 }
 
 // token, iterations, target, challenge = issue demand for proof of work
@@ -335,4 +336,14 @@ message TMReplayDeltaResponse {
 
 message TMHaveTransactions {
   repeated bytes hashes = 1;
+}
+
+/* One step of the ML-KEM-768 key ratchet of a sealed peer link; exactly one field is set. */
+message TMPQRatchet {
+  // The outbound peer's fresh ML-KEM-768 encapsulation key.
+  optional bytes key = 1;
+  // The inbound peer's ML-KEM-768 ciphertext to that key.
+  optional bytes ciphertext = 2;
+  // The outbound peer has switched its sending key.
+  optional bool done = 3;
 }
