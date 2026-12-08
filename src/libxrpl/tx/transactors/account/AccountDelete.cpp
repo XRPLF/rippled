@@ -357,8 +357,10 @@ AccountDelete::preclaim(PreclaimContext const& ctx)
             if (ctx.view.rules().enabled(fixCleanup3_6_0) &&
                 nodeDeletionBlocker == DeletionBlocker::Unowned)
             {
+                // LCOV_EXCL_START
                 UNREACHABLE("xrpl::AccountDelete::preclaim : unowned object found");
                 return tecINTERNAL;
+                // LCOV_EXCL_STOP
             }
             return tecHAS_OBLIGATIONS;
         }
