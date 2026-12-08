@@ -11,7 +11,7 @@
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/UintTypes.h>
 
-#include <boost/container/static_vector.hpp>
+#include <boost/container/small_vector.hpp>
 
 #include <cstdint>
 #include <memory>
@@ -109,9 +109,9 @@ private:
     std::shared_ptr<Blob const> keyForm_;
     UInt256 suppression_;
     Proposal proposal_;
-    // A SLH-DSA signature, the longest: a dilithium signature takes 2420 bytes, a uov signature
-    // 135 and a secp256k1 signature at most 72.
-    boost::container::static_vector<std::uint8_t, PublicKey::kSphincsSignatureSize> signature_;
+    // Holds a secp256k1 signature, at most 72 bytes, in the object; a larger
+    // signature (uov 135, dilithium 2420, SLH-DSA 7856) goes on the heap.
+    boost::container::small_vector<std::uint8_t, 72> signature_;
 
     template <class Hasher>
     void
