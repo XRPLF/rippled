@@ -667,12 +667,15 @@ ManifestCache::applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> 
             continue;
         }
 
-        // An `Uncapped` update takes the key out of the untrusted cap, so a
-        // key that the caller did not give stays `Capped`.
+        // An `Uncapped` update takes the key out of the untrusted tiers, so
+        // a key that the caller did not give stays `Capped`. The cache stores
+        // a `Capped` update with each of these three results.
         auto const disposition = applyManifest(
             std::move(*mo),
             given ? ManifestRateLimitCapPolicy::Uncapped : ManifestRateLimitCapPolicy::Capped);
-        if (disposition == ManifestDisposition::Accepted)
+        if (disposition == ManifestDisposition::Accepted ||
+            disposition == ManifestDisposition::AcceptedProbation ||
+            disposition == ManifestDisposition::UntrustedThrottled)
         {
             ++found.accepted;
         }
