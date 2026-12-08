@@ -476,7 +476,9 @@ public:
 
         try
         {
-            std::array<std::uint8_t, 7> const payload{{0xe9, 0x12, 0xab, 0xcd, 0x12, 0xfe, 0xdc}};
+            std::array<std::uint8_t, 8> const payload{
+                {0xe9, 0x12, 0xab, 0xcd, 0x12, 0xfe, 0xdc, 0xe1},
+            };
             SerialIter sit{makeSlice(payload)};
             auto const obj = std::make_shared<STArray>(sit, sfMetadata);
             BEAST_EXPECT(!obj);
@@ -488,7 +490,7 @@ public:
 
         try
         {
-            std::array<std::uint8_t, 3> const payload{{0xe2, 0xe1, 0xe2}};
+            std::array<std::uint8_t, 4> const payload{{0xe2, 0xe1, 0xe2, 0xe1}};
             SerialIter sit{makeSlice(payload)};
             auto const obj = std::make_shared<STObject>(sit, sfMetadata);
             BEAST_EXPECT(!obj);
@@ -531,12 +533,19 @@ public:
         // Sanity: the two encodings are genuinely different bytes.
         BEAST_EXPECT(canonical != reordered);
 
+        auto const parse = [&sot](Blob const& data, bool requireCanonicalOrder) {
+            SerialIter sit(makeSlice(data));
+            STObject parsed{sfGeneric};
+            parsed.set(sit, 0, requireCanonicalOrder);
+            parsed.applyTemplate(sot);
+            return parsed;
+        };
+
         // A canonically ordered encoding is accepted whether or not the caller
         // requires canonical order.
         for (bool const requireCanonicalOrder : {false, true})
         {
-            SerialIter sit(makeSlice(canonical));
-            STObject const parsed(sot, sit, sfGeneric, requireCanonicalOrder);
+            STObject const parsed = parse(canonical, requireCanonicalOrder);
             BEAST_EXPECT(parsed.getFieldU32(sf1) == 1);
             BEAST_EXPECT(parsed.getFieldU32(sf2) == 2);
             BEAST_EXPECT(parsed.getFieldU32(sf3) == 3);
@@ -545,8 +554,7 @@ public:
         // A non-canonical encoding is accepted when canonical order is not
         // required (the default, permissive behavior).
         {
-            SerialIter sit(makeSlice(reordered));
-            STObject const parsed(sot, sit, sfGeneric, false);
+            STObject const parsed = parse(reordered, false);
             BEAST_EXPECT(parsed.getFieldU32(sf1) == 1);
             BEAST_EXPECT(parsed.getFieldU32(sf2) == 2);
             BEAST_EXPECT(parsed.getFieldU32(sf3) == 3);
@@ -555,11 +563,10 @@ public:
         // The same non-canonical encoding is rejected when canonical order is
         // required.
         {
-            SerialIter sit(makeSlice(reordered));
             bool threw = false;
             try
             {
-                STObject{sot, sit, sfGeneric, true};
+                parse(reordered, true);
             }
             catch (std::runtime_error const& e)
             {

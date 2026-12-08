@@ -7,6 +7,7 @@
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/core/JobQueue.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -25,8 +26,8 @@ namespace xrpl::test {
 
 // Drives PeerImp::onMessage(TMProposeSet) directly to pin the check of a
 // proposal's key type and signature size, which runs before any other check,
-// and OverlayImpl::onManifests to pin the size bound and the parse of a
-// manifests message.
+// and the manifest intake queue of OverlayImpl to pin the size bound and the
+// parse of a manifests message.
 class ValidatorKeyShape_test : public beast::unit_test::Suite
 {
     static std::shared_ptr<protocol::TMProposeSet>
@@ -111,7 +112,10 @@ class ValidatorKeyShape_test : public beast::unit_test::Suite
         m->add_list()->set_stobject(base64Decode(
             TrustedPublisherServer::makeManifestString(
                 master.first, master.second, signing.first, signing.second, 1)));
-        dynamic_cast<OverlayImpl&>(env.app().getOverlay()).onManifests(m, peer);
+        // The overlay queues the message and a job applies it.
+        dynamic_cast<OverlayImpl&>(env.app().getOverlay())
+            .enqueueManifests(m, peer, m->SpaceUsedLong());
+        env.app().getJobQueue().rendezvous();
 
         BEAST_EXPECT(
             env.app().getValidatorManifests().getSigningKey(master.first) == signing.first);

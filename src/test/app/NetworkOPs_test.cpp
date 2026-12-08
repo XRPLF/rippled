@@ -8,7 +8,6 @@
 #include <test/jtx/balance.h>  // IWYU pragma: keep
 #include <test/jtx/envconfig.h>
 #include <test/jtx/fee.h>
-#include <test/jtx/jtx_json.h>
 #include <test/jtx/manifest.h>
 #include <test/jtx/pay.h>
 #include <test/jtx/seq.h>
@@ -88,15 +87,14 @@ public:
             using namespace jtx;
             auto const alice = Account{"alice"};
             Env env{*this, envconfig(), std::make_unique<CaptureLogs>(&logs), beast::Severity::All};
-            env.memoize(env.master);
-            env.memoize(alice);
+            env.fund(XRP(1000), alice);
+            env.close();
 
-            auto const jtx = env.jt(ticket::create(alice, 1), Seq(1), Fee(10));
-
+            // Held, so the next close replays a set containing only this transaction.
+            auto const jtx = env.jt(ticket::create(alice, 1), Seq(env.seq(alice) + 1), Fee(10));
             auto const transactionId = jtx.stx->getTransactionID();
-            env.app().getHashRouter().setFlags(transactionId, HashRouterFlags::HELD);
 
-            env(jtx, Json(jss::Sequence, 1), Ter(terNO_ACCOUNT));
+            env(jtx, Ter(terPRE_SEQ));
 
             env.app().getHashRouter().setFlags(transactionId, HashRouterFlags::BAD);
 
@@ -259,7 +257,7 @@ public:
         // The constructor trusts the validation, and a validation from a
         // peer is not trusted until the handler finds its key trusted.
         val->setUntrusted();
-        handleNewValidation(env.app(), val, "test");
+        handleNewValidation(env.app(), val, "test", env.journal);
         auto& validations = env.app().getValidations();
         {
             auto const trusted = validations.numTrustedForLedger(hash);

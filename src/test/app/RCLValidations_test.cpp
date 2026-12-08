@@ -11,23 +11,36 @@
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/core/Config.h>
 
+#include <xrpl/basics/Slice.h>
+#include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
+#include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/config/Constants.h>
 #include <xrpl/consensus/LedgerTrie.h>
+#include <xrpl/json/json_value.h>
+#include <xrpl/json/to_string.h>
 #include <xrpl/ledger/Ledger.h>
+#include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STValidation.h>
 #include <xrpl/protocol/SecretKey.h>
+#include <xrpl/protocol/Seed.h>
+#include <xrpl/protocol/Serializer.h>
+#include <xrpl/protocol/Sign.h>
+#include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Manifest.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -60,6 +73,242 @@ class RCLValidations_test : public beast::unit_test::Suite
         BEAST_EXPECT(rcv.trusted());
         rcv.setUntrusted();
         BEAST_EXPECT(!rcv.trusted());
+    }
+
+    void
+    testLocalValidationNotOnUNL()
+    {
+        testcase("Local validation from a validator not on its UNL");
+
+        using namespace test::jtx;
+
+        // A validator whose own key is not in [validators] still trusts its
+        // own key, so its validations stay trusted in handleNewValidation.
+        auto const seed = randomSeed();
+        auto cfg = validator(envconfig(), toBase58(seed));
+        cfg->section(Sections::kValidators)
+            .append(toBase58(TokenType::NodePublic, randomKeyPair(KeyType::Secp256k1).first));
+        Env env{*this, std::move(cfg)};
+        env.close();
+
+        auto const sk = generateSecretKey(KeyType::Secp256k1, seed);
+        auto const pk = derivePublicKey(KeyType::Secp256k1, sk);
+        BEAST_EXPECT(env.app().getValidationPublicKey() == pk);
+        BEAST_EXPECT(env.app().getValidators().getTrustedKey(pk) == pk);
+
+        auto const validation = std::make_shared<STValidation>(
+            env.app().getTimeKeeper().closeTime(),
+            pk,
+            sk,
+            calcNodeID(pk),
+            [&](STValidation& stValidation) {
+                stValidation.setFieldU32(sfLedgerSequence, env.closed()->seq());
+                stValidation.setFieldH256(sfLedgerHash, env.closed()->header().hash);
+            });
+        BEAST_EXPECT(validation->isTrusted());
+
+        handleNewValidation(env.app(), validation, "local", env.journal);
+        BEAST_EXPECT(validation->isTrusted());
+        BEAST_EXPECT(validating(env));
+    }
+
+    using KeyPair = std::pair<PublicKey, SecretKey>;
+
+    static std::string
+    serialize(STObject const& st)
+    {
+        Serializer serializer;
+        st.add(serializer);
+        return std::string(static_cast<char const*>(serializer.data()), serializer.size());
+    }
+
+    static std::string
+    makeManifest(KeyPair const& master, KeyPair const& signing, std::uint32_t seq)
+    {
+        STObject st(sfGeneric);
+        st[sfSequence] = seq;
+        st[sfPublicKey] = master.first;
+        st[sfSigningPubKey] = signing.first;
+        sign(st, HashPrefix::Manifest, KeyType::Secp256k1, signing.second);
+        sign(st, HashPrefix::Manifest, KeyType::Ed25519, master.second, sfMasterSignature);
+        return serialize(st);
+    }
+
+    static std::string
+    makeRevocation(KeyPair const& master)
+    {
+        STObject st(sfGeneric);
+        st[sfSequence] = std::numeric_limits<std::uint32_t>::max();
+        st[sfPublicKey] = master.first;
+        sign(st, HashPrefix::Manifest, KeyType::Ed25519, master.second, sfMasterSignature);
+        return serialize(st);
+    }
+
+    // A validator running with `signing` under manifest 1 of `master`.
+    std::unique_ptr<test::jtx::Env>
+    tokenValidator(KeyPair const& master, KeyPair const& signing)
+    {
+        json::Value token(json::ValueType::Object);
+        token["manifest"] = base64Encode(makeManifest(master, signing, 1));
+        token["validation_secret_key"] =
+            strHex(Slice{signing.second.data(), signing.second.size()});
+        auto cfg = test::jtx::envconfig();
+        cfg->section(Sections::kValidatorToken).append(base64Encode(to_string(token)));
+        auto env = std::make_unique<test::jtx::Env>(*this, std::move(cfg));
+        env->close();
+        return env;
+    }
+
+    static ManifestDisposition
+    applyManifest(test::jtx::Env& env, std::string const& serialized)
+    {
+        auto manifest = deserializeManifest(serialized);
+        if (!manifest)
+            return ManifestDisposition::Invalid;
+        return env.app().getValidatorManifests().applyManifest(
+            std::move(*manifest), ManifestRateLimitCapPolicy::Uncapped);
+    }
+
+    static bool
+    validating(test::jtx::Env& env)
+    {
+        return env.rpc("consensus_info")[jss::result][jss::info]["validating"].asBool();
+    }
+
+    void
+    testOwnKeyRotated()
+    {
+        testcase("Validator whose own signing key is rotated");
+
+        // Manifest 2 for the validator's master key reaches it while it still
+        // runs with the signing key of manifest 1.
+        auto const master = randomKeyPair(KeyType::Ed25519);
+        auto const oldKey = randomKeyPair(KeyType::Secp256k1);
+        auto const env = tokenValidator(master, oldKey);
+        BEAST_EXPECT(env->app().getValidators().getTrustedKey(oldKey.first) == master.first);
+        BEAST_EXPECT(validating(*env));
+
+        // A manifest no newer than the validator's current one changes nothing.
+        BEAST_EXPECT(
+            applyManifest(*env, makeManifest(master, randomKeyPair(KeyType::Secp256k1), 1)) ==
+            ManifestDisposition::Stale);
+        env->close();
+        BEAST_EXPECT(validating(*env));
+
+        BEAST_EXPECT(
+            applyManifest(*env, makeManifest(master, randomKeyPair(KeyType::Secp256k1), 2)) ==
+            ManifestDisposition::Accepted);
+        BEAST_EXPECT(!env->app().getValidators().getTrustedKey(oldKey.first));
+
+        // A validation from the round already under way is untrusted, as peers
+        // that applied manifest 2 treat it.
+        auto const validation = std::make_shared<STValidation>(
+            env->app().getTimeKeeper().closeTime(),
+            oldKey.first,
+            oldKey.second,
+            calcNodeID(master.first),
+            [&](STValidation& stValidation) {
+                stValidation.setFieldU32(sfLedgerSequence, env->closed()->seq());
+                stValidation.setFieldH256(sfLedgerHash, env->closed()->header().hash);
+            });
+        handleNewValidation(env->app(), validation, "local", env->journal);
+        BEAST_EXPECT(!validation->isTrusted());
+
+        env->close();
+        BEAST_EXPECT(!validating(*env));
+    }
+
+    void
+    testOwnKeyRevoked()
+    {
+        testcase("Validator whose own master key is revoked");
+
+        auto const master = randomKeyPair(KeyType::Ed25519);
+        auto const env = tokenValidator(master, randomKeyPair(KeyType::Secp256k1));
+        BEAST_EXPECT(validating(*env));
+
+        BEAST_EXPECT(applyManifest(*env, makeRevocation(master)) == ManifestDisposition::Accepted);
+        env->close();
+        BEAST_EXPECT(!validating(*env));
+    }
+
+    // The tier of `master` in the manifest cache; empty if the key is not
+    // cached or is not tracked as untrusted.
+    static std::optional<UntrustedTier>
+    untrustedTier(test::jtx::Env& env, PublicKey const& master)
+    {
+        std::optional<UntrustedTier> result;
+        env.app().getValidatorManifests().forEachManifest(
+            [](std::size_t) {},
+            [&](Manifest const& manifest, std::optional<UntrustedTier> tier) {
+                if (manifest.masterKey == master)
+                    result = tier;
+            });
+        return result;
+    }
+
+    void
+    testUnlistedValidationNotesKeyUse()
+    {
+        testcase("Validation from an unlisted validator notes key use");
+
+        using namespace test::jtx;
+
+        Env env{*this};
+        env.close();
+
+        auto& manifests = env.app().getValidatorManifests();
+
+        // A validation as it arrives from a peer: untrusted until
+        // handleNewValidation finds its signer on the UNL.
+        auto const validate = [&](KeyPair const& master, KeyPair const& signing) {
+            auto const validation = std::make_shared<STValidation>(
+                env.app().getTimeKeeper().closeTime(),
+                signing.first,
+                signing.second,
+                calcNodeID(master.first),
+                [&](STValidation& stValidation) {
+                    stValidation.setFieldU32(sfLedgerSequence, env.closed()->seq());
+                    stValidation.setFieldH256(sfLedgerHash, env.closed()->header().hash);
+                });
+            validation->setUntrusted();
+            auto const status = handleNewValidation(env.app(), validation, "peer", env.journal);
+            BEAST_EXPECT(!status);
+            BEAST_EXPECT(!validation->isTrusted());
+        };
+
+        auto const gossip = [&](KeyPair const& master, KeyPair const& signing) {
+            auto manifest = deserializeManifest(makeManifest(master, signing, 1));
+            BEAST_EXPECT(manifest.has_value());
+            return manifests.applyManifest(
+                std::move(*manifest),  // NOLINT(bugprone-unchecked-optional-access)
+                ManifestRateLimitCapPolicy::Capped);
+        };
+
+        // An unlisted key's manifest received from a peer waits in probation.
+        // The key's first validation promotes it.
+        auto const master = randomKeyPair(KeyType::Ed25519);
+        auto const signing = randomKeyPair(KeyType::Secp256k1);
+        BEAST_EXPECT(gossip(master, signing) == ManifestDisposition::AcceptedProbation);
+        BEAST_EXPECT(untrustedTier(env, master.first) == UntrustedTier::Probation);
+
+        validate(master, signing);
+        BEAST_EXPECT(untrustedTier(env, master.first) == UntrustedTier::Live);
+
+        // A key that does not validate stays in probation.
+        auto const idleMaster = randomKeyPair(KeyType::Ed25519);
+        BEAST_EXPECT(
+            gossip(idleMaster, randomKeyPair(KeyType::Secp256k1)) ==
+            ManifestDisposition::AcceptedProbation);
+        BEAST_EXPECT(untrustedTier(env, idleMaster.first) == UntrustedTier::Probation);
+
+        // A validation seen before the signer's manifest is remembered, so
+        // the manifest is admitted live when it arrives.
+        auto const lateMaster = randomKeyPair(KeyType::Ed25519);
+        auto const lateSigning = randomKeyPair(KeyType::Secp256k1);
+        validate(lateMaster, lateSigning);
+        BEAST_EXPECT(gossip(lateMaster, lateSigning) == ManifestDisposition::Accepted);
+        BEAST_EXPECT(untrustedTier(env, lateMaster.first) == UntrustedTier::Live);
     }
 
     void
@@ -400,7 +649,7 @@ class RCLValidations_test : public beast::unit_test::Suite
             // trusted set after the round of the close.
             BEAST_EXPECT(env.app().getValidators().load(
                 std::nullopt, {keyText(master), keyText(plain)}, {}));
-            auto manifest = deserializeManifest(makeManifest(master, ephemeral, 1));
+            auto manifest = deserializeManifest(jtx::makeManifest(master, ephemeral, 1));
             if (!BEAST_EXPECT(manifest))
                 return;
             auto const disposition = env.app().getValidatorManifests().applyManifest(
@@ -427,8 +676,8 @@ class RCLValidations_test : public beast::unit_test::Suite
                     env.app(),
                     peerValidation(ephemeral, now, hash, seq),
                     "test",
-                    BypassAccept::Yes,
-                    beast::Journal{sink});
+                    beast::Journal{sink},
+                    BypassAccept::Yes);
                 auto const trusted = validations.numTrustedForLedger(hash);
                 BEAST_EXPECTS(trusted == 1, std::to_string(trusted));
                 auto const text = sink.messages().str();
@@ -437,19 +686,26 @@ class RCLValidations_test : public beast::unit_test::Suite
             }
 
             // Another ledger with the same sequence.
-            handleNewValidation(env.app(), peerValidation(ephemeral, now, otherHash, seq), "test");
+            handleNewValidation(
+                env.app(), peerValidation(ephemeral, now, otherHash, seq), "test", env.journal);
 
             // The same ledger from a server with another cookie.
-            handleNewValidation(env.app(), peerValidation(ephemeral, now, hash, seq, 7), "test");
+            handleNewValidation(
+                env.app(), peerValidation(ephemeral, now, hash, seq, 7), "test", env.journal);
 
             // A validation that was signed one hour ago is stale, and the
             // handler reports no fault for it.
             handleNewValidation(
-                env.app(), peerValidation(ephemeral, now - 1h, otherHash, seq + 1), "test");
+                env.app(),
+                peerValidation(ephemeral, now - 1h, otherHash, seq + 1),
+                "test",
+                env.journal);
 
             // A trusted validator that signs with its master key.
-            handleNewValidation(env.app(), peerValidation(plain, now, hash, seq), "test");
-            handleNewValidation(env.app(), peerValidation(plain, now, otherHash, seq), "test");
+            handleNewValidation(
+                env.app(), peerValidation(plain, now, hash, seq), "test", env.journal);
+            handleNewValidation(
+                env.app(), peerValidation(plain, now, otherHash, seq), "test", env.journal);
             {
                 auto const trusted = validations.numTrustedForLedger(hash);
                 BEAST_EXPECTS(trusted == 2, std::to_string(trusted));
@@ -457,8 +713,10 @@ class RCLValidations_test : public beast::unit_test::Suite
 
             // A report about a validator that is not trusted has info
             // severity, so this server writes none.
-            handleNewValidation(env.app(), peerValidation(stranger, now, hash, seq), "test");
-            handleNewValidation(env.app(), peerValidation(stranger, now, otherHash, seq), "test");
+            handleNewValidation(
+                env.app(), peerValidation(stranger, now, hash, seq), "test", env.journal);
+            handleNewValidation(
+                env.app(), peerValidation(stranger, now, otherHash, seq), "test", env.journal);
         }
 
         std::string const detector{"Byzantine Behavior Detector: "};
@@ -511,15 +769,18 @@ class RCLValidations_test : public beast::unit_test::Suite
             seqText = std::to_string(seq);
             hashText = to_string(hash);
 
-            handleNewValidation(env.app(), peerValidation(stranger, now, hash, seq), "test");
+            handleNewValidation(
+                env.app(), peerValidation(stranger, now, hash, seq), "test", env.journal);
             auto const trusted = env.app().getValidations().numTrustedForLedger(hash);
             BEAST_EXPECTS(trusted == 0, std::to_string(trusted));
 
             // Another ledger with the same sequence.
-            handleNewValidation(env.app(), peerValidation(stranger, now, UInt256{1}, seq), "test");
+            handleNewValidation(
+                env.app(), peerValidation(stranger, now, UInt256{1}, seq), "test", env.journal);
 
             // The same ledger from a server with another cookie.
-            handleNewValidation(env.app(), peerValidation(stranger, now, hash, seq, 7), "test");
+            handleNewValidation(
+                env.app(), peerValidation(stranger, now, hash, seq, 7), "test", env.journal);
         }
 
         std::string const detector{"Byzantine Behavior Detector: "};
@@ -543,6 +804,10 @@ public:
     run() override
     {
         testChangeTrusted();
+        testLocalValidationNotOnUNL();
+        testOwnKeyRotated();
+        testOwnKeyRevoked();
+        testUnlistedValidationNotesKeyUse();
         testRCLValidatedLedger();
         testLedgerTrieRCLValidatedLedger();
         testHandleNewValidationTrusted();

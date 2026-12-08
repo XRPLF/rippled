@@ -7,6 +7,7 @@
 #include <test/overlay/CapturePeer.h>
 
 #include <xrpld/app/consensus/RCLCxPeerPos.h>
+#include <xrpld/app/consensus/RCLValidations.h>
 #include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/main/Application.h>
 #include <xrpld/app/misc/OnChainManifests.h>
@@ -249,7 +250,12 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
             m->set_validation(s.data(), s.size());
             peer->onMessage(m);
 
-            BEAST_EXPECT(suppressed(env, sha512Half(s.slice())) == quantum);
+            // Copies are found before the parse, so the key is held either way. The validation is
+            // charged when featureQuantum is not enabled.
+            BEAST_EXPECT(suppressed(env, validationUniqueId(s.slice())));
+            BEAST_EXPECT(
+                peer->feeCharge() ==
+                (quantum ? resource::kFeeTrivialPeer : resource::kFeeInvalidData));
         }
     }
 
@@ -267,7 +273,9 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
             auto const send = [&](std::string const& manifest) {
                 auto const m = std::make_shared<protocol::TMManifests>();
                 m->add_list()->set_stobject(manifest);
-                overlay.onManifests(m, peer);
+                // The overlay queues the message and a job applies it.
+                overlay.enqueueManifests(m, peer, m->SpaceUsedLong());
+                env.app().getJobQueue().rendezvous();
             };
 
             // a secp256k1 master key with a Dilithium signing key
@@ -574,7 +582,7 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
 
         auto const m = std::make_shared<protocol::TMValidation>();
         m->set_validation(blob.data(), blob.size());
-        return {.message = m, .suppression = sha512Half(makeSlice(blob))};
+        return {.message = m, .suppression = validationUniqueId(makeSlice(blob))};
     }
 
     // The payloads of the messages of `type` sent to `peer`, in order.
@@ -645,8 +653,8 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
             return;
         // NOLINTBEGIN(bugprone-unchecked-optional-access) BEAST_EXPECT checked it
 
-        // Before the manifest arrives the reference names no key: the proposal and the validation
-        // are dropped before the suppression step, the peer is not charged, and neither is
+        // Before the manifest arrives the reference names no key: the proposal is dropped before
+        // the suppression step, the validation after it, the peer is not charged, and neither is
         // relayed.
         {
             auto const observer = createPeer(env);
@@ -655,9 +663,10 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
             peer->onMessage(proposal.message);
             BEAST_EXPECT(!suppressed(env, proposal.suppression));
 
+            // Copies of a validation are found before the parse, so its key is held.
             auto const validation = signedValidation(env, signing, reference, 4);
             peer->onMessage(validation.message);
-            BEAST_EXPECT(!suppressed(env, validation.suppression));
+            BEAST_EXPECT(suppressed(env, validation.suppression));
 
             expectNoCharge(env, *peer);
             BEAST_EXPECT(sentPayloads(*observer, protocol::mtPROPOSE_LEDGER).empty());
@@ -666,7 +675,10 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
 
         auto const m = std::make_shared<protocol::TMManifests>();
         m->add_list()->set_stobject(manifestString(master, signing, 1));
-        overlay.onManifests(m, createPeer(env));
+        // The overlay queues the message and a job applies it.
+        auto const sender = createPeer(env);
+        overlay.enqueueManifests(m, sender, m->SpaceUsedLong());
+        env.app().getJobQueue().rendezvous();
         BEAST_EXPECT(manifests.getSigningKeyForm(*reference) == signing.first);
 
         // Resolved, the same messages are relayed with the reference they came with.

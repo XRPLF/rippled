@@ -28,6 +28,7 @@
 #include <xrpl/protocol/STBase.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
+#include <xrpl/protocol/STPathSet.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/Serializer.h>
@@ -101,11 +102,16 @@ STTx::readFields(SerialIter& sit)
 {
     int const length = sit.getBytesLeft();
 
+    // A transaction the parser admits must be one Ledger::rawTxInsert can
+    // VL-encode.
+    static_assert(
+        kTxMaxSizeBytes <= Serializer::kMaxValueOfLengthFor3ByteHeader,
+        "kTxMaxSizeBytes exceeds the ledger VL encoder limit");
+
     if ((length < kTxMinSizeBytes) || (length > kTxMaxSizeBytes))
         Throw<std::runtime_error>("Transaction length invalid");
 
-    if (set(sit))
-        Throw<std::runtime_error>("Transaction contains an object terminator");
+    set(sit);
 
     txType_ = safeCast<TxType>(getFieldU16(sfTransactionType));
 
@@ -993,10 +999,56 @@ isBatchRawTransactionOkay(STTx const& tx, std::string& reason)
     return true;
 }
 
+static bool
+isPathSetOkay(STTx const& tx, std::string& reason)
+{
+    if (tx.isFieldPresent(sfPaths) && !isCanonical(tx.getFieldPathSet(sfPaths)))
+    {
+        reason = "A path element is not canonical.";
+        return false;
+    }
+
+    return true;
+}
+
+bool
+isArrayElementOkay(STObject const& st, std::string& reason)
+{
+    for (auto const& field : st)
+    {
+        if (field.getSType() == STI_OBJECT)
+        {
+            if (!isArrayElementOkay(field.downcast<STObject>(), reason))
+                return false;
+            continue;
+        }
+        if (field.getSType() != STI_ARRAY)
+            continue;
+
+        auto const& array = field.downcast<STArray>();
+        auto const* element = array.getFName().getElementField();
+        for (auto const& entry : array)
+        {
+            if (element != nullptr && entry.getFName() != *element)
+            {
+                reason =
+                    array.getFName().getName() + " element is " + entry.getFName().getName() + ".";
+                return false;
+            }
+            if (!isArrayElementOkay(entry, reason))
+                return false;
+        }
+    }
+    return true;
+}
+
 bool
 passesLocalChecks(STTx const& tx, std::string& reason)
 {
     if (!isMemoOkay(tx, reason))
+        return false;
+
+    if (!isArrayElementOkay(tx, reason))
         return false;
 
     if (!isAccountFieldOkay(tx))
@@ -1018,6 +1070,9 @@ passesLocalChecks(STTx const& tx, std::string& reason)
     }
 
     if (!isBatchRawTransactionOkay(tx, reason))
+        return false;
+
+    if (!isPathSetOkay(tx, reason))
         return false;
 
     return true;

@@ -462,7 +462,9 @@ TEST(KeyAlgorithm, public_key_holds_a_key_of_each_row)
             EXPECT_EQ(pk, same);
             EXPECT_EQ(beast::Uhash<>{}(pk), beast::Uhash<>{}(same));
 
+            // NOLINTNEXTLINE(misc-const-correctness) a const source cannot show a move
             PublicKey movedFrom{input};
+            // NOLINTNEXTLINE(performance-move-const-arg) the test shows that a move is a copy
             PublicKey const moved{std::move(movedFrom)};
             EXPECT_EQ(moved.slice(), input);
             // NOLINTNEXTLINE(bugprone-use-after-move) the test reads the source of the move
