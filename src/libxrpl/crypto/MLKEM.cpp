@@ -19,6 +19,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace xrpl {
 
@@ -150,13 +151,16 @@ MLKEMKeyPair::decapsulate(Slice ciphertext) const
         return std::nullopt;
 
     PKeyCtx const ctx(EVP_PKEY_CTX_new_from_pkey(nullptr, key_.get(), nullptr));
-    SymmetricKey secret{};
-    std::size_t size = secret.size();
+    std::optional<SymmetricKey> secret(std::in_place);
+    std::size_t size = secret->size();
     if (!ctx || EVP_PKEY_decapsulate_init(ctx.get(), nullptr) != 1 ||
         EVP_PKEY_decapsulate(
-            ctx.get(), secret.data(), &size, ciphertext.data(), ciphertext.size()) != 1 ||
-        size != secret.size())
+            ctx.get(), secret->data(), &size, ciphertext.data(), ciphertext.size()) != 1 ||
+        size != secret->size())
+    {
+        secureErase(secret->data(), secret->size());
         return std::nullopt;
+    }
     return secret;
 }
 
@@ -225,7 +229,10 @@ hkdfSha256(Slice salt, Slice ikm, std::string_view info)
     secureErase(ikmCopy.data(), ikmCopy.size());
     secureErase(saltCopy.data(), saltCopy.size());
     if (ok != 1)
+    {
+        secureErase(out.data(), out.size());
         Throw<std::runtime_error>("HKDF failed");
+    }
     return out;
 }
 

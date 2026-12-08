@@ -282,12 +282,46 @@ class ProtocolMessage_test : public beast::unit_test::Suite
     }
 
     void
+    testPQRatchetSizeLimit()
+    {
+        testcase("TMPQRatchet over its limit rejected before dispatch");
+
+        auto const runLocalTest = [&](std::size_t keySize, bool refused) {
+            protocol::TMPQRatchet ratchet;
+            ratchet.set_key(std::string(keySize, 'k'));
+            auto m = Message{ratchet, protocol::mtPQ_RATCHET};
+            auto const buffer = m.getBuffer(compression::Compressed::Off);
+
+            auto handler = TestHandler{};
+            auto const [bytes, ec] = invoke(buffer, handler);
+
+            if (refused)
+            {
+                BEAST_EXPECT(buffer.size() > kMaximumPQRatchetMessageSize);
+                BEAST_EXPECT(ec == make_error_code(boost::system::errc::message_size));
+                BEAST_EXPECT(bytes == 0);
+                BEAST_EXPECT(handler.messageCount == 0);
+            }
+            else
+            {
+                BEAST_EXPECT(!ec);
+                BEAST_EXPECT(bytes == buffer.size());
+                BEAST_EXPECT(handler.messageCount == 1);
+            }
+        };
+        // An ML-KEM-768 key, and a key past the limit.
+        runLocalTest(1184, false);
+        runLocalTest(kMaximumPQRatchetMessageSize, true);
+    }
+
+    void
     run() override
     {
         testOversizedPingRejected();
         testOversizedPingRejectedFromHeaderAlone();
         testNormalPingDispatched();
         testPingWithSmallUnknownFieldDispatched();
+        testPQRatchetSizeLimit();
     }
 };
 

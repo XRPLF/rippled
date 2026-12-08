@@ -118,8 +118,9 @@ public:
 
     /**
      * Called at each tick of the peer timer. On the outbound side, starts a ratchet (sends
-     * `key`) when none is pending and tuning::kPQRatchetMessages records were sealed or
-     * tuning::kPQRatchetInterval has passed since the epoch began.
+     * `key`) when none is pending, tuning::kPQRatchetMinGap has passed since the epoch began,
+     * and tuning::kPQRatchetMessages records were sealed or tuning::kPQRatchetInterval has
+     * passed since the epoch began.
      *
      * @return the reason to close the link when a ratchet had no `ciphertext` by the second
      *     tick after its `key` was sent; nullopt otherwise.
@@ -132,8 +133,9 @@ public:
      *
      * @return the reason to close the link for a message with no field or more than one, a
      *     `key` or `done` at the outbound side, a `ciphertext` at the inbound side, a second
-     *     `key` before `done`, a `ciphertext` or `done` with no ratchet pending, or a key or
-     *     ciphertext ML-KEM-768 refuses; nullopt otherwise.
+     *     `key` before `done`, a `key` sooner than half of tuning::kPQRatchetMinGap after the
+     *     epoch began, a `done` that is false, a `ciphertext` or `done` with no ratchet
+     *     pending, or a key or ciphertext ML-KEM-768 refuses; nullopt otherwise.
      */
     [[nodiscard]] std::optional<std::string>
     onRatchet(protocol::TMPQRatchet const& m, Clock::time_point now, Sender const& send);

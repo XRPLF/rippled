@@ -161,8 +161,9 @@ PQRatchet::onTimer(Clock::time_point now, Sender const& send)
         return std::nullopt;
     }
 
-    if (sealedThisEpoch_ < tuning::kPQRatchetMessages &&
-        now - Clock::time_point(Clock::duration(epochStart_.load())) < tuning::kPQRatchetInterval)
+    auto const age = now - Clock::time_point(Clock::duration(epochStart_.load()));
+    if (age < tuning::kPQRatchetMinGap ||
+        (sealedThisEpoch_ < tuning::kPQRatchetMessages && age < tuning::kPQRatchetInterval))
         return std::nullopt;
 
     pendingPair_ = MLKEMKeyPair::generate(MLKEMVariant::MLKEM768);
@@ -211,6 +212,9 @@ PQRatchet::onRatchet(protocol::TMPQRatchet const& m, Clock::time_point now, Send
     {
         if (pendingReceive_)
             return "PQ ratchet: second key before done";
+        if (now - Clock::time_point(Clock::duration(epochStart_.load())) <
+            tuning::kPQRatchetMinGap / 2)
+            return "PQ ratchet: key too soon after the last ratchet";
 
         auto sent = mlkemEncapsulate(MLKEMVariant::MLKEM768, makeSlice(m.key()));
         if (!sent)
@@ -230,10 +234,13 @@ PQRatchet::onRatchet(protocol::TMPQRatchet const& m, Clock::time_point now, Send
         return std::nullopt;
     }
 
+    if (!m.done())
+        return "PQ ratchet: done is false";
     if (!pendingReceive_)
         return "PQ ratchet: done with no ratchet pending";
     erase(receive_.key);
-    receive_ = {.key = *pendingReceive_, .counter = 0};
+    receive_.key = *pendingReceive_;
+    receive_.counter = 0;
     erase(*pendingReceive_);
     pendingReceive_.reset();
     finishEpoch(now);

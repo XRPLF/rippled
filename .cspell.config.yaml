@@ -132,6 +132,7 @@ words:
   - EXPECT_STREQ
   - Falco
   - fcontext
+  - ffdhe
   - finalizers
   - firewalled
   - fmtdur

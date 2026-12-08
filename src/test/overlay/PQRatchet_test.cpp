@@ -338,13 +338,18 @@ class PQRatchet_test : public beast::unit_test::Suite
         }
         {
             Link link;
+            auto const gap = link.start + std::chrono::seconds(30);
             for (std::uint32_t seq = 0; seq != 9'999; ++seq)
                 (void)link.out.ratchet.seal(makeSlice(pingBytes(seq)));
             int sent = 0;
-            BEAST_EXPECT(!link.out.ratchet.onTimer(link.start, countingSender(sent)));
+            BEAST_EXPECT(!link.out.ratchet.onTimer(gap, countingSender(sent)));
             BEAST_EXPECT(sent == 0);
             (void)link.out.ratchet.seal(makeSlice(pingBytes(9'999)));
-            BEAST_EXPECT(!link.out.ratchet.onTimer(link.start, countingSender(sent)));
+            // 10,000 records, but sooner than 30 seconds after the epoch began.
+            BEAST_EXPECT(!link.out.ratchet.onTimer(
+                link.start + std::chrono::seconds(29), countingSender(sent)));
+            BEAST_EXPECT(sent == 0);
+            BEAST_EXPECT(!link.out.ratchet.onTimer(gap, countingSender(sent)));
             BEAST_EXPECT(sent == 1);
         }
         {
@@ -378,6 +383,8 @@ class PQRatchet_test : public beast::unit_test::Suite
     {
         testcase("Each wrong-state ratchet message closes the link");
         auto const now = Clock::now();
+        // Late enough after the epoch began that a `key` is not too soon.
+        auto const later = now + std::chrono::seconds(30);
         int sent = 0;
         auto const send = countingSender(sent);
 
@@ -400,10 +407,18 @@ class PQRatchet_test : public beast::unit_test::Suite
         }
         {
             PQRatchet in(PQRatchet::Side::Inbound, epochZeroKey(), now);
-            BEAST_EXPECT(in.onRatchet(ciphertext(), now, send));
-            BEAST_EXPECT(in.onRatchet(done(), now, send));
-            BEAST_EXPECT(!in.onRatchet(keyMessage(), now, send));
-            BEAST_EXPECT(in.onRatchet(keyMessage(), now, send));
+            BEAST_EXPECT(in.onRatchet(ciphertext(), later, send));
+            BEAST_EXPECT(in.onRatchet(done(), later, send));
+            BEAST_EXPECT(!in.onRatchet(keyMessage(), later, send));
+            BEAST_EXPECT(in.onRatchet(keyMessage(), later, send));
+        }
+        {
+            PQRatchet in(PQRatchet::Side::Inbound, epochZeroKey(), now);
+            BEAST_EXPECT(!in.onRatchet(keyMessage(), later, send));
+            protocol::TMPQRatchet notDone;
+            notDone.set_done(false);
+            BEAST_EXPECT(in.onRatchet(notDone, later, send));
+            BEAST_EXPECT(in.epoch() == 0);
         }
         {
             PQRatchet in(PQRatchet::Side::Inbound, epochZeroKey(), now);
@@ -413,9 +428,41 @@ class PQRatchet_test : public beast::unit_test::Suite
             BEAST_EXPECT(in.onRatchet(two, now, send));
             protocol::TMPQRatchet shortKey;
             shortKey.set_key(std::string(1183, 'k'));
-            BEAST_EXPECT(in.onRatchet(shortKey, now, send));
+            BEAST_EXPECT(in.onRatchet(shortKey, later, send));
         }
-        BEAST_EXPECT(sent == 1);
+        BEAST_EXPECT(sent == 2);
+    }
+
+    void
+    testKeyTooSoon()
+    {
+        testcase("A key sooner than 15 seconds after the last ratchet closes the link");
+        {
+            // key, done, key within one second of each other.
+            Link link;
+            ratchetOnce(link, link.start + std::chrono::seconds(301), 100);
+            BEAST_EXPECT(link.in.ratchet.epoch() == 1);
+            int sent = 0;
+            BEAST_EXPECT(link.in.ratchet.onRatchet(
+                keyMessage(), link.start + std::chrono::seconds(302), countingSender(sent)));
+            BEAST_EXPECT(sent == 0);
+        }
+        {
+            Link link;
+            ratchetOnce(link, link.start + std::chrono::seconds(301), 100);
+            int sent = 0;
+            BEAST_EXPECT(!link.in.ratchet.onRatchet(
+                keyMessage(), link.start + std::chrono::seconds(316), countingSender(sent)));
+            BEAST_EXPECT(sent == 1);
+        }
+        {
+            // Epoch 0 begins at the handshake.
+            Link link;
+            int sent = 0;
+            BEAST_EXPECT(link.in.ratchet.onRatchet(
+                keyMessage(), link.start + std::chrono::seconds(14), countingSender(sent)));
+            BEAST_EXPECT(sent == 0);
+        }
     }
 
     void
@@ -453,6 +500,7 @@ public:
         testRatchetDue();
         testSecondStartAndTimeout();
         testWrongState();
+        testKeyTooSoon();
         testOldKeyGone();
     }
 };

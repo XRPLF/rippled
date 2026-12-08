@@ -90,9 +90,12 @@ static constexpr char kDefaultDh[] =
 std::string const kDefaultCipherList = "TLSv1.2:!CBC:!DSS:!PSK:!eNULL:!aNULL";
 
 /**
- * The TLS 1.3 key exchange groups, most preferred first.
+ * The TLS 1.3 key exchange groups, most preferred first: SecP384r1MLKEM1024, then every group
+ * of OpenSSL's default list, so a peer that offers only one of those still connects.
  */
-constexpr char kDefaultGroupList[] = "SecP384r1MLKEM1024:X25519MLKEM768:X25519:secp256r1:secp384r1";
+constexpr char kDefaultGroupList[] =
+    "SecP384r1MLKEM1024:X25519MLKEM768:X25519:secp256r1:secp384r1:X448:secp521r1:ffdhe2048:"
+    "ffdhe3072";
 
 static void
 initAnonymous(boost::asio::ssl::context& context)
