@@ -58,6 +58,7 @@ libxrpl.shamap > xrpl.shamap
 libxrpl.tx > xrpl.basics
 libxrpl.tx > xrpl.conditions
 libxrpl.tx > xrpl.core
+libxrpl.tx > xrpl.crypto
 libxrpl.tx > xrpl.json
 libxrpl.tx > xrpl.ledger
 libxrpl.tx > xrpl.protocol
@@ -71,6 +72,7 @@ test.app > xrpl.basics
 test.app > xrpl.config
 test.app > xrpl.consensus
 test.app > xrpl.core
+test.app > xrpl.crypto
 test.app > xrpld.app
 test.app > xrpld.core
 test.app > xrpld.overlay

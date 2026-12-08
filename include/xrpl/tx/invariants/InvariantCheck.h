@@ -12,6 +12,7 @@
 #include <xrpl/tx/invariants/CosignerInvariant.h>
 #include <xrpl/tx/invariants/DirectoryInvariant.h>
 #include <xrpl/tx/invariants/FreezeInvariant.h>
+#include <xrpl/tx/invariants/KEMPublicKeyInvariant.h>
 #include <xrpl/tx/invariants/LoanBrokerInvariant.h>
 #include <xrpl/tx/invariants/LoanInvariant.h>
 #include <xrpl/tx/invariants/MPTInvariant.h>
@@ -490,7 +491,8 @@ using InvariantChecks = std::tuple<
     ValidManifestEntry,
     SponsorshipOwnerCountsMatch,
     SponsorshipAccountCountMatchesField,
-    ValidPQPublicKey>;
+    ValidPQPublicKey,
+    ValidKEMPublicKey>;
 
 /**
  * @brief get a tuple of all invariant checks

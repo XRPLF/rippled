@@ -1095,6 +1095,17 @@ TRANSACTION(ttPQ_KEY_SET, 242, PQKeySet,
     {sfPQKeySignature, SoeOptional},
 }))
 
+/** This transaction sets, replaces or deletes the account's ML-KEM-1024
+    encapsulation key. */
+#if TRANSACTION_INCLUDE
+#   include <xrpl/tx/transactors/account/KEMKeySet.h>
+#endif
+TRANSACTION(ttKEM_KEY_SET, 254, KEMKeySet,
+    ({.amendment = featureQuantumKEM}),
+    ({
+    {sfKEMPublicKey, SoeOptional},
+}))
+
 /** This transaction publishes a validator manifest in the ledger. It carries
     no account signature: its authority is the manifest's own master and
     ephemeral signatures. sfAccount is supplied by TxFormats::commonFields;

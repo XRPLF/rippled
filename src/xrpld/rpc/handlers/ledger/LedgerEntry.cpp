@@ -377,6 +377,22 @@ parsePQPublicKey(
         "malformedRequest", fieldName, "key id or account reference");
 }
 
+// "kem_public_key": the account that set the key.
+static std::expected<UInt256, json::Value>
+parseKEMPublicKey(
+    json::Value const& params,
+    json::StaticString const fieldName,
+    [[maybe_unused]] unsigned const apiVersion)
+{
+    auto const account = ledger_entry_helpers::parse<AccountID>(params);
+    if (!account)
+    {
+        return ledger_entry_helpers::invalidFieldError("malformedAddress", fieldName, "AccountID");
+    }
+
+    return keylet::kemPublicKey(*account).key;
+}
+
 static std::expected<UInt256, json::Value>
 parseDirectoryNode(
     json::Value const& params,

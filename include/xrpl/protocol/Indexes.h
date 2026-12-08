@@ -401,6 +401,15 @@ manifest(PublicKey const& pk) noexcept;
  */
 [[nodiscard]] Keylet
 pqPublicKey(AccountID const& keyID) noexcept;
+
+/**
+ * The KEMPublicKey entry of an account.
+ *
+ * @param account The account that set the key.
+ * @return The keylet of the entry.
+ */
+[[nodiscard]] Keylet
+kemPublicKey(AccountID const& account) noexcept;
 }  // namespace keylet
 
 // Everything below is deprecated and should be removed in favor of keylets:
@@ -425,7 +434,7 @@ struct KeyletDesc
 };
 
 // This list should include all of the keylet functions that take a single AccountID parameter.
-extern std::array<KeyletDesc<AccountID const&>, 6> const kDirectAccountKeylets;
+extern std::array<KeyletDesc<AccountID const&>, 7> const kDirectAccountKeylets;
 
 MPTID
 makeMptID(std::uint32_t const sequence, AccountID const& account);

@@ -26,6 +26,7 @@
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
+#include <xrpl/tx/transactors/account/KEMKeySet.h>
 #include <xrpl/tx/transactors/account/PQKeySet.h>
 #include <xrpl/tx/transactors/account/SignerListSet.h>
 #include <xrpl/tx/transactors/delegate/DelegateSet.h>
@@ -188,6 +189,18 @@ removeDelegateFromLedger(
 }
 
 TER
+removeKEMPublicKeyFromLedger(
+    ServiceRegistry&,
+    ApplyView& view,
+    AccountID const& account,
+    UInt256 const&,
+    SLE::Ref sleDel,
+    beast::Journal j)
+{
+    return KEMKeySet::deleteEntry(view, sleDel, account, j);
+}
+
+TER
 removePQPublicKeyFromLedger(
     ServiceRegistry&,
     ApplyView& view,
@@ -227,6 +240,8 @@ nonObligationDeleter(LedgerEntryType t)
             return removeDelegateFromLedger;
         case ltPQ_PUBLIC_KEY:
             return removePQPublicKeyFromLedger;
+        case ltKEM_PUBLIC_KEY:
+            return removeKEMPublicKeyFromLedger;
         default:
             return nullptr;
     }

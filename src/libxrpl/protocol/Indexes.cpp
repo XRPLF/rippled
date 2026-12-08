@@ -35,7 +35,7 @@ namespace xrpl {
 // This list should include all of the keylet functions that take a single
 // AccountID parameter. Declared in Indexes.h; defined here so the header need
 // not include jss.h.
-std::array<KeyletDesc<AccountID const&>, 6> const kDirectAccountKeylets{
+std::array<KeyletDesc<AccountID const&>, 7> const kDirectAccountKeylets{
     {
         {.function = &keylet::account, .expectedLEName = jss::AccountRoot, .includeInTests = false},
         {
@@ -61,6 +61,11 @@ std::array<KeyletDesc<AccountID const&>, 6> const kDirectAccountKeylets{
             .includeInTests = true,
         },
         {.function = &keylet::did, .expectedLEName = jss::DID, .includeInTests = true},
+        {
+            .function = &keylet::kemPublicKey,
+            .expectedLEName = jss::KEMPublicKey,
+            .includeInTests = true,
+        },
     },
 };
 
@@ -118,6 +123,7 @@ enum class LedgerNameSpace : std::uint16_t {
     TransactionProposal = 'y',
     Manifest = '&',
     PQPublicKey = '8',
+    KEMPublicKey = '*',
 
     // No longer used or supported. Left here to reserve the space to avoid accidental reuse.
     Contract [[deprecated]] = 'c',
@@ -606,6 +612,12 @@ Keylet
 pqPublicKey(AccountID const& keyID) noexcept
 {
     return {ltPQ_PUBLIC_KEY, indexHash(LedgerNameSpace::PQPublicKey, keyID)};
+}
+
+Keylet
+kemPublicKey(AccountID const& account) noexcept
+{
+    return {ltKEM_PUBLIC_KEY, indexHash(LedgerNameSpace::KEMPublicKey, account)};
 }
 
 }  // namespace keylet

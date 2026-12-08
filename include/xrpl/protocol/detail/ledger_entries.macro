@@ -667,5 +667,20 @@ LEDGER_ENTRY(ltPQ_PUBLIC_KEY, 0x0214, PQPublicKey, pq_public_key, ({
     {sfPreviousTxnLgrSeq,    SoeRequired},
 }))
 
+/** An account's ML-KEM-1024 encapsulation key, set by KEMKeySet, one per account.
+
+    Anyone may read it to encapsulate a secret that only the account can
+    decapsulate. The account holds one owner reserve for it.
+
+    \sa keylet::kemPublicKey
+ */
+LEDGER_ENTRY(ltKEM_PUBLIC_KEY, 0x021B, KEMPublicKey, kem_public_key, ({
+    {sfAccount,              SoeRequired},
+    {sfKEMPublicKey,         SoeRequired},
+    {sfOwnerNode,            SoeRequired},
+    {sfPreviousTxnID,        SoeRequired},
+    {sfPreviousTxnLgrSeq,    SoeRequired},
+}))
+
 #undef EXPAND
 #undef LEDGER_ENTRY_DUPLICATE

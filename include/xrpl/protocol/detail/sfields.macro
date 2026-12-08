@@ -340,6 +340,7 @@ TYPED_SFIELD(sfIssuerMirrorEncryptionKey,   VL,     50)
 TYPED_SFIELD(sfPQPublicKeyData,             VL,    245)
 TYPED_SFIELD(sfPQPublicKey,                 VL,    246)
 TYPED_SFIELD(sfPQKeySignature,              VL,    247, SField::kSmdDefault, SField::kNotSigning)
+TYPED_SFIELD(sfKEMPublicKey,                VL,    244)
 
 // account (common)
 TYPED_SFIELD(sfAccount,                  ACCOUNT,    1)
