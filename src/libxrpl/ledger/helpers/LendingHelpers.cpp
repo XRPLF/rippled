@@ -990,26 +990,29 @@ loanLatePaymentInterest(
     if (now <= dueDate)
         return kNumZero;
 
-    // A payment that repays the whole principal charges it for every overdue
-    // second, which is the single-term formula. Use it, so the result is the
-    // same to the last digit.
+    Number lateInterest;
     if (principalRepaid == principalOutstanding)
     {
-        return loanLatePaymentInterest(
+        // A payment that repays the whole principal charges it for every
+        // overdue second, which is the single-term formula. Use it, so the
+        // result is the same to the last digit.
+        lateInterest = loanLatePaymentInterest(
             principalOutstanding, lateInterestRate, parentCloseTime, nextPaymentDueDate);
     }
-
-    std::int64_t const secondsOverdue = now - dueDate;
-    std::int64_t const secondsOnOutstanding = std::min(secondsOverdue, interval);
-    std::int64_t const secondsOnRepaid = std::max<std::int64_t>(0, secondsOverdue - interval);
-
-    // Both durations are at most now - dueDate, which fits in 32 bits.
-    Number lateInterest = principalOutstanding *
-        loanPeriodicRate(lateInterestRate, static_cast<std::uint32_t>(secondsOnOutstanding));
-    if (secondsOnRepaid > 0)
+    else
     {
-        lateInterest += principalRepaid *
-            loanPeriodicRate(lateInterestRate, static_cast<std::uint32_t>(secondsOnRepaid));
+        std::int64_t const secondsOverdue = now - dueDate;
+        std::int64_t const secondsOnOutstanding = std::min(secondsOverdue, interval);
+        std::int64_t const secondsOnRepaid = std::max<std::int64_t>(0, secondsOverdue - interval);
+
+        // Both durations are at most now - dueDate, which fits in 32 bits.
+        lateInterest = principalOutstanding *
+            loanPeriodicRate(lateInterestRate, static_cast<std::uint32_t>(secondsOnOutstanding));
+        if (secondsOnRepaid > 0)
+        {
+            lateInterest += principalRepaid *
+                loanPeriodicRate(lateInterestRate, static_cast<std::uint32_t>(secondsOnRepaid));
+        }
     }
 
     // The payment is late, and both the rate and the principal outstanding are
