@@ -3047,7 +3047,7 @@ class SetManifest_test : public beast::unit_test::Suite
         // The copy is in the open ledger only. Servers can differ on an open
         // ledger, so the handler does not read it.
         BEAST_EXPECT(env.le(keylet::manifest(ephemeral.pk())));
-        handleNewValidation(env.app(), validation(env), "test");
+        handleNewValidation(env.app(), validation(env), "test", env.journal);
         {
             auto const resolved = cache.getMasterKey(ephemeral.pk());
             BEAST_EXPECTS(resolved == ephemeral.pk(), keyText(resolved));
@@ -3055,7 +3055,7 @@ class SetManifest_test : public beast::unit_test::Suite
 
         // The handler reads the copy from the last validated ledger.
         env.close();
-        handleNewValidation(env.app(), validation(env), "test");
+        handleNewValidation(env.app(), validation(env), "test", env.journal);
         {
             auto const resolved = cache.getMasterKey(ephemeral.pk());
             BEAST_EXPECTS(resolved == master.pk(), keyText(resolved));
@@ -3594,7 +3594,7 @@ class SetManifest_test : public beast::unit_test::Suite
                     v.setFlag(kVfFullValidation);
                 });
             val->setUntrusted();
-            handleNewValidation(env.app(), val, "test");
+            handleNewValidation(env.app(), val, "test", env.journal);
             return env.app().getValidatorManifests().getMasterKey(ephemeral.pk());
         };
 
@@ -3651,7 +3651,7 @@ class SetManifest_test : public beast::unit_test::Suite
                 v.setFlag(kVfFullValidation);
             });
         val->setUntrusted();
-        handleNewValidation(env.app(), val, "test");
+        handleNewValidation(env.app(), val, "test", env.journal);
 
         // The handler reads the validated ledger only, so the signing key
         // stays its own master key.

@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 #ifndef _MSC_VER
 
@@ -472,6 +473,63 @@ TEST_F(Base58FastMatchesRefTest, random_data)
         auto const [tokType, b256Data] = randomB256TestData(b256DataBuf);
         testIt(tokType, b256Data);
     }
+}
+
+TEST(Base58Test, key_token_caps_are_the_sizes_of_the_key_algorithm_table)
+{
+    using namespace xrpl::b58_ref::detail;
+    using xrpl::TokenCodecErrc;
+    using xrpl::TokenType;
+
+    EXPECT_EQ(maxTokenPayload(TokenType::NodePublic), 33u);
+    EXPECT_EQ(maxTokenPayload(TokenType::AccountPublic), 33u);
+    EXPECT_EQ(maxTokenPayload(TokenType::NodePrivate), 32u);
+    EXPECT_EQ(maxTokenPayload(TokenType::AccountSecret), 32u);
+    EXPECT_EQ(maxTokenPayload(TokenType::FamilySeed), 0u);
+    EXPECT_EQ(maxTokenChars(TokenType::NodePublic), 52u);
+    EXPECT_EQ(maxTokenChars(TokenType::AccountPublic), 52u);
+    EXPECT_EQ(maxTokenChars(TokenType::NodePrivate), 51u);
+    EXPECT_EQ(maxTokenChars(TokenType::AccountSecret), 51u);
+    EXPECT_EQ(maxTokenChars(TokenType::FamilySeed), 0u);
+
+    // No key is larger than the fast codec takes, so the reference codec takes over no token.
+    auto const tooLarge = TokenCodecErrc::InputTooLarge;
+    for (auto const type : {
+             TokenType::NodePublic,
+             TokenType::AccountPublic,
+             TokenType::NodePrivate,
+             TokenType::AccountSecret,
+             TokenType::FamilySeed,
+         })
+    {
+        SCOPED_TRACE(static_cast<int>(type));
+        EXPECT_FALSE(decodeFallbackAllowed(type, tooLarge, maxTokenChars(type)));
+        EXPECT_FALSE(decodeFallbackAllowed(type, tooLarge, 53));
+        EXPECT_FALSE(encodeFallbackAllowed(type, tooLarge, maxTokenPayload(type)));
+        EXPECT_FALSE(encodeFallbackAllowed(type, tooLarge, 34));
+    }
+
+    // The largest key of each kind makes the round trip.
+    for (auto const& [type, size] :
+         {std::pair{TokenType::NodePublic, 33uz}, std::pair{TokenType::NodePrivate, 32uz}})
+    {
+        SCOPED_TRACE(static_cast<int>(type));
+        std::string const payload(size, '\xAB');
+        auto const encoded = xrpl::encodeBase58Token(type, payload.data(), payload.size());
+        ASSERT_FALSE(encoded.empty());
+        EXPECT_LE(encoded.size(), maxTokenChars(type));
+        EXPECT_EQ(xrpl::decodeBase58Token(encoded, type), payload);
+    }
+
+    // A payload of one byte more is not encoded, and its text is not decoded.
+    std::string const payload(34, '\xAB');
+    EXPECT_TRUE(
+        xrpl::encodeBase58Token(TokenType::NodePublic, payload.data(), payload.size()).empty());
+    auto const text =
+        xrpl::b58_ref::encodeBase58Token(TokenType::NodePublic, payload.data(), payload.size());
+    EXPECT_EQ(text.size(), 53u);
+    EXPECT_EQ(xrpl::b58_ref::decodeBase58Token(text, TokenType::NodePublic), payload);
+    EXPECT_TRUE(xrpl::decodeBase58Token(text, TokenType::NodePublic).empty());
 }
 
 }  // namespace xrpl::test

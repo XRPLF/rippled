@@ -12,6 +12,7 @@
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Seed.h>
+#include <xrpl/protocol/detail/SecretKeyBytes.h>
 #include <xrpl/protocol/detail/secp256k1.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
@@ -24,27 +25,95 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <utility>
 
 namespace xrpl {
 
-SecretKey::~SecretKey()
+namespace detail {
+
+SecretKeyBytes::SecretKeyBytes(Slice const& bytes) : size_(bytes.size())
 {
-    secureErase(buf_, sizeof(buf_));
+    if (size_ <= kInlineSize)
+    {
+        // The data pointer of an empty slice can be null.
+        if (!bytes.empty())
+            std::memcpy(inline_, bytes.data(), size_);
+        return;
+    }
+
+    heap_ = std::make_unique_for_overwrite<std::uint8_t[]>(size_);
+    std::memcpy(heap_.get(), bytes.data(), size_);
 }
+
+SecretKeyBytes::SecretKeyBytes(SecretKeyBytes const& other)
+    : SecretKeyBytes(Slice{other.data(), other.size()})
+{
+}
+
+SecretKeyBytes&
+SecretKeyBytes::operator=(SecretKeyBytes const& other)
+{
+    if (this != &other)
+    {
+        // The copy is made first: if it throws, this object keeps its bytes.
+        SecretKeyBytes copy{other};
+        *this = std::move(copy);
+    }
+    return *this;
+}
+
+SecretKeyBytes::SecretKeyBytes(SecretKeyBytes&& other) noexcept
+    : heap_(std::move(other.heap_)), size_(other.size_)
+{
+    std::memcpy(inline_, other.inline_, kInlineSize);
+    secureErase(other.inline_, kInlineSize);
+    other.size_ = kInlineSize;
+}
+
+SecretKeyBytes&
+SecretKeyBytes::operator=(SecretKeyBytes&& other) noexcept
+{
+    if (this != &other)
+    {
+        if (heap_)
+            secureErase(heap_.get(), size_);
+        heap_ = std::move(other.heap_);
+        size_ = other.size_;
+        std::memcpy(inline_, other.inline_, kInlineSize);
+        secureErase(other.inline_, kInlineSize);
+        other.size_ = kInlineSize;
+    }
+    return *this;
+}
+
+SecretKeyBytes::~SecretKeyBytes()
+{
+    if (heap_)
+        secureErase(heap_.get(), size_);
+    secureErase(inline_, kInlineSize);
+}
+
+}  // namespace detail
 
 SecretKey::SecretKey(std::array<std::uint8_t, kSize> const& key)
+    : bytes_(Slice{key.data(), key.size()})
 {
-    std::memcpy(buf_, key.data(), key.size());
 }
 
-SecretKey::SecretKey(Slice const& slice)
+// Refuse a slice that is not a secret key before its bytes are copied.
+static Slice
+checkedSecretKey(Slice const& slice)
 {
-    if (slice.size() != sizeof(buf_))
+    if (!isSecretKeySize(slice.size()))
         logicError("SecretKey::SecretKey: invalid size");
-    std::memcpy(buf_, slice.data(), sizeof(buf_));
+    return slice;
+}
+
+SecretKey::SecretKey(Slice const& slice) : bytes_(checkedSecretKey(slice))
+{
 }
 
 std::string
@@ -209,7 +278,7 @@ signDigest(PublicKey const& pk, SecretKey const& sk, UInt256 const& digest)
 {
     auto const* const algorithm = keyAlgorithmOf(pk);
     if (algorithm == nullptr || algorithm->operations->signDigest == nullptr)
-        logicError("sign: secp256k1 required for digest signing");
+        logicError("signDigest: the algorithm of this key cannot sign a digest");
 
     return algorithm->operations->signDigest(sk, digest);
 }
