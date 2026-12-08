@@ -1888,6 +1888,11 @@ class PermissionedDEX_test : public beast::unit_test::Suite
 
         env.close(std::chrono::seconds(20));
 
+        // The credential is expired in the ledger that the payment applies to.
+        BEAST_EXPECT(
+            (*env.le(expiredKey))[sfExpiration] <=
+            env.current()->parentCloseTime().time_since_epoch().count());
+
         // The domain has no offers, so the payment fails on the path.
         env(pay(devin, alice, usd(10)),
             Path(~usd),
