@@ -988,6 +988,15 @@ loanLatePaymentInterest(
     if (now <= dueDate)
         return kNumZero;
 
+    // A payment that repays the whole principal charges it for every overdue
+    // second, which is the single-term formula. Use it, so the result is the
+    // same to the last digit.
+    if (principalRepaid == principalOutstanding)
+    {
+        return loanLatePaymentInterest(
+            principalOutstanding, lateInterestRate, parentCloseTime, nextPaymentDueDate);
+    }
+
     std::int64_t const secondsOverdue = now - dueDate;
     std::int64_t const secondsOnOutstanding = std::min(secondsOverdue, interval);
     std::int64_t const secondsOnRepaid = std::max<std::int64_t>(0, secondsOverdue - interval);
