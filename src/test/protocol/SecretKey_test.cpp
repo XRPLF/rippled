@@ -513,6 +513,7 @@ public:
         // A move is a copy: the target takes the value and the source keeps it.
         for (SecretKey const* original : {&dil, &small})
         {
+            // NOLINTNEXTLINE(misc-const-correctness) a const source cannot show a move
             SecretKey source{*original};
             // NOLINTNEXTLINE(performance-move-const-arg) the test shows that a move is a copy
             SecretKey const target{std::move(source)};
@@ -525,6 +526,7 @@ public:
         for (auto const& [from, to] :
              {std::pair{&dil, &small}, std::pair{&small, &dil}, std::pair{&dil, &dil}})
         {
+            // NOLINTNEXTLINE(misc-const-correctness) a const source cannot show a move
             SecretKey source{*from};
             SecretKey target{*to};
             // NOLINTNEXTLINE(performance-move-const-arg) the test shows that a move is a copy
@@ -534,10 +536,10 @@ public:
             BEAST_EXPECT(test::equal(source, *from));
         }
 
-        // A move assignment of a key to itself leaves it unchanged.
+        // A move is a copy, so a key assigned to itself through an alias is unchanged.
         SecretKey self{dil};
-        SecretKey& alias = self;
-        self = std::move(alias);
+        SecretKey const& alias = self;
+        self = alias;
         BEAST_EXPECT(self.toString() == dilHex);
     }
 

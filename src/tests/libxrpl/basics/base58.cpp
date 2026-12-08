@@ -27,7 +27,6 @@
 #include <random>
 #include <span>
 #include <sstream>
-#include <utility>
 
 namespace xrpl::test {
 namespace {

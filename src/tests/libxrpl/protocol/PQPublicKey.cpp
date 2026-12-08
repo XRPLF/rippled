@@ -71,7 +71,7 @@ dilithiumKey(std::string const& passphrase)
     auto [pk, sk] = generateKeyPair(KeyType::Dilithium, generateSeed(passphrase));
     auto keyForm = makeKeyForm(*keyAlgorithm(KeyType::Dilithium), pk.slice());
     auto const keyID = calcAccountID(pk);
-    return {.pk = pk, .sk = std::move(sk), .keyForm = std::move(keyForm), .keyID = keyID};
+    return {.pk = pk, .sk = sk, .keyForm = std::move(keyForm), .keyID = keyID};
 }
 
 DilithiumKey const&
@@ -259,9 +259,7 @@ TEST(PQPublicKeyTest, dilithium_key_storage)
     EXPECT_NE(rebuilt.data(), alice.data());
     EXPECT_EQ(rebuilt, alice);
     EXPECT_EQ(beast::Uhash<>{}(rebuilt), beast::Uhash<>{}(alice));
-    EXPECT_EQ(
-        alice < bob,
-        std::lexicographical_compare(alice.begin(), alice.end(), bob.begin(), bob.end()));
+    EXPECT_EQ(alice < bob, std::ranges::lexicographical_compare(alice, bob));
 }
 
 TEST(PQPublicKeyTest, key_id_is_the_account_id_of_the_key)

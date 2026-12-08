@@ -35,6 +35,7 @@ parseBase58(TokenType type, std::string const& s)
 {
     auto const result = decodeBase58Token(s, type);
     auto const pks = makeSlice(result);
+    // A reference to a key in the ledger has no Base58 form.
     if (!publicKeyType(pks))
         return std::nullopt;
     return PublicKey(pks);

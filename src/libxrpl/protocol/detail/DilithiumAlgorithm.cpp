@@ -54,8 +54,8 @@ extern "C" {
 
 // Ties params.h's resolved size to the mode the archive was actually compiled
 // with (cmake/deps/dilithium.cmake), so a future mode change that isn't
-// propagated to this translation unit fails the build instead of corrupting
-// SecretKey's fixed-size buffer at runtime.
+// propagated to this translation unit fails the build instead of overflowing
+// the buffers that SecretKey.cpp sizes from these constants.
 static_assert(
     CRYPTO_PUBLICKEYBYTES == xrpl::detail::kDilithiumPublicKeySize,
     "Dilithium public key size mismatch");
