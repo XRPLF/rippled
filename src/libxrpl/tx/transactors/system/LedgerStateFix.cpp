@@ -1,6 +1,7 @@
 #include <xrpl/tx/transactors/system/LedgerStateFix.h>
 
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/beast/utility/Zero.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/helpers/NFTokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
@@ -79,6 +80,12 @@ LedgerStateFix::preflight(PreflightContext const& ctx)
 
     // Each fix type allows exactly one fix-specific field.
     if (!ctx.tx.isFieldPresent(*expectedField) || hasUnexpectedFixField(ctx.tx, *expectedField))
+        return temINVALID;
+
+    // A zero BookDirectory can never identify a ledger entry. With fixCleanup3_5_0, reject it here
+    // so preclaim doesn't read a zero key.
+    if (fixType == FixType::BookExchangeRate && ctx.rules.enabled(fixCleanup3_5_0) &&
+        ctx.tx[sfBookDirectory] == beast::kZero)
         return temINVALID;
 
     return tesSUCCESS;

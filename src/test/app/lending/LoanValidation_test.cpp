@@ -285,6 +285,23 @@ private:
         testcase("Invalid LoanPay");
         using namespace jtx;
         using namespace loan;
+
+        // preflight: temINVALID, LoanID == zero. The simulate RPC estimates
+        // the fee before preflight runs, so calculateBaseFee must tolerate a
+        // zero LoanID instead of reading a zero key from the ledger.
+        {
+            Account const alice{"alice"};
+            Env env(*this);
+            env.fund(XRP(1'000), alice);
+            env.close();
+            json::Value params;
+            params[jss::tx_json] = pay(alice, beast::kZero, XRP(100).value());
+
+            auto const result = env.rpc("json", "simulate", to_string(params))[jss::result];
+
+            BEAST_EXPECT(result[jss::engine_result] == "temINVALID");
+        }
+
         Account const lender{"lender"};
         Account const issuer{"issuer"};
         Account const borrower{"borrower"};
@@ -592,6 +609,87 @@ private:
     }
 
     void
+    testOverpaymentChargesConsumeOverpayment(FeatureBitset features)
+    {
+        bool const fixEnabled = features[fixCleanup3_5_0];
+        testcase(
+            std::string("LoanSet rejects overpayment charges of 100% or more, fixCleanup3_5_0 ") +
+            (fixEnabled ? "enabled" : "disabled"));
+
+        using namespace jtx;
+        using namespace lending;
+        using namespace loan;
+
+        Account const lender{"lender"};
+        Account const borrower{"borrower"};
+
+        Env env(*this, features);
+        env.fund(XRP(100'000'000), lender, borrower);
+        env.close();
+
+        PrettyAsset const xrpAsset{xrpIssue(), 1'000'000};
+        BrokerInfo const broker{createVaultAndBroker(env, xrpAsset, lender)};
+        auto const loanSetFee = Fee(env.current()->fees().base * 2);
+        Number const principal = broker.asset(100).value();
+
+        auto const loanSet =
+            [&](std::uint32_t flags, TenthBips32 interestRate, TenthBips32 fee, TER expected) {
+                env(set(borrower, broker.brokerID, principal, flags),
+                    Sig(sfCounterpartySignature, lender),
+                    kOverpaymentInterestRate(interestRate),
+                    kOverpaymentFee(fee),
+                    loanSetFee,
+                    Ter(expected));
+                env.close();
+            };
+
+        TER const rejected = fixEnabled ? TER{temINVALID} : TER{tesSUCCESS};
+
+        // Interest and fee together take the whole overpayment.
+        loanSet(tfLoanOverpayment, percentageToTenthBips(50), percentageToTenthBips(50), rejected);
+        loanSet(tfLoanOverpayment, TenthBips32{0}, kMaxOverpaymentFee, rejected);
+        loanSet(tfLoanOverpayment, kMaxOverpaymentInterestRate, TenthBips32{0}, rejected);
+        loanSet(tfLoanOverpayment, kMaxOverpaymentInterestRate, kMaxOverpaymentFee, rejected);
+
+        // Just below 100% leaves part of the overpayment for principal.
+        loanSet(tfLoanOverpayment, percentageToTenthBips(50), TenthBips32{49'999}, TER{tesSUCCESS});
+
+        // Without tfLoanOverpayment the rates are never used.
+        loanSet(0, kMaxOverpaymentInterestRate, kMaxOverpaymentFee, TER{tesSUCCESS});
+
+        if (fixEnabled)
+            return;
+
+        // Before the fix such a loan is created, and LoanPay succeeds but ignores the
+        // overpayment, so principal only drops by the scheduled amount.
+        auto const brokerSle = env.le(keylet::loanBroker(broker.brokerID));
+        if (!BEAST_EXPECT(brokerSle))
+            return;
+        Keylet const loanKeylet =
+            keylet::loan(broker.brokerID, SeqProxy::rawSequence(brokerSle->at(sfLoanSequence)));
+        env(set(borrower, broker.brokerID, principal, tfLoanOverpayment),
+            Sig(sfCounterpartySignature, lender),
+            kOverpaymentInterestRate(percentageToTenthBips(50)),
+            kOverpaymentFee(percentageToTenthBips(50)),
+            kPaymentTotal(4),
+            loanSetFee);
+        env.close();
+
+        auto const before = getCurrentState(env, broker, loanKeylet);
+        env(
+            pay(borrower,
+                loanKeylet.key,
+                STAmount{broker.asset, before.periodicPayment * 3 / 2},
+                tfLoanOverpayment));
+        env.close();
+
+        auto const after = getCurrentState(env, broker, loanKeylet);
+        BEAST_EXPECT(after.paymentRemaining == before.paymentRemaining - 1);
+        BEAST_EXPECT(
+            after.principalOutstanding == before.principalOutstanding - before.periodicPayment);
+    }
+
+    void
     runAmendmentIndependent()
     {
         testDisabled();
@@ -620,6 +718,8 @@ public:
         for (auto const& features : jtx::amendmentCombinations(
                  {fixCleanup3_1_3, fixCleanup3_2_0, featureMPTokensV2}, all_))
             runAmendmentSensitive(features);
+        for (auto const& features : {all_, all_ - fixCleanup3_5_0})
+            testOverpaymentChargesConsumeOverpayment(features);
     }
 };
 
