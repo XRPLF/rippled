@@ -15,6 +15,7 @@
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
 #include <xrpl/ledger/helpers/DelegateHelpers.h>
+#include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/ledger/helpers/NFTokenHelpers.h>
 #include <xrpl/ledger/helpers/OfferHelpers.h>
 #include <xrpl/ledger/helpers/ProposalHelpers.h>
@@ -1587,7 +1588,7 @@ Transactor::trapTransaction(UInt256 txHash) const
 }
 
 // An offer is live if it is not expired and its owner has funds for it. An MPT
-// issuer's own offer is always funded, as in OfferCreate.
+// issuer's funds are the amount it can still issue, as in the offer stream.
 static bool
 isLiveOffer(ReadView const& view, SLE const& offer, beast::Journal j)
 {
@@ -1597,7 +1598,7 @@ isLiveOffer(ReadView const& view, SLE const& offer, beast::Journal j)
     auto const owner = offer[sfAccount];
     auto const& gets = offer[sfTakerGets];
     if (gets.holds<MPTIssue>() && gets.getIssuer() == owner)
-        return true;
+        return issuerFundsToSelfIssue(view, gets.get<MPTIssue>()) > beast::kZero;
     return accountFunds(
                view,
                owner,
