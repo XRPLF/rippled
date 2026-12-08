@@ -1083,15 +1083,19 @@ private:
     // is a misleading tecNO_PERMISSION becoming tecPSEUDO_ACCOUNT. The check
     // runs ahead of the private-vault domain check, which would otherwise
     // report a domain problem against an account that can never join one.
+    // Post-fixLendingProtocolV1_2 a pseudo-account is a third party like any
+    // other, so the payout is refused with tecNO_PERMISSION before either check.
     void
     testVaultWithdrawPseudoAccountDestination(FeatureBitset features)
     {
         using namespace test::jtx;
 
         bool const withFix = features[fixCleanup3_4_0];
+        bool const withLendingFix = features[fixLendingProtocolV1_2];
         testcase(
             std::string{"VaultWithdraw pseudo-account destination"} +
-            (withFix ? " (fixCleanup3_4_0)" : " (pre-fix)"));
+            (withFix ? " (fixCleanup3_4_0" : " (pre-fix") +
+            (withLendingFix ? ", fixLendingProtocolV1_2)" : ")"));
 
         Account const issuer{"issuer"};
         Account const owner{"owner"};
@@ -1127,7 +1131,8 @@ private:
             return Account("otherVault", env.le(keylet)->at(sfAccount));
         }();
 
-        TER const expected = withFix ? TER(tecPSEUDO_ACCOUNT) : TER(tecNO_PERMISSION);
+        TER const expected =
+            withFix && !withLendingFix ? TER(tecPSEUDO_ACCOUNT) : TER(tecNO_PERMISSION);
 
         auto const withdrawToPseudo = [&](UInt256 const& vaultId) {
             auto tx = vault.withdraw({.depositor = depositor, .id = vaultId, .amount = asset(1)});
@@ -1261,7 +1266,8 @@ public:
         testVaultDeleteMemoData();
         testVaultCreateLEVersion();
 
-        testVaultWithdrawPseudoAccountDestination(all_ - fixCleanup3_4_0);
+        testVaultWithdrawPseudoAccountDestination(all_ - fixCleanup3_4_0 - fixLendingProtocolV1_2);
+        testVaultWithdrawPseudoAccountDestination(all_ - fixLendingProtocolV1_2);
         testVaultWithdrawPseudoAccountDestination(all_);
 
         testAssetsMaximumOutOfRange(all_ - fixCleanup3_5_0);

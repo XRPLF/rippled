@@ -84,6 +84,23 @@ private:
             .shares = test::jtx::PrettyAsset{MPTIssue{sle->at(sfShareMPTID)}},
         };
     }
+    // Post-fixLendingProtocolV1_2 a withdrawal to a third party is refused
+    // before any other check on the destination.
+    static TER
+    thirdPartyResult(test::jtx::Env& env, TER ter)
+    {
+        return env.current()->rules().enabled(fixLendingProtocolV1_2) ? TER{tecNO_PERMISSION} : ter;
+    }
+
+    // The fixLendingProtocolV1_2 leg a case runs on, for its testcase name.
+    static std::string
+    lendingFixSuffix(test::jtx::Env& env)
+    {
+        return env.current()->rules().enabled(fixLendingProtocolV1_2)
+            ? ""
+            : " without fixLendingProtocolV1_2";
+    }
+
     void
     testSequences()
     {
@@ -106,6 +123,35 @@ private:
             env.close();
             BEAST_EXPECT(env.le(keylet));
             std::uint64_t const scale = asset.raw().holds<MPTIssue>() ? 1 : 1e6;
+
+            // Post-fixLendingProtocolV1_2 a withdrawal to a third party is
+            // refused. Where it would have succeeded, the depositor withdraws
+            // to itself and pays the destination instead, so the rest of the
+            // sequence sees the same vault and balances either way.
+            auto const withdrawToThirdParty = [&env](json::Value const& tx, TER expected) {
+                if (!env.current()->rules().enabled(fixLendingProtocolV1_2))
+                {
+                    env(tx, Ter(expected));
+                    return;
+                }
+                env(tx, Ter(tecNO_PERMISSION));
+                if (!isTesSuccess(expected))
+                    return;
+
+                json::Value selfTx = tx;
+                selfTx.removeMember(sfDestination.jsonName);
+                selfTx.removeMember(sfDestinationTag.jsonName);
+                env(selfTx);
+
+                json::Value payment;
+                payment[jss::TransactionType] = jss::Payment;
+                payment[jss::Account] = tx[jss::Account];
+                payment[jss::Destination] = tx[jss::Destination];
+                payment[jss::Amount] = tx[jss::Amount];
+                if (tx.isMember(sfDestinationTag.jsonName))
+                    payment[sfDestinationTag.jsonName] = tx[sfDestinationTag.jsonName];
+                env(payment);
+            };
 
             auto const [share, vaultAccount] =
                 [&env, keylet = keylet, asset, this] -> std::tuple<PrettyAsset, Account> {
@@ -329,7 +375,7 @@ private:
                 // Withdraw to 3rd party
                 tx = vault.withdraw({.depositor = depositor, .id = keylet.key, .amount = amount});
                 tx[sfDestination] = charlie.human();
-                env(tx);
+                withdrawToThirdParty(tx, tesSUCCESS);
                 env.close();
 
                 tx =
@@ -367,7 +413,7 @@ private:
                 auto tx = vault.withdraw(
                     {.depositor = depositor, .id = keylet.key, .amount = asset(100)});
                 tx[sfDestination] = erin.human();
-                env(tx, Ter{asset.raw().holds<Issue>() ? tecNO_LINE : tecNO_AUTH});
+                withdrawToThirdParty(tx, asset.raw().holds<Issue>() ? tecNO_LINE : tecNO_AUTH);
                 env.close();
             }
 
@@ -376,7 +422,7 @@ private:
                 auto tx = vault.withdraw(
                     {.depositor = depositor, .id = keylet.key, .amount = asset(100)});
                 tx[sfDestination] = dave.human();
-                env(tx, Ter{tecDST_TAG_NEEDED});
+                withdrawToThirdParty(tx, tecDST_TAG_NEEDED);
                 env.close();
             }
 
@@ -386,7 +432,7 @@ private:
                     vault.withdraw({.depositor = depositor, .id = keylet.key, .amount = asset(50)});
                 tx[sfDestination] = dave.human();
                 tx[sfDestinationTag] = "0";
-                env(tx);
+                withdrawToThirdParty(tx, tesSUCCESS);
                 env.close();
             }
 
@@ -420,7 +466,7 @@ private:
                 auto tx =
                     vault.withdraw({.depositor = depositor, .id = keylet.key, .amount = asset(50)});
                 tx[sfDestination] = charlie.human();
-                env(tx);
+                withdrawToThirdParty(tx, tesSUCCESS);
                 env.close();
                 BEAST_EXPECT(env.balance(depositor, shares) == share(100 * scale));
             }
@@ -430,7 +476,15 @@ private:
                 auto tx =
                     vault.withdraw({.depositor = depositor, .id = keylet.key, .amount = asset(50)});
                 tx[sfDestination] = issuer.human();
-                env(tx);
+                // XRP has no issuer, so this account is a third party.
+                if (asset.raw().native())
+                {
+                    withdrawToThirdParty(tx, tesSUCCESS);
+                }
+                else
+                {
+                    env(tx);
+                }
                 env.close();
                 BEAST_EXPECT(env.balance(depositor, shares) == share(50 * scale));
             }
@@ -512,7 +566,7 @@ private:
                 tx =
                     vault.withdraw({.depositor = depositor, .id = keylet.key, .amount = asset(10)});
                 tx[sfDestination] = erin.human();
-                env(tx);
+                withdrawToThirdParty(tx, tesSUCCESS);
                 env.close();
 
                 // Erin returns assets to issuer
@@ -549,9 +603,13 @@ private:
             }
         };
 
-        auto const testCases =
-            [&, this](std::string prefix, std::function<PrettyAsset(Env & env)> setup) {
-                Env env{*this, testableAmendments()};
+        auto const testCases = [&, this](
+                                   std::string prefix,
+                                   std::function<PrettyAsset(Env & env)> setup) {
+            for (auto const& features :
+                 {testableAmendments() - fixLendingProtocolV1_2, testableAmendments()})
+            {
+                Env env{*this, features};
 
                 Vault vault{env};
                 env.fund(XRP(1000), issuer, owner, depositor, charlie, dave);
@@ -564,8 +622,14 @@ private:
                 env.require(Flags(issuer, asfRequireAuth));
 
                 PrettyAsset const asset = setup(env);
-                testSequence(prefix, env, vault, asset);
-            };
+                testSequence(
+                    prefix +
+                        (features[fixLendingProtocolV1_2] ? "" : " without fixLendingProtocolV1_2"),
+                    env,
+                    vault,
+                    asset);
+            }
+        };
 
         testCases("XRP", [&](Env& env) -> PrettyAsset { return {xrpIssue(), 1'000'000}; });
 
@@ -652,8 +716,13 @@ private:
             test(env, issuer, owner, depositor, asset, vault, mptt);
         };
 
-        // The MPT charges a 25% transfer fee, so 100 gross delivers 80 net.
-        auto const feeArgs = CaseArgs{.transferFee = 25'000};
+        // The MPT charges a 25% transfer fee, so 100 gross delivers 80 net. The
+        // fee is charged only on a withdrawal to a third party, which
+        // fixLendingProtocolV1_2 refuses, so these cases run without it.
+        auto const feeArgs = CaseArgs{
+            .transferFee = 25'000,
+            .features = testableAmendments() - fixLendingProtocolV1_2,
+        };
 
         auto const testTransferFeeGate = [&](FeatureBitset const& features) {
             testCase(
@@ -666,12 +735,14 @@ private:
                     Vault& vault,
                     MPTTester& mptt) {
                     bool const feeCharged = features[fixCleanup3_5_0];
+                    bool const refused = features[fixLendingProtocolV1_2];
                     testcase(
-                        std::string(
-                            feeCharged ? "MPT transfer fee on third-party withdrawal"
-                                       : "MPT transfer fee waived pre-fixCleanup3_5_0") +
-                        (features[fixLendingProtocolV1_2] ? ""
-                                                          : " without fixLendingProtocolV1_2"));
+                        refused ? std::string("MPT third-party withdrawal refused") +
+                                (feeCharged ? "" : " without fixCleanup3_5_0")
+                                : std::string(
+                                      feeCharged ? "MPT transfer fee on third-party withdrawal"
+                                                 : "MPT transfer fee waived pre-fixCleanup3_5_0") +
+                                " without fixLendingProtocolV1_2");
 
                     auto const funded = createFundedVault(env, vault, owner, depositor, asset(100));
 
@@ -681,8 +752,18 @@ private:
                         .amount = funded.shares(100),
                     });
                     tx[sfDestination] = owner.human();
-                    env(tx);
+                    env(tx, Ter(thirdPartyResult(env, tesSUCCESS)));
                     env.close();
+
+                    if (refused)
+                    {
+                        BEAST_EXPECT(mptt.checkMPTokenAmount(depositor, 900));
+                        BEAST_EXPECT(mptt.checkMPTokenAmount(owner, 0));
+                        BEAST_EXPECT(mptt.checkMPTokenOutstandingAmount(1000));
+                        BEAST_EXPECT(
+                            env.balance(funded.account, asset.raw().get<MPTIssue>()) == asset(100));
+                        return;
+                    }
 
                     auto const expected = feeCharged ? 80 : 100;
                     BEAST_EXPECT(mptt.checkMPTokenAmount(depositor, 900));
@@ -696,8 +777,9 @@ private:
                 },
                 CaseArgs{.transferFee = 25'000, .features = features});
         };
-        testTransferFeeGate(testableAmendments() - fixCleanup3_5_0);
+        testTransferFeeGate(testableAmendments() - fixCleanup3_5_0 - fixLendingProtocolV1_2);
         testTransferFeeGate(testableAmendments() - fixLendingProtocolV1_2);
+        testTransferFeeGate(testableAmendments() - fixCleanup3_5_0);
         testTransferFeeGate(testableAmendments());
 
         testCase(
@@ -893,8 +975,9 @@ private:
                 },
                 CaseArgs{.transferFee = 25'000, .features = features});
         };
-        testTransferFeeRoundsDown(testableAmendments());
-        testTransferFeeRoundsDown(testableAmendments() - featureMPTokensV2);
+        testTransferFeeRoundsDown(testableAmendments() - fixLendingProtocolV1_2);
+        testTransferFeeRoundsDown(
+            testableAmendments() - fixLendingProtocolV1_2 - featureMPTokensV2);
 
         testCase(
             [this](
@@ -1043,122 +1126,132 @@ private:
             }
         });
 
-        testCase(
-            [this](
-                Env& env,
-                Account const& issuer,
-                Account const& owner,
-                Account const& depositor,
-                PrettyAsset const& asset,
-                Vault& vault,
-                MPTTester& mptt) {
-                testcase("MPT depositor without MPToken, auth required");
+        for (auto const& features :
+             {testableAmendments() - fixLendingProtocolV1_2, testableAmendments()})
+        {
+            testCase(
+                [this](
+                    Env& env,
+                    Account const& issuer,
+                    Account const& owner,
+                    Account const& depositor,
+                    PrettyAsset const& asset,
+                    Vault& vault,
+                    MPTTester& mptt) {
+                    testcase(
+                        "MPT depositor without MPToken, auth required" + lendingFixSuffix(env));
 
-                auto [tx, keylet] = vault.create({.owner = owner, .asset = asset});
-                env(tx);
-                env.close();
-
-                tx = vault.deposit(
-                    {.depositor = depositor, .id = keylet.key, .amount = asset(1000)});
-                env(tx);
-                env.close();
-
-                {
-                    // Remove depositor MPToken and it will not be re-created
-                    mptt.authorize({.account = depositor, .flags = tfMPTUnauthorize});
-                    env.close();
-
-                    auto const mptoken = keylet::mptoken(mptt.issuanceID(), depositor);
-                    auto const sleMPT1 = env.le(mptoken);
-                    BEAST_EXPECT(sleMPT1 == nullptr);
-
-                    tx = vault.withdraw(
-                        {.depositor = depositor, .id = keylet.key, .amount = asset(100)});
-                    env(tx, Ter{tecNO_AUTH});
-                    env.close();
-
-                    auto const sleMPT2 = env.le(mptoken);
-                    BEAST_EXPECT(sleMPT2 == nullptr);
-                }
-
-                {
-                    // Set destination to 3rd party without MPToken
-                    Account const charlie{"charlie"};
-                    env.fund(XRP(1000), charlie);
-                    env.close();
-
-                    tx = vault.withdraw(
-                        {.depositor = depositor, .id = keylet.key, .amount = asset(100)});
-                    tx[sfDestination] = charlie.human();
-                    env(tx, Ter(tecNO_AUTH));
-                }
-            },
-            {.requireAuth = true});
-
-        testCase(
-            [this](
-                Env& env,
-                Account const& issuer,
-                Account const& owner,
-                Account const& depositor,
-                PrettyAsset const& asset,
-                Vault& vault,
-                MPTTester& mptt) {
-                testcase("MPT depositor without MPToken, no auth required");
-
-                auto [tx, keylet] = vault.create({.owner = owner, .asset = asset});
-                env(tx);
-                env.close();
-                auto const v = env.le(keylet);
-                BEAST_EXPECT(v);
-
-                tx = vault.deposit({
-                    .depositor = depositor,
-                    .id = keylet.key,
-                    .amount = asset(1000),
-                });  // all assets held by depositor
-                env(tx);
-                env.close();
-
-                {
-                    // Remove depositor's MPToken and it will be re-created
-                    mptt.authorize({.account = depositor, .flags = tfMPTUnauthorize});
-                    env.close();
-
-                    auto const mptoken = keylet::mptoken(mptt.issuanceID(), depositor);
-                    auto const sleMPT1 = env.le(mptoken);
-                    BEAST_EXPECT(sleMPT1 == nullptr);
-
-                    tx = vault.withdraw(
-                        {.depositor = depositor, .id = keylet.key, .amount = asset(100)});
+                    auto [tx, keylet] = vault.create({.owner = owner, .asset = asset});
                     env(tx);
                     env.close();
 
-                    auto const sleMPT2 = env.le(mptoken);
-                    BEAST_EXPECT(sleMPT2 != nullptr);
-                    BEAST_EXPECT(sleMPT2->at(sfMPTAmount) == 100);
-                }
-
-                {
-                    // Remove 3rd party MPToken and it will not be re-created
-                    mptt.authorize({.account = owner, .flags = tfMPTUnauthorize});
+                    tx = vault.deposit(
+                        {.depositor = depositor, .id = keylet.key, .amount = asset(1000)});
+                    env(tx);
                     env.close();
 
-                    auto const mptoken = keylet::mptoken(mptt.issuanceID(), owner);
-                    auto const sleMPT1 = env.le(mptoken);
-                    BEAST_EXPECT(sleMPT1 == nullptr);
+                    {
+                        // Remove depositor MPToken and it will not be re-created
+                        mptt.authorize({.account = depositor, .flags = tfMPTUnauthorize});
+                        env.close();
 
-                    tx = vault.withdraw(
-                        {.depositor = depositor, .id = keylet.key, .amount = asset(100)});
-                    tx[sfDestination] = owner.human();
-                    env(tx, Ter(tecNO_AUTH));
+                        auto const mptoken = keylet::mptoken(mptt.issuanceID(), depositor);
+                        auto const sleMPT1 = env.le(mptoken);
+                        BEAST_EXPECT(sleMPT1 == nullptr);
+
+                        tx = vault.withdraw(
+                            {.depositor = depositor, .id = keylet.key, .amount = asset(100)});
+                        env(tx, Ter{tecNO_AUTH});
+                        env.close();
+
+                        auto const sleMPT2 = env.le(mptoken);
+                        BEAST_EXPECT(sleMPT2 == nullptr);
+                    }
+
+                    {
+                        // Set destination to 3rd party without MPToken
+                        Account const charlie{"charlie"};
+                        env.fund(XRP(1000), charlie);
+                        env.close();
+
+                        tx = vault.withdraw(
+                            {.depositor = depositor, .id = keylet.key, .amount = asset(100)});
+                        tx[sfDestination] = charlie.human();
+                        env(tx, Ter(thirdPartyResult(env, tecNO_AUTH)));
+                    }
+                },
+                {.requireAuth = true, .features = features});
+        }
+
+        for (auto const& features :
+             {testableAmendments() - fixLendingProtocolV1_2, testableAmendments()})
+        {
+            testCase(
+                [this](
+                    Env& env,
+                    Account const& issuer,
+                    Account const& owner,
+                    Account const& depositor,
+                    PrettyAsset const& asset,
+                    Vault& vault,
+                    MPTTester& mptt) {
+                    testcase(
+                        "MPT depositor without MPToken, no auth required" + lendingFixSuffix(env));
+
+                    auto [tx, keylet] = vault.create({.owner = owner, .asset = asset});
+                    env(tx);
+                    env.close();
+                    auto const v = env.le(keylet);
+                    BEAST_EXPECT(v);
+
+                    tx = vault.deposit({
+                        .depositor = depositor,
+                        .id = keylet.key,
+                        .amount = asset(1000),
+                    });  // all assets held by depositor
+                    env(tx);
                     env.close();
 
-                    auto const sleMPT2 = env.le(mptoken);
-                    BEAST_EXPECT(sleMPT2 == nullptr);
-                }
-            },
-            {.requireAuth = false});
+                    {
+                        // Remove depositor's MPToken and it will be re-created
+                        mptt.authorize({.account = depositor, .flags = tfMPTUnauthorize});
+                        env.close();
+
+                        auto const mptoken = keylet::mptoken(mptt.issuanceID(), depositor);
+                        auto const sleMPT1 = env.le(mptoken);
+                        BEAST_EXPECT(sleMPT1 == nullptr);
+
+                        tx = vault.withdraw(
+                            {.depositor = depositor, .id = keylet.key, .amount = asset(100)});
+                        env(tx);
+                        env.close();
+
+                        auto const sleMPT2 = env.le(mptoken);
+                        BEAST_EXPECT(sleMPT2 != nullptr);
+                        BEAST_EXPECT(sleMPT2->at(sfMPTAmount) == 100);
+                    }
+
+                    {
+                        // Remove 3rd party MPToken and it will not be re-created
+                        mptt.authorize({.account = owner, .flags = tfMPTUnauthorize});
+                        env.close();
+
+                        auto const mptoken = keylet::mptoken(mptt.issuanceID(), owner);
+                        auto const sleMPT1 = env.le(mptoken);
+                        BEAST_EXPECT(sleMPT1 == nullptr);
+
+                        tx = vault.withdraw(
+                            {.depositor = depositor, .id = keylet.key, .amount = asset(100)});
+                        tx[sfDestination] = owner.human();
+                        env(tx, Ter(thirdPartyResult(env, tecNO_AUTH)));
+                        env.close();
+
+                        auto const sleMPT2 = env.le(mptoken);
+                        BEAST_EXPECT(sleMPT2 == nullptr);
+                    }
+                },
+                {.requireAuth = false, .features = features});
+        }
 
         auto const redeemAllNoAssetMpt = [this](TER expected) {
             return [this, expected](
@@ -1497,10 +1590,10 @@ private:
                 env(tx);
                 env.close();
 
-                // Post-fixLendingProtocolV1_2, a withdrawal to another account checks
-                // the submitter's authorization, as a Payment does
+                // Post-fixLendingProtocolV1_2, a withdrawal to another account is
+                // refused. Before it, the destination's authorization was checked.
                 tx[sfDestination] = owner.human();
-                env(tx, Ter(tecNO_AUTH));
+                env(tx, Ter(thirdPartyResult(env, tecNO_AUTH)));
                 env.close();
             }
 
@@ -2097,7 +2190,12 @@ private:
         });
 
         // The issuer charges a 25% transfer fee, so 100 gross delivers 80 net.
-        auto const feeArgs = CaseArgs{.transferRate = 1.25};
+        // The fee is charged only on a withdrawal to a third party, which
+        // fixLendingProtocolV1_2 refuses, so these cases run without it.
+        auto const feeArgs = CaseArgs{
+            .transferRate = 1.25,
+            .features = testableAmendments() - fixLendingProtocolV1_2,
+        };
 
         auto const testTransferFeeGate = [&](FeatureBitset const& features) {
             testCase(
@@ -2111,12 +2209,14 @@ private:
                     PrettyAsset const& asset,
                     auto&&...) {
                     bool const feeCharged = features[fixCleanup3_5_0];
+                    bool const refused = features[fixLendingProtocolV1_2];
                     testcase(
-                        std::string(
-                            feeCharged ? "IOU transfer fee on third-party withdrawal"
-                                       : "IOU transfer fee waived pre-fixCleanup3_5_0") +
-                        (features[fixLendingProtocolV1_2] ? ""
-                                                          : " without fixLendingProtocolV1_2"));
+                        refused ? std::string("IOU third-party withdrawal refused") +
+                                (feeCharged ? "" : " without fixCleanup3_5_0")
+                                : std::string(
+                                      feeCharged ? "IOU transfer fee on third-party withdrawal"
+                                                 : "IOU transfer fee waived pre-fixCleanup3_5_0") +
+                                " without fixLendingProtocolV1_2");
 
                     auto const funded = createFundedVault(env, vault, owner, owner, asset(100));
                     auto const issue = asset.raw().get<Issue>();
@@ -2154,8 +2254,16 @@ private:
                         .amount = funded.shares(30'000'000),
                     });
                     tx[sfDestination] = charlie.human();
-                    env(tx);
+                    env(tx, Ter(thirdPartyResult(env, tesSUCCESS)));
                     env.close();
+
+                    if (refused)
+                    {
+                        BEAST_EXPECT(env.balance(owner, issue) == asset(120));
+                        BEAST_EXPECT(env.balance(charlie, issue) == asset(0));
+                        BEAST_EXPECT(env.balance(funded.account, issue) == asset(30));
+                        return;
+                    }
 
                     auto const expected = feeCharged ? asset(24) : asset(30);
                     BEAST_EXPECT(env.balance(owner, issue) == asset(120));
@@ -2167,8 +2275,9 @@ private:
                 },
                 CaseArgs{.transferRate = 1.25, .features = features});
         };
-        testTransferFeeGate(testableAmendments() - fixCleanup3_5_0);
+        testTransferFeeGate(testableAmendments() - fixCleanup3_5_0 - fixLendingProtocolV1_2);
         testTransferFeeGate(testableAmendments() - fixLendingProtocolV1_2);
+        testTransferFeeGate(testableAmendments() - fixCleanup3_5_0);
         testTransferFeeGate(testableAmendments());
 
         testCase(
@@ -2213,18 +2322,22 @@ private:
                     PrettyAsset const& asset,
                     auto&&...) {
                     bool const feeCharged = features[fixCleanup3_5_0];
+                    // fixLendingProtocolV1_2 refuses the withdrawal to a third party.
+                    bool const refused = features[fixLendingProtocolV1_2];
                     // 3.5.0 rounds the vault outflow to the destination grid before taking off
                     // the fee, so ValidVault expects 48 where the destination moves by 55.
-                    bool const invariantFails = feeCharged && !features[fixLendingProtocolV1_2];
+                    bool const invariantFails = feeCharged && !refused;
                     // invariantFails pins a 3.5.0 defect, so it gets the "bug: " prefix.
                     testcase(
-                        std::string(invariantFails ? "bug: " : "") +
-                        (feeCharged ? "IOU transfer fee on third-party withdrawal to coarser "
-                                      "trust line"
-                                    : "IOU transfer fee waived pre-fixCleanup3_5_0 on withdrawal "
-                                      "to coarser trust line") +
-                        (features[fixLendingProtocolV1_2] ? ""
-                                                          : " without fixLendingProtocolV1_2"));
+                        refused ? std::string(
+                                      "IOU third-party withdrawal to coarser trust line refused")
+                                : std::string(invariantFails ? "bug: " : "") +
+                                (feeCharged
+                                     ? "IOU transfer fee on third-party withdrawal to coarser "
+                                       "trust line"
+                                     : "IOU transfer fee waived pre-fixCleanup3_5_0 on "
+                                       "withdrawal to coarser trust line") +
+                                " without fixLendingProtocolV1_2");
 
                     // Charlie's balance uses all 16 mantissa digits, so the inflow lands on a
                     // coarser grid than the vault's and the destination delta is quantized.
@@ -2237,10 +2350,15 @@ private:
                     auto tx = vault.withdraw(
                         {.depositor = owner, .id = funded.keylet.key, .amount = asset(51)});
                     tx[sfDestination] = charlie.human();
-                    env(tx, Ter(invariantFails ? TER{tecINVARIANT_FAILED} : TER{tesSUCCESS}));
+                    TER const expected = [&] {
+                        if (refused)
+                            return TER{tecNO_PERMISSION};
+                        return invariantFails ? TER{tecINVARIANT_FAILED} : TER{tesSUCCESS};
+                    }();
+                    env(tx, Ter(expected));
                     env.close();
 
-                    if (invariantFails)
+                    if (!isTesSuccess(expected))
                     {
                         BEAST_EXPECT(env.balance(charlie, issue) == asset(9'999'999'999'999'995));
                         BEAST_EXPECT(env.balance(funded.account, issue) == asset(100));
@@ -2265,7 +2383,8 @@ private:
                 },
                 CaseArgs{.transferRate = 1.25, .features = features});
         };
-        testCoarserTrustLineWithdrawal(testableAmendments() - fixCleanup3_5_0);
+        testCoarserTrustLineWithdrawal(
+            testableAmendments() - fixCleanup3_5_0 - fixLendingProtocolV1_2);
         testCoarserTrustLineWithdrawal(testableAmendments() - fixLendingProtocolV1_2);
         testCoarserTrustLineWithdrawal(testableAmendments());
 
@@ -2444,37 +2563,44 @@ private:
             },
             feeArgs);
 
-        testCase([&, this](
-                     Env& env,
-                     Account const& owner,
-                     Account const& issuer,
-                     Account const& charlie,
-                     auto,
-                     Vault& vault,
-                     PrettyAsset const& asset,
-                     auto&&...) {
-            testcase("IOU no trust line to 3rd party");
+        for (auto const& features :
+             {testableAmendments() - fixLendingProtocolV1_2, testableAmendments()})
+        {
+            testCase(
+                [&, this](
+                    Env& env,
+                    Account const& owner,
+                    Account const& issuer,
+                    Account const& charlie,
+                    auto,
+                    Vault& vault,
+                    PrettyAsset const& asset,
+                    auto&&...) {
+                    testcase("IOU no trust line to 3rd party" + lendingFixSuffix(env));
 
-            auto [tx, keylet] = vault.create({.owner = owner, .asset = asset});
-            env(tx);
-            env.close();
+                    auto [tx, keylet] = vault.create({.owner = owner, .asset = asset});
+                    env(tx);
+                    env.close();
 
-            env(vault.deposit({.depositor = owner, .id = keylet.key, .amount = asset(100)}));
-            env.close();
+                    env(vault.deposit(
+                        {.depositor = owner, .id = keylet.key, .amount = asset(100)}));
+                    env.close();
 
-            Account const erin{"erin"};
-            env.fund(XRP(1000), erin);
-            env.close();
+                    Account const erin{"erin"};
+                    env.fund(XRP(1000), erin);
+                    env.close();
 
-            // Withdraw to 3rd party without trust line
-            auto const tx1 = [&](xrpl::Keylet keylet) {
-                auto tx =
-                    vault.withdraw({.depositor = owner, .id = keylet.key, .amount = asset(10)});
-                tx[sfDestination] = erin.human();
-                return tx;
-            }(keylet);
-            env(tx1, Ter{tecNO_LINE});
-        });
+                    // Withdraw to 3rd party without trust line
+                    auto const tx1 = [&](xrpl::Keylet keylet) {
+                        auto tx = vault.withdraw(
+                            {.depositor = owner, .id = keylet.key, .amount = asset(10)});
+                        tx[sfDestination] = erin.human();
+                        return tx;
+                    }(keylet);
+                    env(tx1, Ter{thirdPartyResult(env, tecNO_LINE)});
+                },
+                {.features = features});
+        }
 
         testCase([&, this](
                      Env& env,
@@ -2508,81 +2634,86 @@ private:
             env(tx1);
         });
 
-        testCase(
-            [&, this](
-                Env& env,
-                Account const& owner,
-                Account const& issuer,
-                Account const& charlie,
-                auto vaultAccount,
-                Vault& vault,
-                PrettyAsset const& asset,
-                std::function<MPTID(xrpl::Keylet)> issuanceId) {
-                testcase("IOU non-transferable");
+        for (auto const& features :
+             {testableAmendments() - fixLendingProtocolV1_2, testableAmendments()})
+        {
+            testCase(
+                [&, this](
+                    Env& env,
+                    Account const& owner,
+                    Account const& issuer,
+                    Account const& charlie,
+                    auto vaultAccount,
+                    Vault& vault,
+                    PrettyAsset const& asset,
+                    std::function<MPTID(xrpl::Keylet)> issuanceId) {
+                    testcase("IOU non-transferable" + lendingFixSuffix(env));
 
-                auto [tx, keylet] = vault.create({.owner = owner, .asset = asset});
-                tx[sfScale] = 0;
-                env(tx);
-                env.close();
-
-                // Turn on noripple on the pseudo account's trust line.
-                // Charlie's is already set.
-                env(trust(issuer, vaultAccount(keylet)["IOU"], tfSetNoRipple));
-
-                {
-                    // Charlie cannot deposit
-                    auto const tx = vault.deposit(
-                        {.depositor = charlie, .id = keylet.key, .amount = asset(100)});
-                    env(tx, Ter{terNO_RIPPLE});
-                    env.close();
-                }
-
-                {
-                    PrettyAsset const shares = issuanceId(keylet);
-                    auto const tx1 =
-                        vault.deposit({.depositor = owner, .id = keylet.key, .amount = asset(100)});
-                    env(tx1);
+                    auto [tx, keylet] = vault.create({.owner = owner, .asset = asset});
+                    tx[sfScale] = 0;
+                    env(tx);
                     env.close();
 
-                    // Charlie cannot receive funds
-                    auto tx2 = vault.withdraw(
-                        {.depositor = owner, .id = keylet.key, .amount = shares(100)});
-                    tx2[sfDestination] = charlie.human();
-                    env(tx2, Ter{terNO_RIPPLE});
-                    env.close();
+                    // Turn on noripple on the pseudo account's trust line.
+                    // Charlie's is already set.
+                    env(trust(issuer, vaultAccount(keylet)["IOU"], tfSetNoRipple));
 
                     {
-                        // Create MPToken for shares held by Charlie
-                        json::Value tx{json::ValueType::Object};
-                        tx[sfAccount] = charlie.human();
-                        tx[sfMPTokenIssuanceID] =
-                            to_string(shares.raw().get<MPTIssue>().getMptID());
-                        tx[sfTransactionType] = jss::MPTokenAuthorize;
-                        env(tx);
+                        // Charlie cannot deposit
+                        auto const tx = vault.deposit(
+                            {.depositor = charlie, .id = keylet.key, .amount = asset(100)});
+                        env(tx, Ter{terNO_RIPPLE});
                         env.close();
                     }
-                    // Behavioral shift introduced by share inheritance:
-                    // before fixCleanup3_2_0 this share Payment succeeded
-                    // and the underlying IOU's NoRipple restriction surfaced
-                    // only later on Charlie's withdrawal (terNO_RIPPLE).
-                    // Post-amendment, canTransfer reads the share's
-                    // sfReferenceHolding and dispatches to the underlying IOU;
-                    // rippling is disabled between owner and charlie so the
-                    // share payment itself is now blocked. tecPATH_DRY is
-                    // the path-find layer's translation of the underlying
-                    // terNO_RIPPLE under featureMPTokensV2.
-                    env(pay(owner, charlie, shares(100)), Ter{tecPATH_DRY});
+
+                    {
+                        PrettyAsset const shares = issuanceId(keylet);
+                        auto const tx1 = vault.deposit(
+                            {.depositor = owner, .id = keylet.key, .amount = asset(100)});
+                        env(tx1);
+                        env.close();
+
+                        // Charlie cannot receive funds
+                        auto tx2 = vault.withdraw(
+                            {.depositor = owner, .id = keylet.key, .amount = shares(100)});
+                        tx2[sfDestination] = charlie.human();
+                        env(tx2, Ter{thirdPartyResult(env, terNO_RIPPLE)});
+                        env.close();
+
+                        {
+                            // Create MPToken for shares held by Charlie
+                            json::Value tx{json::ValueType::Object};
+                            tx[sfAccount] = charlie.human();
+                            tx[sfMPTokenIssuanceID] =
+                                to_string(shares.raw().get<MPTIssue>().getMptID());
+                            tx[sfTransactionType] = jss::MPTokenAuthorize;
+                            env(tx);
+                            env.close();
+                        }
+                        // Behavioral shift introduced by share inheritance:
+                        // before fixCleanup3_2_0 this share Payment succeeded
+                        // and the underlying IOU's NoRipple restriction surfaced
+                        // only later on Charlie's withdrawal (terNO_RIPPLE).
+                        // Post-amendment, canTransfer reads the share's
+                        // sfReferenceHolding and dispatches to the underlying IOU;
+                        // rippling is disabled between owner and charlie so the
+                        // share payment itself is now blocked. tecPATH_DRY is
+                        // the path-find layer's translation of the underlying
+                        // terNO_RIPPLE under featureMPTokensV2.
+                        env(pay(owner, charlie, shares(100)), Ter{tecPATH_DRY});
+                        env.close();
+                    }
+
+                    tx = vault.withdraw(
+                        {.depositor = owner, .id = keylet.key, .amount = asset(100)});
+                    env(tx);
                     env.close();
-                }
 
-                tx = vault.withdraw({.depositor = owner, .id = keylet.key, .amount = asset(100)});
-                env(tx);
-                env.close();
-
-                // Delete vault with zero balance
-                env(vault.del({.owner = owner, .id = keylet.key}));
-            },
-            {.charlieRipple = false});
+                    // Delete vault with zero balance
+                    env(vault.del({.owner = owner, .id = keylet.key}));
+                },
+                {.charlieRipple = false, .features = features});
+        }
 
         testCase(
             [&, this](

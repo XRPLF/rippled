@@ -67,6 +67,7 @@ LoanBrokerCoverWithdraw::preclaim(PreclaimContext const& ctx)
     auto const fix320Enabled = ctx.view.rules().enabled(fixCleanup3_2_0);
     auto const fix330Enabled = ctx.view.rules().enabled(fixCleanup3_3_0);
     auto const fix340Enabled = ctx.view.rules().enabled(fixCleanup3_4_0);
+    auto const lendingFixEnabled = ctx.view.rules().enabled(fixLendingProtocolV1_2);
     auto const& tx = ctx.tx;
 
     auto const account = tx[sfAccount];
@@ -103,6 +104,16 @@ LoanBrokerCoverWithdraw::preclaim(PreclaimContext const& ctx)
     auto const vaultAsset = vault->at(sfAsset);
     if (amount.asset() != vaultAsset)
         return tecWRONG_ASSET;
+
+    // Post-fixLendingProtocolV1_2: cover can be paid out only to the submitter
+    // or returned to the asset's issuer. XRP has no issuer account, so XRP
+    // cover pays out only to the submitter. Checked before credentials,
+    // authorization and freeze, so the result does not depend on them.
+    if (lendingFixEnabled && dstAcct != account && dstAcct != vaultAsset.getIssuer())
+    {
+        JLOG(ctx.j.debug()) << "LoanBrokerCoverWithdraw: third-party destination is not allowed.";
+        return tecNO_PERMISSION;
+    }
 
     STAmount roundedAmount{amount};
     if (getVaultVersion(vault) == VaultVersion::FixedPrecision)
@@ -144,7 +155,8 @@ LoanBrokerCoverWithdraw::preclaim(PreclaimContext const& ctx)
         return err;
 
     // Withdrawal to a 3rd party destination account is essentially a transfer.
-    // Enforce all the usual asset transfer checks.
+    // Enforce all the usual asset transfer checks. Under fixLendingProtocolV1_2
+    // only the asset's issuer reaches this branch.
     AuthType authType = AuthType::WeakAuth;
     if (account != dstAcct)
     {
@@ -172,8 +184,7 @@ LoanBrokerCoverWithdraw::preclaim(PreclaimContext const& ctx)
     // submitter must be authorized to hold the asset, as a Payment checks its
     // sender. Legacy refuses an unauthorized MPToken and a missing one. A
     // payout to the issuer only returns the asset, so it is not checked.
-    if (ctx.view.rules().enabled(fixLendingProtocolV1_2) && account != dstAcct &&
-        dstAcct != vaultAsset.getIssuer())
+    if (lendingFixEnabled && account != dstAcct && dstAcct != vaultAsset.getIssuer())
     {
         if (auto const ter = requireAuth(ctx.view, vaultAsset, account, AuthType::Legacy);
             !isTesSuccess(ter))

@@ -61,7 +61,8 @@ withdrawalTransferRate(
 {
     // Pre-fixCleanup3_5_0: every vault withdrawal waives the transfer fee.
     // Post-fixCleanup3_5_0: the fee applies only when a holder other than the issuer withdraws to
-    // another such holder.
+    // another such holder. fixLendingProtocolV1_2 refuses that withdrawal in preclaim, so with it
+    // no withdrawal pays the fee.
     if (!view.rules().enabled(fixCleanup3_5_0))
         return kParityRate;
 
@@ -105,6 +106,7 @@ VaultWithdraw::preclaim(PreclaimContext const& ctx)
     auto const fix320Enabled = ctx.view.rules().enabled(fixCleanup3_2_0);
     auto const fix330Enabled = ctx.view.rules().enabled(fixCleanup3_3_0);
     auto const fix340Enabled = ctx.view.rules().enabled(fixCleanup3_4_0);
+    auto const lendingFixEnabled = ctx.view.rules().enabled(fixLendingProtocolV1_2);
 
     auto const vault = ctx.view.read(keylet::vault(ctx.tx[sfVaultID]));
     if (!vault)
@@ -129,6 +131,17 @@ VaultWithdraw::preclaim(PreclaimContext const& ctx)
     auto const& vaultAccount = vault->at(sfAccount);
     auto const& account = ctx.tx[sfAccount];
     auto const& dstAcct = ctx.tx[~sfDestination].value_or(account);
+
+    // Post-fixLendingProtocolV1_2: assets can be paid out only to the submitter
+    // or returned to the asset's issuer. XRP has no issuer account, so an XRP
+    // vault pays out only to the submitter. Checked before credentials,
+    // authorization, freeze and domain, so the result does not depend on them.
+    if (lendingFixEnabled && dstAcct != account && dstAcct != vaultAsset.getIssuer())
+    {
+        JLOG(ctx.j.debug()) << "VaultWithdraw: third-party destination is not allowed.";
+        return tecNO_PERMISSION;
+    }
+
     // Post-fixCleanup3_2_0: withdraw is a recovery path that bypasses the
     // lsfMPTCanTransfer flag check, so an issuer cannot trap depositor funds.
     // Other transferability checks (IOU NoRipple, freeze, requireAuth) still
@@ -234,8 +247,7 @@ VaultWithdraw::preclaim(PreclaimContext const& ctx)
     // submitter must be authorized to hold it, as a Payment checks its sender.
     // Legacy refuses an unauthorized MPToken and a missing one. A payout to the
     // issuer only returns the asset, so it is not checked.
-    if (ctx.view.rules().enabled(fixLendingProtocolV1_2) && account != dstAcct &&
-        dstAcct != vaultAsset.getIssuer())
+    if (lendingFixEnabled && account != dstAcct && dstAcct != vaultAsset.getIssuer())
     {
         if (auto const ter = requireAuth(ctx.view, vaultAsset, account, AuthType::Legacy);
             !isTesSuccess(ter))
@@ -261,6 +273,8 @@ VaultWithdraw::preclaim(PreclaimContext const& ctx)
     // restricted: losing vault access must not strand funds already deposited.
     // The asset issuer is always allowed to receive, which keeps the return
     // path for frozen assets open even for a submitter who lost access.
+    // fixLendingProtocolV1_2 refuses every other destination earlier, so with
+    // it this check is never reached.
     if (fix340Enabled && vault->isFlag(lsfVaultPrivate) && dstAcct != account &&
         dstAcct != vaultAsset.getIssuer())
     {
@@ -334,8 +348,8 @@ VaultWithdraw::doApply()
     // you have a share in the vault, it means you were at some point authorized
     // to deposit into it, and this means you are also indefinitely authorized
     // to withdraw it to yourself. Sending the proceeds to somebody else is a
-    // different matter, and preclaim checks such a withdrawal against the
-    // vault's permissioned domain.
+    // different matter: preclaim refuses it under fixLendingProtocolV1_2 and,
+    // without that fix, checks it against the vault's permissioned domain.
 
     auto const amount = ctx_.tx[sfAmount];
     Asset const vaultAsset = vault->at(sfAsset);

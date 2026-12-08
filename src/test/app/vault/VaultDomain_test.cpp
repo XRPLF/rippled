@@ -576,20 +576,31 @@ private:
         }
     }
 
+    // The result of a withdrawal to a third party: refused post-fixLendingProtocolV1_2, as before
+    // without it.
+    static TER
+    thirdPartyResult(bool lendingFixEnabled, TER ter)
+    {
+        return lendingFixEnabled ? TER{tecNO_PERMISSION} : ter;
+    }
+
     // Withdrawing out of a private vault to a third party requires both the
     // submitter and the destination to be members of the vault's permissioned
     // domain. Withdrawal to self is exempt: revoking vault access must not
     // trap already deposited funds. The asset issuer is exempt as a
     // destination, so that frozen assets can always be returned.
+    // Post-fixLendingProtocolV1_2 every third-party withdrawal is refused
+    // before the domain check, and only the two exempt paths remain.
     void
     testVaultWithdrawPrivateDestinationDomain(FeatureBitset features)
     {
         using namespace test::jtx;
 
         bool const withFix = features[fixCleanup3_4_0];
-        testcase(
-            std::string{"VaultWithdraw private vault destination domain check"} +
-            (withFix ? " (fixCleanup3_4_0)" : " (pre-fix)"));
+        bool const lendingFixEnabled = features[fixLendingProtocolV1_2];
+        std::string const suffix = std::string{withFix ? " (fixCleanup3_4_0" : " (pre-fix"} +
+            (lendingFixEnabled ? ", fixLendingProtocolV1_2)" : ")");
+        testcase(std::string{"VaultWithdraw private vault destination domain check"} + suffix);
 
         Account const issuer{"issuer"};
         Account const owner{"owner"};
@@ -656,13 +667,15 @@ private:
 
         {
             // Destination holds both layers of permission.
-            env(withdrawTo(beneficiary));
+            env(withdrawTo(beneficiary), Ter(thirdPartyResult(lendingFixEnabled, tesSUCCESS)));
             env.close();
         }
 
         {
             // Destination may hold the asset but was never let into the vault.
-            env(withdrawTo(outsider), Ter(withFix ? TER(tecNO_AUTH) : TER(tesSUCCESS)));
+            env(withdrawTo(outsider),
+                Ter(thirdPartyResult(
+                    lendingFixEnabled, withFix ? TER(tecNO_AUTH) : TER(tesSUCCESS))));
             env.close();
         }
 
@@ -676,7 +689,9 @@ private:
         {
             // The vault owner gets no special treatment as a destination: it
             // is a third party like any other and needs domain membership.
-            env(withdrawTo(owner), Ter(withFix ? TER(tecNO_AUTH) : TER(tesSUCCESS)));
+            env(withdrawTo(owner),
+                Ter(thirdPartyResult(
+                    lendingFixEnabled, withFix ? TER(tecNO_AUTH) : TER(tesSUCCESS))));
             env.close();
         }
 
@@ -694,8 +709,7 @@ private:
 
         {
             testcase(
-                std::string{"VaultWithdraw private vault submitter lost vault access"} +
-                (withFix ? " (fixCleanup3_4_0)" : " (pre-fix)"));
+                std::string{"VaultWithdraw private vault submitter lost vault access"} + suffix);
 
             env(credentials::deleteCred(credIssuer, depositor, credIssuer, credType));
             env.close();
@@ -707,7 +721,9 @@ private:
 
             // Moving funds to anyone else is not allowed any more, even to a
             // destination that is itself a domain member.
-            env(withdrawTo(beneficiary), Ter(withFix ? TER(tecNO_AUTH) : TER(tesSUCCESS)));
+            env(withdrawTo(beneficiary),
+                Ter(thirdPartyResult(
+                    lendingFixEnabled, withFix ? TER(tecNO_AUTH) : TER(tesSUCCESS))));
             env.close();
 
             // Returning assets to the issuer stays open regardless.
@@ -716,9 +732,7 @@ private:
         }
 
         {
-            testcase(
-                std::string{"VaultWithdraw private vault with no domain set"} +
-                (withFix ? " (fixCleanup3_4_0)" : " (pre-fix)"));
+            testcase(std::string{"VaultWithdraw private vault with no domain set"} + suffix);
 
             // Give the submitter its vault access back first, so that the
             // vault having no domain is the only reason left to refuse.
@@ -734,7 +748,9 @@ private:
             // Clearing the domain leaves the vault with nobody it considers
             // authorized, so a third-party destination cannot qualify even
             // though both ends of the payout hold a credential.
-            env(withdrawTo(beneficiary), Ter(withFix ? TER(tecNO_AUTH) : TER(tesSUCCESS)));
+            env(withdrawTo(beneficiary),
+                Ter(thirdPartyResult(
+                    lendingFixEnabled, withFix ? TER(tecNO_AUTH) : TER(tesSUCCESS))));
             env.close();
 
             // The two exempt paths survive the domain going away.
@@ -746,9 +762,7 @@ private:
         }
 
         {
-            testcase(
-                std::string{"VaultWithdraw public vault destination unaffected"} +
-                (withFix ? " (fixCleanup3_4_0)" : " (pre-fix)"));
+            testcase(std::string{"VaultWithdraw public vault destination unaffected"} + suffix);
 
             auto [publicTx, publicKeylet] = vault.create({.owner = owner, .asset = asset});
             env(publicTx);
@@ -760,7 +774,7 @@ private:
             auto tx =
                 vault.withdraw({.depositor = owner, .id = publicKeylet.key, .amount = asset(1)});
             tx[sfDestination] = outsider.human();
-            env(tx);
+            env(tx, Ter(thirdPartyResult(lendingFixEnabled, tesSUCCESS)));
             env.close();
         }
     }
@@ -768,13 +782,16 @@ private:
     void
     testWithdrawCredentialDepositPreauth(FeatureBitset features)
     {
+        bool const fixEnabled = features[fixCleanup3_4_0];
+        // Post-fixLendingProtocolV1_2 the payout to dest is refused before the
+        // credentials are looked at.
+        bool const lendingFixEnabled = features[fixLendingProtocolV1_2];
         testcase(
             "withdraw with credential-based deposit preauth " +
-            std::string{features[fixCleanup3_4_0] ? "post-fix" : "pre-fix"});
+            std::string{fixEnabled ? "post-fix" : "pre-fix"} +
+            (lendingFixEnabled ? ", fixLendingProtocolV1_2" : ""));
         using namespace test::jtx;
         using namespace std::chrono_literals;
-
-        bool const fixEnabled = features[fixCleanup3_4_0];
 
         Env env{*this, features};
 
@@ -839,13 +856,17 @@ private:
         }
 
         // Withdraw with credentials succeeds
-        env(withdrawToDest(), credentials::Ids({credIdx}));
+        env(withdrawToDest(),
+            credentials::Ids({credIdx}),
+            Ter{thirdPartyResult(lendingFixEnabled, tesSUCCESS)});
         env.close();
 
         // Bad credential id is rejected
         std::string const invalidIdx =
             "0E0B04ED60588A758B67E21FBBE95AC5A63598BA951761DC0EC9C08D7E01E034";
-        env(withdrawToDest(), credentials::Ids({invalidIdx}), Ter{tecBAD_CREDENTIALS});
+        env(withdrawToDest(),
+            credentials::Ids({invalidIdx}),
+            Ter{thirdPartyResult(lendingFixEnabled, tecBAD_CREDENTIALS)});
         env.close();
 
         // Malformed credential array (duplicates) is rejected by checkFields
@@ -863,12 +884,15 @@ private:
         env(withdrawToDest(), credentials::Ids({credIdx2}), Ter{tecNO_PERMISSION});
         env.close();
 
-        // Advance time past expiration: credentials yield tecEXPIRED and are deleted
+        // Advance time past expiration: credentials yield tecEXPIRED and are
+        // deleted. Post-fixLendingProtocolV1_2 they are never looked at, so they stay.
         env.close(150s);
         BEAST_EXPECT(env.le(credKeylet));
-        env(withdrawToDest(), credentials::Ids({credIdx}), Ter{tecEXPIRED});
+        env(withdrawToDest(),
+            credentials::Ids({credIdx}),
+            Ter{thirdPartyResult(lendingFixEnabled, tecEXPIRED)});
         env.close();
-        BEAST_EXPECT(!env.le(credKeylet));
+        BEAST_EXPECT(static_cast<bool>(env.le(credKeylet)) == lendingFixEnabled);
     }
 
 public:
@@ -879,9 +903,11 @@ public:
         testDomainLossAfterAcquisition();
         testDomainCheckBuyerSideOffer();
         testWithDomainChecXRP();
-        testVaultWithdrawPrivateDestinationDomain(all_ - fixCleanup3_4_0);
+        testVaultWithdrawPrivateDestinationDomain(all_ - fixCleanup3_4_0 - fixLendingProtocolV1_2);
+        testVaultWithdrawPrivateDestinationDomain(all_ - fixLendingProtocolV1_2);
         testVaultWithdrawPrivateDestinationDomain(all_);
-        testWithdrawCredentialDepositPreauth(all_ - fixCleanup3_4_0);
+        testWithdrawCredentialDepositPreauth(all_ - fixCleanup3_4_0 - fixLendingProtocolV1_2);
+        testWithdrawCredentialDepositPreauth(all_ - fixLendingProtocolV1_2);
         testWithdrawCredentialDepositPreauth(all_);
     }
 };
