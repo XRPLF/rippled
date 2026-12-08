@@ -1065,11 +1065,16 @@ private:
 
     ConsensusPhase lastConsensusPhase_{ConsensusPhase::Open};
 
-    // The SetManifest that publishNewerManifests last submitted for a master
-    // key, as the transaction cache holds it. Only beginConsensus reads and
-    // writes the map, and one round starts at a time. The batch that applies
-    // the transaction writes its result.
-    HashMap<PublicKey, std::shared_ptr<Transaction>> publishedManifestTx_;
+    // The ID of the SetManifest that publishNewerManifests last submitted
+    // for a master key. Only beginConsensus reads and writes the map, and
+    // one round starts at a time.
+    HashMap<PublicKey, UInt256> publishedManifestTx_;
+
+    // For each ID in publishedManifestTx_, whether the last result of the
+    // transaction is a `ter`. postProcess writes the value on the thread
+    // that applies the batch. Guarded by publishedManifestMutex_.
+    HashMap<UInt256, bool> publishedManifestRetry_;
+    std::mutex publishedManifestMutex_;
 
     LedgerMaster& ledgerMaster_;
 
@@ -1595,10 +1600,13 @@ NetworkOPsImp::publishNewerManifests(std::vector<PublicKey> const& heldNewer)
         // submitted here. A new manifest sequence, a new fee setting or a new
         // account sequence gives a new ID.
         auto const id = stTx->getTransactionID();
-        if (auto const published = publishedManifestTx_.find(pk);
-            published != publishedManifestTx_.end() && published->second->getID() == id &&
-            !isTerRetry(published->second->getResult()))
-            continue;
+        auto const published = publishedManifestTx_.find(pk);
+        if (published != publishedManifestTx_.end() && published->second == id)
+        {
+            std::scoped_lock const lock{publishedManifestMutex_};
+            if (!publishedManifestRetry_[id])
+                continue;
+        }
 
         // The transaction is charged in the open ledger, to the account of
         // the master key. Skip rather than submit something that can only
@@ -1608,13 +1616,16 @@ NetworkOPsImp::publishNewerManifests(std::vector<PublicKey> const& heldNewer)
         if (balance < fee)
             continue;
 
-        std::string reason;
-        auto tx = std::make_shared<Transaction>(stTx, reason, registry_.get().getApp());
+        {
+            std::scoped_lock const lock{publishedManifestMutex_};
+            if (published != publishedManifestTx_.end() && published->second != id)
+                publishedManifestRetry_.erase(published->second);
+            publishedManifestRetry_.try_emplace(id, false);
+        }
+        publishedManifestTx_[pk] = id;
 
-        // The transaction cache gives the object for this ID that
-        // processTransaction applies and writes the result to.
-        registry_.get().getMasterTransaction().canonicalize(&tx);
-        publishedManifestTx_[pk] = tx;
+        std::string reason;
+        auto const tx = std::make_shared<Transaction>(stTx, reason, registry_.get().getApp());
 
         JLOG(journal_.info()) << "publishNewerManifests: publishing manifest seq " << sequence
                               << " for " << toBase58(TokenType::NodePublic, pk);
@@ -2001,6 +2012,16 @@ NetworkOPsImp::postProcess(
     {
         registry_.get().getHashRouter().setFlags(
             txStatus.transaction->getID(), HashRouterFlags::BAD);
+    }
+
+    // publishNewerManifests submits a SetManifest again when its last
+    // result is a `ter`.
+    if (txStatus.transaction->getSTransaction()->getTxnType() == ttMANIFEST_SET)
+    {
+        std::scoped_lock const lock{publishedManifestMutex_};
+        if (auto const published = publishedManifestRetry_.find(txStatus.transaction->getID());
+            published != publishedManifestRetry_.end())
+            published->second = isTerRetry(txStatus.result);
     }
 
     bool const addLocal = txStatus.local;
