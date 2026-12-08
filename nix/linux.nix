@@ -117,6 +117,8 @@ let
       rm -f $out/bin/cc $out/bin/c++ $out/bin/cpp
     '';
   };
+
+  customClangStdenv = pkgs.stdenvAdapters.overrideCC pkgs.stdenv customClang;
 in
 {
   # For an environment that only puts binaries on PATH.
@@ -148,6 +150,13 @@ in
 
   clang = customClang;
   gccStdenv = customStdenv;
-  clangStdenv = pkgs.stdenvAdapters.overrideCC pkgs.stdenv customClang;
+  clangStdenv = customClangStdenv;
   gcov = customGcov;
+
+  # The libc++ that MSAN_LIBCXX_DIR names in the images and in the clang-msan
+  # dev shell.
+  msanLibcxx = import ./msan-libcxx.nix {
+    inherit pkgs llvmPackages;
+    clangStdenv = customClangStdenv;
+  };
 }

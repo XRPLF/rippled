@@ -10,7 +10,6 @@ let
   inherit (import ./packages.nix { inherit pkgs customGlibc; })
     cacert
     commonPackages
-    llvmPackages
     ;
 
   # Each forces something absent on the other platform, so both stay lazy.
@@ -59,8 +58,5 @@ in
 }
 # A package of its own, so that the default package does not depend on it.
 // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-  msan-libcxx = import ./msan-libcxx.nix {
-    inherit pkgs llvmPackages;
-    inherit (linux) clangStdenv;
-  };
+  msan-libcxx = linux.msanLibcxx;
 }

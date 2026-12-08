@@ -99,7 +99,8 @@ MemorySanitizer (MSan) reports a read of memory that uninstrumented code wrote,
 so a `SANITIZERS=memory` build needs an instrumented C++ standard library. Each
 image has one: libc++ with libc++abi, from the `msan-libcxx` flake package
 ([`nix/msan-libcxx.nix`](../msan-libcxx.nix)). `MSAN_LIBCXX_DIR=/nix/msan-libcxx`
-is its install prefix, with `include/c++/v1` and `lib/libc++.a`.
+is its install prefix, with `include/c++/v1` and `lib/libc++.a`. The
+`clang-msan` dev shell sets the variable to the same package.
 
 The libc++ is a package of its own, not a part of the CI environment. The
 `builder` stage builds it and stages the store paths that the CI environment
